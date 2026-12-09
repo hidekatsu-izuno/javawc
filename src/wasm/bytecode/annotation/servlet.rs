@@ -1,0 +1,251 @@
+//! Declarations and default values of the Jakarta Servlet 6.1 annotations.
+
+use crate::java::classfile::{AnnotationValue, RuntimeAnnotation};
+
+use super::Method;
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(in crate::wasm::bytecode) enum Class {
+    HandlesTypes,
+    HttpConstraint,
+    HttpMethodConstraint,
+    MultipartConfig,
+    ServletSecurity,
+    EmptyRoleSemantic,
+    TransportGuarantee,
+    WebFilter,
+    WebInitParam,
+    WebListener,
+    WebServlet,
+}
+
+use Class::*;
+
+#[derive(Clone, Copy)]
+enum DefaultValue {
+    Required,
+    EmptyString,
+    EmptyArray,
+    Integer(i32),
+    Long(i64),
+    False,
+    Enum(&'static str, &'static str),
+    EnumArray(&'static str, &'static str),
+    Annotation(&'static str),
+}
+
+use DefaultValue::*;
+
+const SEMANTIC: &str = "Ljakarta/servlet/annotation/ServletSecurity$EmptyRoleSemantic;";
+const GUARANTEE: &str = "Ljakarta/servlet/annotation/ServletSecurity$TransportGuarantee;";
+const DISPATCHER: &str = "Ljakarta/servlet/DispatcherType;";
+const CONSTRAINT: &str = "Ljakarta/servlet/annotation/HttpConstraint;";
+const STRING: &str = "()Ljava/lang/String;";
+const STRINGS: &str = "()[Ljava/lang/String;";
+const INIT_PARAMS: &str = "()[Ljakarta/servlet/annotation/WebInitParam;";
+
+impl Class {
+    pub const ALL: &[Self] = &[
+        HandlesTypes,
+        HttpConstraint,
+        HttpMethodConstraint,
+        MultipartConfig,
+        ServletSecurity,
+        EmptyRoleSemantic,
+        TransportGuarantee,
+        WebFilter,
+        WebInitParam,
+        WebListener,
+        WebServlet,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            HandlesTypes => "jakarta/servlet/annotation/HandlesTypes",
+            HttpConstraint => "jakarta/servlet/annotation/HttpConstraint",
+            HttpMethodConstraint => "jakarta/servlet/annotation/HttpMethodConstraint",
+            MultipartConfig => "jakarta/servlet/annotation/MultipartConfig",
+            ServletSecurity => "jakarta/servlet/annotation/ServletSecurity",
+            EmptyRoleSemantic => "jakarta/servlet/annotation/ServletSecurity$EmptyRoleSemantic",
+            TransportGuarantee => "jakarta/servlet/annotation/ServletSecurity$TransportGuarantee",
+            WebFilter => "jakarta/servlet/annotation/WebFilter",
+            WebInitParam => "jakarta/servlet/annotation/WebInitParam",
+            WebListener => "jakarta/servlet/annotation/WebListener",
+            WebServlet => "jakarta/servlet/annotation/WebServlet",
+        }
+    }
+
+    pub fn constants(self) -> Option<&'static [&'static str]> {
+        match self {
+            EmptyRoleSemantic => Some(&["PERMIT", "DENY"]),
+            TransportGuarantee => Some(&["NONE", "CONFIDENTIAL"]),
+            _ => None,
+        }
+    }
+
+    fn elements(self) -> &'static [(&'static str, &'static str, DefaultValue)] {
+        match self {
+            HandlesTypes => &[("value", "()[Ljava/lang/Class;", Required)],
+            HttpConstraint => &[
+                (
+                    "value",
+                    "()Ljakarta/servlet/annotation/ServletSecurity$EmptyRoleSemantic;",
+                    Enum(SEMANTIC, "PERMIT"),
+                ),
+                (
+                    "transportGuarantee",
+                    "()Ljakarta/servlet/annotation/ServletSecurity$TransportGuarantee;",
+                    Enum(GUARANTEE, "NONE"),
+                ),
+                ("rolesAllowed", STRINGS, EmptyArray),
+            ],
+            HttpMethodConstraint => &[
+                ("value", STRING, Required),
+                (
+                    "emptyRoleSemantic",
+                    "()Ljakarta/servlet/annotation/ServletSecurity$EmptyRoleSemantic;",
+                    Enum(SEMANTIC, "PERMIT"),
+                ),
+                (
+                    "transportGuarantee",
+                    "()Ljakarta/servlet/annotation/ServletSecurity$TransportGuarantee;",
+                    Enum(GUARANTEE, "NONE"),
+                ),
+                ("rolesAllowed", STRINGS, EmptyArray),
+            ],
+            MultipartConfig => &[
+                ("location", STRING, EmptyString),
+                ("maxFileSize", "()J", Long(-1)),
+                ("maxRequestSize", "()J", Long(-1)),
+                ("fileSizeThreshold", "()I", Integer(0)),
+            ],
+            ServletSecurity => &[
+                (
+                    "value",
+                    "()Ljakarta/servlet/annotation/HttpConstraint;",
+                    Annotation(CONSTRAINT),
+                ),
+                (
+                    "httpMethodConstraints",
+                    "()[Ljakarta/servlet/annotation/HttpMethodConstraint;",
+                    EmptyArray,
+                ),
+            ],
+            WebFilter => &[
+                ("description", STRING, EmptyString),
+                ("displayName", STRING, EmptyString),
+                ("initParams", INIT_PARAMS, EmptyArray),
+                ("filterName", STRING, EmptyString),
+                ("smallIcon", STRING, EmptyString),
+                ("largeIcon", STRING, EmptyString),
+                ("servletNames", STRINGS, EmptyArray),
+                ("value", STRINGS, EmptyArray),
+                ("urlPatterns", STRINGS, EmptyArray),
+                (
+                    "dispatcherTypes",
+                    "()[Ljakarta/servlet/DispatcherType;",
+                    EnumArray(DISPATCHER, "REQUEST"),
+                ),
+                ("asyncSupported", "()Z", False),
+            ],
+            WebInitParam => &[
+                ("name", STRING, Required),
+                ("value", STRING, Required),
+                ("description", STRING, EmptyString),
+            ],
+            WebListener => &[("value", STRING, EmptyString)],
+            WebServlet => &[
+                ("name", STRING, EmptyString),
+                ("value", STRINGS, EmptyArray),
+                ("urlPatterns", STRINGS, EmptyArray),
+                ("loadOnStartup", "()I", Integer(-1)),
+                ("initParams", INIT_PARAMS, EmptyArray),
+                ("asyncSupported", "()Z", False),
+                ("smallIcon", STRING, EmptyString),
+                ("largeIcon", STRING, EmptyString),
+                ("description", STRING, EmptyString),
+                ("displayName", STRING, EmptyString),
+            ],
+            EmptyRoleSemantic | TransportGuarantee => &[],
+        }
+    }
+
+    fn enum_methods(self) -> &'static [(&'static str, &'static str, Method)] {
+        match self {
+            EmptyRoleSemantic => &[
+                (
+                    "values",
+                    "()[Ljakarta/servlet/annotation/ServletSecurity$EmptyRoleSemantic;",
+                    Method::Values,
+                ),
+                (
+                    "valueOf",
+                    "(Ljava/lang/String;)Ljakarta/servlet/annotation/ServletSecurity$EmptyRoleSemantic;",
+                    Method::ValueOf,
+                ),
+            ],
+            TransportGuarantee => &[
+                (
+                    "values",
+                    "()[Ljakarta/servlet/annotation/ServletSecurity$TransportGuarantee;",
+                    Method::Values,
+                ),
+                (
+                    "valueOf",
+                    "(Ljava/lang/String;)Ljakarta/servlet/annotation/ServletSecurity$TransportGuarantee;",
+                    Method::ValueOf,
+                ),
+            ],
+            _ => &[],
+        }
+    }
+
+    pub fn signatures(self) -> impl Iterator<Item = (&'static str, &'static str)> {
+        self.elements()
+            .iter()
+            .map(|&(name, desc, _)| (name, desc))
+            .chain(
+                self.enum_methods()
+                    .iter()
+                    .map(|&(name, desc, _)| (name, desc)),
+            )
+    }
+
+    pub fn method(self, name: &str, descriptor: &str) -> Option<Method> {
+        if self
+            .elements()
+            .iter()
+            .any(|&(n, d, _)| (n, d) == (name, descriptor))
+        {
+            Some(Method::Element(8))
+        } else {
+            self.enum_methods()
+                .iter()
+                .find_map(|&(n, d, method)| ((n, d) == (name, descriptor)).then_some(method))
+        }
+    }
+
+    pub fn default_value(self, name: &str) -> Option<AnnotationValue> {
+        let (_, _, default) = self.elements().iter().find(|&&(n, _, _)| n == name)?;
+        let enum_value = |descriptor: &str, name: &str| AnnotationValue::Enum {
+            descriptor: descriptor.into(),
+            name: name.into(),
+        };
+        Some(match *default {
+            Required => return None,
+            EmptyString => AnnotationValue::String(Vec::new()),
+            EmptyArray => AnnotationValue::Array(Vec::new()),
+            Integer(value) => AnnotationValue::Integer(value),
+            Long(value) => AnnotationValue::Long(value),
+            False => AnnotationValue::Boolean(false),
+            Enum(descriptor, name) => enum_value(descriptor, name),
+            EnumArray(descriptor, name) => {
+                AnnotationValue::Array(vec![enum_value(descriptor, name)])
+            }
+            Annotation(descriptor) => AnnotationValue::Annotation(RuntimeAnnotation {
+                descriptor: descriptor.into(),
+                elements: Default::default(),
+            }),
+        })
+    }
+}

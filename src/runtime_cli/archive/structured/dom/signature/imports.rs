@@ -1,0 +1,656 @@
+//! Java archive bindings for the DOM signature model.
+
+use crate::runtime_cli::archive::object::{Payload as _, PayloadType as _};
+
+use super::keys::{IssuerSerial, KeyItem, X509Data, X509Entry};
+use super::*;
+use crate::runtime_cli::archive::{big_integer, crypto::validate_dn};
+use crate::runtime_cli::{
+    archive::http::string,
+    http_io::{GuestBytes, bytes_array},
+};
+use openssl::{
+    pkey::{PKey, Public},
+    x509::{X509, X509Crl},
+};
+use wasmtime::{StorageType, Val, error::Context};
+
+fn string_argument<T>(
+    caller: &mut Caller<'_, T>,
+    value: Option<GuestArray>,
+) -> Result<Option<String>> {
+    value.map(|value| string(caller, &value)).transpose()
+}
+
+fn bytes<T>(caller: &mut Caller<'_, T>, value: &GuestArray) -> Result<Vec<u8>> {
+    let data = GuestBytes::new(&*caller, value, 0, value.len(&*caller)? as i32)?;
+    let mut result = vec![0; data.len()];
+    data.copy_to(caller, 0, &mut result)?;
+    Ok(result)
+}
+
+fn lookup<'a, V: 'static, T>(caller: &'a Caller<'_, T>, handle: &Handle) -> Result<Option<&'a V>> {
+    Ok(handle
+        .data(caller)?
+        .and_then(|data| data.downcast_ref::<V>()))
+}
+
+fn algorithms<T>(
+    caller: &mut Caller<'_, T>,
+    array: Option<GuestArray>,
+) -> Result<Option<Vec<String>>> {
+    let Some(array) = array else {
+        return Ok(Some(Vec::new()));
+    };
+    let mut algorithms = Vec::new();
+    for index in 0..array.len(&*caller)? {
+        let field = array.get(&mut *caller, index)?;
+        let Some(item) = field.anyref().flatten() else {
+            return Ok(None);
+        };
+        let Some(item) = item.as_struct(&*caller)? else {
+            return Ok(None);
+        };
+        if item.ty(&*caller)?.payload_fields().len() == 0 {
+            return Ok(None);
+        }
+        let field = item.payload_field(&mut *caller, 0)?;
+        let Some(name) = field.anyref().flatten() else {
+            return Ok(None);
+        };
+        let Some(name) = name.as_struct(&*caller)? else {
+            return Ok(None);
+        };
+        if name.ty(&*caller)?.payload_fields().len() == 0 {
+            return Ok(None);
+        }
+        let field = name.payload_field(&mut *caller, 0)?;
+        let Some(text) = field.anyref().flatten() else {
+            return Ok(None);
+        };
+        let Some(text) = text.as_array(&*caller)? else {
+            return Ok(None);
+        };
+        let name = string(caller, &text)?;
+        if !supported(ds::TRANSFORM_ALGORITHM, &name) {
+            return Ok(None);
+        }
+        algorithms.push(name);
+    }
+    Ok(Some(algorithms))
+}
+
+fn handle_field<T>(caller: &mut Caller<'_, T>, value: &Val) -> Result<Option<Handle>> {
+    let Some(item) = value.anyref().flatten() else {
+        return Ok(None);
+    };
+    let Some(item) = item.as_struct(&*caller)? else {
+        return Ok(None);
+    };
+    if item.ty(&*caller)?.payload_fields().len() == 0 {
+        return Ok(None);
+    }
+    Ok(item
+        .payload_field(&mut *caller, 0)?
+        .externref()
+        .flatten()
+        .cloned())
+}
+
+fn key_items<T>(caller: &mut Caller<'_, T>, array: &GuestArray) -> Result<Option<Vec<KeyItem>>> {
+    let mut items = Vec::new();
+    for index in 0..array.len(&*caller)? {
+        let item = array.get(&mut *caller, index)?;
+        let Some(handle) = handle_field(caller, &item)? else {
+            return Ok(None);
+        };
+        if let Some(value) = lookup::<PKey<Public>, _>(caller, &handle)? {
+            items.push(KeyItem::Value(value.clone()));
+        } else if let Some(value) = lookup::<String, _>(caller, &handle)? {
+            items.push(KeyItem::Name(value.clone()));
+        } else if let Some(value) = lookup::<Arc<X509Data>, _>(caller, &handle)? {
+            items.push(KeyItem::X509(value.clone()));
+        } else {
+            return Ok(None);
+        }
+    }
+    Ok(Some(items))
+}
+
+fn x509_entry<T>(
+    caller: &mut Caller<'_, T>,
+    item: &Val,
+) -> Result<std::result::Result<X509Entry, i32>> {
+    let Some(value) = item.anyref().flatten() else {
+        return Ok(Err(ds::UNSUPPORTED));
+    };
+    if let Some(array) = value.as_array(&*caller)? {
+        if !matches!(array.ty(&*caller)?.element_type(), StorageType::I8) {
+            return Ok(Err(ds::UNSUPPORTED));
+        }
+        return bytes(caller, &array).map(|bytes| Ok(X509Entry::SubjectKeyId(bytes)));
+    }
+    if let Some(handle) = handle_field(caller, item)? {
+        if let Some(cert) = lookup::<X509, _>(caller, &handle)? {
+            return Ok(Ok(X509Entry::Certificate(cert.clone())));
+        }
+        if let Some(crl) = lookup::<Arc<X509Crl>, _>(caller, &handle)? {
+            return Ok(Ok(X509Entry::Crl(crl.clone())));
+        }
+        if let Some(issuer) = lookup::<Arc<IssuerSerial>, _>(caller, &handle)? {
+            return Ok(Ok(X509Entry::Issuer(issuer.clone())));
+        }
+    }
+    let Some(object) = value.as_struct(&*caller)? else {
+        return Ok(Err(ds::UNSUPPORTED));
+    };
+    if object.ty(&*caller)?.payload_fields().len() == 1 {
+        let field = object.payload_field(&mut *caller, 0)?;
+        if let Some(text) = field.anyref().flatten()
+            && let Some(chars) = text.as_array(&*caller)?
+            && matches!(chars.ty(&*caller)?.element_type(), StorageType::I16)
+        {
+            let subject = string(caller, &chars)?;
+            return Ok(if validate_dn(&subject) {
+                Ok(X509Entry::Subject(subject))
+            } else {
+                Err(ds::INVALID)
+            });
+        }
+    }
+    Ok(Err(ds::UNSUPPORTED))
+}
+
+fn native_items<T, V: Clone + 'static>(
+    caller: &mut Caller<'_, T>,
+    array: &GuestArray,
+) -> Result<Option<Vec<V>>> {
+    let mut items = Vec::new();
+    for index in 0..array.len(&*caller)? {
+        let item = array.get(&mut *caller, index)?;
+        let Some(handle) = handle_field(caller, &item)? else {
+            return Ok(None);
+        };
+        let Some(value) = lookup::<V, _>(caller, &handle)? else {
+            return Ok(None);
+        };
+        items.push(value.clone());
+    }
+    Ok(Some(items))
+}
+
+pub(in crate::runtime_cli::archive::structured::dom) fn link<T: 'static>(
+    linker: &mut Linker<T>,
+) -> Result<()> {
+    linker.func_wrap(
+        abi::MODULE,
+        Import::XmlDsigKeyValue.name(),
+        |mut caller: Caller<'_, T>, encoded: GuestArray| {
+            let key = PKey::public_key_from_der(&bytes(&mut caller, &encoded)?)
+                .ok()
+                .filter(keys::supported_key);
+            key.map(|key| ExternRef::new(&mut caller, key)).transpose()
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::XmlDsigKeyInfo.name(),
+        |mut caller: Caller<'_, T>, list: GuestArray, id: Option<GuestArray>| {
+            let Some(items) = key_items(&mut caller, &list)? else {
+                return Ok((ds::INVALID, None));
+            };
+            if items.is_empty() {
+                return Ok((ds::INVALID, None));
+            }
+            let info = KeyInfo {
+                id: string_argument(&mut caller, id)?,
+                items,
+            };
+            Ok((ds::OK, Some(ExternRef::new(&mut caller, Arc::new(info))?)))
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::XmlDsigPublicKey.name(),
+        |mut caller: Caller<'_, T>, token: Handle| {
+            let key = data::<PKey<Public>, _>(&caller, &token)?.clone();
+            ExternRef::new(&mut caller, key)
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::XmlDsigKeyName.name(),
+        |mut caller: Caller<'_, T>, name: GuestArray| {
+            let name = string(&mut caller, &name)?;
+            ExternRef::new(&mut caller, name)
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::XmlDsigX509Data.name(),
+        |mut caller: Caller<'_, T>, list: GuestArray| {
+            let mut entries = Vec::new();
+            for index in 0..list.len(&caller)? {
+                let item = list.get(&mut caller, index)?;
+                match x509_entry(&mut caller, &item)? {
+                    Ok(value) => entries.push(value),
+                    Err(error) => return Ok((error, None)),
+                }
+            }
+            if entries.is_empty() {
+                return Ok((ds::INVALID, None));
+            }
+            Ok((
+                ds::OK,
+                Some(ExternRef::new(&mut caller, Arc::new(X509Data(entries)))?),
+            ))
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::XmlDsigIssuerSerial.name(),
+        |mut caller: Caller<'_, T>, issuer: GuestArray, serial: Handle| {
+            let issuer = string(&mut caller, &issuer)?;
+            if !validate_dn(&issuer) {
+                return Ok(None);
+            }
+            let serial = openssl::bn::BigNumRef::to_owned(big_integer::value(&caller, &serial)?)?;
+            let value = Arc::new(IssuerSerial { issuer, serial });
+            Ok(Some(ExternRef::new(&mut caller, value)?))
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::XmlDsigReadKeyInfo.name(),
+        |mut caller: Caller<'_, T>, node: Handle| {
+            let node = xml(&caller, &node)?.clone();
+            let info = node.with_tree(|at, tree| {
+                if is_dsig(tree, at.id, "KeyInfo") {
+                    KeyInfo::read(tree, at.id)
+                } else {
+                    None
+                }
+            });
+            info.map(|info| ExternRef::new(&mut caller, Arc::new(info)))
+                .transpose()
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::XmlDsigKeyItem.name(),
+        |mut caller: Caller<'_, T>,
+         list: Handle,
+         index: i32,
+         text: GuestArray,
+         bytes: GuestArray| {
+            let index = index as usize;
+            if let Some(info) = lookup::<Arc<KeyInfo>, _>(&caller, &list)?.cloned() {
+                let item = info.items.get(index).context("XML key information index")?;
+                let (kind, handle) = match item {
+                    KeyItem::Value(value) => (
+                        ds::KEY_VALUE_ITEM,
+                        ExternRef::new(&mut caller, value.clone())?,
+                    ),
+                    KeyItem::Name(value) => {
+                        (ds::NAME_ITEM, ExternRef::new(&mut caller, value.clone())?)
+                    }
+                    KeyItem::X509(value) => (
+                        ds::X509_DATA_ITEM,
+                        ExternRef::new(&mut caller, value.clone())?,
+                    ),
+                };
+                return Ok((kind, Some(handle), None, None));
+            }
+            let data = data::<Arc<X509Data>, _>(&caller, &list)?.clone();
+            let entry = data.0.get(index).context("X.509 data index")?;
+            match entry {
+                X509Entry::Certificate(value) => Ok((
+                    ds::CERTIFICATE_ITEM,
+                    Some(ExternRef::new(&mut caller, value.clone())?),
+                    None,
+                    None,
+                )),
+                X509Entry::Crl(value) => Ok((
+                    ds::CRL_ITEM,
+                    Some(ExternRef::new(&mut caller, value.clone())?),
+                    None,
+                    None,
+                )),
+                X509Entry::Issuer(value) => Ok((
+                    ds::ISSUER_SERIAL_ITEM,
+                    Some(ExternRef::new(&mut caller, value.clone())?),
+                    None,
+                    None,
+                )),
+                X509Entry::Subject(value) => {
+                    let value = value.clone();
+                    Ok((
+                        ds::SUBJECT_ITEM,
+                        None,
+                        Some(char_array(&mut caller, &text, value.encode_utf16())?),
+                        None,
+                    ))
+                }
+                X509Entry::SubjectKeyId(value) => {
+                    let value = value.clone();
+                    Ok((
+                        ds::SKI_ITEM,
+                        None,
+                        None,
+                        Some(bytes_array(&mut caller, &bytes, &value)?),
+                    ))
+                }
+            }
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::XmlDsigAlgorithm.name(),
+        |mut caller: Caller<'_, T>, kind: i32, name: GuestArray| {
+            let name = string(&mut caller, &name)?;
+            Ok(if supported(kind, &name) {
+                ds::OK
+            } else {
+                ds::UNSUPPORTED
+            })
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::XmlDsigReference.name(),
+        |mut caller: Caller<'_, T>,
+         uri: Option<GuestArray>,
+         algorithm: GuestArray,
+         transforms: Option<GuestArray>,
+         reference_type: Option<GuestArray>,
+         id: Option<GuestArray>,
+         expected: Option<GuestArray>| {
+            let Some(transforms) = algorithms(&mut caller, transforms)? else {
+                return Ok((ds::INVALID, None));
+            };
+            let expected = expected
+                .map(|value| bytes(&mut caller, &value))
+                .transpose()?;
+            let reference = Reference {
+                uri: string_argument(&mut caller, uri)?,
+                digest: string(&mut caller, &algorithm)?,
+                transforms,
+                reference_type: string_argument(&mut caller, reference_type)?,
+                id: string_argument(&mut caller, id)?,
+                supplied_digest: expected.clone(),
+                values: Mutex::new(Digests {
+                    expected,
+                    calculated: None,
+                }),
+            };
+            Ok((
+                ds::OK,
+                Some(ExternRef::new(&mut caller, Arc::new(reference))?),
+            ))
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::XmlDsigInfo.name(),
+        |mut caller: Caller<'_, T>,
+         canonical: GuestArray,
+         method: GuestArray,
+         list: GuestArray,
+         id: Option<GuestArray>| {
+            let Some(references) = native_items::<_, Arc<Reference>>(&mut caller, &list)? else {
+                return Ok((ds::INVALID, None));
+            };
+            if references.is_empty() {
+                return Ok((ds::INVALID, None));
+            }
+            let info = Info {
+                canonical: string(&mut caller, &canonical)?,
+                method: string(&mut caller, &method)?,
+                references,
+                id: string_argument(&mut caller, id)?,
+            };
+            Ok((ds::OK, Some(ExternRef::new(&mut caller, Arc::new(info))?)))
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::XmlDsigNew.name(),
+        |mut caller: Caller<'_, T>,
+         info: Handle,
+         id: Option<GuestArray>,
+         value_id: Option<GuestArray>,
+         key_info: Option<Handle>| {
+            let info = data::<Arc<Info>, _>(&caller, &info)?.clone();
+            let signature = Signature {
+                info,
+                key_info: key_info
+                    .as_ref()
+                    .map(|key| data::<Arc<KeyInfo>, _>(&caller, key).cloned())
+                    .transpose()?,
+                id: string_argument(&mut caller, id)?,
+                value_id: string_argument(&mut caller, value_id)?,
+                location: Mutex::new(None),
+            };
+            ExternRef::new(&mut caller, Arc::new(signature))
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::XmlDsigRead.name(),
+        |mut caller: Caller<'_, T>, node: Handle| {
+            let node = xml(&caller, &node)?.clone();
+            let Some(parsed) = node.with_tree(|at, tree| read_signature(tree, at.id)) else {
+                return Ok((ds::INVALID, None));
+            };
+            let signature = Arc::new(Signature {
+                info: parsed.info,
+                key_info: parsed.key_info,
+                id: parsed.id,
+                value_id: parsed.value_id,
+                location: Mutex::new(Some((node, parsed.value))),
+            });
+            Ok((ds::OK, Some(ExternRef::new(&mut caller, signature)?)))
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::XmlDsigRun.name(),
+        |mut caller: Caller<'_, T>,
+         operation: i32,
+         item: Handle,
+         node: Handle,
+         before: Option<Handle>,
+         prefix: Option<GuestArray>,
+         key: Option<GuestArray>,
+         registered: Option<Handle>| {
+            let node = xml(&caller, &node)?.clone();
+            let ids = match registered {
+                Some(registered) => data::<IdRegistry, _>(&caller, &registered)?
+                    .lock()
+                    .expect("XML IDs")
+                    .clone(),
+                None => Vec::new(),
+            };
+            let key = key
+                .map(|key| bytes(&mut caller, &key))
+                .transpose()?
+                .map(zeroize::Zeroizing::new);
+            let valid = if operation == ds::VERIFY_REFERENCE {
+                let reference = data::<Arc<Reference>, _>(&caller, &item)?;
+                node.with_tree(|at, tree| {
+                    let computed = reference_digest(reference, tree, at, at.id, &ids)?;
+                    let mut values = reference.values.lock().ok()?;
+                    let valid = compare(values.expected.as_deref()?, &computed);
+                    values.calculated = Some(computed);
+                    Some(valid)
+                })
+            } else {
+                let Some(key) = key else {
+                    return Ok((ds::FAILED, 0));
+                };
+                let item = data::<Arc<Signature>, _>(&caller, &item)?.clone();
+                if operation == ds::SIGN {
+                    let prefix = string_argument(&mut caller, prefix)?.unwrap_or_default();
+                    let next = before.as_ref().map(|next| xml(&caller, next)).transpose()?;
+                    item.sign(&node, next, &prefix, &key, &ids).map(|()| true)
+                } else {
+                    item.verify(&node, &key, &ids, operation == ds::VERIFY)
+                }
+            };
+            Ok(match valid {
+                Some(valid) => (ds::OK, i32::from(valid)),
+                None => (ds::FAILED, 0),
+            })
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::XmlDsigText.name(),
+        |mut caller: Caller<'_, T>, item: Handle, field: i32, index: i32, template: GuestArray| {
+            let text = if let Some(info) = lookup::<Arc<Info>, _>(&caller, &item)? {
+                match field {
+                    ds::ID => info.id.as_deref(),
+                    ds::CANONICAL_URI => Some(info.canonical.as_str()),
+                    ds::SIGNATURE_URI => Some(info.method.as_str()),
+                    _ => None,
+                }
+            } else if let Some(reference) = lookup::<Arc<Reference>, _>(&caller, &item)? {
+                match field {
+                    ds::ID => reference.id.as_deref(),
+                    ds::URI => reference.uri.as_deref(),
+                    ds::TYPE => reference.reference_type.as_deref(),
+                    ds::DIGEST_URI => Some(reference.digest.as_str()),
+                    ds::CANONICAL_URI => {
+                        reference.transforms.get(index as usize).map(String::as_str)
+                    }
+                    _ => None,
+                }
+            } else if let Some(name) = lookup::<String, _>(&caller, &item)? {
+                Some(name.as_str())
+            } else if let Some(issuer) = lookup::<Arc<IssuerSerial>, _>(&caller, &item)? {
+                Some(issuer.issuer.as_str())
+            } else if let Some(key_info) = lookup::<Arc<KeyInfo>, _>(&caller, &item)? {
+                key_info.id.as_deref()
+            } else {
+                let signature = data::<Arc<Signature>, _>(&caller, &item)?;
+                match field {
+                    ds::ID => signature.id.as_deref(),
+                    ds::SIGNATURE_VALUE_ID => signature.value_id.as_deref(),
+                    ds::SIGNATURE_URI => Some(signature.info.method.as_str()),
+                    _ => None,
+                }
+            }
+            .map(str::to_owned);
+            text.map(|text| char_array(&mut caller, &template, text.encode_utf16()))
+                .transpose()
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::XmlDsigValue.name(),
+        |mut caller: Caller<'_, T>, item: Handle, field: i32, template: GuestArray| {
+            let bytes = if field == ds::SIGNATURE_VALUE {
+                let signature = data::<Arc<Signature>, _>(&caller, &item)?;
+                signature
+                    .location
+                    .lock()
+                    .expect("XML signature")
+                    .as_ref()
+                    .map(|(_, value)| value.clone())
+            } else {
+                let reference = data::<Arc<Reference>, _>(&caller, &item)?;
+                let digest = reference.values.lock().expect("XML digest");
+                if field == ds::EXPECTED_DIGEST {
+                    digest.expected.clone()
+                } else {
+                    digest.calculated.clone()
+                }
+            };
+            bytes
+                .map(|bytes| bytes_array(&mut caller, &template, &bytes))
+                .transpose()
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::XmlDsigPart.name(),
+        |mut caller: Caller<'_, T>, item: Handle, field: i32, index: i32| {
+            let handle = match field {
+                ds::SIGNED_INFO => {
+                    let info = data::<Arc<Signature>, _>(&caller, &item)?.info.clone();
+                    Some(ExternRef::new(&mut caller, info)?)
+                }
+                ds::KEY_INFO => {
+                    let key = data::<Arc<Signature>, _>(&caller, &item)?.key_info.clone();
+                    key.map(|info| ExternRef::new(&mut caller, info))
+                        .transpose()?
+                }
+                ds::ISSUER_SERIAL_NUMBER => {
+                    let issuer = data::<Arc<IssuerSerial>, _>(&caller, &item)?;
+                    let serial = issuer.serial.to_owned()?;
+                    Some(ExternRef::new(&mut caller, serial)?)
+                }
+                _ => {
+                    let info = data::<Arc<Info>, _>(&caller, &item)?;
+                    let reference = info.references.get(index as usize).cloned();
+                    reference
+                        .map(|reference| ExternRef::new(&mut caller, reference))
+                        .transpose()?
+                }
+            };
+            Ok(handle)
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::XmlDsigCount.name(),
+        |caller: Caller<'_, T>, item: Handle, field: i32| {
+            let length = if field == ds::REFERENCES {
+                data::<Arc<Info>, _>(&caller, &item)?.references.len()
+            } else if field == ds::KEY_VALUES {
+                data::<Arc<KeyInfo>, _>(&caller, &item)?.items.len()
+            } else if field == ds::X509_ENTRIES {
+                data::<Arc<X509Data>, _>(&caller, &item)?.0.len()
+            } else {
+                data::<Arc<Reference>, _>(&caller, &item)?.transforms.len()
+            };
+            Ok(length as i32)
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::XmlDsigId.name(),
+        |mut caller: Caller<'_, T>,
+         registry: Option<Handle>,
+         element: Handle,
+         namespace: Option<GuestArray>,
+         name: GuestArray| {
+            let namespace = string_argument(&mut caller, namespace)?;
+            let name = string(&mut caller, &name)?;
+            let element = xml(&caller, &element)?.clone();
+            let value = element.with_tree(|at, tree| {
+                let attribute = tree.find_attribute(
+                    at.id,
+                    &name,
+                    namespace.as_deref().filter(|value| !value.is_empty()),
+                    true,
+                )?;
+                String::from_utf16(&tree.attribute_value(attribute)).ok()
+            });
+            let Some(value) = value.filter(|value| !value.is_empty()) else {
+                return Ok((ds::INVALID, registry));
+            };
+            let ids = match &registry {
+                Some(registry) => data::<IdRegistry, _>(&caller, registry)?.clone(),
+                None => Arc::new(Mutex::new(Vec::new())),
+            };
+            ids.lock().expect("XML IDs").push((value, element));
+            let result = match registry {
+                Some(registry) => registry,
+                None => ExternRef::new(&mut caller, ids)?,
+            };
+            Ok((ds::OK, Some(result)))
+        },
+    )?;
+    Ok(())
+}

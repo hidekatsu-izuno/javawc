@@ -1,0 +1,729 @@
+//! Runtime entry point for the Rust Java source-to-classfile compiler.
+
+mod file_manager;
+mod modules;
+
+use std::io::Cursor;
+
+use javawc::{
+    java::{
+        JavaVersion,
+        binary_archive::BinaryArchive,
+        compiler::{
+            classpath::{ClassPath, Location},
+            emit::{self, ClassOutput, CompileError, SourceFile},
+        },
+    },
+    wasm::archive_runtime::{Import, MODULE},
+};
+use wasmtime::{Caller, ExternRef, Linker, Result, Rooted, error::Context};
+use wasmtime_wasi::p2::bindings::filesystem::types::{DescriptorType, ErrorCode};
+
+use super::{
+    Runtime,
+    filesystem::{
+        compiler_file_type, read_bytes, read_class_directory, validate_compiler_destination,
+        write_compiler_output,
+    },
+    http::{GuestArray, char_array, units},
+    object::Payload,
+};
+use crate::runtime_cli::http_io::bytes_array;
+
+pub(super) fn link<T: 'static>(
+    linker: &mut Linker<T>,
+    runtime: fn(&mut T) -> &mut Runtime,
+) -> Result<()> {
+    file_manager::link(linker, runtime)?;
+    modules::link(linker, runtime)?;
+    linker.func_wrap(
+        MODULE,
+        Import::JavaCompilerOption.name(),
+        |mut caller: Caller<'_, T>, option: GuestArray, release: i32| {
+            let option = String::from_utf16_lossy(&units(&mut caller, &option)?);
+            let count = if matches!(option.as_str(), "-proc:none" | "-parameters") {
+                0
+            } else if release >= 9
+                && ["--release", "--add-modules"].iter().any(|name| {
+                    option == *name
+                        || option
+                            .strip_prefix(name)
+                            .is_some_and(|suffix| suffix.starts_with('='))
+                })
+            {
+                1
+            } else {
+                -1
+            };
+            Ok(count)
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
+        Import::RunJavaCompiler.name(),
+        move |mut caller: Caller<'_, T>, args: GuestArray, release: i32, chars: GuestArray| {
+            let release = java_version(release)?;
+            let arguments = args
+                .elems(&mut caller)?
+                .map(|entry| {
+                    entry
+                        .unwrap_anyref()
+                        .cloned()
+                        .context("missing compiler argument")
+                })
+                .collect::<Result<Vec<_>>>()?;
+            let arguments = arguments
+                .into_iter()
+                .map(|entry| {
+                    let text = entry.unwrap_array(&caller)?;
+                    Ok(String::from_utf16(&units(&mut caller, &text)?))
+                })
+                .collect::<Result<std::result::Result<Vec<_>, _>>>()?;
+            let result = match arguments {
+                Ok(arguments) => run(runtime(caller.data_mut()), release, &arguments),
+                Err(_) => Err(Failure::usage("invalid Unicode in compiler arguments")),
+            };
+            match result {
+                Ok(()) => Ok((0, None)),
+                Err(error) => {
+                    let message = format!("error: {}", error.message);
+                    let output = char_array(&mut caller, &chars, message.encode_utf16())?;
+                    Ok((error.status, Some(output)))
+                }
+            }
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
+        Import::JavaCompilationTaskTarget.name(),
+        |mut caller: Caller<'_, T>, arguments: GuestArray, version: i32| {
+            let arguments: Vec<_> = guest_strings(&mut caller, &arguments)?
+                .iter()
+                .map(|text| String::from_utf16_lossy(text))
+                .collect();
+            let options = Arguments::parse(java_version(version)?, &arguments, false)
+                .map_err(|error| wasmtime::Error::msg(error.message))?;
+            Ok(i32::from(options.target.release()))
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
+        Import::ValidateJavaCompilationTask.name(),
+        |mut caller: Caller<'_, T>, arguments: GuestArray, version: i32, chars: GuestArray| {
+            let arguments = guest_strings(&mut caller, &arguments)?;
+            let arguments: Vec<_> = arguments
+                .iter()
+                .map(|text| String::from_utf16_lossy(text))
+                .collect();
+            let result = Arguments::parse(java_version(version)?, &arguments, false);
+            result
+                .err()
+                .map(|error| char_array(&mut caller, &chars, error.message.encode_utf16()))
+                .transpose()
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
+        Import::CompileJavaTask.name(),
+        move |mut caller: Caller<'_, T>,
+              arguments: GuestArray,
+              sources: GuestArray,
+              version,
+              custom_output,
+              chars: GuestArray| {
+            compile_guest_task(
+                &mut caller,
+                runtime,
+                TaskRequest {
+                    arguments,
+                    sources,
+                    version,
+                    custom_output,
+                    chars,
+                    locations: None,
+                    module_paths: None,
+                },
+            )
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
+        Import::CompileJavaTaskWithLocations.name(),
+        move |mut caller: Caller<'_, T>,
+              arguments: GuestArray,
+              sources: GuestArray,
+              version,
+              custom_output,
+              chars: GuestArray,
+              location_paths,
+              output_path| {
+            compile_guest_task(
+                &mut caller,
+                runtime,
+                TaskRequest {
+                    arguments,
+                    sources,
+                    version,
+                    custom_output,
+                    chars,
+                    locations: Some((location_paths, output_path)),
+                    module_paths: None,
+                },
+            )
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
+        Import::CompileJavaTaskWithModulePath.name(),
+        move |mut caller: Caller<'_, T>,
+              arguments: GuestArray,
+              sources: GuestArray,
+              version,
+              custom_output,
+              chars: GuestArray,
+              location_paths,
+              output_path,
+              module_paths| {
+            compile_guest_task(
+                &mut caller,
+                runtime,
+                TaskRequest {
+                    arguments,
+                    sources,
+                    version,
+                    custom_output,
+                    chars,
+                    locations: Some((location_paths, output_path)),
+                    module_paths,
+                },
+            )
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
+        Import::JavaCompilationOutput.name(),
+        |mut caller: Caller<'_, T>,
+         outputs: Rooted<ExternRef>,
+         index: i32,
+         chars: GuestArray,
+         bytes: GuestArray| {
+            let outputs = outputs
+                .data(&caller)?
+                .and_then(|data| data.downcast_ref::<Vec<ClassOutput>>())
+                .context("invalid Java compiler output batch")?;
+            let Some(output) = outputs.get(index as usize) else {
+                return Ok((-1, None, None));
+            };
+            let source = output.source_index as i32;
+            let binary_name = output.internal_name.replace('/', ".");
+            let contents = output.bytes.clone();
+            let bytes = bytes_array(&mut caller, &bytes, &contents)?;
+            let name = char_array(&mut caller, &chars, binary_name.encode_utf16())?;
+            Ok((source, Some(name), Some(bytes)))
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
+        Import::ReadJavaCompilerFile.name(),
+        move |mut caller: Caller<'_, T>, path: GuestArray, release: i32, bytes: GuestArray| {
+            let path = units(&mut caller, &path)?;
+            match read_bytes(runtime(caller.data_mut()), &path, release) {
+                Ok(contents) => Ok((0, Some(bytes_array(&mut caller, &bytes, &contents)?))),
+                Err(ErrorCode::NoEntry | ErrorCode::NotDirectory) => Ok((1, None)),
+                Err(_) => Ok((2, None)),
+            }
+        },
+    )?;
+    Ok(())
+}
+
+struct TaskRequest {
+    arguments: GuestArray,
+    sources: GuestArray,
+    version: i32,
+    custom_output: i32,
+    chars: GuestArray,
+    locations: Option<(Option<GuestArray>, Option<GuestArray>)>,
+    module_paths: Option<GuestArray>,
+}
+
+type TaskReply = (
+    i32,
+    i64,
+    i64,
+    i64,
+    i64,
+    Option<GuestArray>,
+    Option<Rooted<ExternRef>>,
+);
+
+fn compile_guest_task<T>(
+    caller: &mut Caller<'_, T>,
+    runtime: fn(&mut T) -> &mut Runtime,
+    request: TaskRequest,
+) -> Result<TaskReply> {
+    let TaskRequest {
+        arguments,
+        sources,
+        version,
+        custom_output,
+        chars,
+        locations,
+        module_paths,
+    } = request;
+    let width = if locations.is_some() { 3 } else { 2 };
+    let (location_paths, output_path) = locations.unwrap_or_default();
+    let arguments = guest_strings(&mut *caller, &arguments)?;
+    let arguments: Vec<_> = arguments
+        .iter()
+        .map(|text| String::from_utf16_lossy(text))
+        .collect();
+    let sources = guest_strings(&mut *caller, &sources)?;
+    wasmtime::ensure!(
+        sources.len().is_multiple_of(width),
+        "invalid Java compilation task source table"
+    );
+    let names: Vec<_> = sources
+        .iter()
+        .step_by(width)
+        .map(|text| String::from_utf16_lossy(text))
+        .collect();
+    let files: Vec<_> = names
+        .iter()
+        .zip(sources.iter().skip(1).step_by(width))
+        .map(|(name, text)| SourceFile {
+            file_name: file_name(name),
+            text,
+        })
+        .collect();
+    let source_paths: Vec<_> = if width == 3 {
+        sources
+            .iter()
+            .skip(2)
+            .step_by(width)
+            .map(|path| String::from_utf16_lossy(path))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let source_paths: Vec<_> = source_paths.iter().map(String::as_str).collect();
+    let location_paths = location_paths
+        .map(|paths| guest_strings(&mut *caller, &paths))
+        .transpose()?
+        .unwrap_or_default();
+    let location_paths: Vec<_> = location_paths
+        .iter()
+        .map(|path| String::from_utf16_lossy(path))
+        .collect();
+    let module_paths: Vec<_> = module_paths
+        .map(|paths| guest_strings(&mut *caller, &paths))
+        .transpose()?
+        .unwrap_or_default()
+        .iter()
+        .map(|path| String::from_utf16_lossy(path))
+        .collect();
+    let output_path = output_path
+        .map(|path| units(&mut *caller, &path))
+        .transpose()?
+        .map(|path| String::from_utf16_lossy(&path));
+    let result = compile_task(
+        runtime(caller.data_mut()),
+        java_version(version)?,
+        &arguments,
+        &files,
+        custom_output != 0,
+        Locations {
+            source_paths: &source_paths,
+            class_path: &location_paths,
+            module_path: &module_paths,
+            output: output_path.as_deref(),
+        },
+    );
+    match result {
+        Ok(outputs) => {
+            let outputs = outputs
+                .map(|outputs| ExternRef::new(&mut *caller, outputs))
+                .transpose()?;
+            Ok((-1, -1, -1, -1, -1, None, outputs))
+        }
+        Err(error) => {
+            let (source, start, end, line, column) = diagnostic_location(&error, &files);
+            let message = char_array(&mut *caller, &chars, format!("{error:#}").encode_utf16())?;
+            Ok((source, start, end, line, column, Some(message), None))
+        }
+    }
+}
+
+fn java_version(release: i32) -> Result<JavaVersion> {
+    release.to_string().parse().map_err(wasmtime::Error::msg)
+}
+
+fn guest_strings<T>(caller: &mut Caller<'_, T>, array: &GuestArray) -> Result<Vec<Vec<u16>>> {
+    let entries: Vec<_> = array.elems(&mut *caller)?.collect();
+    entries
+        .into_iter()
+        .map(|entry| {
+            let string = entry
+                .unwrap_anyref()
+                .context("missing Java compiler text")?
+                .unwrap_struct(&*caller)?;
+            let value = string.payload_field(&mut *caller, 0)?;
+            let text = value
+                .unwrap_anyref()
+                .context("missing Java String value")?
+                .unwrap_array(&*caller)?;
+            units(caller, &text)
+        })
+        .collect()
+}
+
+fn diagnostic_location(
+    error: &anyhow::Error,
+    files: &[SourceFile<'_>],
+) -> (i32, i64, i64, i64, i64) {
+    let Some(error) = error.downcast_ref::<CompileError>() else {
+        return (-1, -1, -1, -1, -1);
+    };
+    let index = error.source_index as i32;
+    let Some(span) = error.span else {
+        return (index, -1, -1, -1, -1);
+    };
+    let source = files[error.source_index].text;
+    let mut line = 1;
+    let mut column = 1;
+    let mut cr = false;
+    for &unit in source.iter().take(span.start) {
+        match unit {
+            13 => {
+                line += 1;
+                column = 1;
+            }
+            10 => {
+                line += i64::from(!cr);
+                column = 1;
+            }
+            9 => column += 8 - (column - 1) % 8,
+            _ => column += 1,
+        }
+        cr = unit == 13;
+    }
+    (index, span.start as i64, span.end as i64, line, column)
+}
+
+struct Failure {
+    status: i32,
+    message: String,
+}
+
+impl Failure {
+    fn usage(message: impl Into<String>) -> Self {
+        Self {
+            status: 2,
+            message: message.into(),
+        }
+    }
+
+    fn compilation(message: impl Into<String>) -> Self {
+        Self {
+            status: 1,
+            message: message.into(),
+        }
+    }
+}
+
+struct Arguments<'a> {
+    target: JavaVersion,
+    options: emit::Options,
+    destination: Option<&'a str>,
+    class_path: Option<&'a str>,
+    module_path: Option<&'a str>,
+    module_roots: Vec<&'a str>,
+    sources: Vec<&'a str>,
+}
+
+impl<'a> Arguments<'a> {
+    fn parse(
+        release: JavaVersion,
+        args: &'a [String],
+        command: bool,
+    ) -> std::result::Result<Self, Failure> {
+        let mut arguments = Self {
+            target: release,
+            options: emit::Options {
+                compiler_release: release,
+                parameter_names: false,
+            },
+            destination: None,
+            class_path: None,
+            module_path: None,
+            module_roots: Vec::new(),
+            sources: Vec::new(),
+        };
+        let mut args = args.iter().map(String::as_str);
+        while let Some(arg) = args.next() {
+            let (option, inline) = if arg.starts_with("--") {
+                arg.split_once('=')
+                    .map_or((arg, None), |(name, value)| (name, Some(value)))
+            } else {
+                (arg, None)
+            };
+            let mut value = || {
+                inline
+                    .or_else(|| args.next())
+                    .ok_or_else(|| Failure::usage(format!("option {option} requires an argument")))
+            };
+            match option {
+                "-d" => arguments.destination = Some(value()?),
+                "-classpath" | "-cp" => arguments.class_path = Some(value()?),
+                "--class-path" if release >= JavaVersion::Java11 => {
+                    arguments.class_path = Some(value()?)
+                }
+                "--module-path" | "-p" if release >= JavaVersion::Java11 => {
+                    arguments.module_path = Some(value()?);
+                }
+                "--add-modules" if release >= JavaVersion::Java11 => {
+                    arguments.module_roots.extend(value()?.split(','));
+                }
+                "--release" if release >= JavaVersion::Java11 => {
+                    let target = value()?;
+                    arguments.target = target
+                        .parse::<JavaVersion>()
+                        .ok()
+                        .filter(|&target| target <= release)
+                        .ok_or_else(|| {
+                            Failure::usage(format!("release version {target} not supported"))
+                        })?;
+                }
+                "-proc:none" => {}
+                "-parameters" => arguments.options.parameter_names = true,
+                _ if command && arg.ends_with(".java") && !arg.starts_with('-') => {
+                    arguments.sources.push(arg)
+                }
+                _ => return Err(Failure::usage(format!("invalid flag: {arg}"))),
+            }
+        }
+        if command && arguments.sources.is_empty() {
+            return Err(Failure::usage("no source files"));
+        }
+        if arguments.target < JavaVersion::Java11
+            && (arguments.module_path.is_some() || !arguments.module_roots.is_empty())
+        {
+            return Err(Failure::usage(
+                "module options require a modular Java release",
+            ));
+        }
+        Ok(arguments)
+    }
+}
+
+fn run(
+    runtime: &Runtime,
+    release: JavaVersion,
+    args: &[String],
+) -> std::result::Result<(), Failure> {
+    let arguments = Arguments::parse(release, args, true)?;
+    let release = i32::from(release.release());
+    check_destination(runtime, release, arguments.destination)?;
+    let read = |path: &str| read_bytes(runtime, &path.encode_utf16().collect::<Vec<_>>(), release);
+    let class_path = load_class_path(runtime, release, &arguments, &[], &[])
+        .map_err(|error| Failure::compilation(format!("{error:#}")))?;
+    let sources = arguments
+        .sources
+        .iter()
+        .map(|&path| {
+            let bytes = read(path).map_err(|error| match error {
+                ErrorCode::NoEntry | ErrorCode::NotDirectory => {
+                    Failure::usage(format!("file not found: {path}"))
+                }
+                _ => Failure::compilation(format!("cannot read {path}: {error:?}")),
+            })?;
+            let text = std::str::from_utf8(&bytes)
+                .map_err(|error| Failure::compilation(format!("{path}: invalid UTF-8: {error}")))?;
+            Ok(text.encode_utf16().collect::<Vec<_>>())
+        })
+        .collect::<std::result::Result<Vec<_>, Failure>>()?;
+    let files: Vec<_> = arguments
+        .sources
+        .iter()
+        .zip(&sources)
+        .map(|(&path, text)| SourceFile {
+            file_name: file_name(path),
+            text,
+        })
+        .collect();
+    let classes =
+        emit::compile_with_options(&files, arguments.target, &class_path, arguments.options)
+            .map_err(|error| Failure::compilation(format!("{error:#}")))?;
+    write_outputs(
+        runtime,
+        release,
+        arguments.destination,
+        &arguments.sources,
+        classes,
+    )
+    .map_err(|error| Failure::compilation(format!("{error:#}")))
+}
+
+struct Locations<'a> {
+    source_paths: &'a [&'a str],
+    class_path: &'a [String],
+    module_path: &'a [String],
+    output: Option<&'a str>,
+}
+
+fn compile_task(
+    runtime: &Runtime,
+    version: JavaVersion,
+    options: &[String],
+    files: &[SourceFile<'_>],
+    custom_output: bool,
+    locations: Locations<'_>,
+) -> anyhow::Result<Option<Vec<ClassOutput>>> {
+    let arguments = Arguments::parse(version, options, false)
+        .map_err(|error| anyhow::anyhow!(error.message))?;
+    let release = i32::from(version.release());
+    anyhow::ensure!(!files.is_empty(), "no source files");
+    let destination = arguments.destination.or(locations.output);
+    if !custom_output {
+        check_destination(runtime, release, destination)
+            .map_err(|error| anyhow::anyhow!(error.message))?;
+    }
+    let class_path = load_class_path(
+        runtime,
+        release,
+        &arguments,
+        locations.class_path,
+        locations.module_path,
+    )?;
+    let classes =
+        emit::compile_with_options(files, arguments.target, &class_path, arguments.options)?;
+    if custom_output {
+        return Ok(Some(classes));
+    }
+    write_outputs(
+        runtime,
+        release,
+        destination,
+        locations.source_paths,
+        classes,
+    )?;
+    Ok(None)
+}
+
+fn check_destination(
+    runtime: &Runtime,
+    release: i32,
+    destination: Option<&str>,
+) -> std::result::Result<(), Failure> {
+    if let Some(destination) = destination {
+        validate_compiler_destination(runtime, destination, release).map_err(|error| {
+            Failure::usage(format!(
+                "cannot use output directory {destination}: {error:?}"
+            ))
+        })?;
+    }
+    Ok(())
+}
+
+fn load_class_path(
+    runtime: &Runtime,
+    release: i32,
+    arguments: &Arguments<'_>,
+    fallback: &[String],
+    module_locations: &[String],
+) -> anyhow::Result<ClassPath> {
+    let mut class_path = ClassPath::with_platform(arguments.target);
+    let paths: Vec<_> = match arguments.class_path {
+        Some(class_path) => class_path
+            .split(':')
+            .filter(|path| !path.is_empty())
+            .collect(),
+        None => fallback.iter().map(String::as_str).collect(),
+    };
+    for path in paths {
+        let bytes = match read_bytes(runtime, &path.encode_utf16().collect::<Vec<_>>(), release) {
+            Ok(bytes) => bytes,
+            Err(ErrorCode::IsDirectory) => {
+                let files = read_class_directory(runtime, path, release)
+                    .map_err(|error| anyhow::anyhow!("cannot read {path}: {error:?}"))?;
+                class_path
+                    .add_class_directory(&files, arguments.target, false)
+                    .map_err(|error| anyhow::anyhow!("cannot read {path}: {error:#}"))?;
+                continue;
+            }
+            Err(error) => anyhow::bail!("cannot read {path}: {error:?}"),
+        };
+        let archive = BinaryArchive::open(Cursor::new(bytes), arguments.target, false)
+            .map_err(|error| anyhow::anyhow!("cannot read {path}: {error:#}"))?;
+        class_path
+            .add_archive(archive, Location::ClassPath, arguments.target, false)
+            .map_err(|error| anyhow::anyhow!("cannot read {path}: {error:#}"))?;
+    }
+    let module_paths: Vec<_> = match arguments.module_path {
+        Some(path) => path
+            .split(':')
+            .filter(|path| !path.is_empty())
+            .map(str::to_owned)
+            .collect(),
+        None => module_locations.to_vec(),
+    };
+    anyhow::ensure!(
+        arguments.target >= JavaVersion::Java11 || module_paths.is_empty(),
+        "a module path requires a modular Java release"
+    );
+    for (name, path) in modules::binary_module_entries(runtime, &module_paths, arguments.target)? {
+        let read = |path: &str| {
+            read_bytes(runtime, &path.encode_utf16().collect::<Vec<_>>(), release)
+                .map_err(|error| anyhow::anyhow!("cannot read {path}: {error:?}"))
+        };
+        let file_type = compiler_file_type(runtime, &path, release)
+            .map_err(|error| anyhow::anyhow!("cannot examine {path}: {error:?}"))?;
+        if file_type == DescriptorType::RegularFile {
+            let archive =
+                BinaryArchive::open_class_path(Cursor::new(read(&path)?), arguments.target)?;
+            class_path.add_module_archive(archive, &name, arguments.target)?;
+        } else {
+            let descriptor = format!("{}/module-info.class", path.trim_end_matches('/'));
+            let files = read_class_directory(runtime, &path, release)
+                .map_err(|error| anyhow::anyhow!("cannot read {path}: {error:?}"))?;
+            class_path.add_module_directory(&read(&descriptor)?, &files, arguments.target)?;
+        }
+    }
+    if !module_paths.is_empty() || !arguments.module_roots.is_empty() {
+        class_path.set_module_roots(&arguments.module_roots, arguments.target)?;
+    }
+    Ok(class_path)
+}
+
+fn write_outputs(
+    runtime: &Runtime,
+    release: i32,
+    destination: Option<&str>,
+    source_paths: &[&str],
+    classes: Vec<ClassOutput>,
+) -> anyhow::Result<()> {
+    for class in classes {
+        let path = if let Some(destination) = destination {
+            let destination = if destination.is_empty() {
+                "."
+            } else {
+                destination
+            };
+            format!("{destination}/{}.class", class.internal_name)
+        } else {
+            let source = source_paths
+                .get(class.source_index)
+                .copied()
+                .unwrap_or_default();
+            let parent = &source[..source.len() - file_name(source).len()];
+            format!("{parent}{}.class", file_name(&class.internal_name))
+        };
+        write_compiler_output(runtime, &path, release, class.bytes)
+            .map_err(|error| anyhow::anyhow!("cannot write {path}: {error:?}"))?;
+    }
+    Ok(())
+}
+
+fn file_name(path: &str) -> &str {
+    path.rsplit('/').next().expect("path has a last component")
+}

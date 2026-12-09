@@ -1,0 +1,16 @@
+package wasi:clocks@0.2.0;
+
+interface monotonic-clock {
+    use wasi:io/poll@0.2.0.{pollable};
+    now: func() -> u64;
+    subscribe-instant: func(when: u64) -> pollable;
+    subscribe-duration: func(when: u64) -> pollable;
+}
+
+interface wall-clock {
+    record datetime {
+        seconds: u64,
+        nanoseconds: u32,
+    }
+    now: func() -> datetime;
+}

@@ -1,0 +1,651 @@
+//! Guest file paths and operations on WASI preopened directories.
+
+mod directory;
+mod http_input;
+mod matcher;
+mod output;
+mod path;
+
+use std::time::Duration;
+
+use javawc::wasm::archive_runtime::{
+    self as abi, Import,
+    filesystem::{ROOT, SEPARATOR, attribute, mutation, text},
+};
+use wasmtime::{
+    ArrayRef, ArrayRefPre, Caller, Linker, Result, Rooted, StructRef, Val,
+    component::{Resource, ResourceTable},
+};
+use wasmtime_wasi::{
+    filesystem::{Descriptor, Dir, WasiFilesystemCtx, WasiFilesystemCtxView},
+    p2::bindings::filesystem::types::{
+        self, DescriptorFlags, DescriptorType, ErrorCode, HostDescriptor, HostDirectoryEntryStream,
+        NewTimestamp, OpenFlags, PathFlags,
+    },
+    runtime::in_tokio,
+};
+
+use super::{
+    Runtime,
+    http::{GuestArray, char_array, units},
+    object::PayloadAllocator,
+};
+use crate::runtime_cli::unix_filesystem::{open::resolve_mount, query_at};
+
+pub(super) fn link<T: 'static>(
+    linker: &mut Linker<T>,
+    runtime: fn(&mut T) -> &mut Runtime,
+) -> Result<()> {
+    path::link(linker, runtime)?;
+    matcher::link(linker)?;
+    output::link(linker, runtime)?;
+    directory::link(linker, runtime)?;
+    http_input::link(linker, runtime)?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::FilePathText.name(),
+        move |mut caller: Caller<'_, T>, path: GuestArray, parent: Option<GuestArray>, op: i32| {
+            let child = units(&mut caller, &path)?;
+            let value = match op {
+                text::NORMALIZE => Some(normalize(&child)),
+                text::RESOLVE_CHILD => {
+                    let child = normalize(&child);
+                    Some(if let Some(parent) = parent {
+                        let parent = normalize(&units(&mut caller, &parent)?);
+                        join(
+                            if parent.is_empty() {
+                                &[SEPARATOR]
+                            } else {
+                                &parent
+                            },
+                            &child,
+                        )
+                    } else {
+                        child
+                    })
+                }
+                text::NAME => Some(
+                    child
+                        .rsplit(|&unit| unit == SEPARATOR)
+                        .next()
+                        .unwrap()
+                        .to_vec(),
+                ),
+                text::PARENT => parent_units(&child).map(<[u16]>::to_vec),
+                text::ABSOLUTE => Some(absolute(&child, cwd(runtime(caller.data_mut())))),
+                _ => wasmtime::bail!("unknown file path operation {op}"),
+            };
+            value
+                .map(|value| char_array(&mut caller, &path, value))
+                .transpose()
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::CompareFilePaths.name(),
+        |mut caller: Caller<'_, T>, left: GuestArray, right: GuestArray| -> Result<i32> {
+            let left = units(&mut caller, &left)?;
+            let right = units(&mut caller, &right)?;
+            Ok(left
+                .iter()
+                .zip(&right)
+                .find_map(|(&left, &right)| {
+                    (left != right).then(|| i32::from(left) - i32::from(right))
+                })
+                .unwrap_or_else(|| left.len() as i32 - right.len() as i32))
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::FileAttribute.name(),
+        move |mut caller: Caller<'_, T>, path: GuestArray, op: i32, release: i32| -> Result<i64> {
+            let path = units(&mut caller, &path)?;
+            if op == attribute::IS_ABSOLUTE {
+                return Ok(i64::from(path.starts_with(&[SEPARATOR])));
+            }
+            if op == attribute::IS_HIDDEN {
+                let name = path.rsplit(|&unit| unit == SEPARATOR).next().unwrap();
+                return Ok(i64::from(
+                    !path.contains(&0) && name.starts_with(&[b'.' as u16]),
+                ));
+            }
+            let Some(location) = Location::resolve(runtime(caller.data_mut()), &path, release)
+            else {
+                return Ok(0);
+            };
+            Ok(location.attribute(op))
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::NioFileTest.name(),
+        move |mut caller: Caller<'_, T>, path: GuestArray, op: i32, follow: i32| -> Result<i32> {
+            let path = units(&mut caller, &path)?;
+            let runtime = runtime(caller.data_mut());
+            let Ok(path) = String::from_utf16(&absolute(&path, cwd(runtime))) else {
+                return Ok(0);
+            };
+            let Some(location) = Location::absolute(runtime, &path) else {
+                return Ok(0);
+            };
+            let stat = location.stat(follow != 0);
+            let result = match op {
+                attribute::EXISTS => stat.is_ok(),
+                attribute::NOT_EXISTS => {
+                    stat.is_err_and(|error| error.downcast_ref() == Some(&ErrorCode::NoEntry))
+                }
+                attribute::IS_FILE => {
+                    stat.is_ok_and(|stat| stat.type_ == DescriptorType::RegularFile)
+                }
+                attribute::IS_DIRECTORY => {
+                    stat.is_ok_and(|stat| stat.type_ == DescriptorType::Directory)
+                }
+                attribute::IS_SYMBOLIC_LINK => {
+                    stat.is_ok_and(|stat| stat.type_ == DescriptorType::SymbolicLink)
+                }
+                _ => false,
+            };
+            Ok(i32::from(result))
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::FileMutation.name(),
+        move |mut caller: Caller<'_, T>,
+              path: GuestArray,
+              dest: Option<GuestArray>,
+              argument: i64,
+              op: i32,
+              release: i32|
+              -> Result<i32> {
+            let path = units(&mut caller, &path)?;
+            let dest = dest.map(|dest| units(&mut caller, &dest)).transpose()?;
+            let state = runtime(caller.data_mut());
+            let Some(location) = Location::resolve(state, &path, release) else {
+                return Ok(if op == mutation::CREATE { -1 } else { 0 });
+            };
+            let target = dest.and_then(|dest| Location::resolve(state, &dest, release));
+            Ok(location.mutate(target, argument, op))
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::FileList.name(),
+        move |mut caller: Caller<'_, T>,
+              path: GuestArray,
+              release: i32,
+              result: GuestArray,
+              string: Rooted<StructRef>| {
+            let pathname = units(&mut caller, &path)?;
+            let Some(location) = Location::resolve(runtime(caller.data_mut()), &pathname, release)
+            else {
+                return Ok(None);
+            };
+            let Some(names) = location.entries() else {
+                return Ok(None);
+            };
+            let string_type = string.ty(&caller)?;
+            let allocator = PayloadAllocator::new(&mut caller, string_type);
+            let mut entries = Vec::with_capacity(names.len());
+            for name in names {
+                let chars = char_array(&mut caller, &path, name.encode_utf16())?;
+                let fields = [Val::AnyRef(Some(chars.to_anyref()))];
+                let string = PayloadAllocator::allocate(&mut caller, &allocator, &fields)?;
+                entries.push(Val::AnyRef(Some(string.to_anyref())));
+            }
+            let array_type = result.ty(&caller)?;
+            let allocator = ArrayRefPre::new(&mut caller, array_type);
+            ArrayRef::new_fixed(&mut caller, &allocator, &entries).map(Some)
+        },
+    )?;
+    Ok(())
+}
+
+fn cwd(runtime: &Runtime) -> &str {
+    runtime
+        .properties
+        .get("user.dir")
+        .map_or(ROOT, String::as_str)
+}
+
+fn normalize(path: &[u16]) -> Vec<u16> {
+    let mut normalized = Vec::with_capacity(path.len());
+    for &unit in path {
+        if unit != SEPARATOR || normalized.last() != Some(&SEPARATOR) {
+            normalized.push(unit);
+        }
+    }
+    if normalized.len() > 1 && normalized.last() == Some(&SEPARATOR) {
+        normalized.pop();
+    }
+    normalized
+}
+
+fn join(parent: &[u16], child: &[u16]) -> Vec<u16> {
+    if child.is_empty() {
+        return parent.to_vec();
+    }
+    let separator = parent.last() != Some(&SEPARATOR) && child.first() != Some(&SEPARATOR);
+    let child = if parent.last() == Some(&SEPARATOR) {
+        child.strip_prefix(&[SEPARATOR]).unwrap_or(child)
+    } else {
+        child
+    };
+    parent
+        .iter()
+        .copied()
+        .chain(separator.then_some(SEPARATOR))
+        .chain(child.iter().copied())
+        .collect()
+}
+
+fn parent_units(path: &[u16]) -> Option<&[u16]> {
+    let index = path.iter().rposition(|&unit| unit == SEPARATOR)?;
+    (path.len() > 1).then_some(&path[..index.max(1)])
+}
+
+fn absolute(path: &[u16], cwd: &str) -> Vec<u16> {
+    if path.starts_with(&[SEPARATOR]) {
+        path.to_vec()
+    } else {
+        let cwd: Vec<_> = cwd.encode_utf16().collect();
+        join(&normalize(&cwd), path)
+    }
+}
+
+#[derive(Clone)]
+struct Location {
+    dir: Dir,
+    path: String,
+}
+
+pub(super) fn download_directory_error(runtime: &Runtime, path: &[u16]) -> Option<&'static str> {
+    let Some(location) = Location::resolve(runtime, path, 25) else {
+        return Some("not a directory: ");
+    };
+    match location.clone().stat(true) {
+        Err(error) if error.downcast_ref() == Some(&ErrorCode::NoEntry) => {
+            Some("non-existent directory: ")
+        }
+        Ok(stat) if stat.type_ == DescriptorType::Directory => {
+            (query_at(&location.dir, &location.path, 2, 0) == 0)
+                .then_some("non-writable directory: ")
+        }
+        _ => Some("not a directory: "),
+    }
+}
+
+pub(super) fn read_bytes(
+    runtime: &Runtime,
+    path: &[u16],
+    release: i32,
+) -> std::result::Result<Vec<u8>, ErrorCode> {
+    let location = Location::resolve(runtime, path, release).ok_or(ErrorCode::Access)?;
+    in_tokio(async {
+        let mut fs = Filesystem::default();
+        let (dir, path) = fs.location(location).map_err(|_| ErrorCode::Io)?;
+        let mut view = fs.view();
+        let file = view
+            .open_at(
+                dir,
+                PathFlags::SYMLINK_FOLLOW,
+                path,
+                OpenFlags::empty(),
+                DescriptorFlags::READ,
+            )
+            .await
+            .map_err(|error| error.downcast_ref().copied().unwrap_or(ErrorCode::Io))?;
+        if matches!(view.table.get(&file), Ok(Descriptor::Dir(_))) {
+            return Err(ErrorCode::IsDirectory);
+        }
+        let mut contents = Vec::new();
+        loop {
+            let (chunk, end) = view
+                .read(copy(&file), 16 * 1024, contents.len() as u64)
+                .await
+                .map_err(|error| error.downcast_ref().copied().unwrap_or(ErrorCode::Io))?;
+            contents.extend_from_slice(&chunk);
+            if end {
+                return Ok(contents);
+            }
+        }
+    })
+}
+
+pub(super) fn validate_compiler_destination(
+    runtime: &Runtime,
+    path: &str,
+    release: i32,
+) -> std::result::Result<(), ErrorCode> {
+    let units: Vec<_> = path.encode_utf16().collect();
+    let location = Location::resolve(runtime, &units, release).ok_or(ErrorCode::Access)?;
+    match location.stat(true) {
+        Ok(stat) if stat.type_ == DescriptorType::Directory => Ok(()),
+        Ok(_) => Err(ErrorCode::NotDirectory),
+        Err(error) if release >= 11 && error.downcast_ref() == Some(&ErrorCode::NoEntry) => Ok(()),
+        Err(error) => Err(error.downcast_ref().copied().unwrap_or(ErrorCode::Io)),
+    }
+}
+
+pub(super) fn read_class_directory(
+    runtime: &Runtime,
+    root: &str,
+    release: i32,
+) -> std::result::Result<Vec<(String, Vec<u8>)>, ErrorCode> {
+    let mut pending = vec![String::new()];
+    let mut classes = Vec::new();
+    while let Some(directory) = pending.pop() {
+        let path: Vec<_> = format!("{root}/{directory}").encode_utf16().collect();
+        let location = Location::resolve(runtime, &path, release).ok_or(ErrorCode::Access)?;
+        for entry in location.typed_entries()? {
+            let relative = if directory.is_empty() {
+                entry.name
+            } else {
+                format!("{directory}/{}", entry.name)
+            };
+            if entry.type_ == DescriptorType::Directory {
+                pending.push(relative);
+            } else if relative.ends_with(".class") && relative != "module-info.class" {
+                let path: Vec<_> = format!("{root}/{relative}").encode_utf16().collect();
+                classes.push((relative, read_bytes(runtime, &path, release)?));
+            }
+        }
+    }
+    Ok(classes)
+}
+
+pub(super) fn compiler_file_type(
+    runtime: &Runtime,
+    path: &str,
+    release: i32,
+) -> std::result::Result<DescriptorType, ErrorCode> {
+    let path: Vec<_> = path.encode_utf16().collect();
+    let location = Location::resolve(runtime, &path, release).ok_or(ErrorCode::Access)?;
+    location
+        .stat(true)
+        .map(|stat| stat.type_)
+        .map_err(|error| error.downcast_ref().copied().unwrap_or(ErrorCode::Io))
+}
+
+pub(super) fn compiler_directory_entries(
+    runtime: &Runtime,
+    path: &str,
+    release: i32,
+) -> std::result::Result<Vec<types::DirectoryEntry>, ErrorCode> {
+    let path: Vec<_> = path.encode_utf16().collect();
+    let location = Location::resolve(runtime, &path, release).ok_or(ErrorCode::Access)?;
+    location.typed_entries()
+}
+
+pub(super) fn write_compiler_output(
+    runtime: &Runtime,
+    path: &str,
+    release: i32,
+    bytes: Vec<u8>,
+) -> std::result::Result<(), ErrorCode> {
+    let path: Vec<_> = path.encode_utf16().collect();
+    let location = Location::resolve(runtime, &path, release).ok_or(ErrorCode::Access)?;
+    if let Some(parent) = parent_units(&path).filter(|parent| !parent.is_empty()) {
+        let directory = || Location::resolve(runtime, parent, release).ok_or(ErrorCode::Access);
+        if directory()?.attribute(attribute::IS_DIRECTORY) == 0
+            && directory()?.mutate(None, 0, mutation::MKDIRS) == 0
+            && directory()?.attribute(attribute::IS_DIRECTORY) == 0
+        {
+            return Err(ErrorCode::Access);
+        }
+    }
+    output::write_bytes(location, bytes)
+}
+
+pub(in crate::runtime_cli) fn copy_output(
+    runtime: &Runtime,
+    path: &str,
+    source: impl std::io::Read,
+) -> std::result::Result<(), ErrorCode> {
+    let path = path.encode_utf16().collect::<Vec<_>>();
+    let location = Location::resolve(runtime, &path, 25).ok_or(ErrorCode::Access)?;
+    output::write_from(location, source)
+}
+
+impl Location {
+    fn resolve(runtime: &Runtime, path: &[u16], release: i32) -> Option<Self> {
+        if (path.is_empty() && release < 25) || path.contains(&0) {
+            return None;
+        }
+        let path = String::from_utf16(&absolute(path, cwd(runtime))).ok()?;
+        Self::absolute(runtime, &path)
+    }
+
+    fn absolute(runtime: &Runtime, path: &str) -> Option<Self> {
+        let (dir, path) = resolve_mount(&runtime.mounts, path.as_bytes()).ok()?;
+        Some(Self {
+            dir,
+            path: String::from_utf8(path).ok()?,
+        })
+    }
+
+    fn attribute(self, op: i32) -> i64 {
+        let query = match op {
+            attribute::READ => Some((4, 0)),
+            attribute::WRITE => Some((2, 0)),
+            attribute::EXECUTE => Some((1, 0)),
+            attribute::TOTAL_SPACE => Some((0, 8)),
+            attribute::FREE_SPACE => Some((1, 8)),
+            attribute::USABLE_SPACE => Some((2, 8)),
+            _ => None,
+        };
+        if let Some((arg, kind)) = query {
+            return query_at(&self.dir, &self.path, arg, kind);
+        }
+        self.stat(true).map_or(0, |stat| match op {
+            attribute::EXISTS => 1,
+            attribute::IS_FILE => i64::from(stat.type_ == DescriptorType::RegularFile),
+            attribute::IS_DIRECTORY => i64::from(stat.type_ == DescriptorType::Directory),
+            attribute::LENGTH => stat.size as i64,
+            attribute::LAST_MODIFIED => stat.data_modification_timestamp.map_or(0, |time| {
+                (time.seconds as i64)
+                    .wrapping_mul(1_000)
+                    .wrapping_add(i64::from(time.nanoseconds / 1_000_000))
+            }),
+            _ => 0,
+        })
+    }
+
+    fn stat(self, follow: bool) -> Result<types::DescriptorStat> {
+        in_tokio(async {
+            let mut fs = Filesystem::default();
+            let (dir, path) = fs.location(self)?;
+            let flags = if follow {
+                PathFlags::SYMLINK_FOLLOW
+            } else {
+                PathFlags::empty()
+            };
+            match fs.view().stat_at(dir, flags, path).await {
+                Ok(stat) => Ok(stat),
+                Err(error) => Err(error.downcast()?.into()),
+            }
+        })
+    }
+
+    fn mutate(self, target: Option<Self>, argument: i64, op: i32) -> i32 {
+        in_tokio(async {
+            let mut fs = Filesystem::default();
+            let Ok((dir, path)) = fs.location(self) else {
+                return if op == mutation::CREATE { -1 } else { 0 };
+            };
+            let mut view = fs.view();
+            let ok = match op {
+                mutation::CREATE => {
+                    let result = view
+                        .open_at(
+                            dir,
+                            PathFlags::empty(),
+                            path,
+                            OpenFlags::CREATE | OpenFlags::EXCLUSIVE,
+                            DescriptorFlags::WRITE,
+                        )
+                        .await;
+                    return match result {
+                        Ok(_) => 1,
+                        Err(error) if error.downcast_ref() == Some(&ErrorCode::Exist) => 0,
+                        Err(_) => -1,
+                    };
+                }
+                mutation::DELETE => {
+                    view.unlink_file_at(copy(&dir), path.clone()).await.is_ok()
+                        || view.remove_directory_at(dir, path).await.is_ok()
+                }
+                mutation::MKDIR => view.create_directory_at(dir, path).await.is_ok(),
+                mutation::MKDIRS => mkdirs(&mut view, dir, &path).await,
+                mutation::RENAME => {
+                    let Some((new_dir, new_path)) =
+                        target.and_then(|target| fs.location(target).ok())
+                    else {
+                        return 0;
+                    };
+                    fs.view()
+                        .rename_at(dir, path, new_dir, new_path)
+                        .await
+                        .is_ok()
+                }
+                mutation::LAST_MODIFIED => {
+                    let duration = Duration::from_millis(argument as u64);
+                    let mtime = types::Datetime {
+                        seconds: duration.as_secs(),
+                        nanoseconds: duration.subsec_nanos(),
+                    };
+                    view.set_times_at(
+                        dir,
+                        PathFlags::SYMLINK_FOLLOW,
+                        path,
+                        NewTimestamp::NoChange,
+                        NewTimestamp::Timestamp(mtime),
+                    )
+                    .await
+                    .is_ok()
+                }
+                _ => false,
+            };
+            i32::from(ok)
+        })
+    }
+
+    fn entries(self) -> Option<Vec<String>> {
+        Some(
+            self.typed_entries()
+                .ok()?
+                .into_iter()
+                .map(|entry| entry.name)
+                .collect(),
+        )
+    }
+
+    fn typed_entries(self) -> std::result::Result<Vec<types::DirectoryEntry>, ErrorCode> {
+        in_tokio(async {
+            let mut fs = Filesystem::default();
+            let (dir, path) = fs.location(self).map_err(|_| ErrorCode::Io)?;
+            let mut view = fs.view();
+            let error = |error: wasmtime_wasi::p2::FsError| {
+                error.downcast_ref().copied().unwrap_or(ErrorCode::Io)
+            };
+            let directory = view
+                .open_at(
+                    dir,
+                    PathFlags::SYMLINK_FOLLOW,
+                    path,
+                    OpenFlags::DIRECTORY,
+                    DescriptorFlags::READ,
+                )
+                .await
+                .map_err(error)?;
+            let entry_stream = view.read_directory(directory).await.map_err(error)?;
+            let mut entries = Vec::new();
+            while let Some(entry) = view
+                .read_directory_entry(copy(&entry_stream))
+                .await
+                .map_err(error)?
+            {
+                entries.push(entry);
+            }
+            Ok(entries)
+        })
+    }
+}
+
+#[derive(Default)]
+struct Filesystem {
+    context: WasiFilesystemCtx,
+    table: ResourceTable,
+}
+
+impl Filesystem {
+    fn location(&mut self, location: Location) -> Result<(Resource<Descriptor>, String)> {
+        let dir = self.table.push(Descriptor::Dir(location.dir))?;
+        Ok((dir, location.path))
+    }
+
+    fn view(&mut self) -> WasiFilesystemCtxView<'_> {
+        WasiFilesystemCtxView {
+            ctx: &mut self.context,
+            table: &mut self.table,
+        }
+    }
+}
+
+fn copy<T: 'static>(resource: &Resource<T>) -> Resource<T> {
+    Resource::new_borrow(resource.rep())
+}
+
+async fn mkdirs(
+    view: &mut WasiFilesystemCtxView<'_>,
+    dir: Resource<Descriptor>,
+    path: &str,
+) -> bool {
+    let mut pending = Vec::new();
+    let mut text = path;
+    loop {
+        match view.create_directory_at(copy(&dir), text.to_owned()).await {
+            Ok(()) => break,
+            Err(error) if error.downcast_ref() == Some(&ErrorCode::NoEntry) => {
+                pending.push(text);
+                let Some((parent, _)) = text
+                    .rsplit_once('/')
+                    .filter(|(parent, _)| !parent.is_empty())
+                else {
+                    return false;
+                };
+                text = parent;
+            }
+            Err(error)
+                if !pending.is_empty() && error.downcast_ref() == Some(&ErrorCode::Exist) =>
+            {
+                let directory = view
+                    .stat_at(copy(&dir), PathFlags::SYMLINK_FOLLOW, text.to_owned())
+                    .await;
+                if directory.is_ok_and(|stat| stat.type_ == DescriptorType::Directory) {
+                    break;
+                }
+                return false;
+            }
+            Err(_) => return false,
+        }
+    }
+    while let Some(target) = pending.pop() {
+        if let Err(error) = view
+            .create_directory_at(copy(&dir), target.to_owned())
+            .await
+        {
+            // A concurrent mkdir of an intermediate parent can be used when it is a directory.
+            if pending.is_empty()
+                || error.downcast_ref() != Some(&ErrorCode::Exist)
+                || !view
+                    .stat_at(copy(&dir), PathFlags::SYMLINK_FOLLOW, target.to_owned())
+                    .await
+                    .is_ok_and(|stat| stat.type_ == DescriptorType::Directory)
+            {
+                return false;
+            }
+        }
+    }
+    true
+}

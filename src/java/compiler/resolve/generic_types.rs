@@ -1,0 +1,598 @@
+use std::collections::{HashMap, HashSet};
+
+use anyhow::{Context, Result, bail, ensure};
+
+use super::{
+    Class, ResolvedType, Resolver, TypeId, TypeOrigin,
+    syntax::{self, TypeArgument, TypeDeclarationKind, TypeParameter, WildcardBound},
+};
+use crate::java::compiler::signature::{self, Argument, ClassSignature, Type};
+
+const ITERABLE: &str = "java/lang/Iterable";
+
+impl Resolver<'_, '_> {
+    pub(in crate::java::compiler) fn validate_intersection(
+        &self,
+        context: TypeId,
+        bounds: &[Type],
+    ) -> Result<()> {
+        let source = self.declarations.ty(context).source;
+        let mut roots = HashSet::new();
+        let mut interfaces = HashMap::new();
+        for (index, bound) in bounds.iter().enumerate() {
+            let Type::Class { name, arguments } = bound else {
+                bail!(
+                    "intersection casts require a class or interface as their first bound and interfaces thereafter"
+                );
+            };
+            let class = self
+                .class_from_descriptor(source, name)
+                .with_context(|| format!("unknown intersection bound {name}"))?;
+            ensure!(
+                index == 0 || self.is_interface_class(class),
+                "intersection bound {name} must be an interface"
+            );
+            ensure!(
+                roots.insert(class),
+                "duplicate erased intersection bound {name}"
+            );
+            let mut pending = vec![class];
+            let mut visited = HashSet::new();
+            while let Some(parent) = pending.pop() {
+                if !visited.insert(parent) {
+                    continue;
+                }
+                pending.extend(self.direct_supertypes(parent));
+                if self.is_interface_class(parent) && self.class_type_parameter_count(parent) != 0 {
+                    let projection = self
+                        .project_arguments(class, arguments, parent)?
+                        .context("cannot resolve intersection superinterface")?;
+                    match interfaces.entry(parent) {
+                        std::collections::hash_map::Entry::Vacant(entry) => {
+                            entry.insert(projection);
+                        }
+                        std::collections::hash_map::Entry::Occupied(entry) => {
+                            ensure!(
+                                entry.get() == &projection,
+                                "intersection inherits incompatible parameterizations of {}",
+                                self.binary_name(parent)
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        self.validate_intersection_methods(context, bounds)
+    }
+
+    pub(in crate::java::compiler) fn intersection_widens(
+        &self,
+        source: usize,
+        ty: Option<&Type>,
+        target: &str,
+    ) -> bool {
+        let Some(Type::Intersection(bounds)) = ty else {
+            return false;
+        };
+        target.starts_with(['L', '['])
+            && bounds.iter().any(|bound| {
+                bound.descriptor().is_some_and(|descriptor| {
+                    self.assignment_conversion(source, &descriptor, target)
+                        .is_some()
+                })
+            })
+    }
+
+    pub(in crate::java::compiler) fn intersection_member_bound<'a>(
+        &self,
+        source: usize,
+        (receiver, ty): (Class, Option<&'a Type>),
+        owner: Class,
+    ) -> (Class, Option<&'a Type>) {
+        let Some(Type::Intersection(bounds)) = ty else {
+            return (receiver, ty);
+        };
+        bounds
+            .iter()
+            .find_map(|bound| {
+                let Type::Class { name, .. } = bound else {
+                    return None;
+                };
+                let class = self.class_from_descriptor(source, name)?;
+                self.is_subclass(class, owner)
+                    .then_some((class, Some(bound)))
+            })
+            .unwrap_or((receiver, None))
+    }
+
+    pub(in crate::java::compiler) fn generic_source_type(
+        &self,
+        source: usize,
+        owner: TypeId,
+        ty: &syntax::Type,
+        trailing_dimensions: usize,
+    ) -> Result<Type> {
+        self.scoped_source_type(source, owner, ty, trailing_dimensions, &[], false)
+    }
+
+    pub(in crate::java::compiler) fn scoped_source_type(
+        &self,
+        source: usize,
+        owner: TypeId,
+        ty: &syntax::Type,
+        trailing_dimensions: usize,
+        parameters: &[TypeParameter],
+        static_context: bool,
+    ) -> Result<Type> {
+        let method_variable = if let syntax::TypeKind::Named(segments) = &ty.kind
+            && let [segment] = segments.as_slice()
+            && self
+                .declarations
+                .local_type_at(owner, &segment.name.text, ty.span.start)
+                .is_none()
+        {
+            parameters
+                .iter()
+                .find(|parameter| parameter.name.text == segment.name.text)
+        } else {
+            None
+        };
+        let mut base = if let Some(parameter) = method_variable {
+            ensure!(
+                matches!(&ty.kind, syntax::TypeKind::Named(segments) if segments[0].arguments.is_empty()),
+                "type variables cannot have type arguments"
+            );
+            Type::Variable(parameter.name.text.clone())
+        } else {
+            self.source_base_type(source, owner, ty, parameters, static_context)?
+        };
+        let rank = ty.dimensions.len() + trailing_dimensions;
+        ensure!(rank <= 255, "too many array dimensions");
+        for _ in 0..rank {
+            base = Type::Array(Box::new(base));
+        }
+        Ok(base)
+    }
+
+    fn source_base_type(
+        &self,
+        source: usize,
+        owner: TypeId,
+        ty: &syntax::Type,
+        parameters: &[TypeParameter],
+        static_context: bool,
+    ) -> Result<Type> {
+        let resolved = self
+            .resolve_type_base(source, Some(owner), ty)
+            .map_err(|error| anyhow::anyhow!("invalid type at {:?}: {error:?}", ty.span))?;
+        Ok(match resolved {
+            ResolvedType::Primitive(_) => {
+                let descriptor = self
+                    .erased_descriptor(source, Some(owner), ty)
+                    .map_err(|error| anyhow::anyhow!("invalid primitive type: {error:?}"))?;
+                Type::Primitive(char::from(*descriptor.as_bytes().last().unwrap()))
+            }
+            ResolvedType::TypeParameter { .. } | ResolvedType::EnclosingParameter { .. } => {
+                ensure!(
+                    !static_context,
+                    "enclosing type variables are unavailable in a static context"
+                );
+                let syntax::TypeKind::Named(segments) = &ty.kind else {
+                    unreachable!("a type parameter has a name");
+                };
+                ensure!(
+                    segments.last().unwrap().arguments.is_empty(),
+                    "type variables cannot have type arguments"
+                );
+                Type::Variable(segments.last().unwrap().name.text.clone())
+            }
+            ResolvedType::Class(class) => {
+                let syntax::TypeKind::Named(segments) = &ty.kind else {
+                    unreachable!("a class type has a name");
+                };
+                let segment = segments.last().context("missing class type")?;
+                ensure!(
+                    segments[..segments.len() - 1]
+                        .iter()
+                        .all(|part| part.arguments.is_empty()),
+                    "generic enclosing types are unsupported"
+                );
+                return self.named_class_type(
+                    owner,
+                    class,
+                    &segment.arguments,
+                    parameters,
+                    static_context,
+                );
+            }
+        })
+    }
+
+    pub(in crate::java::compiler) fn named_class_type(
+        &self,
+        owner: TypeId,
+        class: Class,
+        arguments: &[TypeArgument],
+        parameters: &[TypeParameter],
+        static_context: bool,
+    ) -> Result<Type> {
+        if !arguments.is_empty() {
+            let arity = self.class_type_parameter_count(class);
+            ensure!(
+                arguments.len() == arity,
+                "{} has {arity} type parameters",
+                self.binary_name(class)
+            );
+        }
+        let source = self.declarations.ty(owner).source;
+        let convert =
+            |ty| self.scoped_source_type(source, owner, ty, 0, parameters, static_context);
+        let arguments = arguments
+            .iter()
+            .map(|argument| {
+                Ok(match argument {
+                    TypeArgument::Reference(ty) => Argument::Exact(convert(ty)?),
+                    TypeArgument::Wildcard { bound, .. } => match bound {
+                        Some(WildcardBound::Extends(ty)) => Argument::Extends(convert(ty)?),
+                        Some(WildcardBound::Super(ty)) => Argument::Super(convert(ty)?),
+                        None => Argument::Any,
+                    },
+                })
+            })
+            .collect::<Result<_>>()?;
+        Ok(Type::Class {
+            name: self.binary_name(class).replace('.', "/"),
+            arguments,
+        })
+    }
+
+    pub(in crate::java::compiler) fn class_type_parameter_count(&self, class: Class) -> usize {
+        match class {
+            Class::Source(id) => match self.declarations.ty(id).origin {
+                TypeOrigin::Explicit(tree) => tree.parameters.len(),
+                TypeOrigin::Implicit { .. } => 0,
+            },
+            Class::Binary(id) => self
+                .classpath
+                .ty(id)
+                .signature
+                .as_ref()
+                .map_or(0, |signature| signature.parameters.len()),
+        }
+    }
+
+    pub(in crate::java::compiler) fn iterable_element(
+        &self,
+        source: usize,
+        class_name: &str,
+        ty: Option<&Type>,
+    ) -> Result<Type> {
+        let class = self
+            .class_from_descriptor(source, class_name)
+            .context("unknown loop source type")?;
+        let iterable = self
+            .class_from_descriptor(source, ITERABLE)
+            .context("Iterable is unavailable")?;
+        let arguments = match ty {
+            Some(Type::Class { arguments, .. }) => arguments.as_slice(),
+            _ => &[],
+        };
+        let arguments = self
+            .project_arguments(class, arguments, iterable)?
+            .context("enhanced for requires an array or an Iterable")?;
+        Ok(arguments
+            .first()
+            .map_or_else(|| Type::class("java/lang/Object"), Argument::upper))
+    }
+
+    pub(in crate::java::compiler) fn specialize_member_type(
+        &self,
+        receiver: Class,
+        receiver_type: Option<&Type>,
+        owner: Class,
+        ty: Type,
+    ) -> Result<Option<Type>> {
+        if !ty.uses_type_variables() {
+            return Ok(Some(ty));
+        }
+        let bindings = self.member_type_bindings(receiver, receiver_type, owner)?;
+        let bindings: Vec<_> = bindings
+            .iter()
+            .map(|(name, argument)| (name.as_str(), argument))
+            .collect();
+        Ok(ty.substitute(&bindings))
+    }
+
+    pub(super) fn member_type_bindings(
+        &self,
+        receiver: Class,
+        receiver_type: Option<&Type>,
+        owner: Class,
+    ) -> Result<Vec<(String, Argument)>> {
+        let arguments = match receiver_type {
+            Some(Type::Class { arguments, .. }) => arguments.as_slice(),
+            _ => &[],
+        };
+        let Some(arguments) = self.project_arguments(receiver, arguments, owner)? else {
+            return Ok(Vec::new());
+        };
+        let parameter_names = match owner {
+            Class::Binary(id) => self
+                .classpath
+                .ty(id)
+                .signature
+                .as_ref()
+                .map(|signature| {
+                    signature
+                        .parameters
+                        .iter()
+                        .map(|parameter| parameter.name.as_str())
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default(),
+            Class::Source(id) => match self.declarations.ty(id).origin {
+                TypeOrigin::Explicit(tree) => tree
+                    .parameters
+                    .iter()
+                    .map(|parameter| parameter.name.text.as_str())
+                    .collect(),
+                TypeOrigin::Implicit { .. } => Vec::new(),
+            },
+        };
+        Ok(parameter_names
+            .into_iter()
+            .map(str::to_owned)
+            .zip(arguments)
+            .collect())
+    }
+
+    pub(in crate::java::compiler) fn generic_assignment(
+        &self,
+        source: usize,
+        actual: &Type,
+        target: &Type,
+    ) -> Result<bool> {
+        if let Type::Intersection(bounds) = target {
+            for bound in bounds {
+                if !self.generic_bound(source, actual, bound)? {
+                    return Ok(false);
+                }
+            }
+            return Ok(true);
+        }
+        if let Type::Intersection(bounds) = actual {
+            for bound in bounds {
+                if self.generic_bound(source, bound, target)? {
+                    return Ok(true);
+                }
+            }
+            return Ok(false);
+        }
+        if matches!(target, Type::Variable(_)) {
+            return Ok(actual == target);
+        }
+        if let (Type::Array(actual), Type::Array(target)) = (actual, target) {
+            return self.generic_assignment(source, actual, target);
+        }
+        let Type::Class {
+            name,
+            arguments: required,
+        } = target
+        else {
+            return Ok(true);
+        };
+        if required.is_empty() {
+            return Ok(true);
+        }
+        let Type::Class {
+            name: actual_name,
+            arguments: supplied,
+        } = actual
+        else {
+            return Ok(false);
+        };
+        let (Some(actual), Some(target)) = (
+            self.class_from_descriptor(source, actual_name),
+            self.class_from_descriptor(source, name),
+        ) else {
+            return Ok(false);
+        };
+        let Some(arguments) = self.project_arguments(actual, supplied, target)? else {
+            return Ok(false);
+        };
+        if arguments.is_empty() {
+            return Ok(true); // Raw-to-parameterized assignment is unchecked.
+        }
+        if arguments.len() != required.len() {
+            return Ok(false);
+        }
+        for (actual, target) in arguments.iter().zip(required) {
+            let contained = match target {
+                Argument::Exact(_) => actual == target,
+                Argument::Any => true,
+                Argument::Extends(bound) => self.generic_bound(source, &actual.upper(), bound)?,
+                Argument::Super(bound) => match actual {
+                    Argument::Exact(lower) | Argument::Super(lower) => {
+                        self.generic_bound(source, bound, lower)?
+                    }
+                    _ => false,
+                },
+            };
+            if !contained {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    pub(super) fn generic_bound(
+        &self,
+        source: usize,
+        actual: &Type,
+        target: &Type,
+    ) -> Result<bool> {
+        let compatible =
+            if matches!(actual, Type::Intersection(_)) || matches!(target, Type::Intersection(_)) {
+                true // The component conversions are checked in generic_assignment.
+            } else {
+                match (actual.descriptor(), target.descriptor()) {
+                    (Some(actual), Some(target)) => self
+                        .assignment_conversion(source, &actual, &target)
+                        .is_some(),
+                    _ => actual == target,
+                }
+            };
+        Ok(compatible && self.generic_assignment(source, actual, target)?)
+    }
+
+    pub(super) fn project_arguments(
+        &self,
+        class: Class,
+        arguments: &[Argument],
+        target: Class,
+    ) -> Result<Option<Vec<Argument>>> {
+        if !self.is_subclass(class, target) {
+            return Ok(None);
+        }
+        let mut pending = vec![(class, arguments.to_vec())];
+        let mut seen = HashSet::new();
+        while let Some((class, arguments)) = pending.pop() {
+            if class == target {
+                return Ok(Some(arguments));
+            }
+            if !seen.insert(class) {
+                continue;
+            }
+            let owned;
+            let (module, signature) = match class {
+                Class::Binary(id) => {
+                    let ty = self.classpath.ty(id);
+                    (ty.module.as_str(), ty.signature.as_ref())
+                }
+                Class::Source(id) => {
+                    let declaration = self.declarations.ty(id);
+                    owned = self.source_parent_types(id)?;
+                    (self.source_module(declaration.source), owned.as_ref())
+                }
+            };
+            if let Some(signature) = signature {
+                let bindings: Vec<_> = signature
+                    .parameters
+                    .iter()
+                    .map(|parameter| parameter.name.as_str())
+                    .zip(&arguments)
+                    .collect();
+                for parent in &signature.parents {
+                    let Type::Class { name, .. } = parent else {
+                        continue;
+                    };
+                    let Some(id) = self.binary_parent(module, &name.replace('/', ".")) else {
+                        continue;
+                    };
+                    if !self.is_subclass(id, target) {
+                        continue;
+                    }
+                    let arguments = if signature.parameters.len() == bindings.len() {
+                        match parent.substitute(&bindings) {
+                            Some(Type::Class { arguments, .. }) => arguments,
+                            _ => Vec::new(),
+                        }
+                    } else {
+                        Vec::new()
+                    };
+                    pending.push((id, arguments));
+                }
+            } else {
+                pending.extend(
+                    self.direct_supertypes(class)
+                        .into_iter()
+                        .filter_map(|id| self.is_subclass(id, target).then_some((id, Vec::new()))),
+                );
+            }
+        }
+        bail!("cannot resolve the generic supertype")
+    }
+
+    fn source_parent_types(&self, owner: TypeId) -> Result<Option<ClassSignature>> {
+        let declaration = self.declarations.ty(owner);
+        if let Some((parent, signature)) = self.anonymous_parent(owner) {
+            let parents = self
+                .direct_supertypes(Class::Source(owner))
+                .into_iter()
+                .map(|class| {
+                    let name = self.binary_name(class).replace('.', "/");
+                    if parent == class {
+                        signature.clone().unwrap_or_else(|| Type::class(&name))
+                    } else {
+                        Type::class(&name)
+                    }
+                })
+                .collect();
+            return Ok(Some(ClassSignature {
+                parameters: Vec::new(),
+                parents,
+            }));
+        }
+        let TypeOrigin::Explicit(tree) = declaration.origin else {
+            return Ok(None);
+        };
+        let (parent, interfaces) = match &tree.kind {
+            TypeDeclarationKind::Class {
+                superclass,
+                interfaces,
+            } => (superclass.as_ref(), interfaces.as_slice()),
+            TypeDeclarationKind::Interface { interfaces }
+            | TypeDeclarationKind::Record { interfaces, .. }
+            | TypeDeclarationKind::Enum { interfaces } => (None, interfaces.as_slice()),
+            TypeDeclarationKind::AnnotationInterface => (None, &[][..]),
+        };
+        let mut parents: Vec<_> = parent
+            .into_iter()
+            .chain(interfaces)
+            .map(|ty| self.generic_source_type(declaration.source, owner, ty, 0))
+            .collect::<Result<_>>()?;
+        for parent in self.direct_supertypes(Class::Source(owner)) {
+            let name = self.binary_name(parent).replace('.', "/");
+            if !parents
+                .iter()
+                .any(|ty| matches!(ty, Type::Class { name: declared, .. } if declared == &name))
+            {
+                let arguments = if name == "java/lang/Enum" {
+                    vec![Argument::Exact(Type::class(
+                        declaration.binary_name.replace('.', "/"),
+                    ))]
+                } else {
+                    Vec::new()
+                };
+                parents.push(Type::Class { name, arguments });
+            }
+        }
+        let parameters = self.source_type_parameters(owner, &tree.parameters)?;
+        Ok(Some(ClassSignature {
+            parameters,
+            parents,
+        }))
+    }
+
+    pub(super) fn source_type_parameters(
+        &self,
+        owner: TypeId,
+        parameters: &[syntax::TypeParameter],
+    ) -> Result<Vec<signature::TypeParameter>> {
+        let source = self.declarations.ty(owner).source;
+        parameters
+            .iter()
+            .map(|parameter| {
+                let bounds = parameter
+                    .bounds
+                    .iter()
+                    .map(|ty| self.generic_source_type(source, owner, ty, 0))
+                    .collect::<Result<_>>()?;
+                Ok(signature::TypeParameter {
+                    name: parameter.name.text.clone(),
+                    bounds,
+                })
+            })
+            .collect()
+    }
+}

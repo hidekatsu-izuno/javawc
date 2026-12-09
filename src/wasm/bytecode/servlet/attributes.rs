@@ -1,0 +1,387 @@
+//! Servlet attributes retained in the guest with their Java object identity.
+
+use std::io::{Read, Seek};
+
+use anyhow::Result;
+use wasm_encoder::{BlockType, Instruction as W, ValType};
+
+use crate::wasm::archive_runtime as abi;
+use crate::wasm::bytecode::{
+    Body, collections,
+    exceptions::{self, Builtin, PAYLOAD},
+    link::{Linker, NULL_REF},
+};
+
+use super::{
+    Class, Scope,
+    deployment::{Phase, remember_failure},
+    dispatch,
+    emit::{cast, get, set},
+    error,
+    listeners::AttributeChange,
+    sessions,
+};
+
+const RECEIVER: u32 = 0;
+const NAME: u32 = 1;
+const NEW_VALUE: u32 = 2;
+const KEY: u32 = 0;
+const VALUE: u32 = 1;
+const NEXT: u32 = 2;
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(super) enum Operation {
+    Get,
+    Set,
+    Remove,
+    Names,
+    NamesArray,
+}
+
+impl Operation {
+    pub fn emit<R: Read + Seek>(
+        self,
+        owner: u32,
+        linker: &mut Linker<R>,
+        mut code: Vec<W<'static>>,
+    ) -> Result<Body> {
+        let entry = linker
+            .classes
+            .load_builtin(Builtin::Servlet(Class::AttributeEntry));
+        let session = linker.classes.builtin(owner) == Some(Builtin::Servlet(Class::SessionImpl));
+        let (head, null_key, scope) = match linker.classes.builtin(owner) {
+            Some(Builtin::Servlet(Class::ContextImpl)) => {
+                (4, Builtin::NullPointerException, Some(Scope::Context))
+            }
+            _ if session => (
+                abi::SESSION_ATTRIBUTES_FIELD,
+                Builtin::IllegalArgumentException,
+                Some(Scope::Session),
+            ),
+            _ => (2, Builtin::IllegalArgumentException, Some(Scope::Request)),
+        };
+        if session {
+            sessions::require_live(owner, linker, &mut code);
+        }
+        if matches!(self, Self::Names | Self::NamesArray) {
+            return names(owner, head, entry, self == Self::Names, linker, code);
+        }
+
+        let current = if self == Self::Set { 3 } else { 2 };
+        let previous = current + 1;
+        let old_value = previous + 1;
+        if session && self != Self::Set {
+            code.extend([W::LocalGet(NAME), W::RefIsNull, W::If(BlockType::Empty)]);
+            if self == Self::Get {
+                code.push(W::RefNull(NULL_REF));
+            }
+            code.extend([W::Return, W::End]);
+        }
+        code.push(W::LocalGet(NAME));
+        exceptions::check_nonnull(&mut code, NAME, linker.exception(null_key));
+        code.push(W::Drop);
+        if linker.classes.builtin(owner) == Some(Builtin::Servlet(Class::RequestImpl)) {
+            if linker.has_servlet_error_pages() && linker.classes.servlet_namespace_remapped() {
+                error::canonical_attribute(NAME, linker, &mut code);
+            }
+            if self == Self::Get {
+                dispatch::get_attribute(owner, current, linker, &mut code)?;
+            }
+        }
+        let lookup = Lookup {
+            owner,
+            head,
+            entry,
+            current,
+            previous: (self != Self::Get).then_some(previous),
+            equals: linker.string_equals(),
+        };
+        lookup.emit(&mut code);
+
+        if self == Self::Get {
+            lookup.value(&mut code);
+            code.push(W::End);
+            return Ok(Body::new([PAYLOAD], code));
+        }
+
+        let notification = scope.and_then(|scope| linker.notify_servlet_attribute(scope));
+        let unbound = session
+            .then(|| linker.session_event(Phase::SessionBinding { bound: false }))
+            .flatten();
+        let saves_old_value = self == Self::Set && (notification.is_some() || unbound.is_some());
+        if self == Self::Set {
+            code.extend([
+                W::LocalGet(NEW_VALUE),
+                W::RefIsNull,
+                W::I32Eqz,
+                W::If(BlockType::Empty),
+            ]);
+            if let Some(unbound) = unbound {
+                // The incoming object sees the old mapping until valueBound returns.
+                let bound = linker.servlet_phase(Phase::SessionBinding { bound: true });
+                lookup.value(&mut code);
+                code.extend([
+                    W::LocalGet(NEW_VALUE),
+                    W::RefEq,
+                    W::I32Eqz,
+                    W::If(BlockType::Empty),
+                ]);
+                binding(bound, [W::LocalGet(NEW_VALUE)], &mut code);
+                code.push(W::If(BlockType::Empty));
+                sessions::is_live(owner, linker, &mut code);
+                code.extend([W::I64Eqz, W::If(BlockType::Empty)]);
+                binding(unbound, [W::LocalGet(NEW_VALUE)], &mut code);
+                code.extend([W::Return, W::End]);
+                // The callback can change this or another mapping in the session.
+                lookup.emit(&mut code);
+                code.extend([W::End, W::End]);
+            }
+            code.extend([
+                W::LocalGet(current),
+                W::RefIsNull,
+                W::If(BlockType::Empty),
+                W::LocalGet(RECEIVER),
+                cast(owner),
+                W::LocalGet(NAME),
+                W::LocalGet(NEW_VALUE),
+            ]);
+            code.extend(get(owner, head, RECEIVER));
+            code.extend([W::StructNew(entry), set(owner, head)]);
+            if let Some(function) = notification {
+                notify(
+                    function,
+                    AttributeChange::Added,
+                    [W::LocalGet(NEW_VALUE)],
+                    &mut code,
+                );
+            }
+            code.push(W::Else);
+            if saves_old_value {
+                code.extend(get(entry, VALUE, current));
+                code.push(W::LocalSet(old_value));
+            }
+            code.extend([
+                W::LocalGet(current),
+                cast(entry),
+                W::LocalGet(NEW_VALUE),
+                set(entry, VALUE),
+            ]);
+            if let Some(unbound) = unbound {
+                code.extend([
+                    W::LocalGet(old_value),
+                    W::LocalGet(NEW_VALUE),
+                    W::RefEq,
+                    W::I32Eqz,
+                    W::If(BlockType::Empty),
+                ]);
+                binding(unbound, [W::LocalGet(old_value)], &mut code);
+                code.push(W::End);
+            }
+            if let Some(function) = notification {
+                notify(
+                    function,
+                    AttributeChange::Replaced,
+                    [W::LocalGet(old_value)],
+                    &mut code,
+                );
+            }
+            code.extend([W::End, W::Return, W::End]);
+        }
+
+        // Setting a null value and removeAttribute both unlink the matching entry.
+        code.extend([
+            W::LocalGet(current),
+            W::RefIsNull,
+            W::If(BlockType::Empty),
+            W::Return,
+            W::End,
+            W::LocalGet(previous),
+            W::RefIsNull,
+            W::If(BlockType::Empty),
+            W::LocalGet(RECEIVER),
+            cast(owner),
+        ]);
+        code.extend(get(entry, NEXT, current));
+        code.extend([
+            set(owner, head),
+            W::Else,
+            W::LocalGet(previous),
+            cast(entry),
+        ]);
+        code.extend(get(entry, NEXT, current));
+        code.extend([set(entry, NEXT), W::End]);
+        if let Some(unbound) = unbound {
+            binding(unbound, get(entry, VALUE, current), &mut code);
+        }
+        if let Some(function) = notification {
+            notify(
+                function,
+                AttributeChange::Removed,
+                get(entry, VALUE, current),
+                &mut code,
+            );
+        }
+        code.push(W::End);
+        Ok(Body::new(
+            [PAYLOAD; 3]
+                .into_iter()
+                .take(2 + usize::from(saves_old_value)),
+            code,
+        ))
+    }
+}
+
+struct Lookup {
+    owner: u32,
+    head: u32,
+    entry: u32,
+    current: u32,
+    previous: Option<u32>,
+    equals: u32,
+}
+
+impl Lookup {
+    fn emit(&self, code: &mut Vec<W<'static>>) {
+        if let Some(previous) = self.previous {
+            code.extend([W::RefNull(NULL_REF), W::LocalSet(previous)]);
+        }
+        code.extend(get(self.owner, self.head, RECEIVER));
+        code.push(W::LocalSet(self.current));
+        list_loop(self.current, code);
+        code.extend(get(self.entry, KEY, self.current));
+        code.extend([W::LocalGet(NAME), W::Call(self.equals), W::BrIf(1)]);
+        if let Some(previous) = self.previous {
+            code.extend([W::LocalGet(self.current), W::LocalSet(previous)]);
+        }
+        advance(self.entry, self.current, code);
+    }
+
+    fn value(&self, code: &mut Vec<W<'static>>) {
+        code.extend([
+            W::LocalGet(self.current),
+            W::RefIsNull,
+            W::If(BlockType::Result(PAYLOAD)),
+            W::RefNull(NULL_REF),
+            W::Else,
+        ]);
+        code.extend(get(self.entry, VALUE, self.current));
+        code.push(W::End);
+    }
+}
+
+/// Unlinks each attribute before reporting its removal from an invalidated session.
+pub(super) fn drain_session(
+    session: u32,
+    entry: u32,
+    unbound: u32,
+    removed: Option<u32>,
+    code: &mut Vec<W<'static>>,
+) {
+    const CURRENT: u32 = 3;
+    code.extend(get(session, abi::SESSION_ATTRIBUTES_FIELD, RECEIVER));
+    code.push(W::LocalSet(CURRENT));
+    list_loop(CURRENT, code);
+    code.extend([W::LocalGet(RECEIVER), cast(session)]);
+    code.extend(get(entry, NEXT, CURRENT));
+    code.push(set(session, abi::SESSION_ATTRIBUTES_FIELD));
+    let arguments = || {
+        [W::LocalGet(RECEIVER)]
+            .into_iter()
+            .chain(get(entry, KEY, CURRENT))
+            .chain(get(entry, VALUE, CURRENT))
+    };
+    remember_failure(arguments().chain([W::Call(unbound)]), code);
+    if let Some(removed) = removed {
+        remember_failure(
+            arguments().chain([
+                W::I32Const(AttributeChange::Removed as i32),
+                W::Call(removed),
+            ]),
+            code,
+        );
+    }
+    advance(entry, CURRENT, code);
+}
+
+fn binding(function: u32, value: impl IntoIterator<Item = W<'static>>, code: &mut Vec<W<'static>>) {
+    code.extend([W::LocalGet(RECEIVER), W::LocalGet(NAME)]);
+    code.extend(value);
+    code.push(W::Call(function));
+}
+
+fn notify(
+    function: u32,
+    change: AttributeChange,
+    value: impl IntoIterator<Item = W<'static>>,
+    code: &mut Vec<W<'static>>,
+) {
+    code.extend([W::LocalGet(RECEIVER), W::LocalGet(NAME)]);
+    code.extend(value);
+    code.extend([W::I32Const(change as i32), W::Call(function)]);
+}
+
+fn names<R: Read + Seek>(
+    owner: u32,
+    head: u32,
+    entry: u32,
+    enumerate: bool,
+    linker: &mut Linker<R>,
+    mut code: Vec<W<'static>>,
+) -> Result<Body> {
+    const CURRENT: u32 = 1;
+    const COUNT: u32 = 2;
+    const ARRAY: u32 = 3;
+    let array = linker.classes.load("[Ljava/lang/String;")?;
+    code.extend(get(owner, head, RECEIVER));
+    code.push(W::LocalSet(CURRENT));
+    list_loop(CURRENT, &mut code);
+    code.extend([
+        W::LocalGet(COUNT),
+        W::I32Const(1),
+        W::I32Add,
+        W::LocalSet(COUNT),
+    ]);
+    advance(entry, CURRENT, &mut code);
+
+    code.extend([
+        W::LocalGet(COUNT),
+        W::ArrayNewDefault(array),
+        W::LocalSet(ARRAY),
+    ]);
+    code.extend(get(owner, head, RECEIVER));
+    code.push(W::LocalSet(CURRENT));
+    list_loop(CURRENT, &mut code);
+    // Entries are prepended, so copy backwards to retain insertion order.
+    code.extend([
+        W::LocalGet(ARRAY),
+        cast(array),
+        W::LocalGet(COUNT),
+        W::I32Const(1),
+        W::I32Sub,
+        W::LocalTee(COUNT),
+    ]);
+    code.extend(get(entry, KEY, CURRENT));
+    code.push(W::ArraySet(array));
+    advance(entry, CURRENT, &mut code);
+    code.push(W::LocalGet(ARRAY));
+    if enumerate {
+        collections::enumerate(1, linker, &mut code);
+    }
+    code.push(W::End);
+    Ok(Body::new([PAYLOAD, ValType::I32, PAYLOAD], code))
+}
+
+fn list_loop(current: u32, code: &mut Vec<W<'static>>) {
+    code.extend([
+        W::Block(BlockType::Empty),
+        W::Loop(BlockType::Empty),
+        W::LocalGet(current),
+        W::RefIsNull,
+        W::BrIf(1),
+    ]);
+}
+
+fn advance(entry: u32, current: u32, code: &mut Vec<W<'static>>) {
+    code.extend(get(entry, NEXT, current));
+    code.extend([W::LocalSet(current), W::Br(0), W::End, W::End]);
+}

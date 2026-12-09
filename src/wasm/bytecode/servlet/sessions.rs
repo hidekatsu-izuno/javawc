@@ -1,0 +1,415 @@
+//! Guest HttpSession wrappers and the archive host's session tracking primitives.
+
+use std::io::{Read, Seek};
+
+use anyhow::Result;
+use wasm_encoder::{BlockType, Instruction as W, ValType};
+
+use crate::java::classfile::MethodRef;
+use crate::wasm::{
+    archive_runtime::{self as abi, Import},
+    bytecode::{
+        Body, Signature, Value,
+        classes::OBJECT,
+        exceptions::{self, Builtin, PAYLOAD},
+        link::{Linker, NULL_REF},
+        standard,
+    },
+};
+
+use super::{
+    Class, REQUEST_CONTEXT_FIELD, SESSION_BINDING_EVENT, Scope, attributes,
+    deployment::{Phase, remember_failure, throw_failure},
+    emit::{cast, get, virtual_method},
+};
+
+#[derive(Clone, Copy)]
+pub(super) enum Operation {
+    Get,
+    Id,
+    Accessor,
+    Access,
+    Text(i32),
+    State(i32),
+    EncodeUrl,
+}
+
+impl Operation {
+    pub fn emit<R: Read + Seek>(
+        self,
+        class: u32,
+        signature: &Signature,
+        linker: &mut Linker<R>,
+        mut code: Vec<W<'static>>,
+    ) -> Result<Body> {
+        let scratch = signature.params.len() as u32;
+        let id_listener = match self {
+            Self::Text(abi::SESSION_ROTATE_ID) => linker.session_event(Phase::SessionIdChange),
+            _ => None,
+        };
+        let locals = match self {
+            Self::Get => {
+                linker.session_event(Phase::SessionExpire);
+                let session = linker.builtin_instance(Builtin::Servlet(Class::SessionImpl));
+                let chars = linker.classes.load("[C")?;
+                code.extend(get(class, 0, 0));
+                code.extend([
+                    W::Call(linker.import(Import::ServletGetSession)),
+                    W::LocalTee(scratch),
+                    W::RefIsNull,
+                    W::If(BlockType::Result(PAYLOAD)),
+                ]);
+                if signature.params.len() == 2 {
+                    code.extend([
+                        W::LocalGet(1),
+                        W::I32Eqz,
+                        W::If(BlockType::Empty),
+                        W::RefNull(NULL_REF),
+                        W::Return,
+                        W::End,
+                    ]);
+                }
+                code.extend(get(class, 0, 0));
+                code.push(W::I64Const(0));
+                code.extend(get(class, REQUEST_CONTEXT_FIELD, 0));
+                code.extend([
+                    W::RefNull(NULL_REF),
+                    W::RefNull(NULL_REF),
+                    W::StructNew(session),
+                    W::LocalTee(scratch),
+                    cast(session),
+                    empty(chars),
+                    W::Call(linker.import(Import::ServletNewSession)),
+                    W::I32Eqz,
+                    W::If(BlockType::Empty),
+                ]);
+                code.extend(illegal_state(linker));
+                code.push(W::End);
+                if let Some(created) = linker.session_event(Phase::SessionCreate) {
+                    code.extend([W::LocalGet(scratch), W::Call(created)]);
+                }
+                code.extend([W::LocalGet(scratch), W::Else, W::LocalGet(scratch), W::End]);
+                Some(PAYLOAD)
+            }
+            Self::Id => {
+                code.extend(get(class, abi::SESSION_ID_FIELD, 0));
+                code.push(W::StructNew(linker.runtime_string()));
+                None
+            }
+            Self::Accessor => {
+                let accessor =
+                    linker.builtin_instance(Builtin::Servlet(Class::SessionAccessorImpl));
+                state(
+                    class,
+                    abi::SESSION_ACCESSIBLE,
+                    W::I32Const(0),
+                    linker,
+                    &mut code,
+                );
+                code.extend([W::I64Eqz, W::If(BlockType::Empty)]);
+                code.extend(illegal_state(linker));
+                code.push(W::End);
+                code.extend(get(class, abi::SESSION_HANDLE_FIELD, 0));
+                code.extend(get(class, abi::SESSION_ID_FIELD, 0));
+                code.push(W::StructNew(accessor));
+                None
+            }
+            Self::Access => {
+                linker.session_event(Phase::SessionExpire);
+                linker.servlet_phase(Phase::SessionConsume);
+                let chars = linker.classes.load("[C")?;
+                code.extend(get(class, 0, 0));
+                code.extend(get(class, 1, 0));
+                code.extend([
+                    cast(chars),
+                    W::LocalGet(1),
+                    W::Call(linker.import(Import::ServletAccessSession)),
+                    W::I32Eqz,
+                    W::If(BlockType::Empty),
+                ]);
+                code.extend(illegal_state(linker));
+                code.push(W::End);
+                None
+            }
+            Self::Text(operation) => {
+                let string = linker.runtime_string();
+                let chars = linker.classes.load("[C")?;
+                let current = scratch + 1;
+                let old_id = scratch + 2;
+                if id_listener.is_some() {
+                    let session = linker
+                        .classes
+                        .load_builtin(Builtin::Servlet(Class::SessionImpl));
+                    code.extend(get(class, 0, 0));
+                    code.extend([
+                        W::Call(linker.import(Import::ServletGetSession)),
+                        W::LocalTee(current),
+                        W::RefIsNull,
+                        W::If(BlockType::Empty),
+                    ]);
+                    code.extend(illegal_state(linker));
+                    code.push(W::End);
+                    code.extend(get(session, abi::SESSION_ID_FIELD, current));
+                    code.extend([W::StructNew(string), W::LocalSet(old_id)]);
+                }
+                code.extend(get(class, 0, 0));
+                code.extend([
+                    W::I32Const(operation),
+                    empty(chars),
+                    W::Call(linker.import(Import::ServletSessionText)),
+                    W::LocalTee(scratch),
+                    W::RefIsNull,
+                    W::If(BlockType::Empty),
+                ]);
+                if operation == abi::SESSION_ROTATE_ID {
+                    code.extend(illegal_state(linker));
+                } else {
+                    code.extend([W::RefNull(NULL_REF), W::Return]);
+                }
+                code.push(W::End);
+                if let Some(listener) = id_listener {
+                    code.extend([W::LocalGet(current), W::LocalGet(old_id), W::Call(listener)]);
+                }
+                code.extend([W::LocalGet(scratch), W::StructNew(string)]);
+                Some(PAYLOAD)
+            }
+            Self::State(abi::SESSION_INVALIDATE)
+                if let Some(expire) = linker.session_event(Phase::SessionExpire) =>
+            {
+                code.extend([W::LocalGet(0), W::Call(expire)]);
+                None
+            }
+            Self::EncodeUrl => {
+                let string = linker.runtime_string();
+                let chars = linker.classes.load("[C")?;
+                code.extend([
+                    W::LocalGet(1),
+                    W::RefIsNull,
+                    W::If(BlockType::Empty),
+                    W::LocalGet(1),
+                    W::Return,
+                    W::End,
+                ]);
+                code.extend(get(class, 0, 0));
+                code.extend(standard::text(1, string, chars));
+                code.extend([
+                    W::Call(linker.import(Import::ServletEncodeSessionUrl)),
+                    W::LocalTee(scratch),
+                    W::RefIsNull,
+                    W::If(BlockType::Result(PAYLOAD)),
+                    W::LocalGet(1),
+                    W::Else,
+                    W::LocalGet(scratch),
+                    W::StructNew(string),
+                    W::End,
+                ]);
+                Some(PAYLOAD)
+            }
+            Self::State(operation) => {
+                let argument = if signature.params.len() == 2 {
+                    W::LocalGet(1)
+                } else {
+                    W::I32Const(0)
+                };
+                state(class, operation, argument, linker, &mut code);
+                if matches!(
+                    operation,
+                    abi::SESSION_REQUESTED_VALID
+                        | abi::SESSION_REQUESTED_COOKIE
+                        | abi::SESSION_REQUESTED_URL
+                ) {
+                    code.push(W::I32WrapI64);
+                    None
+                } else {
+                    code.extend([
+                        W::LocalTee(scratch),
+                        W::I64Const(abi::SESSION_INVALID),
+                        W::I64Eq,
+                        W::If(BlockType::Empty),
+                    ]);
+                    code.extend(illegal_state(linker));
+                    code.push(W::End);
+                    if let Some(result) = signature.result {
+                        code.push(W::LocalGet(scratch));
+                        if result == Value::Int {
+                            code.push(W::I32WrapI64);
+                        }
+                    }
+                    Some(ValType::I64)
+                }
+            }
+        };
+        code.push(W::End);
+        Ok(Body::new(
+            locals
+                .into_iter()
+                .chain(id_listener.into_iter().flat_map(|_| [PAYLOAD; 2])),
+            code,
+        ))
+    }
+}
+
+pub(in crate::wasm::bytecode) fn consume<R: Read + Seek>(
+    linker: &mut Linker<R>,
+) -> Result<(Signature, Body)> {
+    let accept = MethodRef {
+        class: "java/util/function/Consumer".into(),
+        name: "accept".into(),
+        descriptor: "(Ljava/lang/Object;)V".into(),
+    };
+    let (callback, _) = linker.virtual_call(OBJECT, &accept, true)?;
+    Ok((
+        Signature {
+            params: vec![Value::Ref(OBJECT); 2],
+            result: None,
+        },
+        Body::new(
+            [],
+            vec![W::LocalGet(0), W::LocalGet(1), W::Call(callback), W::End],
+        ),
+    ))
+}
+
+pub(in crate::wasm::bytecode) fn expiry<R: Read + Seek>(
+    linker: &mut Linker<R>,
+) -> (Signature, Body) {
+    const STARTED: u32 = 4;
+    let session = linker.builtin_instance(Builtin::Servlet(Class::SessionImpl));
+    let entry = linker
+        .classes
+        .load_builtin(Builtin::Servlet(Class::AttributeEntry));
+    let unbound = linker.servlet_phase(Phase::SessionBinding { bound: false });
+    let removed = linker.notify_servlet_attribute(Scope::Session);
+    linker.import(Import::ServletCloseSessions);
+
+    let mut code = Vec::new();
+    state(
+        session,
+        abi::SESSION_BEGIN_INVALIDATE,
+        W::I32Const(0),
+        linker,
+        &mut code,
+    );
+    code.extend([
+        W::LocalTee(STARTED),
+        W::I64Const(abi::SESSION_INVALID),
+        W::I64Eq,
+        W::If(BlockType::Empty),
+    ]);
+    code.extend(illegal_state(linker));
+    code.extend([
+        W::End,
+        W::LocalGet(STARTED),
+        W::I64Eqz,
+        W::If(BlockType::Empty),
+        W::Return,
+        W::End,
+    ]);
+    if let Some(destroy) = linker.session_event(Phase::SessionDestroy) {
+        remember_failure([W::LocalGet(0), W::Call(destroy)], &mut code);
+    }
+    state(
+        session,
+        abi::SESSION_FINISH_INVALIDATE,
+        W::I32Const(0),
+        linker,
+        &mut code,
+    );
+    code.push(W::Drop);
+    attributes::drain_session(session, entry, unbound, removed, &mut code);
+    throw_failure(&mut code);
+    code.push(W::End);
+    (
+        Signature {
+            params: vec![Value::Ref(OBJECT)],
+            result: None,
+        },
+        Body::new([PAYLOAD, PAYLOAD, PAYLOAD, ValType::I64], code),
+    )
+}
+
+pub(in crate::wasm::bytecode) fn binding<R: Read + Seek>(
+    bound: bool,
+    linker: &mut Linker<R>,
+) -> Result<(Signature, Body)> {
+    const SESSION: u32 = 0;
+    const NAME: u32 = 1;
+    const VALUE: u32 = 2;
+    let listener = Class::SessionBindingListener;
+    let interface = linker.classes.load_builtin(Builtin::Servlet(listener));
+    let method = if bound { "valueBound" } else { "valueUnbound" };
+    let callback = virtual_method(OBJECT, listener, method, SESSION_BINDING_EVENT, linker)?;
+    let event = linker.builtin_instance(Builtin::Servlet(Class::SessionBindingEvent));
+    let mut code = vec![W::LocalGet(VALUE)];
+    linker.type_test(interface, &mut code);
+    code.extend([W::I32Eqz, W::If(BlockType::Empty)]);
+    if bound {
+        code.push(W::I32Const(0));
+    }
+    code.extend([
+        W::Return,
+        W::End,
+        W::LocalGet(VALUE),
+        W::LocalGet(SESSION),
+        W::LocalGet(NAME),
+        W::LocalGet(VALUE),
+        W::StructNew(event),
+        W::Call(callback),
+    ]);
+    if bound {
+        code.push(W::I32Const(1));
+    }
+    code.push(W::End);
+    Ok((
+        Signature {
+            params: vec![Value::Ref(OBJECT); 3],
+            result: bound.then_some(Value::Int),
+        },
+        Body::new([], code),
+    ))
+}
+
+pub(super) fn require_live<R: Read + Seek>(
+    class: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) {
+    is_live(class, linker, code);
+    code.extend([W::I64Eqz, W::If(BlockType::Empty)]);
+    code.extend(illegal_state(linker));
+    code.push(W::End);
+}
+
+pub(super) fn is_live<R: Read + Seek>(
+    class: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) {
+    state(class, abi::SESSION_VALID, W::I32Const(0), linker, code);
+}
+
+fn state<R: Read + Seek>(
+    class: u32,
+    operation: i32,
+    argument: W<'static>,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) {
+    code.extend(get(class, abi::SESSION_HANDLE_FIELD, 0));
+    code.extend([
+        W::I32Const(operation),
+        argument,
+        W::Call(linker.import(Import::ServletSessionState)),
+    ]);
+}
+
+fn illegal_state<R: Read + Seek>(linker: &mut Linker<R>) -> [W<'static>; 2] {
+    exceptions::throw_new(linker.exception(Builtin::IllegalStateException))
+}
+
+fn empty(chars: u32) -> W<'static> {
+    W::ArrayNewFixed {
+        array_type_index: chars,
+        array_size: 0,
+    }
+}

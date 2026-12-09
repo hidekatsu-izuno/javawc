@@ -1,0 +1,662 @@
+//! Service discovery and per-loader provider caches.
+
+mod catalogue;
+
+pub(super) use catalogue::{Catalogue, Helper};
+
+use std::io::{Read, Seek};
+
+use anyhow::Result;
+use wasm_encoder::{BlockType, HeapType, Instruction as W, ValType};
+
+use crate::java::classfile::{ABSTRACT, FINAL, INTERFACE, MethodRef, PUBLIC, STATIC};
+
+use super::{
+    Body, Signature, Value,
+    classes::{Classes, OBJECT},
+    collections, concat,
+    documents::{nonnull, virtual_call as invoke_virtual},
+    exceptions::{self, Builtin, PAYLOAD},
+    http, language,
+    link::{Linker, NULL_REF},
+    resource::{PLATFORM, SYSTEM, lookup::MODULE},
+    streams,
+};
+
+const SERVICE_NAME: u32 = 0;
+const PROVIDERS: u32 = 1;
+const CACHE: u32 = 2;
+const POSITION: u32 = 3;
+const GENERATION: u32 = 4;
+const DESCRIPTORS: u32 = 5;
+const DESCRIPTOR_POSITION: u32 = 6;
+const SERVICE: u32 = 7;
+
+const OWNER: u32 = 0;
+const CURSOR: u32 = 1;
+const EXPECTED_GENERATION: u32 = 2;
+
+const PROVIDER_ID: u32 = 0;
+const PROVIDER_SERVICE: u32 = 1;
+const PROVIDER_TYPE: u32 = 2;
+
+const CLASS_NAME: u32 = 2;
+const CLASS_ID: u32 = 3;
+
+const ITERATOR: &str = "()Ljava/util/Iterator;";
+const ELEMENT: &str = "()Ljava/lang/Object;";
+const BOOT_LAYER: u8 = 4;
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(super) enum Class {
+    Loader,
+    Iterator,
+    ProviderIterator,
+    ProviderInterface,
+    Provider,
+}
+
+impl Class {
+    pub const ALL: [Self; 5] = [
+        Self::Loader,
+        Self::Iterator,
+        Self::ProviderIterator,
+        Self::ProviderInterface,
+        Self::Provider,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Loader => "java/util/ServiceLoader",
+            Self::Iterator => "javawc/internal/ServiceIterator",
+            Self::ProviderIterator => "javawc/internal/ServiceProviderIterator",
+            Self::ProviderInterface => "java/util/ServiceLoader$Provider",
+            Self::Provider => "java/util/ServiceLoader$ProviderImpl",
+        }
+    }
+
+    pub fn fields(self) -> &'static [ValType] {
+        match self {
+            Self::Loader => &[
+                PAYLOAD,
+                PAYLOAD,
+                PAYLOAD,
+                ValType::I32,
+                ValType::I32,
+                PAYLOAD,
+                ValType::I32,
+                PAYLOAD,
+            ],
+            Self::Iterator | Self::ProviderIterator => &[PAYLOAD, ValType::I32, ValType::I32],
+            Self::ProviderInterface => &[],
+            Self::Provider => &[ValType::I32, PAYLOAD, PAYLOAD],
+        }
+    }
+
+    pub fn access(self) -> u16 {
+        match self {
+            Self::Loader => PUBLIC | FINAL,
+            Self::Iterator | Self::ProviderIterator => FINAL,
+            Self::ProviderInterface => PUBLIC | ABSTRACT | INTERFACE,
+            Self::Provider => 0,
+        }
+    }
+
+    pub fn interface(self) -> Builtin {
+        match self {
+            Self::Loader => Builtin::Collections(collections::Class::Iterable),
+            Self::Iterator | Self::ProviderIterator => {
+                Builtin::Collections(collections::Class::Iterator)
+            }
+            Self::ProviderInterface => {
+                Builtin::Sam(super::sam::Sam::by_name("java/util/function/Supplier").unwrap())
+            }
+            Self::Provider => Builtin::Services(Self::ProviderInterface),
+        }
+    }
+
+    pub fn since(self) -> u16 {
+        match self {
+            Self::Loader | Self::Iterator => 8,
+            _ => 9,
+        }
+    }
+}
+
+use Class::{Iterator, Loader, Provider, ProviderInterface, ProviderIterator};
+
+#[derive(Clone, Copy)]
+pub(super) enum Method {
+    Load(LoaderChoice),
+    Iterator,
+    Reload,
+    FindFirst,
+    Stream,
+    ToString,
+    HasNext,
+    Next,
+    ProviderDeclaration,
+    ProviderType,
+    ProviderGet,
+    ProviderEquals,
+    ProviderHash,
+}
+
+#[derive(Clone, Copy, Eq, Hash, PartialEq)]
+pub(super) enum LoaderChoice {
+    Context,
+    Explicit,
+    Installed,
+    Layer,
+}
+
+impl LoaderChoice {
+    fn parameters(self) -> u32 {
+        match self {
+            Self::Context | Self::Installed => 1,
+            Self::Explicit | Self::Layer => 2,
+        }
+    }
+}
+
+impl Method {
+    runtime_methods! {
+        class, name, descriptor => Self;
+        (Loader, "load", "(Ljava/lang/Class;)Ljava/util/ServiceLoader;") => Self::Load(LoaderChoice::Context),
+        (Loader, "load", "(Ljava/lang/Class;Ljava/lang/ClassLoader;)Ljava/util/ServiceLoader;") => Self::Load(LoaderChoice::Explicit),
+        (Loader, "load", "(Ljava/lang/ModuleLayer;Ljava/lang/Class;)Ljava/util/ServiceLoader;") => Self::Load(LoaderChoice::Layer),
+        (Loader, "loadInstalled", "(Ljava/lang/Class;)Ljava/util/ServiceLoader;") => Self::Load(LoaderChoice::Installed),
+        (Loader, "iterator", ITERATOR) => Self::Iterator,
+        (Loader, "reload", "()V") => Self::Reload,
+        (Loader, "findFirst", "()Ljava/util/Optional;") => Self::FindFirst,
+        (Loader, "stream", "()Ljava/util/stream/Stream;") => Self::Stream,
+        (Loader, "toString", "()Ljava/lang/String;") => Self::ToString,
+        (Iterator | ProviderIterator, "hasNext", "()Z") => Self::HasNext,
+        (Iterator | ProviderIterator, "next", ELEMENT) => Self::Next,
+        (ProviderInterface, "type", "()Ljava/lang/Class;") => Self::ProviderDeclaration,
+        (ProviderInterface, "get", ELEMENT) => Self::ProviderDeclaration,
+        (Provider, "type", "()Ljava/lang/Class;") => Self::ProviderType,
+        (Provider, "get", ELEMENT) => Self::ProviderGet,
+        (Provider, "equals", "(Ljava/lang/Object;)Z") => Self::ProviderEquals,
+        (Provider, "hashCode", "()I") => Self::ProviderHash,
+    }
+
+    pub fn find(class: Class, name: &str, descriptor: &str) -> Option<Self> {
+        Self::operation(class, name, descriptor)
+    }
+
+    pub fn access(self) -> u16 {
+        PUBLIC
+            | match self {
+                Self::Load(_) => STATIC,
+                Self::ProviderDeclaration => ABSTRACT,
+                _ => 0,
+            }
+    }
+
+    pub fn since(self) -> u16 {
+        if matches!(
+            self,
+            Self::FindFirst | Self::Stream | Self::Load(LoaderChoice::Layer)
+        ) {
+            9
+        } else {
+            8
+        }
+    }
+
+    pub fn emit<R: Read + Seek>(
+        self,
+        class: u32,
+        linker: &mut Linker<R>,
+        mut code: Vec<W<'static>>,
+    ) -> Result<Body> {
+        let locals = match self {
+            Self::Load(choice) => load(choice, class, None, linker, &mut code)?,
+            Self::Iterator => {
+                new_iterator(class, Iterator, linker, &mut code);
+                Vec::new()
+            }
+            Self::Reload => {
+                let modern = linker.classes.target_release() >= 9;
+                code.extend(get(class, CACHE, 0));
+                code.push(W::Call(cache_method(linker, "clear", "()V")?));
+                if modern {
+                    code.extend(get(class, DESCRIPTORS, 0));
+                    code.push(W::Call(cache_method(linker, "clear", "()V")?));
+                    code.extend([
+                        W::LocalGet(0),
+                        cast(class),
+                        W::I32Const(0),
+                        set(class, DESCRIPTOR_POSITION),
+                    ]);
+                }
+                for field in [POSITION, GENERATION] {
+                    code.extend([W::LocalGet(0), cast(class)]);
+                    if field == POSITION {
+                        code.push(W::I32Const(0));
+                    } else {
+                        code.extend(get(class, GENERATION, 0));
+                        code.extend([W::I32Const(1), W::I32Add]);
+                    }
+                    code.push(set(class, field));
+                }
+                Vec::new()
+            }
+            Self::FindFirst => {
+                let optional = linker.builtin_instance(Builtin::Http(http::Class::Optional));
+                let iterator = Iterator.interface();
+                new_iterator(class, Iterator, linker, &mut code);
+                code.extend([
+                    W::LocalTee(1),
+                    W::Call(virtual_method(linker, iterator, "hasNext", "()Z", true)?),
+                    W::If(BlockType::Result(PAYLOAD)),
+                    W::LocalGet(1),
+                    W::Call(virtual_method(linker, iterator, "next", ELEMENT, true)?),
+                    W::Else,
+                    W::RefNull(NULL_REF),
+                    W::End,
+                    W::StructNew(optional),
+                ]);
+                vec![PAYLOAD]
+            }
+            Self::Stream => {
+                new_iterator(class, ProviderIterator, linker, &mut code);
+                code.push(W::LocalSet(1));
+                streams::iterator_stream(1, linker, &mut code);
+                vec![PAYLOAD]
+            }
+            Self::ToString => {
+                code.push(W::Call(concat::word("java.util.ServiceLoader[", linker)));
+                code.extend(get(class, SERVICE_NAME, 0));
+                code.extend([
+                    W::Call(concat::word("]", linker)),
+                    W::Call(linker.concatenate_strings(3)),
+                ]);
+                Vec::new()
+            }
+            Self::HasNext | Self::Next => iterator(self, class, linker, &mut code)?,
+            Self::ProviderDeclaration => {
+                code.push(W::Unreachable);
+                Vec::new()
+            }
+            Self::ProviderType => {
+                code.extend(get(class, PROVIDER_TYPE, 0));
+                Vec::new()
+            }
+            Self::ProviderGet => {
+                code.extend(get(class, PROVIDER_ID, 0));
+                code.push(W::Call(linker.service_helper(Helper::Instantiate)));
+                Vec::new()
+            }
+            Self::ProviderEquals => {
+                code.extend([
+                    W::LocalGet(1),
+                    W::RefTestNonNull(HeapType::Concrete(class)),
+                    W::If(BlockType::Result(ValType::I32)),
+                ]);
+                for field in [PROVIDER_SERVICE, PROVIDER_TYPE] {
+                    code.extend(get(class, field, 0));
+                    code.extend(get(class, field, 1));
+                    code.push(W::RefEq);
+                }
+                code.extend([W::I32And, W::Else, W::I32Const(0), W::End]);
+                Vec::new()
+            }
+            Self::ProviderHash => {
+                let hash = virtual_method(linker, Builtin::Object, "hashCode", "()I", false)?;
+                code.extend(get(class, PROVIDER_SERVICE, 0));
+                code.extend([
+                    W::Call(hash),
+                    W::I32Const(31),
+                    W::I32Add,
+                    W::I32Const(31),
+                    W::I32Mul,
+                ]);
+                code.extend(get(class, PROVIDER_TYPE, 0));
+                code.extend([W::Call(hash), W::I32Add]);
+                Vec::new()
+            }
+        };
+        code.push(W::End);
+        Ok(Body::new(locals, code))
+    }
+}
+
+pub(super) fn caller_load<R: Read + Seek>(
+    caller: u32,
+    choice: LoaderChoice,
+    linker: &mut Linker<R>,
+) -> Result<(Signature, Body)> {
+    let class = linker.classes.load_builtin(Builtin::Services(Loader));
+    let mut code = Vec::new();
+    let locals = load(choice, class, Some(caller), linker, &mut code)?;
+    code.push(W::End);
+    let signature = Signature {
+        params: vec![Value::Ref(OBJECT); choice.parameters() as usize],
+        result: Some(Value::Ref(class)),
+    };
+    Ok((signature, Body::new(locals, code)))
+}
+
+pub(super) fn access<R: Read + Seek>(caller: u32, classes: &Classes<R>) -> (Signature, Body) {
+    // The linker emits this check after it has discovered all linked class mirrors.
+    let mut code = Vec::new();
+    for service in 0..classes.count() {
+        if !classes.can_access_service(caller, service) {
+            code.extend([
+                W::LocalGet(0),
+                W::I32Const(service as i32),
+                W::I32Eq,
+                W::If(BlockType::Empty),
+                W::I32Const(0),
+                W::Return,
+                W::End,
+            ]);
+        }
+    }
+    code.extend([W::I32Const(1), W::End]);
+    let signature = Signature {
+        params: vec![Value::Int],
+        result: Some(Value::Int),
+    };
+    (signature, Body::new([], code))
+}
+
+fn load<R: Read + Seek>(
+    choice: LoaderChoice,
+    class: u32,
+    caller: Option<u32>,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    linker.builtin_instance(Builtin::Services(Loader));
+    let scratch = choice.parameters();
+    let service = u32::from(choice == LoaderChoice::Layer);
+    let mirror = linker.classes.load_builtin(Builtin::Class);
+    let cache = linker.builtin_instance(Builtin::Collections(collections::Class::ArrayList));
+    if choice == LoaderChoice::Layer {
+        nonnull(0, linker, code);
+    }
+    nonnull(service, linker, code);
+    if let Some(caller) = caller {
+        let module = Builtin::Language(language::Class::Module);
+        let to_string = invoke_virtual(module, "toString", "()Ljava/lang/String;", linker)?;
+        let visible = linker.service_access(caller);
+        code.extend(get(mirror, CLASS_ID, service));
+        code.extend([W::Call(visible), W::I32Eqz, W::If(BlockType::Empty)]);
+        code.extend(get(mirror, CLASS_NAME, service));
+        code.extend([
+            W::Call(concat::word(": service type not accessible to ", linker)),
+            W::Call(linker.class_mirror(caller).1),
+            cast(mirror),
+            field(mirror, MODULE),
+            W::Call(to_string),
+            W::Call(linker.concatenate_strings(3)),
+            W::LocalSet(scratch),
+        ]);
+        throw_service_error(scratch, linker, code);
+        code.push(W::End);
+    }
+    if let Some(module) = caller.and_then(|caller| linker.classes.archive_module(caller))
+        && !linker.classes.archive_modules()[&module].automatic
+    {
+        let descriptor = linker.classes.archive_modules()[&module].clone();
+        let suffix = concat::word(
+            &format!(": module {} does not declare `uses`", descriptor.name),
+            linker,
+        );
+        let concatenate = linker.concatenate_strings(2);
+        code.push(W::I32Const(0));
+        for name in &descriptor.uses {
+            if let Ok(id) = linker.classes.load(name) {
+                code.extend(get(mirror, CLASS_ID, service));
+                code.extend([W::I32Const(id as i32), W::I32Eq, W::I32Or]);
+            }
+        }
+        code.extend([W::I32Eqz, W::If(BlockType::Empty)]);
+        code.extend(get(mirror, CLASS_NAME, service));
+        code.extend([W::Call(suffix), W::Call(concatenate), W::LocalSet(scratch)]);
+        throw_service_error(scratch, linker, code);
+        code.push(W::End);
+    }
+    code.extend(get(mirror, CLASS_NAME, service));
+    code.extend(get(mirror, CLASS_ID, service));
+    match choice {
+        LoaderChoice::Installed => code.push(W::I32Const(i32::from(PLATFORM))),
+        LoaderChoice::Layer => {
+            let layer = linker
+                .classes
+                .load_builtin(Builtin::Language(language::Class::ModuleLayer));
+            code.extend(get(layer, language::layer::BOOT, 0));
+            code.extend([
+                W::If(BlockType::Result(ValType::I32)),
+                W::I32Const(i32::from(BOOT_LAYER)),
+                W::Else,
+                W::I32Const(0),
+                W::End,
+            ]);
+        }
+        LoaderChoice::Context | LoaderChoice::Explicit => {
+            if matches!(choice, LoaderChoice::Context) {
+                let thread = linker.classes.load_builtin(Builtin::Thread);
+                code.extend([
+                    W::Call(linker.current_thread()),
+                    cast(thread),
+                    field(thread, 0),
+                ]);
+            } else {
+                code.push(W::LocalGet(1));
+            }
+            let loader = linker.classes.load_builtin(Builtin::ClassLoader);
+            code.extend([
+                W::LocalTee(scratch),
+                W::RefIsNull,
+                W::If(BlockType::Result(ValType::I32)),
+                W::I32Const(i32::from(SYSTEM)),
+                W::Else,
+            ]);
+            code.extend(get(loader, 0, scratch));
+            code.push(W::End);
+        }
+    }
+    code.extend([
+        W::Call(linker.service_helper(Helper::Providers)),
+        W::StructNewDefault(cache),
+        W::I32Const(0),
+        W::I32Const(0),
+        if linker.classes.target_release() >= 9 {
+            W::StructNewDefault(cache)
+        } else {
+            W::RefNull(NULL_REF)
+        },
+        W::I32Const(0),
+        W::LocalGet(service),
+        W::StructNew(class),
+    ]);
+    if caller.is_some() || matches!(choice, LoaderChoice::Context | LoaderChoice::Explicit) {
+        Ok(vec![PAYLOAD])
+    } else {
+        Ok(vec![])
+    }
+}
+
+fn throw_service_error<R: Read + Seek>(
+    message: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) {
+    code.extend(exceptions::new_throwable(
+        linker.exception(Builtin::ServiceConfigurationError),
+        W::RefNull(NULL_REF),
+        W::LocalGet(message),
+        false,
+    ));
+    code.push(W::Throw(exceptions::TAG));
+}
+
+fn new_iterator<R: Read + Seek>(
+    loader: u32,
+    kind: Class,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) {
+    let iterator = linker.builtin_instance(Builtin::Services(kind));
+    code.extend([W::LocalGet(0), W::I32Const(0)]);
+    code.extend(get(loader, GENERATION, 0));
+    code.push(W::StructNew(iterator));
+}
+
+fn iterator<R: Read + Seek>(
+    method: Method,
+    class: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    const LOADER: u32 = 1;
+    const INDEX: u32 = 2;
+    const RESULT: u32 = 3;
+    const DESCRIPTOR_ID: u32 = 4;
+
+    let descriptors = linker.classes.builtin(class) == Some(Builtin::Services(ProviderIterator));
+    let (cache, position) = if descriptors {
+        (DESCRIPTORS, DESCRIPTOR_POSITION)
+    } else {
+        (CACHE, POSITION)
+    };
+    let loader = linker.classes.load_builtin(Builtin::Services(Loader));
+    let array = linker.classes.load("[I")?;
+    code.extend(get(class, OWNER, 0));
+    code.push(W::LocalSet(LOADER));
+    code.extend(get(loader, GENERATION, LOADER));
+    code.extend(get(class, EXPECTED_GENERATION, 0));
+    code.extend([W::I32Ne, W::If(BlockType::Empty)]);
+    code.extend(exceptions::throw_new(
+        linker.exception(Builtin::ConcurrentModificationException),
+    ));
+    code.push(W::End);
+    code.extend(get(class, CURSOR, 0));
+    code.push(W::LocalTee(INDEX));
+    code.extend(get(loader, cache, LOADER));
+    code.push(W::Call(cache_method(linker, "size", "()I")?));
+    code.push(W::I32LtU);
+
+    if matches!(method, Method::HasNext) {
+        code.extend([
+            W::If(BlockType::Result(ValType::I32)),
+            W::I32Const(1),
+            W::Else,
+        ]);
+        pending(loader, position, array, LOADER, code);
+        code.push(W::End);
+        return Ok(vec![PAYLOAD, ValType::I32]);
+    }
+
+    code.push(W::If(BlockType::Result(PAYLOAD)));
+    code.extend(get(loader, cache, LOADER));
+    code.extend([
+        W::LocalGet(INDEX),
+        W::Call(cache_method(linker, "get", "(I)Ljava/lang/Object;")?),
+    ]);
+    code.push(W::Else);
+    pending(loader, position, array, LOADER, code);
+    code.extend([W::I32Eqz, W::If(BlockType::Empty)]);
+    code.extend(exceptions::throw_new(
+        linker.exception(Builtin::NoSuchElementException),
+    ));
+    code.extend([W::End, W::LocalGet(LOADER), cast(loader)]);
+    code.extend(get(loader, position, LOADER));
+    code.extend([W::I32Const(1), W::I32Add, set(loader, position)]);
+    code.extend(get(loader, PROVIDERS, LOADER));
+    code.push(cast(array));
+    code.extend(get(loader, position, LOADER));
+    code.extend([W::I32Const(1), W::I32Sub, W::ArrayGet(array)]);
+    if descriptors {
+        let provider = linker.builtin_instance(Builtin::Services(Provider));
+        code.push(W::LocalTee(DESCRIPTOR_ID));
+        code.extend(get(loader, SERVICE, LOADER));
+        code.extend([
+            W::LocalGet(DESCRIPTOR_ID),
+            W::Call(linker.service_helper(Helper::Describe)),
+            W::StructNew(provider),
+        ]);
+    } else {
+        code.push(W::Call(linker.service_helper(Helper::Instantiate)));
+    }
+    code.push(W::LocalSet(RESULT));
+    code.extend(get(loader, cache, LOADER));
+    code.extend([
+        W::LocalGet(RESULT),
+        W::Call(cache_method(linker, "add", "(Ljava/lang/Object;)Z")?),
+        W::Drop,
+        W::LocalGet(RESULT),
+        W::End,
+        W::LocalGet(0),
+        cast(class),
+        W::LocalGet(INDEX),
+        W::I32Const(1),
+        W::I32Add,
+        set(class, CURSOR),
+    ]);
+    let locals = [PAYLOAD, ValType::I32, PAYLOAD]
+        .into_iter()
+        .chain(descriptors.then_some(ValType::I32));
+    Ok(locals.collect())
+}
+
+fn pending(loader: u32, position: u32, array: u32, local: u32, code: &mut Vec<W<'static>>) {
+    code.extend(get(loader, position, local));
+    code.extend(get(loader, PROVIDERS, local));
+    code.extend([cast(array), W::ArrayLen, W::I32LtU]);
+}
+
+fn cache_method<R: Read + Seek>(
+    linker: &mut Linker<R>,
+    name: &str,
+    descriptor: &str,
+) -> Result<u32> {
+    virtual_method(
+        linker,
+        Builtin::Collections(collections::Class::ArrayList),
+        name,
+        descriptor,
+        false,
+    )
+}
+
+fn virtual_method<R: Read + Seek>(
+    linker: &mut Linker<R>,
+    class: Builtin,
+    name: &str,
+    descriptor: &str,
+    interface: bool,
+) -> Result<u32> {
+    let reference = MethodRef {
+        class: class.name().into(),
+        name: name.into(),
+        descriptor: descriptor.into(),
+    };
+    Ok(linker.virtual_call(OBJECT, &reference, interface)?.0)
+}
+
+fn cast(class: u32) -> W<'static> {
+    W::RefCastNonNull(HeapType::Concrete(class))
+}
+
+fn field(class: u32, field: u32) -> W<'static> {
+    W::StructGet {
+        struct_type_index: class,
+        field_index: field,
+    }
+}
+
+fn get(class: u32, field_index: u32, local: u32) -> [W<'static>; 3] {
+    [W::LocalGet(local), cast(class), field(class, field_index)]
+}
+
+fn set(class: u32, field: u32) -> W<'static> {
+    W::StructSet {
+        struct_type_index: class,
+        field_index: field,
+    }
+}

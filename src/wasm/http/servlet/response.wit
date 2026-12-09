@@ -1,0 +1,24 @@
+package javawc:servlet-response;
+
+world response {
+    import wasi:http/types@0.2.0;
+    import wasi:io/streams@0.2.0;
+    import wasi:io/error@0.2.0;
+    import wasi:io/poll@0.2.0;
+    import wasi:clocks/monotonic-clock@0.2.0;
+    use wasi:http/types@0.2.0.{response-outparam};
+    use wasi:io/poll@0.2.0.{pollable};
+
+    import javawc-request-subscribe: func() -> pollable;
+
+    export javawc-response-arm: func(out: response-outparam);
+    export javawc-response-complete: func(arg0: s32);
+    export javawc-response-stage: func(arg0: s32, arg1: s64);
+    export javawc-response-start: func(arg0: s32, arg1: s32, arg2: s32) -> s32;
+    export javawc-response-write: func(arg0: s32) -> s32;
+    export javawc-response-finish: func(arg0: s32) -> s32;
+    export javawc-response-permit: func() -> s32;
+    export javawc-response-offer: func(arg0: s32) -> s32;
+    export javawc-response-flush: func() -> s32;
+    export javawc-servlet-await-io: func(arg0: s32, arg1: s64);
+}

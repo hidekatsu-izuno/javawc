@@ -1,0 +1,445 @@
+//! Request-owned multipart parts and their WasmGC handles.
+
+mod form;
+
+use std::io::{self, Read, Seek};
+
+use hyper::header;
+use javawc::wasm::archive_runtime::{Import, MODULE, MultipartConfig, servlet_multipart as abi};
+use wasmtime::{
+    ArrayRef, ArrayRefPre, Caller, EqRef, Linker, OwnedRooted, Result, Rooted, StructRef, Val,
+};
+
+use super::parameters::{text_value, text_values};
+use super::{Exchange, GuestArray, Host, active, read_chunk, string};
+use crate::runtime_cli::{
+    archive::{filesystem, object::PayloadAllocator},
+    http_io::GuestBytes,
+};
+
+const COPY_SIZE: usize = 32 * 1024;
+pub(super) const MEDIA_TYPE: &str = "multipart/form-data";
+
+#[derive(Default)]
+pub(super) struct Multipart {
+    pub config: Option<MultipartConfig>,
+    state: State,
+}
+
+#[derive(Default)]
+enum State {
+    #[default]
+    Initial,
+    Reading,
+    Parsed(std::result::Result<Parts, Failure>),
+}
+
+struct Parts {
+    parts: Vec<Part>,
+    parameters: Vec<(String, String)>,
+}
+
+struct Part {
+    field: form::Field,
+    size: u64,
+    object: Option<OwnedRooted<StructRef>>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Failure {
+    Unconfigured,
+    Invalid,
+    Limit,
+    Io,
+    Reentrant,
+}
+
+impl Failure {
+    fn status(self) -> i32 {
+        match self {
+            Self::Unconfigured => abi::UNCONFIGURED,
+            Self::Invalid => abi::INVALID,
+            Self::Limit => abi::LIMIT,
+            Self::Io => abi::IO,
+            Self::Reentrant => abi::REENTRANT,
+        }
+    }
+}
+
+impl From<io::Error> for Failure {
+    fn from(_: io::Error) -> Self {
+        Self::Io
+    }
+}
+
+impl Multipart {
+    pub fn started(&self) -> bool {
+        !matches!(self.state, State::Initial)
+    }
+
+    pub fn reading(&self) -> bool {
+        matches!(self.state, State::Reading)
+    }
+
+    pub fn parameters(&self) -> std::result::Result<&[(String, String)], Failure> {
+        self.parts().map(|parts| parts.parameters.as_slice())
+    }
+
+    pub fn count(&self) -> usize {
+        self.parts().map_or(0, |parts| parts.parts.len())
+    }
+
+    fn parts(&self) -> std::result::Result<&Parts, Failure> {
+        match &self.state {
+            State::Reading => Err(Failure::Reentrant),
+            State::Parsed(result) => result.as_ref().map_err(|&error| error),
+            State::Initial => Err(Failure::Unconfigured),
+        }
+    }
+
+    fn part(&mut self, index: i32) -> Option<&mut Part> {
+        let State::Parsed(Ok(received)) = &mut self.state else {
+            return None;
+        };
+        received.parts.get_mut(index as usize)
+    }
+}
+
+pub(super) fn is_multipart(exchange: &Exchange) -> bool {
+    exchange
+        .request_headers
+        .get(header::CONTENT_TYPE)
+        .is_some_and(|value| {
+            value
+                .as_bytes()
+                .split(|byte| *byte == b';')
+                .next()
+                .unwrap_or_default()
+                .trim_ascii()
+                .eq_ignore_ascii_case(MEDIA_TYPE.as_bytes())
+        })
+}
+
+pub(super) fn parse(caller: &mut Caller<'_, Host>, token: i64) -> Result<()> {
+    let Some(exchange) = active(caller, token) else {
+        return Ok(());
+    };
+    if exchange.multipart.started() || exchange.multipart.config.is_none() {
+        return Ok(());
+    }
+    let config = exchange.multipart.config.as_ref().unwrap().clone();
+    let charset = exchange.parameters_state.form_encoding();
+    let headers = &exchange.request_headers;
+    let too_large = config.max_request_size >= 0
+        && headers
+            .get(header::CONTENT_LENGTH)
+            .and_then(|value| value.to_str().ok()?.parse::<u64>().ok())
+            .is_some_and(|length| length > config.max_request_size as u64);
+    let boundary = (|| {
+        let value = headers.get(header::CONTENT_TYPE)?.to_str().ok()?;
+        let (kind, params) = form::media_parameters(value).ok()?;
+        if !kind.eq_ignore_ascii_case(MEDIA_TYPE) {
+            return None;
+        }
+        params.into_iter().find_map(|(key, value)| {
+            (key.eq_ignore_ascii_case("boundary") && form::valid_boundary(&value)).then_some(value)
+        })
+    })();
+    exchange.multipart.state = State::Reading;
+    let result = if too_large {
+        Err(Failure::Limit)
+    } else if let Some(boundary) = boundary {
+        let mut trap = None;
+        let data = form::read(boundary.as_bytes(), &config, || {
+            match read_chunk(caller, token, COPY_SIZE) {
+                Ok(Ok(chunk)) => Ok(chunk),
+                Ok(Err(_)) => Err(Failure::Io),
+                Err(error) => {
+                    trap = Some(error);
+                    Err(Failure::Io)
+                }
+            }
+        });
+        if let Some(error) = trap {
+            return Err(error);
+        }
+        data.and_then(|data| {
+            let mut parameters = Vec::new();
+            let mut parts = Vec::with_capacity(data.len());
+            let mut form_size = 0;
+            for mut field in data {
+                let size = field.content.len();
+                if field.filename.is_none() {
+                    form_size += size + field.name.len() as u64 + 2;
+                    if form_size > super::parameters::MAX_POST_BYTES as u64 {
+                        return Err(Failure::Limit);
+                    }
+                    let value = match &mut field.content {
+                        form::Content::Memory(bytes) => charset.decode(bytes).into_owned(),
+                        form::Content::File(file, _) => {
+                            let mut bytes = vec![0; size as usize];
+                            file.rewind()?;
+                            file.read_exact(&mut bytes)?;
+                            charset.decode(&bytes).into_owned()
+                        }
+                        form::Content::Deleted => unreachable!("new multipart content"),
+                    };
+                    parameters.push((field.name.clone(), value));
+                }
+                parts.push(Part {
+                    field,
+                    size,
+                    object: None,
+                });
+            }
+            Ok(Parts { parts, parameters })
+        })
+    } else {
+        Err(Failure::Invalid)
+    };
+    if let Some(exchange) = active(caller, token) {
+        if result.is_ok() {
+            exchange.parameters_state.multipart_completed();
+        }
+        exchange.multipart.state = State::Parsed(result);
+    }
+    Ok(())
+}
+
+pub(super) fn link(linker: &mut Linker<Host>) -> Result<()> {
+    linker.func_wrap(MODULE, Import::ServletGetParts.name(), get_parts)?;
+    linker.func_wrap(MODULE, Import::ServletPartText.name(), text)?;
+    linker.func_wrap(MODULE, Import::ServletPartAction.name(), action)?;
+    linker.func_wrap(MODULE, Import::ServletPartRead.name(), read)?;
+    Ok(())
+}
+
+fn get_parts(
+    mut caller: Caller<'_, Host>,
+    token: i64,
+    one: i32,
+    name: Option<GuestArray>,
+    template: Rooted<StructRef>,
+    array: GuestArray,
+) -> Result<(i32, Option<Rooted<EqRef>>)> {
+    parse(&mut caller, token)?;
+    let name = name.map(|name| string(&mut caller, &name)).transpose()?;
+    let Some(exchange) = active(&mut caller, token) else {
+        return Ok((abi::IO, None));
+    };
+    let parts = match exchange.multipart.parts() {
+        Ok(parts) => parts,
+        Err(error) => return Ok((error.status(), None)),
+    };
+    if one != 0 {
+        let index =
+            name.and_then(|name| parts.parts.iter().position(|part| part.field.name == name));
+        return Ok((
+            abi::OK,
+            index
+                .map(|index| part_object(&mut caller, token, index as i32, &template))
+                .transpose()?
+                .map(|part| part.to_eqref()),
+        ));
+    }
+    let length = parts.parts.len();
+    let mut items = Vec::with_capacity(length);
+    for index in 0..length {
+        let part = part_object(&mut caller, token, index as i32, &template)?;
+        items.push(Val::AnyRef(Some(part.into())));
+    }
+    let ty = array.ty(&caller)?;
+    let template = ArrayRefPre::new(&mut caller, ty);
+    let result = ArrayRef::new_fixed(&mut caller, &template, &items)?;
+    Ok((abi::OK, Some(result.to_eqref())))
+}
+
+fn part_object(
+    caller: &mut Caller<'_, Host>,
+    token: i64,
+    index: i32,
+    template: &Rooted<StructRef>,
+) -> Result<Rooted<StructRef>> {
+    let part = active(caller, token)
+        .and_then(|exchange| exchange.multipart.part(index))
+        .expect("parsed request part");
+    if let Some(existing) = part.object.clone() {
+        return Ok(existing.to_rooted(caller));
+    }
+    let ty = template.ty(&*caller)?;
+    let allocator = PayloadAllocator::new(&mut *caller, ty);
+    let result = PayloadAllocator::allocate(
+        &mut *caller,
+        &allocator,
+        &[Val::I64(token), Val::I32(index)],
+    )?;
+    let rooted = result.to_owned_rooted(&mut *caller)?;
+    active(caller, token)
+        .and_then(|exchange| exchange.multipart.part(index))
+        .expect("parsed request part")
+        .object = Some(rooted);
+    Ok(result)
+}
+
+fn text(
+    mut caller: Caller<'_, Host>,
+    token: i64,
+    index: i32,
+    op: i32,
+    name: Option<GuestArray>,
+    template: Rooted<StructRef>,
+    chars: GuestArray,
+    array: GuestArray,
+) -> Result<Option<Rooted<EqRef>>> {
+    let name = name.map(|name| string(&mut caller, &name)).transpose()?;
+    let field = active(&mut caller, token)
+        .and_then(|exchange| exchange.multipart.part(index))
+        .map(|part| &part.field);
+    let list = matches!(op, abi::HEADERS | abi::HEADER_NAMES);
+    let values = field.map_or_else(Vec::new, |field| {
+        let header = if op == abi::CONTENT_TYPE {
+            Some("content-type".to_owned())
+        } else {
+            name.map(|name| name.to_ascii_lowercase())
+        }
+        .and_then(|name| field.headers.get(&name));
+        match op {
+            abi::NAME => vec![field.name.clone()],
+            abi::FILENAME => field.filename.iter().cloned().collect(),
+            abi::CONTENT_TYPE | abi::HEADER => header
+                .and_then(|values| values.first())
+                .into_iter()
+                .cloned()
+                .collect(),
+            abi::HEADERS => header.cloned().unwrap_or_default(),
+            abi::HEADER_NAMES => field.headers.keys().cloned().collect(),
+            _ => Vec::new(),
+        }
+    });
+    let ty = template.ty(&caller)?;
+    let strings = PayloadAllocator::new(&mut caller, ty);
+    if !list {
+        return values
+            .first()
+            .map(|value| {
+                text_value(&mut caller, &strings, &chars, value).map(|text| text.to_eqref())
+            })
+            .transpose();
+    }
+    let ty = array.ty(&caller)?;
+    let array = ArrayRefPre::new(&mut caller, ty);
+    Ok(Some(
+        text_values(&mut caller, &strings, &array, &chars, &values)?.to_eqref(),
+    ))
+}
+
+fn action(
+    mut caller: Caller<'_, Host>,
+    token: i64,
+    index: i32,
+    op: i32,
+    path: Option<GuestArray>,
+) -> Result<i64> {
+    let path = path.map(|path| string(&mut caller, &path)).transpose()?;
+    let host = caller.data_mut();
+    let Some(exchange) = host
+        .exchange
+        .as_mut()
+        .filter(|request| request.token == token)
+    else {
+        return Ok(-1);
+    };
+    let location = exchange
+        .multipart
+        .config
+        .as_ref()
+        .map(|config| config.location.clone());
+    let Some(part) = exchange.multipart.part(index) else {
+        return Ok(-1);
+    };
+    let status = match op {
+        abi::SIZE => i64::try_from(part.size).unwrap_or(i64::MAX),
+        abi::OPEN => {
+            if matches!(part.field.content, form::Content::Deleted) {
+                -1
+            } else {
+                0
+            }
+        }
+        abi::DELETE => {
+            part.field.content = form::Content::Deleted;
+            0
+        }
+        abi::WRITE => {
+            let Some(path) = path.filter(|path| !path.is_empty()) else {
+                return Ok(-1);
+            };
+            let location = location.unwrap_or_default();
+            let path = if path.starts_with('/') || location.is_empty() {
+                path
+            } else {
+                format!("{}/{path}", location.trim_end_matches('/'))
+            };
+            let output = match &mut part.field.content {
+                form::Content::Memory(bytes) => {
+                    filesystem::copy_output(&host.archive, &path, &bytes[..]).is_ok()
+                }
+                form::Content::File(file, _) => {
+                    file.rewind().is_ok()
+                        && filesystem::copy_output(&host.archive, &path, file).is_ok()
+                }
+                form::Content::Deleted => false,
+            };
+            if output { 0 } else { -1 }
+        }
+        _ => wasmtime::bail!("unknown multipart part operation"),
+    };
+    Ok(status)
+}
+
+fn read(
+    mut caller: Caller<'_, Host>,
+    token: i64,
+    index: i32,
+    position: i64,
+    array: Option<GuestArray>,
+    offset: i32,
+    length: i32,
+) -> Result<i32> {
+    use javawc::wasm::archive_runtime::SERVLET_BODY_ERROR as IO;
+    let target = array
+        .as_ref()
+        .map(|array| GuestBytes::new(&caller, array, offset, length))
+        .transpose()?;
+    let Some(part) = active(&mut caller, token).and_then(|exchange| exchange.multipart.part(index))
+    else {
+        return Ok(IO);
+    };
+    if position < 0 || matches!(part.field.content, form::Content::Deleted) {
+        return Ok(IO);
+    }
+    if length < 0 {
+        return Ok(part
+            .size
+            .saturating_sub(position as u64)
+            .min(i32::MAX as u64) as i32);
+    }
+    let mut data = [0; COPY_SIZE];
+    let count = (length as usize).min(data.len());
+    let Ok(count) = part
+        .field
+        .content
+        .read_at(position as u64, &mut data[..count])
+    else {
+        return Ok(IO);
+    };
+    if count == 0 && length > 0 {
+        return Ok(-1);
+    }
+    if let Some(target) = target {
+        target.copy_from(&mut caller, 0, &data[..count])?;
+        Ok(count as i32)
+    } else {
+        Ok(i32::from(data[0]))
+    }
+}

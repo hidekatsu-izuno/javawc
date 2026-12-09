@@ -1,0 +1,129 @@
+import java.text.BreakIterator;
+import java.text.CharacterIterator;
+import java.text.StringCharacterIterator;
+import java.util.Locale;
+
+public final class BreakIteratorProbe {
+    private static final class WrappedIterator implements CharacterIterator {
+        final StringCharacterIterator delegate;
+
+        WrappedIterator(StringCharacterIterator delegate) {
+            this.delegate = delegate;
+        }
+
+        public char first() { return delegate.first(); }
+        public char last() { return delegate.last(); }
+        public char current() { return delegate.current(); }
+        public char next() { return delegate.next(); }
+        public char previous() { return delegate.previous(); }
+        public char setIndex(int index) { return delegate.setIndex(index); }
+        public int getBeginIndex() { return delegate.getBeginIndex(); }
+        public int getEndIndex() { return delegate.getEndIndex(); }
+        public int getIndex() { return delegate.getIndex(); }
+        public Object clone() {
+            return new WrappedIterator((StringCharacterIterator) delegate.clone());
+        }
+    }
+
+    private static void boundaries(String label, BreakIterator iterator, String text) {
+        iterator.setText(text);
+        StringBuilder forward = new StringBuilder();
+        for (int p = iterator.first(); p != BreakIterator.DONE; p = iterator.next()) {
+            forward.append(p).append(',');
+        }
+        StringBuilder backward = new StringBuilder();
+        for (int p = iterator.last(); p != BreakIterator.DONE; p = iterator.previous()) {
+            backward.append(p).append(',');
+        }
+        System.out.println(label + " " + forward + " " + backward);
+    }
+
+    private static void range(String label, BreakIterator iterator, CharacterIterator text) {
+        iterator.setText(text);
+        System.out.println(label + " set " + (iterator.getText() == text) + " "
+            + text.getIndex() + " " + iterator.next(0) + " " + iterator.current());
+        int begin = iterator.getText().getBeginIndex();
+        int end = iterator.getText().getEndIndex();
+        StringBuilder checks = new StringBuilder();
+        for (int offset = begin; offset <= end; offset++) {
+            iterator.first();
+            checks.append(iterator.isBoundary(offset) ? 1 : 0);
+            checks.append('/').append(iterator.current());
+            iterator.first();
+            checks.append('/').append(iterator.following(offset));
+            iterator.first();
+            checks.append('/').append(iterator.preceding(offset)).append(',');
+        }
+        System.out.println(label + " offsets " + checks);
+        try {
+            iterator.following(end + 1);
+        } catch (IllegalArgumentException expected) {
+            System.out.println(label + " invalid " + expected.getMessage());
+        }
+        iterator.first();
+        System.out.println(label + " steps " + iterator.next(2) + " "
+            + iterator.next(-1) + " " + iterator.next(1000) + " " + iterator.current()
+            + " " + iterator.next(-1000) + " " + iterator.current());
+        iterator.next(1);
+        System.out.println(label + " max " + iterator.next(Integer.MAX_VALUE) + " " + iterator.current());
+    }
+
+    public static void main(String[] args) {
+        String multilingual = "Cafe\u0301 12.5\r\n"
+            + "\ud83c\uddef\ud83c\uddf5 \ud83d\udc69\u200d\ud83d\udcbb "
+            + "\u0915\u094d\u0937 \u1112\u1161\u11ab \u3042\u30a4\u6f22. Go!  Yes?";
+        Locale thai = new Locale("th", "TH");
+        String thaiText = "\u0e20\u0e32\u0e29\u0e32\u0e44\u0e17\u0e22"
+            + "\u0e22\u0e34\u0e19\u0e14\u0e35\u0e15\u0e49\u0e2d\u0e19\u0e23\u0e31\u0e1a";
+        boundaries("character", BreakIterator.getCharacterInstance(Locale.ROOT), multilingual);
+        boundaries("word", BreakIterator.getWordInstance(Locale.US), multilingual);
+        System.out.println("rules " + BreakIterator.getWordInstance(Locale.ROOT));
+        boundaries("line", BreakIterator.getLineInstance(Locale.JAPAN), multilingual);
+        boundaries("sentence", BreakIterator.getSentenceInstance(Locale.ENGLISH), multilingual);
+        boundaries("thai-word", BreakIterator.getWordInstance(thai), thaiText);
+        boundaries("thai-line", BreakIterator.getLineInstance(thai), thaiText + " (" + thaiText + ")");
+        boundaries("empty", BreakIterator.getWordInstance(Locale.ROOT), "");
+        boundaries("surrogates", BreakIterator.getCharacterInstance(Locale.ROOT), "\ud800x\udc00\uffffz");
+
+        String text = "##e\u0301 ff \ud83d\udcbb zz##";
+        range("char-range", BreakIterator.getCharacterInstance(Locale.ROOT),
+            new StringCharacterIterator(text, 2, text.length() - 2, 6));
+        range("word-range", BreakIterator.getWordInstance(Locale.ROOT),
+            new WrappedIterator(new StringCharacterIterator(text, 2, text.length() - 2, 6)));
+
+        for (BreakIterator iterator : new BreakIterator[] {
+            BreakIterator.getCharacterInstance(Locale.ROOT), BreakIterator.getWordInstance(Locale.ROOT)
+        }) {
+            iterator.setText("a\u0301 foo");
+            iterator.first();
+            BreakIterator clone = (BreakIterator) iterator.clone();
+            System.out.println("clone " + (clone != iterator) + " " + clone.equals(iterator)
+                + " " + (clone.hashCode() == iterator.hashCode()) + " "
+                + (clone.getText() == iterator.getText()) + " " + clone.next() + " " + iterator.current());
+        }
+
+        StringCharacterIterator chars = new StringCharacterIterator("012345", 1, 5, 3);
+        StringCharacterIterator clone = (StringCharacterIterator) chars.clone();
+        System.out.println("chars " + (int) chars.current() + " " + (int) chars.first() + " "
+            + (int) chars.previous() + " " + chars.getIndex() + " " + (int) chars.last() + " "
+            + (int) chars.next() + " " + chars.getIndex() + " " + chars.equals(clone)
+            + " " + (int) clone.current());
+        clone.setText("");
+        System.out.println("reset " + (int) clone.first() + " " + (int) clone.last() + " "
+            + clone.getBeginIndex() + " " + clone.getEndIndex());
+        try {
+            chars.setIndex(0);
+        } catch (IllegalArgumentException expected) {
+            System.out.println("bad cursor " + expected.getMessage());
+        }
+
+        Locale[] available = BreakIterator.getAvailableLocales();
+        boolean root = false;
+        boolean us = false;
+        for (Locale locale : available) {
+            root |= locale.equals(Locale.ROOT);
+            us |= locale.equals(Locale.US);
+        }
+        System.out.println("locales " + available.length + " " + root + " " + us);
+    }
+}

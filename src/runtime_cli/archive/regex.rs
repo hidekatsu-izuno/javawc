@@ -1,0 +1,558 @@
+//! Java regex pattern programs and per-matcher state owned by the Rust runtime.
+
+mod classes;
+mod engine;
+mod parse;
+
+use std::{ops::Range, sync::Arc};
+
+use javawc::wasm::archive_runtime::{Import, MODULE, regex as abi};
+use wasmtime::{
+    ArrayRef, ArrayRefPre, Caller, ExternRef, Linker, Result, Rooted, StructRef, Val, bail,
+    error::Context,
+};
+
+use super::{
+    http::{GuestArray, char_array, units},
+    object::PayloadAllocator,
+    string_case::point_at,
+};
+use engine::{Bounds, EndState, Program};
+
+type Handle = Rooted<ExternRef>;
+
+pub(super) struct CompleteMatch(Program);
+
+impl CompleteMatch {
+    pub fn new(
+        source: &[u16],
+        flags: i32,
+        release: i32,
+    ) -> std::result::Result<Self, (&'static str, i32)> {
+        Program::compile(source, flags, release)
+            .map(Self)
+            .map_err(|error| (error.message, error.index))
+    }
+
+    pub fn matches(&self, text: &[u16]) -> bool {
+        Matcher::new(text.len()).search(&self.0, text, abi::MATCHES, 0) == 1
+    }
+}
+
+#[derive(Clone)]
+struct Matcher {
+    first: i32,
+    last: usize,
+    previous: Option<usize>,
+    append_position: usize,
+    groups: Vec<i32>,
+    from: usize,
+    to: usize,
+    anchoring: bool,
+    transparent: bool,
+    ends: EndState,
+}
+
+impl Matcher {
+    fn new(length: usize) -> Self {
+        Self {
+            first: -1,
+            last: 0,
+            previous: None,
+            append_position: 0,
+            groups: Vec::new(),
+            from: 0,
+            to: length,
+            anchoring: true,
+            transparent: false,
+            ends: EndState::default(),
+        }
+    }
+
+    fn reset(&mut self, length: usize) {
+        self.first = -1;
+        self.last = 0;
+        self.previous = None;
+        self.append_position = 0;
+        self.groups.clear();
+        self.from = 0;
+        self.to = length;
+    }
+
+    fn search(&mut self, program: &Program, text: &[u16], operation: i32, index: i32) -> i32 {
+        let at = match operation {
+            abi::FIND => {
+                let at = (self.last + usize::from(self.first == self.last as i32)).max(self.from);
+                if at > self.to {
+                    self.groups.clear();
+                    return 0;
+                }
+                at
+            }
+            abi::FIND_AT => {
+                if index < 0 || index as usize > text.len() {
+                    return abi::BAD_INDEX;
+                }
+                self.reset(text.len());
+                index as usize
+            }
+            abi::MATCHES | abi::LOOKING_AT => self.from,
+            _ => return abi::BAD_INDEX,
+        };
+        if self.to > text.len() {
+            return abi::BAD_INDEX;
+        }
+        self.ends = EndState::default();
+        let bounds = Bounds {
+            from: self.from,
+            to: self.to,
+            anchoring: self.anchoring,
+            transparent: self.transparent,
+            previous: self.previous.unwrap_or(at),
+        };
+        let search = matches!(operation, abi::FIND | abi::FIND_AT);
+        let result = program.find(
+            text,
+            bounds,
+            at,
+            search,
+            operation == abi::MATCHES,
+            &mut self.ends,
+        );
+        if let Some(groups) = result {
+            self.first = groups[0];
+            self.last = groups[1] as usize;
+            self.groups = groups;
+        } else {
+            self.first = -1;
+            self.groups.clear();
+        }
+        self.previous = Some(self.last);
+        i32::from(self.first >= 0)
+    }
+
+    fn offsets(
+        &self,
+        program: &Program,
+        operation: i32,
+        group: i32,
+        name: Option<&str>,
+    ) -> (i32, i32) {
+        if self.first < 0 {
+            return (abi::UNMATCHED, -1);
+        }
+        let group = match operation {
+            abi::WHOLE_MATCH => return (self.first, self.last as i32),
+            abi::NAME => match name.and_then(|name| program.names.get(name)) {
+                Some(&group) => group,
+                None => return (abi::BAD_NAME, -1),
+            },
+            _ if (0..=program.groups as i32).contains(&group) => group as usize,
+            _ => return (abi::BAD_INDEX, -1),
+        };
+        self.groups
+            .get(2 * group..)
+            .and_then(|slice| slice.first_chunk::<2>())
+            .map_or((-1, -1), |&[start, end]| (start, end))
+    }
+}
+
+pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
+    linker.func_wrap(MODULE, Import::RegexCompile.name(), compile::<T>)?;
+    linker.func_wrap(
+        MODULE,
+        Import::RegexState.name(),
+        |mut caller: Caller<'_, T>, length: i32| {
+            ExternRef::new(&mut caller, Matcher::new(length as usize))
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
+        Import::RegexSnapshot.name(),
+        |mut caller: Caller<'_, T>, state: Handle| {
+            let copy = matcher(&caller, &state)?.clone();
+            ExternRef::new(&mut caller, copy)
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
+        Import::RegexStep.name(),
+        |mut caller: Caller<'_, T>,
+         pattern: Handle,
+         state: Handle,
+         input: GuestArray,
+         operation: i32,
+         index: i32|
+         -> Result<i32> {
+            let text = units(&mut caller, &input)?;
+            let program = program(&caller, &pattern)?;
+            Ok(matcher_mut(&mut caller, &state)?.search(&program, &text, operation, index))
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
+        Import::RegexControl.name(),
+        |mut caller: Caller<'_, T>,
+         state: Handle,
+         operation: i32,
+         a: i32,
+         b: i32,
+         length: i32|
+         -> Result<i32> {
+            let state = matcher_mut(&mut caller, &state)?;
+            match operation {
+                abi::RESET => state.reset(length as usize),
+                abi::REGION if a < 0 || b < a || b > length => return Ok(abi::BAD_INDEX),
+                abi::REGION => {
+                    state.reset(length as usize);
+                    state.from = a as usize;
+                    state.to = b as usize;
+                }
+                abi::USE_PATTERN => state.groups.clear(),
+                abi::SET_ANCHORING => state.anchoring = a != 0,
+                abi::SET_TRANSPARENT => state.transparent = a != 0,
+                abi::COMMIT_APPEND => state.append_position = state.last,
+                _ => bail!("unknown regex control {operation}"),
+            }
+            Ok(0)
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
+        Import::RegexProperty.name(),
+        |caller: Caller<'_, T>, pattern: Handle, state: Handle, operation: i32| -> Result<i32> {
+            let state = matcher(&caller, &state)?;
+            Ok(match operation {
+                abi::REGION_START => state.from as i32,
+                abi::REGION_END => state.to as i32,
+                abi::ANCHORING => i32::from(state.anchoring),
+                abi::TRANSPARENT => i32::from(state.transparent),
+                abi::HIT_END => i32::from(state.ends.hit),
+                abi::REQUIRE_END => i32::from(state.ends.required),
+                abi::HAS_MATCH => i32::from(state.first >= 0),
+                abi::GROUP_COUNT => program(&caller, &pattern)?.groups as i32,
+                _ => bail!("unknown regex query {operation}"),
+            })
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
+        Import::RegexOffsets.name(),
+        |mut caller: Caller<'_, T>,
+         pattern: Handle,
+         state: Handle,
+         name: Option<GuestArray>,
+         operation: i32,
+         group: i32|
+         -> Result<(i32, i32)> {
+            let name = name
+                .map(|array| units(&mut caller, &array))
+                .transpose()?
+                .as_deref()
+                .map(String::from_utf16_lossy);
+            let regex = program(&caller, &pattern)?;
+            Ok(matcher(&caller, &state)?.offsets(&regex, operation, group, name.as_deref()))
+        },
+    )?;
+    linker.func_wrap(MODULE, Import::RegexReplace.name(), replace::<T>)?;
+    linker.func_wrap(MODULE, Import::RegexQuote.name(), quote::<T>)?;
+    linker.func_wrap(MODULE, Import::RegexSplit.name(), split::<T>)?;
+    Ok(())
+}
+
+fn compile<T>(
+    mut caller: Caller<'_, T>,
+    pattern: GuestArray,
+    flags: i32,
+    release: i32,
+) -> Result<(Option<Handle>, Option<GuestArray>, i32, i32)> {
+    let source = units(&mut caller, &pattern)?;
+    match Program::compile(&source, flags, release) {
+        Ok(program) => {
+            let effective = program.flags;
+            Ok((
+                Some(ExternRef::new(&mut caller, Arc::new(program))?),
+                None,
+                -1,
+                effective,
+            ))
+        }
+        Err(error) => Ok((
+            None,
+            Some(char_array(
+                &mut caller,
+                &pattern,
+                error.message.encode_utf16(),
+            )?),
+            error.index,
+            0,
+        )),
+    }
+}
+
+fn program<T>(caller: &Caller<'_, T>, handle: &Handle) -> Result<Arc<Program>> {
+    handle
+        .data(caller)?
+        .and_then(|state| state.downcast_ref::<Arc<Program>>())
+        .cloned()
+        .context("invalid regex pattern")
+}
+
+fn matcher<'a, T>(caller: &'a Caller<'_, T>, handle: &'a Handle) -> Result<&'a Matcher> {
+    handle
+        .data(caller)?
+        .and_then(|state| state.downcast_ref::<Matcher>())
+        .context("invalid regex matcher")
+}
+
+fn matcher_mut<'a, T: 'static>(
+    caller: &'a mut Caller<'_, T>,
+    handle: &'a Handle,
+) -> Result<&'a mut Matcher> {
+    handle
+        .data_mut(caller)?
+        .and_then(|state| state.downcast_mut::<Matcher>())
+        .context("invalid regex matcher")
+}
+
+fn replace<T: 'static>(
+    mut caller: Caller<'_, T>,
+    pattern: Handle,
+    state: Handle,
+    input: GuestArray,
+    replacement: Option<GuestArray>,
+    operation: i32,
+) -> Result<(Option<GuestArray>, i32)> {
+    let text = units(&mut caller, &input)?;
+    let replacement = replacement
+        .map(|array| units(&mut caller, &array))
+        .transpose()?;
+    let program = program(&caller, &pattern)?;
+    let state = matcher_mut(&mut caller, &state)?;
+    if operation == abi::APPEND_TAIL {
+        let Some(tail) = text.get(state.append_position..) else {
+            return Ok((None, abi::BAD_INDEX));
+        };
+        return Ok((
+            Some(char_array(&mut caller, &input, tail.iter().copied())?),
+            0,
+        ));
+    }
+    let mut result = Vec::new();
+    if operation == abi::APPEND_REPLACEMENT {
+        if let Err(status) = append(&program, state, &text, replacement.as_deref(), &mut result) {
+            return Ok((None, status));
+        }
+    } else {
+        if operation == abi::REPLACE_FIRST && replacement.is_none() {
+            return Ok((None, abi::NULL_REPLACEMENT));
+        }
+        state.reset(text.len());
+        if state.search(&program, &text, abi::FIND, 0) != 1 {
+            return Ok((None, 0));
+        }
+        loop {
+            if let Err(status) = append(&program, state, &text, replacement.as_deref(), &mut result)
+            {
+                return Ok((None, status));
+            }
+            state.append_position = state.last;
+            if operation == abi::REPLACE_FIRST || state.search(&program, &text, abi::FIND, 0) != 1 {
+                break;
+            }
+        }
+        result.extend_from_slice(&text[state.append_position..]);
+    }
+    Ok((Some(char_array(&mut caller, &input, result)?), 0))
+}
+
+fn append(
+    program: &Program,
+    state: &Matcher,
+    text: &[u16],
+    replacement: Option<&[u16]>,
+    output: &mut Vec<u16>,
+) -> std::result::Result<(), i32> {
+    if state.first < 0 {
+        return Err(abi::UNMATCHED);
+    }
+    let replacement = replacement.ok_or(abi::NULL_REPLACEMENT)?;
+    let unmatched = text
+        .get(state.append_position..state.first as usize)
+        .ok_or(abi::BAD_INDEX)?;
+    output.extend_from_slice(unmatched);
+    substitute(program, state, text, replacement, output)?;
+    Ok(())
+}
+
+fn substitute(
+    program: &Program,
+    state: &Matcher,
+    text: &[u16],
+    replacement: &[u16],
+    output: &mut Vec<u16>,
+) -> std::result::Result<(), i32> {
+    let mut cursor = 0;
+    while let Some(&unit) = replacement.get(cursor) {
+        cursor += 1;
+        let group = match unit {
+            92 => {
+                output.push(*replacement.get(cursor).ok_or(abi::BAD_REPLACEMENT)?);
+                cursor += 1;
+                continue;
+            }
+            36 if replacement.get(cursor) == Some(&123) => {
+                cursor += 1;
+                let start = cursor;
+                while replacement
+                    .get(cursor)
+                    .is_some_and(|unit| matches!(unit, 48..=57 | 65..=90 | 97..=122))
+                {
+                    cursor += 1;
+                }
+                if replacement.get(cursor) != Some(&125) || start == cursor {
+                    return Err(abi::BAD_REPLACEMENT);
+                }
+                let name = String::from_utf16_lossy(&replacement[start..cursor]);
+                cursor += 1;
+                *program.names.get(&name).ok_or(abi::BAD_NAME)?
+            }
+            36 => {
+                let mut group = replacement
+                    .get(cursor)
+                    .filter(|&&unit| (48..=57).contains(&unit))
+                    .ok_or(abi::BAD_REPLACEMENT)
+                    .map(|unit| (unit - 48) as usize)?;
+                cursor += 1;
+                if group > program.groups {
+                    return Err(abi::BAD_INDEX);
+                }
+                while let Some(unit) = replacement
+                    .get(cursor)
+                    .filter(|&&unit| (48..=57).contains(&unit))
+                {
+                    let candidate = group * 10 + (unit - 48) as usize;
+                    if candidate > program.groups {
+                        break;
+                    }
+                    cursor += 1;
+                    group = candidate;
+                }
+                group
+            }
+            _ => {
+                output.push(unit);
+                continue;
+            }
+        };
+        let (start, end) = state.offsets(program, abi::GROUP, group as i32, None);
+        if start >= 0 {
+            output.extend_from_slice(
+                text.get(start as usize..end as usize)
+                    .ok_or(abi::BAD_INDEX)?,
+            );
+        }
+    }
+    Ok(())
+}
+
+fn quote<T>(mut caller: Caller<'_, T>, input: GuestArray, operation: i32) -> Result<GuestArray> {
+    let text = units(&mut caller, &input)?;
+    let mut result = Vec::new();
+    if operation == abi::QUOTE_REPLACEMENT {
+        if text.iter().all(|unit| !matches!(unit, 36 | 92)) {
+            return Ok(input);
+        }
+        for unit in text {
+            if matches!(unit, 36 | 92) {
+                result.push(92);
+            }
+            result.push(unit);
+        }
+    } else {
+        result.extend([92, 81]);
+        for (index, &unit) in text.iter().enumerate() {
+            if unit == 92 && text.get(index + 1) == Some(&69) {
+                result.extend([92, 69, 92, 92, 69, 92, 81]);
+            } else if unit != 69 || index == 0 || text[index - 1] != 92 {
+                result.push(unit);
+            }
+        }
+        result.extend([92, 69]);
+    }
+    char_array(&mut caller, &input, result)
+}
+
+fn split<T>(
+    mut caller: Caller<'_, T>,
+    pattern: Handle,
+    input: GuestArray,
+    limit: i32,
+    delimiters: i32,
+    array: GuestArray,
+    string: Rooted<StructRef>,
+) -> Result<GuestArray> {
+    let text = units(&mut caller, &input)?;
+    let regex = program(&caller, &pattern)?;
+    let ranges = if let Some(delimiter) = regex.literal_unit() {
+        let matches = text
+            .iter()
+            .enumerate()
+            .filter_map(|(index, &unit)| (unit == delimiter).then_some(index..index + 1));
+        split_ranges(text.len(), matches, limit, delimiters != 0)
+    } else {
+        let mut matcher = Matcher::new(text.len());
+        let matches = std::iter::from_fn(|| {
+            (matcher.search(&regex, &text, abi::FIND, 0) == 1)
+                .then(|| matcher.first as usize..matcher.last)
+        });
+        split_ranges(text.len(), matches, limit, delimiters != 0)
+    };
+    let string_type = string.ty(&caller)?;
+    let allocator = PayloadAllocator::new(&mut caller, string_type);
+    let mut results = Vec::with_capacity(ranges.len());
+    for range in ranges {
+        let units = char_array(&mut caller, &input, text[range].iter().copied())?;
+        let string = PayloadAllocator::allocate(
+            &mut caller,
+            &allocator,
+            &[Val::AnyRef(Some(units.to_anyref()))],
+        )?;
+        results.push(Val::AnyRef(Some(string.to_anyref())));
+    }
+    let template = array.ty(&caller)?;
+    let array = ArrayRefPre::new(&mut caller, template);
+    ArrayRef::new_fixed(&mut caller, &array, &results)
+}
+
+fn split_ranges(
+    length: usize,
+    mut matches: impl Iterator<Item = Range<usize>>,
+    limit: i32,
+    delimiters: bool,
+) -> Vec<Range<usize>> {
+    let mut ranges = Vec::new();
+    let mut cursor = 0;
+    let mut elements = 0;
+    while limit <= 0 || elements < limit - 1 {
+        let Some(found) = matches.next() else {
+            break;
+        };
+        if found.start == 0 && found.is_empty() && cursor == 0 {
+            continue;
+        }
+        ranges.push(cursor..found.start);
+        cursor = found.end;
+        if delimiters {
+            ranges.push(found);
+        }
+        elements += 1;
+    }
+    ranges.push(cursor..length);
+    if limit == 0 && elements > 0 {
+        while ranges.last().is_some_and(|range| range.is_empty()) {
+            ranges.pop();
+        }
+    }
+    ranges
+}

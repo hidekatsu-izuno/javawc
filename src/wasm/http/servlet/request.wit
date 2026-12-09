@@ -1,0 +1,18 @@
+package javawc:servlet-request;
+
+world request {
+    import wasi:http/types@0.2.0;
+    import wasi:io/streams@0.2.0;
+    import wasi:io/error@0.2.0;
+    import wasi:io/poll@0.2.0;
+    use wasi:http/types@0.2.0.{incoming-request};
+    use wasi:io/poll@0.2.0.{pollable};
+
+    export javawc-request-arm: func(request: incoming-request) -> s32;
+    export javawc-request-cleanup: func();
+    export javawc-request-read: func(arg0: s32, arg1: s32) -> s32;
+    export javawc-request-word: func(arg0: s32) -> s64;
+    export javawc-request-trailers: func(arg0: s32) -> s32;
+    export javawc-request-trailer-part: func(arg0: s32, arg1: s32) -> s32;
+    export javawc-request-subscribe: func() -> pollable;
+}

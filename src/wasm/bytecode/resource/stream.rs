@@ -1,0 +1,1039 @@
+use std::io::{Read, Seek};
+
+use anyhow::{Result, bail};
+use wasm_encoder::{BlockType, HeapType, Instruction as W, ValType};
+
+use crate::java::classfile::{ABSTRACT, MethodRef, PUBLIC};
+use crate::wasm::archive_runtime::Import;
+
+use super::super::{
+    Body,
+    arrays::ARRAY_HEAP,
+    exceptions::{self, Builtin, PAYLOAD, TAG},
+    link::Linker,
+};
+use super::Table;
+
+mod byte_array;
+
+const START: u32 = 0;
+const POSITION: u32 = 1;
+const END: u32 = 2;
+const FLAGS: u32 = 3;
+const STORED: i32 = 1;
+const CLOSED: i32 = 2;
+pub(super) const WEB: i32 = 4;
+
+#[derive(Clone, Copy)]
+pub(in crate::wasm::bytecode) enum StreamMethod {
+    ByteArrayInit(bool),
+    Read,
+    ReadArray,
+    ReadRange,
+    ReadAll,
+    ReadN,
+    ReadNInto,
+    Skip,
+    SkipN,
+    TransferTo,
+    Available,
+    Close,
+    Mark,
+    Reset,
+    MarkSupported,
+}
+
+impl StreamMethod {
+    pub const BYTE_ARRAY_CONSTRUCTORS: [(&'static str, Self); 2] = [
+        ("([B)V", Self::ByteArrayInit(false)),
+        ("([BII)V", Self::ByteArrayInit(true)),
+    ];
+
+    pub fn byte_array(name: &str, descriptor: &str) -> Option<Self> {
+        if name == "<init>" {
+            return Self::BYTE_ARRAY_CONSTRUCTORS
+                .iter()
+                .find_map(|&(signature, method)| (signature == descriptor).then_some(method));
+        }
+        Self::find(name, descriptor).filter(|method| {
+            matches!(
+                method,
+                Self::Read
+                    | Self::ReadRange
+                    | Self::Skip
+                    | Self::Available
+                    | Self::Close
+                    | Self::Mark
+                    | Self::Reset
+                    | Self::MarkSupported
+            )
+        })
+    }
+
+    pub fn find(name: &str, descriptor: &str) -> Option<Self> {
+        Some(match (name, descriptor) {
+            ("read", "()I") => Self::Read,
+            ("read", "([B)I") => Self::ReadArray,
+            ("read", "([BII)I") => Self::ReadRange,
+            ("readAllBytes", "()[B") => Self::ReadAll,
+            ("readNBytes", "(I)[B") => Self::ReadN,
+            ("readNBytes", "([BII)I") => Self::ReadNInto,
+            ("skip", "(J)J") => Self::Skip,
+            ("skipNBytes", "(J)V") => Self::SkipN,
+            ("transferTo", "(Ljava/io/OutputStream;)J") => Self::TransferTo,
+            ("available", "()I") => Self::Available,
+            ("close", "()V") => Self::Close,
+            ("mark", "(I)V") => Self::Mark,
+            ("reset", "()V") => Self::Reset,
+            ("markSupported", "()Z") => Self::MarkSupported,
+            _ => return None,
+        })
+    }
+
+    pub fn since(self) -> u16 {
+        match self {
+            Self::ReadAll | Self::ReadNInto | Self::TransferTo => 9,
+            Self::ReadN => 11,
+            Self::SkipN => 12,
+            _ => 8,
+        }
+    }
+
+    pub fn access(self, builtin: Builtin) -> u16 {
+        if matches!(builtin, Builtin::Closeable | Builtin::AutoCloseable)
+            || builtin == Builtin::InputStream && matches!(self, Self::Read)
+        {
+            PUBLIC | ABSTRACT
+        } else {
+            PUBLIC
+        }
+    }
+
+    pub fn emit<R: Read + Seek>(
+        self,
+        builtin: Builtin,
+        class: u32,
+        linker: &mut Linker<R>,
+        mut code: Vec<W<'static>>,
+    ) -> Result<Body> {
+        if builtin == Builtin::ByteArrayInputStream {
+            return byte_array::emit(self, class, linker, code);
+        }
+        if builtin == Builtin::WasiInputStream {
+            return super::buffered::native(self, class, linker, code);
+        }
+        if matches!(self, Self::TransferTo) {
+            return transfer_to(linker, code);
+        }
+        if builtin != Builtin::ArchiveInputStream {
+            if builtin == Builtin::InputStream && matches!(self, Self::ReadArray | Self::ReadRange)
+            {
+                return generic_read(self, linker, code);
+            }
+            if builtin == Builtin::InputStream {
+                match self {
+                    Self::ReadAll | Self::ReadN => return generic_read_all(self, linker, code),
+                    Self::ReadNInto => return generic_read_n_into(linker, code),
+                    Self::Skip => return generic_skip(linker, code),
+                    Self::SkipN => return generic_skip_exact(linker, code),
+                    _ => {}
+                }
+            }
+            match self {
+                Self::Available | Self::MarkSupported => code.push(W::I32Const(0)),
+                Self::Close | Self::Mark if builtin == Builtin::InputStream => {}
+                Self::Reset => code.extend(exceptions::throw_new(
+                    linker.exception(Builtin::IOException),
+                )),
+                _ => bail!("InputStream method requires an implementation for the concrete stream"),
+            }
+            code.push(W::End);
+            return Ok(Body::new([], code));
+        }
+        let stream = Stream(class);
+        let io = linker.exception(Builtin::IOException);
+        let locals = match self {
+            Self::Read => {
+                stream.read_byte(linker.resource_table()?, io, &mut code);
+                vec![ValType::I32]
+            }
+            Self::ReadArray | Self::ReadRange | Self::ReadNInto => {
+                let null = linker.exception(Builtin::NullPointerException);
+                let bounds = linker.exception(Builtin::IndexOutOfBoundsException);
+                stream.read_buffer(self, linker.resource_table()?, io, null, bounds, &mut code)
+            }
+            Self::ReadAll | Self::ReadN => {
+                let illegal = linker.exception(Builtin::IllegalArgumentException);
+                stream.read_array(
+                    matches!(self, Self::ReadN),
+                    linker.resource_table()?,
+                    io,
+                    illegal,
+                    &mut code,
+                )
+            }
+            Self::Skip | Self::SkipN => {
+                let illegal = linker.exception(Builtin::IllegalArgumentException);
+                let eof = linker.exception(Builtin::EOFException);
+                stream.skip(matches!(self, Self::SkipN), io, illegal, eof, &mut code);
+                Vec::new()
+            }
+            Self::Available => {
+                stream.remaining(&mut code);
+                Vec::new()
+            }
+            Self::Close => {
+                stream.close(&mut code);
+                Vec::new()
+            }
+            Self::Mark => Vec::new(),
+            Self::Reset => {
+                code.extend(exceptions::throw_new(io));
+                Vec::new()
+            }
+            Self::MarkSupported => {
+                code.push(W::I32Const(0));
+                Vec::new()
+            }
+            Self::TransferTo | Self::ByteArrayInit(_) => {
+                unreachable!("transferTo is shared by input stream implementations")
+            }
+        };
+        code.push(W::End);
+        Ok(Body::new(locals, code))
+    }
+}
+
+fn range_reader<R: Read + Seek>(linker: &mut Linker<R>) -> Result<u32> {
+    let method = MethodRef {
+        class: Builtin::InputStream.name().into(),
+        name: "read".into(),
+        descriptor: "([BII)I".into(),
+    };
+    Ok(linker.virtual_call(0, &method, false)?.0)
+}
+
+fn generic_skip<R: Read + Seek>(linker: &mut Linker<R>, mut code: Vec<W<'static>>) -> Result<Body> {
+    const MAX_BUFFER: i64 = 2048;
+    const BUFFER: u32 = 2;
+    const REMAINING: u32 = 3;
+    const COUNT: u32 = 4;
+    let array = linker.classes.load("[B")?;
+    let read = range_reader(linker)?;
+    let limit = [
+        W::LocalGet(REMAINING),
+        W::I64Const(MAX_BUFFER),
+        W::LocalGet(REMAINING),
+        W::I64Const(MAX_BUFFER),
+        W::I64LtU,
+        W::Select,
+        W::I32WrapI64,
+    ];
+    code.extend([
+        W::LocalGet(1),
+        W::I64Const(0),
+        W::I64LeS,
+        W::If(BlockType::Empty),
+        W::I64Const(0),
+        W::Return,
+        W::End,
+        W::LocalGet(1),
+        W::LocalSet(REMAINING),
+    ]);
+    code.extend(limit.clone());
+    code.extend([
+        W::ArrayNewDefault(array),
+        W::LocalSet(BUFFER),
+        W::Block(BlockType::Empty),
+        W::Loop(BlockType::Empty),
+        W::LocalGet(REMAINING),
+        W::I64Eqz,
+        W::BrIf(1),
+        W::LocalGet(0),
+        W::LocalGet(BUFFER),
+        W::I32Const(0),
+    ]);
+    code.extend(limit);
+    code.extend([
+        W::Call(read),
+        W::LocalTee(COUNT),
+        W::I32Const(0),
+        W::I32LtS,
+        W::BrIf(1),
+        W::LocalGet(REMAINING),
+        W::LocalGet(COUNT),
+        W::I64ExtendI32U,
+        W::I64Sub,
+        W::LocalSet(REMAINING),
+        W::Br(0),
+        W::End,
+        W::End,
+        W::LocalGet(1),
+        W::LocalGet(REMAINING),
+        W::I64Sub,
+        W::End,
+    ]);
+    Ok(Body::new([PAYLOAD, ValType::I64, ValType::I32], code))
+}
+
+fn generic_skip_exact<R: Read + Seek>(
+    linker: &mut Linker<R>,
+    mut code: Vec<W<'static>>,
+) -> Result<Body> {
+    use super::super::documents::virtual_call;
+    const COUNT: u32 = 2;
+    let skip = virtual_call(Builtin::InputStream, "skip", "(J)J", linker)?;
+    let read = virtual_call(Builtin::InputStream, "read", "()I", linker)?;
+    code.extend([
+        W::Block(BlockType::Empty),
+        W::Loop(BlockType::Empty),
+        W::LocalGet(1),
+        W::I64Const(0),
+        W::I64LeS,
+        W::BrIf(1),
+        W::LocalGet(0),
+        W::LocalGet(1),
+        W::Call(skip),
+        W::LocalTee(COUNT),
+        W::I64Eqz,
+        W::If(BlockType::Empty),
+        W::LocalGet(0),
+        W::Call(read),
+        W::I32Const(-1),
+        W::I32Eq,
+        W::If(BlockType::Empty),
+    ]);
+    code.extend(exceptions::throw_new(
+        linker.exception(Builtin::EOFException),
+    ));
+    code.extend([
+        W::End,
+        W::I64Const(1),
+        W::LocalSet(COUNT),
+        W::End,
+        W::LocalGet(COUNT),
+        W::LocalGet(1),
+        W::I64GtU,
+        W::If(BlockType::Empty),
+    ]);
+    let error = linker.exception(Builtin::IOException);
+    let message = super::super::concat::word("Unable to skip exactly", linker);
+    code.extend(exceptions::new_throwable(
+        error,
+        W::RefNull(super::super::link::NULL_REF),
+        W::Call(message),
+        true,
+    ));
+    code.extend([
+        W::Throw(TAG),
+        W::End,
+        W::LocalGet(1),
+        W::LocalGet(COUNT),
+        W::I64Sub,
+        W::LocalSet(1),
+        W::Br(0),
+        W::End,
+        W::End,
+        W::End,
+    ]);
+    Ok(Body::new([ValType::I64], code))
+}
+
+fn generic_read_all<R: Read + Seek>(
+    method: StreamMethod,
+    linker: &mut Linker<R>,
+    mut code: Vec<W<'static>>,
+) -> Result<Body> {
+    const BLOCK: i32 = 16 * 1024;
+    let finite = matches!(method, StreamMethod::ReadN);
+    let chunk = if finite { 2 } else { 1 };
+    let buffer = chunk + 1;
+    let count = chunk + 2;
+    let array = linker.classes.load("[B")?;
+    let read = range_reader(linker)?;
+    if finite {
+        code.extend([
+            W::LocalGet(1),
+            W::I32Const(0),
+            W::I32LtS,
+            W::If(BlockType::Empty),
+        ]);
+        code.extend(exceptions::throw_new(
+            linker.exception(Builtin::IllegalArgumentException),
+        ));
+        code.push(W::End);
+    }
+    code.extend([
+        W::I32Const(BLOCK),
+        W::ArrayNewDefault(array),
+        W::LocalSet(chunk),
+        W::I32Const(0),
+        W::Call(linker.import(Import::DocumentBuffer)),
+        W::LocalSet(buffer),
+        W::Block(BlockType::Empty),
+        W::Loop(BlockType::Empty),
+    ]);
+    if finite {
+        code.extend([W::LocalGet(1), W::I32Eqz, W::BrIf(1)]);
+    }
+    code.extend([
+        W::LocalGet(0),
+        W::LocalGet(chunk),
+        W::I32Const(0),
+        W::I32Const(BLOCK),
+    ]);
+    if finite {
+        code.extend([
+            W::LocalGet(1),
+            W::LocalGet(1),
+            W::I32Const(BLOCK),
+            W::I32GtU,
+            W::Select,
+        ]);
+    }
+    code.extend([
+        W::Call(read),
+        W::LocalTee(count),
+        W::I32Const(0),
+        W::I32LeS,
+        W::BrIf(1),
+        W::LocalGet(buffer),
+        W::RefAsNonNull,
+        W::LocalGet(chunk),
+        W::RefCastNonNull(HeapType::Concrete(array)),
+        W::LocalGet(count),
+        W::Call(linker.import(Import::DocumentAppend)),
+    ]);
+    if finite {
+        code.extend([
+            W::LocalGet(1),
+            W::LocalGet(count),
+            W::I32Sub,
+            W::LocalSet(1),
+        ]);
+    }
+    code.extend([
+        W::Br(0),
+        W::End,
+        W::End,
+        W::LocalGet(buffer),
+        W::RefAsNonNull,
+        W::LocalGet(chunk),
+        W::RefCastNonNull(HeapType::Concrete(array)),
+        W::Call(linker.import(Import::InputBufferTake)),
+        W::End,
+    ]);
+    Ok(Body::new(
+        [
+            PAYLOAD,
+            ValType::Ref(wasm_encoder::RefType::EXTERNREF),
+            ValType::I32,
+        ],
+        code,
+    ))
+}
+
+fn generic_read_n_into<R: Read + Seek>(
+    linker: &mut Linker<R>,
+    mut code: Vec<W<'static>>,
+) -> Result<Body> {
+    const OFFSET: u32 = 2;
+    const LENGTH: u32 = 3;
+    const CAPACITY: u32 = 4;
+    const TOTAL: u32 = 5;
+    const COUNT: u32 = 6;
+    let read = range_reader(linker)?;
+    buffer_capacity(
+        CAPACITY,
+        linker.exception(Builtin::NullPointerException),
+        &mut code,
+    );
+    check_buffer(
+        OFFSET,
+        LENGTH,
+        CAPACITY,
+        linker.exception(Builtin::IndexOutOfBoundsException),
+        &mut code,
+    );
+    code.extend([
+        W::Block(BlockType::Empty),
+        W::Loop(BlockType::Empty),
+        W::LocalGet(TOTAL),
+        W::LocalGet(LENGTH),
+        W::I32GeU,
+        W::BrIf(1),
+        W::LocalGet(0),
+        W::LocalGet(1),
+        W::LocalGet(OFFSET),
+        W::LocalGet(TOTAL),
+        W::I32Add,
+        W::LocalGet(LENGTH),
+        W::LocalGet(TOTAL),
+        W::I32Sub,
+        W::Call(read),
+        W::LocalTee(COUNT),
+        W::I32Const(0),
+        W::I32LeS,
+        W::BrIf(1),
+        W::LocalGet(TOTAL),
+        W::LocalGet(COUNT),
+        W::I32Add,
+        W::LocalSet(TOTAL),
+        W::Br(0),
+        W::End,
+        W::End,
+        W::LocalGet(TOTAL),
+        W::End,
+    ]);
+    Ok(Body::new([ValType::I32; 3], code))
+}
+
+fn transfer_to<R: Read + Seek>(linker: &mut Linker<R>, mut code: Vec<W<'static>>) -> Result<Body> {
+    const BUFFER: u32 = 2;
+    const COUNT: u32 = 3;
+    const TOTAL: u32 = 4;
+    const SIZE: i32 = 16 * 1024;
+    let bytes = linker.classes.load("[B")?;
+    let mut call = |class: Builtin, name: &str, descriptor: &str| {
+        let method = MethodRef {
+            class: class.name().into(),
+            name: name.into(),
+            descriptor: descriptor.into(),
+        };
+        linker
+            .virtual_call(0, &method, false)
+            .map(|(function, _)| function)
+    };
+    let read = call(Builtin::InputStream, "read", "([BII)I")?;
+    let write = call(Builtin::OutputStream, "write", "([BII)V")?;
+    code.push(W::LocalGet(1));
+    exceptions::check_nonnull(
+        &mut code,
+        1,
+        linker.exception(Builtin::NullPointerException),
+    );
+    code.extend([
+        W::Drop,
+        W::I32Const(SIZE),
+        W::ArrayNewDefault(bytes),
+        W::LocalSet(BUFFER),
+        W::Block(BlockType::Empty),
+        W::Loop(BlockType::Empty),
+        W::LocalGet(0),
+        W::LocalGet(BUFFER),
+        W::I32Const(0),
+        W::I32Const(SIZE),
+        W::Call(read),
+        W::LocalTee(COUNT),
+        W::I32Const(0),
+        W::I32LtS,
+        W::BrIf(1),
+        W::LocalGet(1),
+        W::LocalGet(BUFFER),
+        W::I32Const(0),
+        W::LocalGet(COUNT),
+        W::Call(write),
+        W::LocalGet(TOTAL),
+        W::LocalGet(COUNT),
+        W::I64ExtendI32U,
+        W::I64Add,
+        W::LocalTee(TOTAL),
+        W::I64Const(0),
+        W::I64LtS,
+        W::If(BlockType::Empty),
+        W::I64Const(i64::MAX),
+        W::LocalSet(TOTAL),
+        W::End,
+        W::Br(0),
+        W::End,
+        W::End,
+        W::LocalGet(TOTAL),
+        W::End,
+    ]);
+    Ok(Body::new([PAYLOAD, ValType::I32, ValType::I64], code))
+}
+
+fn generic_read<R: Read + Seek>(
+    method: StreamMethod,
+    linker: &mut Linker<R>,
+    mut code: Vec<W<'static>>,
+) -> Result<Body> {
+    let array = linker.classes.load("[B")?;
+    let null = linker.exception(Builtin::NullPointerException);
+    let stream = Builtin::InputStream.name();
+    let method_ref = |descriptor: &str| MethodRef {
+        class: stream.into(),
+        name: "read".into(),
+        descriptor: descriptor.into(),
+    };
+    if matches!(method, StreamMethod::ReadArray) {
+        buffer_capacity(2, null, &mut code);
+        let read = linker.virtual_call(0, &method_ref("([BII)I"), false)?.0;
+        code.extend([
+            W::LocalGet(0),
+            W::LocalGet(1),
+            W::I32Const(0),
+            W::LocalGet(2),
+            W::Call(read),
+            W::End,
+        ]);
+        return Ok(Body::new([ValType::I32], code));
+    }
+    const OFFSET: u32 = 2;
+    const LENGTH: u32 = 3;
+    const CAPACITY: u32 = 4;
+    const COUNT: u32 = 5;
+    const BYTE: u32 = 6;
+    const FAILURE: u32 = 7;
+    let bounds = linker.exception(Builtin::IndexOutOfBoundsException);
+    let io = linker.exception(Builtin::IOException);
+    let read = linker.virtual_call(0, &method_ref("()I"), false)?.0;
+    buffer_capacity(CAPACITY, null, &mut code);
+    check_buffer(OFFSET, LENGTH, CAPACITY, bounds, &mut code);
+    code.extend([
+        W::Block(BlockType::Empty),
+        W::Loop(BlockType::Empty),
+        W::LocalGet(COUNT),
+        W::LocalGet(LENGTH),
+        W::I32GeU,
+        W::BrIf(1),
+        W::Block(BlockType::Empty),
+    ]);
+    exceptions::open_catch(&mut code);
+    code.extend([W::LocalGet(0), W::Call(read), W::LocalSet(BYTE), W::Br(2)]);
+    exceptions::close_catch(&mut code);
+    code.extend([
+        W::LocalTee(FAILURE),
+        W::RefTestNonNull(HeapType::Concrete(io)),
+        W::LocalGet(COUNT),
+        W::I32Eqz,
+        W::I32Eqz,
+        W::I32And,
+        W::If(BlockType::Empty),
+        W::LocalGet(COUNT),
+        W::Return,
+        W::End,
+        W::LocalGet(FAILURE),
+        W::Throw(TAG),
+        W::End,
+        W::LocalGet(BYTE),
+        W::I32Const(0),
+        W::I32LtS,
+        W::If(BlockType::Empty),
+        W::I32Const(-1),
+        W::LocalGet(COUNT),
+        W::LocalGet(COUNT),
+        W::I32Eqz,
+        W::Select,
+        W::Return,
+        W::End,
+        W::LocalGet(1),
+        W::RefCastNonNull(HeapType::Concrete(array)),
+        W::LocalGet(OFFSET),
+        W::LocalGet(COUNT),
+        W::I32Add,
+        W::LocalGet(BYTE),
+        W::ArraySet(array),
+        W::LocalGet(COUNT),
+        W::I32Const(1),
+        W::I32Add,
+        W::LocalSet(COUNT),
+        W::Br(0),
+        W::End,
+        W::End,
+        W::LocalGet(COUNT),
+        W::End,
+    ]);
+    Ok(Body::new(
+        [ValType::I32, ValType::I32, ValType::I32, PAYLOAD],
+        code,
+    ))
+}
+
+struct Stream(u32);
+
+impl Stream {
+    fn receiver(&self) -> [W<'static>; 2] {
+        [
+            W::LocalGet(0),
+            W::RefCastNonNull(HeapType::Concrete(self.0)),
+        ]
+    }
+
+    fn get(&self, field_index: u32, code: &mut Vec<W<'static>>) {
+        code.extend(self.receiver());
+        code.push(W::StructGet {
+            struct_type_index: self.0,
+            field_index,
+        });
+    }
+
+    fn set(&self, field_index: u32) -> W<'static> {
+        W::StructSet {
+            struct_type_index: self.0,
+            field_index,
+        }
+    }
+
+    fn remaining(&self, code: &mut Vec<W<'static>>) {
+        self.get(END, code);
+        self.get(POSITION, code);
+        code.push(W::I32Sub);
+    }
+
+    fn check_open(&self, io: u32, code: &mut Vec<W<'static>>) {
+        self.get(FLAGS, code);
+        code.extend([W::I32Const(CLOSED), W::I32Eq, W::If(BlockType::Empty)]);
+        code.extend(exceptions::throw_new(io));
+        code.push(W::End);
+    }
+
+    fn close(&self, code: &mut Vec<W<'static>>) {
+        self.get(FLAGS, code);
+        code.extend([
+            W::I32Const(CLOSED),
+            W::I32And,
+            W::I32Eqz,
+            W::If(BlockType::Empty),
+        ]);
+        code.extend(self.receiver());
+        self.get(POSITION, code);
+        code.push(self.set(END));
+        self.mark_closed(code);
+        code.push(W::End);
+    }
+
+    fn mark_closed(&self, code: &mut Vec<W<'static>>) {
+        code.extend(self.receiver());
+        self.get(FLAGS, code);
+        code.extend([W::I32Const(CLOSED), W::I32Or, self.set(FLAGS)]);
+    }
+
+    fn advance(&self, count: u32, code: &mut Vec<W<'static>>) {
+        code.extend(self.receiver());
+        self.get(POSITION, code);
+        code.extend([W::LocalGet(count), W::I32Add, self.set(POSITION)]);
+        // OpenJDK's stored-entry stream closes its ZIP handle on exhaustion.
+        self.get(FLAGS, code);
+        self.remaining(code);
+        code.extend([W::I32Eqz, W::I32And, W::If(BlockType::Empty)]);
+        self.mark_closed(code);
+        code.push(W::End);
+    }
+
+    fn read_byte(&self, table: Table, io: u32, code: &mut Vec<W<'static>>) {
+        self.check_open(io, code);
+        self.remaining(code);
+        code.extend([
+            W::I32Eqz,
+            W::If(BlockType::Empty),
+            W::I32Const(-1),
+            W::Return,
+            W::End,
+        ]);
+        code.extend([
+            W::GlobalGet(table.scratch),
+            W::RefIsNull,
+            W::If(BlockType::Empty),
+            W::I32Const(1),
+            W::ArrayNewDefault(table.byte_array),
+            W::GlobalSet(table.scratch),
+            W::End,
+        ]);
+        self.copy_bytes(
+            table,
+            [
+                W::GlobalGet(table.scratch),
+                W::RefCastNonNull(HeapType::Concrete(table.byte_array)),
+                W::I32Const(0),
+            ],
+            W::I32Const(1),
+            code,
+        );
+        code.extend([W::I32Const(1), W::LocalSet(1)]);
+        self.advance(1, code);
+        code.extend([
+            W::GlobalGet(table.scratch),
+            W::RefCastNonNull(HeapType::Concrete(table.byte_array)),
+            W::I32Const(0),
+            W::ArrayGetU(table.byte_array),
+        ]);
+    }
+
+    fn read_buffer(
+        &self,
+        method: StreamMethod,
+        table: Table,
+        io: u32,
+        null: u32,
+        bounds: u32,
+        code: &mut Vec<W<'static>>,
+    ) -> Vec<ValType> {
+        let n_bytes = matches!(method, StreamMethod::ReadNInto);
+        let whole = matches!(method, StreamMethod::ReadArray);
+        let locals = if whole {
+            vec![ValType::I32; 4]
+        } else {
+            vec![ValType::I32; 2]
+        };
+        let (offset, count, capacity, amount) = (2, 3, 4, 5);
+        if whole {
+            buffer_capacity(capacity, null, code);
+            code.extend([W::LocalGet(capacity), W::LocalSet(count)]);
+        }
+        if n_bytes {
+            buffer_capacity(capacity, null, code);
+            check_buffer(offset, count, capacity, bounds, code);
+            code.extend([W::LocalGet(count), W::I32Eqz]);
+            return_if(0, code);
+            self.check_open(io, code);
+            self.limit(count, amount, code);
+        } else {
+            self.get(FLAGS, code);
+            code.extend([W::I32Const(STORED), W::I32And, W::If(BlockType::Empty)]);
+            // A stored ZipFile entry checks EOF before touching the supplied buffer.
+            self.remaining(code);
+            code.push(W::I32Eqz);
+            return_if(-1, code);
+            code.extend([W::LocalGet(count), W::I32Const(0), W::I32LeS]);
+            return_if(0, code);
+            self.limit(count, amount, code);
+            if !whole {
+                buffer_capacity(capacity, null, code);
+                check_buffer(offset, amount, capacity, bounds, code);
+            }
+            code.push(W::Else);
+            self.check_open(io, code);
+            if !whole {
+                buffer_capacity(capacity, null, code);
+                check_buffer(offset, count, capacity, bounds, code);
+            }
+            code.extend([W::LocalGet(count), W::I32Eqz]);
+            return_if(0, code);
+            self.remaining(code);
+            code.push(W::I32Eqz);
+            return_if(-1, code);
+            self.limit(count, amount, code);
+            code.push(W::End);
+        }
+        self.copy_bytes(
+            table,
+            [
+                W::LocalGet(1),
+                W::RefCastNonNull(HeapType::Concrete(table.byte_array)),
+                W::LocalGet(offset),
+            ],
+            W::LocalGet(amount),
+            code,
+        );
+        self.advance(amount, code);
+        code.push(W::LocalGet(amount));
+        locals
+    }
+
+    fn limit(&self, requested: u32, amount: u32, code: &mut Vec<W<'static>>) {
+        self.remaining(code);
+        code.extend([
+            W::LocalTee(amount),
+            W::LocalGet(requested),
+            W::LocalGet(amount),
+            W::LocalGet(requested),
+            W::I32LtU,
+            W::Select,
+            W::LocalSet(amount),
+        ]);
+    }
+
+    fn read_array(
+        &self,
+        limited: bool,
+        table: Table,
+        io: u32,
+        illegal: u32,
+        code: &mut Vec<W<'static>>,
+    ) -> Vec<ValType> {
+        let amount = if limited { 2 } else { 1 };
+        if limited {
+            super::super::arrays::check_negative(1, illegal, code);
+        }
+        self.check_open(io, code);
+        if limited {
+            self.limit(1, amount, code);
+        } else {
+            self.remaining(code);
+            code.push(W::LocalSet(amount));
+        }
+        self.from_payload(
+            table,
+            BlockType::Result(super::super::exceptions::PAYLOAD),
+            code,
+            |payload, code| {
+                self.get(POSITION, code);
+                code.extend([
+                    W::LocalGet(amount),
+                    W::ArrayNewData {
+                        array_type_index: table.byte_array,
+                        array_data_index: payload,
+                    },
+                ]);
+            },
+        );
+        self.advance(amount, code);
+        vec![ValType::I32]
+    }
+
+    fn copy_bytes(
+        &self,
+        table: Table,
+        destination: [W<'static>; 3],
+        count: W<'static>,
+        code: &mut Vec<W<'static>>,
+    ) {
+        self.from_payload(table, BlockType::Empty, code, |payload, code| {
+            code.extend(destination.clone());
+            self.get(POSITION, code);
+            code.extend([
+                count.clone(),
+                W::ArrayInitData {
+                    array_type_index: table.byte_array,
+                    array_data_index: payload,
+                },
+            ]);
+        });
+    }
+
+    fn from_payload(
+        &self,
+        table: Table,
+        block: BlockType,
+        code: &mut Vec<W<'static>>,
+        emit: impl Fn(u32, &mut Vec<W<'static>>),
+    ) {
+        if let Some(web) = table.web_payload {
+            self.get(FLAGS, code);
+            code.extend([W::I32Const(WEB), W::I32And, W::If(block)]);
+            emit(web, code);
+            code.push(W::Else);
+            emit(table.payload, code);
+            code.push(W::End);
+        } else {
+            emit(table.payload, code);
+        }
+    }
+
+    fn skip(&self, exact: bool, io: u32, illegal: u32, eof: u32, code: &mut Vec<W<'static>>) {
+        if exact {
+            code.extend([
+                W::LocalGet(1),
+                W::I64Const(0),
+                W::I64LeS,
+                W::If(BlockType::Empty),
+                W::Return,
+                W::End,
+            ]);
+        } else {
+            self.get(FLAGS, code);
+            code.extend([
+                W::I32Const(STORED),
+                W::I32And,
+                W::I32Eqz,
+                W::If(BlockType::Empty),
+                W::LocalGet(1),
+                W::I64Const(0),
+                W::I64LtS,
+                W::If(BlockType::Empty),
+            ]);
+            code.extend(exceptions::throw_new(illegal));
+            code.extend([W::End, W::End]);
+        }
+        self.check_open(io, code);
+        self.remaining(code);
+        code.extend([
+            W::I64ExtendI32U,
+            W::LocalGet(1),
+            W::I64LtS,
+            W::If(BlockType::Empty),
+        ]);
+        if exact {
+            code.extend(self.receiver());
+            self.get(END, code);
+            code.push(self.set(POSITION));
+            code.extend(exceptions::throw_new(eof));
+        } else {
+            self.remaining(code);
+            code.extend([W::I64ExtendI32U, W::LocalSet(1)]);
+        }
+        code.push(W::End);
+        if !exact {
+            self.get(START, code);
+            self.get(POSITION, code);
+            code.extend([
+                W::I32Sub,
+                W::I64ExtendI32S,
+                W::LocalGet(1),
+                W::I64GtS,
+                W::If(BlockType::Empty),
+            ]);
+            self.get(START, code);
+            self.get(POSITION, code);
+            code.extend([W::I32Sub, W::I64ExtendI32S, W::LocalSet(1), W::End]);
+        }
+        code.extend(self.receiver());
+        self.get(POSITION, code);
+        code.extend([W::LocalGet(1), W::I32WrapI64, W::I32Add, self.set(POSITION)]);
+        self.get(FLAGS, code);
+        self.remaining(code);
+        code.extend([W::I32Eqz, W::I32And, W::If(BlockType::Empty)]);
+        self.mark_closed(code);
+        code.push(W::End);
+        if !exact {
+            code.push(W::LocalGet(1));
+        }
+    }
+}
+
+fn return_if(value: i32, code: &mut Vec<W<'static>>) {
+    code.extend([
+        W::If(BlockType::Empty),
+        W::I32Const(value),
+        W::Return,
+        W::End,
+    ]);
+}
+
+pub(in crate::wasm::bytecode) fn buffer_capacity(
+    capacity: u32,
+    null: u32,
+    code: &mut Vec<W<'static>>,
+) {
+    code.push(W::LocalGet(1));
+    exceptions::check_nonnull(code, 1, null);
+    code.extend([
+        W::RefCastNonNull(ARRAY_HEAP),
+        W::ArrayLen,
+        W::LocalSet(capacity),
+    ]);
+}
+
+pub(in crate::wasm::bytecode) fn check_buffer(
+    offset: u32,
+    count: u32,
+    capacity: u32,
+    error: u32,
+    code: &mut Vec<W<'static>>,
+) {
+    code.extend([
+        W::LocalGet(offset),
+        W::LocalGet(capacity),
+        W::I32GtU,
+        W::LocalGet(count),
+        W::LocalGet(capacity),
+        W::LocalGet(offset),
+        W::I32Sub,
+        W::I32GtU,
+        W::I32Or,
+        W::If(BlockType::Empty),
+    ]);
+    code.extend(exceptions::throw_new(error));
+    code.push(W::End);
+}

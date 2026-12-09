@@ -1,0 +1,291 @@
+//! File-backed regions addressed through checked offsets.
+
+use std::{cell::RefCell, collections::BTreeMap, fs::File, io, ops::Range};
+
+use wasmtime_wasi::filesystem::{File as WasiFile, OpenMode};
+
+pub(super) const PAGE_SIZE: usize = 4096;
+
+pub(super) struct Mapping {
+    file: WasiFile,
+    position: u64,
+    pub(super) length: usize,
+    mode: Mode,
+}
+
+enum Mode {
+    ReadOnly,
+    Shared,
+    Private(RefCell<BTreeMap<usize, Vec<u8>>>),
+}
+
+impl Mapping {
+    pub(super) fn new(file: WasiFile, mode: i32, position: i64, length: i64) -> io::Result<Self> {
+        let position = u64::try_from(position).map_err(io::Error::other)?;
+        let length = usize::try_from(length).map_err(io::Error::other)?;
+        let end = position
+            .checked_add(length as u64)
+            .ok_or(io::ErrorKind::InvalidInput)?;
+        if length == 0 || !position.is_multiple_of(PAGE_SIZE as u64) {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let mode = match mode {
+            0 => Mode::ReadOnly,
+            1 => Mode::Shared,
+            2 => Mode::Private(RefCell::default()),
+            _ => return Err(io::ErrorKind::InvalidInput.into()),
+        };
+        if !file.open_mode.contains(OpenMode::READ)
+            || (!matches!(mode, Mode::ReadOnly)
+                && (file.perms.write_not_permitted() || !file.open_mode.contains(OpenMode::WRITE)))
+        {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        let metadata = file.file.metadata()?;
+        if !metadata.is_file() {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        if metadata.len() < end {
+            return Err(io::ErrorKind::UnexpectedEof.into());
+        }
+        Ok(Self {
+            file,
+            position,
+            length,
+            mode,
+        })
+    }
+
+    pub(super) fn writable(&self) -> bool {
+        !matches!(self.mode, Mode::ReadOnly)
+    }
+
+    pub(super) fn read(&self, mut offset: usize, mut dst: &mut [u8]) -> io::Result<()> {
+        if let Mode::Private(pages) = &self.mode {
+            let pages = pages.borrow();
+            while !dst.is_empty() {
+                let page_start = offset & !(PAGE_SIZE - 1);
+                let start = offset - page_start;
+                let count = dst.len().min(PAGE_SIZE - start);
+                let (chunk, rest) = dst.split_at_mut(count);
+                if let Some(page) = pages.get(&page_start) {
+                    chunk.copy_from_slice(&page[start..start + count]);
+                } else {
+                    read_exact_at(&self.file.file, chunk, self.position + offset as u64)?;
+                }
+                dst = rest;
+                offset += count;
+            }
+            Ok(())
+        } else {
+            read_exact_at(&self.file.file, dst, self.position + offset as u64)
+        }
+    }
+
+    pub(super) fn write(&self, mut offset: usize, mut src: &[u8]) -> io::Result<()> {
+        match &self.mode {
+            Mode::ReadOnly => Err(io::ErrorKind::PermissionDenied.into()),
+            Mode::Shared => {
+                let position = self.position + offset as u64;
+                if self.file.file.metadata()?.len() < position + src.len() as u64 {
+                    return Err(io::ErrorKind::UnexpectedEof.into());
+                }
+                write_all_at(&self.file.file, src, position)
+            }
+            Mode::Private(pages) => {
+                use std::collections::btree_map::Entry;
+
+                let mut pages = pages.borrow_mut();
+                while !src.is_empty() {
+                    let page_start = offset & !(PAGE_SIZE - 1);
+                    let start = offset - page_start;
+                    let count = src.len().min(PAGE_SIZE - start);
+                    let page = match pages.entry(page_start) {
+                        Entry::Occupied(entry) => entry.into_mut(),
+                        Entry::Vacant(entry) => {
+                            let size = PAGE_SIZE.min(self.length - page_start);
+                            let mut copy = super::zeroed(size).ok_or(io::ErrorKind::OutOfMemory)?;
+                            read_exact_at(
+                                &self.file.file,
+                                &mut copy,
+                                self.position + page_start as u64,
+                            )?;
+                            entry.insert(copy)
+                        }
+                    };
+                    page[start..start + count].copy_from_slice(&src[..count]);
+                    src = &src[count..];
+                    offset += count;
+                }
+                Ok(())
+            }
+        }
+    }
+
+    pub(super) fn force(&self) -> io::Result<()> {
+        if matches!(self.mode, Mode::Shared) {
+            self.file.file.sync_data()?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn is_loaded(&self, range: Range<usize>) -> io::Result<bool> {
+        if range.is_empty()
+            || matches!(&self.mode, Mode::Private(pages)
+                if pages.borrow().range(range.clone()).count() == range.len().div_ceil(PAGE_SIZE))
+        {
+            return Ok(true);
+        }
+        cache_is_loaded(
+            &self.file.file,
+            self.position + range.start as u64,
+            range.len(),
+        )
+    }
+
+    pub(super) fn load(&self, range: Range<usize>) -> io::Result<()> {
+        let mut byte = [0];
+        for offset in (range.start..range.end).step_by(PAGE_SIZE) {
+            self.read(offset, &mut byte)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn unload(&self, range: Range<usize>) -> io::Result<()> {
+        if let Mode::Private(pages) = &self.mode {
+            pages
+                .borrow_mut()
+                .retain(|&offset, _| !range.contains(&offset));
+        }
+        discard_cached(
+            &self.file.file,
+            self.position + range.start as u64,
+            range.len() as u64,
+        )
+    }
+}
+
+#[cfg(unix)]
+fn read_exact_at(file: &File, buffer: &mut [u8], offset: u64) -> io::Result<()> {
+    use std::os::unix::fs::FileExt;
+    file.read_exact_at(buffer, offset)
+}
+
+#[cfg(unix)]
+fn write_all_at(file: &File, data: &[u8], offset: u64) -> io::Result<()> {
+    use std::os::unix::fs::FileExt;
+    file.write_all_at(data, offset)
+}
+
+#[cfg(windows)]
+fn read_exact_at(file: &File, mut buffer: &mut [u8], mut offset: u64) -> io::Result<()> {
+    use std::os::windows::fs::FileExt;
+    while !buffer.is_empty() {
+        match file.seek_read(buffer, offset) {
+            Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
+            Ok(size) => {
+                buffer = &mut buffer[size..];
+                offset += size as u64;
+            }
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn write_all_at(file: &File, mut data: &[u8], mut offset: u64) -> io::Result<()> {
+    use std::os::windows::fs::FileExt;
+    while !data.is_empty() {
+        match file.seek_write(data, offset) {
+            Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
+            Ok(size) => {
+                data = &data[size..];
+                offset += size as u64;
+            }
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn cache_is_loaded(file: &File, offset: u64, length: usize) -> io::Result<bool> {
+    use std::{os::fd::AsRawFd, ptr};
+
+    // Use a non-accessible view to query the kernel cache. All actual guest
+    // reads and writes use positioned I/O so truncation reports an I/O error.
+    let page_size =
+        usize::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).map_err(io::Error::other)?;
+    if page_size == 0 {
+        return Err(io::ErrorKind::Unsupported.into());
+    }
+    let leading = (offset % page_size as u64) as usize;
+    let start = offset - leading as u64;
+    let length = length
+        .checked_add(leading)
+        .ok_or(io::ErrorKind::InvalidInput)?;
+    let mut resident = [0; 256];
+    let chunk_size = page_size * resident.len();
+    for consumed in (0..length).step_by(chunk_size) {
+        let size = chunk_size.min(length - consumed);
+        let offset = libc::off_t::try_from(start + consumed as u64).map_err(io::Error::other)?;
+        let view = unsafe {
+            libc::mmap(
+                ptr::null_mut(),
+                size,
+                libc::PROT_NONE,
+                libc::MAP_SHARED,
+                file.as_raw_fd(),
+                offset,
+            )
+        };
+        if view == libc::MAP_FAILED {
+            return Err(io::Error::last_os_error());
+        }
+        let status = unsafe { libc::mincore(view, size, resident.as_mut_ptr()) };
+        let error = (status != 0).then(io::Error::last_os_error);
+        unsafe { libc::munmap(view, size) };
+        if let Some(error) = error {
+            return Err(error);
+        }
+        if resident[..size.div_ceil(page_size)]
+            .iter()
+            .any(|byte| byte & 1 == 0)
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn cache_is_loaded(_: &File, _: u64, _: usize) -> io::Result<bool> {
+    // With no page-cache query, the hint conservatively reports a miss.
+    Ok(false)
+}
+
+#[cfg(target_os = "linux")]
+fn discard_cached(file: &File, offset: u64, length: u64) -> io::Result<()> {
+    use std::os::fd::AsRawFd;
+
+    if length == 0 {
+        return Ok(());
+    }
+    let offset = libc::off_t::try_from(offset).map_err(io::Error::other)?;
+    let length = libc::off_t::try_from(length).map_err(io::Error::other)?;
+    let status =
+        unsafe { libc::posix_fadvise(file.as_raw_fd(), offset, length, libc::POSIX_FADV_DONTNEED) };
+    if status == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::from_raw_os_error(status))
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn discard_cached(_: &File, _: u64, _: u64) -> io::Result<()> {
+    Ok(())
+}

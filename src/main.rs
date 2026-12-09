@@ -1,57 +1,409 @@
-use javawc::java::{JavaVersion, ParseOptions, parse};
+use javawc::java::{
+    JavaVersion,
+    binary_archive::{BinaryArchive, Kind, ModuleOptions, ModulePathJar},
+};
+mod runtime_cli;
+
+use javawc::wasm::{
+    compile_binary_command_with_namespace, compile_binary_entry, compile_binary_web_archive,
+};
 use std::env;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs;
-use std::path::PathBuf;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-const USAGE: &str = "Usage: javawc [--java-version 8|11|17|21|25] [--enable-preview] <file.java>";
+const USAGE: &str = "\
+Usage: javawc-cli compile [--java-version 8|11|17|21|25] [--enable-preview] [--no-javax-to-jakarta] [--module-path PATHS | --entry 'Class.method(I)I' | --servlet CLASS] <app.jar|app.war> [-o <file.wasm>]
+       javawc-cli inspect [--java-version 8|11|17|21|25] <file.jar|file.war>
+       javawc-cli run [-Dkey=value] [--env NAME=VALUE] [--dir HOST[::GUEST]] [--invoke EXPORT] [--module NAME=PATH] <file.wasm> [-- args...]
+       javawc-cli run [--java-version 8|11|17|21|25] [--enable-preview] [--no-javax-to-jakarta] [--module-path PATHS] <app.jar|app.war> [-- args...]
+       javawc-cli serve [-Dkey=value] [--env NAME=VALUE] [--dir HOST[::GUEST]] [--addr ADDRESS] [--handler EXPORT] [--realm PATH] <deployment.wasm>
 
-fn run(mut args: impl Iterator<Item = OsString>) -> Result<(), String> {
-    let mut options = ParseOptions::default();
+Runtime assertion switches are -ea[:SELECTOR], -da[:SELECTOR], -esa, and -dsa.
+Module launch options are --add-modules, --add-reads, --add-exports, and --add-opens.
+Package JVM class files in a JAR or WAR before running archive commands.";
+
+fn run(args: impl Iterator<Item = OsString>) -> Result<ExitCode, String> {
+    let mut args = args.peekable();
+    if args.next_if_eq("inspect").is_some() {
+        return inspect_archive(args);
+    }
+    if let Some(action) = args
+        .peek()
+        .and_then(|arg| arg.to_str())
+        .filter(|arg| matches!(*arg, "run" | "serve"))
+        .map(str::to_owned)
+    {
+        args.next();
+        return runtime_cli::run(&action, args);
+    }
+    args.next_if_eq("compile");
+    let mut version = JavaVersion::default();
+    let mut preview = false;
+    let mut remap_javax = true;
+    let mut output = None;
+    let mut binary_entry = None;
+    let mut module_path = None;
+    let mut module_options = ModuleOptions::default();
     let mut path = None;
+    let mut servlet = None;
     let mut read_options = true;
 
     while let Some(arg) = args.next() {
         match (read_options, arg.to_str()) {
             (true, Some("--help" | "-h")) => {
                 println!("{USAGE}");
-                return Ok(());
+                return Ok(ExitCode::SUCCESS);
             }
             (true, Some("--")) => read_options = false,
             (true, Some("--java-version")) => {
-                options.version = args
+                version = args
                     .next()
                     .as_deref()
                     .and_then(|value| value.to_str())
                     .ok_or("--java-version requires a release number")?
-                    .parse::<JavaVersion>()?;
+                    .parse()?;
             }
-            (true, Some("--enable-preview")) => options.enable_preview = true,
+            (true, Some("-o" | "--output")) => {
+                if output.is_some() {
+                    return Err("expected one output path".into());
+                }
+                output = Some(PathBuf::from(
+                    args.next().ok_or("--output requires a file path")?,
+                ));
+            }
+            (true, Some("--entry")) => {
+                if binary_entry.is_some() {
+                    return Err("expected one bytecode entry point".into());
+                }
+                binary_entry = Some(
+                    args.next()
+                        .and_then(|value| value.into_string().ok())
+                        .ok_or("--entry requires a method with a JVM descriptor")?,
+                );
+            }
+            (true, Some("--servlet")) => {
+                if servlet.is_some() {
+                    return Err("expected one Servlet class".into());
+                }
+                servlet = Some(
+                    args.next()
+                        .and_then(|value| value.into_string().ok())
+                        .ok_or("--servlet requires a Java class name")?,
+                );
+            }
+            (true, Some("--module-path")) if module_path.is_none() => {
+                module_path = Some(args.next().ok_or("--module-path requires a path list")?);
+            }
+            (true, Some(option)) if is_module_option(option) => {
+                read_module_option(option, &mut module_options, &mut args)?;
+            }
+            (true, Some("--enable-preview")) => preview = true,
+            (true, Some("--javax-to-jakarta")) => remap_javax = true,
+            (true, Some("--no-javax-to-jakarta")) => remap_javax = false,
             (true, Some(option)) if option.starts_with('-') => {
                 return Err(format!("unknown option {option}"));
             }
             _ if path.is_none() => path = Some(PathBuf::from(arg)),
-            _ => return Err("expected one Java source file".into()),
+            _ => return Err("compile expects one JAR or WAR file".into()),
         }
     }
 
-    if options.enable_preview && options.version != JavaVersion::Java25 {
-        return Err("--enable-preview requires Java 25".into());
+    if binary_entry.is_some() && servlet.is_some() {
+        return Err("--entry and --servlet select different entry points".into());
+    }
+    if module_path.is_some() && (binary_entry.is_some() || servlet.is_some()) {
+        return Err("--module-path requires a modular command entry point".into());
     }
     let path = path.ok_or(USAGE)?;
-    let source =
-        fs::read_to_string(&path).map_err(|error| format!("{}: {error}", path.display()))?;
-    parse(&source, options).map_err(|error| format!("{}:{error}", path.display()))?;
+    let war = archive_kind(&path).ok_or_else(|| {
+        format!(
+            "{}: compile expects a JAR or WAR containing compiled classes",
+            path.display()
+        )
+    })?;
+    let output = output.unwrap_or_else(|| path.with_extension("wasm"));
+    if path == output
+        || fs::canonicalize(&output)
+            .is_ok_and(|resolved| fs::canonicalize(&path).is_ok_and(|input| resolved == input))
+    {
+        return Err("the Wasm output path must differ from the input archive".into());
+    }
+    let context = |error: anyhow::Error| format!("{}: {error:#}", path.display());
+    let input = fs::File::open(&path).map_err(|error| context(error.into()))?;
+    let mut archive =
+        BinaryArchive::open(input, version, war && binary_entry.is_none()).map_err(context)?;
+    configure_modules(
+        &mut archive,
+        &path,
+        module_path.as_deref(),
+        version,
+        preview,
+        remap_javax,
+        module_options,
+    )
+    .map_err(context)?;
+    let compiled = if let Some(entry) = binary_entry.as_deref() {
+        compile_binary_entry(archive, version, preview, entry, remap_javax)
+    } else {
+        let web_archive = archive.kind() == Kind::War
+            && archive.main_class().is_none()
+            && archive.start_class().is_none();
+        if servlet.is_some() || web_archive {
+            compile_binary_web_archive(archive, version, preview, servlet.as_deref(), remap_javax)
+        } else {
+            compile_binary_command_with_namespace(archive, version, preview, remap_javax)
+        }
+    };
+    let wasm = compiled.map_err(context)?;
+    write_wasm(&output, &wasm).map_err(|error| format!("{}: {error}", output.display()))?;
+    Ok(ExitCode::SUCCESS)
+}
+
+fn is_module_option(argument: &str) -> bool {
+    ModuleOptions::recognizes(
+        argument
+            .split_once('=')
+            .map_or(argument, |(option, _)| option),
+    )
+}
+
+fn read_module_option(
+    argument: &str,
+    options: &mut ModuleOptions,
+    args: &mut impl Iterator<Item = OsString>,
+) -> Result<(), String> {
+    let owned_value;
+    let (option, value) = if let Some((option, value)) = argument.split_once('=') {
+        (option, value)
+    } else {
+        owned_value = args
+            .next()
+            .and_then(|value| value.into_string().ok())
+            .ok_or_else(|| format!("{argument} requires a UTF-8 argument"))?;
+        (argument, owned_value.as_str())
+    };
+    options
+        .add(option, value)
+        .map_err(|error| error.to_string())
+}
+
+fn configure_modules(
+    archive: &mut BinaryArchive<fs::File>,
+    application: &Path,
+    module_path: Option<&OsStr>,
+    version: JavaVersion,
+    preview: bool,
+    remap: bool,
+    options: ModuleOptions,
+) -> anyhow::Result<()> {
+    use anyhow::Context;
+
+    let Some(paths) = module_path else {
+        for warning in archive.configure_class_path_modules(version, options)? {
+            eprintln!("WARNING: {warning}");
+        }
+        return Ok(());
+    };
+    let mut jars = Vec::new();
+    for (path_entry, path) in env::split_paths(paths)
+        .enumerate()
+        .filter(|(_, path)| !path.as_os_str().is_empty())
+    {
+        let metadata = match fs::metadata(&path) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error).with_context(|| format!("reading {}", path.display())),
+        };
+        if metadata.is_dir() {
+            let mut files = fs::read_dir(&path)?
+                .map(|entry| entry.map(|entry| entry.path()))
+                .collect::<io::Result<Vec<_>>>()?;
+            files.retain(|file| archive_kind(file) == Some(false) && file.is_file());
+            files.sort_unstable();
+            jars.extend(files.into_iter().map(|file| (path_entry, file)));
+        } else {
+            anyhow::ensure!(
+                archive_kind(&path) == Some(false),
+                "expected a module JAR at {}",
+                path.display()
+            );
+            jars.push((path_entry, path));
+        }
+    }
+    let application_file = application
+        .file_name()
+        .context("missing application JAR name")?;
+    let application_path = fs::canonicalize(application)?;
+    let jars = jars.into_iter().filter_map(|(path_entry, path)| {
+        let jar = fs::canonicalize(&path).and_then(|resolved| {
+            if resolved == application_path && path.file_name() == Some(application_file) {
+                return Ok(None);
+            }
+            let bytes = fs::read(&path)?;
+            Ok(Some(ModulePathJar {
+                path_entry,
+                path: path.to_string_lossy().into_owned(),
+                bytes,
+            }))
+        });
+        jar.with_context(|| format!("reading {}", path.display()))
+            .transpose()
+    });
+    let warnings = archive.resolve_module_launch(
+        &application_file.to_string_lossy(),
+        jars,
+        version,
+        preview,
+        remap,
+        options,
+    )?;
+    for warning in warnings {
+        eprintln!("WARNING: {warning}");
+    }
     Ok(())
+}
+
+fn archive_kind(path: &Path) -> Option<bool> {
+    let extension = path.extension()?;
+    if extension.eq_ignore_ascii_case("war") {
+        Some(true)
+    } else if extension.eq_ignore_ascii_case("jar") {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+fn inspect_archive(mut args: impl Iterator<Item = OsString>) -> Result<ExitCode, String> {
+    let mut version = JavaVersion::default();
+    let mut path = None;
+    let mut read_options = true;
+    while let Some(arg) = args.next() {
+        match (read_options, arg.to_str()) {
+            (true, Some("--help" | "-h")) => {
+                println!("{USAGE}");
+                return Ok(ExitCode::SUCCESS);
+            }
+            (true, Some("--")) => read_options = false,
+            (true, Some("--java-version")) => {
+                version = args
+                    .next()
+                    .as_deref()
+                    .and_then(|value| value.to_str())
+                    .ok_or("--java-version requires a release number")?
+                    .parse()?;
+            }
+            (true, Some(option)) if option.starts_with('-') => {
+                return Err(format!("unknown option {option}"));
+            }
+            _ if path.is_none() => path = Some(PathBuf::from(arg)),
+            _ => return Err("inspect expects one JAR or WAR file".into()),
+        }
+    }
+    let path = path.ok_or("inspect expects a JAR or WAR file")?;
+    let war = archive_kind(&path).ok_or("inspect expects a JAR or WAR file")?;
+    let context = |error: &dyn std::fmt::Display| format!("{}: {error:#}", path.display());
+    let file = fs::File::open(&path).map_err(|error| context(&error))?;
+    let mut archive = BinaryArchive::open(file, version, war).map_err(|error| context(&error))?;
+    let mut report = format!("{}\n", archive.kind());
+    use std::fmt::Write as _;
+    for (name, value) in [
+        ("Main-Class", archive.main_class()),
+        ("Start-Class", archive.start_class()),
+    ] {
+        if let Some(value) = value {
+            writeln!(report, "{name}: {value}").unwrap();
+        }
+    }
+    if !archive.manifest_class_path().is_empty() {
+        writeln!(
+            report,
+            "Class-Path: {}",
+            archive.manifest_class_path().join(" ")
+        )
+        .unwrap();
+    }
+    for unit_id in 0..archive.units().len() {
+        let unit = &archive.units()[unit_id];
+        let classes: Vec<_> = unit
+            .entries
+            .iter()
+            .enumerate()
+            .filter_map(|(index, entry)| entry.is_class().then_some(index))
+            .collect();
+        write!(
+            report,
+            "{:?} {}: {} classes, {} resources",
+            unit.scope,
+            unit.path,
+            classes.len(),
+            unit.entries.len() - classes.len()
+        )
+        .unwrap();
+        let versions = classes
+            .into_iter()
+            .map(|entry| {
+                let version = archive.class_version(unit_id, entry)?;
+                Ok::<_, anyhow::Error>((version.major, version.minor))
+            })
+            .collect::<Result<std::collections::BTreeSet<_>, _>>()
+            .map_err(|error| context(&error))?;
+        if !versions.is_empty() {
+            let versions: Vec<_> = versions
+                .into_iter()
+                .map(|(major, minor)| format!("{major}.{minor}"))
+                .collect();
+            write!(report, " (classfile {})", versions.join(", ")).unwrap();
+        }
+        writeln!(report).unwrap();
+    }
+    print!("{report}");
+    Ok(ExitCode::SUCCESS)
+}
+
+fn write_wasm(output: &Path, wasm: &[u8]) -> io::Result<()> {
+    let directory = output.parent().unwrap_or_else(|| Path::new("."));
+    for attempt in 0.. {
+        let temporary = directory.join(format!(".javawc-{}-{attempt}.tmp", std::process::id()));
+        let mut file = match fs::File::create_new(&temporary) {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        };
+        let written = file.write_all(wasm);
+        drop(file);
+        let result = written.and_then(|()| fs::rename(&temporary, output));
+        if result.is_err() {
+            let _ = fs::remove_file(temporary);
+        }
+        return result;
+    }
+    unreachable!()
 }
 
 fn main() -> ExitCode {
     match run(env::args_os().skip(1)) {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(status) => status,
         Err(error) => {
             eprintln!("{error}");
             ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compile_rejects_inputs_outside_jar_and_war() {
+        for name in ["Example.java", "Example.class", "src.zip"] {
+            let arguments = ["compile", name].into_iter().map(OsString::from);
+            let error = run(arguments).unwrap_err();
+            assert!(error.contains("compile expects a JAR or WAR"), "{error}");
         }
     }
 }

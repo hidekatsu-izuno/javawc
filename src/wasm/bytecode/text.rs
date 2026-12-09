@@ -1,0 +1,502 @@
+//! Java text formatting types and their WasmGC storage.
+
+mod boundaries;
+mod character_iterator;
+mod collator;
+mod date_format;
+mod message;
+mod position;
+pub(super) mod regular;
+
+use std::io::{Read, Seek};
+
+use anyhow::Result;
+use wasm_encoder::{BlockType, HeapType, Instruction as W, RefType, ValType};
+
+use crate::java::classfile::{ABSTRACT, FINAL, INTERFACE, MethodRef, PROTECTED, PUBLIC, STATIC};
+use crate::wasm::archive_runtime::Import;
+
+use super::{
+    Body, concat,
+    documents::{nonnull, virtual_call},
+    exceptions::{self, Builtin, PAYLOAD, TAG},
+    link::{Linker, NULL_REF},
+    standard,
+};
+
+const EXTERN: ValType = ValType::Ref(RefType::EXTERNREF);
+const FORMAT_BUFFER: &str =
+    "(Ljava/lang/Object;Ljava/lang/StringBuffer;Ljava/text/FieldPosition;)Ljava/lang/StringBuffer;";
+const OBJECT_STRING: &str = "(Ljava/lang/Object;)Ljava/lang/String;";
+const PARSE_OBJECT: &str = "(Ljava/lang/String;Ljava/text/ParsePosition;)Ljava/lang/Object;";
+const PARSE_ARRAY: &str = "(Ljava/lang/String;Ljava/text/ParsePosition;)[Ljava/lang/Object;";
+const LOCALE: &str = "()Ljava/util/Locale;";
+const STRING: &str = "()Ljava/lang/String;";
+const ERROR_OFFSET: u32 = exceptions::THROWABLE_FIELDS.len() as u32;
+const ATTRIBUTE_FIELD: u32 = 3;
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(super) enum Class {
+    BreakIterator,
+    RuleBreakIterator,
+    DictionaryBreakIterator,
+    GraphemeBreakIterator,
+    CharacterIterator,
+    StringCharacterIterator,
+    Collator,
+    RuleBasedCollator,
+    CollationKey,
+    RuleBasedCollationKey,
+    RegexPattern,
+    RegexMatcher,
+    MatchResult,
+    ImmutableMatchResult,
+    Format,
+    MessageFormat,
+    DateFormat,
+    SimpleDateFormat,
+    FieldPosition,
+    ParsePosition,
+    ParseException,
+    CharacterAttribute,
+    FormatField,
+    MessageField,
+}
+
+use Class::*;
+
+impl Class {
+    pub const ALL: [Self; 24] = [
+        BreakIterator,
+        RuleBreakIterator,
+        DictionaryBreakIterator,
+        GraphemeBreakIterator,
+        CharacterIterator,
+        StringCharacterIterator,
+        Collator,
+        RuleBasedCollator,
+        CollationKey,
+        RuleBasedCollationKey,
+        RegexPattern,
+        RegexMatcher,
+        MatchResult,
+        ImmutableMatchResult,
+        Format,
+        MessageFormat,
+        DateFormat,
+        SimpleDateFormat,
+        FieldPosition,
+        ParsePosition,
+        ParseException,
+        CharacterAttribute,
+        FormatField,
+        MessageField,
+    ];
+
+    pub(self) fn builtin(self) -> Builtin {
+        Builtin::Text(self)
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            BreakIterator => "java/text/BreakIterator",
+            RuleBreakIterator => "sun/text/RuleBasedBreakIterator",
+            DictionaryBreakIterator => "sun/text/DictionaryBasedBreakIterator",
+            GraphemeBreakIterator => {
+                "sun/util/locale/provider/BreakIteratorProviderImpl$GraphemeBreakIterator"
+            }
+            CharacterIterator => "java/text/CharacterIterator",
+            StringCharacterIterator => "java/text/StringCharacterIterator",
+            Collator => "java/text/Collator",
+            RuleBasedCollator => "java/text/RuleBasedCollator",
+            CollationKey => "java/text/CollationKey",
+            RuleBasedCollationKey => "java/text/RuleBasedCollationKey",
+            RegexPattern => "java/util/regex/Pattern",
+            RegexMatcher => "java/util/regex/Matcher",
+            MatchResult => "java/util/regex/MatchResult",
+            ImmutableMatchResult => "java/util/regex/Matcher$ImmutableMatchResult",
+            Format => "java/text/Format",
+            MessageFormat => "java/text/MessageFormat",
+            DateFormat => "java/text/DateFormat",
+            SimpleDateFormat => "java/text/SimpleDateFormat",
+            FieldPosition => "java/text/FieldPosition",
+            ParsePosition => "java/text/ParsePosition",
+            ParseException => "java/text/ParseException",
+            CharacterAttribute => "java/text/AttributedCharacterIterator$Attribute",
+            FormatField => "java/text/Format$Field",
+            MessageField => "java/text/MessageFormat$Field",
+        }
+    }
+
+    pub fn access(self) -> u16 {
+        match self {
+            Format | DateFormat | BreakIterator | Collator | CollationKey => PUBLIC | ABSTRACT,
+            CharacterIterator | MatchResult => PUBLIC | ABSTRACT | INTERFACE,
+            StringCharacterIterator | RegexPattern | RegexMatcher => PUBLIC | FINAL,
+            GraphemeBreakIterator | ImmutableMatchResult | RuleBasedCollationKey => FINAL,
+            _ => PUBLIC,
+        }
+    }
+
+    pub fn parent(self) -> Builtin {
+        match self {
+            RuleBreakIterator | GraphemeBreakIterator => BreakIterator.builtin(),
+            DictionaryBreakIterator => RuleBreakIterator.builtin(),
+            RuleBasedCollator => Collator.builtin(),
+            RuleBasedCollationKey => CollationKey.builtin(),
+            MessageFormat | DateFormat => Format.builtin(),
+            SimpleDateFormat => DateFormat.builtin(),
+            ParseException => Builtin::Exception,
+            FormatField => CharacterAttribute.builtin(),
+            MessageField => FormatField.builtin(),
+            _ => Builtin::Object,
+        }
+    }
+
+    pub fn fields(self) -> &'static [ValType] {
+        match self {
+            BreakIterator | CharacterIterator | DictionaryBreakIterator => &[],
+            RuleBreakIterator | GraphemeBreakIterator => boundaries::FIELDS,
+            StringCharacterIterator => character_iterator::FIELDS,
+            Collator => collator::COLLATOR_FIELDS,
+            RuleBasedCollator => &[],
+            CollationKey | RuleBasedCollationKey => &[PAYLOAD],
+            RegexPattern => regular::PATTERN_FIELDS,
+            RegexMatcher | ImmutableMatchResult => regular::MATCHER_FIELDS,
+            MatchResult => &[],
+            Format => &[],
+            MessageFormat => message::FIELDS,
+            DateFormat => &[],
+            SimpleDateFormat => date_format::FIELDS,
+            FieldPosition => &[ValType::I32, ValType::I32, ValType::I32, PAYLOAD],
+            ParsePosition => &[ValType::I32; 2],
+            ParseException => &[ValType::I32],
+            CharacterAttribute => &[PAYLOAD],
+            FormatField | MessageField => &[],
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Method {
+    Abstract,
+    FormatInit,
+    FormatOne,
+    Clone,
+    ParseObject,
+    ParseObjectAlias,
+    Init(bool),
+    StaticFormat,
+    FormatInto(bool),
+    Apply,
+    Pattern,
+    Locale(bool),
+    Parse(bool),
+    PositionInit(bool),
+    AttributePosition(bool),
+    GetAttribute,
+    PositionField(u32, bool),
+    PositionEquals(bool),
+    PositionHash(bool),
+    PositionText(bool),
+    ExceptionInit,
+    AttributeInit,
+    AttributeName,
+    AttributeString,
+    Boundary(boundaries::Method),
+    CharacterIterator(character_iterator::Method),
+    Collator(collator::Method),
+    Regex(regular::Method),
+    Date(date_format::Method),
+}
+
+impl Method {
+    runtime_methods! {
+        class, name, descriptor => Self;
+        (Format, "<init>", "()V") => Self::FormatInit,
+        (Format, "format", OBJECT_STRING) => Self::FormatOne,
+        (Format, "format", FORMAT_BUFFER) => Self::Abstract,
+        (Format, "parseObject", PARSE_OBJECT) => Self::Abstract,
+        (Format, "parseObject", "(Ljava/lang/String;)Ljava/lang/Object;") => Self::ParseObject,
+        (Format, "clone", "()Ljava/lang/Object;") => Self::Clone,
+        (MessageFormat, "<init>", "(Ljava/lang/String;)V" | "(Ljava/lang/String;Ljava/util/Locale;)V") => Self::Init(descriptor != "(Ljava/lang/String;)V"),
+        (MessageFormat, "format", "(Ljava/lang/String;[Ljava/lang/Object;)Ljava/lang/String;") => Self::StaticFormat,
+        (MessageFormat, "format", "([Ljava/lang/Object;Ljava/lang/StringBuffer;Ljava/text/FieldPosition;)Ljava/lang/StringBuffer;" | FORMAT_BUFFER) => Self::FormatInto(descriptor == FORMAT_BUFFER),
+        (MessageFormat, "applyPattern", "(Ljava/lang/String;)V") => Self::Apply,
+        (MessageFormat, "toPattern", STRING) => Self::Pattern,
+        (MessageFormat, "getLocale", LOCALE) => Self::Locale(false),
+        (MessageFormat, "setLocale", "(Ljava/util/Locale;)V") => Self::Locale(true),
+        (MessageFormat, "parse", "(Ljava/lang/String;)[Ljava/lang/Object;") => Self::Parse(false),
+        (MessageFormat, "parse", PARSE_ARRAY) => Self::Parse(true),
+        (MessageFormat, "parseObject", PARSE_OBJECT) => Self::ParseObjectAlias,
+        (FieldPosition | ParsePosition, "<init>", "(I)V") => Self::PositionInit(class == ParsePosition),
+        (FieldPosition, "<init>", "(Ljava/text/Format$Field;)V" | "(Ljava/text/Format$Field;I)V") => Self::AttributePosition(descriptor == "(Ljava/text/Format$Field;I)V"),
+        (FieldPosition, "getFieldAttribute", "()Ljava/text/Format$Field;") => Self::GetAttribute,
+        (FieldPosition, "getField", "()I") => Self::PositionField(0, false),
+        (FieldPosition, "getBeginIndex", "()I") => Self::PositionField(1, false),
+        (FieldPosition, "getEndIndex", "()I") => Self::PositionField(2, false),
+        (FieldPosition, "setBeginIndex", "(I)V") => Self::PositionField(1, true),
+        (FieldPosition, "setEndIndex", "(I)V") => Self::PositionField(2, true),
+        (ParsePosition, "getIndex", "()I") => Self::PositionField(0, false),
+        (ParsePosition, "getErrorIndex", "()I") => Self::PositionField(1, false),
+        (ParsePosition, "setIndex", "(I)V") => Self::PositionField(0, true),
+        (ParsePosition, "setErrorIndex", "(I)V") => Self::PositionField(1, true),
+        (FieldPosition | ParsePosition, "equals", "(Ljava/lang/Object;)Z") => Self::PositionEquals(class == ParsePosition),
+        (FieldPosition | ParsePosition, "hashCode", "()I") => Self::PositionHash(class == ParsePosition),
+        (FieldPosition | ParsePosition, "toString", STRING) => Self::PositionText(class == ParsePosition),
+        (ParseException, "<init>", "(Ljava/lang/String;I)V") => Self::ExceptionInit,
+        (ParseException, "getErrorOffset", "()I") => Self::PositionField(ERROR_OFFSET, false),
+        (CharacterAttribute | FormatField | MessageField, "<init>", "(Ljava/lang/String;)V") => Self::AttributeInit,
+        (CharacterAttribute, "getName", STRING) => Self::AttributeName,
+        (CharacterAttribute, "toString", STRING) => Self::AttributeString,
+    }
+
+    pub(super) fn signatures(class: Class) -> impl Iterator<Item = (&'static str, &'static str)> {
+        Self::operation_signatures(class)
+            .chain(boundaries::Method::operation_signatures(class))
+            .chain(character_iterator::Method::operation_signatures(class))
+            .chain(collator::Method::operation_signatures(class))
+            .chain(regular::Method::operation_signatures(class))
+            .chain(date_format::Method::operation_signatures(class))
+    }
+
+    pub(super) fn find(class: Class, name: &str, descriptor: &str) -> Option<Self> {
+        Self::operation(class, name, descriptor)
+            .or_else(|| boundaries::Method::operation(class, name, descriptor).map(Self::Boundary))
+            .or_else(|| {
+                character_iterator::Method::operation(class, name, descriptor)
+                    .map(Self::CharacterIterator)
+            })
+            .or_else(|| regular::Method::operation(class, name, descriptor).map(Self::Regex))
+            .or_else(|| collator::Method::operation(class, name, descriptor).map(Self::Collator))
+            .or_else(|| date_format::Method::operation(class, name, descriptor).map(Self::Date))
+    }
+
+    pub(super) fn since(self) -> u16 {
+        match self {
+            Self::Regex(method) => method.since(),
+            _ => 8,
+        }
+    }
+
+    pub(super) fn access(self) -> u16 {
+        match self {
+            Self::Boundary(method) => method.access(),
+            Self::CharacterIterator(method) => method.access(),
+            Self::Collator(method) => method.access(),
+            Self::Regex(method) => method.access(),
+            Self::Date(method) => method.access(),
+            Self::Abstract => PUBLIC | ABSTRACT,
+            Self::FormatInit | Self::AttributeInit | Self::AttributeName => PROTECTED,
+            Self::StaticFormat => PUBLIC | STATIC,
+            Self::FormatOne | Self::FormatInto(_) => PUBLIC | FINAL,
+            _ => PUBLIC,
+        }
+    }
+
+    pub(super) fn emit<R: Read + Seek>(
+        self,
+        class: u32,
+        linker: &mut Linker<R>,
+        mut code: Vec<W<'static>>,
+    ) -> Result<Body> {
+        let locals = match self {
+            Self::Boundary(method) => method.emit(class, linker, &mut code)?,
+            Self::CharacterIterator(method) => method.emit(class, linker, &mut code)?,
+            Self::Collator(method) => method.emit(class, linker, &mut code)?,
+            Self::Regex(method) => method.emit(class, linker, &mut code)?,
+            Self::Date(method) => method.emit(class, linker, &mut code)?,
+            Self::Abstract => {
+                code.push(W::Unreachable);
+                Vec::new()
+            }
+            Self::FormatInit => Vec::new(),
+            Self::FormatOne => format_one(class, linker, &mut code)?,
+            Self::Clone => {
+                let (clone, _) = linker.special_call(
+                    class,
+                    &MethodRef {
+                        class: Builtin::Object.name().into(),
+                        name: "clone".into(),
+                        descriptor: "()Ljava/lang/Object;".into(),
+                    },
+                    false,
+                )?;
+                code.extend([W::LocalGet(0), W::Call(clone)]);
+                Vec::new()
+            }
+            Self::ParseObject => position::parse_wrapper(class, false, linker, &mut code)?,
+            Self::ParseObjectAlias => {
+                let parse = virtual_call(MessageFormat.builtin(), "parse", PARSE_ARRAY, linker)?;
+                code.extend([
+                    W::LocalGet(0),
+                    W::LocalGet(1),
+                    W::LocalGet(2),
+                    W::Call(parse),
+                ]);
+                Vec::new()
+            }
+            Self::Init(locale) => message::init(class, locale, linker, &mut code)?,
+            Self::StaticFormat => message::static_format(class, linker, &mut code)?,
+            Self::FormatInto(generic) => message::format_into(class, generic, linker, &mut code)?,
+            Self::Apply => message::apply(class, linker, &mut code)?,
+            Self::Pattern => message::pattern(class, linker, &mut code)?,
+            Self::Locale(set) => message::locale(class, set, &mut code),
+            Self::Parse(true) => position::parse_message(class, linker, &mut code)?,
+            Self::Parse(false) => position::parse_wrapper(class, true, linker, &mut code)?,
+            Self::PositionInit(parse) => {
+                put(class, 0, 0, W::LocalGet(1), &mut code);
+                if parse {
+                    put(class, 0, 1, W::I32Const(-1), &mut code);
+                }
+                Vec::new()
+            }
+            Self::AttributePosition(id) => {
+                put(
+                    class,
+                    0,
+                    0,
+                    if id { W::LocalGet(2) } else { W::I32Const(-1) },
+                    &mut code,
+                );
+                put(class, 0, ATTRIBUTE_FIELD, W::LocalGet(1), &mut code);
+                Vec::new()
+            }
+            Self::GetAttribute => {
+                read(class, 0, ATTRIBUTE_FIELD, &mut code);
+                Vec::new()
+            }
+            Self::PositionField(field, set) => {
+                if set {
+                    put(class, 0, field, W::LocalGet(1), &mut code);
+                } else {
+                    read(class, 0, field, &mut code);
+                }
+                Vec::new()
+            }
+            Self::PositionEquals(parse) => position::equals(class, parse, &mut code),
+            Self::PositionHash(parse) => position::hash(class, parse, &mut code),
+            Self::PositionText(parse) => position::as_string(class, parse, linker, &mut code)?,
+            Self::ExceptionInit => {
+                put(
+                    class,
+                    0,
+                    exceptions::DETAIL_FIELD,
+                    W::LocalGet(1),
+                    &mut code,
+                );
+                put(class, 0, ERROR_OFFSET, W::LocalGet(2), &mut code);
+                Vec::new()
+            }
+            Self::AttributeInit => {
+                put(class, 0, 0, W::LocalGet(1), &mut code);
+                Vec::new()
+            }
+            Self::AttributeName => {
+                read(class, 0, 0, &mut code);
+                Vec::new()
+            }
+            Self::AttributeString => {
+                let get_class =
+                    virtual_call(Builtin::Object, "getClass", "()Ljava/lang/Class;", linker)?;
+                let name = virtual_call(Builtin::Class, "getName", STRING, linker)?;
+                code.extend([
+                    W::LocalGet(0),
+                    W::Call(get_class),
+                    W::Call(name),
+                    W::Call(concat::word("(", linker)),
+                ]);
+                read(class, 0, 0, &mut code);
+                code.extend([
+                    W::Call(concat::word(")", linker)),
+                    W::Call(linker.concatenate_strings(4)),
+                ]);
+                Vec::new()
+            }
+        };
+        code.push(W::End);
+        Ok(Body::new(locals, code))
+    }
+}
+
+fn format_one<R: Read + Seek>(
+    class: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    let buffer = linker.builtin_instance(Builtin::StringBuffer);
+    let position = linker.builtin_instance(FieldPosition.builtin());
+    let init = constructor(class, Builtin::StringBuffer, buffer, "()V", linker)?;
+    let render = virtual_call(Format.builtin(), "format", FORMAT_BUFFER, linker)?;
+    let text = virtual_call(Builtin::StringBuffer, "toString", STRING, linker)?;
+    code.extend([
+        W::StructNewDefault(buffer),
+        W::LocalTee(2),
+        W::Call(init),
+        W::LocalGet(0),
+        W::LocalGet(1),
+        W::LocalGet(2),
+        W::StructNewDefault(position),
+        W::Call(render),
+        W::Call(text),
+    ]);
+    Ok(vec![PAYLOAD])
+}
+
+fn constructor<R: Read + Seek>(
+    from: u32,
+    builtin: Builtin,
+    target: u32,
+    descriptor: &str,
+    linker: &mut Linker<R>,
+) -> Result<u32> {
+    let method = MethodRef {
+        class: builtin.name().into(),
+        name: "<init>".into(),
+        descriptor: descriptor.into(),
+    };
+    Ok(linker
+        .construct(from, &method, target, target)?
+        .expect("text constructor"))
+}
+
+fn cast(class: u32) -> W<'static> {
+    W::RefCastNonNull(HeapType::Concrete(class))
+}
+
+fn read(class: u32, local: u32, field_index: u32, code: &mut Vec<W<'static>>) {
+    code.extend([
+        W::LocalGet(local),
+        cast(class),
+        W::StructGet {
+            struct_type_index: class,
+            field_index,
+        },
+    ]);
+}
+
+fn write(class: u32, field_index: u32) -> W<'static> {
+    W::StructSet {
+        struct_type_index: class,
+        field_index,
+    }
+}
+
+fn put(class: u32, local: u32, field: u32, value: W<'static>, code: &mut Vec<W<'static>>) {
+    code.extend([W::LocalGet(local), cast(class), value, write(class, field)]);
+}
+
+fn throw_message<R: Read + Seek>(
+    exception: Builtin,
+    message: W<'static>,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) {
+    code.extend(exceptions::new_throwable(
+        linker.exception(exception),
+        W::RefNull(NULL_REF),
+        message,
+        false,
+    ));
+    code.push(W::Throw(TAG));
+}

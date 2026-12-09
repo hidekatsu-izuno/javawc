@@ -1,0 +1,198 @@
+//! OpenJDK metadata and permission operations on preopened filesystem capabilities.
+
+pub(super) mod open;
+
+use std::fs::File;
+
+use wasmtime::component::{Linker, Resource};
+use wasmtime_wasi::{
+    filesystem::{Descriptor, Dir, WasiFilesystemView},
+    p2::bindings::filesystem::preopens,
+};
+
+use super::http_host::HostState;
+
+pub(super) const COMPONENT_INTERFACE: &str = "javawc:runtime/unix-filesystem@0.1.0";
+pub(super) const CORE_MODULE: &str = "javawc:runtime/unix-filesystem";
+
+pub(super) fn mounts(wasi: &mut impl WasiFilesystemView) -> wasmtime::Result<Vec<(String, Dir)>> {
+    let mut view = wasi.filesystem();
+    let preopens = preopens::Host::get_directories(&mut view)?;
+    let mut mounts = Vec::with_capacity(preopens.len());
+    for (resource, name) in preopens {
+        if let Descriptor::Dir(directory) = view.table.delete(resource)? {
+            mounts.push((name, directory));
+        }
+    }
+    Ok(mounts)
+}
+
+pub(super) fn link(linker: &mut Linker<HostState>) -> anyhow::Result<()> {
+    let mut interface = linker.instance(COMPONENT_INTERFACE)?;
+    interface.func_wrap_async(
+        "query-at",
+        |store,
+         (directory, path, argument, operation): (Resource<Descriptor>, String, i32, i32)| {
+            Box::new(async move {
+                let descriptor = store.data().table.get(&directory)?;
+                let Descriptor::Dir(dir) = descriptor else {
+                    return Ok((0_i64,));
+                };
+                let directory = dir.clone();
+                let result = tokio::task::spawn_blocking(move || {
+                    query_at(&directory, &path, argument, operation)
+                })
+                .await?;
+                Ok((result,))
+            })
+        },
+    )?;
+    interface.func_wrap_async(
+        "open",
+        |mut store,
+         (directory, dirfd, address, flags, mode): (
+            Option<Resource<Descriptor>>,
+            i32,
+            i64,
+            i32,
+            i32,
+        )| {
+            Box::new(async move {
+                Ok((
+                    open::component(store.data_mut(), directory, dirfd, address, flags, mode)
+                        .await?,
+                ))
+            })
+        },
+    )?;
+    Ok(())
+}
+
+enum Query {
+    Access(i32),
+    Change {
+        access: i32,
+        enable: bool,
+        owner_only: bool,
+    },
+    Space(i32),
+    NameLimit,
+}
+
+pub(super) fn query_at(dir: &Dir, path: &str, argument: i32, operation: i32) -> i64 {
+    let query = match (operation, argument) {
+        (0, 1 | 2 | 4) => Query::Access(argument),
+        (4..=7, 1 | 2 | 4) => Query::Change {
+            access: argument,
+            enable: operation & 1 != 0,
+            owner_only: operation & 2 != 0,
+        },
+        (8, 0..=2) => Query::Space(argument),
+        (9, _) => Query::NameLimit,
+        _ => return 0,
+    };
+    if dir.perms.write_not_permitted() && matches!(query, Query::Access(2) | Query::Change { .. }) {
+        return 0;
+    }
+    platform_query(&dir.dir, path, query)
+}
+
+#[cfg(target_os = "linux")]
+fn platform_query(dir: &File, path: &str, query: Query) -> i64 {
+    use rustix::fs::{Mode, OFlags, ResolveFlags, fstatvfs, openat2};
+    use std::os::fd::AsRawFd;
+
+    let Ok(target) = openat2(
+        dir,
+        path,
+        OFlags::PATH | OFlags::CLOEXEC,
+        Mode::empty(),
+        ResolveFlags::BENEATH | ResolveFlags::NO_MAGICLINKS,
+    ) else {
+        return 0;
+    };
+    match query {
+        Query::Access(access) => {
+            // The live O_PATH descriptor pins the target after the confined lookup.
+            i64::from(retry_on_interrupt(|| unsafe {
+                libc::syscall(
+                    libc::SYS_faccessat2,
+                    target.as_raw_fd(),
+                    c"".as_ptr(),
+                    access,
+                    libc::AT_EMPTY_PATH,
+                )
+            }))
+        }
+        Query::Change {
+            access,
+            enable,
+            owner_only,
+        } => i64::from(set_mode(&target, access, enable, owner_only)),
+        Query::Space(kind) => {
+            let Ok(stat) = fstatvfs(&target) else {
+                return 0;
+            };
+            let blocks = match kind {
+                0 => stat.f_blocks,
+                1 => stat.f_bfree,
+                _ => stat.f_bavail,
+            };
+            stat.f_frsize.wrapping_mul(blocks) as i64
+        }
+        Query::NameLimit => {
+            // fpathconf takes a borrowed fd and returns the name limit for its filesystem.
+            let limit = unsafe { libc::fpathconf(target.as_raw_fd(), libc::_PC_NAME_MAX) };
+            i64::from(i32::try_from(limit).unwrap_or(i32::MAX))
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn set_mode(target: &std::os::fd::OwnedFd, access: i32, enable: bool, owner_only: bool) -> bool {
+    use rustix::fs::{Mode, fstat};
+    use std::os::fd::AsRawFd;
+
+    let Ok(stat) = fstat(target) else {
+        return false;
+    };
+    let current = Mode::from_raw_mode(stat.st_mode).as_raw_mode();
+    let access = access as libc::mode_t;
+    let mask = if owner_only {
+        access << 6
+    } else {
+        (access << 6) | (access << 3) | access
+    };
+    let mode = if enable {
+        current | mask
+    } else {
+        current & !mask
+    };
+    // chmodat2 with an empty path updates the same inode that supplied the mode.
+    retry_on_interrupt(|| unsafe {
+        libc::syscall(
+            libc::SYS_fchmodat2,
+            target.as_raw_fd(),
+            c"".as_ptr(),
+            mode,
+            libc::AT_EMPTY_PATH,
+        )
+    })
+}
+
+#[cfg(target_os = "linux")]
+fn retry_on_interrupt(call: impl Fn() -> libc::c_long) -> bool {
+    loop {
+        if call() == 0 {
+            return true;
+        }
+        if std::io::Error::last_os_error().raw_os_error() != Some(libc::EINTR) {
+            return false;
+        }
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn platform_query(_dir: &File, _path: &str, _operation: Query) -> i64 {
+    0
+}

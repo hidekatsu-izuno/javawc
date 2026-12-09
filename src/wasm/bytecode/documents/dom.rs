@@ -1,0 +1,905 @@
+//! The Java DOM object model over the runtime's stable node IDs.
+
+use std::io::{Read, Seek};
+
+use anyhow::Result;
+use wasm_encoder::{AbstractHeapType, BlockType, HeapType, Instruction as W, RefType, ValType};
+
+use crate::wasm::archive_runtime::{Import, document as doc};
+
+use super::{
+    Body, Builtin, Class, Class::*, EXTERN, Linker, PAYLOAD, STRING, XML_ELEMENT, XML_NODE, field,
+    instance, nonnull, standard,
+};
+use crate::wasm::bytecode::{
+    Signature, Value,
+    exceptions::{self, TAG, THROWABLE_FIELDS},
+};
+
+pub(in crate::wasm::bytecode) const EXCEPTION_CODE: u32 = THROWABLE_FIELDS.len() as u32;
+
+const NODES: &str = "()Lorg/w3c/dom/NodeList;";
+const ATTRIBUTES: &str = "()Lorg/w3c/dom/NamedNodeMap;";
+const DOCUMENT: &str = "()Lorg/w3c/dom/Document;";
+const NODE_ARG: &str = "(Lorg/w3c/dom/Node;)Lorg/w3c/dom/Node;";
+const NODE_ARGS: &str = "(Lorg/w3c/dom/Node;Lorg/w3c/dom/Node;)Lorg/w3c/dom/Node;";
+const SET_STRING: &str = "(Ljava/lang/String;)V";
+const STRING_ARG: &str = "(Ljava/lang/String;)Ljava/lang/String;";
+const STRING_ARGS: &str = "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;";
+const NULL: W<'static> = W::RefNull(RefType::EQREF.heap_type);
+const NULL_CHARS: W<'static> = W::RefNull(HeapType::Abstract {
+    shared: false,
+    ty: AbstractHeapType::Array,
+});
+
+#[derive(Clone, Copy)]
+pub(super) enum Query {
+    NoName,
+    Name,
+    Namespace,
+    Index,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Op {
+    NewDocument,
+    Create(i32),
+    Select(i32, Query),
+    Text(i32, Query),
+    Int(i32),
+    Owner,
+    Same,
+    Mutate(i32),
+    Set(i32),
+    AttributeMap,
+    EditAttribute(i32, Query),
+    AttrChildren,
+    Copy(bool),
+    Adopt,
+    Normalize,
+    Characters(i32),
+    Exception,
+}
+
+impl Op {
+    runtime_methods! {
+        class, name, descriptor => Self;
+        (Builder, "newDocument", DOCUMENT) => Self::NewDocument,
+        (Document | DocumentImpl, "getDocumentElement", XML_ELEMENT) => Self::Select(doc::ROOT, Query::NoName),
+        (Document | DocumentImpl, "createElement", "(Ljava/lang/String;)Lorg/w3c/dom/Element;") => Self::Create(doc::ELEMENT),
+        (Document | DocumentImpl, "createElementNS", "(Ljava/lang/String;Ljava/lang/String;)Lorg/w3c/dom/Element;") => Self::Create(doc::DOM_CREATE_ELEMENT_NS),
+        (Document | DocumentImpl, "createAttribute", "(Ljava/lang/String;)Lorg/w3c/dom/Attr;") => Self::Create(doc::XML_ATTRIBUTE),
+        (Document | DocumentImpl, "createAttributeNS", "(Ljava/lang/String;Ljava/lang/String;)Lorg/w3c/dom/Attr;") => Self::Create(doc::DOM_CREATE_ATTRIBUTE_NS),
+        (Document | DocumentImpl, "getElementById", "(Ljava/lang/String;)Lorg/w3c/dom/Element;") => Self::Select(doc::ELEMENT_BY_ID, Query::Name),
+        (Document | DocumentImpl, "importNode", "(Lorg/w3c/dom/Node;Z)Lorg/w3c/dom/Node;") => Self::Copy(true),
+        (Document | DocumentImpl, "adoptNode", NODE_ARG) => Self::Adopt,
+        (Document | DocumentImpl, "createTextNode", "(Ljava/lang/String;)Lorg/w3c/dom/Text;") => Self::Create(doc::XML_TEXT_NODE),
+        (Document | DocumentImpl, "createCDATASection", "(Ljava/lang/String;)Lorg/w3c/dom/CDATASection;") => Self::Create(doc::XML_CDATA),
+        (Document | DocumentImpl, "createComment", "(Ljava/lang/String;)Lorg/w3c/dom/Comment;") => Self::Create(doc::XML_COMMENT),
+        (Document | DocumentImpl, "createProcessingInstruction", "(Ljava/lang/String;Ljava/lang/String;)Lorg/w3c/dom/ProcessingInstruction;") => Self::Create(doc::XML_INSTRUCTION),
+        (Document | DocumentImpl, "createDocumentFragment", "()Lorg/w3c/dom/DocumentFragment;") => Self::Create(doc::XML_FRAGMENT),
+        (Document | Element | DocumentImpl | ElementImpl, "getElementsByTagName", "(Ljava/lang/String;)Lorg/w3c/dom/NodeList;") => Self::Select(doc::ELEMENTS, Query::Name),
+        (Document | Element | DocumentImpl | ElementImpl, "getElementsByTagNameNS", "(Ljava/lang/String;Ljava/lang/String;)Lorg/w3c/dom/NodeList;") => Self::Select(doc::ELEMENTS_NS, Query::Namespace),
+        (Element | ElementImpl, "getTagName", STRING) => Self::Text(doc::NAME, Query::NoName),
+        (Element | ElementImpl, "getAttribute", STRING_ARG) => Self::Text(doc::ATTRIBUTE, Query::Name),
+        (Element | ElementImpl, "getAttributeNS", STRING_ARGS) => Self::Text(doc::ATTRIBUTE_NS, Query::Namespace),
+        (Element | ElementImpl, "setAttribute", "(Ljava/lang/String;Ljava/lang/String;)V") => Self::Set(doc::DOM_SET_ATTRIBUTE),
+        (Element | ElementImpl, "setAttributeNS", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V") => Self::Set(doc::DOM_SET_ATTRIBUTE_NS),
+        (Element | ElementImpl, "removeAttribute", SET_STRING) => Self::Set(doc::DOM_REMOVE_ATTRIBUTE),
+        (Element | ElementImpl, "removeAttributeNS", "(Ljava/lang/String;Ljava/lang/String;)V") => Self::Set(doc::DOM_REMOVE_ATTRIBUTE_NS),
+        (Element | ElementImpl, "hasAttribute", "(Ljava/lang/String;)Z") => Self::Set(doc::DOM_HAS_ATTRIBUTE),
+        (Element | ElementImpl, "hasAttributeNS", "(Ljava/lang/String;Ljava/lang/String;)Z") => Self::Set(doc::DOM_HAS_ATTRIBUTE_NS),
+        (Element | ElementImpl, "getAttributeNode", "(Ljava/lang/String;)Lorg/w3c/dom/Attr;") => Self::Select(doc::ATTRIBUTE_NODE, Query::Name),
+        (Element | ElementImpl, "getAttributeNodeNS", "(Ljava/lang/String;Ljava/lang/String;)Lorg/w3c/dom/Attr;") => Self::Select(doc::ATTRIBUTE_NODE_NS, Query::Namespace),
+        (Element | ElementImpl, "setAttributeNode", "(Lorg/w3c/dom/Attr;)Lorg/w3c/dom/Attr;") => Self::EditAttribute(doc::DOM_ATTACH_ATTRIBUTE, Query::NoName),
+        (Element | ElementImpl, "setAttributeNodeNS", "(Lorg/w3c/dom/Attr;)Lorg/w3c/dom/Attr;") => Self::EditAttribute(doc::DOM_ATTACH_ATTRIBUTE_NS, Query::NoName),
+        (Element | ElementImpl, "removeAttributeNode", "(Lorg/w3c/dom/Attr;)Lorg/w3c/dom/Attr;") => Self::EditAttribute(doc::DOM_DETACH_ATTRIBUTE, Query::NoName),
+        (Element | ElementImpl, "setIdAttribute", "(Ljava/lang/String;Z)V") => Self::EditAttribute(doc::DOM_MARK_ID, Query::Name),
+        (Element | ElementImpl, "setIdAttributeNS", "(Ljava/lang/String;Ljava/lang/String;Z)V") => Self::EditAttribute(doc::DOM_MARK_ID_NS, Query::Namespace),
+        (Element | ElementImpl, "setIdAttributeNode", "(Lorg/w3c/dom/Attr;Z)V") => Self::EditAttribute(doc::DOM_MARK_ID_NODE, Query::NoName),
+        (Attr | AttrImpl, "getName", STRING) => Self::Text(doc::NAME, Query::NoName),
+        (Attr | AttrImpl, "getValue", STRING) => Self::Text(doc::NODE_VALUE, Query::NoName),
+        (Attr | AttrImpl, "setValue", SET_STRING) => Self::Set(doc::DOM_SET_NODE_VALUE),
+        (Attr | AttrImpl, "getOwnerElement", XML_ELEMENT) => Self::Select(doc::ATTRIBUTE_OWNER, Query::NoName),
+        (Attr | AttrImpl, "getSpecified", "()Z") => Self::Int(doc::ATTRIBUTE_SPECIFIED),
+        (Attr | AttrImpl, "isId", "()Z") => Self::Int(doc::ATTRIBUTE_IS_ID),
+        (AttrImpl, "getChildNodes", NODES) => Self::AttrChildren,
+        (AttrImpl, "getLength", "()I") => Self::Int(doc::ATTRIBUTE_CHILD_COUNT),
+        (AttrImpl, "item", "(I)Lorg/w3c/dom/Node;") => Self::Select(doc::ATTRIBUTE_CHILD_ITEM, Query::Index),
+        (NamedNodeMap | AttributeMapImpl, "getLength", "()I") => Self::Int(doc::ATTRIBUTE_COUNT),
+        (NamedNodeMap | AttributeMapImpl, "item", "(I)Lorg/w3c/dom/Node;") => Self::Select(doc::ATTRIBUTE_ITEM, Query::Index),
+        (NamedNodeMap | AttributeMapImpl, "getNamedItem", "(Ljava/lang/String;)Lorg/w3c/dom/Node;") => Self::Select(doc::ATTRIBUTE_NODE, Query::Name),
+        (NamedNodeMap | AttributeMapImpl, "getNamedItemNS", "(Ljava/lang/String;Ljava/lang/String;)Lorg/w3c/dom/Node;") => Self::Select(doc::ATTRIBUTE_NODE_NS, Query::Namespace),
+        (NamedNodeMap | AttributeMapImpl, "setNamedItem", NODE_ARG) => Self::EditAttribute(doc::DOM_ATTACH_ATTRIBUTE, Query::NoName),
+        (NamedNodeMap | AttributeMapImpl, "setNamedItemNS", NODE_ARG) => Self::EditAttribute(doc::DOM_ATTACH_ATTRIBUTE_NS, Query::NoName),
+        (NamedNodeMap | AttributeMapImpl, "removeNamedItem", "(Ljava/lang/String;)Lorg/w3c/dom/Node;") => Self::EditAttribute(doc::DOM_REMOVE_NAMED_ITEM, Query::Name),
+        (NamedNodeMap | AttributeMapImpl, "removeNamedItemNS", "(Ljava/lang/String;Ljava/lang/String;)Lorg/w3c/dom/Node;") => Self::EditAttribute(doc::DOM_REMOVE_NAMED_ITEM_NS, Query::Namespace),
+        (Node | NodeImpl, "getNodeName", STRING) => Self::Text(doc::NAME, Query::NoName),
+        (Node | NodeImpl, "getLocalName", STRING) => Self::Text(doc::LOCAL_NAME, Query::NoName),
+        (Node | NodeImpl, "getPrefix", STRING) => Self::Text(doc::PREFIX, Query::NoName),
+        (Node | NodeImpl, "getNamespaceURI", STRING) => Self::Text(doc::NAMESPACE, Query::NoName),
+        (Node | NodeImpl, "getTextContent", STRING) => Self::Text(doc::TEXT, Query::NoName),
+        (Node | NodeImpl, "getNodeValue", STRING) => Self::Text(doc::NODE_VALUE, Query::NoName),
+        (Node | NodeImpl, "setTextContent", SET_STRING) => Self::Set(doc::DOM_SET_TEXT),
+        (Node | NodeImpl, "setNodeValue", SET_STRING) => Self::Set(doc::DOM_SET_NODE_VALUE),
+        (Node | NodeImpl, "normalize", "()V") => Self::Normalize,
+        (Node | NodeImpl, "getFirstChild", XML_NODE) => Self::Select(doc::FIRST_CHILD, Query::NoName),
+        (Node | NodeImpl, "getLastChild", XML_NODE) => Self::Select(doc::LAST_CHILD, Query::NoName),
+        (Node | NodeImpl, "getPreviousSibling", XML_NODE) => Self::Select(doc::PREVIOUS_SIBLING, Query::NoName),
+        (Node | NodeImpl, "getNextSibling", XML_NODE) => Self::Select(doc::NEXT_SIBLING, Query::NoName),
+        (Node | NodeImpl, "getParentNode", XML_NODE) => Self::Select(doc::PARENT, Query::NoName),
+        (Node | NodeImpl, "getChildNodes", NODES) => Self::Select(doc::CHILDREN, Query::NoName),
+        (Node | NodeImpl, "getAttributes", ATTRIBUTES) => Self::AttributeMap,
+        (Node | NodeImpl, "getOwnerDocument", DOCUMENT) => Self::Owner,
+        (Node | NodeImpl, "isSameNode", "(Lorg/w3c/dom/Node;)Z") => Self::Same,
+        (Node | NodeImpl, "cloneNode", "(Z)Lorg/w3c/dom/Node;") => Self::Copy(false),
+        (Node | NodeImpl, "hasChildNodes", "()Z") => Self::Int(doc::HAS_CHILDREN),
+        (Node | NodeImpl, "hasAttributes", "()Z") => Self::Int(doc::HAS_ATTRIBUTES),
+        (Node | NodeImpl, "getNodeType", "()S") => Self::Int(doc::NODE_TYPE),
+        (Node | NodeImpl, "appendChild", NODE_ARG) => Self::Mutate(doc::DOM_APPEND),
+        (Node | NodeImpl, "insertBefore", NODE_ARGS) => Self::Mutate(doc::DOM_INSERT),
+        (Node | NodeImpl, "replaceChild", NODE_ARGS) => Self::Mutate(doc::DOM_REPLACE),
+        (Node | NodeImpl, "removeChild", NODE_ARG) => Self::Mutate(doc::DOM_REMOVE),
+        (NodeList | NodeListImpl, "getLength", "()I") => Self::Int(doc::SIZE),
+        (NodeList | NodeListImpl, "item", "(I)Lorg/w3c/dom/Node;") => Self::Select(doc::ITEM, Query::Index),
+        (CharacterData | CharacterDataImpl, "getLength", "()I") => Self::Int(doc::CHARACTER_LENGTH),
+        (CharacterData | CharacterDataImpl, "substringData", "(II)Ljava/lang/String;") => Self::Characters(doc::DOM_SUBSTRING),
+        (CharacterData | CharacterDataImpl, "appendData", SET_STRING) => Self::Characters(doc::DOM_APPEND_DATA),
+        (CharacterData | CharacterDataImpl, "insertData", "(ILjava/lang/String;)V") => Self::Characters(doc::DOM_INSERT_DATA),
+        (CharacterData | CharacterDataImpl, "deleteData", "(II)V") => Self::Characters(doc::DOM_DELETE_DATA),
+        (CharacterData | CharacterDataImpl, "replaceData", "(IILjava/lang/String;)V") => Self::Characters(doc::DOM_REPLACE_DATA),
+        (Text | TextImpl, "splitText", "(I)Lorg/w3c/dom/Text;") => Self::Characters(doc::DOM_SPLIT_TEXT),
+        (CharacterData | CharacterDataImpl | ProcessingInstruction | ProcessingInstructionImpl, "getData", STRING) => Self::Text(doc::NODE_VALUE, Query::NoName),
+        (CharacterData | CharacterDataImpl | ProcessingInstruction | ProcessingInstructionImpl, "setData", SET_STRING) => Self::Set(doc::DOM_SET_NODE_VALUE),
+        (ProcessingInstruction | ProcessingInstructionImpl, "getTarget", STRING) => Self::Text(doc::NAME, Query::NoName),
+        (DomException, "<init>", "(SLjava/lang/String;)V") => Self::Exception,
+    }
+
+    pub(super) fn find(class: Class, name: &str, descriptor: &str) -> Option<Self> {
+        Self::operation(class, name, descriptor)
+    }
+
+    pub(super) fn emit<R: Read + Seek>(
+        self,
+        class: u32,
+        owner: Class,
+        linker: &mut Linker<R>,
+        code: &mut Vec<W<'static>>,
+    ) -> Result<Vec<ValType>> {
+        let mut locals = Vec::new();
+        match self {
+            Self::NewDocument => {
+                code.push(W::Call(linker.import(Import::DomNew)));
+                new_document(linker, code)?;
+            }
+            Self::Create(kind) => {
+                let ns = matches!(
+                    kind,
+                    doc::DOM_CREATE_ELEMENT_NS | doc::DOM_CREATE_ATTRIBUTE_NS
+                );
+                let instruction = kind == doc::XML_INSTRUCTION;
+                let fragment = kind == doc::XML_FRAGMENT;
+                let error = if ns || instruction {
+                    3
+                } else if fragment {
+                    1
+                } else {
+                    2
+                };
+                locals.extend([ValType::I32; 2]);
+                native(class, 0, code);
+                code.push(W::I32Const(kind));
+                if fragment {
+                    code.push(NULL_CHARS.clone());
+                } else if matches!(kind, doc::ELEMENT | doc::XML_ATTRIBUTE) || ns || instruction {
+                    let name = if ns { 2 } else { 1 };
+                    nonnull(name, linker, code);
+                    string_chars(name, false, linker, code)?;
+                } else {
+                    string_chars(1, true, linker, code)?;
+                }
+                if ns {
+                    string_chars(1, true, linker, code)?;
+                } else if instruction {
+                    string_chars(2, true, linker, code)?;
+                } else {
+                    code.push(NULL_CHARS.clone());
+                }
+                code.extend([
+                    W::Call(linker.import(Import::DomCreate)),
+                    W::LocalSet(error + 1),
+                    W::LocalTee(error),
+                    W::If(BlockType::Empty),
+                ]);
+                throw_dom([W::LocalGet(error)], linker, code);
+                code.extend([
+                    W::End,
+                    W::I32Const(match kind {
+                        doc::DOM_CREATE_ELEMENT_NS => doc::ELEMENT,
+                        doc::DOM_CREATE_ATTRIBUTE_NS => doc::XML_ATTRIBUTE,
+                        _ => kind,
+                    }),
+                    W::LocalGet(error + 1),
+                    W::LocalGet(0),
+                    W::Call(linker.dom_node()),
+                ]);
+            }
+            Self::Select(op, query) => {
+                let kind = query.locals();
+                locals.extend([ValType::I32, ValType::I32, EXTERN]);
+                if op == doc::ATTRIBUTE_ITEM {
+                    code.extend([
+                        W::LocalGet(1),
+                        W::I32Const(0),
+                        W::I32LtS,
+                        W::If(BlockType::Empty),
+                    ]);
+                    native(class, 0, code);
+                    code.extend([
+                        W::I32Const(doc::ATTRIBUTE_MAP_ALLOCATED),
+                        W::Call(linker.import(Import::DocumentInt)),
+                        W::If(BlockType::Empty),
+                    ]);
+                    super::throw(Builtin::IndexOutOfBoundsException, linker, code);
+                    code.extend([W::End, W::End]);
+                }
+                native(class, 0, code);
+                code.push(W::I32Const(op));
+                query.arguments(linker, code)?;
+                code.push(if matches!(query, Query::Index) {
+                    W::LocalGet(1)
+                } else {
+                    W::I32Const(0)
+                });
+                code.extend([
+                    W::Call(linker.import(Import::DomSelect)),
+                    W::LocalSet(kind + 2),
+                    W::LocalSet(kind + 1),
+                    W::LocalTee(kind),
+                    W::I32Const(doc::NODE_LIST),
+                    W::I32Eq,
+                    W::If(BlockType::Result(PAYLOAD)),
+                    W::LocalGet(kind + 2),
+                ]);
+                code.extend([
+                    W::LocalGet(0),
+                    W::StructNew(instance(NodeListImpl, linker)),
+                    W::Else,
+                ]);
+                code.extend([W::LocalGet(kind), W::LocalGet(kind + 1)]);
+                owner_document(class, owner, linker, code);
+                code.extend([W::Call(linker.dom_node()), W::End]);
+            }
+            Self::Text(op, query) => {
+                let result = query.locals();
+                locals.push(PAYLOAD);
+                native(class, 0, code);
+                code.push(W::I32Const(op));
+                query.arguments(linker, code)?;
+                let chars = linker.classes.load("[C")?;
+                let string = linker.runtime_string();
+                code.extend([
+                    W::I32Const(0),
+                    W::ArrayNewDefault(chars),
+                    W::Call(linker.import(Import::DomText)),
+                    W::LocalTee(result),
+                    W::RefIsNull,
+                    W::If(BlockType::Result(PAYLOAD)),
+                    NULL.clone(),
+                    W::Else,
+                    W::LocalGet(result),
+                    W::StructNew(string),
+                    W::End,
+                ]);
+            }
+            Self::Int(op) => {
+                native(class, 0, code);
+                code.extend([W::I32Const(op), W::Call(linker.import(Import::DocumentInt))]);
+            }
+            Self::AttributeMap => {
+                locals.push(PAYLOAD);
+                let element = instance(ElementImpl, linker);
+                code.extend([
+                    W::LocalGet(0),
+                    W::RefTestNonNull(HeapType::Concrete(element)),
+                    W::I32Eqz,
+                    W::If(BlockType::Empty),
+                    NULL.clone(),
+                    W::Return,
+                    W::End,
+                ]);
+                field(element, 2, 0, code);
+                code.extend([
+                    W::LocalTee(1),
+                    W::RefIsNull,
+                    W::If(BlockType::Empty),
+                    W::LocalGet(0),
+                    cast(element),
+                ]);
+                native(element, 0, code);
+                code.extend([
+                    W::LocalGet(0),
+                    W::StructNew(instance(AttributeMapImpl, linker)),
+                    W::LocalTee(1),
+                    W::StructSet {
+                        struct_type_index: element,
+                        field_index: 2,
+                    },
+                    W::End,
+                    W::LocalGet(1),
+                ]);
+            }
+            Self::EditAttribute(op, query) => {
+                let mark = matches!(
+                    op,
+                    doc::DOM_MARK_ID | doc::DOM_MARK_ID_NS | doc::DOM_MARK_ID_NODE
+                );
+                let by_node = matches!(query, Query::NoName);
+                let argument_end = if by_node { 2 } else { query.locals() };
+                let status = argument_end + u32::from(mark);
+                locals.extend([ValType::I32; 2]);
+                native(class, 0, code);
+                code.push(W::I32Const(op));
+                if by_node {
+                    nonnull(1, linker, code);
+                    checked_node(
+                        1,
+                        if matches!(op, doc::DOM_ATTACH_ATTRIBUTE | doc::DOM_ATTACH_ATTRIBUTE_NS) {
+                            doc::DOM_WRONG_DOCUMENT_ERR
+                        } else {
+                            doc::DOM_NOT_FOUND_ERR
+                        },
+                        linker,
+                        code,
+                    );
+                } else {
+                    code.push(W::RefNull(RefType::EXTERNREF.heap_type));
+                }
+                query.arguments(linker, code)?;
+                code.extend([
+                    if mark {
+                        W::LocalGet(argument_end)
+                    } else {
+                        W::I32Const(0)
+                    },
+                    W::Call(linker.import(Import::DomAttribute)),
+                    W::LocalSet(status + 1),
+                    W::LocalTee(status),
+                    W::If(BlockType::Empty),
+                ]);
+                throw_dom([W::LocalGet(status)], linker, code);
+                code.push(W::End);
+                if !mark {
+                    code.extend([
+                        W::I32Const(doc::XML_ATTRIBUTE),
+                        W::I32Const(0),
+                        W::LocalGet(status + 1),
+                        W::Select,
+                        W::LocalGet(status + 1),
+                    ]);
+                    owner_document(class, owner, linker, code);
+                    code.push(W::Call(linker.dom_node()));
+                }
+            }
+            Self::AttrChildren => code.push(W::LocalGet(0)),
+            Self::Copy(importing) => {
+                let status = if importing { 3 } else { 2 };
+                locals.extend([ValType::I32, ValType::I32, ValType::I32, EXTERN]);
+                if importing {
+                    nonnull(1, linker, code);
+                    checked_node(1, doc::DOM_NOT_SUPPORTED_ERR, linker, code);
+                    native(class, 0, code);
+                } else {
+                    native(class, 0, code);
+                    code.push(W::RefNull(RefType::EXTERNREF.heap_type));
+                }
+                code.extend([
+                    W::LocalGet(status - 1),
+                    W::Call(linker.import(Import::DomCopy)),
+                    W::LocalSet(status + 3),
+                    W::LocalSet(status + 2),
+                    W::LocalSet(status + 1),
+                    W::LocalTee(status),
+                    W::If(BlockType::Empty),
+                ]);
+                throw_dom([W::LocalGet(status)], linker, code);
+                code.extend([W::End, W::LocalGet(status + 1), W::LocalGet(status + 2)]);
+                code.extend([
+                    W::LocalGet(status + 3),
+                    W::RefIsNull,
+                    W::If(BlockType::Result(PAYLOAD)),
+                ]);
+                owner_document(class, owner, linker, code);
+                code.extend([W::Else, W::LocalGet(status + 3)]);
+                new_document(linker, code)?;
+                code.extend([W::End, W::Call(linker.dom_node())]);
+            }
+            Self::Adopt => {
+                let base = linker.classes.load_builtin(Builtin::Document(NodeImpl));
+                locals.push(ValType::I32);
+                code.extend([
+                    W::LocalGet(1),
+                    W::RefTestNonNull(HeapType::Concrete(base)),
+                    W::I32Eqz,
+                    W::If(BlockType::Empty),
+                    NULL.clone(),
+                    W::Return,
+                    W::End,
+                    W::LocalGet(0),
+                    cast(class),
+                    W::LocalGet(1),
+                    cast(base),
+                    W::Call(linker.import(Import::DomAdopt)),
+                    W::LocalTee(2),
+                    W::If(BlockType::Empty),
+                ]);
+                throw_dom([W::LocalGet(2)], linker, code);
+                code.extend([W::End, W::LocalGet(1)]);
+            }
+            Self::Owner => field(class, doc::DOM_OWNER_FIELD as u32, 0, code),
+            Self::Same => code.extend([W::LocalGet(0), W::LocalGet(1), W::RefEq]),
+            Self::Mutate(op) => {
+                let reference = matches!(op, doc::DOM_INSERT | doc::DOM_REPLACE);
+                let status = if reference { 3 } else { 2 };
+                locals.push(ValType::I32);
+                nonnull(1, linker, code);
+                if op == doc::DOM_REPLACE {
+                    nonnull(2, linker, code);
+                }
+                native(class, 0, code);
+                code.push(W::I32Const(op));
+                checked_node(
+                    1,
+                    if op == doc::DOM_REMOVE {
+                        doc::DOM_NOT_FOUND_ERR
+                    } else {
+                        doc::DOM_WRONG_DOCUMENT_ERR
+                    },
+                    linker,
+                    code,
+                );
+                if reference {
+                    code.extend([
+                        W::LocalGet(2),
+                        W::RefIsNull,
+                        W::If(BlockType::Result(EXTERN)),
+                        W::RefNull(RefType::EXTERNREF.heap_type),
+                        W::Else,
+                    ]);
+                    checked_node(2, doc::DOM_NOT_FOUND_ERR, linker, code);
+                    code.push(W::End);
+                } else {
+                    code.push(W::RefNull(RefType::EXTERNREF.heap_type));
+                }
+                code.extend([
+                    W::Call(linker.import(Import::DomMutate)),
+                    W::LocalTee(status),
+                    W::If(BlockType::Empty),
+                ]);
+                throw_dom([W::LocalGet(status)], linker, code);
+                code.extend([
+                    W::End,
+                    W::LocalGet(if op == doc::DOM_REPLACE { 2 } else { 1 }),
+                ]);
+            }
+            Self::Set(op) => {
+                let aware = matches!(
+                    op,
+                    doc::DOM_SET_ATTRIBUTE_NS
+                        | doc::DOM_HAS_ATTRIBUTE_NS
+                        | doc::DOM_REMOVE_ATTRIBUTE_NS
+                );
+                let changing_attr =
+                    matches!(op, doc::DOM_SET_ATTRIBUTE | doc::DOM_SET_ATTRIBUTE_NS);
+                let contents = matches!(op, doc::DOM_SET_TEXT | doc::DOM_SET_NODE_VALUE);
+                let status = 2 + u32::from(aware) + u32::from(changing_attr);
+                locals.push(ValType::I32);
+                native(class, 0, code);
+                code.push(W::I32Const(op));
+                if contents {
+                    code.extend([NULL_CHARS.clone(), NULL_CHARS.clone()]);
+                } else if aware {
+                    string_chars(2, true, linker, code)?;
+                    string_chars(1, true, linker, code)?;
+                } else {
+                    string_chars(1, true, linker, code)?;
+                    code.push(NULL_CHARS.clone());
+                }
+                if contents || changing_attr {
+                    string_chars(status - 1, true, linker, code)?;
+                } else {
+                    code.push(NULL_CHARS.clone());
+                }
+                code.extend([
+                    W::Call(linker.import(Import::DomSet)),
+                    W::LocalTee(status),
+                    W::I32Const(0),
+                    W::I32LtS,
+                    W::If(BlockType::Empty),
+                ]);
+                throw_dom(
+                    [W::I32Const(0), W::LocalGet(status), W::I32Sub],
+                    linker,
+                    code,
+                );
+                code.push(W::End);
+                if matches!(op, doc::DOM_HAS_ATTRIBUTE | doc::DOM_HAS_ATTRIBUTE_NS) {
+                    code.push(W::LocalGet(status));
+                }
+            }
+            Self::Normalize => {
+                native(class, 0, code);
+                code.extend([
+                    W::I32Const(doc::DOM_NORMALIZE),
+                    NULL_CHARS.clone(),
+                    NULL_CHARS.clone(),
+                    NULL_CHARS.clone(),
+                    W::Call(linker.import(Import::DomSet)),
+                    W::Drop,
+                ]);
+            }
+            Self::Characters(op) => {
+                let (start, count, value, status) = match op {
+                    doc::DOM_APPEND_DATA => (W::I32Const(0), W::I32Const(0), Some(1), 2),
+                    doc::DOM_INSERT_DATA => (W::LocalGet(1), W::I32Const(0), Some(2), 3),
+                    doc::DOM_REPLACE_DATA => (W::LocalGet(1), W::LocalGet(2), Some(3), 4),
+                    doc::DOM_SPLIT_TEXT => (W::LocalGet(1), W::I32Const(0), None, 2),
+                    _ => (W::LocalGet(1), W::LocalGet(2), None, 3),
+                };
+                locals.extend([ValType::I32, ValType::I32, PAYLOAD]);
+                native(class, 0, code);
+                code.extend([W::I32Const(op), start, count]);
+                if let Some(value) = value {
+                    string_chars(value, true, linker, code)?;
+                } else {
+                    code.push(NULL_CHARS.clone());
+                }
+                let chars = linker.classes.load("[C")?;
+                code.extend([
+                    W::I32Const(0),
+                    W::ArrayNewDefault(chars),
+                    W::Call(linker.import(Import::DomCharacters)),
+                    W::LocalSet(status + 2),
+                    W::LocalSet(status + 1),
+                    W::LocalTee(status),
+                    W::If(BlockType::Empty),
+                ]);
+                throw_dom([W::LocalGet(status)], linker, code);
+                code.push(W::End);
+                match op {
+                    doc::DOM_SUBSTRING => {
+                        code.extend([
+                            W::LocalGet(status + 2),
+                            W::StructNew(linker.runtime_string()),
+                        ]);
+                    }
+                    doc::DOM_SPLIT_TEXT => {
+                        code.extend([W::I32Const(doc::XML_TEXT_NODE), W::LocalGet(status + 1)]);
+                        field(class, 1, 0, code);
+                        code.push(W::Call(linker.dom_node()));
+                    }
+                    _ => {}
+                }
+            }
+            Self::Exception => {
+                code.extend([
+                    W::LocalGet(0),
+                    cast(class),
+                    W::LocalGet(1),
+                    W::I32Extend16S,
+                    W::StructSet {
+                        struct_type_index: class,
+                        field_index: EXCEPTION_CODE,
+                    },
+                    W::LocalGet(0),
+                    cast(class),
+                    W::LocalGet(2),
+                    W::StructSet {
+                        struct_type_index: class,
+                        field_index: exceptions::DETAIL_FIELD,
+                    },
+                ]);
+            }
+        }
+        Ok(locals)
+    }
+}
+
+impl Query {
+    fn locals(self) -> u32 {
+        match self {
+            Self::NoName => 1,
+            Self::Namespace => 3,
+            _ => 2,
+        }
+    }
+
+    fn arguments<R: Read + Seek>(
+        self,
+        linker: &mut Linker<R>,
+        code: &mut Vec<W<'static>>,
+    ) -> Result<()> {
+        match self {
+            Self::Name => {
+                string_chars(1, true, linker, code)?;
+                code.push(NULL_CHARS.clone());
+            }
+            Self::Namespace => {
+                string_chars(2, true, linker, code)?;
+                string_chars(1, true, linker, code)?;
+            }
+            _ => code.extend([NULL_CHARS.clone(), NULL_CHARS.clone()]),
+        }
+        Ok(())
+    }
+}
+
+fn string_chars<R: Read + Seek>(
+    local: u32,
+    nullable: bool,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    if nullable {
+        code.extend([
+            W::LocalGet(local),
+            W::RefIsNull,
+            W::If(BlockType::Result(ValType::Ref(RefType {
+                nullable: true,
+                heap_type: HeapType::Abstract {
+                    shared: false,
+                    ty: AbstractHeapType::Array,
+                },
+            }))),
+            NULL_CHARS.clone(),
+            W::Else,
+        ]);
+    }
+    code.extend(standard::text(
+        local,
+        linker.runtime_string(),
+        linker.classes.load("[C")?,
+    ));
+    if nullable {
+        code.push(W::End);
+    }
+    Ok(())
+}
+
+fn native(class: u32, local: u32, code: &mut Vec<W<'static>>) {
+    field(class, doc::DOM_HANDLE_FIELD as u32, local, code);
+    code.push(W::RefAsNonNull);
+}
+
+fn cast(class: u32) -> W<'static> {
+    W::RefCastNonNull(HeapType::Concrete(class))
+}
+
+fn owner_document<R: Read + Seek>(
+    class: u32,
+    owner: Class,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) {
+    if owner == DocumentImpl {
+        code.push(W::LocalGet(0));
+        return;
+    }
+    let owner_field = doc::DOM_OWNER_FIELD as u32;
+    let view = matches!(owner, NodeListImpl | AttributeMapImpl);
+    let root_class = if view {
+        linker.classes.load_builtin(Builtin::Document(NodeImpl))
+    } else {
+        class
+    };
+    let load_root = |code: &mut Vec<W<'static>>| {
+        if view {
+            field(class, owner_field, 0, code);
+        } else {
+            code.push(W::LocalGet(0));
+        }
+    };
+    let load_owner = |code: &mut Vec<W<'static>>| {
+        load_root(code);
+        code.extend([
+            cast(root_class),
+            W::StructGet {
+                struct_type_index: root_class,
+                field_index: owner_field,
+            },
+        ]);
+    };
+    load_owner(code);
+    if owner == NodeImpl || view {
+        // A document's view is anchored to the document itself, whose owner is null.
+        code.extend([W::RefIsNull, W::If(BlockType::Result(PAYLOAD))]);
+        load_root(code);
+        code.push(W::Else);
+        load_owner(code);
+        code.push(W::End);
+    }
+}
+
+fn checked_node<R: Read + Seek>(
+    local: u32,
+    error: i32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) {
+    let base = linker.classes.load_builtin(Builtin::Document(NodeImpl));
+    code.extend([
+        W::LocalGet(local),
+        W::RefTestNonNull(HeapType::Concrete(base)),
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+    ]);
+    throw_dom([W::I32Const(error)], linker, code);
+    code.push(W::End);
+    native(base, local, code);
+}
+
+pub(super) fn throw_dom<R: Read + Seek>(
+    error: impl IntoIterator<Item = W<'static>>,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) {
+    let exception = linker.exception(Builtin::Document(DomException));
+    code.extend([
+        NULL.clone(),
+        NULL.clone(),
+        NULL.clone(),
+        W::I32Const(0),
+        NULL.clone(),
+    ]);
+    code.extend(error);
+    code.extend([W::StructNew(exception), W::Throw(TAG)]);
+}
+
+pub(super) fn new_document<R: Read + Seek>(
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let array = linker.classes.load("[Ljava/lang/Object;")?;
+    code.extend([NULL.clone(), W::I32Const(0), W::ArrayNewDefault(array)]);
+    code.push(W::StructNew(instance(DocumentImpl, linker)));
+    Ok(())
+}
+
+pub(in crate::wasm::bytecode) fn node_wrapper<R: Read + Seek>(
+    linker: &mut Linker<R>,
+) -> Result<(Signature, Body)> {
+    const KIND: u32 = 0;
+    const ID: u32 = 1;
+    const DOCUMENT: u32 = 2;
+    const CACHE: u32 = 3;
+    const CAPACITY: u32 = 4;
+    const OLD: u32 = 5;
+    const NODE: u32 = 6;
+    const HANDLE: u32 = 7;
+
+    let document = instance(DocumentImpl, linker);
+    let base = linker.classes.load_builtin(Builtin::Document(NodeImpl));
+    let array = linker.classes.load("[Ljava/lang/Object;")?;
+    let signature = Signature {
+        params: vec![Value::Int, Value::Int, Value::Ref(document)],
+        result: Some(Value::Ref(base)),
+    };
+    let mut code = vec![
+        W::LocalGet(KIND),
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+        NULL.clone(),
+        W::Return,
+        W::End,
+        W::LocalGet(KIND),
+        W::I32Const(doc::DOCUMENT),
+        W::I32Eq,
+        W::If(BlockType::Empty),
+        W::LocalGet(DOCUMENT),
+        W::Return,
+        W::End,
+    ];
+    field(document, doc::DOM_CACHE_FIELD as u32, DOCUMENT, &mut code);
+    code.extend([
+        W::LocalTee(CACHE),
+        cast(array),
+        W::ArrayLen,
+        W::LocalSet(CAPACITY),
+        W::LocalGet(ID),
+        W::LocalGet(CAPACITY),
+        W::I32GeU,
+        W::If(BlockType::Empty),
+        W::LocalGet(CACHE),
+        W::LocalSet(OLD),
+        W::LocalGet(CAPACITY),
+        W::I32Const(2),
+        W::I32Mul,
+        W::LocalGet(ID),
+        W::I32Const(1),
+        W::I32Add,
+        W::LocalGet(ID),
+        W::I32Const(1),
+        W::I32Add,
+        W::LocalGet(CAPACITY),
+        W::I32Const(2),
+        W::I32Mul,
+        W::I32LtU,
+        W::Select,
+        W::ArrayNewDefault(array),
+        W::LocalTee(CACHE),
+        cast(array),
+        W::I32Const(0),
+        W::LocalGet(OLD),
+        cast(array),
+        W::I32Const(0),
+        W::LocalGet(CAPACITY),
+        W::ArrayCopy {
+            array_type_index_dst: array,
+            array_type_index_src: array,
+        },
+        W::LocalGet(DOCUMENT),
+        cast(document),
+        W::LocalGet(CACHE),
+        W::StructSet {
+            struct_type_index: document,
+            field_index: doc::DOM_CACHE_FIELD as u32,
+        },
+        W::End,
+        W::LocalGet(CACHE),
+        cast(array),
+        W::LocalGet(ID),
+        W::ArrayGet(array),
+        W::LocalTee(NODE),
+        W::RefIsNull,
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+        W::LocalGet(NODE),
+        W::Return,
+        W::End,
+    ]);
+    native(document, DOCUMENT, &mut code);
+    code.extend([
+        W::LocalGet(ID),
+        W::Call(linker.import(Import::DomHandle)),
+        W::LocalSet(HANDLE),
+        W::Block(BlockType::Result(PAYLOAD)),
+    ]);
+    for (kind, class) in [
+        (doc::ELEMENT, ElementImpl),
+        (doc::XML_ATTRIBUTE, AttrImpl),
+        (doc::XML_FRAGMENT, FragmentImpl),
+        (doc::XML_TEXT_NODE, TextImpl),
+        (doc::XML_CDATA, CDataImpl),
+        (doc::XML_COMMENT, CommentImpl),
+        (doc::XML_INSTRUCTION, ProcessingInstructionImpl),
+    ] {
+        code.extend([
+            W::LocalGet(KIND),
+            W::I32Const(kind),
+            W::I32Eq,
+            W::If(BlockType::Empty),
+            W::LocalGet(HANDLE),
+            W::LocalGet(DOCUMENT),
+        ]);
+        if class == ElementImpl {
+            code.push(NULL.clone());
+        }
+        code.extend([W::StructNew(instance(class, linker)), W::Br(1), W::End]);
+    }
+    code.extend([
+        W::Unreachable,
+        W::End,
+        W::LocalSet(NODE),
+        W::LocalGet(CACHE),
+        cast(array),
+        W::LocalGet(ID),
+        W::LocalGet(NODE),
+        W::ArraySet(array),
+        W::LocalGet(NODE),
+        W::End,
+    ]);
+    Ok((
+        signature,
+        Body::new([PAYLOAD, ValType::I32, PAYLOAD, PAYLOAD, EXTERN], code),
+    ))
+}

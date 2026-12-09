@@ -1,0 +1,438 @@
+//! Declaration annotation lookups use class identities, including across loaders.
+
+use std::io::{Read, Seek};
+
+use anyhow::Result;
+use wasm_encoder::{BlockType, HeapType, Instruction as W, RefType, ValType};
+
+use crate::{
+    java::classfile::{ANNOTATION, AnnotationMetadata, AnnotationValue, RuntimeAnnotation},
+    wasm::{
+        archive_runtime::Import,
+        dynamic_class::{
+            ANNOTATION_DECLARED, ANNOTATION_INHERITED, ANNOTATION_MALFORMED, ANNOTATION_RUNTIME,
+            CLASS_ID_BASE,
+        },
+    },
+};
+
+use super::Class;
+use crate::wasm::bytecode::{
+    Body, Signature, Value,
+    classes::Classes,
+    documents::{field, nonnull},
+    exceptions::{self, Builtin, PAYLOAD, TAG},
+    link::{Linker, NULL_REF},
+    reflection::CLASS_ID,
+    resource::{
+        class_type::FLAGS,
+        lookup::{DEFINING_LOADER, NAME, SUPERCLASS, load_named},
+    },
+    standard,
+};
+
+const SUBJECT: u32 = 0;
+const QUERY: u32 = 1;
+
+pub(in crate::wasm::bytecode) fn emit<R: Read + Seek>(
+    mirror: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Vec<ValType> {
+    const POLICY: u32 = 2;
+    const DECLARATION: u32 = 3;
+    let info = linker.annotation_metadata();
+    let malformed = linker.exception(Builtin::Annotation(Class::FormatError));
+    nonnull(QUERY, linker, code);
+    field(mirror, FLAGS, QUERY, code);
+    code.extend([
+        W::I32Const(i32::from(ANNOTATION)),
+        W::I32And,
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+        W::I32Const(0),
+        W::Return,
+        W::End,
+        W::LocalGet(QUERY),
+        W::RefNull(NULL_REF),
+        W::Call(info),
+        W::LocalTee(POLICY),
+    ]);
+    check_malformed(malformed, code);
+    code.extend([
+        W::LocalGet(POLICY),
+        W::I32Const(ANNOTATION_RUNTIME),
+        W::I32And,
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+        W::I32Const(0),
+        W::Return,
+        W::End,
+        W::Block(BlockType::Empty),
+        W::Loop(BlockType::Empty),
+        W::LocalGet(SUBJECT),
+        W::LocalGet(QUERY),
+        W::Call(info),
+        W::LocalTee(DECLARATION),
+    ]);
+    check_malformed(malformed, code);
+    code.extend([
+        W::LocalGet(DECLARATION),
+        W::I32Const(ANNOTATION_DECLARED),
+        W::I32And,
+        W::If(BlockType::Empty),
+        W::I32Const(1),
+        W::Return,
+        W::End,
+        W::LocalGet(POLICY),
+        W::I32Const(ANNOTATION_INHERITED),
+        W::I32And,
+        W::I32Eqz,
+        W::BrIf(1),
+    ]);
+    field(mirror, SUPERCLASS, SUBJECT, code);
+    code.extend([
+        W::LocalTee(SUBJECT),
+        W::RefIsNull,
+        W::BrIf(1),
+        W::Br(0),
+        W::End,
+        W::End,
+        W::I32Const(0),
+    ]);
+    vec![ValType::I32; 2]
+}
+
+fn check_malformed(exception: u32, code: &mut Vec<W<'static>>) {
+    code.extend([W::I32Const(0), W::I32LtS, W::If(BlockType::Empty)]);
+    code.extend(exceptions::throw_new(exception));
+    code.push(W::End);
+}
+
+pub(in crate::wasm::bytecode) fn signature(mirror: u32) -> Signature {
+    Signature {
+        params: vec![Value::Ref(mirror); 2],
+        result: Some(Value::Int),
+    }
+}
+
+struct Row {
+    class: u32,
+    flags: i32,
+    annotations: Vec<u32>,
+}
+
+pub(in crate::wasm::bytecode) fn metadata<R: Read + Seek>(
+    classes: &Classes<R>,
+    dynamic: Option<u32>,
+) -> Body {
+    let mirror = classes.loaded(Builtin::Class.name()).expect("Class mirror");
+    let mut rows = Vec::new();
+    for class in 0..classes.count() {
+        let metadata = if let Some(file) = classes.file(class) {
+            match file.runtime_annotations(|_| true) {
+                Ok(annotations) => Some(AnnotationMetadata::read(annotations)),
+                Err(_) => {
+                    rows.push(Row {
+                        class,
+                        flags: ANNOTATION_MALFORMED,
+                        annotations: Vec::new(),
+                    });
+                    continue;
+                }
+            }
+        } else if let Some(Builtin::Annotation(annotation)) = classes.builtin(class) {
+            platform_metadata(annotation, classes.target_release())
+        } else {
+            None
+        };
+        let Some(metadata) = metadata else {
+            continue;
+        };
+        let flags = (i32::from(metadata.runtime) * ANNOTATION_RUNTIME)
+            | (i32::from(metadata.inherited) * ANNOTATION_INHERITED);
+        let mut annotations: Vec<_> = metadata
+            .names
+            .iter()
+            .filter_map(|name| classes.loaded(name))
+            .filter(|&annotation| classes.access(annotation) & ANNOTATION != 0)
+            .collect();
+        annotations.sort_unstable();
+        annotations.dedup();
+        if flags != 0 || !annotations.is_empty() {
+            rows.push(Row {
+                class,
+                flags,
+                annotations,
+            });
+        }
+    }
+    rows.sort_unstable_by_key(|row| row.class);
+
+    const ACTUAL: u32 = 2;
+    const TARGET: u32 = 3;
+    let mut code = Vec::new();
+    field(mirror, CLASS_ID, SUBJECT, &mut code);
+    code.push(W::LocalSet(ACTUAL));
+    if let Some(dynamic) = dynamic {
+        code.extend([
+            W::LocalGet(ACTUAL),
+            W::I32Const(CLASS_ID_BASE),
+            W::I32GeS,
+            W::If(BlockType::Empty),
+            W::LocalGet(SUBJECT),
+            W::LocalGet(QUERY),
+            W::Call(dynamic),
+            W::Return,
+            W::End,
+        ]);
+    }
+    code.extend([
+        W::LocalGet(QUERY),
+        W::RefIsNull,
+        W::If(BlockType::Result(ValType::I32)),
+        W::I32Const(-1),
+        W::Else,
+    ]);
+    field(mirror, CLASS_ID, QUERY, &mut code);
+    code.extend([W::End, W::LocalSet(TARGET)]);
+    dispatch(&rows, ACTUAL, TARGET, &mut code);
+    code.push(W::End);
+    Body::new([ValType::I32; 2], code)
+}
+
+fn dispatch(rows: &[Row], actual: u32, target: u32, code: &mut Vec<W<'static>>) {
+    match rows {
+        [] => code.push(W::I32Const(0)),
+        [row] => {
+            code.extend([
+                W::LocalGet(actual),
+                W::I32Const(row.class as i32),
+                W::I32Eq,
+                W::If(BlockType::Empty),
+            ]);
+            for &annotation in &row.annotations {
+                code.extend([
+                    W::LocalGet(target),
+                    W::I32Const(annotation as i32),
+                    W::I32Eq,
+                    W::If(BlockType::Empty),
+                    W::I32Const(row.flags | ANNOTATION_DECLARED),
+                    W::Return,
+                    W::End,
+                ]);
+            }
+            code.extend([W::I32Const(row.flags), W::Return, W::End, W::I32Const(0)]);
+        }
+        rows => {
+            let (lower, upper) = rows.split_at(rows.len() / 2);
+            code.extend([
+                W::LocalGet(actual),
+                W::I32Const(upper[0].class as i32),
+                W::I32LtU,
+                W::If(BlockType::Result(ValType::I32)),
+            ]);
+            dispatch(lower, actual, target, code);
+            code.push(W::Else);
+            dispatch(upper, actual, target, code);
+            code.push(W::End);
+        }
+    }
+}
+
+pub(super) fn platform_metadata(class: Class, release: u16) -> Option<AnnotationMetadata> {
+    Some(AnnotationMetadata::read(platform_annotations(
+        class, release,
+    )?))
+}
+
+pub(in crate::wasm::bytecode) fn platform_annotations(
+    class: Class,
+    release: u16,
+) -> Option<Vec<RuntimeAnnotation>> {
+    use Class::*;
+    let documented = RuntimeAnnotation {
+        descriptor: "Ljava/lang/annotation/Documented;".into(),
+        elements: Default::default(),
+    };
+    let retention = |policy: &str| RuntimeAnnotation {
+        descriptor: "Ljava/lang/annotation/Retention;".into(),
+        elements: [(
+            "value".into(),
+            AnnotationValue::Enum {
+                descriptor: "Ljava/lang/annotation/RetentionPolicy;".into(),
+                name: policy.into(),
+            },
+        )]
+        .into(),
+    };
+    let target = |targets: &[&str]| RuntimeAnnotation {
+        descriptor: "Ljava/lang/annotation/Target;".into(),
+        elements: [(
+            "value".into(),
+            AnnotationValue::Array(
+                targets
+                    .iter()
+                    .map(|&name| AnnotationValue::Enum {
+                        descriptor: "Ljava/lang/annotation/ElementType;".into(),
+                        name: name.into(),
+                    })
+                    .collect(),
+            ),
+        )]
+        .into(),
+    };
+    let annotations = match class {
+        Servlet(class) if class.constants().is_none() => {
+            use super::servlet::Class::*;
+            let retention = retention("RUNTIME");
+            let target = target(&["TYPE"]);
+            match class {
+                HandlesTypes | MultipartConfig => vec![target, retention],
+                HttpConstraint | HttpMethodConstraint => vec![documented, retention],
+                ServletSecurity => vec![
+                    RuntimeAnnotation {
+                        descriptor: "Ljava/lang/annotation/Inherited;".into(),
+                        elements: Default::default(),
+                    },
+                    documented,
+                    target,
+                    retention,
+                ],
+                _ => vec![target, retention, documented],
+            }
+        }
+        Documented | Inherited | Repeatable | Retention | Target => {
+            vec![
+                documented,
+                retention("RUNTIME"),
+                target(&["ANNOTATION_TYPE"]),
+            ]
+        }
+        Deprecated => {
+            let mut targets = vec![
+                "CONSTRUCTOR",
+                "FIELD",
+                "LOCAL_VARIABLE",
+                "METHOD",
+                "PACKAGE",
+                "PARAMETER",
+                "TYPE",
+            ];
+            if release >= 9 {
+                targets.insert(5, "MODULE");
+            }
+            vec![documented, retention("RUNTIME"), target(&targets)]
+        }
+        FunctionalInterface => vec![documented, retention("RUNTIME"), target(&["TYPE"])],
+        SafeVarargs => vec![
+            documented,
+            retention("RUNTIME"),
+            target(&["CONSTRUCTOR", "METHOD"]),
+        ],
+        Native => vec![documented, target(&["FIELD"]), retention("SOURCE")],
+        Override => vec![target(&["METHOD"]), retention("SOURCE")],
+        SuppressWarnings if release < 21 => {
+            let mut targets = vec![
+                "TYPE",
+                "FIELD",
+                "METHOD",
+                "PARAMETER",
+                "CONSTRUCTOR",
+                "LOCAL_VARIABLE",
+            ];
+            if release >= 9 {
+                targets.push("MODULE");
+            }
+            vec![target(&targets), retention("SOURCE")]
+        }
+        SuppressWarnings => vec![retention("SOURCE")],
+        _ => return None,
+    };
+    Some(annotations)
+}
+
+pub(in crate::wasm::bytecode) fn dynamic<R: Read + Seek>(
+    linker: &mut Linker<R>,
+) -> Result<(Signature, Body)> {
+    const NAME_VALUE: u32 = 2;
+    const LOADER: u32 = 3;
+    const CLASS: u32 = 4;
+    const BITS: u32 = 5;
+    let mirror = linker.classes.load_builtin(Builtin::Class);
+    let string = linker.runtime_string();
+    let chars = linker.classes.load("[C")?;
+    let chars_ref = HeapType::Concrete(chars);
+    let read = linker.import(Import::DefinedClassAnnotations);
+    let mut code = Vec::new();
+    field(mirror, CLASS_ID, SUBJECT, &mut code);
+    code.extend([
+        W::LocalGet(QUERY),
+        W::RefIsNull,
+        W::If(BlockType::Result(ValType::Ref(RefType {
+            nullable: true,
+            heap_type: chars_ref,
+        }))),
+        W::RefNull(chars_ref),
+        W::Else,
+    ]);
+    field(mirror, NAME, QUERY, &mut code);
+    code.push(W::LocalSet(NAME_VALUE));
+    code.extend(standard::text(NAME_VALUE, string, chars));
+    code.extend([
+        W::End,
+        W::Call(read),
+        W::LocalTee(BITS),
+        W::I32Const(0),
+        W::I32LtS,
+        W::LocalGet(BITS),
+        W::I32Const(ANNOTATION_DECLARED),
+        W::I32And,
+        W::I32Eqz,
+        W::I32Or,
+        W::If(BlockType::Empty),
+        W::LocalGet(BITS),
+        W::Return,
+        W::End,
+    ]);
+    field(mirror, DEFINING_LOADER, SUBJECT, &mut code);
+    code.push(W::LocalSet(LOADER));
+    exceptions::open_catch(&mut code);
+    load_named(NAME_VALUE, LOADER, CLASS, linker, &mut code)?;
+    code.extend([
+        W::LocalGet(CLASS),
+        W::LocalGet(QUERY),
+        W::RefEq,
+        W::If(BlockType::Empty),
+        W::LocalGet(BITS),
+        W::Return,
+        W::End,
+        W::LocalGet(BITS),
+        W::I32Const(!ANNOTATION_DECLARED),
+        W::I32And,
+        W::Return,
+    ]);
+    exceptions::close_catch(&mut code);
+    code.push(W::LocalSet(CLASS));
+    for missing in [
+        Builtin::ClassNotFoundException,
+        Builtin::NoClassDefFoundError,
+    ] {
+        let missing = linker.exception(missing);
+        code.extend([
+            W::LocalGet(CLASS),
+            W::RefTestNonNull(HeapType::Concrete(missing)),
+            W::If(BlockType::Empty),
+            W::LocalGet(BITS),
+            W::I32Const(!ANNOTATION_DECLARED),
+            W::I32And,
+            W::Return,
+            W::End,
+        ]);
+    }
+    code.extend([W::LocalGet(CLASS), W::Throw(TAG), W::End]);
+    Ok((
+        signature(mirror),
+        Body::new([PAYLOAD, PAYLOAD, PAYLOAD, ValType::I32], code),
+    ))
+}

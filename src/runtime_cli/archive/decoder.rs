@@ -1,0 +1,224 @@
+//! Incremental text decoding for Java readers and the tool launcher.
+
+mod charset;
+
+use std::sync::Mutex;
+
+use javawc::wasm::archive_runtime::{self as abi, Import, text_decoder::NEED_BYTES};
+use wasmtime::{ArrayRef, Caller, ExternRef, Linker, Result, Rooted, ensure, error::Context};
+
+use crate::runtime_cli::http_io::GuestBytes;
+
+use super::{
+    http::{char_array, string},
+    structured::Encoding,
+};
+
+pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
+    linker.func_wrap(
+        abi::MODULE,
+        Import::Utf8DecoderNew.name(),
+        |mut caller: Caller<'_, T>| {
+            ExternRef::new(&mut caller, Mutex::new(Decoder::new(Encoding::Utf8)))
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::TextDecoderNew.name(),
+        |mut caller: Caller<'_, T>, label: Option<Rooted<ArrayRef>>| {
+            let encoding = match label {
+                Some(label) => {
+                    Encoding::open(&string(&mut caller, &label)?).unwrap_or(Encoding::Utf8)
+                }
+                None => Encoding::Utf8,
+            };
+            ExternRef::new(&mut caller, Mutex::new(Decoder::new(encoding)))
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::Utf8DecoderPush.name(),
+        |mut caller: Caller<'_, T>,
+         state: Rooted<ExternRef>,
+         array: Rooted<ArrayRef>,
+         count: i32| {
+            let eof = count == -1;
+            let mut bytes = Vec::new();
+            if !eof {
+                let source = GuestBytes::new(&caller, &array, 0, count)?;
+                bytes.resize(source.len(), 0);
+                source.copy_to(&mut caller, 0, &mut bytes)?;
+            }
+            let mut state = decoder(&caller, &state)?.lock().expect("text decoder");
+            state.push(&bytes, eof)
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::Utf8DecoderRead.name(),
+        |caller: Caller<'_, T>, state: Rooted<ExternRef>| {
+            let mut state = decoder(&caller, &state)?.lock().expect("text decoder");
+            Ok(match state.output.get(state.cursor).copied() {
+                Some(unit) => {
+                    state.cursor += 1;
+                    i32::from(unit)
+                }
+                None if state.eof => -1,
+                None => NEED_BYTES,
+            })
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::TextDecoderLine.name(),
+        |mut caller: Caller<'_, T>, state: Rooted<ExternRef>, template: Rooted<ArrayRef>| {
+            let result = decoder(&caller, &state)?
+                .lock()
+                .expect("text decoder")
+                .line();
+            match result {
+                Line::Complete(units) => {
+                    char_array(&mut caller, &template, units).map(|line| (0, Some(line)))
+                }
+                Line::End => Ok((-1, None)),
+                Line::NeedsInput => Ok((NEED_BYTES, None)),
+            }
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::TextDecoderDiscardLine.name(),
+        |caller: Caller<'_, T>, state: Rooted<ExternRef>| -> Result<()> {
+            decoder(&caller, &state)?
+                .lock()
+                .expect("text decoder")
+                .partial_line
+                .clear();
+            Ok(())
+        },
+    )?;
+    Ok(())
+}
+
+fn decoder<'a, T>(
+    caller: &'a Caller<'_, T>,
+    state: &Rooted<ExternRef>,
+) -> Result<&'a Mutex<Decoder>> {
+    state
+        .data(caller)?
+        .and_then(|state| state.downcast_ref())
+        .context("invalid text decoder")
+}
+
+struct Decoder {
+    inner: charset::Decoder,
+    output: Vec<u16>,
+    cursor: usize,
+    eof: bool,
+    partial_line: Vec<u16>,
+    skip_lf: bool,
+}
+
+enum Line {
+    Complete(Vec<u16>),
+    End,
+    NeedsInput,
+}
+
+impl Decoder {
+    fn new(encoding: Encoding) -> Self {
+        Self {
+            inner: charset::Decoder::new(encoding),
+            output: Vec::new(),
+            cursor: 0,
+            eof: false,
+            partial_line: Vec::new(),
+            skip_lf: false,
+        }
+    }
+
+    fn push(&mut self, bytes: &[u8], eof: bool) -> Result<()> {
+        ensure!(
+            !self.eof && self.cursor == self.output.len(),
+            "decoder must consume buffered text before refilling"
+        );
+        self.output.clear();
+        self.inner.decode(bytes, eof, &mut self.output)?;
+        self.cursor = 0;
+        self.eof = eof;
+        Ok(())
+    }
+
+    fn line(&mut self) -> Line {
+        const CR: u16 = 13;
+        const LF: u16 = 10;
+        if self.skip_lf
+            && let Some(&next) = self.output.get(self.cursor)
+        {
+            self.cursor += usize::from(next == LF);
+            self.skip_lf = false;
+        }
+        let input = &self.output[self.cursor..];
+        if let Some(separator) = input.iter().position(|&unit| matches!(unit, CR | LF)) {
+            self.partial_line.extend_from_slice(&input[..separator]);
+            self.skip_lf = input[separator] == CR;
+            self.cursor += separator + 1;
+            return Line::Complete(std::mem::take(&mut self.partial_line));
+        }
+        self.partial_line.extend_from_slice(input);
+        self.cursor = self.output.len();
+        if !self.eof {
+            Line::NeedsInput
+        } else if self.partial_line.is_empty() {
+            Line::End
+        } else {
+            Line::Complete(std::mem::take(&mut self.partial_line))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn completed(decoder: &mut Decoder) -> String {
+        let Line::Complete(units) = decoder.line() else {
+            panic!("expected a decoded line");
+        };
+        String::from_utf16(&units).unwrap()
+    }
+
+    #[test]
+    fn reads_crlf_and_split_utf8_without_consuming_the_next_line() {
+        let mut decoder = Decoder::new(Encoding::Utf8);
+        decoder.push(b"first\r", false).unwrap();
+        assert_eq!(completed(&mut decoder), "first");
+        assert!(matches!(decoder.line(), Line::NeedsInput));
+        decoder.push(b"\n\r\xf0\x9f", false).unwrap();
+        assert_eq!(completed(&mut decoder), "");
+        assert!(matches!(decoder.line(), Line::NeedsInput));
+        decoder.push(b"\xa6\x80\xed\xa0", false).unwrap();
+        assert!(matches!(decoder.line(), Line::NeedsInput));
+        decoder.push(b"\x80", false).unwrap();
+        assert!(matches!(decoder.line(), Line::NeedsInput));
+        decoder.push(b"", true).unwrap();
+        assert_eq!(completed(&mut decoder), "🦀\u{fffd}");
+        assert!(matches!(decoder.line(), Line::End));
+    }
+
+    #[test]
+    fn preserves_utf16_byte_order_and_discards_only_the_interrupted_line() {
+        let mut decoder = Decoder::new(Encoding::Utf16);
+        decoder.push(&[0xff], false).unwrap();
+        assert!(matches!(decoder.line(), Line::NeedsInput));
+        decoder.push(&[0xfe, b'x', 0], false).unwrap();
+        assert!(matches!(decoder.line(), Line::NeedsInput));
+        decoder.partial_line.clear();
+        decoder.push(&[b'y', 0, 10, 0, b'z'], false).unwrap();
+        assert_eq!(completed(&mut decoder), "y");
+        assert!(matches!(decoder.line(), Line::NeedsInput));
+        decoder.push(&[0], true).unwrap();
+        assert_eq!(completed(&mut decoder), "z");
+        assert!(matches!(decoder.line(), Line::End));
+    }
+}

@@ -1,0 +1,172 @@
+//! Declaration annotations stored on JVM executable parameters.
+
+use std::io::{Read, Seek};
+
+use anyhow::{Result, bail};
+use wasm_encoder::{BlockType, Instruction as W, ValType};
+
+use crate::java::classfile::{ClassNesting, ENUM, RuntimeAnnotation, STATIC};
+use crate::wasm::bytecode::{
+    annotation::{self, instances::Instances},
+    exceptions::{Builtin, throw_new, throw_new_with_message},
+    link::Linker,
+};
+
+use super::{Kind, Layout, Member};
+
+type Row = Option<Vec<Vec<W<'static>>>>;
+
+pub(in crate::wasm::bytecode) struct ParameterAnnotations {
+    row_array: u32,
+    table_array: u32,
+    malformed: u32,
+    dynamic: u32,
+    parsed_empty: u32,
+    tables: Vec<std::result::Result<Vec<Row>, u32>>,
+}
+
+impl ParameterAnnotations {
+    pub(in crate::wasm::bytecode) fn new<R: Read + Seek>(linker: &mut Linker<R>) -> Result<Self> {
+        Ok(Self {
+            row_array: linker.classes.load("[Ljava/lang/annotation/Annotation;")?,
+            table_array: linker.classes.load("[[Ljava/lang/annotation/Annotation;")?,
+            malformed: linker.exception(Builtin::Annotation(annotation::Class::FormatError)),
+            dynamic: linker.exception(Builtin::UnsupportedOperationException),
+            parsed_empty: linker.empty_annotations(),
+            tables: Vec::new(),
+        })
+    }
+
+    pub(super) fn scan<R: Read + Seek>(&mut self, members: &[Member], linker: &mut Linker<R>) {
+        let mut instances = std::mem::take(&mut linker.annotation_instances);
+        for member in &members[self.tables.len()..] {
+            let result = Self::read(member, linker)
+                .and_then(|rows| {
+                    rows.into_iter()
+                        .map(|row| Self::link(row, &mut instances, linker))
+                        .collect()
+                })
+                .map_err(|error| {
+                    let message = error.to_string().encode_utf16().collect::<Vec<_>>();
+                    linker.string_literal(&message).1
+                });
+            self.tables.push(result);
+        }
+        linker.annotation_instances = instances;
+    }
+
+    fn read<R: Read + Seek>(
+        member: &Member,
+        linker: &Linker<R>,
+    ) -> Result<Vec<Option<Vec<RuntimeAnnotation>>>> {
+        let arity = member.params.len();
+        let Some(file) = linker.classes.file(member.owner) else {
+            return Ok(vec![None; arity]);
+        };
+        let Some(rows) = file
+            .runtime_parameter_annotations(&member.reference.name, &member.reference.descriptor)?
+        else {
+            return Ok(vec![None; arity]);
+        };
+        let mut rows: Vec<_> = rows.into_iter().map(Some).collect();
+        if rows.len() == arity {
+            return Ok(rows);
+        }
+        let release = linker.classes.target_release();
+        if member.kind == Kind::Constructor {
+            if file.access & ENUM != 0 {
+                if release >= 17
+                    && rows.len() + 2 == arity
+                    && member
+                        .reference
+                        .descriptor
+                        .starts_with("(Ljava/lang/String;I")
+                {
+                    rows.splice(0..0, [None, None]);
+                }
+                return Ok(rows);
+            }
+            match file.nesting {
+                ClassNesting::LocalOrAnonymous => return Ok(rows),
+                ClassNesting::Member { access, .. }
+                    if access & STATIC == 0 && rows.len() + 1 == arity =>
+                {
+                    if release >= 11 {
+                        rows.insert(0, None);
+                    }
+                    return Ok(rows);
+                }
+                ClassNesting::Member { access, .. } if access & STATIC != 0 && release == 8 => {
+                    return Ok(rows);
+                }
+                _ => {}
+            }
+        }
+        bail!("Parameter annotations don't match number of parameters");
+    }
+
+    fn link<R: Read + Seek>(
+        annotations: Option<Vec<RuntimeAnnotation>>,
+        instances: &mut Instances,
+        linker: &mut Linker<R>,
+    ) -> Result<Row> {
+        let Some(annotations) = annotations else {
+            return Ok(None);
+        };
+        let mut row = Vec::new();
+        for annotation in annotations {
+            if let Some(owner) = instances.declaration(&annotation, linker)? {
+                let mut value = Vec::new();
+                instances.emit_instance(owner, &annotation, linker, &mut value)?;
+                row.push(value);
+            }
+        }
+        Ok(Some(row))
+    }
+
+    pub(super) fn emit(&self, layout: Layout, code: &mut Vec<W<'static>>) -> Vec<ValType> {
+        const MEMBER: u32 = 1;
+        layout.member_id(code);
+        code.push(W::LocalSet(MEMBER));
+        for (id, table) in self.tables.iter().enumerate() {
+            code.extend([
+                W::LocalGet(MEMBER),
+                W::I32Const(id as i32),
+                W::I32Eq,
+                W::If(BlockType::Empty),
+            ]);
+            match table {
+                Ok(rows) => {
+                    for row in rows {
+                        // Parsed empty lists share an array in OpenJDK. Absent
+                        // attributes and constructor padding allocate fresh rows.
+                        if row.as_ref().is_some_and(Vec::is_empty) {
+                            code.push(W::Call(self.parsed_empty));
+                            continue;
+                        }
+                        for annotation in row.iter().flatten() {
+                            code.extend(annotation.iter().cloned());
+                        }
+                        code.push(W::ArrayNewFixed {
+                            array_type_index: self.row_array,
+                            array_size: row
+                                .as_ref()
+                                .map_or(0, |annotations| annotations.len() as u32),
+                        });
+                    }
+                    code.extend([
+                        W::ArrayNewFixed {
+                            array_type_index: self.table_array,
+                            array_size: rows.len() as u32,
+                        },
+                        W::Return,
+                    ]);
+                }
+                Err(message) => throw_new_with_message(self.malformed, W::Call(*message), code),
+            }
+            code.push(W::End);
+        }
+        code.extend(throw_new(self.dynamic));
+        vec![ValType::I32]
+    }
+}

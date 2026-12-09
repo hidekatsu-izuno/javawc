@@ -1,0 +1,718 @@
+//! OpenSSL signing state for guest JCA objects.
+
+pub(super) mod keys;
+
+use foreign_types::ForeignTypeRef;
+use openssl::{
+    bn::BigNum,
+    dsa::DsaSig,
+    ecdsa::EcdsaSig,
+    pkey::{HasPublic, Id, PKeyRef, Public},
+    pkey_ctx::PkeyCtxRef,
+    rsa::Padding,
+    sign::RsaPssSaltlen,
+};
+use openssl_sys as ffi;
+use zeroize::Zeroize;
+
+use super::trust::object;
+use super::*;
+use crate::runtime_cli::archive::http::char_array;
+use javawc::wasm::archive_runtime::crypto::signature as sig;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Family {
+    Rsa,
+    RsaPss,
+    Ec,
+    Dsa,
+    Ed,
+    Ed25519,
+    Ed448,
+}
+
+struct Algorithm {
+    family: Family,
+    digest: Option<&'static MdRef>,
+    p1363: bool,
+}
+
+type SignatureResult<T> = std::result::Result<T, i32>;
+
+#[derive(Clone, Copy)]
+struct Pss {
+    digest: &'static MdRef,
+    mgf_digest: &'static MdRef,
+    salt: i32,
+}
+
+impl Pss {
+    fn new(digest: &str, mask: &str, mgf_digest: &str, salt: i32, trailer: i32) -> Option<Self> {
+        if !mask.eq_ignore_ascii_case("MGF1") && mask != "1.2.840.113549.1.1.8"
+            || salt < 0
+            || trailer != 1
+        {
+            return None;
+        }
+        let lookup = |name: &str| {
+            let normalized = hash_name(&name.to_ascii_uppercase())?;
+            if !normalized.starts_with("SHA") {
+                return None;
+            }
+            Md::from_nid(MessageDigest::from_name(normalized)?.type_())
+        };
+        Some(Self {
+            digest: lookup(digest)?,
+            mgf_digest: lookup(mgf_digest)?,
+            salt,
+        })
+    }
+
+    fn configure<T: HasPublic>(
+        &self,
+        context: &mut PkeyCtxRef<T>,
+        key: &PKeyRef<T>,
+    ) -> SignatureResult<()> {
+        let encoded_size = (key.bits() as usize).saturating_sub(1).div_ceil(8);
+        if encoded_size < self.digest.size() + self.salt as usize + 2 {
+            return Err(sig::KEY);
+        }
+        context
+            .set_rsa_padding(Padding::PKCS1_PSS)
+            .map_err(|_| sig::KEY)?;
+        context
+            .set_rsa_mgf1_md(self.mgf_digest)
+            .map_err(|_| sig::KEY)?;
+        context
+            .set_rsa_pss_saltlen(RsaPssSaltlen::custom(self.salt))
+            .map_err(|_| sig::KEY)
+    }
+}
+
+fn known_provider(name: &str) -> bool {
+    matches!(name, "SunRsaSign" | "SunEC" | "SUN" | "SunJCE")
+}
+
+impl Algorithm {
+    fn open(name: &str, release: i32) -> Option<Self> {
+        let name = name.to_ascii_uppercase();
+        let (name, p1363) = name
+            .strip_suffix("INP1363FORMAT")
+            .map_or((name.as_str(), false), |name| (name, true));
+        if p1363 && release < 11 {
+            return None;
+        }
+        let ed = match name {
+            "EDDSA" => Some(Family::Ed),
+            "ED25519" | "1.3.101.112" | "OID.1.3.101.112" => Some(Family::Ed25519),
+            "ED448" | "1.3.101.113" | "OID.1.3.101.113" => Some(Family::Ed448),
+            _ => None,
+        };
+        if let Some(family) = ed {
+            return (release >= 17 && !p1363).then_some(Self {
+                family,
+                digest: None,
+                p1363,
+            });
+        }
+        let alias = name.strip_prefix("OID.").unwrap_or(name);
+        if matches!(alias, "RSASSA-PSS" | "1.2.840.113549.1.1.10") && !p1363 {
+            return (release >= 11).then_some(Self {
+                family: Family::RsaPss,
+                digest: None,
+                p1363,
+            });
+        }
+        let (digest, family) = match alias {
+            "1.2.840.113549.1.1.5" => ("SHA1", "RSA"),
+            "1.2.840.113549.1.1.11" => ("SHA256", "RSA"),
+            "1.2.840.113549.1.1.12" => ("SHA384", "RSA"),
+            "1.2.840.113549.1.1.13" => ("SHA512", "RSA"),
+            "1.2.840.10045.4.3.2" => ("SHA256", "ECDSA"),
+            "1.2.840.10045.4.3.3" => ("SHA384", "ECDSA"),
+            "1.2.840.10045.4.3.4" => ("SHA512", "ECDSA"),
+            "DSA" => ("SHA1", "DSA"),
+            _ => name.split_once("WITH")?,
+        };
+        let family = match family {
+            "RSA" if !p1363 => Family::Rsa,
+            "ECDSA" => Family::Ec,
+            "DSA" => Family::Dsa,
+            _ => return None,
+        };
+        let digest = match digest {
+            "MD5" if family == Family::Rsa => Md::md5(),
+            "SHA" | "SHA1" => Md::sha1(),
+            "SHA224" => Md::sha224(),
+            "SHA256" => Md::sha256(),
+            "SHA384" => Md::sha384(),
+            "SHA512" => Md::sha512(),
+            "SHA512/224" if family == Family::Rsa && release >= 11 => {
+                Md::from_nid(MessageDigest::from_name("SHA512-224")?.type_())?
+            }
+            "SHA512/256" if family == Family::Rsa && release >= 11 => {
+                Md::from_nid(MessageDigest::from_name("SHA512-256")?.type_())?
+            }
+            "SHA3-224" if release >= 11 => Md::sha3_224(),
+            "SHA3-256" if release >= 11 => Md::sha3_256(),
+            "SHA3-384" if release >= 11 => Md::sha3_384(),
+            "SHA3-512" if release >= 11 => Md::sha3_512(),
+            _ => return None,
+        };
+        Some(Self {
+            family,
+            digest: Some(digest),
+            p1363,
+        })
+    }
+
+    fn provider(&self) -> &'static str {
+        match self.family {
+            Family::Rsa | Family::RsaPss => "SunRsaSign",
+            Family::Dsa => "SUN",
+            _ => "SunEC",
+        }
+    }
+
+    fn accepts(&self, id: Id) -> bool {
+        match self.family {
+            Family::Rsa => id == Id::RSA,
+            Family::RsaPss => matches!(id, Id::RSA | Id::RSA_PSS),
+            Family::Ec => id == Id::EC,
+            Family::Dsa => id == Id::DSA,
+            Family::Ed => matches!(id, Id::ED25519 | Id::ED448),
+            Family::Ed25519 => id == Id::ED25519,
+            Family::Ed448 => id == Id::ED448,
+        }
+    }
+
+    fn one_shot(&self) -> bool {
+        matches!(self.family, Family::Ed | Family::Ed25519 | Family::Ed448)
+    }
+
+    fn parts_width<T: HasPublic>(&self, key: &PKeyRef<T>) -> SignatureResult<usize> {
+        let bits = match self.family {
+            Family::Ec => key.ec_key().map_err(|_| sig::KEY)?.group().order_bits() as usize,
+            Family::Dsa => key.dsa().map_err(|_| sig::KEY)?.q().num_bits() as usize,
+            _ => return Err(sig::KEY),
+        };
+        Ok(bits.div_ceil(8))
+    }
+
+    fn sign_encoding(&self, key: &PKeyRef<Private>, data: Vec<u8>) -> SignatureResult<Vec<u8>> {
+        if !self.p1363 {
+            return Ok(data);
+        }
+        let width = self.parts_width(key)? as i32;
+        let pad =
+            |r: &openssl::bn::BigNumRef, s: &openssl::bn::BigNumRef| -> SignatureResult<Vec<u8>> {
+                let mut result = r.to_vec_padded(width).map_err(|_| sig::FAILED)?;
+                result.extend(s.to_vec_padded(width).map_err(|_| sig::FAILED)?);
+                Ok(result)
+            };
+        match self.family {
+            Family::Ec => {
+                let signature = EcdsaSig::from_der(&data).map_err(|_| sig::FAILED)?;
+                pad(signature.r(), signature.s())
+            }
+            Family::Dsa => {
+                let signature = DsaSig::from_der(&data).map_err(|_| sig::FAILED)?;
+                pad(signature.r(), signature.s())
+            }
+            _ => Err(sig::FAILED),
+        }
+    }
+
+    fn verification_encoding<'a>(
+        &self,
+        key: &PKeyRef<Public>,
+        data: &'a [u8],
+    ) -> SignatureResult<std::borrow::Cow<'a, [u8]>> {
+        if !self.p1363 {
+            if matches!(
+                self.family,
+                Family::Rsa | Family::RsaPss | Family::Ed | Family::Ed25519 | Family::Ed448
+            ) && data.len() != key.size()
+            {
+                return Err(sig::FAILED);
+            }
+            let canonical = match self.family {
+                Family::Ec => Some(EcdsaSig::from_der(data).and_then(|sig| sig.to_der())),
+                Family::Dsa => Some(DsaSig::from_der(data).and_then(|sig| sig.to_der())),
+                _ => None,
+            };
+            if canonical.is_some_and(|encoding| encoding.as_deref().ok() != Some(data)) {
+                return Err(sig::FAILED);
+            }
+            return Ok(data.into());
+        }
+        let width = self.parts_width(key)?;
+        if data.len() != width * 2 {
+            return Err(sig::FAILED);
+        }
+        let (r, s) = data.split_at(width);
+        let r = BigNum::from_slice(r).map_err(|_| sig::FAILED)?;
+        let s = BigNum::from_slice(s).map_err(|_| sig::FAILED)?;
+        match self.family {
+            Family::Ec => EcdsaSig::from_private_components(r, s).and_then(|sig| sig.to_der()),
+            Family::Dsa => DsaSig::from_private_components(r, s).and_then(|sig| sig.to_der()),
+            _ => return Err(sig::FAILED),
+        }
+        .map(Into::into)
+        .map_err(|_| sig::FAILED)
+    }
+}
+
+enum Key {
+    Private(PKey<Private>),
+    Public(PKey<Public>),
+}
+
+impl Key {
+    fn direction(&self) -> i32 {
+        match self {
+            Self::Private(_) => sig::SIGN,
+            Self::Public(_) => sig::VERIFY,
+        }
+    }
+
+    fn context(&self, algorithm: &Algorithm, pss: Option<Pss>) -> SignatureResult<Option<MdCtx>> {
+        let id = match self {
+            Self::Private(key) => key.id(),
+            Self::Public(key) => key.id(),
+        };
+        if !algorithm.accepts(id) {
+            return Err(sig::KEY);
+        }
+        if algorithm.family == Family::RsaPss && pss.is_none() {
+            return Ok(None);
+        }
+        let digest = pss.map(|value| value.digest).or(algorithm.digest);
+        let mut context = MdCtx::new().map_err(|_| sig::FAILED)?;
+        match self {
+            Self::Private(key) => {
+                if key.id() == Id::DSA
+                    && let Some(digest) = digest
+                    && key.dsa().map_err(|_| sig::KEY)?.q().num_bits() as usize > digest.size() * 8
+                {
+                    return Err(sig::KEY);
+                }
+                let inner = context
+                    .digest_sign_init(digest, key)
+                    .map_err(|_| sig::KEY)?;
+                if let Some(pss) = pss {
+                    pss.configure(inner, key)?;
+                }
+            }
+            Self::Public(key) => {
+                let inner = context
+                    .digest_verify_init(digest, key)
+                    .map_err(|_| sig::KEY)?;
+                if let Some(pss) = pss {
+                    pss.configure(inner, key)?;
+                }
+            }
+        }
+        Ok(Some(context))
+    }
+}
+
+struct Active {
+    key: Key,
+    context: Option<MdCtx>,
+    message: Zeroizing<Vec<u8>>,
+    started: bool,
+}
+
+struct State {
+    algorithm: Algorithm,
+    active: Option<Active>,
+    pss: Option<Pss>,
+}
+
+impl State {
+    fn initialize(&mut self, key: Key) -> SignatureResult<()> {
+        let context = key.context(&self.algorithm, self.pss)?;
+        self.active = Some(Active {
+            key,
+            context,
+            message: Zeroizing::new(Vec::new()),
+            started: false,
+        });
+        Ok(())
+    }
+
+    fn set_pss(&mut self, params: Pss) -> SignatureResult<()> {
+        if self.algorithm.family != Family::RsaPss {
+            return Err(sig::ALGORITHM);
+        }
+        if let Some(active) = &mut self.active {
+            if active.started {
+                return Err(sig::STATE);
+            }
+            active.context = active
+                .key
+                .context(&self.algorithm, Some(params))
+                .map_err(|_| sig::PARAMETERS)?;
+        }
+        self.pss = Some(params);
+        Ok(())
+    }
+
+    fn direction(&self) -> i32 {
+        self.active
+            .as_ref()
+            .map_or(0, |active| active.key.direction())
+    }
+
+    fn update(&mut self, data: &[u8]) -> SignatureResult<()> {
+        let active = self.active.as_mut().ok_or(sig::STATE)?;
+        let context = active.context.as_mut().ok_or(sig::FAILED)?;
+        if self.algorithm.one_shot() {
+            active
+                .message
+                .try_reserve(data.len())
+                .map_err(|_| sig::FAILED)?;
+            active.message.extend_from_slice(data);
+        } else {
+            match active.key {
+                Key::Private(_) => context.digest_sign_update(data),
+                Key::Public(_) => context.digest_verify_update(data),
+            }
+            .map_err(|_| sig::FAILED)?;
+        }
+        active.started = true;
+        Ok(())
+    }
+
+    fn sign(&mut self, capacity: usize) -> SignatureResult<Vec<u8>> {
+        let active = self.active.as_mut().ok_or(sig::STATE)?;
+        let Key::Private(key) = &active.key else {
+            return Err(sig::STATE);
+        };
+        let mut output = Vec::new();
+        if self.algorithm.one_shot() {
+            let mut context = active
+                .key
+                .context(&self.algorithm, self.pss)?
+                .ok_or(sig::FAILED)?;
+            context
+                .digest_sign_to_vec(&active.message, &mut output)
+                .map_err(|_| sig::FAILED)?;
+        } else {
+            active
+                .context
+                .as_mut()
+                .ok_or(sig::FAILED)?
+                .digest_sign_final_to_vec(&mut output)
+                .map_err(|_| sig::FAILED)?;
+        }
+        let output = self.algorithm.sign_encoding(key, output)?;
+        if output.len() > capacity {
+            return Err(sig::FAILED);
+        }
+        self.reset()?;
+        Ok(output)
+    }
+
+    fn verify(&mut self, data: &[u8]) -> SignatureResult<bool> {
+        let active = self.active.as_mut().ok_or(sig::STATE)?;
+        let Key::Public(key) = &active.key else {
+            return Err(sig::STATE);
+        };
+        if self.algorithm.family == Family::Ec
+            && self.algorithm.p1363
+            && data.len() != self.algorithm.parts_width(key)? * 2
+        {
+            self.reset()?;
+            return Ok(false);
+        }
+        let data = self.algorithm.verification_encoding(key, data)?;
+        let context = active.context.as_mut().ok_or(sig::FAILED)?;
+        // OpenSSL can queue errors for an invalid RSA signature. Its result
+        // code distinguishes an invalid signature from a failed operation.
+        let result = unsafe {
+            if self.algorithm.one_shot() {
+                ffi::EVP_DigestVerify(
+                    context.as_ptr(),
+                    data.as_ptr(),
+                    data.len(),
+                    active.message.as_ptr(),
+                    active.message.len(),
+                )
+            } else {
+                ffi::EVP_DigestVerifyFinal(context.as_ptr(), data.as_ptr().cast_mut(), data.len())
+            }
+        };
+        if result != 1 {
+            ErrorStack::get();
+        }
+        if result < 0 {
+            return Err(sig::FAILED);
+        }
+        self.reset()?;
+        Ok(result == 1)
+    }
+
+    fn reset(&mut self) -> SignatureResult<()> {
+        let active = self.active.as_mut().ok_or(sig::STATE)?;
+        active.context = active.key.context(&self.algorithm, self.pss)?;
+        active.message.zeroize();
+        active.started = false;
+        Ok(())
+    }
+}
+
+pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
+    use sig::OK;
+
+    linker.func_wrap(
+        abi::MODULE,
+        Import::SignatureOpen.name(),
+        |mut caller: Caller<'_, T>,
+         name: GuestArray,
+         provider: Option<GuestArray>,
+         release: i32| {
+            let provider = provider
+                .map(|value| string(&mut caller, &value))
+                .transpose()?;
+            if provider
+                .as_deref()
+                .is_some_and(|value| !known_provider(value))
+            {
+                return Ok((sig::NO_PROVIDER, None));
+            }
+            let name = string(&mut caller, &name)?;
+            let algorithm = Algorithm::open(&name, release).filter(|algorithm| {
+                provider
+                    .as_deref()
+                    .is_none_or(|provider| algorithm.provider() == provider)
+            });
+            let Some(algorithm) = algorithm else {
+                return Ok((sig::ALGORITHM, None));
+            };
+            let handle = ExternRef::new(
+                &mut caller,
+                Arc::new(Mutex::new(State {
+                    algorithm,
+                    active: None,
+                    pss: None,
+                })),
+            )?;
+            Ok((OK, Some(handle)))
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::SignatureInit.name(),
+        |mut caller: Caller<'_, T>,
+         handle: Handle,
+         direction: i32,
+         key: Option<Handle>,
+         encoded: Option<GuestArray>| {
+            let state = state::<State, _>(&caller, &handle)?;
+            let key = if let Some(key) = key {
+                Some(if direction == sig::SIGN {
+                    Key::Private(object::<PKey<Private>, _>(&caller, &key)?.clone())
+                } else {
+                    Key::Public(object::<PKey<Public>, _>(&caller, &key)?.clone())
+                })
+            } else if let Some(encoded) = encoded {
+                let len = encoded.len(&caller)? as i32;
+                let encoded = read_bytes(&mut caller, &encoded, 0, len)?;
+                if direction == sig::SIGN {
+                    PKey::private_key_from_pkcs8(&encoded)
+                        .ok()
+                        .map(Key::Private)
+                } else {
+                    PKey::public_key_from_der(&encoded).ok().map(Key::Public)
+                }
+            } else {
+                None
+            };
+            let Some(key) = key else { return Ok(sig::KEY) };
+            let result = state.lock().expect("signature state").initialize(key);
+            Ok(result.err().unwrap_or(OK))
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::SignatureParams.name(),
+        |mut caller: Caller<'_, T>,
+         handle: Handle,
+         digest: GuestArray,
+         mask: GuestArray,
+         mgf_digest: GuestArray,
+         salt: i32,
+         trailer: i32| {
+            let digest = string(&mut caller, &digest)?;
+            let mask = string(&mut caller, &mask)?;
+            let mgf_digest = string(&mut caller, &mgf_digest)?;
+            let Some(parameters) = Pss::new(&digest, &mask, &mgf_digest, salt, trailer) else {
+                return Ok(sig::PARAMETERS);
+            };
+            let state = state::<State, _>(&caller, &handle)?;
+            let result = state.lock().expect("signature state").set_pss(parameters);
+            Ok(result.err().unwrap_or(OK))
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::SignatureState.name(),
+        |caller: Caller<'_, T>, handle: Handle| {
+            let state = state::<State, _>(&caller, &handle)?;
+            let direction = state.lock().expect("signature state").direction();
+            Ok(direction)
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::SignatureUpdate.name(),
+        |mut caller: Caller<'_, T>,
+         handle: Handle,
+         input: Option<GuestArray>,
+         start: i32,
+         count: i32| {
+            let state = state::<State, _>(&caller, &handle)?;
+            let mut state = state.lock().expect("signature state");
+            let Some(input) = input else {
+                return Ok(state.update(&[start as u8]).err().unwrap_or(OK));
+            };
+            let input = GuestBytes::new(&caller, &input, start, count)?;
+            if input.len() == 0 {
+                return Ok(state.update(&[]).err().unwrap_or(OK));
+            }
+            let mut chunk = Zeroizing::new([0; 8192]);
+            let mut offset = 0;
+            while offset < input.len() {
+                let len = (input.len() - offset).min(chunk.len());
+                input.copy_to(&mut caller, offset, &mut chunk[..len])?;
+                if let Err(error) = state.update(&chunk[..len]) {
+                    return Ok(error);
+                }
+                offset += len;
+            }
+            Ok(OK)
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::SignatureFinish.name(),
+        |mut caller: Caller<'_, T>,
+         handle: Handle,
+         direction: i32,
+         array: Option<GuestArray>,
+         start: i32,
+         size: i32,
+         template: GuestArray| {
+            let state = state::<State, _>(&caller, &handle)?;
+            let mut state = state.lock().expect("signature state");
+            if direction == sig::VERIFY {
+                let Some(array) = array else {
+                    return Ok((sig::FAILED, 0, None));
+                };
+                let data = read_bytes(&mut caller, &array, start, size)?;
+                return Ok(match state.verify(&data) {
+                    Ok(valid) => (OK, i32::from(valid), None),
+                    Err(status) => (status, 0, None),
+                });
+            }
+            let capacity = array.as_ref().map_or(usize::MAX, |_| size as usize);
+            let output = match state.sign(capacity) {
+                Ok(output) => output,
+                Err(status) => return Ok((status, 0, None)),
+            };
+            let len = output.len() as i32;
+            if let Some(array) = array {
+                GuestBytes::new(&caller, &array, start, len)?.copy_from(&mut caller, 0, &output)?;
+                Ok((OK, len, None))
+            } else {
+                Ok((OK, len, Some(bytes_array(&mut caller, &template, &output)?)))
+            }
+        },
+    )?;
+    keys::link(linker)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use openssl::rsa::Rsa;
+
+    fn operation(algorithm: &str, key: Key) -> State {
+        let mut state = State {
+            algorithm: Algorithm::open(algorithm, 25).unwrap(),
+            active: None,
+            pss: None,
+        };
+        state.initialize(key).unwrap();
+        state
+    }
+
+    #[test]
+    fn rejects_a_signature_for_a_different_message_and_resets_the_operation() {
+        let private = PKey::from_rsa(Rsa::generate(1024).unwrap()).unwrap();
+        let public = PKey::public_key_from_der(&private.public_key_to_der().unwrap()).unwrap();
+        let mut sign = operation("SHA256withRSA", Key::Private(private));
+        sign.update(b"original").unwrap();
+        assert_eq!(sign.sign(1), Err(sig::FAILED));
+        let bytes = sign.sign(128).unwrap();
+        let mut verify = operation("SHA256withRSA", Key::Public(public));
+        verify.update(b"other").unwrap();
+        assert!(!verify.verify(&bytes).unwrap());
+        verify.update(b"original").unwrap();
+        assert!(verify.verify(&bytes).unwrap());
+    }
+
+    #[test]
+    fn pss_applies_independent_message_and_mask_digests() {
+        let private = PKey::from_rsa(Rsa::generate(1024).unwrap()).unwrap();
+        let public = PKey::public_key_from_der(&private.public_key_to_der().unwrap()).unwrap();
+        let params = Pss::new("SHA-256", "MGF1", "SHA-384", 32, 1).unwrap();
+        let mut sign = operation("RSASSA-PSS", Key::Private(private));
+        assert_eq!(sign.update(b"test"), Err(sig::FAILED));
+        sign.set_pss(params).unwrap();
+        sign.update(b"test").unwrap();
+        assert_eq!(sign.set_pss(params), Err(sig::STATE));
+        let bytes = sign.sign(128).unwrap();
+        let mut verify = operation("RSASSA-PSS", Key::Public(public));
+        verify.set_pss(params).unwrap();
+        verify.update(b"test").unwrap();
+        assert!(verify.verify(&bytes).unwrap());
+    }
+}
+
+pub(in crate::runtime_cli::archive) fn sign_xml(
+    name: &str,
+    encoded: &[u8],
+    data: &[u8],
+) -> Option<Vec<u8>> {
+    let algorithm = Algorithm::open(name, 25)?;
+    let key = PKey::private_key_from_pkcs8(encoded).ok()?;
+    let mut state = State {
+        algorithm,
+        active: None,
+        pss: None,
+    };
+    state.initialize(Key::Private(key)).ok()?;
+    state.update(data).ok()?;
+    state.sign(usize::MAX).ok()
+}
+
+pub(in crate::runtime_cli::archive) fn verify_xml(
+    name: &str,
+    encoded: &[u8],
+    data: &[u8],
+    signature: &[u8],
+) -> Option<bool> {
+    let algorithm = Algorithm::open(name, 25)?;
+    let key = PKey::public_key_from_der(encoded).ok()?;
+    let mut state = State {
+        algorithm,
+        active: None,
+        pss: None,
+    };
+    state.initialize(Key::Public(key)).ok()?;
+    state.update(data).ok()?;
+    state.verify(signature).ok()
+}

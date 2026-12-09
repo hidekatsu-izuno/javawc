@@ -1,0 +1,778 @@
+module	java.base	false	true	25.0.2	0
+exports	java.base	com.sun.crypto.provider	jdk.crypto.cryptoki
+exports	java.base	com.sun.security.ntlm	java.security.sasl
+exports	java.base	java.io
+exports	java.base	java.lang
+exports	java.base	java.lang.annotation
+exports	java.base	java.lang.classfile
+exports	java.base	java.lang.classfile.attribute
+exports	java.base	java.lang.classfile.constantpool
+exports	java.base	java.lang.classfile.instruction
+exports	java.base	java.lang.constant
+exports	java.base	java.lang.foreign
+exports	java.base	java.lang.invoke
+exports	java.base	java.lang.module
+exports	java.base	java.lang.ref
+exports	java.base	java.lang.reflect
+exports	java.base	java.lang.runtime
+exports	java.base	java.math
+exports	java.base	java.net
+exports	java.base	java.net.spi
+exports	java.base	java.nio
+exports	java.base	java.nio.channels
+exports	java.base	java.nio.channels.spi
+exports	java.base	java.nio.charset
+exports	java.base	java.nio.charset.spi
+exports	java.base	java.nio.file
+exports	java.base	java.nio.file.attribute
+exports	java.base	java.nio.file.spi
+exports	java.base	java.security
+exports	java.base	java.security.cert
+exports	java.base	java.security.interfaces
+exports	java.base	java.security.spec
+exports	java.base	java.text
+exports	java.base	java.text.spi
+exports	java.base	java.time
+exports	java.base	java.time.chrono
+exports	java.base	java.time.format
+exports	java.base	java.time.temporal
+exports	java.base	java.time.zone
+exports	java.base	java.util
+exports	java.base	java.util.concurrent
+exports	java.base	java.util.concurrent.atomic
+exports	java.base	java.util.concurrent.locks
+exports	java.base	java.util.function
+exports	java.base	java.util.jar
+exports	java.base	java.util.random
+exports	java.base	java.util.regex
+exports	java.base	java.util.spi
+exports	java.base	java.util.stream
+exports	java.base	java.util.zip
+exports	java.base	javax.crypto
+exports	java.base	javax.crypto.interfaces
+exports	java.base	javax.crypto.spec
+exports	java.base	javax.net
+exports	java.base	javax.net.ssl
+exports	java.base	javax.security.auth
+exports	java.base	javax.security.auth.callback
+exports	java.base	javax.security.auth.login
+exports	java.base	javax.security.auth.spi
+exports	java.base	javax.security.auth.x500
+exports	java.base	javax.security.cert
+exports	java.base	jdk.internal	jdk.incubator.vector
+exports	java.base	jdk.internal.access	java.desktop,java.logging,java.management,java.rmi,jdk.charsets,jdk.crypto.cryptoki,jdk.jartool,jdk.jfr,jdk.jlink,jdk.management,jdk.net,jdk.sctp
+exports	java.base	jdk.internal.classfile.components	jdk.jfr
+exports	java.base	jdk.internal.event	jdk.jfr
+exports	java.base	jdk.internal.foreign	jdk.incubator.vector
+exports	java.base	jdk.internal.io	jdk.internal.le,jdk.jshell
+exports	java.base	jdk.internal.javac	java.compiler,java.desktop,jdk.compiler,jdk.incubator.vector,jdk.jartool,jdk.jdeps,jdk.jfr,jdk.jlink,jdk.jshell
+exports	java.base	jdk.internal.jimage	jdk.jlink
+exports	java.base	jdk.internal.jimage.decompressor	jdk.jlink
+exports	java.base	jdk.internal.jmod	jdk.compiler,jdk.jlink
+exports	java.base	jdk.internal.loader	java.instrument,java.logging,java.naming
+exports	java.base	jdk.internal.logger	java.logging
+exports	java.base	jdk.internal.misc	java.desktop,java.logging,java.management,java.naming,java.net.http,java.rmi,java.security.jgss,jdk.attach,jdk.charsets,jdk.compiler,jdk.crypto.cryptoki,jdk.graal.compiler,jdk.incubator.vector,jdk.internal.vm.ci,jdk.jfr,jdk.jshell,jdk.nio.mapmode,jdk.unsupported
+exports	java.base	jdk.internal.module	java.instrument,java.management.rmi,jdk.compiler,jdk.jartool,jdk.jfr,jdk.jlink,jdk.jpackage
+exports	java.base	jdk.internal.org.xml.sax	jdk.jfr
+exports	java.base	jdk.internal.org.xml.sax.helpers	jdk.jfr
+exports	java.base	jdk.internal.perf	java.management,jdk.internal.jvmstat,jdk.management.agent
+exports	java.base	jdk.internal.platform	jdk.jfr,jdk.management
+exports	java.base	jdk.internal.ref	java.desktop,java.net.http,jdk.naming.dns
+exports	java.base	jdk.internal.reflect	java.logging,java.sql,java.sql.rowset,jdk.dynalink,jdk.internal.vm.ci,jdk.unsupported
+exports	java.base	jdk.internal.util	java.desktop,java.naming,java.net.http,java.prefs,java.rmi,java.security.jgss,java.smartcardio,jdk.charsets,jdk.httpserver,jdk.incubator.vector,jdk.internal.vm.ci,jdk.jlink,jdk.jpackage,jdk.net
+exports	java.base	jdk.internal.util.xml	jdk.jfr
+exports	java.base	jdk.internal.util.xml.impl	jdk.jfr
+exports	java.base	jdk.internal.vm	java.management,jdk.internal.jvmstat,jdk.internal.vm.ci,jdk.jfr,jdk.management,jdk.management.agent
+exports	java.base	jdk.internal.vm.annotation	java.instrument,jdk.incubator.vector,jdk.internal.vm.ci,jdk.jfr,jdk.unsupported
+exports	java.base	jdk.internal.vm.vector	jdk.incubator.vector
+exports	java.base	sun.invoke.util	jdk.compiler
+exports	java.base	sun.net	java.net.http,jdk.naming.dns
+exports	java.base	sun.net.dns	java.security.jgss,jdk.naming.dns
+exports	java.base	sun.net.ext	jdk.net
+exports	java.base	sun.net.util	java.net.http,jdk.jconsole,jdk.sctp
+exports	java.base	sun.net.www	java.net.http,jdk.jartool
+exports	java.base	sun.net.www.protocol.http	java.security.jgss
+exports	java.base	sun.nio.ch	java.management,jdk.crypto.cryptoki,jdk.net,jdk.sctp
+exports	java.base	sun.nio.cs	java.desktop,jdk.charsets
+exports	java.base	sun.nio.fs	jdk.net
+exports	java.base	sun.reflect.annotation	jdk.compiler
+exports	java.base	sun.reflect.generics.reflectiveObjects	java.desktop
+exports	java.base	sun.reflect.misc	java.desktop,java.management
+exports	java.base	sun.security.internal.interfaces	jdk.crypto.cryptoki
+exports	java.base	sun.security.internal.spec	jdk.crypto.cryptoki
+exports	java.base	sun.security.jca	java.smartcardio,jdk.crypto.cryptoki,jdk.naming.dns
+exports	java.base	sun.security.pkcs	jdk.jartool
+exports	java.base	sun.security.provider	java.security.jgss,jdk.crypto.cryptoki,jdk.security.auth
+exports	java.base	sun.security.provider.certpath	java.naming,jdk.jartool
+exports	java.base	sun.security.rsa	jdk.crypto.cryptoki
+exports	java.base	sun.security.timestamp	jdk.jartool
+exports	java.base	sun.security.tools	jdk.jartool
+exports	java.base	sun.security.util	java.naming,java.security.jgss,java.security.sasl,java.smartcardio,java.xml.crypto,jdk.crypto.cryptoki,jdk.jartool,jdk.security.auth,jdk.security.jgss
+exports	java.base	sun.security.validator	jdk.jartool
+exports	java.base	sun.security.x509	jdk.crypto.cryptoki,jdk.jartool
+exports	java.base	sun.util.cldr	jdk.jlink
+exports	java.base	sun.util.locale.provider	java.desktop,jdk.jlink,jdk.localedata
+exports	java.base	sun.util.logging	java.desktop,java.logging,java.prefs
+exports	java.base	sun.util.resources	jdk.localedata
+uses	java.base	java/lang/System$LoggerFinder
+uses	java.base	java/net/ContentHandlerFactory
+uses	java.base	java/net/spi/InetAddressResolverProvider
+uses	java.base	java/net/spi/URLStreamHandlerProvider
+uses	java.base	java/nio/channels/spi/AsynchronousChannelProvider
+uses	java.base	java/nio/channels/spi/SelectorProvider
+uses	java.base	java/nio/charset/spi/CharsetProvider
+uses	java.base	java/nio/file/spi/FileSystemProvider
+uses	java.base	java/nio/file/spi/FileTypeDetector
+uses	java.base	java/security/Provider
+uses	java.base	java/text/spi/BreakIteratorProvider
+uses	java.base	java/text/spi/CollatorProvider
+uses	java.base	java/text/spi/DateFormatProvider
+uses	java.base	java/text/spi/DateFormatSymbolsProvider
+uses	java.base	java/text/spi/DecimalFormatSymbolsProvider
+uses	java.base	java/text/spi/NumberFormatProvider
+uses	java.base	java/time/chrono/AbstractChronology
+uses	java.base	java/time/chrono/Chronology
+uses	java.base	java/time/zone/ZoneRulesProvider
+uses	java.base	java/util/spi/CalendarDataProvider
+uses	java.base	java/util/spi/CalendarNameProvider
+uses	java.base	java/util/spi/CurrencyNameProvider
+uses	java.base	java/util/spi/LocaleNameProvider
+uses	java.base	java/util/spi/ResourceBundleControlProvider
+uses	java.base	java/util/spi/ResourceBundleProvider
+uses	java.base	java/util/spi/TimeZoneNameProvider
+uses	java.base	java/util/spi/ToolProvider
+uses	java.base	javax/security/auth/spi/LoginModule
+uses	java.base	jdk/internal/io/JdkConsoleProvider
+uses	java.base	jdk/internal/logger/DefaultLoggerFinder
+uses	java.base	sun/text/spi/JavaTimeDateTimePatternProvider
+uses	java.base	sun/util/locale/provider/LocaleDataMetaInfo
+uses	java.base	sun/util/resources/LocaleData$CommonResourceBundleProvider
+uses	java.base	sun/util/resources/LocaleData$SupplementaryResourceBundleProvider
+uses	java.base	sun/util/spi/CalendarProvider
+provides	java.base	java/nio/file/spi/FileSystemProvider	jdk/internal/jrtfs/JrtFileSystemProvider
+module	java.compiler	false	true	25.0.2	0
+requires	java.compiler	java.base	false	false		32768
+exports	java.compiler	javax.annotation.processing
+exports	java.compiler	javax.lang.model
+exports	java.compiler	javax.lang.model.element
+exports	java.compiler	javax.lang.model.type
+exports	java.compiler	javax.lang.model.util
+exports	java.compiler	javax.tools
+uses	java.compiler	javax/tools/DocumentationTool
+uses	java.compiler	javax/tools/JavaCompiler
+module	java.datatransfer	false	true	25.0.2	0
+requires	java.datatransfer	java.base	false	false		32768
+exports	java.datatransfer	java.awt.datatransfer
+exports	java.datatransfer	sun.datatransfer	java.desktop
+uses	java.datatransfer	sun/datatransfer/DesktopDatatransferService
+module	java.desktop	false	true	25.0.2	0
+requires	java.desktop	java.base	false	false		32768
+requires	java.desktop	java.datatransfer	true	false		0
+requires	java.desktop	java.prefs	false	false		0
+requires	java.desktop	java.xml	true	false		0
+exports	java.desktop	java.applet
+exports	java.desktop	java.awt
+exports	java.desktop	java.awt.color
+exports	java.desktop	java.awt.desktop
+exports	java.desktop	java.awt.dnd
+exports	java.desktop	java.awt.dnd.peer	jdk.unsupported.desktop
+exports	java.desktop	java.awt.event
+exports	java.desktop	java.awt.font
+exports	java.desktop	java.awt.geom
+exports	java.desktop	java.awt.im
+exports	java.desktop	java.awt.im.spi
+exports	java.desktop	java.awt.image
+exports	java.desktop	java.awt.image.renderable
+exports	java.desktop	java.awt.print
+exports	java.desktop	java.beans
+exports	java.desktop	java.beans.beancontext
+exports	java.desktop	javax.accessibility
+exports	java.desktop	javax.imageio
+exports	java.desktop	javax.imageio.event
+exports	java.desktop	javax.imageio.metadata
+exports	java.desktop	javax.imageio.plugins.bmp
+exports	java.desktop	javax.imageio.plugins.jpeg
+exports	java.desktop	javax.imageio.plugins.tiff
+exports	java.desktop	javax.imageio.spi
+exports	java.desktop	javax.imageio.stream
+exports	java.desktop	javax.print
+exports	java.desktop	javax.print.attribute
+exports	java.desktop	javax.print.attribute.standard
+exports	java.desktop	javax.print.event
+exports	java.desktop	javax.sound
+exports	java.desktop	javax.sound.midi
+exports	java.desktop	javax.sound.midi.spi
+exports	java.desktop	javax.sound.sampled
+exports	java.desktop	javax.sound.sampled.spi
+exports	java.desktop	javax.swing
+exports	java.desktop	javax.swing.border
+exports	java.desktop	javax.swing.colorchooser
+exports	java.desktop	javax.swing.event
+exports	java.desktop	javax.swing.filechooser
+exports	java.desktop	javax.swing.plaf
+exports	java.desktop	javax.swing.plaf.basic
+exports	java.desktop	javax.swing.plaf.metal
+exports	java.desktop	javax.swing.plaf.multi
+exports	java.desktop	javax.swing.plaf.nimbus
+exports	java.desktop	javax.swing.plaf.synth
+exports	java.desktop	javax.swing.table
+exports	java.desktop	javax.swing.text
+exports	java.desktop	javax.swing.text.html
+exports	java.desktop	javax.swing.text.html.parser
+exports	java.desktop	javax.swing.text.rtf
+exports	java.desktop	javax.swing.tree
+exports	java.desktop	javax.swing.undo
+exports	java.desktop	sun.awt	jdk.accessibility,jdk.unsupported.desktop
+exports	java.desktop	sun.awt.dnd	jdk.unsupported.desktop
+exports	java.desktop	sun.swing	jdk.unsupported.desktop
+opens	java.desktop	javax.swing.plaf.basic	jdk.jconsole
+uses	java.desktop	java/awt/im/spi/InputMethodDescriptor
+uses	java.desktop	javax/accessibility/AccessibilityProvider
+uses	java.desktop	javax/imageio/spi/ImageInputStreamSpi
+uses	java.desktop	javax/imageio/spi/ImageOutputStreamSpi
+uses	java.desktop	javax/imageio/spi/ImageReaderSpi
+uses	java.desktop	javax/imageio/spi/ImageTranscoderSpi
+uses	java.desktop	javax/imageio/spi/ImageWriterSpi
+uses	java.desktop	javax/print/PrintServiceLookup
+uses	java.desktop	javax/print/StreamPrintServiceFactory
+uses	java.desktop	javax/sound/midi/spi/MidiDeviceProvider
+uses	java.desktop	javax/sound/midi/spi/MidiFileReader
+uses	java.desktop	javax/sound/midi/spi/MidiFileWriter
+uses	java.desktop	javax/sound/midi/spi/SoundbankReader
+uses	java.desktop	javax/sound/sampled/spi/AudioFileReader
+uses	java.desktop	javax/sound/sampled/spi/AudioFileWriter
+uses	java.desktop	javax/sound/sampled/spi/FormatConversionProvider
+uses	java.desktop	javax/sound/sampled/spi/MixerProvider
+uses	java.desktop	sun/swing/InteropProvider
+provides	java.desktop	java/net/ContentHandlerFactory	sun/awt/www/content/MultimediaContentHandlers
+provides	java.desktop	javax/print/PrintServiceLookup	sun/print/PrintServiceLookupProvider
+provides	java.desktop	javax/print/StreamPrintServiceFactory	sun/print/PSStreamPrinterFactory
+provides	java.desktop	javax/sound/midi/spi/MidiDeviceProvider	com/sun/media/sound/MidiInDeviceProvider,com/sun/media/sound/MidiOutDeviceProvider,com/sun/media/sound/RealTimeSequencerProvider,com/sun/media/sound/SoftProvider
+provides	java.desktop	javax/sound/midi/spi/MidiFileReader	com/sun/media/sound/StandardMidiFileReader
+provides	java.desktop	javax/sound/midi/spi/MidiFileWriter	com/sun/media/sound/StandardMidiFileWriter
+provides	java.desktop	javax/sound/midi/spi/SoundbankReader	com/sun/media/sound/AudioFileSoundbankReader,com/sun/media/sound/DLSSoundbankReader,com/sun/media/sound/JARSoundbankReader,com/sun/media/sound/SF2SoundbankReader
+provides	java.desktop	javax/sound/sampled/spi/AudioFileReader	com/sun/media/sound/AiffFileReader,com/sun/media/sound/AuFileReader,com/sun/media/sound/SoftMidiAudioFileReader,com/sun/media/sound/WaveFileReader,com/sun/media/sound/WaveFloatFileReader,com/sun/media/sound/WaveExtensibleFileReader
+provides	java.desktop	javax/sound/sampled/spi/AudioFileWriter	com/sun/media/sound/AiffFileWriter,com/sun/media/sound/AuFileWriter,com/sun/media/sound/WaveFileWriter,com/sun/media/sound/WaveFloatFileWriter
+provides	java.desktop	javax/sound/sampled/spi/FormatConversionProvider	com/sun/media/sound/AlawCodec,com/sun/media/sound/AudioFloatFormatConverter,com/sun/media/sound/PCMtoPCMCodec,com/sun/media/sound/UlawCodec
+provides	java.desktop	javax/sound/sampled/spi/MixerProvider	com/sun/media/sound/DirectAudioDeviceProvider,com/sun/media/sound/PortMixerProvider
+provides	java.desktop	sun/datatransfer/DesktopDatatransferService	sun/awt/datatransfer/DesktopDatatransferServiceImpl
+module	java.instrument	false	true	25.0.2	0
+requires	java.instrument	java.base	false	false		32768
+exports	java.instrument	java.lang.instrument
+exports	java.instrument	sun.instrument	java.base
+module	java.logging	false	true	25.0.2	0
+requires	java.logging	java.base	false	false		32768
+exports	java.logging	java.util.logging
+provides	java.logging	jdk/internal/logger/DefaultLoggerFinder	sun/util/logging/internal/LoggingProviderImpl
+module	java.management	false	true	25.0.2	0
+requires	java.management	java.base	false	false		32768
+exports	java.management	com.sun.jmx.remote.internal	java.management.rmi,jdk.management.agent
+exports	java.management	com.sun.jmx.remote.security	java.management.rmi,jdk.management.agent
+exports	java.management	com.sun.jmx.remote.util	java.management.rmi
+exports	java.management	java.lang.management
+exports	java.management	javax.management
+exports	java.management	javax.management.loading
+exports	java.management	javax.management.modelmbean
+exports	java.management	javax.management.monitor
+exports	java.management	javax.management.openmbean
+exports	java.management	javax.management.relation
+exports	java.management	javax.management.remote
+exports	java.management	javax.management.timer
+exports	java.management	sun.management	jdk.jconsole,jdk.management,jdk.management.agent
+exports	java.management	sun.management.counter	jdk.management.agent
+exports	java.management	sun.management.counter.perf	jdk.management.agent
+exports	java.management	sun.management.spi	jdk.management,jdk.management.jfr
+uses	java.management	javax/management/remote/JMXConnectorProvider
+uses	java.management	javax/management/remote/JMXConnectorServerProvider
+uses	java.management	sun/management/spi/PlatformMBeanProvider
+provides	java.management	javax/security/auth/spi/LoginModule	com/sun/jmx/remote/security/FileLoginModule
+module	java.management.rmi	false	true	25.0.2	0
+requires	java.management.rmi	java.base	false	false		32768
+requires	java.management.rmi	java.management	true	false		0
+requires	java.management.rmi	java.naming	false	false		0
+requires	java.management.rmi	java.rmi	true	false		0
+exports	java.management.rmi	com.sun.jmx.remote.internal.rmi	jdk.management.agent
+exports	java.management.rmi	com.sun.jmx.remote.protocol.rmi	java.management
+exports	java.management.rmi	javax.management.remote.rmi
+provides	java.management.rmi	javax/management/remote/JMXConnectorProvider	com/sun/jmx/remote/protocol/rmi/ClientProvider
+provides	java.management.rmi	javax/management/remote/JMXConnectorServerProvider	com/sun/jmx/remote/protocol/rmi/ServerProvider
+module	java.naming	false	true	25.0.2	0
+requires	java.naming	java.base	false	false		32768
+requires	java.naming	java.security.sasl	false	false		0
+exports	java.naming	com.sun.jndi.toolkit.ctx	jdk.naming.dns
+exports	java.naming	com.sun.jndi.toolkit.url	jdk.naming.dns,jdk.naming.rmi
+exports	java.naming	com.sun.naming.internal	jdk.naming.rmi
+exports	java.naming	javax.naming
+exports	java.naming	javax.naming.directory
+exports	java.naming	javax.naming.event
+exports	java.naming	javax.naming.ldap
+exports	java.naming	javax.naming.ldap.spi
+exports	java.naming	javax.naming.spi
+uses	java.naming	javax/naming/ldap/StartTlsResponse
+uses	java.naming	javax/naming/ldap/spi/LdapDnsProvider
+uses	java.naming	javax/naming/spi/InitialContextFactory
+provides	java.naming	java/security/Provider	sun/security/provider/certpath/ldap/JdkLDAP
+module	java.net.http	false	true	25.0.2	0
+requires	java.net.http	java.base	false	false		32768
+exports	java.net.http	java.net.http
+module	java.prefs	false	true	25.0.2	0
+requires	java.prefs	java.base	false	false		32768
+requires	java.prefs	java.xml	false	false		0
+exports	java.prefs	java.util.prefs
+uses	java.prefs	java/util/prefs/PreferencesFactory
+module	java.rmi	false	true	25.0.2	0
+requires	java.rmi	java.base	false	false		32768
+requires	java.rmi	java.logging	false	false		0
+exports	java.rmi	java.rmi
+exports	java.rmi	java.rmi.dgc
+exports	java.rmi	java.rmi.registry
+exports	java.rmi	java.rmi.server
+exports	java.rmi	javax.rmi.ssl
+exports	java.rmi	sun.rmi.registry	jdk.management.agent
+exports	java.rmi	sun.rmi.server	java.management.rmi,jdk.jconsole,jdk.management.agent
+exports	java.rmi	sun.rmi.transport	java.management.rmi,jdk.jconsole,jdk.management.agent
+uses	java.rmi	java/rmi/server/RMIClassLoaderSpi
+module	java.scripting	false	true	25.0.2	0
+requires	java.scripting	java.base	false	false		32768
+exports	java.scripting	javax.script
+uses	java.scripting	javax/script/ScriptEngineFactory
+module	java.se	false	false	25.0.2	0
+requires	java.se	java.base	true	false		0
+requires	java.se	java.compiler	true	false		0
+requires	java.se	java.datatransfer	true	false		0
+requires	java.se	java.desktop	true	false		0
+requires	java.se	java.instrument	true	false		0
+requires	java.se	java.logging	true	false		0
+requires	java.se	java.management	true	false		0
+requires	java.se	java.management.rmi	true	false		0
+requires	java.se	java.naming	true	false		0
+requires	java.se	java.net.http	true	false		0
+requires	java.se	java.prefs	true	false		0
+requires	java.se	java.rmi	true	false		0
+requires	java.se	java.scripting	true	false		0
+requires	java.se	java.security.jgss	true	false		0
+requires	java.se	java.security.sasl	true	false		0
+requires	java.se	java.sql	true	false		0
+requires	java.se	java.sql.rowset	true	false		0
+requires	java.se	java.transaction.xa	true	false		0
+requires	java.se	java.xml	true	false		0
+requires	java.se	java.xml.crypto	true	false		0
+module	java.security.jgss	false	true	25.0.2	0
+requires	java.security.jgss	java.base	false	false		32768
+requires	java.security.jgss	java.naming	false	false		0
+exports	java.security.jgss	javax.security.auth.kerberos
+exports	java.security.jgss	org.ietf.jgss
+exports	java.security.jgss	sun.security.jgss	jdk.security.jgss
+exports	java.security.jgss	sun.security.jgss.krb5	jdk.security.auth
+exports	java.security.jgss	sun.security.jgss.krb5.internal	jdk.security.jgss
+exports	java.security.jgss	sun.security.krb5	jdk.security.auth
+exports	java.security.jgss	sun.security.krb5.internal	jdk.security.jgss
+exports	java.security.jgss	sun.security.krb5.internal.ktab	jdk.security.auth
+opens	java.security.jgss	sun.net.www.protocol.http.spnego	java.base
+provides	java.security.jgss	java/security/Provider	sun/security/jgss/SunProvider
+module	java.security.sasl	false	true	25.0.2	0
+requires	java.security.sasl	java.base	false	false		32768
+requires	java.security.sasl	java.logging	false	false		0
+exports	java.security.sasl	com.sun.security.sasl.util	jdk.security.jgss
+exports	java.security.sasl	javax.security.sasl
+provides	java.security.sasl	java/security/Provider	com/sun/security/sasl/Provider
+module	java.smartcardio	false	true	25.0.2	0
+requires	java.smartcardio	java.base	false	false		32768
+exports	java.smartcardio	javax.smartcardio
+provides	java.smartcardio	java/security/Provider	sun/security/smartcardio/SunPCSC
+module	java.sql	false	true	25.0.2	0
+requires	java.sql	java.base	false	false		32768
+requires	java.sql	java.logging	true	false		0
+requires	java.sql	java.transaction.xa	true	false		0
+requires	java.sql	java.xml	true	false		0
+exports	java.sql	java.sql
+exports	java.sql	javax.sql
+uses	java.sql	java/sql/Driver
+module	java.sql.rowset	false	true	25.0.2	0
+requires	java.sql.rowset	java.base	false	false		32768
+requires	java.sql.rowset	java.logging	true	false		0
+requires	java.sql.rowset	java.naming	true	false		0
+requires	java.sql.rowset	java.sql	true	false		0
+exports	java.sql.rowset	javax.sql.rowset
+exports	java.sql.rowset	javax.sql.rowset.serial
+exports	java.sql.rowset	javax.sql.rowset.spi
+uses	java.sql.rowset	javax/sql/rowset/RowSetFactory
+module	java.transaction.xa	false	true	25.0.2	0
+requires	java.transaction.xa	java.base	false	false		32768
+exports	java.transaction.xa	javax.transaction.xa
+module	java.xml	false	true	25.0.2	0
+requires	java.xml	java.base	false	false		32768
+exports	java.xml	com.sun.org.apache.xml.internal.dtm	java.xml.crypto
+exports	java.xml	com.sun.org.apache.xml.internal.utils	java.xml.crypto
+exports	java.xml	com.sun.org.apache.xpath.internal	java.xml.crypto
+exports	java.xml	com.sun.org.apache.xpath.internal.compiler	java.xml.crypto
+exports	java.xml	com.sun.org.apache.xpath.internal.functions	java.xml.crypto
+exports	java.xml	com.sun.org.apache.xpath.internal.objects	java.xml.crypto
+exports	java.xml	com.sun.org.apache.xpath.internal.res	java.xml.crypto
+exports	java.xml	javax.xml
+exports	java.xml	javax.xml.catalog
+exports	java.xml	javax.xml.datatype
+exports	java.xml	javax.xml.namespace
+exports	java.xml	javax.xml.parsers
+exports	java.xml	javax.xml.stream
+exports	java.xml	javax.xml.stream.events
+exports	java.xml	javax.xml.stream.util
+exports	java.xml	javax.xml.transform
+exports	java.xml	javax.xml.transform.dom
+exports	java.xml	javax.xml.transform.sax
+exports	java.xml	javax.xml.transform.stax
+exports	java.xml	javax.xml.transform.stream
+exports	java.xml	javax.xml.validation
+exports	java.xml	javax.xml.xpath
+exports	java.xml	org.w3c.dom
+exports	java.xml	org.w3c.dom.bootstrap
+exports	java.xml	org.w3c.dom.events
+exports	java.xml	org.w3c.dom.ls
+exports	java.xml	org.w3c.dom.ranges
+exports	java.xml	org.w3c.dom.traversal
+exports	java.xml	org.w3c.dom.views
+exports	java.xml	org.xml.sax
+exports	java.xml	org.xml.sax.ext
+exports	java.xml	org.xml.sax.helpers
+uses	java.xml	javax/xml/datatype/DatatypeFactory
+uses	java.xml	javax/xml/parsers/DocumentBuilderFactory
+uses	java.xml	javax/xml/parsers/SAXParserFactory
+uses	java.xml	javax/xml/stream/XMLEventFactory
+uses	java.xml	javax/xml/stream/XMLInputFactory
+uses	java.xml	javax/xml/stream/XMLOutputFactory
+uses	java.xml	javax/xml/transform/TransformerFactory
+uses	java.xml	javax/xml/validation/SchemaFactory
+uses	java.xml	javax/xml/xpath/XPathFactory
+uses	java.xml	org/xml/sax/XMLReader
+module	java.xml.crypto	false	true	25.0.2	0
+requires	java.xml.crypto	java.base	false	false		32768
+requires	java.xml.crypto	java.logging	false	false		0
+requires	java.xml.crypto	java.xml	true	false		0
+exports	java.xml.crypto	javax.xml.crypto
+exports	java.xml.crypto	javax.xml.crypto.dom
+exports	java.xml.crypto	javax.xml.crypto.dsig
+exports	java.xml.crypto	javax.xml.crypto.dsig.dom
+exports	java.xml.crypto	javax.xml.crypto.dsig.keyinfo
+exports	java.xml.crypto	javax.xml.crypto.dsig.spec
+provides	java.xml.crypto	java/security/Provider	org/jcp/xml/dsig/internal/dom/XMLDSigRI
+module	jdk.accessibility	false	true	25.0.2	0
+requires	jdk.accessibility	java.base	false	false		32768
+requires	jdk.accessibility	java.desktop	true	false		0
+exports	jdk.accessibility	com.sun.java.accessibility.util
+module	jdk.attach	false	true	25.0.2	0
+requires	jdk.attach	java.base	false	false		32768
+requires	jdk.attach	jdk.internal.jvmstat	false	false		0
+exports	jdk.attach	com.sun.tools.attach
+exports	jdk.attach	com.sun.tools.attach.spi
+exports	jdk.attach	sun.tools.attach	jdk.jcmd
+uses	jdk.attach	com/sun/tools/attach/spi/AttachProvider
+provides	jdk.attach	com/sun/tools/attach/spi/AttachProvider	sun/tools/attach/AttachProviderImpl
+module	jdk.charsets	false	true	25.0.2	0
+requires	jdk.charsets	java.base	false	false		32768
+provides	jdk.charsets	java/nio/charset/spi/CharsetProvider	sun/nio/cs/ext/ExtendedCharsets
+module	jdk.compiler	false	true	25.0.2	0
+requires	jdk.compiler	java.base	false	false		32768
+requires	jdk.compiler	java.compiler	true	false		0
+requires	jdk.compiler	jdk.internal.opt	false	false		0
+requires	jdk.compiler	jdk.zipfs	false	false		0
+exports	jdk.compiler	com.sun.source.doctree
+exports	jdk.compiler	com.sun.source.tree
+exports	jdk.compiler	com.sun.source.util
+exports	jdk.compiler	com.sun.tools.doclint	jdk.javadoc
+exports	jdk.compiler	com.sun.tools.javac
+exports	jdk.compiler	com.sun.tools.javac.api	jdk.internal.md,jdk.javadoc,jdk.jshell
+exports	jdk.compiler	com.sun.tools.javac.code	jdk.javadoc,jdk.jshell
+exports	jdk.compiler	com.sun.tools.javac.comp	jdk.javadoc,jdk.jshell
+exports	jdk.compiler	com.sun.tools.javac.file	jdk.javadoc,jdk.jdeps
+exports	jdk.compiler	com.sun.tools.javac.jvm	jdk.javadoc
+exports	jdk.compiler	com.sun.tools.javac.main	jdk.javadoc,jdk.jshell
+exports	jdk.compiler	com.sun.tools.javac.model	jdk.javadoc
+exports	jdk.compiler	com.sun.tools.javac.parser	jdk.internal.md,jdk.jshell
+exports	jdk.compiler	com.sun.tools.javac.platform	jdk.javadoc,jdk.jdeps
+exports	jdk.compiler	com.sun.tools.javac.resources	jdk.jshell
+exports	jdk.compiler	com.sun.tools.javac.tree	jdk.internal.md,jdk.javadoc,jdk.jshell
+exports	jdk.compiler	com.sun.tools.javac.util	jdk.internal.md,jdk.javadoc,jdk.jdeps,jdk.jshell
+uses	jdk.compiler	com/sun/source/util/Plugin
+uses	jdk.compiler	com/sun/tools/doclint/DocLint
+uses	jdk.compiler	com/sun/tools/javac/api/JavacTrees$DocCommentTreeTransformer
+uses	jdk.compiler	com/sun/tools/javac/platform/PlatformProvider
+uses	jdk.compiler	javax/annotation/processing/Processor
+provides	jdk.compiler	com/sun/tools/javac/platform/PlatformProvider	com/sun/tools/javac/platform/JDKPlatformProvider
+provides	jdk.compiler	java/util/spi/ToolProvider	com/sun/tools/javac/main/JavacToolProvider
+provides	jdk.compiler	javax/tools/JavaCompiler	com/sun/tools/javac/api/JavacTool
+provides	jdk.compiler	javax/tools/Tool	com/sun/tools/javac/api/JavacTool
+module	jdk.crypto.cryptoki	false	true	25.0.2	0
+requires	jdk.crypto.cryptoki	java.base	false	false		32768
+provides	jdk.crypto.cryptoki	java/security/Provider	sun/security/pkcs11/SunPKCS11
+module	jdk.crypto.ec	false	false	25.0.2	0
+requires	jdk.crypto.ec	java.base	false	false		32768
+module	jdk.dynalink	false	true	25.0.2	0
+requires	jdk.dynalink	java.base	false	false		32768
+requires	jdk.dynalink	java.logging	false	false		0
+exports	jdk.dynalink	jdk.dynalink
+exports	jdk.dynalink	jdk.dynalink.beans
+exports	jdk.dynalink	jdk.dynalink.linker
+exports	jdk.dynalink	jdk.dynalink.linker.support
+exports	jdk.dynalink	jdk.dynalink.support
+uses	jdk.dynalink	jdk/dynalink/linker/GuardingDynamicLinkerExporter
+module	jdk.editpad	false	true	25.0.2	0
+requires	jdk.editpad	java.base	false	false		32768
+requires	jdk.editpad	java.desktop	false	false		0
+requires	jdk.editpad	jdk.internal.ed	false	false		0
+provides	jdk.editpad	jdk/internal/editor/spi/BuildInEditorProvider	jdk/editpad/EditPadProvider
+module	jdk.graal.compiler	false	false	25.0.2	0
+requires	jdk.graal.compiler	java.base	false	false		32768
+requires	jdk.graal.compiler	jdk.internal.vm.ci	false	false		0
+module	jdk.graal.compiler.management	false	false	25.0.2	0
+requires	jdk.graal.compiler.management	java.base	false	false		32768
+requires	jdk.graal.compiler.management	jdk.internal.vm.ci	false	false		0
+module	jdk.hotspot.agent	false	false	25.0.2	0
+requires	jdk.hotspot.agent	java.base	false	false		32768
+requires	jdk.hotspot.agent	java.datatransfer	false	false		0
+requires	jdk.hotspot.agent	java.desktop	false	false		0
+requires	jdk.hotspot.agent	java.rmi	false	false		0
+requires	jdk.hotspot.agent	java.scripting	false	false		0
+exports	jdk.hotspot.agent	sun.jvm.hotspot.debugger.remote	java.rmi
+module	jdk.httpserver	false	true	25.0.2	0	sun/net/httpserver/simpleserver/Main
+requires	jdk.httpserver	java.base	false	false		32768
+exports	jdk.httpserver	com.sun.net.httpserver
+exports	jdk.httpserver	com.sun.net.httpserver.spi
+uses	jdk.httpserver	com/sun/net/httpserver/spi/HttpServerProvider
+module	jdk.incubator.vector	false	false	25.0.2	0
+requires	jdk.incubator.vector	java.base	false	false		32768
+exports	jdk.incubator.vector	jdk.incubator.vector
+module	jdk.internal.ed	false	true	25.0.2	0
+requires	jdk.internal.ed	java.base	false	false		32768
+exports	jdk.internal.ed	jdk.internal.editor.external	jdk.jshell
+exports	jdk.internal.ed	jdk.internal.editor.spi	jdk.editpad,jdk.jshell
+module	jdk.internal.jvmstat	false	true	25.0.2	0
+requires	jdk.internal.jvmstat	java.base	false	false		32768
+exports	jdk.internal.jvmstat	sun.jvmstat.monitor	jdk.attach,jdk.jcmd,jdk.jconsole,jdk.jstatd
+exports	jdk.internal.jvmstat	sun.jvmstat.monitor.event	jdk.jcmd,jdk.jstatd
+exports	jdk.internal.jvmstat	sun.jvmstat.perfdata.monitor	jdk.jstatd
+uses	jdk.internal.jvmstat	sun/jvmstat/monitor/MonitoredHostService
+provides	jdk.internal.jvmstat	sun/jvmstat/monitor/MonitoredHostService	sun/jvmstat/perfdata/monitor/protocol/file/MonitoredHostFileService,sun/jvmstat/perfdata/monitor/protocol/local/MonitoredHostLocalService
+module	jdk.internal.le	false	true	25.0.2	0
+requires	jdk.internal.le	java.base	false	false		32768
+exports	jdk.internal.le	jdk.internal.org.jline.keymap	jdk.jshell
+exports	jdk.internal.le	jdk.internal.org.jline.reader	jdk.jshell
+exports	jdk.internal.le	jdk.internal.org.jline.reader.impl	jdk.jshell
+exports	jdk.internal.le	jdk.internal.org.jline.reader.impl.completer	jdk.jshell
+exports	jdk.internal.le	jdk.internal.org.jline.reader.impl.history	jdk.jshell
+exports	jdk.internal.le	jdk.internal.org.jline.terminal	jdk.jshell
+exports	jdk.internal.le	jdk.internal.org.jline.terminal.impl	jdk.jshell
+exports	jdk.internal.le	jdk.internal.org.jline.terminal.spi	jdk.jshell
+exports	jdk.internal.le	jdk.internal.org.jline.utils	jdk.jshell
+provides	jdk.internal.le	jdk/internal/io/JdkConsoleProvider	jdk/internal/org/jline/JdkConsoleProviderImpl
+module	jdk.internal.md	false	true	25.0.2	0
+requires	jdk.internal.md	java.base	false	false		32768
+requires	jdk.internal.md	jdk.compiler	false	false		0
+exports	jdk.internal.md	jdk.internal.markdown	jdk.javadoc,jdk.jshell
+exports	jdk.internal.md	jdk.internal.org.commonmark	jdk.javadoc,jdk.jshell
+exports	jdk.internal.md	jdk.internal.org.commonmark.ext.gfm.tables	jdk.javadoc,jdk.jshell
+exports	jdk.internal.md	jdk.internal.org.commonmark.node	jdk.javadoc,jdk.jshell
+exports	jdk.internal.md	jdk.internal.org.commonmark.parser	jdk.javadoc,jdk.jshell
+exports	jdk.internal.md	jdk.internal.org.commonmark.renderer	jdk.javadoc,jdk.jshell
+exports	jdk.internal.md	jdk.internal.org.commonmark.renderer.html	jdk.javadoc,jdk.jshell
+provides	jdk.internal.md	com/sun/tools/javac/api/JavacTrees$DocCommentTreeTransformer	jdk/internal/markdown/MarkdownTransformer
+module	jdk.internal.opt	false	true	25.0.2	0
+requires	jdk.internal.opt	java.base	false	false		32768
+exports	jdk.internal.opt	jdk.internal.joptsimple	jdk.jdeps,jdk.jlink,jdk.jshell
+exports	jdk.internal.opt	jdk.internal.opt	jdk.compiler,jdk.jartool,jdk.javadoc,jdk.jdeps,jdk.jlink,jdk.jpackage
+module	jdk.internal.vm.ci	false	false	25.0.2	0
+requires	jdk.internal.vm.ci	java.base	false	false		32768
+exports	jdk.internal.vm.ci	jdk.vm.ci.code	jdk.graal.compiler
+exports	jdk.internal.vm.ci	jdk.vm.ci.hotspot	jdk.graal.compiler
+exports	jdk.internal.vm.ci	jdk.vm.ci.meta	jdk.graal.compiler
+exports	jdk.internal.vm.ci	jdk.vm.ci.runtime	jdk.graal.compiler,jdk.graal.compiler.management
+exports	jdk.internal.vm.ci	jdk.vm.ci.services	jdk.graal.compiler,jdk.graal.compiler.management
+uses	jdk.internal.vm.ci	jdk/vm/ci/hotspot/HotSpotJVMCIBackendFactory
+uses	jdk.internal.vm.ci	jdk/vm/ci/services/JVMCIServiceLocator
+provides	jdk.internal.vm.ci	jdk/vm/ci/hotspot/HotSpotJVMCIBackendFactory	jdk/vm/ci/hotspot/aarch64/AArch64HotSpotJVMCIBackendFactory,jdk/vm/ci/hotspot/amd64/AMD64HotSpotJVMCIBackendFactory,jdk/vm/ci/hotspot/riscv64/RISCV64HotSpotJVMCIBackendFactory
+module	jdk.jartool	false	true	25.0.2	0	sun/tools/jar/Main
+requires	jdk.jartool	java.base	false	false		32768
+requires	jdk.jartool	jdk.internal.opt	false	false		0
+exports	jdk.jartool	jdk.security.jarsigner
+provides	jdk.jartool	java/util/spi/ToolProvider	sun/tools/jar/JarToolProvider
+module	jdk.javadoc	false	true	25.0.2	0
+requires	jdk.javadoc	java.base	false	false		32768
+requires	jdk.javadoc	java.compiler	true	false		0
+requires	jdk.javadoc	jdk.compiler	true	false		0
+requires	jdk.javadoc	jdk.internal.md	false	false		0
+requires	jdk.javadoc	jdk.internal.opt	false	false		0
+exports	jdk.javadoc	jdk.javadoc.doclet
+provides	jdk.javadoc	com/sun/tools/doclint/DocLint	jdk/javadoc/internal/doclint/DocLint
+provides	jdk.javadoc	java/util/spi/ToolProvider	jdk/javadoc/internal/tool/JavadocToolProvider
+provides	jdk.javadoc	javax/tools/DocumentationTool	jdk/javadoc/internal/api/JavadocTool
+provides	jdk.javadoc	javax/tools/Tool	jdk/javadoc/internal/api/JavadocTool
+module	jdk.jcmd	false	false	25.0.2	0
+requires	jdk.jcmd	java.base	false	false		32768
+requires	jdk.jcmd	jdk.attach	false	false		0
+requires	jdk.jcmd	jdk.internal.jvmstat	false	false		0
+module	jdk.jconsole	false	true	25.0.2	0
+requires	jdk.jconsole	java.base	false	false		32768
+requires	jdk.jconsole	java.desktop	true	false		0
+requires	jdk.jconsole	java.management	true	false		0
+requires	jdk.jconsole	java.management.rmi	false	false		0
+requires	jdk.jconsole	java.rmi	false	false		0
+requires	jdk.jconsole	jdk.attach	false	false		0
+requires	jdk.jconsole	jdk.internal.jvmstat	false	false		0
+requires	jdk.jconsole	jdk.management	false	false		0
+requires	jdk.jconsole	jdk.management.agent	false	false		0
+exports	jdk.jconsole	com.sun.tools.jconsole
+uses	jdk.jconsole	com/sun/tools/jconsole/JConsolePlugin
+module	jdk.jdeps	false	true	25.0.2	0
+requires	jdk.jdeps	java.base	false	false		32768
+requires	jdk.jdeps	java.compiler	false	false		0
+requires	jdk.jdeps	jdk.compiler	false	false		0
+requires	jdk.jdeps	jdk.internal.opt	false	false		0
+uses	jdk.jdeps	com/sun/tools/javac/platform/PlatformProvider
+provides	jdk.jdeps	java/util/spi/ToolProvider	com/sun/tools/javap/Main$JavapToolProvider,com/sun/tools/jdeps/Main$JDepsToolProvider,com/sun/tools/jnativescan/Main$Provider
+module	jdk.jdi	false	true	25.0.2	0
+requires	jdk.jdi	java.base	false	false		32768
+requires	jdk.jdi	jdk.attach	false	false		0
+requires	jdk.jdi	jdk.jdwp.agent	false	false		0
+exports	jdk.jdi	com.sun.jdi
+exports	jdk.jdi	com.sun.jdi.connect
+exports	jdk.jdi	com.sun.jdi.connect.spi
+exports	jdk.jdi	com.sun.jdi.event
+exports	jdk.jdi	com.sun.jdi.request
+uses	jdk.jdi	com/sun/jdi/connect/Connector
+uses	jdk.jdi	com/sun/jdi/connect/spi/TransportService
+provides	jdk.jdi	com/sun/jdi/connect/Connector	com/sun/tools/jdi/ProcessAttachingConnector,com/sun/tools/jdi/RawCommandLineLauncher,com/sun/tools/jdi/SocketAttachingConnector,com/sun/tools/jdi/SocketListeningConnector,com/sun/tools/jdi/SunCommandLineLauncher
+module	jdk.jdwp.agent	false	true	25.0.2	0
+requires	jdk.jdwp.agent	java.base	false	false		32768
+module	jdk.jfr	false	true	25.0.2	0	jdk/jfr/internal/tool/Main
+requires	jdk.jfr	java.base	false	false		32768
+exports	jdk.jfr	jdk.jfr
+exports	jdk.jfr	jdk.jfr.consumer
+exports	jdk.jfr	jdk.jfr.internal.management	jdk.management.jfr
+module	jdk.jlink	false	true	25.0.2	0
+requires	jdk.jlink	java.base	false	false		32768
+requires	jdk.jlink	jdk.internal.opt	false	false		0
+requires	jdk.jlink	jdk.jdeps	false	false		0
+uses	jdk.jlink	jdk/tools/jlink/plugin/Plugin
+provides	jdk.jlink	java/util/spi/ToolProvider	jdk/tools/jmod/Main$JmodToolProvider,jdk/tools/jlink/internal/Main$JlinkToolProvider
+provides	jdk.jlink	jdk/tools/jlink/plugin/Plugin	jdk/tools/jlink/internal/plugins/DefaultStripDebugPlugin,jdk/tools/jlink/internal/plugins/StripJavaDebugAttributesPlugin,jdk/tools/jlink/internal/plugins/ExcludePlugin,jdk/tools/jlink/internal/plugins/ExcludeFilesPlugin,jdk/tools/jlink/internal/plugins/ExcludeJmodSectionPlugin,jdk/tools/jlink/internal/plugins/LegalNoticeFilePlugin,jdk/tools/jlink/internal/plugins/SystemModulesPlugin,jdk/tools/jlink/internal/plugins/StripNativeCommandsPlugin,jdk/tools/jlink/internal/plugins/OrderResourcesPlugin,jdk/tools/jlink/internal/plugins/DefaultCompressPlugin,jdk/tools/jlink/internal/plugins/ExcludeVMPlugin,jdk/tools/jlink/internal/plugins/IncludeLocalesPlugin,jdk/tools/jlink/internal/plugins/GenerateJLIClassesPlugin,jdk/tools/jlink/internal/plugins/ReleaseInfoPlugin,jdk/tools/jlink/internal/plugins/AddOptionsPlugin,jdk/tools/jlink/internal/plugins/VendorBugURLPlugin,jdk/tools/jlink/internal/plugins/VendorVMBugURLPlugin,jdk/tools/jlink/internal/plugins/VendorVersionPlugin,jdk/tools/jlink/internal/plugins/CDSPlugin,jdk/tools/jlink/internal/plugins/SaveJlinkArgfilesPlugin,jdk/tools/jlink/internal/plugins/StripNativeDebugSymbolsPlugin
+module	jdk.jpackage	false	true	25.0.2	0	jdk/jpackage/main/Main
+requires	jdk.jpackage	java.base	false	false		32768
+requires	jdk.jpackage	java.desktop	false	false		0
+requires	jdk.jpackage	java.naming	false	false		0
+requires	jdk.jpackage	jdk.internal.opt	false	false		0
+requires	jdk.jpackage	jdk.jlink	false	false		0
+uses	jdk.jpackage	jdk/jpackage/internal/Bundler
+uses	jdk.jpackage	jdk/jpackage/internal/Bundlers
+provides	jdk.jpackage	java/util/spi/ToolProvider	jdk/jpackage/internal/JPackageToolProvider
+provides	jdk.jpackage	jdk/jpackage/internal/Bundler	jdk/jpackage/internal/LinuxAppBundler,jdk/jpackage/internal/LinuxDebBundler,jdk/jpackage/internal/LinuxRpmBundler
+provides	jdk.jpackage	jdk/jpackage/internal/Bundlers	jdk/jpackage/internal/BasicBundlers
+module	jdk.jshell	false	true	25.0.2	0	jdk/internal/jshell/tool/JShellToolProvider
+requires	jdk.jshell	java.base	false	false		32768
+requires	jdk.jshell	java.compiler	true	false		0
+requires	jdk.jshell	java.logging	false	false		0
+requires	jdk.jshell	java.prefs	true	false		0
+requires	jdk.jshell	jdk.compiler	false	false		0
+requires	jdk.jshell	jdk.internal.ed	false	false		0
+requires	jdk.jshell	jdk.internal.le	false	false		0
+requires	jdk.jshell	jdk.internal.md	false	false		0
+requires	jdk.jshell	jdk.internal.opt	false	false		0
+requires	jdk.jshell	jdk.jdi	true	false		0
+exports	jdk.jshell	jdk.jshell
+exports	jdk.jshell	jdk.jshell.execution
+exports	jdk.jshell	jdk.jshell.spi
+exports	jdk.jshell	jdk.jshell.tool
+uses	jdk.jshell	jdk/internal/editor/spi/BuildInEditorProvider
+uses	jdk.jshell	jdk/jshell/spi/ExecutionControlProvider
+provides	jdk.jshell	javax/tools/Tool	jdk/internal/jshell/tool/JShellToolProvider
+provides	jdk.jshell	jdk/internal/io/JdkConsoleProvider	jdk/jshell/execution/impl/ConsoleImpl$ConsoleProviderImpl
+provides	jdk.jshell	jdk/jshell/spi/ExecutionControlProvider	jdk/jshell/execution/JdiExecutionControlProvider,jdk/jshell/execution/LocalExecutionControlProvider,jdk/jshell/execution/FailOverExecutionControlProvider
+module	jdk.jsobject	false	true	25.0.2	0
+requires	jdk.jsobject	java.base	false	false		32768
+exports	jdk.jsobject	netscape.javascript
+module	jdk.jstatd	false	true	25.0.2	0	sun/tools/jstatd/Jstatd
+requires	jdk.jstatd	java.base	false	false		32768
+requires	jdk.jstatd	java.rmi	false	false		0
+requires	jdk.jstatd	jdk.internal.jvmstat	false	false		0
+exports	jdk.jstatd	sun.jvmstat.monitor.remote	java.rmi
+provides	jdk.jstatd	sun/jvmstat/monitor/MonitoredHostService	sun/jvmstat/perfdata/monitor/protocol/rmi/MonitoredHostRmiService
+module	jdk.localedata	false	true	25.0.2	0
+requires	jdk.localedata	java.base	false	false		32768
+provides	jdk.localedata	sun/util/locale/provider/LocaleDataMetaInfo	sun/util/resources/cldr/provider/CLDRLocaleDataMetaInfo,sun/util/resources/provider/NonBaseLocaleDataMetaInfo
+provides	jdk.localedata	sun/util/resources/LocaleData$CommonResourceBundleProvider	sun/util/resources/provider/LocaleDataProvider
+module	jdk.management	false	true	25.0.2	0
+requires	jdk.management	java.base	false	false		32768
+requires	jdk.management	java.management	true	false		0
+exports	jdk.management	com.sun.management
+exports	jdk.management	jdk.management
+provides	jdk.management	sun/management/spi/PlatformMBeanProvider	com/sun/management/internal/PlatformMBeanProviderImpl
+module	jdk.management.agent	false	true	25.0.2	0
+requires	jdk.management.agent	java.base	false	false		32768
+requires	jdk.management.agent	java.management	false	false		0
+requires	jdk.management.agent	java.management.rmi	false	false		0
+exports	jdk.management.agent	jdk.internal.agent	jdk.jconsole
+module	jdk.management.jfr	false	true	25.0.2	0
+requires	jdk.management.jfr	java.base	false	false		32768
+requires	jdk.management.jfr	java.management	true	false		0
+requires	jdk.management.jfr	jdk.jfr	true	false		0
+requires	jdk.management.jfr	jdk.management	false	false		0
+exports	jdk.management.jfr	jdk.management.jfr
+provides	jdk.management.jfr	sun/management/spi/PlatformMBeanProvider	jdk/management/jfr/internal/FlightRecorderMXBeanProvider
+module	jdk.naming.dns	false	true	25.0.2	0
+requires	jdk.naming.dns	java.base	false	false		32768
+requires	jdk.naming.dns	java.naming	false	false		0
+exports	jdk.naming.dns	com.sun.jndi.url.dns	java.naming
+provides	jdk.naming.dns	javax/naming/spi/InitialContextFactory	com/sun/jndi/dns/DnsContextFactory
+module	jdk.naming.rmi	false	true	25.0.2	0
+requires	jdk.naming.rmi	java.base	false	false		32768
+requires	jdk.naming.rmi	java.naming	false	false		0
+requires	jdk.naming.rmi	java.rmi	false	false		0
+exports	jdk.naming.rmi	com.sun.jndi.rmi.registry	java.rmi
+exports	jdk.naming.rmi	com.sun.jndi.url.rmi	java.naming
+provides	jdk.naming.rmi	javax/naming/spi/InitialContextFactory	com/sun/jndi/rmi/registry/RegistryContextFactory
+module	jdk.net	false	true	25.0.2	0
+requires	jdk.net	java.base	false	false		32768
+exports	jdk.net	jdk.net
+exports	jdk.net	jdk.nio
+module	jdk.nio.mapmode	false	true	25.0.2	0
+requires	jdk.nio.mapmode	java.base	false	false		32768
+exports	jdk.nio.mapmode	jdk.nio.mapmode
+module	jdk.sctp	false	true	25.0.2	0
+requires	jdk.sctp	java.base	false	false		32768
+exports	jdk.sctp	com.sun.nio.sctp
+module	jdk.security.auth	false	true	25.0.2	0
+requires	jdk.security.auth	java.base	false	false		32768
+requires	jdk.security.auth	java.naming	true	false		0
+requires	jdk.security.auth	java.security.jgss	false	false		0
+exports	jdk.security.auth	com.sun.security.auth
+exports	jdk.security.auth	com.sun.security.auth.callback
+exports	jdk.security.auth	com.sun.security.auth.login
+exports	jdk.security.auth	com.sun.security.auth.module
+provides	jdk.security.auth	javax/security/auth/spi/LoginModule	com/sun/security/auth/module/Krb5LoginModule,com/sun/security/auth/module/UnixLoginModule,com/sun/security/auth/module/JndiLoginModule,com/sun/security/auth/module/KeyStoreLoginModule,com/sun/security/auth/module/LdapLoginModule,com/sun/security/auth/module/NTLoginModule
+module	jdk.security.jgss	false	true	25.0.2	0
+requires	jdk.security.jgss	java.base	false	false		32768
+requires	jdk.security.jgss	java.logging	false	false		0
+requires	jdk.security.jgss	java.security.jgss	true	false		0
+requires	jdk.security.jgss	java.security.sasl	false	false		0
+exports	jdk.security.jgss	com.sun.security.jgss
+provides	jdk.security.jgss	java/security/Provider	com/sun/security/sasl/gsskerb/JdkSASL
+module	jdk.unsupported	false	true	25.0.2	0
+requires	jdk.unsupported	java.base	false	false		32768
+exports	jdk.unsupported	com.sun.nio.file
+exports	jdk.unsupported	sun.misc
+exports	jdk.unsupported	sun.reflect
+opens	jdk.unsupported	sun.misc
+opens	jdk.unsupported	sun.reflect
+module	jdk.unsupported.desktop	false	true	25.0.2	0
+requires	jdk.unsupported.desktop	java.base	false	false		32768
+requires	jdk.unsupported.desktop	java.desktop	true	false		0
+exports	jdk.unsupported.desktop	jdk.swing.interop
+provides	jdk.unsupported.desktop	sun/swing/InteropProvider	jdk/swing/interop/internal/InteropProviderImpl
+module	jdk.xml.dom	false	true	25.0.2	0
+requires	jdk.xml.dom	java.base	false	false		32768
+requires	jdk.xml.dom	java.xml	true	false		0
+exports	jdk.xml.dom	org.w3c.dom.css
+exports	jdk.xml.dom	org.w3c.dom.html
+exports	jdk.xml.dom	org.w3c.dom.stylesheets
+exports	jdk.xml.dom	org.w3c.dom.xpath
+module	jdk.zipfs	false	true	25.0.2	0
+requires	jdk.zipfs	java.base	false	false		32768
+provides	jdk.zipfs	java/nio/file/spi/FileSystemProvider	jdk/nio/zipfs/ZipFileSystemProvider

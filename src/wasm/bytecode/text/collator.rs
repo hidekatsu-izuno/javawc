@@ -1,0 +1,359 @@
+//! Java collation objects and their calls into the archive runtime.
+
+use std::io::{Read, Seek};
+
+use anyhow::Result;
+use wasm_encoder::{BlockType, Instruction as W, ValType};
+
+use crate::java::classfile::{
+    ABSTRACT, BRIDGE, MethodRef, PROTECTED, PUBLIC, STATIC, SYNCHRONIZED, SYNTHETIC,
+};
+use crate::wasm::archive_runtime::Import;
+
+use super::{
+    Builtin, Class, Linker, NULL_REF, PAYLOAD, cast, concat, exceptions, nonnull, put, read,
+    standard, virtual_call,
+};
+use Class::{CollationKey, Collator, RuleBasedCollationKey, RuleBasedCollator};
+
+const TABLE: u32 = 0;
+const STRENGTH: u32 = 1;
+const DECOMPOSITION: u32 = 2;
+const SOURCE: u32 = 0;
+const KEY: u32 = 1;
+const LOCALE: Builtin = Builtin::Collections(crate::wasm::bytecode::collections::Class::Locale);
+const COMPARE: &str = "(Ljava/lang/String;Ljava/lang/String;)I";
+const OBJECT_COMPARE: &str = "(Ljava/lang/Object;Ljava/lang/Object;)I";
+const EQUALS: &str = "(Ljava/lang/Object;)Z";
+const KEY_COMPARE: &str = "(Ljava/text/CollationKey;)I";
+
+pub(super) const COLLATOR_FIELDS: &[ValType] = &[ValType::I32; 3];
+
+#[derive(Clone, Copy)]
+pub(in crate::wasm::bytecode) enum Method {
+    Abstract,
+    Init,
+    KeyInit,
+    Factory(bool),
+    Available,
+    Configuration(u32, bool),
+    Compare,
+    CompareObjects,
+    EqualStrings,
+    Equal(bool),
+    Clone,
+    Rules,
+    Hash,
+    CreateKey,
+    KeySource,
+    KeyCompare,
+    KeyBridge,
+    KeyEquals,
+    KeyHash,
+    KeyBytes,
+}
+
+impl Method {
+    runtime_methods! {
+        [pub(super) fn] class, name, descriptor => Self;
+        (Collator, "<init>", "()V") => Self::Init,
+        (Collator, "getInstance", "()Ljava/text/Collator;") => Self::Factory(false),
+        (Collator, "getInstance", "(Ljava/util/Locale;)Ljava/text/Collator;") => Self::Factory(true),
+        (Collator, "getAvailableLocales", "()[Ljava/util/Locale;") => Self::Available,
+        (Collator, "getStrength", "()I") => Self::Configuration(STRENGTH, false),
+        (Collator, "setStrength", "(I)V") => Self::Configuration(STRENGTH, true),
+        (Collator, "getDecomposition", "()I") => Self::Configuration(DECOMPOSITION, false),
+        (Collator, "setDecomposition", "(I)V") => Self::Configuration(DECOMPOSITION, true),
+        (Collator, "compare", COMPARE) => Self::Abstract,
+        (Collator, "compare", OBJECT_COMPARE) => Self::CompareObjects,
+        (Collator, "getCollationKey", "(Ljava/lang/String;)Ljava/text/CollationKey;") => Self::Abstract,
+        (Collator, "equals", "(Ljava/lang/String;Ljava/lang/String;)Z") => Self::EqualStrings,
+        (Collator | RuleBasedCollator, "equals", EQUALS) => Self::Equal(class == RuleBasedCollator),
+        (Collator | RuleBasedCollator, "clone", "()Ljava/lang/Object;") => Self::Clone,
+        (Collator, "hashCode", "()I") => Self::Abstract,
+        (RuleBasedCollator, "compare", COMPARE) => Self::Compare,
+        (RuleBasedCollator, "getRules", "()Ljava/lang/String;") => Self::Rules,
+        (RuleBasedCollator, "hashCode", "()I") => Self::Hash,
+        (RuleBasedCollator, "getCollationKey", "(Ljava/lang/String;)Ljava/text/CollationKey;") => Self::CreateKey,
+        (CollationKey, "<init>", "(Ljava/lang/String;)V") => Self::KeyInit,
+        (CollationKey, "getSourceString", "()Ljava/lang/String;") => Self::KeySource,
+        (CollationKey, "compareTo", KEY_COMPARE) => Self::Abstract,
+        (CollationKey, "compareTo", "(Ljava/lang/Object;)I") => Self::KeyBridge,
+        (CollationKey, "toByteArray", "()[B") => Self::Abstract,
+        (RuleBasedCollationKey, "compareTo", KEY_COMPARE) => Self::KeyCompare,
+        (RuleBasedCollationKey, "equals", EQUALS) => Self::KeyEquals,
+        (RuleBasedCollationKey, "hashCode", "()I") => Self::KeyHash,
+        (RuleBasedCollationKey, "toByteArray", "()[B") => Self::KeyBytes,
+    }
+
+    pub(super) fn access(self) -> u16 {
+        match self {
+            Self::Abstract => PUBLIC | ABSTRACT,
+            Self::Init | Self::KeyInit => PROTECTED,
+            Self::Factory(true) => PUBLIC | STATIC,
+            Self::Factory(false) | Self::Available => PUBLIC | STATIC | SYNCHRONIZED,
+            Self::Compare | Self::CreateKey | Self::Configuration(_, _) => PUBLIC | SYNCHRONIZED,
+            Self::KeyBridge => PUBLIC | BRIDGE | SYNTHETIC,
+            _ => PUBLIC,
+        }
+    }
+
+    pub(super) fn emit<R: Read + Seek>(
+        self,
+        class: u32,
+        linker: &mut Linker<R>,
+        code: &mut Vec<W<'static>>,
+    ) -> Result<Vec<ValType>> {
+        let collator = linker.classes.load_builtin(Collator.builtin());
+        let release = W::I32Const(i32::from(linker.classes.target_release()));
+        match self {
+            Self::Abstract => code.push(W::Unreachable),
+            Self::Init => {
+                put(class, 0, STRENGTH, W::I32Const(2), code);
+                put(class, 0, DECOMPOSITION, W::I32Const(1), code);
+            }
+            Self::Factory(local) => {
+                let implementation = linker.builtin_instance(RuleBasedCollator.builtin());
+                let locale = linker.classes.load_builtin(LOCALE);
+                if local {
+                    nonnull(0, linker, code);
+                    code.push(W::LocalGet(0));
+                } else {
+                    let default = linker.call(
+                        class,
+                        &MethodRef {
+                            class: LOCALE.name().into(),
+                            name: "getDefault".into(),
+                            descriptor: "()Ljava/util/Locale;".into(),
+                        },
+                        false,
+                    )?;
+                    code.push(W::Call(default));
+                }
+                code.extend([
+                    cast(locale),
+                    release,
+                    W::Call(linker.import(Import::CollatorProfile)),
+                    W::StructNew(implementation),
+                ]);
+            }
+            Self::Available => {
+                super::boundaries::locales_array(Import::CollatorLocales, linker, code)?;
+            }
+            Self::Configuration(field, false) => read(collator, 0, field, code),
+            Self::Configuration(field, true) => {
+                let (max, message) = if field == STRENGTH {
+                    (3, "Incorrect comparison level.")
+                } else {
+                    (2, "Wrong decomposition mode.")
+                };
+                code.extend([
+                    W::LocalGet(1),
+                    W::I32Const(max),
+                    W::I32GtU,
+                    W::If(BlockType::Empty),
+                ]);
+                exceptions::throw_new_with_message(
+                    linker.exception(Builtin::IllegalArgumentException),
+                    W::Call(concat::word(message, linker)),
+                    code,
+                );
+                code.push(W::End);
+                put(collator, 0, field, W::LocalGet(1), code);
+            }
+            Self::Compare => {
+                let string = linker.runtime_string();
+                let chars = linker.classes.load("[C")?;
+                for index in [1, 2] {
+                    nonnull(index, linker, code);
+                    code.extend(standard::text(index, string, chars));
+                }
+                for field in [TABLE, STRENGTH, DECOMPOSITION] {
+                    read(collator, 0, field, code);
+                }
+                code.extend([release, W::Call(linker.import(Import::CollatorCompare))]);
+            }
+            Self::CompareObjects | Self::EqualStrings => {
+                let target = virtual_call(Collator.builtin(), "compare", COMPARE, linker)?;
+                code.push(W::LocalGet(0));
+                for index in [1, 2] {
+                    code.push(W::LocalGet(index));
+                    if matches!(self, Self::CompareObjects) {
+                        let string = linker.runtime_string();
+                        linker.checked_cast(string, 3, code);
+                    }
+                }
+                code.push(W::Call(target));
+                if matches!(self, Self::EqualStrings) {
+                    code.push(W::I32Eqz);
+                } else {
+                    return Ok(vec![PAYLOAD]);
+                }
+            }
+            Self::Equal(rules) => {
+                exact_class(linker, code)?;
+                for field in [STRENGTH, DECOMPOSITION]
+                    .into_iter()
+                    .chain(rules.then_some(TABLE))
+                {
+                    read(collator, 0, field, code);
+                    read(collator, 1, field, code);
+                    code.extend([
+                        W::I32Ne,
+                        W::If(BlockType::Empty),
+                        W::I32Const(0),
+                        W::Return,
+                        W::End,
+                    ]);
+                }
+                code.push(W::I32Const(1));
+            }
+            Self::Clone => {
+                // Object.clone preserves the Java subclass and copies its fields.
+                let (clone, _) = linker.special_call(
+                    class,
+                    &MethodRef {
+                        class: Builtin::Object.name().into(),
+                        name: "clone".into(),
+                        descriptor: "()Ljava/lang/Object;".into(),
+                    },
+                    false,
+                )?;
+                code.extend([W::LocalGet(0), W::Call(clone)]);
+            }
+            Self::Rules => {
+                let string = linker.runtime_string();
+                let chars = linker.classes.load("[C")?;
+                code.extend([W::I32Const(0), W::ArrayNewDefault(chars)]);
+                read(collator, 0, TABLE, code);
+                code.extend([
+                    release,
+                    W::Call(linker.import(Import::CollatorRules)),
+                    cast(chars),
+                    W::StructNew(string),
+                ]);
+            }
+            Self::Hash => {
+                read(collator, 0, TABLE, code);
+                code.extend([release, W::Call(linker.import(Import::CollatorHash))]);
+            }
+            Self::KeyInit => {
+                nonnull(1, linker, code);
+                put(class, 0, SOURCE, W::LocalGet(1), code);
+            }
+            Self::KeySource => read(class, 0, SOURCE, code),
+            Self::CreateKey => {
+                let key = linker.builtin_instance(RuleBasedCollationKey.builtin());
+                let string = linker.runtime_string();
+                let chars = linker.classes.load("[C")?;
+                code.extend([
+                    W::LocalGet(1),
+                    W::RefIsNull,
+                    W::If(BlockType::Empty),
+                    W::RefNull(NULL_REF),
+                    W::Return,
+                    W::End,
+                    W::LocalGet(1),
+                ]);
+                code.extend(standard::text(1, string, chars));
+                for field in [TABLE, STRENGTH, DECOMPOSITION] {
+                    read(collator, 0, field, code);
+                }
+                code.extend([
+                    release,
+                    W::Call(linker.import(Import::CollationKey)),
+                    cast(chars),
+                    W::StructNew(string),
+                    W::StructNew(key),
+                ]);
+            }
+            Self::KeyCompare => {
+                let compare = virtual_call(
+                    Builtin::String,
+                    "compareTo",
+                    "(Ljava/lang/String;)I",
+                    linker,
+                )?;
+                code.push(W::LocalGet(1));
+                linker.checked_cast(class, 2, code);
+                code.push(W::Drop);
+                nonnull(1, linker, code);
+                read(class, 0, KEY, code);
+                read(class, 1, KEY, code);
+                code.extend([
+                    W::Call(compare),
+                    W::LocalTee(3),
+                    W::I32Const(0),
+                    W::I32GtS,
+                    W::LocalGet(3),
+                    W::I32Const(0),
+                    W::I32LtS,
+                    W::I32Sub,
+                ]);
+                return Ok(vec![PAYLOAD, ValType::I32]);
+            }
+            Self::KeyBridge => {
+                let compare =
+                    virtual_call(CollationKey.builtin(), "compareTo", KEY_COMPARE, linker)?;
+                code.extend([W::LocalGet(0), W::LocalGet(1)]);
+                linker.checked_cast(class, 2, code);
+                code.push(W::Call(compare));
+                return Ok(vec![PAYLOAD]);
+            }
+            Self::KeyEquals => {
+                exact_class(linker, code)?;
+                let equals = virtual_call(Builtin::String, "equals", EQUALS, linker)?;
+                read(class, 0, KEY, code);
+                read(class, 1, KEY, code);
+                code.push(W::Call(equals));
+            }
+            Self::KeyHash => {
+                let hash = virtual_call(Builtin::String, "hashCode", "()I", linker)?;
+                read(class, 0, KEY, code);
+                code.push(W::Call(hash));
+            }
+            Self::KeyBytes => {
+                let string = linker.runtime_string();
+                let chars = linker.classes.load("[C")?;
+                let bytes = linker.classes.load("[B")?;
+                read(class, 0, KEY, code);
+                code.extend([
+                    cast(string),
+                    W::StructGet {
+                        struct_type_index: string,
+                        field_index: 0,
+                    },
+                    cast(chars),
+                    W::I32Const(0),
+                    W::ArrayNewDefault(bytes),
+                    W::Call(linker.import(Import::CollationKeyBytes)),
+                    cast(bytes),
+                ]);
+            }
+        }
+        Ok(Vec::new())
+    }
+}
+
+fn exact_class<R: Read + Seek>(linker: &mut Linker<R>, code: &mut Vec<W<'static>>) -> Result<()> {
+    let get_class = virtual_call(Builtin::Object, "getClass", "()Ljava/lang/Class;", linker)?;
+    code.extend([
+        W::LocalGet(1),
+        W::RefIsNull,
+        W::If(BlockType::Empty),
+        W::I32Const(0),
+        W::Return,
+        W::End,
+        W::LocalGet(0),
+        W::Call(get_class),
+        W::LocalGet(1),
+        W::Call(get_class),
+        W::RefEq,
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+        W::I32Const(0),
+        W::Return,
+        W::End,
+    ]);
+    Ok(())
+}

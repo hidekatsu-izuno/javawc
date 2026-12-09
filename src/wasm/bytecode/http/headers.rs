@@ -1,0 +1,181 @@
+//! Lookups and value semantics for java.net.http.HttpHeaders.
+
+mod factory;
+mod map;
+
+use std::io::{Read, Seek};
+
+use anyhow::Result;
+use wasm_encoder::{BlockType, HeapType, Instruction as W, ValType};
+
+use crate::{
+    java::classfile::MethodRef,
+    wasm::{
+        archive_runtime::Import,
+        bytecode::{collections::snapshot_list, exceptions::Builtin, link::Linker, streams},
+    },
+};
+
+use super::{
+    Class,
+    Class::*,
+    emit::{cast, empty_array, get, instance, nonnull, string_chars},
+};
+
+#[derive(Clone, Copy)]
+pub(in crate::wasm::bytecode) enum Method {
+    First,
+    FirstLong,
+    All,
+    Factory,
+    Map,
+    MapMethod(map::Method),
+    Equals,
+    Hash,
+    Text,
+}
+
+impl Method {
+    pub(super) fn find(class: Class, name: &str, descriptor: &str) -> Option<Self> {
+        Self::operation(class, name, descriptor)
+            .or_else(|| map::Method::operation(class, name, descriptor).map(Self::MapMethod))
+    }
+
+    pub(super) fn signatures(class: Class) -> impl Iterator<Item = (&'static str, &'static str)> {
+        Self::operation_signatures(class).chain(map::Method::operation_signatures(class))
+    }
+
+    runtime_methods! {
+        class, name, descriptor => Self;
+        (Headers, "firstValue", "(Ljava/lang/String;)Ljava/util/Optional;") => Self::First,
+        (Headers, "firstValueAsLong", "(Ljava/lang/String;)Ljava/util/OptionalLong;") => Self::FirstLong,
+        (Headers, "allValues", "(Ljava/lang/String;)Ljava/util/List;") => Self::All,
+        (Headers, "of", "(Ljava/util/Map;Ljava/util/function/BiPredicate;)Ljava/net/http/HttpHeaders;") => Self::Factory,
+        (Headers, "map", "()Ljava/util/Map;") => Self::Map,
+        (Headers, "equals", "(Ljava/lang/Object;)Z") => Self::Equals,
+        (Headers, "hashCode", "()I") => Self::Hash,
+        (Headers, "toString", "()Ljava/lang/String;") => Self::Text,
+    }
+
+    pub(super) fn emit<R: Read + Seek>(
+        self,
+        class: u32,
+        linker: &mut Linker<R>,
+        code: &mut Vec<W<'static>>,
+    ) -> Result<Vec<ValType>> {
+        let pairs = linker.classes.load("[[C")?;
+        let string = linker.runtime_string();
+        let release = i32::from(linker.classes.target_release());
+        match self {
+            Self::Factory => return factory::emit(instance(Headers, linker), linker, code),
+            Self::Map => return map::view(class, linker, code),
+            Self::MapMethod(method) => return method.emit(class, linker, code),
+            Self::First | Self::FirstLong => {
+                nonnull(1, linker, code);
+                code.extend(get(class, 0, 0));
+                code.push(cast(pairs));
+                string_chars(1, linker, code)?;
+                code.extend([
+                    W::I32Const(release),
+                    W::Call(linker.import(Import::HttpHeaderFirstValue)),
+                    W::LocalTee(1),
+                    W::RefIsNull,
+                    W::If(BlockType::Empty),
+                ]);
+                if matches!(self, Self::FirstLong) {
+                    let optional =
+                        linker.builtin_instance(Builtin::Streams(streams::Class::OptionalLong));
+                    let parse = linker.call(
+                        class,
+                        &MethodRef {
+                            class: "java/lang/Long".into(),
+                            name: "parseLong".into(),
+                            descriptor: "(Ljava/lang/String;)J".into(),
+                        },
+                        false,
+                    )?;
+                    code.extend([
+                        W::StructNewDefault(optional),
+                        W::Return,
+                        W::End,
+                        W::I32Const(1),
+                        W::LocalGet(1),
+                        W::StructNew(string),
+                        W::Call(parse),
+                        W::StructNew(optional),
+                    ]);
+                } else {
+                    let optional = instance(Optional, linker);
+                    code.extend([
+                        W::StructNewDefault(optional),
+                        W::Return,
+                        W::End,
+                        W::LocalGet(1),
+                        W::StructNew(string),
+                        W::StructNew(optional),
+                    ]);
+                }
+            }
+            Self::All => {
+                nonnull(1, linker, code);
+                snapshot_list(linker, code, |linker, code| {
+                    let objects = linker.classes.load("[Ljava/lang/Object;")?;
+                    code.extend(get(class, 0, 0));
+                    code.extend([
+                        cast(pairs),
+                        empty_array(objects),
+                        W::LocalGet(1),
+                        cast(string),
+                        W::I32Const(release),
+                        W::Call(linker.import(Import::HttpHeaderValues)),
+                    ]);
+                    Ok(())
+                })?;
+            }
+            Self::Equals => {
+                code.extend([
+                    W::LocalGet(0),
+                    W::LocalGet(1),
+                    W::RefEq,
+                    W::If(BlockType::Empty),
+                    W::I32Const(1),
+                    W::Return,
+                    W::End,
+                    W::LocalGet(1),
+                    W::RefTestNonNull(HeapType::Concrete(class)),
+                    W::I32Eqz,
+                    W::If(BlockType::Empty),
+                    W::I32Const(0),
+                    W::Return,
+                    W::End,
+                ]);
+                for local in 0..=1 {
+                    code.extend(get(class, 0, local));
+                    code.push(cast(pairs));
+                }
+                code.extend([
+                    W::I32Const(release),
+                    W::Call(linker.import(Import::HttpHeadersEqual)),
+                ]);
+            }
+            Self::Hash | Self::Text => {
+                code.extend(get(class, 0, 0));
+                code.push(cast(pairs));
+                if matches!(self, Self::Text) {
+                    code.push(empty_array(linker.classes.load("[C")?));
+                    code.extend([
+                        W::I32Const(release),
+                        W::Call(linker.import(Import::HttpHeadersText)),
+                        W::StructNew(string),
+                    ]);
+                } else {
+                    code.extend([
+                        W::I32Const(release),
+                        W::Call(linker.import(Import::HttpHeadersHash)),
+                    ]);
+                }
+            }
+        }
+        Ok(Vec::new())
+    }
+}

@@ -1,0 +1,408 @@
+use std::{
+    collections::HashMap,
+    ffi::OsString,
+    io::{self, Write},
+    sync::LazyLock,
+    time::Instant,
+};
+use wasmtime_wasi::filesystem::Dir;
+
+mod array_classes;
+pub(super) mod assertions;
+mod big_integer;
+mod break_iterator;
+mod calendar;
+mod class_name;
+mod collator;
+mod command_line;
+mod compiler;
+mod crypto;
+mod date_format;
+mod decoder;
+mod dynamic_classes;
+pub(super) mod filesystem;
+mod floating_parse;
+mod formatter;
+pub(super) mod http;
+mod integer_parse;
+mod language;
+mod locale;
+mod message_format;
+mod module_descriptor;
+pub(super) mod object;
+mod properties;
+mod references;
+mod regex;
+pub(super) mod stack_trace;
+pub(super) mod stages;
+mod stdin;
+mod string_case;
+mod string_intern;
+mod string_replace;
+mod structured;
+mod uri;
+
+pub(super) use structured::Encoding as TextEncoding;
+pub(super) use structured::char_range;
+type WasiAccess<T> = Option<fn(&mut T) -> &mut wasmtime_wasi::p1::WasiP1Ctx>;
+
+use javawc::wasm::archive_runtime::{self as abi, Import};
+use wasmtime::{
+    ArrayRef, ArrayRefPre, Caller, Linker, Result, Rooted, StorageType, Val, bail, ensure,
+    error::Context,
+};
+use wasmtime_wasi::I32Exit;
+
+#[derive(Default)]
+pub(super) struct Runtime {
+    arguments: Vec<Vec<u16>>,
+    assertions: assertions::Launch,
+    properties: HashMap<String, String>,
+    environment: HashMap<String, String>,
+    pub mounts: Vec<(String, Dir)>,
+    high_surrogate: [Option<u16>; 2],
+    array_classes: array_classes::ArrayClasses,
+    defined_classes: dynamic_classes::DefinedClasses,
+    input: stdin::StandardInput,
+    interned_strings: string_intern::InternedStrings,
+    print_error: [bool; 2],
+    stages: stages::Stages,
+    uploads: http::upload::Uploads,
+    responses: http::response::Responses,
+    handshakes: http::handshake::Handshakes,
+    tls_bindings: crypto::session::Bindings,
+    traces: stack_trace::Traces,
+}
+
+impl Runtime {
+    pub fn new(
+        arguments: &[OsString],
+        environment: &[(String, String)],
+        mounts: Vec<(String, Dir)>,
+    ) -> Self {
+        Self {
+            arguments: arguments
+                .iter()
+                .map(|arg| arg.to_string_lossy().encode_utf16().collect())
+                .collect(),
+            assertions: assertions::Launch::from_environment(environment),
+            properties: environment
+                .iter()
+                .filter_map(|(name, value)| {
+                    name.strip_prefix(javawc::wasm::SYSTEM_PROPERTY_ENV_PREFIX)
+                        .map(|key| (key.to_owned(), value.clone()))
+                })
+                .collect(),
+            environment: environment.iter().cloned().collect(),
+            mounts,
+            ..Self::default()
+        }
+    }
+
+    pub fn register_trace_map(
+        &mut self,
+        module: &wasmtime::Module,
+        bytes: &[u8],
+    ) -> anyhow::Result<()> {
+        self.traces.register(module, bytes)
+    }
+
+    fn argument(&self, index: i32) -> Result<&[u16]> {
+        self.arguments
+            .get(index as usize)
+            .map(Vec::as_slice)
+            .context("invalid Java argument index")
+    }
+
+    fn print(
+        &mut self,
+        stream: i32,
+        units: impl IntoIterator<Item = u16>,
+        line: bool,
+    ) -> Result<()> {
+        let pending = match stream {
+            1 => &mut self.high_surrogate[0],
+            2 => &mut self.high_surrogate[1],
+            _ => bail!("invalid Java standard stream"),
+        };
+        let mut buffer = String::new();
+        let newline = if line {
+            if cfg!(windows) { "\r\n" } else { "\n" }
+        } else {
+            ""
+        };
+        for unit in units.into_iter().chain(newline.encode_utf16()) {
+            if let Some(high) = pending.take() {
+                if (0xdc00..=0xdfff).contains(&unit) {
+                    let scalar =
+                        0x10000 + ((u32::from(high) - 0xd800) << 10) + (u32::from(unit) - 0xdc00);
+                    buffer.push(char::from_u32(scalar).expect("paired UTF-16 surrogates"));
+                    continue;
+                }
+                buffer.push('?');
+            }
+            match unit {
+                0xd800..=0xdbff => *pending = Some(unit),
+                0xdc00..=0xdfff => buffer.push('?'),
+                _ => {
+                    buffer.push(char::from_u32(u32::from(unit)).expect("non-surrogate UTF-16 unit"))
+                }
+            }
+        }
+        // PrintStream records I/O failures internally and keeps the caller running.
+        let write = |stream: &mut dyn Write| {
+            stream
+                .write_all(buffer.as_bytes())
+                .and_then(|()| stream.flush())
+        };
+        let result = if stream == 1 {
+            write(&mut io::stdout().lock())
+        } else {
+            write(&mut io::stderr().lock())
+        };
+        self.print_error[stream as usize - 1] |= result.is_err();
+        Ok(())
+    }
+}
+
+pub(super) fn link<T: 'static>(
+    linker: &mut Linker<T>,
+    runtime: fn(&mut T) -> &mut Runtime,
+    wasi: WasiAccess<T>,
+) -> Result<()> {
+    linker.func_wrap(
+        abi::MODULE,
+        Import::SortLongArray.name(),
+        |mut caller: Caller<'_, T>, array: Rooted<ArrayRef>| {
+            ensure!(
+                matches!(
+                    array.ty(&caller)?.element_type(),
+                    StorageType::ValType(wasmtime::ValType::I64)
+                ),
+                "long sort requires an i64 array"
+            );
+            let mut values: Vec<_> = array
+                .elems(&mut caller)?
+                .map(|value| value.unwrap_i64())
+                .collect();
+            values.sort_unstable();
+            for (index, value) in values.into_iter().enumerate() {
+                array.set(&mut caller, index as u32, Val::I64(value))?;
+            }
+            Ok(())
+        },
+    )?;
+    http::link(linker, runtime)?;
+    language::link(linker, runtime)?;
+    module_descriptor::link(linker)?;
+    class_name::link(linker)?;
+    array_classes::link(linker, runtime)?;
+    dynamic_classes::link(linker, runtime, wasi)?;
+    stdin::link(linker, runtime, wasi)?;
+    assertions::link(linker, runtime)?;
+    uri::link(linker)?;
+    locale::link(linker, runtime)?;
+    string_case::link(linker)?;
+    string_intern::link(linker, runtime)?;
+    string_replace::link(linker)?;
+    break_iterator::link(linker)?;
+    collator::link(linker)?;
+    regex::link(linker)?;
+    message_format::link(linker)?;
+    formatter::link(linker, runtime)?;
+    date_format::link(linker, runtime)?;
+    calendar::link(linker, runtime)?;
+    properties::link(linker, runtime)?;
+    references::link(linker)?;
+    command_line::link(linker, runtime)?;
+    compiler::link(linker, runtime)?;
+    decoder::link(linker)?;
+    filesystem::link(linker, runtime)?;
+    floating_parse::link(linker)?;
+    integer_parse::link(linker)?;
+    stages::link(linker, runtime)?;
+    structured::link(linker)?;
+    big_integer::link(linker)?;
+    crypto::link(linker, runtime)?;
+    stack_trace::link(linker, runtime)?;
+    linker.func_wrap(abi::MODULE, Import::ThreadPark.name(), |nanos: i64| {
+        if nanos > 0 {
+            std::thread::sleep(std::time::Duration::from_nanos(nanos as u64));
+        }
+    })?;
+    linker.func_wrap(abi::MODULE, Import::SystemTime.name(), |monotonic: i32| {
+        static ORIGIN: LazyLock<Instant> = LazyLock::new(Instant::now);
+        if monotonic != 0 {
+            ORIGIN.elapsed().as_nanos() as i64
+        } else {
+            super::current_time_millis()
+        }
+    })?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::ArgumentCount.name(),
+        move |mut caller: Caller<'_, T>| -> Result<i32> {
+            Ok(i32::try_from(runtime(caller.data_mut()).arguments.len())?)
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::ArgumentLength.name(),
+        move |mut caller: Caller<'_, T>, index: i32| -> Result<i32> {
+            Ok(i32::try_from(
+                runtime(caller.data_mut()).argument(index)?.len(),
+            )?)
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::ReadArgument.name(),
+        move |mut caller: Caller<'_, T>, index: i32, array: Rooted<ArrayRef>| -> Result<()> {
+            let units = runtime(caller.data_mut()).argument(index)?.to_vec();
+            ensure!(
+                matches!(array.ty(&caller)?.element_type(), StorageType::I16)
+                    && array.len(&caller)? as usize == units.len(),
+                "argument destination must be a char array of the requested length"
+            );
+            for (index, unit) in units.into_iter().enumerate() {
+                array.set(&mut caller, index as u32, Val::I32(i32::from(unit)))?;
+            }
+            Ok(())
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::PrintBytes.name(),
+        move |mut caller: Caller<'_, T>,
+              stream: i32,
+              array: Option<Rooted<ArrayRef>>,
+              start: i32,
+              len: i32| {
+            ensure!(matches!(stream, 1 | 2), "invalid Java standard stream");
+            let mut failed = false;
+            let mut stdout;
+            let mut stderr;
+            let output: &mut dyn Write = if stream == 1 {
+                stdout = io::stdout().lock();
+                &mut stdout
+            } else {
+                stderr = io::stderr().lock();
+                &mut stderr
+            };
+            if let Some(array) = array {
+                let input = super::http_io::GuestBytes::new(&caller, &array, start, len)?;
+                let mut buffer = [0; 16384];
+                let mut copied = 0;
+                while copied < input.len() {
+                    let size = (input.len() - copied).min(buffer.len());
+                    input.copy_to(&mut caller, copied, &mut buffer[..size])?;
+                    if output.write_all(&buffer[..size]).is_err() {
+                        failed = true;
+                        break;
+                    }
+                    copied += size;
+                }
+            } else {
+                failed = output.write_all(&[start as u8]).is_err();
+            }
+            failed |= output.flush().is_err();
+            runtime(caller.data_mut()).print_error[stream as usize - 1] |= failed;
+            Ok(())
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::PrintError.name(),
+        move |mut caller: Caller<'_, T>, stream: i32| {
+            ensure!(matches!(stream, 1 | 2), "invalid Java standard stream");
+            Ok(i32::from(
+                runtime(caller.data_mut()).print_error[stream as usize - 1],
+            ))
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::PrintText.name(),
+        move |mut caller: Caller<'_, T>,
+              stream: i32,
+              array: Option<Rooted<ArrayRef>>,
+              mode: i32|
+              -> Result<()> {
+            let units = if let Some(array) = array {
+                ensure!(
+                    matches!(array.ty(&caller)?.element_type(), StorageType::I16),
+                    "text must be stored in a char array"
+                );
+                array
+                    .elems(&mut caller)?
+                    .map(|value| value.unwrap_i32() as u16)
+                    .collect()
+            } else if mode == abi::LINE {
+                Vec::new()
+            } else {
+                "null".encode_utf16().collect()
+            };
+            runtime(caller.data_mut()).print(stream, units, mode != abi::TEXT)
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::PrintInt.name(),
+        move |mut caller: Caller<'_, T>,
+              stream: i32,
+              value: i32,
+              kind: i32,
+              line: i32|
+              -> Result<()> {
+            let runtime = runtime(caller.data_mut());
+            match kind {
+                abi::CHARACTER => runtime.print(stream, [value as u16], line != 0),
+                abi::BOOLEAN => runtime.print(
+                    stream,
+                    if value == 0 { "false" } else { "true" }.encode_utf16(),
+                    line != 0,
+                ),
+                abi::INTEGER => runtime.print(stream, value.to_string().encode_utf16(), line != 0),
+                _ => bail!("invalid Java print value type"),
+            }
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::PrintLong.name(),
+        move |mut caller: Caller<'_, T>, stream: i32, value: i64, line: i32| -> Result<()> {
+            runtime(caller.data_mut()).print(stream, value.to_string().encode_utf16(), line != 0)
+        },
+    )?;
+    for (import, convert) in [
+        (
+            Import::FormatFloating,
+            abi::floating_text as fn(i64, bool) -> String,
+        ),
+        (Import::FormatLegacyFloating, abi::legacy_floating_text),
+    ] {
+        linker.func_wrap(
+            abi::MODULE,
+            import.name(),
+            move |mut caller: Caller<'_, T>, template: Rooted<ArrayRef>, bits: i64, double: i32| {
+                let ty = template.ty(&caller)?;
+                ensure!(
+                    matches!(ty.element_type(), StorageType::I16),
+                    "format destination must be a char array"
+                );
+                let allocator = ArrayRefPre::new(&mut caller, ty);
+                let values = convert(bits, double != 0)
+                    .encode_utf16()
+                    .map(|unit| Val::I32(i32::from(unit)))
+                    .collect::<Vec<_>>();
+                ArrayRef::new_fixed(&mut caller, &allocator, &values)
+            },
+        )?;
+    }
+    linker.func_wrap(
+        abi::MODULE,
+        Import::Exit.name(),
+        |status: i32| -> Result<()> { Err(I32Exit(status & 255).into()) },
+    )?;
+    Ok(())
+}

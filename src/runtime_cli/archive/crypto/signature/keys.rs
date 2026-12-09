@@ -1,0 +1,312 @@
+//! OpenSSL asymmetric key generation and standard encodings.
+
+use foreign_types::ForeignTypeRef;
+use openssl::{
+    dsa::Dsa,
+    ec::{EcGroup, EcKey},
+    nid::Nid,
+    pkey::{Id, Public},
+    pkey_ctx::PkeyCtx,
+    rsa::Rsa,
+    x509::X509,
+};
+use openssl_sys as ffi;
+
+use super::*;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Algorithm {
+    Rsa,
+    RsaPss,
+    Ec,
+    Dsa,
+    Ed,
+    Ed25519,
+    Ed448,
+    Xdh,
+    X25519,
+    X448,
+}
+
+impl Algorithm {
+    const ALL: [Self; 10] = [
+        Self::Rsa,
+        Self::RsaPss,
+        Self::Ec,
+        Self::Dsa,
+        Self::Ed,
+        Self::Ed25519,
+        Self::Ed448,
+        Self::Xdh,
+        Self::X25519,
+        Self::X448,
+    ];
+
+    fn open(name: &str, release: i32) -> Option<Self> {
+        Some(match name.to_ascii_uppercase().as_str() {
+            "RSA" | "1.2.840.113549.1.1.1" | "OID.1.2.840.113549.1.1.1" => Self::Rsa,
+            "RSASSA-PSS" | "1.2.840.113549.1.1.10" | "OID.1.2.840.113549.1.1.10"
+                if release >= 11 =>
+            {
+                Self::RsaPss
+            }
+            "EC" => Self::Ec,
+            "DSA" => Self::Dsa,
+            "EDDSA" if release >= 17 => Self::Ed,
+            "ED25519" if release >= 17 => Self::Ed25519,
+            "ED448" if release >= 17 => Self::Ed448,
+            "XDH" if release >= 11 => Self::Xdh,
+            "X25519" if release >= 11 => Self::X25519,
+            "X448" if release >= 11 => Self::X448,
+            _ => return None,
+        })
+    }
+
+    fn from_index(index: i32) -> Result<Self> {
+        Self::ALL
+            .get(index as usize)
+            .copied()
+            .context("invalid asymmetric key algorithm")
+    }
+
+    fn provider(self) -> &'static str {
+        match self {
+            Self::Rsa | Self::RsaPss => "SunRsaSign",
+            Self::Dsa => "SUN",
+            _ => "SunEC",
+        }
+    }
+
+    fn accepts(self, id: Id) -> bool {
+        match self {
+            Self::Rsa => id == Id::RSA,
+            Self::RsaPss => id == Id::RSA_PSS,
+            Self::Ec => id == Id::EC,
+            Self::Dsa => id == Id::DSA,
+            Self::Ed => matches!(id, Id::ED25519 | Id::ED448),
+            Self::Ed25519 => id == Id::ED25519,
+            Self::Ed448 => id == Id::ED448,
+            Self::Xdh => matches!(id, Id::X25519 | Id::X448),
+            Self::X25519 => id == Id::X25519,
+            Self::X448 => id == Id::X448,
+        }
+    }
+
+    fn default_config(self, release: i32) -> u32 {
+        match self {
+            Self::Rsa | Self::RsaPss if release >= 21 => 3072,
+            Self::Rsa | Self::RsaPss => 2048,
+            Self::Ec if release >= 21 => 384,
+            Self::Ec => 256,
+            Self::Dsa => 2048,
+            Self::Ed | Self::Ed25519 | Self::Xdh | Self::X25519 => 255,
+            Self::Ed448 | Self::X448 => 448,
+        }
+    }
+
+    fn config(self, size: i32, name: Option<&str>, release: i32) -> Option<u32> {
+        let (size, named) = match name {
+            None => (size, false),
+            Some(name) => (
+                match (self, name.to_ascii_lowercase().as_str()) {
+                    (Self::Ec, "secp256r1" | "p-256" | "prime256v1" | "1.2.840.10045.3.1.7") => 256,
+                    (Self::Ec, "secp384r1" | "p-384" | "1.3.132.0.34") => 384,
+                    (Self::Ec, "secp521r1" | "p-521" | "1.3.132.0.35") => 521,
+                    (Self::Ed | Self::Ed25519, "ed25519") => 255,
+                    (Self::Ed | Self::Ed448, "ed448") => 448,
+                    (Self::Xdh | Self::X25519, "x25519") => 255,
+                    (Self::Xdh | Self::X448, "x448") => 448,
+                    _ => return None,
+                },
+                true,
+            ),
+        };
+        let valid = match self {
+            Self::Rsa | Self::RsaPss => !named && (512..=16384).contains(&size),
+            Self::Dsa => {
+                !named
+                    && ((512..=1024).contains(&size) && size % 64 == 0
+                        || size == 2048
+                        || size == 3072 && release >= 11)
+            }
+            Self::Ec => matches!(size, 256 | 384 | 521),
+            Self::Ed | Self::Xdh => matches!(size, 255 | 448),
+            Self::Ed25519 | Self::X25519 => size == 255,
+            Self::Ed448 | Self::X448 => size == 448,
+        };
+        valid.then_some(size as u32)
+    }
+
+    fn generate(self, config: u32, release: i32) -> std::result::Result<PKey<Private>, ErrorStack> {
+        let size = if config == 0 {
+            self.default_config(release)
+        } else {
+            config
+        };
+        match self {
+            Self::Rsa => PKey::from_rsa(Rsa::generate(size)?),
+            Self::RsaPss => {
+                let mut ctx = PkeyCtx::new_id(Id::RSA_PSS)?;
+                ctx.keygen_init()?;
+                ctx.set_rsa_keygen_bits(size)?;
+                ctx.keygen()
+            }
+            Self::Dsa => PKey::from_dsa(Dsa::generate(size)?),
+            Self::Ec => {
+                let curve = match size {
+                    384 => Nid::SECP384R1,
+                    521 => Nid::SECP521R1,
+                    _ => Nid::X9_62_PRIME256V1,
+                };
+                let group = EcGroup::from_curve_name(curve)?;
+                PKey::from_ec_key(EcKey::generate(&group)?)
+            }
+            Self::Ed25519 => PKey::generate_ed25519(),
+            Self::Ed | Self::Ed448 if size == 448 => PKey::generate_ed448(),
+            Self::Ed | Self::Ed448 => PKey::generate_ed25519(),
+            Self::X25519 => PKey::generate_x25519(),
+            Self::Xdh | Self::X448 if size == 448 => PKey::generate_x448(),
+            Self::Xdh | Self::X448 => PKey::generate_x25519(),
+        }
+    }
+}
+
+pub(in crate::runtime_cli::archive::crypto) fn key_name(id: Id) -> &'static str {
+    match id {
+        Id::RSA => "RSA",
+        Id::RSA_PSS => "RSASSA-PSS",
+        Id::DSA => "DSA",
+        Id::EC => "EC",
+        Id::ED25519 | Id::ED448 => "EdDSA",
+        Id::X25519 | Id::X448 => "XDH",
+        Id::DH => "DH",
+        _ => "Unknown",
+    }
+}
+
+pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
+    linker.func_wrap(
+        abi::MODULE,
+        Import::AsymmetricOpen.name(),
+        |mut caller: Caller<'_, T>,
+         name: GuestArray,
+         provider: Option<GuestArray>,
+         release: i32| {
+            let provider = provider
+                .map(|value| string(&mut caller, &value))
+                .transpose()?;
+            if provider
+                .as_deref()
+                .is_some_and(|value| !known_provider(value))
+            {
+                return Ok((sig::NO_PROVIDER, 0));
+            }
+            let name = string(&mut caller, &name)?;
+            let algorithm = Algorithm::open(&name, release).filter(|value| {
+                provider
+                    .as_deref()
+                    .is_none_or(|provider| value.provider() == provider)
+            });
+            Ok(match algorithm {
+                Some(algorithm) => (sig::OK, algorithm as i32),
+                None => (sig::ALGORITHM, 0),
+            })
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::AsymmetricParams.name(),
+        |mut caller: Caller<'_, T>,
+         algorithm: i32,
+         size: i32,
+         name: Option<GuestArray>,
+         release: i32| {
+            let name = name.map(|value| string(&mut caller, &value)).transpose()?;
+            let config = Algorithm::from_index(algorithm)?.config(size, name.as_deref(), release);
+            Ok(config.unwrap_or(0) as i32)
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::AsymmetricGenerate.name(),
+        |mut caller: Caller<'_, T>, algorithm: i32, config: i32, release: i32| {
+            let keys = Algorithm::from_index(algorithm)?
+                .generate(config as u32, release)
+                .and_then(|private| {
+                    let public = PKey::public_key_from_der(&private.public_key_to_der()?)?;
+                    Ok((private, public))
+                });
+            match keys {
+                Ok((private, public)) => Ok((
+                    Some(ExternRef::new(&mut caller, private)?),
+                    Some(ExternRef::new(&mut caller, public)?),
+                )),
+                Err(_) => Ok((None, None)),
+            }
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::AsymmetricDecode.name(),
+        |mut caller: Caller<'_, T>, algorithm: i32, kind: i32, encoded: GuestArray| {
+            let algorithm = Algorithm::from_index(algorithm)?;
+            let len = encoded.len(&caller)? as i32;
+            let data = read_bytes(&mut caller, &encoded, 0, len)?;
+            if kind == sig::PRIVATE {
+                let key = PKey::private_key_from_pkcs8(&data)
+                    .ok()
+                    .filter(|key| algorithm.accepts(key.id()));
+                key.map(|key| ExternRef::new(&mut caller, key)).transpose()
+            } else {
+                let key = PKey::public_key_from_der(&data)
+                    .ok()
+                    .filter(|key| algorithm.accepts(key.id()));
+                key.map(|key| ExternRef::new(&mut caller, key)).transpose()
+            }
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::PublicKeyAlgorithm.name(),
+        |mut caller: Caller<'_, T>, handle: Handle, template: GuestArray| {
+            let key = object::<PKey<Public>, _>(&caller, &handle)?;
+            let name = key_name(key.id());
+            char_array(&mut caller, &template, name.encode_utf16())
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::PublicKeyEncode.name(),
+        |mut caller: Caller<'_, T>, handle: Handle, template: GuestArray| {
+            let bytes = object::<PKey<Public>, _>(&caller, &handle)?.public_key_to_der()?;
+            bytes_array(&mut caller, &template, &bytes)
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::CertificatePublicKey.name(),
+        |mut caller: Caller<'_, T>, handle: Handle| {
+            let certificate = object::<X509, _>(&caller, &handle)?;
+            let key = certificate.public_key().ok();
+            key.map(|key| ExternRef::new(&mut caller, key)).transpose()
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::CertificateCanVerify.name(),
+        |caller: Caller<'_, T>, handle: Handle| {
+            let cert = object::<X509, _>(&caller, &handle)?;
+            // The extension is borrowed from the rooted certificate while OpenSSL inspects it.
+            let permitted = unsafe {
+                let cert = cert.as_ptr();
+                let index = ffi::X509_get_ext_by_NID(cert, ffi::NID_key_usage, -1);
+                let key_usage = ffi::X509_get_ext(cert, index);
+                key_usage.is_null()
+                    || ffi::X509_EXTENSION_get_critical(key_usage) == 0
+                    || ffi::X509_get_key_usage(cert) & ffi::X509v3_KU_DIGITAL_SIGNATURE != 0
+            };
+            Ok(i32::from(permitted))
+        },
+    )?;
+    Ok(())
+}

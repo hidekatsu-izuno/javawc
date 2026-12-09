@@ -1,0 +1,954 @@
+//! Parks asynchronous exchanges outside the Wasmtime store between callbacks.
+
+use std::{
+    collections::VecDeque,
+    future,
+    task::{Context, Poll, Waker},
+    time::Duration,
+};
+
+use hyper::{StatusCode, body::Bytes};
+use javawc::wasm::archive_runtime as abi;
+use tokio::time::{self, Instant};
+use wasmtime::{AsContextMut, Caller, EqRef, Linker, OwnedRooted, RootScope, Rooted, TypedFunc};
+
+use super::response_output::{Delivery, OutputEvent, WriteRegistration};
+use super::{Deployment, Exchange, GuestArray, Host, RequestBody, active, sessions, string};
+
+const DEFAULT_TIMEOUT_MS: i64 = 30_000;
+type GuestRef = Option<Rooted<EqRef>>;
+type GuestRoot = OwnedRooted<EqRef>;
+type Notify = TypedFunc<(GuestRef, GuestRef, GuestRef, GuestRef, GuestRef, i32, i32), ()>;
+
+pub(super) struct Exports {
+    run: TypedFunc<GuestRef, ()>,
+    dispatch: TypedFunc<(i32, i64, GuestRef), ()>,
+    finish: TypedFunc<GuestRef, ()>,
+    notify: Option<Notify>,
+    error: Option<TypedFunc<(GuestRef, GuestRef), ()>>,
+}
+
+impl Exports {
+    pub(super) fn from_instance(
+        store: &mut wasmtime::Store<Host>,
+        instance: &wasmtime::Instance,
+    ) -> anyhow::Result<Option<Self>> {
+        let Some(run) = instance.get_func(&mut *store, abi::SERVLET_ASYNC_RUN) else {
+            return Ok(None);
+        };
+        Ok(Some(Self {
+            run: run.typed(&*store)?,
+            dispatch: instance.get_typed_func(&mut *store, abi::SERVLET_ASYNC_DISPATCH)?,
+            finish: instance.get_typed_func(&mut *store, abi::SERVLET_ASYNC_FINISH)?,
+            notify: instance
+                .get_func(&mut *store, abi::SERVLET_ASYNC_NOTIFY)
+                .map(|function| function.typed(&*store))
+                .transpose()?,
+            error: instance
+                .get_func(&mut *store, abi::SERVLET_ASYNC_ERROR)
+                .map(|function| function.typed(&*store))
+                .transpose()?,
+        }))
+    }
+}
+
+type StreamCallback = TypedFunc<(GuestRef, i32, GuestRef), ()>;
+
+pub(super) struct StreamCallbacks {
+    read: Option<StreamCallback>,
+    write: Option<StreamCallback>,
+}
+
+impl StreamCallbacks {
+    pub(super) fn from_instance(
+        store: &mut wasmtime::Store<Host>,
+        instance: &wasmtime::Instance,
+    ) -> anyhow::Result<Self> {
+        let mut callback = |name| {
+            instance
+                .get_func(&mut *store, name)
+                .map(|function| function.typed(&*store))
+                .transpose()
+        };
+        Ok(Self {
+            read: callback(abi::SERVLET_ASYNC_READ)?,
+            write: callback(abi::SERVLET_ASYNC_WRITE)?,
+        })
+    }
+}
+
+enum Completion {
+    Complete,
+    Dispatch(String),
+}
+
+#[derive(Clone, Copy)]
+enum AsyncFailure {
+    Timeout,
+    Callback,
+    Write,
+}
+
+pub(super) struct Cycle {
+    id: i64,
+    context: Option<OwnedRooted<EqRef>>,
+    tasks: VecDeque<OwnedRooted<EqRef>>,
+    completion: Option<Completion>,
+    timeout_ms: i64,
+    deadline: Option<Instant>,
+    default_path: String,
+    listeners: Vec<Listener>,
+    failure: Option<GuestRoot>,
+    error_notified: bool,
+}
+
+impl Cycle {
+    fn new(id: i64, default_path: String) -> Self {
+        Self {
+            id,
+            context: None,
+            tasks: VecDeque::new(),
+            completion: None,
+            timeout_ms: DEFAULT_TIMEOUT_MS,
+            deadline: None,
+            default_path,
+            listeners: Vec::new(),
+            failure: None,
+            error_notified: false,
+        }
+    }
+}
+
+#[derive(Clone)]
+struct Listener {
+    listener: GuestRoot,
+    supplied: Option<[Option<GuestRoot>; 2]>,
+}
+
+fn notify(
+    mut store: impl AsContextMut<Data = Host>,
+    callback: &Notify,
+    listeners: &[Listener],
+    context: &GuestRoot,
+    event: i32,
+    failure: Option<&GuestRoot>,
+) {
+    for entry in listeners {
+        let mut scope = RootScope::new(&mut store);
+        let listener = entry.listener.to_rooted(&mut scope);
+        let context = context.to_rooted(&mut scope);
+        let throwable = failure.map(|failure| failure.to_rooted(&mut scope));
+        let [request, response] = entry.supplied.as_ref().map_or([None, None], |pair| {
+            std::array::from_fn(|index| {
+                pair[index]
+                    .as_ref()
+                    .map(|value| value.to_rooted(&mut scope))
+            })
+        });
+        let result = callback.call(
+            &mut scope,
+            (
+                Some(listener),
+                Some(context),
+                request,
+                response,
+                throwable,
+                i32::from(entry.supplied.is_some()),
+                event,
+            ),
+        );
+        if let Err(error) = result {
+            sessions::discard_exception(&mut scope, &error);
+            eprintln!("error in Servlet AsyncListener callback: {error:#}");
+        }
+    }
+}
+
+pub(in crate::runtime_cli) struct Pending(Exchange);
+
+pub(in crate::runtime_cli) enum Wake {
+    Ready,
+    Read,
+    Output,
+    Timeout,
+    Disconnected,
+}
+
+impl Pending {
+    pub(in crate::runtime_cli) async fn wait(&mut self) -> Wake {
+        let cycle = self.0.async_cycle.as_ref().expect("parked async request");
+        if cycle.failure.is_some()
+            || cycle.completion.is_some() && !self.0.output_draining()
+            || cycle.completion.is_none() && !cycle.tasks.is_empty()
+        {
+            return Wake::Ready;
+        }
+        let notify_write = cycle.completion.is_none() && self.0.notify_write();
+        let nonblocking = self.0.write_listener.is_some();
+        let deadline = cycle.deadline.filter(|_| cycle.completion.is_none());
+        tokio::select! {
+            event = self.0.delivery.wait_output(nonblocking, notify_write) => match event {
+                OutputEvent::Writable | OutputEvent::Drained => Wake::Output,
+                OutputEvent::Disconnected => Wake::Disconnected,
+            },
+            _ = wait_deadline(deadline) => Wake::Timeout,
+            _ = self.0.request_body.wait_for_read() => Wake::Read,
+        }
+    }
+}
+
+async fn wait_deadline(deadline: Option<Instant>) {
+    if let Some(deadline) = deadline {
+        time::sleep_until(deadline).await;
+    } else {
+        future::pending::<()>().await;
+    }
+}
+
+impl Deployment {
+    pub(super) fn park(&mut self, mut exchange: Exchange) -> Pending {
+        exchange.can_start_async = false;
+        Pending(exchange)
+    }
+
+    pub(in crate::runtime_cli) fn resume(
+        &mut self,
+        pending: Pending,
+        event: Wake,
+    ) -> Option<Pending> {
+        let Pending(exchange) = pending;
+        debug_assert!(self.store.data().exchange.is_none());
+        self.store.data_mut().exchange = Some(exchange);
+        let result = self.resume_async(event);
+        match result {
+            Ok(pending) => pending,
+            Err(error) => {
+                eprintln!("error in asynchronous Servlet callback: {error:#}");
+                let failure = if error.is::<wasmtime::ThrownException>() {
+                    match take_throwable(&mut self.store) {
+                        Ok(failure) => Some(failure),
+                        Err(error) => {
+                            eprintln!("error reading Servlet exception: {error:#}");
+                            None
+                        }
+                    }
+                } else {
+                    None
+                };
+                if let Some(exchange) = self.store.data().exchange.as_ref() {
+                    let kind = if matches!(exchange.delivery, Delivery::Disconnected) {
+                        AsyncFailure::Write
+                    } else {
+                        AsyncFailure::Callback
+                    };
+                    return self.fail_cycle(kind, failure);
+                }
+                None
+            }
+        }
+    }
+
+    fn resume_async(&mut self, event: Wake) -> wasmtime::Result<Option<Pending>> {
+        match event {
+            Wake::Ready => {}
+            Wake::Read => {
+                self.async_read()?;
+                return Ok(Some(self.park_active()));
+            }
+            Wake::Output => return self.async_write(),
+            Wake::Timeout => return Ok(self.fail_cycle(AsyncFailure::Timeout, None)),
+            Wake::Disconnected => {
+                self.active_exchange().delivery = Delivery::Disconnected;
+                self.write_failed(None);
+                self.finish_async(false);
+                return Ok(None);
+            }
+        }
+        let cycle = self
+            .active_exchange()
+            .async_cycle
+            .as_mut()
+            .expect("active async request");
+        if let Some(failure) = cycle.failure.take() {
+            self.active_exchange().send_error(500, None);
+            self.async_error_page(Some(&failure));
+            self.notify_cycle(abi::ASYNC_ON_ERROR, Some(&failure));
+            if self.has_async_completion() {
+                return Ok(Some(self.park_active()));
+            }
+            self.finish_async(false);
+            return Ok(None);
+        }
+        self.update_output_position()?;
+        let cycle = self
+            .active_exchange()
+            .async_cycle
+            .as_mut()
+            .expect("active async request");
+        match cycle.completion.take() {
+            Some(Completion::Complete) => {
+                self.finish_async(true);
+                Ok(None)
+            }
+            Some(Completion::Dispatch(path)) => self.async_dispatch(path),
+            None => {
+                let task = cycle.tasks.pop_front().expect("scheduled Servlet task");
+                let run = &self
+                    .asynchronous
+                    .as_ref()
+                    .expect("linked async support")
+                    .run;
+                let mut scope = RootScope::new(&mut self.store);
+                let task = task.to_rooted(&mut scope);
+                run.call(&mut scope, Some(task))?;
+                drop(scope);
+                Ok(Some(self.park_active()))
+            }
+        }
+    }
+
+    fn park_active(&mut self) -> Pending {
+        let exchange = self
+            .store
+            .data_mut()
+            .exchange
+            .take()
+            .expect("active async request");
+        self.park(exchange)
+    }
+
+    pub(super) fn update_output_position(&mut self) -> wasmtime::Result<()> {
+        if let Some(position) = self.active_exchange().take_buffer_position() {
+            position.set(&mut self.store)?;
+        }
+        Ok(())
+    }
+
+    fn async_write(&mut self) -> wasmtime::Result<Option<Pending>> {
+        self.update_output_position()?;
+        if !self.active_exchange().finish_closed_output() {
+            self.write_failed(None);
+            self.finish_async(false);
+            return Ok(None);
+        }
+        if !self.has_async_completion()
+            && let Some(listener) = self.active_exchange().take_write_callback()
+            && let Err(error) = self.call_write_listener(&listener, 0, None)
+        {
+            let failure = if error.is::<wasmtime::ThrownException>() {
+                Some(take_throwable(&mut self.store)?)
+            } else {
+                eprintln!("error in Servlet WriteListener callback: {error:#}");
+                None
+            };
+            return Ok(self.fail_cycle(AsyncFailure::Write, failure));
+        }
+        Ok(Some(self.park_active()))
+    }
+
+    pub(super) fn call_write_listener(
+        &mut self,
+        listener: &GuestRoot,
+        event: i32,
+        failure: Option<&GuestRoot>,
+    ) -> wasmtime::Result<()> {
+        let write = self
+            .stream_callbacks
+            .write
+            .as_ref()
+            .expect("linked non-blocking Servlet output");
+        let mut scope = RootScope::new(&mut self.store);
+        let listener = listener.to_rooted(&mut scope);
+        let failure = failure.map(|throwable| throwable.to_rooted(&mut scope));
+        write.call(&mut scope, (Some(listener), event, failure))
+    }
+
+    pub(super) fn write_failed(&mut self, failure: Option<&GuestRoot>) {
+        if let Some(listener) = self.active_exchange().fail_write()
+            && let Err(error) = self.call_write_listener(&listener, 1, failure)
+        {
+            sessions::discard_exception(&mut self.store, &error);
+            eprintln!("error in Servlet WriteListener.onError: {error:#}");
+        }
+    }
+
+    pub(super) fn async_read(&mut self) -> wasmtime::Result<()> {
+        let body = &mut self.active_exchange().request_body;
+        let state = body.listener.as_mut().expect("read event has a listener");
+        let event = if state.failed {
+            abi::ASYNC_READ_ERROR
+        } else if body.frames.at_end() {
+            abi::ASYNC_READ_END
+        } else {
+            abi::ASYNC_READ_DATA
+        };
+        state.armed = false;
+        state.finished = event != abi::ASYNC_READ_DATA;
+        let listener = state.listener.clone();
+        let read = self
+            .stream_callbacks
+            .read
+            .as_ref()
+            .expect("linked Servlet read callback");
+        let mut scope = RootScope::new(&mut self.store);
+        let listener = Some(listener.to_rooted(&mut scope));
+        match read.call(&mut scope, (listener, event, None)) {
+            Err(error)
+                if event != abi::ASYNC_READ_ERROR && error.is::<wasmtime::ThrownException>() =>
+            {
+                let throwable = take_throwable(&mut scope)?.to_rooted(&mut scope);
+                read.call(
+                    &mut scope,
+                    (listener, abi::ASYNC_READ_ERROR, Some(throwable)),
+                )?;
+                drop(scope);
+                if let Some(state) = self.active_exchange().request_body.listener.as_mut() {
+                    state.finished = true;
+                }
+                Ok(())
+            }
+            result => result,
+        }
+    }
+
+    fn async_dispatch(&mut self, path: String) -> wasmtime::Result<Option<Pending>> {
+        let routing = &self.store.data().routing;
+        let Some((slot, target, filters)) = routing.destination(&path, false, abi::DISPATCH_ASYNC)
+        else {
+            self.active_exchange()
+                .send_error(404, Some(super::error::missing_resource(&path)));
+            self.finish_async(true);
+            return Ok(None);
+        };
+        let allowed = routing.async_supported(slot, &filters);
+        let exchange = self.active_exchange();
+        if exchange.async_original.is_none() {
+            exchange.async_original = Some(exchange.view.clone());
+        }
+        let token = exchange.token;
+        exchange.async_dispatch_cycle = exchange.async_cycle.take();
+        let context = exchange
+            .async_dispatch_cycle
+            .as_ref()
+            .and_then(|cycle| cycle.context.clone());
+        exchange.begin_dispatch(abi::DISPATCH_ASYNC, target, filters);
+        exchange.async_allowed = allowed;
+        exchange.can_start_async = true;
+        let dispatch = &self
+            .asynchronous
+            .as_ref()
+            .expect("linked async support")
+            .dispatch;
+        let result = {
+            let mut scope = RootScope::new(&mut self.store);
+            let context = context
+                .as_ref()
+                .map(|context| context.to_rooted(&mut scope));
+            dispatch.call(&mut scope, (slot, token, context))
+        };
+        let exchange = self.active_exchange();
+        let failed_view = result.is_err().then(|| exchange.view.clone());
+        exchange.end_dispatch(result.is_ok());
+        exchange.can_start_async = false;
+        let previous = exchange.async_dispatch_cycle.take();
+        if exchange.async_cycle.is_some() {
+            exchange.arm_async_timeout();
+            result?;
+            return Ok(Some(self.park_active()));
+        }
+        exchange.async_cycle = previous;
+        if let Some(view) = failed_view {
+            exchange.view = view;
+        }
+        result?;
+        if self.active_exchange().output_draining() {
+            self.active_exchange()
+                .async_cycle
+                .as_mut()
+                .expect("redispatched request")
+                .completion = Some(Completion::Complete);
+            return Ok(Some(self.park_active()));
+        }
+        self.finish_async(true);
+        Ok(None)
+    }
+
+    fn fail_cycle(&mut self, kind: AsyncFailure, failure: Option<GuestRoot>) -> Option<Pending> {
+        let event = match kind {
+            AsyncFailure::Timeout => abi::ASYNC_ON_TIMEOUT,
+            AsyncFailure::Callback | AsyncFailure::Write => abi::ASYNC_ON_ERROR,
+        };
+        let exchange = self.active_exchange();
+        if event == abi::ASYNC_ON_ERROR && !exchange.is_committed() {
+            exchange.status = StatusCode::INTERNAL_SERVER_ERROR;
+        }
+        if matches!(kind, AsyncFailure::Write) {
+            self.write_failed(failure.as_ref());
+        }
+        let exchange = self.active_exchange();
+        if let Some(cycle) = exchange.async_cycle.as_mut() {
+            cycle.deadline = None;
+            let notify = event != abi::ASYNC_ON_ERROR || !cycle.error_notified;
+            cycle.error_notified |= event == abi::ASYNC_ON_ERROR;
+            if notify {
+                self.notify_cycle(event, failure.as_ref());
+            }
+            if self.has_async_completion() {
+                return Some(self.park_active());
+            }
+        }
+        self.active_exchange().send_error(500, None);
+        self.async_error_page(failure.as_ref());
+        if self.has_async_completion() {
+            return Some(self.park_active());
+        }
+        self.finish_async(false);
+        None
+    }
+
+    fn has_async_completion(&mut self) -> bool {
+        self.active_exchange()
+            .async_cycle
+            .as_ref()
+            .is_some_and(|cycle| cycle.completion.is_some())
+    }
+
+    fn notify_cycle(&mut self, event: i32, failure: Option<&GuestRoot>) {
+        let Some(cycle) = self.active_exchange().async_cycle.as_ref() else {
+            return;
+        };
+        let Some(context) = cycle
+            .context
+            .clone()
+            .filter(|_| !cycle.listeners.is_empty())
+        else {
+            return;
+        };
+        let listeners = cycle.listeners.clone();
+        if let Some(callback) = self
+            .asynchronous
+            .as_ref()
+            .and_then(|exports| exports.notify.as_ref())
+        {
+            notify(
+                &mut self.store,
+                callback,
+                &listeners,
+                &context,
+                event,
+                failure,
+            );
+        }
+    }
+
+    fn async_error_page(&mut self, failure: Option<&GuestRoot>) {
+        let Some(context) = self
+            .active_exchange()
+            .async_cycle
+            .as_ref()
+            .and_then(|cycle| cycle.context.clone())
+        else {
+            return;
+        };
+        if let Some(error) = self
+            .asynchronous
+            .as_ref()
+            .and_then(|exports| exports.error.as_ref())
+        {
+            let mut scope = RootScope::new(&mut self.store);
+            let context = context.to_rooted(&mut scope);
+            let failure = failure.map(|failure| failure.to_rooted(&mut scope));
+            if let Err(error) = error.call(&mut scope, (Some(context), failure)) {
+                sessions::discard_exception(&mut scope, &error);
+                eprintln!("error in asynchronous Servlet error page: {error:#}");
+            }
+        }
+    }
+
+    fn finish_async(&mut self, report_error: bool) {
+        if let Err(error) = self.update_output_position() {
+            eprintln!("error updating Servlet response ByteBuffer: {error:#}");
+        }
+        if let Some(cycle) = self.active_exchange().async_cycle.as_mut() {
+            cycle.completion = Some(Completion::Complete);
+        }
+        if report_error {
+            self.async_error_page(None);
+        }
+        self.notify_cycle(abi::ASYNC_ON_COMPLETE, None);
+        let context = self
+            .active_exchange()
+            .async_cycle
+            .take()
+            .and_then(|cycle| cycle.context);
+        if let Some(context) = context {
+            let finish = &self
+                .asynchronous
+                .as_ref()
+                .expect("linked async support")
+                .finish;
+            let mut scope = RootScope::new(&mut self.store);
+            let context = context.to_rooted(&mut scope);
+            if let Err(error) = finish.call(&mut scope, Some(context)) {
+                sessions::discard_exception(&mut scope, &error);
+                eprintln!("error finishing asynchronous Servlet request: {error:#}");
+            }
+        }
+        let mut exchange = self
+            .store
+            .data_mut()
+            .exchange
+            .take()
+            .expect("active request");
+        self.store.data_mut().sessions.finish(&exchange.session);
+        exchange.finish_response(true);
+    }
+}
+
+pub(super) fn take_throwable(
+    mut store: impl AsContextMut<Data = Host>,
+) -> wasmtime::Result<GuestRoot> {
+    let mut scope = RootScope::new(&mut store);
+    let thrown = scope
+        .as_context_mut()
+        .take_pending_exception()
+        .ok_or_else(|| wasmtime::Error::msg("missing Servlet exception"))?;
+    let field = thrown.field(&mut scope, 0)?;
+    let failure = field
+        .anyref()
+        .flatten()
+        .map(|failure| failure.as_eqref(&mut scope))
+        .transpose()?
+        .flatten()
+        .ok_or_else(|| wasmtime::Error::msg("missing Servlet throwable"))?;
+    failure.to_owned_rooted(&mut scope)
+}
+
+pub(super) struct ReadRegistration {
+    listener: OwnedRooted<EqRef>,
+    armed: bool,
+    finished: bool,
+    failed: bool,
+}
+
+impl RequestBody {
+    pub(super) async fn wait_for_read(&mut self) {
+        if let Some(state) = &mut self.listener
+            && !state.finished
+            && (!self.closed || state.failed)
+        {
+            if !state.failed
+                && !self.frames.at_end()
+                && self.frames.available() == 0
+                && future::poll_fn(|cx| self.frames.poll_fill(cx))
+                    .await
+                    .is_err()
+            {
+                self.closed = true;
+                state.failed = true;
+            }
+            if state.failed || self.frames.at_end() || state.armed {
+                return;
+            }
+        }
+        // Data already buffered after an earlier callback is only announced
+        // again if the application observed isReady() returning false.
+        future::pending::<()>().await;
+    }
+
+    pub(super) fn stream_finished(&self) -> bool {
+        if self.closed {
+            return self
+                .listener
+                .as_ref()
+                .is_none_or(|listener| !listener.failed || listener.finished);
+        }
+        self.frames.at_end()
+            && self
+                .listener
+                .as_ref()
+                .is_none_or(|listener| listener.finished)
+    }
+
+    pub(super) fn is_ready(&mut self) -> bool {
+        let Some(state) = &mut self.listener else {
+            return true; // blocking mode
+        };
+        if self.closed || state.finished {
+            return false;
+        }
+        match self
+            .frames
+            .poll_fill(&mut Context::from_waker(Waker::noop()))
+        {
+            Poll::Ready(Ok(())) if self.frames.available() != 0 => {
+                state.armed = false;
+                true
+            }
+            Poll::Ready(Err(_)) => {
+                self.closed = true;
+                state.failed = true;
+                false
+            }
+            _ => {
+                state.armed = true;
+                false
+            }
+        }
+    }
+
+    pub(super) fn nonblocking_read(&mut self, length: usize) -> Option<Result<Bytes, i32>> {
+        let state = self.listener.as_ref()?;
+        Some(if self.closed {
+            Err(abi::SERVLET_BODY_ERROR)
+        } else if state.armed || self.frames.available() == 0 && !self.frames.at_end() {
+            Err(abi::SERVLET_BODY_NOT_READY)
+        } else {
+            Ok(self.frames.take(length))
+        })
+    }
+}
+
+impl Exchange {
+    fn allows_stream_listeners(&self) -> bool {
+        self.upgrade.active()
+            || self
+                .async_cycle
+                .as_ref()
+                .is_some_and(|cycle| cycle.completion.is_none())
+    }
+
+    pub(super) fn arm_async_timeout(&mut self) {
+        let cycle = self.async_cycle.as_mut().expect("started async request");
+        cycle.deadline = u64::try_from(cycle.timeout_ms)
+            .ok()
+            .filter(|&timeout| timeout != 0)
+            .and_then(|timeout| Instant::now().checked_add(Duration::from_millis(timeout)));
+    }
+}
+
+pub(super) fn link(linker: &mut Linker<Host>) -> wasmtime::Result<()> {
+    linker.func_wrap(abi::MODULE, abi::Import::ServletAsync.name(), action)?;
+    linker.func_wrap(abi::MODULE, abi::Import::ServletAsyncListen.name(), listen)?;
+    linker.func_wrap(
+        abi::MODULE,
+        abi::Import::ServletAsyncDispatch.name(),
+        |mut caller: Caller<'_, Host>,
+         token: i64,
+         id: i64,
+         path: Option<GuestArray>|
+         -> wasmtime::Result<i32> {
+            let path = path.map(|path| string(&mut caller, &path)).transpose()?;
+            let Some(cycle) = active(&mut caller, token)
+                .and_then(|exchange| exchange.async_cycle.as_mut())
+                .filter(|cycle| cycle.id == id && cycle.completion.is_none())
+            else {
+                return Ok(0);
+            };
+            cycle.completion = Some(Completion::Dispatch(
+                path.unwrap_or_else(|| cycle.default_path.clone()),
+            ));
+            Ok(1)
+        },
+    )?;
+    Ok(())
+}
+
+fn listen(
+    mut caller: Caller<'_, Host>,
+    token: i64,
+    id: i64,
+    listener: GuestRef,
+    request: GuestRef,
+    response: GuestRef,
+    supplied: i32,
+) -> wasmtime::Result<i32> {
+    let Some(listener) = listener else {
+        return Ok(0);
+    };
+    if !active(&mut caller, token).is_some_and(|exchange| {
+        exchange.can_start_async
+            && exchange
+                .async_cycle
+                .as_ref()
+                .is_some_and(|cycle| cycle.id == id)
+    }) {
+        return Ok(0);
+    }
+    let listener = listener.to_owned_rooted(&mut caller)?;
+    let supplied = if supplied != 0 {
+        Some([
+            request
+                .map(|request| request.to_owned_rooted(&mut caller))
+                .transpose()?,
+            response
+                .map(|response| response.to_owned_rooted(&mut caller))
+                .transpose()?,
+        ])
+    } else {
+        None
+    };
+    active(&mut caller, token)
+        .unwrap()
+        .async_cycle
+        .as_mut()
+        .unwrap()
+        .listeners
+        .push(Listener { listener, supplied });
+    Ok(1)
+}
+
+fn action(
+    mut caller: Caller<'_, Host>,
+    token: i64,
+    id: i64,
+    operation: i32,
+    timeout: i64,
+    argument: GuestRef,
+) -> wasmtime::Result<i64> {
+    let Some(exchange) = active(&mut caller, token) else {
+        return Ok(0);
+    };
+    match operation {
+        abi::ASYNC_SUPPORTED => return Ok(i64::from(exchange.async_allowed)),
+        abi::ASYNC_STARTED => {
+            return Ok(i64::from(exchange.async_cycle.as_ref().is_some_and(
+                |cycle| exchange.can_start_async || cycle.completion.is_none(),
+            )));
+        }
+        abi::ASYNC_HAS_CONTEXT => return Ok(i64::from(exchange.async_cycle.is_some())),
+        abi::ASYNC_ABORT => {
+            exchange.async_cycle = None;
+            return Ok(1);
+        }
+        abi::ASYNC_FAILURE => {
+            if exchange.async_cycle.is_none() {
+                return Ok(0);
+            }
+            let Some(failure) = argument else {
+                return Ok(0);
+            };
+            let failure = failure.to_owned_rooted(&mut caller)?;
+            active(&mut caller, token)
+                .unwrap()
+                .async_cycle
+                .as_mut()
+                .unwrap()
+                .failure = Some(failure);
+            return Ok(1);
+        }
+        abi::ASYNC_START => {
+            if !exchange.async_allowed
+                || !exchange.can_start_async
+                || exchange.async_cycle.is_some()
+                || exchange.upgrade.selected()
+                || exchange.closed
+            {
+                return Ok(0);
+            }
+            let Some(id) = exchange.async_generation.checked_add(1) else {
+                return Ok(0);
+            };
+            exchange.async_generation = id;
+            let mut path = exchange.view.uri.clone();
+            if let Some(query) = &exchange.view.query {
+                path.push('?');
+                path.push_str(query);
+            }
+            exchange.async_cycle = Some(Cycle::new(id, path));
+            return Ok(id);
+        }
+        abi::ASYNC_READ_LISTENER => {
+            if exchange.request_body.listener.is_some() || !exchange.allows_stream_listeners() {
+                return Ok(0);
+            }
+            let Some(listener) = argument else {
+                return Ok(0);
+            };
+            let listener = listener.to_owned_rooted(&mut caller)?;
+            active(&mut caller, token).unwrap().request_body.listener = Some(ReadRegistration {
+                listener,
+                armed: true,
+                finished: false,
+                failed: false,
+            });
+            return Ok(1);
+        }
+        abi::ASYNC_WRITE_READY => return Ok(i64::from(exchange.output_ready())),
+        abi::ASYNC_WRITE_LISTENER => {
+            if exchange.write_listener.is_some()
+                || exchange.closed
+                || !exchange.allows_stream_listeners()
+            {
+                return Ok(0);
+            }
+            let Some(listener) = argument else {
+                return Ok(0);
+            };
+            let listener = listener.to_owned_rooted(&mut caller)?;
+            active(&mut caller, token).unwrap().write_listener =
+                Some(WriteRegistration::new(listener));
+            return Ok(1);
+        }
+        _ => {}
+    }
+    let Some(cycle) = exchange.async_cycle.as_mut().filter(|cycle| cycle.id == id) else {
+        return Ok(0);
+    };
+    match operation {
+        abi::ASYNC_VALID => Ok(1),
+        abi::ASYNC_GET_TIMEOUT => Ok(cycle.timeout_ms),
+        _ if cycle.completion.is_some() => Ok(0),
+        abi::ASYNC_SET_TIMEOUT if exchange.can_start_async => {
+            cycle.timeout_ms = timeout;
+            Ok(1)
+        }
+        abi::ASYNC_COMPLETE => {
+            cycle.completion = Some(Completion::Complete);
+            Ok(1)
+        }
+        abi::ASYNC_ATTACH => {
+            let Some(context) = argument else {
+                return Ok(0);
+            };
+            let context = context.to_owned_rooted(&mut caller)?;
+            let exchange = active(&mut caller, token).unwrap();
+            exchange.async_cycle.as_mut().unwrap().context = Some(context.clone());
+            let listeners = exchange
+                .async_dispatch_cycle
+                .as_mut()
+                .map(|cycle| std::mem::take(&mut cycle.listeners))
+                .unwrap_or_default();
+            if !listeners.is_empty()
+                && let Some(function) = caller
+                    .get_export(abi::SERVLET_ASYNC_NOTIFY)
+                    .and_then(wasmtime::Extern::into_func)
+            {
+                let callback = function.typed(&caller)?;
+                notify(
+                    &mut caller,
+                    &callback,
+                    &listeners,
+                    &context,
+                    abi::ASYNC_ON_START,
+                    None,
+                );
+            }
+            Ok(1)
+        }
+        abi::ASYNC_QUEUE => {
+            let Some(argument) = argument else {
+                return Ok(0);
+            };
+            let rooted = argument.to_owned_rooted(&mut caller)?;
+            let cycle = active(&mut caller, token)
+                .unwrap()
+                .async_cycle
+                .as_mut()
+                .unwrap();
+            cycle.tasks.push_back(rooted);
+            Ok(1)
+        }
+        _ => Ok(0),
+    }
+}

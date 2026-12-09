@@ -1,0 +1,641 @@
+//! Decimal pattern formatting with the selected OpenJDK release's locale data.
+
+use std::{
+    collections::HashMap,
+    sync::{LazyLock, OnceLock},
+};
+
+use super::pattern::Error;
+
+pub(super) enum Style {
+    Number,
+    Integer,
+    Currency,
+    Percent,
+    Custom(Box<Decimal>, String),
+}
+
+impl Style {
+    pub fn keyword(&self) -> Option<&str> {
+        match self {
+            Self::Number => None,
+            Self::Integer => Some("integer"),
+            Self::Currency => Some("currency"),
+            Self::Percent => Some("percent"),
+            Self::Custom(_, pattern) => Some(pattern),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Number {
+    Int(i64),
+    Float(f64),
+}
+
+impl Number {
+    pub fn as_float(self) -> f64 {
+        match self {
+            Self::Int(value) => value as f64,
+            Self::Float(value) => value,
+        }
+    }
+}
+
+pub(super) struct Symbols {
+    zero: char,
+    decimal: char,
+    grouping: char,
+    monetary_decimal: char,
+    percent: char,
+    permille: char,
+    minus: &'static str,
+    currency: &'static str,
+    currency_code: &'static str,
+    nan: &'static str,
+    infinity: &'static str,
+    exponent: &'static str,
+    patterns: [&'static str; 4],
+    styles: [OnceLock<Box<Decimal>>; 4],
+}
+
+impl Symbols {
+    pub(super) fn formatter(&self) -> (char, char, char, usize) {
+        (
+            self.zero,
+            self.decimal,
+            self.grouping,
+            self.decimal(&Style::Number).grouping,
+        )
+    }
+    fn decimal<'a>(&'a self, style: &'a Style) -> &'a Decimal {
+        let index = match style {
+            Style::Number => 0,
+            Style::Integer => 1,
+            Style::Currency => 2,
+            Style::Percent => 3,
+            Style::Custom(decimal, _) => return decimal,
+        };
+        self.styles[index].get_or_init(|| {
+            let pattern = self.patterns[index];
+            Box::new(Decimal::compile(pattern).unwrap_or_else(|error| {
+                panic!("invalid OpenJDK decimal pattern {pattern:?}: {error:?}")
+            }))
+        })
+    }
+
+    pub fn format(&self, style: &Style, value: Number) -> String {
+        self.decimal(style).format(self, value)
+    }
+
+    pub fn parse(&self, style: &Style, value: &[u16]) -> Option<(Number, usize)> {
+        self.decimal(style)
+            .parse(self, value, matches!(style, Style::Integer))
+    }
+}
+
+type Locales = HashMap<&'static str, Symbols>;
+
+static SYMBOLS: LazyLock<HashMap<i32, Locales>> = LazyLock::new(|| {
+    include_str!("../../../runtime_data/decimal-formats.tsv")
+        .lines()
+        .map(|line| {
+            let fields: Vec<_> = line.split('\t').collect();
+            let [
+                release,
+                locale,
+                chars,
+                minus,
+                currency,
+                currency_code,
+                nan,
+                infinity,
+                number,
+                integer,
+                currency_pattern,
+                percent_pattern,
+                exponent,
+            ] = fields.as_slice()
+            else {
+                panic!("invalid OpenJDK decimal data row");
+            };
+            let chars: [char; 6] = chars
+                .chars()
+                .collect::<Vec<_>>()
+                .try_into()
+                .expect("decimal symbols");
+            (
+                (release.parse().expect("JDK release"), *locale),
+                Symbols {
+                    zero: chars[0],
+                    decimal: chars[1],
+                    grouping: chars[2],
+                    monetary_decimal: chars[3],
+                    percent: chars[4],
+                    permille: chars[5],
+                    minus,
+                    currency,
+                    currency_code,
+                    nan,
+                    infinity,
+                    exponent,
+                    patterns: [number, integer, currency_pattern, percent_pattern],
+                    styles: std::array::from_fn(|_| OnceLock::new()),
+                },
+            )
+        })
+        .fold(
+            HashMap::new(),
+            |mut releases, ((release, locale), symbols)| {
+                releases
+                    .entry(release)
+                    .or_insert_with(HashMap::new)
+                    .insert(locale, symbols);
+                releases
+            },
+        )
+});
+
+pub(super) fn symbols(release: i32, locale: &[String; 4]) -> &'static Symbols {
+    let [language, script, region, variant] = locale;
+    let language = match language.as_str() {
+        "iw" => "he",
+        "in" => "id",
+        "ji" => "yi",
+        "" => "und",
+        other => other,
+    };
+    let tag = |parts: &[&str]| {
+        parts
+            .iter()
+            .copied()
+            .filter(|part| !part.is_empty())
+            .collect::<Vec<_>>()
+            .join("-")
+    };
+    let options = [
+        tag(&[language, script, region, variant]),
+        tag(&[language, script, region]),
+        tag(&[language, script]),
+        tag(&[language, region]),
+    ];
+    let locales = &SYMBOLS[&release];
+    options
+        .iter()
+        .map(String::as_str)
+        .chain([language, "und"])
+        .find_map(|locale| locales.get(locale))
+        .expect("decimal data for the selected JDK release")
+}
+
+#[derive(Default)]
+struct Affix {
+    before: Vec<AffixPart>,
+    after: Vec<AffixPart>,
+}
+
+#[derive(Clone, Copy)]
+enum AffixPart {
+    Text(char),
+    Currency(bool),
+    Percent,
+    Permille,
+    Minus,
+}
+
+pub(super) struct Decimal {
+    positive: Affix,
+    negative: Option<Affix>,
+    min_integer: usize,
+    integer_digits: usize,
+    min_fraction: usize,
+    max_fraction: usize,
+    grouping: usize,
+    exponent_digits: usize,
+    decimal_always: bool,
+    monetary: bool,
+    multiplier: u32,
+}
+
+impl Decimal {
+    pub fn compile(pattern: &str) -> Result<Self, Error> {
+        let mut pattern = tokens(pattern)?;
+        let negative = pattern
+            .iter()
+            .position(|&(ch, quoted)| !quoted && ch == ';')
+            .map(|index| {
+                let suffix = pattern.split_off(index + 1);
+                pattern.pop();
+                suffix
+            });
+        let (positive, digits) = subpattern(&pattern)?;
+        let negative = negative
+            .map(|pattern| subpattern(&pattern))
+            .transpose()?
+            .map(|(affix, _)| affix);
+        let malformed = || {
+            Error::invalid(format!(
+                "Malformed pattern \"{pattern_text}\"",
+                pattern_text = token_text(&pattern)
+            ))
+        };
+        let (base, exponent) = digits.split_once('E').unwrap_or((&digits, ""));
+        if digits.contains('E') && (exponent.is_empty() || !exponent.chars().all(|ch| ch == '0')) {
+            return Err(malformed());
+        }
+        let (integer, fraction) = base.split_once('.').unwrap_or((base, ""));
+        if !integer.chars().all(|ch| matches!(ch, ',' | '#' | '0'))
+            || !fraction.chars().all(|ch| matches!(ch, '0' | '#'))
+            || integer.contains("0#")
+            || fraction.contains("#0")
+        {
+            return Err(malformed());
+        }
+        let integer_digits = integer.chars().filter(|&ch| ch != ',').count();
+        let grouping = integer.rsplit_once(',').map_or(0, |(_, tail)| tail.len());
+        let min_integer = integer.chars().filter(|&ch| ch == '0').count();
+        let min_fraction = fraction.chars().filter(|&ch| ch == '0').count();
+        let affixes = positive.before.iter().chain(&positive.after);
+        let monetary = affixes
+            .clone()
+            .any(|part| matches!(part, AffixPart::Currency(_)));
+        let mut multipliers = affixes.filter_map(|part| match part {
+            AffixPart::Percent => Some(100),
+            AffixPart::Permille => Some(1000),
+            _ => None,
+        });
+        let multiplier = multipliers.next().unwrap_or(1);
+        if multipliers.next().is_some() {
+            return Err(malformed());
+        }
+        Ok(Self {
+            positive,
+            negative,
+            min_integer,
+            integer_digits,
+            min_fraction,
+            max_fraction: fraction.len(),
+            grouping,
+            exponent_digits: exponent.len(),
+            decimal_always: base.ends_with('.'),
+            monetary,
+            multiplier,
+        })
+    }
+
+    fn affixes(&self, symbols: &Symbols, negative: bool) -> (String, String) {
+        let affix = if negative {
+            self.negative.as_ref()
+        } else {
+            None
+        };
+        let before = if negative && affix.is_none() {
+            symbols.minus
+        } else {
+            ""
+        };
+        let affix = affix.unwrap_or(&self.positive);
+        (
+            render_affix(&affix.before, symbols, before),
+            render_affix(&affix.after, symbols, ""),
+        )
+    }
+
+    fn separator(&self, symbols: &Symbols) -> char {
+        if self.monetary {
+            symbols.monetary_decimal
+        } else {
+            symbols.decimal
+        }
+    }
+
+    fn format(&self, symbols: &Symbols, value: Number) -> String {
+        let negative = match value {
+            Number::Int(value) => value < 0,
+            Number::Float(value) if value.is_nan() => return symbols.nan.to_owned(),
+            Number::Float(value) => value.is_sign_negative(),
+        };
+        let (mut result, suffix) = self.affixes(symbols, negative);
+        if matches!(value, Number::Float(value) if value.is_infinite()) {
+            result.push_str(symbols.infinity);
+            result.push_str(&suffix);
+            return result;
+        }
+        let mut exponent = None;
+        let ascii = match value {
+            Number::Int(value) if self.exponent_digits == 0 => {
+                (u128::from(value.unsigned_abs()) * u128::from(self.multiplier)).to_string()
+            }
+            _ => {
+                let value = value.as_float().abs() * f64::from(self.multiplier);
+                if !value.is_finite() {
+                    result.push_str(symbols.infinity);
+                    result.push_str(&suffix);
+                    return result;
+                }
+                if self.exponent_digits != 0 {
+                    let (mantissa, power) = self.scientific(value);
+                    exponent = Some(power);
+                    mantissa
+                } else if value >= 1.0e16 {
+                    value.to_string()
+                } else {
+                    format!("{:.*}", self.max_fraction.min(340), value)
+                }
+            }
+        };
+        let (integer, fraction) = ascii.split_once('.').unwrap_or((&ascii, ""));
+        let fraction = fraction.trim_end_matches('0');
+        let min_fraction = self.min_fraction.min(340);
+        let min_integer = self.min_integer;
+        let integer =
+            if integer == "0" && min_integer == 0 && (!fraction.is_empty() || min_fraction != 0) {
+                ""
+            } else {
+                integer
+            };
+        let leading = min_integer.saturating_sub(integer.len());
+        let digits = leading + integer.len();
+        for (index, byte) in std::iter::repeat_n(b'0', leading)
+            .chain(integer.bytes())
+            .enumerate()
+        {
+            if index != 0 && self.grouping != 0 && (digits - index).is_multiple_of(self.grouping) {
+                result.push(symbols.grouping);
+            }
+            result.push(localized_digit(symbols, byte));
+        }
+        if min_fraction != 0 || !fraction.is_empty() || self.decimal_always {
+            result.push(self.separator(symbols));
+            result.extend(fraction.bytes().map(|byte| localized_digit(symbols, byte)));
+            result.extend(std::iter::repeat_n(
+                symbols.zero,
+                min_fraction.saturating_sub(fraction.len()),
+            ));
+        }
+        if let Some(exponent) = exponent {
+            result.push_str(symbols.exponent);
+            if exponent < 0 {
+                result.push_str(symbols.minus);
+            }
+            let power = exponent.unsigned_abs().to_string();
+            result.extend(std::iter::repeat_n(
+                symbols.zero,
+                self.exponent_digits.saturating_sub(power.len()),
+            ));
+            result.extend(power.bytes().map(|byte| localized_digit(symbols, byte)));
+        }
+        result.push_str(&suffix);
+        result
+    }
+
+    fn scientific(&self, value: f64) -> (String, i32) {
+        let engineering = self.integer_digits > self.min_integer.max(1);
+        let interval = if engineering {
+            self.integer_digits as i32
+        } else {
+            1
+        };
+        let scientific = format!("{value:e}");
+        let (leading, power) = scientific.split_once('e').expect("scientific notation");
+        let power = power.parse::<i32>().expect("scientific power");
+        let mut exponent = if value == 0.0 {
+            0
+        } else if engineering {
+            power.div_euclid(interval) * interval
+        } else {
+            power - self.min_integer.max(1) as i32 + 1
+        };
+        let mut leading =
+            leading.parse::<f64>().expect("scientific mantissa") * 10.0f64.powi(power - exponent);
+        let significant = self.integer_digits + self.max_fraction;
+        let fraction_digits = |value: f64| {
+            let integer = if value >= 1.0 {
+                (value.log10().floor() as usize) + 1
+            } else {
+                1
+            };
+            significant.saturating_sub(integer).min(340)
+        };
+        let mut mantissa = format!("{:.*}", fraction_digits(leading), leading);
+        let cutoff = 10.0f64.powi(if engineering {
+            interval
+        } else {
+            self.min_integer.max(1) as i32
+        });
+        if mantissa
+            .parse::<f64>()
+            .is_ok_and(|rounded| rounded >= cutoff)
+        {
+            leading /= 10.0f64.powi(interval);
+            exponent += interval;
+            mantissa = format!("{:.*}", fraction_digits(leading), leading);
+        }
+        (mantissa, exponent)
+    }
+
+    fn parse(
+        &self,
+        symbols: &Symbols,
+        source: &[u16],
+        integer_only: bool,
+    ) -> Option<(Number, usize)> {
+        let nan: Vec<_> = symbols.nan.encode_utf16().collect();
+        if source.starts_with(&nan) && !nan.is_empty() {
+            return Some((Number::Float(f64::NAN), nan.len()));
+        }
+        [false, true]
+            .into_iter()
+            .filter_map(|negative| {
+                let (before, after) = self.affixes(symbols, negative);
+                let prefix: Vec<_> = before.encode_utf16().collect();
+                let suffix: Vec<_> = after.encode_utf16().collect();
+                let text = source.strip_prefix(prefix.as_slice())?;
+                let infinity: Vec<_> = symbols.infinity.encode_utf16().collect();
+                if let Some(rest) = text
+                    .strip_prefix(infinity.as_slice())
+                    .filter(|rest| rest.starts_with(&suffix))
+                {
+                    return Some((
+                        Number::Float(if negative {
+                            f64::NEG_INFINITY
+                        } else {
+                            f64::INFINITY
+                        }),
+                        source.len() - rest.len() + suffix.len(),
+                    ));
+                }
+                let mut ascii = String::new();
+                let mut point = false;
+                let mut digits = 0;
+                let mut length = 0;
+                let sep = self.separator(symbols) as u16;
+                for &unit in text {
+                    if let Some(value) = super::super::big_integer::digit(unit, 10) {
+                        ascii.push(char::from(b'0' + value as u8));
+                        digits += 1;
+                    } else if !point && unit == sep && !integer_only {
+                        ascii.push('.');
+                        point = true;
+                    } else if !point && unit == symbols.grouping as u16 && self.grouping != 0 {
+                        if text
+                            .get(length + 1)
+                            .and_then(|&next| super::super::big_integer::digit(next, 10))
+                            .is_none()
+                        {
+                            break;
+                        }
+                    } else {
+                        break;
+                    }
+                    length += 1;
+                }
+                if digits != 0 {
+                    length += parse_exponent(symbols, &text[length..], &mut ascii);
+                }
+                if digits == 0 || !text[length..].starts_with(&suffix) {
+                    return None;
+                }
+                let consumed = prefix.len() + length + suffix.len();
+                if negative {
+                    ascii.insert(0, '-');
+                }
+                if !point
+                    && let Ok(integer) = ascii.parse::<i64>()
+                    && integer % i64::from(self.multiplier) == 0
+                    && (!negative || integer != 0)
+                {
+                    return Some((Number::Int(integer / i64::from(self.multiplier)), consumed));
+                }
+                let float = ascii.parse::<f64>().ok()? / f64::from(self.multiplier);
+                let integral = float as i64;
+                let exact = !float.is_sign_negative() || float != 0.0;
+                let value = if exact && float == integral as f64 && float < i64::MAX as f64 {
+                    Number::Int(integral)
+                } else {
+                    Number::Float(float)
+                };
+                Some((value, consumed))
+            })
+            .max_by_key(|(_, length)| *length)
+    }
+}
+
+fn parse_exponent(symbols: &Symbols, tail: &[u16], ascii: &mut String) -> usize {
+    let exponent: Vec<_> = symbols.exponent.encode_utf16().collect();
+    let Some(after) = tail.strip_prefix(exponent.as_slice()) else {
+        return 0;
+    };
+    let minus: Vec<_> = symbols.minus.encode_utf16().collect();
+    let sign = if !minus.is_empty() && after.starts_with(&minus) {
+        minus.len()
+    } else {
+        0
+    };
+    let digits: Vec<_> = after[sign..]
+        .iter()
+        .map_while(|&unit| super::super::big_integer::digit(unit, 10))
+        .collect();
+    if digits.is_empty() {
+        return 0;
+    }
+    ascii.push('e');
+    if sign != 0 {
+        ascii.push('-');
+    }
+    ascii.extend(digits.iter().map(|&value| char::from(b'0' + value as u8)));
+    exponent.len() + sign + digits.len()
+}
+
+fn tokens(pattern: &str) -> Result<Vec<(char, bool)>, Error> {
+    let mut chars = pattern.chars().peekable();
+    let mut result = Vec::new();
+    let mut quoted = false;
+    while let Some(ch) = chars.next() {
+        if ch == '\'' {
+            if chars.next_if_eq(&'\'').is_some() {
+                result.push(('\'', true));
+            } else {
+                quoted = !quoted;
+            }
+        } else {
+            result.push((ch, quoted));
+        }
+    }
+    if quoted {
+        return Err(Error::invalid(format!("Malformed pattern \"{pattern}\"")));
+    }
+    Ok(result)
+}
+
+fn token_text(tokens: &[(char, bool)]) -> String {
+    tokens.iter().map(|&(ch, _)| ch).collect()
+}
+
+fn subpattern(tokens: &[(char, bool)]) -> Result<(Affix, String), Error> {
+    let digits = |(ch, quoted): (char, bool)| !quoted && matches!(ch, '0' | '#' | '.' | ',');
+    let start = tokens
+        .iter()
+        .copied()
+        .position(digits)
+        .unwrap_or(tokens.len());
+    let mut end = start;
+    while tokens
+        .get(end)
+        .copied()
+        .is_some_and(|token| digits(token) || token == ('E', false))
+    {
+        end += 1;
+    }
+    if tokens[end..].iter().copied().any(digits) {
+        return Err(Error::invalid(format!(
+            "Malformed pattern \"{}\"",
+            token_text(tokens)
+        )));
+    }
+    Ok((
+        Affix {
+            before: affix(&tokens[..start]),
+            after: affix(&tokens[end..]),
+        },
+        token_text(&tokens[start..end]),
+    ))
+}
+
+fn affix(tokens: &[(char, bool)]) -> Vec<AffixPart> {
+    let mut tokens = tokens.iter().copied().peekable();
+    let mut result = Vec::new();
+    while let Some((ch, quoted)) = tokens.next() {
+        result.push(match (ch, quoted) {
+            ('¤', false) => AffixPart::Currency(tokens.next_if_eq(&('¤', false)).is_some()),
+            ('%', false) => AffixPart::Percent,
+            ('‰', false) => AffixPart::Permille,
+            ('-', false) => AffixPart::Minus,
+            _ => AffixPart::Text(ch),
+        });
+    }
+    result
+}
+
+fn render_affix(parts: &[AffixPart], symbols: &Symbols, prefix: &str) -> String {
+    let mut result = prefix.to_owned();
+    for part in parts {
+        match *part {
+            AffixPart::Text(ch) => result.push(ch),
+            AffixPart::Currency(true) => result.push_str(symbols.currency_code),
+            AffixPart::Currency(false) => result.push_str(symbols.currency),
+            AffixPart::Percent => result.push(symbols.percent),
+            AffixPart::Permille => result.push(symbols.permille),
+            AffixPart::Minus => result.push_str(if symbols.minus.is_empty() {
+                "-"
+            } else {
+                symbols.minus
+            }),
+        }
+    }
+    result
+}
+
+fn localized_digit(symbols: &Symbols, byte: u8) -> char {
+    char::from_u32(u32::from(symbols.zero) + u32::from(byte - b'0')).expect("localized digit")
+}

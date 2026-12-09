@@ -1,0 +1,983 @@
+use std::io::{Read, Seek};
+
+use anyhow::Result;
+use wasm_encoder::{AbstractHeapType, BlockType, HeapType, Instruction as W, RefType, ValType};
+
+use super::super::documents::{read_stream, virtual_call};
+use super::matcher::{GET_SELECTOR, SELECTOR};
+use super::session::handshake::{Connection, Locals as HandshakeLocals};
+use super::{
+    Builtin, Class, Class::*, EXTERN, Linker, PAYLOAD, PROTOCOLS, STRING, array_length, cast,
+    engine, fail_if, field, instance, literal, native, nonnull, set_field, throw,
+};
+use crate::{
+    java::classfile::{ABSTRACT, MethodRef, PUBLIC, STATIC},
+    wasm::archive_runtime::{Import, crypto as jca, socket as op},
+};
+
+const ARRAY: HeapType = HeapType::Abstract {
+    shared: false,
+    ty: AbstractHeapType::Array,
+};
+const NULL: W<'static> = W::RefNull(RefType::EQREF.heap_type);
+const NULL_CHARS: W<'static> = W::RefNull(ARRAY);
+const NULL_HANDLE: W<'static> = W::RefNull(RefType::EXTERNREF.heap_type);
+const SOCKET: &str = "()Ljava/net/Socket;";
+const LISTENER: &str = "()Ljava/net/ServerSocket;";
+const PARAMETERS: &str = "()Ljavax/net/ssl/SSLParameters;";
+const CLIENT_LAYER: &str = "(Ljava/net/Socket;Ljava/lang/String;IZ)Ljava/net/Socket;";
+const SERVER_LAYER: &str = "(Ljava/net/Socket;Ljava/io/InputStream;Z)Ljava/net/Socket;";
+
+#[derive(Clone, Copy)]
+pub(super) enum Op {
+    Abstract,
+    Address(u8),
+    AddressField(u32),
+    Init(bool, bool),
+    Create(bool, u8),
+    Layer(bool),
+    DefaultFactory(bool),
+    ContextFactory(bool),
+    FactoryCiphers(bool),
+    Connect(bool, bool),
+    Accept,
+    Control(i32, bool, bool),
+    Stream(bool),
+    Read(bool),
+    Write(bool),
+    Flush,
+    Protocols(bool, bool),
+    Ciphers(bool),
+    Configure(u8),
+    ClientAuth(i32, bool),
+    Session,
+    HandshakeSession,
+    ApplicationProtocol(bool),
+    Selector(bool),
+}
+
+impl Op {
+    runtime_methods! {
+        class, name, descriptor => Self;
+        (InetSocketAddress, "<init>", "(Ljava/lang/String;I)V") => Self::Address(2),
+        (InetSocketAddress, "<init>", "(I)V") => Self::Address(1),
+        (InetSocketAddress, "getHostName" | "getHostString", STRING) => Self::AddressField(0),
+        (InetSocketAddress, "getPort", "()I") => Self::AddressField(1),
+        (Socket, "<init>", "()V") => Self::Init(false, false),
+        (Socket, "<init>", "(Ljava/lang/String;I)V") => Self::Init(false, true),
+        (ServerSocket, "<init>", "()V") => Self::Init(true, false),
+        (ServerSocket, "<init>", "(I)V") => Self::Init(true, true),
+        (Socket, "connect", "(Ljava/net/SocketAddress;)V") => Self::Connect(false, false),
+        (Socket, "connect", "(Ljava/net/SocketAddress;I)V") => Self::Connect(false, true),
+        (ServerSocket, "bind", "(Ljava/net/SocketAddress;)V") => Self::Connect(true, false),
+        (ServerSocket, "bind", "(Ljava/net/SocketAddress;I)V") => Self::Connect(true, true),
+        (Socket | ServerSocket, "close", "()V") => Self::Control(op::CLOSE, false, false),
+        (Socket | ServerSocket, "isClosed", "()Z") => Self::Control(op::IS_CLOSED, false, true),
+        (Socket | ServerSocket, "isBound", "()Z") => Self::Control(op::IS_BOUND, false, true),
+        (Socket, "isConnected", "()Z") => Self::Control(op::IS_CONNECTED, false, true),
+        (Socket, "shutdownInput", "()V") => Self::Control(op::SHUTDOWN_INPUT, false, false),
+        (Socket, "shutdownOutput", "()V") => Self::Control(op::SHUTDOWN_OUTPUT, false, false),
+        (Socket, "isInputShutdown", "()Z") => Self::Control(op::IS_INPUT_SHUTDOWN, false, true),
+        (Socket, "isOutputShutdown", "()Z") => Self::Control(op::IS_OUTPUT_SHUTDOWN, false, true),
+        (Socket, "getPort", "()I") => Self::Control(op::PEER_PORT, false, true),
+        (Socket | ServerSocket, "getLocalPort", "()I") => Self::Control(op::LOCAL_PORT, false, true),
+        (Socket | ServerSocket, "getSoTimeout", "()I") => Self::Control(op::GET_TIMEOUT, false, true),
+        (Socket | ServerSocket, "setSoTimeout", "(I)V") => Self::Control(op::SET_TIMEOUT, true, false),
+        (Socket, "getInputStream", "()Ljava/io/InputStream;") => Self::Stream(false),
+        (Socket, "getOutputStream", "()Ljava/io/OutputStream;") => Self::Stream(true),
+        (SocketInput, "read", "()I") => Self::Read(false),
+        (SocketInput, "read", "([BII)I") => Self::Read(true),
+        (SocketOutput, "write", "(I)V") => Self::Write(false),
+        (SocketOutput, "write", "([BII)V") => Self::Write(true),
+        (SocketOutput, "flush", "()V") => Self::Flush,
+        (SocketInput | SocketOutput, "close", "()V") => Self::Control(op::CLOSE, false, false),
+        (ServerSocket | SslServerSocket | SslServerSocketImpl, "accept", SOCKET) => Self::Accept,
+        (SslContext, "getSocketFactory", "()Ljavax/net/ssl/SSLSocketFactory;") => Self::ContextFactory(false),
+        (SslContext, "getServerSocketFactory", "()Ljavax/net/ssl/SSLServerSocketFactory;") => Self::ContextFactory(true),
+        (SslSocketFactory, "getDefault", "()Ljavax/net/SocketFactory;") => Self::DefaultFactory(false),
+        (SslServerSocketFactory, "getDefault", "()Ljavax/net/ServerSocketFactory;") => Self::DefaultFactory(true),
+        (SocketFactory | SslSocketFactory, "createSocket", SOCKET | "(Ljava/lang/String;I)Ljava/net/Socket;") => Self::Abstract,
+        (SslSocketFactoryImpl, "createSocket", SOCKET) => Self::Create(false, 0),
+        (SslSocketFactoryImpl, "createSocket", "(Ljava/lang/String;I)Ljava/net/Socket;") => Self::Create(false, 2),
+        (SslSocketFactory, "createSocket", CLIENT_LAYER | SERVER_LAYER) => Self::Abstract,
+        (SslSocketFactoryImpl, "createSocket", CLIENT_LAYER) => Self::Layer(false),
+        (SslSocketFactoryImpl, "createSocket", SERVER_LAYER) => Self::Layer(true),
+        (ServerSocketFactory | SslServerSocketFactory, "createServerSocket", LISTENER | "(I)Ljava/net/ServerSocket;" | "(II)Ljava/net/ServerSocket;") => Self::Abstract,
+        (SslServerSocketFactoryImpl, "createServerSocket", LISTENER) => Self::Create(true, 0),
+        (SslServerSocketFactoryImpl, "createServerSocket", "(I)Ljava/net/ServerSocket;") => Self::Create(true, 1),
+        (SslServerSocketFactoryImpl, "createServerSocket", "(II)Ljava/net/ServerSocket;") => Self::Create(true, 2),
+        (SslSocketFactory | SslServerSocketFactory, "getDefaultCipherSuites" | "getSupportedCipherSuites", PROTOCOLS) => Self::Abstract,
+        (SslSocketFactoryImpl | SslServerSocketFactoryImpl, "getDefaultCipherSuites", PROTOCOLS) => Self::FactoryCiphers(false),
+        (SslSocketFactoryImpl | SslServerSocketFactoryImpl, "getSupportedCipherSuites", PROTOCOLS) => Self::FactoryCiphers(true),
+        (SslSocket | SslSocketImpl, "startHandshake", "()V") => Self::Control(op::HANDSHAKE_START, false, false),
+        (SslSocket | SslSocketImpl | SslServerSocket | SslServerSocketImpl, "getUseClientMode", "()Z") => Self::Control(op::GET_CLIENT_MODE, false, true),
+        (SslSocket | SslSocketImpl | SslServerSocket | SslServerSocketImpl, "setUseClientMode", "(Z)V") => Self::Control(op::SET_CLIENT_MODE, true, false),
+        (SslSocket | SslSocketImpl | SslServerSocket | SslServerSocketImpl, "getEnabledProtocols", PROTOCOLS) => Self::Protocols(false, false),
+        (SslSocket | SslSocketImpl | SslServerSocket | SslServerSocketImpl, "getSupportedProtocols", PROTOCOLS) => Self::Protocols(true, false),
+        (SslSocket | SslSocketImpl | SslServerSocket | SslServerSocketImpl, "getSSLParameters", PARAMETERS) => Self::Protocols(false, true),
+        (SslSocket | SslSocketImpl | SslServerSocket | SslServerSocketImpl, "setEnabledProtocols", "([Ljava/lang/String;)V") => Self::Configure(0),
+        (SslSocket | SslSocketImpl | SslServerSocket | SslServerSocketImpl, "getEnabledCipherSuites", PROTOCOLS) => Self::Ciphers(false),
+        (SslSocket | SslSocketImpl | SslServerSocket | SslServerSocketImpl, "getSupportedCipherSuites", PROTOCOLS) => Self::Ciphers(true),
+        (SslSocket | SslSocketImpl | SslServerSocket | SslServerSocketImpl, "setEnabledCipherSuites", "([Ljava/lang/String;)V") => Self::Configure(1),
+        (SslSocket | SslSocketImpl | SslServerSocket | SslServerSocketImpl, "setSSLParameters", "(Ljavax/net/ssl/SSLParameters;)V") => Self::Configure(2),
+        (SslSocket | SslSocketImpl | SslServerSocket | SslServerSocketImpl, "getNeedClientAuth", "()Z") => Self::ClientAuth(jca::CLIENT_AUTH_NEED, false),
+        (SslSocket | SslSocketImpl | SslServerSocket | SslServerSocketImpl, "getWantClientAuth", "()Z") => Self::ClientAuth(jca::CLIENT_AUTH_WANT, false),
+        (SslSocket | SslSocketImpl | SslServerSocket | SslServerSocketImpl, "setNeedClientAuth", "(Z)V") => Self::ClientAuth(jca::CLIENT_AUTH_NEED, true),
+        (SslSocket | SslSocketImpl | SslServerSocket | SslServerSocketImpl, "setWantClientAuth", "(Z)V") => Self::ClientAuth(jca::CLIENT_AUTH_WANT, true),
+        (SslSocket | SslSocketImpl, "getSession", "()Ljavax/net/ssl/SSLSession;") => Self::Session,
+        (SslSocket | SslSocketImpl, "getHandshakeSession", "()Ljavax/net/ssl/SSLSession;") => Self::HandshakeSession,
+        (SslSocket | SslSocketImpl, "getApplicationProtocol", STRING) => Self::ApplicationProtocol(false),
+        (SslSocket | SslSocketImpl, "getHandshakeApplicationProtocol", STRING) => Self::ApplicationProtocol(true),
+        (SslSocket | SslSocketImpl, "setHandshakeApplicationProtocolSelector", SELECTOR) => Self::Selector(true),
+        (SslSocket | SslSocketImpl, "getHandshakeApplicationProtocolSelector", GET_SELECTOR) => Self::Selector(false),
+    }
+
+    pub(super) fn find(class: Class, name: &str, descriptor: &str) -> Option<Self> {
+        Self::operation(class, name, descriptor)
+    }
+
+    pub(super) fn flags(self) -> u16 {
+        PUBLIC
+            | match self {
+                Self::Abstract => ABSTRACT,
+                Self::DefaultFactory(_) => STATIC,
+                _ => 0,
+            }
+    }
+
+    pub(super) fn emit<R: Read + Seek>(
+        self,
+        class: u32,
+        owner: Class,
+        linker: &mut Linker<R>,
+        code: &mut Vec<W<'static>>,
+    ) -> Result<Vec<ValType>> {
+        let mut locals = Vec::new();
+        match self {
+            Self::Abstract => code.push(W::Unreachable),
+            Self::Address(args) => {
+                port(u32::from(args), linker, code);
+                if args == 2 {
+                    nonnull(1, linker, code);
+                    set_field(class, 0, [W::LocalGet(1)], code);
+                }
+                set_field(class, 1, [W::LocalGet(u32::from(args))], code);
+            }
+            Self::AddressField(index) => field(class, index, 0, code),
+            Self::Init(server, connect) => {
+                let args = if !connect {
+                    0
+                } else if server {
+                    1
+                } else {
+                    2
+                };
+                let status = args + 1;
+                let handle = status + 1;
+                locals.extend([ValType::I32, EXTERN]);
+                code.push(NULL_HANDLE.clone());
+                open(server, handle, status, linker, code);
+                if connect {
+                    port(args, linker, code);
+                    code.extend([W::LocalGet(handle), W::RefAsNonNull]);
+                    if server {
+                        code.push(NULL_CHARS.clone());
+                    } else {
+                        engine::optional_text(1, linker, code)?;
+                    }
+                    code.extend([
+                        W::LocalGet(args),
+                        W::I32Const(0),
+                        W::Call(linker.import(Import::SocketConnect)),
+                    ]);
+                    check_status(status, 0, linker, code);
+                }
+                set_field(class, 0, [W::LocalGet(handle)], code);
+            }
+            Self::Create(server, args) => {
+                let args = u32::from(args);
+                let status = args + 1;
+                let handle = status + 1;
+                locals.extend([ValType::I32, EXTERN]);
+                load_factory_context(class, linker, code);
+                open(server, handle, status, linker, code);
+                if args != 0 {
+                    let port_local = if server { 1 } else { 2 };
+                    port(port_local, linker, code);
+                    code.extend([W::LocalGet(handle), W::RefAsNonNull]);
+                    if server {
+                        code.push(NULL_CHARS.clone());
+                    } else {
+                        engine::optional_text(1, linker, code)?;
+                    }
+                    code.extend([
+                        W::LocalGet(port_local),
+                        if server && args == 2 {
+                            W::LocalGet(2)
+                        } else {
+                            W::I32Const(0)
+                        },
+                        W::Call(linker.import(Import::SocketConnect)),
+                    ]);
+                    check_status(status, 0, linker, code);
+                }
+                construct(handle, server, Some(class), linker, code);
+            }
+            Self::Layer(server) => {
+                // Arguments are receiver, transport, host/prefix, [port], autoClose.
+                let auto_close = if server { 3 } else { 4 };
+                let status = auto_close + 1;
+                let handle = status + 1;
+                locals.extend([ValType::I32, EXTERN]);
+                nonnull(1, linker, code);
+                let socket = linker.classes.load_builtin(Builtin::Crypto(Socket));
+                field(socket, 0, 1, code);
+                code.push(W::RefAsNonNull);
+                control(op::STREAM, W::I32Const(0), linker, code);
+                check_status(status, 0, linker, code);
+                load_factory_context(class, linker, code);
+                code.push(W::RefAsNonNull);
+                field(socket, 0, 1, code);
+                code.push(W::RefAsNonNull);
+                if server {
+                    locals.extend([PAYLOAD, EXTERN, ValType::I32]);
+                    code.extend([
+                        NULL_CHARS.clone(),
+                        W::LocalGet(2),
+                        W::RefIsNull,
+                        W::If(BlockType::Result(EXTERN)),
+                        NULL_HANDLE.clone(),
+                        W::Else,
+                    ]);
+                    read_stream(2, handle + 1, false, linker, code)?;
+                    let close = virtual_call(Builtin::InputStream, "close", "()V", linker)?;
+                    code.extend([W::LocalGet(2), W::Call(close), W::End]);
+                } else {
+                    engine::optional_text(2, linker, code)?;
+                    code.push(NULL_HANDLE.clone());
+                }
+                code.extend([
+                    W::I32Const(i32::from(!server)),
+                    W::LocalGet(auto_close),
+                    W::Call(linker.import(Import::SocketLayer)),
+                    W::LocalSet(handle),
+                ]);
+                check_status(status, 0, linker, code);
+                construct(handle, false, Some(class), linker, code);
+            }
+            Self::Connect(server, limit) => {
+                let status = if limit { 3 } else { 2 };
+                let host = status + 1;
+                let port = status + 2;
+                locals.extend([ValType::I32, PAYLOAD, ValType::I32]);
+                let address = instance(InetSocketAddress, linker);
+                if server {
+                    code.extend([
+                        W::LocalGet(1),
+                        W::RefIsNull,
+                        W::I32Eqz,
+                        W::If(BlockType::Empty),
+                    ]);
+                }
+                code.extend([
+                    W::LocalGet(1),
+                    W::RefTestNonNull(HeapType::Concrete(address)),
+                    W::I32Eqz,
+                ]);
+                fail_if(Builtin::IllegalArgumentException, linker, code);
+                field(address, 0, 1, code);
+                code.push(W::LocalSet(host));
+                field(address, 1, 1, code);
+                code.push(W::LocalSet(port));
+                if server {
+                    code.push(W::End);
+                }
+                native(class, code);
+                engine::optional_text(host, linker, code)?;
+                code.extend([
+                    W::LocalGet(port),
+                    if limit {
+                        W::LocalGet(2)
+                    } else {
+                        W::I32Const(if server { 50 } else { 0 })
+                    },
+                    W::Call(linker.import(Import::SocketConnect)),
+                ]);
+                check_status(status, 0, linker, code);
+            }
+            Self::Accept => {
+                locals.extend([ValType::I32, EXTERN]);
+                native(class, code);
+                code.extend([W::Call(linker.import(Import::SocketAccept)), W::LocalSet(2)]);
+                check_status(1, 0, linker, code);
+                if is_ssl_server(owner) {
+                    code.extend([W::LocalGet(2), NULL.clone(), NULL.clone()]);
+                    field(class, op::SERVER_ENDPOINT_FIELD, 0, code);
+                    field(class, op::SERVER_ALPN_FIELD, 0, code);
+                    code.push(NULL.clone());
+                    field(class, op::LISTENER_SERVER_NAMES_FIELD, 0, code);
+                    field(class, op::LISTENER_SNI_MATCHERS_FIELD, 0, code);
+                    code.extend([NULL.clone(), NULL.clone(), NULL.clone()]);
+                    field(class, op::LISTENER_KEYS_FIELD, 0, code);
+                    code.push(NULL.clone());
+                    field(class, op::LISTENER_TRUST_FIELD, 0, code);
+                    code.push(W::StructNew(instance(SslSocketImpl, linker)));
+                } else {
+                    construct(2, false, None, linker, code);
+                }
+            }
+            Self::ContextFactory(server) | Self::DefaultFactory(server) => {
+                if matches!(self, Self::DefaultFactory(_)) {
+                    let call = linker.call(
+                        class,
+                        &MethodRef {
+                            class: SslContext.name().into(),
+                            name: "getDefault".into(),
+                            descriptor: "()Ljavax/net/ssl/SSLContext;".into(),
+                        },
+                        false,
+                    )?;
+                    code.push(W::Call(call));
+                } else {
+                    native(class, code);
+                    code.extend([W::Call(linker.import(Import::TlsProtocols)), W::I32Eqz]);
+                    fail_if(Builtin::IllegalStateException, linker, code);
+                    code.push(W::LocalGet(0));
+                }
+                code.push(W::StructNew(instance(
+                    if server {
+                        SslServerSocketFactoryImpl
+                    } else {
+                        SslSocketFactoryImpl
+                    },
+                    linker,
+                )));
+            }
+            Self::FactoryCiphers(supported) => {
+                load_factory_context(class, linker, code);
+                code.extend([
+                    W::RefAsNonNull,
+                    W::I32Const(if supported {
+                        jca::CIPHERS_CONTEXT_SUPPORTED
+                    } else {
+                        jca::CIPHERS_CONTEXT_DEFAULT
+                    }),
+                ]);
+                cipher_array(Import::TlsCipherSuites, linker, code)?;
+            }
+            Self::Control(operation, value, returned) => {
+                let status = if value { 2 } else { 1 };
+                let can_fail = matches!(
+                    operation,
+                    op::CLOSE
+                        | op::GET_TIMEOUT
+                        | op::SET_TIMEOUT
+                        | op::HANDSHAKE_START
+                        | op::SET_CLIENT_MODE
+                        | op::SHUTDOWN_INPUT
+                        | op::SHUTDOWN_OUTPUT
+                );
+                let call = code.len();
+                native(class, code);
+                control(
+                    operation,
+                    if value {
+                        W::LocalGet(1)
+                    } else {
+                        W::I32Const(0)
+                    },
+                    linker,
+                    code,
+                );
+                if can_fail {
+                    locals.push(ValType::I32);
+                    if operation == op::HANDSHAKE_START {
+                        locals.extend([EXTERN, PAYLOAD, PAYLOAD, PAYLOAD, ValType::I32]);
+                        retry_handshake(call, status, 0, true, linker, code)?;
+                    }
+                    check_status(status, 0, linker, code);
+                    if returned {
+                        code.push(W::LocalGet(status));
+                    }
+                }
+            }
+            Self::Stream(output) => {
+                locals.extend([ValType::I32, PAYLOAD]);
+                native(class, code);
+                control(
+                    op::STREAM,
+                    W::I32Const(if output { 1 } else { -1 }),
+                    linker,
+                    code,
+                );
+                check_status(1, 0, linker, code);
+                let index = if output { 2 } else { 1 };
+                field(class, index, 0, code);
+                code.extend([W::LocalTee(2), W::RefIsNull, W::If(BlockType::Empty)]);
+                field(class, 0, 0, code);
+                code.extend([
+                    W::LocalGet(0),
+                    W::StructNew(instance(
+                        if output { SocketOutput } else { SocketInput },
+                        linker,
+                    )),
+                    W::LocalSet(2),
+                ]);
+                set_field(class, index, [W::LocalGet(2)], code);
+                code.extend([W::End, W::LocalGet(2)]);
+            }
+            Self::Read(range) | Self::Write(range) => {
+                let read = matches!(self, Self::Read(_));
+                let status = if range {
+                    4
+                } else if read {
+                    1
+                } else {
+                    2
+                };
+                locals.push(ValType::I32);
+                let bytes = linker.classes.load("[B")?;
+                if range {
+                    check_range(bytes, linker, code);
+                }
+                let socket = status + 1;
+                locals.extend([PAYLOAD, EXTERN, PAYLOAD, PAYLOAD, PAYLOAD, ValType::I32]);
+                field(class, 1, 0, code);
+                code.push(W::LocalSet(socket));
+                let call = code.len();
+                native(class, code);
+                if range {
+                    code.extend([W::LocalGet(1), cast(bytes), W::LocalGet(2), W::LocalGet(3)]);
+                } else {
+                    code.extend([
+                        NULL_CHARS.clone(),
+                        if read { W::I32Const(0) } else { W::LocalGet(1) },
+                        W::I32Const(0),
+                    ]);
+                }
+                code.push(W::Call(linker.import(if read {
+                    Import::SocketRead
+                } else {
+                    Import::SocketWrite
+                })));
+                retry_handshake(call, status, socket, true, linker, code)?;
+                check_status(status, if read { -1 } else { 0 }, linker, code);
+                if read {
+                    code.push(W::LocalGet(status));
+                }
+            }
+            Self::Flush => {}
+            Self::Protocols(supported, parameters) => {
+                locals.push(ValType::I32);
+                if supported {
+                    code.push(W::I32Const(jca::TLS_1_2 | jca::TLS_1_3));
+                } else {
+                    native(class, code);
+                    control(op::GET_PROTOCOLS, W::I32Const(0), linker, code);
+                }
+                code.push(W::LocalSet(1));
+                engine::protocol_array(1, linker, code)?;
+                if parameters {
+                    locals.push(PAYLOAD);
+                    let (endpoint, alpn) = settings_fields(owner);
+                    field(class, endpoint, 0, code);
+                    native(class, code);
+                    code.push(W::I32Const(0));
+                    cipher_array(Import::SocketCiphers, linker, code)?;
+                    field(class, alpn, 0, code);
+                    native(class, code);
+                    control(op::GET_CLIENT_AUTH, W::I32Const(0), linker, code);
+                    super::sni::configured_names(
+                        class,
+                        server_names_field(owner),
+                        2,
+                        Import::SocketDefaultTlsName,
+                        linker,
+                        code,
+                    )?;
+                    field(class, matchers_field(owner), 0, code);
+                    code.push(W::StructNew(instance(SslParameters, linker)));
+                }
+            }
+            Self::Ciphers(supported) => {
+                native(class, code);
+                code.push(W::I32Const(i32::from(supported)));
+                cipher_array(Import::SocketCiphers, linker, code)?;
+            }
+            Self::Configure(kind) => locals.extend(configure(kind, class, owner, linker, code)?),
+            Self::ClientAuth(mode, setter) => {
+                native(class, code);
+                if setter {
+                    code.extend([
+                        W::I32Const(op::SET_CLIENT_AUTH),
+                        W::I32Const(mode),
+                        W::I32Const(0),
+                        W::LocalGet(1),
+                        W::Select,
+                        W::Call(linker.import(Import::SocketControl)),
+                        W::Drop,
+                    ]);
+                } else {
+                    control(op::GET_CLIENT_AUTH, W::I32Const(0), linker, code);
+                    code.extend([W::I32Const(mode), W::I32Eq]);
+                }
+            }
+            Self::Session => {
+                locals.extend([
+                    PAYLOAD,
+                    ValType::I32,
+                    EXTERN,
+                    PAYLOAD,
+                    PAYLOAD,
+                    PAYLOAD,
+                    ValType::I32,
+                ]);
+                field(class, op::SESSION_FIELD, 0, code);
+                code.extend([
+                    W::LocalTee(1),
+                    W::RefIsNull,
+                    W::I32Eqz,
+                    W::If(BlockType::Empty),
+                    W::LocalGet(1),
+                    W::Return,
+                    W::End,
+                ]);
+                let call = code.len();
+                native(class, code);
+                control(op::HANDSHAKE_START, W::I32Const(0), linker, code);
+                retry_handshake(call, 2, 0, false, linker, code)?;
+                code.push(W::Drop);
+                field(class, op::SESSION_FIELD, 0, code);
+                code.extend([
+                    W::LocalTee(1),
+                    W::RefIsNull,
+                    W::I32Eqz,
+                    W::If(BlockType::Empty),
+                    W::LocalGet(1),
+                    W::Return,
+                    W::End,
+                ]);
+                native(class, code);
+                code.extend([
+                    W::Call(linker.import(Import::SocketSessionCertificates)),
+                    W::RefAsNonNull,
+                ]);
+                super::session::templates(linker, code)?;
+                code.extend([
+                    W::Call(linker.import(Import::TlsSessionView)),
+                    W::LocalSet(1),
+                ]);
+                field(instance(SessionImpl, linker), 3, 1, code);
+                code.extend([W::I32Const(0), W::I32GeS, W::If(BlockType::Empty)]);
+                set_field(class, op::SESSION_FIELD, [W::LocalGet(1)], code);
+                code.extend([W::End, W::LocalGet(1)]);
+            }
+            Self::HandshakeSession => return Connection::Socket.getter(class, linker, code),
+            Self::ApplicationProtocol(handshake) => {
+                locals.push(PAYLOAD);
+                native(class, code);
+                template("[C", linker, code)?;
+                let import = if handshake {
+                    Import::SocketHandshakeAlpn
+                } else {
+                    Import::SocketAlpn
+                };
+                code.extend([W::Call(linker.import(import)), W::LocalSet(1)]);
+                nullable_string(1, linker.runtime_string(), code);
+            }
+            Self::Selector(set) => {
+                if set {
+                    native(class, code);
+                    code.extend([
+                        W::I32Const(op::SET_ALPN_SELECTOR),
+                        W::LocalGet(1),
+                        W::RefIsNull,
+                        W::I32Eqz,
+                        W::Call(linker.import(Import::SocketControl)),
+                        W::Drop,
+                    ]);
+                    set_field(class, op::ALPN_SELECTOR_FIELD, [W::LocalGet(1)], code);
+                } else {
+                    field(class, op::ALPN_SELECTOR_FIELD, 0, code);
+                }
+            }
+        }
+        Ok(locals)
+    }
+}
+
+fn is_ssl_server(class: Class) -> bool {
+    matches!(class, SslServerSocket | SslServerSocketImpl)
+}
+
+fn settings_fields(class: Class) -> (u32, u32) {
+    if is_ssl_server(class) {
+        (op::SERVER_ENDPOINT_FIELD, op::SERVER_ALPN_FIELD)
+    } else {
+        (op::ENDPOINT_FIELD, op::ALPN_FIELD)
+    }
+}
+
+fn server_names_field(class: Class) -> u32 {
+    if is_ssl_server(class) {
+        op::LISTENER_SERVER_NAMES_FIELD
+    } else {
+        op::SERVER_NAMES_FIELD
+    }
+}
+
+fn matchers_field(class: Class) -> u32 {
+    if is_ssl_server(class) {
+        op::LISTENER_SNI_MATCHERS_FIELD
+    } else {
+        op::SNI_MATCHERS_FIELD
+    }
+}
+
+fn retry_handshake<R: Read + Seek>(
+    call: usize,
+    status: u32,
+    receiver: u32,
+    throw: bool,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let socket = instance(SslSocket, linker);
+    let ticket = status + 1 + u32::from(receiver != 0);
+    let names = ticket + 1;
+    let task = names + 1;
+    let error = task + 1;
+    let operation = code.split_off(call);
+    code.extend([
+        W::LocalGet(receiver),
+        W::RefTestNonNull(HeapType::Concrete(socket)),
+        W::If(BlockType::Empty),
+    ]);
+    super::matcher::snapshot(
+        socket,
+        receiver,
+        op::SNI_MATCHERS_FIELD,
+        op::HANDSHAKE_MATCHERS_FIELD,
+        code,
+    );
+    super::matcher::snapshot(
+        socket,
+        receiver,
+        op::ALPN_SELECTOR_FIELD,
+        op::HANDSHAKE_SELECTOR_FIELD,
+        code,
+    );
+    code.extend([W::End, W::Loop(BlockType::Empty)]);
+    code.extend(operation);
+    code.push(W::LocalSet(status));
+    Connection::Socket.refresh(
+        receiver,
+        HandshakeLocals {
+            stage: error + 1,
+            handle: ticket,
+            view: names,
+        },
+        linker,
+        code,
+    );
+    code.extend([
+        W::LocalGet(status),
+        W::I32Const(op::HANDSHAKE_TASK),
+        W::I32Eq,
+        W::If(BlockType::Empty),
+    ]);
+    super::matcher::task(
+        socket,
+        receiver,
+        op::HANDSHAKE_MATCHERS_FIELD,
+        op::HANDSHAKE_SELECTOR_FIELD,
+        false,
+        ticket,
+        names,
+        linker,
+        code,
+    )?;
+    code.extend([
+        W::LocalTee(task),
+        W::RefIsNull,
+        W::If(BlockType::Empty),
+        W::I32Const(op::HANDSHAKE),
+        W::LocalSet(status),
+        W::Else,
+        W::LocalGet(task),
+        W::Call(super::matcher::run_method(linker)?),
+        W::Br(2),
+        W::End,
+        W::End,
+        W::End,
+    ]);
+    if throw {
+        super::matcher::throw_failure(task, error, linker, code);
+    }
+    code.push(W::LocalGet(status));
+    Ok(())
+}
+
+fn open<R: Read + Seek>(
+    server: bool,
+    handle: u32,
+    status: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) {
+    code.extend([
+        W::I32Const(i32::from(server)),
+        W::Call(linker.import(Import::SocketOpen)),
+        W::LocalSet(handle),
+    ]);
+    check_status(status, 0, linker, code);
+}
+
+fn construct<R: Read + Seek>(
+    handle: u32,
+    server: bool,
+    factory: Option<u32>,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) {
+    let class = match (server, factory.is_some()) {
+        (false, false) => Socket,
+        (false, true) => SslSocketImpl,
+        (true, false) => ServerSocket,
+        (true, true) => SslServerSocketImpl,
+    };
+    let fields = match class {
+        Socket => 2,
+        ServerSocket => 0,
+        SslSocketImpl => 10,
+        SslServerSocketImpl => 4,
+        _ => unreachable!(),
+    };
+    code.push(W::LocalGet(handle));
+    code.extend(std::iter::repeat_n(NULL.clone(), fields));
+    if let Some(factory) = factory {
+        let context = instance(SslContext, linker);
+        field(factory, 0, 0, code);
+        code.extend([
+            cast(context),
+            W::StructGet {
+                struct_type_index: context,
+                field_index: jca::SSL_CONTEXT_KEYS,
+            },
+        ]);
+        if !server {
+            code.push(NULL.clone());
+        }
+        field(factory, 0, 0, code);
+        code.extend([
+            cast(context),
+            W::StructGet {
+                struct_type_index: context,
+                field_index: jca::SSL_CONTEXT_TRUST,
+            },
+        ]);
+    }
+    code.push(W::StructNew(instance(class, linker)));
+}
+
+fn load_factory_context<R: Read + Seek>(
+    class: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) {
+    let context = instance(SslContext, linker);
+    field(class, 0, 0, code);
+    code.extend([
+        cast(context),
+        W::StructGet {
+            struct_type_index: context,
+            field_index: 0,
+        },
+    ]);
+}
+
+fn port<R: Read + Seek>(local: u32, linker: &mut Linker<R>, code: &mut Vec<W<'static>>) {
+    code.extend([W::LocalGet(local), W::I32Const(65535), W::I32GtU]);
+    fail_if(Builtin::IllegalArgumentException, linker, code);
+}
+
+fn control<R: Read + Seek>(
+    operation: i32,
+    value: W<'static>,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) {
+    code.extend([
+        W::I32Const(operation),
+        value,
+        W::Call(linker.import(Import::SocketControl)),
+    ]);
+}
+
+fn check_status<R: Read + Seek>(
+    local: u32,
+    floor: i32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) {
+    code.extend([
+        W::LocalTee(local),
+        W::I32Const(floor),
+        W::I32LtS,
+        W::If(BlockType::Empty),
+    ]);
+    for (state, exception) in [
+        (op::TIMEOUT, Builtin::Crypto(SocketTimeout)),
+        (op::CONNECT, Builtin::Crypto(ConnectException)),
+        (op::BAD_HOST, Builtin::Crypto(UnknownHostException)),
+        (op::HANDSHAKE, Builtin::Crypto(HandshakeException)),
+        (op::ARGUMENT, Builtin::IllegalArgumentException),
+        (op::BIND, Builtin::Crypto(BindException)),
+        (op::TLS, Builtin::Crypto(SslException)),
+        (op::TLS_CONTEXT, Builtin::IllegalStateException),
+    ] {
+        code.extend([W::LocalGet(local), W::I32Const(state), W::I32Eq]);
+        fail_if(exception, linker, code);
+    }
+    for state in [op::CLOSED, op::UNCONNECTED, op::LAYER_BUSY, op::SHUTDOWN] {
+        code.extend([W::LocalGet(local), W::I32Const(state), W::I32Eq]);
+        fail_if(Builtin::Crypto(SocketException), linker, code);
+    }
+    throw(Builtin::IOException, linker, code);
+    code.push(W::End);
+}
+
+fn check_range<R: Read + Seek>(bytes: u32, linker: &mut Linker<R>, code: &mut Vec<W<'static>>) {
+    nonnull(1, linker, code);
+    code.extend([
+        W::LocalGet(2),
+        W::LocalGet(3),
+        W::I32Or,
+        W::I32Const(0),
+        W::I32LtS,
+    ]);
+    fail_if(Builtin::IndexOutOfBoundsException, linker, code);
+    code.push(W::LocalGet(2));
+    array_length(1, bytes, code);
+    code.push(W::I32GtU);
+    fail_if(Builtin::IndexOutOfBoundsException, linker, code);
+    code.push(W::LocalGet(3));
+    array_length(1, bytes, code);
+    code.extend([W::LocalGet(2), W::I32Sub, W::I32GtU]);
+    fail_if(Builtin::IndexOutOfBoundsException, linker, code);
+}
+
+fn template<R: Read + Seek>(
+    descriptor: &str,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let array = linker.classes.load(descriptor)?;
+    code.extend([W::I32Const(0), W::ArrayNewDefault(array)]);
+    Ok(())
+}
+
+fn cipher_array<R: Read + Seek>(
+    import: Import,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    template("[Ljava/lang/String;", linker, code)?;
+    code.extend([
+        literal("", linker),
+        cast(linker.runtime_string()),
+        W::Call(linker.import(import)),
+    ]);
+    Ok(())
+}
+
+fn nullable_string(local: u32, class: u32, code: &mut Vec<W<'static>>) {
+    code.extend([
+        W::LocalGet(local),
+        W::RefIsNull,
+        W::If(BlockType::Result(PAYLOAD)),
+        NULL.clone(),
+        W::Else,
+        W::LocalGet(local),
+        W::StructNew(class),
+        W::End,
+    ]);
+}
+
+fn configure<R: Read + Seek>(
+    kind: u8,
+    class: u32,
+    owner: Class,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    const SOURCE: u32 = 2;
+    const INDEX: u32 = 3;
+    const MASK: u32 = 4;
+    const ENDPOINT: u32 = 5;
+    let params = instance(SslParameters, linker);
+    let mut locals = Vec::new();
+    if kind != 1 {
+        locals.extend([PAYLOAD, ValType::I32, ValType::I32, PAYLOAD]);
+        nonnull(1, linker, code);
+        if kind == 2 {
+            field(params, jca::PARAMETERS_PROTOCOLS as u32, 1, code);
+            code.push(W::LocalSet(SOURCE));
+            field(params, jca::PARAMETERS_ENDPOINT as u32, 1, code);
+            code.push(W::LocalSet(ENDPOINT));
+        } else {
+            code.extend([W::LocalGet(1), W::LocalSet(SOURCE)]);
+        }
+        engine::protocol_mask(SOURCE, INDEX, MASK, linker, code)?;
+    } else {
+        nonnull(1, linker, code);
+    }
+    native(class, code);
+    code.push(if kind == 1 {
+        W::I32Const(-1)
+    } else {
+        W::LocalGet(MASK)
+    });
+    let apply = if kind == 2 {
+        code.extend([W::LocalGet(1), cast(params)]);
+        Import::SocketTlsParameters
+    } else {
+        code.extend([W::I32Const(0), NULL_CHARS.clone()]);
+        if kind == 1 {
+            code.extend([W::LocalGet(1), W::RefCastNonNull(ARRAY)]);
+        } else {
+            code.push(NULL_CHARS.clone());
+        }
+        code.push(NULL_CHARS.clone());
+        Import::SocketOptions
+    };
+    code.extend([W::Call(linker.import(apply)), W::I32Const(0), W::I32LtS]);
+    fail_if(Builtin::IllegalArgumentException, linker, code);
+    if kind == 2 {
+        let (endpoint, alpn) = settings_fields(owner);
+        set_field(
+            class,
+            alpn,
+            [
+                W::LocalGet(1),
+                cast(params),
+                W::StructGet {
+                    struct_type_index: params,
+                    field_index: jca::PARAMETERS_APPLICATION_PROTOCOLS as u32,
+                },
+            ],
+            code,
+        );
+        code.extend([
+            W::LocalGet(ENDPOINT),
+            W::RefIsNull,
+            W::I32Eqz,
+            W::If(BlockType::Empty),
+        ]);
+        set_field(class, endpoint, [W::LocalGet(ENDPOINT)], code);
+        code.push(W::End);
+        super::sni::copy_requested_names(class, server_names_field(owner), params, code);
+        super::sni::copy_matchers(class, matchers_field(owner), params, code);
+    }
+    Ok(locals)
+}

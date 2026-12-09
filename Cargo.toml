@@ -2,8 +2,68 @@
 name = "javawc"
 version = "0.1.0"
 edition = "2024"
-license = "Apache-2.0"
+license = "GPL-2.0-only WITH Classpath-exception-2.0"
+default-run = "javawc-cli"
+autobins = false
+exclude = ["/third_party/openjdk", "/third_party/tomcat"]
+
+[[bin]]
+name = "javawc-cli"
+path = "src/main.rs"
 
 [dependencies]
-peg = "0.8"
+anyhow = "1"
+bitflags = "2"
+encoding_rs = "0.8"
+fastxml = { version = "0.12", default-features = false }
+# OpenSSL's FFI wrappers implement the foreign-types 0.3 traits.
+foreign-types = "0.3"
+h2 = "=0.4.21"
+hashlink = "0.12"
+http-body-util = "0.1"
+httpdate = "1"
+httparse = "1"
+hyper = { version = "1", features = ["client", "http1", "http2", "server"] }
+hyper-util = { version = "0.1", features = ["server-auto", "tokio"] }
+icu_normalizer = { version = "2", default-features = false, features = ["compiled_data"] }
+idna = "1"
+indexmap = "2"
+jiff = { version = "1.1", features = ["tzdb-bundle-always"] }
+memchr = "2"
+openssl = "0.10"
+openssl-sys = "0.9"
+regex = "1"
+roxmltree = "0.21"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sonic-rs = { version = "0.5.12", features = ["arbitrary_precision"] }
+socket2 = { version = "0.6", features = ["all"] }
+tempfile = "3"
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+tokio-openssl = "0.6"
 unicode-general-category = "1"
+wasm-encoder = "0.264"
+wasmparser = { version = "0.264", default-features = false, features = ["std", "validate", "features", "component-model"] }
+wasm-compose = "0.264"
+wasmtime = { version = "51", default-features = false, features = ["anyhow", "async", "component-model", "cranelift", "gc", "gc-copying", "gc-drc", "runtime", "stack-switching", "std"] }
+wasmtime-wasi = { version = "51", default-features = false, features = ["p1", "p2"] }
+wasmtime-wasi-http = { version = "51", default-features = false, features = ["p2"] }
+wiggle = { version = "51", default-features = false }
+wit-component = "0.264"
+wit-parser = "0.264"
+zeroize = "1"
+zip = { version = "9.9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+zlib-rs = { version = "=0.6.9", default-features = false, features = ["std", "__internal-api"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = { version = "1.1", features = ["fs"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.101", features = ["Win32_Networking_WinSock", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_IO", "Win32_System_SystemServices", "Win32_System_Time"] }
+
+[patch.crates-io]
+h2 = { path = "third_party/h2" }
+wasmtime = { path = "third_party/wasmtime" }

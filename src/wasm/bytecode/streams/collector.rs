@@ -1,0 +1,405 @@
+//! Mutable reduction contracts for reference streams.
+
+use super::*;
+mod grouping;
+mod joining;
+
+pub(in crate::wasm::bytecode) const CHARACTERISTICS: &[&str] =
+    &["CONCURRENT", "UNORDERED", "IDENTITY_FINISH"];
+
+const COLLECTOR: &str = "()Ljava/util/stream/Collector;";
+const CHAR_SET: &str = "()Ljava/util/Set;";
+const SUPPLY: &str = "()Ljava/util/function/Supplier;";
+const ACCUMULATE: &str = "()Ljava/util/function/BiConsumer;";
+const COMBINE: &str = "()Ljava/util/function/BinaryOperator;";
+const FINISH: &str = "()Ljava/util/function/Function;";
+const DECLARED: &str = "(Ljava/util/function/Supplier;Ljava/util/function/BiConsumer;Ljava/util/function/BinaryOperator;[Ljava/util/stream/Collector$Characteristics;)Ljava/util/stream/Collector;";
+const TRANSFORM: &str = "(Ljava/util/function/Supplier;Ljava/util/function/BiConsumer;Ljava/util/function/BinaryOperator;Ljava/util/function/Function;[Ljava/util/stream/Collector$Characteristics;)Ljava/util/stream/Collector;";
+const GROUP_DEFAULT: &str = "(Ljava/util/function/Function;)Ljava/util/stream/Collector;";
+const GROUP_DOWNSTREAM: &str =
+    "(Ljava/util/function/Function;Ljava/util/stream/Collector;)Ljava/util/stream/Collector;";
+const GROUP_FACTORY: &str = "(Ljava/util/function/Function;Ljava/util/function/Supplier;Ljava/util/stream/Collector;)Ljava/util/stream/Collector;";
+const APPLY: &str = "(Ljava/lang/Object;)Ljava/lang/Object;";
+const APPLY_TWO: &str = "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;";
+const ACCEPT_TWO: &str = "(Ljava/lang/Object;Ljava/lang/Object;)V";
+pub(super) const IDENTITY_FINISH: &str = "IDENTITY_FINISH";
+
+#[derive(Clone, Copy)]
+pub(in crate::wasm::bytecode) enum Method {
+    Abstract,
+    Field(u32),
+    Collection(bool),
+    ToCollection,
+    Of(bool),
+    SupplyCollection,
+    Add,
+    AddAll,
+    Identity,
+    Values,
+    ValueOf,
+    Join(u32),
+    JoinCallback(joining::Callback),
+    Group(u8),
+    GroupCallback(grouping::Callback),
+    Adapt(bool),
+    AdaptedAccumulate,
+}
+
+impl Method {
+    runtime_methods! {
+        class, name, descriptor => Self;
+        (Collector, "of", DECLARED | TRANSFORM) => Self::Of(descriptor == TRANSFORM),
+        (Collector, "supplier", SUPPLY) => Self::Abstract,
+        (Collector, "accumulator", ACCUMULATE) => Self::Abstract,
+        (Collector, "combiner", COMBINE) => Self::Abstract,
+        (Collector, "finisher", FINISH) => Self::Abstract,
+        (Collector, "characteristics", CHAR_SET) => Self::Abstract,
+        (CollectorImpl, "supplier", SUPPLY) => Self::Field(0),
+        (CollectorImpl, "accumulator", ACCUMULATE) => Self::Field(1),
+        (CollectorImpl, "combiner", COMBINE) => Self::Field(2),
+        (CollectorImpl, "finisher", FINISH) => Self::Field(3),
+        (CollectorImpl, "characteristics", CHAR_SET) => Self::Field(4),
+        (Collectors, "toCollection", "(Ljava/util/function/Supplier;)Ljava/util/stream/Collector;") => Self::ToCollection,
+        (Collectors, "toList" | "toSet", COLLECTOR) => Self::Collection(name == "toSet"),
+        (CollectionSupplier, "get", OBJECT) => Self::SupplyCollection,
+        (CollectionAccumulator, "accept", "(Ljava/lang/Object;Ljava/lang/Object;)V") => Self::Add,
+        (CollectionCombiner, "apply", "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;") => Self::AddAll,
+        (IdentityFinisher, "apply", "(Ljava/lang/Object;)Ljava/lang/Object;") => Self::Identity,
+        (Characteristics, "values", "()[Ljava/util/stream/Collector$Characteristics;") => Self::Values,
+        (Characteristics, "valueOf", "(Ljava/lang/String;)Ljava/util/stream/Collector$Characteristics;") => Self::ValueOf,
+        (Collectors, "joining", COLLECTOR) => Self::Join(0),
+        (Collectors, "joining", "(Ljava/lang/CharSequence;)Ljava/util/stream/Collector;") => Self::Join(1),
+        (Collectors, "joining", "(Ljava/lang/CharSequence;Ljava/lang/CharSequence;Ljava/lang/CharSequence;)Ljava/util/stream/Collector;") => Self::Join(3),
+        (JoinSupplier, "get", OBJECT) => Self::JoinCallback(joining::Callback::Supply),
+        (JoinAccumulator, "accept", "(Ljava/lang/Object;Ljava/lang/Object;)V") => Self::JoinCallback(joining::Callback::Accumulate),
+        (JoinCombiner, "apply", "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;") => Self::JoinCallback(joining::Callback::Combine),
+        (JoinFinisher, "apply", "(Ljava/lang/Object;)Ljava/lang/Object;") => Self::JoinCallback(joining::Callback::Finish),
+        (Collectors, "groupingBy", GROUP_DEFAULT) => Self::Group(1),
+        (Collectors, "groupingBy", GROUP_DOWNSTREAM) => Self::Group(2),
+        (Collectors, "groupingBy", GROUP_FACTORY) => Self::Group(3),
+        (GroupMapSupplier, "get", OBJECT) => Self::GroupCallback(grouping::Callback::Supply),
+        (GroupContainerFactory, "apply", APPLY) => Self::GroupCallback(grouping::Callback::Container),
+        (GroupAccumulator, "accept", ACCEPT_TWO) => Self::GroupCallback(grouping::Callback::Accumulate),
+        (GroupCombiner, "apply", APPLY_TWO) => Self::GroupCallback(grouping::Callback::Combine),
+        (GroupFinisher, "apply", APPLY) => Self::GroupCallback(grouping::Callback::Finish),
+        (GroupValueFinisher, "apply", APPLY_TWO) => Self::GroupCallback(grouping::Callback::FinishValue),
+        (Collectors, "mapping", GROUP_DOWNSTREAM) => Self::Adapt(false),
+        (Collectors, "filtering", "(Ljava/util/function/Predicate;Ljava/util/stream/Collector;)Ljava/util/stream/Collector;") => Self::Adapt(true),
+        (AdaptedAccumulator, "accept", ACCEPT_TWO) => Self::AdaptedAccumulate,
+    }
+
+    pub fn find(class: Class, name: &str, descriptor: &str) -> Option<Self> {
+        Self::operation(class, name, descriptor)
+    }
+
+    pub fn flags(self) -> u16 {
+        match self {
+            Self::Abstract => ABSTRACT,
+            Self::Collection(_)
+            | Self::ToCollection
+            | Self::Of(_)
+            | Self::Join(_)
+            | Self::Group(_)
+            | Self::Adapt(_)
+            | Self::Values
+            | Self::ValueOf => STATIC,
+            _ => 0,
+        }
+    }
+
+    pub fn since(self) -> u16 {
+        if matches!(self, Self::Adapt(true)) {
+            9
+        } else {
+            8
+        }
+    }
+
+    pub fn emit<R: Read + Seek>(
+        self,
+        linker: &mut Linker<R>,
+        mut code: Vec<W<'static>>,
+    ) -> Result<Body> {
+        let mut locals = Vec::new();
+        match self {
+            Self::Abstract => code.push(W::Unreachable),
+            Self::Field(slot) => code.extend(field(instance(CollectorImpl, linker), 0, slot)),
+            Self::Collection(set) => {
+                code.extend([
+                    W::I32Const(i32::from(set)),
+                    W::StructNew(instance(CollectionSupplier, linker)),
+                ]);
+                emit_collection(set, 0, linker, &mut code)?;
+                locals.push(PAYLOAD);
+            }
+            Self::ToCollection => {
+                nonnull(0, linker, &mut code);
+                code.push(W::LocalGet(0));
+                emit_collection(false, 1, linker, &mut code)?;
+                locals.push(PAYLOAD);
+            }
+            Self::Of(finisher) => locals = emit_of(finisher, linker, &mut code)?,
+            Self::SupplyCollection => {
+                code.extend(field(instance(CollectionSupplier, linker), 0, 0));
+                code.extend([W::If(BlockType::Result(PAYLOAD))]);
+                new_collection(collections::Class::HashSet, 1, linker, &mut code)?;
+                code.extend([W::LocalGet(1), W::Else]);
+                new_collection(collections::Class::ArrayList, 1, linker, &mut code)?;
+                code.extend([W::LocalGet(1), W::End]);
+                locals.push(PAYLOAD);
+            }
+            Self::Add | Self::AddAll => {
+                let (name, signature) = if matches!(self, Self::Add) {
+                    ("add", "(Ljava/lang/Object;)Z")
+                } else {
+                    ("addAll", "(Ljava/util/Collection;)Z")
+                };
+                let collection = linker.classes.load(COLLECTION)?;
+                code.push(W::LocalGet(1));
+                linker.checked_cast(collection, 3, &mut code);
+                code.push(W::LocalGet(2));
+                if matches!(self, Self::AddAll) {
+                    linker.checked_cast(collection, 3, &mut code);
+                }
+                code.extend([W::Call(call(COLLECTION, name, signature, linker)?), W::Drop]);
+                if matches!(self, Self::AddAll) {
+                    code.push(W::LocalGet(1));
+                }
+                locals.push(PAYLOAD);
+            }
+            Self::Identity => code.push(W::LocalGet(1)),
+            Self::Values => {
+                super::super::enums::values(Builtin::Streams(Characteristics), linker, &mut code)?
+            }
+            Self::ValueOf => {
+                super::super::enums::value_of(Builtin::Streams(Characteristics), linker, &mut code)
+            }
+            Self::Join(params) => joining::factory(params, linker, &mut code)?,
+            Self::JoinCallback(callback) => locals = callback.emit(linker, &mut code)?,
+            Self::Group(params) => locals = grouping::factory(params, linker, &mut code)?,
+            Self::GroupCallback(callback) => locals = callback.emit(linker, &mut code)?,
+            Self::Adapt(filter) => locals = adapt(filter, linker, &mut code)?,
+            Self::AdaptedAccumulate => adapted_accumulate(linker, &mut code)?,
+        }
+        code.push(W::End);
+        Ok(Body::new(locals, code))
+    }
+}
+
+fn adapt<R: Read + Seek>(
+    filter: bool,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    code.extend([
+        W::LocalGet(1),
+        W::Call(call(Collector.name(), "accumulator", ACCUMULATE, linker)?),
+        W::LocalSet(2),
+        W::LocalGet(1),
+        W::Call(call(Collector.name(), "supplier", SUPPLY, linker)?),
+        W::I32Const(i32::from(filter)),
+        W::LocalGet(0),
+        W::LocalGet(2),
+        W::StructNew(instance(AdaptedAccumulator, linker)),
+    ]);
+    for (method, descriptor) in [
+        ("combiner", COMBINE),
+        ("finisher", FINISH),
+        ("characteristics", CHAR_SET),
+    ] {
+        code.extend([
+            W::LocalGet(1),
+            W::Call(call(Collector.name(), method, descriptor, linker)?),
+        ]);
+    }
+    code.push(W::StructNew(instance(CollectorImpl, linker)));
+    Ok(vec![PAYLOAD])
+}
+
+fn adapted_accumulate<R: Read + Seek>(
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let adapter = instance(AdaptedAccumulator, linker);
+    code.extend(field(adapter, 0, 0));
+    code.push(W::If(BlockType::Empty));
+    code.extend(field(adapter, 0, 1));
+    code.extend([
+        W::LocalGet(2),
+        W::Call(call(PREDICATE, "test", "(Ljava/lang/Object;)Z", linker)?),
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+        W::Return,
+        W::End,
+        W::Else,
+    ]);
+    code.extend(field(adapter, 0, 1));
+    code.extend([
+        W::LocalGet(2),
+        W::Call(call(FUNCTION, "apply", APPLY, linker)?),
+        W::LocalSet(2),
+        W::End,
+    ]);
+    code.extend(field(adapter, 0, 2));
+    code.extend([
+        W::LocalGet(1),
+        W::LocalGet(2),
+        W::Call(call(BI_CONSUMER, "accept", ACCEPT_TWO, linker)?),
+    ]);
+    Ok(())
+}
+
+pub(super) fn new_collection<R: Read + Seek>(
+    class: collections::Class,
+    local: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let (class, init) = construct(class, linker)?;
+    code.extend([
+        W::StructNewDefault(class),
+        W::LocalTee(local),
+        W::Call(init),
+    ]);
+    Ok(())
+}
+
+pub(super) fn characteristic<R: Read + Seek>(
+    name: &str,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) {
+    let builtin = Builtin::Streams(Characteristics);
+    let field = linker.object_constant(builtin, name);
+    code.extend([
+        W::Call(linker.initialize(field.owner)),
+        W::GlobalGet(field.index),
+    ]);
+}
+
+fn emit_collection<R: Read + Seek>(
+    unordered: bool,
+    set: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    for class in [CollectionAccumulator, CollectionCombiner, IdentityFinisher] {
+        code.push(W::StructNewDefault(instance(class, linker)));
+    }
+    new_collection(collections::Class::HashSet, set, linker, code)?;
+    let add = call("java/util/HashSet", "add", "(Ljava/lang/Object;)Z", linker)?;
+    code.push(W::LocalGet(set));
+    characteristic(IDENTITY_FINISH, linker, code);
+    code.extend([W::Call(add), W::Drop]);
+    if unordered {
+        code.push(W::LocalGet(set));
+        characteristic("UNORDERED", linker, code);
+        code.extend([W::Call(add), W::Drop]);
+    }
+    finish_factory(set, linker, code)
+}
+
+fn emit_of<R: Read + Seek>(
+    finisher: bool,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    let (flags, set, index) = if finisher { (4, 5, 6) } else { (3, 4, 5) };
+    for param in 0..=flags {
+        nonnull(param, linker, code);
+    }
+    code.extend((0..3).map(W::LocalGet));
+    code.push(if finisher {
+        W::LocalGet(3)
+    } else {
+        W::StructNewDefault(instance(IdentityFinisher, linker))
+    });
+    new_collection(collections::Class::HashSet, set, linker, code)?;
+    let add = call("java/util/HashSet", "add", "(Ljava/lang/Object;)Z", linker)?;
+    if !finisher {
+        code.push(W::LocalGet(set));
+        characteristic(IDENTITY_FINISH, linker, code);
+        code.extend([W::Call(add), W::Drop]);
+    }
+    let array = references(linker)?;
+    code.extend([
+        W::Block(BlockType::Empty),
+        W::Loop(BlockType::Empty),
+        W::LocalGet(index),
+        W::LocalGet(flags),
+        cast(array),
+        W::ArrayLen,
+        W::I32GeU,
+        W::BrIf(1),
+        W::LocalGet(set),
+        W::LocalGet(flags),
+        cast(array),
+        W::LocalGet(index),
+        W::ArrayGet(array),
+    ]);
+    exceptions::check_nonnull(
+        code,
+        flags + 3,
+        linker.exception(Builtin::NullPointerException),
+    );
+    code.extend([
+        W::Call(add),
+        W::Drop,
+        W::LocalGet(index),
+        W::I32Const(1),
+        W::I32Add,
+        W::LocalSet(index),
+        W::Br(0),
+        W::End,
+        W::End,
+    ]);
+    finish_factory(set, linker, code)?;
+    Ok(vec![PAYLOAD, ValType::I32, PAYLOAD])
+}
+
+fn finish_factory<R: Read + Seek>(
+    set: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    code.push(W::LocalGet(set));
+    unmodifiable_set(linker, code)?;
+    code.push(W::StructNew(instance(CollectorImpl, linker)));
+    Ok(())
+}
+
+fn unmodifiable_set<R: Read + Seek>(
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let owner = linker.classes.load("java/util/Collections")?;
+    let wrap = MethodRef {
+        class: "java/util/Collections".into(),
+        name: "unmodifiableSet".into(),
+        descriptor: "(Ljava/util/Set;)Ljava/util/Set;".into(),
+    };
+    code.push(W::Call(linker.call(owner, &wrap, false)?));
+    Ok(())
+}
+
+fn empty_set<R: Read + Seek>(linker: &mut Linker<R>) -> Result<u32> {
+    static_method("java/util/Collections", "emptySet", CHAR_SET, linker)
+}
+
+fn static_method<R: Read + Seek>(
+    class: &str,
+    name: &str,
+    descriptor: &str,
+    linker: &mut Linker<R>,
+) -> Result<u32> {
+    let owner = linker.classes.load(class)?;
+    linker.call(
+        owner,
+        &MethodRef {
+            class: class.into(),
+            name: name.into(),
+            descriptor: descriptor.into(),
+        },
+        false,
+    )
+}

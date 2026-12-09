@@ -1,0 +1,126 @@
+use std::{collections::HashMap, sync::OnceLock};
+
+use crate::{
+    java::classfile::{FINAL, Literal, Number, PUBLIC, STATIC},
+    wasm::archive_runtime::filesystem::{PATH_SEPARATOR, SEPARATOR},
+};
+
+use crate::wasm::bytecode::exceptions::Builtin;
+
+pub(in crate::wasm::bytecode) struct Field {
+    pub name: &'static str,
+    pub descriptor: &'static str,
+    pub access: u16,
+    pub value: Literal,
+}
+
+type Table = HashMap<&'static str, Vec<Field>>;
+
+pub(super) fn compile_time(class: &str, release: u16) -> &'static [Field] {
+    static JAVA8: OnceLock<Table> = OnceLock::new();
+    static JAVA11: OnceLock<Table> = OnceLock::new();
+    static JAVA17: OnceLock<Table> = OnceLock::new();
+    static JAVA21: OnceLock<Table> = OnceLock::new();
+    static JAVA25: OnceLock<Table> = OnceLock::new();
+    let table = match release {
+        8 => &JAVA8,
+        11 => &JAVA11,
+        17 => &JAVA17,
+        21 => &JAVA21,
+        25 => &JAVA25,
+        _ => return &[],
+    };
+    table
+        .get_or_init(|| read(release))
+        .get(class)
+        .map_or(&[], Vec::as_slice)
+}
+
+pub(super) fn runtime(builtin: Builtin) -> &'static [Field] {
+    if builtin != Builtin::File {
+        return &[];
+    }
+    // File reads these values from the filesystem implementation at runtime.
+    static SEPARATORS: OnceLock<[Field; 4]> = OnceLock::new();
+    SEPARATORS.get_or_init(|| {
+        let access = PUBLIC | STATIC | FINAL;
+        [
+            Field {
+                name: "separator",
+                descriptor: "Ljava/lang/String;",
+                access,
+                value: Literal::String(vec![SEPARATOR]),
+            },
+            Field {
+                name: "separatorChar",
+                descriptor: "C",
+                access,
+                value: Literal::Number(Number::Int(i32::from(SEPARATOR))),
+            },
+            Field {
+                name: "pathSeparator",
+                descriptor: "Ljava/lang/String;",
+                access,
+                value: Literal::String(vec![PATH_SEPARATOR]),
+            },
+            Field {
+                name: "pathSeparatorChar",
+                descriptor: "C",
+                access,
+                value: Literal::Number(Number::Int(i32::from(PATH_SEPARATOR))),
+            },
+        ]
+    })
+}
+
+fn read(release: u16) -> Table {
+    let mut table = Table::new();
+    for line in include_str!("../../../runtime_data/platform-constants.tsv").lines() {
+        if line.starts_with('#') {
+            continue;
+        }
+        let [class, name, descriptor, flags, bits, releases] =
+            line.split('\t').collect::<Vec<_>>()[..]
+        else {
+            panic!("invalid platform constant specification");
+        };
+        if !releases
+            .split(',')
+            .any(|value| value.parse() == Ok(release))
+        {
+            continue;
+        }
+        let access = u16::from_str_radix(flags, 16).expect("platform constant access flags");
+        let value = match descriptor {
+            "Ljava/lang/String;" => Literal::String(
+                (0..bits.len())
+                    .step_by(4)
+                    .map(|offset| {
+                        u16::from_str_radix(&bits[offset..offset + 4], 16)
+                            .expect("platform constant UTF-16 unit")
+                    })
+                    .collect(),
+            ),
+            "J" => Literal::Number(Number::Long(
+                u64::from_str_radix(bits, 16).expect("long platform constant") as i64,
+            )),
+            "F" => Literal::Number(Number::Float(
+                u32::from_str_radix(bits, 16).expect("float platform constant"),
+            )),
+            "D" => Literal::Number(Number::Double(
+                u64::from_str_radix(bits, 16).expect("double platform constant"),
+            )),
+            "Z" | "B" | "C" | "S" | "I" => Literal::Number(Number::Int(
+                u32::from_str_radix(bits, 16).expect("integer platform constant") as i32,
+            )),
+            _ => panic!("invalid platform constant descriptor {descriptor}"),
+        };
+        table.entry(class).or_default().push(Field {
+            name,
+            descriptor,
+            access,
+            value,
+        });
+    }
+    table
+}

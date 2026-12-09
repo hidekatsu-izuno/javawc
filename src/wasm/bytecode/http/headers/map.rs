@@ -1,0 +1,289 @@
+//! Read-only headers map backed by regular Java collection views.
+
+use std::io::{Read, Seek};
+
+use anyhow::Result;
+use wasm_encoder::{BlockType, Instruction as W, ValType};
+
+use crate::{
+    java::classfile::MethodRef,
+    wasm::{
+        archive_runtime::Import,
+        bytecode::{
+            collections::{Class as Collection, snapshot_list},
+            concat,
+            exceptions::{Builtin, PAYLOAD},
+            link::{Linker, NULL_REF},
+        },
+    },
+};
+
+use super::super::{
+    Class::*,
+    emit::{cast, empty_array, get, instance, nonnull, string_chars},
+    upload::virtual_call,
+};
+use super::{Class, factory::new_collection};
+
+const MAP: &str = "java/util/Map";
+const COLLECTION: &str = "java/util/Collection";
+const OBJECT: &str = "()Ljava/lang/Object;";
+const GET: &str = "(Ljava/lang/Object;)Ljava/lang/Object;";
+const HAS: &str = "(Ljava/lang/Object;)Z";
+const TWO: &str = "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;";
+const SET_RESULT: &str = "()Ljava/util/Set;";
+const ITERATOR: &str = "()Ljava/util/Iterator;";
+const DELEGATE: u32 = 0;
+
+#[derive(Clone, Copy)]
+pub(in crate::wasm::bytecode) enum Method {
+    Lookup(bool),
+    Delegate(&'static str, &'static str, &'static str),
+    View(bool),
+    KeyContains,
+    EntryContains,
+}
+
+impl Method {
+    runtime_methods! {
+        [pub(super) fn] class, name, descriptor => Self;
+        (HeaderMap, "get", GET) => Self::Lookup(false),
+        (HeaderMap, "containsKey", HAS) => Self::Lookup(true),
+        (HeaderMap, "size", "()I") => Self::Delegate(MAP, "size", "()I"),
+        (HeaderMap, "containsValue", HAS) => Self::Delegate(MAP, "containsValue", HAS),
+        (HeaderMap, "values", "()Ljava/util/Collection;") => Self::Delegate(MAP, "values", "()Ljava/util/Collection;"),
+        (HeaderMap, "keySet", SET_RESULT) => Self::View(false),
+        (HeaderMap, "entrySet", SET_RESULT) => Self::View(true),
+        (HeaderKeySet | HeaderEntrySet, "size", "()I") => Self::Delegate(COLLECTION, "size", "()I"),
+        (HeaderKeySet | HeaderEntrySet, "iterator", ITERATOR) => Self::Delegate(COLLECTION, "iterator", ITERATOR),
+        (HeaderKeySet, "contains", HAS) => Self::KeyContains,
+        (HeaderEntrySet, "contains", HAS) => Self::EntryContains,
+    }
+
+    pub(super) fn emit<R: Read + Seek>(
+        self,
+        class: u32,
+        linker: &mut Linker<R>,
+        code: &mut Vec<W<'static>>,
+    ) -> Result<Vec<ValType>> {
+        match self {
+            Self::Lookup(contains) => {
+                nonnull(1, linker, code);
+                let pairs = linker.classes.load("[[C")?;
+                let chars = linker.classes.load("[C")?;
+                let string = linker.runtime_string();
+                let release = i32::from(linker.classes.target_release());
+                let missing = if contains {
+                    W::I32Const(0)
+                } else {
+                    W::RefNull(NULL_REF)
+                };
+                code.extend(get(class, 1, 0));
+                code.extend([
+                    cast(pairs),
+                    W::ArrayLen,
+                    W::I32Eqz,
+                    W::If(BlockType::Empty),
+                    missing.clone(),
+                    W::Return,
+                    W::End,
+                    W::LocalGet(1),
+                ]);
+                linker.checked_cast(string, 1, code);
+                code.push(W::Drop);
+                code.extend(get(class, 1, 0));
+                code.push(cast(pairs));
+                string_chars(1, linker, code)?;
+                code.extend([
+                    W::I32Const(release),
+                    W::Call(linker.import(Import::HttpHeaderCanonicalName)),
+                ]);
+                if contains {
+                    code.extend([W::RefIsNull, W::I32Eqz]);
+                } else {
+                    code.extend([
+                        W::LocalTee(1),
+                        W::RefIsNull,
+                        W::If(BlockType::Empty),
+                        missing,
+                        W::Return,
+                        W::End,
+                    ]);
+                    code.extend(get(class, DELEGATE, 0));
+                    code.extend([
+                        W::LocalGet(1),
+                        cast(chars),
+                        W::StructNew(string),
+                        W::Call(virtual_call(linker, MAP, "get", GET, true)?),
+                    ]);
+                }
+            }
+            Self::Delegate(owner, name, desc) => {
+                code.extend(get(class, DELEGATE, 0));
+                code.extend((1..=linker.signature(desc)?.params.len() as u32).map(W::LocalGet));
+                code.push(W::Call(virtual_call(linker, owner, name, desc, true)?));
+            }
+            Self::View(entry) => {
+                let (method, view) = if entry {
+                    ("entrySet", HeaderEntrySet)
+                } else {
+                    ("keySet", HeaderKeySet)
+                };
+                code.extend(get(class, DELEGATE, 0));
+                code.extend([
+                    W::Call(virtual_call(linker, MAP, method, SET_RESULT, true)?),
+                    W::LocalGet(0),
+                    W::StructNew(instance(view, linker)),
+                ]);
+            }
+            Self::KeyContains => {
+                code.extend(get(class, 1, 0));
+                code.extend([
+                    W::LocalGet(1),
+                    W::Call(virtual_call(linker, MAP, "containsKey", HAS, true)?),
+                ]);
+            }
+            Self::EntryContains => {
+                let entry = linker.classes.load(Collection::MapEntry.name())?;
+                code.push(W::LocalGet(1));
+                linker.type_test(entry, code);
+                code.extend([
+                    W::I32Eqz,
+                    W::If(BlockType::Empty),
+                    W::I32Const(0),
+                    W::Return,
+                    W::End,
+                ]);
+                let key =
+                    virtual_call(linker, Collection::MapEntry.name(), "getKey", OBJECT, true)?;
+                let value = virtual_call(
+                    linker,
+                    Collection::MapEntry.name(),
+                    "getValue",
+                    OBJECT,
+                    true,
+                )?;
+                let equals = virtual_call(linker, "java/lang/Object", "equals", HAS, false)?;
+                code.extend(get(class, 1, 0));
+                code.extend([
+                    W::LocalGet(1),
+                    W::Call(key),
+                    W::Call(virtual_call(linker, MAP, "get", GET, true)?),
+                    W::LocalTee(2),
+                    W::RefIsNull,
+                    W::If(BlockType::Empty),
+                    W::I32Const(0),
+                    W::Return,
+                    W::End,
+                    W::LocalGet(2),
+                    W::LocalGet(1),
+                    W::Call(value),
+                    W::Call(equals),
+                ]);
+                return Ok(vec![PAYLOAD]);
+            }
+        }
+        Ok(Vec::new())
+    }
+}
+
+pub(super) fn view<R: Read + Seek>(
+    class: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    const RESULT: u32 = 1;
+    const BACKING: u32 = 2;
+    const ENTRIES: u32 = 3;
+    const INDEX: u32 = 4;
+    const VIEW: u32 = 1;
+    let wrapper = linker.call(
+        class,
+        &MethodRef {
+            class: Collection::Collections.name().into(),
+            name: "unmodifiableMap".into(),
+            descriptor: "(Ljava/util/Map;)Ljava/util/Map;".into(),
+        },
+        false,
+    )?;
+    let (map, constructor) = new_collection(class, Collection::LinkedHashMap, linker)?;
+    let put = virtual_call(linker, MAP, "put", TWO, true)?;
+    let pairs = linker.classes.load("[[C")?;
+    let chars = linker.classes.load("[C")?;
+    let objects = linker.classes.load("[Ljava/lang/Object;")?;
+    let string = linker.runtime_string();
+    let list = linker.builtin_instance(Builtin::Collections(Collection::ImmutableList));
+    let release = i32::from(linker.classes.target_release());
+    let map_view = instance(HeaderMap, linker);
+    code.extend(get(class, VIEW, 0));
+    code.extend([
+        W::LocalTee(RESULT),
+        W::RefIsNull,
+        W::If(BlockType::Empty),
+        W::StructNewDefault(map),
+        W::LocalTee(BACKING),
+        W::Call(constructor),
+    ]);
+    code.extend(get(class, 0, 0));
+    code.extend([
+        cast(pairs),
+        empty_array(chars),
+        empty_array(objects),
+        W::Call(concat::word("", linker)),
+        cast(string),
+    ]);
+    snapshot_list(linker, code, |_, code| {
+        code.push(empty_array(objects));
+        Ok(())
+    })?;
+    code.extend([
+        cast(list),
+        W::I32Const(release),
+        W::Call(linker.import(Import::HttpHeaderEntries)),
+        W::LocalSet(ENTRIES),
+        W::Block(BlockType::Empty),
+        W::Loop(BlockType::Empty),
+        W::LocalGet(INDEX),
+        W::LocalGet(ENTRIES),
+        cast(objects),
+        W::ArrayLen,
+        W::I32GeU,
+        W::BrIf(1),
+        W::LocalGet(BACKING),
+        W::LocalGet(ENTRIES),
+        cast(objects),
+        W::LocalGet(INDEX),
+        W::ArrayGet(objects),
+        W::LocalGet(ENTRIES),
+        cast(objects),
+        W::LocalGet(INDEX),
+        W::I32Const(1),
+        W::I32Add,
+        W::ArrayGet(objects),
+        W::Call(put),
+        W::Drop,
+        W::LocalGet(INDEX),
+        W::I32Const(2),
+        W::I32Add,
+        W::LocalSet(INDEX),
+        W::Br(0),
+        W::End,
+        W::End,
+        W::LocalGet(0),
+        cast(class),
+        W::LocalGet(BACKING),
+    ]);
+    code.extend(get(class, 0, 0));
+    code.extend([
+        W::StructNew(map_view),
+        W::Call(wrapper),
+        W::LocalTee(RESULT),
+        W::StructSet {
+            struct_type_index: class,
+            field_index: VIEW,
+        },
+        W::End,
+        W::LocalGet(RESULT),
+    ]);
+    Ok(vec![PAYLOAD, PAYLOAD, PAYLOAD, ValType::I32])
+}

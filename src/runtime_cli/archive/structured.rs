@@ -1,0 +1,364 @@
+//! Native JSON-P and JAXP document storage for compiled applications.
+
+mod dom;
+mod json;
+mod output;
+mod sax;
+mod stax;
+mod xml_input;
+pub(in crate::runtime_cli) use output::Encoding;
+
+pub(in crate::runtime_cli) use output::char_range;
+
+use std::sync::{Arc, Mutex};
+
+use javawc::wasm::archive_runtime::{self as abi, Import, document as doc};
+use wasmtime::{Caller, ExternRef, Linker, Result, Rooted, StorageType, ensure, error::Context};
+
+use self::{dom::Xml, json::Json};
+use super::http::{GuestArray, char_array, string, units};
+use crate::runtime_cli::http_io::{GuestBytes, bytes_array};
+
+type Handle = Rooted<ExternRef>;
+type Input = Arc<Mutex<InputData>>;
+
+enum InputData {
+    Bytes(Vec<u8>),
+    Chars(Vec<u16>),
+}
+
+pub(super) fn take_bytes<T>(caller: &Caller<'_, T>, handle: &Handle) -> Result<Vec<u8>> {
+    let mut input = data::<Input, _>(caller, handle)?
+        .lock()
+        .expect("document buffer");
+    match &mut *input {
+        InputData::Bytes(bytes) => Ok(std::mem::take(bytes)),
+        InputData::Chars(_) => wasmtime::bail!("binary stream buffer required"),
+    }
+}
+
+pub(super) fn take_chars<T>(caller: &Caller<'_, T>, handle: &Handle) -> Result<Vec<u16>> {
+    let mut input = data::<Input, _>(caller, handle)?
+        .lock()
+        .expect("document buffer");
+    match &mut *input {
+        InputData::Chars(chars) => Ok(std::mem::take(chars)),
+        InputData::Bytes(_) => wasmtime::bail!("character stream buffer required"),
+    }
+}
+
+enum Node {
+    Json(Json),
+    Xml(Xml),
+    XmlChildren(dom::List),
+}
+
+pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
+    sax::link(linker)?;
+    stax::link(linker)?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::DocumentBuffer.name(),
+        |mut caller: Caller<'_, T>, characters: i32| {
+            let input = if characters == 0 {
+                InputData::Bytes(Vec::new())
+            } else {
+                InputData::Chars(Vec::new())
+            };
+            ExternRef::new(&mut caller, Arc::new(Mutex::new(input)))
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::DocumentAppend.name(),
+        |mut caller: Caller<'_, T>, buffer: Handle, array: GuestArray, length: i32| -> Result<()> {
+            let storage = data::<Input, _>(&caller, &buffer)?.clone();
+            match &mut *storage.lock().expect("document buffer") {
+                InputData::Bytes(buffer) => {
+                    let bytes = GuestBytes::new(&caller, &array, 0, length)?;
+                    let start = buffer.len();
+                    buffer
+                        .try_reserve(bytes.len())
+                        .context("allocating document input")?;
+                    buffer.resize(start + bytes.len(), 0);
+                    bytes.copy_to(&mut caller, 0, &mut buffer[start..])
+                }
+                InputData::Chars(buffer) => {
+                    let length = u32::try_from(length)?;
+                    ensure!(
+                        matches!(array.ty(&caller)?.element_type(), StorageType::I16)
+                            && length <= array.len(&caller)?,
+                        "invalid document character array range"
+                    );
+                    buffer
+                        .try_reserve(length as usize)
+                        .context("allocating document input")?;
+                    for index in 0..length {
+                        buffer.push(array.get(&mut caller, index)?.unwrap_i32() as u16);
+                    }
+                    Ok(())
+                }
+            }
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::InputBufferTake.name(),
+        |mut caller: Caller<'_, T>, buffer: Handle, template: GuestArray| {
+            let input = take_bytes(&caller, &buffer)?;
+            bytes_array(&mut caller, &template, &input)
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::DocumentParse.name(),
+        |mut caller: Caller<'_, T>, buffer: Handle, kind: i32| {
+            let input = std::mem::replace(
+                &mut *data::<Input, _>(&caller, &buffer)?
+                    .lock()
+                    .expect("document buffer"),
+                InputData::Bytes(Vec::new()),
+            );
+            let node = match input {
+                InputData::Bytes(bytes) => parse(&bytes, kind),
+                InputData::Chars(chars) => {
+                    String::from_utf16(&chars).ok().and_then(|text| match kind {
+                        doc::XML | doc::XML_NAMESPACE_AWARE => {
+                            dom::parse_characters(&text, kind == doc::XML_NAMESPACE_AWARE)
+                                .map(Node::Xml)
+                        }
+                        _ => parse(text.as_bytes(), kind),
+                    })
+                }
+            };
+            result(&mut caller, node)
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::XmlParseInput.name(),
+        |mut caller: Caller<'_, T>,
+         handle: Handle,
+         namespace: i32,
+         charset: Option<GuestArray>,
+         uri: Option<GuestArray>| {
+            let uri = uri.map(|uri| string(&mut caller, &uri)).transpose()?;
+            let charset = charset
+                .map(|charset| string(&mut caller, &charset))
+                .transpose()?;
+            let input = std::mem::replace(
+                &mut *data::<Input, _>(&caller, &handle)?
+                    .lock()
+                    .expect("XML input buffer"),
+                InputData::Bytes(Vec::new()),
+            );
+            let aware = namespace != 0;
+            let xml = match (input, charset) {
+                (InputData::Bytes(bytes), Some(label)) => {
+                    output::Encoding::open(&label).and_then(|encoding| {
+                        let xml = dom::parse_characters(&encoding.decode(&bytes), aware)?;
+                        xml.from_input_encoding(label);
+                        Some(xml)
+                    })
+                }
+                (InputData::Bytes(bytes), None) => dom::parse(&bytes, aware),
+                (InputData::Chars(chars), _) => String::from_utf16(&chars)
+                    .ok()
+                    .and_then(|text| dom::parse_characters(&text, aware)),
+            };
+            let node = xml.map(|xml| {
+                xml.set_document_uri(uri);
+                Node::Xml(xml)
+            });
+            result(&mut caller, node)
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::DocumentNode.name(),
+        |mut caller: Caller<'_, T>, node: Handle, op: i32, name: Option<GuestArray>, index: i32| {
+            let name = name.map(|name| string(&mut caller, &name)).transpose()?;
+            let node = data::<Node, _>(&caller, &node)?.select(op, name.as_deref(), index);
+            result(&mut caller, node)
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::DocumentText.name(),
+        |mut caller: Caller<'_, T>,
+         node: Handle,
+         op: i32,
+         name: Option<GuestArray>,
+         chars: GuestArray| {
+            let name = name.map(|name| string(&mut caller, &name)).transpose()?;
+            match data::<Node, _>(&caller, &node)? {
+                Node::Json(value) => json_text(value, op)
+                    .map(|text| char_array(&mut caller, &chars, text.encode_utf16()))
+                    .transpose(),
+                Node::Xml(xml) => xml
+                    .text(op, name.as_deref(), None)
+                    .map(|text| char_array(&mut caller, &chars, text.into_iter()))
+                    .transpose(),
+                Node::XmlChildren(_) => Ok(None),
+            }
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::DocumentInt.name(),
+        |caller: Caller<'_, T>, node: Handle, op: i32| Ok(data::<Node, _>(&caller, &node)?.int(op)),
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::DocumentNumber.name(),
+        |caller: Caller<'_, T>, node: Handle, op: i32| {
+            let Node::Json(value) = data::<Node, _>(&caller, &node)? else {
+                wasmtime::bail!("expected a JSON number");
+            };
+            Ok(match value.number(op) {
+                Some(bits) => (bits, 1i32),
+                None => (0i64, 0i32),
+            })
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::DocumentSerialize.name(),
+        |mut caller: Caller<'_, T>, node: Handle, template: GuestArray| {
+            let Node::Json(value) = data::<Node, _>(&caller, &node)? else {
+                wasmtime::bail!("expected a JSON value");
+            };
+            let serialized = sonic_rs::to_vec(value).context("serializing JSON value")?;
+            bytes_array(&mut caller, &template, &serialized)
+        },
+    )?;
+    output::link(linker)?;
+    dom::link(linker)?;
+    json::link(linker)
+}
+
+fn data<'a, V: 'static, T>(caller: &'a Caller<'_, T>, handle: &Handle) -> Result<&'a V> {
+    handle
+        .data(caller)?
+        .and_then(|data| data.downcast_ref::<V>())
+        .context("invalid document reference")
+}
+
+fn result<T>(caller: &mut Caller<'_, T>, node: Option<Node>) -> Result<(i32, Option<Handle>)> {
+    if let Some(node) = node {
+        Ok((node.kind(), Some(ExternRef::new(caller, node)?)))
+    } else {
+        Ok((0, None))
+    }
+}
+
+fn parse(bytes: &[u8], kind: i32) -> Option<Node> {
+    match kind {
+        doc::JSON => {
+            let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
+            sonic_rs::from_slice(bytes)
+                .ok()
+                .map(Json::Parsed)
+                .map(Node::Json)
+        }
+        doc::XML | doc::XML_NAMESPACE_AWARE => {
+            dom::parse(bytes, kind == doc::XML_NAMESPACE_AWARE).map(Node::Xml)
+        }
+        _ => None,
+    }
+}
+
+impl Node {
+    fn kind(&self) -> i32 {
+        match self {
+            Self::Json(value) => value.kind(),
+            Self::Xml(xml) => match xml.kind() {
+                doc::DOCUMENT => doc::DOCUMENT,
+                doc::ELEMENT => doc::ELEMENT,
+                _ => doc::NODE,
+            },
+            Self::XmlChildren(_) => doc::NODE_LIST,
+        }
+    }
+
+    fn select(&self, op: i32, name: Option<&str>, index: i32) -> Option<Self> {
+        match (self, op) {
+            (Self::Json(value), doc::MEMBER) => value.member(name?).map(Self::Json),
+            (Self::Json(value), doc::ITEM) => {
+                value.item(usize::try_from(index).ok()?).map(Self::Json)
+            }
+            (Self::Xml(xml), op) => xml.select(op, name, None),
+            (Self::XmlChildren(list), doc::ITEM) => list.item(index),
+            _ => None,
+        }
+    }
+
+    fn int(&self, op: i32) -> i32 {
+        match (self, op) {
+            (Self::Json(_), doc::NODE_TYPE) => self.kind(),
+            (Self::Json(value), doc::SIZE) => value.size() as i32,
+            (Self::XmlChildren(list), doc::SIZE) => list.len(),
+            (Self::Json(value), doc::INT_VALUE) => {
+                value.number(doc::LONG_VALUE).unwrap_or(0) as i32
+            }
+            (Self::Json(value), doc::INTEGRAL) => i32::from(value.is_integral()),
+            (Self::Xml(xml), op) => xml.int(op),
+            _ => 0,
+        }
+    }
+}
+
+fn json_text(value: &Json, op: i32) -> Option<String> {
+    match op {
+        doc::STRING_VALUE => value.string().map(str::to_owned),
+        doc::SERIALIZE => sonic_rs::to_string(value).ok(),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn text(node: &Node, op: i32) -> Option<String> {
+        match node {
+            Node::Json(value) => json_text(value, op),
+            Node::Xml(xml) => xml
+                .text(op, None, None)
+                .map(|text| String::from_utf16(&text).unwrap()),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn json_keeps_decimal_digits_and_resolves_object_members() {
+        let object = parse(br#"{"v":1,"v":123456789123456789123456789.50}"#, doc::JSON).unwrap();
+        assert_eq!(object.int(doc::SIZE), 1);
+        let value = object.select(doc::MEMBER, Some("v"), 0).unwrap();
+        assert_eq!(value.int(doc::INT_VALUE), 2_080_661_269);
+        assert_eq!(value.int(doc::INTEGRAL), 0);
+        assert_eq!(
+            text(&value, doc::SERIALIZE).as_deref(),
+            Some("123456789123456789123456789.50")
+        );
+        assert!(parse(br#"[1] [2]"#, doc::JSON).is_none());
+    }
+
+    #[test]
+    fn xml_keeps_namespace_bindings_and_ignores_comment_text() {
+        let xml = b"<p:root xmlns:p='urn:demo'><p:item>A&amp;B</p:item><!--skip--></p:root>";
+        let document = parse(xml, doc::XML_NAMESPACE_AWARE).unwrap();
+        let root = document.select(doc::ROOT, None, 0).unwrap();
+        assert_eq!(text(&root, doc::NAME).as_deref(), Some("p:root"));
+        assert_eq!(text(&root, doc::LOCAL_NAME).as_deref(), Some("root"));
+        assert_eq!(text(&root, doc::NAMESPACE).as_deref(), Some("urn:demo"));
+        assert_eq!(text(&root, doc::TEXT).as_deref(), Some("A&B"));
+        assert_eq!(
+            root.select(doc::ELEMENTS, Some("p:item"), 0)
+                .unwrap()
+                .int(doc::SIZE),
+            1
+        );
+        assert!(parse(b"<root></other>", doc::XML).is_none());
+    }
+}

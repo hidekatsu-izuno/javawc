@@ -1,0 +1,65 @@
+use super::{
+    ApplicableOverloads, ArgumentType, InvocationTypeArgument, InvocationTypes, MethodBinding,
+    MethodLookupError, MethodQualifier, Resolver, STATIC, TypeId,
+};
+
+impl Resolver<'_, '_> {
+    /// One arity search for a method reference. Applicable methods of the
+    /// requested kind can rule out the other arity even without a winner.
+    pub(in crate::java::compiler) fn reference_candidate(
+        &self,
+        context: TypeId,
+        (qualifier, name): (MethodQualifier, &str),
+        parameters: &[InvocationTypeArgument],
+        types: InvocationTypes<'_>,
+        static_member: bool,
+    ) -> Result<(bool, Option<MethodBinding>), MethodLookupError> {
+        let source = self.declarations.ty(context).source;
+        let (mut candidates, static_context) =
+            self.invocation_candidates(context, qualifier, name, types.receiver.map(|(_, ty)| ty))?;
+        let arguments: Vec<_> = parameters
+            .iter()
+            .map(|p| ArgumentType::Descriptor(&p.erasure))
+            .collect();
+        let generics: Vec<_> = parameters.iter().map(|p| Some(&p.ty)).collect();
+        let types = InvocationTypes {
+            arguments: &generics,
+            ..types
+        };
+        self.instantiate_candidates(source, &mut candidates, &arguments, &types)?;
+        let Some(ApplicableOverloads {
+            phase,
+            candidates: applicable,
+            mut conversions,
+        }) = self.applicable_overloads(&candidates, source, &arguments, &generics)?
+        else {
+            return Ok((false, None));
+        };
+        let matches_kind = |index: usize| (candidates[index].access & STATIC != 0) == static_member;
+        let has_match = applicable.iter().copied().any(matches_kind);
+        if !has_match {
+            return Ok((false, None));
+        }
+        let winner =
+            match self.most_specific(source, &candidates, &applicable, arguments.len(), phase) {
+                Ok(index) if matches_kind(index) => index,
+                Ok(_) | Err(MethodLookupError::Ambiguous(..)) => return Ok((true, None)),
+                Err(error) => return Err(error),
+            };
+        let position = applicable
+            .iter()
+            .position(|&index| index == winner)
+            .unwrap();
+        let candidate = &candidates[winner];
+        let refined = self.refine_for_target(source, candidate, &arguments, &types, phase)?;
+        let binding = self.finish_invocation(
+            (context, qualifier),
+            name,
+            static_context,
+            candidate,
+            (phase, conversions.swap_remove(position)),
+            refined,
+        )?;
+        Ok((true, Some(binding)))
+    }
+}

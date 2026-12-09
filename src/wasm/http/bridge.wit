@@ -1,0 +1,27 @@
+package javawc:http-bridge;
+
+world status-handler {
+    import java-status: func(arg0: s32) -> s32;
+    import wasi:http/types@0.2.0;
+    export wasi:http/incoming-handler@0.2.0;
+}
+
+world servlet-handler {
+    include status-handler;
+    use wasi:http/types@0.2.0.{incoming-request, response-outparam};
+    import java-request-size: func(arg0: s32, arg1: s32);
+    import java-request-byte: func(arg0: s32, arg1: s32, arg2: s32);
+    import java-request-scheme: func(arg0: s32);
+    import java-request-header: func(arg0: s32, arg1: s32);
+    import java-request-header-byte: func(arg0: s32, arg1: s32, arg2: s32);
+    import javawc-request-arm: func(request: incoming-request) -> s32;
+    import javawc-request-cleanup: func();
+    import javawc-response-arm: func(out: response-outparam);
+    import javawc-response-complete: func(arg0: s32);
+    import java-servlet-start: func();
+    import java-servlet-stop: func();
+    import java-servlet-expire: func();
+    export javawc-servlet-start: func();
+    export javawc-servlet-stop: func();
+    export javawc-servlet-expire: func();
+}

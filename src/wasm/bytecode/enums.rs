@@ -1,0 +1,253 @@
+use std::{
+    collections::BTreeMap,
+    io::{Read, Seek},
+};
+
+use anyhow::Result;
+use wasm_encoder::{BlockType, HeapType, Instruction as W};
+
+use super::{
+    Body,
+    classes::Classes,
+    concurrent,
+    exceptions::{self, Builtin},
+    http,
+    link::{Linker, NULL_REF},
+    servlet,
+};
+
+#[derive(Clone, Copy)]
+pub(super) enum Query {
+    ValueOf,
+    Constants,
+    DeclaringClass,
+}
+
+pub(super) struct EnumClass {
+    pub array: u32,
+    pub initializer: u32,
+    pub constants: Vec<(u32, u32)>,
+}
+
+pub(super) struct Lookup {
+    mirror_type: u32,
+    equals: u32,
+    null: u32,
+    missing: u32,
+    pub declaring: Option<BTreeMap<u32, u32>>,
+    pub inspect_constants: bool,
+    pub classes: BTreeMap<u32, EnumClass>,
+}
+
+impl Lookup {
+    pub fn new<R: Read + Seek>(linker: &mut Linker<R>) -> Self {
+        Self {
+            mirror_type: linker.builtin_instance(Builtin::Class),
+            equals: linker.string_equals(),
+            null: linker.exception(Builtin::NullPointerException),
+            missing: linker.exception(Builtin::IllegalArgumentException),
+            declaring: None,
+            inspect_constants: false,
+            classes: BTreeMap::new(),
+        }
+    }
+
+    pub fn emit(&self, query: Query) -> Body {
+        let mut code = Vec::new();
+        code.push(W::LocalGet(0));
+        exceptions::check_nonnull(&mut code, 0, self.null);
+        code.push(W::Drop);
+        if matches!(query, Query::DeclaringClass) {
+            for (&class, &mirror) in self.declaring.as_ref().expect("enum declaring classes") {
+                code.extend([
+                    W::LocalGet(0),
+                    W::RefTestNonNull(HeapType::Concrete(class)),
+                    W::If(BlockType::Empty),
+                    W::Call(mirror),
+                    W::Return,
+                    W::End,
+                ]);
+            }
+            code.extend([W::RefNull(NULL_REF), W::End]);
+            return Body::new([], code);
+        }
+        for (&class, metadata) in &self.classes {
+            code.extend([
+                W::LocalGet(0),
+                W::RefCastNonNull(HeapType::Concrete(self.mirror_type)),
+                W::StructGet {
+                    struct_type_index: self.mirror_type,
+                    field_index: 3,
+                },
+                W::I32Const(class as i32),
+                W::I32Eq,
+                W::If(BlockType::Empty),
+                W::Call(metadata.initializer),
+            ]);
+            if matches!(query, Query::Constants) {
+                code.extend(
+                    metadata
+                        .constants
+                        .iter()
+                        .map(|&(_, field)| W::GlobalGet(field)),
+                );
+                code.extend([
+                    W::ArrayNewFixed {
+                        array_type_index: metadata.array,
+                        array_size: metadata.constants.len() as u32,
+                    },
+                    W::Return,
+                    W::End,
+                ]);
+                continue;
+            }
+            code.push(W::LocalGet(1));
+            exceptions::check_nonnull(&mut code, 1, self.null);
+            code.push(W::Drop);
+            for &(name, global) in &metadata.constants {
+                code.extend([
+                    W::LocalGet(1),
+                    W::Call(name),
+                    W::Call(self.equals),
+                    W::If(BlockType::Empty),
+                    W::GlobalGet(global),
+                    W::Return,
+                    W::End,
+                ]);
+            }
+            code.extend(exceptions::throw_new(self.missing));
+            code.push(W::End);
+        }
+        if matches!(query, Query::ValueOf) {
+            code.extend(exceptions::throw_new(self.missing));
+        } else {
+            code.push(W::RefNull(NULL_REF));
+        }
+        code.push(W::End);
+        Body::new([], code)
+    }
+}
+
+pub(super) fn compare<R: Read + Seek>(
+    classes: &Classes<R>,
+    mut code: Vec<W<'static>>,
+    parent: u32,
+    null: u32,
+    incompatible: u32,
+) -> Body {
+    code.push(W::LocalGet(1));
+    exceptions::check_nonnull(&mut code, 1, null);
+    code.push(W::Drop);
+    for class in (0..classes.count()).filter(|&class| classes.parent(class) == Some(parent)) {
+        code.extend([
+            W::LocalGet(0),
+            W::RefTestNonNull(HeapType::Concrete(class)),
+            W::LocalGet(1),
+            W::RefTestNonNull(HeapType::Concrete(class)),
+            W::I32And,
+            W::If(BlockType::Empty),
+        ]);
+        for parameter in 0..2 {
+            code.extend([
+                W::LocalGet(parameter),
+                W::RefCastNonNull(HeapType::Concrete(parent)),
+                W::StructGet {
+                    struct_type_index: parent,
+                    field_index: 1,
+                },
+            ]);
+        }
+        code.extend([W::I32Sub, W::Return, W::End]);
+    }
+    code.extend(exceptions::throw_new(incompatible));
+    code.push(W::End);
+    Body::new([], code)
+}
+
+pub(super) fn constants(builtin: Builtin, release: u16) -> Option<&'static [&'static str]> {
+    match builtin {
+        Builtin::Annotation(class) => class.constants(release),
+        Builtin::Compiler(class) => class.constants(release),
+        Builtin::Language(super::language::Class::ModuleModifier(class)) => Some(class.names()),
+        Builtin::Language(super::language::Class::Access(class)) => Some(class.names(release)),
+        Builtin::Crypto(super::crypto::Class::EngineStatus) => {
+            Some(super::crypto::engine::STATUSES)
+        }
+        Builtin::Crypto(super::crypto::Class::HandshakeStatus) => {
+            let names = super::crypto::engine::HANDSHAKES;
+            Some(if release == 8 { &names[..5] } else { names })
+        }
+        Builtin::Document(super::documents::Class::ValueType) => Some(super::documents::TYPES),
+        Builtin::Http(http::Class::Redirect) => Some(&http::REDIRECT_CONSTANTS),
+        Builtin::Http(http::Class::Version) => Some(http::VERSIONS),
+        Builtin::Concurrent(concurrent::Class::TimeUnit) => Some(&concurrent::TIME_UNITS),
+        Builtin::Streams(super::streams::Class::Characteristics) => {
+            Some(super::streams::CHARACTERISTICS)
+        }
+        Builtin::Nio(super::nio::Class::FileVisitOption) => Some(&["FOLLOW_LINKS"]),
+        Builtin::NioPath(super::filesystem::path::Class::LinkOption) => Some(&["NOFOLLOW_LINKS"]),
+        Builtin::NioPath(super::filesystem::path::Class::StandardOpenOption) => {
+            Some(crate::wasm::archive_runtime::filesystem::output::STANDARD_OPTIONS)
+        }
+        Builtin::Servlet(servlet::Class::DispatcherType) => {
+            Some(&crate::wasm::archive_runtime::DISPATCH_TYPES)
+        }
+        Builtin::Servlet(servlet::Class::MappingMatch) => {
+            Some(&crate::wasm::archive_runtime::SERVLET_MAPPING_KINDS)
+        }
+        _ => None,
+    }
+}
+
+pub(super) fn descriptor(builtin: Builtin) -> String {
+    format!("L{};", builtin.name())
+}
+
+pub(super) fn values<R: Read + Seek>(
+    builtin: Builtin,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let names = constants(builtin, linker.classes.target_release()).expect("built-in enum");
+    let class = linker.classes.load_builtin(builtin);
+    code.push(W::Call(linker.initialize(class)));
+    for &name in names {
+        code.push(W::GlobalGet(linker.object_constant(builtin, name).index));
+    }
+    let array = linker.classes.load(&format!("[{}", descriptor(builtin)))?;
+    code.push(W::ArrayNewFixed {
+        array_type_index: array,
+        array_size: names.len() as u32,
+    });
+    Ok(())
+}
+
+pub(super) fn value_of<R: Read + Seek>(
+    builtin: Builtin,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) {
+    let class = linker.classes.load_builtin(builtin);
+    code.extend([W::Call(linker.initialize(class)), W::LocalGet(0)]);
+    exceptions::check_nonnull(code, 0, linker.exception(Builtin::NullPointerException));
+    code.push(W::Drop);
+    let equals = linker.string_equals();
+    for &name in constants(builtin, linker.classes.target_release()).expect("built-in enum") {
+        let index = linker.object_constant(builtin, name).index;
+        let name = linker
+            .string_literal(&name.encode_utf16().collect::<Vec<_>>())
+            .1;
+        code.extend([
+            W::LocalGet(0),
+            W::Call(name),
+            W::Call(equals),
+            W::If(BlockType::Empty),
+            W::GlobalGet(index),
+            W::Return,
+            W::End,
+        ]);
+    }
+    code.extend(exceptions::throw_new(
+        linker.exception(Builtin::IllegalArgumentException),
+    ));
+}

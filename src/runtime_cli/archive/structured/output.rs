@@ -1,0 +1,598 @@
+//! In-memory Java byte and character streams and their text encodings.
+
+use std::borrow::Cow;
+use wasmtime::{ArrayRef, ArrayRefPre, AsContextMut, Val};
+
+use super::*;
+
+#[derive(Clone, Copy)]
+pub(in crate::runtime_cli) enum Encoding {
+    Utf8,
+    Utf16,
+    Utf16Be,
+    Utf16Le,
+    Ascii,
+    Latin1,
+    Other(&'static encoding_rs::Encoding),
+}
+
+impl Encoding {
+    pub(in crate::runtime_cli) fn open(label: &str) -> Option<Self> {
+        let (first, suffix) = label.as_bytes().split_first()?;
+        if !first.is_ascii_alphanumeric()
+            || !suffix.iter().all(|&unit| {
+                unit.is_ascii_alphanumeric() || matches!(unit, b'-' | b'+' | b'.' | b':' | b'_')
+            })
+        {
+            return None;
+        }
+        Some(match label.to_ascii_lowercase().as_str() {
+            "utf-8" | "utf8" | "unicode-1-1-utf-8" => Self::Utf8,
+            "utf-16" | "utf16" | "unicode" => Self::Utf16,
+            "utf-16be" | "utf_16be" | "unicodebigunmarked" => Self::Utf16Be,
+            "utf-16le" | "utf_16le" | "unicodelittleunmarked" => Self::Utf16Le,
+            "us-ascii" | "ascii" | "iso646-us" | "ansi_x3.4-1968" => Self::Ascii,
+            "iso-8859-1" | "iso8859_1" | "iso8859-1" | "latin1" | "l1" => Self::Latin1,
+            label => Self::Other(encoding_rs::Encoding::for_label_no_replacement(
+                label.as_bytes(),
+            )?),
+        })
+    }
+
+    pub(in crate::runtime_cli::archive) fn name(self) -> &'static str {
+        match self {
+            Self::Utf8 => "UTF-8",
+            Self::Utf16 => "UTF-16",
+            Self::Utf16Be => "UTF-16BE",
+            Self::Utf16Le => "UTF-16LE",
+            Self::Ascii => "US-ASCII",
+            Self::Latin1 => "ISO-8859-1",
+            Self::Other(encoding) => encoding.name(),
+        }
+    }
+
+    pub(super) fn can_encode(self, ch: char) -> bool {
+        match self {
+            Self::Ascii => ch.is_ascii(),
+            Self::Latin1 => ch as u32 <= 0xff,
+            Self::Other(encoding) if !ch.is_ascii() => {
+                let mut storage = [0; 4];
+                !encoding.encode(ch.encode_utf8(&mut storage)).2
+            }
+            _ => true,
+        }
+    }
+
+    pub(super) fn encode(self, text: &str) -> Vec<u8> {
+        match self {
+            Self::Utf8 => text.as_bytes().to_vec(),
+            Self::Utf16 | Self::Utf16Be | Self::Utf16Le => {
+                let mut output = Vec::new();
+                if matches!(self, Self::Utf16) {
+                    output.extend_from_slice(&[0xfe, 0xff]);
+                }
+                for unit in text.encode_utf16() {
+                    let bytes = if matches!(self, Self::Utf16Le) {
+                        unit.to_le_bytes()
+                    } else {
+                        unit.to_be_bytes()
+                    };
+                    output.extend_from_slice(&bytes);
+                }
+                output
+            }
+            Self::Ascii | Self::Latin1 => text
+                .chars()
+                .map(|ch| if self.can_encode(ch) { ch as u8 } else { b'?' })
+                .collect(),
+            Self::Other(encoding) => encoding.encode(text).0.into_owned(),
+        }
+    }
+
+    fn encode_string(self, units: Vec<u16>) -> Vec<u8> {
+        if units.is_empty() {
+            return Vec::new();
+        }
+        let malformed = if matches!(self, Self::Utf16 | Self::Utf16Be | Self::Utf16Le) {
+            char::REPLACEMENT_CHARACTER
+        } else {
+            '?'
+        };
+        let text: String = char::decode_utf16(units)
+            .map(|unit| unit.unwrap_or(malformed))
+            .collect();
+        if let Self::Other(codec) = self {
+            let (bytes, _, unmappable) = codec.encode(&text);
+            if !unmappable {
+                return bytes.into_owned();
+            }
+            // The Java String API substitutes replacement bytes for characters
+            // outside the charset. encoding_rs would write HTML references.
+            let text: String = text
+                .chars()
+                .map(|ch| if self.can_encode(ch) { ch } else { '?' })
+                .collect();
+            return self.encode(&text);
+        }
+        self.encode(&text)
+    }
+
+    pub(in crate::runtime_cli) fn decode(self, input: &[u8]) -> Cow<'_, str> {
+        match self {
+            Self::Utf8 => String::from_utf8_lossy(input),
+            Self::Utf16 | Self::Utf16Be | Self::Utf16Le => {
+                let (input, le) = match self {
+                    Self::Utf16 if input.starts_with(&[0xff, 0xfe]) => (&input[2..], true),
+                    Self::Utf16 if input.starts_with(&[0xfe, 0xff]) => (&input[2..], false),
+                    _ => (input, matches!(self, Self::Utf16Le)),
+                };
+                let units = input.chunks(2).map(|bytes| match bytes {
+                    &[first, last] if le => u16::from_le_bytes([first, last]),
+                    &[first, last] => u16::from_be_bytes([first, last]),
+                    _ => 0xfffd,
+                });
+                Cow::Owned(
+                    char::decode_utf16(units)
+                        .map(|ch| ch.unwrap_or(char::REPLACEMENT_CHARACTER))
+                        .collect(),
+                )
+            }
+            Self::Ascii => Cow::Owned(
+                input
+                    .iter()
+                    .map(|&byte| {
+                        if byte.is_ascii() {
+                            char::from(byte)
+                        } else {
+                            char::REPLACEMENT_CHARACTER
+                        }
+                    })
+                    .collect(),
+            ),
+            Self::Latin1 => Cow::Owned(input.iter().map(|&byte| char::from(byte)).collect()),
+            Self::Other(encoding) => encoding.decode_without_bom_handling(input).0,
+        }
+    }
+
+    pub(in crate::runtime_cli) fn decode_strict(self, input: &[u8]) -> Option<Cow<'_, str>> {
+        if matches!(self, Self::Latin1) {
+            return Some(self.decode(input));
+        }
+        if matches!(self, Self::Ascii) {
+            return std::str::from_utf8(input)
+                .ok()
+                .filter(|text| text.is_ascii())
+                .map(Cow::Borrowed);
+        }
+        let (codec, input) = match self {
+            Self::Utf16 if input.starts_with(&[0xff, 0xfe]) => (encoding_rs::UTF_16LE, &input[2..]),
+            Self::Utf16 if input.starts_with(&[0xfe, 0xff]) => (encoding_rs::UTF_16BE, &input[2..]),
+            Self::Utf16 | Self::Utf16Be => (encoding_rs::UTF_16BE, input),
+            Self::Utf16Le => (encoding_rs::UTF_16LE, input),
+            Self::Utf8 => (encoding_rs::UTF_8, input),
+            Self::Other(codec) => (codec, input),
+            Self::Latin1 | Self::Ascii => unreachable!(),
+        };
+        codec.decode_without_bom_handling_and_without_replacement(input)
+    }
+}
+
+fn encoding<T>(caller: &mut Caller<'_, T>, label: Option<GuestArray>) -> Result<Option<Encoding>> {
+    match label {
+        Some(label) => Ok(Encoding::open(&string(caller, &label)?)),
+        None => Ok(Some(Encoding::Utf8)),
+    }
+}
+
+struct StreamEncoder {
+    encoding: Encoding,
+    high: Option<u16>,
+    started: bool,
+    strict: bool,
+    bytes: Vec<u8>,
+}
+
+impl StreamEncoder {
+    fn name(&self) -> &'static str {
+        match self.encoding {
+            Encoding::Utf8 => "UTF8",
+            Encoding::Utf16 => "UTF-16",
+            Encoding::Utf16Be => "UnicodeBigUnmarked",
+            Encoding::Utf16Le => "UnicodeLittleUnmarked",
+            Encoding::Ascii => "ASCII",
+            Encoding::Latin1 => "ISO8859_1",
+            other => other.name(),
+        }
+    }
+
+    fn write(&mut self, input: &[u16], packets: &mut Vec<Vec<u8>>) -> Result<(), i32> {
+        for &unit in input {
+            if let Some(high) = self.high.take() {
+                if (0xdc00..=0xdfff).contains(&unit) {
+                    let cp =
+                        0x10000 + ((u32::from(high) - 0xd800) << 10) + (u32::from(unit) - 0xdc00);
+                    self.put(char::from_u32(cp), packets)?;
+                    continue;
+                }
+                self.put(None, packets)?;
+            }
+            if (0xd800..=0xdbff).contains(&unit) {
+                self.high = Some(unit);
+            } else {
+                self.put(char::from_u32(u32::from(unit)), packets)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn put(&mut self, scalar: Option<char>, packets: &mut Vec<Vec<u8>>) -> Result<(), i32> {
+        if self.strict {
+            let scalar = scalar.ok_or(1)?;
+            if !self.encoding.can_encode(scalar) {
+                return Err(-(scalar.len_utf16() as i32));
+            }
+        }
+        let mut storage = [0; 4];
+        match self.encoding {
+            Encoding::Utf8 => self.push(
+                scalar.unwrap_or('?').encode_utf8(&mut storage).as_bytes(),
+                packets,
+            ),
+            Encoding::Utf16 | Encoding::Utf16Be | Encoding::Utf16Le => {
+                if matches!(self.encoding, Encoding::Utf16) && !self.started {
+                    self.push(&[0xfe, 0xff], packets);
+                }
+                let mut units = [0; 2];
+                let units = scalar
+                    .unwrap_or(char::REPLACEMENT_CHARACTER)
+                    .encode_utf16(&mut units);
+                for (index, unit) in units.iter().enumerate() {
+                    let bytes = if matches!(self.encoding, Encoding::Utf16Le) {
+                        unit.to_le_bytes()
+                    } else {
+                        unit.to_be_bytes()
+                    };
+                    storage[index * 2..index * 2 + 2].copy_from_slice(&bytes);
+                }
+                self.push(&storage[..units.len() * 2], packets);
+            }
+            encoding => {
+                let ch = scalar.filter(|&ch| encoding.can_encode(ch)).unwrap_or('?');
+                self.push(&encoding.encode(ch.encode_utf8(&mut storage)), packets);
+            }
+        }
+        self.started = true;
+        Ok(())
+    }
+
+    fn push(&mut self, bytes: &[u8], packets: &mut Vec<Vec<u8>>) {
+        const CAPACITY: usize = 8192;
+        if self.bytes.len() + bytes.len() > CAPACITY {
+            packets.push(std::mem::replace(
+                &mut self.bytes,
+                Vec::with_capacity(CAPACITY),
+            ));
+        }
+        self.bytes.extend_from_slice(bytes);
+    }
+
+    fn finish(&mut self, close: bool, packets: &mut Vec<Vec<u8>>) -> Result<(), i32> {
+        if close && self.high.take().is_some() {
+            self.put(None, packets)?;
+        }
+        if !self.bytes.is_empty() {
+            packets.push(std::mem::take(&mut self.bytes));
+        }
+        Ok(())
+    }
+}
+
+fn encode_batch<T>(
+    caller: &mut Caller<'_, T>,
+    handle: &Handle,
+    input: Option<(GuestArray, i32, i32)>,
+    mode: i32,
+    bytes: &GuestArray,
+    batch: &GuestArray,
+) -> Result<(GuestArray, i32)> {
+    let mut chars = input
+        .map(|(input, offset, length)| char_range(caller, &input, offset, length))
+        .transpose()?;
+    if mode == abi::text_writer::PRINTLN
+        && let Some(chars) = &mut chars
+    {
+        let newline = if cfg!(windows) { "\r\n" } else { "\n" };
+        chars.extend(newline.encode_utf16());
+    }
+    let mut packets = Vec::new();
+    let result = {
+        let mut encoder = data::<Mutex<StreamEncoder>, _>(caller, handle)?
+            .lock()
+            .expect("stream encoder");
+        match chars {
+            Some(chars) => encoder.write(&chars, &mut packets).and_then(|()| {
+                if matches!(mode, abi::text_writer::PRINT | abi::text_writer::PRINTLN) {
+                    encoder.finish(false, &mut packets)
+                } else {
+                    Ok(())
+                }
+            }),
+            None => encoder.finish(mode == 2, &mut packets),
+        }
+    };
+    let chunks = packets
+        .into_iter()
+        .map(|packet| {
+            bytes_array(&mut *caller, bytes, &packet).map(|bytes| Val::AnyRef(Some(bytes.into())))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let ty = batch.ty(&*caller)?;
+    let constructor = ArrayRefPre::new(&mut *caller, ty);
+    let result = result.err().unwrap_or(0);
+    Ok((ArrayRef::new_fixed(caller, &constructor, &chunks)?, result))
+}
+
+pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
+    for (import, strict) in [
+        (Import::StreamWriterOpen, false),
+        (Import::StreamWriterOpenStrict, true),
+    ] {
+        linker.func_wrap(
+            abi::MODULE,
+            import.name(),
+            move |mut caller: Caller<'_, T>, label: Option<GuestArray>| {
+                let Some(encoding) = encoding(&mut caller, label)? else {
+                    return Ok(None);
+                };
+                let encoder = Mutex::new(StreamEncoder {
+                    encoding,
+                    high: None,
+                    started: false,
+                    strict,
+                    bytes: Vec::new(),
+                });
+                ExternRef::new(&mut caller, encoder).map(Some)
+            },
+        )?;
+    }
+    linker.func_wrap(
+        abi::MODULE,
+        Import::StreamWriterEncoding.name(),
+        |mut caller: Caller<'_, T>, handle: Handle, template: GuestArray| {
+            let name = data::<Mutex<StreamEncoder>, _>(&caller, &handle)?
+                .lock()
+                .expect("stream encoder")
+                .name();
+            char_array(&mut caller, &template, name.encode_utf16())
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::StreamWriterEncode.name(),
+        |mut caller: Caller<'_, T>,
+         handle: Handle,
+         input: Option<GuestArray>,
+         offset: i32,
+         length: i32,
+         mode: i32,
+         bytes: GuestArray,
+         batch: GuestArray| {
+            encode_batch(
+                &mut caller,
+                &handle,
+                input.map(|input| (input, offset, length)),
+                mode,
+                &bytes,
+                &batch,
+            )
+            .map(|(batch, _)| batch)
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::StreamWriterEncodeChecked.name(),
+        |mut caller: Caller<'_, T>,
+         handle: Handle,
+         input: Option<GuestArray>,
+         offset: i32,
+         length: i32,
+         mode: i32,
+         bytes: GuestArray,
+         batch: GuestArray| {
+            encode_batch(
+                &mut caller,
+                &handle,
+                input.map(|input| (input, offset, length)),
+                mode,
+                &bytes,
+                &batch,
+            )
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::TextCharsetName.name(),
+        |mut caller: Caller<'_, T>, name: GuestArray, template: GuestArray| {
+            encoding(&mut caller, Some(name))?
+                .map(|encoding| char_array(&mut caller, &template, encoding.name().encode_utf16()))
+                .transpose()
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::TextEncode.name(),
+        |mut caller: Caller<'_, T>,
+         chars: GuestArray,
+         charset: Option<GuestArray>,
+         template: GuestArray| {
+            let Some(encoding) = encoding(&mut caller, charset)? else {
+                return Ok(None);
+            };
+            let bytes = encoding.encode_string(units(&mut caller, &chars)?);
+            Ok(Some(bytes_array(&mut caller, &template, &bytes)?))
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::TextDecode.name(),
+        |mut caller: Caller<'_, T>,
+         array: GuestArray,
+         offset: i32,
+         length: i32,
+         charset: Option<GuestArray>,
+         template: GuestArray| {
+            let Some(encoding) = encoding(&mut caller, charset)? else {
+                return Ok(None);
+            };
+            let input = GuestBytes::new(&caller, &array, offset, length)?;
+            let mut bytes = vec![0; input.len()];
+            input.copy_to(&mut caller, 0, &mut bytes)?;
+            Ok(Some(char_array(
+                &mut caller,
+                &template,
+                encoding.decode(&bytes).encode_utf16(),
+            )?))
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::StreamBufferWrite.name(),
+        |mut caller: Caller<'_, T>,
+         handle: Handle,
+         input: Option<GuestArray>,
+         offset: i32,
+         length: i32| {
+            let buffer = data::<Input, _>(&caller, &handle)?.clone();
+            match &mut *buffer.lock().expect("stream buffer") {
+                InputData::Bytes(buffer) => {
+                    if let Some(input) = input {
+                        let input = GuestBytes::new(&caller, &input, offset, length)?;
+                        let start = buffer.len();
+                        buffer
+                            .try_reserve(input.len())
+                            .context("growing byte stream")?;
+                        buffer.resize(start + input.len(), 0);
+                        input.copy_to(&mut caller, 0, &mut buffer[start..])?;
+                    } else {
+                        buffer.push(offset as u8);
+                    }
+                }
+                InputData::Chars(buffer) => {
+                    if let Some(input) = input {
+                        let start = u32::try_from(offset)?;
+                        let length = u32::try_from(length)?;
+                        let end = start
+                            .checked_add(length)
+                            .context("character stream range")?;
+                        ensure!(
+                            matches!(input.ty(&caller)?.element_type(), StorageType::I16)
+                                && end <= input.len(&caller)?,
+                            "invalid character stream range"
+                        );
+                        buffer
+                            .try_reserve(length as usize)
+                            .context("growing character stream")?;
+                        for index in start..end {
+                            buffer.push(input.get(&mut caller, index)?.unwrap_i32() as u16);
+                        }
+                    } else {
+                        buffer.push(offset as u16);
+                    }
+                }
+            }
+            Ok(())
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::StreamBufferLength.name(),
+        |caller: Caller<'_, T>, handle: Handle| {
+            let buffer = data::<Input, _>(&caller, &handle)?
+                .lock()
+                .expect("stream buffer");
+            let length = match &*buffer {
+                InputData::Bytes(bytes) => bytes.len(),
+                InputData::Chars(chars) => chars.len(),
+            };
+            Ok(i32::try_from(length)?)
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::StreamBufferClear.name(),
+        |caller: Caller<'_, T>, handle: Handle| {
+            let mut buffer = data::<Input, _>(&caller, &handle)?
+                .lock()
+                .expect("stream buffer");
+            match &mut *buffer {
+                InputData::Bytes(bytes) => bytes.clear(),
+                InputData::Chars(chars) => chars.clear(),
+            }
+            Ok(())
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::StreamBufferBytes.name(),
+        |mut caller: Caller<'_, T>, handle: Handle, template: GuestArray| {
+            let buffer = data::<Input, _>(&caller, &handle)?.clone();
+            let lock = buffer.lock().expect("stream buffer");
+            let InputData::Bytes(bytes) = &*lock else {
+                wasmtime::bail!("expected a byte stream");
+            };
+            bytes_array(&mut caller, &template, bytes)
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::StreamBufferText.name(),
+        |mut caller: Caller<'_, T>,
+         handle: Handle,
+         charset: Option<GuestArray>,
+         template: GuestArray| {
+            let Some(encoding) = encoding(&mut caller, charset)? else {
+                return Ok(None);
+            };
+            let buffer = data::<Input, _>(&caller, &handle)?.clone();
+            let lock = buffer.lock().expect("stream buffer");
+            let chars = match &*lock {
+                InputData::Bytes(bytes) => char_array(
+                    &mut caller,
+                    &template,
+                    encoding.decode(bytes).encode_utf16(),
+                )?,
+                InputData::Chars(chars) => {
+                    char_array(&mut caller, &template, chars.iter().copied())?
+                }
+            };
+            Ok(Some(chars))
+        },
+    )?;
+    Ok(())
+}
+
+pub(in crate::runtime_cli) fn char_range(
+    caller: &mut impl AsContextMut,
+    input: &GuestArray,
+    offset: i32,
+    length: i32,
+) -> Result<Vec<u16>> {
+    let start = u32::try_from(offset)?;
+    let end = start
+        .checked_add(u32::try_from(length)?)
+        .context("character stream range")?;
+    ensure!(
+        matches!(
+            input.ty(caller.as_context())?.element_type(),
+            StorageType::I16
+        ) && end <= input.len(caller.as_context())?,
+        "invalid character stream range"
+    );
+    (start..end)
+        .map(|index| {
+            input
+                .get(caller.as_context_mut(), index)
+                .map(|value| value.unwrap_i32() as u16)
+        })
+        .collect()
+}

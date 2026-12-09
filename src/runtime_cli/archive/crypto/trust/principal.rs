@@ -1,0 +1,469 @@
+mod dn;
+
+use std::{
+    ffi::c_char,
+    fmt::Write,
+    sync::{Arc, OnceLock},
+};
+
+use foreign_types::ForeignTypeRef;
+use icu_normalizer::DecomposingNormalizerBorrowed;
+use javawc::wasm::archive_runtime::{self as abi, Import};
+use openssl::{
+    asn1::Asn1ObjectRef,
+    x509::{X509, X509Crl, X509Name, X509NameRef},
+};
+use wasmtime::{Caller, ExternRef, Linker, Result, error::Context};
+
+use super::{GuestArray, Handle, object, string, tls};
+use crate::runtime_cli::{
+    archive::http::char_array,
+    http_io::{GuestBytes, bytes_array},
+};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Format {
+    Rfc2253,
+    Rfc1779,
+    Canonical,
+    Display,
+}
+
+struct Name {
+    encoded: Vec<u8>,
+    rdns: Vec<Vec<Attribute>>,
+    canonical: OnceLock<String>,
+}
+
+pub(in crate::runtime_cli::archive::crypto) fn from_der<T>(
+    caller: &mut Caller<'_, T>,
+    encoded: &[u8],
+) -> Result<Handle> {
+    let name = X509Name::from_der(encoded)?;
+    ExternRef::new(caller, Name::new(&name)?)
+}
+
+pub(super) fn from_handle<T>(caller: &Caller<'_, T>, handle: &Handle) -> Result<Option<X509Name>> {
+    let name = handle
+        .data(caller)?
+        .and_then(|value| value.downcast_ref::<Name>());
+    name.map(|name| X509Name::from_der(&name.encoded).map_err(Into::into))
+        .transpose()
+}
+
+struct Attribute {
+    oid: String,
+    value: Vec<u8>,
+    content: usize,
+}
+
+impl Name {
+    fn new(name: &X509NameRef) -> Result<Self> {
+        let encoded = name.to_der()?;
+        let mut input = encoded.as_slice();
+        let mut sequence = component(&mut input, 0x30)?;
+        let mut entries = name.entries();
+        let mut rdns = Vec::new();
+        while !sequence.is_empty() {
+            let mut set = component(&mut sequence, 0x31)?;
+            let mut attributes = Vec::new();
+            while !set.is_empty() {
+                let mut entry = component(&mut set, 0x30)?;
+                component(&mut entry, 0x06)?;
+                let value = entry;
+                let (_, body) = tlv(&mut entry).context("X.500 attribute value")?;
+                wasmtime::ensure!(entry.is_empty(), "unexpected X.500 attribute data");
+                let oid = numeric_oid(entries.next().context("X.500 attribute")?.object())?;
+                let content = value.len() - body.len();
+                attributes.push(Attribute {
+                    oid,
+                    value: value.to_vec(),
+                    content,
+                });
+            }
+            rdns.push(attributes);
+        }
+        Ok(Self {
+            encoded,
+            rdns,
+            canonical: OnceLock::new(),
+        })
+    }
+
+    fn canonical(&self) -> &str {
+        self.canonical.get_or_init(|| self.text(Format::Canonical))
+    }
+
+    fn text(&self, format: Format) -> String {
+        let compact = matches!(format, Format::Rfc2253 | Format::Canonical);
+        let mut text = String::new();
+        for rdn in self.rdns.iter().rev() {
+            if !text.is_empty() {
+                text.push_str(if compact { "," } else { ", " });
+            }
+            let mut attributes = rdn
+                .iter()
+                .map(|attribute| attribute.text(format))
+                .collect::<Vec<_>>();
+            if format == Format::Canonical {
+                // Java orders standard keywords before OIDs in a multi-valued RDN.
+                attributes.sort_by(|left, right| {
+                    let numeric =
+                        |value: &String| value.as_bytes().first().is_some_and(u8::is_ascii_digit);
+                    numeric(left)
+                        .cmp(&numeric(right))
+                        .then_with(|| left.encode_utf16().cmp(right.encode_utf16()))
+                });
+            }
+            text.push_str(&attributes.join(if compact { "+" } else { " + " }));
+        }
+        text
+    }
+}
+
+impl Attribute {
+    fn text(&self, format: Format) -> String {
+        let keyword = match self.oid.as_str() {
+            "2.5.4.3" => "CN",
+            "2.5.4.6" => "C",
+            "2.5.4.7" => "L",
+            "2.5.4.8" => "ST",
+            "2.5.4.9" => "STREET",
+            "2.5.4.10" => "O",
+            "2.5.4.11" => "OU",
+            "0.9.2342.19200300.100.1.1" if format != Format::Rfc1779 => "UID",
+            "0.9.2342.19200300.100.1.25" if format != Format::Rfc1779 => "DC",
+            "2.5.4.4" if format == Format::Display => "SURNAME",
+            "2.5.4.5" if format == Format::Display => "SERIALNUMBER",
+            "2.5.4.12" if format == Format::Display => "T",
+            "2.5.4.42" if format == Format::Display => "GIVENNAME",
+            "2.5.4.43" if format == Format::Display => "INITIALS",
+            "2.5.4.44" if format == Format::Display => "GENERATION",
+            "2.5.4.46" if format == Format::Display => "DNQ",
+            "1.2.840.113549.1.9.1" if format == Format::Display => "EMAILADDRESS",
+            _ => "",
+        };
+        let mut text = String::new();
+        if keyword.is_empty() {
+            if !matches!(format, Format::Rfc2253 | Format::Canonical) {
+                text.push_str("OID.");
+            }
+            text.push_str(&self.oid);
+        } else {
+            text.push_str(keyword);
+        }
+        text.push('=');
+
+        let tag = self.value[0];
+        let data = &self.value[self.content..];
+        let compact = matches!(format, Format::Rfc2253 | Format::Canonical);
+        let decoded = if (compact && keyword.is_empty())
+            || (format == Format::Canonical && !matches!(tag, 0x0c | 0x13))
+        {
+            None
+        } else {
+            match tag {
+                0x0c => Some(String::from_utf8_lossy(data).into_owned()),
+                0x13 | 0x14 | 0x16 | 0x1b => Some(data.iter().copied().map(char::from).collect()),
+                0x1e => Some(String::from_utf16_lossy(
+                    &data
+                        .chunks_exact(2)
+                        .map(|pair| u16::from_be_bytes([pair[0], pair[1]]))
+                        .collect::<Vec<_>>(),
+                )),
+                _ => None,
+            }
+        };
+        if let Some(value) = decoded {
+            match format {
+                Format::Rfc2253 => rfc2253(&mut text, &value),
+                Format::Canonical => canonical(&mut text, &value),
+                _ => quoted(&mut text, &value),
+            }
+        } else {
+            text.push('#');
+            for byte in &self.value {
+                write!(text, "{byte:02x}").expect("write to String");
+            }
+        }
+        if format == Format::Canonical {
+            let folded = text.to_uppercase().to_lowercase();
+            return DecomposingNormalizerBorrowed::new_nfkd()
+                .normalize(&folded)
+                .into_owned();
+        }
+        text
+    }
+}
+
+fn rfc2253(text: &mut String, value: &str) {
+    let whitespace = [' ', '\r'];
+    let leading = value.len() - value.trim_start_matches(whitespace).len();
+    let trailing = value.trim_end_matches(whitespace).len();
+    for (index, c) in value.char_indices() {
+        if c == '\0' {
+            text.push_str("\\00");
+        } else {
+            if index < leading || index >= trailing || ",=+<>#;\"\\".contains(c) {
+                text.push('\\');
+            }
+            text.push(c);
+        }
+    }
+}
+
+fn canonical(text: &mut String, value: &str) {
+    let mut result = String::new();
+    let mut space = false;
+    for (index, c) in value.char_indices() {
+        if c == ' ' && space {
+            continue;
+        }
+        if (index == 0 && c == '#') || ",+<>;\"\\".contains(c) {
+            result.push('\\');
+        }
+        result.push(c);
+        space = c == ' ';
+    }
+    text.push_str(result.trim_matches(|c: char| c <= ' '));
+}
+
+fn quoted(text: &mut String, value: &str) {
+    let already_quoted = value.len() >= 2 && value.starts_with('"') && value.ends_with('"');
+    let quote = !already_quoted
+        && (value.starts_with(' ')
+            || value.ends_with(' ')
+            || value.contains("  ")
+            || value.contains([',', '+', '=', '\n', '<', '>', '#', ';', '\\', '"']));
+    if quote {
+        text.push('"');
+    }
+    for (index, c) in value.char_indices() {
+        if matches!(c, '"' | '\\') && !(already_quoted && (index == 0 || index == value.len() - 1))
+        {
+            text.push('\\');
+        }
+        text.push(c);
+    }
+    if quote {
+        text.push('"');
+    }
+}
+
+fn component<'a>(input: &mut &'a [u8], tag: u8) -> Result<&'a [u8]> {
+    let (actual, data) = tlv(input).context("X.500 name encoding")?;
+    wasmtime::ensure!(actual == tag, "unexpected X.500 name field");
+    Ok(data)
+}
+
+fn tlv<'a>(input: &mut &'a [u8]) -> Option<(u8, &'a [u8])> {
+    let (&tag, mut bytes) = input.split_first()?;
+    if tag & 0x1f == 0x1f {
+        let end = bytes.iter().position(|byte| byte & 0x80 == 0)?;
+        bytes = bytes.get(end + 1..)?;
+    }
+    let (&first, mut bytes) = bytes.split_first()?;
+    let length = if first < 0x80 {
+        usize::from(first)
+    } else {
+        let count = usize::from(first & 0x7f);
+        if count == 0 {
+            return None;
+        }
+        let (length, remaining) = bytes.split_at_checked(count)?;
+        bytes = remaining;
+        length.iter().try_fold(0usize, |length, byte| {
+            length.checked_mul(256)?.checked_add(usize::from(*byte))
+        })?
+    };
+    let (data, rest) = bytes.split_at_checked(length)?;
+    *input = rest;
+    Some((tag, data))
+}
+
+fn numeric_oid(oid: &Asn1ObjectRef) -> Result<String> {
+    // First ask OpenSSL for the full length of the dotted representation.
+    let length = unsafe { openssl_sys::OBJ_obj2txt(std::ptr::null_mut(), 0, oid.as_ptr(), 1) };
+    wasmtime::ensure!(length > 0, "invalid X.500 attribute OID");
+    let capacity = length
+        .checked_add(1)
+        .context("X.500 attribute OID is too long")?;
+    let mut bytes = vec![0; capacity as usize];
+    let written = unsafe {
+        openssl_sys::OBJ_obj2txt(
+            bytes.as_mut_ptr().cast::<c_char>(),
+            capacity,
+            oid.as_ptr(),
+            1,
+        )
+    };
+    wasmtime::ensure!(written == length, "invalid X.500 attribute OID length");
+    bytes.pop();
+    Ok(String::from_utf8(bytes)?)
+}
+
+pub(in crate::runtime_cli::archive) fn validate_dn(text: &str) -> bool {
+    dn::read(text).is_some()
+}
+
+pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
+    linker.func_wrap(
+        abi::MODULE,
+        Import::TlsSessionPrincipal.name(),
+        |mut caller: Caller<'_, T>, session: Option<Handle>, peer: i32| {
+            let Some(session) = session.as_ref() else {
+                return Ok(None);
+            };
+            let name = object::<Arc<tls::Session>, _>(&caller, session)?
+                .chain(peer != 0)
+                .first()
+                .map(|certificate| Name::new(certificate.subject_name()))
+                .transpose()?;
+            name.map(|name| ExternRef::new(&mut caller, name))
+                .transpose()
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::CertificatePrincipal.name(),
+        |mut caller: Caller<'_, T>, certificate: Handle, issuer: i32| {
+            let certificate = object::<X509, _>(&caller, &certificate)?;
+            let name = Name::new(if issuer != 0 {
+                certificate.issuer_name()
+            } else {
+                certificate.subject_name()
+            })?;
+            ExternRef::new(&mut caller, name)
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::X500Read.name(),
+        |mut caller: Caller<'_, T>, array: GuestArray| {
+            let length = array.len(&caller)?;
+            let bytes = GuestBytes::new(&caller, &array, 0, length as i32)?;
+            let mut der = vec![0; length as usize];
+            bytes.copy_to(&mut caller, 0, &mut der)?;
+            let name = X509Name::from_der(&der)
+                .ok()
+                .and_then(|name| Name::new(&name).ok());
+            name.map(|name| ExternRef::new(&mut caller, name))
+                .transpose()
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::X500Parse.name(),
+        |mut caller: Caller<'_, T>, text: GuestArray| {
+            let input = string(&mut caller, &text)?;
+            let name = dn::read(&input).and_then(|name| Name::new(&name).ok());
+            name.map(|name| ExternRef::new(&mut caller, name))
+                .transpose()
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::CrlIssuer.name(),
+        |mut caller: Caller<'_, T>, handle: Handle| {
+            let crl = object::<Arc<X509Crl>, _>(&caller, &handle)?;
+            let issuer = Name::new(crl.issuer_name())?;
+            ExternRef::new(&mut caller, issuer)
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::X500Name.name(),
+        |mut caller: Caller<'_, T>,
+         principal: Handle,
+         mode: i32,
+         format: Option<GuestArray>,
+         template: GuestArray| {
+            let selected = match mode {
+                0 => Format::Rfc2253,
+                2 => Format::Display,
+                _ => match format
+                    .as_ref()
+                    .map(|chars| string(&mut caller, chars))
+                    .transpose()?
+                    .as_deref()
+                {
+                    Some(format) if format.eq_ignore_ascii_case("RFC2253") => Format::Rfc2253,
+                    Some(format) if format.eq_ignore_ascii_case("RFC1779") => Format::Rfc1779,
+                    Some(format) if format.eq_ignore_ascii_case("CANONICAL") => Format::Canonical,
+                    _ => return Ok(None),
+                },
+            };
+            let principal = object::<Name, _>(&caller, &principal)?;
+            let name = if selected == Format::Canonical {
+                principal.canonical().to_owned()
+            } else {
+                principal.text(selected)
+            };
+            char_array(&mut caller, &template, name.encode_utf16()).map(Some)
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::X500Encode.name(),
+        |mut caller: Caller<'_, T>, principal: Handle, template: GuestArray| {
+            let der = object::<Name, _>(&caller, &principal)?.encoded.clone();
+            bytes_array(&mut caller, &template, &der)
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::X500Equal.name(),
+        |caller: Caller<'_, T>, left: Handle, right: Handle| {
+            let left = object::<Name, _>(&caller, &left)?;
+            let right = object::<Name, _>(&caller, &right)?;
+            Ok(i32::from(left.canonical() == right.canonical()))
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::X500Hash.name(),
+        |caller: Caller<'_, T>, principal: Handle| {
+            let principal = object::<Name, _>(&caller, &principal)?;
+            Ok(principal
+                .canonical()
+                .encode_utf16()
+                .fold(0i32, |hash, unit| {
+                    hash.wrapping_mul(31).wrapping_add(i32::from(unit))
+                }))
+        },
+    )?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use openssl::x509::X509NameBuilder;
+
+    use super::*;
+
+    #[test]
+    fn tls_principal_formats_and_normalizes_distinguished_names() {
+        let mut name = X509NameBuilder::new().unwrap();
+        name.append_entry_by_text("C", "JP").unwrap();
+        name.append_entry_by_text("O", "Héllo, Labs").unwrap();
+        name.append_entry_by_text("CN", " Alice  Smith ").unwrap();
+        let principal = Name::new(&name.build()).unwrap();
+        assert_eq!(
+            principal.text(Format::Rfc2253),
+            r"CN=\ Alice  Smith\ ,O=Héllo\, Labs,C=JP"
+        );
+        assert_eq!(
+            principal.text(Format::Rfc1779),
+            "CN=\" Alice  Smith \", O=\"Héllo, Labs\", C=JP"
+        );
+        assert_eq!(
+            principal.canonical(),
+            "cn=alice smith,o=he\u{301}llo\\, labs,c=jp"
+        );
+        let decoded = X509Name::from_der(&principal.encoded).unwrap();
+        assert_eq!(
+            principal.canonical(),
+            Name::new(&decoded).unwrap().canonical()
+        );
+    }
+}

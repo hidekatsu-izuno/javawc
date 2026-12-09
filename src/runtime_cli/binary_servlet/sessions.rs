@@ -1,0 +1,730 @@
+//! HTTP tracking for the guest's rooted Servlet session objects.
+
+use crate::runtime_cli::archive::object::Payload as _;
+
+use std::{
+    collections::{BTreeSet, HashMap},
+    fmt::Write,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+
+use anyhow::{Context, Result, ensure};
+use hyper::header::{self, HeaderMap, HeaderName, HeaderValue};
+use javawc::wasm::archive_runtime::{self as abi, Import, SessionSettings};
+use openssl::rand::rand_bytes;
+use wasmtime::{
+    AsContextMut, Caller, EqRef, Extern, Linker, OwnedRooted, RootScope, Rooted, StructRef,
+    TypedFunc, Val,
+};
+
+use super::{
+    Host, active,
+    archive::http::{GuestArray, char_array, string},
+    session_urls::UrlTracking,
+};
+
+pub(super) struct Sessions {
+    by_id: HashMap<String, i64>,
+    entries: HashMap<i64, Session>,
+    timeouts: BTreeSet<(Instant, i64)>,
+    next_handle: i64,
+    timeout: i32,
+    cookie: Option<Cookie>,
+    urls: Option<UrlTracking>,
+}
+
+struct Session {
+    id: String,
+    object: OwnedRooted<StructRef>,
+    created: i64,
+    last_accessed: i64,
+    access_started: i64,
+    active_accesses: usize,
+    last_seen: Instant,
+    interval: i32,
+    expires: Option<Instant>,
+    new: bool,
+    invalidating: bool,
+}
+
+impl Session {
+    fn due(&self) -> bool {
+        self.expires
+            .is_some_and(|deadline| deadline <= Instant::now())
+    }
+}
+
+struct Cookie {
+    name: String,
+    suffix: String,
+}
+
+pub(super) struct RequestSession {
+    requested: Option<RequestedId>,
+    handle: Option<i64>,
+    accessed: i64,
+    pub(super) cookie: Option<HeaderValue>,
+}
+
+struct RequestedId {
+    value: String,
+    from_cookie: bool,
+}
+
+impl Sessions {
+    pub(super) fn new(settings: &SessionSettings) -> Result<Self> {
+        let cookie = settings
+            .cookies
+            .then(|| Cookie::new(settings))
+            .transpose()?;
+        Ok(Self {
+            by_id: HashMap::new(),
+            entries: HashMap::new(),
+            timeouts: BTreeSet::new(),
+            next_handle: 0,
+            timeout: settings.timeout_seconds,
+            cookie,
+            urls: settings
+                .url_parameter
+                .as_deref()
+                .map(UrlTracking::new)
+                .transpose()?,
+        })
+    }
+
+    fn expiration_candidates(&self, all: bool) -> Vec<i64> {
+        if all {
+            let mut handles: Vec<_> = self.entries.keys().copied().collect();
+            handles.sort_unstable();
+            handles
+        } else {
+            self.timeouts
+                .range(..=(Instant::now(), i64::MAX))
+                .map(|&(_, handle)| handle)
+                .collect()
+        }
+    }
+
+    pub(super) fn begin(&mut self, headers: &HeaderMap, path: &str) -> RequestSession {
+        let requested = self
+            .cookie
+            .as_ref()
+            .and_then(|cookie| cookie.read(headers))
+            .map(|value| RequestedId {
+                value,
+                from_cookie: true,
+            })
+            .or_else(|| {
+                Some(RequestedId {
+                    value: self.urls.as_ref()?.requested_id(path)?,
+                    from_cookie: false,
+                })
+            });
+        let handle = requested
+            .as_ref()
+            .and_then(|id| self.by_id.get(&id.value).copied());
+        let accessed = epoch_millis();
+        if let Some(handle) = handle {
+            self.begin_access(handle, accessed);
+        }
+        RequestSession {
+            requested,
+            handle,
+            accessed,
+            cookie: None,
+        }
+    }
+
+    pub(super) fn finish(&mut self, request: &RequestSession) {
+        if let Some(handle) = request.handle
+            && let Some(session) = self.entries.get_mut(&handle)
+        {
+            session.new = false;
+            self.finish_access(handle);
+        }
+    }
+
+    fn begin_access(&mut self, handle: i64, now: i64) {
+        let session = self.entries.get_mut(&handle).expect("registered session");
+        session.active_accesses += 1;
+        session.access_started = now;
+        self.schedule(handle);
+    }
+
+    fn finish_access(&mut self, handle: i64) {
+        let Some(session) = self.entries.get_mut(&handle) else {
+            return;
+        };
+        session.active_accesses -= 1;
+        if session.active_accesses == 0 {
+            session.last_accessed = session.access_started;
+            session.last_seen = Instant::now();
+            self.schedule(handle);
+        }
+    }
+
+    fn schedule(&mut self, handle: i64) {
+        let session = self.entries.get_mut(&handle).expect("registered session");
+        if let Some(deadline) = session.expires.take() {
+            self.timeouts.remove(&(deadline, handle));
+        }
+        if !session.invalidating && session.active_accesses == 0 && session.interval > 0 {
+            session.expires = session
+                .last_seen
+                .checked_add(Duration::from_secs(session.interval as u64));
+            if let Some(deadline) = session.expires {
+                self.timeouts.insert((deadline, handle));
+            }
+        }
+    }
+
+    fn remove(&mut self, handle: i64) -> Option<OwnedRooted<StructRef>> {
+        let session = self.entries.remove(&handle)?;
+        if let Some(deadline) = session.expires {
+            self.timeouts.remove(&(deadline, handle));
+        }
+        self.by_id.remove(&session.id);
+        Some(session.object)
+    }
+
+    fn make_id(&self) -> wasmtime::Result<String> {
+        loop {
+            let mut bytes = [0_u8; 16];
+            rand_bytes(&mut bytes).map_err(|error| {
+                wasmtime::Error::new(error).context("generating a Servlet session ID")
+            })?;
+            let mut id = String::with_capacity(2 * bytes.len());
+            for byte in bytes {
+                write!(id, "{byte:02x}").expect("writing to a string");
+            }
+            if !self.by_id.contains_key(&id) {
+                return Ok(id);
+            }
+        }
+    }
+
+    fn header(&self, id: &str) -> wasmtime::Result<Option<HeaderValue>> {
+        self.cookie
+            .as_ref()
+            .map(|cookie| cookie.header(id))
+            .transpose()
+            .map_err(Into::into)
+    }
+}
+
+impl Cookie {
+    fn new(settings: &SessionSettings) -> Result<Self> {
+        HeaderName::try_from(settings.cookie_name.as_str())
+            .context("invalid Servlet session cookie name")?;
+        let mut path = "/";
+        let mut domain = None;
+        let mut max_age = None;
+        let mut http_only = true;
+        let mut secure = false;
+        for (name, value) in &settings.cookie_attributes {
+            ensure!(
+                value
+                    .bytes()
+                    .all(|byte| (0x20..=0x7e).contains(&byte) && byte != b';'),
+                "invalid value for Servlet session cookie {name}"
+            );
+            match name.as_str() {
+                "Path" => path = value,
+                "Domain" => domain = Some(value),
+                "Max-Age" => max_age = Some(value.parse::<i32>()?),
+                "HttpOnly" => http_only = value.parse()?,
+                "Secure" => secure = value.parse()?,
+                _ => anyhow::bail!("unsupported Servlet session cookie setting {name}"),
+            }
+        }
+        let mut suffix = format!("; Path={path}");
+        if let Some(domain) = domain.filter(|domain| !domain.is_empty()) {
+            write!(suffix, "; Domain={domain}").expect("writing to a string");
+        }
+        if let Some(max_age) = max_age.filter(|&age| age >= 0) {
+            write!(suffix, "; Max-Age={max_age}").expect("writing to a string");
+        }
+        if secure {
+            suffix.push_str("; Secure");
+        }
+        if http_only {
+            suffix.push_str("; HttpOnly");
+        }
+        Ok(Self {
+            name: settings.cookie_name.clone(),
+            suffix,
+        })
+    }
+
+    fn read(&self, headers: &HeaderMap) -> Option<String> {
+        headers
+            .get_all(header::COOKIE)
+            .iter()
+            .filter_map(|value| value.to_str().ok())
+            .flat_map(|line| line.split(';'))
+            .filter_map(|part| part.trim().split_once('='))
+            .find(|(name, _)| name.trim() == self.name)
+            .map(|(_, value)| {
+                let value = value.trim();
+                value
+                    .strip_prefix('"')
+                    .and_then(|value| value.strip_suffix('"'))
+                    .unwrap_or(value)
+                    .to_owned()
+            })
+    }
+
+    fn header(&self, id: &str) -> Result<HeaderValue, header::InvalidHeaderValue> {
+        HeaderValue::from_str(&format!("{}={id}{}", self.name, self.suffix))
+    }
+}
+
+pub(super) fn link(linker: &mut Linker<Host>) -> wasmtime::Result<()> {
+    linker.func_wrap(abi::MODULE, Import::ServletGetSession.name(), get)?;
+    linker.func_wrap(abi::MODULE, Import::ServletNewSession.name(), create)?;
+    linker.func_wrap(abi::MODULE, Import::ServletSessionText.name(), text)?;
+    linker.func_wrap(abi::MODULE, Import::ServletSessionState.name(), state)?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::ServletAccessSession.name(),
+        access_session,
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::ServletEncodeSessionUrl.name(),
+        encode_url,
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::ServletCloseSessions.name(),
+        |mut caller: Caller<'_, Host>| -> wasmtime::Result<()> {
+            let callback = expire_callback(&mut caller)?;
+            if let Err(error) = expire(&mut caller, callback.as_ref(), true) {
+                eprintln!("error closing binary Servlet sessions: {error:#}");
+            }
+            Ok(())
+        },
+    )?;
+    Ok(())
+}
+
+fn access_session(
+    mut caller: Caller<'_, Host>,
+    handle: i64,
+    id: GuestArray,
+    consumer: Option<Rooted<EqRef>>,
+) -> wasmtime::Result<i32> {
+    let Some(session) = caller
+        .data()
+        .sessions
+        .entries
+        .get(&handle)
+        .filter(|session| !session.invalidating)
+    else {
+        return Ok(0);
+    };
+    let due = session.due();
+    let object = session.object.clone().to_rooted(&mut caller);
+    let Val::AnyRef(Some(current_id)) =
+        object.payload_field(&mut caller, abi::SESSION_ID_FIELD as usize)?
+    else {
+        wasmtime::bail!("missing ID of a live Servlet session");
+    };
+    // ID rotation installs a fresh char array. The accessor holds this identity
+    // and its original handle, so reused ID text cannot revive a stale accessor.
+    if !Rooted::ref_eq(&caller, &current_id, &id.to_anyref())? {
+        return Ok(0);
+    }
+    if due {
+        let callback = expire_callback(&mut caller)?;
+        expire_one(&mut caller, callback.as_ref(), handle)?;
+        return Ok(0);
+    }
+    let callback = caller
+        .get_export(abi::SERVLET_CONSUME_SESSION)
+        .and_then(Extern::into_func)
+        .ok_or_else(|| wasmtime::Error::msg("missing Servlet session consumer callback"))?
+        .typed::<(Option<Rooted<EqRef>>, Option<Rooted<EqRef>>), ()>(&caller)?;
+    caller
+        .data_mut()
+        .sessions
+        .begin_access(handle, epoch_millis());
+    let result = callback.call(&mut caller, (consumer, Some(object.to_eqref())));
+    caller.data_mut().sessions.finish_access(handle);
+    // Preserve the pending Wasm exception so the calling Java code can catch it.
+    result.map(|()| 1)
+}
+
+fn expire_callback(caller: &mut Caller<'_, Host>) -> wasmtime::Result<Option<Expire>> {
+    caller
+        .get_export(abi::SERVLET_EXPIRE_SESSION)
+        .and_then(Extern::into_func)
+        .map(|function| function.typed(&*caller))
+        .transpose()
+}
+
+fn encode_url(
+    mut caller: Caller<'_, Host>,
+    token: i64,
+    input: GuestArray,
+) -> wasmtime::Result<Option<GuestArray>> {
+    let host = caller.data();
+    if host.sessions.urls.is_none() {
+        return Ok(None);
+    }
+    let Some(exchange) = host
+        .exchange
+        .as_ref()
+        .filter(|exchange| exchange.token == token)
+    else {
+        return Ok(None);
+    };
+    if exchange
+        .session
+        .requested
+        .as_ref()
+        .is_some_and(|id| id.from_cookie)
+    {
+        return Ok(None);
+    }
+    let Some(session) = exchange
+        .session
+        .handle
+        .and_then(|handle| host.sessions.entries.get(&handle))
+    else {
+        return Ok(None);
+    };
+    let id = session.id.clone();
+    let reference = string(&mut caller, &input)?;
+    let host = caller.data();
+    let urls = host
+        .sessions
+        .urls
+        .as_ref()
+        .expect("session tracking config");
+    let exchange = host.exchange.as_ref().expect("active request");
+    urls.encode(
+        &reference,
+        &exchange.view.uri,
+        exchange.view.query.as_deref(),
+        exchange.authority.as_ref(),
+        &id,
+    )
+    .map(|url| char_array(&mut caller, &input, url.encode_utf16()))
+    .transpose()
+}
+
+fn get(mut caller: Caller<'_, Host>, token: i64) -> Option<Rooted<StructRef>> {
+    let handle = active(&mut caller, token)?.session.handle?;
+    let session = caller.data().sessions.entries.get(&handle)?.object.clone();
+    Some(session.to_rooted(&mut caller))
+}
+
+fn create(
+    mut caller: Caller<'_, Host>,
+    token: i64,
+    object: Rooted<StructRef>,
+    template: GuestArray,
+) -> wasmtime::Result<i32> {
+    let Some(exchange) = active(&mut caller, token) else {
+        return Ok(0);
+    };
+    let (committed, now) = (exchange.is_committed(), exchange.session.accessed);
+    let sessions = &caller.data().sessions;
+    if committed && sessions.cookie.is_some() {
+        return Ok(0);
+    }
+    let handle = sessions
+        .next_handle
+        .checked_add(1)
+        .ok_or_else(|| wasmtime::Error::msg("too many Servlet sessions"))?;
+    let id = sessions.make_id()?;
+    let cookie = sessions.header(&id)?;
+    let chars = char_array(&mut caller, &template, id.encode_utf16())?;
+    object.set_payload_field(
+        &mut caller,
+        abi::SESSION_HANDLE_FIELD as usize,
+        Val::I64(handle),
+    )?;
+    object.set_payload_field(
+        &mut caller,
+        abi::SESSION_ID_FIELD as usize,
+        Val::AnyRef(Some(chars.into())),
+    )?;
+    let object = object.to_owned_rooted(&mut caller)?;
+    let host = caller.data_mut();
+    let sessions = &mut host.sessions;
+    sessions.next_handle = handle;
+    sessions.by_id.insert(id.clone(), handle);
+    sessions.entries.insert(
+        handle,
+        Session {
+            id,
+            object,
+            created: now,
+            last_accessed: now,
+            access_started: now,
+            active_accesses: 1,
+            last_seen: Instant::now(),
+            interval: sessions.timeout,
+            expires: None,
+            new: true,
+            invalidating: false,
+        },
+    );
+    let exchange = host.exchange.as_mut().expect("active request");
+    exchange.session.handle = Some(handle);
+    exchange.session.cookie = cookie;
+    Ok(1)
+}
+
+fn text(
+    mut caller: Caller<'_, Host>,
+    token: i64,
+    operation: i32,
+    template: GuestArray,
+) -> wasmtime::Result<Option<GuestArray>> {
+    if operation == abi::SESSION_REQUESTED_ID {
+        let value = active(&mut caller, token)
+            .and_then(|exchange| exchange.session.requested.as_ref())
+            .map(|id| id.value.clone());
+        return value
+            .map(|id| char_array(&mut caller, &template, id.encode_utf16()))
+            .transpose();
+    }
+    if operation != abi::SESSION_ROTATE_ID {
+        wasmtime::bail!("unknown Servlet session text operation");
+    }
+    let Some(exchange) = active(&mut caller, token) else {
+        return Ok(None);
+    };
+    let (handle, committed) = (exchange.session.handle, exchange.is_committed());
+    let sessions = &caller.data().sessions;
+    if committed && sessions.cookie.is_some() {
+        return Ok(None);
+    }
+    let Some((handle, object)) = handle.and_then(|handle| {
+        sessions
+            .entries
+            .get(&handle)
+            .map(|session| (handle, session.object.clone()))
+    }) else {
+        return Ok(None);
+    };
+    let id = sessions.make_id()?;
+    let cookie = sessions.header(&id)?;
+    let chars = char_array(&mut caller, &template, id.encode_utf16())?;
+    object.set_payload_field(
+        &mut caller,
+        abi::SESSION_ID_FIELD as usize,
+        Val::AnyRef(Some(chars.into())),
+    )?;
+    let host = caller.data_mut();
+    let session = host
+        .sessions
+        .entries
+        .get_mut(&handle)
+        .expect("live Servlet session");
+    host.sessions.by_id.remove(&session.id);
+    host.sessions.by_id.insert(id.clone(), handle);
+    let previous = std::mem::replace(&mut session.id, id);
+    let exchange = host.exchange.as_mut().expect("active request");
+    if let Some(requested) = exchange.session.requested.as_mut()
+        && requested.value == previous
+    {
+        requested.value.clone_from(&session.id);
+    }
+    exchange.session.cookie = cookie;
+    Ok(Some(chars))
+}
+
+fn state(
+    mut caller: Caller<'_, Host>,
+    key: i64,
+    operation: i32,
+    value: i32,
+) -> wasmtime::Result<i64> {
+    if matches!(
+        operation,
+        abi::SESSION_REQUESTED_VALID | abi::SESSION_REQUESTED_COOKIE | abi::SESSION_REQUESTED_URL
+    ) {
+        let host = caller.data();
+        let requested = host
+            .exchange
+            .as_ref()
+            .filter(|exchange| exchange.token == key)
+            .and_then(|exchange| exchange.session.requested.as_ref());
+        return Ok(i64::from(requested.is_some_and(|id| match operation {
+            abi::SESSION_REQUESTED_COOKIE => id.from_cookie,
+            abi::SESSION_REQUESTED_URL => !id.from_cookie,
+            _ => host.sessions.by_id.contains_key(&id.value),
+        })));
+    }
+    let sessions = &mut caller.data_mut().sessions;
+    let Some(session) = sessions.entries.get_mut(&key) else {
+        return Ok(
+            if matches!(operation, abi::SESSION_VALID | abi::SESSION_ACCESSIBLE) {
+                0
+            } else {
+                abi::SESSION_INVALID
+            },
+        );
+    };
+    Ok(match operation {
+        abi::SESSION_VALID => 1,
+        abi::SESSION_ACCESSIBLE => i64::from(!session.invalidating && !session.due()),
+        abi::SESSION_NEW => i64::from(session.new),
+        abi::SESSION_CREATED => session.created,
+        abi::SESSION_ACCESSED => session.last_accessed,
+        abi::SESSION_INTERVAL => i64::from(session.interval),
+        abi::SESSION_SET_INTERVAL => {
+            session.interval = value;
+            sessions.schedule(key);
+            0
+        }
+        abi::SESSION_INVALIDATE => {
+            let object = sessions.remove(key).expect("live Servlet session");
+            clear(&mut caller, object)?;
+            0
+        }
+        abi::SESSION_BEGIN_INVALIDATE => {
+            let began = !session.invalidating;
+            session.invalidating = true;
+            sessions.schedule(key);
+            i64::from(began)
+        }
+        abi::SESSION_FINISH_INVALIDATE => {
+            sessions.remove(key);
+            0
+        }
+        _ => wasmtime::bail!("unknown Servlet session state operation"),
+    })
+}
+
+pub(super) type Expire = TypedFunc<Option<Rooted<EqRef>>, ()>;
+
+pub(super) fn expire(
+    mut store: impl AsContextMut<Data = Host>,
+    callback: Option<&Expire>,
+    all: bool,
+) -> wasmtime::Result<()> {
+    let mut store = store.as_context_mut();
+    let handles = store.data().sessions.expiration_candidates(all);
+    let mut failure = None;
+    for handle in handles {
+        if store
+            .data()
+            .sessions
+            .entries
+            .get(&handle)
+            .is_some_and(|session| !session.invalidating && (all || session.due()))
+            && let Err(error) = expire_one(&mut store, callback, handle)
+        {
+            failure.get_or_insert(error);
+        }
+    }
+    failure.map_or(Ok(()), Err)
+}
+
+fn expire_one(
+    mut store: impl AsContextMut<Data = Host>,
+    callback: Option<&Expire>,
+    handle: i64,
+) -> wasmtime::Result<()> {
+    let mut store = store.as_context_mut();
+    if let Some(callback) = callback
+        && let Some(session) = store.data().sessions.entries.get(&handle)
+    {
+        let object = session.object.clone();
+        let mut scope = RootScope::new(&mut store);
+        let object = object.to_rooted(&mut scope).to_eqref();
+        if let Err(error) = callback.call(&mut scope, Some(object)) {
+            discard_exception(&mut scope, &error);
+            eprintln!("error notifying binary Servlet session listeners: {error:#}");
+        }
+    }
+    // Older artifacts have no callback. Also release roots if a guest trap
+    // prevented the callback from reaching its invalidation step.
+    if let Some(object) = store.data_mut().sessions.remove(handle) {
+        clear(&mut store, object)?;
+    }
+    Ok(())
+}
+
+pub(super) fn discard_exception(mut store: impl AsContextMut, error: &wasmtime::Error) {
+    if error.is::<wasmtime::ThrownException>() {
+        RootScope::new(&mut store)
+            .as_context_mut()
+            .take_pending_exception();
+    }
+}
+
+pub(super) fn clear(
+    store: impl wasmtime::AsContextMut,
+    object: OwnedRooted<StructRef>,
+) -> wasmtime::Result<()> {
+    object.set_payload_field(
+        store,
+        abi::SESSION_ATTRIBUTES_FIELD as usize,
+        Val::AnyRef(None),
+    )
+}
+
+fn epoch_millis() -> i64 {
+    let now = SystemTime::now();
+    match now.duration_since(UNIX_EPOCH) {
+        Ok(elapsed) => elapsed.as_millis().min(i64::MAX as u128) as i64,
+        Err(error) => -(error.duration().as_millis().min(i64::MAX as u128) as i64),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::runtime_cli::archive::object::PayloadAllocator;
+    use wasmtime::{Store, StructType};
+
+    use super::*;
+
+    #[test]
+    fn nested_access_defers_expiration_until_the_outer_access_finishes() {
+        let engine = crate::runtime_cli::engine(false).unwrap();
+        let mut store = Store::new(&engine, ());
+        let ty = StructType::new(&engine, []).unwrap();
+        let allocator = PayloadAllocator::new(&mut store, ty);
+        let object = PayloadAllocator::allocate(&mut store, &allocator, &[])
+            .unwrap()
+            .to_owned_rooted(&mut store)
+            .unwrap();
+        let mut sessions = Sessions::new(&SessionSettings::default()).unwrap();
+        let now = Instant::now();
+        sessions.entries.insert(
+            1,
+            Session {
+                id: "test".into(),
+                object,
+                created: 10,
+                last_accessed: 10,
+                access_started: 10,
+                active_accesses: 0,
+                last_seen: now,
+                interval: 60,
+                expires: Some(now),
+                new: false,
+                invalidating: false,
+            },
+        );
+        sessions.timeouts.insert((now, 1));
+        assert_eq!(sessions.expiration_candidates(false), [1]);
+
+        sessions.begin_access(1, 20);
+        sessions.begin_access(1, 30);
+        sessions.finish_access(1);
+        assert!(sessions.timeouts.is_empty());
+        assert_eq!(sessions.entries[&1].last_accessed, 10);
+
+        sessions.finish_access(1);
+        assert_eq!(sessions.entries[&1].last_accessed, 30);
+        assert_eq!(sessions.timeouts.len(), 1);
+        assert!(sessions.expiration_candidates(false).is_empty());
+    }
+}

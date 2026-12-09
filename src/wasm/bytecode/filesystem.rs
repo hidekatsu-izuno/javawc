@@ -1,0 +1,531 @@
+//! Java file objects and calls to the archive runtime's preopened filesystem.
+
+pub(super) mod path;
+
+use std::io::{Read, Seek};
+
+use anyhow::Result;
+use wasm_encoder::{BlockType, HeapType, Instruction as W, ValType};
+
+use crate::{
+    java::classfile::{BRIDGE, MethodRef, PUBLIC, STATIC, SYNTHETIC},
+    wasm::archive_runtime::{
+        Import,
+        filesystem::{ROOT, attribute, mutation, text},
+    },
+};
+
+use super::{
+    Body,
+    documents::nonnull,
+    exceptions::{self, Builtin, PAYLOAD},
+    link::{Linker, NULL_REF},
+    standard,
+};
+
+const STRING: &str = "()Ljava/lang/String;";
+const FILE: &str = "()Ljava/io/File;";
+const BOOLEAN: &str = "()Z";
+const LONG: &str = "()J";
+const FILE_ARRAY: &str = "()[Ljava/io/File;";
+const STRING_ARRAY: &str = "()[Ljava/lang/String;";
+const COMPARE: &str = "(Ljava/io/File;)I";
+const PATH: u32 = 0;
+
+#[derive(Clone, Copy)]
+pub(super) enum Constructor {
+    Name,
+    Strings,
+    File,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Method {
+    Construct(Constructor),
+    Path,
+    Text(i32, bool),
+    Attribute(i32, bool),
+    Mutate(i32),
+    Equals,
+    Compare,
+    CompareBridge,
+    Hash,
+    List(bool),
+    Roots,
+    ToPath,
+}
+
+impl Method {
+    const OPERATIONS: &[(&str, &str, Self)] = &[
+        (
+            "<init>",
+            "(Ljava/lang/String;)V",
+            Self::Construct(Constructor::Name),
+        ),
+        (
+            "<init>",
+            "(Ljava/lang/String;Ljava/lang/String;)V",
+            Self::Construct(Constructor::Strings),
+        ),
+        (
+            "<init>",
+            "(Ljava/io/File;Ljava/lang/String;)V",
+            Self::Construct(Constructor::File),
+        ),
+        ("getPath", STRING, Self::Path),
+        ("toString", STRING, Self::Path),
+        ("getName", STRING, Self::Text(text::NAME, false)),
+        ("getParent", STRING, Self::Text(text::PARENT, false)),
+        ("getParentFile", FILE, Self::Text(text::PARENT, true)),
+        ("getAbsolutePath", STRING, Self::Text(text::ABSOLUTE, false)),
+        ("getAbsoluteFile", FILE, Self::Text(text::ABSOLUTE, true)),
+        (
+            "isAbsolute",
+            BOOLEAN,
+            Self::Attribute(attribute::IS_ABSOLUTE, false),
+        ),
+        (
+            "isHidden",
+            BOOLEAN,
+            Self::Attribute(attribute::IS_HIDDEN, false),
+        ),
+        ("exists", BOOLEAN, Self::Attribute(attribute::EXISTS, false)),
+        (
+            "isFile",
+            BOOLEAN,
+            Self::Attribute(attribute::IS_FILE, false),
+        ),
+        (
+            "isDirectory",
+            BOOLEAN,
+            Self::Attribute(attribute::IS_DIRECTORY, false),
+        ),
+        ("canRead", BOOLEAN, Self::Attribute(attribute::READ, false)),
+        (
+            "canWrite",
+            BOOLEAN,
+            Self::Attribute(attribute::WRITE, false),
+        ),
+        (
+            "canExecute",
+            BOOLEAN,
+            Self::Attribute(attribute::EXECUTE, false),
+        ),
+        ("length", LONG, Self::Attribute(attribute::LENGTH, true)),
+        (
+            "lastModified",
+            LONG,
+            Self::Attribute(attribute::LAST_MODIFIED, true),
+        ),
+        (
+            "getTotalSpace",
+            LONG,
+            Self::Attribute(attribute::TOTAL_SPACE, true),
+        ),
+        (
+            "getFreeSpace",
+            LONG,
+            Self::Attribute(attribute::FREE_SPACE, true),
+        ),
+        (
+            "getUsableSpace",
+            LONG,
+            Self::Attribute(attribute::USABLE_SPACE, true),
+        ),
+        ("createNewFile", BOOLEAN, Self::Mutate(mutation::CREATE)),
+        ("delete", BOOLEAN, Self::Mutate(mutation::DELETE)),
+        ("mkdir", BOOLEAN, Self::Mutate(mutation::MKDIR)),
+        ("mkdirs", BOOLEAN, Self::Mutate(mutation::MKDIRS)),
+        (
+            "renameTo",
+            "(Ljava/io/File;)Z",
+            Self::Mutate(mutation::RENAME),
+        ),
+        (
+            "setLastModified",
+            "(J)Z",
+            Self::Mutate(mutation::LAST_MODIFIED),
+        ),
+        ("equals", "(Ljava/lang/Object;)Z", Self::Equals),
+        ("compareTo", COMPARE, Self::Compare),
+        ("compareTo", "(Ljava/lang/Object;)I", Self::CompareBridge),
+        ("hashCode", "()I", Self::Hash),
+        ("list", STRING_ARRAY, Self::List(false)),
+        ("listFiles", FILE_ARRAY, Self::List(true)),
+        ("listRoots", FILE_ARRAY, Self::Roots),
+        ("toPath", "()Ljava/nio/file/Path;", Self::ToPath),
+    ];
+
+    pub fn find(name: &str, descriptor: &str) -> Option<Self> {
+        Self::OPERATIONS
+            .iter()
+            .find(|&&(method, signature, _)| (method, signature) == (name, descriptor))
+            .map(|&(_, _, operation)| operation)
+    }
+
+    pub fn signatures() -> impl Iterator<Item = (&'static str, &'static str)> {
+        Self::OPERATIONS
+            .iter()
+            .map(|&(name, descriptor, _)| (name, descriptor))
+    }
+
+    pub fn access(self) -> u16 {
+        PUBLIC
+            | match self {
+                Self::Roots => STATIC,
+                Self::CompareBridge => BRIDGE | SYNTHETIC,
+                _ => 0,
+            }
+    }
+
+    pub fn emit<R: Read + Seek>(
+        self,
+        linker: &mut Linker<R>,
+        mut code: Vec<W<'static>>,
+    ) -> Result<Body> {
+        let class = linker.builtin_instance(Builtin::File);
+        let string = linker.runtime_string();
+        let chars = linker.classes.load("[C")?;
+        let layout = Layout {
+            class,
+            string,
+            chars,
+        };
+        let release = i32::from(linker.classes.target_release());
+        let mut locals = Vec::new();
+        match self {
+            Self::Construct(kind) => {
+                let child = if matches!(kind, Constructor::Name) {
+                    1
+                } else {
+                    2
+                };
+                nonnull(child, linker, &mut code);
+                code.extend([W::LocalGet(0), cast(class)]);
+                code.extend(standard::text(child, string, chars));
+                let operation = match kind {
+                    Constructor::Name => {
+                        code.push(W::RefNull(HeapType::Concrete(chars)));
+                        text::NORMALIZE
+                    }
+                    Constructor::Strings | Constructor::File => {
+                        layout.optional_parent(matches!(kind, Constructor::File), &mut code);
+                        text::RESOLVE_CHILD
+                    }
+                };
+                code.extend([
+                    W::I32Const(operation),
+                    W::Call(linker.import(Import::FilePathText)),
+                    cast(chars),
+                    W::StructNew(string),
+                    W::StructSet {
+                        struct_type_index: class,
+                        field_index: PATH,
+                    },
+                ]);
+            }
+            Self::Path => code.extend(layout.path(0)),
+            Self::Text(operation, file) => {
+                code.extend(layout.units(0));
+                code.extend([
+                    W::RefNull(HeapType::Concrete(chars)),
+                    W::I32Const(operation),
+                    W::Call(linker.import(Import::FilePathText)),
+                    W::LocalTee(1),
+                    W::RefIsNull,
+                    W::If(BlockType::Empty),
+                    W::RefNull(NULL_REF),
+                    W::Return,
+                    W::End,
+                    W::LocalGet(1),
+                    W::StructNew(string),
+                ]);
+                if file {
+                    code.push(W::RefNull(NULL_REF));
+                    code.push(W::StructNew(class));
+                }
+                locals.push(PAYLOAD);
+            }
+            Self::Attribute(operation, wide) => {
+                code.extend(layout.units(0));
+                code.extend([
+                    W::I32Const(operation),
+                    W::I32Const(release),
+                    W::Call(linker.import(Import::FileAttribute)),
+                ]);
+                if !wide {
+                    code.push(W::I32WrapI64);
+                }
+            }
+            Self::Mutate(operation) => {
+                match operation {
+                    mutation::RENAME => nonnull(1, linker, &mut code),
+                    mutation::LAST_MODIFIED => {
+                        code.extend([
+                            W::LocalGet(1),
+                            W::I64Const(0),
+                            W::I64LtS,
+                            W::If(BlockType::Empty),
+                        ]);
+                        code.extend(exceptions::throw_new(
+                            linker.exception(Builtin::IllegalArgumentException),
+                        ));
+                        code.push(W::End);
+                    }
+                    _ => {}
+                }
+                code.extend(layout.units(0));
+                if operation == mutation::RENAME {
+                    code.extend(layout.units(1));
+                } else {
+                    code.push(W::RefNull(HeapType::Concrete(chars)));
+                }
+                code.extend([
+                    if operation == mutation::LAST_MODIFIED {
+                        W::LocalGet(1)
+                    } else {
+                        W::I64Const(0)
+                    },
+                    W::I32Const(operation),
+                    W::I32Const(release),
+                    W::Call(linker.import(Import::FileMutation)),
+                ]);
+                if operation == mutation::CREATE {
+                    code.extend([
+                        W::LocalTee(1),
+                        W::I32Const(0),
+                        W::I32LtS,
+                        W::If(BlockType::Empty),
+                    ]);
+                    code.extend(exceptions::throw_new(
+                        linker.exception(Builtin::IOException),
+                    ));
+                    code.extend([W::End, W::LocalGet(1)]);
+                    locals.push(ValType::I32);
+                }
+            }
+            Self::Equals => {
+                code.push(W::LocalGet(1));
+                linker.type_test(class, &mut code);
+                code.extend([
+                    W::I32Eqz,
+                    W::If(BlockType::Empty),
+                    W::I32Const(0),
+                    W::Return,
+                    W::End,
+                ]);
+                compare_virtual(&mut code, linker)?;
+                code.push(W::I32Eqz);
+            }
+            Self::Compare => {
+                nonnull(1, linker, &mut code);
+                code.extend(layout.units(0));
+                code.extend(layout.units(1));
+                code.push(W::Call(linker.import(Import::CompareFilePaths)));
+            }
+            Self::CompareBridge => {
+                code.push(W::LocalGet(1));
+                linker.checked_cast(class, 2, &mut code);
+                code.push(W::LocalSet(1));
+                compare_virtual(&mut code, linker)?;
+                locals.push(PAYLOAD);
+            }
+            Self::Hash => {
+                let call = MethodRef {
+                    class: "java/lang/String".into(),
+                    name: "hashCode".into(),
+                    descriptor: "()I".into(),
+                };
+                code.extend(layout.path(0));
+                code.extend([
+                    W::Call(linker.virtual_call(class, &call, false)?.0),
+                    W::I32Const(1_234_321),
+                    W::I32Xor,
+                ]);
+            }
+            Self::List(files) => {
+                let names = linker.classes.load("[Ljava/lang/String;")?;
+                code.extend(layout.units(0));
+                code.extend([
+                    W::I32Const(release),
+                    W::ArrayNewFixed {
+                        array_type_index: names,
+                        array_size: 0,
+                    },
+                    W::StructNewDefault(string),
+                    W::Call(linker.import(Import::FileList)),
+                ]);
+                if files {
+                    layout.list_files(names, linker, &mut code)?;
+                    locals.extend([PAYLOAD, PAYLOAD, ValType::I32]);
+                } else {
+                    code.push(W::RefCastNullable(HeapType::Concrete(names)));
+                }
+            }
+            Self::Roots => {
+                let array = linker.classes.load("[Ljava/io/File;")?;
+                code.extend([
+                    W::Call(super::concat::word(ROOT, linker)),
+                    W::RefNull(NULL_REF),
+                    W::StructNew(class),
+                    W::ArrayNewFixed {
+                        array_type_index: array,
+                        array_size: 1,
+                    },
+                ]);
+            }
+            Self::ToPath => {
+                let paths = path::Layout::new(linker)?;
+                code.extend([
+                    W::LocalGet(0),
+                    cast(class),
+                    W::StructGet {
+                        struct_type_index: class,
+                        field_index: PATH + 1,
+                    },
+                    W::LocalTee(1),
+                    W::RefIsNull,
+                    W::If(BlockType::Empty),
+                    W::LocalGet(0),
+                    cast(class),
+                ]);
+                code.extend(layout.path(0));
+                code.push(W::RefNull(NULL_REF));
+                paths.new_path(2, 3, linker, &mut code);
+                code.extend([
+                    W::LocalTee(1),
+                    W::StructSet {
+                        struct_type_index: class,
+                        field_index: PATH + 1,
+                    },
+                    W::End,
+                    W::LocalGet(1),
+                ]);
+                locals.extend([PAYLOAD, PAYLOAD, ValType::I32, PAYLOAD, PAYLOAD]);
+            }
+        }
+        code.push(W::End);
+        Ok(Body::new(locals, code))
+    }
+}
+
+struct Layout {
+    class: u32,
+    string: u32,
+    chars: u32,
+}
+
+impl Layout {
+    fn path(&self, file: u32) -> [W<'static>; 3] {
+        [
+            W::LocalGet(file),
+            cast(self.class),
+            W::StructGet {
+                struct_type_index: self.class,
+                field_index: PATH,
+            },
+        ]
+    }
+
+    fn units(&self, file: u32) -> impl Iterator<Item = W<'static>> {
+        self.path(file)
+            .into_iter()
+            .chain(standard::backing(self.string, self.chars))
+    }
+
+    fn optional_parent(&self, file: bool, code: &mut Vec<W<'static>>) {
+        code.extend([
+            W::LocalGet(1),
+            W::RefIsNull,
+            W::If(BlockType::Result(ValType::Ref(
+                wasm_encoder::RefType::ARRAYREF,
+            ))),
+            W::RefNull(HeapType::Concrete(self.chars)),
+            W::Else,
+        ]);
+        if file {
+            code.extend(self.units(1));
+        } else {
+            code.extend(standard::text(1, self.string, self.chars));
+        }
+        code.push(W::End);
+    }
+
+    fn list_files<R: Read + Seek>(
+        &self,
+        names: u32,
+        linker: &mut Linker<R>,
+        code: &mut Vec<W<'static>>,
+    ) -> Result<()> {
+        const NAMES: u32 = 1;
+        const FILES: u32 = 2;
+        const INDEX: u32 = 3;
+        let files = linker.classes.load("[Ljava/io/File;")?;
+        code.extend([
+            W::LocalTee(NAMES),
+            W::RefIsNull,
+            W::If(BlockType::Empty),
+            W::RefNull(NULL_REF),
+            W::Return,
+            W::End,
+            W::LocalGet(NAMES),
+            cast(names),
+            W::ArrayLen,
+            W::ArrayNewDefault(files),
+            W::LocalSet(FILES),
+            W::Block(BlockType::Empty),
+            W::Loop(BlockType::Empty),
+            W::LocalGet(INDEX),
+            W::LocalGet(NAMES),
+            cast(names),
+            W::ArrayLen,
+            W::I32GeU,
+            W::BrIf(1),
+            W::LocalGet(FILES),
+            cast(files),
+            W::LocalGet(INDEX),
+            W::LocalGet(NAMES),
+            cast(names),
+            W::LocalGet(INDEX),
+            W::ArrayGet(names),
+        ]);
+        code.extend(standard::backing(self.string, self.chars));
+        code.extend(self.units(0));
+        code.extend([
+            W::I32Const(text::RESOLVE_CHILD),
+            W::Call(linker.import(Import::FilePathText)),
+            W::StructNew(self.string),
+            W::RefNull(NULL_REF),
+            W::StructNew(self.class),
+            W::ArraySet(files),
+            W::LocalGet(INDEX),
+            W::I32Const(1),
+            W::I32Add,
+            W::LocalSet(INDEX),
+            W::Br(0),
+            W::End,
+            W::End,
+            W::LocalGet(FILES),
+        ]);
+        Ok(())
+    }
+}
+
+fn cast(class: u32) -> W<'static> {
+    W::RefCastNonNull(HeapType::Concrete(class))
+}
+
+fn compare_virtual<R: Read + Seek>(
+    code: &mut Vec<W<'static>>,
+    linker: &mut Linker<R>,
+) -> Result<()> {
+    let method = MethodRef {
+        class: "java/io/File".into(),
+        name: "compareTo".into(),
+        descriptor: COMPARE.into(),
+    };
+    let owner = linker.classes.load_builtin(Builtin::File);
+    let (call, _) = linker.virtual_call(owner, &method, false)?;
+    code.extend([W::LocalGet(0), W::LocalGet(1), W::Call(call)]);
+    Ok(())
+}

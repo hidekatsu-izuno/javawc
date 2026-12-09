@@ -1,0 +1,222 @@
+use super::*;
+
+const STREAM: u32 = 1;
+const AUTO: u32 = 2;
+const ERROR: u32 = 3;
+
+pub(super) fn init<R: Read + Seek>(
+    class: u32,
+    charset: Option<CharsetArg>,
+    auto: bool,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    let mut locals = Vec::new();
+    code.extend([W::LocalGet(0), cast(class)]);
+    if let Some(charset) = charset {
+        let scratch = 2 + u32::from(auto) + u32::from(matches!(charset, CharsetArg::Object));
+        encoder::wrap(charset, 3, scratch, linker, code)?;
+        buffered::wrap(linker, code)?;
+        locals.push(EXTERN);
+    } else {
+        documents::nonnull(1, linker, code);
+        code.push(W::LocalGet(1));
+    }
+    code.push(set(class, OUT));
+    if charset.is_some() {
+        code.extend([
+            W::LocalGet(0),
+            cast(class),
+            W::LocalGet(1),
+            set(class, STREAM),
+        ]);
+    }
+    if auto {
+        code.extend([
+            W::LocalGet(0),
+            cast(class),
+            W::LocalGet(2),
+            set(class, AUTO),
+        ]);
+    }
+    Ok(locals)
+}
+
+pub(super) fn write<R: Read + Seek>(
+    class: u32,
+    input: Input,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    // The convenience overloads check the length before entering the I/O exception handler.
+    if matches!(input, Input::Chars | Input::Text) {
+        return forward(class, input, linker, code);
+    }
+    exceptions::open_catch(code);
+    open(class, linker, code);
+    code.extend(get(class, OUT, 0));
+    code.extend((1..input.params()).map(W::LocalGet));
+    code.extend([
+        W::Call(writer(class, "write", input.descriptor(), linker)?),
+        W::Return,
+    ]);
+    Ok(record_error(class, input.params(), linker, code))
+}
+
+pub(super) fn change<R: Read + Seek>(
+    class: u32,
+    change: Change,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    let close = matches!(change, Change::Close);
+    exceptions::open_catch(code);
+    if close {
+        code.extend(get(class, OUT, 0));
+        code.extend([W::RefIsNull, W::If(BlockType::Empty), W::Return, W::End]);
+    } else {
+        open(class, linker, code);
+    }
+    code.extend(get(class, OUT, 0));
+    code.push(W::Call(writer(class, change.method(), "()V", linker)?));
+    if close {
+        code.extend([
+            W::LocalGet(0),
+            cast(class),
+            W::RefNull(NULL_REF),
+            set(class, OUT),
+        ]);
+    }
+    code.push(W::Return);
+    Ok(record_error(class, 1, linker, code))
+}
+
+pub(super) fn print<R: Read + Seek>(
+    class: u32,
+    argument: Option<Argument>,
+    array: bool,
+    line: bool,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    code.push(W::LocalGet(0));
+    let descriptor = if array {
+        code.push(W::LocalGet(1));
+        CHARS
+    } else if matches!(argument, Some(Argument::Primitive(Primitive::Char))) {
+        code.push(W::LocalGet(1));
+        CHAR
+    } else {
+        let chars = linker.classes.load("[C")?;
+        let string = linker.runtime_string();
+        concat::argument_chars(
+            argument.expect("print value"),
+            1,
+            string,
+            chars,
+            linker,
+            code,
+        )?;
+        code.push(W::StructNew(string));
+        TEXT
+    };
+    code.push(W::Call(writer(class, "write", descriptor, linker)?));
+    if line {
+        code.extend([
+            W::LocalGet(0),
+            W::Call(call(
+                class,
+                Builtin::Writer(PrintWriter),
+                "println",
+                "()V",
+                linker,
+            )?),
+        ]);
+    }
+    Ok(Vec::new())
+}
+
+pub(super) fn newline<R: Read + Seek>(
+    class: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    exceptions::open_catch(code);
+    open(class, linker, code);
+    code.extend(get(class, OUT, 0));
+    code.extend([
+        W::Call(line(linker)),
+        W::Call(writer(class, "write", TEXT, linker)?),
+    ]);
+    code.extend(get(class, AUTO, 0));
+    code.push(W::If(BlockType::Empty));
+    code.extend(get(class, OUT, 0));
+    code.extend([
+        W::Call(writer(class, "flush", "()V", linker)?),
+        W::End,
+        W::Return,
+    ]);
+    Ok(record_error(class, 1, linker, code))
+}
+
+pub(super) fn error<R: Read + Seek>(
+    class: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    code.extend(get(class, OUT, 0));
+    code.extend([
+        W::RefIsNull,
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+        W::LocalGet(0),
+        W::Call(writer(class, "flush", "()V", linker)?),
+        W::End,
+    ]);
+    for (owner, field) in [
+        (Builtin::Writer(PrintWriter), OUT),
+        (Builtin::PrintStream, STREAM),
+    ] {
+        let target = linker.classes.load_builtin(owner);
+        code.extend(get(class, field, 0));
+        code.extend([
+            W::RefTestNonNull(HeapType::Concrete(target)),
+            W::If(BlockType::Empty),
+        ]);
+        code.extend(get(class, field, 0));
+        code.extend([
+            W::Call(call(class, owner, "checkError", "()Z", linker)?),
+            W::Return,
+            W::End,
+        ]);
+    }
+    code.extend(get(class, ERROR, 0));
+    Ok(Vec::new())
+}
+
+pub(super) fn set_error(class: u32, error: i32, code: &mut Vec<W<'static>>) {
+    code.extend([
+        W::LocalGet(0),
+        cast(class),
+        W::I32Const(error),
+        set(class, ERROR),
+    ]);
+}
+
+fn record_error<R: Read + Seek>(
+    class: u32,
+    error: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Vec<ValType> {
+    exceptions::close_catch(code);
+    code.extend([
+        W::LocalTee(error),
+        W::RefTestNonNull(HeapType::Concrete(linker.exception(Builtin::IOException))),
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+    ]);
+    code.extend([W::LocalGet(error), W::Throw(exceptions::TAG), W::End]);
+    set_error(class, 1, code);
+    vec![PAYLOAD]
+}

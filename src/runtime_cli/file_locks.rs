@@ -1,0 +1,230 @@
+//! Byte-range locks owned by Java's open WASI files.
+
+use std::{
+    collections::HashMap,
+    fs::File,
+    io,
+    sync::{Arc, Weak},
+    time::Duration,
+};
+
+use javawc::wasm::nio_file_abi as abi;
+use wasmtime::{
+    Result,
+    component::{Linker, Resource},
+};
+use wasmtime_wasi::filesystem::{Descriptor, File as WasiFile, OpenMode};
+
+use super::http_host::HostState;
+
+pub(super) const CORE_MODULE: &str = "javawc:runtime/file-locks";
+pub(super) const INTERFACE: &str = "javawc:runtime/file-locks@0.1.0";
+
+#[derive(Default)]
+pub(super) struct Locks {
+    files: HashMap<usize, Weak<File>>,
+}
+
+#[derive(Clone, Copy)]
+struct Range {
+    start: i64,
+    length: i64,
+}
+
+impl Range {
+    const ALL: Self = Self {
+        start: 0,
+        length: 0,
+    };
+
+    fn new(start: i64, length: i64) -> Option<Self> {
+        if start < 0 || length < 0 {
+            return None;
+        }
+        let length = if length == i64::MAX { 0 } else { length };
+        start.checked_add(length)?;
+        Some(Self { start, length })
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Mode {
+    Shared,
+    Exclusive,
+    Unlock,
+}
+
+impl Locks {
+    pub(super) async fn lock(
+        &mut self,
+        descriptor: &WasiFile,
+        blocking: bool,
+        start: i64,
+        length: i64,
+        shared: bool,
+    ) -> i32 {
+        let Some(range) = Range::new(start, length) else {
+            return abi::LOCK_FAILED;
+        };
+        let mode = if shared {
+            if !descriptor.open_mode.contains(OpenMode::READ) {
+                return abi::LOCK_FAILED;
+            }
+            Mode::Shared
+        } else {
+            if !descriptor.open_mode.contains(OpenMode::WRITE)
+                || descriptor.perms.write_not_permitted()
+            {
+                return abi::LOCK_FAILED;
+            }
+            Mode::Exclusive
+        };
+
+        loop {
+            match change_lock(&descriptor.file, range, mode) {
+                Ok(()) => {
+                    self.files.insert(
+                        Arc::as_ptr(&descriptor.file) as usize,
+                        Arc::downgrade(&descriptor.file),
+                    );
+                    return abi::LOCKED;
+                }
+                Err(error) if contention(&error) => {
+                    if !blocking {
+                        return abi::NO_LOCK;
+                    }
+                    // Keep blocking host calls cancellable while a different process owns the range.
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {
+                    return abi::LOCK_INTERRUPTED;
+                }
+                Err(_) => return abi::LOCK_FAILED,
+            }
+        }
+    }
+
+    pub(super) fn unlock(&mut self, file: &File, start: i64, length: i64) -> i32 {
+        let Some(range) = Range::new(start, length) else {
+            return abi::LOCK_FAILED;
+        };
+        status(unlock(file, range))
+    }
+
+    pub(super) fn close(&mut self, file: &Arc<File>) -> i32 {
+        // MappedMemoryUtils can still own this open description after the
+        // guest descriptor has closed. Release its locks before dropping it.
+        let key = Arc::as_ptr(file) as usize;
+        if !self.files.contains_key(&key) {
+            return 0;
+        }
+        let result = unlock(file, Range::ALL);
+        if result.is_ok() {
+            self.files.remove(&key);
+        }
+        status(result)
+    }
+}
+
+impl Drop for Locks {
+    fn drop(&mut self) {
+        for descriptor in self.files.values().filter_map(Weak::upgrade) {
+            let _ = unlock(&descriptor, Range::ALL);
+        }
+    }
+}
+
+fn unlock(file: &File, range: Range) -> io::Result<()> {
+    loop {
+        match change_lock(file, range, Mode::Unlock) {
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            result => return result,
+        }
+    }
+}
+
+fn status(result: io::Result<()>) -> i32 {
+    if result.is_ok() {
+        abi::LOCKED
+    } else {
+        abi::LOCK_FAILED
+    }
+}
+
+fn contention(error: &io::Error) -> bool {
+    // fcntl uses either EAGAIN or EACCES for overlapping locks. WASI access
+    // and the file's open mode have already been checked.
+    matches!(
+        error.kind(),
+        io::ErrorKind::WouldBlock | io::ErrorKind::PermissionDenied
+    )
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn change_lock(file: &File, range: Range, mode: Mode) -> io::Result<()> {
+    use std::os::fd::AsRawFd;
+
+    let mut request: libc::flock = unsafe { std::mem::zeroed() };
+    request.l_whence = libc::SEEK_SET as _;
+    request.l_start = range
+        .start
+        .try_into()
+        .map_err(|_| io::ErrorKind::InvalidInput)?;
+    request.l_len = range
+        .length
+        .try_into()
+        .map_err(|_| io::ErrorKind::InvalidInput)?;
+    request.l_type = match mode {
+        Mode::Shared => libc::F_RDLCK,
+        Mode::Exclusive => libc::F_WRLCK,
+        Mode::Unlock => libc::F_UNLCK,
+    } as _;
+    // fcntl reads the initialized flock only for the duration of the call.
+    // OFD locks conflict with native process locks and isolate distinct opens
+    // of the same file within the Wasmtime host process.
+    if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_OFD_SETLK, &raw mut request) } < 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn change_lock(_: &File, _: Range, _: Mode) -> io::Result<()> {
+    Err(io::ErrorKind::Unsupported.into())
+}
+
+pub(super) fn link(linker: &mut Linker<HostState>) -> Result<()> {
+    let mut interface = linker.instance(INTERFACE)?;
+    interface.func_wrap_async(
+        "lock",
+        |mut store, (file, blocking, start, length, shared): (Resource<Descriptor>, i32, i64, i64, i32)| {
+            Box::new(async move {
+                let state = store.data_mut();
+                let Descriptor::File(file) = state.table.get(&file)? else {
+                    return Ok((abi::LOCK_FAILED,));
+                };
+                let file = file.clone();
+                Ok((state.file_locks.lock(&file, blocking != 0, start, length, shared != 0).await,))
+            })
+        },
+    )?;
+    interface.func_wrap(
+        "unlock",
+        |mut store, (file, start, length): (Resource<Descriptor>, i64, i64)| {
+            let state = store.data_mut();
+            let Descriptor::File(file) = state.table.get(&file)? else {
+                return Ok((abi::LOCK_FAILED,));
+            };
+            Ok((state.file_locks.unlock(&file.file, start, length),))
+        },
+    )?;
+    interface.func_wrap("close", |mut store, (file,): (Resource<Descriptor>,)| {
+        let state = store.data_mut();
+        let Descriptor::File(file) = state.table.get(&file)? else {
+            return Ok((0_i32,));
+        };
+        Ok((state.file_locks.close(&file.file),))
+    })?;
+    Ok(())
+}

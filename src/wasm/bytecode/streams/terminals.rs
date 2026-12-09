@@ -1,0 +1,386 @@
+//! Terminal stream operations and Java reduction callbacks.
+
+use super::pipeline::current;
+use super::*;
+
+#[derive(Clone, Copy)]
+pub(in crate::wasm::bytecode) enum Terminal {
+    Count,
+    Find,
+    Match(bool, bool),
+    ForEach,
+    ToArray,
+    ToList,
+    Reduce(bool),
+    Collect(bool),
+}
+
+impl Terminal {
+    pub(super) fn emit<R: Read + Seek>(
+        self,
+        linker: &mut Linker<R>,
+        mut code: Vec<W<'static>>,
+    ) -> Result<Body> {
+        let stream = instance(Pipeline, linker);
+        match self {
+            Self::Match(_, _) | Self::ForEach | Self::Reduce(false) | Self::Collect(true) => {
+                nonnull(1, linker, &mut code);
+            }
+            Self::Reduce(true) => nonnull(2, linker, &mut code),
+            Self::Collect(false) => {
+                for local in 1..=3 {
+                    nonnull(local, linker, &mut code);
+                }
+            }
+            _ => {}
+        }
+        code.extend([W::LocalGet(0), W::Call(linker.stream_helper(Helper::Claim))]);
+        let body_start = code.len();
+        let traversal = Traversal {
+            stream,
+            take: linker.stream_helper(Helper::Take),
+        };
+        let mut locals = match self {
+            Self::Count => {
+                const COUNT: u32 = 1;
+                if linker.classes.target_release() >= 9 {
+                    code.extend([
+                        W::LocalGet(0),
+                        W::Call(linker.stream_helper(Helper::ExactSize)),
+                        W::LocalTee(COUNT),
+                        W::I64Const(0),
+                        W::I64GeS,
+                        W::If(BlockType::Empty),
+                        W::LocalGet(COUNT),
+                        W::Return,
+                        W::End,
+                        W::I64Const(0),
+                        W::LocalSet(COUNT),
+                    ]);
+                }
+                traversal.each(&mut code, |code| {
+                    code.extend([
+                        W::LocalGet(COUNT),
+                        W::I64Const(1),
+                        W::I64Add,
+                        W::LocalSet(COUNT),
+                    ]);
+                });
+                code.push(W::LocalGet(COUNT));
+                vec![ValType::I64]
+            }
+            Self::Find => {
+                let optional = optional(linker);
+                code.extend([
+                    W::LocalGet(0),
+                    W::Call(traversal.take),
+                    W::I32Eqz,
+                    W::If(BlockType::Empty),
+                    W::StructNewDefault(optional),
+                    W::Return,
+                    W::End,
+                ]);
+                traversal.element(&mut code);
+                exceptions::check_nonnull(
+                    &mut code,
+                    1,
+                    linker.exception(Builtin::NullPointerException),
+                );
+                code.push(W::StructNew(optional));
+                vec![PAYLOAD]
+            }
+            Self::Match(all, any) => {
+                let predicate = call(PREDICATE, "test", "(Ljava/lang/Object;)Z", linker)?;
+                traversal.each(&mut code, |code| {
+                    code.push(W::LocalGet(1));
+                    traversal.element(code);
+                    code.push(W::Call(predicate));
+                    if all {
+                        code.push(W::I32Eqz);
+                    }
+                    code.extend([
+                        W::If(BlockType::Empty),
+                        W::I32Const(i32::from(any)),
+                        W::Return,
+                        W::End,
+                    ]);
+                });
+                code.push(W::I32Const(i32::from(!any)));
+                Vec::new()
+            }
+            Self::ForEach => {
+                let consume = call(CONSUMER, "accept", "(Ljava/lang/Object;)V", linker)?;
+                traversal.each(&mut code, |code| {
+                    code.push(W::LocalGet(1));
+                    traversal.element(code);
+                    code.push(W::Call(consume));
+                });
+                Vec::new()
+            }
+            Self::ToArray | Self::ToList => {
+                const LIST: u32 = 1;
+                collector::new_collection(collections::Class::ArrayList, LIST, linker, &mut code)?;
+                let add = call(
+                    "java/util/ArrayList",
+                    "add",
+                    "(Ljava/lang/Object;)Z",
+                    linker,
+                )?;
+                traversal.each(&mut code, |code| {
+                    code.push(W::LocalGet(LIST));
+                    traversal.element(code);
+                    code.extend([W::Call(add), W::Drop]);
+                });
+                let copy = call("java/util/ArrayList", "toArray", ARRAY, linker)?;
+                if matches!(self, Self::ToList) {
+                    collections::snapshot_list(linker, &mut code, |_, code| {
+                        code.extend([W::LocalGet(LIST), W::Call(copy)]);
+                        Ok(())
+                    })?;
+                } else {
+                    code.extend([W::LocalGet(LIST), W::Call(copy)]);
+                }
+                vec![PAYLOAD]
+            }
+            Self::Reduce(identity) => reduce(identity, traversal, linker, &mut code)?,
+            Self::Collect(collector) => collect(collector, traversal, linker, &mut code)?,
+        };
+        self.finish(body_start, &mut locals, linker, &mut code);
+        code.push(W::End);
+        Ok(Body::new(locals, code))
+    }
+
+    fn finish<R: Read + Seek>(
+        self,
+        start: usize,
+        locals: &mut Vec<ValType>,
+        linker: &mut Linker<R>,
+        code: &mut Vec<W<'static>>,
+    ) {
+        let params = match self {
+            Self::Count | Self::Find | Self::ToArray | Self::ToList => 1,
+            Self::Collect(false) => 4,
+            Self::Reduce(true) => 3,
+            _ => 2,
+        };
+        let result_type = match self {
+            Self::Count => Some(ValType::I64),
+            Self::Match(_, _) => Some(ValType::I32),
+            Self::ForEach => None,
+            _ => Some(PAYLOAD),
+        };
+        finish_traversal(start, params, result_type, locals, linker, code);
+    }
+}
+
+pub(super) fn finish_traversal<R: Read + Seek>(
+    start: usize,
+    params: u32,
+    result_type: Option<ValType>,
+    locals: &mut Vec<ValType>,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) {
+    let failure = params + locals.len() as u32;
+    let result = failure + 1;
+    locals.push(PAYLOAD);
+    locals.extend(result_type);
+    let body = code.split_off(start);
+    code.push(W::Block(BlockType::Empty));
+    exceptions::open_catch(code);
+    // Redirect early returns through nested-stream cleanup, including short-circuit
+    // operations that leave an inner stream only partly consumed.
+    code.push(W::Block(
+        result_type.map_or(BlockType::Empty, BlockType::Result),
+    ));
+    let mut depth = 0;
+    for instruction in body {
+        match instruction {
+            W::Block(_) | W::Loop(_) | W::If(_) | W::TryTable(_, _) => depth += 1,
+            W::End => depth -= 1,
+            W::Return => {
+                code.push(W::Br(depth));
+                continue;
+            }
+            _ => {}
+        }
+        code.push(instruction);
+    }
+    debug_assert_eq!(depth, 0);
+    code.push(W::End);
+    if result_type.is_some() {
+        code.push(W::LocalSet(result));
+    }
+    code.push(W::Br(2));
+    exceptions::close_catch(code);
+    code.extend([
+        W::LocalSet(failure),
+        W::End,
+        W::LocalGet(0),
+        W::LocalGet(failure),
+        W::I32Const(1),
+        W::Call(linker.stream_helper(Helper::ReleaseNested)),
+    ]);
+    if result_type.is_some() {
+        code.push(W::LocalGet(result));
+    }
+}
+
+struct Traversal {
+    stream: u32,
+    take: u32,
+}
+
+impl Traversal {
+    fn each(&self, code: &mut Vec<W<'static>>, operation: impl FnOnce(&mut Vec<W<'static>>)) {
+        code.extend([
+            W::Block(BlockType::Empty),
+            W::Loop(BlockType::Empty),
+            W::LocalGet(0),
+            W::Call(self.take),
+            W::I32Eqz,
+            W::BrIf(1),
+        ]);
+        operation(code);
+        code.extend([W::Br(0), W::End, W::End]);
+    }
+
+    fn element(&self, code: &mut Vec<W<'static>>) {
+        code.push(W::LocalGet(0));
+        code.extend(current(self.stream));
+    }
+}
+
+fn optional<R: Read + Seek>(linker: &mut Linker<R>) -> u32 {
+    linker.builtin_instance(Builtin::Http(crate::wasm::bytecode::http::Class::Optional))
+}
+
+fn reduce<R: Read + Seek>(
+    identity: bool,
+    traversal: Traversal,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    const RESULT: u32 = 2;
+    if !identity {
+        let optional = optional(linker);
+        code.extend([
+            W::LocalGet(0),
+            W::Call(traversal.take),
+            W::I32Eqz,
+            W::If(BlockType::Empty),
+            W::StructNewDefault(optional),
+            W::Return,
+            W::End,
+        ]);
+        traversal.element(code);
+        code.push(W::LocalSet(RESULT));
+    }
+    let apply = call(
+        BI_FUNCTION,
+        "apply",
+        "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;",
+        linker,
+    )?;
+    let (operator, value) = if identity { (2, 1) } else { (1, RESULT) };
+    traversal.each(code, |code| {
+        code.extend([W::LocalGet(operator), W::LocalGet(value)]);
+        traversal.element(code);
+        code.extend([W::Call(apply), W::LocalSet(value)]);
+    });
+    code.push(W::LocalGet(value));
+    if identity {
+        Ok(Vec::new())
+    } else {
+        exceptions::check_nonnull(
+            code,
+            RESULT,
+            linker.exception(Builtin::NullPointerException),
+        );
+        code.push(W::StructNew(optional(linker)));
+        Ok(vec![PAYLOAD])
+    }
+}
+
+fn collect<R: Read + Seek>(
+    collector: bool,
+    traversal: Traversal,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    let (result, accumulator) = if collector { (2, 3) } else { (4, 2) };
+    let supplier = call(SUPPLIER, "get", OBJECT, linker)?;
+    let accumulate = call(
+        BI_CONSUMER,
+        "accept",
+        "(Ljava/lang/Object;Ljava/lang/Object;)V",
+        linker,
+    )?;
+    code.push(W::LocalGet(1));
+    if collector {
+        code.push(W::Call(call(
+            Collector.name(),
+            "supplier",
+            "()Ljava/util/function/Supplier;",
+            linker,
+        )?));
+    }
+    code.extend([W::Call(supplier), W::LocalSet(result)]);
+    if collector {
+        code.extend([
+            W::LocalGet(1),
+            W::Call(call(
+                Collector.name(),
+                "accumulator",
+                "()Ljava/util/function/BiConsumer;",
+                linker,
+            )?),
+            W::LocalSet(accumulator),
+        ]);
+    }
+    traversal.each(code, |code| {
+        code.extend([W::LocalGet(accumulator), W::LocalGet(result)]);
+        traversal.element(code);
+        code.push(W::Call(accumulate));
+    });
+    if collector {
+        code.extend([
+            W::LocalGet(1),
+            W::Call(call(
+                Collector.name(),
+                "characteristics",
+                "()Ljava/util/Set;",
+                linker,
+            )?),
+        ]);
+        super::collector::characteristic(super::collector::IDENTITY_FINISH, linker, code);
+        code.extend([
+            W::Call(call(
+                "java/util/Set",
+                "contains",
+                "(Ljava/lang/Object;)Z",
+                linker,
+            )?),
+            W::I32Eqz,
+            W::If(BlockType::Empty),
+            W::LocalGet(1),
+            W::Call(call(
+                Collector.name(),
+                "finisher",
+                "()Ljava/util/function/Function;",
+                linker,
+            )?),
+            W::LocalGet(result),
+            W::Call(call(
+                FUNCTION,
+                "apply",
+                "(Ljava/lang/Object;)Ljava/lang/Object;",
+                linker,
+            )?),
+            W::Return,
+            W::End,
+        ]);
+    }
+    code.push(W::LocalGet(result));
+    Ok(vec![PAYLOAD; if collector { 2 } else { 1 }])
+}

@@ -1,0 +1,323 @@
+//! Guest callbacks for the input stream that supplies one HTTP request attempt.
+
+use std::io::{Read, Seek};
+
+use anyhow::Result;
+use wasm_encoder::{BlockType, HeapType, Instruction as W, ValType};
+
+use crate::{
+    java::classfile::MethodRef,
+    wasm::{
+        archive_runtime as abi,
+        bytecode::{
+            Body, Signature, Value,
+            classes::OBJECT,
+            crypto,
+            exceptions::{self, Builtin, PAYLOAD, TAG},
+            link::{Linker, NULL_REF},
+        },
+    },
+};
+
+use super::{Class, flow, response};
+
+#[derive(Clone, Copy, Eq, Hash, PartialEq)]
+pub(in crate::wasm::bytecode) enum Support {
+    Open,
+    Read,
+    Close,
+    Wrap,
+    Kind,
+    TlsEngine,
+    TlsTask,
+    Flow(flow::Support),
+    Response(response::Support),
+}
+
+impl Support {
+    pub const EXPORTS: &[(Self, &str)] = &[
+        (Self::Open, abi::HTTP_UPLOAD_OPEN),
+        (Self::Read, abi::HTTP_UPLOAD_READ),
+        (Self::Close, abi::HTTP_UPLOAD_CLOSE),
+        (Self::Wrap, abi::HTTP_UPLOAD_WRAP),
+        (Self::Kind, abi::HTTP_UPLOAD_KIND),
+        (Self::TlsEngine, abi::HTTP_TLS_ENGINE),
+        (Self::TlsTask, abi::HTTP_TLS_TASK),
+        (Self::Flow(flow::Support::Template), abi::HTTP_FLOW_TEMPLATE),
+        (Self::Flow(flow::Support::Length), abi::HTTP_FLOW_LENGTH),
+        (
+            Self::Flow(flow::Support::Subscribe),
+            abi::HTTP_FLOW_SUBSCRIBE,
+        ),
+        (Self::Flow(flow::Support::Request), abi::HTTP_FLOW_REQUEST),
+        (Self::Flow(flow::Support::Cancel), abi::HTTP_FLOW_CANCEL),
+        (
+            Self::Response(response::Support::Subscribed),
+            abi::HTTP_RESPONSE_SUBSCRIBED,
+        ),
+        (
+            Self::Response(response::Support::Next),
+            abi::HTTP_RESPONSE_NEXT,
+        ),
+        (
+            Self::Response(response::Support::End),
+            abi::HTTP_RESPONSE_END,
+        ),
+        (
+            Self::Response(response::Support::Error),
+            abi::HTTP_RESPONSE_ERROR,
+        ),
+        (
+            Self::Response(response::Support::Fail),
+            abi::HTTP_RESPONSE_FAIL,
+        ),
+    ];
+
+    pub fn emit<R: Read + Seek>(self, linker: &mut Linker<R>) -> Result<(Signature, Body)> {
+        if let Self::Flow(support) = self {
+            return support.emit(linker);
+        }
+        if let Self::Response(support) = self {
+            return support.emit(linker);
+        }
+        if matches!(self, Self::TlsEngine | Self::TlsTask) {
+            let mut code = Vec::new();
+            let (params, result, locals) = if self == Self::TlsEngine {
+                let client = linker.builtin_instance(Builtin::Http(Class::ClientImpl));
+                let context = linker.builtin_instance(Builtin::Crypto(crypto::Class::SslContext));
+                crate::wasm::bytecode::documents::field(
+                    client,
+                    abi::http_layout::CLIENT_SSL_CONTEXT,
+                    0,
+                    &mut code,
+                );
+                code.push(W::LocalSet(3));
+                crypto::engine::http_engine(context, 3, linker, &mut code)?;
+                (
+                    vec![Value::Ref(OBJECT), Value::Ref(OBJECT), Value::Int],
+                    Some(Value::Ref(OBJECT)),
+                    vec![PAYLOAD],
+                )
+            } else {
+                (
+                    vec![Value::Ref(OBJECT)],
+                    None,
+                    crypto::engine::http_tls_task(linker, &mut code)?,
+                )
+            };
+            code.push(W::End);
+            return Ok((Signature { params, result }, Body::new(locals, code)));
+        }
+        const CAPACITY: i32 = 16 * 1024;
+        let upload = linker.builtin_instance(Builtin::Http(Class::Upload));
+        let bytes = linker.classes.load("[B")?;
+        let stream = Builtin::InputStream.name();
+        let field = |class, field_index| {
+            [
+                W::LocalGet(0),
+                W::RefCastNonNull(HeapType::Concrete(class)),
+                W::StructGet {
+                    struct_type_index: class,
+                    field_index,
+                },
+            ]
+        };
+        let mut code = Vec::new();
+        let mut locals = Vec::new();
+        let result = match self {
+            Self::Open => {
+                let publisher = linker.builtin_instance(Builtin::Http(Class::StreamPublisher));
+                let get = virtual_call(
+                    linker,
+                    "java/util/function/Supplier",
+                    "get",
+                    "()Ljava/lang/Object;",
+                    true,
+                )?;
+                let input_stream = linker.classes.load_builtin(Builtin::InputStream);
+                code.extend(field(publisher, 0));
+                code.extend([
+                    W::Call(get),
+                    W::LocalTee(1),
+                    W::RefIsNull,
+                    W::If(BlockType::Empty),
+                ]);
+                let message = linker
+                    .string_literal(
+                        &"streamSupplier returned null"
+                            .encode_utf16()
+                            .collect::<Vec<_>>(),
+                    )
+                    .1;
+                code.extend(exceptions::new_throwable(
+                    linker.exception(Builtin::IOException),
+                    W::RefNull(NULL_REF),
+                    W::Call(message),
+                    false,
+                ));
+                code.extend([
+                    W::Throw(TAG),
+                    W::End,
+                    W::LocalGet(1),
+                    W::RefTestNonNull(HeapType::Concrete(input_stream)),
+                    W::I32Eqz,
+                    W::If(BlockType::Empty),
+                ]);
+                code.extend(exceptions::throw_new(
+                    linker.exception(Builtin::ClassCastException),
+                ));
+                code.extend([
+                    W::End,
+                    W::LocalGet(1),
+                    W::I32Const(CAPACITY),
+                    W::ArrayNewDefault(bytes),
+                    W::StructNew(upload),
+                ]);
+                locals.push(PAYLOAD);
+                Some(Value::Ref(upload))
+            }
+            Self::Read => {
+                let read = virtual_call(linker, stream, "read", "([BII)I", false)?;
+                let read_byte = virtual_call(linker, stream, "read", "()I", false)?;
+                code.extend(field(upload, 0));
+                code.extend(field(upload, 1));
+                code.extend([
+                    W::I32Const(0),
+                    W::I32Const(CAPACITY),
+                    W::Call(read),
+                    W::LocalTee(1),
+                    W::I32Eqz,
+                    W::If(BlockType::Empty),
+                ]);
+                // A zero-length read on a nonempty buffer must still let the upload progress.
+                code.extend(field(upload, 0));
+                code.extend([
+                    W::Call(read_byte),
+                    W::LocalTee(1),
+                    W::I32Const(0),
+                    W::I32GeS,
+                    W::If(BlockType::Empty),
+                ]);
+                code.extend(field(upload, 1));
+                code.extend([
+                    W::RefCastNonNull(HeapType::Concrete(bytes)),
+                    W::I32Const(0),
+                    W::LocalGet(1),
+                    W::ArraySet(bytes),
+                    W::I32Const(1),
+                    W::LocalSet(1),
+                    W::End,
+                    W::End,
+                    W::LocalGet(1),
+                ]);
+                locals.push(ValType::I32);
+                Some(Value::Int)
+            }
+            Self::Close => {
+                let close = virtual_call(linker, stream, "close", "()V", false)?;
+                code.extend(field(upload, 0));
+                code.push(W::Call(close));
+                None
+            }
+            Self::Wrap => {
+                let io = linker.exception(Builtin::IOException);
+                let unchecked = linker.exception(Builtin::UncheckedIOException);
+                code.extend([
+                    W::LocalGet(0),
+                    W::RefTestNonNull(HeapType::Concrete(io)),
+                    W::If(BlockType::Result(PAYLOAD)),
+                ]);
+                exceptions::wrap_cause(unchecked, 0, linker, &mut code)?;
+                code.extend([W::Else, W::LocalGet(0), W::End]);
+                Some(Value::Ref(OBJECT))
+            }
+            Self::Kind => {
+                for (class, kind) in [
+                    (Class::BytePublisher, abi::HTTP_UPLOAD_BYTES),
+                    (Class::StreamPublisher, abi::HTTP_UPLOAD_STREAM),
+                ] {
+                    let class = linker.classes.load_builtin(Builtin::Http(class));
+                    code.extend([
+                        W::LocalGet(0),
+                        W::RefTestNonNull(HeapType::Concrete(class)),
+                        W::If(BlockType::Empty),
+                        W::I32Const(kind),
+                        W::Return,
+                        W::End,
+                    ]);
+                }
+                code.push(W::I32Const(abi::HTTP_UPLOAD_FLOW));
+                Some(Value::Int)
+            }
+            Self::Flow(_) | Self::Response(_) | Self::TlsEngine | Self::TlsTask => {
+                unreachable!("Flow has its own guest callback emitters")
+            }
+        };
+        code.push(W::End);
+        Ok((
+            Signature {
+                params: vec![Value::Ref(OBJECT)],
+                result,
+            },
+            Body::new(locals, code),
+        ))
+    }
+}
+
+pub(super) fn virtual_call<R: Read + Seek>(
+    linker: &mut Linker<R>,
+    class: &str,
+    name: &str,
+    descriptor: &str,
+    interface: bool,
+) -> Result<u32> {
+    let method = MethodRef {
+        class: class.into(),
+        name: name.into(),
+        descriptor: descriptor.into(),
+    };
+    Ok(linker.virtual_call(0, &method, interface)?.0)
+}
+
+pub(super) fn sync_failure<R: Read + Seek>(
+    cause: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let message = virtual_call(
+        linker,
+        Builtin::Throwable.name(),
+        "getMessage",
+        "()Ljava/lang/String;",
+        false,
+    )?;
+    code.extend([
+        W::LocalGet(cause),
+        W::RefTestNonNull(HeapType::Concrete(
+            linker.exception(Builtin::IllegalArgumentException),
+        )),
+        W::If(BlockType::Result(PAYLOAD)),
+    ]);
+    for exception in [Builtin::IllegalArgumentException, Builtin::IOException] {
+        let [cause, suppressed, detail, flags, trace, create] = exceptions::new_throwable(
+            linker.exception(exception),
+            W::LocalGet(cause),
+            W::LocalGet(cause),
+            true,
+        );
+        code.extend([
+            cause,
+            suppressed,
+            detail,
+            W::Call(message),
+            flags,
+            trace,
+            create,
+        ]);
+        if exception == Builtin::IllegalArgumentException {
+            code.push(W::Else);
+        }
+    }
+    code.push(W::End);
+    Ok(())
+}

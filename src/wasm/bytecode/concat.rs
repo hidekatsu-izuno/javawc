@@ -1,0 +1,529 @@
+//! Ahead-of-time linkage of JVM StringConcatFactory call sites.
+
+use std::io::{Read, Seek};
+
+use anyhow::{Context, Result, bail, ensure};
+use wasm_encoder::{BlockType, HeapType, Instruction as W, ValType};
+
+use crate::{
+    java::classfile::{ClassFile, DynamicCall, Literal, Number},
+    wasm::archive_runtime::{Import, floating_text_for_release},
+};
+
+use super::{
+    Body, Signature, Value,
+    boxing::Primitive,
+    exceptions::{self, Builtin, PAYLOAD},
+    link::{Linker, narrow},
+    read_value, standard,
+};
+
+const FACTORY: &str = "java/lang/invoke/StringConcatFactory";
+const CONCAT: &str = "(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;)Ljava/lang/invoke/CallSite;";
+const CONCAT_CONSTANTS: &str = "(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;Ljava/lang/String;[Ljava/lang/Object;)Ljava/lang/invoke/CallSite;";
+
+pub(super) fn check_bootstrap(site: &DynamicCall<'_>) -> Result<()> {
+    let bootstrap = &site.bootstrap;
+    ensure!(
+        site.handle_kind == 6
+            && !site.interface
+            && bootstrap.class == FACTORY
+            && matches!(
+                (bootstrap.name.as_str(), bootstrap.descriptor.as_str()),
+                ("makeConcat", CONCAT) | ("makeConcatWithConstants", CONCAT_CONSTANTS)
+            ),
+        "unsupported invokedynamic bootstrap {}.{}{}",
+        bootstrap.class,
+        bootstrap.name,
+        bootstrap.descriptor
+    );
+    Ok(())
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Argument {
+    String,
+    Object,
+    Primitive(Primitive),
+}
+
+enum Part {
+    Argument(u32),
+    Literal { data: u32, length: i32 },
+}
+
+#[derive(Default)]
+pub(super) struct Input {
+    pub first: u32,
+    pub locals: Vec<ValType>,
+    pub code: Vec<W<'static>>,
+}
+
+pub(super) fn compile<R: Read + Seek>(
+    class: &ClassFile,
+    site: &DynamicCall<'_>,
+    linker: &mut Linker<R>,
+) -> Result<(Signature, Body)> {
+    check_bootstrap(site)?;
+    let signature = linker.signature(&site.descriptor)?;
+    let string = linker.runtime_string();
+    ensure!(
+        matches!(signature.result, Some(Value::Ref(result)) if linker.classes.is_assignable(string, result))
+            && signature
+                .params
+                .iter()
+                .map(|value| value.slots())
+                .sum::<usize>()
+                <= 200,
+        "invalid string concatenation method type"
+    );
+
+    let (mut descriptors, _) = site.descriptor[1..].split_once(')').unwrap();
+    let arguments = signature
+        .params
+        .iter()
+        .map(|&kind| {
+            let first = descriptors.as_bytes()[0];
+            read_value(&mut descriptors, &mut |_| Ok(string))?;
+            Ok(match kind {
+                Value::Ref(reference) if reference == string => Argument::String,
+                Value::Ref(_) => Argument::Object,
+                _ => Argument::Primitive(
+                    Primitive::of(first).context("invalid concatenation argument")?,
+                ),
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let (parts, literal_length) = recipe(class, site, arguments.len(), linker)?;
+    let body = emit_parts(
+        arguments,
+        parts,
+        literal_length,
+        string,
+        Input::default(),
+        linker,
+    )?;
+    Ok((signature, body))
+}
+
+pub(super) fn strings<R: Read + Seek>(
+    count: u32,
+    linker: &mut Linker<R>,
+) -> Result<(Signature, Body)> {
+    let string = linker.runtime_string();
+    let signature = Signature {
+        params: vec![Value::Ref(string); count as usize],
+        result: Some(Value::Ref(string)),
+    };
+    let arguments = vec![Argument::String; count as usize];
+    let parts = (0..count).map(Part::Argument).collect();
+    Ok((
+        signature,
+        emit_parts(arguments, parts, 0, string, Input::default(), linker)?,
+    ))
+}
+
+pub(super) fn interpolate<R: Read + Seek>(
+    arguments: Vec<Argument>,
+    literals: Vec<Vec<u16>>,
+    input: Input,
+    linker: &mut Linker<R>,
+) -> Result<Body> {
+    ensure!(
+        literals.len() == arguments.len() + 1,
+        "string interpolation arity"
+    );
+    let mut parts = Vec::new();
+    let mut literal_length = 0;
+    for (index, literal) in literals.into_iter().enumerate() {
+        if !literal.is_empty() {
+            let length = i32::try_from(literal.len()).context("oversized concatenation literal")?;
+            let data =
+                linker.passive_data(literal.into_iter().flat_map(u16::to_le_bytes).collect());
+            parts.push(Part::Literal { data, length });
+            literal_length += i64::from(length);
+        }
+        if index < arguments.len() {
+            parts.push(Part::Argument(index as u32));
+        }
+    }
+    let string = linker.runtime_string();
+    emit_parts(arguments, parts, literal_length, string, input, linker)
+}
+
+fn emit_parts<R: Read + Seek>(
+    arguments: Vec<Argument>,
+    parts: Vec<Part>,
+    literal_length: i64,
+    string: u32,
+    Input {
+        first,
+        mut locals,
+        mut code,
+    }: Input,
+    linker: &mut Linker<R>,
+) -> Result<Body> {
+    let chars = linker.classes.load("[C")?;
+    let heap = HeapType::Concrete(chars);
+    let count = arguments.len() as u32;
+    let rendered = first + count;
+    let length = rendered + count;
+    let (result, offset) = (length + 1, length + 2);
+    code.extend([W::I64Const(literal_length), W::LocalSet(length)]);
+
+    // Convert each argument once, in recipe order, before allocating the result.
+    for (index, argument) in arguments.into_iter().enumerate() {
+        argument_chars(
+            argument,
+            first + index as u32,
+            string,
+            chars,
+            linker,
+            &mut code,
+        )?;
+        code.extend([
+            W::LocalTee(rendered + index as u32),
+            W::RefCastNonNull(heap),
+            W::ArrayLen,
+            W::I64ExtendI32U,
+            W::LocalGet(length),
+            W::I64Add,
+            W::LocalSet(length),
+        ]);
+    }
+    code.extend([
+        W::LocalGet(length),
+        W::I64Const(i64::from(i32::MAX)),
+        W::I64GtU,
+        W::If(BlockType::Empty),
+    ]);
+    code.extend(exceptions::throw_new(
+        linker.exception(Builtin::OutOfMemoryError),
+    ));
+    code.extend([
+        W::End,
+        W::LocalGet(length),
+        W::I32WrapI64,
+        W::ArrayNewDefault(chars),
+        W::LocalSet(result),
+    ]);
+    for part in parts {
+        code.extend([
+            W::LocalGet(result),
+            W::RefCastNonNull(heap),
+            W::LocalGet(offset),
+        ]);
+        let size = match part {
+            Part::Literal { data, length } => {
+                code.extend([
+                    W::I32Const(0),
+                    W::I32Const(length),
+                    W::ArrayInitData {
+                        array_type_index: chars,
+                        array_data_index: data,
+                    },
+                ]);
+                vec![W::I32Const(length)]
+            }
+            Part::Argument(index) => {
+                let local = rendered + index;
+                let size = [W::LocalGet(local), W::RefCastNonNull(heap), W::ArrayLen];
+                code.extend([W::LocalGet(local), W::RefCastNonNull(heap), W::I32Const(0)]);
+                code.extend(size.clone());
+                code.push(W::ArrayCopy {
+                    array_type_index_dst: chars,
+                    array_type_index_src: chars,
+                });
+                Vec::from(size)
+            }
+        };
+        code.extend(size);
+        code.extend([W::LocalGet(offset), W::I32Add, W::LocalSet(offset)]);
+    }
+    code.extend([W::LocalGet(result), W::StructNew(string), W::End]);
+    locals.extend(
+        (0..count)
+            .map(|_| PAYLOAD)
+            .chain([ValType::I64, PAYLOAD, ValType::I32]),
+    );
+    Ok(Body::new(locals, code))
+}
+
+fn recipe<R: Read + Seek>(
+    class: &ClassFile,
+    site: &DynamicCall<'_>,
+    params: usize,
+    linker: &mut Linker<R>,
+) -> Result<(Vec<Part>, i64)> {
+    if site.bootstrap.name == "makeConcat" {
+        ensure!(
+            site.arguments.is_empty(),
+            "makeConcat does not accept static arguments"
+        );
+        return Ok(((0..params as u32).map(Part::Argument).collect(), 0));
+    }
+    let (&pattern, constants) = site
+        .arguments
+        .split_first()
+        .context("missing concatenation recipe")?;
+    let Literal::String(pattern) = class.literal(pattern)? else {
+        bail!("concatenation recipe must be a string");
+    };
+    let mut constants = constants.iter();
+    let mut parts = Vec::new();
+    let mut literal = Vec::new();
+    let mut literal_length = 0;
+    let mut argument = 0;
+    let release = linker.classes.target_release();
+    let mut flush = |literal: &mut Vec<u16>, parts: &mut Vec<Part>| -> Result<()> {
+        if !literal.is_empty() {
+            let length: i32 = literal
+                .len()
+                .try_into()
+                .context("oversized concatenation literal")?;
+            let data = linker.passive_data(literal.drain(..).flat_map(u16::to_le_bytes).collect());
+            parts.push(Part::Literal { data, length });
+            literal_length += i64::from(length);
+        }
+        Ok(())
+    };
+    for unit in pattern {
+        match unit {
+            1 => {
+                flush(&mut literal, &mut parts)?;
+                parts.push(Part::Argument(argument));
+                argument += 1;
+            }
+            2 => {
+                let &constant = constants.next().context("missing concatenation constant")?;
+                insert_constant(class.literal(constant)?, release, &mut literal)?;
+            }
+            unit => literal.push(unit),
+        }
+    }
+    flush(&mut literal, &mut parts)?;
+    ensure!(
+        argument as usize == params && constants.next().is_none(),
+        "concatenation recipe arity mismatch"
+    );
+    Ok((parts, literal_length))
+}
+
+fn insert_constant(constant: Literal, release: u16, literal: &mut Vec<u16>) -> Result<()> {
+    let text = match constant {
+        Literal::String(units) => {
+            literal.extend(units);
+            return Ok(());
+        }
+        Literal::Number(Number::Int(value)) => value.to_string(),
+        Literal::Number(Number::Long(value)) => value.to_string(),
+        Literal::Number(Number::Float(bits)) => {
+            floating_text_for_release(i64::from(bits), false, release)
+        }
+        Literal::Number(Number::Double(bits)) => {
+            floating_text_for_release(bits as i64, true, release)
+        }
+        Literal::Class(_) => {
+            bail!("class constants in concatenation recipes require Class.toString")
+        }
+    };
+    literal.extend(text.encode_utf16());
+    Ok(())
+}
+
+pub(super) fn object_string<R: Read + Seek>(
+    local: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let null = word("null", linker);
+    code.extend([
+        W::LocalGet(local),
+        W::RefIsNull,
+        W::If(BlockType::Result(PAYLOAD)),
+        W::Call(null),
+        W::Else,
+        W::LocalGet(local),
+        W::Call(linker.object_to_string()?),
+        W::End,
+    ]);
+    Ok(())
+}
+
+pub(super) fn word<R: Read + Seek>(text: &str, linker: &mut Linker<R>) -> u32 {
+    linker
+        .string_literal(&text.encode_utf16().collect::<Vec<_>>())
+        .1
+}
+
+pub(super) fn boolean_string<R: Read + Seek>(
+    local: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) {
+    code.extend([
+        W::LocalGet(local),
+        W::If(BlockType::Result(PAYLOAD)),
+        W::Call(word("true", linker)),
+        W::Else,
+        W::Call(word("false", linker)),
+        W::End,
+    ]);
+}
+
+pub(super) fn argument_chars<R: Read + Seek>(
+    argument: Argument,
+    local: u32,
+    string: u32,
+    chars: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let heap = HeapType::Concrete(chars);
+    match argument {
+        Argument::String | Argument::Object => {
+            if matches!(argument, Argument::Object) {
+                object_string(local, linker, code)?;
+            } else {
+                code.push(W::LocalGet(local));
+            }
+            let null = word("null", linker);
+            code.extend([
+                W::LocalTee(local),
+                W::RefIsNull,
+                W::If(BlockType::Result(PAYLOAD)),
+                W::Call(null),
+                W::Else,
+                W::LocalGet(local),
+                W::End,
+            ]);
+            code.extend(standard::backing(string, chars));
+        }
+        Argument::Primitive(Primitive::Boolean) => {
+            boolean_string(local, linker, code);
+            code.extend(standard::backing(string, chars));
+        }
+        Argument::Primitive(Primitive::Char) => {
+            code.extend([
+                W::LocalGet(local),
+                W::ArrayNewFixed {
+                    array_type_index: chars,
+                    array_size: 1,
+                },
+            ]);
+        }
+        Argument::Primitive(primitive @ (Primitive::Float | Primitive::Double)) => {
+            let empty = linker.string_literal(&[]).1;
+            code.push(W::Call(empty));
+            code.extend(standard::backing(string, chars));
+            code.push(W::LocalGet(local));
+            if primitive == Primitive::Float {
+                code.extend([W::I32ReinterpretF32, W::I64ExtendI32U]);
+            } else {
+                code.push(W::I64ReinterpretF64);
+            }
+            code.extend([
+                W::I32Const(i32::from(primitive == Primitive::Double)),
+                W::Call(linker.import(if linker.classes.target_release() <= 17 {
+                    Import::FormatLegacyFloating
+                } else {
+                    Import::FormatFloating
+                })),
+            ]);
+        }
+        Argument::Primitive(primitive) => {
+            code.push(W::LocalGet(local));
+            if primitive != Primitive::Long {
+                code.extend(narrow(primitive.descriptor()));
+                code.push(W::I64ExtendI32S);
+            }
+            code.extend([W::Call(linker.integral_chars()), W::RefCastNonNull(heap)]);
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn integral_chars(chars: u32) -> Body {
+    const INPUT: u32 = 0;
+    const DIGITS: u32 = 1;
+    const MAGNITUDE: u32 = 2;
+    const COUNTING: u32 = 3;
+    const INDEX: u32 = 4;
+    const ARRAY: u32 = 5;
+    let heap = HeapType::Concrete(chars);
+    Body::new(
+        [
+            ValType::I32,
+            ValType::I64,
+            ValType::I64,
+            ValType::I32,
+            PAYLOAD,
+        ],
+        vec![
+            W::LocalGet(INPUT),
+            W::I64Const(0),
+            W::I64LtS,
+            W::LocalTee(DIGITS),
+            W::If(BlockType::Result(ValType::I64)),
+            W::I64Const(0),
+            W::LocalGet(INPUT),
+            W::I64Sub,
+            W::Else,
+            W::LocalGet(INPUT),
+            W::End,
+            W::LocalTee(MAGNITUDE),
+            W::LocalSet(COUNTING),
+            W::Loop(BlockType::Empty),
+            W::LocalGet(DIGITS),
+            W::I32Const(1),
+            W::I32Add,
+            W::LocalSet(DIGITS),
+            W::LocalGet(COUNTING),
+            W::I64Const(10),
+            W::I64DivU,
+            W::LocalTee(COUNTING),
+            W::I64Eqz,
+            W::I32Eqz,
+            W::BrIf(0),
+            W::End,
+            W::LocalGet(DIGITS),
+            W::LocalTee(INDEX),
+            W::ArrayNewDefault(chars),
+            W::LocalSet(ARRAY),
+            W::LocalGet(INPUT),
+            W::I64Const(0),
+            W::I64LtS,
+            W::If(BlockType::Empty),
+            W::LocalGet(ARRAY),
+            W::RefCastNonNull(heap),
+            W::I32Const(0),
+            W::I32Const(45),
+            W::ArraySet(chars),
+            W::End,
+            W::Loop(BlockType::Empty),
+            W::LocalGet(ARRAY),
+            W::RefCastNonNull(heap),
+            W::LocalGet(INDEX),
+            W::I32Const(1),
+            W::I32Sub,
+            W::LocalTee(INDEX),
+            W::LocalGet(MAGNITUDE),
+            W::I64Const(10),
+            W::I64RemU,
+            W::I32WrapI64,
+            W::I32Const(48),
+            W::I32Add,
+            W::ArraySet(chars),
+            W::LocalGet(MAGNITUDE),
+            W::I64Const(10),
+            W::I64DivU,
+            W::LocalTee(MAGNITUDE),
+            W::I64Eqz,
+            W::I32Eqz,
+            W::BrIf(0),
+            W::End,
+            W::LocalGet(ARRAY),
+            W::End,
+        ],
+    )
+}

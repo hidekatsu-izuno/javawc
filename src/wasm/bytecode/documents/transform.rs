@@ -1,0 +1,803 @@
+//! JAXP sources, results, and identity transformations.
+
+use std::io::{Read, Seek};
+
+use anyhow::Result;
+use wasm_encoder::{AbstractHeapType, BlockType, HeapType, Instruction as W, RefType, ValType};
+
+use crate::{
+    java::classfile::{ABSTRACT, INTERFACE, PUBLIC, STATIC},
+    wasm::archive_runtime::{Import, document as doc, transform as tr},
+};
+
+use super::{
+    Builtin, Class,
+    Class::*,
+    EXTERN, Linker, PAYLOAD, cast, dom, exceptions, field, instance, nonnull, read_stream,
+    standard,
+    streams::{handle, reject, store, template},
+    throw, virtual_call,
+};
+
+const NONE: W<'static> = W::RefNull(HeapType::Abstract {
+    shared: false,
+    ty: AbstractHeapType::None,
+});
+const NO_HANDLE: W<'static> = W::RefNull(RefType::EXTERNREF.heap_type);
+const ARGUMENT: Builtin = Builtin::IllegalArgumentException;
+const TRANSFORM: Builtin = Builtin::Document(TransformError);
+const CONFIGURATION: Builtin = Builtin::Document(TransformConfigurationError);
+const FACTORY_ERROR: Builtin = Builtin::Document(TransformFactoryError);
+const SAX: Builtin = Builtin::Document(SaxParsingError);
+const GET_NODE: &str = "()Lorg/w3c/dom/Node;";
+const SET_NODE: &str = "(Lorg/w3c/dom/Node;)V";
+const GET_STRING: &str = "()Ljava/lang/String;";
+const SET_STRING: &str = "(Ljava/lang/String;)V";
+const SECURE_PROCESSING: &str = "http://javax.xml.XMLConstants/feature/secure-processing";
+
+const BYTE_STREAM: u32 = 0;
+const CHAR_STREAM: u32 = 1;
+const SYSTEM_ID: u32 = 2;
+const PUBLIC_ID: u32 = 3;
+const ENCODING: u32 = 4;
+
+const OPTIONS: u32 = 0;
+const RESOLVER: u32 = 1;
+const LISTENER: u32 = 2;
+
+#[derive(Clone, Copy)]
+pub(super) enum Op {
+    Factory(u8),
+    NewTransformer,
+    Stylesheet,
+    Get(u32),
+    Set(u32, bool),
+    SystemId(bool),
+    SimpleInit(u32, bool),
+    DomResultInit(u8, bool),
+    DomResultSet(bool),
+    SourceInit(u32, bool),
+    GetProperty,
+    SetProperty,
+    Reset,
+    Feature(bool),
+    Run,
+    ParseInput(bool),
+    Metadata(i32, bool),
+    Standalone(bool),
+    Listener(bool),
+    Resolver(bool),
+}
+
+impl Op {
+    runtime_methods! {
+        class, name, descriptor => Self;
+        (TransformFactory, "newInstance", "()Ljavax/xml/transform/TransformerFactory;") => Self::Factory(0),
+        (TransformFactory, "newDefaultInstance", "()Ljavax/xml/transform/TransformerFactory;") => Self::Factory(1),
+        (TransformFactory, "newInstance", "(Ljava/lang/String;Ljava/lang/ClassLoader;)Ljavax/xml/transform/TransformerFactory;") => Self::Factory(2),
+        (TransformFactory, "newTransformer", "()Ljavax/xml/transform/Transformer;") => Self::NewTransformer,
+        (TransformFactory, "newTransformer", "(Ljavax/xml/transform/Source;)Ljavax/xml/transform/Transformer;") => Self::Stylesheet,
+        (TransformFactory, "newTemplates", "(Ljavax/xml/transform/Source;)Ljavax/xml/transform/Templates;") => Self::Stylesheet,
+        (TransformFactory, "getFeature", "(Ljava/lang/String;)Z") => Self::Feature(false),
+        (TransformFactory, "setFeature", "(Ljava/lang/String;Z)V") => Self::Feature(true),
+        (Transformer, "transform", "(Ljavax/xml/transform/Source;Ljavax/xml/transform/Result;)V") => Self::Run,
+        (Transformer, "setOutputProperty", "(Ljava/lang/String;Ljava/lang/String;)V") => Self::SetProperty,
+        (Transformer, "getOutputProperty", "(Ljava/lang/String;)Ljava/lang/String;") => Self::GetProperty,
+        (Transformer, "reset", "()V") => Self::Reset,
+        (Transformer | TransformFactory, "setURIResolver", "(Ljavax/xml/transform/URIResolver;)V") => Self::Resolver(true),
+        (Transformer | TransformFactory, "getURIResolver", "()Ljavax/xml/transform/URIResolver;") => Self::Resolver(false),
+        (Transformer | TransformFactory, "setErrorListener", "(Ljavax/xml/transform/ErrorListener;)V") => Self::Listener(true),
+        (Transformer | TransformFactory, "getErrorListener", "()Ljavax/xml/transform/ErrorListener;") => Self::Listener(false),
+        (UriResolver, "resolve", "(Ljava/lang/String;Ljava/lang/String;)Ljavax/xml/transform/Source;") => Self::Stylesheet,
+        (TransformErrorListener, "warning" | "error" | "fatalError", "(Ljavax/xml/transform/TransformerException;)V") => Self::Stylesheet,
+        (TransformSource | TransformResult | DomSource | StreamSource | DomResult | StreamResult | InputSource, "getSystemId", GET_STRING) => Self::SystemId(false),
+        (TransformSource | TransformResult | DomSource | StreamSource | DomResult | StreamResult | InputSource, "setSystemId", SET_STRING) => Self::SystemId(true),
+        (DomSource, "<init>", "()V") => Self::SimpleInit(0, false),
+        (DomSource, "<init>", SET_NODE) => Self::SimpleInit(0, true),
+        (DomSource, "<init>", "(Lorg/w3c/dom/Node;Ljava/lang/String;)V") => Self::SourceInit(0, true),
+        (DomSource, "setNode", SET_NODE) => Self::Set(0, false),
+        (DomSource, "getNode", GET_NODE) => Self::Get(0),
+        (DomResult, "<init>", "()V") => Self::DomResultInit(0, false),
+        (DomResult, "<init>", SET_NODE) => Self::DomResultInit(1, false),
+        (DomResult, "<init>", "(Lorg/w3c/dom/Node;Ljava/lang/String;)V") => Self::DomResultInit(1, true),
+        (DomResult, "<init>", "(Lorg/w3c/dom/Node;Lorg/w3c/dom/Node;)V") => Self::DomResultInit(2, false),
+        (DomResult, "<init>", "(Lorg/w3c/dom/Node;Lorg/w3c/dom/Node;Ljava/lang/String;)V") => Self::DomResultInit(2, true),
+        (DomResult, "setNode", SET_NODE) => Self::DomResultSet(false),
+        (DomResult, "getNode", GET_NODE) => Self::Get(0),
+        (DomResult, "setNextSibling", SET_NODE) => Self::DomResultSet(true),
+        (DomResult, "getNextSibling", GET_NODE) => Self::Get(1),
+        (StreamSource | StreamResult | InputSource, "<init>", "()V") => Self::SimpleInit(0, false),
+        (StreamSource | StreamResult | InputSource, "<init>", SET_STRING) => Self::SimpleInit(SYSTEM_ID, true),
+        (StreamSource | InputSource, "<init>", "(Ljava/io/InputStream;)V") => Self::SimpleInit(BYTE_STREAM, true),
+        (StreamSource | InputSource, "<init>", "(Ljava/io/Reader;)V") => Self::SimpleInit(CHAR_STREAM, true),
+        (StreamSource, "<init>", "(Ljava/io/InputStream;Ljava/lang/String;)V") => Self::SourceInit(BYTE_STREAM, true),
+        (StreamSource, "<init>", "(Ljava/io/Reader;Ljava/lang/String;)V") => Self::SourceInit(CHAR_STREAM, true),
+        (StreamSource | InputSource, "getInputStream" | "getByteStream", "()Ljava/io/InputStream;") => Self::Get(BYTE_STREAM),
+        (StreamSource | InputSource, "setInputStream" | "setByteStream", "(Ljava/io/InputStream;)V") => Self::Set(BYTE_STREAM, false),
+        (StreamSource | InputSource, "getReader" | "getCharacterStream", "()Ljava/io/Reader;") => Self::Get(CHAR_STREAM),
+        (StreamSource | InputSource, "setReader" | "setCharacterStream", "(Ljava/io/Reader;)V") => Self::Set(CHAR_STREAM, false),
+        (StreamSource | InputSource, "getPublicId", GET_STRING) => Self::Get(PUBLIC_ID),
+        (StreamSource | InputSource, "setPublicId", SET_STRING) => Self::Set(PUBLIC_ID, false),
+        (InputSource, "getEncoding", GET_STRING) => Self::Get(ENCODING),
+        (InputSource, "setEncoding", SET_STRING) => Self::Set(ENCODING, false),
+        (StreamResult, "<init>", "(Ljava/io/OutputStream;)V") => Self::SimpleInit(BYTE_STREAM, true),
+        (StreamResult, "<init>", "(Ljava/io/Writer;)V") => Self::SimpleInit(CHAR_STREAM, true),
+        (StreamResult, "getOutputStream", "()Ljava/io/OutputStream;") => Self::Get(BYTE_STREAM),
+        (StreamResult, "setOutputStream", "(Ljava/io/OutputStream;)V") => Self::Set(BYTE_STREAM, false),
+        (StreamResult, "getWriter", "()Ljava/io/Writer;") => Self::Get(CHAR_STREAM),
+        (StreamResult, "setWriter", "(Ljava/io/Writer;)V") => Self::Set(CHAR_STREAM, false),
+        (Builder, "parse", "(Lorg/xml/sax/InputSource;)Lorg/w3c/dom/Document;") => Self::ParseInput(true),
+        (Builder, "parse", "(Ljava/io/InputStream;Ljava/lang/String;)Lorg/w3c/dom/Document;") => Self::ParseInput(false),
+        (Document | DocumentImpl, "getXmlVersion", GET_STRING) => Self::Metadata(tr::VERSION, false),
+        (Document | DocumentImpl, "setXmlVersion", SET_STRING) => Self::Metadata(tr::VERSION, true),
+        (Document | DocumentImpl, "getXmlEncoding", GET_STRING) => Self::Metadata(tr::ENCODING, false),
+        (Document | DocumentImpl, "getInputEncoding", GET_STRING) => Self::Metadata(tr::INPUT_ENCODING, false),
+        (Document | DocumentImpl, "getDocumentURI", GET_STRING) => Self::Metadata(tr::URI, false),
+        (Document | DocumentImpl, "setDocumentURI", SET_STRING) => Self::Metadata(tr::URI, true),
+        (Document | DocumentImpl, "getXmlStandalone", "()Z") => Self::Standalone(false),
+        (Document | DocumentImpl, "setXmlStandalone", "(Z)V") => Self::Standalone(true),
+    }
+
+    pub(super) fn find(class: Class, name: &str, descriptor: &str) -> Option<Self> {
+        Self::operation(class, name, descriptor)
+    }
+
+    pub(super) fn flags(self, owner: Class) -> u16 {
+        PUBLIC
+            | if matches!(self, Self::Factory(_)) {
+                STATIC
+            } else if owner.access() & INTERFACE != 0 {
+                ABSTRACT
+            } else {
+                0
+            }
+    }
+
+    pub(super) fn since(self) -> u16 {
+        if matches!(self, Self::Factory(1)) {
+            11
+        } else {
+            8
+        }
+    }
+
+    pub(super) fn emit<R: Read + Seek>(
+        self,
+        class: u32,
+        owner: Class,
+        linker: &mut Linker<R>,
+        code: &mut Vec<W<'static>>,
+    ) -> Result<Vec<ValType>> {
+        if owner.access() & INTERFACE != 0 {
+            code.push(W::Unreachable);
+            return Ok(Vec::new());
+        }
+        match self {
+            Self::Factory(named) => {
+                if named == 2 {
+                    super::nonnull_with(0, FACTORY_ERROR, linker, code);
+                    code.extend([
+                        W::LocalGet(0),
+                        literal(
+                            "com.sun.org.apache.xalan.internal.xsltc.trax.TransformerFactoryImpl",
+                            linker,
+                        ),
+                        W::Call(linker.string_equals()),
+                        W::I32Eqz,
+                    ]);
+                    reject(FACTORY_ERROR, linker, code);
+                }
+                code.push(W::StructNewDefault(instance(TransformFactoryImpl, linker)));
+            }
+            Self::NewTransformer => {
+                code.push(W::Call(linker.import(Import::XmlOptionsNew)));
+                field(class, 0, 0, code);
+                field(class, 1, 0, code);
+                code.push(W::StructNew(instance(TransformerImpl, linker)));
+            }
+            Self::Stylesheet => throw(CONFIGURATION, linker, code),
+            Self::Get(index) => field(class, index, 0, code),
+            Self::Set(index, non_null) => {
+                if non_null {
+                    nonnull(1, linker, code);
+                }
+                set(class, index, 0, 1, code);
+            }
+            Self::SystemId(set_id) => {
+                let index = system_id(owner);
+                if set_id {
+                    set(class, index, 0, 1, code);
+                } else {
+                    field(class, index, 0, code);
+                }
+            }
+            Self::SimpleInit(index, assign) => {
+                if assign {
+                    set(class, index, 0, 1, code);
+                }
+            }
+            Self::SourceInit(index, system) => {
+                set(class, index, 0, 1, code);
+                if system {
+                    set(class, system_id(owner), 0, 2, code);
+                }
+            }
+            Self::DomResultInit(arguments, system) => {
+                if arguments == 0 {
+                    return Ok(vec![]);
+                }
+                if arguments == 2 {
+                    check_sibling(1, 2, 4 + u32::from(system) - 1, linker, code)?;
+                    set(class, 1, 0, 2, code);
+                }
+                set(class, 0, 0, 1, code);
+                if system {
+                    set(class, SYSTEM_ID, 0, u32::from(arguments) + 1, code);
+                }
+                if arguments == 2 {
+                    return Ok(vec![PAYLOAD]);
+                }
+            }
+            Self::DomResultSet(sibling) => {
+                let index = if sibling { 1 } else { 0 };
+                field(class, 1 - index, 0, code);
+                code.push(W::LocalSet(2));
+                check_sibling(
+                    if sibling { 2 } else { 1 },
+                    if sibling { 1 } else { 2 },
+                    3,
+                    linker,
+                    code,
+                )?;
+                set(class, index, 0, 1, code);
+                return Ok(vec![PAYLOAD, PAYLOAD]);
+            }
+            Self::GetProperty => {
+                nonnull(1, linker, code);
+                handle(class, 0, code);
+                chars(1, false, linker, code)?;
+                template("[C", linker, code)?;
+                code.extend([
+                    W::Call(linker.import(Import::XmlOptionsGet)),
+                    W::LocalSet(2),
+                ]);
+                reject(ARGUMENT, linker, code);
+                wrap_string(2, linker, code);
+                return Ok(vec![PAYLOAD]);
+            }
+            Self::SetProperty => {
+                nonnull(1, linker, code);
+                nonnull(2, linker, code);
+                handle(class, 0, code);
+                chars(1, false, linker, code)?;
+                chars(2, false, linker, code)?;
+                code.push(W::Call(linker.import(Import::XmlOptionsSet)));
+                reject(ARGUMENT, linker, code);
+            }
+            Self::Reset => {
+                code.extend([
+                    W::LocalGet(0),
+                    cast(class),
+                    W::Call(linker.import(Import::XmlOptionsNew)),
+                    store(class, OPTIONS),
+                ]);
+                for index in [RESOLVER, LISTENER] {
+                    code.extend([W::LocalGet(0), cast(class), NONE, store(class, index)]);
+                }
+            }
+            Self::Feature(set_feature) => feature(class, set_feature, linker, code),
+            Self::Run => return transform(class, linker, code),
+            Self::ParseInput(source) => return parse_input(class, source, linker, code),
+            Self::Metadata(key, change) => return metadata(key, change, linker, code),
+            Self::Standalone(change) => {
+                dom_handle(0, linker, code);
+                code.extend([
+                    if change {
+                        W::LocalGet(1)
+                    } else {
+                        W::I32Const(-1)
+                    },
+                    W::Call(linker.import(Import::XmlStandalone)),
+                ]);
+                if change {
+                    code.push(W::Drop);
+                }
+            }
+            Self::Listener(change) | Self::Resolver(change) => {
+                let base = if owner == TransformFactory {
+                    0
+                } else {
+                    RESOLVER
+                };
+                let listener = matches!(self, Self::Listener(_));
+                let index = base + u32::from(listener);
+                if change {
+                    if listener {
+                        super::nonnull_with(1, ARGUMENT, linker, code);
+                    }
+                    set(class, index, 0, 1, code);
+                } else {
+                    field(class, index, 0, code);
+                }
+            }
+        }
+        Ok(vec![])
+    }
+}
+
+fn literal<R: Read + Seek>(value: &str, linker: &mut Linker<R>) -> W<'static> {
+    W::Call(
+        linker
+            .string_literal(&value.encode_utf16().collect::<Vec<_>>())
+            .1,
+    )
+}
+
+fn system_id(owner: Class) -> u32 {
+    if owner == DomSource { 1 } else { SYSTEM_ID }
+}
+
+fn set(class: u32, index: u32, receiver: u32, parameter: u32, code: &mut Vec<W<'static>>) {
+    code.extend([
+        W::LocalGet(receiver),
+        cast(class),
+        W::LocalGet(parameter),
+        store(class, index),
+    ]);
+}
+
+fn check_sibling<R: Read + Seek>(
+    node: u32,
+    sibling: u32,
+    cursor: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    code.extend([
+        W::LocalGet(sibling),
+        W::RefIsNull,
+        W::If(BlockType::Empty),
+        W::Else,
+        W::LocalGet(node),
+        W::RefIsNull,
+    ]);
+    reject(ARGUMENT, linker, code);
+    let parent = virtual_call(Builtin::Document(Node), "getParentNode", GET_NODE, linker)?;
+    code.extend([
+        W::LocalGet(sibling),
+        W::LocalSet(cursor),
+        W::Block(BlockType::Empty),
+        W::Loop(BlockType::Empty),
+        W::LocalGet(cursor),
+        W::Call(parent),
+        W::LocalTee(cursor),
+        W::RefIsNull,
+    ]);
+    reject(ARGUMENT, linker, code);
+    code.extend([
+        W::LocalGet(cursor),
+        W::LocalGet(node),
+        W::RefEq,
+        W::BrIf(1),
+        W::Br(0),
+        W::End,
+        W::End,
+        W::End,
+    ]);
+    Ok(())
+}
+
+fn chars<R: Read + Seek>(
+    local: u32,
+    nullable: bool,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let chars = linker.classes.load("[C")?;
+    if nullable {
+        code.extend([
+            W::LocalGet(local),
+            W::RefIsNull,
+            W::If(BlockType::Result(ValType::Ref(RefType {
+                nullable: true,
+                heap_type: HeapType::Concrete(chars),
+            }))),
+            NONE,
+            W::Else,
+        ]);
+    }
+    code.extend(standard::text(local, linker.runtime_string(), chars));
+    if nullable {
+        code.push(W::End);
+    }
+    Ok(())
+}
+
+fn wrap_string<R: Read + Seek>(local: u32, linker: &mut Linker<R>, code: &mut Vec<W<'static>>) {
+    code.extend([
+        W::LocalGet(local),
+        W::RefIsNull,
+        W::If(BlockType::Result(PAYLOAD)),
+        NONE,
+        W::Else,
+        W::LocalGet(local),
+        W::StructNew(linker.runtime_string()),
+        W::End,
+    ]);
+}
+
+fn dom_handle<R: Read + Seek>(node: u32, linker: &mut Linker<R>, code: &mut Vec<W<'static>>) {
+    let implementation = linker.classes.load_builtin(Builtin::Document(NodeImpl));
+    code.extend([
+        W::LocalGet(node),
+        W::RefTestNonNull(HeapType::Concrete(implementation)),
+        W::I32Eqz,
+    ]);
+    reject(TRANSFORM, linker, code);
+    handle(implementation, node, code);
+}
+
+fn optional_node<R: Read + Seek>(node: u32, linker: &mut Linker<R>, code: &mut Vec<W<'static>>) {
+    code.extend([
+        W::LocalGet(node),
+        W::RefIsNull,
+        W::If(BlockType::Result(EXTERN)),
+        NO_HANDLE,
+        W::Else,
+    ]);
+    dom_handle(node, linker, code);
+    code.push(W::End);
+}
+
+fn metadata<R: Read + Seek>(
+    key: i32,
+    change: bool,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    dom_handle(0, linker, code);
+    code.push(W::I32Const(key));
+    if change {
+        chars(1, true, linker, code)?;
+        code.extend([
+            W::Call(linker.import(Import::XmlMetadataSet)),
+            W::If(BlockType::Empty),
+        ]);
+        dom::throw_dom([W::I32Const(doc::DOM_NOT_SUPPORTED_ERR)], linker, code);
+        code.push(W::End);
+        Ok(vec![])
+    } else {
+        template("[C", linker, code)?;
+        code.extend([
+            W::Call(linker.import(Import::XmlMetadataGet)),
+            W::LocalSet(1),
+        ]);
+        wrap_string(1, linker, code);
+        Ok(vec![PAYLOAD])
+    }
+}
+
+fn feature<R: Read + Seek>(
+    class: u32,
+    set_feature: bool,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) {
+    nonnull(1, linker, code);
+    let equals = linker.string_equals();
+    code.extend([
+        W::LocalGet(1),
+        literal(SECURE_PROCESSING, linker),
+        W::Call(equals),
+    ]);
+    if set_feature {
+        code.push(W::I32Eqz);
+        reject(CONFIGURATION, linker, code);
+        set(class, 2, 0, 2, code);
+    } else {
+        code.push(W::If(BlockType::Result(ValType::I32)));
+        field(class, 2, 0, code);
+        code.push(W::Else);
+        for (index, name) in [
+            "http://javax.xml.transform.dom.DOMSource/feature",
+            "http://javax.xml.transform.dom.DOMResult/feature",
+            "http://javax.xml.transform.stream.StreamSource/feature",
+            "http://javax.xml.transform.stream.StreamResult/feature",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            code.extend([W::LocalGet(1), literal(name, linker), W::Call(equals)]);
+            if index != 0 {
+                code.push(W::I32Or);
+            }
+        }
+        code.push(W::End);
+    }
+}
+
+fn read_source<R: Read + Seek>(
+    source: u32,
+    class: u32,
+    input: u32,
+    scratch: u32,
+    required: bool,
+    error: Builtin,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    field(class, CHAR_STREAM, source, code);
+    code.extend([
+        W::LocalTee(input),
+        W::RefIsNull,
+        W::If(BlockType::Result(EXTERN)),
+    ]);
+    field(class, BYTE_STREAM, source, code);
+    code.extend([
+        W::LocalTee(input),
+        W::RefIsNull,
+        W::If(BlockType::Result(EXTERN)),
+    ]);
+    if required {
+        throw(error, linker, code);
+    } else {
+        field(class, SYSTEM_ID, source, code);
+        code.extend([W::RefIsNull, W::I32Eqz]);
+        reject(error, linker, code);
+        code.push(NO_HANDLE);
+    }
+    code.push(W::Else);
+    read_stream(input, scratch, false, linker, code)?;
+    code.extend([W::End, W::Else]);
+    read_stream(input, scratch, true, linker, code)?;
+    code.push(W::End);
+    Ok(())
+}
+
+fn parse_input<R: Read + Seek>(
+    class: u32,
+    input_source: bool,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    nonnull(1, linker, code);
+    let start = if input_source { 2 } else { 3 };
+    let handle = start + 4;
+    let text = handle + 1;
+    let source = instance(InputSource, linker);
+    if input_source {
+        read_source(1, source, start, start + 1, true, SAX, linker, code)?;
+    } else {
+        read_stream(1, start + 1, false, linker, code)?;
+    }
+    code.push(W::RefAsNonNull);
+    field(class, 0, 0, code);
+    if input_source {
+        field(source, ENCODING, 1, code);
+        code.push(W::LocalSet(text));
+        chars(text, true, linker, code)?;
+        field(source, SYSTEM_ID, 1, code);
+        code.push(W::LocalSet(text));
+        chars(text, true, linker, code)?;
+    } else {
+        code.push(NONE);
+        chars(2, true, linker, code)?;
+    }
+    code.extend([
+        W::Call(linker.import(Import::XmlParseInput)),
+        W::LocalSet(handle),
+        W::I32Eqz,
+    ]);
+    reject(SAX, linker, code);
+    code.push(W::LocalGet(handle));
+    dom::new_document(linker, code)?;
+    Ok(vec![
+        PAYLOAD,
+        PAYLOAD,
+        EXTERN,
+        ValType::I32,
+        EXTERN,
+        PAYLOAD,
+    ])
+}
+
+fn transform<R: Read + Seek>(
+    class: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    const SOURCE: u32 = 3;
+    const MODE: u32 = 4;
+    const OBJECT: u32 = 5;
+    const INPUT: u32 = 6;
+    const SCRATCH: u32 = 7;
+    const TARGET: u32 = 10;
+    const OUTPUT: u32 = 11;
+    const FAILURE: u32 = 12;
+    const CREATED: u32 = 13;
+
+    exceptions::open_catch(code);
+    let dom_source = instance(DomSource, linker);
+    let stream_source = instance(StreamSource, linker);
+    nonnull(1, linker, code);
+    nonnull(2, linker, code);
+    code.extend([
+        W::LocalGet(1),
+        W::RefTestNonNull(HeapType::Concrete(dom_source)),
+        W::If(BlockType::Result(EXTERN)),
+    ]);
+    code.extend([W::I32Const(2), W::LocalSet(MODE)]);
+    field(dom_source, 0, 1, code);
+    code.push(W::LocalSet(OBJECT));
+    optional_node(OBJECT, linker, code);
+    code.push(W::Else);
+    code.extend([
+        W::LocalGet(1),
+        W::RefTestNonNull(HeapType::Concrete(stream_source)),
+        W::I32Eqz,
+    ]);
+    reject(TRANSFORM, linker, code);
+    read_source(
+        1,
+        stream_source,
+        INPUT,
+        SCRATCH,
+        false,
+        TRANSFORM,
+        linker,
+        code,
+    )?;
+    code.extend([
+        W::LocalTee(SOURCE),
+        W::RefIsNull,
+        W::If(BlockType::Result(EXTERN)),
+        NO_HANDLE,
+        W::Else,
+        W::LocalGet(SOURCE),
+        W::RefAsNonNull,
+        W::I32Const(1),
+        NONE,
+    ]);
+    field(stream_source, SYSTEM_ID, 1, code);
+    code.push(W::LocalSet(OBJECT));
+    chars(OBJECT, true, linker, code)?;
+    code.extend([
+        W::Call(linker.import(Import::XmlParseInput)),
+        W::LocalSet(SOURCE),
+        W::I32Eqz,
+    ]);
+    reject(TRANSFORM, linker, code);
+    code.extend([W::LocalGet(SOURCE), W::End, W::End, W::LocalSet(SOURCE)]);
+    let dom_result = instance(DomResult, linker);
+    let stream_result = instance(StreamResult, linker);
+    code.extend([
+        W::LocalGet(2),
+        W::RefTestNonNull(HeapType::Concrete(dom_result)),
+        W::If(BlockType::Empty),
+    ]);
+    field(dom_result, 0, 2, code);
+    code.push(W::LocalSet(TARGET));
+    field(dom_result, 1, 2, code);
+    code.push(W::LocalSet(OBJECT));
+    code.push(W::LocalGet(SOURCE));
+    optional_node(TARGET, linker, code);
+    optional_node(OBJECT, linker, code);
+    code.extend([
+        W::Call(linker.import(Import::XmlCopy)),
+        W::LocalSet(CREATED),
+    ]);
+    reject(TRANSFORM, linker, code);
+    code.extend([
+        W::LocalGet(CREATED),
+        W::RefIsNull,
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+        W::LocalGet(2),
+        cast(dom_result),
+        W::LocalGet(CREATED),
+    ]);
+    dom::new_document(linker, code)?;
+    code.extend([store(dom_result, 0), W::End, W::Else]);
+    code.extend([
+        W::LocalGet(2),
+        W::RefTestNonNull(HeapType::Concrete(stream_result)),
+        W::I32Eqz,
+    ]);
+    reject(TRANSFORM, linker, code);
+    field(stream_result, CHAR_STREAM, 2, code);
+    code.extend([W::LocalTee(TARGET), W::RefIsNull, W::If(BlockType::Empty)]);
+    field(stream_result, BYTE_STREAM, 2, code);
+    code.extend([W::LocalTee(TARGET), W::RefIsNull]);
+    reject(TRANSFORM, linker, code);
+    emit_output(class, SOURCE, TARGET, MODE, OUTPUT, false, linker, code)?;
+    code.push(W::Else);
+    emit_output(class, SOURCE, TARGET, MODE, OUTPUT, true, linker, code)?;
+    code.extend([W::End, W::End, W::Return]);
+    exceptions::close_catch(code);
+    code.push(W::LocalTee(FAILURE));
+    let io = linker.classes.load_builtin(Builtin::IOException);
+    linker.type_test(io, code);
+    code.push(W::If(BlockType::Empty));
+    let class_error = linker.exception(TRANSFORM);
+    exceptions::wrap_cause(class_error, FAILURE, linker, code)?;
+    code.extend([W::LocalSet(FAILURE), W::End]);
+    code.push(W::LocalGet(FAILURE));
+    let transformer_error = linker.classes.load_builtin(TRANSFORM);
+    linker.type_test(transformer_error, code);
+    code.push(W::If(BlockType::Empty));
+    field(class, LISTENER, 0, code);
+    code.extend([
+        W::LocalTee(OBJECT),
+        W::RefIsNull,
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+        W::LocalGet(OBJECT),
+        W::LocalGet(FAILURE),
+    ]);
+    code.push(W::Call(virtual_call(
+        Builtin::Document(TransformErrorListener),
+        "fatalError",
+        "(Ljavax/xml/transform/TransformerException;)V",
+        linker,
+    )?));
+    code.extend([
+        W::End,
+        W::End,
+        W::LocalGet(FAILURE),
+        W::Throw(exceptions::TAG),
+    ]);
+    Ok(vec![
+        EXTERN,
+        ValType::I32,
+        PAYLOAD,
+        PAYLOAD,
+        PAYLOAD,
+        EXTERN,
+        ValType::I32,
+        PAYLOAD,
+        PAYLOAD,
+        PAYLOAD,
+        EXTERN,
+    ])
+}
+
+fn emit_output<R: Read + Seek>(
+    class: u32,
+    source: u32,
+    target: u32,
+    mode: u32,
+    output: u32,
+    characters: bool,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    code.push(W::LocalGet(source));
+    handle(class, 0, code);
+    code.push(W::LocalGet(mode));
+    if characters {
+        code.extend([W::I32Const(1), W::I32Or]);
+    }
+    template(if characters { "[C" } else { "[B" }, linker, code)?;
+    code.extend([
+        W::Call(linker.import(Import::XmlWrite)),
+        W::LocalTee(output),
+        W::RefIsNull,
+    ]);
+    reject(TRANSFORM, linker, code);
+    code.extend([W::LocalGet(target), W::LocalGet(output)]);
+    let (stream, descriptor) = if characters {
+        code.push(W::StructNew(linker.runtime_string()));
+        (
+            Builtin::Writer(super::super::writers::Class::Writer),
+            SET_STRING,
+        )
+    } else {
+        (Builtin::OutputStream, "([B)V")
+    };
+    code.extend([
+        W::Call(virtual_call(stream, "write", descriptor, linker)?),
+        W::LocalGet(target),
+        W::Call(virtual_call(stream, "flush", "()V", linker)?),
+    ]);
+    Ok(())
+}

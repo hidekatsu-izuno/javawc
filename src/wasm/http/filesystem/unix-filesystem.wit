@@ -1,0 +1,42 @@
+package javawc:runtime@0.1.0;
+
+interface unix-filesystem {
+    use wasi:filesystem/types@0.2.0.{descriptor};
+
+    query-at: func(directory: borrow<descriptor>, path: string, argument: s32, operation: s32) -> s64;
+}
+
+interface file-mapping {
+    use wasi:filesystem/types@0.2.0.{descriptor};
+
+    map-file: func(file: borrow<descriptor>, mode: s32, position: s64, length: s64, sync: s32) -> s64;
+}
+
+interface file-channel {
+    use wasi:filesystem/types@0.2.0.{descriptor};
+
+    transfer: func(file: borrow<descriptor>, address: s64, length: s32, position: s64, options: s32) -> s64;
+    transfer-standard: func(fd: s32, address: s64, length: s32, position: s64, options: s32) -> s64;
+}
+
+interface file-locks {
+    use wasi:filesystem/types@0.2.0.{descriptor};
+
+    lock: func(file: borrow<descriptor>, blocking: s32, start: s64, length: s64, shared: s32) -> s32;
+    unlock: func(file: borrow<descriptor>, start: s64, length: s64) -> s32;
+    close: func(file: borrow<descriptor>) -> s32;
+}
+
+interface file-direct {
+    use wasi:filesystem/types@0.2.0.{descriptor};
+
+    enable: func(file: borrow<descriptor>, append: s32) -> s32;
+    close: func(file: borrow<descriptor>);
+}
+
+interface file-copy {
+    use wasi:filesystem/types@0.2.0.{descriptor};
+
+    copy-range: func(src: borrow<descriptor>, dst: borrow<descriptor>, start: s64, destination: s64, count: s64) -> s64;
+    identity: func(file: borrow<descriptor>) -> option<tuple<u64, u64>>;
+}

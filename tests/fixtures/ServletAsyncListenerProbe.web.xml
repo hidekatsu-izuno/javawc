@@ -1,0 +1,6 @@
+<web-app xmlns="https://jakarta.ee/xml/ns/jakartaee" version="6.1">
+    <error-page>
+        <exception-type>java.lang.IllegalArgumentException</exception-type>
+        <location>/error-page</location>
+    </error-page>
+</web-app>

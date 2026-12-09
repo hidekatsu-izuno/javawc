@@ -1,0 +1,1784 @@
+//! Java cryptography APIs whose state lives in the platform OpenSSL runtime.
+
+mod big_integer;
+mod cipher;
+pub(super) mod engine;
+mod key_selection;
+mod matcher;
+pub(super) mod session;
+mod signature;
+mod sni;
+mod socket;
+mod trust;
+mod verification;
+mod xml_signature;
+
+use std::io::{Read, Seek};
+
+use anyhow::Result;
+use wasm_encoder::{AbstractHeapType, BlockType, HeapType, Instruction as W, RefType, ValType};
+
+use crate::java::classfile::{ABSTRACT, FINAL, INTERFACE, PUBLIC, STATIC};
+use crate::wasm::archive_runtime::{Import, crypto as jca};
+
+use super::{
+    Body,
+    documents::{field, nonnull, nonnull_with, throw, virtual_call},
+    exceptions::{Builtin, PAYLOAD},
+    link::Linker,
+    nio::{self, Layout},
+    standard,
+};
+
+const EXTERN: ValType = ValType::Ref(RefType::EXTERNREF);
+const STRING: &str = "()Ljava/lang/String;";
+const PROTOCOLS: &str = "()[Ljava/lang/String;";
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Class {
+    Signature,
+    SignatureSpi,
+    SignatureImpl,
+    SignatureException,
+    PublicKey,
+    PublicKeyImpl,
+    KeyPair,
+    KeyPairGenerator,
+    KeyPairGeneratorImpl,
+    KeyPairGeneratorSpi,
+    AsymmetricKeyFactory,
+    EncodedKeySpec,
+    Pkcs8KeySpec,
+    X509KeySpec,
+    EcGenParameterSpec,
+    NamedParameterSpec,
+    PssParameterSpec,
+    MgfParameterSpec,
+    InvalidKeySpec,
+    BigInteger,
+    Comparable,
+    MessageDigest,
+    MessageDigestImpl,
+    Mac,
+    Cipher,
+    IvParameterSpec,
+    GcmParameterSpec,
+    NoProvider,
+    NoPadding,
+    BadPadding,
+    BadTag,
+    IllegalBlockSize,
+    InvalidParameter,
+    Key,
+    SecretKey,
+    SecretKeySpec,
+    KeySpec,
+    AlgorithmParameterSpec,
+    AlgorithmParameters,
+    InvalidParameterSpec,
+    SecurityException,
+    KeyException,
+    NoAlgorithm,
+    InvalidKey,
+    InvalidParameters,
+    KeyManagement,
+    ProviderException,
+    DigestException,
+    ShortBuffer,
+    XmlMethod,
+    XmlMethodImpl,
+    XmlTransform,
+    XmlTransformImpl,
+    XmlCanonical,
+    XmlCanonicalImpl,
+    XmlReference,
+    XmlReferenceImpl,
+    XmlUriReference,
+    XmlInfo,
+    XmlInfoImpl,
+    XmlSignature,
+    XmlSignatureImpl,
+    XmlSigValue,
+    XmlSigValueImpl,
+    XmlKeyFactory,
+    XmlKeyFactoryImpl,
+    XmlKeyInfoImpl,
+    XmlKeyValue,
+    XmlKeyValueImpl,
+    XmlKeySelector,
+    XmlKeySelectorResult,
+    XmlSelectorPurpose,
+    XmlSingletonSelector,
+    XmlKeySelectorError,
+    XmlKeyInfo,
+    XmlTransformParameters,
+    XmlCanonicalParameters,
+    XmlMethodParameters,
+    XmlContext,
+    XmlSignContext,
+    XmlVerifyContext,
+    XmlDomContext,
+    XmlDomSign,
+    XmlDomVerify,
+    XmlMarshalError,
+    XmlSignatureError,
+    XmlFactory,
+    XmlFactoryImpl,
+    XmlStructure,
+    AlgorithmMethod,
+    DigestMethod,
+    DigestParameters,
+    XmlDigest,
+    NoMechanism,
+    SslContext,
+    SslParameters,
+    SslEngine,
+    SslEngineImpl,
+    EngineResult,
+    EngineStatus,
+    HandshakeStatus,
+    SslSession,
+    ExtendedSslSession,
+    SessionImpl,
+    HttpSessionImpl,
+    SslSessionContext,
+    SessionContextImpl,
+    SslSessionValues,
+    SslSessionValueEntry,
+    SslSessionBindingListener,
+    SslSessionBindingEvent,
+    SniServerName,
+    SniHostName,
+    RawSniServerName,
+    SniMatcher,
+    SniHostNameMatcher,
+    ClientHelloTask,
+    TlsTask,
+    KeySelectionTask,
+    TrustCheckTask,
+    SslException,
+    SslKeyException,
+    HandshakeException,
+    PeerUnverifiedException,
+    KeyManager,
+    X509KeyManager,
+    X509ExtendedKeyManager,
+    KeyManagerImpl,
+    KeyFactory,
+    PrivateKey,
+    PrivateKeyImpl,
+    UnrecoverableEntry,
+    UnrecoverableKey,
+    TrustManager,
+    X509TrustManager,
+    X509ExtendedTrustManager,
+    TrustManagerImpl,
+    TrustFactory,
+    KeyStore,
+    LoadStoreParameter,
+    KeyStoreException,
+    Crl,
+    X509Crl,
+    X509CrlImpl,
+    CrlError,
+    XmlKeyName,
+    XmlKeyNameImpl,
+    XmlX509Data,
+    XmlX509DataImpl,
+    XmlIssuerSerial,
+    XmlIssuerSerialImpl,
+    XmlDomStructure,
+    CertificateFactory,
+    Certificate,
+    X509Certificate,
+    CertificateImpl,
+    CertificateException,
+    Principal,
+    X500Principal,
+    SecureRandom,
+    Socket,
+    SslSocket,
+    SslSocketImpl,
+    SocketFactory,
+    SslSocketFactory,
+    SslSocketFactoryImpl,
+    ServerSocket,
+    SslServerSocket,
+    SslServerSocketImpl,
+    ServerSocketFactory,
+    SslServerSocketFactory,
+    SslServerSocketFactoryImpl,
+    SocketAddress,
+    InetSocketAddress,
+    SocketInput,
+    SocketOutput,
+    SocketException,
+    InterruptedIo,
+    SocketTimeout,
+    ConnectException,
+    BindException,
+    UnknownHostException,
+}
+
+use Class::*;
+
+pub(super) use signature::parameters::{MGF_CONSTANTS, emit_constant as emit_signature_constant};
+
+impl Class {
+    pub const ALL: &[Self] = &[
+        Signature,
+        SignatureSpi,
+        SignatureImpl,
+        SignatureException,
+        PublicKey,
+        PublicKeyImpl,
+        KeyPair,
+        KeyPairGenerator,
+        KeyPairGeneratorImpl,
+        KeyPairGeneratorSpi,
+        AsymmetricKeyFactory,
+        EncodedKeySpec,
+        Pkcs8KeySpec,
+        X509KeySpec,
+        EcGenParameterSpec,
+        NamedParameterSpec,
+        PssParameterSpec,
+        MgfParameterSpec,
+        InvalidKeySpec,
+        BigInteger,
+        Comparable,
+        MessageDigest,
+        MessageDigestImpl,
+        Mac,
+        Cipher,
+        IvParameterSpec,
+        GcmParameterSpec,
+        NoProvider,
+        NoPadding,
+        BadPadding,
+        BadTag,
+        IllegalBlockSize,
+        InvalidParameter,
+        Key,
+        SecretKey,
+        SecretKeySpec,
+        KeySpec,
+        AlgorithmParameterSpec,
+        AlgorithmParameters,
+        InvalidParameterSpec,
+        SecurityException,
+        KeyException,
+        NoAlgorithm,
+        InvalidKey,
+        InvalidParameters,
+        KeyManagement,
+        ProviderException,
+        DigestException,
+        ShortBuffer,
+        XmlMethod,
+        XmlMethodImpl,
+        XmlTransform,
+        XmlTransformImpl,
+        XmlCanonical,
+        XmlCanonicalImpl,
+        XmlReference,
+        XmlReferenceImpl,
+        XmlUriReference,
+        XmlInfo,
+        XmlInfoImpl,
+        XmlSignature,
+        XmlSignatureImpl,
+        XmlSigValue,
+        XmlSigValueImpl,
+        XmlKeyFactory,
+        XmlKeyFactoryImpl,
+        XmlKeyInfoImpl,
+        XmlKeyValue,
+        XmlKeyValueImpl,
+        XmlKeySelector,
+        XmlKeySelectorResult,
+        XmlSelectorPurpose,
+        XmlSingletonSelector,
+        XmlKeySelectorError,
+        XmlKeyInfo,
+        XmlTransformParameters,
+        XmlCanonicalParameters,
+        XmlMethodParameters,
+        XmlContext,
+        XmlSignContext,
+        XmlVerifyContext,
+        XmlDomContext,
+        XmlDomSign,
+        XmlDomVerify,
+        XmlMarshalError,
+        XmlSignatureError,
+        XmlFactory,
+        XmlFactoryImpl,
+        XmlStructure,
+        AlgorithmMethod,
+        DigestMethod,
+        DigestParameters,
+        XmlDigest,
+        NoMechanism,
+        SslContext,
+        SslParameters,
+        SslEngine,
+        SslEngineImpl,
+        EngineResult,
+        EngineStatus,
+        HandshakeStatus,
+        SslSession,
+        ExtendedSslSession,
+        SessionImpl,
+        HttpSessionImpl,
+        SslSessionContext,
+        SessionContextImpl,
+        SslSessionValues,
+        SslSessionValueEntry,
+        SslSessionBindingListener,
+        SslSessionBindingEvent,
+        SniServerName,
+        SniHostName,
+        RawSniServerName,
+        SniMatcher,
+        SniHostNameMatcher,
+        ClientHelloTask,
+        TlsTask,
+        KeySelectionTask,
+        TrustCheckTask,
+        SslException,
+        SslKeyException,
+        HandshakeException,
+        PeerUnverifiedException,
+        KeyManager,
+        X509KeyManager,
+        X509ExtendedKeyManager,
+        KeyManagerImpl,
+        KeyFactory,
+        PrivateKey,
+        PrivateKeyImpl,
+        UnrecoverableEntry,
+        UnrecoverableKey,
+        TrustManager,
+        X509TrustManager,
+        X509ExtendedTrustManager,
+        TrustManagerImpl,
+        TrustFactory,
+        KeyStore,
+        LoadStoreParameter,
+        KeyStoreException,
+        Crl,
+        X509Crl,
+        X509CrlImpl,
+        CrlError,
+        XmlKeyName,
+        XmlKeyNameImpl,
+        XmlX509Data,
+        XmlX509DataImpl,
+        XmlIssuerSerial,
+        XmlIssuerSerialImpl,
+        XmlDomStructure,
+        CertificateFactory,
+        Certificate,
+        X509Certificate,
+        CertificateImpl,
+        CertificateException,
+        Principal,
+        X500Principal,
+        SecureRandom,
+        Socket,
+        SslSocket,
+        SslSocketImpl,
+        SocketFactory,
+        SslSocketFactory,
+        SslSocketFactoryImpl,
+        ServerSocket,
+        SslServerSocket,
+        SslServerSocketImpl,
+        ServerSocketFactory,
+        SslServerSocketFactory,
+        SslServerSocketFactoryImpl,
+        SocketAddress,
+        InetSocketAddress,
+        SocketInput,
+        SocketOutput,
+        SocketException,
+        InterruptedIo,
+        SocketTimeout,
+        ConnectException,
+        BindException,
+        UnknownHostException,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Signature => "java/security/Signature",
+            SignatureSpi => "java/security/SignatureSpi",
+            SignatureImpl => "javawc/internal/OpenSslSignature",
+            SignatureException => "java/security/SignatureException",
+            PublicKey => "java/security/PublicKey",
+            PublicKeyImpl => "javawc/internal/OpenSslPublicKey",
+            KeyPair => "java/security/KeyPair",
+            KeyPairGenerator => "java/security/KeyPairGenerator",
+            KeyPairGeneratorImpl => "javawc/internal/OpenSslKeyPairGenerator",
+            KeyPairGeneratorSpi => "java/security/KeyPairGeneratorSpi",
+            AsymmetricKeyFactory => "java/security/KeyFactory",
+            EncodedKeySpec => "java/security/spec/EncodedKeySpec",
+            Pkcs8KeySpec => "java/security/spec/PKCS8EncodedKeySpec",
+            X509KeySpec => "java/security/spec/X509EncodedKeySpec",
+            EcGenParameterSpec => "java/security/spec/ECGenParameterSpec",
+            NamedParameterSpec => "java/security/spec/NamedParameterSpec",
+            PssParameterSpec => "java/security/spec/PSSParameterSpec",
+            MgfParameterSpec => "java/security/spec/MGF1ParameterSpec",
+            InvalidKeySpec => "java/security/spec/InvalidKeySpecException",
+            BigInteger => "java/math/BigInteger",
+            Comparable => "java/lang/Comparable",
+            MessageDigest => "java/security/MessageDigest",
+            MessageDigestImpl => "javawc/internal/OpenSslMessageDigest",
+            Mac => "javax/crypto/Mac",
+            Cipher => "javax/crypto/Cipher",
+            IvParameterSpec => "javax/crypto/spec/IvParameterSpec",
+            GcmParameterSpec => "javax/crypto/spec/GCMParameterSpec",
+            NoProvider => "java/security/NoSuchProviderException",
+            NoPadding => "javax/crypto/NoSuchPaddingException",
+            BadPadding => "javax/crypto/BadPaddingException",
+            BadTag => "javax/crypto/AEADBadTagException",
+            IllegalBlockSize => "javax/crypto/IllegalBlockSizeException",
+            InvalidParameter => "java/security/InvalidParameterException",
+            Key => "java/security/Key",
+            SecretKey => "javax/crypto/SecretKey",
+            SecretKeySpec => "javax/crypto/spec/SecretKeySpec",
+            KeySpec => "java/security/spec/KeySpec",
+            AlgorithmParameterSpec => "java/security/spec/AlgorithmParameterSpec",
+            AlgorithmParameters => "java/security/AlgorithmParameters",
+            InvalidParameterSpec => "java/security/spec/InvalidParameterSpecException",
+            SecurityException => "java/security/GeneralSecurityException",
+            KeyException => "java/security/KeyException",
+            NoAlgorithm => "java/security/NoSuchAlgorithmException",
+            InvalidKey => "java/security/InvalidKeyException",
+            InvalidParameters => "java/security/InvalidAlgorithmParameterException",
+            KeyManagement => "java/security/KeyManagementException",
+            ProviderException => "java/security/ProviderException",
+            DigestException => "java/security/DigestException",
+            ShortBuffer => "javax/crypto/ShortBufferException",
+            XmlMethod => "javax/xml/crypto/dsig/SignatureMethod",
+            XmlMethodImpl => "javawc/internal/OpenSslXmlSignatureMethod",
+            XmlTransform => "javax/xml/crypto/dsig/Transform",
+            XmlTransformImpl => "javawc/internal/XmlTransform",
+            XmlCanonical => "javax/xml/crypto/dsig/CanonicalizationMethod",
+            XmlCanonicalImpl => "javawc/internal/XmlCanonicalizationMethod",
+            XmlReference => "javax/xml/crypto/dsig/Reference",
+            XmlReferenceImpl => "javawc/internal/XmlSignatureReference",
+            XmlUriReference => "javax/xml/crypto/URIReference",
+            XmlInfo => "javax/xml/crypto/dsig/SignedInfo",
+            XmlInfoImpl => "javawc/internal/XmlSignedInfo",
+            XmlSignature => "javax/xml/crypto/dsig/XMLSignature",
+            XmlSignatureImpl => "javawc/internal/OpenSslXmlSignature",
+            XmlSigValue => "javax/xml/crypto/dsig/XMLSignature$SignatureValue",
+            XmlSigValueImpl => "javawc/internal/XmlSignatureValue",
+            XmlKeyFactory => "javax/xml/crypto/dsig/keyinfo/KeyInfoFactory",
+            XmlKeyFactoryImpl => "javawc/internal/XmlKeyInfoFactory",
+            XmlKeyInfoImpl => "javawc/internal/XmlKeyInfo",
+            XmlKeyValue => "javax/xml/crypto/dsig/keyinfo/KeyValue",
+            XmlKeyValueImpl => "javawc/internal/XmlKeyValue",
+            XmlKeySelector => "javax/xml/crypto/KeySelector",
+            XmlKeySelectorResult => "javax/xml/crypto/KeySelectorResult",
+            XmlSelectorPurpose => "javax/xml/crypto/KeySelector$Purpose",
+            XmlSingletonSelector => "javawc/internal/XmlSingletonKeySelector",
+            XmlKeySelectorError => "javax/xml/crypto/KeySelectorException",
+            XmlKeyInfo => "javax/xml/crypto/dsig/keyinfo/KeyInfo",
+            XmlTransformParameters => "javax/xml/crypto/dsig/spec/TransformParameterSpec",
+            XmlCanonicalParameters => "javax/xml/crypto/dsig/spec/C14NMethodParameterSpec",
+            XmlMethodParameters => "javax/xml/crypto/dsig/spec/SignatureMethodParameterSpec",
+            XmlContext => "javax/xml/crypto/XMLCryptoContext",
+            XmlSignContext => "javax/xml/crypto/dsig/XMLSignContext",
+            XmlVerifyContext => "javax/xml/crypto/dsig/XMLValidateContext",
+            XmlDomContext => "javax/xml/crypto/dom/DOMCryptoContext",
+            XmlDomSign => "javax/xml/crypto/dsig/dom/DOMSignContext",
+            XmlDomVerify => "javax/xml/crypto/dsig/dom/DOMValidateContext",
+            XmlMarshalError => "javax/xml/crypto/MarshalException",
+            XmlSignatureError => "javax/xml/crypto/dsig/XMLSignatureException",
+            XmlFactory => "javax/xml/crypto/dsig/XMLSignatureFactory",
+            XmlFactoryImpl => "javawc/internal/OpenSslXmlSignatureFactory",
+            XmlStructure => "javax/xml/crypto/XMLStructure",
+            AlgorithmMethod => "javax/xml/crypto/AlgorithmMethod",
+            DigestMethod => "javax/xml/crypto/dsig/DigestMethod",
+            DigestParameters => "javax/xml/crypto/dsig/spec/DigestMethodParameterSpec",
+            XmlDigest => "javawc/internal/OpenSslDigestMethod",
+            NoMechanism => "javax/xml/crypto/NoSuchMechanismException",
+            SslContext => "javax/net/ssl/SSLContext",
+            SslParameters => "javax/net/ssl/SSLParameters",
+            SslEngine => "javax/net/ssl/SSLEngine",
+            SslEngineImpl => "javawc/internal/OpenSslEngine",
+            EngineResult => "javax/net/ssl/SSLEngineResult",
+            EngineStatus => "javax/net/ssl/SSLEngineResult$Status",
+            HandshakeStatus => "javax/net/ssl/SSLEngineResult$HandshakeStatus",
+            SslSession => "javax/net/ssl/SSLSession",
+            ExtendedSslSession => "javax/net/ssl/ExtendedSSLSession",
+            SessionImpl => "javawc/internal/OpenSslSession",
+            HttpSessionImpl => "javawc/internal/HttpSslSession",
+            SslSessionContext => "javax/net/ssl/SSLSessionContext",
+            SessionContextImpl => "javawc/internal/OpenSslSessionContext",
+            SslSessionValues => "javawc/internal/SslSessionValues",
+            SslSessionValueEntry => "javawc/internal/SslSessionValueEntry",
+            SslSessionBindingListener => "javax/net/ssl/SSLSessionBindingListener",
+            SslSessionBindingEvent => "javax/net/ssl/SSLSessionBindingEvent",
+            SniServerName => "javax/net/ssl/SNIServerName",
+            SniHostName => "javax/net/ssl/SNIHostName",
+            RawSniServerName => "javawc/internal/RawSniServerName",
+            SniMatcher => "javax/net/ssl/SNIMatcher",
+            SniHostNameMatcher => "javax/net/ssl/SNIHostName$SNIHostNameMatcher",
+            ClientHelloTask => "javawc/internal/ClientHelloTask",
+            TlsTask => "javawc/internal/TlsTask",
+            KeySelectionTask => "javawc/internal/TlsKeySelectionTask",
+            TrustCheckTask => "javawc/internal/TlsTrustCheckTask",
+            SslException => "javax/net/ssl/SSLException",
+            SslKeyException => "javax/net/ssl/SSLKeyException",
+            HandshakeException => "javax/net/ssl/SSLHandshakeException",
+            PeerUnverifiedException => "javax/net/ssl/SSLPeerUnverifiedException",
+            KeyManager => "javax/net/ssl/KeyManager",
+            X509KeyManager => "javax/net/ssl/X509KeyManager",
+            X509ExtendedKeyManager => "javax/net/ssl/X509ExtendedKeyManager",
+            KeyManagerImpl => "javawc/internal/OpenSslKeyManager",
+            KeyFactory => "javax/net/ssl/KeyManagerFactory",
+            PrivateKey => "java/security/PrivateKey",
+            PrivateKeyImpl => "javawc/internal/OpenSslPrivateKey",
+            UnrecoverableEntry => "java/security/UnrecoverableEntryException",
+            UnrecoverableKey => "java/security/UnrecoverableKeyException",
+            TrustManager => "javax/net/ssl/TrustManager",
+            X509TrustManager => "javax/net/ssl/X509TrustManager",
+            X509ExtendedTrustManager => "javax/net/ssl/X509ExtendedTrustManager",
+            TrustManagerImpl => "javawc/internal/OpenSslTrustManager",
+            TrustFactory => "javax/net/ssl/TrustManagerFactory",
+            KeyStore => "java/security/KeyStore",
+            LoadStoreParameter => "java/security/KeyStore$LoadStoreParameter",
+            KeyStoreException => "java/security/KeyStoreException",
+            Crl => "java/security/cert/CRL",
+            X509Crl => "java/security/cert/X509CRL",
+            X509CrlImpl => "javawc/internal/OpenSslX509CRL",
+            CrlError => "java/security/cert/CRLException",
+            XmlKeyName => "javax/xml/crypto/dsig/keyinfo/KeyName",
+            XmlKeyNameImpl => "javawc/internal/XmlKeyName",
+            XmlX509Data => "javax/xml/crypto/dsig/keyinfo/X509Data",
+            XmlX509DataImpl => "javawc/internal/XmlX509Data",
+            XmlIssuerSerial => "javax/xml/crypto/dsig/keyinfo/X509IssuerSerial",
+            XmlIssuerSerialImpl => "javawc/internal/XmlX509IssuerSerial",
+            XmlDomStructure => "javax/xml/crypto/dom/DOMStructure",
+            CertificateFactory => "java/security/cert/CertificateFactory",
+            Certificate => "java/security/cert/Certificate",
+            X509Certificate => "java/security/cert/X509Certificate",
+            CertificateImpl => "javawc/internal/OpenSslCertificate",
+            CertificateException => "java/security/cert/CertificateException",
+            Principal => "java/security/Principal",
+            X500Principal => "javax/security/auth/x500/X500Principal",
+            SecureRandom => "java/security/SecureRandom",
+            Socket => "java/net/Socket",
+            SslSocket => "javax/net/ssl/SSLSocket",
+            SslSocketImpl => "javawc/internal/OpenSslSocket",
+            SocketFactory => "javax/net/SocketFactory",
+            SslSocketFactory => "javax/net/ssl/SSLSocketFactory",
+            SslSocketFactoryImpl => "javawc/internal/OpenSslSocketFactory",
+            ServerSocket => "java/net/ServerSocket",
+            SslServerSocket => "javax/net/ssl/SSLServerSocket",
+            SslServerSocketImpl => "javawc/internal/OpenSslServerSocket",
+            ServerSocketFactory => "javax/net/ServerSocketFactory",
+            SslServerSocketFactory => "javax/net/ssl/SSLServerSocketFactory",
+            SslServerSocketFactoryImpl => "javawc/internal/OpenSslServerSocketFactory",
+            SocketAddress => "java/net/SocketAddress",
+            InetSocketAddress => "java/net/InetSocketAddress",
+            SocketInput => "javawc/internal/SocketInput",
+            SocketOutput => "javawc/internal/SocketOutput",
+            SocketException => "java/net/SocketException",
+            InterruptedIo => "java/io/InterruptedIOException",
+            SocketTimeout => "java/net/SocketTimeoutException",
+            ConnectException => "java/net/ConnectException",
+            BindException => "java/net/BindException",
+            UnknownHostException => "java/net/UnknownHostException",
+        }
+    }
+
+    pub fn parent(self) -> Builtin {
+        use Builtin::Crypto as Api;
+        match self {
+            SecurityException => Builtin::Exception,
+            BigInteger => Builtin::Number,
+            SignatureImpl => Api(Signature),
+            Signature => Api(SignatureSpi),
+            KeyPairGeneratorImpl => Api(KeyPairGenerator),
+            KeyPairGenerator => Api(KeyPairGeneratorSpi),
+            Pkcs8KeySpec | X509KeySpec => Api(EncodedKeySpec),
+            MessageDigestImpl => Api(MessageDigest),
+            XmlFactoryImpl => Api(XmlFactory),
+            XmlKeyFactoryImpl => Api(XmlKeyFactory),
+            XmlSingletonSelector => Api(XmlKeySelector),
+            XmlDomSign | XmlDomVerify => Api(XmlDomContext),
+            XmlMarshalError | XmlSignatureError | XmlKeySelectorError => Builtin::Exception,
+            SslEngineImpl => Api(SslEngine),
+            SessionImpl => Api(ExtendedSslSession),
+            HttpSessionImpl => Api(SessionImpl),
+            SniHostName | RawSniServerName => Api(SniServerName),
+            SniHostNameMatcher => Api(SniMatcher),
+            ClientHelloTask | KeySelectionTask | TrustCheckTask => Api(TlsTask),
+            KeyManagerImpl => Api(X509ExtendedKeyManager),
+            TrustManagerImpl => Api(X509ExtendedTrustManager),
+            InvalidParameter => Builtin::IllegalArgumentException,
+            SslSessionBindingEvent => Builtin::Servlet(super::servlet::Class::EventObject),
+            EngineStatus | HandshakeStatus => Builtin::Enum,
+            SslException => Builtin::IOException,
+            HandshakeException | PeerUnverifiedException | SslKeyException => Api(SslException),
+            InvalidKey | KeyManagement => Api(KeyException),
+            KeyStoreException | CertificateException | UnrecoverableEntry => Api(SecurityException),
+            UnrecoverableKey => Api(UnrecoverableEntry),
+            X509Certificate => Api(Certificate),
+            X509Crl => Api(Crl),
+            X509CrlImpl => Api(X509Crl),
+            CrlError => Api(SecurityException),
+            CertificateImpl => Api(X509Certificate),
+            KeyException | InvalidParameters | NoAlgorithm | DigestException | ShortBuffer
+            | NoProvider | NoPadding | BadPadding | IllegalBlockSize | InvalidParameterSpec
+            | SignatureException | InvalidKeySpec => Api(SecurityException),
+            BadTag => Api(BadPadding),
+            NoMechanism | ProviderException => Builtin::RuntimeException,
+            SslSocket => Api(Socket),
+            SslSocketImpl => Api(SslSocket),
+            SslSocketFactory => Api(SocketFactory),
+            SslSocketFactoryImpl => Api(SslSocketFactory),
+            SslServerSocket => Api(ServerSocket),
+            SslServerSocketImpl => Api(SslServerSocket),
+            SslServerSocketFactory => Api(ServerSocketFactory),
+            SslServerSocketFactoryImpl => Api(SslServerSocketFactory),
+            InetSocketAddress => Api(SocketAddress),
+            SocketInput => Builtin::InputStream,
+            SocketOutput => Builtin::OutputStream,
+            SocketException | InterruptedIo | UnknownHostException => Builtin::IOException,
+            ConnectException | BindException => Api(SocketException),
+            SocketTimeout => Api(InterruptedIo),
+            _ => Builtin::Object,
+        }
+    }
+
+    pub fn access(self) -> u16 {
+        match self {
+            Key
+            | Comparable
+            | PublicKey
+            | SecretKey
+            | KeySpec
+            | AlgorithmParameterSpec
+            | XmlMethod
+            | XmlTransform
+            | XmlCanonical
+            | XmlReference
+            | XmlUriReference
+            | XmlInfo
+            | XmlSignature
+            | XmlSigValue
+            | XmlKeyInfo
+            | XmlKeyName
+            | XmlX509Data
+            | XmlIssuerSerial
+            | XmlKeyValue
+            | XmlKeySelectorResult
+            | XmlTransformParameters
+            | XmlCanonicalParameters
+            | XmlMethodParameters
+            | XmlContext
+            | XmlSignContext
+            | XmlVerifyContext
+            | XmlStructure
+            | AlgorithmMethod
+            | DigestMethod
+            | DigestParameters
+            | KeyManager
+            | X509KeyManager
+            | PrivateKey
+            | TrustManager
+            | X509TrustManager
+            | LoadStoreParameter
+            | Principal
+            | SslSession
+            | SslSessionBindingListener
+            | SslSessionContext => PUBLIC | ABSTRACT | INTERFACE,
+            MessageDigest
+            | XmlFactory
+            | XmlKeyFactory
+            | XmlKeySelector
+            | XmlDomContext
+            | Signature
+            | SignatureSpi
+            | KeyPairGenerator
+            | KeyPairGeneratorSpi
+            | EncodedKeySpec
+            | SslEngine
+            | ExtendedSslSession
+            | X509ExtendedKeyManager
+            | X509ExtendedTrustManager
+            | SniServerName
+            | SniMatcher
+            | Certificate
+            | X509Certificate
+            | Crl
+            | X509Crl
+            | SocketFactory
+            | ServerSocketFactory
+            | SslSocketFactory
+            | SslServerSocketFactory
+            | SslSocket
+            | SslServerSocket
+            | SocketAddress => PUBLIC | ABSTRACT,
+            EngineStatus | HandshakeStatus | X500Principal | SniHostName | KeyPair => {
+                PUBLIC | FINAL
+            }
+            SignatureImpl | PublicKeyImpl | KeyPairGeneratorImpl | MessageDigestImpl
+            | XmlFactoryImpl | SslEngineImpl | HttpSessionImpl | SessionContextImpl | XmlDigest
+            | CertificateImpl | TrustManagerImpl | PrivateKeyImpl | KeyManagerImpl
+            | SslSessionValues | SslSessionValueEntry | RawSniServerName | SniHostNameMatcher
+            | ClientHelloTask | KeySelectionTask | TrustCheckTask => FINAL,
+            TlsTask => ABSTRACT,
+            SessionImpl => 0,
+            SocketInput
+            | SocketOutput
+            | SslSocketImpl
+            | SslSocketFactoryImpl
+            | SslServerSocketImpl
+            | SslServerSocketFactoryImpl => FINAL,
+            // These provider APIs use a runtime implementation with a native handle.
+            _ => PUBLIC,
+        }
+    }
+
+    pub fn interfaces(self) -> &'static [Builtin] {
+        use Builtin::Crypto as Api;
+        match self {
+            Key => &[Builtin::Serializable],
+            KeyPair => &[Builtin::Serializable],
+            PublicKey => &[Api(Key)],
+            BigInteger => &[Api(Comparable)],
+            PublicKeyImpl => &[Api(PublicKey)],
+            EncodedKeySpec => &[Api(KeySpec)],
+            EcGenParameterSpec | NamedParameterSpec | PssParameterSpec | MgfParameterSpec => {
+                &[Api(AlgorithmParameterSpec)]
+            }
+            SecretKey => &[Api(Key)],
+            SecretKeySpec => &[Api(SecretKey), Api(KeySpec)],
+            IvParameterSpec | GcmParameterSpec => &[Api(AlgorithmParameterSpec)],
+            DigestMethod => &[Api(AlgorithmMethod), Api(XmlStructure)],
+            DigestParameters => &[Api(AlgorithmParameterSpec)],
+            XmlDigest => &[Api(DigestMethod)],
+            XmlMethod => &[Api(AlgorithmMethod), Api(XmlStructure)],
+            XmlTransform => &[Api(AlgorithmMethod), Api(XmlStructure)],
+            XmlCanonical => &[Api(XmlTransform)],
+            XmlReference => &[Api(XmlUriReference), Api(XmlStructure)],
+            XmlInfo | XmlSignature | XmlSigValue | XmlKeyInfo | XmlKeyValue => &[Api(XmlStructure)],
+            XmlTransformParameters | XmlMethodParameters => &[Api(AlgorithmParameterSpec)],
+            XmlCanonicalParameters => &[Api(XmlTransformParameters)],
+            XmlSignContext | XmlVerifyContext => &[Api(XmlContext)],
+            XmlDomContext => &[Api(XmlContext)],
+            XmlDomSign => &[Api(XmlSignContext)],
+            XmlDomVerify => &[Api(XmlVerifyContext)],
+            XmlMethodImpl => &[Api(XmlMethod)],
+            XmlTransformImpl => &[Api(XmlTransform)],
+            XmlCanonicalImpl => &[Api(XmlCanonical)],
+            XmlReferenceImpl => &[Api(XmlReference)],
+            XmlInfoImpl => &[Api(XmlInfo)],
+            XmlSignatureImpl => &[Api(XmlSignature)],
+            XmlSigValueImpl => &[Api(XmlSigValue)],
+            XmlKeyValueImpl => &[Api(XmlKeyValue)],
+            XmlKeyInfoImpl => &[Api(XmlKeyInfo)],
+            XmlKeyNameImpl => &[Api(XmlKeyName)],
+            XmlX509DataImpl => &[Api(XmlX509Data)],
+            XmlIssuerSerialImpl => &[Api(XmlIssuerSerial)],
+            XmlKeyName | XmlX509Data | XmlIssuerSerial | XmlDomStructure => &[Api(XmlStructure)],
+            XmlSingletonSelector => &[Api(XmlKeySelectorResult)],
+            ExtendedSslSession => &[Api(SslSession)],
+            TlsTask => &[Builtin::Sam(super::sam::RUNNABLE)],
+            SessionContextImpl => &[Api(SslSessionContext)],
+            SslSessionBindingListener => &[Builtin::Servlet(super::servlet::Class::EventListener)],
+            X509TrustManager => &[Api(TrustManager)],
+            X509ExtendedTrustManager => &[Api(X509TrustManager)],
+            X509KeyManager => &[Api(KeyManager)],
+            X509ExtendedKeyManager => &[Api(X509KeyManager)],
+            PrivateKey => &[Api(Key)],
+            PrivateKeyImpl => &[Api(PrivateKey)],
+            Certificate | SocketAddress => &[Builtin::Serializable],
+            X500Principal => &[Api(Principal), Builtin::Serializable],
+            Socket | ServerSocket => &[Builtin::Closeable],
+            _ => &[],
+        }
+    }
+
+    pub fn fields(self) -> &'static [ValType] {
+        match self {
+            Signature => &[EXTERN, PAYLOAD],
+            PublicKeyImpl => &[EXTERN],
+            KeyPair => &[PAYLOAD, PAYLOAD],
+            KeyPairGenerator => &[PAYLOAD, ValType::I32, ValType::I32],
+            AsymmetricKeyFactory => &[PAYLOAD, ValType::I32],
+            EncodedKeySpec | EcGenParameterSpec | NamedParameterSpec | MgfParameterSpec => {
+                &[PAYLOAD]
+            }
+            PssParameterSpec => &[PAYLOAD, PAYLOAD, PAYLOAD, ValType::I32, ValType::I32],
+            BigInteger | X509CrlImpl | XmlKeyNameImpl | XmlX509DataImpl | XmlIssuerSerialImpl => {
+                &[EXTERN]
+            }
+            XmlDomStructure => &[PAYLOAD],
+            MessageDigest => &[EXTERN, PAYLOAD, ValType::I32],
+            Mac => &[EXTERN, PAYLOAD, ValType::I32, ValType::I32],
+            Cipher => &[EXTERN, PAYLOAD],
+            IvParameterSpec => &[PAYLOAD],
+            GcmParameterSpec => &[PAYLOAD, ValType::I32],
+            AlgorithmParameters => &[PAYLOAD, ValType::I32, PAYLOAD, ValType::I32],
+            XmlDigest => &[EXTERN, PAYLOAD],
+            XmlMethodImpl | XmlTransformImpl | XmlCanonicalImpl | XmlSelectorPurpose
+            | XmlSingletonSelector => &[PAYLOAD],
+            XmlReferenceImpl | XmlInfoImpl | XmlSignatureImpl | XmlSigValueImpl
+            | XmlKeyInfoImpl | XmlKeyValueImpl => &[EXTERN],
+            XmlDomContext => &[PAYLOAD, PAYLOAD, EXTERN],
+            XmlDomSign => &[PAYLOAD, PAYLOAD],
+            XmlDomVerify => &[PAYLOAD],
+            SslContext => &[EXTERN, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD],
+            SessionContextImpl => &[EXTERN],
+            KeyStore => &[EXTERN, PAYLOAD],
+            CertificateFactory => &[PAYLOAD],
+            TrustFactory | KeyFactory => &[PAYLOAD, PAYLOAD],
+            CertificateImpl | TrustManagerImpl | KeyManagerImpl | PrivateKeyImpl
+            | X500Principal => &[EXTERN],
+            SecretKeySpec => &[PAYLOAD, PAYLOAD],
+            SslParameters => &[
+                PAYLOAD,
+                PAYLOAD,
+                PAYLOAD,
+                PAYLOAD,
+                ValType::I32,
+                PAYLOAD,
+                PAYLOAD,
+            ],
+            SslEngine => &[
+                EXTERN,
+                PAYLOAD,
+                ValType::I32,
+                PAYLOAD,
+                PAYLOAD,
+                ValType::I32,
+                PAYLOAD,
+                PAYLOAD,
+                PAYLOAD,
+                PAYLOAD,
+                PAYLOAD,
+                PAYLOAD,
+                PAYLOAD,
+                PAYLOAD,
+                PAYLOAD,
+                PAYLOAD,
+            ],
+            EngineResult => &[ValType::I32; 4],
+            SessionImpl => &[PAYLOAD, PAYLOAD, PAYLOAD, ValType::I32, EXTERN, PAYLOAD],
+            SslSessionValues | SslSessionBindingEvent => &[PAYLOAD],
+            SslSessionValueEntry => &[PAYLOAD, PAYLOAD, PAYLOAD],
+            SniServerName => &[ValType::I32, PAYLOAD],
+            SniHostName => &[PAYLOAD],
+            SniMatcher => &[ValType::I32],
+            SniHostNameMatcher => &[EXTERN],
+            TlsTask => &[EXTERN, PAYLOAD],
+            ClientHelloTask => &[PAYLOAD; 3],
+            KeySelectionTask | TrustCheckTask => &[PAYLOAD; 4],
+            Socket => &[EXTERN, PAYLOAD, PAYLOAD],
+            SslSocket => &[PAYLOAD; 11],
+            ServerSocket => &[EXTERN],
+            SocketInput | SocketOutput => &[EXTERN, PAYLOAD],
+            SslServerSocket => &[PAYLOAD; 6],
+            SslSocketFactoryImpl | SslServerSocketFactoryImpl => &[PAYLOAD],
+            InetSocketAddress => &[PAYLOAD, ValType::I32],
+            _ => &[],
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Op {
+    DigestOpen(i32),
+    Algorithm,
+    Length,
+    InitMac(bool),
+    UpdateByte,
+    UpdateArray(bool),
+    UpdateBuffer,
+    Finish(bool),
+    FinishInto,
+    Reset,
+    KeyInit(bool),
+    KeyBytes,
+    KeyFormat,
+    Abstract,
+    XmlFactory(bool),
+    Mechanism,
+    XmlDigest,
+    XmlParameters,
+    Feature,
+    TlsOpen,
+    TlsDefault,
+    TlsSetDefault,
+    TlsInit,
+    TlsParameters(bool),
+    ParametersInit(u8),
+    ParameterArray(usize),
+    SetParameterArray(usize),
+    ParameterClientAuth(i32, bool),
+    Endpoint,
+    SetEndpoint,
+    Engine(engine::Op),
+    Session(session::Op),
+    Sni(sni::Op),
+    Matcher(matcher::Op),
+    Trust(trust::Op),
+    Socket(socket::Op),
+    Cipher(cipher::Op),
+    BigInteger(big_integer::Op),
+    Signature(signature::Op),
+    XmlSignature(xml_signature::Op),
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Method {
+    op: Op,
+    pub flags: u16,
+}
+
+impl Method {
+    runtime_methods! {
+        class, name, descriptor => Op;
+        (MessageDigest, "getInstance", "(Ljava/lang/String;)Ljava/security/MessageDigest;") => Op::DigestOpen(jca::HASH),
+        (Mac, "getInstance", "(Ljava/lang/String;)Ljavax/crypto/Mac;") => Op::DigestOpen(jca::HMAC),
+        (MessageDigest | Mac | XmlDigest, "getAlgorithm", STRING) => Op::Algorithm,
+        (MessageDigest, "getDigestLength", "()I") => Op::Length,
+        (Mac, "getMacLength", "()I") => Op::Length,
+        (Mac, "init", "(Ljava/security/Key;)V") => Op::InitMac(false),
+        (Mac, "init", "(Ljava/security/Key;Ljava/security/spec/AlgorithmParameterSpec;)V") => Op::InitMac(true),
+        (MessageDigest | Mac, "update", "(B)V") => Op::UpdateByte,
+        (MessageDigest | Mac, "update", "([B)V") => Op::UpdateArray(false),
+        (MessageDigest | Mac, "update", "([BII)V") => Op::UpdateArray(true),
+        (MessageDigest | Mac, "update", "(Ljava/nio/ByteBuffer;)V") => Op::UpdateBuffer,
+        (MessageDigest, "digest", "()[B") => Op::Finish(false),
+        (MessageDigest, "digest", "([B)[B") => Op::Finish(true),
+        (MessageDigest, "digest", "([BII)I") => Op::FinishInto,
+        (Mac, "doFinal", "()[B") => Op::Finish(false),
+        (Mac, "doFinal", "([B)[B") => Op::Finish(true),
+        (Mac, "doFinal", "([BI)V") => Op::FinishInto,
+        (MessageDigest | Mac, "reset", "()V") => Op::Reset,
+        (Key | AlgorithmMethod, "getAlgorithm", STRING) => Op::Abstract,
+        (Key, "getFormat", STRING) => Op::Abstract,
+        (Key, "getEncoded", "()[B") => Op::Abstract,
+        (SecretKeySpec, "<init>", "([BLjava/lang/String;)V") => Op::KeyInit(false),
+        (SecretKeySpec, "<init>", "([BIILjava/lang/String;)V") => Op::KeyInit(true),
+        (SecretKeySpec, "getAlgorithm", STRING) => Op::Algorithm,
+        (SecretKeySpec, "getFormat", STRING) => Op::KeyFormat,
+        (SecretKeySpec, "getEncoded", "()[B") => Op::KeyBytes,
+        (XmlFactory, "getInstance", "()Ljavax/xml/crypto/dsig/XMLSignatureFactory;") => Op::XmlFactory(false),
+        (XmlFactory, "getInstance", "(Ljava/lang/String;)Ljavax/xml/crypto/dsig/XMLSignatureFactory;") => Op::XmlFactory(true),
+        (XmlFactory, "getMechanismType", STRING) => Op::Mechanism,
+        (XmlFactory, "newDigestMethod", "(Ljava/lang/String;Ljavax/xml/crypto/dsig/spec/DigestMethodParameterSpec;)Ljavax/xml/crypto/dsig/DigestMethod;") => Op::XmlDigest,
+        (AlgorithmMethod, "getParameterSpec", "()Ljava/security/spec/AlgorithmParameterSpec;") => Op::Abstract,
+        (XmlStructure, "isFeatureSupported", "(Ljava/lang/String;)Z") => Op::Abstract,
+        (XmlDigest, "getParameterSpec", "()Ljava/security/spec/AlgorithmParameterSpec;") => Op::XmlParameters,
+        (XmlDigest, "isFeatureSupported", "(Ljava/lang/String;)Z") => Op::Feature,
+        (SslContext, "getInstance", "(Ljava/lang/String;)Ljavax/net/ssl/SSLContext;") => Op::TlsOpen,
+        (SslContext, "getDefault", "()Ljavax/net/ssl/SSLContext;") => Op::TlsDefault,
+        (SslContext, "setDefault", "(Ljavax/net/ssl/SSLContext;)V") => Op::TlsSetDefault,
+        (SslContext, "getProtocol", STRING) => Op::Algorithm,
+        (SslContext, "init", "([Ljavax/net/ssl/KeyManager;[Ljavax/net/ssl/TrustManager;Ljava/security/SecureRandom;)V") => Op::TlsInit,
+        (SslContext, "getDefaultSSLParameters", "()Ljavax/net/ssl/SSLParameters;") => Op::TlsParameters(false),
+        (SslContext, "getSupportedSSLParameters", "()Ljavax/net/ssl/SSLParameters;") => Op::TlsParameters(true),
+        (SslParameters, "<init>", "()V") => Op::ParametersInit(0),
+        (SslParameters, "<init>", "([Ljava/lang/String;)V") => Op::ParametersInit(1),
+        (SslParameters, "<init>", "([Ljava/lang/String;[Ljava/lang/String;)V") => Op::ParametersInit(2),
+        (SslParameters, "getProtocols", PROTOCOLS) => Op::ParameterArray(jca::PARAMETERS_PROTOCOLS),
+        (SslParameters, "setProtocols", "([Ljava/lang/String;)V") => Op::SetParameterArray(jca::PARAMETERS_PROTOCOLS),
+        (SslParameters, "getCipherSuites", PROTOCOLS) => Op::ParameterArray(jca::PARAMETERS_CIPHERS),
+        (SslParameters, "setCipherSuites", "([Ljava/lang/String;)V") => Op::SetParameterArray(jca::PARAMETERS_CIPHERS),
+        (SslParameters, "getApplicationProtocols", PROTOCOLS) => Op::ParameterArray(jca::PARAMETERS_APPLICATION_PROTOCOLS),
+        (SslParameters, "setApplicationProtocols", "([Ljava/lang/String;)V") => Op::SetParameterArray(jca::PARAMETERS_APPLICATION_PROTOCOLS),
+        (SslParameters, "getNeedClientAuth", "()Z") => Op::ParameterClientAuth(jca::CLIENT_AUTH_NEED, false),
+        (SslParameters, "getWantClientAuth", "()Z") => Op::ParameterClientAuth(jca::CLIENT_AUTH_WANT, false),
+        (SslParameters, "setNeedClientAuth", "(Z)V") => Op::ParameterClientAuth(jca::CLIENT_AUTH_NEED, true),
+        (SslParameters, "setWantClientAuth", "(Z)V") => Op::ParameterClientAuth(jca::CLIENT_AUTH_WANT, true),
+        (SslParameters, "getEndpointIdentificationAlgorithm", STRING) => Op::Endpoint,
+        (SslParameters, "setEndpointIdentificationAlgorithm", "(Ljava/lang/String;)V") => Op::SetEndpoint,
+    }
+
+    pub fn find(class: Class, name: &str, descriptor: &str) -> Option<Self> {
+        let Some(op) = Self::operation(class, name, descriptor) else {
+            if let Some(integer) = big_integer::Op::find(class, name, descriptor) {
+                return Some(Self {
+                    op: Op::BigInteger(integer),
+                    flags: integer.flags(class),
+                });
+            }
+            if let Some(operation) = xml_signature::Op::find(class, name, descriptor) {
+                return Some(Self {
+                    op: Op::XmlSignature(operation),
+                    flags: operation.flags(class),
+                });
+            }
+            if let Some(signature) = signature::Op::find(class, name, descriptor) {
+                return Some(Self {
+                    op: Op::Signature(signature),
+                    flags: signature.flags(),
+                });
+            }
+            if let Some(cipher) = cipher::Op::find(class, name, descriptor) {
+                return Some(Self {
+                    op: Op::Cipher(cipher),
+                    flags: cipher.flags(),
+                });
+            }
+            if let Some(engine) = engine::Op::find(class, name, descriptor) {
+                return Some(Self {
+                    op: Op::Engine(engine),
+                    flags: engine.flags(),
+                });
+            }
+            if let Some(session) = session::Op::find(class, name, descriptor) {
+                return Some(Self {
+                    op: Op::Session(session),
+                    flags: session.flags(),
+                });
+            }
+            if let Some(sni) = sni::Op::find(class, name, descriptor) {
+                return Some(Self {
+                    op: Op::Sni(sni),
+                    flags: sni.flags(),
+                });
+            }
+            if let Some(matcher) = matcher::Op::find(class, name, descriptor) {
+                return Some(Self {
+                    op: Op::Matcher(matcher),
+                    flags: matcher.flags(),
+                });
+            }
+            if let Some(trust) = trust::Op::find(class, name, descriptor) {
+                return Some(Self {
+                    op: Op::Trust(trust),
+                    flags: trust.flags(),
+                });
+            }
+            let socket = socket::Op::find(class, name, descriptor)?;
+            return Some(Self {
+                op: Op::Socket(socket),
+                flags: socket.flags(),
+            });
+        };
+        let flags = PUBLIC
+            | match op {
+                Op::DigestOpen(_)
+                | Op::XmlFactory(_)
+                | Op::TlsOpen
+                | Op::TlsDefault
+                | Op::TlsSetDefault => STATIC,
+                Op::Abstract => ABSTRACT,
+                _ => 0,
+            };
+        Some(Self { op, flags })
+    }
+
+    pub fn signatures(class: Class) -> impl Iterator<Item = (&'static str, &'static str)> {
+        Self::operation_signatures(class)
+            .chain(big_integer::Op::operation_signatures(class))
+            .chain(cipher::Op::signatures(class))
+            .chain(signature::Op::signatures(class))
+            .chain(xml_signature::Op::operation_signatures(class))
+            .chain(engine::Op::operation_signatures(class))
+            .chain(session::Op::operation_signatures(class))
+            .chain(sni::Op::operation_signatures(class))
+            .chain(matcher::Op::operation_signatures(class))
+            .chain(trust::Op::operation_signatures(class))
+            .chain(socket::Op::operation_signatures(class))
+    }
+
+    pub fn since(self) -> u16 {
+        match self.op {
+            Op::Session(operation) => operation.since(),
+            Op::BigInteger(operation) => operation.since(),
+            Op::Engine(engine::Op::Selector(_)) | Op::Socket(socket::Op::Selector(_)) => 9,
+            _ => 8,
+        }
+    }
+
+    pub fn emit<R: Read + Seek>(
+        self,
+        class: u32,
+        owner: Class,
+        linker: &mut Linker<R>,
+        mut code: Vec<W<'static>>,
+    ) -> Result<Body> {
+        let mut locals = Vec::new();
+        let mac = owner == Mac;
+        match self.op {
+            Op::BigInteger(op) => locals.extend(op.emit(class, owner, linker, &mut code)?),
+            Op::Cipher(op) => locals.extend(op.emit(class, owner, linker, &mut code)?),
+            Op::Signature(op) => locals.extend(op.emit(class, owner, linker, &mut code)?),
+            Op::XmlSignature(op) => locals.extend(op.emit(class, owner, linker, &mut code)?),
+            Op::Engine(op) => locals.extend(op.emit(class, owner, linker, &mut code)?),
+            Op::Session(op) => locals.extend(op.emit(class, linker, &mut code)?),
+            Op::Sni(op) => locals.extend(op.emit(class, linker, &mut code)?),
+            Op::Matcher(op) => locals.extend(op.emit(class, linker, &mut code)?),
+            Op::Trust(op) => locals.extend(op.emit(class, linker, &mut code)?),
+            Op::Socket(op) => locals.extend(op.emit(class, owner, linker, &mut code)?),
+            Op::DigestOpen(family) => {
+                locals.extend([ValType::I32, EXTERN]);
+                nonnull(0, linker, &mut code);
+                open_digest(0, 1, 2, family, linker, &mut code)?;
+                code.extend([W::LocalGet(2), W::LocalGet(0), W::LocalGet(1)]);
+                if mac {
+                    code.push(W::I32Const(0));
+                }
+                code.push(W::StructNew(instance(
+                    if mac { Mac } else { MessageDigestImpl },
+                    linker,
+                )));
+            }
+            Op::Algorithm => field(class, 1, 0, &mut code),
+            Op::Length => field(class, 2, 0, &mut code),
+            Op::InitMac(with_parameters) => {
+                let key = if with_parameters { 3 } else { 2 };
+                locals.push(PAYLOAD);
+                if with_parameters {
+                    code.extend([W::LocalGet(2), W::RefIsNull, W::I32Eqz]);
+                    fail_if(Builtin::Crypto(InvalidParameters), linker, &mut code);
+                }
+                let secret_key = linker.classes.load_builtin(Builtin::Crypto(SecretKey));
+                code.push(W::LocalGet(1));
+                linker.type_test(secret_key, &mut code);
+                code.push(W::I32Eqz);
+                fail_if(Builtin::Crypto(InvalidKey), linker, &mut code);
+                code.extend([
+                    W::LocalGet(1),
+                    W::Call(virtual_call(
+                        Builtin::Crypto(Key),
+                        "getEncoded",
+                        "()[B",
+                        linker,
+                    )?),
+                    W::LocalSet(key),
+                ]);
+                nonnull_with(key, Builtin::Crypto(InvalidKey), linker, &mut code);
+                native(class, &mut code);
+                let bytes = linker.classes.load("[B")?;
+                code.extend([
+                    W::LocalGet(key),
+                    cast(bytes),
+                    W::Call(linker.import(Import::DigestInit)),
+                ]);
+                fail_if(Builtin::Crypto(InvalidKey), linker, &mut code);
+                set_field(class, 3, [W::I32Const(1)], &mut code);
+            }
+            Op::UpdateByte => {
+                require_mac(mac, class, linker, &mut code);
+                native(class, &mut code);
+                code.extend([
+                    W::RefNull(HeapType::Abstract {
+                        shared: false,
+                        ty: AbstractHeapType::Array,
+                    }),
+                    W::LocalGet(1),
+                    W::I32Const(1),
+                    W::Call(linker.import(Import::DigestUpdate)),
+                ]);
+                fail_if(Builtin::Crypto(ProviderException), linker, &mut code);
+            }
+            Op::UpdateArray(range) => {
+                require_mac(mac, class, linker, &mut code);
+                let bytes = linker.classes.load("[B")?;
+                update(class, bytes, range, mac, false, linker, &mut code);
+            }
+            Op::UpdateBuffer => {
+                require_mac(mac, class, linker, &mut code);
+                nonnull(1, linker, &mut code);
+                let buffer = Layout::load(linker)?;
+                native(class, &mut code);
+                buffer.positioned_contents(1, &mut code);
+                buffer.remaining(1, &mut code);
+                code.push(W::Call(linker.import(Import::DigestUpdate)));
+                fail_if(Builtin::Crypto(ProviderException), linker, &mut code);
+                buffer.set(1, nio::POSITION, &mut code, |code| {
+                    buffer.get(1, nio::LIMIT, code);
+                });
+            }
+            Op::Finish(with_input) => {
+                require_mac(mac, class, linker, &mut code);
+                let bytes = linker.classes.load("[B")?;
+                if with_input {
+                    update(class, bytes, false, mac, true, linker, &mut code);
+                }
+                let buffer = if with_input { 2 } else { 1 };
+                locals.push(PAYLOAD);
+                finish(class, bytes, buffer, linker, &mut code);
+                code.push(W::LocalGet(buffer));
+            }
+            Op::FinishInto => {
+                require_mac(mac, class, linker, &mut code);
+                let bytes = linker.classes.load("[B")?;
+                let (result, length) = if mac { (3, 4) } else { (4, 5) };
+                locals.extend([PAYLOAD, ValType::I32]);
+                nonnull_with(
+                    1,
+                    if mac {
+                        Builtin::Crypto(ShortBuffer)
+                    } else {
+                        Builtin::IllegalArgumentException
+                    },
+                    linker,
+                    &mut code,
+                );
+                field(class, 2, 0, &mut code);
+                code.push(W::LocalSet(length));
+                if !mac {
+                    verify_range(
+                        bytes,
+                        2,
+                        3,
+                        Builtin::IllegalArgumentException,
+                        linker,
+                        &mut code,
+                    );
+                    code.extend([W::LocalGet(3), W::LocalGet(length), W::I32LtU]);
+                    fail_if(Builtin::Crypto(DigestException), linker, &mut code);
+                } else {
+                    verify_range(
+                        bytes,
+                        2,
+                        length,
+                        Builtin::Crypto(ShortBuffer),
+                        linker,
+                        &mut code,
+                    );
+                }
+                finish(class, bytes, result, linker, &mut code);
+                code.extend([
+                    W::LocalGet(1),
+                    cast(bytes),
+                    W::LocalGet(2),
+                    W::LocalGet(result),
+                    cast(bytes),
+                    W::I32Const(0),
+                    W::LocalGet(length),
+                    copy(bytes),
+                ]);
+                if !mac {
+                    code.push(W::LocalGet(length));
+                }
+            }
+            Op::Reset => {
+                native(class, &mut code);
+                code.push(W::Call(linker.import(Import::DigestReset)));
+                fail_if(Builtin::Crypto(ProviderException), linker, &mut code);
+            }
+            Op::KeyInit(range) => {
+                let bytes = linker.classes.load("[B")?;
+                let (algorithm, length, buffer) = if range { (4, 3, 5) } else { (2, 3, 4) };
+                if !range {
+                    locals.push(ValType::I32);
+                }
+                locals.push(PAYLOAD);
+                nonnull_with(1, Builtin::IllegalArgumentException, linker, &mut code);
+                nonnull_with(
+                    algorithm,
+                    Builtin::IllegalArgumentException,
+                    linker,
+                    &mut code,
+                );
+                array_length(1, bytes, &mut code);
+                code.push(W::I32Eqz);
+                fail_if(Builtin::IllegalArgumentException, linker, &mut code);
+                if range {
+                    digest_range(bytes, linker, &mut code);
+                } else {
+                    array_length(1, bytes, &mut code);
+                    code.push(W::LocalSet(length));
+                }
+                code.extend([
+                    W::LocalGet(length),
+                    W::ArrayNewDefault(bytes),
+                    W::LocalTee(buffer),
+                    cast(bytes),
+                    W::I32Const(0),
+                    W::LocalGet(1),
+                    cast(bytes),
+                    if range {
+                        W::LocalGet(2)
+                    } else {
+                        W::I32Const(0)
+                    },
+                    W::LocalGet(length),
+                    copy(bytes),
+                ]);
+                set_field(class, 0, [W::LocalGet(buffer)], &mut code);
+                set_field(class, 1, [W::LocalGet(algorithm)], &mut code);
+            }
+            Op::KeyBytes | Op::ParameterArray(_) => {
+                let bytes = owner == SecretKeySpec;
+                let index = match self.op {
+                    Op::ParameterArray(index) => index,
+                    _ => 0,
+                };
+                let array =
+                    linker
+                        .classes
+                        .load(if bytes { "[B" } else { "[Ljava/lang/String;" })?;
+                locals.extend([PAYLOAD, PAYLOAD, ValType::I32]);
+                field(class, index as u32, 0, &mut code);
+                code.push(W::LocalSet(1));
+                clone_array(array, 1, 2, 3, !bytes, &mut code);
+                if index == jca::PARAMETERS_APPLICATION_PROTOCOLS {
+                    code.extend([
+                        W::LocalGet(2),
+                        W::RefIsNull,
+                        W::If(BlockType::Empty),
+                        W::I32Const(0),
+                        W::ArrayNewDefault(array),
+                        W::LocalSet(2),
+                        W::End,
+                    ]);
+                }
+                code.push(W::LocalGet(2));
+            }
+            Op::KeyFormat => code.push(literal("RAW", linker)),
+            Op::Abstract => code.push(W::Unreachable),
+            Op::XmlFactory(named) => {
+                if named {
+                    nonnull(0, linker, &mut code);
+                    code.extend([
+                        W::LocalGet(0),
+                        literal("DOM", linker),
+                        W::Call(linker.string_equals()),
+                        W::I32Eqz,
+                    ]);
+                    fail_if(Builtin::Crypto(NoMechanism), linker, &mut code);
+                }
+                code.push(W::StructNew(instance(XmlFactoryImpl, linker)));
+            }
+            Op::Mechanism => code.push(literal("DOM", linker)),
+            Op::XmlDigest => {
+                locals.extend([ValType::I32, EXTERN]);
+                nonnull(1, linker, &mut code);
+                open_digest(1, 3, 4, jca::XML_DIGEST, linker, &mut code)?;
+                code.extend([W::LocalGet(2), W::RefIsNull, W::I32Eqz]);
+                fail_if(Builtin::Crypto(InvalidParameters), linker, &mut code);
+                code.extend([
+                    W::LocalGet(4),
+                    W::LocalGet(1),
+                    W::StructNew(instance(XmlDigest, linker)),
+                ]);
+            }
+            Op::XmlParameters => code.push(W::RefNull(RefType::EQREF.heap_type)),
+            Op::Feature => {
+                nonnull(1, linker, &mut code);
+                code.push(W::I32Const(0));
+            }
+            Op::TlsOpen => {
+                locals.extend([ValType::I32, EXTERN]);
+                nonnull(0, linker, &mut code);
+                open_tls(linker, &mut code)?;
+            }
+            Op::TlsDefault => {
+                locals.extend([PAYLOAD, ValType::I32, EXTERN]);
+                let default = linker.ssl_default();
+                code.extend([
+                    W::GlobalGet(default),
+                    W::RefIsNull,
+                    W::If(BlockType::Empty),
+                    literal("Default", linker),
+                    W::LocalSet(0),
+                ]);
+                open_tls(linker, &mut code)?;
+                code.extend([W::GlobalSet(default), W::End, W::GlobalGet(default)]);
+            }
+            Op::TlsSetDefault => {
+                nonnull(0, linker, &mut code);
+                let default = linker.ssl_default();
+                let class = instance(SslContext, linker);
+                code.extend([W::LocalGet(0), cast(class), W::GlobalSet(default)]);
+            }
+            Op::TlsInit => {
+                locals.extend(trust::initialize_context(class, linker, &mut code)?);
+            }
+            Op::TlsParameters(supported) => {
+                locals.push(ValType::I32);
+                native(class, &mut code);
+                code.extend([
+                    W::Call(linker.import(Import::TlsProtocols)),
+                    W::LocalTee(1),
+                    W::I32Eqz,
+                ]);
+                fail_if(Builtin::IllegalStateException, linker, &mut code);
+                if supported {
+                    code.extend([W::I32Const(jca::TLS_1_2 | jca::TLS_1_3), W::LocalSet(1)]);
+                }
+                engine::protocol_array(1, linker, &mut code)?;
+                code.push(W::RefNull(RefType::EQREF.heap_type));
+                engine::cipher_suites(
+                    class,
+                    if supported {
+                        jca::CIPHERS_CONTEXT_SUPPORTED
+                    } else {
+                        jca::CIPHERS_CONTEXT_DEFAULT
+                    },
+                    linker,
+                    &mut code,
+                )?;
+                code.extend([
+                    W::RefNull(RefType::EQREF.heap_type),
+                    W::I32Const(jca::CLIENT_AUTH_NONE),
+                    W::RefNull(RefType::EQREF.heap_type),
+                    W::RefNull(RefType::EQREF.heap_type),
+                    W::StructNew(instance(SslParameters, linker)),
+                ]);
+            }
+            Op::ParametersInit(args) => {
+                if args != 0 {
+                    let array = linker.classes.load("[Ljava/lang/String;")?;
+                    let buffer = u32::from(args) + 1;
+                    let length = buffer + 1;
+                    locals.extend([PAYLOAD, ValType::I32]);
+                    clone_array(array, 1, buffer, length, true, &mut code);
+                    set_field(
+                        class,
+                        jca::PARAMETERS_CIPHERS as u32,
+                        [W::LocalGet(buffer)],
+                        &mut code,
+                    );
+                    if args == 2 {
+                        code.extend([W::RefNull(RefType::EQREF.heap_type), W::LocalSet(buffer)]);
+                        clone_array(array, 2, buffer, length, true, &mut code);
+                        set_field(
+                            class,
+                            jca::PARAMETERS_PROTOCOLS as u32,
+                            [W::LocalGet(buffer)],
+                            &mut code,
+                        );
+                    }
+                }
+            }
+            Op::Endpoint => field(class, 1, 0, &mut code),
+            Op::SetEndpoint => set_field(class, 1, [W::LocalGet(1)], &mut code),
+            Op::SetParameterArray(index) => {
+                locals.extend([PAYLOAD, ValType::I32]);
+                let array = linker.classes.load("[Ljava/lang/String;")?;
+                let application = index == jca::PARAMETERS_APPLICATION_PROTOCOLS;
+                if application {
+                    nonnull_with(1, Builtin::IllegalArgumentException, linker, &mut code);
+                }
+                clone_array(array, 1, 2, 3, !application, &mut code);
+                if application {
+                    locals.extend([ValType::I32, PAYLOAD]);
+                    validate_application_protocols(array, linker, &mut code)?;
+                }
+                set_field(class, index as u32, [W::LocalGet(2)], &mut code);
+            }
+            Op::ParameterClientAuth(mode, setter) => {
+                let index = jca::PARAMETERS_CLIENT_AUTH as u32;
+                if setter {
+                    set_field(
+                        class,
+                        index,
+                        [
+                            W::I32Const(mode),
+                            W::I32Const(jca::CLIENT_AUTH_NONE),
+                            W::LocalGet(1),
+                            W::Select,
+                        ],
+                        &mut code,
+                    );
+                } else {
+                    field(class, index, 0, &mut code);
+                    code.extend([W::I32Const(mode), W::I32Eq]);
+                }
+            }
+        }
+        code.push(W::End);
+        Ok(Body::new(locals, code))
+    }
+}
+
+fn instance<R: Read + Seek>(class: Class, linker: &mut Linker<R>) -> u32 {
+    linker.builtin_instance(Builtin::Crypto(class))
+}
+
+fn literal<R: Read + Seek>(value: &str, linker: &mut Linker<R>) -> W<'static> {
+    W::Call(
+        linker
+            .string_literal(&value.encode_utf16().collect::<Vec<_>>())
+            .1,
+    )
+}
+
+fn cast(class: u32) -> W<'static> {
+    W::RefCastNonNull(HeapType::Concrete(class))
+}
+
+fn fail_if<R: Read + Seek>(error: Builtin, linker: &mut Linker<R>, code: &mut Vec<W<'static>>) {
+    code.push(W::If(BlockType::Empty));
+    throw(error, linker, code);
+    code.push(W::End);
+}
+
+fn native(class: u32, code: &mut Vec<W<'static>>) {
+    field(class, 0, 0, code);
+    code.push(W::RefAsNonNull);
+}
+
+fn set_field(
+    class: u32,
+    index: u32,
+    value: impl IntoIterator<Item = W<'static>>,
+    code: &mut Vec<W<'static>>,
+) {
+    code.extend([W::LocalGet(0), cast(class)]);
+    code.extend(value);
+    code.push(W::StructSet {
+        struct_type_index: class,
+        field_index: index,
+    });
+}
+
+fn text<R: Read + Seek>(
+    local: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    code.extend(standard::text(
+        local,
+        linker.runtime_string(),
+        linker.classes.load("[C")?,
+    ));
+    Ok(())
+}
+
+fn open_digest<R: Read + Seek>(
+    algorithm: u32,
+    length: u32,
+    handle: u32,
+    family: i32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    code.push(W::I32Const(family));
+    text(algorithm, linker, code)?;
+    code.extend([
+        W::Call(linker.import(Import::DigestOpen)),
+        W::LocalSet(handle),
+        W::LocalSet(length),
+    ]);
+    nonnull_with(handle, Builtin::Crypto(NoAlgorithm), linker, code);
+    Ok(())
+}
+
+fn open_tls<R: Read + Seek>(linker: &mut Linker<R>, code: &mut Vec<W<'static>>) -> Result<()> {
+    text(0, linker, code)?;
+    code.extend([
+        W::Call(linker.import(Import::TlsOpen)),
+        W::LocalSet(2),
+        W::LocalSet(1),
+        W::LocalGet(1),
+    ]);
+    fail_if(Builtin::Crypto(NoAlgorithm), linker, code);
+    code.extend([
+        W::LocalGet(2),
+        W::LocalGet(0),
+        W::RefNull(RefType::EQREF.heap_type),
+        W::RefNull(RefType::EQREF.heap_type),
+        W::RefNull(RefType::EQREF.heap_type),
+        W::RefNull(RefType::EQREF.heap_type),
+        W::StructNew(instance(SslContext, linker)),
+    ]);
+    Ok(())
+}
+
+fn require_mac<R: Read + Seek>(
+    mac: bool,
+    class: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) {
+    if mac {
+        field(class, 3, 0, code);
+        code.push(W::I32Eqz);
+        fail_if(Builtin::IllegalStateException, linker, code);
+    }
+}
+
+fn update<R: Read + Seek>(
+    class: u32,
+    bytes: u32,
+    range: bool,
+    mac: bool,
+    finalizing: bool,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) {
+    if mac {
+        code.extend([W::LocalGet(1), W::RefIsNull, W::If(BlockType::Empty)]);
+        if !finalizing {
+            code.push(W::Return);
+        }
+        code.push(W::Else);
+    } else {
+        nonnull_with(
+            1,
+            if range {
+                Builtin::IllegalArgumentException
+            } else {
+                Builtin::NullPointerException
+            },
+            linker,
+            code,
+        );
+    }
+    if range {
+        if mac {
+            verify_range(bytes, 2, 3, Builtin::IllegalArgumentException, linker, code);
+        } else {
+            digest_range(bytes, linker, code);
+        }
+    }
+    native(class, code);
+    code.extend([W::LocalGet(1), cast(bytes)]);
+    if range {
+        code.extend([W::LocalGet(2), W::LocalGet(3)]);
+    } else {
+        code.push(W::I32Const(0));
+        array_length(1, bytes, code);
+    }
+    code.push(W::Call(linker.import(Import::DigestUpdate)));
+    fail_if(Builtin::Crypto(ProviderException), linker, code);
+    if mac {
+        code.push(W::End);
+    }
+}
+
+fn finish<R: Read + Seek>(
+    class: u32,
+    bytes: u32,
+    output: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) {
+    native(class, code);
+    code.extend([
+        W::I32Const(0),
+        W::ArrayNewDefault(bytes),
+        W::Call(linker.import(Import::DigestFinish)),
+        W::LocalSet(output),
+    ]);
+    fail_if(Builtin::Crypto(ProviderException), linker, code);
+}
+
+fn array_length(local: u32, array: u32, code: &mut Vec<W<'static>>) {
+    code.extend([W::LocalGet(local), cast(array), W::ArrayLen]);
+}
+
+fn verify_range<R: Read + Seek>(
+    array: u32,
+    start: u32,
+    count: u32,
+    error: Builtin,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) {
+    array_length(1, array, code);
+    code.extend([W::LocalGet(start), W::I32LtU]);
+    fail_if(error, linker, code);
+    array_length(1, array, code);
+    code.extend([W::LocalGet(start), W::I32Sub, W::LocalGet(count), W::I32LtU]);
+    fail_if(error, linker, code);
+}
+
+fn digest_range<R: Read + Seek>(array: u32, linker: &mut Linker<R>, code: &mut Vec<W<'static>>) {
+    code.extend([
+        W::LocalGet(2),
+        W::LocalGet(3),
+        W::I32Or,
+        W::I32Const(0),
+        W::I32LtS,
+    ]);
+    fail_if(Builtin::ArrayIndexOutOfBoundsException, linker, code);
+    verify_range(array, 2, 3, Builtin::IllegalArgumentException, linker, code);
+}
+
+fn copy(array: u32) -> W<'static> {
+    W::ArrayCopy {
+        array_type_index_dst: array,
+        array_type_index_src: array,
+    }
+}
+
+fn clone_array(
+    array: u32,
+    source: u32,
+    target: u32,
+    length: u32,
+    nullable: bool,
+    code: &mut Vec<W<'static>>,
+) {
+    if nullable {
+        code.extend([
+            W::LocalGet(source),
+            W::RefIsNull,
+            W::I32Eqz,
+            W::If(BlockType::Empty),
+        ]);
+    }
+    array_length(source, array, code);
+    code.extend([
+        W::LocalTee(length),
+        W::ArrayNewDefault(array),
+        W::LocalTee(target),
+        cast(array),
+        W::I32Const(0),
+        W::LocalGet(source),
+        cast(array),
+        W::I32Const(0),
+        W::LocalGet(length),
+        copy(array),
+    ]);
+    if nullable {
+        code.push(W::End);
+    }
+}
+
+fn validate_application_protocols<R: Read + Seek>(
+    array: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    const VALUES: u32 = 2;
+    const LENGTH: u32 = 3;
+    const INDEX: u32 = 4;
+    const PROTOCOL: u32 = 5;
+    code.extend([
+        W::Block(BlockType::Empty),
+        W::Loop(BlockType::Empty),
+        W::LocalGet(INDEX),
+        W::LocalGet(LENGTH),
+        W::I32GeU,
+        W::BrIf(1),
+        W::LocalGet(VALUES),
+        cast(array),
+        W::LocalGet(INDEX),
+        W::ArrayGet(array),
+        W::LocalSet(PROTOCOL),
+    ]);
+    nonnull_with(PROTOCOL, Builtin::IllegalArgumentException, linker, code);
+    text(PROTOCOL, linker, code)?;
+    code.extend([W::ArrayLen, W::I32Eqz]);
+    fail_if(Builtin::IllegalArgumentException, linker, code);
+    code.extend([
+        W::LocalGet(INDEX),
+        W::I32Const(1),
+        W::I32Add,
+        W::LocalSet(INDEX),
+        W::Br(0),
+        W::End,
+        W::End,
+    ]);
+    Ok(())
+}

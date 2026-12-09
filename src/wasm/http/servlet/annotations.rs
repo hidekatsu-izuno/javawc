@@ -1,0 +1,27 @@
+//! Servlet deployment metadata read from classfile annotations.
+
+use std::collections::HashMap;
+
+use crate::wasm::archive_runtime::MultipartConfig;
+
+use super::descriptor::Registration;
+
+#[derive(Default)]
+pub(super) struct DeploymentAnnotations {
+    pub servlets: Vec<AnnotatedServlet>,
+    pub filters: Vec<AnnotatedFilter>,
+    pub listeners: Vec<String>,
+    pub multipart: HashMap<String, MultipartConfig>,
+}
+
+pub(super) struct AnnotatedServlet {
+    pub registration: Registration,
+    pub paths: Vec<String>,
+}
+
+pub(super) struct AnnotatedFilter {
+    pub registration: Registration,
+    pub paths: Vec<String>,
+    pub servlets: Vec<String>,
+    pub dispatchers: u8,
+}

@@ -1,0 +1,324 @@
+//! File system and provider objects backed by the archive runtime.
+
+mod matcher;
+mod providers;
+
+pub(super) use matcher::ErrorMethod;
+use providers::{UriDispatch, UriOperation};
+
+use std::io::{Read, Seek};
+
+use anyhow::{Context, Result};
+use wasm_encoder::{BlockType, Instruction as W, RefType, ValType};
+
+use crate::{
+    java::classfile::{ABSTRACT, MethodRef, PROTECTED, PUBLIC, STATIC},
+    wasm::{
+        archive_runtime::{Import, filesystem::ROOT},
+        bytecode::{
+            Body, collections, concat,
+            documents::{nonnull, virtual_call},
+            exceptions::{self, Builtin, PAYLOAD},
+            link::{Linker, NULL_REF},
+            standard,
+        },
+    },
+};
+
+use super::{Class, Class::*, cast};
+
+pub(in crate::wasm::bytecode) const EXTERN: ValType = ValType::Ref(RefType::EXTERNREF);
+const FS: &str = "()Ljava/nio/file/FileSystem;";
+const PROVIDER: &str = "()Ljava/nio/file/spi/FileSystemProvider;";
+const PATH_FACTORY: &str = "(Ljava/lang/String;[Ljava/lang/String;)Ljava/nio/file/Path;";
+const ITERABLE: &str = "()Ljava/lang/Iterable;";
+const SET: &str = "()Ljava/util/Set;";
+const STRING: &str = "()Ljava/lang/String;";
+const BOOL: &str = "()Z";
+const LIST: &str = "()Ljava/util/List;";
+const PATH_MATCHER: &str = "(Ljava/lang/String;)Ljava/nio/file/PathMatcher;";
+const MATCHES: &str = "(Ljava/nio/file/Path;)Z";
+const URI_FS: &str = "(Ljava/net/URI;)Ljava/nio/file/FileSystem;";
+const URI_PATH: &str = "(Ljava/net/URI;)Ljava/nio/file/Path;";
+const URI_NEW_FS: &str = "(Ljava/net/URI;Ljava/util/Map;)Ljava/nio/file/FileSystem;";
+const URI_NEW_WITH_LOADER: &str =
+    "(Ljava/net/URI;Ljava/util/Map;Ljava/lang/ClassLoader;)Ljava/nio/file/FileSystem;";
+
+#[derive(Clone, Copy)]
+pub(in crate::wasm::bytecode) enum Singleton {
+    FileSystem,
+    Provider,
+    Installed,
+    BasicViews,
+}
+
+#[derive(Clone, Copy)]
+pub(in crate::wasm::bytecode) enum Method {
+    Abstract,
+    Constructor,
+    DefaultStatic,
+    DefaultPath,
+    Provider,
+    String(&'static str),
+    Boolean(bool),
+    Unsupported,
+    Roots,
+    Views,
+    MakePath,
+    Installed,
+    Matcher,
+    Matches,
+    PatternError(ErrorMethod),
+    Select(UriDispatch),
+    ProviderUri(UriOperation),
+    PathUri,
+}
+
+pub(super) fn pattern_error_signatures(
+    class: Class,
+) -> impl std::iter::Iterator<Item = (&'static str, &'static str)> {
+    ErrorMethod::operation_signatures(class)
+}
+
+impl Method {
+    runtime_methods! {
+        class, name, descriptor => Self;
+        (FileSystem | Provider, "<init>", "()V") => Self::Constructor,
+        (FileSystems, "getDefault", FS) => Self::DefaultStatic,
+        (FileSystems, "getFileSystem", URI_FS) => Self::Select(UriDispatch::Open),
+        (FileSystems, "newFileSystem", URI_NEW_FS) => Self::Select(UriDispatch::Create(false)),
+        (FileSystems, "newFileSystem", URI_NEW_WITH_LOADER) => Self::Select(UriDispatch::Create(true)),
+        (Paths, "get", URI_PATH) => Self::Select(UriDispatch::Path(8)),
+        (Path, "of", URI_PATH) => Self::Select(UriDispatch::Path(11)),
+        (Path, "getFileSystem", FS) => Self::Abstract,
+        (UnixPath, "getFileSystem", FS) => Self::DefaultPath,
+        (Path, "toUri", "()Ljava/net/URI;") => Self::Abstract,
+        (UnixPath, "toUri", "()Ljava/net/URI;") => Self::PathUri,
+        (FileSystem, "provider", PROVIDER) => Self::Abstract,
+        (FileSystem, "isOpen" | "isReadOnly", BOOL) => Self::Abstract,
+        (FileSystem, "getSeparator", STRING) => Self::Abstract,
+        (FileSystem, "getRootDirectories" | "getFileStores", ITERABLE) => Self::Abstract,
+        (FileSystem, "close", "()V") => Self::Abstract,
+        (FileSystem, "supportedFileAttributeViews", SET) => Self::Abstract,
+        (FileSystem, "getPath", PATH_FACTORY) => Self::Abstract,
+        (FileSystem, "getPathMatcher", PATH_MATCHER) => Self::Abstract,
+        (FileSystem, "getUserPrincipalLookupService", "()Ljava/nio/file/attribute/UserPrincipalLookupService;") => Self::Abstract,
+        (FileSystem, "newWatchService", "()Ljava/nio/file/WatchService;") => Self::Abstract,
+        (WasiFileSystem, "provider", PROVIDER) => Self::Provider,
+        (WasiFileSystem, "isOpen", BOOL) => Self::Boolean(true),
+        (WasiFileSystem, "isReadOnly", BOOL) => Self::Boolean(false),
+        (WasiFileSystem, "getSeparator", STRING) => Self::String(ROOT),
+        (WasiFileSystem, "getRootDirectories", ITERABLE) => Self::Roots,
+        (WasiFileSystem, "close", "()V") => Self::Unsupported,
+        (WasiFileSystem, "supportedFileAttributeViews", SET) => Self::Views,
+        (WasiFileSystem, "getPath", PATH_FACTORY) => Self::MakePath,
+        (WasiFileSystem, "getPathMatcher", PATH_MATCHER) => Self::Matcher,
+        (Provider, "getScheme", STRING) => Self::Abstract,
+        (WasiProvider, "getScheme", STRING) => Self::String("file"),
+        (Provider, "installedProviders", LIST) => Self::Installed,
+        (Provider, "getPath", URI_PATH) => Self::Abstract,
+        (Provider, "getFileSystem", URI_FS) => Self::Abstract,
+        (Provider, "newFileSystem", URI_NEW_FS) => Self::Abstract,
+        (Provider, "newFileSystem", "(Ljava/nio/file/Path;Ljava/util/Map;)Ljava/nio/file/FileSystem;") => Self::Unsupported,
+        (WasiProvider, "getPath", URI_PATH) => Self::ProviderUri(UriOperation::Path),
+        (WasiProvider, "getFileSystem", URI_FS) => Self::ProviderUri(UriOperation::Open),
+        (WasiProvider, "newFileSystem", URI_NEW_FS) => Self::ProviderUri(UriOperation::Create),
+        (PathMatcher, "matches", MATCHES) => Self::Abstract,
+        (WasiMatcher, "matches", MATCHES) => Self::Matches,
+    }
+
+    pub fn find(class: Class, name: &str, descriptor: &str) -> Option<Self> {
+        Self::operation(class, name, descriptor)
+            .or_else(|| matcher::ErrorMethod::find(class, name, descriptor).map(Self::PatternError))
+    }
+
+    pub fn access(self) -> u16 {
+        PUBLIC
+            | match self {
+                Self::Abstract => ABSTRACT,
+                Self::DefaultStatic | Self::Installed | Self::Select(_) => STATIC,
+                Self::Constructor => return PROTECTED,
+                _ => 0,
+            }
+    }
+
+    pub fn since(self) -> u16 {
+        if let Self::Select(UriDispatch::Path(release)) = self {
+            release
+        } else {
+            8
+        }
+    }
+
+    pub fn emit<R: Read + Seek>(
+        self,
+        linker: &mut Linker<R>,
+        mut code: Vec<W<'static>>,
+    ) -> Result<Body> {
+        let locals = match self {
+            Self::Abstract => {
+                code.push(W::Unreachable);
+                Vec::new()
+            }
+            Self::Constructor => Vec::new(),
+            Self::DefaultStatic | Self::DefaultPath => {
+                default_file_system(linker, &mut code);
+                Vec::new()
+            }
+            Self::Provider => {
+                default_provider(linker, &mut code);
+                Vec::new()
+            }
+            Self::Boolean(value) => {
+                code.push(W::I32Const(i32::from(value)));
+                Vec::new()
+            }
+            Self::String(value) => {
+                code.push(W::Call(concat::word(value, linker)));
+                Vec::new()
+            }
+            Self::Unsupported => {
+                code.extend(exceptions::throw_new(
+                    linker.exception(Builtin::UnsupportedOperationException),
+                ));
+                Vec::new()
+            }
+            Self::Roots => {
+                let root = concat::word(ROOT, linker);
+                let path = linker.builtin_instance(Builtin::NioPath(UnixPath));
+                collections::singleton_list(linker, &mut code, |code| {
+                    code.extend([W::Call(root), W::StructNew(path)]);
+                })?;
+                Vec::new()
+            }
+            Self::Views => views(linker, &mut code)?,
+            Self::MakePath => {
+                let get = static_call(Builtin::NioPath(Paths), "get", PATH_FACTORY, linker)?;
+                code.extend([W::LocalGet(1), W::LocalGet(2), W::Call(get)]);
+                Vec::new()
+            }
+            Self::Installed => providers::installed(linker, &mut code)?,
+            Self::Matcher => matcher::make(linker, &mut code)?,
+            Self::Matches => matcher::matches(linker, &mut code)?,
+            Self::PatternError(method) => method.emit(linker, &mut code)?,
+            Self::Select(dispatch) => providers::select(dispatch, linker, &mut code)?,
+            Self::ProviderUri(operation) => providers::local_uri(operation, linker, &mut code)?,
+            Self::PathUri => providers::path_uri(linker, &mut code)?,
+        };
+        code.push(W::End);
+        Ok(Body::new(locals, code))
+    }
+}
+
+fn default_file_system<R: Read + Seek>(linker: &mut Linker<R>, code: &mut Vec<W<'static>>) {
+    singleton(
+        Singleton::FileSystem,
+        Builtin::NioPath(WasiFileSystem),
+        linker,
+        code,
+    );
+}
+
+fn default_provider<R: Read + Seek>(linker: &mut Linker<R>, code: &mut Vec<W<'static>>) {
+    singleton(
+        Singleton::Provider,
+        Builtin::NioPath(WasiProvider),
+        linker,
+        code,
+    );
+}
+
+fn singleton<R: Read + Seek>(
+    key: Singleton,
+    builtin: Builtin,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) {
+    let class = linker.builtin_instance(builtin);
+    let global = linker.filesystem_singleton(key, builtin);
+    code.extend([
+        W::GlobalGet(global),
+        W::RefIsNull,
+        W::If(BlockType::Empty),
+        W::StructNewDefault(class),
+        W::GlobalSet(global),
+        W::End,
+        W::GlobalGet(global),
+    ]);
+}
+
+fn views<R: Read + Seek>(
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    use collections::Class::{Collections, HashSet, UnmodifiableSet};
+    let global =
+        linker.filesystem_singleton(Singleton::BasicViews, Builtin::Collections(UnmodifiableSet));
+    let (set, init) = constructor(
+        Builtin::Collections(HashSet),
+        "(Ljava/util/Collection;)V",
+        linker,
+    )?;
+    let wrap = static_call(
+        Builtin::Collections(Collections),
+        "unmodifiableSet",
+        "(Ljava/util/Set;)Ljava/util/Set;",
+        linker,
+    )?;
+    code.extend([
+        W::GlobalGet(global),
+        W::RefIsNull,
+        W::If(BlockType::Empty),
+        W::StructNewDefault(set),
+        W::LocalTee(1),
+    ]);
+    let basic = concat::word("basic", linker);
+    collections::singleton_list(linker, code, |code| code.push(W::Call(basic)))?;
+    code.extend([
+        W::Call(init),
+        W::LocalGet(1),
+        W::Call(wrap),
+        W::GlobalSet(global),
+        W::End,
+        W::GlobalGet(global),
+    ]);
+    Ok(vec![PAYLOAD])
+}
+
+fn static_call<R: Read + Seek>(
+    owner: Builtin,
+    name: &str,
+    descriptor: &str,
+    linker: &mut Linker<R>,
+) -> Result<u32> {
+    linker.call(
+        0,
+        &MethodRef {
+            class: owner.name().into(),
+            name: name.into(),
+            descriptor: descriptor.into(),
+        },
+        owner.is_interface(),
+    )
+}
+
+fn constructor<R: Read + Seek>(
+    owner: Builtin,
+    descriptor: &str,
+    linker: &mut Linker<R>,
+) -> Result<(u32, u32)> {
+    let class = linker.builtin_instance(owner);
+    let init = linker
+        .construct(
+            class,
+            &MethodRef {
+                class: owner.name().into(),
+                name: "<init>".into(),
+                descriptor: descriptor.into(),
+            },
+            class,
+            class,
+        )?
+        .context("missing filesystem constructor")?;
+    Ok((class, init))
+}

@@ -1,0 +1,236 @@
+//! Snapshots the configured addresses used by OpenJDK's NetworkInterface.
+
+mod properties;
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+use windows::platform_interfaces;
+
+use std::{
+    io,
+    net::{Ipv4Addr, SocketAddr},
+};
+
+pub(super) use properties::{PropertyValue, property};
+
+struct Interface {
+    name: String,
+    display_name: Option<Vec<u16>>,
+    index: u32,
+    addresses: Vec<Binding>,
+}
+
+#[derive(Clone)]
+struct Binding {
+    address: SocketAddr,
+    prefix: u16,
+    broadcast: Option<Ipv4Addr>,
+}
+
+pub(super) fn snapshot(ipv4_only: bool) -> io::Result<Vec<u8>> {
+    platform_interfaces(ipv4_only).map(|interfaces| encode(&interfaces, cfg!(windows)))
+}
+
+fn encode(interfaces: &[Interface], windows: bool) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    bytes.extend((interfaces.len() as u32).to_le_bytes());
+    for interface in interfaces {
+        let parent = interface
+            .name
+            .split_once(':')
+            .and_then(|(name, _)| interfaces.iter().position(|entry| entry.name == name));
+        bytes.extend((interface.name.encode_utf16().count() as u32).to_le_bytes());
+        bytes.extend(interface.name.encode_utf16().flat_map(u16::to_le_bytes));
+        bytes.extend(interface.index.to_le_bytes());
+        bytes.extend(parent.map_or(-1, |index| index as i32).to_le_bytes());
+        bytes.extend((interface.addresses.len() as u32).to_le_bytes());
+        for binding in &interface.addresses {
+            let length = if binding.address.is_ipv4() { 4 } else { 16 };
+            bytes.push(length);
+            let scope = match binding.address {
+                SocketAddr::V4(address) => {
+                    bytes.extend(address.ip().octets());
+                    0
+                }
+                SocketAddr::V6(address) => {
+                    bytes.extend(address.ip().octets());
+                    address.scope_id()
+                }
+            };
+            bytes.extend(scope.to_le_bytes());
+            bytes.extend(binding.prefix.to_le_bytes());
+            bytes.push(u8::from(binding.broadcast.is_some()));
+            if let Some(broadcast) = binding.broadcast {
+                bytes.extend(broadcast.octets());
+            }
+        }
+    }
+    // The optional platform flag and display names follow the original snapshot records.
+    if windows || interfaces.iter().any(|entry| entry.display_name.is_some()) {
+        bytes.push(u8::from(windows));
+        for interface in interfaces {
+            if let Some(name) = &interface.display_name {
+                bytes.extend((name.len() as i32).to_le_bytes());
+                bytes.extend(name.iter().flat_map(|unit| unit.to_le_bytes()));
+            } else {
+                bytes.extend((-1_i32).to_le_bytes());
+            }
+        }
+    }
+    bytes
+}
+
+#[cfg(unix)]
+struct IfAddresses(*mut libc::ifaddrs);
+
+#[cfg(unix)]
+impl IfAddresses {
+    fn read() -> io::Result<Self> {
+        let mut list = std::ptr::null_mut();
+        // On success, getifaddrs supplies an owned linked list.
+        if unsafe { libc::getifaddrs(&mut list) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(Self(list))
+    }
+
+    fn iter(&self) -> impl Iterator<Item = &libc::ifaddrs> {
+        // The entries and strings remain valid for the lifetime of the list.
+        std::iter::successors(unsafe { self.0.as_ref() }, |entry| unsafe {
+            entry.ifa_next.as_ref()
+        })
+    }
+}
+
+#[cfg(unix)]
+impl Drop for IfAddresses {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            // The list belongs to this guard after a successful getifaddrs.
+            unsafe { libc::freeifaddrs(self.0) };
+        }
+    }
+}
+
+#[cfg(unix)]
+fn platform_interfaces(ipv4_only: bool) -> io::Result<Vec<Interface>> {
+    use std::{
+        ffi::{CStr, CString},
+        net::{SocketAddrV4, SocketAddrV6},
+    };
+
+    fn read_address(ptr: *const libc::sockaddr) -> Option<SocketAddr> {
+        // The kernel puts the matching sockaddr variant behind each family.
+        unsafe {
+            match ptr.as_ref()?.sa_family as libc::c_int {
+                libc::AF_INET => {
+                    let address = &*ptr.cast::<libc::sockaddr_in>();
+                    let octets = address.sin_addr.s_addr.to_ne_bytes();
+                    Some(SocketAddrV4::new(octets.into(), 0).into())
+                }
+                libc::AF_INET6 => {
+                    let address = &*ptr.cast::<libc::sockaddr_in6>();
+                    let octets = address.sin6_addr.s6_addr;
+                    Some(SocketAddrV6::new(octets.into(), 0, 0, address.sin6_scope_id).into())
+                }
+                _ => None,
+            }
+        }
+    }
+
+    let list = IfAddresses::read()?;
+    let mut interfaces: Vec<Interface> = Vec::new();
+    for entry in list.iter() {
+        let Some(address) = read_address(entry.ifa_addr) else {
+            continue;
+        };
+        if (ipv4_only && address.is_ipv6()) || entry.ifa_name.is_null() {
+            continue;
+        }
+        let name = unsafe { CStr::from_ptr(entry.ifa_name) }.to_string_lossy();
+        let index = if let Some(interface) = interfaces.iter().position(|entry| entry.name == name)
+        {
+            interface
+        } else {
+            let mut index = unsafe { libc::if_nametoindex(entry.ifa_name) };
+            if index == 0
+                && let Some((base, _)) = name.split_once(':')
+            {
+                let base = CString::new(base).unwrap();
+                index = unsafe { libc::if_nametoindex(base.as_ptr()) };
+            }
+            let position = interfaces.len();
+            interfaces.push(Interface {
+                name: name.into_owned(),
+                display_name: None,
+                index,
+                addresses: Vec::new(),
+            });
+            position
+        };
+        let mask = read_address(entry.ifa_netmask);
+        let prefix = match mask {
+            Some(SocketAddr::V4(mask)) => u32::from(*mask.ip()).leading_ones(),
+            Some(SocketAddr::V6(mask)) => u128::from(*mask.ip()).leading_ones(),
+            None => 0,
+        };
+        let broadcast =
+            if address.is_ipv4() && entry.ifa_flags & libc::IFF_BROADCAST as libc::c_uint != 0 {
+                #[cfg(any(target_os = "linux", target_os = "android"))]
+                let candidate = read_address(entry.ifa_ifu);
+                #[cfg(any(
+                    target_os = "macos",
+                    target_os = "ios",
+                    target_os = "freebsd",
+                    target_os = "netbsd",
+                    target_os = "openbsd",
+                    target_os = "dragonfly"
+                ))]
+                let candidate = read_address(entry.ifa_dstaddr);
+                #[cfg(not(any(
+                    target_os = "linux",
+                    target_os = "android",
+                    target_os = "macos",
+                    target_os = "ios",
+                    target_os = "freebsd",
+                    target_os = "netbsd",
+                    target_os = "openbsd",
+                    target_os = "dragonfly"
+                )))]
+                let candidate = None;
+                match (candidate, address, mask) {
+                    (Some(SocketAddr::V4(broadcast)), _, _) => Some(*broadcast.ip()),
+                    (None, SocketAddr::V4(address), Some(SocketAddr::V4(mask))) => Some(
+                        Ipv4Addr::from(u32::from(*address.ip()) | !u32::from(*mask.ip())),
+                    ),
+                    _ => None,
+                }
+            } else {
+                None
+            };
+        interfaces[index].addresses.push(Binding {
+            address,
+            prefix: prefix as u16,
+            broadcast,
+        });
+    }
+    // The Unix JDK exposes addresses of virtual aliases on their parent
+    // as well as through the individual alias.
+    let aliases: Vec<_> = interfaces
+        .iter()
+        .filter_map(|entry| {
+            let (parent, _) = entry.name.split_once(':')?;
+            let parent = interfaces.iter().position(|entry| entry.name == parent)?;
+            Some((parent, entry.addresses.clone()))
+        })
+        .collect();
+    for (parent, addresses) in aliases {
+        interfaces[parent].addresses.extend(addresses);
+    }
+    Ok(interfaces)
+}
+
+#[cfg(not(any(unix, windows)))]
+fn platform_interfaces(_: bool) -> io::Result<Vec<Interface>> {
+    Err(io::Error::from(io::ErrorKind::Unsupported))
+}

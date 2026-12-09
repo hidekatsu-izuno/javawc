@@ -1,0 +1,1416 @@
+module	java.base	false	true	11.0.29	0
+exports	java.base	com.sun.crypto.provider	jdk.crypto.cryptoki
+exports	java.base	com.sun.security.ntlm	java.security.sasl
+exports	java.base	java.io
+exports	java.base	java.lang
+exports	java.base	java.lang.annotation
+exports	java.base	java.lang.invoke
+exports	java.base	java.lang.module
+exports	java.base	java.lang.ref
+exports	java.base	java.lang.reflect
+exports	java.base	java.math
+exports	java.base	java.net
+exports	java.base	java.net.spi
+exports	java.base	java.nio
+exports	java.base	java.nio.channels
+exports	java.base	java.nio.channels.spi
+exports	java.base	java.nio.charset
+exports	java.base	java.nio.charset.spi
+exports	java.base	java.nio.file
+exports	java.base	java.nio.file.attribute
+exports	java.base	java.nio.file.spi
+exports	java.base	java.security
+exports	java.base	java.security.acl
+exports	java.base	java.security.cert
+exports	java.base	java.security.interfaces
+exports	java.base	java.security.spec
+exports	java.base	java.text
+exports	java.base	java.text.spi
+exports	java.base	java.time
+exports	java.base	java.time.chrono
+exports	java.base	java.time.format
+exports	java.base	java.time.temporal
+exports	java.base	java.time.zone
+exports	java.base	java.util
+exports	java.base	java.util.concurrent
+exports	java.base	java.util.concurrent.atomic
+exports	java.base	java.util.concurrent.locks
+exports	java.base	java.util.function
+exports	java.base	java.util.jar
+exports	java.base	java.util.regex
+exports	java.base	java.util.spi
+exports	java.base	java.util.stream
+exports	java.base	java.util.zip
+exports	java.base	javax.crypto
+exports	java.base	javax.crypto.interfaces
+exports	java.base	javax.crypto.spec
+exports	java.base	javax.net
+exports	java.base	javax.net.ssl
+exports	java.base	javax.security.auth
+exports	java.base	javax.security.auth.callback
+exports	java.base	javax.security.auth.login
+exports	java.base	javax.security.auth.spi
+exports	java.base	javax.security.auth.x500
+exports	java.base	javax.security.cert
+exports	java.base	jdk.internal	jdk.jfr
+exports	java.base	jdk.internal.event	jdk.jfr
+exports	java.base	jdk.internal.jimage	jdk.jlink
+exports	java.base	jdk.internal.jimage.decompressor	jdk.jlink
+exports	java.base	jdk.internal.jmod	jdk.compiler,jdk.jlink
+exports	java.base	jdk.internal.loader	java.instrument,java.logging,java.naming
+exports	java.base	jdk.internal.logger	java.logging
+exports	java.base	jdk.internal.misc	java.desktop,java.logging,java.management,java.naming,java.net.http,java.rmi,java.security.jgss,java.sql,java.xml,jdk.attach,jdk.charsets,jdk.compiler,jdk.crypto.cryptoki,jdk.internal.vm.ci,jdk.jartool,jdk.jfr,jdk.jlink,jdk.jshell,jdk.net,jdk.scripting.nashorn,jdk.scripting.nashorn.shell,jdk.unsupported
+exports	java.base	jdk.internal.module	java.instrument,java.management.rmi,jdk.jartool,jdk.jfr,jdk.jlink
+exports	java.base	jdk.internal.org.objectweb.asm	jdk.jartool,jdk.jfr,jdk.jlink,jdk.scripting.nashorn
+exports	java.base	jdk.internal.org.objectweb.asm.commons	jdk.jfr,jdk.scripting.nashorn
+exports	java.base	jdk.internal.org.objectweb.asm.signature	jdk.scripting.nashorn
+exports	java.base	jdk.internal.org.objectweb.asm.tree	jdk.jfr,jdk.jlink
+exports	java.base	jdk.internal.org.objectweb.asm.util	jdk.jfr,jdk.scripting.nashorn
+exports	java.base	jdk.internal.org.xml.sax	jdk.jfr
+exports	java.base	jdk.internal.org.xml.sax.helpers	jdk.jfr
+exports	java.base	jdk.internal.perf	java.management,jdk.internal.jvmstat,jdk.management.agent
+exports	java.base	jdk.internal.platform	jdk.management
+exports	java.base	jdk.internal.ref	java.desktop,jdk.unsupported
+exports	java.base	jdk.internal.reflect	java.logging,java.sql,java.sql.rowset,jdk.dynalink,jdk.scripting.nashorn,jdk.unsupported
+exports	java.base	jdk.internal.util.jar	jdk.jartool
+exports	java.base	jdk.internal.util.xml	jdk.jfr
+exports	java.base	jdk.internal.util.xml.impl	jdk.jfr
+exports	java.base	jdk.internal.vm	jdk.internal.jvmstat,jdk.management.agent
+exports	java.base	jdk.internal.vm.annotation	jdk.internal.vm.ci,jdk.unsupported
+exports	java.base	sun.net	java.net.http,jdk.naming.dns
+exports	java.base	sun.net.dns	java.security.jgss,jdk.naming.dns
+exports	java.base	sun.net.ext	jdk.net
+exports	java.base	sun.net.util	java.desktop,java.net.http,jdk.jconsole,jdk.sctp
+exports	java.base	sun.net.www	java.desktop,java.net.http,jdk.jartool
+exports	java.base	sun.net.www.protocol.http	java.security.jgss
+exports	java.base	sun.nio.ch	java.management,jdk.crypto.cryptoki,jdk.net,jdk.sctp,jdk.unsupported
+exports	java.base	sun.nio.cs	java.desktop,jdk.charsets
+exports	java.base	sun.nio.fs	jdk.unsupported
+exports	java.base	sun.reflect.annotation	jdk.compiler
+exports	java.base	sun.reflect.generics.reflectiveObjects	java.desktop
+exports	java.base	sun.reflect.misc	java.datatransfer,java.desktop,java.management,java.management.rmi,java.rmi,java.sql.rowset
+exports	java.base	sun.security.action	java.desktop,java.security.jgss
+exports	java.base	sun.security.internal.interfaces	jdk.crypto.cryptoki
+exports	java.base	sun.security.internal.spec	jdk.crypto.cryptoki
+exports	java.base	sun.security.jca	java.smartcardio,jdk.crypto.cryptoki,jdk.crypto.ec,jdk.naming.dns
+exports	java.base	sun.security.pkcs	jdk.crypto.ec,jdk.jartool
+exports	java.base	sun.security.provider	java.rmi,java.security.jgss,jdk.crypto.cryptoki,jdk.security.auth
+exports	java.base	sun.security.provider.certpath	java.naming,jdk.jartool
+exports	java.base	sun.security.rsa	jdk.crypto.cryptoki
+exports	java.base	sun.security.ssl	java.security.jgss
+exports	java.base	sun.security.timestamp	jdk.jartool
+exports	java.base	sun.security.tools	jdk.jartool
+exports	java.base	sun.security.util	java.desktop,java.naming,java.rmi,java.security.jgss,java.security.sasl,java.smartcardio,java.xml.crypto,jdk.crypto.cryptoki,jdk.crypto.ec,jdk.jartool,jdk.naming.ldap,jdk.security.auth,jdk.security.jgss
+exports	java.base	sun.security.util.math	jdk.crypto.ec
+exports	java.base	sun.security.util.math.intpoly	jdk.crypto.ec
+exports	java.base	sun.security.validator	jdk.jartool
+exports	java.base	sun.security.x509	jdk.crypto.cryptoki,jdk.crypto.ec,jdk.jartool
+exports	java.base	sun.util.cldr	jdk.jlink
+exports	java.base	sun.util.locale.provider	java.desktop,jdk.jlink,jdk.localedata
+exports	java.base	sun.util.logging	java.desktop,java.logging,java.prefs
+exports	java.base	sun.util.resources	jdk.localedata
+uses	java.base	java/lang/System$LoggerFinder
+uses	java.base	java/net/ContentHandlerFactory
+uses	java.base	java/net/spi/URLStreamHandlerProvider
+uses	java.base	java/nio/channels/spi/AsynchronousChannelProvider
+uses	java.base	java/nio/channels/spi/SelectorProvider
+uses	java.base	java/nio/charset/spi/CharsetProvider
+uses	java.base	java/nio/file/spi/FileSystemProvider
+uses	java.base	java/nio/file/spi/FileTypeDetector
+uses	java.base	java/security/Provider
+uses	java.base	java/text/spi/BreakIteratorProvider
+uses	java.base	java/text/spi/CollatorProvider
+uses	java.base	java/text/spi/DateFormatProvider
+uses	java.base	java/text/spi/DateFormatSymbolsProvider
+uses	java.base	java/text/spi/DecimalFormatSymbolsProvider
+uses	java.base	java/text/spi/NumberFormatProvider
+uses	java.base	java/time/chrono/AbstractChronology
+uses	java.base	java/time/chrono/Chronology
+uses	java.base	java/time/zone/ZoneRulesProvider
+uses	java.base	java/util/spi/CalendarDataProvider
+uses	java.base	java/util/spi/CalendarNameProvider
+uses	java.base	java/util/spi/CurrencyNameProvider
+uses	java.base	java/util/spi/LocaleNameProvider
+uses	java.base	java/util/spi/ResourceBundleControlProvider
+uses	java.base	java/util/spi/ResourceBundleProvider
+uses	java.base	java/util/spi/TimeZoneNameProvider
+uses	java.base	java/util/spi/ToolProvider
+uses	java.base	javax/security/auth/spi/LoginModule
+uses	java.base	jdk/internal/logger/DefaultLoggerFinder
+uses	java.base	sun/text/spi/JavaTimeDateTimePatternProvider
+uses	java.base	sun/util/locale/provider/LocaleDataMetaInfo
+uses	java.base	sun/util/resources/LocaleData$CommonResourceBundleProvider
+uses	java.base	sun/util/resources/LocaleData$SupplementaryResourceBundleProvider
+uses	java.base	sun/util/spi/CalendarProvider
+provides	java.base	java/nio/file/spi/FileSystemProvider	jdk/internal/jrtfs/JrtFileSystemProvider
+unnamed	java.base	com.sun.crypto.provider
+unnamed	java.base	com.sun.java.util.jar.pack
+unnamed	java.base	com.sun.net.ssl
+unnamed	java.base	com.sun.net.ssl.internal.ssl
+unnamed	java.base	com.sun.net.ssl.internal.www.protocol.https
+unnamed	java.base	com.sun.security.cert.internal.x509
+unnamed	java.base	com.sun.security.ntlm
+unnamed	java.base	java.io
+unnamed	java.base	java.lang
+unnamed	java.base	java.lang.annotation
+unnamed	java.base	java.lang.invoke
+unnamed	java.base	java.lang.ref
+unnamed	java.base	java.lang.reflect
+unnamed	java.base	java.math
+unnamed	java.base	java.net
+unnamed	java.base	java.nio
+unnamed	java.base	java.nio.channels
+unnamed	java.base	java.nio.channels.spi
+unnamed	java.base	java.nio.charset
+unnamed	java.base	java.nio.charset.spi
+unnamed	java.base	java.nio.file
+unnamed	java.base	java.nio.file.attribute
+unnamed	java.base	java.nio.file.spi
+unnamed	java.base	java.security
+unnamed	java.base	java.security.acl
+unnamed	java.base	java.security.cert
+unnamed	java.base	java.security.interfaces
+unnamed	java.base	java.security.spec
+unnamed	java.base	java.text
+unnamed	java.base	java.text.spi
+unnamed	java.base	java.time
+unnamed	java.base	java.time.chrono
+unnamed	java.base	java.time.format
+unnamed	java.base	java.time.temporal
+unnamed	java.base	java.time.zone
+unnamed	java.base	java.util
+unnamed	java.base	java.util.concurrent
+unnamed	java.base	java.util.concurrent.atomic
+unnamed	java.base	java.util.concurrent.locks
+unnamed	java.base	java.util.function
+unnamed	java.base	java.util.jar
+unnamed	java.base	java.util.regex
+unnamed	java.base	java.util.spi
+unnamed	java.base	java.util.stream
+unnamed	java.base	java.util.zip
+unnamed	java.base	javax.crypto
+unnamed	java.base	javax.crypto.interfaces
+unnamed	java.base	javax.crypto.spec
+unnamed	java.base	javax.net
+unnamed	java.base	javax.net.ssl
+unnamed	java.base	javax.security.auth
+unnamed	java.base	javax.security.auth.callback
+unnamed	java.base	javax.security.auth.login
+unnamed	java.base	javax.security.auth.spi
+unnamed	java.base	javax.security.auth.x500
+unnamed	java.base	javax.security.cert
+unnamed	java.base	jdk.internal.org.objectweb.asm
+unnamed	java.base	jdk.internal.org.objectweb.asm.commons
+unnamed	java.base	jdk.internal.org.objectweb.asm.signature
+unnamed	java.base	jdk.internal.org.objectweb.asm.tree
+unnamed	java.base	jdk.internal.org.objectweb.asm.tree.analysis
+unnamed	java.base	jdk.internal.org.objectweb.asm.util
+unnamed	java.base	jdk.internal.org.xml.sax
+unnamed	java.base	jdk.internal.org.xml.sax.helpers
+unnamed	java.base	jdk.internal.util.xml
+unnamed	java.base	jdk.internal.util.xml.impl
+unnamed	java.base	sun.invoke
+unnamed	java.base	sun.invoke.empty
+unnamed	java.base	sun.invoke.util
+unnamed	java.base	sun.launcher
+unnamed	java.base	sun.launcher.resources
+unnamed	java.base	sun.net
+unnamed	java.base	sun.net.dns
+unnamed	java.base	sun.net.ftp
+unnamed	java.base	sun.net.ftp.impl
+unnamed	java.base	sun.net.idn
+unnamed	java.base	sun.net.sdp
+unnamed	java.base	sun.net.smtp
+unnamed	java.base	sun.net.spi
+unnamed	java.base	sun.net.util
+unnamed	java.base	sun.net.www
+unnamed	java.base	sun.net.www.content.text
+unnamed	java.base	sun.net.www.http
+unnamed	java.base	sun.net.www.protocol.file
+unnamed	java.base	sun.net.www.protocol.ftp
+unnamed	java.base	sun.net.www.protocol.http
+unnamed	java.base	sun.net.www.protocol.http.ntlm
+unnamed	java.base	sun.net.www.protocol.https
+unnamed	java.base	sun.net.www.protocol.jar
+unnamed	java.base	sun.net.www.protocol.mailto
+unnamed	java.base	sun.nio
+unnamed	java.base	sun.nio.ch
+unnamed	java.base	sun.nio.cs
+unnamed	java.base	sun.nio.fs
+unnamed	java.base	sun.reflect.annotation
+unnamed	java.base	sun.reflect.generics.factory
+unnamed	java.base	sun.reflect.generics.parser
+unnamed	java.base	sun.reflect.generics.reflectiveObjects
+unnamed	java.base	sun.reflect.generics.repository
+unnamed	java.base	sun.reflect.generics.scope
+unnamed	java.base	sun.reflect.generics.tree
+unnamed	java.base	sun.reflect.generics.visitor
+unnamed	java.base	sun.reflect.misc
+unnamed	java.base	sun.security.action
+unnamed	java.base	sun.security.internal.interfaces
+unnamed	java.base	sun.security.internal.spec
+unnamed	java.base	sun.security.jca
+unnamed	java.base	sun.security.pkcs
+unnamed	java.base	sun.security.pkcs10
+unnamed	java.base	sun.security.pkcs12
+unnamed	java.base	sun.security.provider
+unnamed	java.base	sun.security.provider.certpath
+unnamed	java.base	sun.security.provider.certpath.ssl
+unnamed	java.base	sun.security.rsa
+unnamed	java.base	sun.security.ssl
+unnamed	java.base	sun.security.timestamp
+unnamed	java.base	sun.security.tools
+unnamed	java.base	sun.security.tools.keytool
+unnamed	java.base	sun.security.util
+unnamed	java.base	sun.security.validator
+unnamed	java.base	sun.security.x509
+unnamed	java.base	sun.text
+unnamed	java.base	sun.text.bidi
+unnamed	java.base	sun.text.normalizer
+unnamed	java.base	sun.text.resources
+unnamed	java.base	sun.util
+unnamed	java.base	sun.util.calendar
+unnamed	java.base	sun.util.cldr
+unnamed	java.base	sun.util.locale
+unnamed	java.base	sun.util.locale.provider
+unnamed	java.base	sun.util.logging
+unnamed	java.base	sun.util.resources
+unnamed	java.base	sun.util.spi
+module	java.compiler	false	true	11.0.29	0
+requires	java.compiler	java.base	false	false		32768
+exports	java.compiler	javax.annotation.processing
+exports	java.compiler	javax.lang.model
+exports	java.compiler	javax.lang.model.element
+exports	java.compiler	javax.lang.model.type
+exports	java.compiler	javax.lang.model.util
+exports	java.compiler	javax.tools
+uses	java.compiler	javax/tools/DocumentationTool
+uses	java.compiler	javax/tools/JavaCompiler
+unnamed	java.compiler	javax.annotation.processing
+unnamed	java.compiler	javax.lang.model
+unnamed	java.compiler	javax.lang.model.element
+unnamed	java.compiler	javax.lang.model.type
+unnamed	java.compiler	javax.lang.model.util
+unnamed	java.compiler	javax.tools
+module	java.datatransfer	false	true	11.0.29	0
+requires	java.datatransfer	java.base	false	false		32768
+exports	java.datatransfer	java.awt.datatransfer
+exports	java.datatransfer	sun.datatransfer	java.desktop
+uses	java.datatransfer	sun/datatransfer/DesktopDatatransferService
+unnamed	java.datatransfer	java.awt.datatransfer
+module	java.desktop	false	true	11.0.29	0
+requires	java.desktop	java.base	false	false		32768
+requires	java.desktop	java.datatransfer	true	false		0
+requires	java.desktop	java.prefs	false	false		0
+requires	java.desktop	java.xml	true	false		0
+exports	java.desktop	java.applet
+exports	java.desktop	java.awt
+exports	java.desktop	java.awt.color
+exports	java.desktop	java.awt.desktop
+exports	java.desktop	java.awt.dnd
+exports	java.desktop	java.awt.dnd.peer	jdk.unsupported.desktop
+exports	java.desktop	java.awt.event
+exports	java.desktop	java.awt.font
+exports	java.desktop	java.awt.geom
+exports	java.desktop	java.awt.im
+exports	java.desktop	java.awt.im.spi
+exports	java.desktop	java.awt.image
+exports	java.desktop	java.awt.image.renderable
+exports	java.desktop	java.awt.print
+exports	java.desktop	java.beans
+exports	java.desktop	java.beans.beancontext
+exports	java.desktop	javax.accessibility
+exports	java.desktop	javax.imageio
+exports	java.desktop	javax.imageio.event
+exports	java.desktop	javax.imageio.metadata
+exports	java.desktop	javax.imageio.plugins.bmp
+exports	java.desktop	javax.imageio.plugins.jpeg
+exports	java.desktop	javax.imageio.plugins.tiff
+exports	java.desktop	javax.imageio.spi
+exports	java.desktop	javax.imageio.stream
+exports	java.desktop	javax.print
+exports	java.desktop	javax.print.attribute
+exports	java.desktop	javax.print.attribute.standard
+exports	java.desktop	javax.print.event
+exports	java.desktop	javax.sound.midi
+exports	java.desktop	javax.sound.midi.spi
+exports	java.desktop	javax.sound.sampled
+exports	java.desktop	javax.sound.sampled.spi
+exports	java.desktop	javax.swing
+exports	java.desktop	javax.swing.border
+exports	java.desktop	javax.swing.colorchooser
+exports	java.desktop	javax.swing.event
+exports	java.desktop	javax.swing.filechooser
+exports	java.desktop	javax.swing.plaf
+exports	java.desktop	javax.swing.plaf.basic
+exports	java.desktop	javax.swing.plaf.metal
+exports	java.desktop	javax.swing.plaf.multi
+exports	java.desktop	javax.swing.plaf.nimbus
+exports	java.desktop	javax.swing.plaf.synth
+exports	java.desktop	javax.swing.table
+exports	java.desktop	javax.swing.text
+exports	java.desktop	javax.swing.text.html
+exports	java.desktop	javax.swing.text.html.parser
+exports	java.desktop	javax.swing.text.rtf
+exports	java.desktop	javax.swing.tree
+exports	java.desktop	javax.swing.undo
+exports	java.desktop	sun.awt	jdk.accessibility,jdk.unsupported.desktop
+exports	java.desktop	sun.awt.dnd	jdk.unsupported.desktop
+exports	java.desktop	sun.swing	jdk.unsupported.desktop
+opens	java.desktop	javax.swing.plaf.basic	jdk.jconsole
+uses	java.desktop	java/awt/im/spi/InputMethodDescriptor
+uses	java.desktop	javax/accessibility/AccessibilityProvider
+uses	java.desktop	javax/imageio/spi/ImageInputStreamSpi
+uses	java.desktop	javax/imageio/spi/ImageOutputStreamSpi
+uses	java.desktop	javax/imageio/spi/ImageReaderSpi
+uses	java.desktop	javax/imageio/spi/ImageTranscoderSpi
+uses	java.desktop	javax/imageio/spi/ImageWriterSpi
+uses	java.desktop	javax/print/PrintServiceLookup
+uses	java.desktop	javax/print/StreamPrintServiceFactory
+uses	java.desktop	javax/sound/midi/spi/MidiDeviceProvider
+uses	java.desktop	javax/sound/midi/spi/MidiFileReader
+uses	java.desktop	javax/sound/midi/spi/MidiFileWriter
+uses	java.desktop	javax/sound/midi/spi/SoundbankReader
+uses	java.desktop	javax/sound/sampled/spi/AudioFileReader
+uses	java.desktop	javax/sound/sampled/spi/AudioFileWriter
+uses	java.desktop	javax/sound/sampled/spi/FormatConversionProvider
+uses	java.desktop	javax/sound/sampled/spi/MixerProvider
+uses	java.desktop	sun/swing/InteropProvider
+provides	java.desktop	java/net/ContentHandlerFactory	sun/awt/www/content/MultimediaContentHandlers
+provides	java.desktop	javax/print/PrintServiceLookup	sun/print/PrintServiceLookupProvider
+provides	java.desktop	javax/print/StreamPrintServiceFactory	sun/print/PSStreamPrinterFactory
+provides	java.desktop	javax/sound/midi/spi/MidiDeviceProvider	com/sun/media/sound/MidiInDeviceProvider,com/sun/media/sound/MidiOutDeviceProvider,com/sun/media/sound/RealTimeSequencerProvider,com/sun/media/sound/SoftProvider
+provides	java.desktop	javax/sound/midi/spi/MidiFileReader	com/sun/media/sound/StandardMidiFileReader
+provides	java.desktop	javax/sound/midi/spi/MidiFileWriter	com/sun/media/sound/StandardMidiFileWriter
+provides	java.desktop	javax/sound/midi/spi/SoundbankReader	com/sun/media/sound/AudioFileSoundbankReader,com/sun/media/sound/DLSSoundbankReader,com/sun/media/sound/JARSoundbankReader,com/sun/media/sound/SF2SoundbankReader
+provides	java.desktop	javax/sound/sampled/spi/AudioFileReader	com/sun/media/sound/AiffFileReader,com/sun/media/sound/AuFileReader,com/sun/media/sound/SoftMidiAudioFileReader,com/sun/media/sound/WaveFileReader,com/sun/media/sound/WaveFloatFileReader,com/sun/media/sound/WaveExtensibleFileReader
+provides	java.desktop	javax/sound/sampled/spi/AudioFileWriter	com/sun/media/sound/AiffFileWriter,com/sun/media/sound/AuFileWriter,com/sun/media/sound/WaveFileWriter,com/sun/media/sound/WaveFloatFileWriter
+provides	java.desktop	javax/sound/sampled/spi/FormatConversionProvider	com/sun/media/sound/AlawCodec,com/sun/media/sound/AudioFloatFormatConverter,com/sun/media/sound/PCMtoPCMCodec,com/sun/media/sound/UlawCodec
+provides	java.desktop	javax/sound/sampled/spi/MixerProvider	com/sun/media/sound/DirectAudioDeviceProvider,com/sun/media/sound/PortMixerProvider
+provides	java.desktop	sun/datatransfer/DesktopDatatransferService	sun/awt/datatransfer/DesktopDatatransferServiceImpl
+unnamed	java.desktop	com.sun.accessibility.internal.resources
+unnamed	java.desktop	com.sun.awt
+unnamed	java.desktop	com.sun.beans
+unnamed	java.desktop	com.sun.beans.decoder
+unnamed	java.desktop	com.sun.beans.editors
+unnamed	java.desktop	com.sun.beans.finder
+unnamed	java.desktop	com.sun.beans.infos
+unnamed	java.desktop	com.sun.beans.util
+unnamed	java.desktop	com.sun.imageio.plugins.bmp
+unnamed	java.desktop	com.sun.imageio.plugins.common
+unnamed	java.desktop	com.sun.imageio.plugins.gif
+unnamed	java.desktop	com.sun.imageio.plugins.jpeg
+unnamed	java.desktop	com.sun.imageio.plugins.png
+unnamed	java.desktop	com.sun.imageio.plugins.wbmp
+unnamed	java.desktop	com.sun.imageio.spi
+unnamed	java.desktop	com.sun.imageio.stream
+unnamed	java.desktop	com.sun.java.swing
+unnamed	java.desktop	com.sun.java.swing.plaf.gtk
+unnamed	java.desktop	com.sun.java.swing.plaf.gtk.resources
+unnamed	java.desktop	com.sun.java.swing.plaf.motif
+unnamed	java.desktop	com.sun.java.swing.plaf.motif.resources
+unnamed	java.desktop	com.sun.media.sound
+unnamed	java.desktop	com.sun.swing.internal.plaf.basic.resources
+unnamed	java.desktop	com.sun.swing.internal.plaf.metal.resources
+unnamed	java.desktop	com.sun.swing.internal.plaf.synth.resources
+unnamed	java.desktop	java.applet
+unnamed	java.desktop	java.awt
+unnamed	java.desktop	java.awt.color
+unnamed	java.desktop	java.awt.dnd
+unnamed	java.desktop	java.awt.dnd.peer
+unnamed	java.desktop	java.awt.event
+unnamed	java.desktop	java.awt.font
+unnamed	java.desktop	java.awt.geom
+unnamed	java.desktop	java.awt.im
+unnamed	java.desktop	java.awt.im.spi
+unnamed	java.desktop	java.awt.image
+unnamed	java.desktop	java.awt.image.renderable
+unnamed	java.desktop	java.awt.peer
+unnamed	java.desktop	java.awt.print
+unnamed	java.desktop	java.beans
+unnamed	java.desktop	java.beans.beancontext
+unnamed	java.desktop	javax.accessibility
+unnamed	java.desktop	javax.imageio
+unnamed	java.desktop	javax.imageio.event
+unnamed	java.desktop	javax.imageio.metadata
+unnamed	java.desktop	javax.imageio.plugins.bmp
+unnamed	java.desktop	javax.imageio.plugins.jpeg
+unnamed	java.desktop	javax.imageio.spi
+unnamed	java.desktop	javax.imageio.stream
+unnamed	java.desktop	javax.print
+unnamed	java.desktop	javax.print.attribute
+unnamed	java.desktop	javax.print.attribute.standard
+unnamed	java.desktop	javax.print.event
+unnamed	java.desktop	javax.sound.midi
+unnamed	java.desktop	javax.sound.midi.spi
+unnamed	java.desktop	javax.sound.sampled
+unnamed	java.desktop	javax.sound.sampled.spi
+unnamed	java.desktop	javax.swing
+unnamed	java.desktop	javax.swing.border
+unnamed	java.desktop	javax.swing.colorchooser
+unnamed	java.desktop	javax.swing.event
+unnamed	java.desktop	javax.swing.filechooser
+unnamed	java.desktop	javax.swing.plaf
+unnamed	java.desktop	javax.swing.plaf.basic
+unnamed	java.desktop	javax.swing.plaf.metal
+unnamed	java.desktop	javax.swing.plaf.multi
+unnamed	java.desktop	javax.swing.plaf.nimbus
+unnamed	java.desktop	javax.swing.plaf.synth
+unnamed	java.desktop	javax.swing.table
+unnamed	java.desktop	javax.swing.text
+unnamed	java.desktop	javax.swing.text.html
+unnamed	java.desktop	javax.swing.text.html.parser
+unnamed	java.desktop	javax.swing.text.rtf
+unnamed	java.desktop	javax.swing.tree
+unnamed	java.desktop	javax.swing.undo
+unnamed	java.desktop	sun.applet
+unnamed	java.desktop	sun.awt
+unnamed	java.desktop	sun.awt.X11
+unnamed	java.desktop	sun.awt.datatransfer
+unnamed	java.desktop	sun.awt.dnd
+unnamed	java.desktop	sun.awt.event
+unnamed	java.desktop	sun.awt.geom
+unnamed	java.desktop	sun.awt.im
+unnamed	java.desktop	sun.awt.image
+unnamed	java.desktop	sun.awt.resources
+unnamed	java.desktop	sun.awt.shell
+unnamed	java.desktop	sun.awt.util
+unnamed	java.desktop	sun.font
+unnamed	java.desktop	sun.java2d
+unnamed	java.desktop	sun.java2d.cmm
+unnamed	java.desktop	sun.java2d.cmm.lcms
+unnamed	java.desktop	sun.java2d.loops
+unnamed	java.desktop	sun.java2d.opengl
+unnamed	java.desktop	sun.java2d.pipe
+unnamed	java.desktop	sun.java2d.pipe.hw
+unnamed	java.desktop	sun.java2d.x11
+unnamed	java.desktop	sun.java2d.xr
+unnamed	java.desktop	sun.print
+unnamed	java.desktop	sun.print.resources
+unnamed	java.desktop	sun.swing
+unnamed	java.desktop	sun.swing.icon
+unnamed	java.desktop	sun.swing.plaf
+unnamed	java.desktop	sun.swing.plaf.synth
+unnamed	java.desktop	sun.swing.table
+unnamed	java.desktop	sun.swing.text
+unnamed	java.desktop	sun.swing.text.html
+module	java.instrument	false	true	11.0.29	0
+requires	java.instrument	java.base	false	false		32768
+exports	java.instrument	java.lang.instrument
+exports	java.instrument	sun.instrument	java.base
+unnamed	java.instrument	java.lang.instrument
+unnamed	java.instrument	sun.instrument
+module	java.logging	false	true	11.0.29	0
+requires	java.logging	java.base	false	false		32768
+exports	java.logging	java.util.logging
+provides	java.logging	jdk/internal/logger/DefaultLoggerFinder	sun/util/logging/internal/LoggingProviderImpl
+unnamed	java.logging	java.util.logging
+unnamed	java.logging	sun.net.www.protocol.http.logging
+unnamed	java.logging	sun.util.logging.resources
+module	java.management	false	true	11.0.29	0
+requires	java.management	java.base	false	false		32768
+exports	java.management	com.sun.jmx.remote.internal	java.management.rmi,jdk.management.agent
+exports	java.management	com.sun.jmx.remote.security	java.management.rmi,jdk.management.agent
+exports	java.management	com.sun.jmx.remote.util	java.management.rmi
+exports	java.management	java.lang.management
+exports	java.management	javax.management
+exports	java.management	javax.management.loading
+exports	java.management	javax.management.modelmbean
+exports	java.management	javax.management.monitor
+exports	java.management	javax.management.openmbean
+exports	java.management	javax.management.relation
+exports	java.management	javax.management.remote
+exports	java.management	javax.management.timer
+exports	java.management	sun.management	jdk.jconsole,jdk.management,jdk.management.agent
+exports	java.management	sun.management.counter	jdk.management.agent
+exports	java.management	sun.management.counter.perf	jdk.management.agent
+exports	java.management	sun.management.spi	jdk.management,jdk.management.jfr
+uses	java.management	javax/management/remote/JMXConnectorProvider
+uses	java.management	javax/management/remote/JMXConnectorServerProvider
+uses	java.management	sun/management/spi/PlatformMBeanProvider
+provides	java.management	javax/security/auth/spi/LoginModule	com/sun/jmx/remote/security/FileLoginModule
+unnamed	java.management	com.sun.jmx.defaults
+unnamed	java.management	com.sun.jmx.interceptor
+unnamed	java.management	com.sun.jmx.mbeanserver
+unnamed	java.management	com.sun.jmx.remote.internal
+unnamed	java.management	com.sun.jmx.remote.security
+unnamed	java.management	com.sun.jmx.remote.util
+unnamed	java.management	java.lang.management
+unnamed	java.management	javax.management
+unnamed	java.management	javax.management.loading
+unnamed	java.management	javax.management.modelmbean
+unnamed	java.management	javax.management.monitor
+unnamed	java.management	javax.management.openmbean
+unnamed	java.management	javax.management.relation
+unnamed	java.management	javax.management.remote
+unnamed	java.management	javax.management.timer
+unnamed	java.management	sun.management
+unnamed	java.management	sun.management.counter
+unnamed	java.management	sun.management.counter.perf
+module	java.management.rmi	false	true	11.0.29	0
+requires	java.management.rmi	java.base	false	false		32768
+requires	java.management.rmi	java.management	true	false		0
+requires	java.management.rmi	java.naming	false	false		0
+requires	java.management.rmi	java.rmi	true	false		0
+exports	java.management.rmi	com.sun.jmx.remote.internal.rmi	jdk.management.agent
+exports	java.management.rmi	com.sun.jmx.remote.protocol.rmi	java.management
+exports	java.management.rmi	javax.management.remote.rmi
+provides	java.management.rmi	javax/management/remote/JMXConnectorProvider	com/sun/jmx/remote/protocol/rmi/ClientProvider
+provides	java.management.rmi	javax/management/remote/JMXConnectorServerProvider	com/sun/jmx/remote/protocol/rmi/ServerProvider
+unnamed	java.management.rmi	com.sun.jmx.remote.protocol.rmi
+unnamed	java.management.rmi	javax.management.remote.rmi
+module	java.naming	false	true	11.0.29	0
+requires	java.naming	java.base	false	false		32768
+requires	java.naming	java.security.sasl	false	false		0
+exports	java.naming	com.sun.jndi.ldap	jdk.naming.ldap
+exports	java.naming	com.sun.jndi.toolkit.ctx	jdk.naming.dns
+exports	java.naming	com.sun.jndi.toolkit.url	jdk.naming.dns,jdk.naming.rmi
+exports	java.naming	javax.naming
+exports	java.naming	javax.naming.directory
+exports	java.naming	javax.naming.event
+exports	java.naming	javax.naming.ldap
+exports	java.naming	javax.naming.spi
+uses	java.naming	javax/naming/ldap/StartTlsResponse
+uses	java.naming	javax/naming/spi/InitialContextFactory
+provides	java.naming	java/security/Provider	sun/security/provider/certpath/ldap/JdkLDAP
+unnamed	java.naming	com.sun.jndi.ldap
+unnamed	java.naming	com.sun.jndi.ldap.ext
+unnamed	java.naming	com.sun.jndi.ldap.pool
+unnamed	java.naming	com.sun.jndi.ldap.sasl
+unnamed	java.naming	com.sun.jndi.toolkit.ctx
+unnamed	java.naming	com.sun.jndi.toolkit.dir
+unnamed	java.naming	com.sun.jndi.toolkit.url
+unnamed	java.naming	com.sun.jndi.url.ldap
+unnamed	java.naming	com.sun.jndi.url.ldaps
+unnamed	java.naming	com.sun.naming.internal
+unnamed	java.naming	javax.naming
+unnamed	java.naming	javax.naming.directory
+unnamed	java.naming	javax.naming.event
+unnamed	java.naming	javax.naming.ldap
+unnamed	java.naming	javax.naming.spi
+unnamed	java.naming	sun.security.provider.certpath.ldap
+module	java.net.http	false	true	11.0.29	0
+requires	java.net.http	java.base	false	false		32768
+exports	java.net.http	java.net.http
+module	java.prefs	false	true	11.0.29	0
+requires	java.prefs	java.base	false	false		32768
+requires	java.prefs	java.xml	false	false		0
+exports	java.prefs	java.util.prefs
+uses	java.prefs	java/util/prefs/PreferencesFactory
+unnamed	java.prefs	java.util.prefs
+module	java.rmi	false	true	11.0.29	0
+requires	java.rmi	java.base	false	false		32768
+requires	java.rmi	java.logging	false	false		0
+exports	java.rmi	com.sun.rmi.rmid	java.base
+exports	java.rmi	java.rmi
+exports	java.rmi	java.rmi.activation
+exports	java.rmi	java.rmi.dgc
+exports	java.rmi	java.rmi.registry
+exports	java.rmi	java.rmi.server
+exports	java.rmi	javax.rmi.ssl
+exports	java.rmi	sun.rmi.registry	jdk.management.agent
+exports	java.rmi	sun.rmi.server	java.management.rmi,jdk.jconsole,jdk.management.agent
+exports	java.rmi	sun.rmi.transport	java.management.rmi,jdk.jconsole,jdk.management.agent
+uses	java.rmi	java/rmi/server/RMIClassLoaderSpi
+unnamed	java.rmi	com.sun.rmi.rmid
+unnamed	java.rmi	java.rmi
+unnamed	java.rmi	java.rmi.activation
+unnamed	java.rmi	java.rmi.dgc
+unnamed	java.rmi	java.rmi.registry
+unnamed	java.rmi	java.rmi.server
+unnamed	java.rmi	javax.rmi.ssl
+unnamed	java.rmi	sun.rmi.log
+unnamed	java.rmi	sun.rmi.registry
+unnamed	java.rmi	sun.rmi.runtime
+unnamed	java.rmi	sun.rmi.server
+unnamed	java.rmi	sun.rmi.transport
+unnamed	java.rmi	sun.rmi.transport.tcp
+module	java.scripting	false	true	11.0.29	0
+requires	java.scripting	java.base	false	false		32768
+exports	java.scripting	javax.script
+uses	java.scripting	javax/script/ScriptEngineFactory
+unnamed	java.scripting	com.sun.tools.script.shell
+unnamed	java.scripting	javax.script
+module	java.se	false	false	11.0.29	0
+requires	java.se	java.base	false	false		32768
+requires	java.se	java.compiler	true	false		0
+requires	java.se	java.datatransfer	true	false		0
+requires	java.se	java.desktop	true	false		0
+requires	java.se	java.instrument	true	false		0
+requires	java.se	java.logging	true	false		0
+requires	java.se	java.management	true	false		0
+requires	java.se	java.management.rmi	true	false		0
+requires	java.se	java.naming	true	false		0
+requires	java.se	java.net.http	true	false		0
+requires	java.se	java.prefs	true	false		0
+requires	java.se	java.rmi	true	false		0
+requires	java.se	java.scripting	true	false		0
+requires	java.se	java.security.jgss	true	false		0
+requires	java.se	java.security.sasl	true	false		0
+requires	java.se	java.sql	true	false		0
+requires	java.se	java.sql.rowset	true	false		0
+requires	java.se	java.transaction.xa	true	false		0
+requires	java.se	java.xml	true	false		0
+requires	java.se	java.xml.crypto	true	false		0
+module	java.security.jgss	false	true	11.0.29	0
+requires	java.security.jgss	java.base	false	false		32768
+requires	java.security.jgss	java.naming	false	false		0
+exports	java.security.jgss	javax.security.auth.kerberos
+exports	java.security.jgss	org.ietf.jgss
+exports	java.security.jgss	sun.security.jgss	jdk.security.jgss
+exports	java.security.jgss	sun.security.jgss.krb5	jdk.security.auth
+exports	java.security.jgss	sun.security.jgss.krb5.internal	jdk.security.jgss
+exports	java.security.jgss	sun.security.krb5	jdk.security.auth
+exports	java.security.jgss	sun.security.krb5.internal	jdk.security.jgss
+exports	java.security.jgss	sun.security.krb5.internal.ktab	jdk.security.auth
+opens	java.security.jgss	sun.net.www.protocol.http.spnego	java.base
+provides	java.security.jgss	java/security/Provider	sun/security/jgss/SunProvider
+unnamed	java.security.jgss	javax.security.auth.kerberos
+unnamed	java.security.jgss	org.ietf.jgss
+unnamed	java.security.jgss	sun.net.www.protocol.http.spnego
+unnamed	java.security.jgss	sun.security.jgss
+unnamed	java.security.jgss	sun.security.jgss.krb5
+unnamed	java.security.jgss	sun.security.jgss.spi
+unnamed	java.security.jgss	sun.security.jgss.spnego
+unnamed	java.security.jgss	sun.security.jgss.wrapper
+unnamed	java.security.jgss	sun.security.krb5
+unnamed	java.security.jgss	sun.security.krb5.internal
+unnamed	java.security.jgss	sun.security.krb5.internal.ccache
+unnamed	java.security.jgss	sun.security.krb5.internal.crypto
+unnamed	java.security.jgss	sun.security.krb5.internal.crypto.dk
+unnamed	java.security.jgss	sun.security.krb5.internal.ktab
+unnamed	java.security.jgss	sun.security.krb5.internal.rcache
+unnamed	java.security.jgss	sun.security.krb5.internal.util
+module	java.security.sasl	false	true	11.0.29	0
+requires	java.security.sasl	java.base	false	false		32768
+requires	java.security.sasl	java.logging	false	false		0
+exports	java.security.sasl	com.sun.security.sasl.util	jdk.security.jgss
+exports	java.security.sasl	javax.security.sasl
+provides	java.security.sasl	java/security/Provider	com/sun/security/sasl/Provider
+unnamed	java.security.sasl	com.sun.security.sasl
+unnamed	java.security.sasl	com.sun.security.sasl.digest
+unnamed	java.security.sasl	com.sun.security.sasl.ntlm
+unnamed	java.security.sasl	com.sun.security.sasl.util
+unnamed	java.security.sasl	javax.security.sasl
+module	java.smartcardio	false	true	11.0.29	0
+requires	java.smartcardio	java.base	false	false		32768
+exports	java.smartcardio	javax.smartcardio
+provides	java.smartcardio	java/security/Provider	sun/security/smartcardio/SunPCSC
+unnamed	java.smartcardio	javax.smartcardio
+unnamed	java.smartcardio	sun.security.smartcardio
+module	java.sql	false	true	11.0.29	0
+requires	java.sql	java.base	false	false		32768
+requires	java.sql	java.logging	true	false		0
+requires	java.sql	java.transaction.xa	true	false		0
+requires	java.sql	java.xml	true	false		0
+exports	java.sql	java.sql
+exports	java.sql	javax.sql
+uses	java.sql	java/sql/Driver
+unnamed	java.sql	java.sql
+unnamed	java.sql	javax.sql
+module	java.sql.rowset	false	true	11.0.29	0
+requires	java.sql.rowset	java.base	false	false		32768
+requires	java.sql.rowset	java.logging	true	false		0
+requires	java.sql.rowset	java.naming	true	false		0
+requires	java.sql.rowset	java.sql	true	false		0
+exports	java.sql.rowset	javax.sql.rowset
+exports	java.sql.rowset	javax.sql.rowset.serial
+exports	java.sql.rowset	javax.sql.rowset.spi
+uses	java.sql.rowset	javax/sql/rowset/RowSetFactory
+unnamed	java.sql.rowset	com.sun.rowset
+unnamed	java.sql.rowset	com.sun.rowset.internal
+unnamed	java.sql.rowset	com.sun.rowset.providers
+unnamed	java.sql.rowset	javax.sql.rowset
+unnamed	java.sql.rowset	javax.sql.rowset.serial
+unnamed	java.sql.rowset	javax.sql.rowset.spi
+module	java.transaction.xa	false	true	11.0.29	0
+requires	java.transaction.xa	java.base	false	false		32768
+exports	java.transaction.xa	javax.transaction.xa
+unnamed	java.transaction.xa	javax.transaction.xa
+module	java.xml	false	true	11.0.29	0
+requires	java.xml	java.base	false	false		32768
+exports	java.xml	com.sun.org.apache.xml.internal.dtm	java.xml.crypto
+exports	java.xml	com.sun.org.apache.xml.internal.utils	java.xml.crypto
+exports	java.xml	com.sun.org.apache.xpath.internal	java.xml.crypto
+exports	java.xml	com.sun.org.apache.xpath.internal.compiler	java.xml.crypto
+exports	java.xml	com.sun.org.apache.xpath.internal.functions	java.xml.crypto
+exports	java.xml	com.sun.org.apache.xpath.internal.objects	java.xml.crypto
+exports	java.xml	com.sun.org.apache.xpath.internal.res	java.xml.crypto
+exports	java.xml	javax.xml
+exports	java.xml	javax.xml.catalog
+exports	java.xml	javax.xml.datatype
+exports	java.xml	javax.xml.namespace
+exports	java.xml	javax.xml.parsers
+exports	java.xml	javax.xml.stream
+exports	java.xml	javax.xml.stream.events
+exports	java.xml	javax.xml.stream.util
+exports	java.xml	javax.xml.transform
+exports	java.xml	javax.xml.transform.dom
+exports	java.xml	javax.xml.transform.sax
+exports	java.xml	javax.xml.transform.stax
+exports	java.xml	javax.xml.transform.stream
+exports	java.xml	javax.xml.validation
+exports	java.xml	javax.xml.xpath
+exports	java.xml	org.w3c.dom
+exports	java.xml	org.w3c.dom.bootstrap
+exports	java.xml	org.w3c.dom.events
+exports	java.xml	org.w3c.dom.ls
+exports	java.xml	org.w3c.dom.ranges
+exports	java.xml	org.w3c.dom.traversal
+exports	java.xml	org.w3c.dom.views
+exports	java.xml	org.xml.sax
+exports	java.xml	org.xml.sax.ext
+exports	java.xml	org.xml.sax.helpers
+uses	java.xml	javax/xml/datatype/DatatypeFactory
+uses	java.xml	javax/xml/parsers/DocumentBuilderFactory
+uses	java.xml	javax/xml/parsers/SAXParserFactory
+uses	java.xml	javax/xml/stream/XMLEventFactory
+uses	java.xml	javax/xml/stream/XMLInputFactory
+uses	java.xml	javax/xml/stream/XMLOutputFactory
+uses	java.xml	javax/xml/transform/TransformerFactory
+uses	java.xml	javax/xml/validation/SchemaFactory
+uses	java.xml	javax/xml/xpath/XPathFactory
+uses	java.xml	org/xml/sax/XMLReader
+unnamed	java.xml	com.sun.java_cup.internal.runtime
+unnamed	java.xml	com.sun.org.apache.bcel.internal
+unnamed	java.xml	com.sun.org.apache.bcel.internal.classfile
+unnamed	java.xml	com.sun.org.apache.bcel.internal.generic
+unnamed	java.xml	com.sun.org.apache.bcel.internal.util
+unnamed	java.xml	com.sun.org.apache.xalan.internal
+unnamed	java.xml	com.sun.org.apache.xalan.internal.extensions
+unnamed	java.xml	com.sun.org.apache.xalan.internal.lib
+unnamed	java.xml	com.sun.org.apache.xalan.internal.res
+unnamed	java.xml	com.sun.org.apache.xalan.internal.templates
+unnamed	java.xml	com.sun.org.apache.xalan.internal.utils
+unnamed	java.xml	com.sun.org.apache.xalan.internal.xsltc
+unnamed	java.xml	com.sun.org.apache.xalan.internal.xsltc.compiler
+unnamed	java.xml	com.sun.org.apache.xalan.internal.xsltc.compiler.util
+unnamed	java.xml	com.sun.org.apache.xalan.internal.xsltc.dom
+unnamed	java.xml	com.sun.org.apache.xalan.internal.xsltc.runtime
+unnamed	java.xml	com.sun.org.apache.xalan.internal.xsltc.runtime.output
+unnamed	java.xml	com.sun.org.apache.xalan.internal.xsltc.trax
+unnamed	java.xml	com.sun.org.apache.xalan.internal.xsltc.util
+unnamed	java.xml	com.sun.org.apache.xerces.internal.dom
+unnamed	java.xml	com.sun.org.apache.xerces.internal.dom.events
+unnamed	java.xml	com.sun.org.apache.xerces.internal.impl
+unnamed	java.xml	com.sun.org.apache.xerces.internal.impl.dtd
+unnamed	java.xml	com.sun.org.apache.xerces.internal.impl.dtd.models
+unnamed	java.xml	com.sun.org.apache.xerces.internal.impl.dv
+unnamed	java.xml	com.sun.org.apache.xerces.internal.impl.dv.dtd
+unnamed	java.xml	com.sun.org.apache.xerces.internal.impl.dv.util
+unnamed	java.xml	com.sun.org.apache.xerces.internal.impl.dv.xs
+unnamed	java.xml	com.sun.org.apache.xerces.internal.impl.io
+unnamed	java.xml	com.sun.org.apache.xerces.internal.impl.msg
+unnamed	java.xml	com.sun.org.apache.xerces.internal.impl.validation
+unnamed	java.xml	com.sun.org.apache.xerces.internal.impl.xpath
+unnamed	java.xml	com.sun.org.apache.xerces.internal.impl.xpath.regex
+unnamed	java.xml	com.sun.org.apache.xerces.internal.impl.xs
+unnamed	java.xml	com.sun.org.apache.xerces.internal.impl.xs.identity
+unnamed	java.xml	com.sun.org.apache.xerces.internal.impl.xs.models
+unnamed	java.xml	com.sun.org.apache.xerces.internal.impl.xs.opti
+unnamed	java.xml	com.sun.org.apache.xerces.internal.impl.xs.traversers
+unnamed	java.xml	com.sun.org.apache.xerces.internal.impl.xs.util
+unnamed	java.xml	com.sun.org.apache.xerces.internal.jaxp
+unnamed	java.xml	com.sun.org.apache.xerces.internal.jaxp.datatype
+unnamed	java.xml	com.sun.org.apache.xerces.internal.jaxp.validation
+unnamed	java.xml	com.sun.org.apache.xerces.internal.parsers
+unnamed	java.xml	com.sun.org.apache.xerces.internal.util
+unnamed	java.xml	com.sun.org.apache.xerces.internal.utils
+unnamed	java.xml	com.sun.org.apache.xerces.internal.xinclude
+unnamed	java.xml	com.sun.org.apache.xerces.internal.xni
+unnamed	java.xml	com.sun.org.apache.xerces.internal.xni.grammars
+unnamed	java.xml	com.sun.org.apache.xerces.internal.xni.parser
+unnamed	java.xml	com.sun.org.apache.xerces.internal.xpointer
+unnamed	java.xml	com.sun.org.apache.xerces.internal.xs
+unnamed	java.xml	com.sun.org.apache.xerces.internal.xs.datatypes
+unnamed	java.xml	com.sun.org.apache.xml.internal.dtm
+unnamed	java.xml	com.sun.org.apache.xml.internal.dtm.ref
+unnamed	java.xml	com.sun.org.apache.xml.internal.dtm.ref.dom2dtm
+unnamed	java.xml	com.sun.org.apache.xml.internal.dtm.ref.sax2dtm
+unnamed	java.xml	com.sun.org.apache.xml.internal.res
+unnamed	java.xml	com.sun.org.apache.xml.internal.serialize
+unnamed	java.xml	com.sun.org.apache.xml.internal.serializer
+unnamed	java.xml	com.sun.org.apache.xml.internal.serializer.utils
+unnamed	java.xml	com.sun.org.apache.xml.internal.utils
+unnamed	java.xml	com.sun.org.apache.xml.internal.utils.res
+unnamed	java.xml	com.sun.org.apache.xpath.internal
+unnamed	java.xml	com.sun.org.apache.xpath.internal.axes
+unnamed	java.xml	com.sun.org.apache.xpath.internal.compiler
+unnamed	java.xml	com.sun.org.apache.xpath.internal.functions
+unnamed	java.xml	com.sun.org.apache.xpath.internal.jaxp
+unnamed	java.xml	com.sun.org.apache.xpath.internal.objects
+unnamed	java.xml	com.sun.org.apache.xpath.internal.operations
+unnamed	java.xml	com.sun.org.apache.xpath.internal.patterns
+unnamed	java.xml	com.sun.org.apache.xpath.internal.res
+unnamed	java.xml	com.sun.xml.internal.stream
+unnamed	java.xml	com.sun.xml.internal.stream.dtd
+unnamed	java.xml	com.sun.xml.internal.stream.dtd.nonvalidating
+unnamed	java.xml	com.sun.xml.internal.stream.events
+unnamed	java.xml	com.sun.xml.internal.stream.util
+unnamed	java.xml	com.sun.xml.internal.stream.writers
+unnamed	java.xml	javax.xml
+unnamed	java.xml	javax.xml.datatype
+unnamed	java.xml	javax.xml.namespace
+unnamed	java.xml	javax.xml.parsers
+unnamed	java.xml	javax.xml.stream
+unnamed	java.xml	javax.xml.stream.events
+unnamed	java.xml	javax.xml.stream.util
+unnamed	java.xml	javax.xml.transform
+unnamed	java.xml	javax.xml.transform.dom
+unnamed	java.xml	javax.xml.transform.sax
+unnamed	java.xml	javax.xml.transform.stax
+unnamed	java.xml	javax.xml.transform.stream
+unnamed	java.xml	javax.xml.validation
+unnamed	java.xml	javax.xml.xpath
+unnamed	java.xml	org.w3c.dom
+unnamed	java.xml	org.w3c.dom.bootstrap
+unnamed	java.xml	org.w3c.dom.events
+unnamed	java.xml	org.w3c.dom.ls
+unnamed	java.xml	org.w3c.dom.ranges
+unnamed	java.xml	org.w3c.dom.traversal
+unnamed	java.xml	org.w3c.dom.views
+unnamed	java.xml	org.xml.sax
+unnamed	java.xml	org.xml.sax.ext
+unnamed	java.xml	org.xml.sax.helpers
+module	java.xml.crypto	false	true	11.0.29	0
+requires	java.xml.crypto	java.base	false	false		32768
+requires	java.xml.crypto	java.logging	false	false		0
+requires	java.xml.crypto	java.xml	true	false		0
+exports	java.xml.crypto	javax.xml.crypto
+exports	java.xml.crypto	javax.xml.crypto.dom
+exports	java.xml.crypto	javax.xml.crypto.dsig
+exports	java.xml.crypto	javax.xml.crypto.dsig.dom
+exports	java.xml.crypto	javax.xml.crypto.dsig.keyinfo
+exports	java.xml.crypto	javax.xml.crypto.dsig.spec
+provides	java.xml.crypto	java/security/Provider	org/jcp/xml/dsig/internal/dom/XMLDSigRI
+unnamed	java.xml.crypto	com.sun.org.apache.xml.internal.security
+unnamed	java.xml.crypto	com.sun.org.apache.xml.internal.security.algorithms
+unnamed	java.xml.crypto	com.sun.org.apache.xml.internal.security.algorithms.implementations
+unnamed	java.xml.crypto	com.sun.org.apache.xml.internal.security.c14n
+unnamed	java.xml.crypto	com.sun.org.apache.xml.internal.security.c14n.helper
+unnamed	java.xml.crypto	com.sun.org.apache.xml.internal.security.c14n.implementations
+unnamed	java.xml.crypto	com.sun.org.apache.xml.internal.security.exceptions
+unnamed	java.xml.crypto	com.sun.org.apache.xml.internal.security.keys
+unnamed	java.xml.crypto	com.sun.org.apache.xml.internal.security.keys.content
+unnamed	java.xml.crypto	com.sun.org.apache.xml.internal.security.keys.content.keyvalues
+unnamed	java.xml.crypto	com.sun.org.apache.xml.internal.security.keys.content.x509
+unnamed	java.xml.crypto	com.sun.org.apache.xml.internal.security.keys.keyresolver
+unnamed	java.xml.crypto	com.sun.org.apache.xml.internal.security.keys.keyresolver.implementations
+unnamed	java.xml.crypto	com.sun.org.apache.xml.internal.security.keys.storage
+unnamed	java.xml.crypto	com.sun.org.apache.xml.internal.security.keys.storage.implementations
+unnamed	java.xml.crypto	com.sun.org.apache.xml.internal.security.signature
+unnamed	java.xml.crypto	com.sun.org.apache.xml.internal.security.signature.reference
+unnamed	java.xml.crypto	com.sun.org.apache.xml.internal.security.transforms
+unnamed	java.xml.crypto	com.sun.org.apache.xml.internal.security.transforms.implementations
+unnamed	java.xml.crypto	com.sun.org.apache.xml.internal.security.transforms.params
+unnamed	java.xml.crypto	com.sun.org.apache.xml.internal.security.utils
+unnamed	java.xml.crypto	com.sun.org.apache.xml.internal.security.utils.resolver
+unnamed	java.xml.crypto	com.sun.org.apache.xml.internal.security.utils.resolver.implementations
+unnamed	java.xml.crypto	javax.xml.crypto
+unnamed	java.xml.crypto	javax.xml.crypto.dom
+unnamed	java.xml.crypto	javax.xml.crypto.dsig
+unnamed	java.xml.crypto	javax.xml.crypto.dsig.dom
+unnamed	java.xml.crypto	javax.xml.crypto.dsig.keyinfo
+unnamed	java.xml.crypto	javax.xml.crypto.dsig.spec
+unnamed	java.xml.crypto	org.jcp.xml.dsig.internal
+unnamed	java.xml.crypto	org.jcp.xml.dsig.internal.dom
+module	jdk.accessibility	false	true	11.0.29	0
+requires	jdk.accessibility	java.base	false	false		32768
+requires	jdk.accessibility	java.desktop	true	false		0
+exports	jdk.accessibility	com.sun.java.accessibility.util
+unnamed	jdk.accessibility	com.sun.java.accessibility.util
+module	jdk.aot	false	false	11.0.29	0
+requires	jdk.aot	java.base	false	false		32768
+requires	jdk.aot	jdk.internal.vm.ci	false	false		0
+requires	jdk.aot	jdk.internal.vm.compiler	false	false		0
+requires	jdk.aot	jdk.management	false	false		0
+module	jdk.attach	false	true	11.0.29	0
+requires	jdk.attach	java.base	false	false		32768
+requires	jdk.attach	jdk.internal.jvmstat	false	false		0
+exports	jdk.attach	com.sun.tools.attach
+exports	jdk.attach	com.sun.tools.attach.spi
+exports	jdk.attach	sun.tools.attach	jdk.jcmd
+uses	jdk.attach	com/sun/tools/attach/spi/AttachProvider
+provides	jdk.attach	com/sun/tools/attach/spi/AttachProvider	sun/tools/attach/AttachProviderImpl
+unnamed	jdk.attach	com.sun.tools.attach
+unnamed	jdk.attach	com.sun.tools.attach.spi
+unnamed	jdk.attach	sun.tools.attach
+module	jdk.charsets	false	true	11.0.29	0
+requires	jdk.charsets	java.base	false	false		32768
+provides	jdk.charsets	java/nio/charset/spi/CharsetProvider	sun/nio/cs/ext/ExtendedCharsets
+unnamed	jdk.charsets	sun.nio.cs.ext
+module	jdk.compiler	false	true	11.0.29	0
+requires	jdk.compiler	java.base	false	false		32768
+requires	jdk.compiler	java.compiler	true	false		0
+exports	jdk.compiler	com.sun.source.doctree
+exports	jdk.compiler	com.sun.source.tree
+exports	jdk.compiler	com.sun.source.util
+exports	jdk.compiler	com.sun.tools.doclint	jdk.javadoc
+exports	jdk.compiler	com.sun.tools.javac
+exports	jdk.compiler	com.sun.tools.javac.api	jdk.javadoc,jdk.jshell
+exports	jdk.compiler	com.sun.tools.javac.code	jdk.javadoc,jdk.jshell
+exports	jdk.compiler	com.sun.tools.javac.comp	jdk.javadoc,jdk.jshell
+exports	jdk.compiler	com.sun.tools.javac.file	jdk.javadoc,jdk.jdeps
+exports	jdk.compiler	com.sun.tools.javac.jvm	jdk.javadoc
+exports	jdk.compiler	com.sun.tools.javac.main	jdk.javadoc,jdk.jshell
+exports	jdk.compiler	com.sun.tools.javac.model	jdk.javadoc
+exports	jdk.compiler	com.sun.tools.javac.parser	jdk.jshell
+exports	jdk.compiler	com.sun.tools.javac.platform	jdk.javadoc,jdk.jdeps
+exports	jdk.compiler	com.sun.tools.javac.resources	jdk.jshell
+exports	jdk.compiler	com.sun.tools.javac.tree	jdk.javadoc,jdk.jshell
+exports	jdk.compiler	com.sun.tools.javac.util	jdk.javadoc,jdk.jdeps,jdk.jshell
+exports	jdk.compiler	jdk.internal.shellsupport.doc	jdk.jshell,jdk.scripting.nashorn.shell
+uses	jdk.compiler	com/sun/source/util/Plugin
+uses	jdk.compiler	com/sun/tools/javac/platform/PlatformProvider
+uses	jdk.compiler	javax/annotation/processing/Processor
+provides	jdk.compiler	com/sun/tools/javac/platform/PlatformProvider	com/sun/tools/javac/platform/JDKPlatformProvider
+provides	jdk.compiler	java/util/spi/ToolProvider	com/sun/tools/javac/main/JavacToolProvider
+provides	jdk.compiler	javax/tools/JavaCompiler	com/sun/tools/javac/api/JavacTool
+provides	jdk.compiler	javax/tools/Tool	com/sun/tools/javac/api/JavacTool
+unnamed	jdk.compiler	com.sun.source.doctree
+unnamed	jdk.compiler	com.sun.source.tree
+unnamed	jdk.compiler	com.sun.source.util
+unnamed	jdk.compiler	com.sun.tools.doclint
+unnamed	jdk.compiler	com.sun.tools.doclint.resources
+unnamed	jdk.compiler	com.sun.tools.javac
+unnamed	jdk.compiler	com.sun.tools.javac.api
+unnamed	jdk.compiler	com.sun.tools.javac.code
+unnamed	jdk.compiler	com.sun.tools.javac.comp
+unnamed	jdk.compiler	com.sun.tools.javac.file
+unnamed	jdk.compiler	com.sun.tools.javac.jvm
+unnamed	jdk.compiler	com.sun.tools.javac.main
+unnamed	jdk.compiler	com.sun.tools.javac.model
+unnamed	jdk.compiler	com.sun.tools.javac.parser
+unnamed	jdk.compiler	com.sun.tools.javac.processing
+unnamed	jdk.compiler	com.sun.tools.javac.resources
+unnamed	jdk.compiler	com.sun.tools.javac.tree
+unnamed	jdk.compiler	com.sun.tools.javac.util
+unnamed	jdk.compiler	sun.tools.serialver
+module	jdk.crypto.cryptoki	false	true	11.0.29	0
+requires	jdk.crypto.cryptoki	java.base	false	false		32768
+requires	jdk.crypto.cryptoki	jdk.crypto.ec	false	false		0
+provides	jdk.crypto.cryptoki	java/security/Provider	sun/security/pkcs11/SunPKCS11
+unnamed	jdk.crypto.cryptoki	sun.security.pkcs11
+unnamed	jdk.crypto.cryptoki	sun.security.pkcs11.wrapper
+module	jdk.crypto.ec	false	true	11.0.29	0
+requires	jdk.crypto.ec	java.base	false	false		32768
+provides	jdk.crypto.ec	java/security/Provider	sun/security/ec/SunEC
+unnamed	jdk.crypto.ec	sun.security.ec
+module	jdk.dynalink	false	true	11.0.29	0
+requires	jdk.dynalink	java.base	false	false		32768
+requires	jdk.dynalink	java.logging	false	false		0
+exports	jdk.dynalink	jdk.dynalink
+exports	jdk.dynalink	jdk.dynalink.beans
+exports	jdk.dynalink	jdk.dynalink.linker
+exports	jdk.dynalink	jdk.dynalink.linker.support
+exports	jdk.dynalink	jdk.dynalink.support
+uses	jdk.dynalink	jdk/dynalink/linker/GuardingDynamicLinkerExporter
+module	jdk.editpad	false	true	11.0.29	0
+requires	jdk.editpad	java.base	false	false		32768
+requires	jdk.editpad	java.desktop	false	false		0
+requires	jdk.editpad	jdk.internal.ed	false	false		0
+provides	jdk.editpad	jdk/internal/editor/spi/BuildInEditorProvider	jdk/editpad/EditPadProvider
+module	jdk.hotspot.agent	false	false	11.0.29	0
+requires	jdk.hotspot.agent	java.base	false	false		32768
+requires	jdk.hotspot.agent	java.datatransfer	false	false		0
+requires	jdk.hotspot.agent	java.desktop	false	false		0
+requires	jdk.hotspot.agent	java.rmi	false	false		0
+requires	jdk.hotspot.agent	java.scripting	false	false		0
+exports	jdk.hotspot.agent	sun.jvm.hotspot.debugger.remote	java.rmi
+module	jdk.httpserver	false	true	11.0.29	0
+requires	jdk.httpserver	java.base	false	false		32768
+exports	jdk.httpserver	com.sun.net.httpserver
+exports	jdk.httpserver	com.sun.net.httpserver.spi
+uses	jdk.httpserver	com/sun/net/httpserver/spi/HttpServerProvider
+unnamed	jdk.httpserver	com.sun.net.httpserver
+unnamed	jdk.httpserver	com.sun.net.httpserver.spi
+unnamed	jdk.httpserver	sun.net.httpserver
+module	jdk.internal.ed	false	true	11.0.29	0
+requires	jdk.internal.ed	java.base	false	false		32768
+exports	jdk.internal.ed	jdk.internal.editor.external	jdk.jshell,jdk.scripting.nashorn.shell
+exports	jdk.internal.ed	jdk.internal.editor.spi	jdk.editpad,jdk.jshell,jdk.scripting.nashorn.shell
+module	jdk.internal.jvmstat	false	true	11.0.29	0
+requires	jdk.internal.jvmstat	java.base	false	false		32768
+exports	jdk.internal.jvmstat	sun.jvmstat.monitor	jdk.attach,jdk.jcmd,jdk.jconsole,jdk.jstatd
+exports	jdk.internal.jvmstat	sun.jvmstat.monitor.event	jdk.jcmd,jdk.jstatd
+exports	jdk.internal.jvmstat	sun.jvmstat.perfdata.monitor	jdk.jstatd
+uses	jdk.internal.jvmstat	sun/jvmstat/monitor/MonitoredHostService
+provides	jdk.internal.jvmstat	sun/jvmstat/monitor/MonitoredHostService	sun/jvmstat/perfdata/monitor/protocol/file/MonitoredHostFileService,sun/jvmstat/perfdata/monitor/protocol/local/MonitoredHostLocalService
+unnamed	jdk.internal.jvmstat	sun.jvmstat.monitor
+unnamed	jdk.internal.jvmstat	sun.jvmstat.monitor.event
+unnamed	jdk.internal.jvmstat	sun.jvmstat.perfdata.monitor
+unnamed	jdk.internal.jvmstat	sun.jvmstat.perfdata.monitor.protocol.file
+unnamed	jdk.internal.jvmstat	sun.jvmstat.perfdata.monitor.protocol.local
+unnamed	jdk.internal.jvmstat	sun.jvmstat.perfdata.monitor.v1_0
+unnamed	jdk.internal.jvmstat	sun.jvmstat.perfdata.monitor.v2_0
+module	jdk.internal.le	false	true	11.0.29	0
+requires	jdk.internal.le	java.base	false	false		32768
+exports	jdk.internal.le	jdk.internal.org.jline.keymap	jdk.jshell,jdk.scripting.nashorn.shell
+exports	jdk.internal.le	jdk.internal.org.jline.reader	jdk.jshell,jdk.scripting.nashorn.shell
+exports	jdk.internal.le	jdk.internal.org.jline.reader.impl	jdk.jshell,jdk.scripting.nashorn.shell
+exports	jdk.internal.le	jdk.internal.org.jline.reader.impl.completer	jdk.jshell,jdk.scripting.nashorn.shell
+exports	jdk.internal.le	jdk.internal.org.jline.reader.impl.history	jdk.jshell,jdk.scripting.nashorn.shell
+exports	jdk.internal.le	jdk.internal.org.jline.terminal	jdk.jshell,jdk.scripting.nashorn.shell
+exports	jdk.internal.le	jdk.internal.org.jline.terminal.impl	jdk.jshell,jdk.scripting.nashorn.shell
+exports	jdk.internal.le	jdk.internal.org.jline.terminal.spi	jdk.jshell,jdk.scripting.nashorn.shell
+exports	jdk.internal.le	jdk.internal.org.jline.utils	jdk.jshell,jdk.scripting.nashorn.shell
+module	jdk.internal.opt	false	true	11.0.29	0
+requires	jdk.internal.opt	java.base	false	false		32768
+exports	jdk.internal.opt	jdk.internal.joptsimple	jdk.jlink,jdk.jshell
+module	jdk.internal.vm.ci	false	false	11.0.29	0
+requires	jdk.internal.vm.ci	java.base	false	false		32768
+exports	jdk.internal.vm.ci	jdk.vm.ci.code	jdk.internal.vm.compiler
+exports	jdk.internal.vm.ci	jdk.vm.ci.hotspot	jdk.internal.vm.compiler
+exports	jdk.internal.vm.ci	jdk.vm.ci.meta	jdk.internal.vm.compiler
+exports	jdk.internal.vm.ci	jdk.vm.ci.runtime	jdk.internal.vm.compiler,jdk.internal.vm.compiler.management
+exports	jdk.internal.vm.ci	jdk.vm.ci.services	jdk.internal.vm.compiler
+uses	jdk.internal.vm.ci	jdk/vm/ci/hotspot/HotSpotJVMCIBackendFactory
+uses	jdk.internal.vm.ci	jdk/vm/ci/services/JVMCIServiceLocator
+provides	jdk.internal.vm.ci	jdk/vm/ci/hotspot/HotSpotJVMCIBackendFactory	jdk/vm/ci/hotspot/aarch64/AArch64HotSpotJVMCIBackendFactory,jdk/vm/ci/hotspot/amd64/AMD64HotSpotJVMCIBackendFactory,jdk/vm/ci/hotspot/sparc/SPARCHotSpotJVMCIBackendFactory
+module	jdk.internal.vm.compiler	false	false	11.0.29	0
+requires	jdk.internal.vm.compiler	java.base	false	false		32768
+requires	jdk.internal.vm.compiler	java.instrument	false	false		0
+requires	jdk.internal.vm.compiler	java.management	false	false		0
+requires	jdk.internal.vm.compiler	jdk.internal.vm.ci	false	false		0
+requires	jdk.internal.vm.compiler	jdk.management	false	false		0
+requires	jdk.internal.vm.compiler	jdk.unsupported	false	false		0
+exports	jdk.internal.vm.compiler	jdk.internal.vm.compiler.collections	jdk.internal.vm.compiler.management
+exports	jdk.internal.vm.compiler	jdk.internal.vm.compiler.word	jdk.aot
+exports	jdk.internal.vm.compiler	org.graalvm.compiler.api.directives	jdk.aot
+exports	jdk.internal.vm.compiler	org.graalvm.compiler.api.replacements	jdk.aot
+exports	jdk.internal.vm.compiler	org.graalvm.compiler.api.runtime	jdk.aot
+exports	jdk.internal.vm.compiler	org.graalvm.compiler.asm.aarch64	jdk.aot
+exports	jdk.internal.vm.compiler	org.graalvm.compiler.asm.amd64	jdk.aot
+exports	jdk.internal.vm.compiler	org.graalvm.compiler.bytecode	jdk.aot
+exports	jdk.internal.vm.compiler	org.graalvm.compiler.code	jdk.aot
+exports	jdk.internal.vm.compiler	org.graalvm.compiler.core	jdk.aot
+exports	jdk.internal.vm.compiler	org.graalvm.compiler.core.common	jdk.aot,jdk.internal.vm.compiler.management
+exports	jdk.internal.vm.compiler	org.graalvm.compiler.core.target	jdk.aot
+exports	jdk.internal.vm.compiler	org.graalvm.compiler.debug	jdk.aot,jdk.internal.vm.compiler.management
+exports	jdk.internal.vm.compiler	org.graalvm.compiler.graph	jdk.aot
+exports	jdk.internal.vm.compiler	org.graalvm.compiler.hotspot	jdk.aot,jdk.internal.vm.compiler.management
+exports	jdk.internal.vm.compiler	org.graalvm.compiler.hotspot.meta	jdk.aot
+exports	jdk.internal.vm.compiler	org.graalvm.compiler.hotspot.replacements	jdk.aot
+exports	jdk.internal.vm.compiler	org.graalvm.compiler.hotspot.stubs	jdk.aot
+exports	jdk.internal.vm.compiler	org.graalvm.compiler.hotspot.word	jdk.aot
+exports	jdk.internal.vm.compiler	org.graalvm.compiler.java	jdk.aot
+exports	jdk.internal.vm.compiler	org.graalvm.compiler.lir.asm	jdk.aot
+exports	jdk.internal.vm.compiler	org.graalvm.compiler.lir.phases	jdk.aot
+exports	jdk.internal.vm.compiler	org.graalvm.compiler.nodes	jdk.aot
+exports	jdk.internal.vm.compiler	org.graalvm.compiler.nodes.graphbuilderconf	jdk.aot
+exports	jdk.internal.vm.compiler	org.graalvm.compiler.options	jdk.aot,jdk.internal.vm.compiler.management
+exports	jdk.internal.vm.compiler	org.graalvm.compiler.phases	jdk.aot
+exports	jdk.internal.vm.compiler	org.graalvm.compiler.phases.tiers	jdk.aot
+exports	jdk.internal.vm.compiler	org.graalvm.compiler.printer	jdk.aot
+exports	jdk.internal.vm.compiler	org.graalvm.compiler.replacements	jdk.aot
+exports	jdk.internal.vm.compiler	org.graalvm.compiler.runtime	jdk.aot
+exports	jdk.internal.vm.compiler	org.graalvm.compiler.serviceprovider	jdk.aot,jdk.internal.vm.compiler.management
+exports	jdk.internal.vm.compiler	org.graalvm.compiler.word	jdk.aot
+uses	jdk.internal.vm.compiler	org/graalvm/compiler/code/DisassemblerProvider
+uses	jdk.internal.vm.compiler	org/graalvm/compiler/core/match/MatchStatementSet
+uses	jdk.internal.vm.compiler	org/graalvm/compiler/debug/DebugHandlersFactory
+uses	jdk.internal.vm.compiler	org/graalvm/compiler/debug/TTYStreamProvider
+uses	jdk.internal.vm.compiler	org/graalvm/compiler/hotspot/CompilerConfigurationFactory
+uses	jdk.internal.vm.compiler	org/graalvm/compiler/hotspot/HotSpotBackendFactory
+uses	jdk.internal.vm.compiler	org/graalvm/compiler/hotspot/HotSpotCodeCacheListener
+uses	jdk.internal.vm.compiler	org/graalvm/compiler/hotspot/HotSpotGraalManagementRegistration
+uses	jdk.internal.vm.compiler	org/graalvm/compiler/nodes/graphbuilderconf/NodeIntrinsicPluginFactory
+uses	jdk.internal.vm.compiler	org/graalvm/compiler/options/OptionDescriptors
+uses	jdk.internal.vm.compiler	org/graalvm/compiler/serviceprovider/GraalServices$JMXService
+provides	jdk.internal.vm.compiler	jdk/vm/ci/services/JVMCIServiceLocator	org/graalvm/compiler/hotspot/HotSpotGraalJVMCIServiceLocator
+provides	jdk.internal.vm.compiler	org/graalvm/compiler/code/DisassemblerProvider	org/graalvm/compiler/code/HexCodeFileDisassemblerProvider,org/graalvm/compiler/hotspot/meta/HotSpotDisassemblerProvider
+provides	jdk.internal.vm.compiler	org/graalvm/compiler/core/match/MatchStatementSet	org/graalvm/compiler/core/amd64/AMD64NodeMatchRules_MatchStatementSet,org/graalvm/compiler/core/sparc/SPARCNodeMatchRules_MatchStatementSet
+provides	jdk.internal.vm.compiler	org/graalvm/compiler/debug/DebugHandlersFactory	org/graalvm/compiler/printer/GraalDebugHandlersFactory
+provides	jdk.internal.vm.compiler	org/graalvm/compiler/debug/TTYStreamProvider	org/graalvm/compiler/hotspot/HotSpotTTYStreamProvider
+provides	jdk.internal.vm.compiler	org/graalvm/compiler/hotspot/CompilerConfigurationFactory	org/graalvm/compiler/hotspot/CommunityCompilerConfigurationFactory,org/graalvm/compiler/hotspot/EconomyCompilerConfigurationFactory
+provides	jdk.internal.vm.compiler	org/graalvm/compiler/hotspot/HotSpotBackendFactory	org/graalvm/compiler/hotspot/aarch64/AArch64HotSpotBackendFactory,org/graalvm/compiler/hotspot/amd64/AMD64HotSpotBackendFactory,org/graalvm/compiler/hotspot/sparc/SPARCHotSpotBackendFactory
+provides	jdk.internal.vm.compiler	org/graalvm/compiler/nodes/graphbuilderconf/NodeIntrinsicPluginFactory	org/graalvm/compiler/hotspot/PluginFactory_HotSpotBackend,org/graalvm/compiler/hotspot/nodes/PluginFactory_AcquiredCASLockNode,org/graalvm/compiler/hotspot/nodes/PluginFactory_AllocaNode,org/graalvm/compiler/hotspot/nodes/PluginFactory_BeginLockScopeNode,org/graalvm/compiler/hotspot/nodes/PluginFactory_ComputeObjectAddressNode,org/graalvm/compiler/hotspot/nodes/PluginFactory_CurrentJavaThreadNode,org/graalvm/compiler/hotspot/nodes/PluginFactory_CurrentLockNode,org/graalvm/compiler/hotspot/nodes/PluginFactory_DeoptimizeCallerNode,org/graalvm/compiler/hotspot/nodes/PluginFactory_DimensionsNode,org/graalvm/compiler/hotspot/nodes/PluginFactory_EndLockScopeNode,org/graalvm/compiler/hotspot/nodes/PluginFactory_FastAcquireBiasedLockNode,org/graalvm/compiler/hotspot/nodes/PluginFactory_GetObjectAddressNode,org/graalvm/compiler/hotspot/nodes/PluginFactory_GraalHotSpotVMConfigNode,org/graalvm/compiler/hotspot/nodes/PluginFactory_JumpToExceptionHandlerInCallerNode,org/graalvm/compiler/hotspot/nodes/PluginFactory_JumpToExceptionHandlerNode,org/graalvm/compiler/hotspot/nodes/PluginFactory_MonitorCounterNode,org/graalvm/compiler/hotspot/nodes/PluginFactory_PatchReturnAddressNode,org/graalvm/compiler/hotspot/nodes/PluginFactory_VMErrorNode,org/graalvm/compiler/hotspot/nodes/aot/PluginFactory_EncodedSymbolNode,org/graalvm/compiler/hotspot/nodes/aot/PluginFactory_InitializeKlassStubCall,org/graalvm/compiler/hotspot/nodes/aot/PluginFactory_LoadConstantIndirectlyFixedNode,org/graalvm/compiler/hotspot/nodes/aot/PluginFactory_LoadConstantIndirectlyNode,org/graalvm/compiler/hotspot/nodes/aot/PluginFactory_LoadMethodCountersIndirectlyNode,org/graalvm/compiler/hotspot/nodes/aot/PluginFactory_ResolveConstantStubCall,org/graalvm/compiler/hotspot/nodes/aot/PluginFactory_ResolveDynamicStubCall,org/graalvm/compiler/hotspot/nodes/aot/PluginFactory_ResolveMethodAndLoadCountersStubCall,org/graalvm/compiler/hotspot/replacements/PluginFactory_AESCryptSubstitutions,org/graalvm/compiler/hotspot/replacements/PluginFactory_AssertionSnippets,org/graalvm/compiler/hotspot/replacements/PluginFactory_CRC32CSubstitutions,org/graalvm/compiler/hotspot/replacements/PluginFactory_CRC32Substitutions,org/graalvm/compiler/hotspot/replacements/PluginFactory_CipherBlockChainingSubstitutions,org/graalvm/compiler/hotspot/replacements/PluginFactory_ClassGetHubNode,org/graalvm/compiler/hotspot/replacements/PluginFactory_HotSpotReplacementsUtil,org/graalvm/compiler/hotspot/replacements/PluginFactory_HubGetClassNode,org/graalvm/compiler/hotspot/replacements/PluginFactory_IdentityHashCodeNode,org/graalvm/compiler/hotspot/replacements/PluginFactory_MonitorSnippets,org/graalvm/compiler/hotspot/replacements/PluginFactory_NewObjectSnippets,org/graalvm/compiler/hotspot/replacements/PluginFactory_ObjectSubstitutions,org/graalvm/compiler/hotspot/replacements/PluginFactory_StringToBytesSnippets,org/graalvm/compiler/hotspot/replacements/PluginFactory_ThreadSubstitutions,org/graalvm/compiler/hotspot/replacements/PluginFactory_WriteBarrierSnippets,org/graalvm/compiler/hotspot/replacements/arraycopy/PluginFactory_ArrayCopyCallNode,org/graalvm/compiler/hotspot/replacements/arraycopy/PluginFactory_ArrayCopySnippets,org/graalvm/compiler/hotspot/replacements/arraycopy/PluginFactory_ArrayCopyWithSlowPathNode,org/graalvm/compiler/hotspot/replacements/arraycopy/PluginFactory_CheckcastArrayCopyCallNode,org/graalvm/compiler/hotspot/replacements/arraycopy/PluginFactory_GenericArrayCopyCallNode,org/graalvm/compiler/hotspot/replacements/profiling/PluginFactory_ProbabilisticProfileSnippets,org/graalvm/compiler/hotspot/replacements/profiling/PluginFactory_ProfileSnippets,org/graalvm/compiler/hotspot/stubs/PluginFactory_CreateExceptionStub,org/graalvm/compiler/hotspot/stubs/PluginFactory_ExceptionHandlerStub,org/graalvm/compiler/hotspot/stubs/PluginFactory_NewArrayStub,org/graalvm/compiler/hotspot/stubs/PluginFactory_NewInstanceStub,org/graalvm/compiler/hotspot/stubs/PluginFactory_StubUtil,org/graalvm/compiler/hotspot/stubs/PluginFactory_UnwindExceptionToCallerStub,org/graalvm/compiler/nodes/PluginFactory_BreakpointNode,org/graalvm/compiler/nodes/PluginFactory_DeoptimizeNode,org/graalvm/compiler/nodes/PluginFactory_PauseNode,org/graalvm/compiler/nodes/PluginFactory_PiArrayNode,org/graalvm/compiler/nodes/PluginFactory_PiNode,org/graalvm/compiler/nodes/PluginFactory_PrefetchAllocateNode,org/graalvm/compiler/nodes/PluginFactory_SnippetAnchorNode,org/graalvm/compiler/nodes/debug/PluginFactory_DynamicCounterNode,org/graalvm/compiler/nodes/extended/PluginFactory_BranchProbabilityNode,org/graalvm/compiler/nodes/extended/PluginFactory_FixedValueAnchorNode,org/graalvm/compiler/nodes/extended/PluginFactory_MembarNode,org/graalvm/compiler/nodes/extended/PluginFactory_NullCheckNode,org/graalvm/compiler/nodes/extended/PluginFactory_RawLoadNode,org/graalvm/compiler/nodes/extended/PluginFactory_RawStoreNode,org/graalvm/compiler/nodes/extended/PluginFactory_StoreHubNode,org/graalvm/compiler/nodes/extended/PluginFactory_UnsafeCopyNode,org/graalvm/compiler/nodes/java/PluginFactory_ArrayLengthNode,org/graalvm/compiler/nodes/java/PluginFactory_DynamicNewArrayNode,org/graalvm/compiler/nodes/java/PluginFactory_NewArrayNode,org/graalvm/compiler/nodes/java/PluginFactory_RegisterFinalizerNode,org/graalvm/compiler/nodes/memory/PluginFactory_MemoryAnchorNode,org/graalvm/compiler/nodes/memory/address/PluginFactory_OffsetAddressNode,org/graalvm/compiler/replacements/PluginFactory_ConstantStringIndexOfSnippets,org/graalvm/compiler/replacements/PluginFactory_Log,org/graalvm/compiler/replacements/PluginFactory_SnippetCounterNode,org/graalvm/compiler/replacements/aarch64/PluginFactory_AArch64FloatArithmeticSnippets,org/graalvm/compiler/replacements/aarch64/PluginFactory_AArch64IntegerArithmeticSnippets,org/graalvm/compiler/replacements/amd64/PluginFactory_AMD64MathSubstitutions,org/graalvm/compiler/replacements/amd64/PluginFactory_AMD64StringIndexOfNode,org/graalvm/compiler/replacements/amd64/PluginFactory_AMD64StringSubstitutions,org/graalvm/compiler/replacements/nodes/PluginFactory_ArrayCompareToNode,org/graalvm/compiler/replacements/nodes/PluginFactory_ArrayEqualsNode,org/graalvm/compiler/replacements/nodes/PluginFactory_AssertionNode,org/graalvm/compiler/replacements/nodes/PluginFactory_BinaryMathIntrinsicNode,org/graalvm/compiler/replacements/nodes/PluginFactory_BitScanForwardNode,org/graalvm/compiler/replacements/nodes/PluginFactory_BitScanReverseNode,org/graalvm/compiler/replacements/nodes/PluginFactory_CStringConstant,org/graalvm/compiler/replacements/nodes/PluginFactory_DirectStoreNode,org/graalvm/compiler/replacements/nodes/PluginFactory_ExplodeLoopNode,org/graalvm/compiler/replacements/nodes/PluginFactory_UnaryMathIntrinsicNode
+provides	jdk.internal.vm.compiler	org/graalvm/compiler/options/OptionDescriptors	org/graalvm/compiler/core/GraalCompilerOptions_OptionDescriptors,org/graalvm/compiler/core/amd64/AMD64NodeLIRBuilder_OptionDescriptors,org/graalvm/compiler/core/common/GraalOptions_OptionDescriptors,org/graalvm/compiler/core/common/spi/JavaConstantFieldProvider_OptionDescriptors,org/graalvm/compiler/core/common/util/CompilationAlarm_OptionDescriptors,org/graalvm/compiler/core/phases/HighTier_OptionDescriptors,org/graalvm/compiler/core/phases/LowTier_OptionDescriptors,org/graalvm/compiler/debug/Assertions_OptionDescriptors,org/graalvm/compiler/debug/DebugOptions_OptionDescriptors,org/graalvm/compiler/graph/Graph_OptionDescriptors,org/graalvm/compiler/hotspot/BootstrapWatchDog_OptionDescriptors,org/graalvm/compiler/hotspot/CompilationCounters_OptionDescriptors,org/graalvm/compiler/hotspot/CompilationStatistics_OptionDescriptors,org/graalvm/compiler/hotspot/CompilationWatchDog_OptionDescriptors,org/graalvm/compiler/hotspot/CompilerConfigurationFactory_OptionDescriptors,org/graalvm/compiler/hotspot/HotSpotBackend_OptionDescriptors,org/graalvm/compiler/hotspot/HotSpotGraalCompilerFactory_OptionDescriptors,org/graalvm/compiler/hotspot/HotSpotTTYStreamProvider_OptionDescriptors,org/graalvm/compiler/hotspot/debug/BenchmarkCounters_OptionDescriptors,org/graalvm/compiler/hotspot/meta/HotSpotAOTProfilingPlugin_OptionDescriptors,org/graalvm/compiler/hotspot/meta/HotSpotProfilingPlugin_OptionDescriptors,org/graalvm/compiler/hotspot/nodes/profiling/ProfileNode_OptionDescriptors,org/graalvm/compiler/hotspot/phases/OnStackReplacementPhase_OptionDescriptors,org/graalvm/compiler/hotspot/phases/aot/AOTInliningPolicy_OptionDescriptors,org/graalvm/compiler/hotspot/phases/profiling/FinalizeProfileNodesPhase_OptionDescriptors,org/graalvm/compiler/hotspot/replacements/HotspotSnippetsOptions_OptionDescriptors,org/graalvm/compiler/hotspot/stubs/StubOptions_OptionDescriptors,org/graalvm/compiler/java/BytecodeParserOptions_OptionDescriptors,org/graalvm/compiler/lir/BailoutAndRestartBackendException_OptionDescriptors,org/graalvm/compiler/lir/alloc/lsra/LinearScanEliminateSpillMovePhase_OptionDescriptors,org/graalvm/compiler/lir/alloc/lsra/LinearScan_OptionDescriptors,org/graalvm/compiler/lir/alloc/lsra/OptimizingLinearScanWalker_OptionDescriptors,org/graalvm/compiler/lir/alloc/trace/DefaultTraceRegisterAllocationPolicy_OptionDescriptors,org/graalvm/compiler/lir/alloc/trace/TraceBuilderPhase_OptionDescriptors,org/graalvm/compiler/lir/alloc/trace/TraceRegisterAllocationPhase_OptionDescriptors,org/graalvm/compiler/lir/alloc/trace/lsra/TraceLinearScanPhase_OptionDescriptors,org/graalvm/compiler/lir/amd64/phases/StackMoveOptimizationPhase_OptionDescriptors,org/graalvm/compiler/lir/asm/CompilationResultBuilder_OptionDescriptors,org/graalvm/compiler/lir/constopt/ConstantLoadOptimization_OptionDescriptors,org/graalvm/compiler/lir/gen/LIRGenerator_OptionDescriptors,org/graalvm/compiler/lir/phases/LIRPhase_OptionDescriptors,org/graalvm/compiler/lir/phases/PostAllocationOptimizationStage_OptionDescriptors,org/graalvm/compiler/lir/profiling/MoveProfilingPhase_OptionDescriptors,org/graalvm/compiler/lir/stackslotalloc/LSStackSlotAllocator_OptionDescriptors,org/graalvm/compiler/loop/DefaultLoopPolicies_OptionDescriptors,org/graalvm/compiler/nodes/util/GraphUtil_OptionDescriptors,org/graalvm/compiler/phases/BasePhase_OptionDescriptors,org/graalvm/compiler/phases/common/DeadCodeEliminationPhase_OptionDescriptors,org/graalvm/compiler/phases/common/NodeCounterPhase_OptionDescriptors,org/graalvm/compiler/phases/common/UseTrappingNullChecksPhase_OptionDescriptors,org/graalvm/compiler/phases/common/inlining/InliningPhase_OptionDescriptors,org/graalvm/compiler/printer/NoDeadCodeVerifyHandler_OptionDescriptors,org/graalvm/compiler/replacements/PEGraphDecoder_OptionDescriptors,org/graalvm/compiler/replacements/SnippetTemplate_OptionDescriptors,org/graalvm/compiler/virtual/phases/ea/PartialEscapePhase_OptionDescriptors
+module	jdk.internal.vm.compiler.management	false	false	11.0.29	0
+requires	jdk.internal.vm.compiler.management	java.base	false	false		32768
+requires	jdk.internal.vm.compiler.management	java.management	false	false		0
+requires	jdk.internal.vm.compiler.management	jdk.internal.vm.ci	false	false		0
+requires	jdk.internal.vm.compiler.management	jdk.internal.vm.compiler	false	false		0
+requires	jdk.internal.vm.compiler.management	jdk.management	false	false		0
+provides	jdk.internal.vm.compiler.management	org/graalvm/compiler/hotspot/HotSpotGraalManagementRegistration	org/graalvm/compiler/hotspot/management/HotSpotGraalManagement
+provides	jdk.internal.vm.compiler.management	org/graalvm/compiler/serviceprovider/GraalServices$JMXService	org/graalvm/compiler/hotspot/management/JMXServiceProvider
+module	jdk.jartool	false	true	11.0.29	0
+requires	jdk.jartool	java.base	false	false		32768
+exports	jdk.jartool	com.sun.jarsigner
+exports	jdk.jartool	jdk.security.jarsigner
+provides	jdk.jartool	java/util/spi/ToolProvider	sun/tools/jar/JarToolProvider
+unnamed	jdk.jartool	com.sun.jarsigner
+unnamed	jdk.jartool	sun.security.tools.jarsigner
+unnamed	jdk.jartool	sun.tools.jar
+unnamed	jdk.jartool	sun.tools.jar.resources
+module	jdk.javadoc	false	true	11.0.29	0
+requires	jdk.javadoc	java.base	false	false		32768
+requires	jdk.javadoc	java.compiler	true	false		0
+requires	jdk.javadoc	java.xml	false	false		0
+requires	jdk.javadoc	jdk.compiler	true	false		0
+exports	jdk.javadoc	com.sun.javadoc
+exports	jdk.javadoc	com.sun.tools.javadoc
+exports	jdk.javadoc	jdk.javadoc.doclet
+provides	jdk.javadoc	java/util/spi/ToolProvider	jdk/javadoc/internal/tool/JavadocToolProvider
+provides	jdk.javadoc	javax/tools/DocumentationTool	jdk/javadoc/internal/api/JavadocTool
+provides	jdk.javadoc	javax/tools/Tool	jdk/javadoc/internal/api/JavadocTool
+unnamed	jdk.javadoc	com.sun.javadoc
+unnamed	jdk.javadoc	com.sun.tools.doclets.standard
+unnamed	jdk.javadoc	com.sun.tools.javadoc
+unnamed	jdk.javadoc	com.sun.tools.javadoc.resources
+module	jdk.jcmd	false	false	11.0.29	0
+requires	jdk.jcmd	java.base	false	false		32768
+requires	jdk.jcmd	jdk.attach	false	false		0
+requires	jdk.jcmd	jdk.internal.jvmstat	false	false		0
+module	jdk.jconsole	false	true	11.0.29	0
+requires	jdk.jconsole	java.base	false	false		32768
+requires	jdk.jconsole	java.desktop	true	false		0
+requires	jdk.jconsole	java.management	true	false		0
+requires	jdk.jconsole	java.management.rmi	false	false		0
+requires	jdk.jconsole	java.rmi	false	false		0
+requires	jdk.jconsole	jdk.attach	false	false		0
+requires	jdk.jconsole	jdk.internal.jvmstat	false	false		0
+requires	jdk.jconsole	jdk.management	false	false		0
+requires	jdk.jconsole	jdk.management.agent	false	false		0
+exports	jdk.jconsole	com.sun.tools.jconsole
+uses	jdk.jconsole	com/sun/tools/jconsole/JConsolePlugin
+unnamed	jdk.jconsole	com.sun.tools.jconsole
+unnamed	jdk.jconsole	sun.tools.jconsole
+unnamed	jdk.jconsole	sun.tools.jconsole.inspector
+module	jdk.jdeps	false	true	11.0.29	0
+requires	jdk.jdeps	java.base	false	false		32768
+requires	jdk.jdeps	java.compiler	false	false		0
+requires	jdk.jdeps	jdk.compiler	false	false		0
+exports	jdk.jdeps	com.sun.tools.classfile	jdk.jlink
+provides	jdk.jdeps	java/util/spi/ToolProvider	com/sun/tools/javap/Main$JavapToolProvider,com/sun/tools/jdeps/Main$JDepsToolProvider
+unnamed	jdk.jdeps	com.sun.tools.classfile
+unnamed	jdk.jdeps	com.sun.tools.javap
+unnamed	jdk.jdeps	com.sun.tools.javap.resources
+unnamed	jdk.jdeps	com.sun.tools.jdeps
+unnamed	jdk.jdeps	com.sun.tools.jdeps.resources
+module	jdk.jdi	false	true	11.0.29	0
+requires	jdk.jdi	java.base	false	false		32768
+requires	jdk.jdi	jdk.attach	false	false		0
+requires	jdk.jdi	jdk.jdwp.agent	false	false		0
+exports	jdk.jdi	com.sun.jdi
+exports	jdk.jdi	com.sun.jdi.connect
+exports	jdk.jdi	com.sun.jdi.connect.spi
+exports	jdk.jdi	com.sun.jdi.event
+exports	jdk.jdi	com.sun.jdi.request
+uses	jdk.jdi	com/sun/jdi/connect/Connector
+uses	jdk.jdi	com/sun/jdi/connect/spi/TransportService
+provides	jdk.jdi	com/sun/jdi/connect/Connector	com/sun/tools/jdi/ProcessAttachingConnector,com/sun/tools/jdi/RawCommandLineLauncher,com/sun/tools/jdi/SocketAttachingConnector,com/sun/tools/jdi/SocketListeningConnector,com/sun/tools/jdi/SunCommandLineLauncher
+unnamed	jdk.jdi	com.sun.jdi
+unnamed	jdk.jdi	com.sun.jdi.connect
+unnamed	jdk.jdi	com.sun.jdi.connect.spi
+unnamed	jdk.jdi	com.sun.jdi.event
+unnamed	jdk.jdi	com.sun.jdi.request
+unnamed	jdk.jdi	com.sun.tools.example.debug.expr
+unnamed	jdk.jdi	com.sun.tools.example.debug.tty
+unnamed	jdk.jdi	com.sun.tools.jdi
+unnamed	jdk.jdi	com.sun.tools.jdi.resources
+module	jdk.jdwp.agent	false	true	11.0.29	0
+requires	jdk.jdwp.agent	java.base	false	false		32768
+module	jdk.jfr	false	true	11.0.29	0
+requires	jdk.jfr	java.base	false	false		32768
+exports	jdk.jfr	jdk.jfr
+exports	jdk.jfr	jdk.jfr.consumer
+exports	jdk.jfr	jdk.jfr.internal.management	jdk.management.jfr
+unnamed	jdk.jfr	jdk.jfr.events
+module	jdk.jlink	false	true	11.0.29	0
+requires	jdk.jlink	java.base	false	false		32768
+requires	jdk.jlink	jdk.internal.opt	false	false		0
+requires	jdk.jlink	jdk.jdeps	false	false		0
+uses	jdk.jlink	jdk/tools/jlink/plugin/Plugin
+provides	jdk.jlink	java/util/spi/ToolProvider	jdk/tools/jmod/Main$JmodToolProvider,jdk/tools/jlink/internal/Main$JlinkToolProvider
+provides	jdk.jlink	jdk/tools/jlink/plugin/Plugin	jdk/tools/jlink/internal/plugins/StripDebugPlugin,jdk/tools/jlink/internal/plugins/ExcludePlugin,jdk/tools/jlink/internal/plugins/ExcludeFilesPlugin,jdk/tools/jlink/internal/plugins/ExcludeJmodSectionPlugin,jdk/tools/jlink/internal/plugins/LegalNoticeFilePlugin,jdk/tools/jlink/internal/plugins/SystemModulesPlugin,jdk/tools/jlink/internal/plugins/StripNativeCommandsPlugin,jdk/tools/jlink/internal/plugins/OrderResourcesPlugin,jdk/tools/jlink/internal/plugins/DefaultCompressPlugin,jdk/tools/jlink/internal/plugins/ExcludeVMPlugin,jdk/tools/jlink/internal/plugins/IncludeLocalesPlugin,jdk/tools/jlink/internal/plugins/GenerateJLIClassesPlugin,jdk/tools/jlink/internal/plugins/ReleaseInfoPlugin,jdk/tools/jlink/internal/plugins/AddOptionsPlugin,jdk/tools/jlink/internal/plugins/VendorBugURLPlugin,jdk/tools/jlink/internal/plugins/VendorVMBugURLPlugin,jdk/tools/jlink/internal/plugins/VendorVersionPlugin
+module	jdk.jshell	false	true	11.0.29	0
+requires	jdk.jshell	java.base	false	false		32768
+requires	jdk.jshell	java.compiler	true	false		0
+requires	jdk.jshell	java.logging	false	false		0
+requires	jdk.jshell	java.prefs	true	false		0
+requires	jdk.jshell	jdk.compiler	false	false		0
+requires	jdk.jshell	jdk.internal.ed	false	false		0
+requires	jdk.jshell	jdk.internal.le	false	false		0
+requires	jdk.jshell	jdk.internal.opt	false	false		0
+requires	jdk.jshell	jdk.jdi	true	false		0
+exports	jdk.jshell	jdk.jshell
+exports	jdk.jshell	jdk.jshell.execution
+exports	jdk.jshell	jdk.jshell.spi
+exports	jdk.jshell	jdk.jshell.tool
+uses	jdk.jshell	jdk/internal/editor/spi/BuildInEditorProvider
+uses	jdk.jshell	jdk/jshell/spi/ExecutionControlProvider
+provides	jdk.jshell	javax/tools/Tool	jdk/internal/jshell/tool/JShellToolProvider
+provides	jdk.jshell	jdk/jshell/spi/ExecutionControlProvider	jdk/jshell/execution/JdiExecutionControlProvider,jdk/jshell/execution/LocalExecutionControlProvider,jdk/jshell/execution/FailOverExecutionControlProvider
+module	jdk.jsobject	false	true	11.0.29	0
+requires	jdk.jsobject	java.base	false	false		32768
+requires	jdk.jsobject	java.desktop	false	false		0
+exports	jdk.jsobject	netscape.javascript
+uses	jdk.jsobject	jdk/internal/netscape/javascript/spi/JSObjectProvider
+unnamed	jdk.jsobject	netscape.javascript
+module	jdk.jstatd	false	true	11.0.29	0
+requires	jdk.jstatd	java.base	false	false		32768
+requires	jdk.jstatd	java.rmi	false	false		0
+requires	jdk.jstatd	jdk.internal.jvmstat	false	false		0
+exports	jdk.jstatd	sun.jvmstat.monitor.remote	java.rmi
+provides	jdk.jstatd	sun/jvmstat/monitor/MonitoredHostService	sun/jvmstat/perfdata/monitor/protocol/rmi/MonitoredHostRmiService
+unnamed	jdk.jstatd	sun.jvmstat.monitor.remote
+unnamed	jdk.jstatd	sun.jvmstat.perfdata.monitor.protocol.rmi
+unnamed	jdk.jstatd	sun.tools.jstatd
+module	jdk.localedata	false	true	11.0.29	0
+requires	jdk.localedata	java.base	false	false		32768
+provides	jdk.localedata	sun/util/locale/provider/LocaleDataMetaInfo	sun/util/resources/cldr/provider/CLDRLocaleDataMetaInfo,sun/util/resources/provider/NonBaseLocaleDataMetaInfo
+provides	jdk.localedata	sun/util/resources/LocaleData$CommonResourceBundleProvider	sun/util/resources/provider/LocaleDataProvider
+provides	jdk.localedata	sun/util/resources/LocaleData$SupplementaryResourceBundleProvider	sun/util/resources/provider/SupplementaryLocaleDataProvider
+module	jdk.management	false	true	11.0.29	0
+requires	jdk.management	java.base	false	false		32768
+requires	jdk.management	java.management	true	false		0
+exports	jdk.management	com.sun.management
+provides	jdk.management	sun/management/spi/PlatformMBeanProvider	com/sun/management/internal/PlatformMBeanProviderImpl
+unnamed	jdk.management	com.sun.management
+module	jdk.management.agent	false	true	11.0.29	0
+requires	jdk.management.agent	java.base	false	false		32768
+requires	jdk.management.agent	java.management	false	false		0
+requires	jdk.management.agent	java.management.rmi	false	false		0
+exports	jdk.management.agent	jdk.internal.agent	jdk.jconsole
+uses	jdk.management.agent	jdk/internal/agent/spi/AgentProvider
+unnamed	jdk.management.agent	sun.management.jdp
+unnamed	jdk.management.agent	sun.management.jmxremote
+module	jdk.management.jfr	false	true	11.0.29	0
+requires	jdk.management.jfr	java.base	false	false		32768
+requires	jdk.management.jfr	java.management	true	false		0
+requires	jdk.management.jfr	jdk.jfr	false	false		0
+requires	jdk.management.jfr	jdk.management	false	false		0
+exports	jdk.management.jfr	jdk.management.jfr
+provides	jdk.management.jfr	sun/management/spi/PlatformMBeanProvider	jdk/management/jfr/internal/FlightRecorderMXBeanProvider
+module	jdk.naming.dns	false	true	11.0.29	0
+requires	jdk.naming.dns	java.base	false	false		32768
+requires	jdk.naming.dns	java.naming	false	false		0
+exports	jdk.naming.dns	com.sun.jndi.url.dns	java.naming
+provides	jdk.naming.dns	javax/naming/spi/InitialContextFactory	com/sun/jndi/dns/DnsContextFactory
+unnamed	jdk.naming.dns	com.sun.jndi.dns
+unnamed	jdk.naming.dns	com.sun.jndi.url.dns
+module	jdk.naming.ldap	false	true	11.0.29	0
+requires	jdk.naming.ldap	java.base	false	false		32768
+requires	jdk.naming.ldap	java.naming	true	false		0
+exports	jdk.naming.ldap	com.sun.jndi.ldap.spi
+uses	jdk.naming.ldap	com/sun/jndi/ldap/spi/LdapDnsProvider
+module	jdk.naming.rmi	false	true	11.0.29	0
+requires	jdk.naming.rmi	java.base	false	false		32768
+requires	jdk.naming.rmi	java.naming	false	false		0
+requires	jdk.naming.rmi	java.rmi	false	false		0
+exports	jdk.naming.rmi	com.sun.jndi.rmi.registry	java.rmi
+exports	jdk.naming.rmi	com.sun.jndi.url.rmi	java.naming
+provides	jdk.naming.rmi	javax/naming/spi/InitialContextFactory	com/sun/jndi/rmi/registry/RegistryContextFactory
+unnamed	jdk.naming.rmi	com.sun.jndi.rmi.registry
+unnamed	jdk.naming.rmi	com.sun.jndi.url.rmi
+module	jdk.net	false	true	11.0.29	0
+requires	jdk.net	java.base	false	false		32768
+exports	jdk.net	jdk.net
+exports	jdk.net	jdk.nio
+unnamed	jdk.net	jdk.net
+module	jdk.pack	false	false	11.0.29	0
+requires	jdk.pack	java.base	false	false		32768
+module	jdk.rmic	false	false	11.0.29	0
+requires	jdk.rmic	java.base	false	false		32768
+requires	jdk.rmic	jdk.compiler	false	false		0
+requires	jdk.rmic	jdk.javadoc	false	false		0
+module	jdk.scripting.nashorn	false	true	11.0.29	0
+requires	jdk.scripting.nashorn	java.base	false	false		32768
+requires	jdk.scripting.nashorn	java.logging	false	false		0
+requires	jdk.scripting.nashorn	java.scripting	true	false		0
+requires	jdk.scripting.nashorn	jdk.dynalink	false	false		0
+exports	jdk.scripting.nashorn	jdk.nashorn.api.scripting
+exports	jdk.scripting.nashorn	jdk.nashorn.api.tree
+exports	jdk.scripting.nashorn	jdk.nashorn.internal.objects	jdk.scripting.nashorn.shell
+exports	jdk.scripting.nashorn	jdk.nashorn.internal.runtime	jdk.scripting.nashorn.shell
+exports	jdk.scripting.nashorn	jdk.nashorn.tools	jdk.scripting.nashorn.shell
+provides	jdk.scripting.nashorn	javax/script/ScriptEngineFactory	jdk/nashorn/api/scripting/NashornScriptEngineFactory
+provides	jdk.scripting.nashorn	jdk/dynalink/linker/GuardingDynamicLinkerExporter	jdk/nashorn/api/linker/NashornLinkerExporter
+unnamed	jdk.scripting.nashorn	jdk.nashorn.api.scripting
+unnamed	jdk.scripting.nashorn	jdk.nashorn.internal
+unnamed	jdk.scripting.nashorn	jdk.nashorn.internal.codegen
+unnamed	jdk.scripting.nashorn	jdk.nashorn.internal.codegen.types
+unnamed	jdk.scripting.nashorn	jdk.nashorn.internal.ir
+unnamed	jdk.scripting.nashorn	jdk.nashorn.internal.ir.annotations
+unnamed	jdk.scripting.nashorn	jdk.nashorn.internal.ir.debug
+unnamed	jdk.scripting.nashorn	jdk.nashorn.internal.ir.visitor
+unnamed	jdk.scripting.nashorn	jdk.nashorn.internal.lookup
+unnamed	jdk.scripting.nashorn	jdk.nashorn.internal.objects
+unnamed	jdk.scripting.nashorn	jdk.nashorn.internal.objects.annotations
+unnamed	jdk.scripting.nashorn	jdk.nashorn.internal.parser
+unnamed	jdk.scripting.nashorn	jdk.nashorn.internal.runtime
+unnamed	jdk.scripting.nashorn	jdk.nashorn.internal.runtime.arrays
+unnamed	jdk.scripting.nashorn	jdk.nashorn.internal.runtime.events
+unnamed	jdk.scripting.nashorn	jdk.nashorn.internal.runtime.linker
+unnamed	jdk.scripting.nashorn	jdk.nashorn.internal.runtime.logging
+unnamed	jdk.scripting.nashorn	jdk.nashorn.internal.runtime.options
+unnamed	jdk.scripting.nashorn	jdk.nashorn.internal.runtime.regexp
+unnamed	jdk.scripting.nashorn	jdk.nashorn.internal.runtime.regexp.joni
+unnamed	jdk.scripting.nashorn	jdk.nashorn.internal.runtime.regexp.joni.ast
+unnamed	jdk.scripting.nashorn	jdk.nashorn.internal.runtime.regexp.joni.constants
+unnamed	jdk.scripting.nashorn	jdk.nashorn.internal.runtime.regexp.joni.encoding
+unnamed	jdk.scripting.nashorn	jdk.nashorn.internal.runtime.regexp.joni.exception
+unnamed	jdk.scripting.nashorn	jdk.nashorn.internal.scripts
+unnamed	jdk.scripting.nashorn	jdk.nashorn.tools
+module	jdk.scripting.nashorn.shell	false	false	11.0.29	0
+requires	jdk.scripting.nashorn.shell	java.base	false	false		32768
+requires	jdk.scripting.nashorn.shell	java.compiler	false	true		0
+requires	jdk.scripting.nashorn.shell	jdk.internal.ed	false	false		0
+requires	jdk.scripting.nashorn.shell	jdk.internal.le	false	false		0
+requires	jdk.scripting.nashorn.shell	jdk.scripting.nashorn	false	false		0
+uses	jdk.scripting.nashorn.shell	jdk/internal/editor/spi/BuildInEditorProvider
+module	jdk.sctp	false	true	11.0.29	0
+requires	jdk.sctp	java.base	false	false		32768
+exports	jdk.sctp	com.sun.nio.sctp
+unnamed	jdk.sctp	com.sun.nio.sctp
+unnamed	jdk.sctp	sun.nio.ch.sctp
+module	jdk.security.auth	false	true	11.0.29	0
+requires	jdk.security.auth	java.base	false	false		32768
+requires	jdk.security.auth	java.naming	true	false		0
+requires	jdk.security.auth	java.security.jgss	false	false		0
+exports	jdk.security.auth	com.sun.security.auth
+exports	jdk.security.auth	com.sun.security.auth.callback
+exports	jdk.security.auth	com.sun.security.auth.login
+exports	jdk.security.auth	com.sun.security.auth.module
+provides	jdk.security.auth	javax/security/auth/spi/LoginModule	com/sun/security/auth/module/Krb5LoginModule,com/sun/security/auth/module/UnixLoginModule,com/sun/security/auth/module/JndiLoginModule,com/sun/security/auth/module/KeyStoreLoginModule,com/sun/security/auth/module/LdapLoginModule,com/sun/security/auth/module/NTLoginModule
+unnamed	jdk.security.auth	com.sun.security.auth
+unnamed	jdk.security.auth	com.sun.security.auth.callback
+unnamed	jdk.security.auth	com.sun.security.auth.login
+unnamed	jdk.security.auth	com.sun.security.auth.module
+module	jdk.security.jgss	false	true	11.0.29	0
+requires	jdk.security.jgss	java.base	false	false		32768
+requires	jdk.security.jgss	java.logging	false	false		0
+requires	jdk.security.jgss	java.security.jgss	true	false		0
+requires	jdk.security.jgss	java.security.sasl	false	false		0
+exports	jdk.security.jgss	com.sun.security.jgss
+provides	jdk.security.jgss	java/security/Provider	com/sun/security/sasl/gsskerb/JdkSASL
+unnamed	jdk.security.jgss	com.sun.security.jgss
+unnamed	jdk.security.jgss	com.sun.security.sasl.gsskerb
+module	jdk.unsupported	false	true	11.0.29	0
+requires	jdk.unsupported	java.base	false	false		32768
+exports	jdk.unsupported	com.sun.nio.file
+exports	jdk.unsupported	sun.misc
+exports	jdk.unsupported	sun.reflect
+opens	jdk.unsupported	sun.misc
+opens	jdk.unsupported	sun.reflect
+unnamed	jdk.unsupported	com.sun.nio.file
+module	jdk.unsupported.desktop	false	true	11.0.29	0
+requires	jdk.unsupported.desktop	java.base	false	false		32768
+requires	jdk.unsupported.desktop	java.desktop	true	false		0
+exports	jdk.unsupported.desktop	jdk.swing.interop
+provides	jdk.unsupported.desktop	sun/swing/InteropProvider	jdk/swing/interop/internal/InteropProviderImpl
+module	jdk.xml.dom	false	true	11.0.29	0
+requires	jdk.xml.dom	java.base	false	false		32768
+requires	jdk.xml.dom	java.xml	true	false		0
+exports	jdk.xml.dom	org.w3c.dom.css
+exports	jdk.xml.dom	org.w3c.dom.html
+exports	jdk.xml.dom	org.w3c.dom.stylesheets
+exports	jdk.xml.dom	org.w3c.dom.xpath
+unnamed	jdk.xml.dom	org.w3c.dom.css
+unnamed	jdk.xml.dom	org.w3c.dom.html
+unnamed	jdk.xml.dom	org.w3c.dom.stylesheets
+unnamed	jdk.xml.dom	org.w3c.dom.xpath
+module	jdk.zipfs	false	true	11.0.29	0
+requires	jdk.zipfs	java.base	false	false		32768
+provides	jdk.zipfs	java/nio/file/spi/FileSystemProvider	jdk/nio/zipfs/ZipFileSystemProvider

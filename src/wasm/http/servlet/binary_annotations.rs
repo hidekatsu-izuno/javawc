@@ -1,0 +1,306 @@
+//! Servlet deployment annotations on classfiles in a WAR.
+
+use std::{
+    collections::HashSet,
+    io::{Read, Seek},
+};
+
+use anyhow::{Context, Result, bail, ensure};
+
+use crate::java::{
+    binary_archive::{BinaryArchive, Scope},
+    classfile::{AnnotationValue, RuntimeAnnotation, runtime_annotations},
+};
+use crate::wasm::archive_runtime::MultipartConfig;
+
+use super::{
+    annotations::{AnnotatedFilter, AnnotatedServlet, DeploymentAnnotations},
+    descriptor::{Registration, dispatcher_bit, valid_pattern},
+    fragments::Libraries,
+};
+
+const SERVLET: &str = "Ljakarta/servlet/annotation/WebServlet;";
+const FILTER: &str = "Ljakarta/servlet/annotation/WebFilter;";
+const LISTENER: &str = "Ljakarta/servlet/annotation/WebListener;";
+const MULTIPART: &str = "Ljakarta/servlet/annotation/MultipartConfig;";
+const INIT_PARAM: &str = "Ljakarta/servlet/annotation/WebInitParam;";
+const DISPATCHER: &str = "Ljakarta/servlet/DispatcherType;";
+
+pub(super) fn scan<R: Read + Seek>(
+    archive: &mut BinaryArchive<R>,
+    libraries: &Libraries,
+    remap: bool,
+) -> crate::wasm::Result<DeploymentAnnotations> {
+    let mut deployment = DeploymentAnnotations::default();
+    let (mut servlets, mut filters, mut listeners) =
+        (HashSet::new(), HashSet::new(), HashSet::new());
+    for (unit, entries) in scan_order(archive, libraries) {
+        for entry in entries {
+            let result = (|| -> Result<()> {
+                let bytes = archive.read_entry(unit, entry)?;
+                let annotations = runtime_annotations(&bytes, remap, |descriptor| {
+                    matches!(descriptor, SERVLET | FILTER | LISTENER | MULTIPART)
+                })?;
+                if annotations.is_empty() {
+                    return Ok(());
+                }
+                let path = &archive.units()[unit].entries[entry].name;
+                let class = path.strip_suffix(".class").unwrap().replace('/', ".");
+                for annotation in annotations {
+                    let values = Values(&annotation);
+                    match annotation.descriptor.as_str() {
+                        SERVLET => {
+                            let registration =
+                                values.registration(&class, "name", values.startup()?)?;
+                            ensure!(
+                                servlets.insert(registration.name.clone()),
+                                "duplicate annotated servlet name {:?}",
+                                registration.name
+                            );
+                            let paths = values.paths()?;
+                            ensure!(!paths.is_empty(), "@WebServlet needs a URL pattern");
+                            deployment.servlets.push(AnnotatedServlet {
+                                registration,
+                                paths,
+                            });
+                        }
+                        FILTER => {
+                            let registration = values.registration(&class, "filterName", None)?;
+                            ensure!(
+                                filters.insert(registration.name.clone()),
+                                "duplicate annotated filter name {:?}",
+                                registration.name
+                            );
+                            let paths = values.paths()?;
+                            let servlets = values.strings("servletNames")?;
+                            ensure!(
+                                !paths.is_empty() || !servlets.is_empty(),
+                                "@WebFilter needs a URL pattern or servlet name"
+                            );
+                            deployment.filters.push(AnnotatedFilter {
+                                registration,
+                                paths,
+                                servlets,
+                                dispatchers: values.dispatchers()?,
+                            });
+                        }
+                        LISTENER => {
+                            values.string("value")?;
+                            ensure!(
+                                listeners.insert(class.clone()),
+                                "duplicate @WebListener annotation"
+                            );
+                            deployment.listeners.push(class.clone());
+                        }
+                        MULTIPART => {
+                            let config = values.multipart()?;
+                            ensure!(
+                                deployment.multipart.insert(class.clone(), config).is_none(),
+                                "duplicate @MultipartConfig annotation"
+                            );
+                        }
+                        _ => unreachable!(),
+                    }
+                }
+                Ok(())
+            })();
+            result.map_err(|error| {
+                let contents = &archive.units()[unit];
+                let member = &contents.entries[entry].archive_name;
+                let message = format!("{error:#}");
+                if contents.scope == Scope::Application {
+                    super::fragments::input(member, message)
+                } else {
+                    super::fragments::input(&format!("{}!/{member}", contents.path), message)
+                }
+            })?;
+        }
+    }
+    Ok(deployment)
+}
+
+fn scan_order<R: Read + Seek>(
+    archive: &BinaryArchive<R>,
+    libraries: &Libraries,
+) -> Vec<(usize, Vec<usize>)> {
+    let units = archive.units();
+    let application = units
+        .iter()
+        .position(|unit| unit.scope == Scope::Application);
+    let dependencies = libraries.annotation_libraries().filter_map(|path| {
+        units
+            .iter()
+            .position(|unit| unit.path == path && unit.scope == Scope::Dependency)
+    });
+    let order: Vec<_> = application.into_iter().chain(dependencies).collect();
+    let mut entries = vec![None; units.len()];
+    for &unit in &order {
+        entries[unit] = Some(Vec::new());
+    }
+    // Apply classpath shadowing before scanning in deployment order.
+    let mut seen = HashSet::new();
+    for (unit, contents) in units.iter().enumerate().filter(|(_, unit)| {
+        matches!(
+            unit.scope,
+            Scope::Application | Scope::Dependency | Scope::Provided
+        )
+    }) {
+        for (index, entry) in contents.entries.iter().enumerate() {
+            if entry.is_class()
+                && !entry.name.starts_with("META-INF/")
+                && seen.insert(entry.name.as_str())
+                && let Some(entries) = &mut entries[unit]
+            {
+                entries.push(index);
+            }
+        }
+    }
+    order
+        .into_iter()
+        .map(|unit| (unit, entries[unit].take().unwrap()))
+        .collect()
+}
+
+struct Values<'a>(&'a RuntimeAnnotation);
+
+impl Values<'_> {
+    fn array(&self, key: &str) -> Result<&[AnnotationValue]> {
+        match self.0.elements.get(key) {
+            None => Ok(&[]),
+            Some(AnnotationValue::Array(values)) => Ok(values),
+            _ => bail!("{key} requires an annotation array"),
+        }
+    }
+
+    fn string(&self, key: &str) -> Result<Option<String>> {
+        self.0
+            .elements
+            .get(key)
+            .map(|value| string(key, value))
+            .transpose()
+    }
+
+    fn strings(&self, key: &str) -> Result<Vec<String>> {
+        self.array(key)?
+            .iter()
+            .map(|value| string(key, value))
+            .collect()
+    }
+
+    fn paths(&self) -> Result<Vec<String>> {
+        let paths = if self.0.elements.contains_key("value") {
+            ensure!(
+                !self.0.elements.contains_key("urlPatterns"),
+                "specify either value or urlPatterns"
+            );
+            self.strings("value")?
+        } else {
+            self.strings("urlPatterns")?
+        };
+        for path in &paths {
+            ensure!(valid_pattern(path), "invalid URL pattern {path:?}");
+        }
+        Ok(paths)
+    }
+
+    fn startup(&self) -> Result<Option<i32>> {
+        match self.0.elements.get("loadOnStartup") {
+            None => Ok(None),
+            Some(AnnotationValue::Integer(value)) => Ok(Some(*value)),
+            _ => bail!("loadOnStartup requires an int"),
+        }
+    }
+
+    fn multipart(&self) -> Result<MultipartConfig> {
+        let limit = |key| match self.0.elements.get(key) {
+            None => Ok(-1),
+            Some(AnnotationValue::Long(value)) if *value >= -1 => Ok(*value),
+            _ => bail!("invalid @MultipartConfig {key}"),
+        };
+        let file_size_threshold = match self.0.elements.get("fileSizeThreshold") {
+            None => 0,
+            Some(AnnotationValue::Integer(value)) if *value >= 0 => *value,
+            _ => bail!("invalid @MultipartConfig fileSizeThreshold"),
+        };
+        Ok(MultipartConfig {
+            location: self.string("location")?.unwrap_or_default(),
+            max_file_size: limit("maxFileSize")?,
+            max_request_size: limit("maxRequestSize")?,
+            file_size_threshold,
+        })
+    }
+
+    fn registration(
+        &self,
+        class: &str,
+        name: &str,
+        load_on_startup: Option<i32>,
+    ) -> Result<Registration> {
+        let name = self
+            .string(name)?
+            .filter(|name| !name.is_empty())
+            .unwrap_or_else(|| class.to_owned());
+        let mut names = HashSet::new();
+        let mut params = Vec::new();
+        for value in self.array("initParams")? {
+            let AnnotationValue::Annotation(annotation) = value else {
+                bail!("expected @WebInitParam");
+            };
+            ensure!(
+                annotation.descriptor == INIT_PARAM,
+                "expected @WebInitParam"
+            );
+            let values = Values(annotation);
+            let key = values
+                .string("name")?
+                .context("@WebInitParam needs a name")?;
+            let value = values
+                .string("value")?
+                .context("@WebInitParam needs a value")?;
+            ensure!(
+                names.insert(key.clone()),
+                "duplicate initialization parameter {key:?}"
+            );
+            params.push((key, value));
+        }
+        let async_supported = match self.0.elements.get("asyncSupported") {
+            None => None,
+            Some(AnnotationValue::Boolean(value)) => Some(*value),
+            _ => bail!("asyncSupported requires a boolean"),
+        };
+        Ok(Registration {
+            name,
+            class: class.to_owned(),
+            params,
+            load_on_startup,
+            async_supported,
+            multipart: None,
+        })
+    }
+
+    fn dispatchers(&self) -> Result<u8> {
+        let mut mask = 0;
+        for value in self.array("dispatcherTypes")? {
+            let AnnotationValue::Enum { descriptor, name } = value else {
+                bail!("expected a DispatcherType enum constant");
+            };
+            ensure!(
+                descriptor == DISPATCHER,
+                "expected a DispatcherType enum constant"
+            );
+            mask |= dispatcher_bit(name).with_context(|| format!("unknown dispatcher {name:?}"))?;
+        }
+        Ok(if mask == 0 {
+            dispatcher_bit("REQUEST").unwrap()
+        } else {
+            mask
+        })
+    }
+}
+
+fn string(key: &str, value: &AnnotationValue) -> Result<String> {
+    let AnnotationValue::String(units) = value else {
+        bail!("{key} requires a string");
+    };
+    String::from_utf16(units).with_context(|| format!("invalid Unicode in {key}"))
+}

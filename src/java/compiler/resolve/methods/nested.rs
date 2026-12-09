@@ -1,0 +1,358 @@
+use super::{
+    ArgumentType, Candidate, Instantiation, InvocationConversion, InvocationPhase,
+    InvocationTypeArgument, InvocationTypes, InvocationValue, JvmType, MethodBinding,
+    MethodLookupError, MethodQualifier, Resolver, STATIC, TypeId, VARARGS, formal_at,
+    method_signature,
+};
+use crate::java::compiler::signature::{Type, field as signature_type};
+
+pub(in crate::java::compiler::resolve) struct Matched<T> {
+    pub(in crate::java::compiler::resolve) arguments: Vec<InvocationValue>,
+    pub(in crate::java::compiler::resolve) nested: Vec<Option<T>>,
+    pub(in crate::java::compiler::resolve) conversions: Vec<InvocationConversion>,
+}
+
+impl Resolver<'_, '_> {
+    pub(in crate::java::compiler) fn resolve_nested_invocation<T>(
+        &self,
+        context: TypeId,
+        (qualifier, name): (MethodQualifier, &str),
+        (baseline, poly): (&[InvocationValue], &[bool]),
+        types: InvocationTypes<'_>,
+        mut attribute: impl FnMut(
+            usize,
+            &InvocationTypeArgument,
+            InvocationPhase,
+        ) -> Option<(InvocationValue, T)>,
+    ) -> Result<(MethodBinding, Vec<Option<T>>), MethodLookupError> {
+        let source = self.declarations.ty(context).source;
+        let (candidates, static_context) =
+            self.invocation_candidates(context, qualifier, name, types.receiver.map(|(_, ty)| ty))?;
+        let (candidate, phase, matched) = self.select_nested_overload(
+            source,
+            candidates,
+            (baseline, poly),
+            &types,
+            &mut attribute,
+        )?;
+        let refined = self.refine_nested_target(
+            source,
+            &candidate,
+            (baseline, poly),
+            &types,
+            phase,
+            &matched.arguments,
+            &mut attribute,
+        )?;
+        let (matched, instantiation) = match refined {
+            Some((matched, instantiation)) => (matched, Some(instantiation)),
+            None => (matched, None),
+        };
+        let refined =
+            instantiation.map(|instantiation| (instantiation, matched.conversions.clone()));
+        let binding = self.finish_invocation(
+            (context, qualifier),
+            name,
+            static_context,
+            &candidate,
+            (phase, matched.conversions),
+            refined,
+        )?;
+        Ok((binding, matched.nested))
+    }
+
+    pub(in crate::java::compiler::resolve) fn select_nested_overload<'a, T>(
+        &self,
+        source: usize,
+        candidates: Vec<Candidate<'a>>,
+        (baseline, poly): (&[InvocationValue], &[bool]),
+        types: &InvocationTypes<'_>,
+        attribute: &mut impl FnMut(
+            usize,
+            &InvocationTypeArgument,
+            InvocationPhase,
+        ) -> Option<(InvocationValue, T)>,
+    ) -> Result<(Candidate<'a>, InvocationPhase, Matched<T>), MethodLookupError> {
+        let standalone: Vec<_> = baseline.iter().map(InvocationValue::argument).collect();
+        let unconstrained = omit_poly(&standalone, poly);
+        let mut alternatives = Vec::with_capacity(candidates.len());
+        for candidate in candidates {
+            let mut primary = vec![candidate.clone()];
+            self.instantiate_candidates(source, &mut primary, &standalone, types)?;
+            if types.explicit.is_empty() && candidate.generic {
+                let mut fallback = vec![candidate];
+                self.instantiate_candidates(source, &mut fallback, &unconstrained, types)?;
+                if let Some(fallback) = fallback.pop()
+                    && fallback.instantiation.is_some()
+                    && !primary
+                        .iter()
+                        .any(|candidate| candidate.instantiation == fallback.instantiation)
+                {
+                    primary.push(fallback);
+                }
+            }
+            alternatives.push(primary);
+        }
+
+        use InvocationPhase::{Loose, Strict, VariableArity};
+        for phase in [Strict, Loose, VariableArity] {
+            let mut candidates = Vec::new();
+            let mut matches = Vec::new();
+            for alternatives in &alternatives {
+                for candidate in alternatives {
+                    if let Some(matched) = self.match_nested_arguments(
+                        source,
+                        candidate,
+                        (baseline, poly),
+                        types,
+                        phase,
+                        attribute,
+                    )? {
+                        candidates.push(candidate.clone());
+                        matches.push(matched);
+                        break;
+                    }
+                }
+            }
+            if candidates.is_empty() {
+                continue;
+            }
+            let applicable: Vec<_> = (0..candidates.len()).collect();
+            let chosen =
+                self.most_specific(source, &candidates, &applicable, baseline.len(), phase)?;
+            return Ok((
+                candidates.swap_remove(chosen),
+                phase,
+                matches.swap_remove(chosen),
+            ));
+        }
+        Err(MethodLookupError::NoApplicableMethod)
+    }
+
+    fn match_nested_arguments<T>(
+        &self,
+        source: usize,
+        candidate: &Candidate<'_>,
+        (baseline, poly): (&[InvocationValue], &[bool]),
+        types: &InvocationTypes<'_>,
+        phase: InvocationPhase,
+        attribute: &mut impl FnMut(
+            usize,
+            &InvocationTypeArgument,
+            InvocationPhase,
+        ) -> Option<(InvocationValue, T)>,
+    ) -> Result<Option<Matched<T>>, MethodLookupError> {
+        let variable = phase == InvocationPhase::VariableArity;
+        let (formals, _) =
+            method_signature(candidate.invocation_descriptor()).expect("validated descriptor");
+        if if variable {
+            candidate.access & VARARGS == 0
+                || formals.is_empty()
+                || baseline.len() + 1 < formals.len()
+        } else {
+            baseline.len() != formals.len()
+        } {
+            return Ok(None);
+        }
+        let owner = candidate.method.declaring_class;
+        let method = self
+            .candidate_signature(candidate)
+            .map_err(signature_error)?;
+        let mut arguments = Vec::new();
+        let mut nested = Vec::new();
+        for (index, (baseline, &is_poly)) in baseline.iter().zip(poly).enumerate() {
+            let Some(formal_desc) = formal_at(&formals, index, variable) else {
+                return Ok(None);
+            };
+            let position = if variable {
+                index.min(formals.len() - 1)
+            } else {
+                index
+            };
+            let formal_type = match &candidate.instantiation {
+                Some(value) => value.formals.get(position).and_then(Clone::clone),
+                None => {
+                    let ty = method
+                        .as_ref()
+                        .and_then(|method| method.formals.get(position))
+                        .cloned();
+                    match (ty, types.receiver) {
+                        (Some(ty), Some((receiver, receiver_type)))
+                            if candidate.access & STATIC == 0 =>
+                        {
+                            let (receiver, receiver_type) = self.intersection_member_bound(
+                                source,
+                                (receiver, Some(receiver_type)),
+                                owner,
+                            );
+                            self.specialize_member_type(receiver, receiver_type, owner, ty)
+                                .map_err(signature_error)?
+                        }
+                        (ty, _) => ty,
+                    }
+                }
+            };
+            let formal_type = if variable && position == formals.len() - 1 {
+                match formal_type {
+                    Some(Type::Array(component)) => Some(*component),
+                    _ => None,
+                }
+            } else {
+                formal_type
+            };
+            let erasure = formal_type
+                .as_ref()
+                .and_then(Type::descriptor)
+                .unwrap_or_else(|| formal_desc.into());
+            if is_poly && phase == InvocationPhase::Strict && !erasure.starts_with(['L', '[']) {
+                return Ok(None);
+            }
+            let ty = formal_type
+                .or_else(|| signature_type(&erasure))
+                .expect("validated formal type");
+            let target = InvocationTypeArgument { ty, erasure };
+            let (value, invocation) = if is_poly {
+                let Some((value, invocation)) = attribute(index, &target, phase) else {
+                    return Ok(None);
+                };
+                (value, Some(invocation))
+            } else {
+                (baseline.clone(), None)
+            };
+            let module = self.source_module(source);
+            if self
+                .invocation_conversion(
+                    JvmType {
+                        descriptor: &value.descriptor,
+                        module,
+                    },
+                    JvmType {
+                        descriptor: &target.erasure,
+                        module,
+                    },
+                    phase != InvocationPhase::Strict,
+                )
+                .is_none()
+                && !self.intersection_widens(source, value.generic_type.as_ref(), &target.erasure)
+            {
+                return Ok(None);
+            }
+            let erased;
+            let actual = if let Some(ty) = &value.generic_type {
+                Some(ty)
+            } else {
+                erased = signature_type(&value.descriptor);
+                erased.as_ref()
+            };
+            if let Some(actual) = actual
+                && !self
+                    .generic_assignment(source, actual, &target.ty)
+                    .map_err(signature_error)?
+            {
+                return Ok(None);
+            }
+            arguments.push(value);
+            nested.push(invocation);
+        }
+        let actual: Vec<_> = arguments.iter().map(InvocationValue::argument).collect();
+        let descriptors = self.argument_jvm_types(source, &actual)?;
+        let descriptors: Vec<_> = descriptors
+            .iter()
+            .map(|(descriptor, module)| JvmType { descriptor, module })
+            .collect();
+        let conversions = self.applicable_invocation(
+            source,
+            candidate,
+            &descriptors,
+            &arguments
+                .iter()
+                .map(|value| value.generic_type.as_ref())
+                .collect::<Vec<_>>(),
+            phase,
+        )?;
+        Ok(conversions.map(|conversions| Matched {
+            arguments,
+            nested,
+            conversions,
+        }))
+    }
+
+    pub(in crate::java::compiler::resolve) fn refine_nested_target<T>(
+        &self,
+        source: usize,
+        candidate: &Candidate<'_>,
+        (baseline, poly): (&[InvocationValue], &[bool]),
+        types: &InvocationTypes<'_>,
+        phase: InvocationPhase,
+        arguments: &[InvocationValue],
+        attribute: &mut impl FnMut(
+            usize,
+            &InvocationTypeArgument,
+            InvocationPhase,
+        ) -> Option<(InvocationValue, T)>,
+    ) -> Result<Option<(Matched<T>, Instantiation)>, MethodLookupError> {
+        let Some(target) = types.target else {
+            return Ok(None);
+        };
+        let Some(original) = &candidate.instantiation else {
+            return Ok(None);
+        };
+        if !candidate.generic
+            || !types.explicit.is_empty()
+            || self
+                .result_compatible(source, original, target)
+                .map_err(signature_error)?
+        {
+            return Ok(None);
+        }
+        let actual: Vec<_> = arguments.iter().map(InvocationValue::argument).collect();
+        let unconstrained = omit_poly(&actual, poly);
+        let generic_arguments: Vec<_> = arguments
+            .iter()
+            .map(|value| value.generic_type.as_ref())
+            .collect();
+        let matched_types = InvocationTypes {
+            arguments: &generic_arguments,
+            ..*types
+        };
+        for arguments in [&actual, &unconstrained] {
+            let Some(instantiation) = self
+                .target_instantiation(source, candidate, arguments, &matched_types, target)
+                .map_err(signature_error)?
+            else {
+                continue;
+            };
+            if !self
+                .result_compatible(source, &instantiation, target)
+                .map_err(signature_error)?
+            {
+                continue;
+            }
+            let mut refined = candidate.clone();
+            refined.instantiation = Some(instantiation.clone());
+            if let Some(matched) = self.match_nested_arguments(
+                source,
+                &refined,
+                (baseline, poly),
+                types,
+                phase,
+                attribute,
+            )? {
+                return Ok(Some((matched, instantiation)));
+            }
+        }
+        Ok(None)
+    }
+}
+
+fn omit_poly<'a>(arguments: &[ArgumentType<'a>], poly: &[bool]) -> Vec<ArgumentType<'a>> {
+    arguments
+        .iter()
+        .zip(poly)
+        .map(|(&argument, &poly)| if poly { ArgumentType::Null } else { argument })
+        .collect()
+}
+
+fn signature_error(error: anyhow::Error) -> MethodLookupError {
+    MethodLookupError::InvalidGenericSignature(format!("{error:#}"))
+}

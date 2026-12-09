@@ -1,0 +1,148 @@
+//! Bridge between the copying collector and compiled Reference Handler code.
+
+use std::collections::HashMap;
+
+use wasmtime::error::Context;
+use wasmtime::{
+    AsContextMut, Caller, EqRef, Extern, Global, Linker, OwnedRooted, Result, Rooted, StructRef,
+    Val, bail, ensure,
+};
+
+pub(super) const MODULE: &str = "javawc.vm.finalization";
+const OWNER: &str = "javawc.vm.finalizer-owner";
+
+struct Registration {
+    owner: i64,
+    reference: OwnedRooted<StructRef>,
+    referent: usize,
+}
+
+#[derive(Default)]
+pub(super) struct Finalizers {
+    next_owner: i64,
+    next_token: u64,
+    registrations: HashMap<u64, Registration>,
+    ready: HashMap<i64, Vec<OwnedRooted<StructRef>>>,
+}
+
+pub(super) fn link<T: 'static>(
+    linker: &mut Linker<T>,
+    state: fn(&mut T) -> &mut Finalizers,
+) -> Result<()> {
+    linker.func_wrap(
+        MODULE,
+        "register",
+        move |caller: Caller<'_, T>, reference: Option<Rooted<EqRef>>, field: i32| {
+            register(caller, state, reference, field)
+        },
+    )?;
+    linker.func_wrap(MODULE, "poll", move |caller: Caller<'_, T>, field: i32| {
+        poll(caller, state, field)
+    })?;
+    Ok(())
+}
+
+fn owner<T>(caller: &mut Caller<'_, T>) -> Result<(Global, i64)> {
+    let global = caller
+        .get_export(OWNER)
+        .and_then(Extern::into_global)
+        .context("missing finalizer owner global")?;
+    let Val::I64(owner) = global.get(caller) else {
+        bail!("invalid finalizer owner global");
+    };
+    Ok((global, owner))
+}
+
+fn register<T>(
+    mut caller: Caller<'_, T>,
+    state: fn(&mut T) -> &mut Finalizers,
+    reference: Option<Rooted<EqRef>>,
+    field: i32,
+) -> Result<()> {
+    let reference = reference
+        .context("null Finalizer")?
+        .as_struct(&caller)?
+        .context("Finalizer must be a struct")?;
+    let field = usize::try_from(field)?;
+    let Val::AnyRef(Some(object)) = reference.field(&mut caller, field)? else {
+        bail!("Finalizer must hold a referent");
+    };
+    let (global, mut owner) = self::owner(&mut caller)?;
+    if owner == 0 {
+        let finalizers = state(caller.data_mut());
+        owner = finalizers
+            .next_owner
+            .checked_add(1)
+            .context("too many finalizer owners")?;
+        finalizers.next_owner = owner;
+        global.set(&mut caller, Val::I64(owner))?;
+    }
+    let token = state(caller.data_mut())
+        .next_token
+        .checked_add(1)
+        .context("too many finalization registrations")?;
+    let rooted = reference.to_owned_rooted(&mut caller)?;
+    // The Java list keeps the Finalizer wrapper alive. Remove its strong
+    // referent edge until the collector has discovered the target.
+    reference.set_field(&mut caller, field, Val::AnyRef(None))?;
+    let registered = caller.as_context_mut().gc_register_finalizer(object, token);
+    if !matches!(registered, Ok(true)) {
+        reference.set_field(&mut caller, field, Val::AnyRef(Some(object)))?;
+        ensure!(registered?, "referent already registered for finalization");
+    }
+    let finalizers = state(caller.data_mut());
+    finalizers.next_token = token;
+    finalizers.registrations.insert(
+        token,
+        Registration {
+            owner,
+            reference: rooted,
+            referent: field,
+        },
+    );
+    Ok(())
+}
+
+type Batch = (Option<Rooted<EqRef>>, Option<Rooted<EqRef>>);
+
+fn poll<T>(
+    mut caller: Caller<'_, T>,
+    state: fn(&mut T) -> &mut Finalizers,
+    field: i32,
+) -> Result<Batch> {
+    let field = usize::try_from(field)?;
+    let (_, owner) = self::owner(&mut caller)?;
+    if owner == 0 {
+        return Ok((None, None));
+    }
+    while let Some((object, token)) = caller.as_context_mut().gc_take_pending_finalizer() {
+        let record = state(caller.data_mut())
+            .registrations
+            .remove(&token)
+            .context("unknown finalization registration")?;
+        record
+            .reference
+            .set_field(&mut caller, record.referent, Val::AnyRef(Some(object)))?;
+        state(caller.data_mut())
+            .ready
+            .entry(record.owner)
+            .or_default()
+            .push(record.reference);
+    }
+    let Some(ready) = state(caller.data_mut()).ready.remove(&owner) else {
+        return Ok((None, None));
+    };
+    let mut head: Option<Rooted<EqRef>> = None;
+    let mut tail = None;
+    for reference in ready.into_iter().rev() {
+        reference.set_field(
+            &mut caller,
+            field,
+            Val::AnyRef(head.map(|entry| entry.to_anyref())),
+        )?;
+        let reference = reference.to_rooted(&mut caller).to_eqref();
+        tail.get_or_insert(reference);
+        head = Some(reference);
+    }
+    Ok((head, tail))
+}

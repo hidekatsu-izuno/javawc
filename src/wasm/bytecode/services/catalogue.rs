@@ -1,0 +1,748 @@
+use std::{
+    collections::{BTreeMap, HashSet},
+    io::{Read, Seek},
+};
+
+use anyhow::Result;
+use wasm_encoder::{BlockType, Instruction as W};
+
+use crate::java::{
+    classfile::{ABSTRACT, INTERFACE, MethodRef, PUBLIC, STATIC},
+    identifier::identifier_flags,
+    services::{CONFIGURATIONS, configuration_lines},
+};
+
+use super::super::{
+    Body, Signature, Value,
+    classes::OBJECT,
+    concat,
+    exceptions::{self, Builtin, LinkageFailure, PAYLOAD, TAG},
+    link::{CONSTRUCTOR, Linker, NULL_REF},
+    platform,
+    resource::{APPLICATION, PLATFORM, SYSTEM},
+};
+use super::BOOT_LAYER;
+
+#[derive(Clone, Copy, Eq, Hash, PartialEq)]
+pub(in crate::wasm::bytecode) enum Helper {
+    Providers,
+    Instantiate,
+    Describe,
+}
+
+pub(in crate::wasm::bytecode) struct Catalogue {
+    array: u32,
+    error: u32,
+    routes: BTreeMap<u32, Route>,
+    providers: Vec<Provider>,
+}
+
+#[derive(Default)]
+struct Route {
+    named: Vec<u32>,
+    installed: Vec<u32>,
+    system: Vec<u32>,
+    application: Option<Vec<u32>>,
+}
+
+#[derive(Clone, Copy)]
+enum Location {
+    ClassPath,
+    ArchiveModule(usize),
+    SystemModule,
+}
+
+struct Provider {
+    message: u32,
+    action: Action,
+    declared_type: Option<u32>,
+    mirror: Option<u32>,
+}
+
+enum Action {
+    Construct {
+        class: u32,
+        initialize: u32,
+        constructor: u32,
+    },
+    Factory {
+        initialize: u32,
+        method: u32,
+        null_result: u32,
+    },
+    Fail(Option<Cause>),
+}
+
+struct Cause {
+    class: u32,
+    message: Option<u32>,
+}
+
+impl Catalogue {
+    pub fn read<R: Read + Seek>(linker: &mut Linker<R>) -> Result<Self> {
+        let mut catalogue = Self {
+            array: linker.classes.load("[I")?,
+            error: linker.exception(Builtin::ServiceConfigurationError),
+            routes: BTreeMap::new(),
+            providers: Vec::new(),
+        };
+        let separate_application = linker.classes.separate_application_loader();
+        let modules = linker.classes.archive_modules().clone();
+        for (unit, module) in modules {
+            for (service_name, implementations) in module.provides {
+                let Ok(service) = linker.classes.load(&service_name) else {
+                    continue;
+                };
+                if !linker.classes.reads_type_module(unit, service) {
+                    continue;
+                }
+                let service_name = service_name.replace('/', ".");
+                for implementation in implementations {
+                    let name = implementation.replace('/', ".");
+                    if let Some(provider) = Provider::resolve(
+                        service,
+                        &service_name,
+                        &name,
+                        Location::ArchiveModule(unit),
+                        linker,
+                    ) {
+                        catalogue.add_named(service, SYSTEM, provider);
+                    }
+                }
+            }
+        }
+        catalogue.read_system_modules(linker);
+        for route in catalogue.routes.values_mut() {
+            route.system.extend_from_slice(&route.installed);
+        }
+        let prefix: Vec<_> = CONFIGURATIONS.encode_utf16().collect();
+        for (key, resources) in linker.classes.resource_names() {
+            let Some(name) = key.strip_prefix(prefix.as_slice()) else {
+                continue;
+            };
+            let Ok(name) = String::from_utf16(name) else {
+                continue;
+            };
+            let Ok(service) = linker.classes.load(&name.replace('.', "/")) else {
+                continue;
+            };
+            let mut seen = HashSet::new();
+            let route = catalogue.routes.entry(service).or_default();
+            let mut full = if separate_application {
+                route.system.clone()
+            } else {
+                std::mem::take(&mut route.system)
+            };
+            let mut system = Vec::new();
+            for (index, entry) in resources.entries.into_iter().enumerate() {
+                if linker.classes.resource_in_named_module(entry) {
+                    continue;
+                }
+                let from_system = separate_application && index < resources.system_count;
+                let (bytes, location) = match linker.classes.read_resource(entry) {
+                    Ok((bytes, _, member, library)) => {
+                        let location = match library {
+                            Some(library) => format!("{library}!/{member}"),
+                            None => member,
+                        };
+                        (bytes, location)
+                    }
+                    Err(error) => {
+                        let failure = Provider::failure(
+                            &name,
+                            format_args!("Error accessing configuration file"),
+                            Some((Builtin::IOException, Some(error.to_string()))),
+                            linker,
+                        );
+                        let id = catalogue.push(failure);
+                        full.push(id);
+                        if from_system {
+                            system.push(id);
+                        }
+                        continue;
+                    }
+                };
+                match parse_configuration(
+                    &bytes,
+                    &mut seen,
+                    i32::from(linker.classes.target_release()),
+                ) {
+                    Ok(names) => {
+                        for provider_name in names {
+                            if let Some(provider) = Provider::resolve(
+                                service,
+                                &name,
+                                &provider_name,
+                                Location::ClassPath,
+                                linker,
+                            ) {
+                                if from_system {
+                                    let missing = Provider::missing(&name, &provider_name, linker);
+                                    system.push(catalogue.push(missing));
+                                }
+                                full.push(catalogue.push(provider));
+                            }
+                        }
+                    }
+                    Err(error) => {
+                        let failure = Provider::failure(
+                            &name,
+                            format_args!("{location}:{}: {}", error.line, error.message),
+                            None,
+                            linker,
+                        );
+                        let id = catalogue.push(failure);
+                        full.push(id);
+                        if from_system {
+                            system.push(id);
+                        }
+                    }
+                }
+            }
+            let route = catalogue
+                .routes
+                .get_mut(&service)
+                .expect("known service route");
+            if separate_application {
+                route.system.extend(system);
+                route.application = Some(full);
+            } else {
+                route.system = full;
+            }
+        }
+        Ok(catalogue)
+    }
+
+    fn read_system_modules<R: Read + Seek>(&mut self, linker: &mut Linker<R>) {
+        let release = linker.classes.target_release();
+        let mut modules: Vec<_> = linker
+            .classes
+            .boot_module_names()
+            .filter_map(|name| platform::module_named(release, name))
+            .collect();
+        // Class-loader lookup visits platform providers before bootstrap providers.
+        modules.sort_by_key(|module| module.loader == 0);
+        for module in modules {
+            let declarations = linker
+                .classes
+                .module_descriptor(module.name)
+                .expect("resolved system module")
+                .provides
+                .clone();
+            for (service_name, implementations) in declarations {
+                for implementation in implementations {
+                    if !Builtin::by_name(&implementation)
+                        .is_some_and(|builtin| builtin.since() <= release)
+                    {
+                        continue;
+                    }
+                    let Ok(service) = linker.classes.load(&service_name) else {
+                        continue;
+                    };
+                    if let Some(provider) = Provider::resolve(
+                        service,
+                        &service_name.replace('/', "."),
+                        &implementation.replace('/', "."),
+                        Location::SystemModule,
+                        linker,
+                    ) {
+                        self.add_named(service, module.loader, provider);
+                    }
+                }
+            }
+        }
+    }
+
+    fn add_named(&mut self, service: u32, scope: u8, provider: Provider) {
+        let id = self.push(provider);
+        let route = self.routes.entry(service).or_default();
+        route.named.push(id);
+        if scope == SYSTEM {
+            route.system.push(id);
+        } else {
+            route.installed.push(id);
+        }
+    }
+
+    fn push(&mut self, provider: Provider) -> u32 {
+        let id = self.providers.len() as u32;
+        self.providers.push(provider);
+        id
+    }
+
+    pub fn emit(&self, helper: Helper) -> (Signature, Body) {
+        match helper {
+            Helper::Providers => self.providers(),
+            Helper::Instantiate => self.instantiate(),
+            Helper::Describe => self.describe(),
+        }
+    }
+
+    pub fn register_types<R: Read + Seek>(&mut self, linker: &mut Linker<R>) {
+        for provider in &mut self.providers {
+            if provider.mirror.is_none()
+                && let Some(class) = provider.declared_type
+            {
+                provider.mirror = Some(linker.class_mirror(class).1);
+            }
+        }
+    }
+
+    fn describe(&self) -> (Signature, Body) {
+        let mut code = Vec::new();
+        for (id, provider) in self.providers.iter().enumerate() {
+            code.extend([
+                W::LocalGet(0),
+                W::I32Const(id as i32),
+                W::I32Eq,
+                W::If(BlockType::Empty),
+            ]);
+            if let Some(mirror) = provider.mirror {
+                code.extend([W::Call(mirror), W::Return]);
+            } else if let Action::Fail(cause) = &provider.action {
+                let cause = emit_cause(cause.as_ref(), &mut code);
+                provider.throw(self.error, cause, &mut code);
+            } else {
+                unreachable!("registered descriptor type");
+            }
+            code.push(W::End);
+        }
+        code.extend([W::Unreachable, W::End]);
+        let signature = Signature {
+            params: vec![Value::Int],
+            result: Some(Value::Ref(OBJECT)),
+        };
+        (signature, Body::new([PAYLOAD], code))
+    }
+
+    fn providers(&self) -> (Signature, Body) {
+        let mut code = Vec::new();
+        for (&service, route) in &self.routes {
+            for (scope, entries) in [
+                (BOOT_LAYER, route.named.as_slice()),
+                (PLATFORM, route.installed.as_slice()),
+                (SYSTEM, route.system.as_slice()),
+                (
+                    APPLICATION,
+                    route.application.as_deref().unwrap_or(&route.system),
+                ),
+            ] {
+                if entries.is_empty() {
+                    continue;
+                }
+                code.extend([
+                    W::LocalGet(0),
+                    W::I32Const(service as i32),
+                    W::I32Eq,
+                    W::LocalGet(1),
+                    W::I32Const(i32::from(scope)),
+                    W::I32Eq,
+                    W::I32And,
+                    W::If(BlockType::Empty),
+                ]);
+                code.extend(entries.iter().map(|&id| W::I32Const(id as i32)));
+                code.extend([
+                    W::ArrayNewFixed {
+                        array_type_index: self.array,
+                        array_size: entries.len() as u32,
+                    },
+                    W::Return,
+                    W::End,
+                ]);
+            }
+        }
+        code.extend([W::I32Const(0), W::ArrayNewDefault(self.array), W::End]);
+        let signature = Signature {
+            params: vec![Value::Int, Value::Int],
+            result: Some(Value::Ref(self.array)),
+        };
+        (signature, Body::new([], code))
+    }
+
+    fn instantiate(&self) -> (Signature, Body) {
+        const PAYLOAD_LOCAL: u32 = 1;
+
+        let mut code = Vec::new();
+        for (id, provider) in self.providers.iter().enumerate() {
+            code.extend([
+                W::LocalGet(0),
+                W::I32Const(id as i32),
+                W::I32Eq,
+                W::If(BlockType::Empty),
+            ]);
+            let cause = match provider.action {
+                Action::Construct {
+                    class,
+                    initialize,
+                    constructor,
+                } => {
+                    exceptions::open_catch(&mut code);
+                    code.extend([
+                        W::Call(initialize),
+                        W::StructNewDefault(class),
+                        W::LocalTee(PAYLOAD_LOCAL),
+                        W::Call(constructor),
+                        W::LocalGet(PAYLOAD_LOCAL),
+                        W::Return,
+                    ]);
+                    exceptions::close_catch(&mut code);
+                    code.push(W::LocalSet(PAYLOAD_LOCAL));
+                    W::LocalGet(PAYLOAD_LOCAL)
+                }
+                Action::Factory {
+                    initialize,
+                    method,
+                    null_result,
+                } => {
+                    code.push(W::Block(BlockType::Empty));
+                    exceptions::open_catch(&mut code);
+                    code.extend([
+                        W::Call(initialize),
+                        W::Call(method),
+                        W::LocalTee(PAYLOAD_LOCAL),
+                        W::RefIsNull,
+                        W::BrIf(2),
+                        W::LocalGet(PAYLOAD_LOCAL),
+                        W::Return,
+                    ]);
+                    exceptions::close_catch(&mut code);
+                    code.push(W::LocalSet(PAYLOAD_LOCAL));
+                    provider.throw(self.error, W::LocalGet(PAYLOAD_LOCAL), &mut code);
+                    code.push(W::End);
+                    code.extend(exceptions::new_throwable(
+                        self.error,
+                        W::RefNull(NULL_REF),
+                        W::Call(null_result),
+                        false,
+                    ));
+                    code.extend([W::Throw(TAG), W::End]);
+                    continue;
+                }
+                Action::Fail(ref cause) => emit_cause(cause.as_ref(), &mut code),
+            };
+            provider.throw(self.error, cause, &mut code);
+            code.push(W::End);
+        }
+        code.extend([W::Unreachable, W::End]);
+        let signature = Signature {
+            params: vec![Value::Int],
+            result: Some(Value::Ref(OBJECT)),
+        };
+        (signature, Body::new([PAYLOAD], code))
+    }
+}
+
+fn emit_cause(cause: Option<&Cause>, code: &mut Vec<W<'static>>) -> W<'static> {
+    if let Some(cause) = cause {
+        code.extend(exceptions::new_throwable(
+            cause.class,
+            W::RefNull(NULL_REF),
+            cause.message.map_or(W::RefNull(NULL_REF), W::Call),
+            false,
+        ));
+        code.push(W::LocalSet(1));
+        W::LocalGet(1)
+    } else {
+        W::RefNull(NULL_REF)
+    }
+}
+
+impl Provider {
+    fn throw(&self, error: u32, cause: W<'static>, code: &mut Vec<W<'static>>) {
+        let locks_cause = !matches!(cause, W::RefNull(_));
+        code.extend(exceptions::new_throwable(
+            error,
+            cause,
+            W::Call(self.message),
+            locks_cause,
+        ));
+        code.push(W::Throw(TAG));
+    }
+
+    fn resolve<R: Read + Seek>(
+        service: u32,
+        service_name: &str,
+        name: &str,
+        location: Location,
+        linker: &mut Linker<R>,
+    ) -> Option<Self> {
+        let internal = name.replace('.', "/");
+        let class = match linker.classes.load(&internal) {
+            Ok(class) => class,
+            Err(error) => {
+                let cause = error.downcast_ref::<LinkageFailure>();
+                if cause.is_some_and(|cause| cause.message.as_deref() == Some(internal.as_str())) {
+                    return Some(Self::missing(service_name, name, linker));
+                }
+                return Some(Self::failure(
+                    service_name,
+                    format_args!("Unable to load {name}"),
+                    Some((
+                        Builtin::NoClassDefFoundError,
+                        cause.and_then(|cause| cause.message.clone()),
+                    )),
+                    linker,
+                ));
+            }
+        };
+        if let Location::ArchiveModule(module) = location {
+            if linker.classes.archive_module(class) != Some(module) {
+                return Some(Self::missing(service_name, name, linker));
+            }
+            if linker.classes.access(class) & PUBLIC == 0 {
+                return Some(Self::failure(
+                    service_name,
+                    format_args!("class {name} is not public"),
+                    None,
+                    linker,
+                ));
+            }
+            if !linker.classes.archive_modules()[&module].automatic
+                && let Some(factory) = Self::factory(class, service, service_name, name, linker)
+            {
+                return Some(factory);
+            }
+        } else if matches!(location, Location::ClassPath)
+            && linker.classes.target_release() >= 9
+            && (linker.classes.builtin(class).is_some()
+                || linker.classes.archive_module(class).is_some())
+        {
+            return None;
+        }
+        if !linker.classes.is_assignable(class, service) {
+            return Some(Self::failure(
+                service_name,
+                format_args!("{name} not a subtype"),
+                None,
+                linker,
+            ));
+        }
+        let public_no_args = if matches!(location, Location::SystemModule) {
+            linker
+                .classes
+                .builtin_method(class, CONSTRUCTOR, "()V")
+                .is_some_and(|method| {
+                    method.access(linker.classes.target_release()) & (PUBLIC | STATIC) == PUBLIC
+                })
+        } else {
+            linker.classes.file(class).is_some_and(|file| {
+                file.methods.iter().any(|method| {
+                    method.name == CONSTRUCTOR
+                        && method.descriptor == "()V"
+                        && method.access & (PUBLIC | STATIC) == PUBLIC
+                })
+            })
+        };
+        if !public_no_args {
+            return Some(Self::failure(
+                service_name,
+                format_args!("{name} Unable to get public no-arg constructor"),
+                Some((
+                    Builtin::NoSuchMethodException,
+                    Some(format!("{name}.<init>()")),
+                )),
+                linker,
+            ));
+        }
+        let unsupported_constructor = |builtin, linker: &mut Linker<R>| {
+            let mut provider = Self::failure(
+                service_name,
+                format_args!("Provider {name} could not be instantiated"),
+                Some((builtin, None)),
+                linker,
+            );
+            provider.declared_type = Some(class);
+            provider
+        };
+        let access = linker.classes.access(class);
+        if access & (ABSTRACT | INTERFACE) != 0 {
+            return Some(unsupported_constructor(
+                Builtin::InstantiationException,
+                linker,
+            ));
+        }
+        if access & PUBLIC == 0 {
+            return Some(unsupported_constructor(
+                Builtin::IllegalAccessException,
+                linker,
+            ));
+        }
+        let method = MethodRef {
+            class: internal,
+            name: CONSTRUCTOR.into(),
+            descriptor: "()V".into(),
+        };
+        let Ok(Some(constructor)) = linker.construct(
+            if matches!(location, Location::ClassPath) {
+                OBJECT
+            } else {
+                class
+            },
+            &method,
+            class,
+            class,
+        ) else {
+            return Some(unsupported_constructor(
+                Builtin::IllegalAccessException,
+                linker,
+            ));
+        };
+        if linker.reflect_allocate(class).is_err() {
+            return Some(unsupported_constructor(
+                Builtin::InstantiationException,
+                linker,
+            ));
+        }
+        let initialize = linker.initialize(class);
+        Some(Self {
+            message: concat::word(
+                &format!("{service_name}: Provider {name} could not be instantiated"),
+                linker,
+            ),
+            action: Action::Construct {
+                class,
+                initialize,
+                constructor,
+            },
+            declared_type: Some(class),
+            mirror: None,
+        })
+    }
+
+    fn factory<R: Read + Seek>(
+        class: u32,
+        service: u32,
+        service_name: &str,
+        name: &str,
+        linker: &mut Linker<R>,
+    ) -> Option<Self> {
+        let file = linker.classes.file(class)?;
+        let mut methods = file.methods.iter().filter(|method| {
+            method.name == "provider"
+                && method.descriptor.starts_with("()")
+                && method.access & (PUBLIC | STATIC) == PUBLIC | STATIC
+        });
+        let method = methods.next()?;
+        if methods.next().is_some() {
+            return Some(Self::failure(
+                service_name,
+                format_args!("class {name} declares more than one public static provider() method"),
+                None,
+                linker,
+            ));
+        }
+        let target = MethodRef {
+            class: file.name.clone(),
+            name: method.name.clone(),
+            descriptor: method.descriptor.clone(),
+        };
+        let result = &target.descriptor[2..];
+        let result_class = result
+            .strip_prefix('L')
+            .and_then(|name| name.strip_suffix(';'))
+            .or_else(|| result.starts_with('[').then_some(result));
+        let Some(provided) = result_class
+            .and_then(|name| linker.classes.load(name).ok())
+            .filter(|&provided| linker.classes.is_assignable(provided, service))
+        else {
+            return Some(Self::failure(
+                service_name,
+                format_args!("{name}.provider() return type not a subtype"),
+                None,
+                linker,
+            ));
+        };
+        let result_name = linker.classes.name(provided).replace('/', ".");
+        let declaration = format!("public static {result_name} {name}.provider()");
+        let Ok(method) = linker.call(
+            class,
+            &target,
+            linker.classes.access(class) & INTERFACE != 0,
+        ) else {
+            return Some(Self::failure(
+                service_name,
+                format_args!("Unable to get public provider() method"),
+                None,
+                linker,
+            ));
+        };
+        Some(Self {
+            message: concat::word(&format!("{service_name}: {declaration} failed"), linker),
+            action: Action::Factory {
+                initialize: linker.initialize(class),
+                method,
+                null_result: concat::word(
+                    &format!("{service_name}: {declaration} returned null"),
+                    linker,
+                ),
+            },
+            declared_type: Some(provided),
+            mirror: None,
+        })
+    }
+
+    fn missing<R: Read + Seek>(service: &str, name: &str, linker: &mut Linker<R>) -> Self {
+        Self::failure(
+            service,
+            format_args!("Provider {name} not found"),
+            None,
+            linker,
+        )
+    }
+
+    fn failure<R: Read + Seek>(
+        service: &str,
+        message: std::fmt::Arguments<'_>,
+        cause: Option<(Builtin, Option<String>)>,
+        linker: &mut Linker<R>,
+    ) -> Self {
+        Self {
+            message: concat::word(&format!("{service}: {message}"), linker),
+            action: Action::Fail(cause.map(|(class, message)| Cause {
+                class: linker.exception(class),
+                message: message.map(|text| concat::word(&text, linker)),
+            })),
+            declared_type: None,
+            mirror: None,
+        }
+    }
+}
+
+struct SyntaxError {
+    line: usize,
+    message: String,
+}
+
+fn parse_configuration(
+    bytes: &[u8],
+    seen: &mut HashSet<String>,
+    release: i32,
+) -> std::result::Result<Vec<String>, SyntaxError> {
+    let text = String::from_utf8_lossy(bytes);
+    let mut names = Vec::new();
+    for (line, name) in configuration_lines(&text).enumerate() {
+        if name.is_empty() {
+            continue;
+        }
+        let error = if name.contains([' ', '\t']) {
+            Some("Illegal configuration-file syntax".into())
+        } else {
+            let mut chars = name.chars();
+            (!(chars
+                .next()
+                .is_some_and(|ch| identifier_flags(ch as i32, release) & 1 != 0)
+                && chars.all(|ch| ch == '.' || identifier_flags(ch as i32, release) & 2 != 0)))
+            .then(|| format!("Illegal provider-class name: {name}"))
+        };
+        if let Some(message) = error {
+            return Err(SyntaxError {
+                line: line + 1,
+                message,
+            });
+        }
+        if seen.insert(name.into()) {
+            names.push(name.into());
+        }
+    }
+    Ok(names)
+}

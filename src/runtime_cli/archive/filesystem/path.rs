@@ -1,0 +1,249 @@
+//! Lexical operations on the default filesystem's Unix-style paths.
+
+use javawc::wasm::archive_runtime::{
+    self as abi, Import,
+    filesystem::{SEPARATOR, attribute, path},
+};
+use wasmtime::{Caller, Linker, Result};
+
+use super::{
+    GuestArray, Location, Runtime, absolute, char_array, cwd, join, normalize, parent_units, units,
+};
+use crate::runtime_cli::archive::{object::Payload, uri};
+
+const ROOT: &[u16] = &[SEPARATOR];
+const DOT: &[u16] = &[b'.' as u16];
+const DOT_DOT: &[u16] = &[b'.' as u16, b'.' as u16];
+
+pub(super) fn link<T: 'static>(
+    linker: &mut Linker<T>,
+    runtime: fn(&mut T) -> &mut Runtime,
+) -> Result<()> {
+    linker.func_wrap(
+        abi::MODULE,
+        Import::NioPathNew.name(),
+        |mut caller: Caller<'_, T>, first: GuestArray, rest: Option<GuestArray>| {
+            let mut input = units(&mut caller, &first)?;
+            if let Some(rest) = rest {
+                for index in 0..rest.len(&caller)? {
+                    let name = rest.get(&mut caller, index)?;
+                    let Some(name) = name.unwrap_anyref() else {
+                        return Ok((path::NULL, first));
+                    };
+                    let name = name.unwrap_struct(&caller)?;
+                    let chars = name.payload_field(&mut caller, 0)?;
+                    let chars = chars.unwrap_anyref().unwrap().unwrap_array(&caller)?;
+                    let part = units(&mut caller, &chars)?;
+                    if !part.is_empty() {
+                        if !input.is_empty() {
+                            input.push(SEPARATOR);
+                        }
+                        input.extend(part);
+                    }
+                }
+            }
+            let status = if input.contains(&0) {
+                path::NUL
+            } else if char::decode_utf16(input.iter().copied()).any(|unit| unit.is_err()) {
+                path::UNMAPPABLE
+            } else {
+                path::OK
+            };
+            let value = if status == path::OK {
+                normalize(&input)
+            } else {
+                input
+            };
+            Ok((status, char_array(&mut caller, &first, value)?))
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::NioPathText.name(),
+        move |mut caller: Caller<'_, T>,
+              base: GuestArray,
+              other: Option<GuestArray>,
+              op: i32,
+              from: i32,
+              to: i32| {
+            let original = units(&mut caller, &base)?;
+            if op == path::TO_URI {
+                let state = runtime(caller.data_mut());
+                let absolute = String::from_utf16(&absolute(&original, cwd(state)))?;
+                let directory = Location::absolute(state, &absolute)
+                    .is_some_and(|location| location.attribute(attribute::IS_DIRECTORY) != 0);
+                let mut address = format!(
+                    "file://{}",
+                    uri::escape(absolute.as_bytes(), uri::path_char)
+                );
+                if directory && !address.ends_with('/') {
+                    address.push('/');
+                }
+                return char_array(&mut caller, &base, address.encode_utf16()).map(Some);
+            }
+            let other = other.map(|value| units(&mut caller, &value)).transpose()?;
+            let value = transform(
+                &original,
+                other.as_deref(),
+                op,
+                from,
+                to,
+                cwd(runtime(caller.data_mut())),
+            );
+            if matches!(op, path::ABSOLUTE | path::NORMALIZE)
+                && value.as_deref() == Some(original.as_slice())
+            {
+                return Ok(Some(base));
+            }
+            value
+                .map(|value| char_array(&mut caller, &base, value))
+                .transpose()
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::NioPathNumber.name(),
+        |mut caller: Caller<'_, T>, base: GuestArray, other: Option<GuestArray>, op: i32| {
+            let base = units(&mut caller, &base)?;
+            let other = other.map(|value| units(&mut caller, &value)).transpose()?;
+            let value = match op {
+                path::IS_ABSOLUTE => i32::from(base.starts_with(ROOT)),
+                path::COUNT => names(&base).count() as i32,
+                path::COMPARE => compare(&base, other.as_deref().unwrap()),
+                path::HASH => String::from_utf16(&base)?
+                    .bytes()
+                    .fold(0_i32, |hash, byte| {
+                        hash.wrapping_mul(31).wrapping_add(i32::from(byte))
+                    }),
+                path::STARTS_WITH => i32::from(starts_with(&base, other.as_deref().unwrap())),
+                path::ENDS_WITH => i32::from(ends_with(&base, other.as_deref().unwrap())),
+                _ => wasmtime::bail!("unknown NIO path operation {op}"),
+            };
+            Ok(value)
+        },
+    )?;
+    Ok(())
+}
+
+fn transform(
+    base: &[u16],
+    other: Option<&[u16]>,
+    op: i32,
+    from: i32,
+    to: i32,
+    cwd: &str,
+) -> Option<Vec<u16>> {
+    Some(match op {
+        path::NAME if base == ROOT => return None,
+        path::NAME => names(base).next_back()?.to_vec(),
+        path::PARENT => parent_units(base)?.to_vec(),
+        path::ROOT => base.starts_with(ROOT).then_some(ROOT)?.to_vec(),
+        path::ELEMENT => names(base).nth(usize::try_from(from).ok()?)?.to_vec(),
+        path::SUBPATH => {
+            let parts: Vec<_> = names(base).collect();
+            let (from, to) = (usize::try_from(from).ok()?, usize::try_from(to).ok()?);
+            if from >= to {
+                return None;
+            }
+            parts.get(from..to)?.join(&SEPARATOR)
+        }
+        path::ABSOLUTE => absolute(base, cwd),
+        path::NORMALIZE => collapse_dots(base),
+        path::RESOLVE => resolve(base, other?),
+        path::SIBLING => resolve(parent_units(base).unwrap_or_default(), other?),
+        path::RELATIVIZE => relativize(base, other?)?,
+        _ => return None,
+    })
+}
+
+fn names(path: &[u16]) -> impl DoubleEndedIterator<Item = &[u16]> {
+    path.strip_prefix(ROOT)
+        .unwrap_or(path)
+        .split(|&unit| unit == SEPARATOR)
+        .filter(|part| !part.is_empty() || path.is_empty())
+}
+
+fn resolve(base: &[u16], child: &[u16]) -> Vec<u16> {
+    if child.starts_with(ROOT) || base.is_empty() {
+        child.to_vec()
+    } else {
+        join(base, child)
+    }
+}
+
+fn collapse_dots(path: &[u16]) -> Vec<u16> {
+    let absolute = path.starts_with(ROOT);
+    let mut result = Vec::new();
+    for name in names(path) {
+        if name == DOT_DOT {
+            if result.last().is_some_and(|&name| name != DOT_DOT) {
+                result.pop();
+            } else if !absolute {
+                result.push(name);
+            }
+        } else if name != DOT {
+            result.push(name);
+        }
+    }
+    let names = result.join(&SEPARATOR);
+    if absolute {
+        [ROOT, &names].concat()
+    } else {
+        names
+    }
+}
+
+fn relativize(base: &[u16], other: &[u16]) -> Option<Vec<u16>> {
+    if base.starts_with(ROOT) != other.starts_with(ROOT) {
+        return None;
+    }
+    if base.is_empty() {
+        return Some(other.to_vec());
+    }
+    let base = collapse_dots(base);
+    let other = collapse_dots(other);
+    let source: Vec<_> = names(&base).filter(|name| !name.is_empty()).collect();
+    let target: Vec<_> = names(&other).filter(|name| !name.is_empty()).collect();
+    let prefix = source
+        .iter()
+        .zip(&target)
+        .take_while(|(a, b)| a == b)
+        .count();
+    let remaining = &source[prefix..];
+    if remaining.contains(&DOT_DOT) {
+        return None;
+    }
+    let parts: Vec<_> = std::iter::repeat_n(DOT_DOT, remaining.len())
+        .chain(target[prefix..].iter().copied())
+        .collect();
+    Some(parts.join(&SEPARATOR))
+}
+
+fn starts_with(base: &[u16], start: &[u16]) -> bool {
+    if base.starts_with(ROOT) != start.starts_with(ROOT) || start.is_empty() {
+        return base == start;
+    }
+    base == start
+        || base
+            .strip_prefix(start)
+            .is_some_and(|rest| start == ROOT || rest.starts_with(ROOT))
+}
+
+fn ends_with(base: &[u16], end: &[u16]) -> bool {
+    if end.starts_with(ROOT) || end.is_empty() {
+        return base == end;
+    }
+    base == end
+        || base
+            .strip_suffix(end)
+            .is_some_and(|prefix| prefix.ends_with(ROOT))
+}
+
+fn compare(base: &[u16], other: &[u16]) -> i32 {
+    let base = String::from_utf16(base).expect("validated path");
+    let other = String::from_utf16(other).expect("validated path");
+    base.bytes()
+        .zip(other.bytes())
+        .find_map(|(a, b)| (a != b).then(|| i32::from(a) - i32::from(b)))
+        .unwrap_or_else(|| base.len() as i32 - other.len() as i32)
+}
