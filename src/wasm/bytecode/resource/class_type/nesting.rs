@@ -70,7 +70,7 @@ pub(in crate::wasm::bytecode) fn linked_canonical_name<R: Read + Seek>(
 }
 
 fn linked_nesting<R: Read + Seek>(class: u32, classes: &Classes<R>) -> (i32, Option<String>) {
-    if classes.defining_class(class) != class {
+    if classes.defining_class(class) != class && !classes.is_linked_proxy(class) {
         let hidden = if classes.target_release() >= 15 {
             HIDDEN_CLASS_KIND
         } else {

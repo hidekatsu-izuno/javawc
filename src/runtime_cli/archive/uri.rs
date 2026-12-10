@@ -1,9 +1,17 @@
+use std::net::{Ipv4Addr, Ipv6Addr};
+
 use javawc::wasm::archive_runtime::{self as abi, Import, uri};
 use wasmtime::{Caller, Linker, Result, error::Context};
 
 use super::http::{GuestArray, char_array, units};
 
+mod construct;
+mod resolution;
+mod value;
+pub(super) use resolution::request_address;
+
 pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
+    resolution::link(linker)?;
     linker.func_wrap(
         abi::MODULE,
         Import::UriCheck.name(),
@@ -23,9 +31,67 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
     )?;
     linker.func_wrap(
         abi::MODULE,
+        Import::UriServerParts.name(),
+        |mut caller: Caller<'_, T>,
+         scheme: Option<GuestArray>,
+         user_info: Option<GuestArray>,
+         host: Option<GuestArray>,
+         port: i32,
+         path: Option<GuestArray>,
+         query: Option<GuestArray>,
+         fragment: Option<GuestArray>,
+         release: i32,
+         template: GuestArray| {
+            let scheme = read_optional(&mut caller, scheme)?;
+            let user_info = read_optional(&mut caller, user_info)?;
+            let host = read_optional(&mut caller, host)?;
+            let path = read_optional(&mut caller, path)?;
+            let query = read_optional(&mut caller, query)?;
+            let fragment = read_optional(&mut caller, fragment)?;
+            let value = construct::Components {
+                scheme: scheme.as_deref(),
+                user_info: user_info.as_deref(),
+                host: host.as_deref(),
+                port,
+                path: path.as_deref(),
+                query: query.as_deref(),
+                fragment: fragment.as_deref(),
+            }
+            .construct(release);
+            constructed_parts(&mut caller, &template, value)
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::UriSpecificParts.name(),
+        |mut caller: Caller<'_, T>,
+         scheme: Option<GuestArray>,
+         part: Option<GuestArray>,
+         fragment: Option<GuestArray>,
+         release: i32,
+         template: GuestArray| {
+            let scheme = read_optional(&mut caller, scheme)?;
+            let part = read_optional(&mut caller, part)?;
+            let fragment = read_optional(&mut caller, fragment)?;
+            let value = construct::specific(
+                scheme.as_deref(),
+                part.as_deref(),
+                fragment.as_deref(),
+                release,
+            );
+            constructed_parts(&mut caller, &template, value)
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
         Import::UriComponent.name(),
         |mut caller: Caller<'_, T>, input: GuestArray, component: i32, decoded: i32| {
             let text = read(&mut caller, &input)?;
+            if component == uri::ASCII {
+                let normalized = icu_normalizer::ComposingNormalizer::new_nfc().normalize(&text);
+                let ascii = escape(normalized.as_bytes(), |byte| byte.is_ascii());
+                return char_array(&mut caller, &input, ascii.encode_utf16()).map(Some);
+            }
             let parsed = parse(&text).ok().context("invalid stored URI")?;
             let raw = match component {
                 uri::SCHEME => parsed.scheme,
@@ -36,17 +102,13 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                 uri::PATH => parsed.path,
                 uri::QUERY => parsed.query,
                 uri::FRAGMENT => parsed.fragment,
-                uri::ASCII => {
-                    let normalized =
-                        icu_normalizer::ComposingNormalizer::new_nfc().normalize(&text);
-                    let ascii = escape(normalized.as_bytes(), |byte| byte.is_ascii());
-                    return char_array(&mut caller, &input, ascii.encode_utf16()).map(Some);
-                }
                 _ => wasmtime::bail!("invalid URI component"),
             };
             raw.map(|value| {
                 let value = if decoded != 0 {
-                    decode(value)
+                    let preserve_brackets = decoded == uri::DECODE_PRESERVE_BRACKETS
+                        || matches!(component, uri::AUTHORITY | uri::SPECIFIC);
+                    decode(value, preserve_brackets)
                 } else {
                     value.to_owned()
                 };
@@ -62,6 +124,15 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
             let text = read(&mut caller, &input)?;
             let parsed = parse(&text).ok().context("invalid stored URI")?;
             Ok(parsed.server.map_or(-1, |server| server.port))
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::UriValue.name(),
+        |mut caller: Caller<'_, T>, first: GuestArray, second: Option<GuestArray>| {
+            let first = units(&mut caller, &first)?;
+            let second = second.map(|array| units(&mut caller, &array)).transpose()?;
+            value::operation(&first, second.as_deref())
         },
     )?;
     linker.func_wrap(
@@ -83,6 +154,66 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
 
 fn read<T>(caller: &mut Caller<'_, T>, input: &GuestArray) -> Result<String> {
     Ok(String::from_utf16_lossy(&units(caller, input)?))
+}
+
+fn constructed_parts<T>(
+    caller: &mut Caller<'_, T>,
+    template: &GuestArray,
+    value: construct::Constructed,
+) -> Result<(GuestArray, i32, Option<GuestArray>)> {
+    let text = char_array(caller, template, value.text.encode_utf16())?;
+    if let Some((reason, index)) = value.error {
+        let reason = char_array(caller, template, reason.encode_utf16())?;
+        Ok((text, index, Some(reason)))
+    } else {
+        Ok((text, -1, None))
+    }
+}
+
+fn read_optional<T>(
+    caller: &mut Caller<'_, T>,
+    value: Option<GuestArray>,
+) -> Result<Option<String>> {
+    value.map(|value| read(caller, &value)).transpose()
+}
+
+pub(super) fn cookie_target(
+    text: &str,
+) -> Option<(Option<&str>, Option<&str>, Option<String>, i32)> {
+    let uri = parse(text).ok()?;
+    Some((
+        uri.scheme,
+        uri.server.map(|server| server.host),
+        uri.path.map(|path| decode(path, false)),
+        uri.server.map_or(-1, |server| server.port),
+    ))
+}
+
+pub(super) fn proxy_target(
+    text: &str,
+) -> std::result::Result<(&str, std::borrow::Cow<'_, str>), String> {
+    let uri = parse(text)
+        .ok()
+        .ok_or_else(|| "invalid stored URI".to_owned())?;
+    let host = uri.server.map(|server| server.host.into()).or_else(|| {
+        uri.authority.map(|authority| {
+            let authority = decode(authority, true);
+            let start = authority.find('@').map_or(0, |index| index + 1);
+            let host = &authority[start..];
+            host.rsplit_once(':')
+                .map_or(host, |(host, _)| host)
+                .to_owned()
+                .into()
+        })
+    });
+    match (uri.scheme, host) {
+        (Some(scheme), Some(host)) => Ok((scheme, host)),
+        (scheme, host) => Err(format!(
+            "protocol = {} host = {}",
+            scheme.unwrap_or("null"),
+            host.as_deref().unwrap_or("null")
+        )),
+    }
 }
 
 struct Uri<'a> {
@@ -113,6 +244,9 @@ fn parse(text: &str) -> std::result::Result<Uri<'_>, SyntaxError> {
         .filter(|&index| !head[..index].contains(['/', '?']));
     let (scheme, offset) = if let Some(index) = colon {
         let scheme = &head[..index];
+        if scheme.is_empty() {
+            return Err(("Expected scheme name", 0));
+        }
         if !scheme
             .as_bytes()
             .first()
@@ -155,12 +289,7 @@ fn parse(text: &str) -> std::result::Result<Uri<'_>, SyntaxError> {
             if authority.is_empty() && rest.is_empty() && query.is_none() && fragment.is_none() {
                 return Err(("Expected authority", offset + 2));
             }
-            validate(
-                authority,
-                offset + 2,
-                "Illegal character in authority",
-                |byte| broad(byte) && byte != b'?',
-            )?;
+            validate_authority(authority, offset + 2)?;
             if !authority.is_empty() {
                 uri.authority = Some(authority);
                 uri.server = server(authority);
@@ -197,6 +326,26 @@ fn parse(text: &str) -> std::result::Result<Uri<'_>, SyntaxError> {
     Ok(uri)
 }
 
+fn validate_authority(text: &str, offset: usize) -> std::result::Result<(), SyntaxError> {
+    const REASON: &str = "Illegal character in authority";
+    let permitted = |byte| broad(byte) && byte != b'?';
+    if let Some(start) = text.find('[') {
+        let end = text[start..]
+            .find(']')
+            .map_or(text.len(), |end| start + end + 1);
+        validate(&text[..start], offset, REASON, permitted)?;
+        if !text.as_bytes()[start..end]
+            .iter()
+            .all(|&byte| permitted(byte) || byte == b'%')
+        {
+            return Err((REASON, offset + start));
+        }
+        validate(&text[end..], offset + end, REASON, permitted)
+    } else {
+        validate(text, offset, REASON, permitted)
+    }
+}
+
 fn validate(
     text: &str,
     start: usize,
@@ -228,8 +377,15 @@ fn server(authority: &str) -> Option<Server<'_>> {
     let (host, suffix) = if let Some(address_without_bracket) = address.strip_prefix('[') {
         let closing = address_without_bracket.find(']')? + 2;
         let ip = &address[1..closing - 1];
-        let ipv6 = ip.split_once('%').map_or(ip, |(ip, _)| ip);
-        ipv6.parse::<std::net::Ipv6Addr>().ok()?;
+        let ipv6 = if let Some((ip, scope)) = ip.split_once('%') {
+            if scope.is_empty() || !scope.bytes().all(scope_char) {
+                return None;
+            }
+            ip
+        } else {
+            ip
+        };
+        parse_ipv6(ipv6).then_some(())?;
         (&address[..closing], &address[closing..])
     } else {
         let end = address.find(':').unwrap_or(address.len());
@@ -251,7 +407,7 @@ fn server(authority: &str) -> Option<Server<'_>> {
             && labels
                 .rsplit_once('.')
                 .is_some_and(|(_, tld)| tld.as_bytes()[0].is_ascii_digit())
-            && labels.parse::<std::net::Ipv4Addr>().is_err()
+            && parse_ipv4(host).is_none()
         {
             return None;
         }
@@ -271,6 +427,33 @@ fn server(authority: &str) -> Option<Server<'_>> {
         user_info,
         host,
         port,
+    })
+}
+
+fn scope_char(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'.')
+}
+
+fn parse_ipv4(host: &str) -> Option<Ipv4Addr> {
+    let mut labels = host.split('.');
+    let mut octets = [0; 4];
+    for octet in &mut octets {
+        let label = labels.next()?;
+        if !label.bytes().all(|byte| byte.is_ascii_digit()) {
+            return None;
+        }
+        *octet = label.parse().ok()?;
+    }
+    labels.next().is_none().then(|| octets.into())
+}
+
+fn parse_ipv6(host: &str) -> bool {
+    if host.parse::<Ipv6Addr>().is_ok() {
+        return true;
+    }
+    host.rsplit_once(':').is_some_and(|(prefix, suffix)| {
+        parse_ipv4(suffix)
+            .is_some_and(|ipv4| format!("{prefix}:{ipv4}").parse::<Ipv6Addr>().is_ok())
     })
 }
 
@@ -295,11 +478,12 @@ pub(super) fn escape(bytes: &[u8], literal: impl Fn(u8) -> bool) -> String {
     text
 }
 
-fn decode(text: &str) -> String {
+fn decode(text: &str, preserve_brackets: bool) -> String {
     let mut result = Vec::with_capacity(text.len());
     let mut rest = text.as_bytes();
+    let mut brackets = false;
     while let Some((&byte, remaining)) = rest.split_first() {
-        if byte == b'%' {
+        if byte == b'%' && !brackets {
             let upper = char::from(remaining[0])
                 .to_digit(16)
                 .expect("validated escape");
@@ -309,11 +493,18 @@ fn decode(text: &str) -> String {
             result.push((upper * 16 + lower) as u8);
             rest = &remaining[2..];
         } else {
+            if preserve_brackets && byte == b'[' {
+                brackets = true;
+            } else if byte == b']' {
+                brackets = false;
+            }
             result.push(byte);
             rest = remaining;
         }
     }
-    String::from_utf8_lossy(&result).into_owned()
+    String::from_utf8(result).unwrap_or_else(|error| {
+        abi::charset_decoder::decode_utf8_with_replacement(error.as_bytes())
+    })
 }
 
 fn file_path(
@@ -342,7 +533,7 @@ fn file_path(
         });
     }
     let path = uri.path.ok_or("Path component is undefined")?;
-    if root_only && decode(path) != "/" {
+    if root_only && decode(path, false) != "/" {
         return Err("Path component should be '/'");
     }
     if !root_only && uri.fragment.is_some() {
@@ -364,7 +555,7 @@ fn file_path(
     if text.starts_with("file:///") && !path.is_ascii() {
         return Err("Bad escape");
     }
-    let path = decode(path);
+    let path = decode(path, false);
     if path.contains('\0') {
         return Err("Nul character not allowed");
     }

@@ -81,7 +81,7 @@ impl Operation {
         exceptions::check_nonnull(&mut code, NAME, linker.exception(null_key));
         code.push(W::Drop);
         if linker.classes.builtin(owner) == Some(Builtin::Servlet(Class::RequestImpl)) {
-            if linker.has_servlet_error_pages() && linker.classes.servlet_namespace_remapped() {
+            if linker.classes.servlet_namespace_remapped() {
                 error::canonical_attribute(NAME, linker, &mut code);
             }
             if self == Self::Get {
@@ -363,7 +363,11 @@ fn names<R: Read + Seek>(
     code.extend(get(entry, KEY, CURRENT));
     code.push(W::ArraySet(array));
     advance(entry, CURRENT, &mut code);
-    code.push(W::LocalGet(ARRAY));
+    if linker.classes.builtin(owner) == Some(Builtin::Servlet(Class::RequestImpl)) {
+        dispatch::attribute_names(owner, array, ARRAY, linker, &mut code)?;
+    } else {
+        code.push(W::LocalGet(ARRAY));
+    }
     if enumerate {
         collections::enumerate(1, linker, &mut code);
     }

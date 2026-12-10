@@ -4,11 +4,15 @@ use std::{
     future::poll_fn,
     sync::{Arc, Mutex},
     task::Poll,
+    time::Duration,
 };
 
 use hyper::body::Bytes;
 use javawc::wasm::archive_runtime::{self as abi, Import};
-use tokio::sync::watch;
+use tokio::{
+    sync::watch,
+    time::{self, Instant},
+};
 use wasmtime::{Caller, ExternRef, Linker, Result, Rooted, bail, error::Context};
 use wasmtime_wasi::runtime::{self, AbortOnDropJoinHandle};
 use wasmtime_wasi_http::{Error, WasiBody};
@@ -22,14 +26,16 @@ use super::{
     },
     GuestArray,
     asynchronous::BodyRegistration,
-    bytes_array,
+    body_eof, bytes_array,
 };
 
 type Access<T> = fn(&mut T) -> &mut Runtime;
 
 pub(super) struct IncomingTransport {
     body: BodyFrames,
+    framing: body_eof::Framing,
     _connection: Option<AbortOnDropJoinHandle<std::result::Result<(), Error>>>,
+    read_timeout: Option<Duration>,
 }
 
 impl IncomingTransport {
@@ -39,8 +45,30 @@ impl IncomingTransport {
     ) -> Self {
         Self {
             body: BodyFrames::new(body),
+            framing: body_eof::Framing::default(),
             _connection: connection,
+            read_timeout: None,
         }
+    }
+
+    pub(super) fn with_read_timeout(mut self, timeout: Option<Duration>) -> Self {
+        self.read_timeout = timeout;
+        self
+    }
+
+    pub(super) fn with_framing(mut self, framing: body_eof::Framing) -> Self {
+        self.framing = framing;
+        self
+    }
+
+    pub(super) fn failure(&self, error: &Error) -> Option<body_eof::Failure> {
+        self.framing.failure(error)
+    }
+
+    fn take(&mut self, limit: usize) -> Bytes {
+        let bytes = self.body.take(limit);
+        self.framing.record(bytes.len());
+        bytes
     }
 
     pub(super) fn at_end(&self) -> bool {
@@ -49,6 +77,7 @@ impl IncomingTransport {
 
     pub(super) async fn next_data(&mut self) -> std::result::Result<Option<Bytes>, Error> {
         let bytes = self.body.read(usize::MAX).await?;
+        self.framing.record(bytes.len());
         Ok((!bytes.is_empty()).then_some(bytes))
     }
 }
@@ -56,6 +85,7 @@ impl IncomingTransport {
 pub(super) struct IncomingBody {
     state: Mutex<State>,
     cancelled: watch::Sender<bool>,
+    read_timeout: Option<Duration>,
 }
 
 enum State {
@@ -64,32 +94,39 @@ enum State {
         _registration: BodyRegistration,
     },
     End,
+    Failed(body_eof::Failure),
     Closed,
 }
 
 enum ReadError {
     Io,
+    Timeout,
     Capacity,
     Guest(wasmtime::Error),
 }
 
 impl IncomingBody {
-    fn new(state: State) -> Self {
+    fn new(state: State, read_timeout: Option<Duration>) -> Self {
         Self {
             state: Mutex::new(state),
             cancelled: watch::channel(false).0,
+            read_timeout,
         }
     }
 
     pub(super) fn empty() -> Self {
-        Self::new(State::End)
+        Self::new(State::End, None)
     }
 
     pub(super) fn open(transport: IncomingTransport, registration: BodyRegistration) -> Self {
-        Self::new(State::Open {
-            transport,
-            _registration: registration,
-        })
+        let read_timeout = transport.read_timeout;
+        Self::new(
+            State::Open {
+                transport,
+                _registration: registration,
+            },
+            read_timeout,
+        )
     }
 
     pub(super) fn close(&self) {
@@ -112,14 +149,22 @@ impl IncomingBody {
         &self,
         events: &IoEvents,
         limit: usize,
+        deadline: Option<Instant>,
     ) -> Option<std::result::Result<Bytes, ReadError>> {
         let mut state = self.state.lock().expect("HTTP response stream");
         let mut cancelled = self.cancelled.subscribe();
         events.wait(async {
-            state.fill(true, &mut cancelled).await;
+            let read = state.fill(true, &mut cancelled);
+            if let Some(deadline) = deadline {
+                time::timeout_at(deadline, read)
+                    .await
+                    .map_err(|_| ReadError::Timeout)?;
+            } else {
+                read.await;
+            }
             match &mut *state {
                 State::Open { transport, .. } => {
-                    let chunk = transport.body.take(limit);
+                    let chunk = transport.take(limit);
                     let end = transport.at_end();
                     if end {
                         *state = State::End;
@@ -127,7 +172,7 @@ impl IncomingBody {
                     Ok(chunk)
                 }
                 State::End => Ok(Bytes::new()),
-                State::Closed => Err(ReadError::Io),
+                State::Failed(_) | State::Closed => Err(ReadError::Io),
             }
         })
     }
@@ -153,8 +198,8 @@ impl State {
             let Poll::Ready(result) = poll else { return };
             result
         };
-        if result.is_err() {
-            *self = Self::Closed;
+        if let Err(error) = result {
+            *self = transport.failure(&error).map_or(Self::Closed, Self::Failed);
         } else if transport.at_end() {
             *self = Self::End;
         }
@@ -189,6 +234,23 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>, runtime: Access<T>) -> Re
                 Ok(skipped) => Ok(skipped as i64),
                 Err(error) => Ok(i64::from(status(error)?)),
             }
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::HttpBodyFailure.name(),
+        |mut caller: Caller<'_, T>, stream: Option<Rooted<ExternRef>>| {
+            let body = body(&caller, stream)?;
+            let failure = match *body.state.lock().expect("HTTP response stream") {
+                State::Failed(failure) => Some(failure),
+                _ => None,
+            };
+            if let Some(failure) = failure
+                && let Some(factory) = body_eof::Failure::factory(&mut caller)?
+            {
+                return failure.java(&factory, &mut caller);
+            }
+            Ok(None)
         },
     )?;
     linker.func_wrap(
@@ -282,9 +344,10 @@ fn read_chunks<T: 'static>(
     mut consume: impl FnMut(&mut Caller<'_, T>, usize, Bytes) -> std::result::Result<(), ReadError>,
 ) -> std::result::Result<usize, ReadError> {
     let mut count = 0;
+    let mut deadline = body.read_timeout.map(|delay| Instant::now() + delay);
     while count < limit {
         let events = IoEvents::new(runtime(caller.data_mut()));
-        let Some(chunk) = body.chunk(&events, limit - count) else {
+        let Some(chunk) = body.chunk(&events, limit - count, deadline) else {
             // The stream lock is released before a Java callback can read or close it.
             stages::poll_ready(caller, runtime).map_err(ReadError::Guest)?;
             continue;
@@ -299,6 +362,7 @@ fn read_chunks<T: 'static>(
         if !fill {
             break;
         }
+        deadline = body.read_timeout.map(|delay| Instant::now() + delay);
     }
     Ok(count)
 }
@@ -315,6 +379,7 @@ fn body<T>(caller: &Caller<'_, T>, stream: Option<Rooted<ExternRef>>) -> Result<
 fn status(error: ReadError) -> Result<i32> {
     match error {
         ReadError::Io => Ok(abi::HTTP_BODY_IO_ERROR),
+        ReadError::Timeout => Ok(abi::HTTP_BODY_TIMEOUT),
         ReadError::Capacity => Ok(abi::HTTP_BODY_CAPACITY),
         ReadError::Guest(error) => Err(error),
     }

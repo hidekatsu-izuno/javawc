@@ -1,0 +1,261 @@
+//! Validation and wire formatting for Java HttpRequest headers.
+
+use hyper::{
+    Request,
+    header::{self, HeaderMap, HeaderName, HeaderValue},
+};
+use javawc::wasm::archive_runtime::{Import, MODULE};
+use wasmtime::{AsContextMut, Caller, Linker, Result};
+use wasmtime_wasi_http::Error;
+
+use crate::runtime_cli::archive::Runtime;
+
+use super::{GuestArray, array, char_array, entry, pair_arrays, string, units};
+
+const RESTRICTED_PROPERTY: &str = "jdk.httpclient.allowRestrictedHeaders";
+const RESTRICTED: &[&str] = &["connection", "content-length", "expect", "host", "upgrade"];
+
+#[derive(Default)]
+pub(in crate::runtime_cli::archive) struct Settings {
+    restrictions: Option<u8>,
+    agent: Option<HeaderValue>,
+}
+
+#[derive(Clone, Copy)]
+pub(in crate::runtime_cli) struct ArchiveRequest {
+    pub(super) empty_http1_length: bool,
+}
+
+pub(super) fn link<T: 'static>(
+    linker: &mut Linker<T>,
+    runtime: fn(&mut T) -> &mut Runtime,
+) -> Result<()> {
+    linker.func_wrap(
+        MODULE,
+        Import::InitializeHttpHeaders.name(),
+        move |mut caller: Caller<'_, T>| {
+            restrictions(runtime(caller.data_mut()));
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
+        Import::WriteHttpRequestHeader.name(),
+        move |mut caller: Caller<'_, T>,
+              fields: GuestArray,
+              name: GuestArray,
+              value: GuestArray,
+              replace: i32| {
+            let mask = restrictions(runtime(caller.data_mut()));
+            let key = string(&mut caller, &name)?;
+            let (key, prefix, argument) = match key.parse::<HeaderName>() {
+                Err(_) => (None, "invalid header name", &name),
+                Ok(key) if restricted(&key, mask) => (None, "restricted header name", &name),
+                Ok(key) => (Some(key), "invalid header value", &value),
+            };
+            if let Some(key) = key {
+                let text = units(&mut caller, &value)?;
+                if parse_value(&text).is_some() {
+                    let trimmed = trim(&text);
+                    let value = char_array(&mut caller, &value, trimmed.iter().copied())?;
+                    return Ok((
+                        Some(add(
+                            &mut caller,
+                            fields,
+                            name,
+                            value,
+                            &key,
+                            replace != 0,
+                            true,
+                        )?),
+                        None,
+                    ));
+                }
+            }
+            let text = units(&mut caller, argument)?;
+            let message = prefix
+                .encode_utf16()
+                .chain(": \"".encode_utf16())
+                .chain(text)
+                .chain([u16::from(b'"')]);
+            Ok((None, Some(char_array(&mut caller, argument, message)?)))
+        },
+    )?;
+    Ok(())
+}
+
+fn trim(text: &[u16]) -> &[u16] {
+    let start = text
+        .iter()
+        .position(|unit| *unit > 32)
+        .unwrap_or(text.len());
+    let end = text
+        .iter()
+        .rposition(|unit| *unit > 32)
+        .map_or(start, |last| last + 1);
+    &text[start..end]
+}
+
+fn restrictions(runtime: &mut Runtime) -> u8 {
+    *runtime.http_headers.restrictions.get_or_insert_with(|| {
+        let allow = runtime
+            .properties
+            .get(RESTRICTED_PROPERTY)
+            .map(|property| property.trim_matches(|ch| ch <= ' ').split(','));
+        RESTRICTED
+            .iter()
+            .enumerate()
+            .fold(0, |mask, (index, name)| {
+                if allow.clone().is_some_and(|mut names| {
+                    names.any(|allowed| allowed.eq_ignore_ascii_case(name))
+                }) {
+                    mask
+                } else {
+                    mask | (1 << index)
+                }
+            })
+    })
+}
+
+fn restricted(key: &HeaderName, mask: u8) -> bool {
+    RESTRICTED
+        .iter()
+        .enumerate()
+        .any(|(index, name)| key.as_str() == *name && mask & (1 << index) != 0)
+}
+
+pub(super) fn user_agent(runtime: &mut Runtime, release: i32) -> HeaderValue {
+    runtime
+        .http_headers
+        .agent
+        .get_or_insert_with(|| {
+            let release = release.max(11).to_string();
+            let version = runtime
+                .properties
+                .get("java.version")
+                .map_or(release.as_str(), String::as_str);
+            HeaderValue::from_str(&format!("Java-http-client/{version}")).unwrap_or_else(|_| {
+                HeaderValue::from_str(&format!("Java-http-client/{release}"))
+                    .expect("HTTP user agent")
+            })
+        })
+        .clone()
+}
+
+pub(super) fn add_legacy<T>(
+    caller: &mut Caller<'_, T>,
+    fields: GuestArray,
+    name: GuestArray,
+    value: GuestArray,
+    replace: bool,
+) -> Result<Option<GuestArray>> {
+    let Some((key, _)) = parse_legacy(caller, &name, &value)? else {
+        return Ok(None);
+    };
+    add(caller, fields, name, value, &key, replace, false).map(Some)
+}
+
+fn add<T>(
+    caller: &mut Caller<'_, T>,
+    fields: GuestArray,
+    mut name: GuestArray,
+    value: GuestArray,
+    key: &HeaderName,
+    replace: bool,
+    keep_case: bool,
+) -> Result<GuestArray> {
+    let mut entries = Vec::new();
+    let mut found = false;
+    for (existing, existing_value) in pair_arrays(caller, &fields)? {
+        let same_name = string(caller, &existing)?.eq_ignore_ascii_case(key.as_str());
+        if same_name && keep_case && !found {
+            name = existing;
+            found = true;
+        }
+        if !replace || !same_name {
+            entries.extend([entry(existing), entry(existing_value)]);
+        }
+    }
+    entries.extend([entry(name), entry(value)]);
+    array(caller, &fields, &entries)
+}
+
+pub(super) fn parse_legacy(
+    caller: &mut impl AsContextMut,
+    name: &GuestArray,
+    value: &GuestArray,
+) -> Result<Option<(HeaderName, HeaderValue)>> {
+    Ok(parse(caller, name, value)?.filter(|(key, _)| !restricted(key, u8::MAX)))
+}
+
+pub(super) fn parse(
+    caller: &mut impl AsContextMut,
+    name: &GuestArray,
+    value: &GuestArray,
+) -> Result<Option<(HeaderName, HeaderValue)>> {
+    let Ok(name) = string(caller, name)?.parse::<HeaderName>() else {
+        return Ok(None);
+    };
+    Ok(parse_value(&units(caller, value)?).map(|value| (name, value)))
+}
+
+fn parse_value(value: &[u16]) -> Option<HeaderValue> {
+    let bytes = value
+        .iter()
+        .copied()
+        .map(u8::try_from)
+        .collect::<std::result::Result<Vec<_>, _>>()
+        .ok()?;
+    HeaderValue::from_bytes(&bytes).ok()
+}
+
+pub(in crate::runtime_cli) fn prepare_http1<B>(
+    request: &mut Request<B>,
+) -> std::result::Result<(), Error> {
+    let empty_length = request
+        .extensions()
+        .get::<ArchiveRequest>()
+        .is_some_and(|request| request.empty_http1_length);
+    let authority = request
+        .uri()
+        .authority()
+        .ok_or(Error::HttpRequestUriInvalid)?;
+    let default_port = match request.uri().scheme_str() {
+        Some("https") => 443,
+        _ => 80,
+    };
+    let host = if authority.port_u16() == Some(default_port) {
+        authority.host()
+    } else {
+        authority.as_str()
+    };
+    let host = HeaderValue::from_str(host).map_err(|_| Error::HttpRequestUriInvalid)?;
+    let headers = request.headers_mut();
+    headers.entry(header::HOST).or_insert(host);
+    if empty_length && !headers.contains_key(header::TRANSFER_ENCODING) {
+        headers
+            .entry(header::CONTENT_LENGTH)
+            .or_insert(HeaderValue::from_static("0"));
+    }
+    headers.iter_mut().for_each(|(_, value)| ascii_value(value));
+    Ok(())
+}
+
+fn ascii_value(value: &mut HeaderValue) {
+    if value.as_bytes().is_ascii() {
+        return;
+    }
+    let ascii: Vec<_> = value
+        .as_bytes()
+        .iter()
+        .map(|&byte| if byte.is_ascii() { byte } else { b'?' })
+        .collect();
+    let mut replacement = HeaderValue::from_bytes(&ascii).expect("ASCII HTTP header value");
+    replacement.set_sensitive(value.is_sensitive());
+    *value = replacement;
+}
+
+pub(in crate::runtime_cli) fn prepare_http2(headers: &mut HeaderMap, archive: bool) {
+    if !archive {
+        headers.remove(header::HOST);
+    }
+}

@@ -206,7 +206,7 @@ impl super::Socket {
 }
 
 impl Datagrams {
-    fn socket_option(
+    pub(super) fn socket_option(
         &mut self,
         fd: i32,
         level: i32,

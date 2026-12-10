@@ -2,10 +2,20 @@
 
 mod abstract_iterator;
 pub(super) mod abstract_methods;
+pub(super) mod abstract_sublist;
+mod bulk;
+pub(super) mod checked;
 mod defaults;
 mod iterator;
-mod linked;
+pub(super) mod linked;
+pub(super) mod reverse;
+mod spliterator;
+mod sublist;
 pub(in crate::wasm::bytecode) mod vector;
+
+use abstract_methods::REMOVE_RANGE;
+pub(super) use spliterator::FIELDS as SPLITERATOR_FIELDS;
+use sublist::SUB_LIST;
 
 use std::io::{Read, Seek};
 
@@ -22,12 +32,12 @@ use super::{
     },
     CONSUMER, Class,
     Class::*,
-    empty::{REMOVE_IF, REPLACE_ALL, SORT, TYPED_ARRAY},
+    empty::{GENERATED_ARRAY, REMOVE_IF, REPLACE_ALL, SORT, TYPED_ARRAY},
 };
 
 pub(crate) const MOD_COUNT: u32 = 0;
-const ELEMENTS: u32 = 1;
-const SIZE: u32 = 2;
+pub(in crate::wasm::bytecode) const ELEMENTS: u32 = 1;
+pub(in crate::wasm::bytecode) const SIZE: u32 = 2;
 
 const GET: &str = "(I)Ljava/lang/Object;";
 const ELEMENT: &str = "()Ljava/lang/Object;";
@@ -53,8 +63,14 @@ pub(in crate::wasm::bytecode) enum Method {
     RemoveIf,
     ReplaceAll,
     Sort,
+    ArrayListRemoveIf,
+    ArrayListMembership(bool),
     BaseConstructor,
     BaseAdd,
+    BaseAddAllAt,
+    BaseClear,
+    BaseRemoveRange,
+    BaseIndex(bool),
     BaseIterator,
     BaseListIterator(bool),
     AbstractMethod(abstract_methods::Method),
@@ -81,11 +97,17 @@ pub(in crate::wasm::bytecode) enum Method {
     Iterator,
     ListIterator(bool),
     ForEach,
+    ArrayListBulk(bulk::Operation),
     Iter(iterator::Operation),
     AbstractIter(abstract_iterator::Operation),
     End(bool, End),
     Vector(vector::Method),
     Linked(linked::Method),
+    Reverse(reverse::Method),
+    Spliterator(spliterator::Method),
+    SubList(sublist::Method),
+    AbstractSubList(abstract_sublist::Method),
+    Checked(checked::Method),
 }
 
 #[derive(Clone, Copy)]
@@ -110,13 +132,14 @@ impl Method {
         (Collection, "clear", "()V") => Self::Abstract,
         (Collection, "toArray", TO_ARRAY) => Self::Abstract,
         (Collection, "toArray", TYPED_ARRAY) => Self::Abstract,
-        (Collection, "toArray", "(Ljava/util/function/IntFunction;)[Ljava/lang/Object;") => Self::ToArrayWithGenerator,
+        (Collection, "toArray", GENERATED_ARRAY) => Self::ToArrayWithGenerator,
         (Collection, "removeIf", REMOVE_IF) => Self::RemoveIf,
         (List, "get" | "remove", GET) => Self::Abstract,
         (List, "set", SET) => Self::Abstract,
         (List, "add", ADD_AT) => Self::Abstract,
         (List, "indexOf" | "lastIndexOf", QUERY) => Self::Abstract,
         (List, "listIterator", LIST_ITERATOR | LIST_ITERATOR_AT) => Self::Abstract,
+        (List, "subList", SUB_LIST) => Self::Abstract,
         (List, "addAll", ADD_ALL_AT) => Self::Abstract,
         (List, "replaceAll", REPLACE_ALL) => Self::ReplaceAll,
         (List, "sort", SORT) => Self::Sort,
@@ -134,8 +157,14 @@ impl Method {
         (AbstractCollection, "addAll", ADD_ALL) => Self::AbstractMethod(abstract_methods::Method::Bulk(abstract_methods::Bulk::Add)),
         (AbstractCollection, "removeAll", ADD_ALL) => Self::AbstractMethod(abstract_methods::Method::Bulk(abstract_methods::Bulk::Remove)),
         (AbstractCollection, "retainAll", ADD_ALL) => Self::AbstractMethod(abstract_methods::Method::Bulk(abstract_methods::Bulk::Retain)),
+        (AbstractCollection, "clear", "()V") => Self::AbstractMethod(abstract_methods::Method::Clear),
         (AbstractCollection, "toString", "()Ljava/lang/String;") => Self::AbstractMethod(abstract_methods::Method::Text),
+        (AbstractCollection, "toArray", TO_ARRAY | TYPED_ARRAY) => Self::AbstractMethod(abstract_methods::Method::ToArray(descriptor == TYPED_ARRAY)),
         (AbstractList, "add", ADD) => Self::BaseAdd,
+        (AbstractList, "addAll", ADD_ALL_AT) => Self::BaseAddAllAt,
+        (AbstractList, "clear", "()V") => Self::BaseClear,
+        (AbstractList, "removeRange", REMOVE_RANGE) => Self::BaseRemoveRange,
+        (AbstractList, "indexOf" | "lastIndexOf", QUERY) => Self::BaseIndex(name == "lastIndexOf"),
         (AbstractList, "add", ADD_AT) => Self::Unsupported,
         (AbstractList, "remove", GET) => Self::Unsupported,
         (AbstractList, "set", SET) => Self::Unsupported,
@@ -169,6 +198,12 @@ impl Method {
         (ArrayList, "indexOf", QUERY) => Self::Index(false),
         (ArrayList, "lastIndexOf", QUERY) => Self::Index(true),
         (ArrayList, "clear", "()V") => Self::Clear,
+        (ArrayList, "forEach", EACH) => Self::ArrayListBulk(bulk::Operation::ForEach),
+        (ArrayList, "replaceAll", REPLACE_ALL) => Self::ArrayListBulk(bulk::Operation::ReplaceAll),
+        (ArrayList, "sort", SORT) => Self::ArrayListBulk(bulk::Operation::Sort),
+        (ArrayList, "removeIf", REMOVE_IF) => Self::ArrayListRemoveIf,
+        (ArrayList, "removeAll", ADD_ALL) => Self::ArrayListMembership(false),
+        (ArrayList, "retainAll", ADD_ALL) => Self::ArrayListMembership(true),
         (ArrayList, "toArray", TO_ARRAY) => Self::ToArray,
         (ArrayList, "toArray", TYPED_ARRAY) => Self::TypedArray,
         (ArrayList, "ensureCapacity", "(I)V") => Self::Capacity,
@@ -201,6 +236,15 @@ impl Method {
         Self::operation(class, name, descriptor)
             .or_else(|| vector::Method::find(class, name, descriptor).map(Self::Vector))
             .or_else(|| linked::Method::find(class, name, descriptor).map(Self::Linked))
+            .or_else(|| reverse::Method::find(class, name, descriptor).map(Self::Reverse))
+            .or_else(|| {
+                spliterator::Method::operation(class, name, descriptor).map(Self::Spliterator)
+            })
+            .or_else(|| sublist::Method::operation(class, name, descriptor).map(Self::SubList))
+            .or_else(|| {
+                abstract_sublist::Method::find(class, name, descriptor).map(Self::AbstractSubList)
+            })
+            .or_else(|| checked::Method::find(class, name, descriptor).map(Self::Checked))
     }
 
     pub fn signatures(
@@ -208,25 +252,36 @@ impl Method {
     ) -> impl std::iter::Iterator<Item = (&'static str, &'static str)> {
         Self::operation_signatures(class)
             .chain(vector::Method::operation_signatures(class))
-            .chain(linked::Method::operation_signatures(class))
+            .chain(linked::Method::signatures(class))
+            .chain(reverse::Method::signatures(class))
+            .chain(spliterator::Method::operation_signatures(class))
+            .chain(sublist::Method::operation_signatures(class))
+            .chain(abstract_sublist::Method::signatures(class))
+            .chain(checked::Method::signatures(class))
     }
 
     pub fn access(self, release: u16) -> u16 {
         match self {
             Self::Abstract | Self::Abstract21 => PUBLIC | ABSTRACT,
-            Self::BaseConstructor => PROTECTED,
+            Self::BaseConstructor | Self::BaseRemoveRange => PROTECTED,
             Self::Vector(method) => method.access(release),
             Self::Linked(method) => method.access(),
+            Self::Reverse(method) => method.access(),
+            Self::AbstractSubList(method) => method.access(),
+            Self::Checked(method) => method.access(),
+            Self::Spliterator(method) => method.access(),
             _ => PUBLIC,
         }
     }
 
     pub fn since(self) -> u16 {
         match self {
-            Self::Abstract21 | Self::End(..) => 21,
+            Self::Abstract21 | Self::End(..) | Self::Reverse(_) => 21,
             Self::ToArrayWithGenerator => 11,
             Self::Vector(method) => method.since(),
             Self::Linked(method) => method.since(),
+            Self::SubList(method) => method.since(),
+            Self::Checked(method) => method.since(),
             _ => 8,
         }
     }
@@ -245,6 +300,9 @@ impl Method {
             Self::BaseConstructor | Self::Constructor => Vec::new(),
             Self::AbstractMethod(method) => return method.emit(class, linker, code),
             Self::Linked(method) => return method.emit(class, linker, code),
+            Self::Reverse(method) => return method.emit(class, linker, code),
+            Self::Checked(method) => return method.emit(class, linker, code),
+            Self::Spliterator(method) => return method.emit(class, linker, code),
             Self::BaseAdd => {
                 code.extend([
                     W::LocalGet(0),
@@ -256,6 +314,10 @@ impl Method {
                 ]);
                 Vec::new()
             }
+            Self::BaseAddAllAt => return abstract_methods::add_all_at(linker, code),
+            Self::BaseClear => return abstract_methods::clear(class, linker, code),
+            Self::BaseRemoveRange => return abstract_methods::remove_range(linker, code),
+            Self::BaseIndex(reverse) => return abstract_methods::index(reverse, linker, code),
             Self::BaseIterator | Self::BaseListIterator(true) => {
                 return abstract_iterator::create(
                     class,
@@ -286,15 +348,29 @@ impl Method {
                 ]);
                 Vec::new()
             }
-            Self::ForEach => return for_each(linker, code),
+            Self::ForEach => return for_each(linker, code, true),
             Self::ToArrayWithGenerator => return defaults::generated_array(linker, code),
             Self::RemoveIf => return defaults::remove_if(linker, code),
             Self::ReplaceAll => return defaults::replace_all(linker, code),
-            Self::Sort => return defaults::sort(class, linker, code),
+            Self::Sort => return defaults::sort(linker, code),
+            Self::ArrayListBulk(operation) => return operation.emit_root(class, linker, code),
+            Self::ArrayListRemoveIf => {
+                return bulk::emit_removal_root(class, Helper::RemoveIfRange, linker, code);
+            }
+            Self::ArrayListMembership(retain) => {
+                return bulk::emit_removal_root(
+                    class,
+                    Helper::MembershipRange(retain),
+                    linker,
+                    code,
+                );
+            }
             Self::End(last, operation) => return end(last, operation, linker, code),
             Self::Iter(operation) => return operation.emit(class, ArrayList, linker, code),
-            Self::AbstractIter(operation) => return operation.emit(class, linker, code),
+            Self::AbstractIter(operation) => return operation.emit(class, false, linker, code),
             Self::Vector(method) => return method.emit(class, linker, code),
+            Self::SubList(method) => return method.emit(class, linker, code),
+            Self::AbstractSubList(method) => return method.emit(class, linker, code),
             _ => return self.array_list(class, linker, code),
         };
         code.push(W::End);
@@ -603,6 +679,11 @@ pub(in crate::wasm::bytecode) enum Helper {
     Shift,
     Remove,
     Search(bool),
+    Range(bulk::Operation),
+    RemoveIfRange,
+    MembershipRange(bool),
+    CloseGap,
+    ReverseArray,
     GrowVector,
     RemoveVector(bool),
     Linked(linked::Operation),
@@ -612,6 +693,9 @@ impl Helper {
     pub fn emit<R: Read + Seek>(self, linker: &mut Linker<R>) -> Result<(Signature, Body)> {
         if let Self::Linked(operation) = self {
             return operation.emit(linker);
+        }
+        if self == Self::ReverseArray {
+            return reverse::array::reverse(linker);
         }
         let backing = match self {
             Self::GrowVector | Self::RemoveVector(_) => Vector,
@@ -664,6 +748,28 @@ impl Helper {
                     vec![PAYLOAD, ValType::I32, ValType::I32],
                 )
             }
+            Self::Range(operation) => {
+                let locals = operation.emit_range(layout, linker, &mut code)?;
+                (vec![list, reference, Value::Int, Value::Int], None, locals)
+            }
+            Self::RemoveIfRange => {
+                let locals = bulk::remove_if::emit_range(layout, linker, &mut code)?;
+                (
+                    vec![list, reference, Value::Int, Value::Int],
+                    Some(Value::Int),
+                    locals,
+                )
+            }
+            Self::MembershipRange(retain) => (
+                vec![list, reference, Value::Int, Value::Int],
+                Some(Value::Int),
+                bulk::membership::emit_range(layout, retain, linker, &mut code)?,
+            ),
+            Self::CloseGap => (
+                vec![list, Value::Ref(array), Value::Int, Value::Int],
+                None,
+                bulk::close_gap(layout, linker, &mut code),
+            ),
             Self::GrowVector => {
                 vector::grow(layout, linker, &mut code);
                 (
@@ -672,7 +778,7 @@ impl Helper {
                     vec![PAYLOAD, ValType::I32, ValType::I64, PAYLOAD],
                 )
             }
-            Self::Linked(_) => unreachable!("linked storage is emitted separately"),
+            Self::Linked(_) | Self::ReverseArray => unreachable!("helper is emitted separately"),
         };
         code.push(W::End);
         Ok((Signature { params, result }, Body::new(locals, code)))
@@ -1061,13 +1167,16 @@ pub(super) fn throw_message<R: Read + Seek>(
     code.push(W::Throw(TAG));
 }
 
-fn for_each<R: Read + Seek>(linker: &mut Linker<R>, mut code: Vec<W<'static>>) -> Result<Body> {
-    let null = linker.exception(Builtin::NullPointerException);
-    code.extend([W::LocalGet(1), W::RefIsNull, W::If(BlockType::Empty)]);
-    code.extend(exceptions::throw_new(null));
+fn for_each<R: Read + Seek>(
+    linker: &mut Linker<R>,
+    mut code: Vec<W<'static>>,
+    check_null: bool,
+) -> Result<Body> {
+    if check_null {
+        crate::wasm::bytecode::documents::nonnull(1, linker, &mut code);
+    }
     let accept = consumer(linker)?;
     code.extend([
-        W::End,
         W::LocalGet(0),
         W::Call(call(linker, Iterable, "iterator", ITERATOR)?),
         W::LocalSet(2),

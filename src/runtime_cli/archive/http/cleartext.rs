@@ -2,41 +2,39 @@
 
 use std::{
     collections::HashMap,
-    future::poll_fn,
-    pin::{Pin, pin},
     sync::{Arc, Mutex},
-    task::{Context, Poll, ready},
     time::Duration,
 };
 
-use h2::{RecvStream, SendStream, client};
+use h2::client;
 use http_body_util::BodyExt;
 use hyper::{
-    Request, Response, StatusCode, Uri, Version,
-    body::{Body, Bytes, Frame},
+    Request, Response, StatusCode, Uri,
+    body::Bytes,
     client::conn::http1,
     header::{self, HeaderMap, HeaderValue},
     http::uri::Authority,
 };
 use hyper_util::rt::TokioIo;
-use tokio::{
-    net::TcpStream,
-    time::{self, Instant},
-};
+use tokio::time::{self, Instant};
 use wasmtime_wasi::runtime::{self, AbortOnDropJoinHandle};
 use wasmtime_wasi_http::{Error, RequestOptions, WasiBody};
 
 use crate::runtime_cli::{
-    http_tls::{Driver, timed_response},
+    http_tls::{ConnectionLabel, Driver, expect, timed_response},
     tls,
 };
+
+use super::h2_exchange::{self, by_deadline, h2_error, wrap};
+use super::interim::Tracker;
+use super::local_address::{self, LocalAddress};
+use super::request_headers;
 
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(600);
 const SETTINGS: &str = "http2-settings";
 // Base64url of SETTINGS_ENABLE_PUSH=0, matching the h2 client's initial SETTINGS.
 const NO_PUSH_SETTINGS: &str = "AAIAAAAA";
 const CONNECTION_RECEIVE_WINDOW: u32 = 8 * 1024 * 1024;
-const UPLOAD_CHUNK: usize = 16 * 1024;
 
 #[derive(Default)]
 pub(super) struct Pool {
@@ -83,6 +81,7 @@ impl Pool {
 struct Connection {
     sender: client::SendRequest<Bytes>,
     driver: AbortOnDropJoinHandle<Result<(), h2::Error>>,
+    label: ConnectionLabel,
 }
 
 pub(super) async fn send(
@@ -119,12 +118,12 @@ async fn upgrade(
 ) -> Result<(Response<WasiBody>, Option<Driver>), Error> {
     let host = tls::host_name(origin.host());
     let port = origin.port_u16().unwrap_or(80);
+    let local = LocalAddress::for_request(&request);
+    let expect = expect::Settings::for_request(&request);
     let (mut sender, connection) =
         time::timeout(options.connect_timeout.unwrap_or(DEFAULT_TIMEOUT), async {
-            let tcp = TcpStream::connect((host, port))
-                .await
-                .map_err(Error::Connect)?;
-            http1::handshake(TokioIo::new(tcp))
+            let tcp = local_address::connect(host, port, local).await?;
+            http1::handshake(TokioIo::new(expect::Io::new(tcp, expect.clone())))
                 .await
                 .map_err(Error::from)
         })
@@ -132,6 +131,7 @@ async fn upgrade(
         .map_err(|_| Error::ConnectionTimeout)??;
     let worker = runtime::spawn(connection.with_upgrades());
     let method = request.method().clone();
+    request_headers::prepare_http1(&mut request)?;
     let path = request
         .uri()
         .path_and_query()
@@ -140,19 +140,24 @@ async fn upgrade(
         .path_and_query(path)
         .build()
         .map_err(|_| Error::HttpRequestUriInvalid)?;
-    request.headers_mut().insert(
-        header::CONNECTION,
-        HeaderValue::from_static("Upgrade, HTTP2-Settings"),
-    );
     request
         .headers_mut()
-        .insert(header::UPGRADE, HeaderValue::from_static("h2c"));
+        .entry(header::CONNECTION)
+        .or_insert(HeaderValue::from_static("Upgrade, HTTP2-Settings"));
     request
         .headers_mut()
-        .insert(SETTINGS, HeaderValue::from_static(NO_PUSH_SETTINGS));
+        .entry(header::UPGRADE)
+        .or_insert(HeaderValue::from_static("h2c"));
+    request
+        .headers_mut()
+        .entry(SETTINGS)
+        .or_insert(HeaderValue::from_static(NO_PUSH_SETTINGS));
+    let tracker = request.extensions().get::<Tracker>().cloned();
     let mut response = by_deadline(head_deadline, sender.send_request(request)).await??;
+    expect.restore(&mut response);
+    let label = ConnectionLabel::new();
     if response.status() != StatusCode::SWITCHING_PROTOCOLS {
-        let response = response.map(|body| body.map_err(Error::from));
+        let response = label.attach(response).map(|body| body.map_err(Error::from));
         let driver: Driver = Box::pin(async move { worker.await.map_err(Error::from) });
         return Ok((timed_response(response, options, ()), Some(driver)));
     }
@@ -177,14 +182,17 @@ async fn upgrade(
     let connection = Arc::new(Connection {
         sender,
         driver: runtime::spawn(h2),
+        label,
     });
-    let response = by_deadline(head_deadline, response)
-        .await?
-        .map_err(h2_error)?;
+    let response = by_deadline(
+        head_deadline,
+        h2_exchange::final_response(response, None, tracker.as_ref()),
+    )
+    .await??;
     if let Some(pool) = pool {
         pool.insert(origin, Arc::clone(&connection));
     }
-    Ok((wrap(response, options, connection), None))
+    Ok((label.attach(wrap(response, options, connection)), None))
 }
 
 fn has_token(headers: &HeaderMap, name: header::HeaderName, token: &str) -> bool {
@@ -198,126 +206,14 @@ fn has_token(headers: &HeaderMap, name: header::HeaderName, token: &str) -> bool
 
 async fn send_again(
     request: Request<WasiBody>,
-    mut sender: client::SendRequest<Bytes>,
+    sender: client::SendRequest<Bytes>,
     connection: Arc<Connection>,
     deadline: Instant,
     options: RequestOptions,
 ) -> Result<(Response<WasiBody>, Option<Driver>), Error> {
-    let (mut head, body) = request.into_parts();
-    head.version = Version::HTTP_2;
-    head.headers.remove(header::HOST);
-    let end_stream = body.is_end_stream();
-    let (receive, stream) = sender
-        .send_request(Request::from_parts(head, ()), end_stream)
-        .map_err(h2_error)?;
-    let receive = by_deadline(deadline, receive);
-    let (response, driver) = if end_stream {
-        (receive.await?, None)
-    } else {
-        let mut receive = pin!(receive);
-        let mut upload: Driver = Box::pin(send_body(body, stream));
-        tokio::select! {
-            response = &mut receive => (response?, Some(upload)),
-            sent = &mut upload => {
-                sent?;
-                (receive.await?, None)
-            }
-        }
-    };
+    let (response, driver) = h2_exchange::send(request, sender, deadline).await?;
     Ok((
-        wrap(response.map_err(h2_error)?, options, connection),
+        connection.label.attach(wrap(response, options, connection)),
         driver,
     ))
-}
-
-async fn send_body(mut body: WasiBody, mut stream: SendStream<Bytes>) -> Result<(), Error> {
-    while let Some(frame) = body.frame().await {
-        let frame = frame?;
-        match frame.into_data() {
-            Ok(mut data) => {
-                while !data.is_empty() {
-                    stream.reserve_capacity(data.len().min(UPLOAD_CHUNK));
-                    let capacity = poll_fn(|cx| stream.poll_capacity(cx))
-                        .await
-                        .ok_or(Error::ConnectionTerminated)?
-                        .map_err(h2_error)?;
-                    let bytes = data.split_to(capacity.min(data.len()));
-                    stream.send_data(bytes, false).map_err(h2_error)?;
-                }
-            }
-            Err(frame) => {
-                if let Ok(trailers) = frame.into_trailers() {
-                    return stream.send_trailers(trailers).map_err(h2_error);
-                }
-            }
-        }
-    }
-    stream.send_data(Bytes::new(), true).map_err(h2_error)
-}
-
-fn wrap(
-    response: Response<RecvStream>,
-    options: RequestOptions,
-    connection: Arc<Connection>,
-) -> Response<WasiBody> {
-    timed_response(
-        response.map(|stream| ReceiveBody {
-            stream,
-            data_ended: false,
-        }),
-        options,
-        connection,
-    )
-}
-
-async fn by_deadline<T>(deadline: Instant, future: impl Future<Output = T>) -> Result<T, Error> {
-    time::timeout_at(deadline, future)
-        .await
-        .map_err(|_| Error::ConnectionReadTimeout)
-}
-
-fn h2_error(error: h2::Error) -> Error {
-    if error.is_io() {
-        Error::ConnectionTerminated
-    } else {
-        Error::HttpProtocolError
-    }
-}
-
-struct ReceiveBody {
-    stream: RecvStream,
-    data_ended: bool,
-}
-
-impl Body for ReceiveBody {
-    type Data = Bytes;
-    type Error = Error;
-
-    fn poll_frame(
-        mut self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-    ) -> Poll<Option<Result<Frame<Bytes>, Error>>> {
-        if !self.data_ended {
-            match ready!(self.stream.poll_data(cx)) {
-                Some(Ok(data)) => {
-                    self.stream
-                        .flow_control()
-                        .release_capacity(data.len())
-                        .map_err(h2_error)?;
-                    return Poll::Ready(Some(Ok(Frame::data(data))));
-                }
-                Some(Err(error)) => return Poll::Ready(Some(Err(h2_error(error)))),
-                None => self.data_ended = true,
-            }
-        }
-        Poll::Ready(match ready!(self.stream.poll_trailers(cx)) {
-            Ok(Some(trailers)) => Some(Ok(Frame::trailers(trailers))),
-            Ok(None) => None,
-            Err(error) => Some(Err(h2_error(error))),
-        })
-    }
-
-    fn is_end_stream(&self) -> bool {
-        self.stream.is_end_stream()
-    }
 }

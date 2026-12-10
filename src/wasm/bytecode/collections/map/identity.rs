@@ -2,9 +2,11 @@
 //! Java identity hashes.
 
 use super::*;
+use crate::wasm::bytecode::collections::list::abstract_methods;
 use crate::wasm::bytecode::{concat, documents::nonnull};
 
 pub(super) mod spliterator;
+pub(in crate::wasm::bytecode) mod wire;
 
 const ENTRY_NODE: u32 = 0;
 const TEXT: &str = "()Ljava/lang/String;";
@@ -24,6 +26,7 @@ pub(in crate::wasm::bytecode) enum Method {
     ViewClear,
     ViewContains(Projection),
     ViewRemove(Projection),
+    ViewRemoveAll,
     ViewIterator(Projection),
     EntryArray(bool),
     KeyHash,
@@ -70,6 +73,7 @@ impl Method {
         (IdentityKeys | IdentityValues | IdentityEntries, "clear", "()V") => Self::ViewClear,
         (IdentityKeys | IdentityValues | IdentityEntries, "contains", HAS) => Self::ViewContains(Projection::from_view(class)),
         (IdentityKeys | IdentityValues | IdentityEntries, "remove", HAS) => Self::ViewRemove(Projection::from_view(class)),
+        (IdentityKeys | IdentityEntries, "removeAll", "(Ljava/util/Collection;)Z") => Self::ViewRemoveAll,
         (IdentityKeys | IdentityValues | IdentityEntries, "iterator", ITERATOR) => Self::ViewIterator(Projection::from_view(class)),
         (IdentityEntries, "toArray", "()[Ljava/lang/Object;") => Self::EntryArray(false),
         (IdentityEntries, "toArray", "([Ljava/lang/Object;)[Ljava/lang/Object;") => Self::EntryArray(true),
@@ -210,6 +214,8 @@ impl Method {
             Self::ViewRemove(projection) => {
                 views::remove(class, projection, Iteration::Identity, linker, &mut code)?
             }
+            Self::ViewRemoveAll => abstract_methods::Method::Bulk(abstract_methods::Bulk::Remove)
+                .emit_instructions(class, linker, &mut code)?,
             Self::ViewIterator(projection) => {
                 views::iterator(class, projection, Iteration::Identity, linker, &mut code)?
             }

@@ -46,7 +46,7 @@ impl Library {
 }
 
 impl Libraries {
-    pub(super) fn read(resources: &[Resource]) -> Result<Self> {
+    pub(super) fn read(resources: &[Resource], release: u16) -> Result<Self> {
         let mut jars = Vec::new();
         for resource in resources {
             let Some(name) = resource.path.strip_prefix(LIB) else {
@@ -55,7 +55,7 @@ impl Libraries {
             if name.contains('/') || !name.ends_with(".jar") {
                 continue;
             }
-            let archive = archive::web_entries(Cursor::new(&resource.bytes))
+            let archive = archive::web_entries(Cursor::new(&resource.bytes), release)
                 .map_err(|error| input(&resource.path, error))?;
             jars.push(Library {
                 path: resource.path.clone(),

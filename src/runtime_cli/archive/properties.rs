@@ -150,7 +150,7 @@ pub(super) fn link<T: 'static>(
 
 type Entry = (Vec<u16>, Vec<u16>);
 
-fn as_guest<T>(
+pub(super) fn as_guest<T>(
     caller: &mut Caller<'_, T>,
     chars: &Rooted<ArrayRef>,
     string: &Rooted<StructRef>,
@@ -172,7 +172,7 @@ fn as_guest<T>(
     ArrayRef::new_fixed(caller, &result, &fields)
 }
 
-fn string_units<T>(caller: &mut Caller<'_, T>, value: &wasmtime::Val) -> Result<Vec<u16>> {
+pub(super) fn string_units<T>(caller: &mut Caller<'_, T>, value: &wasmtime::Val) -> Result<Vec<u16>> {
     let string = value
         .unwrap_anyref()
         .context("null stored property")?

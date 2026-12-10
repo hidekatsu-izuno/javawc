@@ -7,9 +7,21 @@ use hyper::{
 use javawc::wasm::archive_runtime as abi;
 use wasmtime_wasi_http::Error;
 
-use super::{RequestData, uri};
+use super::{super::Runtime, RequestData, proxy, uri};
 
-pub(super) const MAX_ATTEMPTS: usize = 5;
+pub(super) const DEFAULT_ATTEMPTS: usize = 5;
+
+pub(super) fn retry_limit(runtime: &mut Runtime, release: i32) -> usize {
+    *runtime.http_retry_limit.get_or_insert_with(|| {
+        runtime
+            .properties
+            .get("jdk.httpclient.redirects.retrylimit")
+            .and_then(|text| proxy::decode_number(text, release))
+            .map_or(DEFAULT_ATTEMPTS, |limit| {
+                usize::try_from(limit).unwrap_or_default()
+            })
+    })
+}
 
 pub(super) fn next(
     request: &RequestData,
@@ -17,8 +29,15 @@ pub(super) fn next(
     headers: &HeaderMap,
     policy: i32,
     attempts: usize,
+    limit: usize,
 ) -> Result<Option<RequestData>, Error> {
-    if policy == abi::HTTP_REDIRECT_NEVER || !matches!(status, 301 | 302 | 303 | 307 | 308) {
+    let url_connection = policy == abi::HTTP_REDIRECT_URL;
+    let follows = if url_connection {
+        matches!(status, 300 | 301 | 302 | 303 | 307) && headers.contains_key(header::LOCATION)
+    } else {
+        matches!(status, 301 | 302 | 303 | 307 | 308)
+    };
+    if policy == abi::HTTP_REDIRECT_NEVER || !follows {
         return Ok(None);
     }
     let location: String = headers
@@ -36,18 +55,27 @@ pub(super) fn next(
         .uri
         .scheme_str()
         .ok_or(Error::HttpRequestUriInvalid)?;
+    if url_connection && !scheme.eq_ignore_ascii_case(old_scheme) {
+        return Ok(None);
+    }
     if policy == abi::HTTP_REDIRECT_NORMAL
         && !scheme.eq_ignore_ascii_case(old_scheme)
         && !scheme.eq_ignore_ascii_case("https")
     {
         return Ok(None);
     }
-    if attempts >= MAX_ATTEMPTS {
+    if url_connection && attempts >= 20 {
+        return Err(Error::HttpProtocolError);
+    }
+    if !url_connection && attempts >= limit {
         return Ok(None);
     }
     let target = uri(&address).ok_or(Error::HttpRequestUriInvalid)?;
     let mut headers = request.headers.clone();
     if !same_origin(&request.uri, &target) {
+        if url_connection {
+            headers.remove("cookie2");
+        }
         for name in [
             "authorization",
             "cookie",
@@ -59,8 +87,15 @@ pub(super) fn next(
             headers.remove(name);
         }
     }
-    let as_get = status == 303 || matches!(status, 301 | 302) && request.method == Method::POST;
+    let as_get = if url_connection {
+        status != 307 && request.method == Method::POST
+    } else {
+        status == 303 || matches!(status, 301 | 302) && request.method == Method::POST
+    };
     let (method, body) = if as_get {
+        if url_connection {
+            headers.clear();
+        }
         (Method::GET, None)
     } else {
         (request.method.clone(), request.body.clone())
@@ -72,6 +107,7 @@ pub(super) fn next(
         headers,
         body,
         version: request.version,
+        expect_continue: request.expect_continue,
     }))
 }
 
@@ -124,7 +160,7 @@ fn resolve(base: &str, location: &str) -> Option<String> {
     ))
 }
 
-fn normalize(path: &str) -> String {
+pub(super) fn normalize(path: &str) -> String {
     let mut segments = Vec::new();
     let mut trailing_slash = false;
     for segment in path.split('/') {
@@ -186,13 +222,27 @@ mod tests {
             HeaderValue::from_static("http://example.test/destination"),
         );
         assert!(
-            next(&request, 307, &response, abi::HTTP_REDIRECT_NORMAL, 1)
-                .unwrap()
-                .is_none()
-        );
-        let redirected = next(&request, 307, &response, abi::HTTP_REDIRECT_ALWAYS, 1)
+            next(
+                &request,
+                307,
+                &response,
+                abi::HTTP_REDIRECT_NORMAL,
+                1,
+                DEFAULT_ATTEMPTS
+            )
             .unwrap()
-            .unwrap();
+            .is_none()
+        );
+        let redirected = next(
+            &request,
+            307,
+            &response,
+            abi::HTTP_REDIRECT_ALWAYS,
+            1,
+            DEFAULT_ATTEMPTS,
+        )
+        .unwrap()
+        .unwrap();
         assert_eq!(redirected.method, Method::POST);
         assert!(
             matches!(redirected.body, Some(RequestBody::Bytes(body)) if body.as_ref() == b"body")
@@ -206,7 +256,8 @@ mod tests {
                 307,
                 &response,
                 abi::HTTP_REDIRECT_ALWAYS,
-                MAX_ATTEMPTS
+                DEFAULT_ATTEMPTS,
+                DEFAULT_ATTEMPTS,
             )
             .unwrap()
             .is_none()

@@ -4,12 +4,12 @@ use std::{cell::RefCell, collections::BTreeMap, fs::File, io, ops::Range};
 
 use wasmtime_wasi::filesystem::{File as WasiFile, OpenMode};
 
-pub(super) const PAGE_SIZE: usize = 4096;
+pub(in crate::runtime_cli) const PAGE_SIZE: usize = 4096;
 
-pub(super) struct Mapping {
+pub(in crate::runtime_cli) struct Mapping {
     file: WasiFile,
     position: u64,
-    pub(super) length: usize,
+    pub(in crate::runtime_cli) length: usize,
     mode: Mode,
 }
 
@@ -20,7 +20,12 @@ enum Mode {
 }
 
 impl Mapping {
-    pub(super) fn new(file: WasiFile, mode: i32, position: i64, length: i64) -> io::Result<Self> {
+    pub(in crate::runtime_cli) fn new(
+        file: WasiFile,
+        mode: i32,
+        position: i64,
+        length: i64,
+    ) -> io::Result<Self> {
         let position = u64::try_from(position).map_err(io::Error::other)?;
         let length = usize::try_from(length).map_err(io::Error::other)?;
         let end = position
@@ -56,11 +61,23 @@ impl Mapping {
         })
     }
 
-    pub(super) fn writable(&self) -> bool {
+    pub(in crate::runtime_cli) fn file_region(&self) -> (&File, u64, bool) {
+        (
+            &self.file.file,
+            self.position,
+            matches!(self.mode, Mode::Shared),
+        )
+    }
+
+    pub(in crate::runtime_cli) fn writable(&self) -> bool {
         !matches!(self.mode, Mode::ReadOnly)
     }
 
-    pub(super) fn read(&self, mut offset: usize, mut dst: &mut [u8]) -> io::Result<()> {
+    pub(in crate::runtime_cli) fn read(
+        &self,
+        mut offset: usize,
+        mut dst: &mut [u8],
+    ) -> io::Result<()> {
         if let Mode::Private(pages) = &self.mode {
             let pages = pages.borrow();
             while !dst.is_empty() {
@@ -82,7 +99,11 @@ impl Mapping {
         }
     }
 
-    pub(super) fn write(&self, mut offset: usize, mut src: &[u8]) -> io::Result<()> {
+    pub(in crate::runtime_cli) fn write(
+        &self,
+        mut offset: usize,
+        mut src: &[u8],
+    ) -> io::Result<()> {
         match &self.mode {
             Mode::ReadOnly => Err(io::ErrorKind::PermissionDenied.into()),
             Mode::Shared => {
@@ -122,14 +143,14 @@ impl Mapping {
         }
     }
 
-    pub(super) fn force(&self) -> io::Result<()> {
+    pub(in crate::runtime_cli) fn force(&self) -> io::Result<()> {
         if matches!(self.mode, Mode::Shared) {
             self.file.file.sync_data()?;
         }
         Ok(())
     }
 
-    pub(super) fn is_loaded(&self, range: Range<usize>) -> io::Result<bool> {
+    pub(in crate::runtime_cli) fn is_loaded(&self, range: Range<usize>) -> io::Result<bool> {
         if range.is_empty()
             || matches!(&self.mode, Mode::Private(pages)
                 if pages.borrow().range(range.clone()).count() == range.len().div_ceil(PAGE_SIZE))
@@ -143,15 +164,19 @@ impl Mapping {
         )
     }
 
-    pub(super) fn load(&self, range: Range<usize>) -> io::Result<()> {
+    pub(in crate::runtime_cli) fn load(&self, range: Range<usize>) -> io::Result<()> {
         let mut byte = [0];
-        for offset in (range.start..range.end).step_by(PAGE_SIZE) {
+        if range.is_empty() {
+            return Ok(());
+        }
+        let start = range.start & !(PAGE_SIZE - 1);
+        for offset in (start..range.end).step_by(PAGE_SIZE) {
             self.read(offset, &mut byte)?;
         }
         Ok(())
     }
 
-    pub(super) fn unload(&self, range: Range<usize>) -> io::Result<()> {
+    pub(in crate::runtime_cli) fn unload(&self, range: Range<usize>) -> io::Result<()> {
         if let Mode::Private(pages) = &self.mode {
             pages
                 .borrow_mut()

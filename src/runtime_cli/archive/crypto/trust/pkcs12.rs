@@ -19,7 +19,14 @@ use openssl::{
 use openssl_sys as ffi;
 use zeroize::Zeroizing;
 
-use super::Entry;
+use super::{Entry, EntryContents, now_millis};
+
+#[cfg(javawc_openssl3)]
+mod legacy;
+mod metadata;
+mod store;
+pub(super) use metadata::Metadata;
+pub(super) use store::{encode, protect};
 
 pub enum RawBag {}
 
@@ -94,14 +101,18 @@ impl ProtectedKey {
         Ok(Self(bytes))
     }
 
-    pub(super) fn recover(&self, password: Option<&str>) -> Result<PKey<Private>, ErrorStack> {
+    fn bag(&self) -> Result<Bag, ErrorStack> {
         let length = c_long::try_from(self.0.len()).map_err(|_| ErrorStack::get())?;
         let mut input = self.0.as_ptr();
         let bag = unsafe { d2i_PKCS12_SAFEBAG(ptr::null_mut(), &mut input, length) };
         if bag.is_null() {
             return Err(ErrorStack::get());
         }
-        let bag = unsafe { Bag::from_ptr(bag) };
+        Ok(unsafe { Bag::from_ptr(bag) })
+    }
+
+    pub(super) fn recover(&self, password: Option<&str>) -> Result<PKey<Private>, ErrorStack> {
+        let bag = self.bag()?;
         let key = if unsafe { PKCS12_SAFEBAG_get_nid(bag.as_ptr()) } == ffi::NID_keyBag {
             let p8 = unsafe { PKCS12_SAFEBAG_get0_p8inf(bag.as_ptr()) };
             if p8.is_null() {
@@ -137,7 +148,7 @@ struct CertificateBag {
     local_id: Option<Vec<u8>>,
     alias: Option<String>,
     certificate: X509,
-    trusted: bool,
+    metadata: Option<Metadata>,
 }
 
 pub(super) fn entries(
@@ -177,9 +188,7 @@ pub(super) fn entries(
             .map(|oid| oid.nid().as_raw());
         let bags = match (kind, password) {
             (Some(ffi::NID_pkcs7_data), _) => unsafe { PKCS12_unpack_p7data(safe.as_ptr()) },
-            (Some(ffi::NID_pkcs7_encrypted), Some((pass, len))) => unsafe {
-                PKCS12_unpack_p7encdata(safe.as_ptr(), pass, len)
-            },
+            (Some(ffi::NID_pkcs7_encrypted), Some((pass, len))) => encrypted_bags(safe, pass, len),
             // A null Java password leaves encrypted certificate bags unread.
             (Some(ffi::NID_pkcs7_encrypted), None) => continue,
             _ => return Err(ErrorStack::get()),
@@ -188,23 +197,45 @@ pub(super) fn entries(
             return Err(ErrorStack::get());
         }
         let bags = unsafe { Stack::<Bag>::from_ptr(bags) };
-        let mut pending: Vec<&BagRef> = bags.iter().rev().collect();
-        while let Some(bag) = pending.pop() {
+        let mut pending: Vec<_> = bags.iter().enumerate().rev().collect();
+        while let Some((index, bag)) = pending.pop() {
             match unsafe { PKCS12_SAFEBAG_get_nid(bag.as_ptr()) } {
                 ffi::NID_certBag => {
                     let pointer = unsafe { PKCS12_SAFEBAG_get1_cert(bag.as_ptr()) };
                     if pointer.is_null() {
                         return Err(ErrorStack::get());
                     }
+                    let certificate = unsafe { X509::from_ptr(pointer) };
+                    let alias = alias(bag);
+                    let local_id = local_key_id(bag);
+                    let metadata = if trusted_certificate(bag, &trusted) {
+                        let id = local_id
+                            .clone()
+                            .or_else(|| (index == 0 && keys.len() == 1).then(|| b"01".to_vec()));
+                        Some(Metadata::from_bag(
+                            bag,
+                            alias.clone().unwrap_or_default(),
+                            id,
+                        )?)
+                    } else {
+                        None
+                    };
                     certificates.push(CertificateBag {
-                        local_id: local_key_id(bag),
-                        alias: alias(bag),
-                        certificate: unsafe { X509::from_ptr(pointer) },
-                        trusted: trusted_certificate(bag, &trusted),
+                        local_id,
+                        alias,
+                        certificate,
+                        metadata,
                     });
                 }
                 ffi::NID_keyBag | ffi::NID_pkcs8ShroudedKeyBag => {
-                    keys.push((alias(bag), local_key_id(bag), ProtectedKey::from_bag(bag)?));
+                    let alias = alias(bag);
+                    let local_id = local_key_id(bag);
+                    let metadata = Metadata::from_bag(
+                        bag,
+                        alias.clone().unwrap_or_default(),
+                        local_id.clone(),
+                    )?;
+                    keys.push((alias, local_id, ProtectedKey::from_bag(bag)?, metadata));
                 }
                 ffi::NID_safeContentsBag => {
                     let nested = unsafe { PKCS12_SAFEBAG_get0_safes(bag.as_ptr()) };
@@ -213,6 +244,7 @@ pub(super) fn entries(
                         pending.extend(
                             unsafe { StackRef::<Bag>::from_ptr(nested.cast_mut()) }
                                 .iter()
+                                .enumerate()
                                 .rev(),
                         );
                     }
@@ -229,32 +261,81 @@ pub(super) fn entries(
             unnamed.to_string()
         })
     };
-    for bag in certificates.iter().filter(|bag| bag.trusted) {
+    for certificate in &certificates {
+        let Some(mut metadata) = certificate.metadata.clone() else {
+            continue;
+        };
+        let name = entry_name(certificate.alias.clone());
+        if certificate.alias.is_none() {
+            metadata.alias.clone_from(&name);
+        }
         entries.insert(
-            entry_name(bag.alias.clone()),
-            Entry::Trusted(bag.certificate.clone()),
+            name,
+            Entry {
+                created: now_millis(),
+                contents: EntryContents::Trusted(certificate.certificate.clone()),
+                bag: Some(metadata),
+            },
         );
     }
     let single_anonymous_key = keys.len() == 1;
-    for (alias, id, key) in keys {
+    for (alias, id, key, mut metadata) in keys {
+        let alias_matches = |bag: &CertificateBag| {
+            alias
+                .as_deref()
+                .zip(bag.alias.as_deref())
+                .is_some_and(|(key, cert)| key.to_lowercase() == cert.to_lowercase())
+        };
+        let id_matches = |bag: &CertificateBag| id.is_some() && id == bag.local_id;
         let leaf = certificates
             .iter()
-            .find(|bag| id.is_some() && id == bag.local_id)
-            .or_else(|| {
-                certificates.iter().find(|bag| {
-                    alias
-                        .as_deref()
-                        .zip(bag.alias.as_deref())
-                        .is_some_and(|(key, cert)| key.to_lowercase() == cert.to_lowercase())
-                })
-            })
+            .find(|bag| id_matches(bag) && alias_matches(bag))
+            .or_else(|| certificates.iter().rfind(|bag| id_matches(bag)))
+            .or_else(|| certificates.iter().rfind(|bag| alias_matches(bag)))
             .or_else(|| {
                 (single_anonymous_key && certificates.len() == 1).then(|| &certificates[0])
             });
         let chain = leaf.map_or_else(Vec::new, |leaf| certificate_chain(leaf, &certificates));
-        entries.insert(entry_name(alias), Entry::Private { key, chain });
+        let key = super::ProtectedKey::Pkcs12(key);
+        let created = id
+            .as_deref()
+            .and_then(creation_date)
+            .unwrap_or_else(now_millis);
+        let contents = EntryContents::Private { key, chain };
+        let anonymous = alias.is_none();
+        let name = entry_name(alias);
+        if anonymous {
+            metadata.alias.clone_from(&name);
+        }
+        if single_anonymous_key && metadata.key_id.is_none() {
+            metadata.key_id = Some(b"01".to_vec());
+        }
+        entries.insert(
+            name,
+            Entry {
+                created,
+                contents,
+                bag: Some(metadata),
+            },
+        );
     }
     Ok(entries)
+}
+
+fn creation_date(local_key_id: &[u8]) -> Option<i64> {
+    let text = std::str::from_utf8(local_key_id.strip_prefix(b"Time ")?).ok()?;
+    text.parse().ok()
+}
+
+fn encrypted_bags(safe: &SafeRef, pass: *const c_char, len: c_int) -> *mut ffi::OPENSSL_STACK {
+    let bags = unsafe { PKCS12_unpack_p7encdata(safe.as_ptr(), pass, len) };
+    #[cfg(javawc_openssl3)]
+    if bags.is_null()
+        && let Some(legacy) = legacy::unpack_rc2(safe, pass, len)
+    {
+        return legacy;
+    }
+    bags
 }
 
 fn password_bytes(value: &str) -> Result<(*const c_char, c_int), ErrorStack> {

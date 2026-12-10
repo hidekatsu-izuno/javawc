@@ -5,6 +5,7 @@ use std::{
 };
 
 use hyper::{Version, http::uri::PathAndQuery};
+use tokio::sync::watch;
 use wasmtime::component::Linker;
 
 use super::{http_host::HostState, servlet_path::RoutePath};
@@ -14,16 +15,63 @@ pub(super) struct SocketConnection {
     id: i64,
     remote: SocketAddr,
     local: Option<SocketAddr>,
+    secure: bool,
 }
 
 impl SocketConnection {
-    pub(super) fn new(remote: SocketAddr, local: Option<SocketAddr>) -> Self {
+    pub(super) fn new(remote: SocketAddr, local: Option<SocketAddr>, secure: bool) -> Self {
         static NEXT_ID: AtomicI64 = AtomicI64::new(1);
         Self {
             id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
             remote,
             local,
+            secure,
         }
+    }
+
+    pub(super) fn remote(self) -> SocketAddr {
+        self.remote
+    }
+
+    pub(super) fn id(self) -> i64 {
+        self.id
+    }
+
+    pub(super) fn local(self) -> Option<SocketAddr> {
+        self.local
+    }
+
+    pub(super) fn is_secure(self) -> bool {
+        self.secure
+    }
+}
+
+#[derive(Clone)]
+pub(super) struct CloseConnection(watch::Sender<bool>);
+
+impl CloseConnection {
+    pub(super) fn channel() -> (Self, watch::Receiver<bool>) {
+        let (sender, receiver) = watch::channel(false);
+        (Self(sender), receiver)
+    }
+
+    pub(super) fn request(&self) {
+        self.0.send_replace(true);
+    }
+
+    pub(super) fn requested(&self) -> bool {
+        *self.0.borrow()
+    }
+}
+
+pub(super) fn http_protocol(version: Version) -> &'static str {
+    match version {
+        Version::HTTP_09 => "HTTP/0.9",
+        Version::HTTP_10 => "HTTP/1.0",
+        Version::HTTP_11 => "HTTP/1.1",
+        Version::HTTP_2 => "HTTP/2.0",
+        Version::HTTP_3 => "HTTP/3.0",
+        _ => "",
     }
 }
 
@@ -121,14 +169,7 @@ impl RequestConnection {
             return 0;
         };
         let text = match field {
-            0 => match request.version {
-                Version::HTTP_09 => "HTTP/0.9",
-                Version::HTTP_10 => "HTTP/1.0",
-                Version::HTTP_11 => "HTTP/1.1",
-                Version::HTTP_2 => "HTTP/2.0",
-                Version::HTTP_3 => "HTTP/3.0",
-                _ => "",
-            },
+            0 => http_protocol(request.version),
             1 => request.remote.as_ref().map_or("", Endpoint::address),
             2 => request.local.as_ref().map_or("", Endpoint::address),
             3 => {

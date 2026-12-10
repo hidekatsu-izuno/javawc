@@ -188,10 +188,16 @@ pub struct WeakGcRef {
     slot: Arc<AtomicU32>,
 }
 
+enum Reachability<'a> {
+    Weak,
+    Soft(&'a WeakGcRef),
+    Phantom,
+}
+
 impl WeakGcRef {
     /// Creates a weak reference to an object in the given store.
     pub fn new(mut store: impl AsContextMut, object: Rooted<crate::AnyRef>) -> Result<Self> {
-        Self::register(store.as_context_mut().0, object, None)
+        Self::register(store.as_context_mut().0, object, Reachability::Weak)
     }
 
     /// Creates a reference that can retain its referent during collections
@@ -201,17 +207,28 @@ impl WeakGcRef {
         object: Rooted<crate::AnyRef>,
         owner: &Self,
     ) -> Result<Self> {
-        Self::register(store.as_context_mut().0, object, Some(owner))
+        Self::register(store.as_context_mut().0, object, Reachability::Soft(owner))
+    }
+
+    /// Creates a phantom slot that stays valid through finalization and resurrection.
+    pub fn new_phantom(
+        mut store: impl AsContextMut,
+        object: Rooted<crate::AnyRef>,
+    ) -> Result<Self> {
+        Self::register(store.as_context_mut().0, object, Reachability::Phantom)
     }
 
     fn register(
         store: &mut StoreOpaque,
         object: Rooted<crate::AnyRef>,
-        owner: Option<&Self>,
+        reachability: Reachability<'_>,
     ) -> Result<Self> {
         crate::error::ensure!(
             object.comes_from_same_store(store)
-                && owner.is_none_or(|owner| store.id() == owner.store),
+                && match reachability {
+                    Reachability::Soft(owner) => store.id() == owner.store,
+                    _ => true,
+                },
             "weak reference belongs to another store"
         );
         let object = object.try_gc_ref(store)?.unchecked_copy();
@@ -219,11 +236,13 @@ impl WeakGcRef {
         if !object.is_i31() {
             let heap = &mut store.require_gc_store_mut()?.gc_heap;
             let weak = Arc::downgrade(&slot);
-            if let Some(owner) = owner {
-                heap.register_soft(weak, Arc::downgrade(&owner.slot))?;
-            } else {
-                heap.register_weak(weak)?;
-            }
+            match reachability {
+                Reachability::Weak => heap.register_weak(weak)?,
+                Reachability::Soft(owner) => {
+                    heap.register_soft(weak, Arc::downgrade(&owner.slot))?
+                }
+                Reachability::Phantom => heap.register_phantom(weak)?,
+            };
         }
         Ok(Self {
             store: store.id(),

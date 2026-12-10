@@ -76,6 +76,11 @@ public class ClassForNameProbe {
         System.out.println(Class.forName("java.lang.String", false, null) == String.class);
         expectMissing(name, null);
         expectMissing("does.not.Exist", app);
+        try {
+            Class.forName("missing.literal.Class");
+        } catch (ClassNotFoundException expected) {
+            System.out.println(expected.getMessage() + "|" + (expected.getCause() == null));
+        }
         System.out.println(Class.forName("ClassForNameProbe$Aa") == Aa.class);
         System.out.println(Class.forName("ClassForNameProbe$BB") == BB.class);
         expectMissing("java/lang/String", app);

@@ -3,11 +3,12 @@ use std::io::{Read, Seek};
 use anyhow::Result;
 use wasm_encoder::{BlockType, Instruction as W, ValType};
 
-use crate::wasm::bytecode::documents::virtual_call;
+use crate::wasm::bytecode::documents::{nonnull, virtual_call};
 
 use super::{
-    ADD_AT, AbstractList, AbstractListIterator, AbstractListListIterator, Body, Builtin, GET,
-    Helper, Linker, List, MOD_COUNT, PAYLOAD, SET, call, cast, exceptions, get, set,
+    ADD_AT, AbstractList, AbstractListIterator, AbstractListListIterator, ArrayList,
+    ArrayListSubList, Body, Builtin, ELEMENT, GET, Helper, Iterator, Linker, List, MOD_COUNT,
+    PAYLOAD, SET, call, cast, consumer, exceptions, get, set, sublist,
 };
 
 const OWNER: u32 = 0;
@@ -54,23 +55,23 @@ pub(in crate::wasm::bytecode) enum Operation {
     Remove,
     Set,
     Add,
+    ForEach,
 }
 
 impl Operation {
     pub fn emit<R: Read + Seek>(
         self,
         class: u32,
+        sublist: bool,
         linker: &mut Linker<R>,
         mut code: Vec<W<'static>>,
     ) -> Result<Body> {
-        let list = linker
-            .classes
-            .load_builtin(Builtin::Collections(AbstractList));
+        let owner = Owner::load(sublist, linker);
         let locals = match self {
             Self::HasNext => {
                 code.extend(get(class, CURSOR, 0));
-                code.extend(get(class, OWNER, 0));
-                code.extend([W::Call(call(linker, List, "size", "()I")?), W::I32Ne]);
+                owner.size(class, linker, &mut code)?;
+                code.push(W::I32Ne);
                 Vec::new()
             }
             Self::HasPrevious => {
@@ -82,8 +83,12 @@ impl Operation {
                 cursor(class, previous, &mut code);
                 Vec::new()
             }
-            Self::Read(previous) => read(class, list, previous, linker, &mut code)?,
-            Self::Remove | Self::Set | Self::Add => self.mutate(class, list, linker, &mut code)?,
+            Self::Read(previous) => read(class, owner, previous, linker, &mut code)?,
+            Self::Remove | Self::Set | Self::Add => self.mutate(class, owner, linker, &mut code)?,
+            Self::ForEach => {
+                for_each(class, owner, linker, &mut code)?;
+                Vec::new()
+            }
         };
         code.push(W::End);
         Ok(Body::new(locals, code))
@@ -92,7 +97,7 @@ impl Operation {
     fn mutate<R: Read + Seek>(
         self,
         class: u32,
-        list: u32,
+        owner: Owner,
         linker: &mut Linker<R>,
         code: &mut Vec<W<'static>>,
     ) -> Result<Vec<ValType>> {
@@ -104,7 +109,7 @@ impl Operation {
             ));
             code.push(W::End);
         }
-        check_modification(class, list, linker, code);
+        check_modification(class, owner, linker, code);
         exceptions::open_catch(code);
         code.extend(get(class, OWNER, 0));
         match self {
@@ -141,7 +146,7 @@ impl Operation {
             }
             _ => unreachable!(),
         }
-        write(class, EXPECTED, code, |code| mod_count(class, list, code));
+        write(class, EXPECTED, code, |code| owner.mod_count(class, code));
         code.push(W::Return);
         exceptions::close_catch(code);
         let caught = match self {
@@ -162,9 +167,32 @@ impl Operation {
     }
 }
 
+fn for_each<R: Read + Seek>(
+    class: u32,
+    owner: Owner,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    nonnull(1, linker, code);
+    code.extend([W::Block(BlockType::Empty), W::Loop(BlockType::Empty)]);
+    code.extend(get(class, CURSOR, 0));
+    owner.size(class, linker, code)?;
+    code.extend([
+        W::I32GeU,
+        W::BrIf(1),
+        W::LocalGet(1),
+        W::LocalGet(0),
+        W::Call(call(linker, Iterator, "next", ELEMENT)?),
+        W::Call(consumer(linker)?),
+    ]);
+    check_modification(class, owner, linker, code);
+    code.extend([W::Br(0), W::End, W::End]);
+    Ok(())
+}
+
 fn read<R: Read + Seek>(
     class: u32,
-    list: u32,
+    owner: Owner,
     previous: bool,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
@@ -172,7 +200,7 @@ fn read<R: Read + Seek>(
     const INDEX: u32 = 1;
     const VALUE: u32 = 2;
     const CAUGHT: u32 = 3;
-    check_modification(class, list, linker, code);
+    check_modification(class, owner, linker, code);
     exceptions::open_catch(code);
     code.extend(get(class, OWNER, 0));
     cursor(class, previous, code);
@@ -191,10 +219,10 @@ fn read<R: Read + Seek>(
     code.extend([W::LocalGet(VALUE), W::Return]);
     exceptions::close_catch(code);
     rethrow_other(CAUGHT, linker, code);
-    check_modification(class, list, linker, code);
+    check_modification(class, owner, linker, code);
     let exhausted = linker.exception(Builtin::NoSuchElementException);
     // The supported releases starting with Java 17 retain the bounds error as the cause.
-    if linker.classes.target_release() >= 17 {
+    if owner.view.is_none() && linker.classes.target_release() >= 17 {
         let to_string = virtual_call(
             Builtin::Throwable,
             "toString",
@@ -235,24 +263,79 @@ fn cursor(class: u32, previous: bool, code: &mut Vec<W<'static>>) {
     }
 }
 
-fn mod_count(class: u32, list: u32, code: &mut Vec<W<'static>>) {
-    code.extend(get(class, OWNER, 0));
-    code.extend([
-        cast(list),
-        W::StructGet {
-            struct_type_index: list,
-            field_index: MOD_COUNT,
-        },
-    ]);
+#[derive(Clone, Copy)]
+struct Owner {
+    backing: u32,
+    view: Option<u32>,
+}
+
+impl Owner {
+    fn load<R: Read + Seek>(sublist: bool, linker: &mut Linker<R>) -> Self {
+        Self {
+            backing: linker
+                .classes
+                .load_builtin(Builtin::Collections(if sublist {
+                    ArrayList
+                } else {
+                    AbstractList
+                })),
+            view: sublist.then(|| {
+                linker
+                    .classes
+                    .load_builtin(Builtin::Collections(ArrayListSubList))
+            }),
+        }
+    }
+
+    fn mod_count(self, class: u32, code: &mut Vec<W<'static>>) {
+        code.extend(get(class, OWNER, 0));
+        if let Some(view) = self.view {
+            code.extend([
+                cast(view),
+                W::StructGet {
+                    struct_type_index: view,
+                    field_index: sublist::ROOT,
+                },
+            ]);
+        }
+        code.extend([
+            cast(self.backing),
+            W::StructGet {
+                struct_type_index: self.backing,
+                field_index: MOD_COUNT,
+            },
+        ]);
+    }
+
+    fn size<R: Read + Seek>(
+        self,
+        class: u32,
+        linker: &mut Linker<R>,
+        code: &mut Vec<W<'static>>,
+    ) -> Result<()> {
+        code.extend(get(class, OWNER, 0));
+        if let Some(view) = self.view {
+            code.extend([
+                cast(view),
+                W::StructGet {
+                    struct_type_index: view,
+                    field_index: sublist::SIZE,
+                },
+            ]);
+        } else {
+            code.push(W::Call(call(linker, List, "size", "()I")?));
+        }
+        Ok(())
+    }
 }
 
 fn check_modification<R: Read + Seek>(
     class: u32,
-    list: u32,
+    owner: Owner,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) {
-    mod_count(class, list, code);
+    owner.mod_count(class, code);
     code.extend(get(class, EXPECTED, 0));
     code.extend([W::I32Ne, W::If(BlockType::Empty)]);
     code.extend(exceptions::throw_new(

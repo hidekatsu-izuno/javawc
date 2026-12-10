@@ -1,6 +1,7 @@
 //! Primitive traversal, reductions, and long[] materialization.
 
 use super::super::long_statistics;
+pub(super) use super::super::pipeline::each;
 use super::*;
 use crate::wasm::bytecode::{Signature, Value};
 
@@ -290,24 +291,6 @@ fn summary<R: Read + Seek>(
     }
 }
 
-pub(super) fn each(
-    local: u32,
-    take: u32,
-    code: &mut Vec<W<'static>>,
-    operation: impl FnOnce(&mut Vec<W<'static>>),
-) {
-    code.extend([
-        W::Block(BlockType::Empty),
-        W::Loop(BlockType::Empty),
-        W::LocalGet(local),
-        W::Call(take),
-        W::I32Eqz,
-        W::BrIf(1),
-    ]);
-    operation(code);
-    code.extend([W::Br(0), W::End, W::End]);
-}
-
 fn reduce<R: Read + Seek>(
     callback: u32,
     total: u32,
@@ -331,6 +314,7 @@ fn reduce<R: Read + Seek>(
 }
 
 pub(in crate::wasm::bytecode::streams) fn collect_array<R: Read + Seek>(
+    floating: bool,
     linker: &mut Linker<R>,
 ) -> Result<(Signature, Body)> {
     const BUFFER: u32 = 1;
@@ -338,7 +322,9 @@ pub(in crate::wasm::bytecode::streams) fn collect_array<R: Read + Seek>(
     const CAPACITY: u32 = 3;
     const NEW: u32 = 4;
     let stream = instance(Pipeline, linker);
-    let array = linker.classes.load(LONG_ARRAY)?;
+    let array = linker
+        .classes
+        .load(if floating { "[D" } else { LONG_ARRAY })?;
     let take = linker.stream_helper(Helper::Take);
     let exhaustion = linker.exception(Builtin::OutOfMemoryError);
     let mut code = vec![
@@ -378,6 +364,9 @@ pub(in crate::wasm::bytecode::streams) fn collect_array<R: Read + Seek>(
             W::LocalGet(COUNT),
         ]);
         code.extend(field(stream, 0, LONG_VALUE));
+        if floating {
+            code.push(W::F64ReinterpretI64);
+        }
         code.extend([
             W::ArraySet(array),
             W::LocalGet(COUNT),

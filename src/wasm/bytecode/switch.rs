@@ -12,7 +12,7 @@ use crate::java::classfile::{ClassFile, DynamicCall, ENUM, Literal, MethodRef, N
 
 use super::{
     Body, Signature, Value,
-    boxing::Primitive,
+    boxing::{self, Primitive, exact::Conversion},
     documents::virtual_call,
     exceptions::{self, Builtin},
     link::Linker,
@@ -21,6 +21,9 @@ use super::{
 const OWNER: &str = "java/lang/runtime/SwitchBootstraps";
 const BOOTSTRAP: &str = "(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;[Ljava/lang/Object;)Ljava/lang/invoke/CallSite;";
 const INVOKE: &str = "(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/Class;Ljava/lang/invoke/MethodHandle;[Ljava/lang/Object;)Ljava/lang/Object;";
+const PRIMITIVE_CLASS: &str =
+    "(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/Class;)Ljava/lang/Class;";
+const STATIC_FINAL: &str = "(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/Class;)Ljava/lang/Object;";
 const ENUM_DESC: &str = "Ljava/lang/Enum$EnumDesc;";
 const CLASS_DESC: &str = "Ljava/lang/constant/ClassDesc;";
 
@@ -44,11 +47,24 @@ pub(super) fn check_bootstrap(site: &DynamicCall<'_>) -> Result<()> {
 
 enum Label {
     Type(u32),
+    Primitive(Primitive),
     String(Vec<u16>),
     Integer(i32),
     Number(Number),
+    Boolean(bool),
     Enum(u32, Vec<u16>),
 }
+
+#[derive(Clone, Copy)]
+enum Selector {
+    Primitive(Primitive),
+    Reference {
+        class: u32,
+        wrapper: Option<Primitive>,
+    },
+}
+
+const UNBOXED: u32 = 2;
 
 pub(super) fn compile<R: Read + Seek>(
     caller: u32,
@@ -61,27 +77,52 @@ pub(super) fn compile<R: Read + Seek>(
             || linker.classes.target_release() == 17 && linker.classes.preview_enabled(),
         "pattern switch bootstraps require Java 21 or Java 17 with preview enabled"
     );
+    let primitive_patterns =
+        linker.classes.target_release() >= 25 && linker.classes.preview_enabled();
     let signature = linker.signature(&site.descriptor)?;
-    let [Value::Ref(selector), Value::Int] = signature.params.as_slice() else {
-        bail!("pattern switch requires a reference selector and an integer restart index");
-    };
     ensure!(
-        signature.result == Some(Value::Int),
-        "pattern switch must return an integer"
+        site.descriptor.ends_with("I)I"),
+        "pattern switch requires an integer restart index and result"
     );
+    let selector = match signature.params.as_slice() {
+        [Value::Ref(class), Value::Int] => Selector::Reference {
+            class: *class,
+            wrapper: Primitive::by_wrapper(linker.classes.name(*class))
+                .filter(|&kind| kind != Primitive::Void),
+        },
+        [_, Value::Int] if primitive_patterns => Selector::Primitive(
+            Primitive::of(site.descriptor.as_bytes()[1])
+                .context("invalid primitive switch selector")?,
+        ),
+        _ => bail!(
+            "pattern switch requires a reference selector or Java 25 preview primitive selector"
+        ),
+    };
     let enum_selector = if site.bootstrap.name == "enumSwitch" {
+        let Selector::Reference { class, .. } = selector else {
+            bail!("enumSwitch requires an enum selector");
+        };
         ensure!(
-            linker.classes.access(*selector) & ENUM != 0,
+            linker.classes.access(class) & ENUM != 0,
             "enumSwitch requires an enum selector"
         );
-        Some(*selector)
+        Some(class)
     } else {
         None
     };
     let labels = site
         .arguments
         .iter()
-        .map(|&index| label(caller, file, index, enum_selector, linker))
+        .map(|&index| {
+            label(
+                caller,
+                file,
+                index,
+                enum_selector,
+                primitive_patterns,
+                linker,
+            )
+        })
         .collect::<Result<Vec<_>>>()?;
     let mut code = Vec::new();
     let null_first = enum_selector.is_some()
@@ -102,9 +143,26 @@ pub(super) fn compile<R: Read + Seek>(
         linker.exception(Builtin::IndexOutOfBoundsException),
     ));
     code.push(W::End);
-    if !null_first {
+    if !null_first && matches!(selector, Selector::Reference { .. }) {
         null_selector(&mut code);
     }
+    let locals = if let Selector::Reference {
+        class,
+        wrapper: Some(source),
+    } = selector
+        && labels.iter().any(|label| {
+            let Label::Primitive(target) = label else {
+                return false;
+            };
+            let conversion = Conversion::new(source, *target);
+            conversion.compatible() && !conversion.always()
+        }) {
+        code.extend(boxing::load_value(class, 0));
+        code.push(W::LocalSet(UNBOXED));
+        vec![source.value().unwrap().wasm()]
+    } else {
+        Vec::new()
+    };
 
     // Bound block nesting even for switches with thousands of labels. Each
     // table jumps directly to the restart point within its group of labels.
@@ -135,7 +193,7 @@ pub(super) fn compile<R: Read + Seek>(
         ));
         for (index, label) in labels.iter().enumerate() {
             code.push(W::End);
-            test(label, linker, &mut code)?;
+            test(label, selector, linker, &mut code)?;
             code.extend([
                 W::If(BlockType::Empty),
                 W::I32Const((first + index) as i32),
@@ -146,7 +204,7 @@ pub(super) fn compile<R: Read + Seek>(
         code.push(W::End);
     }
     code.extend([W::I32Const(labels.len() as i32), W::End]);
-    Ok((signature, Body::new([], code)))
+    Ok((signature, Body::new(locals, code)))
 }
 
 fn null_selector(code: &mut Vec<W<'static>>) {
@@ -165,6 +223,7 @@ fn label<R: Read + Seek>(
     file: &ClassFile,
     index: u16,
     enum_selector: Option<u32>,
+    primitive_patterns: bool,
     linker: &mut Linker<R>,
 ) -> Result<Label> {
     if let Some(constant) = file.dynamic_constant(index)? {
@@ -172,6 +231,9 @@ fn label<R: Read + Seek>(
             enum_selector.is_none(),
             "unexpected dynamic constant in enumSwitch"
         );
+        if primitive_patterns && let Some(label) = primitive_label(&constant)? {
+            return Ok(label);
+        }
         let (class, name) = enum_label(file, &constant)?;
         let owner = linker.classes.load(&class)?;
         linker.check_class_access(caller, owner)?;
@@ -196,11 +258,51 @@ fn label<R: Read + Seek>(
             None => Label::String(text),
         },
         Literal::Number(Number::Int(value)) if enum_selector.is_none() => Label::Integer(value),
-        Literal::Number(value) if enum_selector.is_none() && linker.classes.preview_enabled() => {
+        Literal::Number(value) if enum_selector.is_none() && primitive_patterns => {
             Label::Number(value)
         }
         _ => bail!("unsupported switch label constant #{index}"),
     })
+}
+
+fn primitive_label(constant: &DynamicCall<'_>) -> Result<Option<Label>> {
+    if constant.bootstrap.class != "java/lang/invoke/ConstantBootstraps" {
+        return Ok(None);
+    }
+    let label = match constant.bootstrap.name.as_str() {
+        "primitiveClass" => {
+            let [descriptor] = constant.name.as_bytes() else {
+                bail!("invalid primitive switch label name {}", constant.name);
+            };
+            ensure!(
+                constant.descriptor == "Ljava/lang/Class;"
+                    && constant.bootstrap.descriptor == PRIMITIVE_CLASS,
+                "invalid primitiveClass switch label descriptor"
+            );
+            let kind = Primitive::of(*descriptor)
+                .filter(|&kind| kind != Primitive::Void)
+                .context("invalid primitive switch label type")?;
+            Label::Primitive(kind)
+        }
+        "getStaticFinal" => {
+            ensure!(
+                constant.descriptor == "Ljava/lang/Boolean;"
+                    && constant.bootstrap.descriptor == STATIC_FINAL,
+                "invalid Boolean switch label descriptor"
+            );
+            Label::Boolean(match constant.name.as_str() {
+                "TRUE" => true,
+                "FALSE" => false,
+                _ => bail!("invalid Boolean switch label {}", constant.name),
+            })
+        }
+        _ => return Ok(None),
+    };
+    ensure!(
+        constant.handle_kind == 6 && !constant.interface && constant.arguments.is_empty(),
+        "invalid primitive switch label bootstrap"
+    );
+    Ok(Some(label))
 }
 
 fn invoke_arguments<'a>(
@@ -274,10 +376,27 @@ fn enum_label(file: &ClassFile, site: &DynamicCall<'_>) -> Result<(String, Vec<u
 
 fn test<R: Read + Seek>(
     label: &Label,
+    selector: Selector,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<()> {
+    let wrapper = match selector {
+        Selector::Reference { wrapper, .. } => wrapper,
+        Selector::Primitive(source) => {
+            test_primitive(label, source, linker, code);
+            return Ok(());
+        }
+    };
     match label {
+        Label::Primitive(target) => {
+            if let Some(source) = wrapper {
+                Conversion::new(source, *target).emit(UNBOXED, code);
+            } else {
+                let class = linker.classes.load_builtin(Builtin::Wrapper(*target));
+                code.push(W::LocalGet(0));
+                linker.type_test(class, code);
+            }
+        }
         Label::Type(class) => {
             code.push(W::LocalGet(0));
             linker.type_test(*class, code);
@@ -340,25 +459,93 @@ fn test<R: Read + Seek>(
                 W::End,
             ]);
         }
-        Label::Number(number) => {
-            let (kind, literal) = match *number {
-                Number::Int(value) => (Primitive::Int, W::I32Const(value)),
-                Number::Long(value) => (Primitive::Long, W::I64Const(value)),
-                Number::Float(value) => {
-                    (Primitive::Float, W::F32Const(f32::from_bits(value).into()))
-                }
-                Number::Double(value) => {
-                    (Primitive::Double, W::F64Const(f64::from_bits(value).into()))
-                }
-            };
-            let equals = virtual_call(Builtin::Object, "equals", "(Ljava/lang/Object;)Z", linker)?;
-            code.extend([
-                literal,
-                W::Call(linker.wrapper_factory(kind)),
-                W::LocalGet(0),
-                W::Call(equals),
-            ]);
-        }
+        Label::Number(number) => test_boxed_number(*number, linker, code)?,
+        Label::Boolean(value) => test_boxed_constant(
+            Primitive::Boolean,
+            W::I32Const(i32::from(*value)),
+            linker,
+            code,
+        )?,
     }
     Ok(())
+}
+
+fn test_boxed_number<R: Read + Seek>(
+    number: Number,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let (kind, literal) = match number {
+        Number::Int(value) => (Primitive::Int, W::I32Const(value)),
+        Number::Long(value) => (Primitive::Long, W::I64Const(value)),
+        Number::Float(value) => (Primitive::Float, W::F32Const(f32::from_bits(value).into())),
+        Number::Double(value) => (Primitive::Double, W::F64Const(f64::from_bits(value).into())),
+    };
+    test_boxed_constant(kind, literal, linker, code)
+}
+
+fn test_boxed_constant<R: Read + Seek>(
+    kind: Primitive,
+    literal: W<'static>,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let equals = virtual_call(Builtin::Object, "equals", "(Ljava/lang/Object;)Z", linker)?;
+    code.extend([
+        literal,
+        W::Call(linker.wrapper_factory(kind)),
+        W::LocalGet(0),
+        W::Call(equals),
+    ]);
+    Ok(())
+}
+
+fn test_primitive<R: Read + Seek>(
+    label: &Label,
+    source: Primitive,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) {
+    use Primitive::*;
+
+    match *label {
+        Label::Primitive(target) => Conversion::new(source, target).emit(0, code),
+        Label::Type(class) => {
+            let wrapper = linker.classes.load_builtin(Builtin::Wrapper(source));
+            let matches = if source == Boolean {
+                wrapper == class
+            } else {
+                linker.classes.is_assignable(wrapper, class)
+            };
+            code.push(W::I32Const(i32::from(matches)));
+        }
+        Label::Integer(value) if source != Boolean => {
+            code.push(W::LocalGet(0));
+            source.convert(Int, code);
+            code.extend([W::I32Const(value), W::I32Eq]);
+        }
+        Label::Boolean(value) if source == Boolean => {
+            code.extend([W::LocalGet(0), W::I32Const(i32::from(value)), W::I32Eq]);
+        }
+        Label::Number(Number::Long(value)) if source == Long => {
+            code.extend([W::LocalGet(0), W::I64Const(value), W::I64Eq]);
+        }
+        Label::Number(Number::Float(bits)) if source == Float => {
+            code.push(W::LocalGet(0));
+            if f32::from_bits(bits).is_nan() {
+                code.extend([W::LocalGet(0), W::F32Ne]);
+            } else {
+                code.extend([W::I32ReinterpretF32, W::I32Const(bits as i32), W::I32Eq]);
+            }
+        }
+        Label::Number(Number::Double(bits)) if source == Double => {
+            code.push(W::LocalGet(0));
+            if f64::from_bits(bits).is_nan() {
+                code.extend([W::LocalGet(0), W::F64Ne]);
+            } else {
+                code.extend([W::I64ReinterpretF64, W::I64Const(bits as i64), W::I64Eq]);
+            }
+        }
+        _ => code.push(W::I32Const(0)),
+    }
 }

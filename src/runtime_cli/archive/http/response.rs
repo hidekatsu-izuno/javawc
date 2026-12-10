@@ -16,7 +16,9 @@ use wasmtime::{
 };
 use wasmtime_wasi::runtime::{self, AbortOnDropJoinHandle};
 
-use super::{GuestArray, asynchronous::BodyRegistration, bytes_array, incoming::IncomingTransport};
+use super::{
+    GuestArray, asynchronous::BodyRegistration, body_eof, bytes_array, incoming::IncomingTransport,
+};
 use crate::runtime_cli::archive::Runtime;
 
 type Access<T> = fn(&mut T) -> &mut Runtime;
@@ -45,8 +47,8 @@ struct Shared {
 #[derive(Clone, Copy)]
 enum End {
     Complete,
-    Failure,
-    BadDemand,
+    Failure(Option<body_eof::Failure>),
+    BadDemand(i64),
 }
 
 enum Signal {
@@ -65,7 +67,15 @@ struct Subscription {
     subscriber: OwnedRooted<EqRef>,
     bytes: OwnedRooted<ArrayRef>,
     managed: Option<OwnedRooted<StructRef>>,
-    enabled: bool,
+    delivery: Delivery,
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Delivery {
+    Subscribing,
+    Ready,
+    DataCallback,
+    CancelledInCallback,
 }
 
 #[derive(Clone)]
@@ -74,6 +84,8 @@ struct Exports {
     next: TypedFunc<(Reference, Reference), ()>,
     end: TypedFunc<(Reference, i32, Reference), ()>,
     managed: Option<ManagedExports>,
+    body_eof: Option<body_eof::Factory>,
+    invalid_request: Option<TypedFunc<i64, Reference>>,
 }
 
 #[derive(Clone)]
@@ -98,6 +110,12 @@ impl Exports {
             subscribed: export(caller, abi::HTTP_RESPONSE_SUBSCRIBED)?,
             next: export(caller, abi::HTTP_RESPONSE_NEXT)?,
             end: export(caller, abi::HTTP_RESPONSE_END)?,
+            invalid_request: caller
+                .get_export(abi::HTTP_RESPONSE_INVALID_REQUEST)
+                .and_then(Extern::into_func)
+                .map(|function| function.typed(&*caller))
+                .transpose()?,
+            body_eof: body_eof::Failure::factory(caller)?,
             managed: if caller.get_export(abi::HTTP_RESPONSE_ERROR).is_some() {
                 Some(ManagedExports {
                     error: export(caller, abi::HTTP_RESPONSE_ERROR)?,
@@ -137,14 +155,10 @@ impl Exports {
 }
 
 impl Responses {
-    pub(in crate::runtime_cli::archive) fn active(&self) -> bool {
-        !self.subscriptions.is_empty()
-    }
-
     pub(in crate::runtime_cli::archive) fn watched(&self) -> Vec<Arc<Publisher>> {
         self.subscriptions
             .values()
-            .filter(|subscription| subscription.enabled)
+            .filter(|subscription| subscription.delivery == Delivery::Ready)
             .map(|subscription| Arc::clone(&subscription.publisher))
             .collect()
     }
@@ -186,10 +200,13 @@ impl Publisher {
             return;
         }
         if amount <= 0 {
+            if matches!(state.end, Some(End::BadDemand(_))) {
+                return;
+            }
             // An invalid request made from onSubscribe also takes precedence
             // over an empty body whose completion has yet to be delivered.
             state.pending = None;
-            state.end = Some(End::BadDemand);
+            state.end = Some(End::BadDemand(amount));
             state.notify();
             self.shared.stop.send_replace(true);
         } else if state.end.is_none() {
@@ -209,9 +226,9 @@ impl Publisher {
 
     pub(super) fn abort(&self) {
         let mut state = self.shared.state.lock().expect("HTTP response publisher");
-        if !state.cancelled && !matches!(state.end, Some(End::Failure | End::BadDemand)) {
+        if !state.cancelled && !matches!(state.end, Some(End::Failure(_) | End::BadDemand(_))) {
             state.pending = None;
-            state.end = Some(End::Failure);
+            state.end = Some(End::Failure(None));
             state.notify();
             self.shared.stop.send_replace(true);
         }
@@ -308,7 +325,7 @@ async fn receive(
         let mut bytes = match first {
             Ok(Some(bytes)) => bytes,
             Ok(None) => return shared.finish(End::Complete),
-            Err(_) => return shared.finish(End::Failure),
+            Err(error) => return shared.finish(End::Failure(transport.failure(&error))),
         };
         while !bytes.is_empty() {
             let chunk = bytes.split_to(bytes.len().min(BATCH));
@@ -382,7 +399,19 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>, runtime: Access<T>) -> Re
             if let Some(publisher) = publisher(&caller, handle)? {
                 publisher.cancel();
                 let responses = &mut runtime(caller.data_mut()).responses;
-                if let Some(active) = responses.subscriptions.remove(&key(&publisher))
+                let id = key(&publisher);
+                if let Some(active) = responses.subscriptions.get_mut(&id)
+                    && matches!(
+                        active.delivery,
+                        Delivery::DataCallback | Delivery::CancelledInCallback
+                    )
+                {
+                    // Give the callback a chance to complete its body stage with
+                    // the original failure after cancelling the upstream.
+                    active.delivery = Delivery::CancelledInCallback;
+                    return Ok(());
+                }
+                if let Some(active) = responses.subscriptions.remove(&id)
                     && let Some(future) = active.managed.as_ref()
                 {
                     let exports = responses
@@ -448,7 +477,7 @@ fn subscribe<T: 'static>(
             managed: future
                 .map(|future| future.to_owned_rooted(&mut caller))
                 .transpose()?,
-            enabled: false,
+            delivery: Delivery::Subscribing,
         };
         runtime(caller.data_mut())
             .responses
@@ -471,6 +500,15 @@ fn subscribe<T: 'static>(
                 .remove(&id);
         }
         if future.is_some() {
+            let result = exports.end.call(
+                &mut caller,
+                (
+                    Some(subscriber),
+                    abi::HTTP_RESPONSE_CALLBACK_ERROR,
+                    Some(failure),
+                ),
+            );
+            callback_error(&mut caller.as_context_mut(), result)?;
             return Ok(Some(failure));
         }
     } else if accepted {
@@ -479,7 +517,7 @@ fn subscribe<T: 'static>(
             .subscriptions
             .get_mut(&id)
         {
-            active.enabled = true;
+            active.delivery = Delivery::Ready;
             listener.notify_waiters();
         }
     } else {
@@ -508,7 +546,9 @@ pub(in crate::runtime_cli::archive) fn pump<T: 'static>(
     let ready: Vec<_> = responses
         .subscriptions
         .iter()
-        .filter(|(_, subscription)| subscription.enabled && subscription.publisher.ready())
+        .filter(|(_, subscription)| {
+            subscription.delivery == Delivery::Ready && subscription.publisher.ready()
+        })
         .map(|(&id, _)| id)
         .collect();
     let mut delivered = false;
@@ -517,6 +557,9 @@ pub(in crate::runtime_cli::archive) fn pump<T: 'static>(
         let Some(subscription) = active.get_mut(&id) else {
             continue;
         };
+        if subscription.delivery != Delivery::Ready {
+            continue;
+        }
         let Some(signal) = subscription.publisher.take() else {
             continue;
         };
@@ -524,9 +567,10 @@ pub(in crate::runtime_cli::archive) fn pump<T: 'static>(
         let subscriber = subscription.subscriber.clone();
         let bytes = subscription.bytes.clone();
         let managed = subscription.managed.clone();
-        subscription.enabled = false;
         if matches!(signal, Signal::End(_)) {
             active.remove(&id);
+        } else {
+            subscription.delivery = Delivery::DataCallback;
         }
         let mut scope = RootScope::new(&mut *store);
         let subscriber = Some(subscriber.to_rooted(&mut scope));
@@ -541,28 +585,48 @@ pub(in crate::runtime_cli::archive) fn pump<T: 'static>(
                 let mut context = scope.as_context_mut();
                 let active = &mut runtime(context.data_mut()).responses.subscriptions;
                 if let Some(failure) = failure {
-                    if let Some(active) = active.remove(&id)
-                        && active.publisher.cancel()
-                    {
-                        let result = exports.end.call(
-                            &mut scope,
-                            (subscriber, abi::HTTP_RESPONSE_CALLBACK_ERROR, Some(failure)),
-                        );
-                        callback_error(&mut scope.as_context_mut(), result)?;
+                    if let Some(active) = active.remove(&id) {
+                        if active.publisher.cancel() {
+                            let result = exports.end.call(
+                                &mut scope,
+                                (subscriber, abi::HTTP_RESPONSE_CALLBACK_ERROR, Some(failure)),
+                            );
+                            callback_error(&mut scope.as_context_mut(), result)?;
+                        }
                         exports.fail(&mut scope, managed.as_ref(), failure)?;
                     }
-                } else if let Some(active) = active.get_mut(&id) {
-                    active.enabled = true;
+                } else if let Some(subscription) = active.get_mut(&id) {
+                    if subscription.delivery == Delivery::CancelledInCallback {
+                        active.remove(&id);
+                        if managed.is_some() {
+                            let failure = exports.error(&mut scope, abi::HTTP_RESPONSE_IO_ERROR)?;
+                            exports.fail(&mut scope, managed.as_ref(), failure)?;
+                        }
+                    } else {
+                        subscription.delivery = Delivery::Ready;
+                    }
                 }
             }
             Signal::End(end) => {
                 let event = match end {
                     End::Complete => abi::HTTP_RESPONSE_COMPLETE,
-                    End::Failure => abi::HTTP_RESPONSE_IO_ERROR,
-                    End::BadDemand => abi::HTTP_RESPONSE_BAD_DEMAND,
+                    End::Failure(_) => abi::HTTP_RESPONSE_IO_ERROR,
+                    End::BadDemand(_) => abi::HTTP_RESPONSE_BAD_DEMAND,
                 };
-                let result = if managed.is_some() && event != abi::HTTP_RESPONSE_COMPLETE {
-                    let failure = exports.error(&mut scope, event)?;
+                let failure = if let (End::Failure(Some(failure)), Some(factory)) =
+                    (end, &exports.body_eof)
+                {
+                    failure.java(factory, &mut scope)?
+                } else if let (End::BadDemand(amount), Some(invalid_request)) =
+                    (end, &exports.invalid_request)
+                {
+                    invalid_request.call(&mut scope, amount)?
+                } else if managed.is_some() && event != abi::HTTP_RESPONSE_COMPLETE {
+                    Some(exports.error(&mut scope, event)?)
+                } else {
+                    None
+                };
+                let result = if let Some(failure) = failure {
                     let result = exports.end.call(
                         &mut scope,
                         (subscriber, abi::HTTP_RESPONSE_CALLBACK_ERROR, Some(failure)),

@@ -171,7 +171,7 @@ fn resolve(base: &[u16], child: &[u16]) -> Vec<u16> {
     }
 }
 
-fn collapse_dots(path: &[u16]) -> Vec<u16> {
+pub(super) fn collapse_dots(path: &[u16]) -> Vec<u16> {
     let absolute = path.starts_with(ROOT);
     let mut result = Vec::new();
     for name in names(path) {

@@ -1,14 +1,162 @@
 //! Core imports used by the Rust runtime for compiled JVM archives.
 
 pub mod calendar;
+pub mod charset_decoder;
+pub mod charset_encoder;
+pub mod chrono;
+pub mod class_file;
 pub mod filesystem;
+pub mod form_url;
+pub(crate) mod gregorian;
+pub mod input_stream_reader;
+pub mod instant;
+pub mod jar_manifest;
+pub mod legacy_time_zone;
+pub mod local_date;
+pub mod management;
+pub mod math;
+pub mod nio_socket;
+pub mod stream_tokenizer;
+pub mod native_library {
+    pub const LOAD_PATH: i32 = 0;
+    pub const LOAD_NAME: i32 = 1;
+    pub const MAP_NAME: i32 = 2;
+
+    pub const MAPPED: i32 = 0;
+    pub const BAD_NAME: i32 = 1;
+    pub const UNBOUND: i32 = 2;
+}
+pub mod sql_date_time {
+    pub const DATE: i32 = 0;
+    pub const TIME: i32 = 1;
+    pub const TIMESTAMP: i32 = 2;
+
+    pub const BAD_FORMAT: i32 = 1;
+    pub const BAD_NUMBER: i32 = 2;
+}
 mod servlet;
 pub mod stack_trace;
 pub mod uri;
+
+pub mod url {
+    pub const PROTOCOL: i32 = 0;
+    pub const AUTHORITY: i32 = 1;
+    pub const HOST: i32 = 2;
+    pub const USER_INFO: i32 = 3;
+    pub const PATH: i32 = 4;
+    pub const FILE: i32 = 5;
+    pub const QUERY: i32 = 6;
+    pub const REF: i32 = 7;
+    pub const LOCAL_FILE: i32 = 8;
+}
+
+pub mod url_connection {
+    pub const DISCONNECT: i32 = 0;
+    pub const CONNECTED: i32 = 1;
+    pub const CONNECT: i32 = 2;
+    pub const RESPONSE_CODE: i32 = 3;
+    pub const CONTENT_LENGTH: i32 = 4;
+    pub const LAST_MODIFIED: i32 = 5;
+    pub const SET_FOLLOW: i32 = 6;
+    pub const GET_FOLLOW: i32 = 7;
+    pub const SET_CONNECT_TIMEOUT: i32 = 8;
+    pub const SET_READ_TIMEOUT: i32 = 9;
+    pub const SET_DO_OUTPUT: i32 = 10;
+    pub const OUTPUT_RETRY: i32 = 11;
+    pub const AUTH_STARTED: i32 = 12;
+
+    pub const REQUEST_METHOD: i32 = 0;
+    pub const SET_REQUEST_METHOD: i32 = 1;
+    pub const GET_REQUEST_HEADER: i32 = 2;
+    pub const SET_REQUEST_HEADER: i32 = 3;
+    pub const ADD_REQUEST_HEADER: i32 = 4;
+    pub const RESPONSE_HEADER: i32 = 5;
+    pub const REDIRECT_LOCATION: i32 = 6;
+    pub const RESPONSE_MESSAGE: i32 = 7;
+
+    pub const ALREADY_CONNECTED: i32 = 1;
+    pub const BAD_METHOD: i32 = 2;
+    pub const BAD_HEADER: i32 = 3;
+    pub const TLS_HANDSHAKE_TIMEOUT: i32 = -11;
+}
+
+pub mod url_auth {
+    pub const TOO_MANY_ATTEMPTS: i32 = -16;
+}
+
+pub mod url_output {
+    pub const DISABLED: i32 = 1;
+    pub const INPUT_STARTED: i32 = 2;
+    pub const TRACE: i32 = 3;
+    pub const CAPACITY: i32 = 4;
+    pub const TOO_MANY_BYTES: i32 = 5;
+    pub const INSUFFICIENT_BYTES: i32 = 6;
+    pub const STREAM_CLOSED: i32 = 7;
+    pub const WRITE_FAILED: i32 = 8;
+
+    pub const INCOMPLETE_STREAM: i32 = -12;
+    pub const INSUFFICIENT_STREAM: i32 = -13;
+    pub const RESPONSE_DISABLED: i32 = -14;
+    pub const RESPONSE_TRACE: i32 = -15;
+
+    pub const FIXED_INT: i32 = 0;
+    pub const FIXED_LONG: i32 = 1;
+    pub const CHUNKED: i32 = 2;
+    pub const RETRY_ORIGIN: i32 = 1;
+    pub const RETRY_PROXY: i32 = 2;
+    pub const RETRY_REDIRECT: i32 = 3;
+
+    pub const FLUSH: i32 = 0;
+    pub const CLOSE: i32 = 1;
+    pub const IGNORE_WRITES: i32 = 2;
+}
 pub mod web;
+pub mod zoned_date_time;
 
 pub(crate) use servlet::matches_path as matches_servlet_path;
-pub use servlet::{FilterMapping, FilterTarget, MultipartConfig, ServletMappings, SessionSettings};
+pub use servlet::{
+    FilterMapping, FilterTarget, MultipartConfig, ServletAccess, ServletBasicConfig,
+    ServletDescriptorSecurity, ServletMappings, ServletRoleConstraint, ServletRoleReferences,
+    ServletSecurityPolicy, ServletTransportPolicy, SessionSettings, valid_url_pattern,
+};
+
+pub mod zip_codec {
+    pub const ADLER: i32 = 0;
+    pub const RESET: i32 = 1;
+    pub const END: i32 = 2;
+}
+
+pub mod zip_file {
+    pub const OPEN_READ: i32 = 1;
+    pub const OPEN_DELETE: i32 = 4;
+
+    pub const OPEN_MISSING: i32 = -1;
+    pub const OPEN_DENIED: i32 = -2;
+    pub const OPEN_DIRECTORY: i32 = -3;
+    pub const OPEN_EMPTY: i32 = -4;
+    pub const OPEN_BAD: i32 = -5;
+    pub const OPEN_INVALID_PATH: i32 = -6;
+    pub const OPEN_IO: i32 = -7;
+
+    pub const AVAILABLE: i32 = 0;
+    pub const SKIP: i32 = 1;
+    pub const CLOSE: i32 = 2;
+
+    pub const EOF: i32 = -1;
+    pub const STREAM_CLOSED: i32 = -2;
+    pub const ZIP_CLOSED: i32 = -3;
+    pub const BAD_ENTRY: i32 = -4;
+    pub const OFFSET: i32 = -5;
+    pub const NEGATIVE_SKIP: i32 = -6;
+    pub const INPUT_IO: i32 = -7;
+    pub const SIGNED_METADATA: i32 = -8;
+    pub const SIGNED_MANIFEST: i32 = -9;
+    pub const SIGNED_ENTRY: i32 = -10;
+}
+
+pub fn valid_binary_class_name(name: &[u16]) -> bool {
+    !name.is_empty() && !name.iter().any(|&unit| matches!(unit, 0 | 47 | 59 | 91))
+}
 
 pub mod compiler_files {
     pub const LIST: i32 = 0;
@@ -37,6 +185,7 @@ pub const MODULE: &str = "javawc:archive-runtime";
 pub const ASSERTION_OPTIONS_ENV: &str = "JAVAWC_ASSERTION_OPTIONS";
 pub const COMMAND_SECTION: &str = "javawc-archive-command";
 pub const SERVLET_SECTION: &str = "javawc-archive-servlet";
+pub const CLASS_BINDINGS_SECTION: &str = "javawc-class-bindings";
 pub const SERVLET_START: &str = "javawc-servlet-start";
 pub const SERVLET_HANDLE: &str = "javawc-servlet-handle";
 pub const SERVLET_STOP: &str = "javawc-servlet-stop";
@@ -47,11 +196,14 @@ pub const SERVLET_ASYNC_READ: &str = "javawc-servlet-async-read";
 pub const SERVLET_ASYNC_WRITE: &str = "javawc-servlet-async-write";
 pub const SERVLET_ASYNC_NOTIFY: &str = "javawc-servlet-async-notify";
 pub const SERVLET_ASYNC_ERROR: &str = "javawc-servlet-async-error";
+pub const SERVLET_ASYNC_ERROR_CAUSE: &str = "javawc-servlet-async-error-cause";
 pub const SERVLET_UPGRADE_INIT: &str = "javawc-servlet-upgrade-init";
 pub const SERVLET_UPGRADE_DESTROY: &str = "javawc-servlet-upgrade-destroy";
 pub const SERVLET_EXPIRE_SESSION: &str = "javawc-servlet-expire-session";
 pub const SERVLET_CONSUME_SESSION: &str = "javawc-servlet-consume-session";
 pub const FUTURE_POLL: &str = "javawc-future-poll";
+pub const WEB_SOCKET_EVENT: &str = "javawc-web-socket-event";
+pub const FUTURE_HTTP_EXECUTOR: &str = "javawc-future-http-executor";
 pub const FUTURE_WATCH: &str = "javawc-future-watch";
 pub const FUTURE_ACTION: &str = "javawc-future-action";
 pub const FUTURE_WRAP: &str = "javawc-future-wrap";
@@ -64,6 +216,12 @@ pub const HTTP_UPLOAD_WRAP: &str = "javawc-http-upload-wrap";
 pub const HTTP_UPLOAD_KIND: &str = "javawc-http-upload-kind";
 pub const HTTP_TLS_ENGINE: &str = "javawc-http-tls-engine";
 pub const HTTP_TLS_TASK: &str = "javawc-http-tls-task";
+pub const HTTP_COOKIE_CALLBACK: &str = "javawc-http-cookies";
+pub const HTTP_URL_COOKIE_CALLBACK: &str = "javawc-http-url-cookie-callback";
+pub const HTTP_URL_COOKIE_IO_ERROR: &str = "javawc-http-url-cookie-io-error";
+pub const HTTP_PROXY_CALLBACK: &str = "javawc-http-proxy";
+pub const HTTP_AUTH_CALLBACK: &str = "javawc-http-authenticator";
+pub const HTTP_PROXY_AUTH_CALLBACK: &str = "javawc-http-proxy-authenticator";
 pub const HTTP_FLOW_TEMPLATE: &str = "javawc-http-flow-template";
 pub const HTTP_FLOW_LENGTH: &str = "javawc-http-flow-length";
 pub const HTTP_FLOW_SUBSCRIBE: &str = "javawc-http-flow-subscribe";
@@ -73,7 +231,9 @@ pub const HTTP_RESPONSE_SUBSCRIBED: &str = "javawc-http-response-subscribed";
 pub const HTTP_RESPONSE_NEXT: &str = "javawc-http-response-next";
 pub const HTTP_RESPONSE_END: &str = "javawc-http-response-end";
 pub const HTTP_RESPONSE_ERROR: &str = "javawc-http-response-error";
+pub const HTTP_RESPONSE_BODY_EOF: &str = "javawc-http-response-body-eof";
 pub const HTTP_RESPONSE_FAIL: &str = "javawc-http-response-fail";
+pub const HTTP_RESPONSE_INVALID_REQUEST: &str = "javawc-http-response-invalid-request";
 
 pub mod transform {
     pub const VERSION: i32 = 0;
@@ -211,6 +371,8 @@ pub mod document {
     pub const JSON_EMPTY_OBJECT: i32 = 6;
     pub const JSON_EMPTY_ARRAY: i32 = 7;
     pub const JSON_LEGACY_DOUBLE: i32 = 8;
+    pub const JSON_ARBITRARY_PRECISION: i32 = 9;
+    pub const JSON_RETAINED: i32 = 10;
 
     pub const JSON_ADD: i32 = 0;
     pub const JSON_INSERT: i32 = 1;
@@ -220,6 +382,159 @@ pub mod document {
 
     pub const JSON_BAD_INDEX: i32 = 1;
     pub const JSON_BAD_NUMBER: i32 = 2;
+    pub const JSON_DUPLICATE_KEY: i32 = 3;
+    pub const BUILDER_STRATEGY_SHIFT: i32 = 8;
+}
+
+pub mod json_pointer {
+    pub const GET: i32 = 0;
+    pub const CONTAINS: i32 = 1;
+    pub const ADD: i32 = 2;
+    pub const REPLACE: i32 = 3;
+    pub const REMOVE: i32 = 4;
+
+    pub const ERROR: i32 = -1;
+    pub const TARGET: i32 = -2;
+    pub const REPLACEMENT: i32 = -3;
+}
+
+pub mod json_patch {
+    pub const UNCHANGED: i32 = 0;
+    pub const INVALID: i32 = -1;
+    pub const WRONG_MEMBER_TYPE: i32 = -2;
+}
+
+pub mod json_generator {
+    pub const START_OBJECT: i32 = 0;
+    pub const START_ARRAY: i32 = 1;
+    pub const KEY: i32 = 2;
+    pub const VALUE: i32 = 3;
+    pub const END: i32 = 4;
+    pub const CHECK_CLOSE: i32 = 5;
+    pub const DID_CLOSE: i32 = 6;
+    pub const CHECK_WRITER_CLOSE: i32 = 7;
+
+    pub const OK: i32 = 0;
+    pub const INVALID: i32 = 1;
+    pub const BAD_NUMBER: i32 = 2;
+    pub const INCOMPLETE: i32 = 3;
+    pub const CLOSED: i32 = 4;
+}
+
+pub mod json_parser {
+    pub const NONE: i32 = 0;
+    pub const READY: i32 = 1;
+    pub const NEED_INPUT: i32 = -1;
+    pub const BAD_JSON: i32 = -2;
+    pub const WRONG_STATE: i32 = -3;
+    pub const BAD_NUMBER: i32 = -4;
+    pub const ANY_VALUE: i32 = 0;
+
+    pub const START_ARRAY: i32 = 1;
+    pub const START_OBJECT: i32 = 2;
+    pub const KEY_NAME: i32 = 3;
+    pub const VALUE_STRING: i32 = 4;
+    pub const VALUE_NUMBER: i32 = 5;
+    pub const VALUE_TRUE: i32 = 6;
+    pub const VALUE_FALSE: i32 = 7;
+    pub const VALUE_NULL: i32 = 8;
+    pub const END_OBJECT: i32 = 9;
+    pub const END_ARRAY: i32 = 10;
+
+    pub const HAS_NEXT: i32 = 0;
+    pub const NEXT: i32 = 1;
+    pub const CURRENT: i32 = 2;
+    pub const SKIP_ARRAY: i32 = 3;
+    pub const SKIP_OBJECT: i32 = 4;
+    pub const CLOSE: i32 = 5;
+    pub const NEXT_ROOT: i32 = 6;
+    pub const LAST_LOCATION: i32 = 2;
+    pub const ERROR_TEXT: i32 = 2;
+    pub const KEY_LAST: i32 = 0;
+    pub const KEY_FIRST: i32 = 1;
+    pub const KEY_NONE: i32 = 2;
+}
+
+pub mod jmx_name {
+    pub const TEXT: i32 = 0;
+    pub const CANONICAL: i32 = 1;
+    pub const DOMAIN: i32 = 2;
+    pub const KEYS: i32 = 3;
+    pub const CANONICAL_KEYS: i32 = 4;
+    pub const PROPERTY: i32 = 5;
+    pub const KEY: i32 = 6;
+    pub const VALUE: i32 = 7;
+    pub const QUOTE: i32 = 8;
+    pub const UNQUOTE: i32 = 9;
+
+    pub const FLAGS: i32 = 0;
+    pub const MEMBER_PATTERN: i32 = 1;
+    pub const SIZE: i32 = 2;
+    pub const HASH: i32 = 3;
+    pub const EQUALS: i32 = 4;
+    pub const COMPARE: i32 = 5;
+    pub const APPLY: i32 = 6;
+
+    pub const DOMAIN_PATTERN: i32 = 1;
+    pub const LIST_PATTERN: i32 = 2;
+    pub const VALUE_PATTERN: i32 = 4;
+}
+
+pub mod string_tokenizer {
+    pub const HAS_NEXT: i32 = 0;
+    pub const NEXT: i32 = 1;
+    pub const COUNT: i32 = 2;
+
+    pub const EXHAUSTED: i64 = -1;
+    pub const NULL_DELIMITERS: i64 = -2;
+}
+
+pub mod base64 {
+    pub const BASIC: i32 = 0;
+    pub const URL: i32 = 1;
+    pub const MIME: i32 = 2;
+    pub const TOO_SMALL: i32 = -1;
+    pub const OUT_OF_MEMORY: i32 = -2;
+    pub const INVALID: i32 = -3;
+
+    pub mod stream {
+        pub const SOURCE: u32 = 0;
+        pub const WRITE: i32 = 0;
+        pub const FINISH: i32 = 1;
+        pub const EOF: i32 = -1;
+        pub const NULL: i32 = -2;
+        pub const BOUNDS: i32 = -3;
+        pub const IO: i32 = -4;
+
+        pub mod input {
+            pub const DIALECT: u32 = 1;
+            pub const RELEASE: u32 = 2;
+            pub const CLOSED: u32 = 3;
+            pub const EOF: u32 = 4;
+            pub const BITS: u32 = 5;
+            pub const DIGITS: u32 = 6;
+            pub const PENDING: u32 = 7;
+            pub const SINGLE_BYTE: u32 = 8;
+        }
+
+        pub mod output {
+            pub const DIALECT: u32 = 1;
+            pub const PADDING: u32 = 2;
+            pub const WIDTH: u32 = 3;
+            pub const NEWLINE: u32 = 4;
+            pub const RELEASE: u32 = 5;
+            pub const CLOSED: u32 = 6;
+            pub const COLUMN: u32 = 7;
+            pub const TAIL: u32 = 8;
+            pub const BUFFER: u32 = 9;
+            pub const DEFAULT_BUFFER: i32 = 8124;
+        }
+    }
+}
+
+pub mod uuid {
+    pub const INVALID: i32 = 1;
+    pub const INVALID_NUMBER: i32 = 2;
 }
 
 pub mod big_integer {
@@ -260,6 +575,81 @@ pub mod big_integer {
     pub const DOUBLE_BITS: i32 = 6;
     pub const HASH: i32 = 7;
     pub const TEST_BIT: i32 = 8;
+}
+
+pub mod big_decimal {
+    pub const ADD: i32 = 0;
+    pub const SUBTRACT: i32 = 1;
+    pub const MULTIPLY: i32 = 2;
+    pub const DIVIDE_EXACT: i32 = 3;
+    pub const DIVIDE_INTEGRAL: i32 = 4;
+    pub const NEGATE: i32 = 0;
+    pub const ABS: i32 = 1;
+    pub const SET_SCALE: i32 = 2;
+    pub const MOVE_LEFT: i32 = 3;
+    pub const MOVE_RIGHT: i32 = 4;
+    pub const SCALE_BY_POWER: i32 = 5;
+    pub const STRIP_ZEROES: i32 = 6;
+    pub const INTEGER: i32 = 7;
+    pub const INTEGER_EXACT: i32 = 8;
+    pub const SET_SCALE_WITH_ROUNDING: i32 = 9;
+    pub const SET_SCALE_LAST: i32 = SET_SCALE_WITH_ROUNDING + Rounding::Unnecessary as i32;
+    pub const ROUND_CONTEXT: i32 = SET_SCALE_LAST + 1;
+    pub const ROUND_CONTEXT_LAST: i32 = ROUND_CONTEXT + Rounding::Unnecessary as i32;
+    pub const PRECISION: i32 = 0;
+    pub const TO_LONG: i32 = 1;
+    pub const EXACT_LONG: i32 = 2;
+    pub const FLOAT_BITS: i32 = 3;
+    pub const DOUBLE_BITS: i32 = 4;
+    pub const SCIENTIFIC: i32 = 0;
+    pub const PLAIN: i32 = 1;
+    pub const ENGINEERING: i32 = 2;
+    pub const OK: i32 = 0;
+    pub const ROUNDING: i32 = 1;
+    pub const OVERFLOW: i32 = 2;
+    pub const UNDERFLOW: i32 = 3;
+    pub const RANGE: i32 = 4;
+    pub const DIVIDE_BY_ZERO: i32 = 5;
+    pub const BIG_DIVIDE_BY_ZERO: i32 = 6;
+    pub const EXACT_DIVIDE_BY_ZERO: i32 = 7;
+    pub const UNDEFINED_DIVISION: i32 = 8;
+    pub const NON_TERMINATING_DIVISION: i32 = 9;
+
+    #[derive(Clone, Copy)]
+    #[repr(i32)]
+    pub enum Rounding {
+        Up,
+        Down,
+        Ceiling,
+        Floor,
+        HalfUp,
+        HalfDown,
+        HalfEven,
+        Unnecessary,
+    }
+
+    impl Rounding {
+        pub const VALUES: [Self; 8] = [
+            Self::Up,
+            Self::Down,
+            Self::Ceiling,
+            Self::Floor,
+            Self::HalfUp,
+            Self::HalfDown,
+            Self::HalfEven,
+            Self::Unnecessary,
+        ];
+        pub const NAMES: [&'static str; 8] = [
+            "UP",
+            "DOWN",
+            "CEILING",
+            "FLOOR",
+            "HALF_UP",
+            "HALF_DOWN",
+            "HALF_EVEN",
+            "UNNECESSARY",
+        ];
+    }
 }
 
 pub mod xml_signature {
@@ -307,6 +697,50 @@ pub mod xml_signature {
 }
 
 pub mod crypto {
+    pub mod path_validation {
+        pub const OK: i32 = 0;
+        pub const UNSPECIFIED: i32 = 1;
+        pub const EXPIRED: i32 = 2;
+        pub const NOT_YET_VALID: i32 = 3;
+        pub const INVALID_SIGNATURE: i32 = 4;
+        pub const ALGORITHM_CONSTRAINED: i32 = 5;
+        pub const NAME_CHAINING: i32 = 6;
+        pub const NO_TRUST_ANCHOR: i32 = 7;
+        pub const NOT_CA: i32 = 8;
+        pub const PATH_TOO_LONG: i32 = 9;
+        pub const INVALID_KEY_USAGE: i32 = 10;
+        pub const UNRECOGNIZED_CRITICAL: i32 = 11;
+        pub const INVALID_NAME: i32 = 12;
+        pub const REVOKED: i32 = 13;
+        pub const REVOCATION_UNKNOWN: i32 = 14;
+        pub const INVALID_POLICY: i32 = 15;
+        pub const INVALID_POLICY_QUALIFIER: i32 = 16;
+        pub const POLICY_EXPLICIT: i32 = 1;
+        pub const POLICY_INHIBIT_MAPPING: i32 = 2;
+        pub const POLICY_INHIBIT_ANY: i32 = 4;
+        pub const POLICY_REJECT_QUALIFIERS: i32 = 8;
+    }
+
+    pub mod certificate_verify {
+        pub const OK: i32 = 0;
+        pub const KEY: i32 = 1;
+        pub const MISMATCH: i32 = 2;
+        pub const ALGORITHM: i32 = 3;
+    }
+
+    pub mod certificate_block {
+        pub const BUFFER_SIZE: i32 = 16 * 1024;
+        pub const EMPTY: i32 = -1;
+        pub const MISSING_TAG: i32 = -2;
+        pub const MISSING_LENGTH: i32 = -3;
+        pub const INCOMPLETE_LENGTH: i32 = -4;
+        pub const INCOMPLETE_CONTENT: i32 = -5;
+        pub const LENGTH_TOO_LARGE: i32 = -6;
+        pub const MULTI_OCTET_TAG: i32 = -7;
+        pub const INDEFINITE_PRIMITIVE: i32 = -8;
+        pub const PEM: i32 = -9;
+    }
+
     pub mod signature {
         pub const OK: i32 = 0;
         pub const ALGORITHM: i32 = 1;
@@ -401,11 +835,20 @@ pub mod crypto {
     pub const PARAMETERS_CLIENT_AUTH: usize = 4;
     pub const PARAMETERS_SERVER_NAMES: usize = 5;
     pub const PARAMETERS_SNI_MATCHERS: usize = 6;
+    pub const PARAMETERS_CIPHER_ORDER: usize = 7;
     pub const CIPHERS_CONTEXT_DEFAULT: i32 = 0;
     pub const CIPHERS_CONTEXT_SUPPORTED: i32 = 1;
     pub const CIPHERS_ENGINE_ENABLED: i32 = 2;
     pub const CIPHERS_ENGINE_SUPPORTED: i32 = 3;
     pub const PKCS12_KEYSTORE: i32 = 0;
+    pub const JKS_STORE_PASSWORD: i32 = 5;
+    pub const JKS_KEY_PASSWORD: i32 = 6;
+    pub const JKS_NULL_PASSWORD: i32 = 7;
+    pub const JKS_FORMAT: i32 = 8;
+    pub const KEYSTORE_JKS: i32 = 1;
+    pub const KEYSTORE_COMPATIBLE: i32 = 2;
+    pub const KEYSTORE_CASE_EXACT: i32 = 4;
+    pub const ATTRIBUTE_TRUNCATED: i32 = 2;
     pub const X509_CERTIFICATES: i32 = 1;
     pub const X509_TRUST_MANAGER: i32 = 2;
     pub const X509_KEY_MANAGER: i32 = 3;
@@ -430,6 +873,7 @@ pub mod crypto {
     pub const ENGINE_SET_CLIENT_AUTH: i32 = 12;
     pub const ENGINE_SET_ALPN_SELECTOR: i32 = 15;
     pub const ENGINE_CLEAR_ALPN_SELECTOR: i32 = 16;
+    pub const ENGINE_CIPHER_ORDER: i32 = 17;
     pub const TLS_KEY_TRY: i32 = 0;
     pub const TLS_KEY_EMPTY: i32 = 1;
     pub const TLS_KEY_ERROR: i32 = 2;
@@ -497,6 +941,33 @@ pub mod socket {
     pub const IS_INPUT_SHUTDOWN: i32 = 17;
     pub const IS_OUTPUT_SHUTDOWN: i32 = 18;
     pub const SET_ALPN_SELECTOR: i32 = 19;
+    pub const GET_CIPHER_ORDER: i32 = 20;
+
+    const TCP_OPTIONS: i32 = 32;
+    pub const RECEIVE_BUFFER: usize = 0;
+    pub const SEND_BUFFER: usize = 1;
+    pub const KEEP_ALIVE: usize = 2;
+    pub const REUSE_ADDRESS: usize = 3;
+    pub const NO_DELAY: usize = 4;
+    pub const OOB_INLINE: usize = 5;
+    pub const LINGER: usize = 6;
+    pub const TRAFFIC_CLASS: usize = 7;
+    pub const REUSE_PORT: usize = 8;
+    pub const QUICK_ACK: usize = 9;
+    pub const OPTION_COUNT: usize = 10;
+
+    pub const fn option_control(key: usize, set: bool) -> i32 {
+        TCP_OPTIONS + key as i32 * 2 + set as i32
+    }
+
+    pub const fn is_tcp_option(operation: i32) -> bool {
+        TCP_OPTIONS <= operation && operation <= option_control(OPTION_COUNT - 1, true)
+    }
+
+    pub const fn tcp_option(operation: i32) -> (usize, bool) {
+        let key = operation - TCP_OPTIONS;
+        ((key / 2) as usize, key & 1 != 0)
+    }
 
     pub const ENDPOINT_FIELD: u32 = 3;
     pub const ALPN_FIELD: u32 = 4;
@@ -629,6 +1100,25 @@ pub mod message_format {
     pub const NULL_LOCALE: i32 = 2;
 }
 
+pub mod decimal_format {
+    pub const ZERO_DIGIT: i32 = 0;
+    pub const GROUPING_SEPARATOR: i32 = 1;
+    pub const DECIMAL_SEPARATOR: i32 = 2;
+    pub const PER_MILL: i32 = 3;
+    pub const PERCENT: i32 = 4;
+    pub const DIGIT: i32 = 5;
+    pub const PATTERN_SEPARATOR: i32 = 6;
+    pub const MINUS_SIGN: i32 = 7;
+    pub const MONETARY_DECIMAL_SEPARATOR: i32 = 8;
+    pub const MONETARY_GROUPING_SEPARATOR: i32 = 9;
+
+    pub const INFINITY: i32 = 0;
+    pub const NAN: i32 = 1;
+    pub const CURRENCY_SYMBOL: i32 = 2;
+    pub const INTERNATIONAL_CURRENCY: i32 = 3;
+    pub const EXPONENT_SEPARATOR: i32 = 4;
+}
+
 pub mod string_case {
     pub const LOWER: i32 = 0;
     pub const UPPER: i32 = 1;
@@ -718,23 +1208,61 @@ pub mod break_iterator {
     pub const INVALID: i32 = -2;
 }
 
+pub mod process {
+    pub const STDIN: i32 = 0;
+    pub const STDOUT: i32 = 1;
+    pub const STDERR: i32 = 2;
+    pub const DESTROY: i32 = 3;
+    pub const DESTROY_FORCIBLY: i32 = 4;
+
+    pub const DONE: i32 = 0;
+    pub const EOF: i32 = -1;
+    pub const PENDING: i32 = -2;
+    pub const IO: i32 = -3;
+}
+
+pub mod system_properties {
+    pub const CURRENT: i32 = 0;
+    pub const INSTALL: i32 = 1;
+    pub const REPLACE: i32 = 2;
+}
+
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
 pub enum Import {
+    ProcessEnvironment,
+    ProcessStart,
+    ProcessStartWithDirectory,
+    ProcessStatus,
+    ProcessAction,
+    ProcessAvailable,
+    ProcessRead,
+    ProcessWrite,
     DirectoryOpen,
     DirectoryNext,
     DirectoryClose,
     ReadSymbolicLink,
+    PathLink,
+    PathMove,
+    PathCopy,
+    NioTemporaryDirectory,
+    NioTemporaryName,
+    FileTemporaryCreate,
+    NioCreateEntry,
     StringIntern,
     SystemInputRead,
     SystemInputClose,
     WeakQueue,
     WeakReference,
     SoftReference,
+    PhantomReference,
     WeakGet,
     WeakClear,
     WeakTake,
     ReachabilityFence,
     CollectGarbage,
+    FinalizerOwner,
+    FinalizerRegister,
+    FinalizerPoll,
     ArgumentCount,
     ArgumentLength,
     ReadArgument,
@@ -759,6 +1287,7 @@ pub enum Import {
     FormatLegacyFloating,
     ParseFloating,
     ParseSignedInteger,
+    ParseUnsignedInteger,
     PackageVersionCompatible,
     FormatterStart,
     FormatterNext,
@@ -768,10 +1297,23 @@ pub enum Import {
     FormatterFinish,
     DatePattern,
     DateRender,
+    DateRenderZone,
+    DateCentury,
+    LegacyDateParse,
     DateDescribe,
+    DateSymbolsLoad,
+    SqlDateTimeCompose,
+    SqlDateTimeParts,
+    SqlDateTimeText,
+    SqlDateTimeParse,
     ClassNameParts,
     PrepareDefinedClass,
+    BeginDefinedClass,
+    CheckDefinedSupertype,
+    EndDefinedClass,
+    VerifyDefinedOverrides,
     PreparedClassKind,
+    PreparedClassModifiers,
     PreparedClassInterface,
     PreparedClassSamePackage,
     PublishDefinedClass,
@@ -789,11 +1331,60 @@ pub enum Import {
     RegisterArrayClass,
     ReadArrayClass,
     CalendarNew,
+    CalendarNewZone,
+    CalendarCopyZone,
+    CalendarSetZone,
     CalendarCopy,
+    LegacyZoneNew,
+    LegacyZoneCopy,
+    LegacyZoneSetDefault,
+    LegacyZoneOp,
+    LegacyZoneId,
+    LegacyZoneCompare,
+    LegacyZoneLocalOffset,
     CalendarCompare,
+    ClassFileParse,
+    ClassFileNumber,
+    ClassFileText,
     CalendarOp,
+    LocalDateOp,
+    PeriodBetween,
+    LocalDateMessage,
+    LocalDateParse,
+    LocalDateFormat,
+    ZonedParse,
+    ZonedFormat,
+    ZonedPatternCompile,
+    ZonedBuilderNew,
+    ZonedBuilderCase,
+    ZonedBuilderAppend,
+    ZonedBuilderCompose,
+    ZonedBuilderNumber,
+    ZonedBuilderOffset,
+    ZonedBuilderFinish,
+    ZonedPatternFormat,
+    ZonedPatternParse,
+    ZonedTemporalParse,
+    ZonedTemporalField,
+    ZonedTemporalFieldValue,
+    ZonedField,
+    ZonedZone,
+    ZonedOffsetAt,
+    ZonedLocalOffsets,
+    ZonedTransition,
+    ZonedRulesFixed,
+    LocalZoneOffset,
+    ChronoOp,
     CharacterCase,
     ChangeStringCase,
+    StringTokenizerNew,
+    ScannerSource,
+    ScannerScan,
+    StringTokenizerDelimiters,
+    StringTokenizerScan,
+    UuidGenerate,
+    UuidParse,
+    UuidRender,
     ReplaceSequence,
     CompareStringCase,
     BreakScan,
@@ -810,12 +1401,30 @@ pub enum Import {
     CollationKeyBytes,
     CollatorLocales,
     MessageCompile,
+    DecimalSymbolsNew,
+    DecimalSymbolsClone,
+    DecimalSymbolsChar,
+    DecimalSymbolsText,
+    DecimalFormatCompile,
+    DecimalFormatRender,
     MessageStep,
     MessagePattern,
     MessageRender,
     MessageParse,
     IdentifierFlags,
     CharacterProperty,
+    MathSin,
+    MathCos,
+    MathPow,
+    MathAtan2,
+    MathHypot,
+    MathUnary,
+    MathFmaDouble,
+    MathFmaFloat,
+    FloatRemainder,
+    DoubleRemainder,
+    RandomGaussianScale,
+    FormatIntegerRadix,
     SourceNameCheck,
     ParseRuntimeVersion,
     ReadModuleDescriptor,
@@ -851,17 +1460,84 @@ pub enum Import {
     Utf8DecoderPush,
     Utf8DecoderRead,
     TextDecoderNew,
+    CharsetDecoderKind,
+    CharsetDecoderDecode,
+    CharsetDecoderStep,
+    CharsetEncoderStep,
+    CharsetEncoderLegalReplacement,
+    CharsetEncoderCanEncode,
+    InputReaderOpen,
+    InputReaderPrepare,
+    InputReaderFeed,
+    InputReaderRead,
+    InputReaderBuffered,
+    FormUrlDecode,
+    FormUrlEncode,
+    StreamTokenizerNew,
+    StreamTokenizerSet,
+    StreamTokenizerNext,
+    StreamTokenizerInfo,
     TextDecoderLine,
     TextDecoderDiscardLine,
     FilePathText,
     CompareFilePaths,
+    PropertyPermissionActions,
+    FilePermissionActions,
+    FilePermissionPath,
+    FilePermissionContains,
     FileAttribute,
     FileMutation,
+    RegisterFileDeletion,
+    DeleteFilesOnExit,
     FileList,
     NioPathNew,
     NioPathText,
     NioFileTest,
+    NioCheckAccess,
+    DirectoryCreate,
+    PathDelete,
+    PathReal,
+    FileTimeConvert,
+    FileTimeInstant,
+    FileTimeCompare,
+    FileTimeString,
+    FileBasicOpen,
+    FileBasicNumber,
+    FileBasicTime,
+    FileBasicSetTimes,
+    FileStoreOpen,
+    FileStoreText,
+    FileStoreValue,
+    FileAttributeValue,
     NioOutputOpen,
+    NioChannelTransfer,
+    NioChannelTransferBuffer,
+    NioChannelTransferRange,
+    NioChannelState,
+    NioSocketOpen,
+    NioSocketInherited,
+    NioSocketOpenForOptions,
+    NioSocketOption,
+    NioSocketOpenFamily,
+    NioSocketAddress,
+    NioSocketControl,
+    NioSocketTransfer,
+    NioSocketEndpoint,
+    NioSocketPeer,
+    NioSelectorReady,
+    NioChannelEmpty,
+    NioChannelLock,
+    NioChannelLockState,
+    NioChannelMap,
+    NioMappedBits,
+    NioMappedCopy,
+    NioMappedControl,
+    NioAsyncFileSubmit,
+    NioAsyncFilePoll,
+    NioAsyncFileSubmitBuffer,
+    NioAsyncFilePollBuffer,
+    NioAsyncFileCancel,
+    NioAsyncLockSubmit,
     NioOutputWrite,
     NioOutputClose,
     NioPathNumber,
@@ -869,23 +1545,62 @@ pub enum Import {
     NioMatcherCreate,
     NioMatcherMatches,
     UriCheck,
+    UriServerParts,
+    UriSpecificParts,
     UriComponent,
     UriPort,
+    UriValue,
+    UriTransform,
+    UriDerivedComponent,
+    UriDerivedPort,
+    UriDerivedValue,
+    UriHttpAddress,
     FileUriPath,
     SystemProperty,
+    NativeLibrary,
+    SystemLineSeparator,
+    SetSystemProperty,
+    SystemPropertiesMap,
+    SystemPropertiesSnapshot,
     SystemEnvironment,
+    SystemEnvironmentSnapshot,
     LocaleInitialize,
     LocaleText,
+    LocaleLanguageTag,
+    LocaleParseLanguageTag,
+    LocaleDisplayNamePart,
+    CurrencyCodeInfo,
+    CurrencyRegion,
+    LocaleWeek,
+    WeekFieldOp,
+    CurrencyText,
+    CurrencyCodes,
     LocaleHash,
     BundleCandidates,
     PropertyBundleEntries,
     PropertyLoadChunk,
     PropertyStoreText,
+    PropertyXmlLoad,
+    PropertyXmlStore,
     PropertyStoreComment,
     CaptureStackTrace,
     ValidateHttpUri,
     ValidateHttpMethod,
+    InetAddressCreate,
+    InetAddressLookupAll,
+    InetAddressLookupEntry,
+    InetAddressText,
+    InetAddressLocalHostName,
+    InetAddressReverseName,
+    NetworkInterfaceSnapshot,
+    NetworkInterfaceProperty,
+    HttpDefaultProxy,
     AddHttpHeader,
+    InitializeHttpHeaders,
+    WriteHttpRequestHeader,
+    HttpCookieOperation,
+    NewHttpCookieStore,
+    HttpCookieStoreOperation,
     EncodeUtf8,
     SendHttp,
     SendHttpWithPolicy,
@@ -894,6 +1609,7 @@ pub enum Import {
     ReadHttpBodyArray,
     SkipHttpBody,
     HttpBodyControl,
+    HttpBodyFailure,
     HttpFlowSignal,
     HttpFlowBytes,
     SubscribeHttpResponse,
@@ -902,10 +1618,27 @@ pub enum Import {
     SubscribeManagedHttpResponse,
     AbortHttpResponse,
     StartHttp,
+    PrepareHttp,
+    ActivateHttp,
     PollHttp,
+    StartWebSocket,
+    PollWebSocket,
+    StartWebSocketWithClient,
+    PollWebSocketWithClient,
+    CancelWebSocket,
+    StopWebSocketOpening,
+    AbortWebSocket,
+    ActivateWebSocketFrames,
+    RequestWebSocketFrames,
+    WebSocketFrameState,
+    StartWebSocketWrite,
+    PollWebSocketWrite,
+    ReplyWebSocketClose,
     ReleaseHttp,
+    HttpTaskAborted,
     HttpClientTasks,
     FutureDrive,
+    FutureHttpExecutor,
     FutureAttach,
     FutureNotify,
     FutureWatch,
@@ -913,6 +1646,7 @@ pub enum Import {
     FutureCancelSource,
     FirstHttpHeader,
     SortLongArray,
+    SortPrimitiveArray,
     HttpHeaderFirstValue,
     HttpHeaderCanonicalName,
     HttpHeaderValues,
@@ -932,6 +1666,7 @@ pub enum Import {
     CloseHttpFile,
     HttpResponseCharset,
     TextCharsetName,
+    TextDefaultCharset,
     TextDecode,
     TextEncode,
     StreamWriterOpen,
@@ -986,6 +1721,38 @@ pub enum Import {
     JsonBuilderNew,
     JsonBuilderUpdate,
     JsonBuilderBuild,
+    JsonRetainedGet,
+    JsonRetainedProject,
+    JsonRetainedResolve,
+    JsonPointerNew,
+    JsonPointerApply,
+    JsonPointerRetainedApply,
+    JsonMerge,
+    JsonMergeRetained,
+    JsonPatchApply,
+    JsonPatchRetainedApply,
+    JsonPatchDiff,
+    JsonPatchDiffRetained,
+    JsonGeneratorNew,
+    JsonGeneratorPretty,
+    JsonGeneratorStep,
+    JsonGeneratorDrain,
+    JsonParserOpen,
+    JsonParserModel,
+    JsonParserModelNext,
+    JsonParserFeed,
+    JsonParserStep,
+    JsonParserText,
+    JsonParserNumber,
+    JsonParserLocation,
+    JsonParserValue,
+    JsonParserContext,
+    JsonParserKeyStrategy,
+    Base64Encode,
+    Base64Decode,
+    Base64Separator,
+    Base64StreamRead,
+    Base64StreamWrite,
     BigIntegerParse,
     BigIntegerFromLong,
     BigIntegerFromBytes,
@@ -997,6 +1764,15 @@ pub enum Import {
     BigIntegerPair,
     BigIntegerCompare,
     BigIntegerModPow,
+    BigDecimalParse,
+    MathContextParse,
+    BigDecimalExactDouble,
+    BigDecimalBinary,
+    BigDecimalDivide,
+    BigDecimalUnary,
+    BigDecimalRead,
+    BigDecimalCompare,
+    BigDecimalRender,
     CrlRead,
     CrlEncode,
     CrlRevoked,
@@ -1049,7 +1825,11 @@ pub enum Import {
     CipherParametersDer,
     CipherTransfer,
     CryptoRandomBytes,
+    SecureRandomSha1,
+    SecureRandomBytes,
+    SecureRandomSeed,
     TlsOpen,
+    TlsOpenWithCipherOrder,
     TlsInit,
     TlsProtocols,
     TlsEngine,
@@ -1069,11 +1849,27 @@ pub enum Import {
     TlsCipherSuites,
     TlsEngineAlpn,
     KeyStoreOpen,
+    KeyStoreOpenJks,
+    KeyStoreOpenCompatible,
+    KeyStoreDomainOpen,
+    KeyStoreDomainPlan,
+    KeyStoreDomainMember,
+    KeyStoreDomainFinish,
     KeyStoreLoad,
+    KeyStoreStore,
+    KeyStoreSetPrivateKey,
     KeyStoreSize,
+    KeyStoreAliases,
     KeyStoreCertificate,
     KeyStoreSetCertificate,
     CertificateRead,
+    CertificateBlockStart,
+    CertificateBlockFeed,
+    CertificateBlockDecode,
+    CertificateBlockPkcs7,
+    CertificateBlockPkcs7Crls,
+    CertificatePathEncode,
+    CertificatePathDecode,
     CertificateEncode,
     CertificateCompare,
     TlsTrustManager,
@@ -1083,7 +1879,35 @@ pub enum Import {
     TlsInitTrust,
     TrustAlgorithm,
     CertificateHash,
+    CertificateBasicConstraints,
+    CertificateVersion,
+    CertificateDate,
+    CertificateBinary,
+    CertificateVerify,
+    CertificateAlgorithm,
+    CertificateParameters,
+    CertificateExtensionValue,
+    CertificateAltNames,
+    CertificateAltName,
+    CertificateAnchorConstraints,
+    CertificatePathBuild,
+    CertificatePathValidate,
+    CertificatePathValidateAnchors,
+    CertificatePathCheckCrls,
+    CertificateInvalidityDate,
+    CertificateKeyUsage,
+    CertificatePolicyTree,
+    CertificatePolicyTreeOptions,
+    CertificatePolicyNode,
+    CertificatePolicyText,
+    CertificatePolicyExpected,
+    CertificatePolicyQualifier,
     KeyStoreEntryType,
+    KeyStoreCreationDate,
+    KeyStoreUnqualifyAlias,
+    KeyStoreReadAttributes,
+    Pkcs12AttributeEncode,
+    Pkcs12AttributeDecode,
     KeyStorePrivateKey,
     KeyManagerOpen,
     KeyManagerPrivateKey,
@@ -1107,8 +1931,35 @@ pub enum Import {
     SocketOpen,
     SocketLayer,
     SocketConnect,
+    SocketConnectAddress,
+    SocketPeerAddress,
     SocketAccept,
     SocketControl,
+    SocketGenericOption,
+    SocketAddressInfo,
+    UrlParse,
+    UrlHandlerStart,
+    UrlHandlerParse,
+    UrlConstructParts,
+    UrlConstructPartsWithHandler,
+    UrlText,
+    UrlPort,
+    OpenHttpUrl,
+    NewHttpUrlConnection,
+    HttpUrlConnectionNumber,
+    HttpUrlConnectionText,
+    HttpUrlConnectionBody,
+    HttpUrlConnectionIndexedHeader,
+    NewHttpUrlAuthCache,
+    PrepareHttpUrlAuth,
+    HttpUrlAuthChallenge,
+    HttpUrlAuthWithCookies,
+    HttpUrlAuthRetry,
+    OpenHttpUrlOutput,
+    WriteHttpUrlOutput,
+    HttpUrlOutputControl,
+    ConfigureHttpUrlOutput,
+    FileUrlMetadata,
     SocketRead,
     SocketWrite,
     SocketOptions,
@@ -1152,6 +2003,12 @@ pub enum Import {
     X500Hash,
     SocketAlpn,
     ServletText,
+    ServletRequestHeaders,
+    ServletRequestLocales,
+    ServletContentLength,
+    ServletParseHeaderDate,
+    ServletRequestPort,
+    ServletRequestIdentity,
     ServletStatic,
     ServletStaticPrepare,
     ServletStaticPlan,
@@ -1168,6 +2025,9 @@ pub enum Import {
     ServletErrorEnd,
     ServletIsCommitted,
     ServletHeader,
+    ServletContainsHeader,
+    ServletResponseHeaders,
+    ServletDateHeader,
     ServletRedirect,
     ServletWrite,
     ServletWriteChars,
@@ -1179,8 +2039,36 @@ pub enum Import {
     ServletReadAll,
     ServletBodyState,
     ServletRequestTrailers,
+    ServletGetResponseTrailers,
+    ServletSetResponseTrailers,
+    ServletResponseTrailerEntry,
+    ServletRequestCookies,
+    ServletAddCookie,
+    ServletCookieName,
+    ServletCookieAttribute,
+    ServletCookieSetAttribute,
+    ServletCookieEquals,
+    ServletCookieHash,
+    ServletCookieAttributeKeysEqual,
     ServletParameters,
     ServletSetRequestEncoding,
+    ServletSetContextRequestEncoding,
+    ServletSetContextResponseEncoding,
+    ServletContextConfigure,
+    ServletRegistrationMappings,
+    ServletFilterMappingAdd,
+    ServletStartupOrder,
+    ServletRequireSecurity,
+    ServletRequireDescriptorSecurity,
+    ServletRequireDenyUncovered,
+    ServletRequireRoleReferences,
+    ServletRequireProtectedTransport,
+    ServletAuthentication,
+    ServletCredentials,
+    ServletSetResponseText,
+    ServletGetResponseLocale,
+    ServletSetResponseLocale,
+    ServletSetMultipartConfig,
     ServletGetParts,
     ServletPartText,
     ServletPartAction,
@@ -1190,6 +2078,7 @@ pub enum Import {
     ServletDispatchBegin,
     ServletDispatchEnd,
     ServletDispatchType,
+    ServletDispatchAttributeNames,
     ServletAsync,
     ServletAsyncDispatch,
     ServletAsyncListen,
@@ -1198,10 +2087,80 @@ pub enum Import {
     ServletNewSession,
     ServletSessionText,
     ServletSessionState,
+    ServletSessionCookieConfigure,
     ServletAccessSession,
     ServletEncodeSessionUrl,
     ServletCloseSessions,
     SystemTime,
+    AvailableProcessors,
+    HeapTotalMemory,
+    HeapFreeMemory,
+    HeapMaxMemory,
+    MemoryUsageSample,
+    MemoryManagementControl,
+    OperatingSystemMemory,
+    OperatingSystemLoad,
+    ThreadCpuMetric,
+    ThreadCpuSchedule,
+    ClassLoadingMetric,
+    GarbageCollectorMetric,
+    RuntimeManagementMetric,
+    RuntimeManagementName,
+    RuntimeInputArguments,
+    JmxNameParse,
+    JmxNameText,
+    JmxNameInt,
+    FindDeadlockedThreads,
+    FindLegacyDeadlockedThreads,
+    TrackSynchronizer,
+    OwnedSynchronizers,
+    ZipLocalHeader,
+    ZipLocalTime,
+    JarUrlParts,
+    ZipFileOpen,
+    ZipFileOpenBytes,
+    ZipFileArchiveSize,
+    ZipFileLookup,
+    JarFileInfo,
+    JarFileLookup,
+    ZipFileEntry,
+    ZipFileEntryTimed,
+    ZipFileComment,
+    ZipFileStream,
+    JarFileVerifiedStream,
+    JarFileSignerChains,
+    JarInputSigningStart,
+    JarInputSigningEntry,
+    JarInputSigningUpdate,
+    JarInputSignerChains,
+    ZipFileClose,
+    JarManifestRead,
+    JarManifestPush,
+    JarManifestNext,
+    JarManifestFold,
+    ZipFileRead,
+    ZipFileStreamState,
+    ZipOutputOpen,
+    ZipOutputEntry,
+    ZipOutputEndEntry,
+    ZipOutputFinish,
+    ZipLocalSizes,
+    ZipEntryCrc,
+    ZipInflateOpen,
+    ZipInflateStep,
+    ZipInflateClose,
+    ZipDataDescriptor,
+    ZipCodecOpen,
+    ZipCodecControl,
+    ZipCodecDictionary,
+    ZipCodecStep,
+    ZipCodecError,
+    InstantNow,
+    InstantMath,
+    InstantEpochMilli,
+    InstantParse,
+    InstantFormat,
+    DurationFormat,
     ThreadPark,
     Exit,
 }
@@ -1209,14 +2168,26 @@ pub enum Import {
 impl Import {
     pub fn name(self) -> &'static str {
         match self {
+            Self::ProcessEnvironment => "process-environment",
+            Self::ProcessStart => "process-start",
+            Self::ProcessStartWithDirectory => "process-start-with-directory",
+            Self::ProcessStatus => "process-status",
+            Self::ProcessAction => "process-action",
+            Self::ProcessAvailable => "process-available",
+            Self::ProcessRead => "process-read",
+            Self::ProcessWrite => "process-write",
             Self::WeakQueue => "weak-queue",
             Self::WeakReference => "weak-reference",
             Self::SoftReference => "soft-reference",
+            Self::PhantomReference => "phantom-reference",
             Self::WeakGet => "weak-get",
             Self::WeakClear => "weak-clear",
             Self::WeakTake => "weak-take",
             Self::ReachabilityFence => "reachability-fence",
             Self::CollectGarbage => "collect-garbage",
+            Self::FinalizerOwner => "finalizer-owner",
+            Self::FinalizerRegister => "finalizer-register",
+            Self::FinalizerPoll => "finalizer-poll",
             Self::ArgumentCount => "argument-count",
             Self::ArgumentLength => "argument-length",
             Self::ReadArgument => "read-argument",
@@ -1241,6 +2212,7 @@ impl Import {
             Self::FormatLegacyFloating => "format-legacy-floating",
             Self::ParseFloating => "parse-floating",
             Self::ParseSignedInteger => "parse-signed-integer",
+            Self::ParseUnsignedInteger => "parse-unsigned-integer",
             Self::PackageVersionCompatible => "package-version-compatible",
             Self::FormatterStart => "formatter-start",
             Self::FormatterNext => "formatter-next",
@@ -1250,10 +2222,23 @@ impl Import {
             Self::FormatterFinish => "formatter-finish",
             Self::DatePattern => "date-pattern",
             Self::DateRender => "date-render",
+            Self::DateRenderZone => "date-render-zone",
+            Self::DateCentury => "date-century",
+            Self::LegacyDateParse => "legacy-date-parse",
             Self::DateDescribe => "date-describe",
+            Self::DateSymbolsLoad => "date-symbols-load",
+            Self::SqlDateTimeCompose => "sql-date-time-compose",
+            Self::SqlDateTimeParts => "sql-date-time-parts",
+            Self::SqlDateTimeText => "sql-date-time-text",
+            Self::SqlDateTimeParse => "sql-date-time-parse",
             Self::ClassNameParts => "class-name-parts",
             Self::PrepareDefinedClass => "prepare-defined-class",
+            Self::BeginDefinedClass => "begin-defined-class",
+            Self::CheckDefinedSupertype => "check-defined-supertype",
+            Self::EndDefinedClass => "end-defined-class",
+            Self::VerifyDefinedOverrides => "verify-defined-overrides",
             Self::PreparedClassKind => "prepared-class-kind",
+            Self::PreparedClassModifiers => "prepared-class-modifiers",
             Self::PreparedClassInterface => "prepared-class-interface",
             Self::PreparedClassSamePackage => "prepared-class-same-package",
             Self::PublishDefinedClass => "publish-defined-class",
@@ -1271,11 +2256,60 @@ impl Import {
             Self::RegisterArrayClass => "register-array-class",
             Self::ReadArrayClass => "read-array-class",
             Self::CalendarNew => "calendar-new",
+            Self::CalendarNewZone => "calendar-new-zone",
+            Self::CalendarCopyZone => "calendar-copy-zone",
+            Self::CalendarSetZone => "calendar-set-zone",
             Self::CalendarCopy => "calendar-copy",
+            Self::LegacyZoneNew => "legacy-zone-new",
+            Self::LegacyZoneCopy => "legacy-zone-copy",
+            Self::LegacyZoneSetDefault => "legacy-zone-set-default",
+            Self::LegacyZoneOp => "legacy-zone-op",
+            Self::LegacyZoneId => "legacy-zone-id",
+            Self::LegacyZoneCompare => "legacy-zone-compare",
+            Self::LegacyZoneLocalOffset => "legacy-zone-local-offset",
             Self::CalendarCompare => "calendar-compare",
+            Self::ClassFileParse => "class-file-parse",
+            Self::ClassFileNumber => "class-file-number",
+            Self::ClassFileText => "class-file-text",
             Self::CalendarOp => "calendar-op",
+            Self::LocalDateOp => "local-date-op",
+            Self::PeriodBetween => "period-between",
+            Self::LocalDateMessage => "local-date-message",
+            Self::LocalDateParse => "local-date-parse",
+            Self::LocalDateFormat => "local-date-format",
+            Self::ZonedParse => "zoned-parse",
+            Self::ZonedFormat => "zoned-format",
+            Self::ZonedPatternCompile => "zoned-pattern-compile",
+            Self::ZonedBuilderNew => "zoned-builder-new",
+            Self::ZonedBuilderCase => "zoned-builder-case",
+            Self::ZonedBuilderAppend => "zoned-builder-append",
+            Self::ZonedBuilderCompose => "zoned-builder-compose",
+            Self::ZonedBuilderNumber => "zoned-builder-number",
+            Self::ZonedBuilderOffset => "zoned-builder-offset",
+            Self::ZonedBuilderFinish => "zoned-builder-finish",
+            Self::ZonedPatternFormat => "zoned-pattern-format",
+            Self::ZonedPatternParse => "zoned-pattern-parse",
+            Self::ZonedTemporalParse => "zoned-temporal-parse",
+            Self::ZonedTemporalField => "zoned-temporal-field",
+            Self::ZonedTemporalFieldValue => "zoned-temporal-field-value",
+            Self::ZonedField => "zoned-field",
+            Self::ZonedZone => "zoned-zone",
+            Self::ZonedOffsetAt => "zoned-offset-at",
+            Self::ZonedLocalOffsets => "zoned-local-offsets",
+            Self::ZonedTransition => "zoned-transition",
+            Self::ZonedRulesFixed => "zoned-rules-fixed",
+            Self::LocalZoneOffset => "local-zone-offset",
+            Self::ChronoOp => "chrono-op",
             Self::CharacterCase => "character-case",
             Self::ChangeStringCase => "change-string-case",
+            Self::StringTokenizerNew => "string-tokenizer-new",
+            Self::ScannerSource => "scanner-source",
+            Self::ScannerScan => "scanner-scan",
+            Self::StringTokenizerDelimiters => "string-tokenizer-delimiters",
+            Self::StringTokenizerScan => "string-tokenizer-scan",
+            Self::UuidGenerate => "uuid-generate",
+            Self::UuidParse => "uuid-parse",
+            Self::UuidRender => "uuid-render",
             Self::ReplaceSequence => "replace-sequence",
             Self::CompareStringCase => "compare-string-case",
             Self::BreakScan => "break-scan",
@@ -1292,12 +2326,30 @@ impl Import {
             Self::CollationKeyBytes => "collation-key-bytes",
             Self::CollatorLocales => "collator-locales",
             Self::MessageCompile => "message-compile",
+            Self::DecimalSymbolsNew => "decimal-symbols-new",
+            Self::DecimalSymbolsClone => "decimal-symbols-clone",
+            Self::DecimalSymbolsChar => "decimal-symbols-char",
+            Self::DecimalSymbolsText => "decimal-symbols-text",
+            Self::DecimalFormatCompile => "decimal-format-compile",
+            Self::DecimalFormatRender => "decimal-format-render",
             Self::MessageStep => "message-step",
             Self::MessagePattern => "message-pattern",
             Self::MessageRender => "message-render",
             Self::MessageParse => "message-parse",
             Self::IdentifierFlags => "identifier-flags",
             Self::CharacterProperty => "character-property",
+            Self::MathSin => "math-sin",
+            Self::MathCos => "math-cos",
+            Self::MathPow => "math-pow",
+            Self::MathAtan2 => "math-atan2",
+            Self::MathHypot => "math-hypot",
+            Self::MathUnary => "math-unary",
+            Self::MathFmaDouble => "math-fma-double",
+            Self::MathFmaFloat => "math-fma-float",
+            Self::FloatRemainder => "float-remainder",
+            Self::DoubleRemainder => "double-remainder",
+            Self::RandomGaussianScale => "random-gaussian-scale",
+            Self::FormatIntegerRadix => "format-integer-radix",
             Self::SourceNameCheck => "source-name-check",
             Self::ParseRuntimeVersion => "parse-runtime-version",
             Self::ReadModuleDescriptor => "read-module-descriptor",
@@ -1333,21 +2385,95 @@ impl Import {
             Self::Utf8DecoderPush => "utf8-decoder-push",
             Self::Utf8DecoderRead => "utf8-decoder-read",
             Self::TextDecoderNew => "text-decoder-new",
+            Self::CharsetDecoderKind => "charset-decoder-kind",
+            Self::CharsetDecoderDecode => "charset-decoder-decode",
+            Self::CharsetDecoderStep => "charset-decoder-step",
+            Self::CharsetEncoderStep => "charset-encoder-step",
+            Self::CharsetEncoderLegalReplacement => "charset-encoder-legal-replacement",
+            Self::CharsetEncoderCanEncode => "charset-encoder-can-encode",
+            Self::InputReaderOpen => "input-reader-open",
+            Self::InputReaderPrepare => "input-reader-prepare",
+            Self::InputReaderFeed => "input-reader-feed",
+            Self::InputReaderRead => "input-reader-read",
+            Self::InputReaderBuffered => "input-reader-buffered",
+            Self::FormUrlDecode => "form-url-decode",
+            Self::FormUrlEncode => "form-url-encode",
+            Self::StreamTokenizerNew => "stream-tokenizer-new",
+            Self::StreamTokenizerSet => "stream-tokenizer-set",
+            Self::StreamTokenizerNext => "stream-tokenizer-next",
+            Self::StreamTokenizerInfo => "stream-tokenizer-info",
             Self::TextDecoderLine => "text-decoder-line",
             Self::TextDecoderDiscardLine => "text-decoder-discard-line",
             Self::FilePathText => "file-path-text",
             Self::CompareFilePaths => "compare-file-paths",
+            Self::PropertyPermissionActions => "property-permission-actions",
+            Self::FilePermissionActions => "file-permission-actions",
+            Self::FilePermissionPath => "file-permission-path",
+            Self::FilePermissionContains => "file-permission-contains",
             Self::FileAttribute => "file-attribute",
             Self::FileMutation => "file-mutation",
+            Self::RegisterFileDeletion => "register-file-deletion",
+            Self::DeleteFilesOnExit => "delete-files-on-exit",
             Self::FileList => "file-list",
             Self::NioPathNew => "nio-path-new",
             Self::DirectoryOpen => "directory-open",
             Self::DirectoryNext => "directory-next",
             Self::DirectoryClose => "directory-close",
             Self::ReadSymbolicLink => "read-symbolic-link",
+            Self::PathLink => "path-link",
+            Self::PathMove => "path-move",
+            Self::PathCopy => "path-copy",
+            Self::NioTemporaryDirectory => "nio-temporary-directory",
+            Self::NioTemporaryName => "nio-temporary-name",
+            Self::FileTemporaryCreate => "file-temporary-create",
+            Self::NioCreateEntry => "nio-create-entry",
             Self::NioPathText => "nio-path-text",
             Self::NioFileTest => "nio-file-test",
+            Self::NioCheckAccess => "nio-check-access",
+            Self::DirectoryCreate => "directory-create",
+            Self::PathDelete => "path-delete",
+            Self::PathReal => "path-real",
+            Self::FileTimeConvert => "file-time-convert",
+            Self::FileTimeInstant => "file-time-instant",
+            Self::FileTimeCompare => "file-time-compare",
+            Self::FileTimeString => "file-time-string",
+            Self::FileBasicOpen => "file-basic-open",
+            Self::FileBasicNumber => "file-basic-number",
+            Self::FileBasicTime => "file-basic-time",
+            Self::FileBasicSetTimes => "file-basic-set-times",
+            Self::FileStoreOpen => "file-store-open",
+            Self::FileStoreText => "file-store-text",
+            Self::FileStoreValue => "file-store-value",
+            Self::FileAttributeValue => "file-attribute-value",
             Self::NioOutputOpen => "nio-output-open",
+            Self::NioChannelTransfer => "nio-channel-transfer",
+            Self::NioChannelTransferBuffer => "nio-channel-transfer-buffer",
+            Self::NioChannelTransferRange => "nio-channel-transfer-range",
+            Self::NioChannelState => "nio-channel-state",
+            Self::NioSocketOpen => "nio-socket-open",
+            Self::NioSocketInherited => "nio-socket-inherited",
+            Self::NioSocketOpenForOptions => "nio-socket-open-for-options",
+            Self::NioSocketOption => "nio-socket-option",
+            Self::NioSocketOpenFamily => "nio-socket-open-family",
+            Self::NioSocketAddress => "nio-socket-address",
+            Self::NioSocketControl => "nio-socket-control",
+            Self::NioSocketTransfer => "nio-socket-transfer",
+            Self::NioSocketEndpoint => "nio-socket-endpoint",
+            Self::NioSocketPeer => "nio-socket-peer",
+            Self::NioSelectorReady => "nio-selector-ready",
+            Self::NioChannelEmpty => "nio-channel-empty",
+            Self::NioChannelLock => "nio-channel-lock",
+            Self::NioChannelLockState => "nio-channel-lock-state",
+            Self::NioChannelMap => "nio-channel-map",
+            Self::NioMappedBits => "nio-mapped-bits",
+            Self::NioMappedCopy => "nio-mapped-copy",
+            Self::NioMappedControl => "nio-mapped-control",
+            Self::NioAsyncFileSubmit => "nio-async-file-submit",
+            Self::NioAsyncFilePoll => "nio-async-file-poll",
+            Self::NioAsyncFileSubmitBuffer => "nio-async-file-submit-buffer",
+            Self::NioAsyncFilePollBuffer => "nio-async-file-poll-buffer",
+            Self::NioAsyncFileCancel => "nio-async-file-cancel",
+            Self::NioAsyncLockSubmit => "nio-async-lock-submit",
             Self::NioOutputWrite => "nio-output-write",
             Self::NioOutputClose => "nio-output-close",
             Self::NioPathNumber => "nio-path-number",
@@ -1355,23 +2481,62 @@ impl Import {
             Self::NioMatcherCreate => "nio-matcher-create",
             Self::NioMatcherMatches => "nio-matcher-matches",
             Self::UriCheck => "uri-check",
+            Self::UriServerParts => "uri-server-parts",
+            Self::UriSpecificParts => "uri-specific-parts",
             Self::UriComponent => "uri-component",
             Self::UriPort => "uri-port",
+            Self::UriValue => "uri-value",
+            Self::UriTransform => "uri-transform",
+            Self::UriDerivedComponent => "uri-derived-component",
+            Self::UriDerivedPort => "uri-derived-port",
+            Self::UriDerivedValue => "uri-derived-value",
+            Self::UriHttpAddress => "uri-http-address",
             Self::FileUriPath => "file-uri-path",
             Self::SystemProperty => "system-property",
+            Self::NativeLibrary => "native-library",
+            Self::SystemLineSeparator => "system-line-separator",
+            Self::SetSystemProperty => "set-system-property",
+            Self::SystemPropertiesMap => "system-properties-map",
+            Self::SystemPropertiesSnapshot => "system-properties-snapshot",
             Self::SystemEnvironment => "system-environment",
+            Self::SystemEnvironmentSnapshot => "system-environment-snapshot",
             Self::LocaleInitialize => "locale-initialize",
             Self::LocaleText => "locale-text",
+            Self::LocaleLanguageTag => "locale-language-tag",
+            Self::LocaleParseLanguageTag => "locale-parse-language-tag",
+            Self::LocaleDisplayNamePart => "locale-display-name-part",
+            Self::CurrencyCodeInfo => "currency-code-info",
+            Self::CurrencyRegion => "currency-region",
+            Self::LocaleWeek => "locale-week",
+            Self::WeekFieldOp => "week-field-op",
+            Self::CurrencyText => "currency-text",
+            Self::CurrencyCodes => "currency-codes",
             Self::LocaleHash => "locale-hash",
             Self::BundleCandidates => "bundle-candidates",
             Self::PropertyBundleEntries => "property-bundle-entries",
             Self::PropertyLoadChunk => "property-load-chunk",
             Self::PropertyStoreText => "property-store-text",
+            Self::PropertyXmlLoad => "property-xml-load",
+            Self::PropertyXmlStore => "property-xml-store",
             Self::PropertyStoreComment => "property-store-comment",
             Self::CaptureStackTrace => "capture-stack-trace",
             Self::ValidateHttpUri => "validate-http-uri",
             Self::ValidateHttpMethod => "validate-http-method",
+            Self::InetAddressCreate => "inet-address-create",
+            Self::InetAddressLookupAll => "inet-address-lookup-all",
+            Self::InetAddressLookupEntry => "inet-address-lookup-entry",
+            Self::InetAddressText => "inet-address-text",
+            Self::InetAddressLocalHostName => "inet-address-local-host-name",
+            Self::InetAddressReverseName => "inet-address-reverse-name",
+            Self::NetworkInterfaceSnapshot => "network-interface-snapshot",
+            Self::NetworkInterfaceProperty => "network-interface-property",
+            Self::HttpDefaultProxy => "http-default-proxy",
             Self::AddHttpHeader => "add-http-header",
+            Self::InitializeHttpHeaders => "initialize-http-headers",
+            Self::WriteHttpRequestHeader => "write-http-request-header",
+            Self::HttpCookieOperation => "http-cookie-operation",
+            Self::NewHttpCookieStore => "new-http-cookie-store",
+            Self::HttpCookieStoreOperation => "http-cookie-store-operation",
             Self::EncodeUtf8 => "encode-utf8",
             Self::SendHttp => "send-http",
             Self::SendHttpWithPolicy => "send-http-with-policy",
@@ -1380,6 +2545,7 @@ impl Import {
             Self::ReadHttpBodyArray => "read-http-body-array",
             Self::SkipHttpBody => "skip-http-body",
             Self::HttpBodyControl => "http-body-control",
+            Self::HttpBodyFailure => "http-body-failure",
             Self::HttpFlowSignal => "http-flow-signal",
             Self::HttpFlowBytes => "http-flow-bytes",
             Self::SubscribeHttpResponse => "subscribe-http-response",
@@ -1388,10 +2554,27 @@ impl Import {
             Self::SubscribeManagedHttpResponse => "subscribe-managed-http-response",
             Self::AbortHttpResponse => "abort-http-response",
             Self::StartHttp => "start-http",
+            Self::PrepareHttp => "prepare-http",
+            Self::ActivateHttp => "activate-http",
             Self::PollHttp => "poll-http",
+            Self::StartWebSocket => "start-web-socket",
+            Self::PollWebSocket => "poll-web-socket",
+            Self::StartWebSocketWithClient => "start-web-socket-with-client",
+            Self::PollWebSocketWithClient => "poll-web-socket-with-client",
+            Self::CancelWebSocket => "cancel-web-socket",
+            Self::StopWebSocketOpening => "stop-web-socket-opening",
+            Self::AbortWebSocket => "abort-web-socket",
+            Self::ActivateWebSocketFrames => "activate-web-socket-frames",
+            Self::RequestWebSocketFrames => "request-web-socket-frames",
+            Self::WebSocketFrameState => "web-socket-frame-state",
+            Self::StartWebSocketWrite => "start-web-socket-write",
+            Self::PollWebSocketWrite => "poll-web-socket-write",
+            Self::ReplyWebSocketClose => "reply-web-socket-close",
             Self::ReleaseHttp => "release-http",
+            Self::HttpTaskAborted => "http-task-aborted",
             Self::HttpClientTasks => "http-client-tasks",
             Self::FutureDrive => "future-drive",
+            Self::FutureHttpExecutor => "future-http-executor",
             Self::FutureAttach => "future-attach",
             Self::FutureNotify => "future-notify",
             Self::FutureWatch => "future-watch",
@@ -1399,6 +2582,7 @@ impl Import {
             Self::FutureCancelSource => "future-cancel-source",
             Self::FirstHttpHeader => "first-http-header",
             Self::SortLongArray => "sort-long-array",
+            Self::SortPrimitiveArray => "sort-primitive-array",
             Self::HttpHeaderFirstValue => "http-header-first-value",
             Self::HttpHeaderCanonicalName => "http-header-canonical-name",
             Self::HttpHeaderValues => "http-header-values",
@@ -1418,6 +2602,7 @@ impl Import {
             Self::CloseHttpFile => "close-http-file",
             Self::HttpResponseCharset => "http-response-charset",
             Self::TextCharsetName => "text-charset-name",
+            Self::TextDefaultCharset => "text-default-charset",
             Self::TextDecode => "text-decode",
             Self::TextEncode => "text-encode",
             Self::StringIntern => "string-intern",
@@ -1475,6 +2660,38 @@ impl Import {
             Self::JsonBuilderNew => "json-builder-new",
             Self::JsonBuilderUpdate => "json-builder-update",
             Self::JsonBuilderBuild => "json-builder-build",
+            Self::JsonRetainedGet => "json-retained-get",
+            Self::JsonRetainedProject => "json-retained-project",
+            Self::JsonRetainedResolve => "json-retained-resolve",
+            Self::JsonPointerNew => "json-pointer-new",
+            Self::JsonPointerApply => "json-pointer-apply",
+            Self::JsonPointerRetainedApply => "json-pointer-retained-apply",
+            Self::JsonMerge => "json-merge",
+            Self::JsonMergeRetained => "json-merge-retained",
+            Self::JsonPatchApply => "json-patch-apply",
+            Self::JsonPatchRetainedApply => "json-patch-retained-apply",
+            Self::JsonPatchDiff => "json-patch-diff",
+            Self::JsonPatchDiffRetained => "json-patch-diff-retained",
+            Self::JsonGeneratorNew => "json-generator-new",
+            Self::JsonGeneratorPretty => "json-generator-pretty",
+            Self::JsonGeneratorStep => "json-generator-step",
+            Self::JsonGeneratorDrain => "json-generator-drain",
+            Self::JsonParserOpen => "json-parser-open",
+            Self::JsonParserModel => "json-parser-model",
+            Self::JsonParserModelNext => "json-parser-model-next",
+            Self::JsonParserFeed => "json-parser-feed",
+            Self::JsonParserStep => "json-parser-step",
+            Self::JsonParserText => "json-parser-text",
+            Self::JsonParserNumber => "json-parser-number",
+            Self::JsonParserLocation => "json-parser-location",
+            Self::JsonParserValue => "json-parser-value",
+            Self::JsonParserContext => "json-parser-context",
+            Self::JsonParserKeyStrategy => "json-parser-key-strategy",
+            Self::Base64Encode => "base64-encode",
+            Self::Base64Decode => "base64-decode",
+            Self::Base64Separator => "base64-separator",
+            Self::Base64StreamRead => "base64-stream-read",
+            Self::Base64StreamWrite => "base64-stream-write",
             Self::BigIntegerParse => "big-integer-parse",
             Self::BigIntegerFromLong => "big-integer-from-long",
             Self::BigIntegerFromBytes => "big-integer-from-bytes",
@@ -1486,6 +2703,15 @@ impl Import {
             Self::BigIntegerPair => "big-integer-pair",
             Self::BigIntegerCompare => "big-integer-compare",
             Self::BigIntegerModPow => "big-integer-mod-pow",
+            Self::BigDecimalParse => "big-decimal-parse",
+            Self::MathContextParse => "math-context-parse",
+            Self::BigDecimalExactDouble => "big-decimal-exact-double",
+            Self::BigDecimalBinary => "big-decimal-binary",
+            Self::BigDecimalDivide => "big-decimal-divide",
+            Self::BigDecimalUnary => "big-decimal-unary",
+            Self::BigDecimalRead => "big-decimal-read",
+            Self::BigDecimalCompare => "big-decimal-compare",
+            Self::BigDecimalRender => "big-decimal-render",
             Self::CrlRead => "crl-read",
             Self::CrlEncode => "crl-encode",
             Self::CrlRevoked => "crl-revoked",
@@ -1538,7 +2764,11 @@ impl Import {
             Self::CipherParametersDer => "cipher-parameters-der",
             Self::CipherTransfer => "cipher-transfer",
             Self::CryptoRandomBytes => "crypto-random-bytes",
+            Self::SecureRandomSha1 => "secure-random-sha1",
+            Self::SecureRandomBytes => "secure-random-bytes",
+            Self::SecureRandomSeed => "secure-random-seed",
             Self::TlsOpen => "tls-open",
+            Self::TlsOpenWithCipherOrder => "tls-open-with-cipher-order",
             Self::TlsInit => "tls-init",
             Self::TlsProtocols => "tls-protocols",
             Self::TlsEngine => "tls-engine",
@@ -1558,11 +2788,27 @@ impl Import {
             Self::TlsCipherSuites => "tls-cipher-suites",
             Self::TlsEngineAlpn => "tls-engine-alpn",
             Self::KeyStoreOpen => "key-store-open",
+            Self::KeyStoreOpenJks => "key-store-open-jks",
+            Self::KeyStoreOpenCompatible => "key-store-open-compatible",
+            Self::KeyStoreDomainOpen => "key-store-domain-open",
+            Self::KeyStoreDomainPlan => "key-store-domain-plan",
+            Self::KeyStoreDomainMember => "key-store-domain-member",
+            Self::KeyStoreDomainFinish => "key-store-domain-finish",
             Self::KeyStoreLoad => "key-store-load",
+            Self::KeyStoreStore => "key-store-store",
+            Self::KeyStoreSetPrivateKey => "key-store-set-private-key",
             Self::KeyStoreSize => "key-store-size",
+            Self::KeyStoreAliases => "key-store-aliases",
             Self::KeyStoreCertificate => "key-store-certificate",
             Self::KeyStoreSetCertificate => "key-store-set-certificate",
             Self::CertificateRead => "certificate-read",
+            Self::CertificateBlockStart => "certificate-block-start",
+            Self::CertificateBlockFeed => "certificate-block-feed",
+            Self::CertificateBlockDecode => "certificate-block-decode",
+            Self::CertificateBlockPkcs7 => "certificate-block-pkcs7",
+            Self::CertificateBlockPkcs7Crls => "certificate-block-pkcs7-crls",
+            Self::CertificatePathEncode => "certificate-path-encode",
+            Self::CertificatePathDecode => "certificate-path-decode",
             Self::CertificateEncode => "certificate-encode",
             Self::CertificateCompare => "certificate-compare",
             Self::TlsTrustManager => "tls-trust-manager",
@@ -1572,7 +2818,35 @@ impl Import {
             Self::TlsInitTrust => "tls-init-trust",
             Self::TrustAlgorithm => "trust-algorithm",
             Self::CertificateHash => "certificate-hash",
+            Self::CertificateBasicConstraints => "certificate-basic-constraints",
+            Self::CertificateVersion => "certificate-version",
+            Self::CertificateDate => "certificate-date",
+            Self::CertificateBinary => "certificate-binary",
+            Self::CertificateVerify => "certificate-verify",
+            Self::CertificateAlgorithm => "certificate-algorithm",
+            Self::CertificateParameters => "certificate-parameters",
+            Self::CertificateExtensionValue => "certificate-extension-value",
+            Self::CertificateAltNames => "certificate-alt-names",
+            Self::CertificateAltName => "certificate-alt-name",
+            Self::CertificateAnchorConstraints => "certificate-anchor-constraints",
+            Self::CertificatePathBuild => "certificate-path-build",
+            Self::CertificatePathValidate => "certificate-path-validate",
+            Self::CertificatePathValidateAnchors => "certificate-path-validate-anchors",
+            Self::CertificatePathCheckCrls => "certificate-path-check-crls",
+            Self::CertificateInvalidityDate => "certificate-invalidity-date",
+            Self::CertificateKeyUsage => "certificate-key-usage",
+            Self::CertificatePolicyTree => "certificate-policy-tree",
+            Self::CertificatePolicyTreeOptions => "certificate-policy-tree-options",
+            Self::CertificatePolicyNode => "certificate-policy-node",
+            Self::CertificatePolicyText => "certificate-policy-text",
+            Self::CertificatePolicyExpected => "certificate-policy-expected",
+            Self::CertificatePolicyQualifier => "certificate-policy-qualifier",
             Self::KeyStoreEntryType => "key-store-entry-type",
+            Self::KeyStoreCreationDate => "key-store-creation-date",
+            Self::KeyStoreUnqualifyAlias => "key-store-unqualify-alias",
+            Self::KeyStoreReadAttributes => "key-store-read-attributes",
+            Self::Pkcs12AttributeEncode => "pkcs12-attribute-encode",
+            Self::Pkcs12AttributeDecode => "pkcs12-attribute-decode",
             Self::KeyStorePrivateKey => "key-store-private-key",
             Self::KeyManagerOpen => "key-manager-open",
             Self::KeyManagerPrivateKey => "key-manager-private-key",
@@ -1596,8 +2870,35 @@ impl Import {
             Self::SocketOpen => "socket-open",
             Self::SocketLayer => "socket-layer",
             Self::SocketConnect => "socket-connect",
+            Self::SocketConnectAddress => "socket-connect-address",
+            Self::SocketPeerAddress => "socket-peer-address",
             Self::SocketAccept => "socket-accept",
             Self::SocketControl => "socket-control",
+            Self::SocketGenericOption => "socket-generic-option",
+            Self::SocketAddressInfo => "socket-address-info",
+            Self::UrlParse => "url-parse",
+            Self::UrlHandlerStart => "url-handler-start",
+            Self::UrlHandlerParse => "url-handler-parse",
+            Self::UrlConstructParts => "url-construct-parts",
+            Self::UrlConstructPartsWithHandler => "url-construct-parts-with-handler",
+            Self::UrlText => "url-text",
+            Self::UrlPort => "url-port",
+            Self::OpenHttpUrl => "open-http-url",
+            Self::NewHttpUrlConnection => "new-http-url-connection",
+            Self::HttpUrlConnectionNumber => "http-url-connection-number",
+            Self::HttpUrlConnectionText => "http-url-connection-text",
+            Self::HttpUrlConnectionBody => "http-url-connection-body",
+            Self::HttpUrlConnectionIndexedHeader => "http-url-connection-indexed-header",
+            Self::NewHttpUrlAuthCache => "new-http-url-auth-cache",
+            Self::PrepareHttpUrlAuth => "prepare-http-url-auth",
+            Self::HttpUrlAuthChallenge => "http-url-auth-challenge",
+            Self::HttpUrlAuthWithCookies => "http-url-auth-with-cookies",
+            Self::HttpUrlAuthRetry => "http-url-auth-retry",
+            Self::OpenHttpUrlOutput => "open-http-url-output",
+            Self::WriteHttpUrlOutput => "write-http-url-output",
+            Self::HttpUrlOutputControl => "http-url-output-control",
+            Self::ConfigureHttpUrlOutput => "configure-http-url-output",
+            Self::FileUrlMetadata => "file-url-metadata",
             Self::SocketRead => "socket-read",
             Self::SocketWrite => "socket-write",
             Self::SocketOptions => "socket-options",
@@ -1641,6 +2942,12 @@ impl Import {
             Self::X500Hash => "x500-hash",
             Self::SocketAlpn => "socket-alpn",
             Self::ServletText => "servlet-text",
+            Self::ServletRequestHeaders => "servlet-request-headers",
+            Self::ServletRequestLocales => "servlet-request-locales",
+            Self::ServletContentLength => "servlet-content-length",
+            Self::ServletParseHeaderDate => "servlet-parse-header-date",
+            Self::ServletRequestPort => "servlet-request-port",
+            Self::ServletRequestIdentity => "servlet-request-identity",
             Self::ServletStatic => "servlet-static",
             Self::ServletStaticPrepare => "servlet-static-prepare",
             Self::ServletStaticPlan => "servlet-static-plan",
@@ -1657,6 +2964,9 @@ impl Import {
             Self::ServletErrorEnd => "servlet-error-end",
             Self::ServletIsCommitted => "servlet-is-committed",
             Self::ServletHeader => "servlet-header",
+            Self::ServletContainsHeader => "servlet-contains-header",
+            Self::ServletResponseHeaders => "servlet-response-headers",
+            Self::ServletDateHeader => "servlet-date-header",
             Self::ServletRedirect => "servlet-redirect",
             Self::ServletWrite => "servlet-write",
             Self::ServletWriteChars => "servlet-write-chars",
@@ -1668,8 +2978,36 @@ impl Import {
             Self::ServletReadAll => "servlet-read-all",
             Self::ServletBodyState => "servlet-body-state",
             Self::ServletRequestTrailers => "servlet-request-trailers",
+            Self::ServletGetResponseTrailers => "servlet-get-response-trailers",
+            Self::ServletSetResponseTrailers => "servlet-set-response-trailers",
+            Self::ServletResponseTrailerEntry => "servlet-response-trailer-entry",
+            Self::ServletRequestCookies => "servlet-request-cookies",
+            Self::ServletAddCookie => "servlet-add-cookie",
+            Self::ServletCookieName => "servlet-cookie-name",
+            Self::ServletCookieAttribute => "servlet-cookie-attribute",
+            Self::ServletCookieSetAttribute => "servlet-cookie-set-attribute",
+            Self::ServletCookieEquals => "servlet-cookie-equals",
+            Self::ServletCookieHash => "servlet-cookie-hash",
+            Self::ServletCookieAttributeKeysEqual => "servlet-cookie-attribute-keys-equal",
             Self::ServletParameters => "servlet-parameters",
             Self::ServletSetRequestEncoding => "servlet-set-request-encoding",
+            Self::ServletSetContextRequestEncoding => "servlet-set-context-request-encoding",
+            Self::ServletSetContextResponseEncoding => "servlet-set-context-response-encoding",
+            Self::ServletContextConfigure => "servlet-context-configure",
+            Self::ServletRegistrationMappings => "servlet-registration-mappings",
+            Self::ServletFilterMappingAdd => "servlet-filter-mapping-add",
+            Self::ServletStartupOrder => "servlet-startup-order",
+            Self::ServletRequireSecurity => "servlet-require-security",
+            Self::ServletRequireDescriptorSecurity => "servlet-require-descriptor-security",
+            Self::ServletRequireDenyUncovered => "servlet-require-deny-uncovered",
+            Self::ServletRequireRoleReferences => "servlet-require-role-references",
+            Self::ServletRequireProtectedTransport => "servlet-require-protected-transport",
+            Self::ServletAuthentication => "servlet-authentication",
+            Self::ServletCredentials => "servlet-credentials",
+            Self::ServletSetResponseText => "servlet-set-response-text",
+            Self::ServletGetResponseLocale => "servlet-get-response-locale",
+            Self::ServletSetResponseLocale => "servlet-set-response-locale",
+            Self::ServletSetMultipartConfig => "servlet-set-multipart-config",
             Self::ServletGetParts => "servlet-get-parts",
             Self::ServletPartText => "servlet-part-text",
             Self::ServletPartAction => "servlet-part-action",
@@ -1679,6 +3017,7 @@ impl Import {
             Self::ServletDispatchBegin => "servlet-dispatch-begin",
             Self::ServletDispatchEnd => "servlet-dispatch-end",
             Self::ServletDispatchType => "servlet-dispatch-type",
+            Self::ServletDispatchAttributeNames => "servlet-dispatch-attribute-names",
             Self::ServletAsync => "servlet-async",
             Self::ServletAsyncDispatch => "servlet-async-dispatch-path",
             Self::ServletAsyncListen => "servlet-async-listen",
@@ -1687,10 +3026,80 @@ impl Import {
             Self::ServletNewSession => "servlet-new-session",
             Self::ServletSessionText => "servlet-session-text",
             Self::ServletSessionState => "servlet-session-state",
+            Self::ServletSessionCookieConfigure => "servlet-session-cookie-configure",
             Self::ServletAccessSession => "servlet-access-session",
             Self::ServletEncodeSessionUrl => "servlet-encode-session-url",
             Self::ServletCloseSessions => "servlet-close-sessions",
             Self::SystemTime => "system-time",
+            Self::AvailableProcessors => "available-processors",
+            Self::HeapTotalMemory => "heap-total-memory",
+            Self::HeapFreeMemory => "heap-free-memory",
+            Self::HeapMaxMemory => "heap-max-memory",
+            Self::MemoryUsageSample => "memory-usage-sample",
+            Self::MemoryManagementControl => "memory-management-control",
+            Self::OperatingSystemMemory => "operating-system-memory",
+            Self::OperatingSystemLoad => "operating-system-load",
+            Self::ThreadCpuMetric => "thread-cpu-metric",
+            Self::ThreadCpuSchedule => "thread-cpu-schedule",
+            Self::ClassLoadingMetric => "class-loading-metric",
+            Self::GarbageCollectorMetric => "garbage-collector-metric",
+            Self::RuntimeManagementMetric => "runtime-management-metric",
+            Self::RuntimeManagementName => "runtime-management-name",
+            Self::RuntimeInputArguments => "runtime-input-arguments",
+            Self::JmxNameParse => "jmx-name-parse",
+            Self::JmxNameText => "jmx-name-text",
+            Self::JmxNameInt => "jmx-name-int",
+            Self::FindDeadlockedThreads => "find-deadlocked-threads",
+            Self::FindLegacyDeadlockedThreads => "find-legacy-deadlocked-threads",
+            Self::TrackSynchronizer => "track-synchronizer",
+            Self::OwnedSynchronizers => "owned-synchronizers",
+            Self::ZipLocalHeader => "zip-local-header",
+            Self::ZipLocalTime => "zip-local-time",
+            Self::JarUrlParts => "jar-url-parts",
+            Self::ZipFileOpen => "zip-file-open",
+            Self::ZipFileOpenBytes => "zip-file-open-bytes",
+            Self::ZipFileArchiveSize => "zip-file-archive-size",
+            Self::ZipFileLookup => "zip-file-lookup",
+            Self::JarFileInfo => "jar-file-info",
+            Self::JarFileLookup => "jar-file-lookup",
+            Self::ZipFileEntry => "zip-file-entry",
+            Self::ZipFileEntryTimed => "zip-file-entry-timed",
+            Self::ZipFileComment => "zip-file-comment",
+            Self::ZipFileStream => "zip-file-stream",
+            Self::JarFileVerifiedStream => "jar-file-verified-stream",
+            Self::JarFileSignerChains => "jar-file-signer-chains",
+            Self::JarInputSigningStart => "jar-input-signing-start",
+            Self::JarInputSigningEntry => "jar-input-signing-entry",
+            Self::JarInputSigningUpdate => "jar-input-signing-update",
+            Self::JarInputSignerChains => "jar-input-signer-chains",
+            Self::ZipFileClose => "zip-file-close",
+            Self::JarManifestRead => "jar-manifest-read",
+            Self::JarManifestPush => "jar-manifest-push",
+            Self::JarManifestNext => "jar-manifest-next",
+            Self::JarManifestFold => "jar-manifest-fold",
+            Self::ZipFileRead => "zip-file-read",
+            Self::ZipFileStreamState => "zip-file-stream-state",
+            Self::ZipOutputOpen => "zip-output-open",
+            Self::ZipOutputEntry => "zip-output-entry",
+            Self::ZipOutputEndEntry => "zip-output-end-entry",
+            Self::ZipOutputFinish => "zip-output-finish",
+            Self::ZipLocalSizes => "zip-local-sizes",
+            Self::ZipEntryCrc => "zip-entry-crc",
+            Self::ZipInflateOpen => "zip-inflate-open",
+            Self::ZipInflateStep => "zip-inflate-step",
+            Self::ZipInflateClose => "zip-inflate-close",
+            Self::ZipDataDescriptor => "zip-data-descriptor",
+            Self::ZipCodecOpen => "zip-codec-open",
+            Self::ZipCodecControl => "zip-codec-control",
+            Self::ZipCodecDictionary => "zip-codec-dictionary",
+            Self::ZipCodecStep => "zip-codec-step",
+            Self::ZipCodecError => "zip-codec-error",
+            Self::InstantNow => "instant-now",
+            Self::InstantMath => "instant-math",
+            Self::InstantEpochMilli => "instant-epoch-milli",
+            Self::InstantParse => "instant-parse",
+            Self::InstantFormat => "instant-format",
+            Self::DurationFormat => "duration-format",
             Self::ThreadPark => "thread-park",
             Self::Exit => "exit",
         }
@@ -1702,7 +3111,7 @@ impl Import {
         &'static [wasm_encoder::ValType],
         &'static [wasm_encoder::ValType],
     ) {
-        use wasm_encoder::ValType::{I32, I64, Ref};
+        use wasm_encoder::ValType::{F32, F64, I32, I64, Ref};
         use wasm_encoder::{AbstractHeapType, HeapType, RefType};
         const ARRAY: HeapType = HeapType::Abstract {
             shared: false,
@@ -1742,12 +3151,40 @@ impl Import {
         });
         match self {
             Self::WeakQueue => (&[], &[EXTERN_REF]),
-            Self::WeakReference | Self::SoftReference => (&[EQ, EQ, EXTERN], &[EXTERN]),
+            Self::ProcessEnvironment => (&[ARRAY_REF, ARRAY_REF], &[ARRAY_REF]),
+            Self::ProcessStart => (
+                &[ARRAY_REF, NULLABLE_ARRAY, ARRAY_REF],
+                &[EXTERN, NULLABLE_ARRAY],
+            ),
+            Self::ProcessStartWithDirectory => (
+                &[ARRAY_REF, NULLABLE_ARRAY, NULLABLE_ARRAY, ARRAY_REF, I32],
+                &[EXTERN, NULLABLE_ARRAY, NULLABLE_ARRAY],
+            ),
+            Self::ProcessStatus => (&[EXTERN_REF], &[I32, I32]),
+            Self::ProcessAction => (&[EXTERN_REF, I32], &[]),
+            Self::ProcessAvailable => (&[EXTERN_REF, I32], &[I32]),
+            Self::ProcessRead => (&[EXTERN_REF, I32, NULLABLE_ARRAY, I32, I32], &[I32]),
+            Self::ProcessWrite => (&[EXTERN_REF, NULLABLE_ARRAY, I32, I32], &[I32]),
+            Self::WeakReference | Self::SoftReference | Self::PhantomReference => {
+                (&[EQ, EQ, EXTERN], &[EXTERN])
+            }
             Self::WeakGet => (&[EXTERN], &[EQ]),
             Self::WeakClear => (&[EXTERN], &[]),
             Self::WeakTake => (&[EXTERN_REF], &[EQ]),
             Self::ReachabilityFence => (&[EQ], &[]),
             Self::CollectGarbage => (&[], &[]),
+            Self::FinalizerOwner => (&[], &[I64]),
+            Self::FinalizerRegister => (
+                &[
+                    I64,
+                    Ref(RefType {
+                        nullable: false,
+                        heap_type: RefType::EQREF.heap_type,
+                    }),
+                ],
+                &[],
+            ),
+            Self::FinalizerPoll => (&[I64], &[Ref(RefType::EQREF)]),
             Self::ArgumentCount => (&[], &[I32]),
             Self::ArgumentLength => (&[I32], &[I32]),
             Self::ReadArgument => (&[I32, ARRAY_REF], &[]),
@@ -1781,7 +3218,9 @@ impl Import {
                 (&[ARRAY_REF, I64, I32], &[ARRAY_REF])
             }
             Self::ParseFloating => (&[ARRAY_REF, I32, I32], &[I64, NULLABLE_ARRAY]),
-            Self::ParseSignedInteger => (&[ARRAY_REF, I32, I32, I32], &[I64, NULLABLE_ARRAY]),
+            Self::ParseSignedInteger | Self::ParseUnsignedInteger => {
+                (&[ARRAY_REF, I32, I32, I32], &[I64, NULLABLE_ARRAY])
+            }
             Self::PackageVersionCompatible => {
                 (&[ARRAY_REF, NULLABLE_ARRAY, I32], &[I32, NULLABLE_ARRAY])
             }
@@ -1802,7 +3241,26 @@ impl Import {
                 &[EXTERN, NULLABLE_ARRAY, ARRAY_REF],
             ),
             Self::DateRender => (&[EXTERN_REF, ARRAY_REF, I64, I32], &[ARRAY_REF, I32, I32]),
+            Self::DateRenderZone => (
+                &[EXTERN_REF, ARRAY_REF, I64, I32, EXTERN_REF],
+                &[ARRAY_REF, I32, I32],
+            ),
+            Self::DateCentury => (&[EXTERN_REF, EXTERN, I64], &[I64, I32]),
+            Self::LegacyDateParse => (
+                &[EXTERN_REF, ARRAY_REF, EXTERN_REF, I32, I64, I32],
+                &[I64, I32, I32, NULLABLE_ARRAY],
+            ),
             Self::DateDescribe => (&[ARRAY_REF, I64, I32], &[ARRAY_REF]),
+            Self::DateSymbolsLoad => (
+                &[
+                    STRUCT_REF, STRUCT_REF, STRUCT_REF, ARRAY_REF, ARRAY_REF, I32,
+                ],
+                &[],
+            ),
+            Self::SqlDateTimeCompose => (&[I32, I32, I32, I32, I32, I32], &[I64]),
+            Self::SqlDateTimeParts => (&[I64], &[I32, I32, I32, I32, I32, I32]),
+            Self::SqlDateTimeText => (&[ARRAY_REF, I64, I32, I32], &[ARRAY_REF]),
+            Self::SqlDateTimeParse => (&[ARRAY_REF, I32, I32], &[I64, I32, I32, NULLABLE_ARRAY]),
             Self::ClassNameParts => (&[ARRAY_REF], &[I32, I32, NULLABLE_ARRAY]),
             Self::PrepareDefinedClass => (
                 &[
@@ -1817,7 +3275,19 @@ impl Import {
                 ],
                 &[EXTERN, I32, I32, NULLABLE_ARRAY, NULLABLE_ARRAY, I32],
             ),
-            Self::PreparedClassKind => (&[EXTERN_REF], &[I32]),
+            Self::BeginDefinedClass => {
+                (&[EXTERN_REF, STRUCT_REF, I64, ARRAY_REF], &[NULLABLE_ARRAY])
+            }
+            Self::CheckDefinedSupertype => (
+                &[EXTERN_REF, I32, STRUCT_REF, I64, ARRAY_REF],
+                &[NULLABLE_ARRAY],
+            ),
+            Self::EndDefinedClass => (&[EXTERN_REF], &[]),
+            Self::VerifyDefinedOverrides => (
+                &[EXTERN_REF, STRUCT_REF, STRUCT_REF, ARRAY_REF, ARRAY_REF],
+                &[NULLABLE_ARRAY],
+            ),
+            Self::PreparedClassKind | Self::PreparedClassModifiers => (&[EXTERN_REF], &[I32]),
             Self::PreparedClassInterface => (&[EXTERN_REF, I32, ARRAY_REF], &[NULLABLE_ARRAY]),
             Self::PreparedClassSamePackage => (&[EXTERN_REF, ARRAY_REF], &[I32]),
             Self::PublishDefinedClass => (&[EXTERN_REF, STRUCT_REF], &[]),
@@ -1846,11 +3316,99 @@ impl Import {
             Self::RegisterArrayClass => (&[ARRAY_REF, STRUCT_REF], &[]),
             Self::ReadArrayClass => (&[ARRAY_REF], &[STRUCT_REF]),
             Self::CalendarNew => (&[NULLABLE_STRUCT, I32, I32, I64], &[EXTERN_REF]),
+            Self::CalendarNewZone => (&[NULLABLE_STRUCT, EXTERN_REF, I32, I32, I64], &[EXTERN_REF]),
+            Self::CalendarCopyZone => (&[EXTERN_REF, EXTERN_REF], &[EXTERN_REF]),
+            Self::CalendarSetZone => (&[EXTERN_REF, EXTERN_REF], &[]),
             Self::CalendarCopy => (&[EXTERN_REF], &[EXTERN_REF]),
+            Self::LegacyZoneNew => (&[ARRAY_REF, I32], &[ARRAY_REF, EXTERN_REF]),
+            Self::LegacyZoneCopy => (&[EXTERN_REF], &[EXTERN_REF]),
+            Self::LegacyZoneSetDefault => (&[EXTERN, I32], &[]),
+            Self::LegacyZoneOp => (&[EXTERN_REF, I32, I64], &[I32]),
+            Self::LegacyZoneId => (&[EXTERN_REF, ARRAY_REF, I32], &[ARRAY_REF]),
+            Self::LegacyZoneCompare => (&[EXTERN_REF, EXTERN_REF, I32], &[I32]),
+            Self::LegacyZoneLocalOffset => {
+                (&[EXTERN_REF, I32, I32, I32, I32, I32, I32], &[I32, I32])
+            }
             Self::CalendarCompare => (&[EXTERN_REF, EXTERN_REF, I32], &[I32, I32]),
+            Self::ClassFileParse => (&[ARRAY_REF, ARRAY_REF], &[EXTERN, NULLABLE_ARRAY]),
+            Self::ClassFileNumber => (&[EXTERN_REF, I32, I32, I32], &[I32]),
+            Self::ClassFileText => (&[EXTERN_REF, I32, I32, I32, ARRAY_REF], &[NULLABLE_ARRAY]),
             Self::CalendarOp => (&[EXTERN_REF, I32, I32, I64], &[I64, I32]),
+            Self::LocalDateOp => (&[I32, I32, I64, I64, I64], &[I64, I32]),
+            Self::PeriodBetween => (&[I64, I64], &[I32, I32, I32]),
+            Self::LocalDateMessage => (&[I32, I32, I64, I64, I64, ARRAY_REF], &[ARRAY_REF]),
+            Self::LocalDateParse => (&[ARRAY_REF], &[I64, I32, NULLABLE_ARRAY, NULLABLE_ARRAY]),
+            Self::LocalDateFormat => (&[I64, ARRAY_REF], &[ARRAY_REF]),
+            Self::ZonedParse => (
+                &[ARRAY_REF, I32, I32],
+                &[
+                    I64,
+                    I32,
+                    I32,
+                    I32,
+                    NULLABLE_ARRAY,
+                    NULLABLE_ARRAY,
+                    NULLABLE_ARRAY,
+                ],
+            ),
+            Self::ZonedFormat => (
+                &[ARRAY_REF, I32, I64, I32, I32, NULLABLE_ARRAY],
+                &[ARRAY_REF, I32],
+            ),
+            Self::ZonedPatternCompile => (&[ARRAY_REF, STRUCT_REF, I32], &[EXTERN, NULLABLE_ARRAY]),
+            Self::ZonedBuilderNew => (&[], &[EXTERN_REF]),
+            Self::ZonedBuilderCase => (&[EXTERN_REF, I32], &[]),
+            Self::ZonedBuilderAppend => (&[EXTERN_REF, ARRAY_REF, I32], &[NULLABLE_ARRAY]),
+            Self::ZonedBuilderCompose => (&[EXTERN_REF, EXTERN, I32], &[]),
+            Self::ZonedBuilderNumber => (
+                &[EXTERN_REF, I32, I32, I32, I32, I32, ARRAY_REF],
+                &[NULLABLE_ARRAY],
+            ),
+            Self::ZonedBuilderOffset => (&[EXTERN_REF], &[]),
+            Self::ZonedBuilderFinish => (&[EXTERN_REF, STRUCT_REF, I32], &[EXTERN_REF]),
+            Self::ZonedPatternFormat => (
+                &[ARRAY_REF, I32, EXTERN, I64, I32, I32, NULLABLE_ARRAY, I32],
+                &[ARRAY_REF, I32],
+            ),
+            Self::ZonedPatternParse => (
+                &[ARRAY_REF, I32, EXTERN, NULLABLE_ARRAY, I32],
+                &[
+                    I64,
+                    I32,
+                    I32,
+                    I32,
+                    NULLABLE_ARRAY,
+                    NULLABLE_ARRAY,
+                    NULLABLE_ARRAY,
+                ],
+            ),
+            Self::ZonedTemporalParse => (
+                &[ARRAY_REF, I32, EXTERN, NULLABLE_ARRAY, I32],
+                &[EXTERN, NULLABLE_ARRAY, I32, NULLABLE_ARRAY, NULLABLE_ARRAY],
+            ),
+            Self::ZonedTemporalField => (&[EXTERN_REF, I32, I32], &[I64]),
+            Self::ZonedTemporalFieldValue => (&[EXTERN_REF, I32, I32], &[I64, I32]),
+            Self::ZonedField => (&[I32, I64, I32, I32], &[I64]),
+            Self::ZonedZone => (&[ARRAY_REF, I32], &[I32, I32, ARRAY_REF]),
+            Self::ZonedOffsetAt => (&[ARRAY_REF, I64], &[I32]),
+            Self::ZonedLocalOffsets => (&[ARRAY_REF, I64], &[I32, I32, I32]),
+            Self::ZonedTransition => (&[ARRAY_REF, I64, I32, I32], &[I32, I64, I32, I32]),
+            Self::ZonedRulesFixed => (&[ARRAY_REF], &[I32]),
+            Self::LocalZoneOffset => (&[I64], &[I32]),
+            Self::ChronoOp => (
+                &[I32, I32, I32, I64, I64, I64, I64, ARRAY_REF],
+                &[I64, I64, I64, I64, I32, NULLABLE_ARRAY],
+            ),
             Self::CharacterCase => (&[I32, I32, I32], &[I32]),
             Self::ChangeStringCase => (&[ARRAY_REF, STRUCT_REF, I32, I32], &[NULLABLE_ARRAY]),
+            Self::StringTokenizerNew => (&[ARRAY_REF, NULLABLE_ARRAY, I32], &[EXTERN_REF]),
+            Self::ScannerSource => (&[ARRAY_REF], &[EXTERN_REF]),
+            Self::ScannerScan => (&[EXTERN_REF, EXTERN, I32, I32], &[I32, I32, I32]),
+            Self::StringTokenizerDelimiters => (&[EXTERN_REF, NULLABLE_ARRAY], &[]),
+            Self::StringTokenizerScan => (&[EXTERN_REF, I32], &[I64]),
+            Self::UuidGenerate => (&[NULLABLE_ARRAY], &[I64, I64]),
+            Self::UuidParse => (&[ARRAY_REF, I32], &[I64, I64, I32, NULLABLE_ARRAY]),
+            Self::UuidRender => (&[I64, I64, ARRAY_REF], &[ARRAY_REF]),
             Self::ReplaceSequence => (
                 &[ARRAY_REF, ARRAY_REF, ARRAY_REF, I32],
                 &[NULLABLE_ARRAY, I32],
@@ -1879,6 +3437,19 @@ impl Import {
                 &[ARRAY_REF],
             ),
             Self::MessageCompile => (&[ARRAY_REF, I32, I32], &[EXTERN, NULLABLE_ARRAY, I32]),
+            Self::DecimalSymbolsNew => (&[STRUCT_REF, I32], &[EXTERN_REF]),
+            Self::DecimalSymbolsClone => (&[EXTERN_REF], &[EXTERN_REF]),
+            Self::DecimalFormatCompile => {
+                (&[ARRAY_REF, EXTERN_REF, I32], &[EXTERN, NULLABLE_ARRAY])
+            }
+            Self::DecimalFormatRender => {
+                (&[EXTERN_REF, EXTERN_REF, ARRAY_REF, I64, I32], &[ARRAY_REF])
+            }
+            Self::DecimalSymbolsChar => (&[EXTERN_REF, I32, I32], &[I32]),
+            Self::DecimalSymbolsText => (
+                &[EXTERN_REF, I32, I32, NULLABLE_ARRAY, ARRAY_REF],
+                &[NULLABLE_ARRAY],
+            ),
             Self::MessageStep => (&[EXTERN_REF, ARRAY_REF, I32], &[I32, I32, NULLABLE_ARRAY]),
             Self::MessagePattern => (&[EXTERN_REF, ARRAY_REF], &[ARRAY_REF]),
             Self::MessageRender => (
@@ -1902,6 +3473,15 @@ impl Import {
             ),
             Self::IdentifierFlags => (&[I32, I32], &[I32]),
             Self::CharacterProperty => (&[I32, I32, I32, I32], &[I32]),
+            Self::MathSin | Self::MathCos => (&[F64], &[F64]),
+            Self::MathPow | Self::MathAtan2 | Self::MathHypot => (&[F64, F64], &[F64]),
+            Self::MathUnary => (&[F64, I32], &[F64]),
+            Self::MathFmaDouble => (&[F64, F64, F64], &[F64]),
+            Self::MathFmaFloat => (&[F32, F32, F32], &[F32]),
+            Self::FloatRemainder => (&[F32, F32], &[F32]),
+            Self::DoubleRemainder => (&[F64, F64], &[F64]),
+            Self::RandomGaussianScale => (&[F64], &[F64]),
+            Self::FormatIntegerRadix => (&[I64, I32, I32, ARRAY_REF], &[ARRAY_REF]),
             Self::SourceNameCheck => (&[ARRAY_REF, I32, I32, I32], &[I32]),
             Self::ParseRuntimeVersion => (&[ARRAY_REF, ARRAY_REF], &[NULLABLE_ARRAY]),
             Self::ReadModuleDescriptor => (
@@ -1923,7 +3503,15 @@ impl Import {
             Self::CompareModuleVersions => (&[NULLABLE_ARRAY, NULLABLE_ARRAY], &[I32]),
             Self::AccessFlagQuery => (&[I32, I32, I32, I32, I32], &[I32]),
             Self::SystemProperty => (&[ARRAY_REF, I32], &[NULLABLE_ARRAY]),
+            Self::NativeLibrary => (&[ARRAY_REF, I32, I32], &[I32, ARRAY_REF]),
+            Self::SystemLineSeparator => (&[ARRAY_REF], &[ARRAY_REF]),
+            Self::SetSystemProperty => (&[ARRAY_REF, NULLABLE_ARRAY, I32], &[NULLABLE_ARRAY]),
+            Self::SystemPropertiesMap => (&[I32, EQ], &[EQ]),
+            Self::SystemPropertiesSnapshot => {
+                (&[ARRAY_REF, ARRAY_REF, STRUCT_REF, I32], &[ARRAY_REF])
+            }
             Self::SystemEnvironment => (&[ARRAY_REF], &[NULLABLE_ARRAY]),
+            Self::SystemEnvironmentSnapshot => (&[ARRAY_REF, ARRAY_REF, STRUCT_REF], &[ARRAY_REF]),
             Self::LocaleInitialize => (
                 &[
                     STRUCT_REF,
@@ -1937,7 +3525,17 @@ impl Import {
                 ],
                 &[],
             ),
-            Self::LocaleText => (&[STRUCT_REF, ARRAY_REF], &[ARRAY_REF]),
+            Self::LocaleText | Self::LocaleLanguageTag => (&[STRUCT_REF, ARRAY_REF], &[ARRAY_REF]),
+            Self::LocaleParseLanguageTag => (&[STRUCT_REF, STRUCT_REF, ARRAY_REF, I32], &[]),
+            Self::LocaleDisplayNamePart => {
+                (&[STRUCT_REF, STRUCT_REF, ARRAY_REF, I32, I32], &[ARRAY_REF])
+            }
+            Self::CurrencyCodeInfo => (&[ARRAY_REF, I32], &[I32, I32, NULLABLE_ARRAY]),
+            Self::CurrencyRegion => (&[STRUCT_REF, ARRAY_REF, I32], &[I32, NULLABLE_ARRAY]),
+            Self::LocaleWeek => (&[STRUCT_REF, I32], &[I32, I32]),
+            Self::WeekFieldOp => (&[I32, I32, I64, I32, I32, I64], &[I64, I64]),
+            Self::CurrencyText => (&[ARRAY_REF, STRUCT_REF, I32, I32], &[ARRAY_REF]),
+            Self::CurrencyCodes => (&[ARRAY_REF, I32], &[ARRAY_REF]),
             Self::LocaleHash => (&[STRUCT_REF, I32], &[I32]),
             Self::BundleCandidates => (
                 &[ARRAY_REF, STRUCT_REF, STRUCT_REF, ARRAY_REF],
@@ -1954,6 +3552,22 @@ impl Import {
                 &[EXTERN_REF, ARRAY_REF, I32],
             ),
             Self::PropertyStoreText => (&[ARRAY_REF, ARRAY_REF, I32, I32], &[ARRAY_REF]),
+            Self::PropertyXmlLoad => (
+                &[
+                    STRUCT_REF,
+                    Ref(RefType::FUNCREF),
+                    ARRAY_REF,
+                    STRUCT_REF,
+                    ARRAY_REF,
+                    ARRAY_REF,
+                    I32,
+                ],
+                &[ARRAY_REF, EQ, NULLABLE_ARRAY, I32],
+            ),
+            Self::PropertyXmlStore => (
+                &[ARRAY_REF, NULLABLE_ARRAY, NULLABLE_ARRAY, ARRAY_REF, I32],
+                &[NULLABLE_ARRAY],
+            ),
             Self::PropertyStoreComment => (&[ARRAY_REF], &[ARRAY_REF]),
             Self::SplitString => (
                 &[ARRAY_REF, ARRAY_REF, I32, ARRAY_REF, STRUCT_REF],
@@ -2069,22 +3683,123 @@ impl Import {
             Self::Utf8DecoderPush => (&[EXTERN_REF, ARRAY_REF, I32], &[]),
             Self::Utf8DecoderRead => (&[EXTERN_REF], &[I32]),
             Self::TextDecoderNew => (&[NULLABLE_ARRAY], &[EXTERN_REF]),
+            Self::CharsetDecoderKind => (&[ARRAY_REF], &[I32]),
+            Self::CharsetEncoderStep => (
+                &[ARRAY_REF, I32, I32, I32, I32, I32, ARRAY_REF, I32, I32],
+                &[ARRAY_REF, I32, I32, I32, I32],
+            ),
+            Self::CharsetEncoderLegalReplacement => (&[I32, ARRAY_REF], &[I32]),
+            Self::CharsetEncoderCanEncode => (&[I32, ARRAY_REF, I32, I32], &[I32]),
+            Self::CharsetDecoderDecode => (
+                &[ARRAY_REF, I32, I32, I32, ARRAY_REF, I32, I32],
+                &[NULLABLE_ARRAY, I32, I32, I32],
+            ),
+            Self::CharsetDecoderStep => (
+                &[ARRAY_REF, I32, I32, I32, I32, I32, ARRAY_REF, I32, I32],
+                &[NULLABLE_ARRAY, I32, I32, I32, I32],
+            ),
+            Self::InputReaderOpen => (&[NULLABLE_ARRAY, ARRAY_REF], &[EXTERN, NULLABLE_ARRAY]),
+            Self::InputReaderPrepare => (&[EXTERN_REF, ARRAY_REF], &[I32]),
+            Self::InputReaderFeed => (&[EXTERN_REF, ARRAY_REF, I32], &[]),
+            Self::InputReaderRead => (
+                &[EXTERN_REF, ARRAY_REF, I32, I32, I32, I32, I32, I32],
+                &[I32, I32],
+            ),
+            Self::InputReaderBuffered => (&[EXTERN_REF], &[I32]),
+            Self::StreamTokenizerNew => (&[], &[EXTERN_REF]),
+            Self::StreamTokenizerSet => (&[EXTERN_REF, I32, I32, I32], &[]),
+            Self::StreamTokenizerNext => (
+                &[EXTERN_REF, I32, I32, I32, ARRAY_REF],
+                &[I32, I32, F64, NULLABLE_ARRAY],
+            ),
+            Self::StreamTokenizerInfo => (&[EXTERN_REF, I32], &[I32, I32]),
+            Self::FormUrlDecode | Self::FormUrlEncode => (
+                &[NULLABLE_ARRAY, NULLABLE_ARRAY, I32, I32, ARRAY_REF],
+                &[I32, NULLABLE_ARRAY],
+            ),
             Self::TextDecoderLine => (&[EXTERN_REF, ARRAY_REF], &[I32, NULLABLE_ARRAY]),
             Self::TextDecoderDiscardLine => (&[EXTERN_REF], &[]),
             Self::FilePathText => (&[ARRAY_REF, NULLABLE_ARRAY, I32], &[NULLABLE_ARRAY]),
             Self::CompareFilePaths => (&[ARRAY_REF, ARRAY_REF], &[I32]),
+            Self::PropertyPermissionActions => (&[ARRAY_REF], &[I32]),
+            Self::FilePermissionActions => (&[ARRAY_REF, I32], &[I32]),
+            Self::FilePermissionPath => (&[ARRAY_REF, I32], &[I32, I32, ARRAY_REF]),
+            Self::FilePermissionContains => (&[ARRAY_REF, I32, ARRAY_REF, I32], &[I32]),
             Self::FileAttribute => (&[ARRAY_REF, I32, I32], &[I64]),
             Self::NioFileTest => (&[ARRAY_REF, I32, I32], &[I32]),
+            Self::NioCheckAccess => (&[ARRAY_REF, I32], &[I32]),
+            Self::DirectoryCreate => (&[ARRAY_REF, I32], &[I32]),
+            Self::PathDelete => (&[ARRAY_REF], &[I32]),
+            Self::PathReal => (&[ARRAY_REF, I32, I32], &[I32, ARRAY_REF]),
+            Self::FileTimeConvert => (&[I64, I32, I32, I32], &[I64]),
+            Self::FileTimeInstant => (&[I64, I32, I32], &[I64, I32]),
+            Self::FileTimeCompare => (&[I64, I32, I32, I64, I32, I32], &[I32]),
+            Self::FileTimeString => (&[ARRAY_REF, I64, I32, I32, I32], &[ARRAY_REF]),
+            Self::FileBasicOpen => (&[ARRAY_REF, I32, I32], &[EXTERN, I32]),
+            Self::FileBasicNumber => (&[EXTERN_REF, I32], &[I64]),
+            Self::FileBasicTime => (&[EXTERN_REF, I32], &[I64, I32, I32]),
+            Self::FileBasicSetTimes => (&[ARRAY_REF, I32, I32, I32, I64, I64], &[I32]),
+            Self::FileStoreOpen => (&[ARRAY_REF, I32], &[EXTERN, I32]),
+            Self::FileStoreText => (&[EXTERN_REF, ARRAY_REF, I32], &[ARRAY_REF]),
+            Self::FileStoreValue => (&[EXTERN_REF, I32], &[I64]),
+            Self::FileAttributeValue => (&[ARRAY_REF, I32, I32, I32], &[I32]),
             Self::NioOutputOpen => (&[ARRAY_REF, I32], &[EXTERN, I32, NULLABLE_ARRAY]),
+            Self::NioChannelTransfer => (&[EXTERN_REF, ARRAY_REF, I32, I32, I64, I32], &[I32]),
+            Self::NioChannelTransferBuffer => (&[EXTERN_REF, EQ, I32, I32, I64, I32], &[I32]),
+            Self::NioChannelTransferRange => (&[EXTERN_REF, EXTERN_REF, I64, I64, I32], &[I64]),
+            Self::NioChannelState => (&[EXTERN_REF, I32, I64], &[I64]),
+            Self::NioSocketOpen => (&[], &[I32]),
+            Self::NioSocketInherited => (&[], &[I32, I32]),
+            Self::NioSocketOpenForOptions => (&[I32], &[I32]),
+            Self::NioSocketOption => (&[I32, I32, I32, I32], &[I64]),
+            Self::NioSocketOpenFamily => (&[I32], &[I32]),
+            Self::NioSocketAddress => (&[I32, I32, NULLABLE_ARRAY, I32], &[I32]),
+            Self::NioSocketControl => (&[I32, I32, I32], &[I32]),
+            Self::NioSocketTransfer => (&[I32, EQ, I32, I32, I32], &[I32]),
+            Self::NioSocketEndpoint | Self::NioSocketPeer => {
+                (&[I32, ARRAY_REF], &[I32, NULLABLE_ARRAY])
+            }
+            Self::NioSelectorReady => (&[I32, I32], &[I32]),
+            Self::NioChannelEmpty => (&[], &[EXTERN_REF]),
+            Self::NioChannelLock => (&[EXTERN_REF, I64, I64, I32], &[I64]),
+            Self::NioChannelLockState => (&[EXTERN_REF, I64, I32], &[I32]),
+            Self::NioChannelMap => (&[EXTERN_REF, I32, I64, I64], &[EXTERN, I32, I32]),
+            Self::NioMappedBits => (&[EXTERN_REF, I32, I32, I32, I32, I64], &[I64, I32]),
+            Self::NioMappedCopy => (&[EQ, I32, EQ, I32, I32], &[I32]),
+            Self::NioMappedControl => (&[EXTERN_REF, I32, I32, I32], &[I32]),
+            Self::NioAsyncFileSubmit => (
+                &[EXTERN_REF, ARRAY_REF, I32, I32, I64, I32, I32],
+                &[EXTERN_REF],
+            ),
+            Self::NioAsyncFilePoll => (&[EXTERN_REF, NULLABLE_ARRAY, I32], &[I32, I32]),
+            Self::NioAsyncFileSubmitBuffer => {
+                (&[EXTERN_REF, EQ, I32, I32, I64, I32, I32], &[EXTERN_REF])
+            }
+            Self::NioAsyncFilePollBuffer => (&[EXTERN_REF, EQ, I32], &[I32, I32]),
+            Self::NioAsyncFileCancel => (&[EXTERN_REF], &[I32]),
+            Self::NioAsyncLockSubmit => (&[EXTERN_REF, I64], &[EXTERN_REF]),
             Self::NioOutputWrite => (&[EXTERN_REF, NULLABLE_ARRAY, I32, I32], &[I32]),
             Self::NioOutputClose => (&[EXTERN_REF], &[]),
             Self::FileMutation => (&[ARRAY_REF, NULLABLE_ARRAY, I64, I32, I32], &[I32]),
+            Self::RegisterFileDeletion => (&[ARRAY_REF, I32], &[I32]),
+            Self::DeleteFilesOnExit => (&[], &[]),
             Self::FileList => (&[ARRAY_REF, I32, ARRAY_REF, STRUCT_REF], &[NULLABLE_ARRAY]),
             Self::NioPathNew => (&[ARRAY_REF, NULLABLE_ARRAY], &[I32, ARRAY_REF]),
             Self::DirectoryOpen => (&[ARRAY_REF], &[EXTERN, I32]),
             Self::DirectoryNext => (&[EXTERN_REF, ARRAY_REF], &[I32, NULLABLE_ARRAY]),
             Self::DirectoryClose => (&[EXTERN_REF], &[]),
             Self::ReadSymbolicLink => (&[ARRAY_REF], &[I32, NULLABLE_ARRAY]),
+            Self::PathLink => (&[ARRAY_REF, ARRAY_REF, I32], &[I32, NULLABLE_ARRAY]),
+            Self::PathMove | Self::PathCopy => {
+                (&[ARRAY_REF, ARRAY_REF, I32], &[I32, I32, NULLABLE_ARRAY])
+            }
+            Self::NioTemporaryDirectory => (&[ARRAY_REF, I32], &[NULLABLE_ARRAY]),
+            Self::NioTemporaryName => (&[ARRAY_REF, ARRAY_REF], &[ARRAY_REF]),
+            Self::FileTemporaryCreate => (
+                &[ARRAY_REF, ARRAY_REF, ARRAY_REF, I32],
+                &[I32, NULLABLE_ARRAY],
+            ),
+            Self::NioCreateEntry => (&[ARRAY_REF, I32, I32], &[I32]),
             Self::NioPathText => (
                 &[ARRAY_REF, NULLABLE_ARRAY, I32, I32, I32],
                 &[NULLABLE_ARRAY],
@@ -2097,15 +3812,113 @@ impl Import {
             ),
             Self::NioMatcherMatches => (&[EXTERN_REF, ARRAY_REF], &[I32]),
             Self::UriCheck => (&[ARRAY_REF], &[I32, NULLABLE_ARRAY]),
+            Self::UriServerParts => (
+                &[
+                    NULLABLE_ARRAY,
+                    NULLABLE_ARRAY,
+                    NULLABLE_ARRAY,
+                    I32,
+                    NULLABLE_ARRAY,
+                    NULLABLE_ARRAY,
+                    NULLABLE_ARRAY,
+                    I32,
+                    ARRAY_REF,
+                ],
+                &[ARRAY_REF, I32, NULLABLE_ARRAY],
+            ),
+            Self::UriSpecificParts => (
+                &[
+                    NULLABLE_ARRAY,
+                    NULLABLE_ARRAY,
+                    NULLABLE_ARRAY,
+                    I32,
+                    ARRAY_REF,
+                ],
+                &[ARRAY_REF, I32, NULLABLE_ARRAY],
+            ),
             Self::UriComponent => (&[ARRAY_REF, I32, I32], &[NULLABLE_ARRAY]),
             Self::UriPort => (&[ARRAY_REF], &[I32]),
+            Self::UriValue => (&[ARRAY_REF, NULLABLE_ARRAY], &[I32]),
+            Self::UriTransform => (
+                &[
+                    ARRAY_REF,
+                    NULLABLE_ARRAY,
+                    NULLABLE_ARRAY,
+                    NULLABLE_ARRAY,
+                    I32,
+                    ARRAY_REF,
+                ],
+                &[I32, NULLABLE_ARRAY, NULLABLE_ARRAY],
+            ),
+            Self::UriDerivedComponent => (&[ARRAY_REF, I32, I32], &[NULLABLE_ARRAY]),
+            Self::UriDerivedPort => (&[ARRAY_REF], &[I32]),
+            Self::UriDerivedValue => (
+                &[ARRAY_REF, NULLABLE_ARRAY, NULLABLE_ARRAY, NULLABLE_ARRAY],
+                &[I32],
+            ),
+            Self::UriHttpAddress => (&[ARRAY_REF, NULLABLE_ARRAY], &[ARRAY_REF]),
             Self::FileUriPath => (&[ARRAY_REF, I32], &[I32, ARRAY_REF]),
             Self::CaptureStackTrace => (
                 &[ARRAY_REF, STRUCT_REF, STRUCT_REF, ARRAY_REF],
                 &[ARRAY_REF],
             ),
             Self::ValidateHttpUri | Self::ValidateHttpMethod => (&[ARRAY_REF], &[I32]),
+            Self::InetAddressCreate => (
+                &[I32, NULLABLE_ARRAY, ARRAY_REF],
+                &[NULLABLE_ARRAY, I32, I32],
+            ),
+            Self::InetAddressLookupAll => (&[NULLABLE_ARRAY], &[EXTERN, I32, I32]),
+            Self::InetAddressLookupEntry => (&[EXTERN_REF, I32, ARRAY_REF], &[ARRAY_REF, I32]),
+            Self::InetAddressText => (
+                &[ARRAY_REF, NULLABLE_ARRAY, I32, I32, ARRAY_REF],
+                &[ARRAY_REF],
+            ),
+            Self::InetAddressLocalHostName => (&[ARRAY_REF], &[ARRAY_REF]),
+            Self::InetAddressReverseName => (&[ARRAY_REF, I32, ARRAY_REF], &[ARRAY_REF]),
+            Self::NetworkInterfaceSnapshot => (
+                &[
+                    I32,
+                    I32,
+                    NULLABLE_ARRAY,
+                    ARRAY_REF,
+                    ARRAY_REF,
+                    ARRAY_REF,
+                    ARRAY_REF,
+                    ARRAY_REF,
+                    STRUCT_REF,
+                    STRUCT_REF,
+                    STRUCT_REF,
+                    STRUCT_REF,
+                    STRUCT_REF,
+                ],
+                &[NULLABLE_ARRAY],
+            ),
+            Self::NetworkInterfaceProperty => {
+                (&[ARRAY_REF, I32, I32, ARRAY_REF], &[I32, NULLABLE_ARRAY])
+            }
+            Self::HttpDefaultProxy => (&[ARRAY_REF, I32], &[I32, I32, NULLABLE_ARRAY]),
             Self::AddHttpHeader => (&[ARRAY_REF, ARRAY_REF, ARRAY_REF, I32], &[NULLABLE_ARRAY]),
+            Self::InitializeHttpHeaders => (&[], &[]),
+            Self::WriteHttpRequestHeader => (
+                &[ARRAY_REF, ARRAY_REF, ARRAY_REF, I32],
+                &[NULLABLE_ARRAY, NULLABLE_ARRAY],
+            ),
+            Self::HttpCookieOperation => (
+                &[I32, NULLABLE_STRUCT, NULLABLE_STRUCT, NULLABLE_ARRAY],
+                &[I32, NULLABLE_ARRAY, NULLABLE_STRUCT],
+            ),
+            Self::NewHttpCookieStore => (&[], &[EXTERN_REF]),
+            Self::HttpCookieStoreOperation => (
+                &[
+                    I32,
+                    EXTERN,
+                    NULLABLE_STRUCT,
+                    NULLABLE_STRUCT,
+                    NULLABLE_ARRAY,
+                    NULLABLE_STRUCT,
+                ],
+                &[I32, NULLABLE_ARRAY],
+            ),
             Self::EncodeUtf8 => (&[ARRAY_REF, ARRAY_REF], &[ARRAY_REF]),
             Self::SendHttp => (
                 &[
@@ -2136,6 +3949,7 @@ impl Import {
             Self::ReadHttpBodyArray => (&[EXTERN, ARRAY_REF, I32], &[I32, NULLABLE_ARRAY]),
             Self::SkipHttpBody => (&[EXTERN, I64], &[I64]),
             Self::HttpBodyControl => (&[EXTERN, I32], &[I32]),
+            Self::HttpBodyFailure => (&[EXTERN], &[EQ]),
             Self::HttpFlowSignal => (&[EXTERN, I32, Ref(RefType::EQREF)], &[]),
             Self::HttpFlowBytes => (&[EXTERN, ARRAY_REF, I32, I32], &[]),
             Self::SubscribeHttpResponse => {
@@ -2155,6 +3969,11 @@ impl Import {
             ),
             Self::AbortHttpResponse => (&[EXTERN], &[]),
             Self::StartHttp => (&[STRUCT_REF, STRUCT_REF, I32, I64, I64, I32], &[EXTERN_REF]),
+            Self::PrepareHttp => (
+                &[STRUCT_REF, STRUCT_REF, I32, I64, I64, I32, I32],
+                &[EXTERN_REF],
+            ),
+            Self::ActivateHttp => (&[EXTERN_REF], &[]),
             Self::PollHttp => (
                 &[
                     EXTERN,
@@ -2165,9 +3984,52 @@ impl Import {
                 ],
                 &[I32, NULLABLE_STRUCT],
             ),
+            Self::StartWebSocket => (
+                &[ARRAY_REF, ARRAY_REF, ARRAY_REF, I64, I32, I32],
+                &[EXTERN_REF],
+            ),
+            Self::PollWebSocket => (
+                &[EXTERN_REF, ARRAY_REF, ARRAY_REF],
+                &[
+                    I32,
+                    I32,
+                    EXTERN,
+                    NULLABLE_ARRAY,
+                    NULLABLE_ARRAY,
+                    NULLABLE_ARRAY,
+                ],
+            ),
+            Self::StartWebSocketWithClient => (
+                &[
+                    ARRAY_REF, ARRAY_REF, ARRAY_REF, I64, I64, I32, I32, STRUCT_REF,
+                ],
+                &[EXTERN_REF],
+            ),
+            Self::PollWebSocketWithClient => (
+                &[EXTERN_REF, ARRAY_REF, ARRAY_REF, STRUCT_REF, STRUCT_REF],
+                &[
+                    I32,
+                    I32,
+                    EXTERN,
+                    NULLABLE_ARRAY,
+                    NULLABLE_ARRAY,
+                    NULLABLE_ARRAY,
+                    NULLABLE_STRUCT,
+                ],
+            ),
+            Self::CancelWebSocket | Self::AbortWebSocket => (&[EXTERN_REF], &[]),
+            Self::StopWebSocketOpening => (&[EXTERN_REF, I32], &[I32]),
+            Self::ActivateWebSocketFrames => (&[EXTERN_REF, STRUCT_REF, ARRAY_REF, ARRAY_REF], &[]),
+            Self::RequestWebSocketFrames => (&[EXTERN_REF, I64], &[]),
+            Self::WebSocketFrameState => (&[EXTERN_REF, I32], &[I32]),
+            Self::StartWebSocketWrite => (&[EXTERN_REF, ARRAY_REF, I32, I32], &[EXTERN_REF]),
+            Self::PollWebSocketWrite => (&[EXTERN_REF, ARRAY_REF], &[I32, NULLABLE_ARRAY]),
+            Self::ReplyWebSocketClose => (&[EXTERN_REF, I32], &[]),
             Self::ReleaseHttp => (&[EXTERN, I32], &[]),
+            Self::HttpTaskAborted => (&[EXTERN], &[I32]),
             Self::HttpClientTasks => (&[STRUCT_REF, I32, I64], &[I32]),
             Self::FutureDrive => (&[STRUCT_REF, I64], &[]),
+            Self::FutureHttpExecutor => (&[STRUCT_REF], &[Ref(RefType::EQREF)]),
             Self::FutureAttach | Self::FutureNotify | Self::FutureCancelSource => {
                 (&[STRUCT_REF], &[])
             }
@@ -2175,6 +4037,7 @@ impl Import {
             Self::FutureEvents => (&[I64], &[I32]),
             Self::FirstHttpHeader => (&[ARRAY_REF, ARRAY_REF], &[NULLABLE_ARRAY]),
             Self::SortLongArray => (&[ARRAY_REF], &[]),
+            Self::SortPrimitiveArray => (&[ARRAY_REF, I32, I32, I32], &[]),
             Self::HttpHeaderFirstValue => (&[ARRAY_REF, ARRAY_REF, I32], &[NULLABLE_ARRAY]),
             Self::HttpHeaderCanonicalName => (&[ARRAY_REF, ARRAY_REF, I32], &[NULLABLE_ARRAY]),
             Self::HttpHeaderValues => (&[ARRAY_REF, ARRAY_REF, STRUCT_REF, I32], &[ARRAY_REF]),
@@ -2200,6 +4063,7 @@ impl Import {
             Self::CloseHttpFile => (&[EXTERN_REF], &[]),
             Self::HttpResponseCharset => (&[NULLABLE_ARRAY, ARRAY_REF], &[ARRAY_REF]),
             Self::TextCharsetName => (&[ARRAY_REF, ARRAY_REF], &[NULLABLE_ARRAY]),
+            Self::TextDefaultCharset => (&[ARRAY_REF], &[ARRAY_REF]),
             Self::TextDecode => (
                 &[ARRAY_REF, I32, I32, NULLABLE_ARRAY, ARRAY_REF],
                 &[NULLABLE_ARRAY],
@@ -2342,6 +4206,40 @@ impl Import {
                 &[EXTERN_REF, I32, I32, I32, NULLABLE_ARRAY, ARRAY_REF],
                 &[I32, I32, NULLABLE_ARRAY],
             ),
+            Self::Base64Encode => (
+                &[I32, I32, I32, NULLABLE_ARRAY, ARRAY_REF, NULLABLE_ARRAY],
+                &[I32, NULLABLE_ARRAY],
+            ),
+            Self::Base64Decode => (
+                &[I32, I32, ARRAY_REF, NULLABLE_ARRAY, ARRAY_REF],
+                &[I32, NULLABLE_ARRAY, NULLABLE_ARRAY],
+            ),
+            Self::Base64Separator => (&[ARRAY_REF, ARRAY_REF], &[NULLABLE_ARRAY]),
+            Self::Base64StreamRead => (
+                &[
+                    STRUCT_REF,
+                    NULLABLE_ARRAY,
+                    I32,
+                    I32,
+                    Ref(RefType::FUNCREF),
+                    ARRAY_REF,
+                ],
+                &[I32, NULLABLE_ARRAY],
+            ),
+            Self::Base64StreamWrite => (
+                &[
+                    STRUCT_REF,
+                    NULLABLE_ARRAY,
+                    I32,
+                    I32,
+                    I32,
+                    Ref(RefType::FUNCREF),
+                    Ref(RefType::FUNCREF),
+                    Ref(RefType::FUNCREF),
+                    ARRAY_REF,
+                ],
+                &[I32, NULLABLE_ARRAY],
+            ),
             Self::BigIntegerParse => (&[ARRAY_REF, I32], &[EXTERN]),
             Self::BigIntegerFromLong => (&[I64], &[EXTERN_REF]),
             Self::BigIntegerFromBytes => (&[I32, ARRAY_REF, I32, I32], &[EXTERN]),
@@ -2353,6 +4251,21 @@ impl Import {
             Self::BigIntegerPair => (&[EXTERN_REF, EXTERN, I32], &[EXTERN, EXTERN]),
             Self::BigIntegerCompare => (&[EXTERN_REF, EXTERN_REF], &[I32]),
             Self::BigIntegerModPow => (&[EXTERN_REF, EXTERN_REF, EXTERN_REF], &[EXTERN]),
+            Self::BigDecimalParse => (&[ARRAY_REF, I32, I32, I32], &[EXTERN, I32, NULLABLE_ARRAY]),
+            Self::MathContextParse => (&[ARRAY_REF, I32], &[I32, I32]),
+            Self::BigDecimalExactDouble => (&[I64], &[EXTERN, I32]),
+            Self::BigDecimalBinary => (
+                &[EXTERN_REF, I32, EXTERN_REF, I32, I32],
+                &[EXTERN, I32, I32],
+            ),
+            Self::BigDecimalDivide => (
+                &[EXTERN_REF, I32, EXTERN_REF, I32, I32, I32],
+                &[EXTERN, I32, I32],
+            ),
+            Self::BigDecimalUnary => (&[EXTERN_REF, I32, I32, I32], &[EXTERN, I32, I32]),
+            Self::BigDecimalRead => (&[EXTERN_REF, I32, I32, I32], &[I32, I64]),
+            Self::BigDecimalCompare => (&[EXTERN_REF, I32, EXTERN_REF, I32], &[I32]),
+            Self::BigDecimalRender => (&[EXTERN_REF, I32, I32, ARRAY_REF], &[NULLABLE_ARRAY]),
             Self::CrlRead => (&[EXTERN_REF], &[EXTERN]),
             Self::CrlEncode => (&[EXTERN_REF, ARRAY_REF], &[ARRAY_REF]),
             Self::CrlRevoked => (&[EXTERN_REF, EXTERN_REF], &[I32]),
@@ -2472,7 +4385,11 @@ impl Import {
                 &[I32, I32, NULLABLE_ARRAY],
             ),
             Self::CryptoRandomBytes => (&[ARRAY_REF], &[I32]),
+            Self::SecureRandomSha1 => (&[I32], &[EXTERN_REF]),
+            Self::SecureRandomBytes => (&[EXTERN, ARRAY_REF], &[I32]),
+            Self::SecureRandomSeed => (&[EXTERN, NULLABLE_ARRAY, I64], &[]),
             Self::TlsOpen => (&[ARRAY_REF], &[I32, EXTERN]),
+            Self::TlsOpenWithCipherOrder => (&[ARRAY_REF, I32], &[I32, EXTERN]),
             Self::TlsEngine => (&[EXTERN_REF, NULLABLE_ARRAY], &[I32, EXTERN]),
             Self::TlsEngineWithPeer => (&[EXTERN_REF, NULLABLE_ARRAY, I32], &[I32, EXTERN]),
             Self::TlsEngineControl => (&[EXTERN_REF, I32], &[I32]),
@@ -2516,12 +4433,52 @@ impl Import {
             ),
             Self::TlsCipherSuites => (&[EXTERN_REF, I32, ARRAY_REF, STRUCT_REF], &[ARRAY_REF]),
             Self::TlsEngineAlpn => (&[EXTERN_REF, I32, ARRAY_REF], &[NULLABLE_ARRAY]),
-            Self::KeyStoreOpen => (&[], &[EXTERN_REF]),
+            Self::KeyStoreOpen | Self::KeyStoreOpenJks => (&[], &[EXTERN_REF]),
+            Self::KeyStoreOpenCompatible => (&[I32], &[EXTERN_REF]),
+            Self::KeyStoreDomainOpen => (&[], &[EXTERN_REF]),
+            Self::KeyStoreDomainPlan => (
+                &[ARRAY_REF, ARRAY_REF, I32, ARRAY_REF, ARRAY_REF, STRUCT_REF],
+                &[EXTERN, NULLABLE_ARRAY, NULLABLE_ARRAY],
+            ),
+            Self::KeyStoreDomainMember => (
+                &[EXTERN_REF, I32, I32, I32, NULLABLE_ARRAY, ARRAY_REF],
+                &[NULLABLE_ARRAY],
+            ),
+            Self::KeyStoreDomainFinish => (&[EXTERN_REF, EXTERN_REF], &[]),
             Self::KeyStoreLoad => (&[EXTERN_REF, EXTERN, NULLABLE_ARRAY], &[I32]),
+            Self::KeyStoreStore => (
+                &[EXTERN_REF, NULLABLE_ARRAY, ARRAY_REF],
+                &[I32, NULLABLE_ARRAY],
+            ),
+            Self::KeyStoreSetPrivateKey => (
+                &[
+                    EXTERN_REF,
+                    ARRAY_REF,
+                    EXTERN,
+                    NULLABLE_ARRAY,
+                    NULLABLE_ARRAY,
+                    NULLABLE_ARRAY,
+                ],
+                &[I32],
+            ),
             Self::KeyStoreSize => (&[EXTERN_REF], &[I32]),
+            Self::KeyStoreAliases => (
+                &[EXTERN_REF, ARRAY_REF, ARRAY_REF, STRUCT_REF],
+                &[ARRAY_REF],
+            ),
             Self::KeyStoreCertificate => (&[EXTERN_REF, ARRAY_REF], &[EXTERN]),
             Self::KeyStoreSetCertificate => (&[EXTERN_REF, ARRAY_REF, EXTERN], &[I32]),
             Self::CertificateRead => (&[EXTERN_REF], &[EXTERN]),
+            Self::CertificateBlockStart => (&[], &[EXTERN_REF]),
+            Self::CertificateBlockFeed => (&[EXTERN_REF, ARRAY_REF, I32], &[I32]),
+            Self::CertificateBlockDecode => (&[EXTERN_REF, I32], &[EXTERN]),
+            Self::CertificateBlockPkcs7 | Self::CertificateBlockPkcs7Crls => {
+                (&[EXTERN_REF, ARRAY_REF, STRUCT_REF], &[NULLABLE_ARRAY])
+            }
+            Self::CertificatePathEncode => (&[ARRAY_REF, I32, ARRAY_REF], &[I32, NULLABLE_ARRAY]),
+            Self::CertificatePathDecode => {
+                (&[EXTERN_REF, I32, ARRAY_REF, STRUCT_REF], &[NULLABLE_ARRAY])
+            }
             Self::CertificateEncode => (&[EXTERN_REF, ARRAY_REF], &[ARRAY_REF]),
             Self::CertificateCompare => (&[EXTERN_REF, EXTERN_REF], &[I32]),
             Self::TlsTrustManager => (&[EXTERN], &[EXTERN]),
@@ -2534,7 +4491,68 @@ impl Import {
             Self::TlsInitTrust => (&[EXTERN_REF, EXTERN, I32], &[I32]),
             Self::TrustAlgorithm => (&[I32, ARRAY_REF], &[I32]),
             Self::CertificateHash => (&[EXTERN_REF], &[I32]),
+            Self::CertificateBasicConstraints => (&[EXTERN_REF], &[I32]),
+            Self::CertificateVersion => (&[EXTERN_REF], &[I32]),
+            Self::CertificateDate => (&[EXTERN_REF, I32], &[I64]),
+            Self::CertificateBinary => (&[EXTERN_REF, I32, ARRAY_REF], &[ARRAY_REF]),
+            Self::CertificateVerify => (&[EXTERN_REF, EXTERN, NULLABLE_ARRAY], &[I32]),
+            Self::CertificateAlgorithm => (&[EXTERN_REF, I32, ARRAY_REF], &[ARRAY_REF]),
+            Self::CertificateParameters => (&[EXTERN_REF, ARRAY_REF], &[NULLABLE_ARRAY]),
+            Self::CertificateExtensionValue => {
+                (&[EXTERN_REF, NULLABLE_ARRAY, ARRAY_REF], &[NULLABLE_ARRAY])
+            }
+            Self::CertificateAltNames => (&[EXTERN, NULLABLE_ARRAY, I32, I32], &[EXTERN, I32]),
+            Self::CertificateAltName => (
+                &[EXTERN_REF, I32, ARRAY_REF, ARRAY_REF],
+                &[I32, I32, ARRAY_REF, NULLABLE_ARRAY, I32, NULLABLE_ARRAY],
+            ),
+            Self::CertificateAnchorConstraints => (&[ARRAY_REF, ARRAY_REF], &[NULLABLE_ARRAY]),
+            Self::CertificatePathBuild => (
+                &[ARRAY_REF, ARRAY_REF, ARRAY_REF, I32, I32, I64, ARRAY_REF],
+                &[NULLABLE_ARRAY],
+            ),
+            Self::CertificatePathValidate => {
+                (&[ARRAY_REF, ARRAY_REF, I64, I32], &[I32, I32, I32, EXTERN])
+            }
+            Self::CertificatePathValidateAnchors => (
+                &[ARRAY_REF, ARRAY_REF, ARRAY_REF, I64, I32],
+                &[I32, I32, I32, EXTERN],
+            ),
+            Self::CertificatePathCheckCrls => (
+                &[ARRAY_REF, ARRAY_REF, ARRAY_REF, I32, ARRAY_REF, I64],
+                &[I32, I32, I64, I32, EXTERN],
+            ),
+            Self::CertificateInvalidityDate => (&[ARRAY_REF], &[I64]),
+            Self::CertificateKeyUsage => (&[EXTERN_REF, ARRAY_REF], &[NULLABLE_ARRAY]),
+            Self::CertificatePolicyTree => (&[ARRAY_REF, I32], &[I32, I32, I32, EXTERN]),
+            Self::CertificatePolicyTreeOptions => {
+                (&[ARRAY_REF, ARRAY_REF, I32], &[I32, I32, I32, EXTERN])
+            }
+            Self::CertificatePolicyNode => (
+                &[EXTERN_REF, I32, ARRAY_REF, ARRAY_REF, ARRAY_REF],
+                &[I32, I32, I32, ARRAY_REF, ARRAY_REF],
+            ),
+            Self::CertificatePolicyText => (&[EXTERN_REF, I32, ARRAY_REF], &[ARRAY_REF]),
+            Self::CertificatePolicyExpected => (
+                &[EXTERN_REF, I32, ARRAY_REF, ARRAY_REF, STRUCT_REF],
+                &[ARRAY_REF],
+            ),
+            Self::CertificatePolicyQualifier => {
+                (&[ARRAY_REF, ARRAY_REF], &[NULLABLE_ARRAY, NULLABLE_ARRAY])
+            }
             Self::KeyStoreEntryType => (&[EXTERN_REF, ARRAY_REF], &[I32]),
+            Self::KeyStoreCreationDate => (&[EXTERN_REF, ARRAY_REF], &[I32, I64]),
+            Self::KeyStoreUnqualifyAlias => {
+                (&[EXTERN_REF, ARRAY_REF, ARRAY_REF], &[NULLABLE_ARRAY])
+            }
+            Self::KeyStoreReadAttributes => {
+                (&[EXTERN_REF, ARRAY_REF, ARRAY_REF, ARRAY_REF], &[ARRAY_REF])
+            }
+            Self::Pkcs12AttributeEncode => (&[ARRAY_REF, ARRAY_REF, ARRAY_REF], &[NULLABLE_ARRAY]),
+            Self::Pkcs12AttributeDecode => (
+                &[ARRAY_REF, ARRAY_REF, I32],
+                &[I32, NULLABLE_ARRAY, NULLABLE_ARRAY],
+            ),
             Self::KeyStorePrivateKey => (&[EXTERN_REF, ARRAY_REF, NULLABLE_ARRAY], &[I32, EXTERN]),
             Self::KeyManagerOpen => (&[EXTERN, NULLABLE_ARRAY], &[I32, EXTERN]),
             Self::KeyManagerPrivateKey => (&[EXTERN_REF, ARRAY_REF], &[EXTERN]),
@@ -2589,8 +4607,103 @@ impl Import {
                 &[I32, EXTERN],
             ),
             Self::SocketConnect => (&[EXTERN_REF, NULLABLE_ARRAY, I32, I32], &[I32]),
+            Self::SocketConnectAddress => (
+                &[EXTERN_REF, STRUCT_REF, I32, NULLABLE_STRUCT, I32, I32],
+                &[I32],
+            ),
+            Self::SocketPeerAddress => (&[EXTERN_REF], &[NULLABLE_STRUCT]),
             Self::SocketAccept => (&[EXTERN_REF], &[I32, EXTERN]),
             Self::SocketControl => (&[EXTERN_REF, I32, I32], &[I32]),
+            Self::SocketGenericOption => (&[EXTERN, I32, I32, I32], &[I32]),
+            Self::SocketAddressInfo => (
+                &[EXTERN_REF, I32, ARRAY_REF, ARRAY_REF],
+                &[NULLABLE_ARRAY, I32, I32, NULLABLE_ARRAY],
+            ),
+            Self::UrlParse => (&[NULLABLE_ARRAY, ARRAY_REF, I32], &[I32, NULLABLE_ARRAY]),
+            Self::UrlHandlerStart => (
+                &[
+                    NULLABLE_ARRAY,
+                    NULLABLE_ARRAY,
+                    NULLABLE_ARRAY,
+                    ARRAY_REF,
+                    I32,
+                ],
+                &[I32, I32, I32, I32, NULLABLE_ARRAY, NULLABLE_ARRAY],
+            ),
+            Self::UrlHandlerParse => (
+                &[ARRAY_REF, ARRAY_REF, I32, I32, I32],
+                &[
+                    I32,
+                    NULLABLE_ARRAY,
+                    NULLABLE_ARRAY,
+                    NULLABLE_ARRAY,
+                    NULLABLE_ARRAY,
+                    NULLABLE_ARRAY,
+                    I32,
+                ],
+            ),
+            Self::UrlConstructParts | Self::UrlConstructPartsWithHandler => (
+                match self {
+                    Self::UrlConstructParts => &[
+                        NULLABLE_ARRAY,
+                        NULLABLE_ARRAY,
+                        I32,
+                        NULLABLE_ARRAY,
+                        ARRAY_REF,
+                        I32,
+                    ],
+                    _ => &[
+                        NULLABLE_ARRAY,
+                        NULLABLE_ARRAY,
+                        I32,
+                        NULLABLE_ARRAY,
+                        ARRAY_REF,
+                        I32,
+                        I32,
+                    ],
+                },
+                &[
+                    I32,
+                    NULLABLE_ARRAY,
+                    NULLABLE_ARRAY,
+                    NULLABLE_ARRAY,
+                    NULLABLE_ARRAY,
+                    NULLABLE_ARRAY,
+                    NULLABLE_ARRAY,
+                    NULLABLE_ARRAY,
+                    NULLABLE_ARRAY,
+                    I32,
+                ],
+            ),
+            Self::UrlText => (&[ARRAY_REF, I32, I32], &[NULLABLE_ARRAY]),
+            Self::UrlPort => (&[ARRAY_REF, I32, I32], &[I32]),
+            Self::OpenHttpUrl => (&[ARRAY_REF, I32], &[I32, EXTERN]),
+            Self::NewHttpUrlConnection => (&[ARRAY_REF, I32], &[EXTERN_REF]),
+            Self::HttpUrlConnectionNumber => (&[EXTERN_REF, I32, I32], &[I64]),
+            Self::HttpUrlConnectionText => (
+                &[EXTERN_REF, I32, NULLABLE_ARRAY, NULLABLE_ARRAY, ARRAY_REF],
+                &[I32, NULLABLE_ARRAY],
+            ),
+            Self::HttpUrlConnectionBody => (&[EXTERN_REF, I32], &[I32, EXTERN]),
+            Self::HttpUrlConnectionIndexedHeader => {
+                (&[EXTERN_REF, I32, I32, ARRAY_REF], &[NULLABLE_ARRAY])
+            }
+            Self::NewHttpUrlAuthCache => (&[], &[EXTERN_REF]),
+            Self::PrepareHttpUrlAuth => (&[EXTERN_REF, EXTERN], &[]),
+            Self::HttpUrlAuthChallenge => (
+                &[EXTERN_REF, EXTERN, ARRAY_REF, ARRAY_REF],
+                &[I32, NULLABLE_ARRAY, NULLABLE_ARRAY],
+            ),
+            Self::HttpUrlAuthWithCookies => (
+                &[EXTERN_REF, EXTERN, EQ, ARRAY_REF, ARRAY_REF, ARRAY_REF, STRUCT_REF, STRUCT_REF],
+                &[I32, NULLABLE_ARRAY, NULLABLE_ARRAY, EQ],
+            ),
+            Self::HttpUrlAuthRetry => (&[EXTERN_REF, EQ], &[I32]),
+            Self::OpenHttpUrlOutput => (&[EXTERN_REF], &[I32, EXTERN]),
+            Self::WriteHttpUrlOutput => (&[EXTERN_REF, NULLABLE_ARRAY, I32, I32], &[I32]),
+            Self::HttpUrlOutputControl => (&[EXTERN_REF, I32], &[I32]),
+            Self::ConfigureHttpUrlOutput => (&[EXTERN_REF, I32, I64], &[]),
+            Self::FileUrlMetadata => (&[NULLABLE_ARRAY, I32], &[I64]),
             Self::SocketRead | Self::SocketWrite => {
                 (&[EXTERN_REF, NULLABLE_ARRAY, I32, I32], &[I32])
             }
@@ -2686,7 +4799,95 @@ impl Import {
                 &[I32],
             ),
             Self::JsonBuilderBuild => (&[EXTERN_REF], &[EXTERN_REF]),
+            Self::JsonRetainedGet => (&[EXTERN_REF, ARRAY_REF], &[EQ]),
+            Self::JsonRetainedProject => (
+                &[EXTERN_REF, NULLABLE_ARRAY, NULLABLE_ARRAY],
+                &[NULLABLE_ARRAY],
+            ),
+            Self::JsonRetainedResolve => (&[EXTERN_REF, ARRAY_REF], &[EXTERN_REF]),
+            Self::JsonPointerNew => (&[ARRAY_REF], &[EXTERN]),
+            Self::JsonPointerApply => (&[EXTERN_REF, EXTERN_REF, I32, EXTERN], &[I32, EXTERN]),
+            Self::JsonPointerRetainedApply => (
+                &[
+                    EXTERN_REF,
+                    EXTERN_REF,
+                    NULLABLE_ARRAY,
+                    I32,
+                    EXTERN,
+                    NULLABLE_ARRAY,
+                    NULLABLE_ARRAY,
+                ],
+                &[I32, EXTERN, EQ, NULLABLE_ARRAY],
+            ),
+            Self::JsonMerge => (&[EXTERN_REF, EXTERN_REF, I32], &[EXTERN_REF]),
+            Self::JsonMergeRetained => (
+                &[
+                    EXTERN_REF,
+                    NULLABLE_ARRAY,
+                    EXTERN_REF,
+                    NULLABLE_ARRAY,
+                    I32,
+                    ARRAY_REF,
+                    Ref(RefType::FUNCREF),
+                ],
+                &[EXTERN_REF, NULLABLE_ARRAY],
+            ),
+            Self::JsonPatchApply => (&[EXTERN_REF, EXTERN_REF], &[I32, EXTERN]),
+            Self::JsonPatchRetainedApply => (
+                &[
+                    EXTERN_REF,
+                    EQ,
+                    NULLABLE_ARRAY,
+                    EXTERN_REF,
+                    NULLABLE_ARRAY,
+                    ARRAY_REF,
+                    Ref(RefType::FUNCREF),
+                ],
+                &[I32, EXTERN, EQ, NULLABLE_ARRAY],
+            ),
+            Self::JsonPatchDiff => (&[EXTERN_REF, EXTERN_REF], &[EXTERN_REF]),
+            Self::JsonPatchDiffRetained => (
+                &[STRUCT_REF, STRUCT_REF, ARRAY_REF, Ref(RefType::FUNCREF)],
+                &[EXTERN_REF, NULLABLE_ARRAY],
+            ),
+            Self::JsonGeneratorNew | Self::JsonGeneratorPretty => (&[], &[EXTERN_REF]),
+            Self::JsonGeneratorStep => (
+                &[
+                    EXTERN_REF,
+                    I32,
+                    NULLABLE_ARRAY,
+                    I32,
+                    I64,
+                    NULLABLE_ARRAY,
+                    EXTERN,
+                ],
+                &[I32],
+            ),
+            Self::JsonGeneratorDrain => (&[EXTERN_REF, I32, I32, ARRAY_REF], &[NULLABLE_ARRAY]),
+            Self::JsonParserOpen => (&[I32], &[EXTERN_REF]),
+            Self::JsonParserModel => (&[EXTERN, NULLABLE_ARRAY], &[EXTERN_REF]),
+            Self::JsonParserModelNext => (&[EXTERN_REF, NULLABLE_ARRAY], &[I32, EQ]),
+            Self::JsonParserFeed => (&[EXTERN_REF, ARRAY_REF, I32], &[]),
+            Self::JsonParserStep => (&[EXTERN_REF, I32], &[I32]),
+            Self::JsonParserText => (&[EXTERN_REF, I32, ARRAY_REF], &[NULLABLE_ARRAY]),
+            Self::JsonParserNumber => (&[EXTERN_REF, I32], &[I32, I64]),
+            Self::JsonParserLocation => (&[EXTERN_REF, I32], &[I64, I64, I64]),
+            Self::JsonParserValue => (&[EXTERN_REF, I32], &[I32, I32, EXTERN]),
+            Self::JsonParserContext => (&[EXTERN_REF], &[I32, I64]),
+            Self::JsonParserKeyStrategy => (&[EXTERN_REF, I32], &[]),
             Self::ServletText => (&[I64, I32, NULLABLE_ARRAY, ARRAY_REF], &[NULLABLE_ARRAY]),
+            Self::ServletRequestHeaders => (
+                &[I64, I32, NULLABLE_ARRAY, ARRAY_REF, STRUCT_REF, ARRAY_REF],
+                &[ARRAY_REF],
+            ),
+            Self::ServletRequestLocales => (
+                &[I64, I32, STRUCT_REF, STRUCT_REF, ARRAY_REF, ARRAY_REF],
+                &[ARRAY_REF],
+            ),
+            Self::ServletContentLength => (&[I64], &[I64]),
+            Self::ServletParseHeaderDate => (&[ARRAY_REF], &[I64]),
+            Self::ServletRequestPort => (&[I64, I32], &[I32]),
+            Self::ServletRequestIdentity => (&[I64, I32, EQ], &[EQ]),
             Self::ServletStatic => (&[I64], &[]),
             Self::ServletStaticPrepare => (&[I64, I32], &[I32, I32]),
             Self::ServletStaticPlan => (&[I64, I32], &[I32, I32, I32, I64, EXTERN]),
@@ -2711,6 +4912,12 @@ impl Import {
             Self::ServletErrorEnd => (&[I64, I32], &[]),
             Self::ServletIsCommitted => (&[I64], &[I32]),
             Self::ServletHeader => (&[I64, ARRAY_REF, ARRAY_REF, I32], &[I32]),
+            Self::ServletContainsHeader => (&[I64, NULLABLE_ARRAY], &[I32]),
+            Self::ServletResponseHeaders => (
+                &[I64, I32, NULLABLE_ARRAY, ARRAY_REF, STRUCT_REF, ARRAY_REF],
+                &[I32, ARRAY_REF],
+            ),
+            Self::ServletDateHeader => (&[I64, NULLABLE_ARRAY, I64, I32], &[]),
             Self::ServletRedirect => (&[I64, NULLABLE_ARRAY, I32, I32], &[I32]),
             Self::ServletWrite => (&[I64, NULLABLE_ARRAY, I32], &[I32]),
             Self::ServletWriteChars => (&[I64, ARRAY_REF, I32, I32], &[I32]),
@@ -2721,9 +4928,22 @@ impl Import {
             Self::ServletReadBody => (&[I64, NULLABLE_ARRAY, I32, I32, I32], &[I32]),
             Self::ServletReadAll => (&[I64, I32, ARRAY_REF], &[NULLABLE_ARRAY]),
             Self::ServletBodyState | Self::ServletFilterAt => (&[I64, I32], &[I32]),
-            Self::ServletRequestTrailers => {
+            Self::ServletRequestTrailers | Self::ServletRequestCookies => {
                 (&[I64, ARRAY_REF, STRUCT_REF, ARRAY_REF], &[NULLABLE_ARRAY])
             }
+            Self::ServletGetResponseTrailers => (&[I64], &[EQ]),
+            Self::ServletSetResponseTrailers => (&[I64, EQ, Ref(RefType::FUNCREF)], &[I32]),
+            Self::ServletResponseTrailerEntry => (&[I64, NULLABLE_ARRAY, NULLABLE_ARRAY], &[]),
+            Self::ServletAddCookie => (&[I64, NULLABLE_STRUCT], &[I32]),
+            Self::ServletCookieName => (&[NULLABLE_ARRAY], &[I32]),
+            Self::ServletCookieAttribute => (&[STRUCT_REF, STRUCT_REF], &[NULLABLE_STRUCT]),
+            Self::ServletCookieSetAttribute => (
+                &[STRUCT_REF, NULLABLE_STRUCT, NULLABLE_STRUCT, ARRAY_REF],
+                &[I32],
+            ),
+            Self::ServletCookieEquals => (&[STRUCT_REF, STRUCT_REF], &[I32]),
+            Self::ServletCookieHash => (&[STRUCT_REF], &[I32]),
+            Self::ServletCookieAttributeKeysEqual => (&[STRUCT_REF, ARRAY_REF], &[I32]),
             Self::ServletParameters => (
                 &[
                     I64,
@@ -2737,6 +4957,47 @@ impl Import {
                 &[I32, EQ],
             ),
             Self::ServletSetRequestEncoding => (&[I64, NULLABLE_ARRAY], &[I32]),
+            Self::ServletSetContextRequestEncoding | Self::ServletSetContextResponseEncoding => {
+                (&[NULLABLE_ARRAY], &[I32])
+            }
+            Self::ServletContextConfigure => (&[I32, I32], &[I32]),
+            Self::ServletRegistrationMappings => (
+                &[I32, I32, ARRAY_REF, STRUCT_REF, ARRAY_REF],
+                &[I32, NULLABLE_ARRAY],
+            ),
+            Self::ServletFilterMappingAdd => (&[I32, I32, I32, I32, ARRAY_REF], &[I32]),
+            Self::ServletStartupOrder => (&[ARRAY_REF], &[I32]),
+            Self::ServletRequireSecurity
+            | Self::ServletRequireDescriptorSecurity
+            | Self::ServletRequireDenyUncovered
+            | Self::ServletRequireRoleReferences
+            | Self::ServletRequireProtectedTransport => (&[], &[]),
+            Self::ServletAuthentication => (&[I64, I32, NULLABLE_ARRAY], &[I32]),
+            Self::ServletCredentials => (&[I64, I32, NULLABLE_ARRAY, NULLABLE_ARRAY], &[I32]),
+            Self::ServletSetResponseText => (&[I64, I32, NULLABLE_ARRAY], &[I32]),
+            Self::ServletGetResponseLocale => (&[I64], &[I32, EQ]),
+            Self::ServletSetResponseLocale => (
+                &[
+                    I64,
+                    EQ,
+                    NULLABLE_ARRAY,
+                    NULLABLE_ARRAY,
+                    NULLABLE_ARRAY,
+                    NULLABLE_ARRAY,
+                ],
+                &[],
+            ),
+            Self::ServletSetMultipartConfig => (
+                &[
+                    I32,
+                    EQ,
+                    Ref(RefType::FUNCREF),
+                    Ref(RefType::FUNCREF),
+                    Ref(RefType::FUNCREF),
+                    Ref(RefType::FUNCREF),
+                ],
+                &[I32],
+            ),
             Self::ServletGetParts => (
                 &[I64, I32, NULLABLE_ARRAY, STRUCT_REF, ARRAY_REF],
                 &[I32, EQ],
@@ -2759,6 +5020,9 @@ impl Import {
             Self::ServletDispatchBegin => (&[I64, ARRAY_REF, I32, I32], &[I32]),
             Self::ServletDispatchEnd => (&[I64, I32], &[]),
             Self::ServletDispatchType => (&[I64], &[I32]),
+            Self::ServletDispatchAttributeNames => {
+                (&[I64, ARRAY_REF, STRUCT_REF, ARRAY_REF], &[ARRAY_REF])
+            }
             Self::ServletAsync => (&[I64, I64, I32, I64, EQ], &[I64]),
             Self::ServletAsyncDispatch => (&[I64, I64, NULLABLE_ARRAY], &[I32]),
             Self::ServletAsyncListen => (&[I64, I64, EQ, EQ, EQ, I32], &[I32]),
@@ -2767,10 +5031,159 @@ impl Import {
             Self::ServletNewSession => (&[I64, STRUCT_REF, ARRAY_REF], &[I32]),
             Self::ServletSessionText => (&[I64, I32, ARRAY_REF], &[NULLABLE_ARRAY]),
             Self::ServletSessionState => (&[I64, I32, I32], &[I64]),
+            Self::ServletSessionCookieConfigure => (&[I32, NULLABLE_ARRAY, NULLABLE_ARRAY], &[]),
             Self::ServletAccessSession => (&[I64, ARRAY_REF, Ref(RefType::EQREF)], &[I32]),
             Self::ServletEncodeSessionUrl => (&[I64, ARRAY_REF], &[NULLABLE_ARRAY]),
             Self::ServletCloseSessions => (&[], &[]),
             Self::SystemTime => (&[I32], &[I64]),
+            Self::AvailableProcessors => (&[], &[I32]),
+            Self::HeapTotalMemory | Self::HeapFreeMemory | Self::HeapMaxMemory => (&[], &[I64]),
+            Self::MemoryUsageSample => (&[I32], &[I64, I64, I64, I64]),
+            Self::MemoryManagementControl => (&[I32, I32], &[I32]),
+            Self::OperatingSystemMemory | Self::GarbageCollectorMetric => (&[I32], &[I64]),
+            Self::ThreadCpuMetric => (&[I32, I64], &[I64]),
+            Self::ThreadCpuSchedule => (&[I32, I64], &[]),
+            Self::ClassLoadingMetric => (&[I32, I32], &[I64]),
+            Self::RuntimeManagementMetric => (&[I32], &[I64]),
+            Self::RuntimeManagementName => (&[ARRAY_REF], &[ARRAY_REF]),
+            Self::RuntimeInputArguments => (&[ARRAY_REF, ARRAY_REF, STRUCT_REF], &[ARRAY_REF]),
+            Self::JmxNameParse => (&[ARRAY_REF, NULLABLE_ARRAY], &[EXTERN]),
+            Self::JmxNameText => (
+                &[EXTERN, I32, NULLABLE_ARRAY, I32, ARRAY_REF],
+                &[NULLABLE_ARRAY],
+            ),
+            Self::JmxNameInt => (&[EXTERN_REF, I32, EXTERN, NULLABLE_ARRAY], &[I32]),
+            Self::FindDeadlockedThreads | Self::FindLegacyDeadlockedThreads => {
+                (&[ARRAY_REF, I32], &[NULLABLE_ARRAY])
+            }
+            Self::TrackSynchronizer => (&[Ref(RefType::EQREF), I64, I64], &[]),
+            Self::OwnedSynchronizers => (&[I64, ARRAY_REF], &[ARRAY_REF]),
+            Self::OperatingSystemLoad => (&[I32], &[F64]),
+            Self::ZipLocalHeader => (&[ARRAY_REF], &[I32, I32, I64, I64, I64, I32, I32]),
+            Self::ZipLocalTime => (&[ARRAY_REF, NULLABLE_ARRAY, I32], &[I64]),
+            Self::JarUrlParts => (
+                &[ARRAY_REF, I32],
+                &[
+                    NULLABLE_ARRAY,
+                    NULLABLE_ARRAY,
+                    NULLABLE_ARRAY,
+                    NULLABLE_ARRAY,
+                ],
+            ),
+            Self::ZipFileOpen => (&[ARRAY_REF, I32, I32], &[EXTERN, I32]),
+            Self::ZipFileOpenBytes => (&[ARRAY_REF], &[EXTERN, I32]),
+            Self::ZipFileArchiveSize => (&[EXTERN_REF], &[I64]),
+            Self::ZipFileLookup => (&[EXTERN_REF, ARRAY_REF, I32], &[I32]),
+            Self::JarFileInfo => (&[EXTERN_REF], &[I32, I32]),
+            Self::JarFileLookup => (&[EXTERN_REF, ARRAY_REF, I32, I32], &[I32]),
+            Self::ZipFileEntry => (
+                &[EXTERN_REF, I32, ARRAY_REF, ARRAY_REF],
+                &[
+                    ARRAY_REF,
+                    I64,
+                    I64,
+                    I64,
+                    I32,
+                    NULLABLE_ARRAY,
+                    NULLABLE_ARRAY,
+                ],
+            ),
+            Self::ZipFileEntryTimed => (
+                &[EXTERN_REF, I32, ARRAY_REF, ARRAY_REF, I32],
+                &[
+                    ARRAY_REF,
+                    I64,
+                    I64,
+                    I64,
+                    I32,
+                    NULLABLE_ARRAY,
+                    NULLABLE_ARRAY,
+                    I64,
+                ],
+            ),
+            Self::ZipFileComment => (&[EXTERN_REF, ARRAY_REF], &[NULLABLE_ARRAY]),
+            Self::ZipFileStream => (&[EXTERN_REF, I32, I32], &[EXTERN]),
+            Self::JarFileVerifiedStream => (&[EXTERN_REF, I32, I32], &[EXTERN, I32]),
+            Self::JarInputSigningStart => (&[ARRAY_REF, I32], &[EXTERN_REF]),
+            Self::JarInputSigningEntry => (&[EXTERN_REF, ARRAY_REF], &[I32]),
+            Self::JarInputSigningUpdate => (&[EXTERN_REF, NULLABLE_ARRAY, I32, I32], &[I32]),
+            Self::JarInputSignerChains => (
+                &[EXTERN_REF, ARRAY_REF, ARRAY_REF, STRUCT_REF],
+                &[NULLABLE_ARRAY],
+            ),
+            Self::JarFileSignerChains => (
+                &[EXTERN_REF, ARRAY_REF, ARRAY_REF, ARRAY_REF, STRUCT_REF],
+                &[NULLABLE_ARRAY],
+            ),
+            Self::ZipFileClose => (&[EXTERN_REF], &[]),
+            Self::JarManifestRead => (&[I32], &[EXTERN_REF]),
+            Self::JarManifestPush => (&[EXTERN_REF, ARRAY_REF, I32], &[]),
+            Self::JarManifestNext => (
+                &[EXTERN_REF, ARRAY_REF],
+                &[I32, NULLABLE_ARRAY, NULLABLE_ARRAY],
+            ),
+            Self::JarManifestFold => (&[ARRAY_REF, ARRAY_REF, ARRAY_REF, I32], &[ARRAY_REF]),
+            Self::ZipFileRead => (&[EXTERN_REF, NULLABLE_ARRAY, I32, I32], &[I32]),
+            Self::ZipFileStreamState => (&[EXTERN_REF, I32, I64], &[I64, I32]),
+            Self::ZipOutputOpen => (&[], &[EXTERN_REF]),
+            Self::ZipOutputEntry => (
+                &[
+                    EXTERN_REF,
+                    ARRAY_REF,
+                    ARRAY_REF,
+                    NULLABLE_ARRAY,
+                    NULLABLE_ARRAY,
+                    I32,
+                    I64,
+                    I64,
+                    I64,
+                    I64,
+                    ARRAY_REF,
+                ],
+                &[NULLABLE_ARRAY, NULLABLE_ARRAY],
+            ),
+            Self::ZipOutputEndEntry => (
+                &[EXTERN_REF, I64, I64, I64, ARRAY_REF, ARRAY_REF],
+                &[NULLABLE_ARRAY, NULLABLE_ARRAY],
+            ),
+            Self::ZipOutputFinish => (&[EXTERN_REF, NULLABLE_ARRAY, ARRAY_REF], &[NULLABLE_ARRAY]),
+            Self::ZipLocalSizes => (&[ARRAY_REF, I64, I64], &[I64, I64, I32]),
+            Self::ZipEntryCrc => (&[I32, ARRAY_REF, I32, I32], &[I32]),
+            Self::ZipInflateOpen => (&[], &[I64]),
+            Self::ZipInflateStep => (
+                &[I64, ARRAY_REF, I32, I32, ARRAY_REF, I32, I32, I32],
+                &[I32, I32, I32, I32, I32],
+            ),
+            Self::ZipInflateClose => (&[I64], &[]),
+            Self::ZipDataDescriptor => (&[ARRAY_REF, I32], &[I64, I64, I64, I32]),
+            Self::ZipCodecOpen => (&[STRUCT_REF, I32, I32, I32], &[I64]),
+            Self::ZipCodecControl => (&[I64, I32, I32], &[I32]),
+            Self::ZipCodecDictionary => (&[I64, I32, ARRAY_REF, I32, I32], &[I32]),
+            Self::ZipCodecStep => (
+                &[
+                    I64,
+                    I32,
+                    NULLABLE_ARRAY,
+                    I32,
+                    I32,
+                    ARRAY_REF,
+                    I32,
+                    I32,
+                    I32,
+                    I32,
+                ],
+                &[I64, I32],
+            ),
+            Self::ZipCodecError => (&[I64, I32, ARRAY_REF], &[NULLABLE_ARRAY]),
+            Self::InstantNow => (&[I32], &[I64, I32]),
+            Self::InstantMath => (&[I32, I64, I32, I64, I32], &[I32, I64, I32]),
+            Self::InstantEpochMilli => (&[I64, I32], &[I32, I64]),
+            Self::InstantParse => (
+                &[ARRAY_REF, I32],
+                &[I64, I32, I32, I32, NULLABLE_ARRAY, NULLABLE_ARRAY],
+            ),
+            Self::InstantFormat => (&[ARRAY_REF, I64, I32], &[ARRAY_REF]),
+            Self::DurationFormat => (&[ARRAY_REF, I64, I32, I32], &[ARRAY_REF]),
             Self::ThreadPark => (&[I64], &[]),
             Self::Exit => (&[I32], &[]),
         }
@@ -2827,8 +5240,14 @@ pub const HTTP_RESPONSE_IO_ERROR: i32 = 1;
 pub const HTTP_RESPONSE_BAD_DEMAND: i32 = 2;
 pub const HTTP_RESPONSE_DUPLICATE: i32 = 3;
 pub const HTTP_RESPONSE_CALLBACK_ERROR: i32 = 4;
+pub mod http_body_eof {
+    pub const FIXED: i32 = 0;
+    pub const CHUNK_DATA: i32 = 1;
+}
+
 pub const HTTP_BODY_IO_ERROR: i32 = -2;
 pub const HTTP_BODY_CAPACITY: i32 = -3;
+pub const HTTP_BODY_TIMEOUT: i32 = -4;
 pub const HTTP_BODY_AVAILABLE: i32 = 0;
 pub const HTTP_BODY_CLOSE: i32 = 1;
 pub const HTTP_IO_ERROR: i32 = -1;
@@ -2837,12 +5256,88 @@ pub const HTTP_CONNECT_TIMEOUT: i32 = -3;
 pub const HTTP_UPLOAD_FAILURE: i32 = -4;
 pub const HTTP_TLS_FAILURE: i32 = -5;
 pub const HTTP_TLS_CALLBACK_FAILURE: i32 = -6;
+pub const HTTP_COOKIE_CALLBACK_FAILURE: i32 = -7;
+pub const HTTP_CLIENT_CLOSED: i32 = -8;
+pub const HTTP_CLIENT_ABORTED: i32 = -9;
+pub const HTTP_BIND_FAILURE: i32 = -10;
+pub const HTTP_RETRY_LIMIT: i32 = -11;
+pub const HTTP_PROTOCOL_FAILURE: i32 = -12;
+pub const HTTP_NO_RESPONSE_HEAD: i32 = -13;
+pub const HTTP_NO_HEAD_RETRY_LIMIT: i32 = -14;
 pub const HTTP_VERSION_UNSPECIFIED: i32 = 0;
 pub const HTTP_VERSION_1_1: i32 = 1;
 pub const HTTP_VERSION_2: i32 = 2;
+
+pub mod websocket {
+    pub const OPEN: i32 = 0;
+    pub const PENDING: i32 = 1;
+    pub const ARGUMENT: i32 = 2;
+    pub const IO: i32 = 3;
+    pub const TIMEOUT: i32 = 4;
+    pub const REJECTED: i32 = 5;
+    pub const UNSUPPORTED: i32 = 6;
+    pub const SEND_STATE: i32 = 7;
+    pub const TLS: i32 = 8;
+    pub const CONNECT_TIMEOUT: i32 = 9;
+    pub const PROXY_CALLBACK: i32 = 10;
+    pub const FRAME_TEXT: i32 = 1;
+    pub const FRAME_BINARY: i32 = 2;
+    pub const FRAME_CLOSE: i32 = 8;
+    pub const FRAME_PING: i32 = 9;
+    pub const FRAME_PONG: i32 = 10;
+    pub const FRAME_PROTOCOL: i32 = 11;
+    pub const FRAME_IO: i32 = 12;
+}
 pub const HTTP_UPLOAD_BYTES: i32 = 0;
 pub const HTTP_UPLOAD_STREAM: i32 = 1;
 pub const HTTP_UPLOAD_FLOW: i32 = 2;
+pub const HTTP_EXPECT_DISABLED: i32 = 0;
+pub const HTTP_EXPECT_CONTINUE: i32 = 1;
+pub const HTTP_EXPECT_FALLBACK: i32 = 2;
+
+pub mod cookie {
+    pub const NAME_CHECK: i32 = 0;
+    pub const PARSE: i32 = 1;
+    pub const DOMAIN_MATCH: i32 = 2;
+    pub const TEXT: i32 = 3;
+    pub const EQUAL: i32 = 4;
+    pub const HASH: i32 = 5;
+    pub const EXPIRED: i32 = 6;
+    pub const LOWER_CASE: i32 = 7;
+
+    pub const ADD: i32 = 0;
+    pub const REMOVE: i32 = 1;
+    pub const CLEAR: i32 = 2;
+    pub const GET: i32 = 3;
+    pub const GET_ALL: i32 = 4;
+    pub const GET_URIS: i32 = 5;
+    pub const PREPARE: i32 = 6;
+    pub const POLICY_MATCH: i32 = 7;
+    pub const SELECT: i32 = 8;
+    pub const MEMBERS: i32 = 9;
+
+    pub const INVALID_NAME: i32 = 1;
+    pub const INVALID_PAIR: i32 = 2;
+    pub const EMPTY_HEADER: i32 = 3;
+    pub const INVALID_AGE: i32 = 4;
+    pub const INVALID_VERSION: i32 = 5;
+
+    pub const NAME: u32 = 0;
+    pub const VALUE: u32 = 1;
+    pub const COMMENT: u32 = 2;
+    pub const COMMENT_URL: u32 = 3;
+    pub const DOMAIN: u32 = 4;
+    pub const PATH: u32 = 5;
+    pub const PORTS: u32 = 6;
+    pub const MAX_AGE: u32 = 7;
+    pub const CREATED: u32 = 8;
+    pub const FLAGS: u32 = 9;
+    pub const VERSION: u32 = 10;
+
+    pub const SECURE: i32 = 1;
+    pub const HTTP_ONLY: i32 = 2;
+    pub const DISCARD: i32 = 4;
+}
 
 pub mod http_file {
     pub const MISSING: i64 = -2;
@@ -2859,7 +5354,14 @@ pub const HTTP_FLOW_FAILED: i32 = 2;
 pub const HTTP_REDIRECT_NEVER: i32 = 0;
 pub const HTTP_REDIRECT_ALWAYS: i32 = 1;
 pub const HTTP_REDIRECT_NORMAL: i32 = 2;
+pub const HTTP_REDIRECT_URL: i32 = 3;
+// New guests opt in to the retry budget and its explicit failure status.
+pub const HTTP_ENFORCE_RETRY_LIMIT: i32 = 4;
+pub const HTTP_ENFORCE_INTERIM_LIMIT: i32 = 8;
+pub const HTTP_REPLAY_EMPTY_HEAD: i32 = 16;
 pub const HTTP_PENDING: i32 = 1;
+pub const HTTP_EXECUTOR_DEFERRED: i32 = 1;
+pub const HTTP_EXECUTOR_IMMEDIATE: i32 = 2;
 pub const HTTP_TASKS_WAIT: i32 = 0;
 pub const HTTP_TASKS_CANCEL: i32 = 1;
 pub const HTTP_TASKS_AWAIT_TERMINATION: i32 = 2;
@@ -2874,6 +5376,7 @@ pub mod sax {
     pub const NAMESPACES: i32 = 2;
     pub const NAMESPACE_PREFIXES: i32 = 4;
     pub const XMLNS_URIS: i32 = 8;
+    pub const VALIDATION: i32 = 32;
     pub const START_DOCUMENT: i32 = 0;
     pub const END_DOCUMENT: i32 = 1;
     pub const START_ELEMENT: i32 = 2;
@@ -2887,6 +5390,8 @@ pub mod sax {
     pub const COMMENT: i32 = 10;
     pub const START_CDATA: i32 = 11;
     pub const END_CDATA: i32 = 12;
+    pub const VALIDITY_ERROR: i32 = 13;
+    pub const IGNORABLE_WHITESPACE: i32 = 14;
 }
 
 /// XMLStreamReader event types, cursor operations and query selectors.
@@ -2952,17 +5457,76 @@ pub mod http_layout {
     pub const REQUEST_HEADERS: u32 = 3;
     pub const REQUEST_TIMEOUT: u32 = 4;
     pub const REQUEST_VERSION: u32 = 5;
+    pub const REQUEST_EXPECT_CONTINUE: u32 = 6;
     pub const RESPONSE_BODY: u32 = 1;
     pub const RESPONSE_HEADERS: u32 = 3;
     pub const RESPONSE_PREVIOUS: u32 = 4;
     pub const RESPONSE_SSL_SESSION: u32 = 5;
     pub const RESPONSE_VERSION: u32 = 6;
+    pub const RESPONSE_CONNECTION_LABEL: u32 = 7;
+    pub const CLIENT_CONNECT_TIMEOUT: u32 = 0;
     pub const CLIENT_SHUTDOWN: u32 = 1;
     pub const CLIENT_TASKS: u32 = 3;
     pub const CLIENT_SSL_CONTEXT: u32 = 4;
     pub const CLIENT_SSL_PARAMETERS: u32 = 5;
     pub const CLIENT_VERSION: u32 = 6;
+    pub const CLIENT_COOKIE_HANDLER: u32 = 7;
+    pub const CLIENT_PROXY_SELECTOR: u32 = 8;
+    pub const CLIENT_EFFECTIVE_PROXY: u32 = 9;
+    pub const CLIENT_AUTHENTICATOR: u32 = 10;
+    pub const CLIENT_AUTH_RELEASE: u32 = 11;
+    pub const CLIENT_EXECUTOR: u32 = 12;
+    pub const CLIENT_LOCAL_ADDRESS: u32 = 13;
+    pub const INET_ADDRESS_BYTES: u32 = 0;
+    pub const INET_ADDRESS_NAME: u32 = 1;
+    pub const INET_ADDRESS_SCOPE: u32 = 2;
+    pub const INET_ADDRESS_CANONICAL: u32 = 3;
+    pub const INET6_ADDRESS_INTERFACE: u32 = 4;
     pub const HANDLED_PUBLISHER: u32 = 5;
+}
+
+pub mod http_proxy {
+    pub const ARGUMENT_ERROR: i32 = -1;
+    pub const DIRECT: i32 = 0;
+    pub const HTTP: i32 = 1;
+    pub const SOCKS: i32 = 2;
+}
+
+pub mod network_interface {
+    pub const ALL: i32 = 0;
+    pub const NAME_QUERY: i32 = 1;
+    pub const INDEX_QUERY: i32 = 2;
+    pub const ADDRESS_QUERY: i32 = 3;
+
+    pub const UP: i32 = 0;
+    pub const LOOPBACK: i32 = 1;
+    pub const POINT_TO_POINT: i32 = 2;
+    pub const MULTICAST: i32 = 3;
+    pub const MTU: i32 = 4;
+    pub const HARDWARE: i32 = 5;
+
+    pub const NAME: u32 = 0;
+    pub const DISPLAY: u32 = 1;
+    pub const INDEX_FIELD: u32 = 2;
+    pub const ADDRESSES: u32 = 3;
+    pub const BINDINGS: u32 = 4;
+    pub const CHILDREN: u32 = 5;
+    pub const PARENT: u32 = 6;
+    pub const VIRTUAL: u32 = 7;
+
+    pub const BOUND_ADDRESS: u32 = 0;
+    pub const BROADCAST: u32 = 1;
+    pub const PREFIX: u32 = 2;
+}
+
+pub mod inet_address {
+    pub const RAW: i32 = 0;
+    pub const LOOKUP: i32 = 1;
+    pub const LOOPBACK: i32 = 2;
+    pub const LITERAL: i32 = 3;
+    pub const NO_NAME: i32 = 0;
+    pub const INPUT_NAME: i32 = 1;
+    pub const LOCALHOST: i32 = 2;
 }
 
 /// Shared fields and operation codes for archive completion stages.
@@ -2972,6 +5536,7 @@ pub mod future {
     pub const LISTENERS: u32 = 2;
     pub const PRODUCER: u32 = 3;
     pub const CANCEL_ORIGIN: u32 = 4;
+    pub const HTTP_EXECUTOR: u32 = 9;
 
     pub const PENDING: i32 = 0;
     pub const SUCCESS: i32 = 1;
@@ -3007,6 +5572,7 @@ pub const SERVLET_QUERY: i32 = 2;
 pub const SERVLET_PATH: i32 = 3;
 pub const SERVLET_PATH_INFO: i32 = 4;
 pub const SERVLET_HEADER_VALUE: i32 = 5;
+pub const SERVLET_INVALID_HEADER_DATE: i64 = i64::MIN;
 pub const SERVLET_PARAMETER: i32 = 6;
 pub const SERVLET_CONTEXT: i32 = 7;
 pub const SERVLET_DISPATCH_ATTRIBUTE: i32 = 8;
@@ -3020,6 +5586,19 @@ pub const SERVLET_CONTENT_TYPE: i32 = 15;
 pub const SERVLET_RESPONSE_ENCODING: i32 = 16;
 pub const SERVLET_REQUEST_ENCODING: i32 = 17;
 pub const SERVLET_REQUEST_CONTENT_TYPE: i32 = 18;
+pub const SERVLET_CONTEXT_REQUEST_ENCODING: i32 = 19;
+pub const SERVLET_CONTEXT_RESPONSE_ENCODING: i32 = 20;
+pub const SERVLET_RESPONSE_HEADER_VALUE: i32 = 21;
+pub const SERVLET_REQUEST_READER_ENCODING: i32 = 32;
+pub const SERVLET_CONTEXT_SERVER_INFO: i32 = 33;
+pub const SERVLET_HEADER_INTEGER: i32 = 2;
+pub const SERVLET_HEADER_NULL_VALUE: i32 = 4;
+pub const SERVLET_COOKIE_OK: i32 = 0;
+pub const SERVLET_COOKIE_INVALID: i32 = 1;
+pub const SERVLET_COOKIE_NULL: i32 = 2;
+pub const SERVLET_RESPONSE_MEDIA_TYPE: i32 = 0;
+pub const SERVLET_RESPONSE_CHARSET: i32 = 1;
+pub const SERVLET_WRITER_UNSUPPORTED_ENCODING: i32 = -1;
 pub const SERVLET_OUTPUT_STREAM: i32 = 0;
 pub const SERVLET_OUTPUT_LENGTH: i32 = 1;
 pub const SERVLET_OUTPUT_RESET_BUFFER: i32 = 2;
@@ -3048,6 +5627,7 @@ pub const DISPATCH_INCLUDE: i32 = 1;
 pub const DISPATCH_REQUEST: i32 = 2;
 pub const DISPATCH_ASYNC: i32 = 3;
 pub const DISPATCH_ERROR: i32 = 4;
+pub const SERVLET_ERROR_EXCEPTION_ALLOW_COMMITTED: i32 = 2;
 pub const DISPATCH_TYPES: [&str; 5] = ["FORWARD", "INCLUDE", "REQUEST", "ASYNC", "ERROR"];
 pub const DISPATCH_ABSOLUTE: i32 = 0;
 pub const DISPATCH_RELATIVE: i32 = 1;
@@ -3068,8 +5648,13 @@ pub const SERVLET_BODY_SELECT: i32 = 3;
 pub const SERVLET_BODY_READY: i32 = 4;
 pub const SERVLET_BODY_BLOCKING: i32 = 5;
 pub const SERVLET_BODY_TRAILERS_READY: i32 = 6;
+pub const SERVLET_BODY_SELECT_READER: i32 = 7;
+pub const SERVLET_BODY_READER_SELECTED: i32 = 8;
 pub const SERVLET_BODY_ERROR: i32 = -2;
 pub const SERVLET_BODY_NOT_READY: i32 = -3;
+pub const SERVLET_BODY_READ_ONLY: i32 = -4;
+pub const SERVLET_READ_BUFFER: i32 = 2;
+pub const SERVLET_READ_ONLY_BUFFER: i32 = 3;
 pub const ASYNC_SUPPORTED: i32 = 0;
 pub const ASYNC_STARTED: i32 = 1;
 pub const ASYNC_START: i32 = 2;
@@ -3085,6 +5670,9 @@ pub const ASYNC_READ_LISTENER: i32 = 11;
 pub const ASYNC_FAILURE: i32 = 12;
 pub const ASYNC_WRITE_LISTENER: i32 = 13;
 pub const ASYNC_WRITE_READY: i32 = 14;
+pub const ASYNC_DISPATCH_READY: i32 = 15;
+pub const ASYNC_START_ORIGINAL_REQUEST: i64 = 1;
+pub const ASYNC_START_SUPPLIED_REQUEST: i64 = 2;
 pub const UPGRADE_CHECK: i32 = 0;
 pub const UPGRADE_REGISTER: i32 = 1;
 pub const UPGRADE_CLOSE: i32 = 2;
@@ -3097,6 +5685,81 @@ pub const ASYNC_ON_COMPLETE: i32 = 0;
 pub const ASYNC_ON_TIMEOUT: i32 = 1;
 pub const ASYNC_ON_ERROR: i32 = 2;
 pub const ASYNC_ON_START: i32 = 3;
+pub const ASYNC_STORE_ERROR: i32 = 4;
+
+pub mod servlet_authentication {
+    pub const AUTH_TYPE: i32 = 34;
+    pub const REMOTE_USER: i32 = 35;
+    pub const PRINCIPAL_SLOT: i32 = 3;
+    pub const CHECK: i32 = 0;
+    pub const BEGIN: i32 = 1;
+    pub const IS_USER_IN_ROLE: i32 = 2;
+}
+
+pub mod servlet_credentials {
+    pub const CHALLENGE_TEXT: i32 = 37;
+    pub const CHECK: i32 = 0;
+    pub const AUTHENTICATE: i32 = 1;
+    pub const LOGIN: i32 = 2;
+    pub const LOGOUT: i32 = 3;
+    pub const CACHE: i32 = 4;
+
+    pub const FAILED: i32 = 0;
+    pub const SUCCESS: i32 = 1;
+    pub const CHALLENGE: i32 = 2;
+    pub const ROTATE: i32 = 3;
+    pub const ALREADY_AUTHENTICATED: i32 = 4;
+
+    pub const DENIED_FLAG: i32 = 1;
+    pub const ROTATE_FLAG: i32 = 2;
+}
+
+pub mod servlet_request_origin {
+    pub const PROTOCOL: i32 = 22;
+    pub const SCHEME: i32 = 23;
+    pub const SERVER_NAME: i32 = 24;
+    pub const REMOTE_ADDR: i32 = 25;
+    pub const LOCAL_ADDR: i32 = 26;
+    pub const REQUEST_URL: i32 = 27;
+    pub const REQUEST_ID: i32 = 28;
+    pub const CONNECTION_ID: i32 = 29;
+    pub const CONNECTION_PROTOCOL: i32 = 30;
+    pub const PROTOCOL_REQUEST_ID: i32 = 31;
+    pub const LOCAL_NAME: i32 = 36;
+
+    pub const SERVER_PORT: i32 = 0;
+    pub const REMOTE_PORT: i32 = 1;
+    pub const LOCAL_PORT: i32 = 2;
+    pub const SECURE: i32 = 3;
+
+    pub const REQUEST_ID_SLOT: i32 = 0;
+    pub const CONNECTION_SLOT: i32 = 1;
+    pub const PROTOCOL_REQUEST_ID_SLOT: i32 = 2;
+}
+
+pub mod servlet_context_settings {
+    pub const CHECK_STARTING: i32 = 0;
+    pub const SESSION_TIMEOUT: i32 = 1;
+    pub const SERVLET_ASYNC_ENABLE: i32 = 2;
+    pub const SERVLET_ASYNC_DISABLE: i32 = 3;
+    pub const FILTER_ASYNC_ENABLE: i32 = 4;
+    pub const FILTER_ASYNC_DISABLE: i32 = 5;
+    pub const SESSION_TRACKING_MODES: i32 = 6;
+
+    pub const TRACK_COOKIE: i32 = 1;
+    pub const TRACK_URL: i32 = 2;
+    pub const DEFAULT_TRACKING: i32 = TRACK_COOKIE | TRACK_URL;
+}
+
+pub mod servlet_registration_mappings {
+    pub const READ: i32 = 0;
+    pub const ADD: i32 = 1;
+    pub const READ_FILTER_SERVLET_NAMES: i32 = 2;
+    pub const READ_FILTER_URL_PATTERNS: i32 = 3;
+    pub const OK: i32 = 0;
+    pub const INVALID: i32 = 1;
+    pub const INITIALIZED: i32 = 2;
+}
 
 pub mod servlet_parameters {
     pub const FIRST: i32 = 0;
@@ -3108,6 +5771,7 @@ pub mod servlet_parameters {
     pub const LIMIT: i32 = 2;
     pub const IO: i32 = 3;
     pub const REENTRANT: i32 = 4;
+    pub const BODY_ACCESS_CONFLICT: i32 = 5;
 }
 pub mod servlet_multipart {
     pub const OK: i32 = 0;

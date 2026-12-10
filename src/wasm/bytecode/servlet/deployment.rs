@@ -1,5 +1,9 @@
 //! Servlet registration and WasmGC lifecycle entry points for binary archives.
 
+mod security;
+
+pub(in crate::wasm::bytecode) use security::collect as collect_security;
+
 use std::io::{Read, Seek};
 
 use anyhow::{Result, ensure};
@@ -8,7 +12,7 @@ use wasm_encoder::{BlockType, Instruction as W, ValType};
 use crate::{
     java::{
         binary_archive::{BinaryArchive, Scope},
-        classfile::{AnnotationValue, MethodRef, RuntimeAnnotation},
+        classfile::MethodRef,
     },
     wasm::{
         archive::Resource,
@@ -19,7 +23,7 @@ use crate::{
 
 use super::{
     Class, FILTER, FILTER_INIT, INIT, SERVICE, Scope as ListenerScope, asynchronous, emit, error,
-    listeners, upgrade,
+    initializers, listeners, registration, upgrade,
 };
 use crate::wasm::bytecode::{
     Body, Signature, Value,
@@ -40,6 +44,7 @@ pub(in crate::wasm::bytecode) enum Phase {
     AsyncWrite,
     AsyncNotify,
     AsyncError,
+    AsyncErrorCause,
     UpgradeInit,
     UpgradeDestroy,
     Error,
@@ -57,6 +62,16 @@ pub(in crate::wasm::bytecode) enum Phase {
 }
 
 const DEPLOYMENT_LOCALS: &[ValType] = &[PAYLOAD; 4];
+const START_LOCALS: &[ValType] = &[
+    PAYLOAD,
+    PAYLOAD,
+    PAYLOAD,
+    PAYLOAD,
+    PAYLOAD,
+    ValType::I32,
+    ValType::I32,
+    ValType::I32,
+];
 const FIRST_FAILURE: u32 = 1;
 const CAUGHT_FAILURE: u32 = 2;
 
@@ -64,6 +79,7 @@ pub(in crate::wasm::bytecode) fn registrations<R: Read + Seek>(
     archive: &mut BinaryArchive<R>,
     entry: Option<&str>,
     remap: bool,
+    release: u16,
 ) -> Result<BinaryDeployment> {
     const WEB_XML: &str = "WEB-INF/web.xml";
     let mut resources = Vec::new();
@@ -101,13 +117,35 @@ pub(in crate::wasm::bytecode) fn registrations<R: Read + Seek>(
     for path in libraries {
         resources.push(Resource::new(path.clone(), archive.read_member(0, &path)?));
     }
-    binary_registrations(archive, &resources, entry, remap).map_err(Into::into)
+    binary_registrations(archive, resources, entry, remap, |name| {
+        let Some(class) = Builtin::by_name(name).filter(|class| class.since() <= release) else {
+            return Vec::new();
+        };
+        class
+            .parent()
+            .into_iter()
+            .chain(crate::wasm::bytecode::declarations::interfaces(
+                class, release,
+            ))
+            .map(|parent| parent.name().to_owned())
+            .collect()
+    })
+    .map_err(Into::into)
 }
 
 pub(in crate::wasm::bytecode) struct Plan {
     servlets: Components,
+    require_security: Option<u32>,
+    require_descriptor_security: Option<u32>,
+    require_deny_uncovered: Option<u32>,
+    require_role_references: Option<u32>,
+    require_protected_transport: Option<u32>,
+    basic_authentication: Option<u32>,
+    basic_session: Option<(u32, u32)>,
+    startup: Option<StartupOrder>,
     filters: Option<Filters>,
     context: Context,
+    initializers: initializers::Plan,
     listeners: listeners::Plan,
     request_callbacks: Option<RequestCallbacks>,
     request: u32,
@@ -126,6 +164,12 @@ struct Asynchronous {
     run: u32,
     state: u32,
     notifications: asynchronous::Notifications,
+    error_cause: Option<asynchronous::ErrorCause>,
+}
+
+struct StartupOrder {
+    array: u32,
+    sort: u32,
 }
 
 struct StreamCallbacks {
@@ -149,6 +193,11 @@ struct Context {
     params: Vec<u32>,
     version: (u8, u8),
     session_timeout: i32,
+    session_tracking_modes: i32,
+    session_cookie: u32,
+    session_cookie_name: Option<u32>,
+    session_cookie_attributes: Vec<u32>,
+    registrations: registration::Plan,
 }
 
 struct Filters {
@@ -165,13 +214,13 @@ struct Components {
     config: u32,
     init: u32,
     destroy: u32,
+    filter: bool,
 }
 
 struct Instance {
     instance: GuestInstance,
     name: u32,
-    params: Vec<u32>,
-    startup: Option<i32>,
+    slot: usize,
 }
 
 pub(super) struct GuestInstance {
@@ -186,11 +235,37 @@ impl Plan {
         deployment: BinaryDeployment,
         linker: &mut Linker<R>,
     ) -> Result<Self> {
-        if deployment.deployment_annotations {
-            for registration in &deployment.servlets {
-                validate_servlet_security(registration, linker)?;
-            }
-        }
+        let may_dispatch_async = deployment.may_dispatch_async();
+        let require_descriptor_security = (!deployment.mappings.descriptor_security.is_empty())
+            .then(|| linker.import(Import::ServletRequireDescriptorSecurity));
+        let require_deny_uncovered = deployment
+            .mappings
+            .deny_uncovered_methods
+            .then(|| linker.import(Import::ServletRequireDenyUncovered));
+        let role_references = &deployment.mappings.role_references;
+        let require_role_references = (!role_references.links.is_empty()
+            || role_references.declared_double_star && deployment.mappings.basic.is_none())
+        .then(|| linker.import(Import::ServletRequireRoleReferences));
+        let require_protected_transport = (!deployment.mappings.protected_transport.is_empty())
+            .then(|| linker.import(Import::ServletRequireProtectedTransport));
+        let require_security = (!deployment.mappings.security.is_empty()
+            || require_descriptor_security.is_some())
+        .then(|| linker.import(Import::ServletRequireSecurity));
+        let basic_authentication = deployment
+            .mappings
+            .basic
+            .is_some()
+            .then(|| linker.import(Import::ServletAuthentication));
+        let startup = if deployment.servlets.is_empty() {
+            None
+        } else {
+            Some(StartupOrder {
+                array: linker.classes.load("[I")?,
+                sort: linker.import(Import::ServletStartupOrder),
+            })
+        };
+        let registrations = registration::Plan::new(&deployment, linker)?;
+        let initializers = initializers::Plan::new(deployment.initializers, linker)?;
         if !deployment.annotated_servlets.is_empty() {
             let servlet = linker.classes.load_builtin(Builtin::Servlet(Class::Http));
             for name in deployment.annotated_servlets {
@@ -243,9 +318,24 @@ impl Plan {
             })
         };
         let request = linker.builtin_instance(Builtin::Servlet(Class::RequestImpl));
+        let basic_session = if deployment
+            .mappings
+            .basic
+            .as_ref()
+            .is_some_and(|config| config.session_authentication)
+        {
+            Some((
+                super::program_authentication::rotator(request, linker)?,
+                linker.import(Import::ServletCredentials),
+            ))
+        } else {
+            None
+        };
         let response = linker.builtin_instance(Builtin::Servlet(Class::ResponseImpl));
         let dispatch = linker.servlet_phase(Phase::Dispatch);
-        let asynchronous = if deployment.mappings.async_servlets.is_empty() {
+        let has_error_pages =
+            !deployment.exception_pages.is_empty() || !deployment.mappings.error_pages.is_empty();
+        let asynchronous = if !may_dispatch_async {
             None
         } else {
             let class = linker.builtin_instance(Builtin::Servlet(Class::AsyncContextImpl));
@@ -265,6 +355,9 @@ impl Plan {
                 run,
                 state: linker.import(Import::ServletAsync),
                 notifications: asynchronous::Notifications::new(linker)?,
+                error_cause: has_error_pages
+                    .then(|| asynchronous::ErrorCause::new(linker))
+                    .transpose()?,
             })
         };
         let read = [
@@ -302,7 +395,7 @@ impl Plan {
         ];
         let default_servlet = linker.builtin_instance(Builtin::Servlet(Class::DefaultServlet));
         let mut errors = None;
-        if !deployment.exception_pages.is_empty() || !deployment.mappings.error_pages.is_empty() {
+        if has_error_pages {
             let plan = error::Plan::new(
                 deployment.exception_pages,
                 request,
@@ -320,8 +413,17 @@ impl Plan {
                 INIT,
                 linker,
             )?,
+            require_security,
+            require_descriptor_security,
+            require_deny_uncovered,
+            require_role_references,
+            require_protected_transport,
+            basic_authentication,
+            basic_session,
+            startup,
             filters,
-            context: Context::new(deployment.context, linker)?,
+            context: Context::new(deployment.context, registrations, linker)?,
+            initializers,
             listeners,
             request_callbacks,
             request,
@@ -365,7 +467,40 @@ impl Plan {
         let mut code = Vec::new();
         let (params, locals): (_, &[_]) = match phase {
             Phase::Start => {
+                if let Some(require_security) = self.require_security {
+                    code.push(W::Call(require_security));
+                }
+                if let Some(require_descriptor_security) = self.require_descriptor_security {
+                    code.push(W::Call(require_descriptor_security));
+                }
+                if let Some(require_deny_uncovered) = self.require_deny_uncovered {
+                    code.push(W::Call(require_deny_uncovered));
+                }
+                if let Some(require_role_references) = self.require_role_references {
+                    code.push(W::Call(require_role_references));
+                }
+                if let Some(require_protected_transport) = self.require_protected_transport {
+                    code.push(W::Call(require_protected_transport));
+                }
+                if let Some(authentication) = self.basic_authentication {
+                    code.extend(super::authentication::flag(
+                        W::I64Const(0),
+                        abi::servlet_authentication::CHECK,
+                        authentication,
+                    ));
+                }
+                if let Some((_, credentials)) = self.basic_session {
+                    code.extend([
+                        W::I64Const(0),
+                        W::I32Const(abi::servlet_credentials::CHECK),
+                        W::RefNull(super::super::arrays::ARRAY_HEAP),
+                        W::RefNull(super::super::arrays::ARRAY_HEAP),
+                        W::Call(credentials),
+                        W::Drop,
+                    ]);
+                }
                 self.context.start(&mut code);
+                self.initializers.start(self.context.global, &mut code);
                 self.listeners.start(self.context.global, &mut code);
                 throw_failure(&mut code);
                 if let Some(filters) = &self.filters {
@@ -375,21 +510,18 @@ impl Plan {
                             .activate(filter, &self.context, 0, &mut code);
                     }
                 }
-                let mut eager: Vec<_> = self
-                    .servlets
-                    .entries
-                    .iter()
-                    .filter(|entry| entry.startup.is_some())
-                    .collect();
-                eager.sort_by_key(|entry| entry.startup);
-                for servlet in eager {
-                    self.servlets.activate(servlet, &self.context, 0, &mut code);
+                if let Some(order) = &self.startup {
+                    self.servlets
+                        .activate_eager(order, &self.context, &mut code);
                 }
-                (Vec::new(), DEPLOYMENT_LOCALS)
+                (Vec::new(), START_LOCALS)
             }
             Phase::Handle => {
                 self.handle(&mut code);
-                (vec![Value::Int, Value::Long], &[PAYLOAD; 3])
+                (
+                    vec![Value::Int, Value::Long],
+                    &[PAYLOAD, PAYLOAD, PAYLOAD, ValType::I32],
+                )
             }
             Phase::AsyncRun => {
                 let run = self
@@ -442,6 +574,14 @@ impl Plan {
             Phase::AsyncNotify => {
                 let plan = self.asynchronous.as_ref().expect("asynchronous deployment");
                 return plan.notifications.emit(plan.context);
+            }
+            Phase::AsyncErrorCause => {
+                let plan = self.asynchronous.as_ref().expect("asynchronous deployment");
+                return plan
+                    .error_cause
+                    .as_ref()
+                    .expect("configured asynchronous error pages")
+                    .emit(plan.context);
             }
             Phase::UpgradeInit | Phase::UpgradeDestroy => {
                 return self.upgrade.emit(matches!(phase, Phase::UpgradeInit));
@@ -627,6 +767,7 @@ impl Plan {
         const REQUEST: u32 = 2;
         const RESPONSE: u32 = 3;
         const FAILURE: u32 = 4;
+        const AUTHORIZATION: u32 = 5;
         code.extend([
             W::LocalGet(1),
             W::RefNull(NULL_REF),
@@ -638,6 +779,8 @@ impl Plan {
             W::GlobalGet(self.context.global),
             W::LocalGet(RESPONSE),
             W::RefNull(NULL_REF),
+            W::RefNull(NULL_REF),
+            W::RefNull(NULL_REF),
             W::StructNew(self.request),
             W::LocalSet(REQUEST),
         ]);
@@ -648,7 +791,11 @@ impl Plan {
             W::LocalGet(RESPONSE),
             W::Call(self.dispatch),
         ];
-        if self.errors.is_none() && self.request_callbacks.is_none() && self.asynchronous.is_none()
+        if self.errors.is_none()
+            && self.request_callbacks.is_none()
+            && self.asynchronous.is_none()
+            && self.require_security.is_none()
+            && self.basic_authentication.is_none()
         {
             code.extend(dispatch);
             return;
@@ -656,8 +803,41 @@ impl Plan {
         if let Some(callbacks) = &self.request_callbacks {
             code.extend([W::LocalGet(REQUEST), W::Call(callbacks.initialize)]);
         }
+        if let Some(authentication) = self.basic_authentication {
+            code.extend([
+                W::LocalGet(1),
+                W::I32Const(abi::servlet_authentication::BEGIN),
+                W::RefNull(super::super::arrays::ARRAY_HEAP),
+                W::Call(authentication),
+                W::LocalSet(AUTHORIZATION),
+            ]);
+            if let Some((rotator, credentials)) = self.basic_session {
+                code.extend([
+                    W::LocalGet(AUTHORIZATION),
+                    W::I32Const(abi::servlet_credentials::ROTATE_FLAG),
+                    W::I32And,
+                    W::If(BlockType::Empty),
+                ]);
+                super::program_authentication::rotation(
+                    self.request,
+                    REQUEST,
+                    rotator,
+                    credentials,
+                    code,
+                );
+                code.push(W::End);
+            }
+        }
         code.push(W::Block(BlockType::Empty));
-        if self.errors.is_some() {
+        if self.basic_session.is_some() {
+            code.extend([
+                W::LocalGet(AUTHORIZATION),
+                W::I32Const(abi::servlet_credentials::DENIED_FLAG),
+                W::I32And,
+                W::BrIf(0),
+            ]);
+        }
+        if self.errors.is_some() || self.require_security.is_some() {
             code.extend([W::LocalGet(0), W::I32Const(0), W::I32LtS, W::BrIf(0)]);
         }
         exceptions::open_catch(code);
@@ -729,71 +909,6 @@ impl Plan {
     }
 }
 
-fn validate_servlet_security<R: Read + Seek>(
-    registration: &BinaryRegistration,
-    linker: &mut Linker<R>,
-) -> Result<()> {
-    const SECURITY: &str = "Ljakarta/servlet/annotation/ServletSecurity;";
-    let class = linker.classes.load(&registration.class.replace('.', "/"))?;
-    for base in linker.classes.ancestors(class) {
-        let Some(file) = linker.classes.file(base) else {
-            continue;
-        };
-        let annotations = file.runtime_annotations(|descriptor| descriptor == SECURITY)?;
-        if let [policy, ..] = annotations.as_slice() {
-            ensure!(
-                annotations.len() == 1 && unrestricted(policy),
-                "{} requires @ServletSecurity constraints that the binary Servlet runtime cannot apply",
-                registration.class,
-            );
-            break;
-        }
-    }
-    Ok(())
-}
-
-fn unrestricted(policy: &RuntimeAnnotation) -> bool {
-    const HTTP: &str = "Ljakarta/servlet/annotation/HttpConstraint;";
-    const HTTP_METHOD: &str = "Ljakarta/servlet/annotation/HttpMethodConstraint;";
-    const SEMANTIC: &str = "Ljakarta/servlet/annotation/ServletSecurity$EmptyRoleSemantic;";
-    const GUARANTEE: &str = "Ljakarta/servlet/annotation/ServletSecurity$TransportGuarantee;";
-    let allows_requests = |value: &AnnotationValue, expected: &str| {
-        let AnnotationValue::Annotation(rule) = value else {
-            return false;
-        };
-        rule.descriptor == expected
-            && rule
-                .elements
-                .iter()
-                .all(|(key, value)| match (key.as_str(), value) {
-                    ("value", AnnotationValue::String(name)) if expected == HTTP_METHOD => {
-                        !name.is_empty()
-                    }
-                    (key, AnnotationValue::Enum { descriptor, name })
-                        if (key == "value" && expected == HTTP)
-                            || (key == "emptyRoleSemantic" && expected == HTTP_METHOD) =>
-                    {
-                        descriptor == SEMANTIC && name == "PERMIT"
-                    }
-                    ("transportGuarantee", AnnotationValue::Enum { descriptor, name }) => {
-                        descriptor == GUARANTEE && name == "NONE"
-                    }
-                    ("rolesAllowed", AnnotationValue::Array(roles)) => roles.is_empty(),
-                    _ => false,
-                })
-    };
-    policy
-        .elements
-        .iter()
-        .all(|(key, value)| match (key.as_str(), value) {
-            ("value", value) => allows_requests(value, HTTP),
-            ("httpMethodConstraints", AnnotationValue::Array(methods)) => methods
-                .iter()
-                .all(|method| allows_requests(method, HTTP_METHOD)),
-            _ => false,
-        })
-}
-
 fn preserve_failure(body: impl IntoIterator<Item = W<'static>>, code: &mut Vec<W<'static>>) {
     run_and_catch(body, [W::Drop], code);
 }
@@ -844,7 +959,11 @@ pub(super) fn throw_failure(code: &mut Vec<W<'static>>) {
 }
 
 impl Context {
-    fn new<R: Read + Seek>(context: BinaryContext, linker: &mut Linker<R>) -> Result<Self> {
+    fn new<R: Read + Seek>(
+        context: BinaryContext,
+        registrations: registration::Plan,
+        linker: &mut Linker<R>,
+    ) -> Result<Self> {
         let class = linker.builtin_instance(Builtin::Servlet(Class::ContextImpl));
         Ok(Self {
             class,
@@ -854,6 +973,15 @@ impl Context {
             params: parameters(context.params, linker),
             version: context.effective_version,
             session_timeout: context.session_timeout,
+            session_tracking_modes: context.session_tracking_modes,
+            session_cookie: linker
+                .builtin_instance(Builtin::Servlet(Class::SessionCookieConfigImpl)),
+            session_cookie_name: context
+                .session_cookie_name
+                .as_deref()
+                .map(|name| text(name, linker)),
+            session_cookie_attributes: parameters(context.session_cookie_attributes, linker),
+            registrations,
         })
     }
 
@@ -870,10 +998,16 @@ impl Context {
             W::I32Const(i32::from(self.version.1)),
             W::RefNull(NULL_REF),
             W::I32Const(self.session_timeout),
-            W::StructNew(self.class),
-            W::GlobalSet(self.global),
-            W::End,
         ]);
+        self.registrations.emit(code);
+        code.push(
+            self.session_cookie_name
+                .map_or(W::RefNull(NULL_REF), W::Call),
+        );
+        emit_parameters(&self.session_cookie_attributes, self.strings, code);
+        code.extend([W::RefNull(NULL_REF), W::StructNew(self.session_cookie)]);
+        code.push(W::I32Const(self.session_tracking_modes));
+        code.extend([W::StructNew(self.class), W::GlobalSet(self.global), W::End]);
     }
 }
 
@@ -938,7 +1072,7 @@ impl Components {
     ) -> Result<Self> {
         let interface = linker.classes.load_builtin(Builtin::Servlet(api));
         let mut entries = Vec::new();
-        for registration in registrations {
+        for (slot, registration) in registrations.into_iter().enumerate() {
             let instance = GuestInstance::new(&registration.class, linker)?;
             ensure!(
                 linker.classes.is_assignable(instance.class, interface),
@@ -949,8 +1083,7 @@ impl Components {
             entries.push(Instance {
                 instance,
                 name: text(&registration.name, linker),
-                params: parameters(registration.params, linker),
-                startup: registration.load_on_startup.filter(|&value| value >= 0),
+                slot,
             });
         }
         Ok(Self {
@@ -958,7 +1091,60 @@ impl Components {
             config: linker.builtin_instance(Builtin::Servlet(config)),
             init: emit::virtual_method(OBJECT, api, "init", init, linker)?,
             destroy: emit::virtual_method(OBJECT, api, "destroy", "()V", linker)?,
+            filter: api == Class::Filter,
         })
+    }
+
+    fn activate_eager(&self, order: &StartupOrder, context: &Context, code: &mut Vec<W<'static>>) {
+        const ORDER: u32 = 4;
+        const COUNT: u32 = 5;
+        const INDEX: u32 = 6;
+        const SLOT: u32 = 7;
+        for entry in &self.entries {
+            context
+                .registrations
+                .startup_priority(context.class, context.global, entry.slot, code);
+        }
+        code.extend([
+            W::ArrayNewFixed {
+                array_type_index: order.array,
+                array_size: self.entries.len() as u32,
+            },
+            W::LocalTee(ORDER),
+            emit::cast(order.array),
+            W::Call(order.sort),
+            W::LocalSet(COUNT),
+            W::Block(BlockType::Empty),
+            W::Loop(BlockType::Empty),
+            W::LocalGet(INDEX),
+            W::LocalGet(COUNT),
+            W::I32GeU,
+            W::BrIf(1),
+            W::LocalGet(ORDER),
+            emit::cast(order.array),
+            W::LocalGet(INDEX),
+            W::ArrayGet(order.array),
+            W::LocalSet(SLOT),
+        ]);
+        for entry in &self.entries {
+            code.extend([
+                W::LocalGet(SLOT),
+                W::I32Const(entry.slot as i32),
+                W::I32Eq,
+                W::If(BlockType::Empty),
+            ]);
+            self.activate(entry, context, 0, code);
+            code.push(W::End);
+        }
+        code.extend([
+            W::LocalGet(INDEX),
+            W::I32Const(1),
+            W::I32Add,
+            W::LocalSet(INDEX),
+            W::Br(0),
+            W::End,
+            W::End,
+        ]);
     }
 
     fn activate(
@@ -975,7 +1161,13 @@ impl Components {
         ]);
         entry.instance.create(local, code);
         code.push(W::Call(entry.name));
-        emit_parameters(&entry.params, context.strings, code);
+        context.registrations.parameters(
+            context.class,
+            context.global,
+            self.filter,
+            entry.slot,
+            code,
+        );
         code.extend([
             W::GlobalGet(context.global),
             W::StructNew(self.config),

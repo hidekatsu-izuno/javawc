@@ -54,7 +54,7 @@ pub(super) const FIELDS: &[ValType] = &[
 #[repr(i32)]
 pub(in crate::wasm::bytecode) enum Stage {
     Array,
-    Collection,
+    ReferenceSpliterator,
     Iterator,
     Generate,
     Filter,
@@ -89,6 +89,26 @@ pub(in crate::wasm::bytecode) enum Stage {
     BoxLong,
     LongToObject,
     ObjectToLong,
+    Unordered,
+    IntArray,
+    StringChars,
+    StringCodePoints,
+    ObjectToInt,
+    ObjectToDouble,
+    DoubleArray,
+    DoubleFilter,
+    DoubleMap,
+    DoublePeek,
+    DoubleDistinct,
+    DoubleSort,
+    DoubleSortPassthrough,
+    BoxDouble,
+    DoubleToObject,
+    IntFilter,
+    IntMap,
+    IntPeek,
+    BoxInt,
+    IntToObject,
 }
 
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
@@ -103,21 +123,23 @@ pub(in crate::wasm::bytecode) enum Helper {
     ReleaseNested,
     Sort,
     CollectLong,
+    CollectDouble,
     LongSplitFlags,
     LongSplitEstimate,
+    SplitReference,
     ReleaseLongSplit,
     ResolveLongSplit,
-    BindLongSource,
+    PrepareEmptyLimit,
+    DoubleSorted,
 }
 
 impl Helper {
     pub fn emit<R: Read + Seek>(self, linker: &mut Linker<R>) -> Result<(Signature, Body)> {
-        let stream = instance(Pipeline, linker);
         if self == Self::Sort {
             return super::sort::emit(linker);
         }
-        if self == Self::CollectLong {
-            return super::long::collect_array(linker);
+        if matches!(self, Self::CollectLong | Self::CollectDouble) {
+            return super::long::collect_array(self == Self::CollectDouble, linker);
         }
         if self == Self::ReleaseLongSplit {
             return super::long_split::release(linker);
@@ -125,6 +147,7 @@ impl Helper {
         if self == Self::ResolveLongSplit {
             return super::long_split::resolve(linker);
         }
+        let stream = instance(Pipeline, linker);
         let (result, mut code, locals) = match self {
             Self::CheckOpen => (None, check_open(stream, linker), Vec::new()),
             Self::Claim => {
@@ -150,7 +173,14 @@ impl Helper {
             Self::Advance => (
                 Some(Value::Int),
                 advance(stream, linker)?,
-                vec![ValType::I32, PAYLOAD, PAYLOAD, PAYLOAD, ValType::I64],
+                vec![
+                    ValType::I32,
+                    PAYLOAD,
+                    PAYLOAD,
+                    PAYLOAD,
+                    ValType::I64,
+                    ValType::I32,
+                ],
             ),
             Self::ExactSize => (
                 Some(Value::Long),
@@ -159,7 +189,8 @@ impl Helper {
             ),
             Self::Close => (None, close(stream, linker)?, vec![PAYLOAD; 4]),
             Self::ReleaseNested => (None, release_nested(stream, linker)?, vec![PAYLOAD; 2]),
-            Self::BindLongSource => (None, bind_long_source(stream, linker), Vec::new()),
+            Self::PrepareEmptyLimit => (None, prepare_empty_limit(stream, linker), Vec::new()),
+            Self::DoubleSorted => (Some(Value::Int), double_sorted(stream), vec![ValType::I32]),
             Self::LongSplitFlags => (
                 Some(Value::Int),
                 super::long_split::flags(stream, linker)?,
@@ -170,7 +201,15 @@ impl Helper {
                 super::long_split::estimate(stream, linker)?,
                 vec![ValType::I64, PAYLOAD],
             ),
-            Self::Sort | Self::CollectLong | Self::ReleaseLongSplit | Self::ResolveLongSplit => {
+            Self::SplitReference => {
+                let (code, locals) = super::spliterator::split_pipeline(stream, linker)?;
+                (Some(Value::Ref(stream)), code, locals)
+            }
+            Self::Sort
+            | Self::CollectLong
+            | Self::CollectDouble
+            | Self::ReleaseLongSplit
+            | Self::ResolveLongSplit => {
                 unreachable!("helper with a separate signature")
             }
         };
@@ -197,22 +236,30 @@ pub(in crate::wasm::bytecode) fn collection_stream<R: Read + Seek>(
     parallel: bool,
     linker: &mut Linker<R>,
     mut code: Vec<W<'static>>,
-) -> Body {
-    source(
-        Stage::Collection,
-        W::LocalGet(0),
-        W::I32Const(0),
-        W::I32Const(0),
+) -> Result<Body> {
+    let spliterator = call(
+        COLLECTION,
+        "spliterator",
+        "()Ljava/util/Spliterator;",
         linker,
-        &mut code,
-    );
-    if parallel {
-        code.push(W::LocalSet(1));
-        set_parallel(1, W::I32Const(1), linker, &mut code);
-        code.push(W::LocalGet(1));
-    }
-    code.push(W::End);
-    Body::new(parallel.then_some(PAYLOAD), code)
+    )?;
+    let factory = linker.call(
+        0,
+        &MethodRef {
+            class: StreamSupport.name().into(),
+            name: "stream".into(),
+            descriptor: "(Ljava/util/Spliterator;Z)Ljava/util/stream/Stream;".into(),
+        },
+        false,
+    )?;
+    code.extend([
+        W::LocalGet(0),
+        W::Call(spliterator),
+        W::I32Const(i32::from(parallel)),
+        W::Call(factory),
+        W::End,
+    ]);
+    Ok(Body::new([], code))
 }
 
 pub(in crate::wasm::bytecode) fn iterator_stream<R: Read + Seek>(
@@ -356,15 +403,21 @@ pub(super) fn array_source<R: Read + Seek>(
         ));
         code.push(W::End);
     }
-    source(
+    source_with_longs(
         Stage::Array,
         W::LocalGet(0),
-        if range {
-            W::LocalGet(1)
-        } else {
-            W::I32Const(0)
-        },
-        W::LocalGet(if range { 2 } else { length }),
+        (
+            if range {
+                W::LocalGet(1)
+            } else {
+                W::I32Const(0)
+            },
+            W::LocalGet(if range { 2 } else { length }),
+        ),
+        (
+            W::I64Const(0),
+            W::I64Const(i64::from(long_split::ARRAY_FLAGS)),
+        ),
         linker,
         code,
     );
@@ -378,14 +431,17 @@ pub(super) fn stream_of<R: Read + Seek>(
 ) -> Result<Vec<ValType>> {
     let array = linker.classes.load("[Ljava/lang/Object;")?;
     let empty = |linker: &mut Linker<R>, code: &mut Vec<W<'static>>| {
-        source(
+        source_with_longs(
             Stage::Array,
             W::ArrayNewFixed {
                 array_type_index: array,
                 array_size: 0,
             },
-            W::I32Const(0),
-            W::I32Const(0),
+            (W::I32Const(0), W::I32Const(0)),
+            (
+                W::I64Const(0),
+                W::I64Const(i64::from(long_split::SIZE_FLAGS)),
+            ),
             linker,
             code,
         );
@@ -406,11 +462,14 @@ pub(super) fn stream_of<R: Read + Seek>(
             },
             W::LocalSet(1),
         ]);
-        source(
+        source_with_longs(
             Stage::Array,
             W::LocalGet(1),
-            W::I32Const(0),
-            W::I32Const(1),
+            (W::I32Const(0), W::I32Const(1)),
+            (
+                W::I64Const(0),
+                W::I64Const(i64::from(long_split::ARRAY_FLAGS)),
+            ),
             linker,
             code,
         );
@@ -419,6 +478,25 @@ pub(super) fn stream_of<R: Read + Seek>(
     Ok(Vec::new())
 }
 
+pub(super) fn fork_stateless(stream: u32, parent: u32, stage: u32, code: &mut Vec<W<'static>>) {
+    code.extend(field(stream, 0, STATE));
+    code.push(W::LocalGet(parent));
+    code.extend(field(stream, 0, ARGUMENT));
+    code.extend([
+        W::RefNull(NULL_REF),
+        W::RefNull(NULL_REF),
+        W::LocalGet(stage),
+        W::I32Const(0),
+        W::I32Const(0),
+        W::I32Const(0),
+        W::I32Const(0),
+        W::I64Const(0),
+        W::RefNull(NULL_REF),
+        W::I64Const(0),
+        W::I64Const(0),
+        W::StructNew(stream),
+    ]);
+}
 pub(super) fn append<R: Read + Seek>(
     stage: Stage,
     linker: &mut Linker<R>,
@@ -467,6 +545,16 @@ pub(super) fn append<R: Read + Seek>(
             | Stage::LongMapMulti
             | Stage::LongToObject
             | Stage::ObjectToLong
+            | Stage::ObjectToInt
+            | Stage::ObjectToDouble
+            | Stage::DoubleFilter
+            | Stage::DoubleMap
+            | Stage::DoublePeek
+            | Stage::DoubleToObject
+            | Stage::IntFilter
+            | Stage::IntMap
+            | Stage::IntPeek
+            | Stage::IntToObject
     );
     if callback {
         nonnull(1, linker, code);
@@ -483,7 +571,19 @@ pub(super) fn append<R: Read + Seek>(
         },
         W::RefNull(NULL_REF),
         W::RefNull(NULL_REF),
-        W::I32Const(stage as i32),
+    ]);
+    if stage == Stage::DoubleSort {
+        code.extend([
+            W::I32Const(Stage::DoubleSortPassthrough as i32),
+            W::I32Const(Stage::DoubleSort as i32),
+            W::LocalGet(0),
+            W::Call(linker.stream_helper(Helper::DoubleSorted)),
+            W::Select,
+        ]);
+    } else {
+        code.push(W::I32Const(stage as i32));
+    }
+    code.extend([
         W::I32Const(0),
         W::I32Const(0),
         W::I32Const(0),
@@ -577,6 +677,24 @@ pub(super) fn current(stream: u32) -> [W<'static>; 2] {
     ]
 }
 
+pub(super) fn each(
+    local: u32,
+    take: u32,
+    code: &mut Vec<W<'static>>,
+    operation: impl FnOnce(&mut Vec<W<'static>>),
+) {
+    code.extend([
+        W::Block(BlockType::Empty),
+        W::Loop(BlockType::Empty),
+        W::LocalGet(local),
+        W::Call(take),
+        W::I32Eqz,
+        W::BrIf(1),
+    ]);
+    operation(code);
+    code.extend([W::Br(0), W::End, W::End]);
+}
+
 fn advance<R: Read + Seek>(stream: u32, linker: &mut Linker<R>) -> Result<Vec<W<'static>>> {
     const STAGE: u32 = 1;
     const VALUE: u32 = 2;
@@ -597,24 +715,11 @@ fn advance<R: Read + Seek>(stream: u32, linker: &mut Linker<R>) -> Result<Vec<W<
     advance_array(stream, array, ARGUMENT, VALUE, &mut code);
     code.push(W::End);
 
-    code.extend(case(Stage::Collection));
-    code.extend(field(stream, 0, STORAGE));
-    code.extend([
-        W::LocalTee(TEMPORARY),
-        W::RefIsNull,
-        W::If(BlockType::Empty),
-    ]);
-    code.extend(field(stream, 0, ARGUMENT));
-    code.extend([
-        W::Call(call(COLLECTION, "iterator", ITERATOR, linker)?),
-        W::LocalSet(TEMPORARY),
-    ]);
-    code.extend(write(stream, 0, STORAGE, W::LocalGet(TEMPORARY)));
-    code.push(W::End);
-    advance_iterator(stream, TEMPORARY, VALUE, linker, &mut code)?;
-    code.push(W::End);
-
-    code.extend(case(Stage::Iterator));
+    any_stage(
+        STAGE,
+        &[Stage::Iterator, Stage::ReferenceSpliterator],
+        &mut code,
+    );
     code.extend(field(stream, 0, ARGUMENT));
     code.push(W::LocalSet(TEMPORARY));
     advance_iterator(stream, TEMPORARY, VALUE, linker, &mut code)?;
@@ -633,6 +738,7 @@ fn advance<R: Read + Seek>(stream: u32, linker: &mut Linker<R>) -> Result<Vec<W<
     code.push(W::LocalSet(UPSTREAM));
     let take = linker.stream_helper(Helper::Take);
     super::long::advance_sources(stream, &case, linker, &mut code)?;
+    super::int::advance_sources(stream, &case, linker, &mut code)?;
     code.extend(case(Stage::FlatMap));
     flat_map(stream, false, linker, &mut code)?;
     code.push(W::End);
@@ -663,9 +769,9 @@ fn advance<R: Read + Seek>(stream: u32, linker: &mut Linker<R>) -> Result<Vec<W<
     code.extend([
         W::I64Eqz,
         W::If(BlockType::Empty),
-        // Bind a supplied source before cancelling a zero-length traversal.
+        // Bind a supplied source or let a blocking sort consume its input.
         W::LocalGet(UPSTREAM),
-        W::Call(linker.stream_helper(Helper::BindLongSource)),
+        W::Call(linker.stream_helper(Helper::PrepareEmptyLimit)),
         W::I32Const(0),
         W::Return,
         W::End,
@@ -858,8 +964,19 @@ fn decrement(stream: u32, code: &mut Vec<W<'static>>) {
     ]);
 }
 
-fn bind_long_source<R: Read + Seek>(stream: u32, linker: &mut Linker<R>) -> Vec<W<'static>> {
+fn prepare_empty_limit<R: Read + Seek>(stream: u32, linker: &mut Linker<R>) -> Vec<W<'static>> {
     let mut code = vec![W::Loop(BlockType::Empty)];
+    code.extend(field(stream, 0, KIND));
+    code.extend([
+        W::I32Const(Stage::DoubleSort as i32),
+        W::I32Eq,
+        W::If(BlockType::Empty),
+        W::LocalGet(0),
+        W::Call(linker.stream_helper(Helper::Take)),
+        W::Drop,
+        W::Return,
+        W::End,
+    ]);
     code.extend(field(stream, 0, KIND));
     code.extend([
         W::I32Const(Stage::LongSpliterator as i32),
@@ -878,6 +995,33 @@ fn bind_long_source<R: Read + Seek>(stream: u32, linker: &mut Linker<R>) -> Vec<
     code
 }
 
+fn double_sorted(stream: u32) -> Vec<W<'static>> {
+    const STAGE: u32 = 1;
+    let mut code = vec![W::Loop(BlockType::Empty)];
+    code.extend(field(stream, 0, KIND));
+    code.push(W::LocalSet(STAGE));
+    any_stage(
+        STAGE,
+        &[Stage::DoubleSort, Stage::DoubleSortPassthrough],
+        &mut code,
+    );
+    code.extend([W::I32Const(1), W::Return, W::End]);
+    any_stage(
+        STAGE,
+        &[
+            Stage::DoubleFilter,
+            Stage::DoublePeek,
+            Stage::LongLimit,
+            Stage::LongSkip,
+            Stage::LongUnordered,
+        ],
+        &mut code,
+    );
+    code.extend(field(stream, 0, PARENT));
+    code.extend([W::LocalSet(0), W::Br(1), W::End, W::End, W::I32Const(0)]);
+    code
+}
+
 fn exact_size<R: Read + Seek>(stream: u32, linker: &mut Linker<R>) -> Result<Vec<W<'static>>> {
     const STAGE: u32 = 1;
     const SIZE: u32 = 2;
@@ -885,25 +1029,22 @@ fn exact_size<R: Read + Seek>(stream: u32, linker: &mut Linker<R>) -> Result<Vec
     code.push(W::LocalSet(STAGE));
     any_stage(
         STAGE,
-        &[Stage::Array, Stage::LongArray, Stage::LongOne],
+        &[
+            Stage::Array,
+            Stage::LongArray,
+            Stage::LongOne,
+            Stage::IntArray,
+            Stage::DoubleArray,
+            Stage::StringChars,
+        ],
         &mut code,
     );
     code.extend(field(stream, 0, FENCE));
     code.extend(field(stream, 0, POSITION));
     code.extend([W::I32Sub, W::I64ExtendI32U, W::Return, W::End]);
-    code.extend([
-        W::LocalGet(1),
-        W::I32Const(Stage::Collection as i32),
-        W::I32Eq,
-        W::If(BlockType::Empty),
-    ]);
-    code.extend(field(stream, 0, ARGUMENT));
-    code.extend([
-        W::Call(call(COLLECTION, "size", "()I", linker)?),
-        W::I64ExtendI32U,
-        W::Return,
-        W::End,
-    ]);
+    any_stage(STAGE, &[Stage::ReferenceSpliterator], &mut code);
+    super::spliterator::exact_size(stream, linker, &mut code)?;
+    code.extend([W::Return, W::End]);
     any_stage(STAGE, &[Stage::LongRange], &mut code);
     code.extend(field(stream, 0, LONG_FENCE));
     code.extend(field(stream, 0, REMAINING));
@@ -977,11 +1118,26 @@ fn exact_size<R: Read + Seek>(stream: u32, linker: &mut Linker<R>) -> Result<Vec
         &[
             Stage::Map,
             Stage::Peek,
+            Stage::Unordered,
+            Stage::SortNatural,
+            Stage::Sort,
             Stage::LongMap,
             Stage::LongPeek,
             Stage::BoxLong,
             Stage::LongToObject,
             Stage::ObjectToLong,
+            Stage::ObjectToInt,
+            Stage::ObjectToDouble,
+            Stage::DoubleMap,
+            Stage::DoublePeek,
+            Stage::DoubleSort,
+            Stage::DoubleSortPassthrough,
+            Stage::BoxDouble,
+            Stage::DoubleToObject,
+            Stage::IntMap,
+            Stage::IntPeek,
+            Stage::BoxInt,
+            Stage::IntToObject,
             Stage::LongSort,
             Stage::LongUnordered,
         ],
@@ -994,7 +1150,11 @@ fn exact_size<R: Read + Seek>(stream: u32, linker: &mut Linker<R>) -> Result<Vec
         W::End,
     ]);
     if linker.classes.target_release() >= 17 {
-        any_stage(STAGE, &[Stage::LongLimit, Stage::LongSkip], &mut code);
+        any_stage(
+            STAGE,
+            &[Stage::Limit, Stage::Skip, Stage::LongLimit, Stage::LongSkip],
+            &mut code,
+        );
         code.extend(field(stream, 0, PARENT));
         code.extend([
             W::Call(linker.stream_helper(Helper::ExactSize)),
@@ -1006,7 +1166,7 @@ fn exact_size<R: Read + Seek>(stream: u32, linker: &mut Linker<R>) -> Result<Vec
             W::Return,
             W::End,
         ]);
-        any_stage(STAGE, &[Stage::LongLimit], &mut code);
+        any_stage(STAGE, &[Stage::Limit, Stage::LongLimit], &mut code);
         code.push(W::LocalGet(SIZE));
         code.extend(field(stream, 0, REMAINING));
         code.extend([
@@ -1169,12 +1329,14 @@ fn sorted<R: Read + Seek>(
     code.extend([
         W::LocalGet(LIST),
         W::Call(call("java/util/ArrayList", "toArray", ARRAY, linker)?),
+        W::LocalTee(RESULT),
+        W::I32Const(0),
+        W::LocalGet(RESULT),
+        cast(array),
+        W::ArrayLen,
     ]);
     code.extend(field(stream, 0, ARGUMENT));
-    code.extend([
-        W::Call(linker.stream_helper(Helper::Sort)),
-        W::LocalSet(RESULT),
-    ]);
+    code.push(W::Call(linker.stream_helper(Helper::Sort)));
     code.extend(write(stream, 0, STORAGE, W::LocalGet(RESULT)));
     code.extend([
         W::LocalGet(0),

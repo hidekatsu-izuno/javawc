@@ -3,6 +3,7 @@
 mod classes;
 mod engine;
 mod parse;
+mod scanner;
 
 use std::{ops::Range, sync::Arc};
 
@@ -257,7 +258,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
     linker.func_wrap(MODULE, Import::RegexReplace.name(), replace::<T>)?;
     linker.func_wrap(MODULE, Import::RegexQuote.name(), quote::<T>)?;
     linker.func_wrap(MODULE, Import::RegexSplit.name(), split::<T>)?;
-    Ok(())
+    scanner::link(linker)
 }
 
 fn compile<T>(

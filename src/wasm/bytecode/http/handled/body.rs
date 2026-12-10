@@ -6,7 +6,7 @@ use anyhow::Result;
 use wasm_encoder::{BlockType, HeapType, Instruction as W};
 
 use crate::wasm::{
-    archive_runtime::{HTTP_BYTES, HTTP_DISCARD, HTTP_TEXT, Import},
+    archive_runtime::{HTTP_BYTES, HTTP_DISCARD, HTTP_PUBLISH, HTTP_STREAM, HTTP_TEXT, Import},
     bytecode::{collections, concat, documents, nio},
 };
 
@@ -173,49 +173,27 @@ fn apply_buffered<R: Read + Seek>(
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<()> {
-    for mode in [HTTP_DISCARD, HTTP_BYTES, HTTP_TEXT] {
+    for mode in [
+        HTTP_DISCARD,
+        HTTP_BYTES,
+        HTTP_TEXT,
+        HTTP_PUBLISH,
+        HTTP_STREAM,
+    ] {
         code.extend(get(class, 0, 0));
         code.extend([W::I32Const(mode), W::I32Eq, W::If(BlockType::Empty)]);
         match mode {
             HTTP_DISCARD => code.extend([
                 W::StructNewDefault(future(linker)),
                 W::RefNull(NULL_REF),
+                W::I32Const(0),
                 W::StructNew(instance(ReplacementSubscriber, linker)),
             ]),
             HTTP_BYTES => collector(2, [W::RefNull(NULL_REF)], linker, code)?,
+            HTTP_PUBLISH => super::publishing::create(linker, code),
+            HTTP_STREAM => super::streaming::create(linker, code),
             HTTP_TEXT => {
-                let headers = virtual_call(
-                    linker,
-                    ResponseInfo.name(),
-                    "headers",
-                    "()Ljava/net/http/HttpHeaders;",
-                    true,
-                )?;
-                code.extend([W::LocalGet(1), W::Call(headers), W::LocalSet(2)]);
-                nonnull(2, linker, code);
-                code.extend(get(instance(Headers, linker), 2, 0));
-                code.push(cast(linker.classes.load("[[C")?));
-                let name = concat::word("Content-Type", linker);
-                let chars = linker.classes.load("[C")?;
-                code.extend([
-                    W::Call(name),
-                    cast(linker.runtime_string()),
-                    W::StructGet {
-                        struct_type_index: linker.runtime_string(),
-                        field_index: 0,
-                    },
-                    cast(chars),
-                    W::Call(linker.import(Import::FirstHttpHeader)),
-                    W::ArrayNewFixed {
-                        array_type_index: chars,
-                        array_size: 0,
-                    },
-                    W::Call(linker.import(Import::HttpResponseCharset)),
-                    W::StructNew(linker.runtime_string()),
-                    W::StructNew(
-                        linker.builtin_instance(Builtin::Document(documents::Class::Charset)),
-                    ),
-                ]);
+                response_charset(1, 2, linker, code)?;
                 code.push(W::LocalSet(2));
                 collector(3, [W::LocalGet(2)], linker, code)?;
             }
@@ -226,6 +204,51 @@ fn apply_buffered<R: Read + Seek>(
     code.extend(exceptions::throw_new(
         linker.exception(Builtin::UnsupportedOperationException),
     ));
+    Ok(())
+}
+
+pub(super) fn response_charset<R: Read + Seek>(
+    info: u32,
+    headers_local: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let headers = virtual_call(
+        linker,
+        ResponseInfo.name(),
+        "headers",
+        "()Ljava/net/http/HttpHeaders;",
+        true,
+    )?;
+    code.extend([
+        W::LocalGet(info),
+        W::Call(headers),
+        W::LocalSet(headers_local),
+    ]);
+    nonnull(headers_local, linker, code);
+    code.extend(get(instance(Headers, linker), headers_local, 0));
+    code.push(cast(linker.classes.load("[[C")?));
+    let name = concat::word("Content-Type", linker);
+    let chars = linker.classes.load("[C")?;
+    let string = linker.runtime_string();
+    code.extend([
+        W::Call(name),
+        cast(string),
+        W::StructGet {
+            struct_type_index: string,
+            field_index: 0,
+        },
+        cast(chars),
+        W::Call(linker.import(Import::FirstHttpHeader)),
+        W::ArrayNewFixed {
+            array_type_index: chars,
+            array_size: 0,
+        },
+        W::Call(linker.import(Import::HttpResponseCharset)),
+        W::StructNew(string),
+        W::RefNull(NULL_REF),
+        W::StructNew(linker.builtin_instance(Builtin::Document(documents::Class::Charset))),
+    ]);
     Ok(())
 }
 

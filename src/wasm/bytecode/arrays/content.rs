@@ -1,12 +1,20 @@
 //! Array value comparison and hashing with Java element semantics.
 
+mod order;
+mod reference;
+
 use std::io::{Read, Seek};
 
 use super::*;
 use crate::{
     java::classfile::MethodRef,
     wasm::bytecode::{
-        boxing::Primitive, concat, documents, exceptions::Builtin, link::Linker, sam::COMPARATOR,
+        boxing::Primitive,
+        concat, documents,
+        exceptions::Builtin,
+        link::{Linker, NULL_REF},
+        sam::COMPARATOR,
+        streams,
     },
 };
 
@@ -17,6 +25,12 @@ const DEEP_HASH: &str = "([Ljava/lang/Object;)I";
 const COMPARATOR_EQUALS: &str = "([Ljava/lang/Object;[Ljava/lang/Object;Ljava/util/Comparator;)Z";
 const COMPARATOR_RANGE: &str =
     "([Ljava/lang/Object;II[Ljava/lang/Object;IILjava/util/Comparator;)Z";
+const SORT: &[(&str, bool, bool)] = &[
+    ("([Ljava/lang/Object;)V", false, false),
+    ("([Ljava/lang/Object;II)V", true, false),
+    ("([Ljava/lang/Object;Ljava/util/Comparator;)V", false, true),
+    ("([Ljava/lang/Object;IILjava/util/Comparator;)V", true, true),
+];
 
 #[derive(Clone, Copy)]
 struct Array {
@@ -26,6 +40,8 @@ struct Array {
     hash: &'static str,
     fill: &'static str,
     fill_range: &'static str,
+    comparison: Option<[&'static str; 2]>,
+    ordering: Option<order::Overloads>,
 }
 
 macro_rules! primitive {
@@ -37,6 +53,24 @@ macro_rules! primitive {
             hash: concat!("([", $descriptor, ")I"),
             fill: concat!("([", $descriptor, $descriptor, ")V"),
             fill_range: concat!("([", $descriptor, "II", $descriptor, ")V"),
+            comparison: Some([
+                concat!("([", $descriptor, "[", $descriptor, ")I"),
+                concat!("([", $descriptor, "II[", $descriptor, "II)I"),
+            ]),
+            ordering: if matches!(Primitive::$type, Primitive::Boolean) {
+                None
+            } else {
+                Some(order::Overloads {
+                    sort: [
+                        concat!("([", $descriptor, ")V"),
+                        concat!("([", $descriptor, "II)V"),
+                    ],
+                    search: [
+                        concat!("([", $descriptor, $descriptor, ")I"),
+                        concat!("([", $descriptor, "II", $descriptor, ")I"),
+                    ],
+                })
+            },
         }
     };
 }
@@ -48,6 +82,8 @@ const REFERENCES: Array = Array {
     hash: DEEP_HASH,
     fill: "([Ljava/lang/Object;Ljava/lang/Object;)V",
     fill_range: "([Ljava/lang/Object;IILjava/lang/Object;)V",
+    comparison: None,
+    ordering: None,
 };
 const ARRAYS: &[Array] = &[
     REFERENCES,
@@ -78,6 +114,25 @@ impl Array {
             ))
         }
     }
+
+    fn supports_unsigned(self) -> bool {
+        matches!(
+            self.primitive,
+            Some(Primitive::Byte | Primitive::Short | Primitive::Int | Primitive::Long)
+        )
+    }
+
+    fn comparison_signatures(self) -> impl Iterator<Item = (&'static str, &'static str)> {
+        self.comparison
+            .into_iter()
+            .flatten()
+            .flat_map(move |descriptor| {
+                ["compare", "mismatch", "compareUnsigned"]
+                    .into_iter()
+                    .filter(move |&name| name != "compareUnsigned" || self.supports_unsigned())
+                    .map(move |name| (name, descriptor))
+            })
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -93,10 +148,27 @@ enum Kind {
     Hash,
     DeepHash,
     Fill { range: bool },
+    Sort { range: bool, comparator: bool },
+    Order(order::Method),
+    Compare { range: bool, mode: Comparison },
+    ReferenceComparison(reference::Method),
+}
+
+#[derive(Clone, Copy)]
+enum Comparison {
+    Signed,
+    Unsigned,
+    Mismatch,
 }
 
 impl Method {
     pub(in crate::wasm::bytecode) fn find(name: &str, descriptor: &str) -> Option<Self> {
+        if let Some(comparison) = reference::Method::find(name, descriptor) {
+            return Some(Self {
+                array: REFERENCES,
+                kind: Kind::ReferenceComparison(comparison),
+            });
+        }
         let operation = match (name, descriptor) {
             ("deepEquals", DEEP_EQUALS) => Some(Kind::DeepEqual),
             ("deepHashCode", DEEP_HASH) => Some(Kind::DeepHash),
@@ -108,6 +180,10 @@ impl Method {
                 range: true,
                 comparator: true,
             }),
+            ("sort", descriptor) => SORT.iter().find_map(|&(signature, range, comparator)| {
+                (signature == descriptor).then_some(Kind::Sort { range, comparator })
+            }),
+            ("binarySearch", descriptor) => order::reference_search(descriptor).map(Kind::Order),
             _ => None,
         };
         if let Some(kind) = operation {
@@ -129,6 +205,23 @@ impl Method {
                 "hashCode" if descriptor == array.hash => Kind::Hash,
                 "fill" if descriptor == array.fill => Kind::Fill { range: false },
                 "fill" if descriptor == array.fill_range => Kind::Fill { range: true },
+                "sort" | "binarySearch" => Kind::Order(array.ordering?.find(name, descriptor)?),
+                "compare" | "compareUnsigned" | "mismatch" => {
+                    let [full, range] = array.comparison?;
+                    if descriptor != full && descriptor != range {
+                        return None;
+                    }
+                    let mode = match name {
+                        "compare" => Comparison::Signed,
+                        "compareUnsigned" if array.supports_unsigned() => Comparison::Unsigned,
+                        "mismatch" => Comparison::Mismatch,
+                        _ => return None,
+                    };
+                    Kind::Compare {
+                        range: descriptor == range,
+                        mode,
+                    }
+                }
                 _ => return None,
             };
             Some(Self { array, kind })
@@ -148,12 +241,31 @@ impl Method {
                     ("fill", array.fill_range),
                 ]
             })
+            .chain(
+                ARRAYS
+                    .iter()
+                    .copied()
+                    .flat_map(Array::comparison_signatures),
+            )
             .chain([
                 ("equals", COMPARATOR_EQUALS),
                 ("equals", COMPARATOR_RANGE),
                 ("deepEquals", DEEP_EQUALS),
                 ("deepHashCode", DEEP_HASH),
             ])
+            .chain(SORT.iter().map(|&(descriptor, _, _)| ("sort", descriptor)))
+            .chain(
+                ARRAYS
+                    .iter()
+                    .filter_map(|array| array.ordering)
+                    .flat_map(order::Overloads::signatures),
+            )
+            .chain(
+                order::REFERENCE_SEARCH
+                    .iter()
+                    .map(|&(descriptor, _, _)| ("binarySearch", descriptor)),
+            )
+            .chain(reference::Method::signatures())
     }
 
     pub(in crate::wasm::bytecode) fn since(self) -> u16 {
@@ -164,6 +276,8 @@ impl Method {
                     comparator: true,
                     ..
                 }
+                | Kind::Compare { .. }
+                | Kind::ReferenceComparison(_)
         ) {
             9
         } else {
@@ -184,8 +298,174 @@ impl Method {
             Kind::Hash => hash(self.array, false, linker, code),
             Kind::DeepHash => hash(self.array, true, linker, code),
             Kind::Fill { range } => fill(self.array, range, linker, code),
+            Kind::Sort { range, comparator } => sort(range, comparator, linker, code),
+            Kind::Order(method) => method.emit(self.array, linker, code),
+            Kind::Compare { range, mode } => compare(self.array, range, mode, linker, code),
+            Kind::ReferenceComparison(comparison) => comparison.emit(linker, code),
         }
     }
+}
+
+fn compare<R: Read + Seek>(
+    array: Array,
+    range: bool,
+    mode: Comparison,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    let right = if range { 3 } else { 1 };
+    let left_length = if range { 6 } else { 2 };
+    let (right_length, common, index, result, detail) = (
+        left_length + 1,
+        left_length + 2,
+        left_length + 3,
+        left_length + 4,
+        left_length + 5,
+    );
+    let mismatch = matches!(mode, Comparison::Mismatch);
+    let unsigned = matches!(mode, Comparison::Unsigned);
+    if range {
+        check_range(0, 1, 2, common, detail, linker, code)?;
+        check_range(right, 4, 5, common, detail, linker, code)?;
+        code.extend([
+            W::LocalGet(2),
+            W::LocalGet(1),
+            W::I32Sub,
+            W::LocalSet(left_length),
+            W::LocalGet(5),
+            W::LocalGet(4),
+            W::I32Sub,
+            W::LocalSet(right_length),
+        ]);
+    } else {
+        if mismatch {
+            documents::nonnull(0, linker, code);
+            documents::nonnull(right, linker, code);
+        }
+        code.extend([W::LocalGet(0), W::LocalGet(right), W::RefEq]);
+        return_if(if mismatch { -1 } else { 0 }, code);
+        if !mismatch {
+            code.extend([W::LocalGet(0), W::RefIsNull]);
+            return_if(-1, code);
+            code.extend([W::LocalGet(right), W::RefIsNull]);
+            return_if(1, code);
+        }
+        array_length(0, code);
+        code.push(W::LocalSet(left_length));
+        array_length(right, code);
+        code.push(W::LocalSet(right_length));
+    }
+    code.extend([
+        W::LocalGet(left_length),
+        W::LocalGet(right_length),
+        W::LocalGet(left_length),
+        W::LocalGet(right_length),
+        W::I32LtU,
+        W::Select,
+        W::LocalSet(common),
+    ]);
+    let (heap, component) = array.layout(linker)?;
+    let primitive = array.primitive.expect("primitive array comparison");
+    loop_start(index, common, code);
+    for local in [0, right] {
+        code.extend([
+            W::LocalGet(local),
+            W::RefCastNonNull(HeapType::Concrete(heap)),
+            W::LocalGet(index),
+        ]);
+        if range {
+            code.extend([W::LocalGet(local + 1), W::I32Add]);
+        }
+        if unsigned {
+            match primitive {
+                Primitive::Byte | Primitive::Short => code.push(W::ArrayGetU(heap)),
+                Primitive::Int => {
+                    code.extend([component.get(heap), W::I32Const(i32::MIN), W::I32Xor])
+                }
+                Primitive::Long => {
+                    code.extend([component.get(heap), W::I64Const(i64::MIN), W::I64Xor])
+                }
+                _ => unreachable!("unsigned array component"),
+            }
+        } else {
+            code.push(component.get(heap));
+        }
+    }
+    match primitive {
+        Primitive::Boolean | Primitive::Byte | Primitive::Char | Primitive::Short => {
+            code.push(W::I32Sub);
+        }
+        _ => {
+            let descriptor = format!("({0}{0})I", primitive.descriptor());
+            code.push(W::Call(static_call(
+                primitive.wrapper(),
+                "compare",
+                &descriptor,
+                linker,
+            )?));
+        }
+    }
+    code.extend([
+        W::LocalTee(result),
+        W::If(BlockType::Empty),
+        W::LocalGet(if mismatch { index } else { result }),
+        W::Return,
+        W::End,
+    ]);
+    loop_end(index, code);
+    if mismatch {
+        code.extend([
+            W::LocalGet(common),
+            W::I32Const(-1),
+            W::LocalGet(left_length),
+            W::LocalGet(right_length),
+            W::I32Ne,
+            W::Select,
+        ]);
+    } else {
+        code.extend([
+            W::LocalGet(left_length),
+            W::LocalGet(right_length),
+            W::I32Sub,
+        ]);
+    }
+    Ok(vec![
+        ValType::I32,
+        ValType::I32,
+        ValType::I32,
+        ValType::I32,
+        ValType::I32,
+        PAYLOAD,
+    ])
+}
+
+fn sort<R: Read + Seek>(
+    range: bool,
+    comparator: bool,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    let comparator_index = if range { 3 } else { 1 };
+    let mut locals = Vec::new();
+    if range {
+        let length = comparator_index + u32::from(comparator);
+        check_range(0, 1, 2, length, length + 1, linker, code)?;
+        locals.extend([ValType::I32, PAYLOAD]);
+        code.extend([W::LocalGet(0), W::LocalGet(1), W::LocalGet(2)]);
+    } else {
+        documents::nonnull(0, linker, code);
+        code.extend([W::LocalGet(0), W::I32Const(0)]);
+        array_length(0, code);
+    }
+    code.extend([
+        if comparator {
+            W::LocalGet(comparator_index)
+        } else {
+            W::RefNull(NULL_REF)
+        },
+        W::Call(linker.stream_helper(streams::Helper::Sort)),
+    ]);
+    Ok(locals)
 }
 
 fn fill<R: Read + Seek>(

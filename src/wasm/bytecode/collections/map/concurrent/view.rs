@@ -25,6 +25,7 @@ pub(in crate::wasm::bytecode) enum Operation {
     Empty,
     Clear,
     Iterator(Projection),
+    ToArray(bool),
     Contains(Projection),
     Remove(Projection),
     Add(Projection),
@@ -76,6 +77,9 @@ impl Operation {
                 traverser::new(1, project, 2, linker, code)?;
                 code.push(W::LocalGet(2));
                 Ok(vec![PAYLOAD; 3])
+            }
+            Self::ToArray(typed) => {
+                super::super::super::list::abstract_methods::array::to_array(typed, linker, code)
             }
             Self::Contains(project) => member(class, project, false, linker, code),
             Self::Remove(project) => member(class, project, true, linker, code),
@@ -551,7 +555,7 @@ pub(super) fn entry<R: Read + Seek>(
     code: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
     match operation {
-        EntryOperation::Hash => views::entry_hash(class, ENTRY_KEY, linker, code),
+        EntryOperation::Hash => views::entry_hash(class, [ENTRY_KEY, ENTRY_VALUE], linker, code),
         EntryOperation::Key | EntryOperation::Value => {
             read(
                 class,

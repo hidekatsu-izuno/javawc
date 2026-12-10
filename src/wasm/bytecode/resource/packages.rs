@@ -10,6 +10,7 @@ use crate::wasm::bytecode::{
     collections, concat,
     documents::{field, nonnull, virtual_call},
     language::{self, package},
+    zip_reader,
 };
 
 use super::{
@@ -20,8 +21,12 @@ use super::{
 type Class = Builtin;
 const PACKAGE: Class = Builtin::Language(language::Class::Package);
 const ARGUMENTS: &str = "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/net/URL;)Ljava/lang/Package;";
+pub(super) const MANIFEST_ARGUMENTS: &str =
+    "(Ljava/lang/String;Ljava/util/jar/Manifest;Ljava/net/URL;)Ljava/lang/Package;";
 const BY_NAME: &str = "(Ljava/lang/String;)Ljava/lang/Package;";
 const ALL: &str = "()[Ljava/lang/Package;";
+const MANIFEST: Class = Builtin::ZipReader(zip_reader::Class::Manifest);
+const ATTRIBUTES: Class = Builtin::ZipReader(zip_reader::Class::Attributes);
 
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
 pub(in crate::wasm::bytecode) enum CallerQuery {
@@ -83,6 +88,7 @@ impl CallerQuery {
 #[derive(Clone, Copy)]
 pub(in crate::wasm::bytecode) enum Method {
     Define,
+    DefineManifest,
     Find { parents: bool },
     List { parents: bool },
 }
@@ -91,6 +97,7 @@ impl Method {
     runtime_methods! {
         [pub(super) fn] class, name, descriptor => Self;
         (Class::ClassLoader, "definePackage", ARGUMENTS) => Self::Define,
+        (Class::UrlClassLoader, "definePackage", MANIFEST_ARGUMENTS) => Self::DefineManifest,
         (Class::ClassLoader, "getPackage", BY_NAME) => Self::Find { parents: true },
         (Class::ClassLoader, "getDefinedPackage", BY_NAME) => Self::Find { parents: false },
         (Class::ClassLoader, "getDefinedPackages", ALL) => Self::List { parents: false },
@@ -106,7 +113,10 @@ impl Method {
 
     pub(super) fn access(self) -> u16 {
         match self {
-            Self::Define | Self::Find { parents: true } | Self::List { parents: true } => PROTECTED,
+            Self::Define
+            | Self::DefineManifest
+            | Self::Find { parents: true }
+            | Self::List { parents: true } => PROTECTED,
             _ => PUBLIC | FINAL,
         }
     }
@@ -118,6 +128,7 @@ impl Method {
     ) -> Result<Vec<ValType>> {
         match self {
             Self::Define => define(linker, code),
+            Self::DefineManifest => define_manifest(linker, code),
             Self::Find { parents } => find(parents, linker, code),
             Self::List { parents: false } => list(linker, code),
             Self::List { parents: true } => list_with_parents(linker, code),
@@ -249,6 +260,340 @@ fn define<R: Read + Seek>(
     exceptions::throw_new_with_message(failure, W::LocalGet(NAME), code);
     code.extend([W::End, W::LocalGet(PACKAGE_OBJECT)]);
     Ok(vec![PAYLOAD])
+}
+
+fn define_manifest<R: Read + Seek>(
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    const SECTION: u32 = 4;
+    const MAIN: u32 = 5;
+    const FIRST_ATTRIBUTE: u32 = 6;
+    let keys = package::ATTRIBUTES.into_iter().chain(["Sealed"]);
+    let values = FIRST_ATTRIBUTE..FIRST_ATTRIBUTE + keys.clone().count() as u32;
+    let lookup = virtual_call(
+        ATTRIBUTES,
+        "getValue",
+        "(Ljava/lang/String;)Ljava/lang/String;",
+        linker,
+    )?;
+    nonnull(1, linker, code);
+    nonnull(2, linker, code);
+    section_attributes(1, 2, linker, code)?;
+    code.extend([
+        W::LocalTee(SECTION),
+        W::RefIsNull,
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+    ]);
+    for (slot, key) in values.clone().zip(keys.clone()) {
+        code.extend([
+            W::LocalGet(SECTION),
+            W::Call(concat::word(key, linker)),
+            W::Call(lookup),
+            W::LocalSet(slot),
+        ]);
+    }
+    code.push(W::End);
+
+    let main = virtual_call(
+        MANIFEST,
+        "getMainAttributes",
+        "()Ljava/util/jar/Attributes;",
+        linker,
+    )?;
+    code.extend([
+        W::LocalGet(2),
+        W::Call(main),
+        W::LocalTee(MAIN),
+        W::RefIsNull,
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+    ]);
+    for (slot, key) in values.clone().zip(keys) {
+        code.extend([
+            W::LocalGet(slot),
+            W::RefIsNull,
+            W::If(BlockType::Empty),
+            W::LocalGet(MAIN),
+            W::Call(concat::word(key, linker)),
+            W::Call(lookup),
+            W::LocalSet(slot),
+            W::End,
+        ]);
+    }
+    code.extend([W::End, W::LocalGet(0), W::LocalGet(1)]);
+    code.extend(
+        (FIRST_ATTRIBUTE..FIRST_ATTRIBUTE + package::ATTRIBUTES.len() as u32).map(W::LocalGet),
+    );
+    code.extend([
+        W::Call(concat::word("true", linker)),
+        W::LocalGet(values.end - 1),
+        W::Call(virtual_call(
+            Builtin::String,
+            "equalsIgnoreCase",
+            "(Ljava/lang/String;)Z",
+            linker,
+        )?),
+        W::If(BlockType::Result(PAYLOAD)),
+        W::LocalGet(3),
+        W::Else,
+        W::RefNull(NULL_REF),
+        W::End,
+        W::Call(virtual_call(
+            Builtin::ClassLoader,
+            "definePackage",
+            ARGUMENTS,
+            linker,
+        )?),
+    ]);
+    Ok(vec![PAYLOAD; 2 + values.len()])
+}
+
+fn section_attributes<R: Read + Seek>(
+    name: u32,
+    manifest: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let replace = virtual_call(Builtin::String, "replace", "(CC)Ljava/lang/String;", linker)?;
+    let concat = virtual_call(
+        Builtin::String,
+        "concat",
+        "(Ljava/lang/String;)Ljava/lang/String;",
+        linker,
+    )?;
+    let lookup = virtual_call(
+        MANIFEST,
+        "getAttributes",
+        "(Ljava/lang/String;)Ljava/util/jar/Attributes;",
+        linker,
+    )?;
+    code.extend([
+        W::LocalGet(manifest),
+        W::LocalGet(name),
+        W::I32Const(i32::from(b'.')),
+        W::I32Const(i32::from(b'/')),
+        W::Call(replace),
+        W::Call(concat::word("/", linker)),
+        W::Call(concat),
+        W::Call(lookup),
+    ]);
+    Ok(())
+}
+
+pub(super) fn prepare_url_package<R: Read + Seek>(
+    name: u32,
+    manifest: u32,
+    location: u32,
+    existing: u32,
+    scratch: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let lookup = if linker.classes.target_release() < 9 {
+        "getPackage"
+    } else {
+        "getDefinedPackage"
+    };
+    let find = virtual_call(Builtin::ClassLoader, lookup, BY_NAME, linker)?;
+    let loader = linker.classes.load_builtin(Builtin::UrlClassLoader);
+    let define_manifest = linker
+        .virtual_call(
+            loader,
+            &MethodRef {
+                class: Builtin::UrlClassLoader.name().into(),
+                name: "definePackage".into(),
+                descriptor: MANIFEST_ARGUMENTS.into(),
+            },
+            false,
+        )?
+        .0;
+    code.extend([
+        W::LocalGet(0),
+        W::LocalGet(name),
+        W::Call(find),
+        W::LocalTee(existing),
+        W::RefIsNull,
+        W::If(BlockType::Empty),
+        W::Block(BlockType::Empty),
+    ]);
+    exceptions::open_catch(code);
+    code.extend([
+        W::LocalGet(manifest),
+        W::RefIsNull,
+        W::If(BlockType::Empty),
+        W::LocalGet(0),
+        W::LocalGet(name),
+    ]);
+    code.extend(std::iter::repeat_n(W::RefNull(NULL_REF), 7));
+    code.extend([
+        W::Call(virtual_call(
+            Builtin::ClassLoader,
+            "definePackage",
+            ARGUMENTS,
+            linker,
+        )?),
+        W::Drop,
+        W::Else,
+        W::LocalGet(0),
+        W::LocalGet(name),
+        W::LocalGet(manifest),
+        W::LocalGet(location),
+        W::Call(define_manifest),
+        W::Drop,
+        W::End,
+        W::Br(2),
+    ]);
+    exceptions::close_catch(code);
+    code.push(W::LocalTee(scratch));
+    let duplicate = linker.exception(Builtin::IllegalArgumentException);
+    linker.type_test(duplicate, code);
+    code.extend([
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+        W::LocalGet(scratch),
+        W::Throw(exceptions::TAG),
+        W::End,
+        W::LocalGet(0),
+        W::LocalGet(name),
+        W::Call(find),
+        W::LocalTee(existing),
+        W::RefIsNull,
+        W::If(BlockType::Empty),
+        W::Call(concat::word("Cannot find package ", linker)),
+        W::LocalGet(name),
+        W::Call(linker.concatenate_strings(2)),
+        W::LocalSet(scratch),
+    ]);
+    let error = linker.exception(Builtin::AssertionError);
+    exceptions::throw_new_with_message(error, W::LocalGet(scratch), code);
+    code.extend([W::End, W::End, W::End]);
+
+    // On successful definition the new package was just created with these manifest attributes.
+    code.extend([
+        W::LocalGet(existing),
+        W::RefIsNull,
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+        W::LocalGet(existing),
+        W::Call(virtual_call(PACKAGE, "isSealed", "()Z", linker)?),
+        W::If(BlockType::Empty),
+        W::LocalGet(existing),
+        W::LocalGet(location),
+        W::Call(virtual_call(
+            PACKAGE,
+            "isSealed",
+            "(Ljava/net/URL;)Z",
+            linker,
+        )?),
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+    ]);
+    seal_error(
+        "sealing violation: package ",
+        name,
+        " is sealed",
+        scratch,
+        linker,
+        code,
+    );
+    code.extend([
+        W::End,
+        W::Else,
+        W::LocalGet(manifest),
+        W::RefIsNull,
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+    ]);
+    manifest_sealed(name, manifest, scratch, linker, code)?;
+    code.push(W::If(BlockType::Empty));
+    seal_error(
+        "sealing violation: can't seal package ",
+        name,
+        ": already loaded",
+        scratch,
+        linker,
+        code,
+    );
+    code.extend([W::End, W::End, W::End, W::End]);
+    Ok(())
+}
+
+fn manifest_sealed<R: Read + Seek>(
+    name: u32,
+    manifest: u32,
+    scratch: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let value = virtual_call(
+        ATTRIBUTES,
+        "getValue",
+        "(Ljava/lang/String;)Ljava/lang/String;",
+        linker,
+    )?;
+    let sealed = concat::word("Sealed", linker);
+    let main = virtual_call(
+        MANIFEST,
+        "getMainAttributes",
+        "()Ljava/util/jar/Attributes;",
+        linker,
+    )?;
+    code.push(W::Block(BlockType::Empty));
+    section_attributes(name, manifest, linker, code)?;
+    code.extend([
+        W::LocalTee(scratch),
+        W::RefIsNull,
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+        W::LocalGet(scratch),
+        W::Call(sealed),
+        W::Call(value),
+        W::LocalTee(scratch),
+        W::RefIsNull,
+        W::I32Eqz,
+        W::BrIf(1),
+        W::End,
+        W::LocalGet(manifest),
+        W::Call(main),
+        W::LocalTee(scratch),
+        W::RefIsNull,
+        W::BrIf(0),
+        W::LocalGet(scratch),
+        W::Call(sealed),
+        W::Call(value),
+        W::LocalSet(scratch),
+        W::End,
+        W::Call(concat::word("true", linker)),
+        W::LocalGet(scratch),
+        W::Call(virtual_call(
+            Builtin::String,
+            "equalsIgnoreCase",
+            "(Ljava/lang/String;)Z",
+            linker,
+        )?),
+    ]);
+    Ok(())
+}
+
+fn seal_error<R: Read + Seek>(
+    prefix: &str,
+    name: u32,
+    suffix: &str,
+    scratch: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) {
+    code.extend([
+        W::Call(concat::word(prefix, linker)),
+        W::LocalGet(name),
+        W::Call(concat::word(suffix, linker)),
+        W::Call(linker.concatenate_strings(3)),
+        W::LocalSet(scratch),
+    ]);
+    let error = linker.exception(Builtin::SecurityException);
+    exceptions::throw_new_with_message(error, W::LocalGet(scratch), code);
 }
 
 fn find<R: Read + Seek>(

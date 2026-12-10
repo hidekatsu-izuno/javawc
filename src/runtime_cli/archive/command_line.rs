@@ -91,7 +91,7 @@ pub(super) fn link<T: 'static>(
 
 use wasmtime::error::Context;
 
-fn strings<T>(
+pub(super) fn strings<T>(
     caller: &mut Caller<'_, T>,
     chars: Rooted<ArrayRef>,
     array: Rooted<ArrayRef>,

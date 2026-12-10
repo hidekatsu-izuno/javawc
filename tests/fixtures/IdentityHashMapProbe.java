@@ -6,6 +6,7 @@ import java.util.IdentityHashMap;
 import java.util.Map;
 import java.util.Set;
 import java.util.Spliterator;
+import java.util.TreeSet;
 
 public final class IdentityHashMapProbe {
     private static final class MapWithPrivateEntries extends IdentityHashMap<String, String> {
@@ -76,6 +77,19 @@ public final class IdentityHashMapProbe {
         } catch (ConcurrentModificationException expected) {
             System.out.println("changed during traversal");
         }
+
+        map.put(first, value);
+        map.put(second, equalValue);
+        map.put("retained", "other");
+        check(map.keySet().removeAll(Collections.singleton(new String("key"))));
+        check(map.size() == 1);
+        map.put(first, value);
+        map.put(second, equalValue);
+        Set<Map.Entry<String, String>> byKey =
+            new TreeSet<>((a, b) -> a.getKey().compareTo(b.getKey()));
+        byKey.add(new AbstractMap.SimpleEntry<>(new String("key"), "unused"));
+        check(map.entrySet().removeAll(byKey));
+        check(map.size() == 1 && map.containsKey("retained"));
     }
 
     private static void check(boolean condition) {

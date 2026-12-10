@@ -1,0 +1,334 @@
+//! DER encoding of java.security.PKCS12Attribute values.
+
+use javawc::wasm::archive_runtime::{self as abi, Import};
+use openssl::bn::BigNum;
+use wasmtime::{Caller, Linker, Result};
+
+use super::{
+    GuestArray, bytes_array,
+    cert_algorithm::oid_string,
+    cert_path::{der, next_element},
+};
+use crate::runtime_cli::archive::{
+    Runtime, date_format,
+    http::{char_array, units},
+};
+
+const OID_LIMIT: usize = 4_096;
+
+pub(super) fn link<T: 'static>(
+    linker: &mut Linker<T>,
+    runtime: fn(&mut T) -> &mut Runtime,
+) -> Result<()> {
+    linker.func_wrap(
+        abi::MODULE,
+        Import::Pkcs12AttributeEncode.name(),
+        |mut caller: Caller<'_, T>, name: GuestArray, value: GuestArray, template: GuestArray| {
+            let name = String::from_utf16_lossy(&units(&mut caller, &name)?);
+            let value: String = char::decode_utf16(units(&mut caller, &value)?)
+                .map(|character| character.unwrap_or('?'))
+                .collect();
+            encode(&name, &value)
+                .map(|encoded| bytes_array(&mut caller, &template, &encoded))
+                .transpose()
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::Pkcs12AttributeDecode.name(),
+        move |mut caller: Caller<'_, T>,
+              encoded: GuestArray,
+              template: GuestArray,
+              release: i32| {
+            let length = i32::try_from(encoded.len(&caller)?)?;
+            let encoded = super::super::read_bytes(&mut caller, &encoded, 0, length)?;
+            let decoded = decode(&encoded, |millis| {
+                date_format::describe(runtime(caller.data_mut()), release, millis)
+            });
+            let (name, value) = match decoded {
+                Ok(value) => value,
+                Err(error) => return Ok((error as i32, None, None)),
+            };
+            let name = char_array(&mut caller, &template, name.encode_utf16())?;
+            let value = char_array(&mut caller, &template, value.encode_utf16())?;
+            Ok((0, Some(name), Some(value)))
+        },
+    )?;
+    Ok(())
+}
+
+pub(super) fn encode(name: &str, value: &str) -> Option<Vec<u8>> {
+    let mut attribute = der(0x06, &oid_bytes(name)?);
+    let mut members = Vec::new();
+    if let Some(list) = value
+        .strip_prefix('[')
+        .and_then(|value| value.strip_suffix(']'))
+    {
+        let trimmed = list.trim_end_matches(", ");
+        if list.is_empty() || !trimmed.is_empty() {
+            for value in trimmed.split(", ") {
+                append_value(&mut members, value);
+            }
+        }
+    } else {
+        append_value(&mut members, value);
+    }
+    attribute.extend(der(0x31, &members));
+    Some(der(0x30, &attribute))
+}
+
+fn append_value(target: &mut Vec<u8>, value: &str) {
+    if let Some(bytes) = hex_octets(value) {
+        let first = bytes
+            .iter()
+            .position(|&byte| byte != 0)
+            .unwrap_or(bytes.len());
+        target.extend(der(0x04, &bytes[first..]));
+    } else {
+        target.extend(der(0x0c, value.as_bytes()));
+    }
+}
+
+fn hex_octets(value: &str) -> Option<Vec<u8>> {
+    let mut pairs = value.split(':');
+    let first = pairs.next()?;
+    let second = pairs.next()?;
+    std::iter::once(first)
+        .chain(std::iter::once(second))
+        .chain(pairs)
+        .map(|pair| {
+            (pair.len() == 2 && pair.bytes().all(|byte| byte.is_ascii_hexdigit()))
+                .then(|| u8::from_str_radix(pair, 16).ok())?
+        })
+        .collect()
+}
+
+pub(super) fn oid_bytes(name: &str) -> Option<Vec<u8>> {
+    let mut parts = name.split('.');
+    let first = parts.next()?.parse::<u32>().ok()?;
+    if first > 2 {
+        return None;
+    }
+    let mut second = oid_part(parts.next()?)?;
+    if first < 2 && (second.num_bits() > 6 || second.to_vec().first().copied().unwrap_or(0) >= 40) {
+        return None;
+    }
+    second.add_word(first * 40).ok()?;
+    let mut bytes = Vec::new();
+    append_oid_part(second, &mut bytes)?;
+    for part in parts {
+        append_oid_part(oid_part(part)?, &mut bytes)?;
+    }
+    Some(bytes)
+}
+
+fn oid_part(part: &str) -> Option<BigNum> {
+    let part = part.strip_prefix('+').unwrap_or(part);
+    if part.is_empty()
+        || part.len() > OID_LIMIT * 3
+        || !part.bytes().all(|byte| byte.is_ascii_digit())
+    {
+        return None;
+    }
+    BigNum::from_dec_str(part).ok()
+}
+
+fn append_oid_part(mut part: BigNum, bytes: &mut Vec<u8>) -> Option<()> {
+    let start = bytes.len();
+    bytes.push(part.div_word(128).ok()? as u8);
+    while part.num_bits() != 0 {
+        if bytes.len() == OID_LIMIT {
+            return None;
+        }
+        bytes.push(part.div_word(128).ok()? as u8 | 0x80);
+    }
+    if bytes.len() > OID_LIMIT {
+        return None;
+    }
+    bytes[start..].reverse();
+    Some(())
+}
+
+#[derive(Clone, Copy)]
+#[repr(i32)]
+enum DecodeError {
+    Invalid = 1,
+    Truncated = abi::crypto::ATTRIBUTE_TRUNCATED,
+}
+
+fn read_element<'a>(bytes: &mut &'a [u8]) -> std::result::Result<(u8, &'a [u8]), DecodeError> {
+    let input = *bytes;
+    next_element(bytes).ok_or_else(|| {
+        if input.get(1).is_some_and(|length| *length >= 0x80) {
+            DecodeError::Invalid
+        } else {
+            DecodeError::Truncated
+        }
+    })
+}
+
+fn decode(
+    mut encoded: &[u8],
+    mut describe_date: impl FnMut(i64) -> Vec<u16>,
+) -> std::result::Result<(String, String), DecodeError> {
+    let (0x30, mut attribute) = read_element(&mut encoded)? else {
+        return Err(DecodeError::Invalid);
+    };
+    let (0x06, name) = read_element(&mut attribute)? else {
+        return Err(DecodeError::Invalid);
+    };
+    let (0x31, mut values) = read_element(&mut attribute)? else {
+        return Err(DecodeError::Invalid);
+    };
+    if !attribute.is_empty() {
+        return Err(DecodeError::Invalid);
+    }
+
+    let name = decode_oid(name).ok_or(DecodeError::Invalid)?;
+    let mut text = Vec::new();
+    while !values.is_empty() {
+        let (tag, value) = read_element(&mut values)?;
+        text.push(decode_value(tag, value, &mut describe_date).ok_or(DecodeError::Invalid)?);
+    }
+    let value = if text.len() == 1 {
+        text.pop().unwrap()
+    } else {
+        format!("[{}]", text.join(", "))
+    };
+    Ok((name, value))
+}
+
+fn decode_oid(oid: &[u8]) -> Option<String> {
+    if oid.is_empty() || oid.len() > OID_LIMIT {
+        return None;
+    }
+    let mut start = true;
+    for &byte in oid {
+        if start && byte == 0x80 {
+            return None;
+        }
+        start = byte < 0x80;
+    }
+    oid_string(oid).ok()
+}
+
+fn decode_value(
+    tag: u8,
+    bytes: &[u8],
+    describe_date: &mut impl FnMut(i64) -> Vec<u16>,
+) -> Option<String> {
+    Some(match tag {
+        0x01 => {
+            let [value] = bytes else { return None };
+            (*value != 0).to_string()
+        }
+        0x02 => integer(bytes)?.to_dec_str().ok()?.to_string(),
+        0x06 => decode_oid(bytes)?,
+        0x0c => String::from_utf8_lossy(bytes).into_owned(),
+        0x13 | 0x16 => bytes
+            .iter()
+            .map(|&byte| {
+                if byte.is_ascii() {
+                    char::from(byte)
+                } else {
+                    char::REPLACEMENT_CHARACTER
+                }
+            })
+            .collect(),
+        0x14 | 0x1b => bytes.iter().copied().map(char::from).collect(),
+        0x17 | 0x18 => String::from_utf16_lossy(&describe_date(time_millis(tag, bytes)?)),
+        0x1e => {
+            let (words, tail) = bytes.as_chunks::<2>();
+            let words: Vec<_> = words
+                .iter()
+                .copied()
+                .map(u16::from_be_bytes)
+                .chain(tail.first().map(|_| 0xfffd))
+                .collect();
+            String::from_utf16_lossy(&words)
+        }
+        _ => hex_string(bytes),
+    })
+}
+
+pub(super) fn hex_string(bytes: &[u8]) -> String {
+    use std::fmt::Write as _;
+    let mut text = String::with_capacity(bytes.len().saturating_mul(3));
+    for byte in bytes {
+        if !text.is_empty() {
+            text.push(':');
+        }
+        write!(text, "{byte:02x}").unwrap();
+    }
+    text
+}
+
+fn integer(bytes: &[u8]) -> Option<BigNum> {
+    let first = *bytes.first()?;
+    if first & 0x80 == 0 {
+        return BigNum::from_slice(bytes).ok();
+    }
+    let magnitude: Vec<_> = bytes.iter().map(|&byte| !byte).collect();
+    let mut value = BigNum::from_slice(&magnitude).ok()?;
+    value.add_word(1).ok()?;
+    value.set_negative(true);
+    Some(value)
+}
+
+fn time_millis(tag: u8, bytes: &[u8]) -> Option<i64> {
+    use jiff::{civil::DateTime, tz::Offset};
+
+    let text = std::str::from_utf8(bytes).ok()?;
+    let zone_start = text.find(['Z', '+', '-'])?;
+    let (local, zone) = text.split_at(zone_start);
+    let offset = match zone.as_bytes() {
+        b"Z" => Offset::UTC,
+        [sign @ (b'+' | b'-'), h1, h2, m1, m2] => {
+            let hours = decimal(&[*h1, *h2])?;
+            let minutes = decimal(&[*m1, *m2])?;
+            if hours > 23 || minutes > 59 {
+                return None;
+            }
+            let seconds = hours * 3600 + minutes * 60;
+            Offset::from_seconds(if *sign == b'-' { -seconds } else { seconds }).ok()?
+        }
+        _ => return None,
+    };
+    let (time, fraction) = local
+        .split_once(['.', ','])
+        .map_or((local, ""), |pair| pair);
+    if !fraction.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    let year_len = if tag == 0x17 { 2 } else { 4 };
+    let (year, rest) = time.as_bytes().split_at_checked(year_len)?;
+    let year = decimal(year)?;
+    let year = if tag == 0x17 {
+        year + if year < 50 { 2_000 } else { 1_900 }
+    } else {
+        year
+    };
+    let (month, day, hour, minute, second) = match rest {
+        [a, b, c, d, e, f, g, h] => ([*a, *b], [*c, *d], [*e, *f], [*g, *h], *b"00"),
+        [a, b, c, d, e, f, g, h, i, j] => ([*a, *b], [*c, *d], [*e, *f], [*g, *h], [*i, *j]),
+        _ => return None,
+    };
+    let local = DateTime::new(
+        year as i16,
+        decimal(&month)? as i8,
+        decimal(&day)? as i8,
+        decimal(&hour)? as i8,
+        decimal(&minute)? as i8,
+        decimal(&second)? as i8,
+        0,
+    )
+    .ok()?;
+    Some(offset.to_timestamp(local).ok()?.as_millisecond())
+}
+
+fn decimal(bytes: &[u8]) -> Option<i32> {
+    bytes.iter().try_fold(0, |value, byte| {
+        byte.is_ascii_digit()
+            .then(|| value * 10 + i32::from(byte - b'0'))
+    })
+}

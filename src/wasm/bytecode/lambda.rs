@@ -13,8 +13,8 @@ use super::{
     Body, Signature, Value,
     boxing::Primitive,
     classes::OBJECT,
-    exceptions::{self, Builtin, PAYLOAD, TAG},
-    link::{CONSTRUCTOR, Linker, narrow},
+    exceptions::{self, Builtin, LinkageFailure, PAYLOAD, TAG},
+    link::{CONSTRUCTOR, Linker, NULL_REF, narrow},
     reflection::Type,
 };
 
@@ -302,6 +302,74 @@ pub(super) fn identity<R: Read + Seek>(interface: u32, linker: &mut Linker<R>) -
 }
 
 pub(super) fn compile<R: Read + Seek>(
+    owner: u32,
+    class: &ClassFile,
+    site: &DynamicCall<'_>,
+    linker: &mut Linker<R>,
+) -> Result<(Signature, Body)> {
+    match compile_resolved(owner, class, site, linker) {
+        Ok(compiled) => Ok(compiled),
+        Err(error) => {
+            let Some(missing) = error
+                .downcast_ref::<LinkageFailure>()
+                .filter(|failure| failure.class == Builtin::NoClassDefFoundError)
+                .and_then(|failure| failure.message.as_deref())
+            else {
+                return Err(error);
+            };
+            // Lambda method types and implementation handles are resolved at
+            // the invokedynamic site. Merely linking its caller cannot fail
+            // when an optional dependency is absent.
+            let signature = linker.signature(&site.descriptor)?;
+            let body = missing_type(signature.params.len() as u32, missing, linker);
+            Ok((signature, body))
+        }
+    }
+}
+
+fn missing_type<R: Read + Seek>(temporary: u32, missing: &str, linker: &mut Linker<R>) -> Body {
+    let seen = linker.global(Value::Int);
+    let name = super::concat::word(&missing.replace('/', "."), linker);
+    let detail = super::concat::word(missing, linker);
+    let mut code = vec![
+        W::GlobalGet(seen),
+        W::If(BlockType::Result(PAYLOAD)),
+        W::RefNull(NULL_REF),
+        W::Else,
+        W::I32Const(1),
+        W::GlobalSet(seen),
+    ];
+    code.extend(exceptions::new_throwable(
+        linker.exception(Builtin::ClassNotFoundException),
+        W::RefNull(NULL_REF),
+        W::Call(name),
+        true,
+    ));
+    code.extend([W::End, W::LocalSet(temporary)]);
+    code.extend(exceptions::new_throwable(
+        linker.exception(Builtin::NoClassDefFoundError),
+        W::LocalGet(temporary),
+        W::Call(detail),
+        true,
+    ));
+    if linker.classes.target_release() == 8 {
+        code.push(W::LocalSet(temporary));
+        let detail = super::concat::word(
+            &format!("java.lang.NoClassDefFoundError: {missing}"),
+            linker,
+        );
+        code.extend(exceptions::new_throwable(
+            linker.exception(Builtin::BootstrapMethodError),
+            W::LocalGet(temporary),
+            W::Call(detail),
+            true,
+        ));
+    }
+    code.extend([W::Throw(TAG), W::End]);
+    Body::new([PAYLOAD], code)
+}
+
+fn compile_resolved<R: Read + Seek>(
     owner: u32,
     class: &ClassFile,
     site: &DynamicCall<'_>,

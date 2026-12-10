@@ -33,6 +33,7 @@ impl Encoding {
             "utf-16le" | "utf_16le" | "unicodelittleunmarked" => Self::Utf16Le,
             "us-ascii" | "ascii" | "iso646-us" | "ansi_x3.4-1968" => Self::Ascii,
             "iso-8859-1" | "iso8859_1" | "iso8859-1" | "latin1" | "l1" => Self::Latin1,
+            "gb18030-2022" => Self::Other(encoding_rs::GB18030),
             label => Self::Other(encoding_rs::Encoding::for_label_no_replacement(
                 label.as_bytes(),
             )?),
@@ -47,6 +48,7 @@ impl Encoding {
             Self::Utf16Le => "UTF-16LE",
             Self::Ascii => "US-ASCII",
             Self::Latin1 => "ISO-8859-1",
+            Self::Other(encoding) if encoding == encoding_rs::GB18030 => "GB18030",
             Self::Other(encoding) => encoding.name(),
         }
     }
@@ -89,7 +91,7 @@ impl Encoding {
         }
     }
 
-    fn encode_string(self, units: Vec<u16>) -> Vec<u8> {
+    pub(in crate::runtime_cli::archive) fn encode_string(self, units: &[u16]) -> Vec<u8> {
         if units.is_empty() {
             return Vec::new();
         }
@@ -98,7 +100,7 @@ impl Encoding {
         } else {
             '?'
         };
-        let text: String = char::decode_utf16(units)
+        let text: String = char::decode_utf16(units.iter().copied())
             .map(|unit| unit.unwrap_or(malformed))
             .collect();
         if let Self::Other(codec) = self {
@@ -428,7 +430,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
             let Some(encoding) = encoding(&mut caller, charset)? else {
                 return Ok(None);
             };
-            let bytes = encoding.encode_string(units(&mut caller, &chars)?);
+            let bytes = encoding.encode_string(&units(&mut caller, &chars)?);
             Ok(Some(bytes_array(&mut caller, &template, &bytes)?))
         },
     )?;

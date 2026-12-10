@@ -20,7 +20,7 @@ pub(in crate::wasm::bytecode) enum Helper {
 
 impl Helper {
     pub fn emit<R: Read + Seek>(self, linker: &mut Linker<R>) -> Result<(Signature, Body)> {
-        let layout = Layout::for_storage(true, linker)?;
+        let layout = Layout::for_storage(Class::CharBuffer, linker)?;
         let (mut code, locals, params, result) = match self {
             Self::Read => (
                 read_character(layout, linker)?,

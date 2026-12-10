@@ -2,14 +2,14 @@
 
 use std::io::{Read, Seek};
 
-use wasm_encoder::{Instruction as W, ValType};
+use wasm_encoder::{BlockType, Instruction as W, ValType};
 
 use crate::wasm::bytecode::{exceptions::Builtin, link::Linker};
 
-use super::{Class, LIMIT, LITTLE_ENDIAN, Layout, POSITION, cast, reject};
+use super::{Class, LIMIT, LITTLE_ENDIAN, Layout, POSITION, cast, mapping, reject};
 
 #[derive(Clone, Copy)]
-enum Kind {
+pub(in crate::wasm::bytecode) enum Kind {
     Char,
     Short,
     Int,
@@ -107,8 +107,6 @@ impl Operation {
             layout.position_address(0, code);
         }
         code.push(W::LocalSet(base));
-        layout.contents(0, code);
-        code.push(W::LocalSet(array));
         layout.flag(0, LITTLE_ENDIAN, code);
         code.push(W::LocalSet(little));
 
@@ -117,39 +115,40 @@ impl Operation {
             self.kind.to_bits(code);
             code.push(W::LocalSet(bits));
             locals.push(ValType::I64);
+        }
+        mapping::test(layout, 0, code);
+        code.push(W::If(if self.write {
+            BlockType::Empty
         } else {
-            code.push(W::I64Const(0));
-        }
-        for index in 0..width {
-            code.extend([
-                W::LocalGet(array),
-                cast(layout.array),
-                W::LocalGet(base),
-                W::I32Const(index),
-                W::I32Const(width - 1 - index),
-                W::LocalGet(little),
-                W::Select,
-                W::I32Add,
-            ]);
-            let shift = W::I64Const(i64::from(index * 8));
-            if self.write {
-                code.extend([
-                    W::LocalGet(bits),
-                    shift,
-                    W::I64ShrU,
-                    W::I32WrapI64,
-                    W::ArraySet(layout.array),
-                ]);
+            BlockType::Result(ValType::I64)
+        }));
+        mapping::bits(
+            layout,
+            |code| code.push(W::LocalGet(base)),
+            width,
+            W::LocalGet(little),
+            [if self.write {
+                W::LocalGet(bits)
             } else {
-                code.extend([
-                    W::ArrayGetU(layout.array),
-                    W::I64ExtendI32U,
-                    shift,
-                    W::I64Shl,
-                    W::I64Or,
-                ]);
-            }
-        }
+                W::I64Const(0)
+            }],
+            self.write,
+            linker,
+            code,
+        );
+        code.push(W::Else);
+        layout.array_contents(0, code);
+        code.push(W::LocalSet(array));
+        packed_access(
+            layout.array,
+            array,
+            base,
+            little,
+            self.write.then_some(bits),
+            width,
+            code,
+        );
+        code.push(W::End);
         if !self.indexed {
             layout.set(0, POSITION, code, |code| {
                 layout.get(0, POSITION, code);
@@ -165,8 +164,53 @@ impl Operation {
     }
 }
 
+/// Read packed bytes as low-to-high significance or write the supplied bits.
+pub(in crate::wasm::bytecode) fn packed_access(
+    array_type: u32,
+    array: u32,
+    base: u32,
+    little: u32,
+    write_bits: Option<u32>,
+    width: i32,
+    code: &mut Vec<W<'static>>,
+) {
+    if write_bits.is_none() {
+        code.push(W::I64Const(0));
+    }
+    for index in 0..width {
+        code.extend([
+            W::LocalGet(array),
+            cast(array_type),
+            W::LocalGet(base),
+            W::I32Const(index),
+            W::I32Const(width - 1 - index),
+            W::LocalGet(little),
+            W::Select,
+            W::I32Add,
+        ]);
+        let shift = W::I64Const(i64::from(index * 8));
+        if let Some(bits) = write_bits {
+            code.extend([
+                W::LocalGet(bits),
+                shift,
+                W::I64ShrU,
+                W::I32WrapI64,
+                W::ArraySet(array_type),
+            ]);
+        } else {
+            code.extend([
+                W::ArrayGetU(array_type),
+                W::I64ExtendI32U,
+                shift,
+                W::I64Shl,
+                W::I64Or,
+            ]);
+        }
+    }
+}
+
 impl Kind {
-    fn width(self) -> i32 {
+    pub(in crate::wasm::bytecode) fn width(self) -> i32 {
         match self {
             Self::Char | Self::Short => 2,
             Self::Int | Self::Float => 4,
@@ -174,7 +218,7 @@ impl Kind {
         }
     }
 
-    fn to_bits(self, code: &mut Vec<W<'static>>) {
+    pub(in crate::wasm::bytecode) fn to_bits(self, code: &mut Vec<W<'static>>) {
         match self {
             Self::Char | Self::Short | Self::Int => code.push(W::I64ExtendI32U),
             Self::Float => code.extend([W::I32ReinterpretF32, W::I64ExtendI32U]),
@@ -183,7 +227,7 @@ impl Kind {
         }
     }
 
-    fn from_bits(self, code: &mut Vec<W<'static>>) {
+    pub(in crate::wasm::bytecode) fn from_bits(self, code: &mut Vec<W<'static>>) {
         match self {
             Self::Char | Self::Int => code.push(W::I32WrapI64),
             Self::Short => code.extend([W::I32WrapI64, W::I32Extend16S]),

@@ -54,6 +54,7 @@ pub(super) fn select<R: Read + Seek>(
                 W::End,
                 W::LocalGet(scratch),
                 W::StructNew(string),
+                W::RefNull(crate::wasm::bytecode::link::NULL_REF),
                 W::StructNew(charset),
             ]);
         }

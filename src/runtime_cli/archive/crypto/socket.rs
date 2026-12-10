@@ -1,11 +1,13 @@
 //! Connected Java streams over host TCP and OpenSSL.
 
+mod options;
+mod typed;
 mod wire;
 
 use std::{
     future::Future,
     io,
-    net::{IpAddr, Ipv4Addr, Shutdown, SocketAddr},
+    net::{IpAddr, Ipv4Addr, Ipv6Addr, Shutdown, SocketAddr},
     pin::Pin,
     sync::{
         Arc, Mutex as SyncMutex, OnceLock,
@@ -19,22 +21,22 @@ use javawc::wasm::archive_runtime::{self as abi, Import, crypto as jca, socket a
 use openssl::ssl::{Error, ErrorCode};
 use tokio::{
     io::{self as tio, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
-    net::{TcpListener, TcpSocket, TcpStream, lookup_host},
+    net::{TcpListener, TcpStream, lookup_host},
     sync::{Mutex, Notify, OwnedRwLockReadGuard, OwnedRwLockWriteGuard, watch},
     time,
 };
 use tokio_openssl::SslStream;
-use wasmtime::{Caller, ExternRef, Linker, Result, Rooted, StructRef, error::Context};
+use wasmtime::{Caller, ExternRef, Linker, OwnedRooted, Result, Rooted, StructRef, error::Context};
 use wasmtime_wasi::runtime::in_tokio;
 
 use super::{
     GuestArray, Handle, engine,
     settings::{Settings, Update},
-    ssl_context, string,
+    ssl_settings, string,
 };
 use crate::runtime_cli::{
     archive::{http::char_array, structured::take_bytes},
-    http_io::GuestBytes,
+    http_io::{GuestBytes, bytes_array},
     tls::{self, verification},
 };
 use wire::{Transport, Wire};
@@ -47,6 +49,7 @@ impl<T: AsyncRead + AsyncWrite> Duplex for T {}
 
 struct Common {
     configuration: SyncMutex<Configuration>,
+    tcp_options: SyncMutex<options::Options>,
     timeout: Arc<AtomicI32>,
     closed: watch::Sender<bool>,
 }
@@ -61,6 +64,7 @@ impl Common {
     fn new(configuration: Configuration) -> Self {
         Self {
             configuration: SyncMutex::new(configuration),
+            tcp_options: SyncMutex::default(),
             timeout: Arc::new(AtomicI32::new(0)),
             closed: watch::channel(false).0,
         }
@@ -151,8 +155,10 @@ impl Drop for Layer {
 
 struct Endpoints {
     host: String,
-    peer: u16,
-    local: u16,
+    peer_name: Option<String>,
+    peer_object: Option<Arc<OwnedRooted<StructRef>>>,
+    peer: SocketAddr,
+    local: SocketAddr,
     tcp: Option<Arc<Transport>>,
 }
 
@@ -213,12 +219,27 @@ impl Socket {
         }
     }
 
-    fn install(&self, phase: &mut Phase, stream: TcpStream, host: String) -> SocketResult<()> {
-        let peer = stream.peer_addr().map_err(io_status)?.port();
-        let local = stream.local_addr().map_err(io_status)?.port();
+    fn install(
+        &self,
+        phase: &mut Phase,
+        stream: TcpStream,
+        host: String,
+        peer_object: Option<OwnedRooted<StructRef>>,
+    ) -> SocketResult<()> {
+        let peer = stream.peer_addr().map_err(io_status)?;
+        let local = stream.local_addr().map_err(io_status)?;
         let tcp = Some(Arc::new(Transport::new(stream)));
+        let numeric = host
+            .trim_matches(['[', ']'])
+            .split('%')
+            .next()
+            .unwrap_or(&host);
+        let peer_name =
+            (!numeric.contains(':') && numeric.parse::<IpAddr>().is_err()).then(|| host.clone());
         *self.endpoints.lock().expect("socket addresses") = Some(Endpoints {
             host,
+            peer_name,
+            peer_object: peer_object.map(Arc::new),
             peer,
             local,
             tcp,
@@ -258,6 +279,8 @@ impl Socket {
             host: host
                 .filter(|host| !host.is_empty())
                 .unwrap_or_else(|| endpoint.host.clone()),
+            peer_name: endpoint.peer_name.clone(),
+            peer_object: endpoint.peer_object.clone(),
             peer: endpoint.peer,
             local: endpoint.local,
             tcp: Some(Arc::clone(tcp)),
@@ -315,22 +338,44 @@ impl Socket {
                 let addresses = lookup_host((tls::host_name(host), port))
                     .await
                     .map_err(|_| op::BAD_HOST)?;
-                let mut failure = op::BAD_HOST;
-                for address in addresses {
-                    match TcpStream::connect(address).await {
-                        Ok(stream) => return self.install(&mut phase, stream, host.to_owned()),
-                        Err(error) => {
-                            failure = if error.kind() == io::ErrorKind::TimedOut {
-                                op::TIMEOUT
-                            } else {
-                                op::CONNECT
-                            }
-                        }
-                    }
-                }
-                Err(failure)
+                self.connect_candidates(&mut phase, addresses, None, host, None)
+                    .await
             })
             .await
+    }
+
+    async fn connect_candidates(
+        &self,
+        phase: &mut Phase,
+        addresses: impl Iterator<Item = SocketAddr>,
+        local: Option<SocketAddr>,
+        host: &str,
+        peer_object: Option<OwnedRooted<StructRef>>,
+    ) -> SocketResult<()> {
+        let mut failure = op::BAD_HOST;
+        for address in addresses {
+            let socket = self
+                .common
+                .tcp_options
+                .lock()
+                .expect("TCP options")
+                .open(address, false)
+                .map_err(io_status)?;
+            if let Some(local) = local {
+                socket.bind(local).map_err(|_| op::BIND)?;
+            }
+            match socket.connect(address).await {
+                Ok(stream) => return self.install(phase, stream, host.to_owned(), peer_object),
+                Err(error) => {
+                    failure = if error.kind() == io::ErrorKind::TimedOut {
+                        op::TIMEOUT
+                    } else {
+                        op::CONNECT
+                    };
+                }
+            }
+        }
+        Err(failure)
     }
 
     async fn open(&self) -> SocketResult<Arc<Streams>> {
@@ -362,7 +407,7 @@ impl Socket {
                         endpoints.as_ref().map(|endpoint| endpoint.host.as_str()),
                         endpoints
                             .as_ref()
-                            .map_or(-1, |endpoint| i32::from(endpoint.peer)),
+                            .map_or(-1, |endpoint| i32::from(endpoint.peer.port())),
                         configuration.client,
                     )
                     .map_err(|_| op::HANDSHAKE)
@@ -401,7 +446,7 @@ impl Socket {
                 .expect("socket addresses")
                 .as_ref()
                 .map_or((None, -1), |endpoint| {
-                    (Some(endpoint.host.clone()), i32::from(endpoint.peer))
+                    (Some(endpoint.host.clone()), i32::from(endpoint.peer.port()))
                 });
             let handshake = self
                 .handshake_session
@@ -512,7 +557,10 @@ impl Socket {
             Phase::Handshake(stream) => {
                 let endpoints = self.endpoints.lock().expect("socket addresses");
                 let (host, port) = endpoints.as_ref().map_or((None, -1), |endpoint| {
-                    (Some(endpoint.host.as_str()), i32::from(endpoint.peer))
+                    (
+                        Some(endpoint.host.as_str()),
+                        i32::from(endpoint.peer.port()),
+                    )
                 });
                 *handshake = tls::Session::observe(stream.ssl(), host, port, handshake.as_ref())?;
             }
@@ -830,7 +878,7 @@ impl Socket {
 struct Listener {
     common: Common,
     listener: Mutex<Option<Arc<TcpListener>>>,
-    local: AtomicI32,
+    local: SyncMutex<Option<SocketAddr>>,
 }
 
 impl Listener {
@@ -851,11 +899,20 @@ impl Listener {
                 };
                 let mut failure = op::BIND;
                 for address in addresses {
-                    match bind(address, if backlog > 0 { backlog as u32 } else { 50 }) {
+                    let bound = self
+                        .common
+                        .tcp_options
+                        .lock()
+                        .expect("TCP options")
+                        .open(address, true)
+                        .and_then(|socket| {
+                            socket.bind(address)?;
+                            socket.listen(if backlog > 0 { backlog as u32 } else { 50 })
+                        });
+                    match bound {
                         Ok(bound) => {
                             let address = bound.local_addr().map_err(io_status)?;
-                            self.local
-                                .store(i32::from(address.port()), Ordering::Relaxed);
+                            *self.local.lock().expect("listener address") = Some(address);
                             *listener = Some(Arc::new(bound));
                             return Ok(());
                         }
@@ -885,22 +942,16 @@ impl Listener {
                     .expect("listener settings")
                     .clone();
                 let socket = Socket::new(configuration);
-                socket.install(&mut *socket.phase.lock().await, tcp, peer.ip().to_string())?;
+                socket.install(
+                    &mut *socket.phase.lock().await,
+                    tcp,
+                    peer.ip().to_string(),
+                    None,
+                )?;
                 Ok(socket)
             })
             .await
     }
-}
-
-fn bind(address: SocketAddr, backlog: u32) -> io::Result<TcpListener> {
-    let socket = if address.is_ipv4() {
-        TcpSocket::new_v4()?
-    } else {
-        TcpSocket::new_v6()?
-    };
-    socket.set_reuseaddr(true)?;
-    socket.bind(address)?;
-    socket.listen(backlog)
 }
 
 fn io_status(error: io::Error) -> i32 {
@@ -945,6 +996,13 @@ impl Endpoint {
 
     fn control(&self, operation: i32, value: i32) -> Result<i32> {
         let common = self.common();
+        if op::is_tcp_option(operation) {
+            let (key, set) = op::tcp_option(operation);
+            if set && matches!(key, op::RECEIVE_BUFFER | op::SEND_BUFFER) && value <= 0 {
+                return Ok(op::ARGUMENT);
+            }
+            return Ok(in_tokio(self.tcp_option(operation, value)));
+        }
         Ok(match operation {
             op::CLOSE => {
                 match self {
@@ -972,7 +1030,9 @@ impl Endpoint {
                 Self::Socket(socket) => {
                     i32::from(socket.endpoints.lock().expect("socket addresses").is_some())
                 }
-                Self::Listener(listener) => i32::from(listener.local.load(Ordering::Relaxed) >= 0),
+                Self::Listener(listener) => {
+                    i32::from(listener.local.lock().expect("listener address").is_some())
+                }
             },
             op::LOCAL_PORT => match self {
                 Self::Socket(socket) => socket
@@ -980,8 +1040,12 @@ impl Endpoint {
                     .lock()
                     .expect("socket addresses")
                     .as_ref()
-                    .map_or(-1, |address| i32::from(address.local)),
-                Self::Listener(listener) => listener.local.load(Ordering::Relaxed),
+                    .map_or(-1, |address| i32::from(address.local.port())),
+                Self::Listener(listener) => listener
+                    .local
+                    .lock()
+                    .expect("listener address")
+                    .map_or(-1, |address| i32::from(address.port())),
             },
             op::PEER_PORT => self
                 .socket()?
@@ -989,7 +1053,7 @@ impl Endpoint {
                 .lock()
                 .expect("socket addresses")
                 .as_ref()
-                .map_or(0, |address| i32::from(address.peer)),
+                .map_or(0, |address| i32::from(address.peer.port())),
             op::GET_TIMEOUT | op::SET_TIMEOUT if common.is_closed() => op::CLOSED,
             op::GET_TIMEOUT => common.timeout(),
             op::SET_TIMEOUT if value >= 0 => {
@@ -1025,6 +1089,7 @@ impl Endpoint {
             }
             op::GET_PROTOCOLS
             | op::GET_CLIENT_AUTH
+            | op::GET_CIPHER_ORDER
             | op::SET_CLIENT_AUTH
             | op::SET_ALPN_SELECTOR => {
                 let mut configuration = common.configuration.lock().expect("socket settings");
@@ -1032,6 +1097,7 @@ impl Endpoint {
                 match operation {
                     op::GET_PROTOCOLS => settings.protocols,
                     op::GET_CLIENT_AUTH => settings.client_auth,
+                    op::GET_CIPHER_ORDER => i32::from(settings.prefer_local_cipher_order),
                     op::SET_ALPN_SELECTOR => {
                         settings.alpn_selector = value != 0;
                         0
@@ -1045,6 +1111,37 @@ impl Endpoint {
             _ => op::ARGUMENT,
         })
     }
+
+    async fn tcp_option(&self, operation: i32, value: i32) -> i32 {
+        let apply = |endpoint, listener| {
+            if self.common().is_closed() {
+                return op::CLOSED;
+            }
+            self.common()
+                .tcp_options
+                .lock()
+                .expect("TCP options")
+                .control(endpoint, listener, operation, value)
+                .unwrap_or_else(|error| {
+                    if error.kind() == io::ErrorKind::InvalidInput {
+                        op::ARGUMENT
+                    } else {
+                        op::IO
+                    }
+                })
+        };
+        match self {
+            Self::Socket(socket) => {
+                let _phase = socket.phase.lock().await;
+                let live = socket.transport().ok();
+                apply(live.as_deref().map(Transport::socket_ref), false)
+            }
+            Self::Listener(listener) => {
+                let live = listener.listener.lock().await;
+                apply(live.as_deref().map(socket2::SockRef::from), true)
+            }
+        }
+    }
 }
 
 fn endpoint<'a, T>(caller: &'a Caller<'_, T>, handle: &Handle) -> Result<&'a Endpoint> {
@@ -1054,16 +1151,20 @@ fn endpoint<'a, T>(caller: &'a Caller<'_, T>, handle: &Handle) -> Result<&'a End
         .context("invalid Java socket")
 }
 
-pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
+pub(super) fn link<T: 'static>(
+    linker: &mut Linker<T>,
+    runtime: fn(&mut T) -> &mut crate::runtime_cli::archive::Runtime,
+) -> Result<()> {
+    typed::link(linker)?;
     linker.func_wrap(
         abi::MODULE,
         Import::SocketOpen.name(),
         |mut caller: Caller<'_, T>, tls: Option<Handle>, server: i32| {
             let settings = if let Some(tls) = tls {
-                let Some((context, protocols)) = ssl_context(&caller, &tls)? else {
+                let Some(settings) = ssl_settings(&caller, &tls)? else {
                     return Ok((op::TLS_CONTEXT, None));
                 };
-                Some(Settings::new(context.as_ref().clone(), protocols))
+                Some(settings)
             } else {
                 None
             };
@@ -1077,7 +1178,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                 Endpoint::Listener(Listener {
                     common: Common::new(configuration),
                     listener: Mutex::new(None),
-                    local: AtomicI32::new(-1),
+                    local: SyncMutex::new(None),
                 })
             };
             Ok((0, Some(ExternRef::new(&mut caller, endpoint)?)))
@@ -1093,7 +1194,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
          consumed: Option<Handle>,
          client: i32,
          auto_close: i32| {
-            let Some((context, protocols)) = ssl_context(&caller, &tls)? else {
+            let Some(settings) = ssl_settings(&caller, &tls)? else {
                 return Ok((op::TLS_CONTEXT, None));
             };
             let host = host
@@ -1109,7 +1210,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                 return Ok((op::ARGUMENT, None));
             };
             let configuration = Configuration {
-                tls: Some(Settings::new(context.as_ref().clone(), protocols)),
+                tls: Some(settings),
                 client: client != 0,
             };
             match Socket::layered(
@@ -1188,6 +1289,88 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
         Import::SocketControl.name(),
         |caller: Caller<'_, T>, handle: Handle, operation: i32, value: i32| {
             endpoint(&caller, &handle)?.control(operation, value)
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::SocketGenericOption.name(),
+        |caller: Caller<'_, T>, handle: Option<Handle>, option: i32, set: i32, value: i32| {
+            if option == -1 {
+                return Ok(options::supported());
+            }
+            let (Some(handle), Some(key)) = (handle, options::classic_key(option)) else {
+                return Ok(op::ARGUMENT);
+            };
+            let endpoint = endpoint(&caller, &handle)?;
+            Ok(in_tokio(
+                endpoint.tcp_option(op::option_control(key, set != 0), value),
+            ))
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::SocketAddressInfo.name(),
+        move |mut caller: Caller<'_, T>,
+              handle: Handle,
+              peer: i32,
+              bytes: GuestArray,
+              chars: GuestArray| {
+            let properties = &runtime(caller.data_mut()).properties;
+            let ipv4 = properties
+                .get("java.net.preferIPv4Stack")
+                .is_some_and(|value| value.eq_ignore_ascii_case("true"));
+            let ipv6 = properties
+                .get("java.net.preferIPv6Addresses")
+                .is_some_and(|value| value.eq_ignore_ascii_case("true"));
+            let wildcard = if ipv6 && !ipv4 {
+                IpAddr::V6(Ipv6Addr::UNSPECIFIED)
+            } else {
+                IpAddr::V4(Ipv4Addr::UNSPECIFIED)
+            };
+            let (address, port, host) = match endpoint(&caller, &handle)? {
+                Endpoint::Listener(listener) => {
+                    let Some(address) = *listener.local.lock().expect("listener address") else {
+                        return Ok((None, -1, 0, None));
+                    };
+                    (address, i32::from(address.port()), None)
+                }
+                Endpoint::Socket(socket) => {
+                    let endpoints = socket.endpoints.lock().expect("socket addresses");
+                    if peer != 0 {
+                        let Some(endpoint) = endpoints.as_ref() else {
+                            return Ok((None, -1, 0, None));
+                        };
+                        (
+                            endpoint.peer,
+                            i32::from(endpoint.peer.port()),
+                            endpoint.peer_name.clone(),
+                        )
+                    } else {
+                        let port = endpoints
+                            .as_ref()
+                            .map_or(-1, |address| i32::from(address.local.port()));
+                        let address = endpoints
+                            .as_ref()
+                            .filter(|endpoint| {
+                                !socket.common.is_closed() && !endpoint.local.ip().is_unspecified()
+                            })
+                            .map_or(SocketAddr::new(wildcard, 0), |endpoint| endpoint.local);
+                        (address, port, None)
+                    }
+                }
+            };
+            let (octets, scope) = match address {
+                SocketAddr::V4(address) => (address.ip().octets().to_vec(), 0),
+                SocketAddr::V6(address) => match address.ip().to_ipv4_mapped() {
+                    Some(mapped) => (mapped.octets().to_vec(), 0),
+                    None => (address.ip().octets().to_vec(), address.scope_id() as i32),
+                },
+            };
+            let bytes = bytes_array(&mut caller, &bytes, &octets)?;
+            let name = host
+                .map(|host| char_array(&mut caller, &chars, host.encode_utf16()))
+                .transpose()?;
+            Ok((Some(bytes), port, scope, name))
         },
     )?;
     linker.func_wrap(
@@ -1647,11 +1830,13 @@ mod tests {
             &mut *client.phase.lock().await,
             client_tcp.unwrap(),
             host.into(),
+            None,
         )?;
         server.install(
             &mut *server.phase.lock().await,
             server_tcp.unwrap().0,
             "test.javawc".into(),
+            None,
         )?;
         let (opened_client, opened_server) = tokio::join!(
             client.common.waiting(3000, client.open()),
@@ -1750,7 +1935,12 @@ mod tests {
         let socket = Socket::new(Configuration { tls: None, client });
         socket.common.timeout.store(3000, Ordering::Relaxed);
         socket
-            .install(&mut *socket.phase.lock().await, tcp, "test.javawc".into())
+            .install(
+                &mut *socket.phase.lock().await,
+                tcp,
+                "test.javawc".into(),
+                None,
+            )
             .unwrap();
         Arc::new(socket)
     }

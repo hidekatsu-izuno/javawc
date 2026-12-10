@@ -1,7 +1,15 @@
 //! Application handlers and subscribers for the native HTTP response transport.
 
 mod body;
+mod buffering;
+mod byte_consumer;
+mod decorators;
 mod file;
+mod forwarding;
+mod line_subscriber;
+mod lines;
+mod publishing;
+mod streaming;
 
 use std::io::{Read, Seek};
 
@@ -18,6 +26,9 @@ use crate::wasm::{
 };
 
 use super::{Class, upload::virtual_call};
+
+pub(super) const BUFFERING_FIELDS: &[wasm_encoder::ValType] = buffering::FIELDS;
+pub(super) const LINE_ADAPTER_FIELDS: &[wasm_encoder::ValType] = line_subscriber::FIELDS;
 
 const APPLY: &str =
     "(Ljava/net/http/HttpResponse$ResponseInfo;)Ljava/net/http/HttpResponse$BodySubscriber;";
@@ -38,6 +49,7 @@ pub(in crate::wasm::bytecode) enum Method {
     Factory(Class, bool),
     ApplyForwarding,
     ApplyReplacement,
+    RunFinisher,
     Body,
     Subscribe(bool),
     Next(bool),
@@ -48,7 +60,14 @@ pub(in crate::wasm::bytecode) enum Method {
     VersionValues,
     VersionValueOf,
     Collect(body::Method),
+    Buffer(buffering::Method),
+    ByteConsumer(byte_consumer::Method),
+    Decorate(decorators::Method),
+    Publish(publishing::Method),
+    Stream(streaming::Method),
     File(file::Method),
+    Lines(lines::Method),
+    LineAdapter(line_subscriber::Method),
 }
 
 use Class::*;
@@ -57,13 +76,31 @@ impl Method {
     pub(super) fn find(class: Class, name: &str, descriptor: &str) -> Option<Self> {
         Self::operation(class, name, descriptor)
             .or_else(|| body::Method::operation(class, name, descriptor).map(Self::Collect))
+            .or_else(|| buffering::Method::operation(class, name, descriptor).map(Self::Buffer))
+            .or_else(|| {
+                byte_consumer::Method::operation(class, name, descriptor).map(Self::ByteConsumer)
+            })
+            .or_else(|| decorators::Method::operation(class, name, descriptor).map(Self::Decorate))
+            .or_else(|| publishing::Method::operation(class, name, descriptor).map(Self::Publish))
+            .or_else(|| streaming::Method::operation(class, name, descriptor).map(Self::Stream))
             .or_else(|| file::Method::operation(class, name, descriptor).map(Self::File))
+            .or_else(|| lines::Method::operation(class, name, descriptor).map(Self::Lines))
+            .or_else(|| {
+                line_subscriber::Method::operation(class, name, descriptor).map(Self::LineAdapter)
+            })
     }
 
     pub(super) fn signatures(class: Class) -> impl Iterator<Item = (&'static str, &'static str)> {
         Self::operation_signatures(class)
             .chain(body::Method::operation_signatures(class))
+            .chain(buffering::Method::operation_signatures(class))
+            .chain(byte_consumer::Method::operation_signatures(class))
+            .chain(decorators::Method::operation_signatures(class))
+            .chain(publishing::Method::operation_signatures(class))
+            .chain(streaming::Method::operation_signatures(class))
             .chain(file::Method::operation_signatures(class))
+            .chain(lines::Method::operation_signatures(class))
+            .chain(line_subscriber::Method::operation_signatures(class))
     }
 
     pub(super) fn is_static(self) -> bool {
@@ -71,10 +108,37 @@ impl Method {
             self,
             Self::Factory(_, _) | Self::VersionValues | Self::VersionValueOf
         ) || matches!(self, Self::Collect(method) if method.is_static())
+            || matches!(self, Self::Buffer(method) if method.is_static())
+            || matches!(self, Self::ByteConsumer(method) if method.is_static())
+            || matches!(self, Self::Decorate(method) if method.is_static())
+            || matches!(self, Self::Publish(method) if method.is_static())
+            || matches!(self, Self::Stream(method) if method.is_static())
+            || matches!(self, Self::Lines(method) if method.is_static())
+            || matches!(self, Self::LineAdapter(method) if method.is_static())
             || matches!(
                 self,
                 Self::File(file::Method::Factory { .. } | file::Method::Download)
             )
+    }
+
+    pub(super) fn since(self) -> u16 {
+        match self {
+            Self::Decorate(method) => method.since(),
+            Self::Buffer(_)
+            | Self::ByteConsumer(_)
+            | Self::Publish(_)
+            | Self::Stream(_)
+            | Self::Lines(_)
+            | Self::LineAdapter(_) => 11,
+            _ => 8,
+        }
+    }
+
+    pub(super) fn is_internal(self) -> bool {
+        matches!(self, Self::Buffer(method) if method.is_internal())
+            || matches!(self, Self::Publish(method) if method.is_internal())
+            || matches!(self, Self::Stream(method) if method.is_internal())
+            || matches!(self, Self::LineAdapter(method) if method.is_internal())
     }
 
     pub(super) fn is_varargs(self) -> bool {
@@ -89,6 +153,7 @@ impl Method {
         (Handler, "apply", APPLY) => Self::Abstract,
         (ForwardingHandler, "apply", APPLY) => Self::ApplyForwarding,
         (ReplacementHandler, "apply", APPLY) => Self::ApplyReplacement,
+        (ForwardingFinisher, "run", COMPLETE) => Self::RunFinisher,
         (BodySubscriber, "getBody", BODY) => Self::Abstract,
         (ForwardingSubscriber | ReplacementSubscriber | CollectingSubscriber | ResponseFileSubscriber, "getBody", BODY) => Self::Body,
         (ResponseInfo, "statusCode", "()I") => Self::Abstract,
@@ -122,6 +187,13 @@ impl Method {
         let mut locals = Vec::new();
         match self {
             Self::Collect(method) => return method.emit(class, linker, code),
+            Self::Buffer(method) => return method.emit(class, linker, code),
+            Self::ByteConsumer(method) => return method.emit(class, linker, code),
+            Self::Decorate(method) => return method.emit(class, linker, code),
+            Self::Publish(method) => return method.emit(class, linker, code),
+            Self::Stream(method) => return method.emit(class, linker, code),
+            Self::Lines(method) => return method.emit(class, linker, code),
+            Self::LineAdapter(method) => return method.emit(class, linker, code),
             Self::File(method) => return method.emit(class, linker, code),
             Self::Abstract => code.push(W::Unreachable),
             Self::Info(field) => code.extend(get(class, 0, field)),
@@ -153,10 +225,14 @@ impl Method {
                         W::RefNull(NULL_REF)
                     });
                 }
+                if result == ForwardingSubscriber {
+                    code.push(W::RefNull(NULL_REF));
+                } else if result == ReplacementSubscriber {
+                    code.push(W::I32Const(0));
+                }
                 code.push(W::StructNew(instance(result, linker)));
             }
             Self::ApplyForwarding | Self::ApplyReplacement => {
-                nonnull(1, linker, &mut code);
                 code.push(W::StructNewDefault(future(linker)));
                 code.extend(get(class, 0, 0));
                 let result = if matches!(self, Self::ApplyForwarding) {
@@ -165,28 +241,21 @@ impl Method {
                 } else {
                     ReplacementSubscriber
                 };
+                code.push(if result == ForwardingSubscriber {
+                    W::RefNull(NULL_REF)
+                } else {
+                    W::I32Const(0)
+                });
                 code.push(W::StructNew(instance(result, linker)));
             }
+            Self::RunFinisher => locals = forwarding::run_finisher(class, linker, &mut code)?,
             Self::Body => code.extend(get(class, 0, FUTURE)),
-            Self::Subscribe(forward) => {
-                nonnull(1, linker, &mut code);
-                if forward {
-                    code.extend(get(class, 0, DOWNSTREAM));
-                    code.extend([
-                        W::LocalGet(1),
-                        W::Call(downstream(linker, "onSubscribe", SUBSCRIBE)?),
-                    ]);
-                } else {
-                    let demand =
-                        virtual_call(linker, FlowSubscription.name(), "request", "(J)V", true)?;
-                    code.extend([W::LocalGet(1), W::I64Const(i64::MAX), W::Call(demand)]);
-                }
-            }
+            Self::Subscribe(forward) => forwarding::subscribe(class, forward, linker, &mut code)?,
             Self::Next(forward) => {
-                nonnull(1, linker, &mut code);
                 if forward {
-                    code.extend(get(class, 0, DOWNSTREAM));
-                    code.extend([W::LocalGet(1), W::Call(downstream(linker, "onNext", NEXT)?)]);
+                    locals = forwarding::next(class, linker, &mut code)?;
+                } else {
+                    nonnull(1, linker, &mut code);
                 }
             }
             Self::Error(forward) => {
@@ -211,33 +280,7 @@ impl Method {
             }
             Self::Complete(forward) => {
                 if forward {
-                    let apply = virtual_call(
-                        linker,
-                        "java/util/function/Function",
-                        "apply",
-                        "(Ljava/lang/Object;)Ljava/lang/Object;",
-                        true,
-                    )?;
-                    exceptions::open_catch(&mut code);
-                    code.extend(get(class, 0, DOWNSTREAM));
-                    code.push(W::Call(downstream(linker, "onComplete", COMPLETE)?));
-                    code.extend(get(class, 0, FINISHER));
-                    code.extend([
-                        W::LocalTee(1),
-                        W::RefIsNull,
-                        W::If(BlockType::Result(PAYLOAD)),
-                        W::RefNull(NULL_REF),
-                        W::Else,
-                        W::LocalGet(1),
-                    ]);
-                    code.extend(get(class, 0, DOWNSTREAM));
-                    code.extend([W::Call(apply), W::End, W::LocalSet(1)]);
-                    finish(class, W::LocalGet(1), false, linker, &mut code)?;
-                    code.push(W::Return);
-                    exceptions::close_catch(&mut code);
-                    code.push(W::LocalSet(1));
-                    finish(class, W::LocalGet(1), true, linker, &mut code)?;
-                    locals.push(PAYLOAD);
+                    locals = forwarding::complete_body(class, linker, &mut code)?;
                 } else {
                     code.extend(get(class, 0, FUTURE));
                     code.extend(get(class, 0, DOWNSTREAM));
@@ -444,7 +487,11 @@ pub(super) fn await_response<R: Read + Seek>(
     code.extend([W::RefIsNull, W::I32Eqz, W::If(BlockType::Empty)]);
     code.extend(get(completion, exchange, exceptions::CAUSE_FIELD));
     code.extend([W::LocalSet(exchange), W::End, W::End]);
-    for exception in [Builtin::Http(Timeout), Builtin::InterruptedException] {
+    for exception in [
+        Builtin::Http(Timeout),
+        Builtin::InterruptedException,
+        Builtin::ProtocolException,
+    ] {
         code.extend([
             W::LocalGet(exchange),
             W::RefTestNonNull(HeapType::Concrete(linker.exception(exception))),
@@ -454,6 +501,34 @@ pub(super) fn await_response<R: Read + Seek>(
             W::End,
         ]);
     }
+    let connect = linker.exception(Builtin::Crypto(
+        super::super::crypto::Class::ConnectException,
+    ));
+    code.extend([
+        W::LocalGet(exchange),
+        W::RefTestNonNull(HeapType::Concrete(connect)),
+        W::If(BlockType::Empty),
+    ]);
+    let get_message = virtual_call(
+        linker,
+        Builtin::Throwable.name(),
+        "getMessage",
+        "()Ljava/lang/String;",
+        false,
+    )?;
+    let [cause, suppressed, detail, flags, trace, create] =
+        exceptions::new_throwable(connect, W::LocalGet(exchange), W::LocalGet(exchange), true);
+    code.extend([
+        cause,
+        suppressed,
+        detail,
+        W::Call(get_message),
+        flags,
+        trace,
+        create,
+        W::Throw(TAG),
+        W::End,
+    ]);
     super::upload::sync_failure(exchange, linker, code)?;
     code.push(W::Throw(TAG));
     Ok(())

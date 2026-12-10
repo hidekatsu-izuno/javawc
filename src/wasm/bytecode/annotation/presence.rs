@@ -325,6 +325,7 @@ pub(in crate::wasm::bytecode) fn platform_annotations(
             vec![documented, retention("RUNTIME"), target(&targets)]
         }
         FunctionalInterface => vec![documented, retention("RUNTIME"), target(&["TYPE"])],
+        BeanTransient => vec![target(&["METHOD"]), retention("RUNTIME")],
         SafeVarargs => vec![
             documented,
             retention("RUNTIME"),

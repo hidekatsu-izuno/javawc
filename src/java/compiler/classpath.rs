@@ -37,6 +37,9 @@ fn platform_class_signature(
     parent: Option<&str>,
     interfaces: &[&str],
 ) -> Option<ClassSignature> {
+    if let Some(signature) = crate::wasm::platform_class_signature(name) {
+        return signature::class(signature);
+    }
     fn single_type_parameter(name: &str) -> bool {
         matches!(
             name,
@@ -442,6 +445,7 @@ impl ClassPath {
                                     class.name,
                                     &method.name,
                                     &method.descriptor,
+                                    release,
                                 )
                                 .iter()
                                 .map(|name| (*name).to_owned())

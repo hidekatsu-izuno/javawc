@@ -120,15 +120,16 @@ pub(in crate::wasm::bytecode::streams) fn flags<R: Read + Seek>(
     let mut code = field(stream, 0, KIND).to_vec();
     code.push(W::LocalSet(STAGE));
     for (stages, flags) in [
-        (&[Stage::Array][..], ARRAY_FLAGS),
-        (&[Stage::Collection][..], SIZE_FLAGS),
-        (&[Stage::LongGenerate][..], IMMUTABLE),
+        (&[Stage::Generate, Stage::LongGenerate][..], IMMUTABLE),
         (&[Stage::LongIterate][..], IMMUTABLE | NONNULL | ORDERED),
     ] {
         any_stage(STAGE, stages, &mut code);
         code.extend([W::I32Const(flags), W::Return, W::End]);
     }
-    any_stage(STAGE, &[Stage::LongArray], &mut code);
+    any_stage(STAGE, &[Stage::ReferenceSpliterator], &mut code);
+    code.extend(field(stream, 0, FENCE));
+    code.extend([W::Return, W::End]);
+    any_stage(STAGE, &[Stage::Array, Stage::LongArray], &mut code);
     code.extend(field(stream, 0, LONG_FENCE));
     code.extend([W::I32WrapI64, W::Return, W::End]);
     any_stage(STAGE, &[Stage::LongOne], &mut code);
@@ -207,7 +208,10 @@ pub(in crate::wasm::bytecode::streams) fn flags<R: Read + Seek>(
             SIZE_FLAGS,
         ),
         (&[Stage::LongDistinct][..], DISTINCT | SORTED | SIZE_FLAGS),
-        (&[Stage::LongUnordered][..], ORDERED | SORTED),
+        (
+            &[Stage::Unordered, Stage::LongUnordered][..],
+            ORDERED | SORTED,
+        ),
     ] {
         any_stage(STAGE, stages, &mut code);
         code.extend([
@@ -219,7 +223,11 @@ pub(in crate::wasm::bytecode::streams) fn flags<R: Read + Seek>(
         ]);
     }
     if linker.classes.target_release() < 17 {
-        any_stage(STAGE, &[Stage::LongLimit, Stage::LongSkip], &mut code);
+        any_stage(
+            STAGE,
+            &[Stage::Limit, Stage::Skip, Stage::LongLimit, Stage::LongSkip],
+            &mut code,
+        );
         code.extend([
             W::LocalGet(FLAGS),
             W::I32Const(!SIZE_FLAGS),
@@ -228,11 +236,31 @@ pub(in crate::wasm::bytecode::streams) fn flags<R: Read + Seek>(
             W::End,
         ]);
     }
-    any_stage(STAGE, &[Stage::LongSort], &mut code);
+    any_stage(STAGE, &[Stage::SortNatural, Stage::LongSort], &mut code);
     code.extend([
         W::LocalGet(FLAGS),
         W::I32Const(ORDERED | SORTED),
         W::I32Or,
+        W::Return,
+        W::End,
+    ]);
+    any_stage(STAGE, &[Stage::Sort], &mut code);
+    code.extend([
+        W::LocalGet(FLAGS),
+        W::I32Const(!SORTED),
+        W::I32And,
+        W::I32Const(ORDERED),
+        W::I32Or,
+        W::Return,
+        W::End,
+    ]);
+    any_stage(STAGE, &[Stage::Distinct], &mut code);
+    code.extend([
+        W::LocalGet(FLAGS),
+        W::I32Const(DISTINCT),
+        W::I32Or,
+        W::I32Const(!SIZE_FLAGS),
+        W::I32And,
         W::Return,
         W::End,
     ]);
@@ -260,6 +288,22 @@ pub(in crate::wasm::bytecode::streams) fn estimate<R: Read + Seek>(
         W::Return,
         W::End,
     ];
+    code.extend(field(stream, 0, KIND));
+    code.extend([
+        W::I32Const(Stage::ReferenceSpliterator as i32),
+        W::I32Eq,
+        W::If(BlockType::Empty),
+    ]);
+    super::super::spliterator::reference_source(stream, 0, linker, &mut code);
+    code.extend([W::Call(estimate), W::Return, W::End]);
+    code.extend(field(stream, 0, KIND));
+    code.extend([
+        W::I32Const(Stage::Generate as i32),
+        W::I32Eq,
+        W::If(BlockType::Empty),
+    ]);
+    code.extend(field(stream, 0, LONG_FENCE));
+    code.extend([W::Return, W::End]);
     code.extend(field(stream, 0, KIND));
     code.extend([
         W::I32Const(Stage::LongSpliterator as i32),

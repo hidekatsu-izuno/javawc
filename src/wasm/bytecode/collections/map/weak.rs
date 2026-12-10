@@ -1,5 +1,6 @@
 //! Weak keys share ReferenceQueue processing with WeakReference.
 
+mod spliterator;
 mod view;
 
 use super::super::empty::TYPED_ARRAY;
@@ -35,11 +36,15 @@ pub(in crate::wasm::bytecode::collections) const FIELDS: &[ValType] = &[
 ];
 pub(in crate::wasm::bytecode::collections) const ENTRY_FIELDS: &[ValType] =
     &[ValType::I32, PAYLOAD, PAYLOAD, ValType::I32];
+pub(in crate::wasm::bytecode::collections) use spliterator::FIELDS as SPLITERATOR_FIELDS;
 pub(in crate::wasm::bytecode::collections) use view::ITERATOR_FIELDS;
 
 const POLL: &str = "()Ljava/lang/ref/Reference;";
 const REFERENCE_INIT: &str = "(Ljava/lang/Object;Ljava/lang/ref/ReferenceQueue;)V";
 const ARRAY: &str = "()[Ljava/lang/Object;";
+const SPLIT: &str = "()Ljava/util/Spliterator;";
+const ADVANCE: &str = "(Ljava/util/function/Consumer;)Z";
+const EACH: &str = "(Ljava/util/function/Consumer;)V";
 
 #[derive(Clone, Copy)]
 pub(in crate::wasm::bytecode) enum Method {
@@ -54,6 +59,7 @@ pub(in crate::wasm::bytecode) enum Method {
     View(Projection),
     ViewDelegate(&'static str, &'static str),
     Iterate(Projection),
+    Spliterator(spliterator::Method),
     ViewMember(Projection, bool),
     ToArray(Projection, bool),
     HasNext,
@@ -101,6 +107,15 @@ impl Method {
         (WeakKeys | WeakValues | WeakEntries, "isEmpty", "()Z") => Self::ViewDelegate("isEmpty", "()Z"),
         (WeakKeys | WeakValues | WeakEntries, "clear", "()V") => Self::ViewDelegate("clear", "()V"),
         (WeakKeys | WeakValues | WeakEntries, "iterator", ITERATOR) => Self::Iterate(projection(class)),
+        (WeakKeys | WeakValues | WeakEntries, "spliterator", SPLIT) => Self::Spliterator(spliterator::Method::Create(projection(class))),
+        (WeakSpliterator, "estimateSize", "()J") => Self::Spliterator(spliterator::Method::Estimate),
+        (WeakKeySpliterator | WeakValueSpliterator | WeakEntrySpliterator, "characteristics", "()I") => Self::Spliterator(spliterator::Method::Characteristics(projection(class))),
+        (WeakKeySpliterator | WeakValueSpliterator | WeakEntrySpliterator, "tryAdvance", ADVANCE) => Self::Spliterator(spliterator::Method::Walk(projection(class), false)),
+        (WeakKeySpliterator | WeakValueSpliterator | WeakEntrySpliterator, "forEachRemaining", EACH) => Self::Spliterator(spliterator::Method::Walk(projection(class), true)),
+        (WeakKeySpliterator | WeakValueSpliterator | WeakEntrySpliterator, "trySplit", SPLIT) => Self::Spliterator(spliterator::Method::Split(true)),
+        (WeakKeySpliterator, "trySplit", "()Ljava/util/WeakHashMap$KeySpliterator;") => Self::Spliterator(spliterator::Method::Split(false)),
+        (WeakValueSpliterator, "trySplit", "()Ljava/util/WeakHashMap$ValueSpliterator;") => Self::Spliterator(spliterator::Method::Split(false)),
+        (WeakEntrySpliterator, "trySplit", "()Ljava/util/WeakHashMap$EntrySpliterator;") => Self::Spliterator(spliterator::Method::Split(false)),
         (WeakKeys | WeakValues | WeakEntries, "contains" | "remove", HAS) => Self::ViewMember(projection(class), name == "remove"),
         (WeakKeys | WeakValues | WeakEntries, "toArray", ARRAY | TYPED_ARRAY) => Self::ToArray(projection(class), descriptor == TYPED_ARRAY),
         (WeakIterator, "hasNext", HAS_NEXT) => Self::HasNext,
@@ -127,6 +142,10 @@ impl Method {
     pub(super) fn access(self) -> u16 {
         match self {
             Self::Factory => PUBLIC | STATIC,
+            Self::Spliterator(spliterator::Method::Split(true)) => {
+                PUBLIC | crate::java::classfile::BRIDGE | crate::java::classfile::SYNTHETIC
+            }
+            Self::Spliterator(spliterator::Method::Estimate) => PUBLIC | FINAL,
             _ => PUBLIC,
         }
     }
@@ -199,6 +218,7 @@ impl Method {
                 view::create_iterator(1, project, linker, &mut code)?;
                 vec![PAYLOAD]
             }
+            Self::Spliterator(method) => method.emit(class, linker, &mut code)?,
             Self::ViewMember(project, remove) => {
                 view::member(class, project, remove, linker, &mut code)?
             }
@@ -231,8 +251,8 @@ impl Method {
 
 fn projection(class: Class) -> Projection {
     match class {
-        WeakKeys => Projection::Key,
-        WeakValues => Projection::Value,
+        WeakKeys | WeakKeySpliterator => Projection::Key,
+        WeakValues | WeakValueSpliterator => Projection::Value,
         _ => Projection::Entry,
     }
 }

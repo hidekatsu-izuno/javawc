@@ -6,9 +6,12 @@ pub(crate) mod signatures;
 
 pub(crate) use annotations::AnnotationMetadata;
 pub(crate) use annotations::{AnnotationValue, RuntimeAnnotation, runtime_annotations};
+pub(crate) use annotations::{ClassDeclarations, class_declarations};
 pub(crate) use annotations::{TypeAnnotation, TypeAnnotationTarget, TypePathStep};
 pub(crate) use module::ModuleDescriptor;
 pub(crate) use module::{MANDATED, STATIC_PHASE, TRANSITIVE};
+
+use std::borrow::Cow;
 
 use anyhow::{Context, Result, bail, ensure};
 
@@ -23,7 +26,7 @@ pub(crate) const VOLATILE: u16 = 0x0040;
 pub(crate) const SYNCHRONIZED: u16 = 0x0020;
 pub(crate) const BRIDGE: u16 = 0x0040;
 pub(crate) const VARARGS: u16 = 0x0080;
-pub(super) const NATIVE: u16 = 0x0100;
+pub(crate) const NATIVE: u16 = 0x0100;
 pub(crate) const MODULE: u16 = 0x8000;
 pub(crate) const INTERFACE: u16 = 0x0200;
 pub(crate) const ABSTRACT: u16 = 0x0400;
@@ -39,6 +42,7 @@ pub(crate) struct ClassFile {
     pub name: String,
     pub simple_name: String,
     pub nesting: ClassNesting,
+    inner_access: Option<u16>,
     pub enclosing_method: Option<EnclosingMethod>,
     pub module: Option<ModuleDescriptor>,
     pub signature: Option<String>,
@@ -50,6 +54,7 @@ pub(crate) struct ClassFile {
     pub nest_members: Vec<String>,
     pub source_file: Option<String>,
     pub runtime_binding: bool,
+    pub runtime_binding_digest: Option<[u8; 32]>,
     pub record: Option<Vec<RecordComponent>>,
     pub permitted_subclasses: Option<Vec<String>>,
     bootstraps: Vec<BootstrapMethod>,
@@ -65,6 +70,20 @@ pub(crate) enum ClassNesting {
 }
 
 impl ClassFile {
+    pub(crate) fn reflected_class_modifiers(&self) -> u16 {
+        const JAVA_CLASS_FLAGS: u16 = PUBLIC
+            | PRIVATE
+            | PROTECTED
+            | STATIC
+            | FINAL
+            | INTERFACE
+            | ABSTRACT
+            | SYNTHETIC
+            | ANNOTATION
+            | ENUM;
+        self.inner_access.unwrap_or(self.access) & JAVA_CLASS_FLAGS
+    }
+
     pub(crate) fn enclosing_class_name(&self) -> Option<&str> {
         if let Some(info) = &self.enclosing_method {
             return Some(&info.class);
@@ -244,28 +263,42 @@ impl ClassFile {
         preview: bool,
         remap_servlet: bool,
     ) -> Result<(Self, usize)> {
+        Self::read_structure(bytes, Some((target, preview)), remap_servlet)
+    }
+
+    pub(crate) fn read_model(bytes: &[u8]) -> Result<Self> {
+        Self::read_structure(bytes, None, false).map(|(model, _)| model)
+    }
+
+    fn read_structure(
+        bytes: &[u8],
+        target: Option<(JavaVersion, bool)>,
+        remap_servlet: bool,
+    ) -> Result<(Self, usize)> {
         let mut input = Reader::new(bytes);
         ensure!(input.u32()? == 0xcafebabe, "invalid classfile magic");
         let version = ClassVersion {
             minor: input.u16()?,
             major: input.u16()?,
         };
-        let target_major = target.release() + 44;
-        ensure!(
-            (45..=target_major).contains(&version.major),
-            "classfile version {}.{} is unsupported for Java {}",
-            version.major,
-            version.minor,
-            target.release(),
-        );
-        ensure!(
-            version.major < 56
-                || version.minor == 0
-                || preview && version.major == target_major && version.minor == u16::MAX,
-            "classfile version {}.{} requires a matching release with preview enabled",
-            version.major,
-            version.minor,
-        );
+        if let Some((target, preview)) = target {
+            let target_major = target.release() + 44;
+            ensure!(
+                (45..=target_major).contains(&version.major),
+                "classfile version {}.{} is unsupported for Java {}",
+                version.major,
+                version.minor,
+                target.release(),
+            );
+            ensure!(
+                version.major < 56
+                    || version.minor == 0
+                    || preview && version.major == target_major && version.minor == u16::MAX,
+                "classfile version {}.{} requires a matching release with preview enabled",
+                version.major,
+                version.minor,
+            );
+        }
         let mut pool = Pool::read(&mut input)?;
         pool.remap_servlet = remap_servlet;
         let access = input.u16()?;
@@ -418,8 +451,10 @@ impl ClassFile {
                 exceptions: exceptions.unwrap_or_default(),
                 code,
                 // Java 8 synthesizes parameters for an empty table.
-                parameters: parameters
-                    .filter(|entries| target != JavaVersion::Java8 || !entries.is_empty()),
+                parameters: parameters.filter(|entries| {
+                    target.map(|(release, _)| release) != Some(JavaVersion::Java8)
+                        || !entries.is_empty()
+                }),
                 parameter_annotations,
                 annotation_default,
                 visible_annotations,
@@ -429,10 +464,12 @@ impl ClassFile {
         let mut nest_host = None;
         let mut nest_members = None;
         let mut runtime_binding = false;
+        let mut runtime_binding_digest = None;
         let mut record = None;
         let mut permitted_subclasses = None;
         let mut simple_name = name.rsplit('/').next().unwrap_or(&name).to_owned();
         let mut nesting = ClassNesting::TopLevel;
+        let mut inner_access = None;
         let mut enclosing_method = None;
         let mut inner_classes = false;
         let mut bootstraps = None;
@@ -483,6 +520,7 @@ impl ClassFile {
                         if member == name {
                             ensure!(!declared, "duplicate InnerClasses entry for {name}");
                             declared = true;
+                            inner_access = Some(access);
                             simple_name = if simple == 0 {
                                 String::new()
                             } else {
@@ -519,6 +557,9 @@ impl ClassFile {
                 RUNTIME_BINDING => {
                     ensure!(!runtime_binding, "duplicate runtime binding attribute");
                     runtime_binding = true;
+                    if !bytes.is_empty() {
+                        runtime_binding_digest = Some(value.bytes(32)?.try_into().unwrap());
+                    }
                 }
                 "SourceFile" => {
                     ensure!(source_file.is_none(), "duplicate SourceFile attribute");
@@ -615,6 +656,7 @@ impl ClassFile {
                 name,
                 simple_name,
                 nesting,
+                inner_access,
                 enclosing_method,
                 module,
                 signature,
@@ -626,6 +668,7 @@ impl ClassFile {
                 nest_members: nest_members.unwrap_or_default(),
                 source_file,
                 runtime_binding,
+                runtime_binding_digest,
                 record,
                 permitted_subclasses,
                 bootstraps: bootstraps.unwrap_or_default(),
@@ -729,10 +772,18 @@ impl ClassFile {
             .map(|&(index, access)| {
                 let name = if index == 0 {
                     None
-                } else if let Ok(Constant::Utf8(name)) = self.pool.entry(index) {
-                    Some(name.clone())
                 } else {
-                    return Err("Invalid constant pool index".encode_utf16().collect());
+                    Some(
+                        self.pool
+                            .entry(index)
+                            .ok()
+                            .and_then(Constant::text_units)
+                            .ok_or_else(|| {
+                                "Invalid constant pool index"
+                                    .encode_utf16()
+                                    .collect::<Vec<_>>()
+                            })?,
+                    )
                 };
                 Ok(MethodParameter { name, access })
             })
@@ -763,12 +814,54 @@ impl ClassFile {
         match self.pool.entry(index)? {
             Constant::Number(number) => Ok(Literal::Number(*number)),
             Constant::Class(_) => Ok(Literal::Class(self.pool.class(index)?)),
-            Constant::String(text) => match self.pool.entry(*text)? {
-                Constant::Utf8(units) => Ok(Literal::String(units.clone())),
-                _ => bail!("string constant #{index} requires a Utf8 entry"),
-            },
+            Constant::String(text) => self
+                .pool
+                .entry(*text)?
+                .text_units()
+                .map(Literal::String)
+                .with_context(|| format!("string constant #{index} requires a Utf8 entry")),
             _ => bail!("constant #{index} has an unsupported kind for ldc"),
         }
+    }
+
+    /// Runtime class definition can be reached directly, through method
+    /// handles, or by looking up and invoking members reflectively.
+    pub(crate) fn may_define_classes(&self) -> bool {
+        self.methods
+            .iter()
+            .any(|method| method.access & NATIVE != 0)
+            || self.pool.entries.iter().any(|entry| {
+                let (Constant::MethodRef(owner, member)
+                | Constant::InterfaceMethodRef(owner, member)) = *entry
+                else {
+                    return false;
+                };
+                let (Ok(Constant::Class(owner)), Ok(Constant::NameAndType(name, _))) =
+                    (self.pool.entry(owner), self.pool.entry(member))
+                else {
+                    return true;
+                };
+                let (Ok(owner), Ok(name)) = (self.pool.text_ref(*owner), self.pool.text_ref(*name))
+                else {
+                    return true;
+                };
+                matches!(
+                    owner.as_ref(),
+                    "java/lang/ClassLoader"
+                        | "java/security/SecureClassLoader"
+                        | "java/net/URLClassLoader"
+                        | "java/lang/invoke/MethodHandles"
+                        | "java/lang/invoke/MethodHandles$Lookup"
+                        | "java/lang/invoke/MethodHandle"
+                        | "java/lang/reflect/Method"
+                        | "java/lang/reflect/Constructor"
+                        | "sun/misc/Unsafe"
+                        | "jdk/internal/misc/Unsafe"
+                ) || matches!(
+                    name.as_ref(),
+                    "defineClass" | "defineHiddenClass" | "defineHiddenClassWithClassData"
+                )
+            })
     }
 
     pub fn method_ref(&self, index: u16) -> Result<(MethodRef, bool)> {
@@ -835,10 +928,15 @@ impl ClassFile {
     }
 
     pub fn method_type(&self, index: u16) -> Result<String> {
-        let Constant::MethodType(descriptor) = *self.pool.entry(index)? else {
-            bail!("constant #{index} is not a MethodType");
-        };
-        self.pool.descriptor(descriptor)
+        self.method_type_constant(index)?
+            .with_context(|| format!("constant #{index} is not a MethodType"))
+    }
+
+    pub fn method_type_constant(&self, index: u16) -> Result<Option<String>> {
+        match *self.pool.entry(index)? {
+            Constant::MethodType(descriptor) => self.pool.descriptor(descriptor).map(Some),
+            _ => Ok(None),
+        }
     }
 
     pub fn class_ref(&self, index: u16) -> Result<String> {
@@ -929,14 +1027,23 @@ fn member(pool: &Pool, input: &mut Reader<'_>) -> Result<(u16, String, String)> 
 /// Returns classfile declarations for the class identity in `this_class`.
 /// Concrete declarations need a Code attribute to be valid on a JVM.
 pub(crate) fn declaration_stub(bytes: &[u8]) -> Result<Vec<u8>> {
+    declaration_stub_impl(bytes, &[])
+}
+
+pub(crate) fn bound_declaration_stub(bytes: &[u8]) -> Result<Vec<u8>> {
+    declaration_stub_impl(bytes, &openssl::sha::sha256(bytes))
+}
+
+fn declaration_stub_impl(bytes: &[u8], binding_bytes: &[u8]) -> Result<Vec<u8>> {
     let mut input = Reader::new(bytes);
     ensure!(input.u32()? == 0xcafebabe, "invalid classfile magic");
     input.bytes(4)?;
     let pool = Pool::read(&mut input)?;
     let body = input.offset();
-    let binding = pool.entries.iter().position(|entry| {
-        matches!(entry, Constant::Utf8(units) if units.iter().copied().eq(RUNTIME_BINDING.encode_utf16()))
-    });
+    let binding = pool
+        .entries
+        .iter()
+        .position(|entry| matches!(entry, Constant::AsciiText(text) if &**text == RUNTIME_BINDING));
     let binding = if let Some(index) = binding {
         index as u16
     } else {
@@ -967,7 +1074,7 @@ pub(crate) fn declaration_stub(bytes: &[u8]) -> Result<Vec<u8>> {
     for _ in 0..methods {
         let member = input.offset();
         input.u16()?;
-        let initializer = pool.text(input.u16()?)? == "<clinit>";
+        let initializer = pool.text_ref(input.u16()?)? == "<clinit>";
         input.u16()?;
         let count = input.u16()?;
         stub.extend_from_slice(&bytes[member..input.offset()]);
@@ -976,7 +1083,7 @@ pub(crate) fn declaration_stub(bytes: &[u8]) -> Result<Vec<u8>> {
             let name = input.u16()?;
             let length = input.u32()? as usize;
             let data = input.bytes(length)?;
-            if pool.text(name)? != "Code" {
+            if pool.text_ref(name)? != "Code" {
                 stub.extend_from_slice(&bytes[attribute..input.offset()]);
                 continue;
             }
@@ -1009,7 +1116,8 @@ pub(crate) fn declaration_stub(bytes: &[u8]) -> Result<Vec<u8>> {
     stub.extend_from_slice(&bytes[input.offset()..]);
     if !marked {
         stub.extend_from_slice(&binding.to_be_bytes());
-        stub.extend_from_slice(&[0; 4]);
+        stub.extend_from_slice(&(binding_bytes.len() as u32).to_be_bytes());
+        stub.extend_from_slice(binding_bytes);
     }
     Ok(stub)
 }
@@ -1020,7 +1128,7 @@ fn attributes(
     mut visit: impl FnMut(&str, &[u8]) -> Result<()>,
 ) -> Result<()> {
     for _ in 0..input.u16()? {
-        let name = pool.text(input.u16()?)?;
+        let name = pool.text_ref(input.u16()?)?;
         let length = input.u32()? as usize;
         visit(&name, input.bytes(length)?)?;
     }
@@ -1089,7 +1197,8 @@ fn read_code(pool: &Pool, bytes: &[u8]) -> Result<Code> {
 
 enum Constant {
     Reserved,
-    Utf8(Vec<u16>),
+    AsciiText(Box<str>),
+    Utf16Text(Box<[u16]>),
     Number(Number),
     Class(u16),
     String(u16),
@@ -1103,6 +1212,16 @@ enum Constant {
     InvokeDynamic(u16, u16),
     Module(u16),
     Package(u16),
+}
+
+impl Constant {
+    fn text_units(&self) -> Option<Vec<u16>> {
+        match self {
+            Self::AsciiText(text) => Some(text.bytes().map(u16::from).collect()),
+            Self::Utf16Text(text) => Some(text.to_vec()),
+            _ => None,
+        }
+    }
 }
 
 struct Pool {
@@ -1121,7 +1240,12 @@ impl Pool {
             let entry = match tag {
                 1 => {
                     let length = usize::from(input.u16()?);
-                    Constant::Utf8(modified_utf8(input.bytes(length)?)?)
+                    let bytes = input.bytes(length)?;
+                    if bytes.is_ascii() && !bytes.contains(&0) {
+                        Constant::AsciiText(std::str::from_utf8(bytes)?.into())
+                    } else {
+                        Constant::Utf16Text(modified_utf8(bytes)?.into_boxed_slice())
+                    }
                 }
                 3 => Constant::Number(Number::Int(input.u32()? as i32)),
                 4 => Constant::Number(Number::Float(input.u32()?)),
@@ -1161,11 +1285,17 @@ impl Pool {
     }
 
     fn text(&self, index: u16) -> Result<String> {
-        let Constant::Utf8(text) = self.entry(index)? else {
-            bail!("constant #{index} must be Utf8")
-        };
-        String::from_utf16(text)
-            .with_context(|| format!("invalid Unicode in metadata at constant #{index}"))
+        Ok(self.text_ref(index)?.into_owned())
+    }
+
+    fn text_ref(&self, index: u16) -> Result<Cow<'_, str>> {
+        match self.entry(index)? {
+            Constant::AsciiText(text) => Ok(Cow::Borrowed(text)),
+            Constant::Utf16Text(text) => String::from_utf16(text)
+                .map(Cow::Owned)
+                .with_context(|| format!("invalid Unicode in metadata at constant #{index}")),
+            _ => bail!("constant #{index} must be Utf8"),
+        }
     }
 
     fn class(&self, index: u16) -> Result<String> {
@@ -1271,8 +1401,23 @@ mod method_parameter_tests {
 }
 
 #[cfg(test)]
-mod servlet_namespace_tests {
-    use super::{Constant, Pool};
+mod constant_pool_tests {
+    use super::{Constant, Pool, Reader};
+
+    #[test]
+    fn retains_modified_utf8_code_units_for_string_constants() {
+        let bytes = [
+            0, 3, // Two pool entries after the reserved slot.
+            1, 0, 1, b'x', // ASCII text.
+            1, 0, 5, 0xc0, 0x80, 0xed, 0xa0, 0x80, // NUL and an unpaired high surrogate.
+        ];
+        let pool = Pool::read(&mut Reader::new(&bytes)).unwrap();
+        assert_eq!(pool.text(1).unwrap(), "x");
+        assert_eq!(pool.entry(1).unwrap().text_units().unwrap(), [0x78]);
+        assert_eq!(pool.entry(2).unwrap().text_units().unwrap(), [0, 0xd800]);
+        assert!(pool.text(2).is_err());
+        assert!(Pool::read(&mut Reader::new(&[0, 2, 1, 0, 1, 0])).is_err());
+    }
 
     #[test]
     fn remaps_type_descriptors_while_preserving_string_constants() {
@@ -1280,7 +1425,7 @@ mod servlet_namespace_tests {
         let mut pool = Pool {
             entries: vec![
                 Constant::Reserved,
-                Constant::Utf8(descriptor.encode_utf16().collect()),
+                Constant::AsciiText(descriptor.into()),
                 Constant::String(1),
             ],
             remap_servlet: true,
@@ -1295,7 +1440,8 @@ mod servlet_namespace_tests {
     }
 }
 
-fn modified_utf8(bytes: &[u8]) -> Result<Vec<u16>> {
+#[doc(hidden)]
+pub fn modified_utf8(bytes: &[u8]) -> Result<Vec<u16>> {
     let mut input = Reader::new(bytes);
     let mut units = Vec::with_capacity(bytes.len());
     while !input.rest.is_empty() {

@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<web-app xmlns="https://jakarta.ee/xml/ns/jakartaee"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="https://jakarta.ee/xml/ns/jakartaee https://jakarta.ee/xml/ns/jakartaee/web-app_6_1.xsd"
+         version="6.1">
+  <filter>
+    <filter-name>audit</filter-name>
+    <filter-class>ServletRegistrationProbe$Audit</filter-class>
+    <init-param>
+      <param-name>mode</param-name>
+      <param-value>filter descriptor</param-value>
+    </init-param>
+  </filter>
+  <filter>
+    <filter-name>global</filter-name>
+    <filter-class>ServletRegistrationProbe$Global</filter-class>
+  </filter>
+  <filter-mapping>
+    <filter-name>audit</filter-name>
+    <url-pattern>/probe/*</url-pattern>
+    <servlet-name>report</servlet-name>
+    <servlet-name>annotations</servlet-name>
+  </filter-mapping>
+  <filter-mapping>
+    <filter-name>global</filter-name>
+    <servlet-name>*</servlet-name>
+  </filter-mapping>
+  <listener>
+    <listener-class>ServletRegistrationProbe$Setup</listener-class>
+  </listener>
+  <servlet>
+    <servlet-name>report</servlet-name>
+    <servlet-class>ServletRegistrationProbe</servlet-class>
+    <init-param>
+      <param-name>mode</param-name>
+      <param-value>servlet réglage</param-value>
+    </init-param>
+    <run-as>
+      <role-name>operator</role-name>
+    </run-as>
+  </servlet>
+  <servlet>
+    <servlet-name>unmapped</servlet-name>
+    <servlet-class>ServletRegistrationProbe$Unmapped</servlet-class>
+  </servlet>
+  <servlet-mapping>
+    <servlet-name>report</servlet-name>
+    <url-pattern>/probe/*</url-pattern>
+    <url-pattern>/inspect</url-pattern>
+  </servlet-mapping>
+  <security-role>
+    <role-name>operator</role-name>
+  </security-role>
+</web-app>

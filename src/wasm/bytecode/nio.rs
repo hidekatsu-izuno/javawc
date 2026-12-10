@@ -2,7 +2,12 @@
 
 mod access;
 pub(super) mod char_buffer;
-mod primitive;
+pub(super) mod charset_decoder;
+pub(super) mod charset_encoder;
+pub(super) mod coder_result;
+mod integral_buffer;
+pub(super) mod mapping;
+pub(super) mod primitive;
 
 use std::io::{Read, Seek};
 
@@ -22,7 +27,7 @@ pub(super) const POSITION: u32 = crate::wasm::archive_runtime::BUFFER_POSITION_F
 pub(super) const LIMIT: u32 = 2;
 const CAPACITY: u32 = 3;
 const CONTENT: u32 = 4;
-const OFFSET: u32 = 5;
+pub(super) const OFFSET: u32 = 5;
 const FLAGS: u32 = 6;
 const READ_ONLY: i32 = 1;
 const DIRECT: i32 = 2;
@@ -37,14 +42,40 @@ pub(super) enum Class {
     HeapByteBuffer,
     HeapByteBufferR,
     MappedByteBuffer,
+    MappedStorage,
     DirectByteBuffer,
     DirectByteBufferR,
     CharBuffer,
     HeapCharBuffer,
     HeapCharBufferR,
     StringCharBuffer,
+    IntBuffer,
+    HeapIntBuffer,
+    HeapIntBufferR,
+    ByteBufferAsIntBufferB,
+    ByteBufferAsIntBufferL,
+    ByteBufferAsIntBufferRB,
+    ByteBufferAsIntBufferRL,
+    DirectIntBufferU,
+    DirectIntBufferS,
+    DirectIntBufferRU,
+    DirectIntBufferRS,
+    LongBuffer,
+    HeapLongBuffer,
+    HeapLongBufferR,
+    ByteBufferAsLongBufferB,
+    ByteBufferAsLongBufferL,
+    ByteBufferAsLongBufferRB,
+    ByteBufferAsLongBufferRL,
+    DirectLongBufferU,
+    DirectLongBufferS,
+    DirectLongBufferRU,
+    DirectLongBufferRS,
     Readable,
     ByteOrder,
+    Decoder(charset_decoder::Class),
+    Encoder(charset_encoder::Kind),
+    CoderResult,
     FileVisitOption,
 }
 
@@ -57,14 +88,55 @@ impl Class {
         HeapByteBuffer,
         HeapByteBufferR,
         MappedByteBuffer,
+        MappedStorage,
         DirectByteBuffer,
         DirectByteBufferR,
         CharBuffer,
         HeapCharBuffer,
         HeapCharBufferR,
         StringCharBuffer,
+        IntBuffer,
+        HeapIntBuffer,
+        HeapIntBufferR,
+        ByteBufferAsIntBufferB,
+        ByteBufferAsIntBufferL,
+        ByteBufferAsIntBufferRB,
+        ByteBufferAsIntBufferRL,
+        DirectIntBufferU,
+        DirectIntBufferS,
+        DirectIntBufferRU,
+        DirectIntBufferRS,
+        LongBuffer,
+        HeapLongBuffer,
+        HeapLongBufferR,
+        ByteBufferAsLongBufferB,
+        ByteBufferAsLongBufferL,
+        ByteBufferAsLongBufferRB,
+        ByteBufferAsLongBufferRL,
+        DirectLongBufferU,
+        DirectLongBufferS,
+        DirectLongBufferRU,
+        DirectLongBufferRS,
         Readable,
         ByteOrder,
+        Decoder(charset_decoder::Class::Decoder),
+        Decoder(charset_decoder::Class::Action),
+        Decoder(charset_decoder::Class::Utf8),
+        Decoder(charset_decoder::Class::Utf16),
+        Decoder(charset_decoder::Class::Utf16Be),
+        Decoder(charset_decoder::Class::Utf16Le),
+        Decoder(charset_decoder::Class::Ascii),
+        Decoder(charset_decoder::Class::Latin1),
+        Decoder(charset_decoder::Class::SingleByte),
+        Encoder(charset_encoder::Kind::Base),
+        Encoder(charset_encoder::Kind::Utf8),
+        Encoder(charset_encoder::Kind::Utf16),
+        Encoder(charset_encoder::Kind::Utf16Be),
+        Encoder(charset_encoder::Kind::Utf16Le),
+        Encoder(charset_encoder::Kind::Ascii),
+        Encoder(charset_encoder::Kind::Latin1),
+        Encoder(charset_encoder::Kind::SingleByte),
+        CoderResult,
         FileVisitOption,
     ];
 
@@ -75,37 +147,101 @@ impl Class {
             HeapByteBuffer => "java/nio/HeapByteBuffer",
             HeapByteBufferR => "java/nio/HeapByteBufferR",
             MappedByteBuffer => "java/nio/MappedByteBuffer",
+            MappedStorage => "javawc/internal/MappedBufferStorage",
             DirectByteBuffer => "java/nio/DirectByteBuffer",
             DirectByteBufferR => "java/nio/DirectByteBufferR",
             CharBuffer => "java/nio/CharBuffer",
             HeapCharBuffer => "java/nio/HeapCharBuffer",
             HeapCharBufferR => "java/nio/HeapCharBufferR",
             StringCharBuffer => "java/nio/StringCharBuffer",
+            IntBuffer => "java/nio/IntBuffer",
+            HeapIntBuffer => "java/nio/HeapIntBuffer",
+            HeapIntBufferR => "java/nio/HeapIntBufferR",
+            ByteBufferAsIntBufferB => "java/nio/ByteBufferAsIntBufferB",
+            ByteBufferAsIntBufferL => "java/nio/ByteBufferAsIntBufferL",
+            ByteBufferAsIntBufferRB => "java/nio/ByteBufferAsIntBufferRB",
+            ByteBufferAsIntBufferRL => "java/nio/ByteBufferAsIntBufferRL",
+            DirectIntBufferU => "java/nio/DirectIntBufferU",
+            DirectIntBufferS => "java/nio/DirectIntBufferS",
+            DirectIntBufferRU => "java/nio/DirectIntBufferRU",
+            DirectIntBufferRS => "java/nio/DirectIntBufferRS",
+            LongBuffer => "java/nio/LongBuffer",
+            HeapLongBuffer => "java/nio/HeapLongBuffer",
+            HeapLongBufferR => "java/nio/HeapLongBufferR",
+            ByteBufferAsLongBufferB => "java/nio/ByteBufferAsLongBufferB",
+            ByteBufferAsLongBufferL => "java/nio/ByteBufferAsLongBufferL",
+            ByteBufferAsLongBufferRB => "java/nio/ByteBufferAsLongBufferRB",
+            ByteBufferAsLongBufferRL => "java/nio/ByteBufferAsLongBufferRL",
+            DirectLongBufferU => "java/nio/DirectLongBufferU",
+            DirectLongBufferS => "java/nio/DirectLongBufferS",
+            DirectLongBufferRU => "java/nio/DirectLongBufferRU",
+            DirectLongBufferRS => "java/nio/DirectLongBufferRS",
             Readable => "java/lang/Readable",
             ByteOrder => "java/nio/ByteOrder",
+            Decoder(class) => class.name(),
+            Encoder(class) => class.name(),
+            CoderResult => "java/nio/charset/CoderResult",
             FileVisitOption => "java/nio/file/FileVisitOption",
         }
     }
 
     pub fn parent(self) -> Builtin {
         Builtin::Nio(match self {
-            Buffer | ByteOrder | Readable => return Builtin::Object,
+            Buffer | ByteOrder | Readable | MappedStorage | CoderResult => return Builtin::Object,
+            Decoder(class) => return class.parent(),
+            Encoder(class) => return class.parent(),
             FileVisitOption => return Builtin::Enum,
-            ByteBuffer | CharBuffer => Buffer,
+            ByteBuffer | CharBuffer | IntBuffer | LongBuffer => Buffer,
             HeapByteBuffer | MappedByteBuffer => ByteBuffer,
             HeapByteBufferR => HeapByteBuffer,
             DirectByteBuffer => MappedByteBuffer,
             DirectByteBufferR => DirectByteBuffer,
             HeapCharBuffer | StringCharBuffer => CharBuffer,
             HeapCharBufferR => HeapCharBuffer,
+            HeapIntBuffer
+            | ByteBufferAsIntBufferB
+            | ByteBufferAsIntBufferL
+            | DirectIntBufferU
+            | DirectIntBufferS => IntBuffer,
+            HeapIntBufferR => HeapIntBuffer,
+            ByteBufferAsIntBufferRB => ByteBufferAsIntBufferB,
+            ByteBufferAsIntBufferRL => ByteBufferAsIntBufferL,
+            DirectIntBufferRU => DirectIntBufferU,
+            DirectIntBufferRS => DirectIntBufferS,
+            HeapLongBuffer
+            | ByteBufferAsLongBufferB
+            | ByteBufferAsLongBufferL
+            | DirectLongBufferU
+            | DirectLongBufferS => LongBuffer,
+            HeapLongBufferR => HeapLongBuffer,
+            ByteBufferAsLongBufferRB => ByteBufferAsLongBufferB,
+            ByteBufferAsLongBufferRL => ByteBufferAsLongBufferL,
+            DirectLongBufferRU => DirectLongBufferU,
+            DirectLongBufferRS => DirectLongBufferS,
         })
     }
 
     pub fn access(self) -> u16 {
         match self {
-            Buffer | ByteBuffer | MappedByteBuffer | CharBuffer => PUBLIC | ABSTRACT,
+            Buffer | ByteBuffer | MappedByteBuffer | CharBuffer | IntBuffer | LongBuffer => {
+                PUBLIC | ABSTRACT
+            }
+            HeapIntBufferR
+            | ByteBufferAsIntBufferRB
+            | ByteBufferAsIntBufferRL
+            | DirectIntBufferRU
+            | DirectIntBufferRS => FINAL,
+            HeapLongBufferR
+            | ByteBufferAsLongBufferRB
+            | ByteBufferAsLongBufferRL
+            | DirectLongBufferRU
+            | DirectLongBufferRS => FINAL,
             Readable => PUBLIC | ABSTRACT | INTERFACE,
             ByteOrder => PUBLIC | FINAL,
+            MappedStorage => FINAL,
+            Decoder(class) => class.access(),
+            Encoder(class) => class.access(),
+            CoderResult => PUBLIC | FINAL,
             FileVisitOption => PUBLIC | FINAL | ENUM,
             _ => 0,
         }
@@ -114,8 +250,14 @@ impl Class {
     pub fn fields(self) -> &'static [ValType] {
         match self {
             Buffer => &[ValType::I32; 4],
-            ByteBuffer | CharBuffer => &[PAYLOAD, ValType::I32, ValType::I32],
+            ByteBuffer | CharBuffer | IntBuffer | LongBuffer => {
+                &[PAYLOAD, ValType::I32, ValType::I32]
+            }
             ByteOrder => &[PAYLOAD, ValType::I32],
+            MappedStorage => mapping::STORAGE_FIELDS,
+            Decoder(class) => class.fields(),
+            Encoder(class) => class.fields(),
+            CoderResult => coder_result::FIELDS,
             _ => &[],
         }
     }
@@ -130,6 +272,10 @@ const BYTE_BUFFER_RANGE: &str = "(II)Ljava/nio/ByteBuffer;";
 const CHAR_BUFFER: &str = "()Ljava/nio/CharBuffer;";
 const CHAR_BUFFER_INT: &str = "(I)Ljava/nio/CharBuffer;";
 const CHAR_BUFFER_RANGE: &str = "(II)Ljava/nio/CharBuffer;";
+const INT_BUFFER: &str = "()Ljava/nio/IntBuffer;";
+const INT_BUFFER_INT: &str = "(I)Ljava/nio/IntBuffer;";
+const LONG_BUFFER: &str = "()Ljava/nio/LongBuffer;";
+const LONG_BUFFER_INT: &str = "(I)Ljava/nio/LongBuffer;";
 const BYTE_ORDER: &str = "()Ljava/nio/ByteOrder;";
 
 #[derive(Clone, Copy)]
@@ -173,7 +319,12 @@ pub(super) enum Method {
     View(View, u16),
     Access(access::Operation, u16),
     Primitive(primitive::Operation),
+    Mapped(mapping::Method),
     Character(char_buffer::Method),
+    CharsetDecoder(charset_decoder::Method),
+    CharsetEncoder(charset_encoder::Method),
+    CoderResult(coder_result::Method),
+    Integral(integral_buffer::Method),
     Order(Order),
     FileVisitOptionValues,
     FileVisitOptionByName,
@@ -219,6 +370,17 @@ impl Method {
         (ByteBuffer, "asReadOnlyBuffer", BYTE_BUFFER) => Self::View(View::ReadOnly, 8),
         (ByteBuffer, "order", BYTE_ORDER) => Self::Order(Order::Get),
         (ByteBuffer, "order", "(Ljava/nio/ByteOrder;)Ljava/nio/ByteBuffer;") => Self::Order(Order::Set),
+        (MappedByteBuffer, "position", "(I)Ljava/nio/MappedByteBuffer;") => Self::State(State::Position, 9),
+        (MappedByteBuffer, "limit", "(I)Ljava/nio/MappedByteBuffer;") => Self::State(State::Limit, 9),
+        (MappedByteBuffer, "mark", "()Ljava/nio/MappedByteBuffer;") => Self::State(State::Mark, 9),
+        (MappedByteBuffer, "reset", "()Ljava/nio/MappedByteBuffer;") => Self::State(State::Reset, 9),
+        (MappedByteBuffer, "clear", "()Ljava/nio/MappedByteBuffer;") => Self::State(State::Clear, 9),
+        (MappedByteBuffer, "flip", "()Ljava/nio/MappedByteBuffer;") => Self::State(State::Flip, 9),
+        (MappedByteBuffer, "rewind", "()Ljava/nio/MappedByteBuffer;") => Self::State(State::Rewind, 9),
+        (MappedByteBuffer, "slice", "()Ljava/nio/MappedByteBuffer;") => Self::View(View::Slice, 17),
+        (MappedByteBuffer, "slice", "(II)Ljava/nio/MappedByteBuffer;") => Self::View(View::IndexedSlice, 17),
+        (MappedByteBuffer, "duplicate", "()Ljava/nio/MappedByteBuffer;") => Self::View(View::Duplicate, 17),
+        (MappedByteBuffer, "compact", "()Ljava/nio/MappedByteBuffer;") => Self::Access(access::Operation::Compact, 17),
         (ByteOrder, "nativeOrder", BYTE_ORDER) => Self::Order(Order::Native),
         (ByteOrder, "toString", "()Ljava/lang/String;") => Self::Order(Order::Name),
         (CharBuffer, "position", BUFFER_INT | CHAR_BUFFER_INT) => Self::State(State::Position, 9),
@@ -240,6 +402,36 @@ impl Method {
         (CharBuffer, "duplicate", BUFFER | CHAR_BUFFER) => Self::View(View::Duplicate, if descriptor == BUFFER { 9 } else { 8 }),
         (CharBuffer, "asReadOnlyBuffer", CHAR_BUFFER) => Self::View(View::ReadOnly, 8),
         (CharBuffer, "subSequence", "(II)Ljava/lang/CharSequence;" | CHAR_BUFFER_RANGE) => Self::View(View::SubSequence, 8),
+        (IntBuffer, "position", BUFFER_INT | INT_BUFFER_INT) => Self::State(State::Position, 9),
+        (IntBuffer, "limit", BUFFER_INT | INT_BUFFER_INT) => Self::State(State::Limit, 9),
+        (IntBuffer, "mark", BUFFER | INT_BUFFER) => Self::State(State::Mark, 9),
+        (IntBuffer, "reset", BUFFER | INT_BUFFER) => Self::State(State::Reset, 9),
+        (IntBuffer, "clear", BUFFER | INT_BUFFER) => Self::State(State::Clear, 9),
+        (IntBuffer, "flip", BUFFER | INT_BUFFER) => Self::State(State::Flip, 9),
+        (IntBuffer, "rewind", BUFFER | INT_BUFFER) => Self::State(State::Rewind, 9),
+        (IntBuffer, "allocate", INT_BUFFER_INT) => Self::Allocate(false),
+        (IntBuffer, "wrap", "([I)Ljava/nio/IntBuffer;" | "([III)Ljava/nio/IntBuffer;") => Self::Wrap(descriptor.starts_with("([III")),
+        (IntBuffer, "isDirect", "()Z") => Self::Flags(DIRECT, false),
+        (IntBuffer, "isReadOnly", "()Z") => Self::Flags(READ_ONLY, false),
+        (IntBuffer, "hasArray", "()Z") => Self::Flags(integral_buffer::BYTE_BACKED | READ_ONLY, true),
+        (IntBuffer, "array", "()[I" | "()Ljava/lang/Object;") => Self::Array(false),
+        (IntBuffer, "arrayOffset", "()I") => Self::Array(true),
+        (IntBuffer, "order", BYTE_ORDER) => Self::Order(Order::Get),
+        (LongBuffer, "position", BUFFER_INT | LONG_BUFFER_INT) => Self::State(State::Position, 9),
+        (LongBuffer, "limit", BUFFER_INT | LONG_BUFFER_INT) => Self::State(State::Limit, 9),
+        (LongBuffer, "mark", BUFFER | LONG_BUFFER) => Self::State(State::Mark, 9),
+        (LongBuffer, "reset", BUFFER | LONG_BUFFER) => Self::State(State::Reset, 9),
+        (LongBuffer, "clear", BUFFER | LONG_BUFFER) => Self::State(State::Clear, 9),
+        (LongBuffer, "flip", BUFFER | LONG_BUFFER) => Self::State(State::Flip, 9),
+        (LongBuffer, "rewind", BUFFER | LONG_BUFFER) => Self::State(State::Rewind, 9),
+        (LongBuffer, "allocate", LONG_BUFFER_INT) => Self::Allocate(false),
+        (LongBuffer, "wrap", "([J)Ljava/nio/LongBuffer;" | "([JII)Ljava/nio/LongBuffer;") => Self::Wrap(descriptor.starts_with("([JII")),
+        (LongBuffer, "isDirect", "()Z") => Self::Flags(DIRECT, false),
+        (LongBuffer, "isReadOnly", "()Z") => Self::Flags(READ_ONLY, false),
+        (LongBuffer, "hasArray", "()Z") => Self::Flags(integral_buffer::BYTE_BACKED | READ_ONLY, true),
+        (LongBuffer, "array", "()[J" | "()Ljava/lang/Object;") => Self::Array(false),
+        (LongBuffer, "arrayOffset", "()I") => Self::Array(true),
+        (LongBuffer, "order", BYTE_ORDER) => Self::Order(Order::Get),
         (CharBuffer, "order", BYTE_ORDER) => Self::Order(Order::Get),
         (CharBuffer, "length", "()I") => Self::Remaining(false),
         (Readable, "read", "(Ljava/nio/CharBuffer;)I") => Self::Abstract(8),
@@ -248,6 +440,17 @@ impl Method {
     }
 
     pub fn find(class: Class, name: &str, descriptor: &str) -> Option<Self> {
+        if let Decoder(class) = class {
+            return charset_decoder::Method::operation(class, name, descriptor)
+                .map(Self::CharsetDecoder);
+        }
+        if matches!(class, Encoder(_)) {
+            return charset_encoder::Method::operation(class, name, descriptor)
+                .map(Self::CharsetEncoder);
+        }
+        if class == CoderResult {
+            return coder_result::Method::operation(class, name, descriptor).map(Self::CoderResult);
+        }
         if let Some((operation, release)) = access::Operation::operation(class, name, descriptor) {
             return Some(Self::Access(operation, release));
         }
@@ -256,16 +459,32 @@ impl Method {
                 return Some(Self::Primitive(operation));
             }
         }
-        Self::operation(class, name, descriptor).or_else(|| {
-            char_buffer::Method::operation(class, name, descriptor).map(Self::Character)
-        })
+        Self::operation(class, name, descriptor)
+            .or_else(|| mapping::Method::operation(class, name, descriptor).map(Self::Mapped))
+            .or_else(|| {
+                char_buffer::Method::operation(class, name, descriptor).map(Self::Character)
+            })
+            .or_else(|| integral_buffer::Method::find(class, name, descriptor).map(Self::Integral))
     }
 
     pub fn signatures(class: Class) -> impl Iterator<Item = (&'static str, &'static str)> {
+        let decoder = match class {
+            Decoder(class) => Some(class),
+            _ => None,
+        };
         Self::operation_signatures(class)
+            .chain(mapping::Method::operation_signatures(class))
             .chain(access::Operation::signatures(class))
             .chain(primitive::Operation::signatures(class))
             .chain(char_buffer::Method::operation_signatures(class))
+            .chain(integral_buffer::Method::signatures(class))
+            .chain(charset_encoder::Method::operation_signatures(class))
+            .chain(coder_result::Method::operation_signatures(class))
+            .chain(
+                decoder
+                    .into_iter()
+                    .flat_map(charset_decoder::Method::operation_signatures),
+            )
     }
 
     pub fn since(self) -> u16 {
@@ -275,6 +494,8 @@ impl Method {
             | Self::View(_, release)
             | Self::Access(_, release) => release,
             Self::Character(method) => method.since(),
+            Self::Integral(method) => method.since(),
+            Self::Mapped(method) => method.since(),
             _ => 8,
         }
     }
@@ -283,12 +504,16 @@ impl Method {
         PUBLIC
             | match self {
                 Self::Abstract(_) => ABSTRACT,
+                Self::Mapped(_) => FINAL,
                 Self::Allocate(_)
                 | Self::Wrap(_)
                 | Self::Order(Order::Native)
                 | Self::FileVisitOptionValues
                 | Self::FileVisitOptionByName => STATIC,
                 Self::Character(method) => method.access(),
+                Self::CharsetDecoder(method) => method.access(),
+                Self::CharsetEncoder(method) => method.access(),
+                Self::CoderResult(method) => method.access(),
                 _ => 0,
             }
     }
@@ -299,7 +524,7 @@ impl Method {
         linker: &mut Linker<R>,
         mut code: Vec<W<'static>>,
     ) -> Result<Body> {
-        let layout = Layout::for_storage(class == CharBuffer, linker)?;
+        let layout = Layout::for_storage(class, linker)?;
         let locals = match self {
             Self::Abstract(_) => {
                 code.push(W::Unreachable);
@@ -332,7 +557,11 @@ impl Method {
                 Vec::new()
             }
             Self::Array(offset) => {
-                layout.flag(0, DIRECT | SEQUENCE, &mut code);
+                layout.flag(
+                    0,
+                    DIRECT | SEQUENCE | integral_buffer::BYTE_BACKED,
+                    &mut code,
+                );
                 reject(Builtin::UnsupportedOperationException, linker, &mut code);
                 layout.require_writable(0, linker, &mut code);
                 layout.get(0, if offset { OFFSET } else { CONTENT }, &mut code);
@@ -341,7 +570,21 @@ impl Method {
             Self::View(view, _) => layout.view(view, linker, &mut code),
             Self::Access(operation, _) => operation.emit(layout, linker, &mut code),
             Self::Primitive(operation) => operation.emit(layout, linker, &mut code),
+            Self::Mapped(operation) => operation.emit(layout, linker, &mut code),
             Self::Character(method) => method.emit(layout, linker, &mut code)?,
+            Self::CharsetDecoder(method) => {
+                let class = linker.classes.load_builtin(Builtin::Nio(class));
+                method.emit(class, layout, linker, &mut code)?
+            }
+            Self::CharsetEncoder(method) => {
+                let class = linker.classes.load_builtin(Builtin::Nio(class));
+                method.emit(class, linker, &mut code)?
+            }
+            Self::CoderResult(method) => {
+                let class = linker.classes.load_builtin(Builtin::Nio(class));
+                method.emit(class, linker, &mut code)?
+            }
+            Self::Integral(method) => method.emit(layout, linker, &mut code)?,
             Self::Order(order) => {
                 layout.order(order, linker, &mut code);
                 Vec::new()
@@ -365,25 +608,55 @@ pub(super) struct Layout {
     buffer: u32,
     storage: u32,
     pub(super) array: u32,
+    mapped_type: u32,
+    unsupported_mapped: u32,
     character: bool,
+    integral: Option<integral_buffer::Kind>,
 }
 
 impl Layout {
     pub(super) fn load<R: Read + Seek>(linker: &mut Linker<R>) -> Result<Self> {
-        Self::for_storage(false, linker)
+        Self::for_storage(ByteBuffer, linker)
     }
 
-    fn for_storage<R: Read + Seek>(character: bool, linker: &mut Linker<R>) -> Result<Self> {
+    fn for_storage<R: Read + Seek>(class: Class, linker: &mut Linker<R>) -> Result<Self> {
+        let (storage, array) = match class {
+            CharBuffer => (CharBuffer, "[C"),
+            IntBuffer => (IntBuffer, "[I"),
+            LongBuffer => (LongBuffer, "[J"),
+            _ => (ByteBuffer, "[B"),
+        };
         Ok(Self {
             buffer: linker.classes.load_builtin(Builtin::Nio(Buffer)),
-            storage: linker.classes.load_builtin(Builtin::Nio(if character {
-                CharBuffer
-            } else {
-                ByteBuffer
-            })),
-            array: linker.classes.load(if character { "[C" } else { "[B" })?,
-            character,
+            storage: linker.classes.load_builtin(Builtin::Nio(storage)),
+            array: linker.classes.load(array)?,
+            mapped_type: linker.classes.load_builtin(Builtin::Nio(MappedStorage)),
+            unsupported_mapped: linker.exception(Builtin::UnsupportedOperationException),
+            character: class == CharBuffer,
+            integral: match class {
+                IntBuffer => Some(integral_buffer::Kind::Int),
+                LongBuffer => Some(integral_buffer::Kind::Long),
+                _ => None,
+            },
         })
+    }
+
+    fn heap_class(self) -> Class {
+        if self.character {
+            HeapCharBuffer
+        } else if let Some(kind) = self.integral {
+            kind.heap()
+        } else {
+            HeapByteBuffer
+        }
+    }
+
+    fn heap_flags(self) -> i32 {
+        if self.integral.is_some() {
+            LITTLE_ENDIAN
+        } else {
+            0
+        }
     }
 
     pub(super) fn get(self, object: u32, field: u32, code: &mut Vec<W<'static>>) {
@@ -423,8 +696,27 @@ impl Layout {
     }
 
     pub(super) fn contents(self, object: u32, code: &mut Vec<W<'static>>) {
-        self.get(object, CONTENT, code);
+        if !self.character {
+            mapping::test(self, object, code);
+            code.push(W::If(BlockType::Empty));
+            code.extend(exceptions::throw_new(self.unsupported_mapped));
+            code.push(W::End);
+        }
+        self.array_contents(object, code);
+    }
+
+    fn array_contents(self, object: u32, code: &mut Vec<W<'static>>) {
+        self.backing(object, code);
         code.push(cast(self.array));
+    }
+
+    pub(super) fn backing(self, object: u32, code: &mut Vec<W<'static>>) {
+        self.get(object, CONTENT, code);
+    }
+
+    pub(super) fn positioned_backing(self, object: u32, code: &mut Vec<W<'static>>) {
+        self.backing(object, code);
+        self.position_address(object, code);
     }
 
     pub(super) fn positioned_contents(self, object: u32, code: &mut Vec<W<'static>>) {
@@ -436,6 +728,10 @@ impl Layout {
         self.get(object, LIMIT, code);
         self.get(object, POSITION, code);
         code.push(W::I32Sub);
+    }
+
+    pub(super) fn read_only(self, object: u32, code: &mut Vec<W<'static>>) {
+        self.flag(object, READ_ONLY, code);
     }
 
     pub(super) fn address(self, object: u32, index: u32, code: &mut Vec<W<'static>>) {
@@ -527,10 +823,8 @@ impl Layout {
     ) -> Vec<ValType> {
         let class = if direct {
             DirectByteBuffer
-        } else if self.character {
-            HeapCharBuffer
         } else {
-            HeapByteBuffer
+            self.heap_class()
         };
         let exception = linker.exception(Builtin::IllegalArgumentException);
         super::arrays::check_negative(0, exception, code);
@@ -542,7 +836,7 @@ impl Layout {
             W::LocalGet(0),
             W::ArrayNewDefault(self.array),
             W::I32Const(0),
-            W::I32Const(if direct { DIRECT } else { 0 }),
+            W::I32Const(if direct { DIRECT } else { self.heap_flags() }),
             W::StructNew(linker.builtin_instance(Builtin::Nio(class))),
         ]);
         Vec::new()
@@ -571,12 +865,8 @@ impl Layout {
             W::LocalGet(length),
             W::LocalGet(0),
             W::I32Const(0),
-            W::I32Const(0),
-            W::StructNew(linker.builtin_instance(Builtin::Nio(if self.character {
-                HeapCharBuffer
-            } else {
-                HeapByteBuffer
-            }))),
+            W::I32Const(self.heap_flags()),
+            W::StructNew(linker.builtin_instance(Builtin::Nio(self.heap_class()))),
         ]);
         vec![ValType::I32]
     }

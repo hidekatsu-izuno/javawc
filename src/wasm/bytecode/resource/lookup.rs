@@ -5,7 +5,10 @@ use std::io::{Read, Seek};
 use anyhow::Result;
 use wasm_encoder::{BlockType, HeapType, Instruction as W, ValType};
 
-use crate::{java::classfile::MethodRef, wasm::archive_runtime::Import};
+use crate::{
+    java::classfile::MethodRef,
+    wasm::{archive_runtime::Import, dynamic_class},
+};
 
 use super::{
     super::{
@@ -21,6 +24,7 @@ use super::{
         standard,
     },
     LOADER_SCOPE,
+    class_type::{ARRAY_ACCESS_MODIFIERS, ARRAY_MODIFIERS, MODIFIERS},
 };
 
 pub(in crate::wasm::bytecode) const CALLER_DESCRIPTOR: &str =
@@ -76,7 +80,7 @@ impl Method {
                 let (_, body) = for_name(linker.application_loader(), linker)?;
                 return Ok(body);
             }
-            Self::Loader => with_loader(linker, &mut code)?,
+            Self::Loader => with_loader(linker, &mut code, true)?,
             Self::Module => with_module(linker, &mut code)?,
             Self::Primitive => {
                 nonnull(0, linker, &mut code);
@@ -99,6 +103,15 @@ impl Method {
         code.push(W::End);
         Ok(Body::new(locals, code))
     }
+}
+
+pub(in crate::wasm::bytecode) fn without_initialization<R: Read + Seek>(
+    linker: &mut Linker<R>,
+) -> Result<Body> {
+    let mut code = Vec::new();
+    let locals = with_loader(linker, &mut code, false)?;
+    code.push(W::End);
+    Ok(Body::new(locals, code))
 }
 
 pub(in crate::wasm::bytecode) fn for_name<R: Read + Seek>(
@@ -140,9 +153,140 @@ pub(in crate::wasm::bytecode) fn for_name<R: Read + Seek>(
     ))
 }
 
+pub(in crate::wasm::bytecode) fn for_name_literal<R: Read + Seek>(
+    scope: u8,
+    target: u32,
+    linker: &mut Linker<R>,
+) -> (Signature, Body) {
+    const NAME: u32 = 0;
+    const RESULT: u32 = 1;
+    const LOADER: u32 = 2;
+    let string = linker.runtime_string();
+    let (class, mirror) = linker.class_mirror(target);
+    let mut code = Vec::new();
+    nonnull(NAME, linker, &mut code);
+    let locals = if scope == 0 {
+        code.extend([W::Call(mirror), W::LocalSet(RESULT)]);
+        vec![PAYLOAD]
+    } else {
+        let loader = linker.loader(scope);
+        let find = linker.find_loaded_class();
+        code.extend([
+            W::Call(loader),
+            W::LocalTee(LOADER),
+            W::LocalGet(NAME),
+            W::Call(find),
+            W::LocalTee(RESULT),
+            W::RefIsNull,
+            W::If(BlockType::Empty),
+            W::Call(mirror),
+            W::LocalSet(RESULT),
+            W::End,
+        ]);
+        // An already initiated runtime definition still wins over the archive definition.
+        verify_and_record_name(NAME, LOADER, RESULT, linker, &mut code);
+        vec![PAYLOAD; 2]
+    };
+    code.extend([
+        W::LocalGet(RESULT),
+        W::Call(linker.initialize_mirror()),
+        W::LocalGet(RESULT),
+        W::End,
+    ]);
+    (
+        Signature {
+            params: vec![Value::Ref(string)],
+            result: Some(class),
+        },
+        Body::new(locals, code),
+    )
+}
+
+pub(in crate::wasm::bytecode) fn for_name_absent<R: Read + Seek>(
+    scope: u8,
+    linker: &mut Linker<R>,
+) -> (Signature, Body) {
+    const NAME: u32 = 0;
+    const RESULT: u32 = 1;
+    const ID: u32 = 2;
+    let string = linker.runtime_string();
+    let mirror = linker.builtin_instance(Builtin::Class);
+    let mut code = Vec::new();
+    nonnull(NAME, linker, &mut code);
+    let locals = if scope == 0 {
+        missing(NAME, linker, &mut code);
+        Vec::new()
+    } else {
+        // A runtime definition already initiated by the caller's loader still wins.
+        code.extend([
+            W::Call(linker.loader(scope)),
+            W::LocalGet(NAME),
+            W::Call(linker.find_loaded_class()),
+            W::LocalTee(RESULT),
+            W::RefIsNull,
+            W::If(BlockType::Empty),
+        ]);
+        missing(NAME, linker, &mut code);
+        code.push(W::End);
+        field(mirror, CLASS_ID, RESULT, &mut code);
+        code.extend([
+            W::LocalTee(ID),
+            W::I32Const(dynamic_class::CLASS_ID_BASE),
+            W::I32GeS,
+            W::If(BlockType::Empty),
+            W::LocalGet(ID),
+            W::Call(linker.initialize_defined_class()),
+            W::End,
+            W::LocalGet(RESULT),
+        ]);
+        vec![PAYLOAD, ValType::I32]
+    };
+    code.push(W::End);
+    (
+        Signature {
+            params: vec![Value::Ref(string)],
+            result: Some(Value::Ref(mirror)),
+        },
+        Body::new(locals, code),
+    )
+}
+
+pub(in crate::wasm::bytecode) fn for_name_set<R: Read + Seek>(
+    targets: Vec<(u32, u32)>,
+    linker: &mut Linker<R>,
+) -> (Signature, Body) {
+    let string = linker.runtime_string();
+    let class = linker.builtin_instance(Builtin::Class);
+    let equals = linker.string_equals();
+    let mut code = Vec::new();
+    nonnull(0, linker, &mut code);
+    for (literal, function) in targets {
+        code.extend([
+            W::LocalGet(0),
+            W::Call(literal),
+            W::Call(equals),
+            W::If(BlockType::Empty),
+            W::LocalGet(0),
+            W::Call(function),
+            W::Return,
+            W::End,
+        ]);
+    }
+    missing(0, linker, &mut code);
+    code.push(W::End);
+    (
+        Signature {
+            params: vec![Value::Ref(string)],
+            result: Some(Value::Ref(class)),
+        },
+        Body::new([], code),
+    )
+}
+
 fn with_loader<R: Read + Seek>(
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
+    initialize: bool,
 ) -> Result<Vec<ValType>> {
     let (rank, primitive, component_name, result) = (3, 4, 5, 6);
     let chars = linker.classes.load("[C")?;
@@ -166,12 +310,16 @@ fn with_loader<R: Read + Seek>(
         W::If(BlockType::Empty),
     ]);
     load_named(0, 2, result, linker, code)?;
+    if initialize {
+        code.extend([
+            W::LocalGet(1),
+            W::If(BlockType::Empty),
+            W::LocalGet(result),
+            W::Call(linker.initialize_mirror()),
+            W::End,
+        ]);
+    }
     code.extend([
-        W::LocalGet(1),
-        W::If(BlockType::Empty),
-        W::LocalGet(result),
-        W::Call(linker.initialize_mirror()),
-        W::End,
         W::LocalGet(result),
         W::Return,
         W::End,
@@ -308,6 +456,17 @@ pub(in crate::wasm::bytecode) fn load_named<R: Read + Seek>(
     ]);
     missing(name, linker, code);
     code.push(W::End);
+    verify_and_record_name(name, loader, result, linker, code);
+    Ok(())
+}
+
+fn verify_and_record_name<R: Read + Seek>(
+    name: u32,
+    loader: u32,
+    result: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) {
     let mirror = linker.builtin_instance(Builtin::Class);
     field(mirror, NAME, result, code);
     code.extend([
@@ -319,7 +478,6 @@ pub(in crate::wasm::bytecode) fn load_named<R: Read + Seek>(
     missing(name, linker, code);
     code.push(W::End);
     record_initiation(name, loader, result, linker, code);
-    Ok(())
 }
 
 fn record_initiation<R: Read + Seek>(
@@ -493,8 +651,13 @@ impl ArrayClass {
         field(self.mirror, DEFINING_LOADER, 0, &mut code);
         code.push(W::RefNull(NULL_REF));
         field(self.mirror, PACKAGE_NAME, 0, &mut code);
+        code.extend([W::RefNull(NULL_REF), W::RefNull(NULL_REF)]);
+        field(self.mirror, MODIFIERS, 0, &mut code);
         code.extend([
-            W::RefNull(NULL_REF),
+            W::I32Const(i32::from(ARRAY_ACCESS_MODIFIERS)),
+            W::I32And,
+            W::I32Const(i32::from(ARRAY_MODIFIERS)),
+            W::I32Or,
             W::RefNull(NULL_REF),
             W::StructNew(self.mirror),
             W::LocalTee(array),

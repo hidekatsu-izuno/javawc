@@ -1,6 +1,7 @@
 //! Java Properties with a defaults chain and release-specific map storage.
 
 mod text;
+mod xml;
 
 use super::*;
 use crate::wasm::bytecode::collections::constructor;
@@ -23,6 +24,8 @@ pub(in crate::wasm::bytecode) enum Method {
     Set,
     Load(bool),
     Store(bool),
+    LoadXml,
+    StoreXml(xml::Encoding),
     Save,
     Names(bool),
     List(bool),
@@ -43,6 +46,10 @@ impl Method {
         (Properties, "setProperty", SET_PROPERTY) => Self::Set,
         (Properties, "load", "(Ljava/io/Reader;)V") => Self::Load(true),
         (Properties, "load", "(Ljava/io/InputStream;)V") => Self::Load(false),
+        (Properties, "loadFromXML", "(Ljava/io/InputStream;)V") => Self::LoadXml,
+        (Properties, "storeToXML", "(Ljava/io/OutputStream;Ljava/lang/String;)V") => Self::StoreXml(xml::Encoding::Default),
+        (Properties, "storeToXML", "(Ljava/io/OutputStream;Ljava/lang/String;Ljava/lang/String;)V") => Self::StoreXml(xml::Encoding::Name),
+        (Properties, "storeToXML", "(Ljava/io/OutputStream;Ljava/lang/String;Ljava/nio/charset/Charset;)V") => Self::StoreXml(xml::Encoding::Charset),
         (Properties, "store", "(Ljava/io/Writer;Ljava/lang/String;)V") => Self::Store(true),
         (Properties, "store", "(Ljava/io/OutputStream;Ljava/lang/String;)V") => Self::Store(false),
         (Properties, "save", "(Ljava/io/OutputStream;Ljava/lang/String;)V") => Self::Save,
@@ -111,13 +118,16 @@ impl Method {
             | Self::ConcurrentView(_)
             | Self::ConcurrentClone
             | Self::ConcurrentRehash => 9,
+            Self::StoreXml(xml::Encoding::Charset) => 10,
             _ => 8,
         }
     }
 
     pub(super) fn access(self) -> u16 {
         match self {
-            Self::Load(_) | Self::Set | Self::ConcurrentClone => PUBLIC | SYNCHRONIZED,
+            Self::Load(_) | Self::LoadXml | Self::Set | Self::ConcurrentClone => {
+                PUBLIC | SYNCHRONIZED
+            }
             Self::ConcurrentRehash => PROTECTED,
             Self::Concurrent(_, _, access) => access,
             _ => PUBLIC,
@@ -162,6 +172,8 @@ impl Method {
             }
             Self::Load(characters) => text::load(class, characters, linker, &mut code)?,
             Self::Store(characters) => text::store(class, characters, linker, &mut code)?,
+            Self::LoadXml => xml::load(class, linker, &mut code)?,
+            Self::StoreXml(encoding) => xml::store(class, encoding, linker, &mut code)?,
             Self::Save => text::save(class, linker, &mut code)?,
             Self::Names(strings) => names(class, strings, linker, &mut code)?,
             Self::List(writer) => list(class, writer, linker, &mut code)?,

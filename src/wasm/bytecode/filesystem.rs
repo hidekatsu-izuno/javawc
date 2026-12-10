@@ -1,6 +1,8 @@
 //! Java file objects and calls to the archive runtime's preopened filesystem.
 
 pub(super) mod path;
+mod temporary;
+mod uri;
 
 use std::io::{Read, Seek};
 
@@ -11,7 +13,7 @@ use crate::{
     java::classfile::{BRIDGE, MethodRef, PUBLIC, STATIC, SYNTHETIC},
     wasm::archive_runtime::{
         Import,
-        filesystem::{ROOT, attribute, mutation, text},
+        filesystem::{ROOT, attribute, mutation, path_attributes, real_path, text},
     },
 };
 
@@ -45,7 +47,11 @@ pub(super) enum Method {
     Path,
     Text(i32, bool),
     Attribute(i32, bool),
+    SetPermission(i32),
+    SetReadOnly,
+    SetOwnerPermission(&'static str),
     Mutate(i32),
+    DeleteOnExit,
     Equals,
     Compare,
     CompareBridge,
@@ -53,6 +59,11 @@ pub(super) enum Method {
     List(bool),
     Roots,
     ToPath,
+    ToUri,
+    FromUri,
+    ResolveFile(bool),
+    CanonicalPath,
+    Temporary(bool),
 }
 
 impl Method {
@@ -72,13 +83,16 @@ impl Method {
             "(Ljava/io/File;Ljava/lang/String;)V",
             Self::Construct(Constructor::File),
         ),
+        ("<init>", "(Ljava/net/URI;)V", Self::FromUri),
         ("getPath", STRING, Self::Path),
         ("toString", STRING, Self::Path),
         ("getName", STRING, Self::Text(text::NAME, false)),
         ("getParent", STRING, Self::Text(text::PARENT, false)),
         ("getParentFile", FILE, Self::Text(text::PARENT, true)),
         ("getAbsolutePath", STRING, Self::Text(text::ABSOLUTE, false)),
-        ("getAbsoluteFile", FILE, Self::Text(text::ABSOLUTE, true)),
+        ("getAbsoluteFile", FILE, Self::ResolveFile(false)),
+        ("getCanonicalPath", STRING, Self::CanonicalPath),
+        ("getCanonicalFile", FILE, Self::ResolveFile(true)),
         (
             "isAbsolute",
             BOOLEAN,
@@ -110,6 +124,26 @@ impl Method {
             "canExecute",
             BOOLEAN,
             Self::Attribute(attribute::EXECUTE, false),
+        ),
+        ("setReadable", "(ZZ)Z", Self::SetPermission(0o400)),
+        ("setWritable", "(ZZ)Z", Self::SetPermission(0o200)),
+        ("setExecutable", "(ZZ)Z", Self::SetPermission(0o100)),
+        ("setReadOnly", BOOLEAN, Self::SetReadOnly),
+        ("deleteOnExit", "()V", Self::DeleteOnExit),
+        (
+            "setReadable",
+            "(Z)Z",
+            Self::SetOwnerPermission("setReadable"),
+        ),
+        (
+            "setWritable",
+            "(Z)Z",
+            Self::SetOwnerPermission("setWritable"),
+        ),
+        (
+            "setExecutable",
+            "(Z)Z",
+            Self::SetOwnerPermission("setExecutable"),
         ),
         ("length", LONG, Self::Attribute(attribute::LENGTH, true)),
         (
@@ -154,6 +188,17 @@ impl Method {
         ("listFiles", FILE_ARRAY, Self::List(true)),
         ("listRoots", FILE_ARRAY, Self::Roots),
         ("toPath", "()Ljava/nio/file/Path;", Self::ToPath),
+        ("toURI", "()Ljava/net/URI;", Self::ToUri),
+        (
+            "createTempFile",
+            "(Ljava/lang/String;Ljava/lang/String;)Ljava/io/File;",
+            Self::Temporary(false),
+        ),
+        (
+            "createTempFile",
+            "(Ljava/lang/String;Ljava/lang/String;Ljava/io/File;)Ljava/io/File;",
+            Self::Temporary(true),
+        ),
     ];
 
     pub fn find(name: &str, descriptor: &str) -> Option<Self> {
@@ -172,7 +217,7 @@ impl Method {
     pub fn access(self) -> u16 {
         PUBLIC
             | match self {
-                Self::Roots => STATIC,
+                Self::Roots | Self::Temporary(_) => STATIC,
                 Self::CompareBridge => BRIDGE | SYNTHETIC,
                 _ => 0,
             }
@@ -194,6 +239,9 @@ impl Method {
         let release = i32::from(linker.classes.target_release());
         let mut locals = Vec::new();
         match self {
+            Self::Temporary(explicit) => {
+                locals = temporary::create(explicit, &layout, linker, &mut code)?
+            }
             Self::Construct(kind) => {
                 let child = if matches!(kind, Constructor::Name) {
                     1
@@ -225,6 +273,43 @@ impl Method {
                 ]);
             }
             Self::Path => code.extend(layout.path(0)),
+            Self::ResolveFile(canonical) => {
+                let path = super::documents::virtual_call(
+                    Builtin::File,
+                    if canonical {
+                        "getCanonicalPath"
+                    } else {
+                        "getAbsolutePath"
+                    },
+                    STRING,
+                    linker,
+                )?;
+                code.extend([W::LocalGet(0), W::Call(path), W::LocalSet(1)]);
+                nonnull(1, linker, &mut code);
+                code.extend([W::LocalGet(1), W::RefNull(NULL_REF), W::StructNew(class)]);
+                locals.push(PAYLOAD);
+            }
+            Self::CanonicalPath => {
+                code.extend(layout.units(0));
+                code.extend([
+                    W::I32Const(real_path::FILE_CANONICAL),
+                    W::I32Const(release),
+                    W::Call(linker.import(Import::PathReal)),
+                    cast(chars),
+                    W::StructNew(string),
+                    W::LocalSet(1),
+                    W::If(BlockType::Empty),
+                ]);
+                exceptions::throw_new_with_message(
+                    linker.exception(Builtin::IOException),
+                    W::LocalGet(1),
+                    &mut code,
+                );
+                code.extend([W::End, W::LocalGet(1)]);
+                locals.push(PAYLOAD);
+            }
+            Self::ToUri => locals = uri::from_file(&layout, linker, &mut code)?,
+            Self::FromUri => locals = uri::to_file(&layout, linker, &mut code)?,
             Self::Text(operation, file) => {
                 code.extend(layout.units(0));
                 code.extend([
@@ -256,6 +341,75 @@ impl Method {
                 if !wide {
                     code.push(W::I32WrapI64);
                 }
+            }
+            Self::SetPermission(_) | Self::SetReadOnly => {
+                code.extend(layout.units(0));
+                if release < 25 {
+                    // Older releases pass the empty pathname to the operating system.
+                    let path = if matches!(self, Self::SetReadOnly) {
+                        1
+                    } else {
+                        3
+                    };
+                    code.extend([
+                        W::LocalTee(path),
+                        cast(chars),
+                        W::ArrayLen,
+                        W::I32Eqz,
+                        W::If(BlockType::Empty),
+                        W::I32Const(0),
+                        W::Return,
+                        W::End,
+                        W::LocalGet(path),
+                        cast(chars),
+                    ]);
+                    locals.push(PAYLOAD);
+                }
+                code.extend([W::I32Const(path_attributes::UPDATE_MODE), W::I32Const(1)]);
+                if let Self::SetPermission(owner) = self {
+                    let all = owner | (owner >> 3) | (owner >> 6);
+                    code.extend([
+                        W::I32Const(owner),
+                        W::I32Const(all),
+                        W::LocalGet(2),
+                        W::Select,
+                        W::I32Const(1),
+                        W::I32Const(-1),
+                        W::LocalGet(1),
+                        W::Select,
+                        W::I32Mul,
+                    ]);
+                } else {
+                    code.push(W::I32Const(-0o222));
+                }
+                code.extend([
+                    W::Call(linker.import(Import::FileAttributeValue)),
+                    W::I32Eqz,
+                ]);
+            }
+            Self::SetOwnerPermission(name) => {
+                let setter = super::documents::virtual_call(Builtin::File, name, "(ZZ)Z", linker)?;
+                code.extend([
+                    W::LocalGet(0),
+                    W::LocalGet(1),
+                    W::I32Const(1),
+                    W::Call(setter),
+                ]);
+            }
+            Self::DeleteOnExit => {
+                linker.import(Import::DeleteFilesOnExit);
+                code.extend(layout.units(0));
+                code.extend([
+                    W::I32Const(release),
+                    W::Call(linker.import(Import::RegisterFileDeletion)),
+                    W::If(BlockType::Empty),
+                ]);
+                exceptions::throw_new_with_message(
+                    linker.exception(Builtin::IllegalStateException),
+                    W::Call(super::concat::word("Shutdown in progress", linker)),
+                    &mut code,
+                );
+                code.push(W::End);
             }
             Self::Mutate(operation) => {
                 match operation {

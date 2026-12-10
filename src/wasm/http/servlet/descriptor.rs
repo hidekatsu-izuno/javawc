@@ -1,5 +1,7 @@
 //! Effective Servlet deployment metadata from web.xml and source annotations.
 
+mod security_constraints;
+
 use std::collections::{HashMap, HashSet};
 use std::io::{Read, Seek};
 
@@ -155,76 +157,6 @@ impl JspPropertyGroup {
     }
 }
 
-fn read_security_method(node: Node<'_, '_>) -> Result<String> {
-    let value = text(node)?;
-    let method = value.trim();
-    hyper::Method::from_bytes(method.as_bytes()).map_err(|_| {
-        invalid(format!(
-            "invalid security constraint HTTP method {method:?}"
-        ))
-    })?;
-    Ok(method.to_owned())
-}
-
-fn security_rules(root: Node<'_, '_>) -> Result<bool> {
-    let mut present = false;
-    for constraint in children(root, "security-constraint") {
-        if let Some(auth) = single_element(constraint, "auth-constraint")? {
-            for role in children(auth, "role-name") {
-                role_name(role)?;
-            }
-        }
-        if let Some(data) = single_element(constraint, "user-data-constraint")? {
-            match required(data, "transport-guarantee")?.as_str() {
-                "NONE" | "INTEGRAL" | "CONFIDENTIAL" => {}
-                guarantee => {
-                    return Err(invalid(format!(
-                        "invalid transport guarantee {guarantee:?}"
-                    )));
-                }
-            }
-        }
-        let mut has_collection = false;
-        for collection in children(constraint, "web-resource-collection") {
-            let patterns = children(collection, "url-pattern")
-                .map(read_pattern)
-                .collect::<Result<Vec<_>>>()?;
-            if patterns.is_empty() {
-                return Err(invalid("a web-resource-collection requires a url-pattern"));
-            }
-            let methods = children(collection, "http-method")
-                .map(read_security_method)
-                .collect::<Result<Vec<_>>>()?;
-            let omitted = children(collection, "http-method-omission")
-                .map(read_security_method)
-                .collect::<Result<Vec<_>>>()?;
-            let omit_methods = !omitted.is_empty();
-            if omit_methods && !methods.is_empty() {
-                return Err(invalid(
-                    "a web-resource-collection cannot mix http-method and http-method-omission",
-                ));
-            }
-            has_collection = true;
-        }
-        if !has_collection {
-            return Err(invalid(
-                "a security-constraint requires a web-resource-collection",
-            ));
-        }
-        present = true;
-    }
-    Ok(present)
-}
-
-fn role_name(element: Node<'_, '_>) -> Result<String> {
-    let text = text(element)?;
-    let role = text.trim();
-    if role.is_empty() {
-        return Err(invalid("empty security role name"));
-    }
-    Ok(role.to_owned())
-}
-
 fn login_config(root: Node<'_, '_>) -> Result<Option<(String, String)>> {
     let Some(config) = single_element(root, "login-config")? else {
         return Ok(None);
@@ -248,7 +180,11 @@ pub(super) fn web_document(resources: &[Resource]) -> Result<Document<'_>> {
         .transpose()
         .map_err(invalid)?
         .unwrap_or("<web-app/>");
-    let document = Document::parse(xml).map_err(invalid)?;
+    let options = roxmltree::ParsingOptions {
+        allow_dtd: legacy_servlet_version(xml).is_some(),
+        ..roxmltree::ParsingOptions::default()
+    };
+    let document = Document::parse_with_options(xml, options).map_err(invalid)?;
     if !document.root_element().has_tag_name("web-app") {
         return Err(invalid("expected a web-app element"));
     }
@@ -257,7 +193,8 @@ pub(super) fn web_document(resources: &[Resource]) -> Result<Document<'_>> {
 
 fn servlet_version(web: Node<'_, '_>) -> Result<(u8, u8)> {
     let Some(version) = web.attribute("version").map(str::trim) else {
-        return Ok((SERVLET_MAJOR_VERSION, SERVLET_MINOR_VERSION));
+        return Ok(legacy_servlet_version(web.document().input_text())
+            .unwrap_or((SERVLET_MAJOR_VERSION, SERVLET_MINOR_VERSION)));
     };
     let parsed = version
         .split_once('.')
@@ -269,6 +206,36 @@ fn servlet_version(web: Node<'_, '_>) -> Result<(u8, u8)> {
                 "unsupported Servlet descriptor version {version:?}"
             ))
         })
+}
+
+fn legacy_servlet_version(xml: &str) -> Option<(u8, u8)> {
+    let mut preamble = xml.trim_start_matches('\u{feff}').trim_start();
+    loop {
+        let end = if preamble.starts_with("<?") {
+            "?>"
+        } else if preamble.starts_with("<!--") {
+            "-->"
+        } else {
+            break;
+        };
+        preamble = preamble.split_once(end)?.1.trim_start();
+    }
+    let public = preamble
+        .strip_prefix("<!DOCTYPE")?
+        .trim_start()
+        .strip_prefix("web-app")?
+        .trim_start()
+        .strip_prefix("PUBLIC")?
+        .trim_start();
+    let quote = public
+        .chars()
+        .next()
+        .filter(|quote| matches!(quote, '\'' | '"'))?;
+    match public[1..].split_once(quote)?.0 {
+        "-//Sun Microsystems, Inc.//DTD Web Application 2.2//EN" => Some((2, 2)),
+        "-//Sun Microsystems, Inc.//DTD Web Application 2.3//EN" => Some((2, 3)),
+        _ => None,
+    }
 }
 
 pub(super) fn metadata_complete(element: Node<'_, '_>) -> Result<bool> {
@@ -388,6 +355,8 @@ pub(super) struct Registration {
     pub load_on_startup: Option<i32>,
     pub async_supported: Option<bool>,
     pub multipart: Option<MultipartConfig>,
+    pub run_as: Option<String>,
+    pub role_links: Parameters,
 }
 
 impl Registration {
@@ -530,7 +499,8 @@ pub(super) struct Deployment {
     mime_types: Parameters,
     welcome_files: Vec<String>,
     jsp_config: JspConfig,
-    has_security_rules: bool,
+    security_constraints: Vec<security_constraints::Constraint>,
+    unsupported_login: bool,
     security_roles: Vec<String>,
     pub basic_realm: Option<String>,
     deny_uncovered_methods: bool,
@@ -547,6 +517,7 @@ pub(in crate::wasm) struct BinaryRegistration {
     pub class: String,
     pub params: Parameters,
     pub load_on_startup: Option<i32>,
+    pub run_as: Option<String>,
 }
 
 pub(in crate::wasm) struct BinaryDeployment {
@@ -554,6 +525,7 @@ pub(in crate::wasm) struct BinaryDeployment {
     pub annotated_servlets: Vec<String>,
     pub deployment_annotations: bool,
     pub filters: Vec<BinaryRegistration>,
+    pub initializers: Vec<initializers::BinaryInitializer>,
     pub listeners: Vec<String>,
     pub exception_pages: Vec<(String, String)>,
     pub context: BinaryContext,
@@ -561,34 +533,51 @@ pub(in crate::wasm) struct BinaryDeployment {
     pub web: web::Resources,
 }
 
+impl BinaryDeployment {
+    pub fn may_dispatch_async(&self) -> bool {
+        // Startup callbacks can enable async even if the descriptor enables no servlet.
+        !self.mappings.async_servlets.is_empty()
+            || !self.initializers.is_empty()
+            || !self.listeners.is_empty()
+            || !self.filters.is_empty()
+            || self
+                .servlets
+                .iter()
+                .any(|entry| entry.load_on_startup.is_some_and(|priority| priority >= 0))
+    }
+}
+
 pub(in crate::wasm) struct BinaryContext {
     pub name: Option<String>,
     pub params: Parameters,
     pub effective_version: (u8, u8),
     pub session_timeout: i32,
+    pub session_tracking_modes: i32,
+    pub session_cookie_name: Option<String>,
+    pub session_cookie_attributes: Parameters,
 }
 
 pub(in crate::wasm) fn binary_registrations<R: Read + Seek>(
     archive: &mut BinaryArchive<R>,
-    resources: &[Resource],
+    mut resources: Vec<Resource>,
     entry: Option<&str>,
     remap: bool,
+    platform_parents: impl Fn(&str) -> Vec<String>,
 ) -> Result<BinaryDeployment> {
-    let libraries = Libraries::read(resources)?;
+    resources.extend(initializers::application_services(archive, remap)?);
+    let libraries = Libraries::read(&resources, archive.target_release())?;
     let mut annotated_servlets = Vec::new();
     let mut deployment_annotations = false;
-    let settings = Deployment::read(
-        resources,
+    let mut initializers = Vec::new();
+    let mut settings = Deployment::read(
+        &resources,
         &libraries,
         entry,
         Some(web::DEFAULT_SERVLET as usize),
         remap,
         |deploy_annotations, providers| {
-            if !providers.is_empty() {
-                return Err(invalid(
-                    "Servlet container initializers require binary Servlet runtime support",
-                ));
-            }
+            initializers =
+                initializers::binary(archive, &libraries, providers, remap, platform_parents)?;
             if !deploy_annotations {
                 return Ok(DeploymentAnnotations::default());
             }
@@ -603,19 +592,32 @@ pub(in crate::wasm) fn binary_registrations<R: Read + Seek>(
             Ok(annotations)
         },
     )?;
-    if settings.has_security_rules
-        || settings.basic_realm.is_some()
-        || settings.deny_uncovered_methods
-    {
+    if settings.unsupported_login {
         return Err(invalid(
             "the binary Servlet runtime cannot apply this deployment's security rules",
         ));
     }
+    let descriptor_security = security_constraints::policies(
+        &settings.security_constraints,
+        &settings.security_roles,
+        settings.basic_realm.is_some(),
+    )?;
     let mut routes = settings.servlet_mappings;
     if routes.is_empty() && entry.is_some() {
         routes.push((0, "/".to_owned()));
     }
     let slot = |index| i32::try_from(index).map_err(|_| invalid("too many Servlet registrations"));
+    let declared_double_star = settings.security_roles.iter().any(|role| role == "**");
+    let role_references = archive_runtime::ServletRoleReferences {
+        links: settings
+            .servlets
+            .iter_mut()
+            .enumerate()
+            .filter(|(_, servlet)| !servlet.role_links.is_empty())
+            .map(|(index, servlet)| Ok((slot(index)?, std::mem::take(&mut servlet.role_links))))
+            .collect::<Result<_>>()?,
+        declared_double_star,
+    };
     let routes = routes
         .into_iter()
         .map(|(servlet, pattern)| Ok((slot(servlet)?, pattern)))
@@ -642,6 +644,7 @@ pub(in crate::wasm) fn binary_registrations<R: Read + Seek>(
         class: entry.class,
         params: entry.params,
         load_on_startup: entry.load_on_startup,
+        run_as: entry.run_as,
     };
     let sessions = settings.session_config;
     let names = settings
@@ -668,6 +671,11 @@ pub(in crate::wasm) fn binary_registrations<R: Read + Seek>(
     let async_servlets = async_slots(&settings.servlets)?;
     let async_filters = async_slots(&settings.filters)?;
     let (cookies, urls) = sessions.tracking_modes.unwrap_or((true, true));
+    use archive_runtime::servlet_context_settings::{TRACK_COOKIE, TRACK_URL};
+    let session_tracking_modes =
+        (i32::from(cookies) * TRACK_COOKIE) | (i32::from(urls) * TRACK_URL);
+    let session_cookie_name = sessions.cookie_name.clone();
+    let session_cookie_attributes = sessions.cookie_attributes.clone();
     let sessions = archive_runtime::SessionSettings {
         timeout_seconds: session_timeout
             .checked_mul(60)
@@ -681,6 +689,7 @@ pub(in crate::wasm) fn binary_registrations<R: Read + Seek>(
                 .into()
         }),
         cookie_name: sessions.cookie_name.unwrap_or_else(|| "JSESSIONID".into()),
+        cookie_name_explicit: session_cookie_name.is_some(),
         cookie_attributes: sessions.cookie_attributes,
     };
     let mut error_pages = Vec::new();
@@ -712,6 +721,7 @@ pub(in crate::wasm) fn binary_registrations<R: Read + Seek>(
         annotated_servlets,
         deployment_annotations,
         filters: settings.filters.into_iter().map(registration).collect(),
+        initializers,
         listeners: settings.listeners,
         exception_pages,
         context: BinaryContext {
@@ -719,6 +729,9 @@ pub(in crate::wasm) fn binary_registrations<R: Read + Seek>(
             params: settings.context_params,
             effective_version: settings.effective_version,
             session_timeout,
+            session_tracking_modes,
+            session_cookie_name,
+            session_cookie_attributes,
         },
         mappings: ServletMappings {
             routes,
@@ -727,9 +740,23 @@ pub(in crate::wasm) fn binary_registrations<R: Read + Seek>(
             filters,
             sessions,
             request_encoding: settings.request_encoding,
+            response_encoding: settings.response_encoding,
+            locale_encodings: settings.locale_encodings,
             multipart,
             async_servlets,
             async_filters,
+            security: Vec::new(),
+            descriptor_security: descriptor_security.access,
+            protected_transport: descriptor_security.protected_transport,
+            deny_uncovered_methods: settings.deny_uncovered_methods,
+            role_references,
+            basic: settings
+                .basic_realm
+                .map(|realm_name| archive_runtime::ServletBasicConfig {
+                    realm_name,
+                    declared_double_star,
+                    session_authentication: true,
+                }),
         },
         web,
     })
@@ -756,6 +783,8 @@ impl Deployment {
                     load_on_startup: None,
                     async_supported: None,
                     multipart: None,
+                    run_as: None,
+                    role_links: Vec::new(),
                 })
                 .collect(),
             servlet_mappings: Vec::new(),
@@ -768,7 +797,8 @@ impl Deployment {
             mime_types: Vec::new(),
             welcome_files: Vec::new(),
             jsp_config: JspConfig::default(),
-            has_security_rules: false,
+            security_constraints: Vec::new(),
+            unsupported_login: false,
             security_roles: Vec::new(),
             basic_realm: None,
             deny_uncovered_methods: false,
@@ -822,8 +852,10 @@ impl Deployment {
             select_field(&layers, "response-character-encoding", |root| {
                 field(root, "response-character-encoding")
             })?;
-        deployment.basic_realm = select_field(&layers, "login-config", login_config)?
-            .and_then(|(method, realm)| (method == "BASIC").then_some(realm));
+        if let Some((method, realm)) = select_field(&layers, "login-config", login_config)? {
+            deployment.unsupported_login = !matches!(method.as_str(), "" | "NONE" | "BASIC");
+            deployment.basic_realm = (method == "BASIC").then_some(realm);
+        }
         let mut locale_encodings = Vec::new();
         let mut mime_types = Vec::new();
         for &(path, root) in &layers {
@@ -843,8 +875,10 @@ impl Deployment {
             deployment
                 .welcome_files
                 .extend(welcome_files(root).map_err(|error| fragments::in_fragment(path, error))?);
-            deployment.has_security_rules |=
-                security_rules(root).map_err(|error| fragments::in_fragment(path, error))?;
+            deployment.security_constraints.extend(
+                security_constraints::read(root)
+                    .map_err(|error| fragments::in_fragment(path, error))?,
+            );
         }
         deployment.locale_encodings = merged_parameters("locale encoding", locale_encodings)?;
         deployment.mime_types = merged_parameters("MIME mapping", mime_types)?;
@@ -1231,22 +1265,43 @@ fn registration<'a>(
         &format!("async-supported for {name:?}"),
         |element| boolean_field(element, "async-supported"),
     )?;
-    if kind == "servlet" {
+    let run_as = if kind == "servlet" {
+        select_field(layers, &format!("run-as for {name:?}"), |element| {
+            single_element(element, "run-as")?
+                .map(|element| required(element, "role-name"))
+                .transpose()
+        })?
+    } else {
+        None
+    };
+    let role_links = if kind == "servlet" {
         let mut parts = Vec::new();
         for &(path, element) in layers {
+            let mut references = HashSet::new();
             let links = children(element, "security-role-ref")
                 .map(|element| {
-                    Ok((
-                        required(element, "role-name")?,
-                        required(element, "role-link")?,
-                    ))
+                    let name = required(element, "role-name")?;
+                    if !references.insert(name.clone()) {
+                        return Err(invalid(format!(
+                            "duplicate security role reference {name:?}"
+                        )));
+                    }
+                    let link = field(element, "role-link")?
+                        .map(|link| link.trim().to_owned())
+                        .unwrap_or_else(|| name.clone());
+                    if link.is_empty() {
+                        return Err(invalid("empty role-link"));
+                    }
+                    Ok((name, link))
                 })
                 .collect::<Result<Parameters>>()
                 .map_err(|error| fragments::in_fragment(path, error))?;
             parts.push((path, links));
         }
-        merged_parameters("security role link", parts)?;
-    }
+        merged_parameters("security role link", parts)?
+    } else {
+        Vec::new()
+    };
     Ok(Registration {
         name,
         class,
@@ -1254,6 +1309,8 @@ fn registration<'a>(
         async_supported,
         load_on_startup,
         multipart,
+        run_as,
+        role_links,
     })
 }
 
@@ -1348,16 +1405,7 @@ fn read_pattern(node: Node<'_, '_>) -> Result<String> {
     Ok(pattern.to_owned())
 }
 
-pub(super) fn valid_pattern(pattern: &str) -> bool {
-    if pattern.contains(['?', '#', '\\']) || pattern.chars().any(char::is_control) {
-        return false;
-    }
-    if let Some(ext) = pattern.strip_prefix("*.") {
-        return !ext.is_empty() && !ext.contains(['*', '/']);
-    }
-    pattern.is_empty()
-        || pattern.starts_with('/') && !pattern.strip_suffix("/*").unwrap_or(pattern).contains('*')
-}
+pub(super) use crate::wasm::archive_runtime::valid_url_pattern as valid_pattern;
 
 fn parameters(parent: Node<'_, '_>, element: &str) -> Result<Parameters> {
     let mut names = HashSet::new();

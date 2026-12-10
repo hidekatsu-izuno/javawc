@@ -1,13 +1,16 @@
 //! Java parameter objects for the executable's JVM descriptor and metadata.
 
-use std::io::{Read, Seek};
+use std::{
+    io::{Read, Seek},
+    ops::Range,
+};
 
 use anyhow::Result;
 use wasm_encoder::{BlockType, HeapType, Instruction as W, ValType};
 
 use crate::java::classfile::{MANDATED, SYNTHETIC, VARARGS};
 use crate::wasm::bytecode::{
-    annotation,
+    Body, Signature, Value, annotation,
     arrays::Helper as ArrayHelper,
     concat::word,
     documents::{field, nonnull, virtual_call},
@@ -16,7 +19,10 @@ use crate::wasm::bytecode::{
     link::{Linker, NULL_REF},
 };
 
-use super::{Kind, Layout, MEMBER_ID, Member};
+use super::{
+    Kind, Layout, MEMBER_ID, Member,
+    executable_pages::{self, Page},
+};
 
 pub(super) const CACHE: u32 = 2;
 pub(super) const EXECUTABLE: u32 = 0;
@@ -182,6 +188,7 @@ pub(in crate::wasm::bytecode) struct Parameters {
     clone: u32,
     malformed: u32,
     members: Vec<std::result::Result<Vec<Parameter>, u32>>,
+    pages: Vec<Page>,
 }
 
 struct Parameter {
@@ -201,6 +208,7 @@ impl Parameters {
             clone: linker.array_helper(ArrayHelper::Clone),
             malformed: linker.exception(Builtin::MalformedParametersException),
             members: Vec::new(),
+            pages: Vec::new(),
         })
     }
 
@@ -247,6 +255,44 @@ impl Parameters {
         }
     }
 
+    pub(in crate::wasm::bytecode) fn finalize_pages(
+        &mut self,
+        members: &[Member],
+        mut register: impl FnMut(u32, Signature, Body) -> u32,
+    ) {
+        let ranges = executable_pages::ranges(members.iter().zip(&self.members).map(
+            |(member, parameters)| {
+                if member.kind == Kind::Field {
+                    0
+                } else {
+                    12 + parameters
+                        .as_ref()
+                        .map_or(5, |parameters| parameters.len() * 9)
+                }
+            },
+        ));
+        if ranges.is_empty() {
+            return;
+        }
+        let signature = Signature {
+            params: vec![Value::Ref(self.executable), Value::Int],
+            result: Some(Value::Ref(self.array)),
+        };
+        for range in ranges {
+            let first = range.start as u32;
+            let last_member = (range.end - 1) as u32;
+            let mut code = Vec::new();
+            self.emit_rows(members, range, 1, &W::Return, &mut code);
+            code.extend([W::Unreachable, W::End]);
+            let function = register(first, signature.clone(), Body::new([], code));
+            self.pages.push(Page {
+                last_member,
+                function,
+            });
+        }
+        self.members.clear();
+    }
+
     pub(super) fn emit(
         &self,
         members: &[Member],
@@ -272,17 +318,57 @@ impl Parameters {
                 W::End,
             ]);
         }
-        for (id, (member, parameters)) in members.iter().zip(&self.members).enumerate() {
-            if member.kind == Kind::Field {
+        if self.pages.is_empty() {
+            self.emit_rows(members, 0..self.members.len(), ID, &W::Br(1), code);
+        } else {
+            for page in &self.pages {
+                page.branch(ID, code);
+                code.extend([
+                    W::LocalGet(0),
+                    W::LocalGet(ID),
+                    W::Call(page.function),
+                    W::Br(1),
+                    W::End,
+                ]);
+            }
+        }
+        code.extend([
+            W::Unreachable,
+            W::End,
+            W::LocalSet(ARRAY),
+            W::LocalGet(0),
+            W::RefCastNonNull(HeapType::Concrete(self.executable)),
+            W::LocalGet(ARRAY),
+            W::StructSet {
+                struct_type_index: self.executable,
+                field_index: CACHE,
+            },
+            W::End,
+            W::LocalGet(ARRAY),
+            W::Call(self.clone),
+        ]);
+        vec![PAYLOAD, ValType::I32]
+    }
+
+    fn emit_rows(
+        &self,
+        members: &[Member],
+        range: Range<usize>,
+        member_id: u32,
+        finish: &W<'static>,
+        code: &mut Vec<W<'static>>,
+    ) {
+        for id in range {
+            if members[id].kind == Kind::Field {
                 continue;
             }
             code.extend([
-                W::LocalGet(ID),
+                W::LocalGet(member_id),
                 W::I32Const(id as i32),
                 W::I32Eq,
                 W::If(BlockType::Empty),
             ]);
-            match parameters {
+            match &self.members[id] {
                 Ok(parameters) => {
                     for (index, parameter) in parameters.iter().enumerate() {
                         code.extend([
@@ -302,29 +388,13 @@ impl Parameters {
                             array_type_index: self.array,
                             array_size: parameters.len() as u32,
                         },
-                        W::Br(1),
+                        finish.clone(),
                     ]);
                 }
                 Err(message) => throw_new_with_message(self.malformed, W::Call(*message), code),
             }
             code.push(W::End);
         }
-        code.extend([
-            W::Unreachable,
-            W::End,
-            W::LocalSet(ARRAY),
-            W::LocalGet(0),
-            W::RefCastNonNull(HeapType::Concrete(self.executable)),
-            W::LocalGet(ARRAY),
-            W::StructSet {
-                struct_type_index: self.executable,
-                field_index: CACHE,
-            },
-            W::End,
-            W::LocalGet(ARRAY),
-            W::Call(self.clone),
-        ]);
-        vec![PAYLOAD, ValType::I32]
     }
 }
 

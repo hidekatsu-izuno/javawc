@@ -1,5 +1,7 @@
 //! HashSet membership and traversal through the runtime hash map implementations.
 
+pub(in crate::wasm::bytecode) mod wire;
+
 use super::*;
 use crate::wasm::bytecode::{
     boxing::Primitive,

@@ -1,0 +1,17 @@
+<web-app xmlns="https://jakarta.ee/xml/ns/jakartaee" version="6.1">
+    <listener>
+        <listener-class>ServletRegistrationInitProbe$First</listener-class>
+    </listener>
+    <listener>
+        <listener-class>ServletRegistrationInitProbe$Second</listener-class>
+    </listener>
+    <servlet>
+        <servlet-name>eager</servlet-name>
+        <servlet-class>ServletRegistrationInitProbe$Eager</servlet-class>
+        <init-param>
+            <param-name>base</param-name>
+            <param-value>descriptor</param-value>
+        </init-param>
+        <load-on-startup>1</load-on-startup>
+    </servlet>
+</web-app>

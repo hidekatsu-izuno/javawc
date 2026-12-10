@@ -7,7 +7,7 @@ use anyhow::Result;
 use wasm_encoder::{BlockType, Instruction as W};
 
 use crate::java::{
-    classfile::{ABSTRACT, INTERFACE, MethodRef, PUBLIC, STATIC},
+    classfile::{ABSTRACT, INTERFACE, MethodRef, PUBLIC, STATIC, jakarta_suffix},
     identifier::identifier_flags,
     services::{CONFIGURATIONS, configuration_lines},
 };
@@ -116,6 +116,7 @@ impl Catalogue {
             route.system.extend_from_slice(&route.installed);
         }
         let prefix: Vec<_> = CONFIGURATIONS.encode_utf16().collect();
+        let mut seen_by_service = BTreeMap::<u32, HashSet<String>>::new();
         for (key, resources) in linker.classes.resource_names() {
             let Some(name) = key.strip_prefix(prefix.as_slice()) else {
                 continue;
@@ -123,13 +124,23 @@ impl Catalogue {
             let Ok(name) = String::from_utf16(name) else {
                 continue;
             };
+            let name = match (
+                linker.classes.servlet_namespace_remapped(),
+                jakarta_suffix(&name, '.'),
+            ) {
+                (true, Some(suffix)) => format!("jakarta.{suffix}"),
+                _ => name,
+            };
             let Ok(service) = linker.classes.load(&name.replace('.', "/")) else {
                 continue;
             };
-            let mut seen = HashSet::new();
+            let seen = seen_by_service.entry(service).or_default();
             let route = catalogue.routes.entry(service).or_default();
             let mut full = if separate_application {
-                route.system.clone()
+                route
+                    .application
+                    .take()
+                    .unwrap_or_else(|| route.system.clone())
             } else {
                 std::mem::take(&mut route.system)
             };
@@ -162,11 +173,8 @@ impl Catalogue {
                         continue;
                     }
                 };
-                match parse_configuration(
-                    &bytes,
-                    &mut seen,
-                    i32::from(linker.classes.target_release()),
-                ) {
+                match parse_configuration(&bytes, seen, i32::from(linker.classes.target_release()))
+                {
                     Ok(names) => {
                         for provider_name in names {
                             if let Some(provider) = Provider::resolve(

@@ -3,17 +3,25 @@
 pub(super) mod assertions;
 pub(super) mod buffered;
 pub(super) mod class_type;
+pub(super) mod data_input;
+pub(super) mod data_output;
 pub(super) mod decoded_input;
 pub(super) mod defined;
 pub(super) mod filter;
 pub(super) mod loader;
 pub(super) mod lookup;
 pub(super) mod module;
+pub(super) mod object_input;
+pub(super) mod object_output;
+pub(super) mod output;
 pub(super) mod packages;
 pub(super) mod parallel;
 pub(super) mod sealed;
+pub(super) mod sequence;
+pub(super) mod serialization;
 mod stream;
 mod url;
+pub(super) mod url_loader;
 
 use std::{
     collections::{BTreeMap, HashMap},
@@ -40,7 +48,10 @@ use super::{
 };
 
 pub(super) use stream::{StreamMethod, buffer_capacity, check_buffer};
-pub(super) use url::{UrlMethod, indexed_url, location_url};
+pub(super) use url::{
+    HTTP_RETRY_FIELDS, HTTP_URL_CONNECTION_FIELDS, URL_CONNECTION_FIELDS,
+    URL_CONNECTION_USE_CACHES, UrlMethod, indexed_url, location_url,
+};
 pub(super) const SYSTEM: u8 = 1;
 pub(super) const APPLICATION: u8 = 2;
 pub(super) const PLATFORM: u8 = 3;
@@ -58,6 +69,7 @@ const LOADER_PARALLEL: u32 = 5;
 const LOADER_LOCKS: u32 = 6;
 const LOADER_INITIATED: u32 = 7;
 const LOADER_PACKAGES: u32 = 8;
+const LOADER_DOMAIN: u32 = 9;
 
 pub(super) const LOADER_FIELDS: &[ValType] = &[
     ValType::I32,
@@ -69,16 +81,24 @@ pub(super) const LOADER_FIELDS: &[ValType] = &[
     PAYLOAD,
     PAYLOAD,
     PAYLOAD,
+    PAYLOAD,
 ];
 
-pub(super) fn loader_visibility(scope: u8, local: u32, code: &mut Vec<W<'static>>) {
-    let visible: &[u8] = match scope {
+fn loader_visibility_targets(scope: u8) -> &'static [u8] {
+    match scope {
         PLATFORM => &[PLATFORM, SYSTEM, APPLICATION],
         SYSTEM => &[SYSTEM, APPLICATION],
         APPLICATION => &[APPLICATION],
         _ => unreachable!("archive class-loader scope"),
-    };
-    for (index, &candidate) in visible.iter().enumerate() {
+    }
+}
+
+pub(super) fn loader_can_see(defining: u8, caller: u8) -> bool {
+    defining == 0 || loader_visibility_targets(defining).contains(&caller)
+}
+
+pub(super) fn loader_visibility(scope: u8, local: u32, code: &mut Vec<W<'static>>) {
+    for (index, &candidate) in loader_visibility_targets(scope).iter().enumerate() {
         code.extend([
             W::LocalGet(local),
             W::I32Const(i32::from(candidate)),
@@ -189,6 +209,7 @@ const RECORD_BUILTIN_COUNT: i32 = 8;
 const ENTRY_MODULE: i32 = 5;
 const ENTRY_ACCESS: i32 = 6;
 const ENTRY_JRT: i32 = 7;
+const ENTRY_ZIP_RESOURCE: i32 = 8;
 const UNRESTRICTED: i32 = -1;
 
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
@@ -211,6 +232,7 @@ impl Lookup {
 #[derive(Clone, Copy)]
 pub(super) enum LoaderMethod {
     LoaderConstructor { parent: bool, name: bool },
+    UrlLoader(url_loader::Method),
     SystemResources(Lookup),
     SystemLoader,
     PlatformLoader,
@@ -227,11 +249,13 @@ pub(super) enum LoaderMethod {
     LoadClass,
     LoadClassWithResolve,
     FindClass,
+    FindSystemClass,
     FindLoadedClass,
     LoadingLock,
     RegisterParallel,
     IsParallel,
     ResolveClass,
+    SetSigners,
     DefineClass(defined::Overload),
     Packages(packages::Method),
     ForName(lookup::Method),
@@ -246,6 +270,12 @@ pub(super) enum LoaderMethod {
 
 impl LoaderMethod {
     const OPERATIONS: &[(Builtin, &str, &str, Self)] = &[
+        (
+            Builtin::ClassLoader,
+            "setSigners",
+            "(Ljava/lang/Class;[Ljava/lang/Object;)V",
+            Self::SetSigners,
+        ),
         (
             Builtin::ClassLoader,
             "defineClass",
@@ -472,6 +502,12 @@ impl LoaderMethod {
             Self::FindClass,
         ),
         (
+            Builtin::ClassLoader,
+            "findSystemClass",
+            "(Ljava/lang/String;)Ljava/lang/Class;",
+            Self::FindSystemClass,
+        ),
+        (
             Builtin::Class,
             "forName",
             lookup::CALLER_DESCRIPTOR,
@@ -547,6 +583,7 @@ impl LoaderMethod {
             })
             .chain(class_type::Method::signatures(class))
             .chain(packages::Method::operation_signatures(class))
+            .chain(url_loader::Method::signatures(class))
     }
 
     pub fn find(class: Builtin, name: &str, descriptor: &str) -> Option<Self> {
@@ -558,6 +595,7 @@ impl LoaderMethod {
             .map(|&(_, _, _, operation)| operation)
             .or_else(|| class_type::Method::find(class, name, descriptor).map(Self::ClassType))
             .or_else(|| packages::Method::operation(class, name, descriptor).map(Self::Packages))
+            .or_else(|| url_loader::Method::find(class, name, descriptor).map(Self::UrlLoader))
     }
 
     pub fn since(self) -> u16 {
@@ -566,6 +604,8 @@ impl LoaderMethod {
         } else if let Self::ClassType(method) = self {
             method.since()
         } else if let Self::Packages(method) = self {
+            method.since()
+        } else if let Self::UrlLoader(method) = self {
             method.since()
         } else if matches!(
             self,
@@ -589,12 +629,19 @@ impl LoaderMethod {
         if let Self::Packages(method) = self {
             return method.access();
         }
+        if let Self::UrlLoader(method) = self {
+            return method.access();
+        }
         if matches!(self, Self::RegisterParallel) {
             return PROTECTED | STATIC;
         }
         if matches!(
             self,
-            Self::ResolveClass | Self::FindLoadedClass | Self::DefineClass(_)
+            Self::ResolveClass
+                | Self::SetSigners
+                | Self::FindLoadedClass
+                | Self::FindSystemClass
+                | Self::DefineClass(_)
         ) {
             return PROTECTED | FINAL;
         }
@@ -635,6 +682,7 @@ impl LoaderMethod {
         };
         let mut locals = Vec::new();
         match self {
+            Self::UrlLoader(method) => locals = method.emit(class, linker, &mut code)?,
             Self::LoaderConstructor { parent, name } => {
                 if name {
                     let string = linker.runtime_string();
@@ -696,6 +744,7 @@ impl LoaderMethod {
                 W::Call(linker.loader_parallel_status()),
             ]),
             Self::ResolveClass => super::documents::nonnull(1, linker, &mut code),
+            Self::SetSigners => class_type::set_signers(linker, &mut code),
             Self::DefineClass(overload) => return overload.emit(linker, code),
             Self::Packages(method) => locals = method.emit(linker, &mut code)?,
             Self::FindLoadedClass => {
@@ -887,6 +936,16 @@ impl LoaderMethod {
                     true,
                 ));
                 code.push(W::Throw(exceptions::TAG));
+            }
+            Self::FindSystemClass => {
+                let system = linker.loader(SYSTEM);
+                let load = loader_method(
+                    linker,
+                    class,
+                    "loadClass",
+                    "(Ljava/lang/String;)Ljava/lang/Class;",
+                )?;
+                code.extend([W::Call(system), W::LocalGet(1), W::Call(load)]);
             }
             Self::ForName(method) => return method.emit(linker, code),
             Self::ClassName => code.extend([W::LocalGet(0), W::RefCastNonNull(heap), field(2)]),
@@ -1137,6 +1196,7 @@ impl ResourceData {
         address: String,
         module: i32,
         access: i32,
+        zip_resource: bool,
     ) -> Result<i32> {
         let start = i32::try_from(self.payload.len())
             .context("archive resources exceed Wasm data limits")?;
@@ -1160,6 +1220,7 @@ impl ResourceData {
             module,
             access,
             i32::from(address.starts_with("jrt:")),
+            i32::from(zip_resource),
         ]);
         self.addresses.push((address, index));
         Ok(index)
@@ -1284,7 +1345,7 @@ impl Table {
                 }
                 let loader = resource.loader;
                 let (address, bytes) = resource.read(release)?;
-                matches.push(data.append(bytes, true, address, id, UNRESTRICTED)?);
+                matches.push(data.append(bytes, true, address, id, UNRESTRICTED, false)?);
                 let record = &mut records[row as usize..];
                 record[RECORD_BOOT_COUNT as usize] += i32::from(loader == 0);
                 record[RECORD_PLATFORM_COUNT as usize] += i32::from(matches!(loader, 0 | PLATFORM));
@@ -1310,11 +1371,20 @@ impl Table {
                 let index = match offsets.entry(entry) {
                     std::collections::hash_map::Entry::Occupied(entry) => *entry.get(),
                     std::collections::hash_map::Entry::Vacant(slot) => {
+                        let zip = linker.classes.resource_is_zip(entry);
                         let (bytes, stored, member, archive) =
                             linker.classes.read_resource(entry)?;
                         let address =
                             crate::wasm::archive_runtime::web::resource_address(archive, &member);
-                        *slot.insert(data.append(bytes, stored, address, module, access)?)
+                        // Class resources retain the runtime-binding declaration facade.
+                        *slot.insert(data.append(
+                            bytes,
+                            stored,
+                            address,
+                            module,
+                            access,
+                            zip && !member.ends_with(".class"),
+                        )?)
                     }
                 };
                 if access == UNRESTRICTED {
@@ -1759,6 +1829,11 @@ impl Table {
             array_type_index: self.byte_array,
             array_data_index: self.payload,
         });
+    }
+
+    pub(super) fn zip_resource(self, entry: u32, code: &mut Vec<W<'static>>) {
+        self.entries.init(self.ints, code);
+        self.int(self.entries, entry, ENTRY_ZIP_RESOURCE, code);
     }
 
     pub(super) fn url_address(self, entry: u32, full: bool, code: &mut Vec<W<'static>>) {

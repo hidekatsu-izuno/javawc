@@ -8,11 +8,12 @@ use crate::{
     wasm::archive_runtime::{self as abi, Import},
 };
 
-use super::{Class, GET_STRING, HTTP_SERVICE, Method, Op};
+use super::{Class, GET_STRING, HTTP_SERVICE, Method, Op, conditional};
 use crate::wasm::bytecode::{
     Body, Signature,
     arrays::ARRAY_HEAP,
     collections,
+    concat::word,
     exceptions::{self, Builtin, PAYLOAD},
     link::{Linker, NULL_REF},
     standard, writers,
@@ -44,6 +45,26 @@ impl Method {
             Op::ContextResource(operation) => {
                 locals.extend(operation.emit(linker, &mut code)?);
             }
+            Op::PathTranslated => {
+                locals.extend(super::path_translation::emit(class, linker, &mut code)?);
+            }
+            Op::ContextSettings(method) => locals.extend(method.emit(class, linker, &mut code)?),
+            Op::ContextLog(with_throwable) => {
+                locals.extend(super::context_log::emit(with_throwable, linker, &mut code)?);
+            }
+            Op::ServletLog(with_throwable) => {
+                super::context_log::servlet(class, with_throwable, linker, &mut code)?;
+            }
+            Op::SessionCookie(method) => return method.emit(class, linker, code),
+            Op::SessionTracking(method) => locals.extend(method.emit(class, linker, &mut code)?),
+            Op::CreateComponent(component) => {
+                super::asynchronous::create_component(component, true, linker, &mut code)?;
+                if component == Class::EventListener {
+                    super::listeners::check_created_listener(linker, &mut code)?;
+                }
+                locals.extend([PAYLOAD, PAYLOAD]);
+            }
+            Op::Registration(method) => locals.extend(method.emit(class, linker, &mut code)?),
             Op::EventConstructor => {
                 code.push(W::LocalGet(1));
                 exceptions::check_nonnull(
@@ -62,7 +83,19 @@ impl Method {
                 }
             }
             Op::ConfigDelegate => {
-                code.extend(get(class, 0, 0));
+                if declaration.name == "getServletName" {
+                    code.extend(get(class, 0, 0));
+                } else {
+                    invoke(
+                        class,
+                        Class::Generic,
+                        "getServletConfig",
+                        super::CONFIG,
+                        1,
+                        linker,
+                        &mut code,
+                    )?;
+                }
                 code.extend((1..signature.params.len() as u32).map(W::LocalGet));
                 let method = virtual_method(
                     class,
@@ -76,10 +109,6 @@ impl Method {
             Op::ConfigParameterNames => {
                 code.extend(get(class, 1, 0));
                 collections::enumerate(2, linker, &mut code);
-            }
-            Op::ConfigParameter => {
-                parameter(class, linker, &mut code)?;
-                locals.extend([PAYLOAD, ValType::I32]);
             }
             Op::Attribute(operation) => {
                 return operation.emit(class, linker, code);
@@ -113,6 +142,9 @@ impl Method {
                 ]);
             }
             Op::GetWrapped => code.extend(get(class, 0, 0)),
+            Op::IsWrapperFor(by_type) => {
+                locals = super::wrappers::is_wrapper_for(class, by_type, linker, &mut code)?;
+            }
             Op::Delegate(api) => {
                 code.extend(get(class, 0, 0));
                 let target = linker.classes.load_builtin(Builtin::Servlet(api));
@@ -165,19 +197,22 @@ impl Method {
                 for (verb, method) in [
                     ("GET", "doGet"),
                     ("HEAD", "doHead"),
+                    ("PATCH", "doPatch"),
                     ("POST", "doPost"),
                     ("PUT", "doPut"),
                     ("DELETE", "doDelete"),
+                    ("OPTIONS", "doOptions"),
                 ] {
-                    let literal = linker
-                        .string_literal(&verb.encode_utf16().collect::<Vec<_>>())
-                        .1;
+                    let literal = word(verb, linker);
                     code.extend([
                         W::Call(literal),
                         W::LocalGet(3),
                         W::Call(equals),
                         W::If(BlockType::Empty),
                     ]);
+                    if matches!(verb, "GET" | "HEAD") {
+                        conditional::emit(class, verb == "HEAD", linker, &mut code)?;
+                    }
                     invoke(
                         class,
                         Class::Http,
@@ -189,9 +224,19 @@ impl Method {
                     )?;
                     code.extend([W::Return, W::End]);
                 }
-                unsupported_method(class, linker, &mut code)?;
+                code.extend([
+                    W::Call(word("TRACE", linker)),
+                    W::LocalGet(3),
+                    W::Call(equals),
+                    W::If(BlockType::Empty),
+                ]);
+                reject_trace(class, linker, &mut code)?;
+                code.extend([W::Return, W::End]);
+                super::methods::unknown(class, linker, &mut code)?;
                 locals.push(PAYLOAD);
+                locals.extend(conditional::LOCALS);
             }
+            Op::LastModified => code.push(W::I64Const(-1)),
             Op::Head => invoke(
                 class,
                 Class::Http,
@@ -201,11 +246,24 @@ impl Method {
                 linker,
                 &mut code,
             )?,
-            Op::MethodNotAllowed => unsupported_method(class, linker, &mut code)?,
+            Op::MethodNotAllowed => {
+                locals = super::methods::not_allowed(class, &declaration.name, linker, &mut code)?;
+            }
+            Op::Options => super::methods::options(class, linker, &mut code)?,
+            Op::TraceDisabled => reject_trace(class, linker, &mut code)?,
             Op::Text(kind, name) => {
                 let chars = linker.classes.load("[C")?;
                 let string = linker.runtime_string();
-                code.extend(get(class, 0, 0));
+                if matches!(
+                    kind,
+                    abi::SERVLET_CONTEXT_REQUEST_ENCODING
+                        | abi::SERVLET_CONTEXT_RESPONSE_ENCODING
+                        | abi::SERVLET_CONTEXT_SERVER_INFO
+                ) {
+                    code.push(W::I64Const(0));
+                } else {
+                    code.extend(get(class, 0, 0));
+                }
                 code.push(W::I32Const(kind));
                 if name {
                     code.extend([
@@ -236,49 +294,81 @@ impl Method {
                 locals.push(PAYLOAD);
             }
             Op::Parameters(method) => return method.emit(class, linker, code),
-            Op::GetWriter | Op::GetInput | Op::GetOutputStream => {
-                if matches!(self.operation, Op::GetInput) {
-                    code.extend(get(class, 0, 0));
+            Op::RequestHeader(method) => return method.emit(class, linker, code),
+            Op::ContentLength(wide) => {
+                code.extend(get(class, 0, 0));
+                code.push(W::Call(linker.import(Import::ServletContentLength)));
+                if !wide {
+                    // Tomcat switches to the long getter at Integer.MAX_VALUE.
                     code.extend([
-                        W::I32Const(abi::SERVLET_BODY_SELECT),
-                        W::Call(linker.import(Import::ServletBodyState)),
-                        W::If(BlockType::Empty),
+                        W::LocalTee(1),
+                        W::I64Const(i64::from(i32::MAX)),
+                        W::I64LtS,
+                        W::If(BlockType::Result(ValType::I32)),
+                        W::LocalGet(1),
+                        W::I32WrapI64,
+                        W::Else,
+                        W::I32Const(-1),
+                        W::End,
                     ]);
-                    code.extend(exceptions::throw_new(
-                        linker.exception(Builtin::IllegalStateException),
-                    ));
-                    code.push(W::End);
-                } else {
-                    code.extend(get(class, 0, 0));
-                    if matches!(self.operation, Op::GetWriter) {
-                        code.extend([
-                            W::RefNull(ARRAY_HEAP),
-                            W::I32Const(-3),
-                            W::Call(linker.import(Import::ServletWrite)),
-                        ]);
-                    } else {
-                        code.extend([
-                            W::I32Const(abi::SERVLET_OUTPUT_STREAM),
-                            W::I64Const(0),
-                            W::Call(linker.import(Import::ServletResponseOutput)),
-                        ]);
-                    }
-                    success(linker, &mut code);
+                    locals.push(ValType::I64);
                 }
+            }
+            Op::RequestOrigin(method) => locals.extend(method.emit(class, linker, &mut code)?),
+            Op::RequestIdentity(method) => locals.extend(method.emit(class, linker, &mut code)?),
+            Op::Authentication(method) => locals.extend(method.emit(class, linker, &mut code)?),
+            Op::ProgramAuthentication(method) => locals.extend(method.emit(class, linker, &mut code)?),
+            Op::Cookies(operation) => return operation.emit(class, linker, code),
+            Op::CookieAttributes(operation) => return operation.emit(class, linker, code),
+            Op::GetInput(reader) => {
+                locals = super::request_reader::emit(class, reader, linker, &mut code)?;
+            }
+            Op::GetWriter | Op::GetOutputStream => {
+                let writer = matches!(self.operation, Op::GetWriter);
+                code.extend(get(class, 0, 0));
+                if writer {
+                    code.extend([
+                        W::RefNull(ARRAY_HEAP),
+                        W::I32Const(-3),
+                        W::Call(linker.import(Import::ServletWrite)),
+                        W::LocalTee(1),
+                        W::I32Const(abi::SERVLET_WRITER_UNSUPPORTED_ENCODING),
+                        W::I32Eq,
+                        W::If(BlockType::Empty),
+                        W::LocalGet(0),
+                        W::Call(virtual_method(
+                            class,
+                            Class::Response,
+                            "getCharacterEncoding",
+                            "()Ljava/lang/String;",
+                            linker,
+                        )?),
+                        W::LocalSet(2),
+                    ]);
+                    exceptions::throw_new_with_message(
+                        linker.exception(super::parameters::ENCODING_ERROR),
+                        W::LocalGet(2),
+                        &mut code,
+                    );
+                    code.extend([W::End, W::LocalGet(1)]);
+                    locals.extend([ValType::I32, PAYLOAD]);
+                } else {
+                    code.extend([
+                        W::I32Const(abi::SERVLET_OUTPUT_STREAM),
+                        W::I64Const(0),
+                        W::Call(linker.import(Import::ServletResponseOutput)),
+                    ]);
+                }
+                success(linker, &mut code);
                 code.extend(get(class, 1, 0));
                 code.extend([W::RefIsNull, W::If(BlockType::Empty)]);
                 code.extend([W::LocalGet(0), cast(class)]);
                 code.extend(get(class, 0, 0));
-                if matches!(self.operation, Op::GetWriter) {
+                if writer {
                     writers::response(linker, &mut code);
                 } else {
-                    let stream_type = if matches!(self.operation, Op::GetInput) {
-                        Class::InputImpl
-                    } else {
-                        Class::OutputImpl
-                    };
                     code.push(W::StructNew(
-                        linker.builtin_instance(Builtin::Servlet(stream_type)),
+                        linker.builtin_instance(Builtin::Servlet(Class::OutputImpl)),
                     ));
                 }
                 code.extend([set(class, 1), W::End]);
@@ -318,12 +408,14 @@ impl Method {
             Op::ReadByteBuffer => {
                 locals = super::input::read_buffer(class, linker, &mut code)?;
             }
+            Op::ReadLine => locals = super::input::read_line(class, linker, &mut code)?,
             Op::ReadListener => {
                 super::asynchronous::read_listener(class, linker, &mut code);
             }
             Op::RequestTrailers(operation) => {
                 locals = operation.emit(class, linker, &mut code)?;
             }
+            Op::ResponseTrailers(operation) => operation.emit(class, linker, &mut code),
             Op::ReadBody { array, range, fill } => {
                 code.extend(get(class, 0, 0));
                 read_arguments(array, range, linker, &mut code)?;
@@ -427,27 +519,39 @@ impl Method {
             Op::Header(mode) => {
                 let chars = linker.classes.load("[C")?;
                 let string = linker.runtime_string();
-                code.extend(get(class, 0, 0));
-                if mode < 2 {
-                    for argument in [1, 2] {
-                        code.push(W::LocalGet(argument));
-                        exceptions::check_nonnull(
-                            &mut code,
-                            argument,
-                            linker.exception(Builtin::NullPointerException),
-                        );
-                        code.extend(standard::backing(string, chars));
-                    }
-                } else {
-                    code.extend(standard::text(1, string, chars));
-                    code.push(empty(chars));
-                }
                 code.extend([
+                    W::LocalGet(1),
+                    W::RefIsNull,
+                    W::If(BlockType::Empty),
+                    W::Return,
+                    W::End,
+                ]);
+                code.extend(get(class, 0, 0));
+                code.extend(standard::text(1, string, chars));
+                code.extend([
+                    W::LocalGet(2),
+                    W::RefIsNull,
+                    W::If(BlockType::Result(ValType::Ref(RefType {
+                        nullable: false,
+                        heap_type: HeapType::Concrete(chars),
+                    }))),
+                    empty(chars),
+                    W::Else,
+                ]);
+                code.extend(standard::text(2, string, chars));
+                code.extend([
+                    W::End,
+                    W::I32Const(mode | abi::SERVLET_HEADER_NULL_VALUE),
                     W::I32Const(mode),
+                    W::LocalGet(2),
+                    W::RefIsNull,
+                    W::Select,
                     W::Call(linker.import(Import::ServletHeader)),
                 ]);
                 success(linker, &mut code);
             }
+            Op::ResponseHeader(method) => locals.extend(method.emit(class, linker, &mut code)?),
+            Op::ResponseLocale(method) => locals.extend(method.emit(class, linker, &mut code)?),
             Op::Redirect => {
                 let chars = linker.classes.load("[C")?;
                 let string = linker.runtime_string();
@@ -515,15 +619,26 @@ impl Method {
     }
 }
 
-fn parameter<R: Read + Seek>(
+pub(super) fn parameter<R: Read + Seek>(
     class: u32,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<()> {
     let array = linker.classes.load("[Ljava/lang/String;")?;
+    lookup_pairs(class, 1, array, linker, code);
+    Ok(())
+}
+
+pub(super) fn lookup_pairs<R: Read + Seek>(
+    class: u32,
+    field: u32,
+    array: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) {
     let equals = linker.string_equals();
     let (params, index) = (2, 3);
-    code.extend(get(class, 1, 0));
+    code.extend(get(class, field, 0));
     code.extend([
         W::LocalSet(params),
         W::Block(BlockType::Empty),
@@ -558,10 +673,9 @@ fn parameter<R: Read + Seek>(
         W::End,
         W::RefNull(NULL_REF),
     ]);
-    Ok(())
 }
 
-fn unsupported_method<R: Read + Seek>(
+fn reject_trace<R: Read + Seek>(
     class: u32,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
@@ -662,7 +776,7 @@ fn success<R: Read + Seek>(linker: &mut Linker<R>, code: &mut Vec<W<'static>>) {
     code.push(W::End);
 }
 
-fn array_ref() -> ValType {
+pub(super) fn array_ref() -> ValType {
     ValType::Ref(RefType {
         nullable: true,
         heap_type: ARRAY_HEAP,

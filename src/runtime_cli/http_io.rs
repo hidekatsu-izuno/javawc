@@ -58,8 +58,12 @@ impl BodyFrames {
         if limit == 0 {
             return Ok(Bytes::new());
         }
-        poll_fn(|cx| self.poll_fill(cx)).await?;
+        self.fill().await?;
         Ok(self.take(limit))
+    }
+
+    pub(super) async fn fill(&mut self) -> std::result::Result<(), Error> {
+        poll_fn(|cx| self.poll_fill(cx)).await
     }
 
     pub(super) fn take(&mut self, limit: usize) -> Bytes {

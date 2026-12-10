@@ -294,13 +294,6 @@ fn try_identity<R: Read + Seek>(
     let manager = Builtin::Crypto(X509KeyManager);
     let get_key = virtual_call(manager, "getPrivateKey", PRIVATE_KEY, linker)?;
     let get_chain = virtual_call(manager, "getCertificateChain", GET_CHAIN, linker)?;
-    let encode_key = virtual_call(
-        Builtin::Crypto(super::Class::Key),
-        "getEncoded",
-        "()[B",
-        linker,
-    )?;
-    let key_type = instance(PrivateKeyImpl, linker);
     code.extend([
         W::LocalGet(ALIAS),
         W::RefIsNull,
@@ -315,27 +308,9 @@ fn try_identity<R: Read + Seek>(
         W::If(BlockType::Empty),
         W::LocalGet(HANDLE),
         W::RefAsNonNull,
-        W::LocalGet(KEY),
-        W::RefTestNonNull(HeapType::Concrete(key_type)),
-        W::If(BlockType::Result(EXTERN)),
     ]);
-    field(key_type, 0, KEY, code);
+    private_key_parts(KEY, linker, code)?;
     code.extend([
-        W::Else,
-        NO_HANDLE.clone(),
-        W::End,
-        W::LocalGet(KEY),
-        W::RefTestNonNull(HeapType::Concrete(key_type)),
-        W::If(BlockType::Result(ValType::Ref(RefType {
-            nullable: true,
-            heap_type: ARRAY,
-        }))),
-        NO_ARRAY.clone(),
-        W::Else,
-        W::LocalGet(KEY),
-        W::Call(encode_key),
-        W::RefCastNullable(ARRAY),
-        W::End,
         W::LocalGet(MANAGER),
         W::LocalGet(ALIAS),
         W::Call(get_chain),
@@ -365,6 +340,44 @@ fn try_identity<R: Read + Seek>(
         W::Return,
         W::End,
         W::End,
+        W::End,
+    ]);
+    Ok(())
+}
+
+pub(super) fn private_key_parts<R: Read + Seek>(
+    key: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let key_type = instance(PrivateKeyImpl, linker);
+    let encode = virtual_call(
+        Builtin::Crypto(super::Class::Key),
+        "getEncoded",
+        "()[B",
+        linker,
+    )?;
+    code.extend([
+        W::LocalGet(key),
+        W::RefTestNonNull(HeapType::Concrete(key_type)),
+        W::If(BlockType::Result(EXTERN)),
+    ]);
+    field(key_type, 0, key, code);
+    code.extend([
+        W::Else,
+        NO_HANDLE.clone(),
+        W::End,
+        W::LocalGet(key),
+        W::RefTestNonNull(HeapType::Concrete(key_type)),
+        W::If(BlockType::Result(ValType::Ref(RefType {
+            nullable: true,
+            heap_type: ARRAY,
+        }))),
+        NO_ARRAY.clone(),
+        W::Else,
+        W::LocalGet(key),
+        W::Call(encode),
+        W::RefCastNullable(ARRAY),
         W::End,
     ]);
     Ok(())

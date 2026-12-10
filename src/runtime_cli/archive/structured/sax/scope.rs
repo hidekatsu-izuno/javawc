@@ -8,6 +8,8 @@ use std::{
 use fastxml::event::XmlEvent;
 use javawc::wasm::archive_runtime::sax as abi;
 
+use super::validation;
+
 const XML: &str = "http://www.w3.org/XML/1998/namespace";
 const XMLNS: &str = "http://www.w3.org/2000/xmlns/";
 
@@ -34,6 +36,7 @@ impl Events {
     pub(super) fn accept(
         &mut self,
         event: &XmlEvent,
+        validity: validation::Event,
         mut options: impl FnMut() -> io::Result<i32>,
         mut send: impl FnMut(i32, &[String], i32, i32) -> io::Result<()>,
     ) -> fastxml::error::Result<()> {
@@ -72,12 +75,24 @@ impl Events {
                 let qname =
                     prefix.map_or_else(|| name.to_string(), |prefix| format!("{prefix}:{name}"));
                 let names = self.name(prefix, name, qname, false)?;
-                let mut values =
-                    Vec::with_capacity(3 + 4 * (attributes.len() + namespace_decls.len()));
+                let defaults = match &validity {
+                    validation::Event::Defaults(defaults) => defaults.as_slice(),
+                    _ => &[],
+                };
+                let mut values = Vec::with_capacity(
+                    3 + 4 * (attributes.len() + namespace_decls.len() + defaults.len()),
+                );
                 values.extend(element_names(&names, flags));
                 let mut expanded = HashSet::new();
-                for (key, value) in attributes {
-                    let qname = key.as_str();
+                for (qname, value) in attributes
+                    .iter()
+                    .map(|(key, value)| (key.as_str(), value.as_str()))
+                    .chain(
+                        defaults
+                            .iter()
+                            .map(|(key, value)| (key.as_str(), value.as_str())),
+                    )
+                {
                     let (prefix, local) = qname
                         .split_once(':')
                         .map_or((None, qname), |(p, l)| (Some(p), l));
@@ -147,7 +162,11 @@ impl Events {
                 }
             }
             XmlEvent::Text(text) if !self.elements.is_empty() && !text.is_empty() => {
-                send(abi::TEXT, std::slice::from_ref(text), 0, 0)?;
+                let kind = match validity {
+                    validation::Event::Whitespace => abi::IGNORABLE_WHITESPACE,
+                    _ => abi::TEXT,
+                };
+                send(kind, std::slice::from_ref(text), 0, 0)?;
             }
             XmlEvent::CData(text) => {
                 send(abi::START_CDATA, &[], 0, 0)?;

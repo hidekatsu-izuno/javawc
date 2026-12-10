@@ -1,0 +1,743 @@
+//! Local Java serialization descriptors over the linked class archive.
+
+mod field_metadata;
+pub(in crate::wasm::bytecode) mod hooks;
+pub(in crate::wasm::bytecode) mod named;
+pub(in crate::wasm::bytecode) mod persistent;
+pub(in crate::wasm::bytecode) mod platform;
+mod uid;
+
+use std::{
+    borrow::Cow,
+    io::{Read, Seek},
+};
+
+use anyhow::Result;
+use wasm_encoder::{BlockType, HeapType, Instruction as W, ValType};
+
+use crate::java::classfile::{
+    ABSTRACT, FINAL, FieldRef, INTERFACE, PRIVATE, PUBLIC, STATIC, TRANSIENT,
+};
+use crate::wasm::bytecode::{
+    Body, Signature, Value,
+    boxing::Primitive,
+    collections::enum_set::wire as enum_set,
+    concat,
+    documents::{self, field, nonnull, virtual_call},
+    exceptions::{self, Builtin, PAYLOAD},
+    field_type,
+    link::{Linker, NULL_REF},
+    reflection::CLASS_ID,
+    sam,
+};
+
+pub(in crate::wasm::bytecode) const DESCRIPTOR: Builtin = Builtin::Serialization(Class::Descriptor);
+pub(in crate::wasm::bytecode) const MEMBER: Builtin = Builtin::Serialization(Class::Field);
+const EXTERNALIZABLE: Builtin = Builtin::Document(documents::Class::Externalizable);
+const MIRROR: u32 = 0;
+const NAME: u32 = 1;
+const UID: u32 = 2;
+pub(in crate::wasm::bytecode) const MEMBERS: u32 = 3;
+const FLAGS: u32 = 4;
+const UNKNOWN_UID: i32 = 1;
+const UNKNOWN_FIELDS: i32 = 2;
+pub(in crate::wasm::bytecode) const FIELD_ARRAY: &str = "[Ljava/io/ObjectStreamField;";
+const STRING: &str = "()Ljava/lang/String;";
+
+// Stable platform descriptors shared by the input and output wire formats.
+pub(in crate::wasm::bytecode) const PLATFORM_DESCRIPTORS: &[(&str, i64, &[(&str, &str)])] = &[
+    ("java.lang.String", -6849794470754667710, &[]),
+    ("java.lang.Class", 3206093459760846163, &[]),
+    ("java.lang.Boolean", -3665804199014368530, &[("value", "Z")]),
+    ("java.lang.Byte", -7183698231559129828, &[("value", "B")]),
+    (
+        "java.lang.Character",
+        3786198910865385080,
+        &[("value", "C")],
+    ),
+    ("java.lang.Short", 7515723908773894738, &[("value", "S")]),
+    ("java.lang.Integer", 1360826667806852920, &[("value", "I")]),
+    ("java.lang.Long", 4290774380558885855, &[("value", "J")]),
+    ("java.lang.Float", -2671257302660747028, &[("value", "F")]),
+    ("java.lang.Double", -9172774392245257468, &[("value", "D")]),
+    ("java.lang.Number", -8742448824652078965, &[]),
+];
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub(in crate::wasm::bytecode) enum Target {
+    Linked(u32),
+    Primitive(Primitive),
+}
+
+impl Target {
+    pub fn id(self) -> i32 {
+        match self {
+            Self::Linked(class) => class as i32,
+            Self::Primitive(primitive) => primitive.mirror_id(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(in crate::wasm::bytecode) enum Class {
+    Descriptor,
+    Field,
+    Wire,
+    WireValues,
+    UnsharedHandle,
+    GetField,
+    PutField,
+    PutValues,
+    EnumSetProxy,
+}
+
+impl Class {
+    pub const ALL: [Self; 9] = [
+        Self::Descriptor,
+        Self::Field,
+        Self::Wire,
+        Self::WireValues,
+        Self::UnsharedHandle,
+        Self::GetField,
+        Self::PutField,
+        Self::PutValues,
+        Self::EnumSetProxy,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Descriptor => "java/io/ObjectStreamClass",
+            Self::Field => "java/io/ObjectStreamField",
+            Self::Wire => "javawc/internal/StreamClassDescriptor",
+            Self::WireValues => "javawc/internal/StreamFieldValues",
+            Self::UnsharedHandle => "javawc/internal/UnsharedStreamHandle",
+            Self::GetField => "java/io/ObjectInputStream$GetField",
+            Self::PutField => "java/io/ObjectOutputStream$PutField",
+            Self::PutValues => "javawc/internal/StreamPutFieldValues",
+            Self::EnumSetProxy => "java/util/EnumSet$SerializationProxy",
+        }
+    }
+
+    pub fn access(self) -> u16 {
+        match self {
+            Self::Descriptor => PUBLIC | FINAL,
+            Self::Field => PUBLIC,
+            Self::EnumSetProxy => 0,
+            Self::GetField | Self::PutField => PUBLIC | ABSTRACT,
+            Self::Wire | Self::WireValues | Self::UnsharedHandle | Self::PutValues => FINAL,
+        }
+    }
+
+    pub fn parent(self) -> Builtin {
+        match self {
+            Self::WireValues => Builtin::Serialization(Self::GetField),
+            Self::PutValues => Builtin::Serialization(Self::PutField),
+            _ => Builtin::Object,
+        }
+    }
+
+    pub fn interfaces(self) -> &'static [Builtin] {
+        match self {
+            Self::Descriptor | Self::EnumSetProxy => &[Builtin::Serializable],
+            Self::Field => &[Builtin::Sam(sam::COMPARABLE)],
+            _ => &[],
+        }
+    }
+
+    pub fn fields(self) -> &'static [ValType] {
+        match self {
+            Self::Descriptor => &[
+                PAYLOAD,
+                PAYLOAD,
+                ValType::I64,
+                PAYLOAD,
+                ValType::I32,
+                PAYLOAD,
+            ],
+            Self::Field => field_metadata::FIELDS,
+            Self::Wire => super::object_input::graph::WIRE_FIELDS,
+            Self::WireValues => super::object_input::graph::fields::VALUE_FIELDS,
+            Self::PutValues => named::PUT_FIELDS,
+            Self::EnumSetProxy => &[PAYLOAD; 2],
+            Self::UnsharedHandle | Self::GetField | Self::PutField => &[],
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(in crate::wasm::bytecode) enum Method {
+    Lookup(bool),
+    Name,
+    SerialUid,
+    ForClass,
+    Fields,
+    Field,
+    Text,
+    Member(field_metadata::Method),
+    Named(named::Method, bool),
+    EnumSetResolve,
+}
+
+impl Method {
+    runtime_methods! {
+        class, name, _descriptor => Self;
+        (Class::Descriptor, "lookup" | "lookupAny", "(Ljava/lang/Class;)Ljava/io/ObjectStreamClass;") => Self::Lookup(name == "lookupAny"),
+        (Class::Descriptor, "getName", STRING) => Self::Name,
+        (Class::Descriptor, "getSerialVersionUID", "()J") => Self::SerialUid,
+        (Class::Descriptor, "forClass", "()Ljava/lang/Class;") => Self::ForClass,
+        (Class::Descriptor, "getFields", "()[Ljava/io/ObjectStreamField;") => Self::Fields,
+        (Class::Descriptor, "getField", "(Ljava/lang/String;)Ljava/io/ObjectStreamField;") => Self::Field,
+        (Class::Descriptor, "toString", STRING) => Self::Text,
+        (Class::EnumSetProxy, "readResolve", "()Ljava/lang/Object;") => Self::EnumSetResolve,
+    }
+
+    pub fn find(class: Class, name: &str, descriptor: &str) -> Option<Self> {
+        Self::operation(class, name, descriptor)
+            .or_else(|| {
+                field_metadata::Method::operation(class, name, descriptor).map(Self::Member)
+            })
+            .or_else(|| {
+                let method = named::Method::operation(class, name, descriptor)?;
+                let abstract_method = matches!(class, Class::GetField | Class::PutField)
+                    && !matches!(method, named::Method::Init);
+                Some(Self::Named(method, abstract_method))
+            })
+    }
+
+    pub fn signatures(class: Class) -> impl Iterator<Item = (&'static str, &'static str)> {
+        Self::operation_signatures(class)
+            .chain(field_metadata::Method::operation_signatures(class))
+            .chain(named::Method::operation_signatures(class))
+    }
+
+    pub fn flags(self) -> u16 {
+        match self {
+            Self::Lookup(_) => PUBLIC | STATIC,
+            Self::Member(method) => method.flags(),
+            Self::Named(_, true) => PUBLIC | ABSTRACT,
+            Self::EnumSetResolve => PRIVATE,
+            _ => PUBLIC,
+        }
+    }
+
+    pub fn emit<R: Read + Seek>(
+        self,
+        class: u32,
+        linker: &mut Linker<R>,
+        mut code: Vec<W<'static>>,
+    ) -> Result<Body> {
+        let locals = match self {
+            Self::Lookup(any) => {
+                nonnull(0, linker, &mut code);
+                code.extend([
+                    W::LocalGet(0),
+                    W::I32Const(i32::from(any)),
+                    W::Call(linker.serialization_lookup()),
+                ]);
+                vec![]
+            }
+            Self::Name | Self::ForClass => {
+                field(
+                    class,
+                    if matches!(self, Self::Name) {
+                        NAME
+                    } else {
+                        MIRROR
+                    },
+                    0,
+                    &mut code,
+                );
+                vec![]
+            }
+            Self::SerialUid => {
+                require(class, UNKNOWN_UID, linker, &mut code);
+                field(class, UID, 0, &mut code);
+                vec![]
+            }
+            Self::Fields => {
+                require(class, UNKNOWN_FIELDS, linker, &mut code);
+                clone_fields(class, linker, &mut code)?
+            }
+            Self::Field => {
+                require(class, UNKNOWN_FIELDS, linker, &mut code);
+                find_field(class, linker, &mut code)?
+            }
+            Self::Text => {
+                require(class, UNKNOWN_UID, linker, &mut code);
+                field(class, NAME, 0, &mut code);
+                code.push(W::Call(concat::word(
+                    ": static final long serialVersionUID = ",
+                    linker,
+                )));
+                field(class, UID, 0, &mut code);
+                let number = linker.call(
+                    class,
+                    &crate::java::classfile::MethodRef {
+                        class: Builtin::String.name().into(),
+                        name: "valueOf".into(),
+                        descriptor: "(J)Ljava/lang/String;".into(),
+                    },
+                    false,
+                )?;
+                code.extend([
+                    W::Call(number),
+                    W::Call(concat::word("L;", linker)),
+                    W::Call(linker.concatenate_strings(4)),
+                ]);
+                vec![]
+            }
+            Self::Member(method) => method.emit(class, linker, &mut code)?,
+            Self::Named(method, _) => method.emit(class, linker, &mut code)?,
+            Self::EnumSetResolve => enum_set::resolve(class, linker, &mut code)?,
+        };
+        code.push(W::End);
+        Ok(Body::new(locals, code))
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(in crate::wasm::bytecode) struct Lookup {
+    mirror: u32,
+    descriptor: u32,
+    serializable: u32,
+    assignable: u32,
+    unsupported: u32,
+    message: u32,
+}
+
+impl Lookup {
+    pub fn new<R: Read + Seek>(linker: &mut Linker<R>) -> Result<Self> {
+        let serializable = linker.classes.load_builtin(Builtin::Serializable);
+        Ok(Self {
+            mirror: linker.classes.load_builtin(Builtin::Class),
+            descriptor: linker.builtin_instance(DESCRIPTOR),
+            serializable: linker.class_mirror(serializable).1,
+            assignable: virtual_call(
+                Builtin::Class,
+                "isAssignableFrom",
+                "(Ljava/lang/Class;)Z",
+                linker,
+            )?,
+            unsupported: linker.exception(Builtin::UnsupportedOperationException),
+            message: concat::word(
+                "Serialization metadata for this runtime class is unavailable",
+                linker,
+            ),
+        })
+    }
+
+    pub fn emit(
+        &self,
+        factories: &[(i32, u32)],
+        mut register: impl FnMut(i32, Signature, Body) -> u32,
+    ) -> (Signature, Body) {
+        const IDS_PER_PAGE: i32 = 128;
+        let signature = Signature {
+            params: vec![Value::Ref(self.mirror), Value::Int],
+            result: Some(Value::Ref(self.descriptor)),
+        };
+        let mut code = vec![
+            W::LocalGet(1),
+            W::I32Eqz,
+            W::If(BlockType::Empty),
+            W::Call(self.serializable),
+            W::LocalGet(0),
+            W::Call(self.assignable),
+            W::I32Eqz,
+            W::If(BlockType::Empty),
+            null(),
+            W::Return,
+            W::End,
+            W::End,
+        ];
+        field(self.mirror, CLASS_ID, 0, &mut code);
+        code.push(W::LocalSet(2));
+        for page in
+            factories.chunk_by(|a, b| a.0.div_euclid(IDS_PER_PAGE) == b.0.div_euclid(IDS_PER_PAGE))
+        {
+            let first = page[0].0;
+            let last = page.last().expect("nonempty serialization page").0;
+            let factory = register(first, signature.clone(), self.page(page, first, last));
+            code.extend([
+                W::LocalGet(2),
+                W::I32Const(last),
+                W::I32LeS,
+                W::If(BlockType::Empty),
+                W::LocalGet(0),
+                W::LocalGet(2),
+                W::Call(factory),
+                W::Return,
+                W::End,
+            ]);
+        }
+        exceptions::throw_new_with_message(self.unsupported, W::Call(self.message), &mut code);
+        code.push(W::End);
+        (signature, Body::new([ValType::I32], code))
+    }
+
+    fn page(&self, factories: &[(i32, u32)], first: i32, last: i32) -> Body {
+        let fallback = factories.len() as u32;
+        let mut cases = vec![fallback; (last - first + 1) as usize];
+        for (case, &(class, _)) in factories.iter().enumerate() {
+            cases[(class - first) as usize] = case as u32;
+        }
+
+        let mut code = vec![W::Block(BlockType::Empty); factories.len() + 1];
+        code.extend([
+            W::LocalGet(1),
+            W::I32Const(first),
+            W::I32Sub,
+            W::BrTable(Cow::Owned(cases), fallback),
+        ]);
+        for &(_, factory) in factories {
+            code.extend([W::End, W::LocalGet(0), W::Call(factory), W::Return]);
+        }
+        code.push(W::End);
+        exceptions::throw_new_with_message(self.unsupported, W::Call(self.message), &mut code);
+        code.push(W::End);
+        Body::new([], code)
+    }
+}
+
+pub(in crate::wasm::bytecode) fn factory<R: Read + Seek>(
+    target: Target,
+    linker: &mut Linker<R>,
+) -> Result<(Signature, Body)> {
+    let class = linker.builtin_instance(DESCRIPTOR);
+    let mirror = linker.classes.load_builtin(Builtin::Class);
+    let members = linker.classes.load(FIELD_ARRAY)?;
+    let cache = linker.global(Value::Ref(class));
+    let mut code = vec![
+        W::GlobalGet(cache),
+        W::RefIsNull,
+        W::If(BlockType::Empty),
+        W::LocalGet(0),
+    ];
+    let mut flags = 0;
+    let mut metadata = (0, Vec::new());
+    let mut persistent_fields = None;
+
+    match target {
+        Target::Primitive(primitive) => {
+            code.push(W::Call(concat::word(primitive.name(), linker)));
+            code.push(W::I64Const(0));
+        }
+        Target::Linked(target) => {
+            let serializable = linker.classes.load_builtin(Builtin::Serializable);
+            if let Some(parent) = linker.classes.parent(target)
+                && linker.classes.is_assignable(parent, serializable)
+            {
+                let mirror = linker.class_mirror(parent).1;
+                let factory = linker.serialization_factory(Target::Linked(parent));
+                code.extend([W::Call(mirror), W::Call(factory), W::Drop]);
+            }
+            let name = linker.classes.binary_name(target);
+            code.push(W::Call(concat::word(&name, linker)));
+            let enum_class = linker.classes.load_builtin(Builtin::Enum);
+            if !linker.classes.is_assignable(target, serializable)
+                || linker.classes.is_subclass(target, enum_class)
+            {
+                code.push(W::I64Const(0));
+            } else if linker.classes.component(target).is_some() {
+                let uid = uid::compute(&name, linker.classes.reflected_modifiers(target), None)?;
+                code.push(W::I64Const(uid));
+            } else if let Some(schema) = platform::linked(target, linker) {
+                code.push(W::I64Const(schema.uid));
+                metadata = platform::metadata(schema.fields, linker)?;
+            } else if let Some(file) = linker.classes.file(target) {
+                let record = file.record_components().is_some();
+                let declared = file.fields.iter().find(|field| {
+                    field.name == "serialVersionUID"
+                        && field.access & (STATIC | FINAL) == STATIC | FINAL
+                });
+                if declared.is_some() {
+                    // A reflective static read initializes the class even when
+                    // getLong subsequently rejects the field's declared type.
+                    code.push(W::Call(linker.initialize(target)));
+                }
+                if let Some(declared) = declared.filter(|field| {
+                    matches!(field.descriptor.as_str(), "B" | "C" | "S" | "I" | "J")
+                }) {
+                    let reference = FieldRef {
+                        class: file.name.clone(),
+                        name: declared.name.clone(),
+                        descriptor: declared.descriptor.clone(),
+                    };
+                    let slot = linker.constant_field(target, &reference, true)?;
+                    code.push(W::GlobalGet(slot.index));
+                    if slot.kind != Value::Long {
+                        code.push(W::I64ExtendI32S);
+                    }
+                } else {
+                    let uid = if record {
+                        0
+                    } else {
+                        uid::compute(&file.name, file.reflected_class_modifiers(), Some(&file))?
+                    };
+                    code.push(W::I64Const(uid));
+                }
+
+                let externalizable = linker.classes.load_builtin(EXTERNALIZABLE);
+                if record
+                    || (file.access & INTERFACE == 0
+                        && !linker.classes.is_assignable(target, externalizable))
+                {
+                    if let Some(field) = persistent::declaration(&file) {
+                        let slot = linker.constant_field(
+                            target,
+                            &FieldRef {
+                                class: file.name.clone(),
+                                name: field.name.clone(),
+                                descriptor: field.descriptor.clone(),
+                            },
+                            true,
+                        )?;
+                        persistent_fields = Some((linker.initialize(target), slot.index));
+                    }
+                    if let Some(fields) = declared_fields(&file.fields, linker)? {
+                        metadata = fields;
+                    } else {
+                        flags |= UNKNOWN_FIELDS;
+                    }
+                }
+            } else {
+                flags |= UNKNOWN_UID | UNKNOWN_FIELDS;
+                code.push(W::I64Const(0));
+            }
+        }
+    }
+
+    let (count, fields) = metadata;
+    code.extend(fields);
+    code.extend([
+        W::ArrayNewFixed {
+            array_type_index: members,
+            array_size: count,
+        },
+        W::I32Const(flags),
+        null(),
+        W::StructNew(class),
+    ]);
+    let locals = if let Some((initialize, declaration)) = persistent_fields {
+        code.extend([
+            W::LocalTee(1),
+            W::Call(initialize),
+            W::GlobalGet(declaration),
+            W::Call(linker.normalize_serial_persistent_fields()),
+            W::LocalGet(1),
+        ]);
+        vec![PAYLOAD]
+    } else {
+        vec![]
+    };
+    code.extend([W::GlobalSet(cache), W::End, W::GlobalGet(cache), W::End]);
+    Ok((
+        Signature {
+            params: vec![Value::Ref(mirror)],
+            result: Some(Value::Ref(class)),
+        },
+        Body::new(locals, code),
+    ))
+}
+
+fn declared_fields<R: Read + Seek>(
+    fields: &[crate::java::classfile::Field],
+    linker: &mut Linker<R>,
+) -> Result<Option<(u32, Vec<W<'static>>)>> {
+    let fields = ordinary_fields(fields);
+    let member = linker.builtin_instance(MEMBER);
+    let mut primitive_offset = 0;
+    let mut reference_offset = 0;
+    let mut code = Vec::new();
+    let count = fields.len() as u32;
+    for field in fields {
+        let kind = field_type(&field.descriptor, |name| {
+            linker.classes.verification_type(name)
+        });
+        let mirror = match kind {
+            Ok(Value::Ref(ty)) if linker.classes.missing_verification_dependency(ty).is_none() => {
+                linker.class_mirror(ty).1
+            }
+            Ok(Value::Ref(_)) => return Ok(None),
+            Ok(_) => {
+                let Some(primitive) = Primitive::of(field.descriptor.as_bytes()[0]) else {
+                    return Ok(None);
+                };
+                linker.primitive_mirror(primitive).1
+            }
+            Err(error) if error.is::<exceptions::LinkageFailure>() => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        let offset = if reference(&field.descriptor) {
+            let offset = reference_offset;
+            reference_offset += 1;
+            offset
+        } else {
+            let offset = primitive_offset;
+            primitive_offset += match field.descriptor.as_bytes()[0] {
+                b'Z' | b'B' => 1,
+                b'C' | b'S' => 2,
+                b'J' | b'D' => 8,
+                _ => 4,
+            };
+            offset
+        };
+        code.extend([
+            W::Call(concat::word(&field.name, linker)),
+            W::Call(mirror),
+            W::Call(concat::word(&field.descriptor, linker)),
+            W::I32Const(offset),
+            W::I32Const(0),
+            W::StructNew(member),
+        ]);
+    }
+    Ok(Some((count, code)))
+}
+
+pub(in crate::wasm::bytecode) fn ordinary_fields(
+    fields: &[crate::java::classfile::Field],
+) -> Vec<&crate::java::classfile::Field> {
+    ordered_fields(fields, false)
+}
+
+pub(in crate::wasm::bytecode) fn ordered_fields(
+    fields: &[crate::java::classfile::Field],
+    include_transient: bool,
+) -> Vec<&crate::java::classfile::Field> {
+    let excluded = if include_transient {
+        STATIC
+    } else {
+        STATIC | TRANSIENT
+    };
+    let mut fields: Vec<_> = fields
+        .iter()
+        .filter(|field| field.access & excluded == 0)
+        .collect();
+    fields.sort_by(|left, right| {
+        reference(&left.descriptor)
+            .cmp(&reference(&right.descriptor))
+            .then_with(|| uid::java_order(&left.name, &right.name))
+    });
+    fields
+}
+
+fn reference(descriptor: &str) -> bool {
+    descriptor.starts_with(['L', '['])
+}
+
+fn clone_fields<R: Read + Seek>(
+    class: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    let array = linker.classes.load(FIELD_ARRAY)?;
+    let (fields, size, copy) = (1, 2, 3);
+    field(class, MEMBERS, 0, code);
+    code.extend([
+        W::LocalTee(fields),
+        cast(array),
+        W::ArrayLen,
+        W::LocalTee(size),
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+        W::LocalGet(fields),
+        W::Return,
+        W::End,
+        W::LocalGet(size),
+        W::ArrayNewDefault(array),
+        W::LocalTee(copy),
+        cast(array),
+        W::I32Const(0),
+        W::LocalGet(fields),
+        cast(array),
+        W::I32Const(0),
+        W::LocalGet(size),
+        W::ArrayCopy {
+            array_type_index_dst: array,
+            array_type_index_src: array,
+        },
+        W::LocalGet(copy),
+    ]);
+    Ok(vec![PAYLOAD, ValType::I32, PAYLOAD])
+}
+
+fn find_field<R: Read + Seek>(
+    class: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    let array = linker.classes.load(FIELD_ARRAY)?;
+    let storage = linker
+        .classes
+        .reference_array()
+        .expect("field array storage");
+    let member = linker.classes.load_builtin(MEMBER);
+    let equals = linker.string_equals();
+    let (fields, size, index, item) = (2, 3, 4, 5);
+    field(class, MEMBERS, 0, code);
+    code.extend([
+        W::LocalTee(fields),
+        cast(array),
+        W::ArrayLen,
+        W::LocalSet(size),
+        W::Block(BlockType::Empty),
+        W::Loop(BlockType::Empty),
+        W::LocalGet(index),
+        W::LocalGet(size),
+        W::I32GeU,
+        W::BrIf(1),
+        W::LocalGet(fields),
+        cast(storage),
+        W::LocalGet(index),
+        W::ArrayGet(storage),
+        W::LocalSet(item),
+    ]);
+    field(member, field_metadata::NAME, item, code);
+    code.extend([
+        W::LocalGet(1),
+        W::Call(equals),
+        W::If(BlockType::Empty),
+        W::LocalGet(item),
+        W::Return,
+        W::End,
+        W::LocalGet(index),
+        W::I32Const(1),
+        W::I32Add,
+        W::LocalSet(index),
+        W::Br(0),
+        W::End,
+        W::End,
+        null(),
+    ]);
+    Ok(vec![PAYLOAD, ValType::I32, ValType::I32, PAYLOAD])
+}
+
+fn require<R: Read + Seek>(
+    class: u32,
+    flag: i32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) {
+    field(class, FLAGS, 0, code);
+    code.extend([W::I32Const(flag), W::I32And, W::If(BlockType::Empty)]);
+    let text = if flag == UNKNOWN_UID {
+        "serialVersionUID metadata is unavailable for this class"
+    } else {
+        "Persistent field metadata is unavailable for this class"
+    };
+    let message = concat::word(text, linker);
+    exceptions::throw_new_with_message(
+        linker.exception(Builtin::UnsupportedOperationException),
+        W::Call(message),
+        code,
+    );
+    code.push(W::End);
+}
+
+fn cast(class: u32) -> W<'static> {
+    W::RefCastNonNull(HeapType::Concrete(class))
+}
+
+fn null() -> W<'static> {
+    W::RefNull(NULL_REF)
+}

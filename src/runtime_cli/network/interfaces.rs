@@ -11,34 +11,43 @@ use std::{
     net::{Ipv4Addr, SocketAddr},
 };
 
-pub(super) use properties::{PropertyValue, property};
+pub(in crate::runtime_cli) use properties::{PropertyValue, property};
 
-struct Interface {
-    name: String,
-    display_name: Option<Vec<u16>>,
-    index: u32,
-    addresses: Vec<Binding>,
+pub(in crate::runtime_cli) struct Interface {
+    pub name: String,
+    pub display_name: Option<Vec<u16>>,
+    pub index: u32,
+    pub addresses: Vec<Binding>,
 }
 
 #[derive(Clone)]
-struct Binding {
-    address: SocketAddr,
-    prefix: u16,
-    broadcast: Option<Ipv4Addr>,
+pub(in crate::runtime_cli) struct Binding {
+    pub address: SocketAddr,
+    pub prefix: u16,
+    pub broadcast: Option<Ipv4Addr>,
 }
 
 pub(super) fn snapshot(ipv4_only: bool) -> io::Result<Vec<u8>> {
-    platform_interfaces(ipv4_only).map(|interfaces| encode(&interfaces, cfg!(windows)))
+    records(ipv4_only).map(|interfaces| encode(&interfaces, cfg!(windows)))
+}
+
+pub(in crate::runtime_cli) fn records(ipv4_only: bool) -> io::Result<Vec<Interface>> {
+    platform_interfaces(ipv4_only)
+}
+
+pub(in crate::runtime_cli) fn parent_position(
+    interfaces: &[Interface],
+    name: &str,
+) -> Option<usize> {
+    let (parent, _) = name.split_once(':')?;
+    interfaces.iter().position(|entry| entry.name == parent)
 }
 
 fn encode(interfaces: &[Interface], windows: bool) -> Vec<u8> {
     let mut bytes = Vec::new();
     bytes.extend((interfaces.len() as u32).to_le_bytes());
     for interface in interfaces {
-        let parent = interface
-            .name
-            .split_once(':')
-            .and_then(|(name, _)| interfaces.iter().position(|entry| entry.name == name));
+        let parent = parent_position(interfaces, &interface.name);
         bytes.extend((interface.name.encode_utf16().count() as u32).to_le_bytes());
         bytes.extend(interface.name.encode_utf16().flat_map(u16::to_le_bytes));
         bytes.extend(interface.index.to_le_bytes());

@@ -643,19 +643,6 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
             }
         },
     )?;
-    linker.func_wrap(
-        abi::MODULE,
-        Import::CryptoRandomBytes.name(),
-        |mut caller: Caller<'_, T>, target: GuestArray| {
-            let len = target.len(&caller)? as i32;
-            let mut bytes = Bytes::new(vec![0; len as usize]);
-            if rand_bytes(&mut bytes).is_err() {
-                return Ok(jce::PROVIDER);
-            }
-            GuestBytes::new(&caller, &target, 0, len)?.copy_from(&mut caller, 0, &bytes)?;
-            Ok(jce::OK)
-        },
-    )?;
     parameters::link(linker)
 }
 

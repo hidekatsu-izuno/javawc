@@ -1,5 +1,8 @@
 //! Locale-sensitive rendering of Java SimpleDateFormat patterns.
 
+mod date_symbols;
+mod parse;
+
 use std::{collections::HashMap, sync::OnceLock};
 
 use javawc::wasm::archive_runtime::{Import, MODULE};
@@ -13,16 +16,44 @@ use super::{
     Runtime,
     calendar::civil as calendar,
     http::{GuestArray, char_array, units},
-    locale, message_format,
+    legacy_time_zone, locale, message_format,
 };
 use crate::runtime_cli::timezone::configured_zone;
 
 type Handle = Rooted<ExternRef>;
 
+pub(in crate::runtime_cli) fn servlet_http_date(value: i64) -> String {
+    static HTTP_DATE: OnceLock<Program> = OnceLock::new();
+    let program = HTTP_DATE.get_or_init(|| Program {
+        century: (0, 1970),
+        parts: compile(
+            &"EEE, dd MMM yyyy HH:mm:ss 'GMT'"
+                .encode_utf16()
+                .collect::<Vec<_>>(),
+        )
+        .expect("valid HTTP date pattern"),
+        context: DateContext {
+            symbols: symbols(
+                25,
+                &["en".into(), String::new(), "US".into(), String::new()],
+            ),
+            zero: '0',
+            zone: DateZone {
+                zone: TimeZone::UTC,
+                fixed_name: None,
+            },
+        },
+    });
+    let (text, _, _) = program.render(value, -1);
+    String::from_utf16_lossy(&text)
+}
+
 pub(super) fn link<T: 'static>(
     linker: &mut Linker<T>,
     runtime: fn(&mut T) -> &mut Runtime,
 ) -> Result<()> {
+    date_symbols::link(linker)?;
+    parse::link(linker)?;
     linker.func_wrap(
         MODULE,
         Import::DatePattern.name(),
@@ -33,8 +64,9 @@ pub(super) fn link<T: 'static>(
               release: i32,
               default_pattern: i32|
               -> Result<(Option<Handle>, Option<GuestArray>, GuestArray)> {
-            let context = if let Some(previous) = previous {
-                program(&caller, &previous)?.context.clone()
+            let (context, century) = if let Some(previous) = previous {
+                let previous = program(&caller, &previous)?;
+                (previous.context.clone(), previous.century)
             } else {
                 let location = location
                     .map(|location| locale::decimal_locale(&mut caller, &location))
@@ -42,11 +74,15 @@ pub(super) fn link<T: 'static>(
                     .unwrap_or_else(|| {
                         locale::default_format_locale(runtime(caller.data_mut()), true)
                     });
-                DateContext {
-                    symbols: symbols(release, &location),
+                let symbols = symbols(release, &location);
+                let zone = default_zone(runtime(caller.data_mut()));
+                let (time, year) = super::calendar::parse::century_start(&zone, symbols);
+                let context = DateContext {
+                    symbols,
                     zero: message_format::formatter_symbols(release, &location).0,
-                    zone: default_zone(runtime(caller.data_mut())),
-                }
+                    zone,
+                };
+                (context, (time, year as i32))
             };
             let pattern = if default_pattern != 0 {
                 char_array(
@@ -59,7 +95,14 @@ pub(super) fn link<T: 'static>(
             };
             match compile(&units(&mut caller, &pattern)?) {
                 Ok(parts) => Ok((
-                    Some(ExternRef::new(&mut caller, Program { parts, context })?),
+                    Some(ExternRef::new(
+                        &mut caller,
+                        Program {
+                            parts,
+                            context,
+                            century,
+                        },
+                    )?),
                     None,
                     pattern,
                 )),
@@ -87,31 +130,59 @@ pub(super) fn link<T: 'static>(
     )?;
     linker.func_wrap(
         MODULE,
+        Import::DateRenderZone.name(),
+        |mut caller: Caller<'_, T>,
+         handle: Handle,
+         template: GuestArray,
+         value: i64,
+         field: i32,
+         zone: Handle|
+         -> Result<(GuestArray, i32, i32)> {
+            let live = legacy_time_zone::state(&caller, &zone)?;
+            let (text, begin, end) = {
+                let live = live.lock().expect("date format time zone");
+                program(&caller, &handle)?.render_in(value, field, Some(&live))
+            };
+            Ok((char_array(&mut caller, &template, text)?, begin, end))
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
         Import::DateDescribe.name(),
         move |mut caller: Caller<'_, T>,
               template: GuestArray,
               value: i64,
               release: i32|
               -> Result<GuestArray> {
-            let context = DateContext {
-                symbols: symbols(
-                    release,
-                    &["en".into(), String::new(), "US".into(), String::new()],
-                ),
-                zero: '0',
-                zone: default_zone(runtime(caller.data_mut())),
-            };
-            let parts = compile(
-                &"EEE MMM dd HH:mm:ss z yyyy"
-                    .encode_utf16()
-                    .collect::<Vec<_>>(),
-            )
-            .unwrap();
-            let (text, _, _) = Program { parts, context }.render(value, -1);
+            let text = describe(runtime(caller.data_mut()), release, value);
             char_array(&mut caller, &template, text)
         },
     )?;
     Ok(())
+}
+
+pub(super) fn describe(runtime: &super::Runtime, release: i32, value: i64) -> Vec<u16> {
+    let context = DateContext {
+        symbols: symbols(
+            release,
+            &["en".into(), String::new(), "US".into(), String::new()],
+        ),
+        zero: '0',
+        zone: default_zone(runtime),
+    };
+    let parts = compile(
+        &"EEE MMM dd HH:mm:ss z yyyy"
+            .encode_utf16()
+            .collect::<Vec<_>>(),
+    )
+    .unwrap();
+    let (text, _, _) = Program {
+        parts,
+        context,
+        century: (0, 1970),
+    }
+    .render(value, -1);
+    text
 }
 
 fn program<'a, T>(caller: &'a Caller<'_, T>, handle: &Handle) -> Result<&'a Program> {
@@ -131,10 +202,11 @@ struct DateContext {
 #[derive(Clone)]
 pub(super) struct DateZone {
     pub(super) zone: TimeZone,
-    fixed_name: Option<String>,
+    pub(super) fixed_name: Option<String>,
 }
 
 struct Program {
+    century: (i64, i32),
     parts: Vec<Part>,
     context: DateContext,
 }
@@ -190,6 +262,15 @@ fn compile(pattern: &[u16]) -> Result<Vec<Part>, String> {
 
 impl Program {
     fn render(&self, value: i64, field: i32) -> (Vec<u16>, i32, i32) {
+        self.render_in(value, field, None)
+    }
+
+    fn render_in(
+        &self,
+        value: i64,
+        field: i32,
+        rules: Option<&legacy_time_zone::Rules>,
+    ) -> (Vec<u16>, i32, i32) {
         let instant = Timestamp::from_millisecond(value).unwrap_or_else(|_| {
             if value < 0 {
                 Timestamp::MIN
@@ -197,9 +278,15 @@ impl Program {
                 Timestamp::MAX
             }
         });
-        let zone = self.context.zone.zone.to_offset_info(instant);
-        let offset = zone.offset().seconds();
-        let local = i128::from(value) + i128::from(offset) * 1000;
+        let live = rules.map(legacy_time_zone::Rules::date_zone);
+        let active = live.as_ref().unwrap_or(&self.context.zone);
+        let zone = active.zone.to_offset_info(instant);
+        let millis_offset = rules.map_or_else(
+            || i64::from(zone.offset().seconds()) * 1000,
+            |rules| rules.offsets(value).into_iter().sum(),
+        );
+        let offset = (millis_offset / 1000) as i32;
+        let local = i128::from(value) + i128::from(millis_offset);
         let epoch_day = local.div_euclid(86_400_000) as i64;
         let in_day = local.rem_euclid(86_400_000) as i64;
         let (year, month, day) = calendar::civil(epoch_day, calendar::CUTOVER);
@@ -287,10 +374,9 @@ impl Program {
                 b'a' => (14, Item::Text(symbols.am_pm[(hour / 12) as usize])),
                 b'h' => (15, Item::Number(if hour12 == 0 { 12 } else { hour12 })),
                 b'K' => (16, Item::Number(hour12)),
-                b'z' if self.context.zone.fixed_name.is_some() => (
-                    17,
-                    Item::Text(self.context.zone.fixed_name.as_deref().unwrap()),
-                ),
+                b'z' if active.fixed_name.is_some() => {
+                    (17, Item::Text(active.fixed_name.as_deref().unwrap()))
+                }
                 b'z' if count >= 4 && zone.abbreviation() == "UTC" => (17, Item::Text(symbols.utc)),
                 b'z' if count >= 4 && zone.abbreviation() == "GMT" => (17, Item::Text(symbols.gmt)),
                 b'z' => (17, Item::Text(zone.abbreviation())),
@@ -349,6 +435,13 @@ fn offset_text(seconds: i32, count: usize) -> String {
 }
 
 pub(super) fn default_zone(runtime: &Runtime) -> DateZone {
+    runtime.legacy_time_zone_default.as_ref().map_or_else(
+        || system_zone(runtime),
+        |rules| rules.lock().unwrap().date_zone(),
+    )
+}
+
+pub(super) fn system_zone(runtime: &Runtime) -> DateZone {
     let setting = runtime
         .properties
         .get("user.timezone")
@@ -368,7 +461,7 @@ pub(super) fn default_zone(runtime: &Runtime) -> DateZone {
     }
 }
 
-fn fixed_offset(setting: &str) -> Option<Offset> {
+pub(super) fn fixed_offset(setting: &str) -> Option<Offset> {
     let rest = setting.strip_prefix("GMT")?;
     let (sign, digits) = if let Some(digits) = rest.strip_prefix('-') {
         (-1, digits)
@@ -419,6 +512,24 @@ pub(super) struct Symbols {
     eras: Vec<&'static str>,
     utc: &'static str,
     gmt: &'static str,
+    offset_prefix: &'static str,
+}
+
+impl Symbols {
+    pub(super) fn time_names(
+        &self,
+    ) -> javawc::wasm::archive_runtime::zoned_date_time::pattern::Names<'_> {
+        javawc::wasm::archive_runtime::zoned_date_time::pattern::Names {
+            months: &self.months,
+            short_months: &self.short_months,
+            standalone_months: &self.standalone,
+            short_standalone_months: &self.short_standalone,
+            weekdays: &self.weekdays,
+            short_weekdays: &self.short_weekdays,
+            offset_prefix: self.offset_prefix,
+            am_pm: &self.am_pm,
+        }
+    }
 }
 
 type Locales = HashMap<&'static str, Symbols>;
@@ -434,6 +545,16 @@ fn locales(release: i32) -> &'static Locales {
             include_str!("../../runtime_data/date-format-21.tsv"),
             include_str!("../../runtime_data/date-format-25.tsv"),
         ][index];
+        let offsets = [
+            "",
+            "",
+            include_str!("../../runtime_data/date-time-offset-17.tsv"),
+            include_str!("../../runtime_data/date-time-offset-21.tsv"),
+            include_str!("../../runtime_data/date-time-offset-25.tsv"),
+        ][index]
+            .lines()
+            .filter_map(|line| line.split_once('\t'))
+            .collect::<HashMap<_, _>>();
         data.lines()
             .map(|line| {
                 let mut fields = line.split('\t');
@@ -457,6 +578,7 @@ fn locales(release: i32) -> &'static Locales {
                         eras: split(next()),
                         utc: next(),
                         gmt: next(),
+                        offset_prefix: offsets.get(tag).copied().unwrap_or("GMT"),
                     },
                 )
             })

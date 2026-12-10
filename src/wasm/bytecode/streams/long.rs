@@ -93,9 +93,9 @@ impl Method {
         (LongStream | LongPipeline, "iterator", LONG_ITERATOR) => Self::Iterator,
         (LongPipeline, "iterator", ITERATOR) => Self::Iterator,
         (LongCursor, "hasNext", "()Z") => Self::HasNext,
-        (LongIterator | LongCursor, "nextLong", "()J") => Self::Next(false),
-        (LongIterator | LongCursor, "next", "()Ljava/lang/Long;" | OBJECT) => Self::Next(true),
-        (LongIterator | LongCursor, "forEachRemaining", "(Ljava/util/function/LongConsumer;)V") => Self::ForEachRemaining,
+        (LongCursor, "nextLong", "()J") => Self::Next(false),
+        (LongCursor, "next", "()Ljava/lang/Long;" | OBJECT) => Self::Next(true),
+        (LongCursor, "forEachRemaining", "(Ljava/util/function/LongConsumer;)V") => Self::ForEachRemaining,
         (LongStream | LongPipeline, "count", "()J") => Self::Terminal(terminal::Method::Count),
         (LongStream | LongPipeline, "sum", "()J") => Self::Terminal(terminal::Method::Sum),
         (LongStream | LongPipeline, "average", "()Ljava/util/OptionalDouble;") => Self::Terminal(terminal::Method::Average),
@@ -112,7 +112,7 @@ impl Method {
 
     pub(super) fn find(class: Class, name: &str, descriptor: &str) -> Option<Self> {
         let method = Self::operation(class, name, descriptor)?;
-        if matches!(class, Stream | LongStream | LongIterator)
+        if matches!(class, Stream | LongStream)
             && method.flags() & STATIC == 0
             && !matches!(method, Self::Multi(multi::Method::Default))
         {

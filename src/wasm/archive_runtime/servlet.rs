@@ -3,7 +3,7 @@ use std::collections::HashSet;
 use anyhow::{Context, Result, anyhow, ensure};
 use serde_json::{Value, json};
 
-use super::{DISPATCH_REQUEST, DISPATCH_TYPES};
+use super::{DISPATCH_REQUEST, DISPATCH_TYPES, web};
 
 pub struct ServletMappings {
     pub routes: Vec<(i32, String)>,
@@ -12,9 +12,125 @@ pub struct ServletMappings {
     pub filters: Vec<FilterMapping>,
     pub sessions: SessionSettings,
     pub request_encoding: Option<String>,
+    pub response_encoding: Option<String>,
+    pub locale_encodings: Vec<(String, String)>,
     pub multipart: Vec<(i32, MultipartConfig)>,
     pub async_servlets: Vec<i32>,
     pub async_filters: Vec<i32>,
+    pub security: Vec<(i32, ServletSecurityPolicy)>,
+    pub descriptor_security: Vec<(String, ServletDescriptorSecurity)>,
+    pub protected_transport: Vec<(String, ServletTransportPolicy)>,
+    pub deny_uncovered_methods: bool,
+    pub role_references: ServletRoleReferences,
+    pub basic: Option<ServletBasicConfig>,
+}
+
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ServletRoleReferences {
+    pub links: Vec<(i32, Vec<(String, String)>)>,
+    pub declared_double_star: bool,
+}
+
+impl ServletRoleReferences {
+    fn is_empty(&self) -> bool {
+        self.links.is_empty() && !self.declared_double_star
+    }
+
+    fn validate(&self, servlets: usize) -> Result<()> {
+        let mut entries = HashSet::new();
+        for (slot, roles) in &self.links {
+            let mut aliases = HashSet::new();
+            ensure!(
+                *slot >= 0
+                    && (*slot as usize) < servlets
+                    && entries.insert(*slot)
+                    && !roles.is_empty()
+                    && roles.iter().all(|(alias, role)| {
+                        !alias.is_empty()
+                            && !alias.contains('\0')
+                            && !role.is_empty()
+                            && !role.contains('\0')
+                            && aliases.insert(alias)
+                    }),
+                "invalid Servlet security role references"
+            );
+        }
+        Ok(())
+    }
+}
+
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ServletSecurityPolicy<A = ServletAccess> {
+    #[serde(rename = "deny_by_default")]
+    pub default_access: A,
+    pub methods: Vec<(String, A)>,
+}
+
+pub type ServletDescriptorSecurity = ServletSecurityPolicy<Option<ServletAccess>>;
+pub type ServletTransportPolicy = ServletSecurityPolicy<bool>;
+
+impl<A> ServletSecurityPolicy<A> {
+    pub fn access(&self, method: &str) -> &A {
+        self.methods
+            .iter()
+            .find(|(name, _)| name == method)
+            .map_or(&self.default_access, |(_, access)| access)
+    }
+}
+
+#[derive(PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(untagged)]
+pub enum ServletAccess {
+    Denied(bool),
+    Roles(Vec<String>),
+    RoleConstraint(ServletRoleConstraint),
+}
+
+#[derive(PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ServletRoleConstraint {
+    pub roles: Vec<String>,
+    pub any_authenticated: bool,
+}
+
+impl Default for ServletAccess {
+    fn default() -> Self {
+        Self::Denied(false)
+    }
+}
+
+impl ServletAccess {
+    pub fn requires_authentication(&self) -> bool {
+        !matches!(self, Self::Denied(_))
+    }
+
+    pub fn is_unrestricted(&self) -> bool {
+        matches!(self, Self::Denied(false))
+    }
+
+    fn valid(&self, basic: bool) -> bool {
+        let valid_names = |roles: &[String]| {
+            roles
+                .iter()
+                .all(|role| !role.is_empty() && !role.contains('\0'))
+        };
+        match self {
+            Self::Denied(_) => true,
+            Self::Roles(roles) => basic && !roles.is_empty() && valid_names(roles),
+            Self::RoleConstraint(rule) => basic && valid_names(&rule.roles),
+        }
+    }
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ServletBasicConfig {
+    pub realm_name: String,
+    pub declared_double_star: bool,
+    #[serde(default)]
+    pub session_authentication: bool,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -41,6 +157,7 @@ pub struct SessionSettings {
     pub timeout_seconds: i32,
     pub cookies: bool,
     pub cookie_name: String,
+    pub cookie_name_explicit: bool,
     pub cookie_attributes: Vec<(String, String)>,
     pub url_parameter: Option<String>,
 }
@@ -51,6 +168,7 @@ impl Default for SessionSettings {
             timeout_seconds: 30 * 60,
             cookies: true,
             cookie_name: "JSESSIONID".into(),
+            cookie_name_explicit: false,
             cookie_attributes: Vec::new(),
             url_parameter: None,
         }
@@ -66,7 +184,19 @@ pub struct FilterMapping {
 pub enum FilterTarget {
     Path(String),
     Servlet(i32),
+    ServletName(String),
     AnyServlet,
+}
+
+pub fn valid_url_pattern(pattern: &str) -> bool {
+    if pattern.contains(['?', '#', '\\']) || pattern.chars().any(char::is_control) {
+        return false;
+    }
+    if let Some(extension) = pattern.strip_prefix("*.") {
+        return !extension.is_empty() && !extension.contains(['*', '/']);
+    }
+    pattern.is_empty()
+        || pattern.starts_with('/') && !pattern.strip_suffix("/*").unwrap_or(pattern).contains('*')
 }
 
 impl ServletMappings {
@@ -76,9 +206,17 @@ impl ServletMappings {
             && self.filters.is_empty()
             && self.sessions == SessionSettings::default()
             && self.request_encoding.is_none()
+            && self.response_encoding.is_none()
+            && self.locale_encodings.is_empty()
             && self.multipart.is_empty()
             && self.async_servlets.is_empty()
             && self.async_filters.is_empty()
+            && self.security.is_empty()
+            && self.descriptor_security.is_empty()
+            && self.protected_transport.is_empty()
+            && !self.deny_uncovered_methods
+            && self.role_references.is_empty()
+            && self.basic.is_none()
         {
             return Ok(serde_json::to_vec(&self.routes)?);
         }
@@ -89,6 +227,7 @@ impl ServletMappings {
                 let target = match &mapping.target {
                     FilterTarget::Path(pattern) => json!(pattern),
                     FilterTarget::Servlet(servlet) => json!(servlet),
+                    FilterTarget::ServletName(name) => json!({"servlet-name": name}),
                     FilterTarget::AnyServlet => Value::Null,
                 };
                 if mapping.dispatchers == 1 << DISPATCH_REQUEST {
@@ -110,10 +249,19 @@ impl ServletMappings {
                 &self.sessions.cookie_attributes,
             ),
             "session-url-parameter": self.sessions.url_parameter,
+            "session-cookie-name-explicit": self.sessions.cookie_name_explicit,
             "request-encoding": self.request_encoding,
+            "response-encoding": self.response_encoding,
+            "locale-encodings": self.locale_encodings,
             "multipart": self.multipart,
             "async-servlets": self.async_servlets,
             "async-filters": self.async_filters,
+            "security": self.security,
+            "descriptor-security": self.descriptor_security,
+            "protected-transport": self.protected_transport,
+            "deny-uncovered-methods": self.deny_uncovered_methods,
+            "role-references": self.role_references,
+            "basic": self.basic,
         }))?)
     }
 
@@ -124,9 +272,17 @@ impl ServletMappings {
         let mut names = Vec::new();
         let mut error_pages = Vec::new();
         let mut request_encoding = None;
+        let mut response_encoding = None;
+        let mut locale_encodings = Vec::new();
         let mut multipart: Vec<(i32, MultipartConfig)> = Vec::new();
         let mut async_servlets = Vec::<i32>::new();
         let mut async_filters = Vec::<i32>::new();
+        let mut security = Vec::<(i32, ServletSecurityPolicy)>::new();
+        let mut descriptor_security = Vec::<(String, ServletDescriptorSecurity)>::new();
+        let mut protected_transport = Vec::<(String, ServletTransportPolicy)>::new();
+        let mut deny_uncovered_methods = false;
+        let mut role_references = ServletRoleReferences::default();
+        let mut basic: Option<ServletBasicConfig> = None;
         let (routes, filters) = if let Value::Object(mut fields) = value {
             if let Some(settings) = fields.remove("sessions") {
                 let (timeout_seconds, cookies, cookie_name, cookie_attributes) =
@@ -143,6 +299,9 @@ impl ServletMappings {
             if let Some(parameter) = fields.remove("session-url-parameter") {
                 sessions.url_parameter = serde_json::from_value(parameter)?;
             }
+            if let Some(explicit) = fields.remove("session-cookie-name-explicit") {
+                sessions.cookie_name_explicit = serde_json::from_value(explicit)?;
+            }
             let routes = fields.remove("routes").context("missing Servlet routes")?;
             if let Some(value) = fields.remove("names") {
                 names = serde_json::from_value(value)?;
@@ -152,6 +311,12 @@ impl ServletMappings {
             }
             if let Some(value) = fields.remove("request-encoding") {
                 request_encoding = serde_json::from_value(value)?;
+            }
+            if let Some(value) = fields.remove("response-encoding") {
+                response_encoding = serde_json::from_value(value)?;
+            }
+            if let Some(value) = fields.remove("locale-encodings") {
+                locale_encodings = serde_json::from_value(value)?;
             }
             if let Some(value) = fields.remove("async-servlets") {
                 async_servlets = serde_json::from_value(value)?;
@@ -168,6 +333,88 @@ impl ServletMappings {
                     async_filters.iter().all(|&slot| slot >= 0),
                     "invalid asynchronous filter slot"
                 );
+            }
+            if let Some(value) = fields.remove("basic") {
+                basic = serde_json::from_value(value)?;
+                ensure!(
+                    basic
+                        .as_ref()
+                        .is_none_or(|config| !config.realm_name.chars().any(char::is_control)),
+                    "invalid Servlet BASIC realm name"
+                );
+            }
+            if let Some(value) = fields.remove("security") {
+                security = serde_json::from_value(value)?;
+                let mut registered = HashSet::new();
+                for (slot, policy) in &security {
+                    let mut methods = HashSet::new();
+                    ensure!(
+                        *slot >= 0
+                            && (*slot as usize) < names.len()
+                            && registered.insert(*slot)
+                            && (!policy.default_access.is_unrestricted()
+                                || !policy.methods.is_empty())
+                            && policy.default_access.valid(basic.is_some())
+                            && policy.methods.iter().all(|(method, access)| {
+                                hyper::Method::from_bytes(method.as_bytes()).is_ok()
+                                    && methods.insert(method)
+                                    && access.valid(basic.is_some())
+                            }),
+                        "invalid Servlet security policy"
+                    );
+                }
+            }
+            if let Some(value) = fields.remove("descriptor-security") {
+                descriptor_security = serde_json::from_value(value)?;
+                let mut patterns = HashSet::new();
+                let valid = |access: &Option<ServletAccess>| {
+                    access
+                        .as_ref()
+                        .is_none_or(|access| access.valid(basic.is_some()))
+                };
+                for (pattern, policy) in &descriptor_security {
+                    let mut methods = HashSet::new();
+                    ensure!(
+                        valid_url_pattern(pattern)
+                            && patterns.insert(pattern)
+                            && valid(&policy.default_access)
+                            && policy.methods.iter().all(|(method, access)| {
+                                hyper::Method::from_bytes(method.as_bytes()).is_ok()
+                                    && methods.insert(method)
+                                    && valid(access)
+                            }),
+                        "invalid Servlet descriptor security policy"
+                    );
+                }
+            }
+            if let Some(value) = fields.remove("deny-uncovered-methods") {
+                deny_uncovered_methods = serde_json::from_value(value)?;
+            }
+            if let Some(value) = fields.remove("protected-transport") {
+                protected_transport = serde_json::from_value(value)?;
+                let declared: HashSet<_> = descriptor_security
+                    .iter()
+                    .map(|(pattern, _)| pattern)
+                    .collect();
+                let mut patterns = HashSet::new();
+                for (pattern, policy) in &protected_transport {
+                    let mut methods = HashSet::new();
+                    ensure!(
+                        declared.contains(&pattern)
+                            && patterns.insert(pattern)
+                            && (policy.default_access
+                                || policy.methods.iter().any(|(_, required)| *required))
+                            && policy.methods.iter().all(|(method, _)| {
+                                hyper::Method::from_bytes(method.as_bytes()).is_ok()
+                                    && methods.insert(method)
+                            }),
+                        "invalid Servlet protected transport policy"
+                    );
+                }
+            }
+            if let Some(value) = fields.remove("role-references") {
+                role_references = serde_json::from_value(value)?;
+                role_references.validate(names.len())?;
             }
             if let Some(value) = fields.remove("multipart") {
                 multipart = serde_json::from_value(value)?;
@@ -210,6 +457,12 @@ impl ServletMappings {
                             let slot = slot.as_u64().context("invalid filter Servlet index")?;
                             FilterTarget::Servlet(i32::try_from(slot)?)
                         }
+                        Value::Object(mut fields) => {
+                            let name = fields
+                                .remove("servlet-name")
+                                .context("invalid filter target")?;
+                            FilterTarget::ServletName(serde_json::from_value(name)?)
+                        }
                         _ => return Err(anyhow!("invalid filter mapping target")),
                     };
                     Ok(FilterMapping {
@@ -230,9 +483,17 @@ impl ServletMappings {
             filters,
             sessions,
             request_encoding,
+            response_encoding,
+            locale_encodings,
             multipart,
             async_servlets,
             async_filters,
+            security,
+            descriptor_security,
+            protected_transport,
+            deny_uncovered_methods,
+            role_references,
+            basic,
         })
     }
 
@@ -251,17 +512,32 @@ impl ServletMappings {
     pub fn dispatch_filters(&self, servlet: i32, path: Option<&str>, dispatcher: i32) -> Vec<i32> {
         let mut seen = HashSet::new();
         let mask = 1u8.checked_shl(dispatcher as u32).unwrap_or_default();
-        self.filters
+        let name = if servlet == web::DEFAULT_SERVLET {
+            Some("default")
+        } else {
+            self.names.get(servlet as usize).map(String::as_str)
+        };
+        // The filter chain evaluates URL mappings before servlet names.
+        let paths = self
+            .filters
             .iter()
+            .filter(|mapping| matches!(&mapping.target, FilterTarget::Path(_)));
+        let names = self
+            .filters
+            .iter()
+            .filter(|mapping| !matches!(&mapping.target, FilterTarget::Path(_)));
+        paths
+            .chain(names)
             .filter(|mapping| {
                 if mapping.dispatchers & mask == 0 {
                     return false;
                 }
                 let applies = match &mapping.target {
                     FilterTarget::Path(pattern) => {
-                        path.is_some_and(|path| matches_path(pattern, path))
+                        pattern == "*" || path.is_some_and(|path| matches_path(pattern, path))
                     }
                     FilterTarget::Servlet(target) => *target == servlet,
+                    FilterTarget::ServletName(target) => Some(target.as_str()) == name,
                     FilterTarget::AnyServlet => true,
                 };
                 applies && seen.insert(mapping.filter)
@@ -295,7 +571,9 @@ pub(crate) fn matches_path(pattern: &str, path: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{FilterMapping, FilterTarget::*, ServletMappings, SessionSettings};
+    use super::{
+        FilterMapping, FilterTarget::*, ServletMappings, ServletRoleReferences, SessionSettings,
+    };
     use crate::wasm::archive_runtime::{DISPATCH_FORWARD, DISPATCH_INCLUDE, DISPATCH_REQUEST};
 
     #[test]
@@ -318,13 +596,26 @@ mod tests {
             ],
             sessions: SessionSettings::default(),
             request_encoding: Some("UTF-8".into()),
+            response_encoding: Some("ISO-8859-1".into()),
+            locale_encodings: vec![("en-gb".into(), "UTF-16LE".into())],
             multipart: vec![(0, super::MultipartConfig::default())],
             async_servlets: vec![0],
             async_filters: vec![1],
+            security: Vec::new(),
+            descriptor_security: Vec::new(),
+            protected_transport: Vec::new(),
+            deny_uncovered_methods: false,
+            role_references: ServletRoleReferences::default(),
+            basic: None,
         };
         let mappings = ServletMappings::decode(&mappings.encode().unwrap()).unwrap();
         assert_eq!(mappings.names, ["example"]);
         assert_eq!(mappings.request_encoding.as_deref(), Some("UTF-8"));
+        assert_eq!(mappings.response_encoding.as_deref(), Some("ISO-8859-1"));
+        assert_eq!(
+            mappings.locale_encodings,
+            [(String::from("en-gb"), String::from("UTF-16LE"))]
+        );
         assert_eq!(mappings.multipart, [(0, super::MultipartConfig::default())]);
         assert_eq!(mappings.async_servlets, [0]);
         assert_eq!(mappings.async_filters, [1]);
@@ -346,14 +637,14 @@ mod tests {
     fn reads_filter_mappings_in_order_and_deduplicates_matching_declarations() {
         let mappings = ServletMappings {
             routes: vec![(0, "/".into())],
-            names: Vec::new(),
+            names: vec!["example".into()],
             error_pages: Vec::new(),
             filters: [
+                (4, ServletName("example".into())),
                 (0, Path("/p/*".into())),
                 (1, Path("*.json".into())),
                 (2, Path("".into())),
                 (3, Path("/".into())),
-                (4, Servlet(0)),
                 (0, Servlet(0)),
                 (5, AnyServlet),
             ]
@@ -368,13 +659,22 @@ mod tests {
                 timeout_seconds: 420,
                 cookies: true,
                 cookie_name: "WARSESSION".into(),
+                cookie_name_explicit: true,
                 cookie_attributes: vec![("HttpOnly".into(), "true".into())],
                 url_parameter: Some("WARSESSION".into()),
             },
             request_encoding: None,
+            response_encoding: None,
+            locale_encodings: Vec::new(),
             multipart: Vec::new(),
             async_servlets: Vec::new(),
             async_filters: Vec::new(),
+            security: Vec::new(),
+            descriptor_security: Vec::new(),
+            protected_transport: Vec::new(),
+            deny_uncovered_methods: false,
+            role_references: ServletRoleReferences::default(),
+            basic: None,
         };
         let decoded = ServletMappings::decode(&mappings.encode().unwrap()).unwrap();
         assert_eq!(decoded.routes, mappings.routes);

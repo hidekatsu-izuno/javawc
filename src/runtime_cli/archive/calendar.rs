@@ -1,6 +1,7 @@
 //! Mutable native state for Calendar and GregorianCalendar.
 
 pub(super) mod civil;
+pub(super) mod parse;
 mod roll;
 
 use std::{cmp::Ordering, sync::Mutex};
@@ -15,11 +16,7 @@ use wasmtime::{Caller, ExternRef, Linker, Result, Rooted, StructRef, error::Cont
 use self::civil::{
     MILLIS_PER_DAY as DAY, civil, month_length, on_calendar, period_start, week_start, weekday,
 };
-use super::{
-    Runtime,
-    date_format::{self, DateZone},
-    locale,
-};
+use super::{Runtime, date_format, legacy_time_zone, locale};
 
 type Handle = Rooted<ExternRef>;
 type CalendarResult<T> = std::result::Result<T, i32>;
@@ -117,14 +114,29 @@ pub(super) fn link<T: 'static>(
               kind: i32,
               time: i64|
               -> Result<Handle> {
-            let location = location
-                .map(|value| locale::decimal_locale(&mut caller, &value))
-                .transpose()?
-                .unwrap_or_else(|| locale::default_format_locale(runtime(caller.data_mut()), true));
-            let symbols = date_format::symbols(release, &location);
-            let zone = date_format::default_zone(runtime(caller.data_mut()));
+            let symbols = calendar_symbols(&mut caller, runtime, location, release)?;
+            let zone =
+                legacy_time_zone::shared(date_format::default_zone(runtime(caller.data_mut())));
             let calendar = Calendar::new(zone, symbols, kind, time);
             ExternRef::new(&mut caller, Mutex::new(calendar))
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
+        Import::CalendarNewZone.name(),
+        move |mut caller: Caller<'_, T>,
+              location: Option<Rooted<StructRef>>,
+              zone: legacy_time_zone::Handle,
+              release: i32,
+              kind: i32,
+              time: i64|
+              -> Result<Handle> {
+            let symbols = calendar_symbols(&mut caller, runtime, location, release)?;
+            let zone = legacy_time_zone::state(&caller, &zone)?;
+            ExternRef::new(
+                &mut caller,
+                Mutex::new(Calendar::new(zone, symbols, kind, time)),
+            )
         },
     )?;
     linker.func_wrap(
@@ -133,6 +145,29 @@ pub(super) fn link<T: 'static>(
         |mut caller: Caller<'_, T>, handle: Handle| -> Result<Handle> {
             let copy = state(&caller, &handle)?.lock().unwrap().clone();
             ExternRef::new(&mut caller, Mutex::new(copy))
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
+        Import::CalendarCopyZone.name(),
+        |mut caller: Caller<'_, T>,
+         handle: Handle,
+         zone: legacy_time_zone::Handle|
+         -> Result<Handle> {
+            let mut copy = state(&caller, &handle)?.lock().unwrap().clone();
+            copy.zone = legacy_time_zone::state(&caller, &zone)?;
+            ExternRef::new(&mut caller, Mutex::new(copy))
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
+        Import::CalendarSetZone.name(),
+        |caller: Caller<'_, T>, handle: Handle, zone: legacy_time_zone::Handle| -> Result<()> {
+            let zone = legacy_time_zone::state(&caller, &zone)?;
+            let mut calendar = state(&caller, &handle)?.lock().unwrap();
+            calendar.zone = zone;
+            calendar.complete = false;
+            Ok(())
         },
     )?;
     linker.func_wrap(
@@ -159,10 +194,12 @@ pub(super) fn link<T: 'static>(
             let a = state(&caller, &a)?.lock().unwrap().clone();
             let b = state(&caller, &b)?.lock().unwrap().clone();
             if op != abi::COMPARE_TIME {
+                let a_zone = a.zone.lock().unwrap().clone();
+                let b_zone = b.zone.lock().unwrap().clone();
                 let equal = a.lenient == b.lenient
                     && a.first_day == b.first_day
                     && a.min_days == b.min_days
-                    && a.zone.zone == b.zone.zone
+                    && a_zone.same_zone(&b_zone)
                     && (op != abi::EQUAL_GREGORIAN || a.cutover == b.cutover)
                     && a.compare(&b).is_ok_and(|order| order == Ordering::Equal);
                 return Ok((i32::from(equal), abi::OK));
@@ -176,6 +213,19 @@ pub(super) fn link<T: 'static>(
     Ok(())
 }
 
+fn calendar_symbols<T>(
+    caller: &mut Caller<'_, T>,
+    runtime: fn(&mut T) -> &mut Runtime,
+    location: Option<Rooted<StructRef>>,
+    release: i32,
+) -> Result<&'static date_format::Symbols> {
+    let location = location
+        .map(|value| locale::decimal_locale(caller, &value))
+        .transpose()?
+        .unwrap_or_else(|| locale::default_format_locale(runtime(caller.data_mut()), true));
+    Ok(date_format::symbols(release, &location))
+}
+
 fn state<'a, T>(caller: &'a Caller<'_, T>, handle: &Handle) -> Result<&'a Mutex<Calendar>> {
     handle
         .data(caller)?
@@ -185,7 +235,7 @@ fn state<'a, T>(caller: &'a Caller<'_, T>, handle: &Handle) -> Result<&'a Mutex<
 
 #[derive(Clone)]
 struct Calendar {
-    zone: DateZone,
+    zone: legacy_time_zone::Shared,
     cutover: i64,
     lenient: bool,
     first_day: i64,
@@ -197,24 +247,79 @@ struct Calendar {
     next_stamp: u64,
 }
 
+pub(super) fn legacy_date_parts(runtime: &Runtime, millis: i64) -> [i32; 6] {
+    let calendar = legacy_default_calendar(runtime);
+    let fields = calendar.fields_at(millis, [None; 2]);
+    let year = if fields[ERA] == 0 {
+        1 - fields[YEAR]
+    } else {
+        fields[YEAR]
+    };
+    [
+        year as i32,
+        fields[MONTH] as i32 + 1,
+        fields[DAY_OF_MONTH] as i32,
+        fields[HOUR_OF_DAY] as i32,
+        fields[MINUTE] as i32,
+        fields[SECOND] as i32,
+    ]
+}
+
+pub(super) fn legacy_date_millis(runtime: &Runtime, parts: [i32; 6]) -> Result<i64> {
+    let mut calendar = legacy_default_calendar(runtime);
+    let [year, month, day, hour, minute, second] = parts.map(i64::from);
+    let (era, year) = if year > 0 { (1, year) } else { (0, 1 - year) };
+    for (field, value) in [
+        (ERA, era),
+        (YEAR, year),
+        (MONTH, month - 1),
+        (DAY_OF_MONTH, day),
+        (HOUR_OF_DAY, hour),
+        (MINUTE, minute),
+        (SECOND, second),
+    ] {
+        calendar.set(field, value);
+    }
+    calendar
+        .resolve()
+        .map_err(|code| wasmtime::format_err!("could not resolve legacy Java date ({code})"))
+}
+
+fn legacy_default_calendar(runtime: &Runtime) -> Calendar {
+    let zone = runtime
+        .legacy_time_zone_default
+        .clone()
+        .unwrap_or_else(|| legacy_time_zone::shared(date_format::default_zone(runtime)));
+    Calendar::empty(zone, 1, 1)
+}
+
 impl Calendar {
-    fn new(zone: DateZone, symbols: &date_format::Symbols, kind: i32, time: i64) -> Self {
-        let mut calendar = Self {
+    fn new(
+        zone: legacy_time_zone::Shared,
+        symbols: &date_format::Symbols,
+        kind: i32,
+        time: i64,
+    ) -> Self {
+        let mut calendar = Self::empty(zone, symbols.first_day, symbols.min_days);
+        if kind != abi::EMPTY_GREGORIAN {
+            calendar.set_time(time);
+        }
+        calendar
+    }
+
+    fn empty(zone: legacy_time_zone::Shared, first_day: i64, min_days: i64) -> Self {
+        Self {
             zone,
             cutover: civil::CUTOVER * DAY,
             lenient: true,
-            first_day: symbols.first_day,
-            min_days: symbols.min_days,
+            first_day,
+            min_days,
             time: None,
             complete: false,
             fields: [0; FIELD_COUNT],
             stamps: [0; FIELD_COUNT],
             next_stamp: 2,
-        };
-        if kind != abi::EMPTY_GREGORIAN {
-            calendar.set_time(time);
         }
-        calendar
     }
 
     fn operation(&mut self, op: i32, field: i32, value: i64) -> CalendarResult<i64> {
@@ -306,7 +411,7 @@ impl Calendar {
             abi::HASH => {
                 let time = self.normalized_time()?;
                 let clock_hash = (time ^ (time >> 32)) as i32;
-                let zone = standard_offset(&self.zone.zone, Timestamp::UNIX_EPOCH) as i32;
+                let zone = self.zone.lock().unwrap().raw_at(Timestamp::UNIX_EPOCH) as i32;
                 let settings = i32::from(self.lenient)
                     | (self.first_day as i32) << 1
                     | (self.min_days as i32) << 4
@@ -500,7 +605,7 @@ impl Calendar {
     }
 
     fn offsets(&self, instant: i64, overrides: [Option<i64>; 2]) -> [i64; 2] {
-        let [raw, dst] = zone_offsets(&self.zone.zone, instant);
+        let [raw, dst] = self.zone.lock().unwrap().offsets(instant);
         [overrides[0].unwrap_or(raw), overrides[1].unwrap_or(dst)]
     }
 
@@ -588,7 +693,7 @@ impl Calendar {
             julian
         };
         let overrides = self.explicit_offsets();
-        let time = resolve_wall(&self.zone.zone, absolute, in_day, overrides);
+        let time = self.resolve_wall(absolute, in_day, overrides);
         let normalized = self.fields_at(time, overrides);
         if !self.lenient
             && self
@@ -606,6 +711,18 @@ impl Calendar {
         }
         self.time = Some(time);
         Ok(time)
+    }
+
+    fn resolve_wall(&self, day: i64, in_day: i64, overrides: [Option<i64>; 2]) -> i64 {
+        let zone = self.zone.lock().unwrap();
+        let adjustment = i64::from(zone.adjustment);
+        let shifted = in_day - adjustment;
+        resolve_wall(
+            &zone.zone,
+            day + shifted.div_euclid(DAY),
+            shifted.rem_euclid(DAY),
+            [overrides[0].map(|raw| raw - adjustment), overrides[1]],
+        )
     }
 
     fn value(&self, field: usize, default: i64) -> i64 {
@@ -819,7 +936,7 @@ fn combined_stamp(a: u64, b: u64) -> u64 {
     if a == 0 || b == 0 { 0 } else { a.max(b) }
 }
 
-fn timestamp(millis: i64) -> Timestamp {
+pub(super) fn timestamp(millis: i64) -> Timestamp {
     Timestamp::from_millisecond(millis).unwrap_or(if millis < 0 {
         Timestamp::MIN
     } else {
@@ -827,7 +944,7 @@ fn timestamp(millis: i64) -> Timestamp {
     })
 }
 
-fn standard_offset(zone: &TimeZone, instant: Timestamp) -> i64 {
+pub(super) fn standard_offset(zone: &TimeZone, instant: Timestamp) -> i64 {
     let current = zone.to_offset_info(instant);
     if !current.dst().is_dst() {
         return i64::from(current.offset().seconds()) * 1000;

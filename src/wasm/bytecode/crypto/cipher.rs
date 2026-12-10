@@ -74,8 +74,6 @@ pub(super) enum Op {
     SpecInit(bool),
     SpecIv,
     TagLength,
-    RandomInit,
-    RandomBytes,
     Parameters(parameters::Op),
 }
 
@@ -126,8 +124,6 @@ impl Op {
         (IvParameterSpec, "getIV", "()[B") => Self::SpecIv,
         (GcmParameterSpec, "getIV", "()[B") => Self::SpecIv,
         (GcmParameterSpec, "getTLen", "()I") => Self::TagLength,
-        (SecureRandom, "<init>", "()V") => Self::RandomInit,
-        (SecureRandom, "nextBytes", "([B)V") => Self::RandomBytes,
     }
 
     pub(super) fn find(class: Class, name: &str, descriptor: &str) -> Option<Self> {
@@ -144,11 +140,7 @@ impl Op {
             | match self {
                 Self::Open(_) => STATIC,
                 Self::Parameters(op) => op.flags(),
-                Self::RandomInit
-                | Self::RandomBytes
-                | Self::SpecInit(_)
-                | Self::SpecIv
-                | Self::TagLength => 0,
+                Self::SpecInit(_) | Self::SpecIv | Self::TagLength => 0,
                 _ => FINAL,
             }
     }
@@ -257,17 +249,6 @@ impl Op {
             }
             Self::TagLength => {
                 field(class, 1, 0, code);
-                Ok(vec![])
-            }
-            Self::RandomInit => Ok(vec![]),
-            Self::RandomBytes => {
-                nonnull(1, linker, code);
-                code.extend([
-                    W::LocalGet(1),
-                    cast(linker.classes.load("[B")?),
-                    W::Call(linker.import(Import::CryptoRandomBytes)),
-                ]);
-                fail_if(Builtin::Crypto(ProviderException), linker, code);
                 Ok(vec![])
             }
         }

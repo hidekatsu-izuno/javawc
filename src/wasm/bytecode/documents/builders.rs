@@ -8,9 +8,16 @@ use wasm_encoder::{AbstractHeapType, BlockType, HeapType, Instruction as W, RefT
 use crate::wasm::archive_runtime::{Import, document as doc};
 
 use super::{
-    Class, EXTERN, GET_ARRAY, GET_OBJECT, cast, field, instance, nonnull, throw, virtual_call,
+    Class, EXTERN, GET_ARRAY, GET_OBJECT, cast, field, instance,
+    json_numbers::{self, BIG_DECIMAL, BIG_INTEGER},
+    json_references::{self, CARRIER},
+    nonnull, throw, virtual_call,
 };
-use crate::wasm::bytecode::{exceptions::Builtin, link::Linker, standard};
+use crate::wasm::bytecode::{
+    exceptions::{Builtin, PAYLOAD},
+    link::{Linker, NULL_REF},
+    standard,
+};
 
 const OBJECT_BUILDER: &str = "()Ljakarta/json/JsonObjectBuilder;";
 const ARRAY_BUILDER: &str = "()Ljakarta/json/JsonArrayBuilder;";
@@ -66,6 +73,7 @@ pub(super) enum Input {
     Int,
     Long,
     Double,
+    ArbitraryPrecision(Builtin),
     Boolean,
     Null,
 }
@@ -78,23 +86,27 @@ impl Input {
             Self::Int | Self::Long => doc::JSON_INTEGER,
             Self::Double if release <= 17 => doc::JSON_LEGACY_DOUBLE,
             Self::Double => doc::JSON_DOUBLE,
+            Self::ArbitraryPrecision(_) => doc::JSON_ARBITRARY_PRECISION,
             Self::Boolean => doc::JSON_BOOLEAN,
             Self::Null => doc::JSON_NULL,
         }
     }
 
-    fn validate<R: Read + Seek>(
+    pub(super) fn validate<R: Read + Seek>(
         self,
         local: u32,
         linker: &mut Linker<R>,
         code: &mut Vec<W<'static>>,
     ) {
-        if matches!(self, Self::Json | Self::Builder(_) | Self::String) {
+        if matches!(
+            self,
+            Self::Json | Self::Builder(_) | Self::String | Self::ArbitraryPrecision(_)
+        ) {
             nonnull(local, linker, code);
         }
     }
 
-    fn lower<R: Read + Seek>(
+    pub(super) fn lower<R: Read + Seek>(
         self,
         local: u32,
         linker: &mut Linker<R>,
@@ -107,22 +119,26 @@ impl Input {
             Self::Double => code.extend([W::LocalGet(local), W::I64ReinterpretF64]),
             _ => code.push(W::I64Const(0)),
         }
-        if matches!(self, Self::String) {
-            chars(local, linker, code)?;
-        } else {
-            code.push(null_array());
+        match self {
+            Self::String => chars(local, linker, code)?,
+            Self::ArbitraryPrecision(kind) => {
+                let format = json_numbers::format(kind, linker)?;
+                code.extend([W::LocalGet(local), W::Call(format), W::LocalSet(local)]);
+                chars(local, linker, code)?;
+            }
+            _ => code.push(null_array()),
         }
         Ok(())
     }
 
-    fn reference<R: Read + Seek>(
+    pub(super) fn reference<R: Read + Seek>(
         self,
         local: u32,
         linker: &mut Linker<R>,
         code: &mut Vec<W<'static>>,
     ) -> Result<()> {
         match self {
-            Self::Json => code.push(W::LocalGet(local)),
+            Self::Json => return json_references::materialized_handle(local, linker, code),
             Self::Builder(shape) => {
                 let build = virtual_call(
                     Builtin::Document(shape.interface()),
@@ -166,6 +182,8 @@ impl Op {
         (Class::ObjectBuilder | Class::ObjectBuilderImpl, "add", "(Ljava/lang/String;I)Ljakarta/json/JsonObjectBuilder;") => Self::Edit(Shape::Object, doc::JSON_ADD, Input::Int),
         (Class::ObjectBuilder | Class::ObjectBuilderImpl, "add", "(Ljava/lang/String;J)Ljakarta/json/JsonObjectBuilder;") => Self::Edit(Shape::Object, doc::JSON_ADD, Input::Long),
         (Class::ObjectBuilder | Class::ObjectBuilderImpl, "add", "(Ljava/lang/String;D)Ljakarta/json/JsonObjectBuilder;") => Self::Edit(Shape::Object, doc::JSON_ADD, Input::Double),
+        (Class::ObjectBuilder | Class::ObjectBuilderImpl, "add", "(Ljava/lang/String;Ljava/math/BigInteger;)Ljakarta/json/JsonObjectBuilder;") => Self::Edit(Shape::Object, doc::JSON_ADD, Input::ArbitraryPrecision(BIG_INTEGER)),
+        (Class::ObjectBuilder | Class::ObjectBuilderImpl, "add", "(Ljava/lang/String;Ljava/math/BigDecimal;)Ljakarta/json/JsonObjectBuilder;") => Self::Edit(Shape::Object, doc::JSON_ADD, Input::ArbitraryPrecision(BIG_DECIMAL)),
         (Class::ObjectBuilder | Class::ObjectBuilderImpl, "add", "(Ljava/lang/String;Z)Ljakarta/json/JsonObjectBuilder;") => Self::Edit(Shape::Object, doc::JSON_ADD, Input::Boolean),
         (Class::ObjectBuilder | Class::ObjectBuilderImpl, "addNull", "(Ljava/lang/String;)Ljakarta/json/JsonObjectBuilder;") => Self::Edit(Shape::Object, doc::JSON_ADD, Input::Null),
         (Class::ObjectBuilder | Class::ObjectBuilderImpl, "remove", "(Ljava/lang/String;)Ljakarta/json/JsonObjectBuilder;") => Self::Edit(Shape::Object, doc::JSON_REMOVE, Input::Null),
@@ -178,6 +196,8 @@ impl Op {
         (Class::ArrayBuilder | Class::ArrayBuilderImpl, "add", "(I)Ljakarta/json/JsonArrayBuilder;") => Self::Edit(Shape::Array, doc::JSON_ADD, Input::Int),
         (Class::ArrayBuilder | Class::ArrayBuilderImpl, "add", "(J)Ljakarta/json/JsonArrayBuilder;") => Self::Edit(Shape::Array, doc::JSON_ADD, Input::Long),
         (Class::ArrayBuilder | Class::ArrayBuilderImpl, "add", "(D)Ljakarta/json/JsonArrayBuilder;") => Self::Edit(Shape::Array, doc::JSON_ADD, Input::Double),
+        (Class::ArrayBuilder | Class::ArrayBuilderImpl, "add", "(Ljava/math/BigInteger;)Ljakarta/json/JsonArrayBuilder;") => Self::Edit(Shape::Array, doc::JSON_ADD, Input::ArbitraryPrecision(BIG_INTEGER)),
+        (Class::ArrayBuilder | Class::ArrayBuilderImpl, "add", "(Ljava/math/BigDecimal;)Ljakarta/json/JsonArrayBuilder;") => Self::Edit(Shape::Array, doc::JSON_ADD, Input::ArbitraryPrecision(BIG_DECIMAL)),
         (Class::ArrayBuilder | Class::ArrayBuilderImpl, "add", "(Z)Ljakarta/json/JsonArrayBuilder;") => Self::Edit(Shape::Array, doc::JSON_ADD, Input::Boolean),
         (Class::ArrayBuilder | Class::ArrayBuilderImpl, "addNull", ARRAY_BUILDER) => Self::Edit(Shape::Array, doc::JSON_ADD, Input::Null),
 
@@ -188,6 +208,8 @@ impl Op {
         (Class::ArrayBuilder | Class::ArrayBuilderImpl, "add" | "set", "(II)Ljakarta/json/JsonArrayBuilder;") => indexed(name, Input::Int),
         (Class::ArrayBuilder | Class::ArrayBuilderImpl, "add" | "set", "(IJ)Ljakarta/json/JsonArrayBuilder;") => indexed(name, Input::Long),
         (Class::ArrayBuilder | Class::ArrayBuilderImpl, "add" | "set", "(ID)Ljakarta/json/JsonArrayBuilder;") => indexed(name, Input::Double),
+        (Class::ArrayBuilder | Class::ArrayBuilderImpl, "add" | "set", "(ILjava/math/BigInteger;)Ljakarta/json/JsonArrayBuilder;") => indexed(name, Input::ArbitraryPrecision(BIG_INTEGER)),
+        (Class::ArrayBuilder | Class::ArrayBuilderImpl, "add" | "set", "(ILjava/math/BigDecimal;)Ljakarta/json/JsonArrayBuilder;") => indexed(name, Input::ArbitraryPrecision(BIG_DECIMAL)),
         (Class::ArrayBuilder | Class::ArrayBuilderImpl, "add" | "set", "(IZ)Ljakarta/json/JsonArrayBuilder;") => indexed(name, Input::Boolean),
         (Class::ArrayBuilder | Class::ArrayBuilderImpl, "addNull" | "setNull", "(I)Ljakarta/json/JsonArrayBuilder;") => indexed(name, Input::Null),
         (Class::ArrayBuilder | Class::ArrayBuilderImpl, "remove", "(I)Ljakarta/json/JsonArrayBuilder;") => Self::Edit(Shape::Array, doc::JSON_REMOVE, Input::Null),
@@ -197,6 +219,8 @@ impl Op {
         (Class::Json, "createValue", "(I)Ljakarta/json/JsonNumber;") => Self::Value(Input::Int),
         (Class::Json, "createValue", "(J)Ljakarta/json/JsonNumber;") => Self::Value(Input::Long),
         (Class::Json, "createValue", "(D)Ljakarta/json/JsonNumber;") => Self::Value(Input::Double),
+        (Class::Json, "createValue", "(Ljava/math/BigInteger;)Ljakarta/json/JsonNumber;") => Self::Value(Input::ArbitraryPrecision(BIG_INTEGER)),
+        (Class::Json, "createValue", "(Ljava/math/BigDecimal;)Ljakarta/json/JsonNumber;") => Self::Value(Input::ArbitraryPrecision(BIG_DECIMAL)),
     }
 
     pub(super) fn find(class: Class, name: &str, descriptor: &str) -> Option<Self> {
@@ -254,17 +278,7 @@ impl Op {
     ) -> Result<Vec<ValType>> {
         match self {
             Self::New(shape, copy) => {
-                code.push(W::I32Const(shape.kind()));
-                if copy {
-                    Input::Json.validate(0, linker, code);
-                    Input::Json.reference(0, linker, code)?;
-                } else {
-                    code.push(W::RefNull(RefType::EXTERNREF.heap_type));
-                }
-                code.extend([
-                    W::Call(linker.import(Import::JsonBuilderNew)),
-                    W::StructNew(instance(shape.implementation(), linker)),
-                ]);
+                create(class, shape, copy.then_some(0), false, linker, code)?;
                 Ok(Vec::new())
             }
             Self::Build(shape) => {
@@ -272,35 +286,84 @@ impl Op {
                 code.extend([
                     W::RefAsNonNull,
                     W::Call(linker.import(Import::JsonBuilderBuild)),
+                ]);
+                field(class, CARRIER, 0, code);
+                code.extend([
                     W::StructNew(instance(shape.result(), linker)),
+                    W::LocalGet(0),
+                    cast(class),
+                    W::RefNull(NULL_REF),
+                    W::StructSet {
+                        struct_type_index: class,
+                        field_index: CARRIER,
+                    },
                 ]);
                 Ok(Vec::new())
             }
             Self::Edit(shape, op, input) => edit(class, shape, op, input, linker, code),
             Self::Value(input) => {
+                const HANDLE: u32 = 1;
+                const DECIMAL: u32 = 2;
                 input.validate(0, linker, code);
+                if matches!(input, Input::ArbitraryPrecision(BIG_DECIMAL)) {
+                    // Lowering the number replaces its argument with the formatted text.
+                    code.extend([W::LocalGet(0), W::LocalSet(DECIMAL)]);
+                }
                 input.lower(0, linker, code)?;
                 code.extend([
                     W::Call(linker.import(Import::JsonValueNew)),
-                    W::LocalTee(1),
+                    W::LocalTee(HANDLE),
                     W::RefIsNull,
                     W::If(BlockType::Empty),
                 ]);
                 throw(Builtin::NumberFormatException, linker, code);
-                let class = if matches!(input, Input::String) {
-                    Class::StringImpl
+                code.extend([W::End, W::LocalGet(HANDLE)]);
+                if matches!(input, Input::String) {
+                    code.push(W::StructNew(instance(Class::StringImpl, linker)));
                 } else {
-                    Class::NumberImpl
-                };
-                code.extend([
-                    W::End,
-                    W::LocalGet(1),
-                    W::StructNew(instance(class, linker)),
-                ]);
-                Ok(vec![EXTERN])
+                    json_numbers::new_native(input, DECIMAL, class, linker, code)?;
+                }
+                let mut locals = vec![EXTERN];
+                if matches!(input, Input::ArbitraryPrecision(BIG_DECIMAL)) {
+                    locals.push(crate::wasm::bytecode::exceptions::PAYLOAD);
+                }
+                Ok(locals)
             }
         }
     }
+}
+
+pub(super) fn create<R: Read + Seek>(
+    class: u32,
+    shape: Shape,
+    source: Option<u32>,
+    configured: bool,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    code.push(W::I32Const(shape.kind()));
+    if configured && matches!(shape, Shape::Object) {
+        field(class, 0, 0, code);
+        code.extend([
+            W::I32Const(doc::BUILDER_STRATEGY_SHIFT),
+            W::I32Shl,
+            W::I32Or,
+        ]);
+    }
+    if let Some(source) = source {
+        Input::Json.validate(source, linker, code);
+        json_references::raw(source, linker, code);
+    } else {
+        code.push(W::RefNull(RefType::EXTERNREF.heap_type));
+    }
+    code.push(W::Call(linker.import(Import::JsonBuilderNew)));
+    if let Some(source) = source {
+        json_references::carrier(source, linker, code);
+    } else {
+        code.push(W::RefNull(NULL_REF));
+    }
+    code.push(W::StructNew(instance(shape.implementation(), linker)));
+    Ok(())
 }
 
 fn indexed(name: &str, input: Input) -> Op {
@@ -340,6 +403,31 @@ fn edit<R: Read + Seek>(
         input.reference(value, linker, code)?;
         code.extend([W::Drop, W::LocalGet(0), W::Return, W::End]);
     }
+    let message = keyed && op == doc::JSON_ADD;
+    let payload = status + 1 + u32::from(message);
+    let marker = payload + 1;
+    let incoming = marker + 2;
+    let reference = matches!(input, Input::Json | Input::Builder(_));
+    if reference {
+        code.push(W::LocalGet(value));
+        if let Input::Builder(shape) = input {
+            code.push(W::Call(virtual_call(
+                Builtin::Document(shape.interface()),
+                "build",
+                shape.build_descriptor(),
+                linker,
+            )?));
+        }
+        code.push(W::LocalSet(payload));
+        json_references::prepare_insert(
+            payload,
+            marker,
+            incoming,
+            op == doc::JSON_MERGE,
+            linker,
+            code,
+        )?;
+    }
     field(class, 0, 0, code);
     code.extend([W::RefAsNonNull, W::I32Const(op)]);
     if keyed {
@@ -353,7 +441,11 @@ fn edit<R: Read + Seek>(
         W::I32Const(0)
     });
     input.lower(value, linker, code)?;
-    input.reference(value, linker, code)?;
+    code.push(if reference {
+        W::LocalGet(marker)
+    } else {
+        W::RefNull(RefType::EXTERNREF.heap_type)
+    });
     code.extend([
         W::Call(linker.import(Import::JsonBuilderUpdate)),
         W::LocalTee(status),
@@ -362,13 +454,41 @@ fn edit<R: Read + Seek>(
         W::If(BlockType::Empty),
     ]);
     throw(Builtin::NumberFormatException, linker, code);
+    let mut locals = vec![ValType::I32];
+    if message {
+        let message = status + 1;
+        use super::super::concat::word;
+        code.extend([
+            W::End,
+            W::LocalGet(status),
+            W::I32Const(doc::JSON_DUPLICATE_KEY),
+            W::I32Eq,
+            W::If(BlockType::Empty),
+            W::Call(word("Duplicate key '", linker)),
+            W::LocalGet(1),
+            W::Call(word("' is not allowed", linker)),
+            W::Call(linker.concatenate_strings(3)),
+            W::LocalSet(message),
+        ]);
+        super::super::exceptions::throw_new_with_message(
+            linker.exception(Builtin::IllegalStateException),
+            W::LocalGet(message),
+            code,
+        );
+        locals.push(super::super::exceptions::PAYLOAD);
+    }
     code.extend([W::End, W::LocalGet(status), W::If(BlockType::Empty)]);
     throw(Builtin::IndexOutOfBoundsException, linker, code);
-    code.extend([W::End, W::LocalGet(0)]);
-    Ok(vec![ValType::I32])
+    code.push(W::End);
+    json_references::project(class, reference.then_some(incoming), linker, code);
+    code.push(W::LocalGet(0));
+    if reference {
+        locals.extend([PAYLOAD, EXTERN, ValType::I64, PAYLOAD]);
+    }
+    Ok(locals)
 }
 
-fn chars<R: Read + Seek>(
+pub(super) fn chars<R: Read + Seek>(
     local: u32,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
@@ -381,7 +501,7 @@ fn chars<R: Read + Seek>(
     Ok(())
 }
 
-fn null_array() -> W<'static> {
+pub(super) fn null_array() -> W<'static> {
     W::RefNull(HeapType::Abstract {
         shared: false,
         ty: AbstractHeapType::Array,

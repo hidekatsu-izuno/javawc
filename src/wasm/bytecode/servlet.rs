@@ -2,29 +2,52 @@
 
 mod asynchronous;
 mod attributes;
+mod authentication;
+mod conditional;
+mod context_log;
+mod context_settings;
+mod cookie_attributes;
+mod cookies;
 pub(super) mod deployment;
 mod dispatch;
 mod emit;
 mod error;
+mod initializers;
 mod input;
 mod listeners;
+pub(super) mod methods;
 mod multipart;
 pub(super) mod output;
 mod parameters;
+mod path_translation;
+mod program_authentication;
+mod registration;
+mod request_headers;
+mod request_identity;
+mod request_origin;
+mod request_reader;
 mod resources;
+mod response_headers;
+mod response_locale;
+pub(super) mod response_trailers;
+mod session_cookie;
+pub(super) mod session_tracking;
 mod sessions;
 mod static_output;
 mod trailers;
 mod upgrade;
+mod wrappers;
 
 pub(super) use sessions::{
     binding as session_binding, consume as session_consume, expiry as session_expiry,
 };
+use response_trailers::{GET as GET_TRAILER_FIELDS, SET as SET_TRAILER_FIELDS};
+use request_identity::CONNECTION;
 
 use wasm_encoder::ValType;
 
 use crate::{
-    java::classfile::{ABSTRACT, ENUM, FINAL, INTERFACE, PROTECTED, PUBLIC, STATIC},
+    java::classfile::{ABSTRACT, ENUM, FINAL, INTERFACE, PROTECTED, PUBLIC, STATIC, VARARGS},
     wasm::archive_runtime as abi,
 };
 
@@ -43,6 +66,7 @@ pub(super) enum Scope {
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(super) enum Class {
     Servlet,
+    Initializer,
     DefaultServlet,
     Generic,
     Http,
@@ -50,6 +74,19 @@ pub(super) enum Class {
     ConfigImpl,
     Context,
     ContextImpl,
+    SessionCookieConfig,
+    SessionCookieConfigImpl,
+    SessionCookieComparator,
+    SessionTrackingMode,
+    Registration,
+    RegistrationDynamic,
+    ServletRegistration,
+    ServletRegistrationDynamic,
+    ServletRegistrationImpl,
+    MultipartConfigElement,
+    FilterRegistration,
+    FilterRegistrationDynamic,
+    FilterRegistrationImpl,
     EventListener,
     EventObject,
     ContextListener,
@@ -71,11 +108,20 @@ pub(super) enum Class {
     Mapping,
     MappingImpl,
     MappingMatch,
+    Cookie,
+    CookieViewMap,
+    CookieViewSet,
+    CookieViewValues,
+    CookieViewIterator,
+    CookieViewEntry,
     Request,
     HttpRequest,
     RequestWrapper,
     HttpRequestWrapper,
     RequestImpl,
+    Connection,
+    ConnectionImpl,
+    PrincipalImpl,
     UpgradeHandler,
     WebConnection,
     WebConnectionImpl,
@@ -116,12 +162,26 @@ impl Class {
         match self {
             Self::DefaultServlet => "javawc/internal/ArchiveDefaultServlet",
             Self::Servlet => "jakarta/servlet/Servlet",
+            Self::Initializer => "jakarta/servlet/ServletContainerInitializer",
             Self::Generic => "jakarta/servlet/GenericServlet",
             Self::Http => "jakarta/servlet/http/HttpServlet",
             Self::Config => "jakarta/servlet/ServletConfig",
             Self::ConfigImpl => "javawc/internal/ArchiveServletConfig",
             Self::Context => "jakarta/servlet/ServletContext",
             Self::ContextImpl => "javawc/internal/ArchiveServletContext",
+            Self::SessionCookieConfig => "jakarta/servlet/SessionCookieConfig",
+            Self::SessionCookieConfigImpl => "javawc/internal/ArchiveSessionCookieConfig",
+            Self::SessionCookieComparator => "javawc/internal/SessionCookieAttributeComparator",
+            Self::SessionTrackingMode => "jakarta/servlet/SessionTrackingMode",
+            Self::Registration => "jakarta/servlet/Registration",
+            Self::RegistrationDynamic => "jakarta/servlet/Registration$Dynamic",
+            Self::ServletRegistration => "jakarta/servlet/ServletRegistration",
+            Self::ServletRegistrationDynamic => "jakarta/servlet/ServletRegistration$Dynamic",
+            Self::ServletRegistrationImpl => "javawc/internal/ArchiveServletRegistration",
+            Self::MultipartConfigElement => "jakarta/servlet/MultipartConfigElement",
+            Self::FilterRegistration => "jakarta/servlet/FilterRegistration",
+            Self::FilterRegistrationDynamic => "jakarta/servlet/FilterRegistration$Dynamic",
+            Self::FilterRegistrationImpl => "javawc/internal/ArchiveFilterRegistration",
             Self::EventListener => "java/util/EventListener",
             Self::EventObject => "java/util/EventObject",
             Self::ContextListener => "jakarta/servlet/ServletContextListener",
@@ -143,11 +203,20 @@ impl Class {
             Self::Mapping => "jakarta/servlet/http/HttpServletMapping",
             Self::MappingImpl => "javawc/internal/ArchiveServletMapping",
             Self::MappingMatch => "jakarta/servlet/http/MappingMatch",
+            Self::Cookie => "jakarta/servlet/http/Cookie",
+            Self::CookieViewMap => "javawc/internal/CookieAttributes",
+            Self::CookieViewSet => "javawc/internal/CookieAttributeSet",
+            Self::CookieViewValues => "javawc/internal/CookieAttributeValues",
+            Self::CookieViewIterator => "javawc/internal/CookieAttributeIterator",
+            Self::CookieViewEntry => "javawc/internal/CookieAttributeEntry",
             Self::Request => "jakarta/servlet/ServletRequest",
             Self::HttpRequest => "jakarta/servlet/http/HttpServletRequest",
             Self::RequestWrapper => "jakarta/servlet/ServletRequestWrapper",
             Self::HttpRequestWrapper => "jakarta/servlet/http/HttpServletRequestWrapper",
             Self::RequestImpl => "javawc/internal/ArchiveServletRequest",
+            Self::Connection => "jakarta/servlet/ServletConnection",
+            Self::ConnectionImpl => "javawc/internal/ArchiveServletConnection",
+            Self::PrincipalImpl => "javawc/internal/ArchiveServletPrincipal",
             Self::UpgradeHandler => "jakarta/servlet/http/HttpUpgradeHandler",
             Self::WebConnection => "jakarta/servlet/http/WebConnection",
             Self::WebConnectionImpl => "javawc/internal/ArchiveWebConnection",
@@ -186,6 +255,7 @@ impl Class {
 
     pub const ALL: &'static [Self] = &[
         Self::Servlet,
+        Self::Initializer,
         Self::DefaultServlet,
         Self::Generic,
         Self::Http,
@@ -193,6 +263,19 @@ impl Class {
         Self::ConfigImpl,
         Self::Context,
         Self::ContextImpl,
+        Self::SessionCookieConfig,
+        Self::SessionCookieConfigImpl,
+        Self::SessionCookieComparator,
+        Self::SessionTrackingMode,
+        Self::Registration,
+        Self::RegistrationDynamic,
+        Self::ServletRegistration,
+        Self::ServletRegistrationDynamic,
+        Self::ServletRegistrationImpl,
+        Self::MultipartConfigElement,
+        Self::FilterRegistration,
+        Self::FilterRegistrationDynamic,
+        Self::FilterRegistrationImpl,
         Self::EventListener,
         Self::EventObject,
         Self::ContextListener,
@@ -214,11 +297,20 @@ impl Class {
         Self::Mapping,
         Self::MappingImpl,
         Self::MappingMatch,
+        Self::Cookie,
+        Self::CookieViewMap,
+        Self::CookieViewSet,
+        Self::CookieViewValues,
+        Self::CookieViewIterator,
+        Self::CookieViewEntry,
         Self::Request,
         Self::HttpRequest,
         Self::RequestWrapper,
         Self::HttpRequestWrapper,
         Self::RequestImpl,
+        Self::Connection,
+        Self::ConnectionImpl,
+        Self::PrincipalImpl,
         Self::UpgradeHandler,
         Self::WebConnection,
         Self::WebConnectionImpl,
@@ -264,13 +356,18 @@ impl Class {
             Self::HttpRequestWrapper => Builtin::Servlet(Self::RequestWrapper),
             Self::HttpResponseWrapper => Builtin::Servlet(Self::ResponseWrapper),
             Self::Exception => Builtin::Exception,
-            Self::DispatcherType | Self::MappingMatch => Builtin::Enum,
+            Self::DispatcherType | Self::MappingMatch | Self::SessionTrackingMode => Builtin::Enum,
             Self::ContextEvent => Builtin::Servlet(Self::EventObject),
             Self::ContextAttributeEvent => Builtin::Servlet(Self::ContextEvent),
             Self::RequestEvent => Builtin::Servlet(Self::EventObject),
             Self::RequestAttributeEvent => Builtin::Servlet(Self::RequestEvent),
             Self::SessionEvent => Builtin::Servlet(Self::EventObject),
             Self::SessionBindingEvent => Builtin::Servlet(Self::SessionEvent),
+            Self::CookieViewMap => Builtin::Collections(super::collections::Class::AbstractMap),
+            Self::CookieViewSet => Builtin::Collections(super::collections::Class::AbstractSet),
+            Self::CookieViewValues => {
+                Builtin::Collections(super::collections::Class::AbstractCollection)
+            }
             _ => Builtin::Object,
         }
     }
@@ -286,6 +383,21 @@ impl Class {
             ],
             ConfigImpl => &[Builtin::Servlet(Config)],
             ContextImpl => &[Builtin::Servlet(Context)],
+            SessionCookieConfigImpl => &[Builtin::Servlet(SessionCookieConfig)],
+            SessionCookieComparator => &[session_cookie::COMPARATOR_INTERFACE],
+            RegistrationDynamic | ServletRegistration | FilterRegistration => {
+                &[Builtin::Servlet(Registration)]
+            }
+            ServletRegistrationDynamic => &[
+                Builtin::Servlet(ServletRegistration),
+                Builtin::Servlet(RegistrationDynamic),
+            ],
+            FilterRegistrationDynamic => &[
+                Builtin::Servlet(FilterRegistration),
+                Builtin::Servlet(RegistrationDynamic),
+            ],
+            ServletRegistrationImpl => &[Builtin::Servlet(ServletRegistrationDynamic)],
+            FilterRegistrationImpl => &[Builtin::Servlet(FilterRegistrationDynamic)],
             ContextListener
             | ContextAttributeListener
             | RequestListener
@@ -300,9 +412,14 @@ impl Class {
             FilterChainImpl => &[Builtin::Servlet(FilterChain)],
             DispatcherImpl => &[Builtin::Servlet(Dispatcher)],
             MappingImpl => &[Builtin::Servlet(Mapping)],
+            Cookie => &[Builtin::Serializable, Builtin::Cloneable],
+            CookieViewIterator => &[Builtin::Collections(super::collections::Class::Iterator)],
+            CookieViewEntry => &[Builtin::Collections(super::collections::Class::MapEntry)],
             HttpRequest => &[Builtin::Servlet(Request)],
             RequestWrapper => &[Builtin::Servlet(Request)],
             RequestImpl | HttpRequestWrapper => &[Builtin::Servlet(HttpRequest)],
+            ConnectionImpl => &[Builtin::Servlet(Connection)],
+            PrincipalImpl => &[Builtin::Crypto(super::crypto::Class::Principal)],
             WebConnection => &[Builtin::AutoCloseable],
             WebConnectionImpl => &[Builtin::Servlet(WebConnection)],
             AsyncContextImpl => &[Builtin::Servlet(AsyncContext)],
@@ -319,8 +436,15 @@ impl Class {
     pub fn access(self) -> u16 {
         match self {
             Self::Servlet
+            | Self::Initializer
             | Self::Config
             | Self::Context
+            | Self::Registration
+            | Self::RegistrationDynamic
+            | Self::ServletRegistration
+            | Self::ServletRegistrationDynamic
+            | Self::FilterRegistration
+            | Self::FilterRegistrationDynamic
             | Self::EventListener
             | Self::ContextListener
             | Self::ContextAttributeListener
@@ -333,6 +457,7 @@ impl Class {
             | Self::Mapping
             | Self::Request
             | Self::HttpRequest
+            | Self::Connection
             | Self::UpgradeHandler
             | Self::WebConnection
             | Self::AsyncContext
@@ -340,6 +465,7 @@ impl Class {
             | Self::Part
             | Self::Session
             | Self::SessionAccessor
+            | Self::SessionCookieConfig
             | Self::SessionListener
             | Self::SessionAttributeListener
             | Self::SessionBindingListener
@@ -350,6 +476,8 @@ impl Class {
             Self::Generic | Self::Http | Self::Input | Self::Output => PUBLIC | ABSTRACT,
             Self::DefaultServlet
             | Self::RequestImpl
+            | Self::ConnectionImpl
+            | Self::PrincipalImpl
             | Self::WebConnectionImpl
             | Self::AsyncContextImpl
             | Self::PartImpl
@@ -360,13 +488,19 @@ impl Class {
             | Self::ResponseImpl
             | Self::ConfigImpl
             | Self::ContextImpl
+            | Self::SessionCookieConfigImpl
+            | Self::SessionCookieComparator
+            | Self::ServletRegistrationImpl
+            | Self::FilterRegistrationImpl
             | Self::InputImpl
             | Self::OutputImpl
             | Self::FilterConfigImpl
             | Self::FilterChainImpl
             | Self::DispatcherImpl
             | Self::MappingImpl => PUBLIC | FINAL,
-            Self::DispatcherType | Self::MappingMatch => PUBLIC | FINAL | ENUM,
+            Self::DispatcherType | Self::MappingMatch | Self::SessionTrackingMode => {
+                PUBLIC | FINAL | ENUM
+            }
             _ => PUBLIC,
         }
     }
@@ -382,7 +516,22 @@ impl Class {
                 ValType::I32,
                 PAYLOAD,
                 ValType::I32,
+                PAYLOAD,
+                PAYLOAD,
+                PAYLOAD,
+                ValType::I32,
             ],
+            Self::SessionCookieConfigImpl => session_cookie::FIELDS,
+            Self::ServletRegistrationImpl => &[
+                PAYLOAD,
+                PAYLOAD,
+                PAYLOAD,
+                ValType::I32,
+                PAYLOAD,
+                ValType::I32,
+            ],
+            Self::FilterRegistrationImpl => &[PAYLOAD, PAYLOAD, PAYLOAD, ValType::I32],
+            Self::MultipartConfigElement => &[PAYLOAD, ValType::I64, ValType::I64, ValType::I32],
             Self::EventObject | Self::RequestEvent => &[PAYLOAD],
             Self::AsyncEvent => &[PAYLOAD; 4],
             Self::RequestAttributeEvent
@@ -391,9 +540,25 @@ impl Class {
             Self::FilterChainImpl => &[ValType::I64, ValType::I32, PAYLOAD],
             Self::DispatcherImpl => &[PAYLOAD, ValType::I32],
             Self::MappingImpl => &[PAYLOAD; 4],
+            Self::Cookie => &[PAYLOAD; 3],
+            Self::CookieViewMap => &[PAYLOAD],
+            Self::CookieViewSet | Self::CookieViewValues => &[PAYLOAD, ValType::I32],
+            Self::CookieViewIterator => &[PAYLOAD, PAYLOAD, ValType::I32, ValType::I32],
+            Self::CookieViewEntry => &[PAYLOAD; 3],
             Self::DefaultServlet | Self::InputImpl | Self::OutputImpl => &[ValType::I64],
-            Self::RequestImpl => &[ValType::I64, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD],
+            Self::RequestImpl => &[
+                ValType::I64,
+                PAYLOAD,
+                PAYLOAD,
+                PAYLOAD,
+                PAYLOAD,
+                PAYLOAD,
+                PAYLOAD,
+                PAYLOAD,
+            ],
             Self::WebConnectionImpl => &[ValType::I64, PAYLOAD, PAYLOAD],
+            Self::ConnectionImpl => &[PAYLOAD, PAYLOAD, ValType::I32],
+            Self::PrincipalImpl => &[PAYLOAD],
             Self::AsyncContextImpl => &[
                 ValType::I64,
                 ValType::I64,
@@ -433,6 +598,7 @@ const HTTP_SERVICE: &str =
 const GET_STRING: &str = "()Ljava/lang/String;";
 const QUERY_STRING: &str = "(Ljava/lang/String;)Ljava/lang/String;";
 const SET_STRING: &str = "(Ljava/lang/String;)V";
+const LOG_THROWABLE: &str = "(Ljava/lang/String;Ljava/lang/Throwable;)V";
 const SET_HEADER: &str = "(Ljava/lang/String;Ljava/lang/String;)V";
 const CONFIG: &str = "()Ljakarta/servlet/ServletConfig;";
 const CONTEXT: &str = "()Ljakarta/servlet/ServletContext;";
@@ -463,24 +629,36 @@ enum Op {
     Number(i32),
     ContextLoader,
     ContextResource(resources::Operation),
+    ContextSettings(context_settings::Method),
+    ContextLog(bool),
+    ServletLog(bool),
+    SessionCookie(session_cookie::Method),
+    SessionTracking(session_tracking::Method),
+    CreateComponent(Class),
+    Registration(registration::Method),
     EventConstructor,
-    ConfigParameter,
     ContinueFilter,
     Dispatch(dispatch::Operation),
     SetWrapped,
     GetWrapped,
+    IsWrapperFor(bool),
     Delegate(Class),
     ConfigDelegate,
     ConfigParameterNames,
+    Cookies(cookies::Operation),
+    CookieAttributes(cookie_attributes::Operation),
     Attribute(attributes::Operation),
     Session(sessions::Operation),
     Service,
     StaticService,
     HttpService,
+    LastModified,
     Head,
     MethodNotAllowed,
+    Options,
+    TraceDisabled,
     Text(i32, bool),
-    GetInput,
+    GetInput(bool),
     Parameters(parameters::Method),
     Multipart(multipart::Method),
     ReadBody {
@@ -491,8 +669,18 @@ enum Op {
     ReadAll(bool),
     BodyState(i32),
     BodyReady,
+    RequestHeader(request_headers::Method),
+    RequestIdentity(request_identity::Method),
+    Authentication(authentication::Method),
+    ProgramAuthentication(program_authentication::Method),
+    ContentLength(bool),
+    RequestOrigin(request_origin::Method),
+    PathTranslated,
     RequestTrailers(trailers::Operation),
+    ResponseLocale(response_locale::Method),
+    ResponseTrailers(response_trailers::Method),
     ReadByteBuffer,
+    ReadLine,
     ReadListener,
     Async(asynchronous::Operation),
     Upgrade(upgrade::Operation),
@@ -504,6 +692,7 @@ enum Op {
     SendError(bool),
     IsCommitted,
     Header(i32),
+    ResponseHeader(response_headers::Method),
     Redirect,
     RedirectDefault {
         status: bool,
@@ -520,12 +709,16 @@ pub(super) struct Method {
 
 use Class::*;
 use asynchronous::EVENT as ASYNC_EVENT;
+use conditional::GET_LAST_MODIFIED;
+use initializers::ON_STARTUP;
+use request_reader::GET_READER;
 use upgrade::{INIT as UPGRADE_INIT, INPUT as WEB_INPUT, OUTPUT as WEB_OUTPUT, UPGRADE};
 
 impl Method {
     runtime_methods! {
         class, name, descriptor => Op;
             (Generic | Http, "<init>", "()V") => Op::Noop,
+            (Initializer, "onStartup", ON_STARTUP) => Op::Abstract,
             (Servlet, "init", INIT) => Op::Abstract,
             (Servlet | Generic, "service", SERVICE) => Op::Abstract,
             (Servlet, "destroy", "()V") => Op::Abstract,
@@ -539,30 +732,102 @@ impl Method {
             (Generic, "getInitParameter", QUERY_STRING) => Op::ConfigDelegate,
             (Generic, "getInitParameterNames", ENUMERATION) => Op::ConfigDelegate,
             (Generic, "getServletContext", CONTEXT) => Op::ConfigDelegate,
+            (Generic, "log", SET_STRING | LOG_THROWABLE) => Op::ServletLog(descriptor == LOG_THROWABLE),
             (Config, "getServletName", GET_STRING) => Op::Abstract,
             (Config, "getInitParameter", QUERY_STRING) => Op::Abstract,
             (ConfigImpl, "getServletName", GET_STRING) => Op::ConfigName,
-            (ConfigImpl, "getInitParameter", QUERY_STRING) => Op::ConfigParameter,
+            (ConfigImpl, "getInitParameter", QUERY_STRING) => Op::Registration(registration::Method::Parameter),
             (Config | FilterConfig, "getInitParameterNames", ENUMERATION) => Op::Abstract,
-            (ConfigImpl | FilterConfigImpl, "getInitParameterNames", ENUMERATION) => Op::ConfigParameterNames,
+            (ConfigImpl | FilterConfigImpl, "getInitParameterNames", ENUMERATION) => Op::Registration(registration::Method::ParameterNames),
             (Config | FilterConfig, "getServletContext", CONTEXT) => Op::Abstract,
             (ConfigImpl | FilterConfigImpl, "getServletContext", CONTEXT) => Op::Field(2),
             (Request | RequestImpl, "getServletContext", CONTEXT) => Op::Field(REQUEST_CONTEXT_FIELD),
             (Context | ContextImpl, "getServletContextName", GET_STRING) => Op::Field(0),
+            (Context, "getServerInfo", GET_STRING) => Op::Abstract,
+            (ContextImpl, "getServerInfo", GET_STRING) => Op::Text(abi::SERVLET_CONTEXT_SERVER_INFO, false),
+            (Context, "log", SET_STRING | LOG_THROWABLE) => Op::Abstract,
+            (ContextImpl, "log", SET_STRING | LOG_THROWABLE) => Op::ContextLog(descriptor == LOG_THROWABLE),
             (Context | ContextImpl, "getContextPath", GET_STRING) => Op::EmptyString,
-            (Context | ContextImpl, "getInitParameter", QUERY_STRING) => Op::ConfigParameter,
+            (Context | ContextImpl, "getInitParameter", QUERY_STRING) => Op::ContextSettings(context_settings::Method::GetParameter),
             (Context | ContextImpl, "getInitParameterNames", ENUMERATION) => Op::ConfigParameterNames,
+            (Context | ContextImpl, "setInitParameter", "(Ljava/lang/String;Ljava/lang/String;)Z") => Op::ContextSettings(context_settings::Method::SetParameter),
             (Context | ContextImpl, "getMajorVersion", "()I") => Op::Number(6),
             (Context | ContextImpl, "getMinorVersion", "()I") => Op::Number(1),
             (Context | ContextImpl, "getEffectiveMajorVersion", "()I") => Op::Field(2),
             (Context | ContextImpl, "getEffectiveMinorVersion", "()I") => Op::Field(3),
-            (Context | ContextImpl, "getSessionTimeout", "()I") => Op::Field(5),
+            (Context | ContextImpl, "getSessionTimeout", "()I") => Op::Field(context_settings::SESSION_TIMEOUT),
+            (Context | ContextImpl, "setSessionTimeout", "(I)V") => Op::ContextSettings(context_settings::Method::SetSessionTimeout),
+            (Context, "getSessionCookieConfig", "()Ljakarta/servlet/SessionCookieConfig;") => Op::Abstract,
+            (ContextImpl, "getSessionCookieConfig", "()Ljakarta/servlet/SessionCookieConfig;") => Op::Field(session_cookie::CONTEXT_CONFIG),
+            (Context, "getDefaultSessionTrackingModes" | "getEffectiveSessionTrackingModes", "()Ljava/util/Set;") => Op::Abstract,
+            (Context, "setSessionTrackingModes", "(Ljava/util/Set;)V") => Op::Abstract,
+            (ContextImpl, "getDefaultSessionTrackingModes" | "getEffectiveSessionTrackingModes", "()Ljava/util/Set;") => Op::SessionTracking(session_tracking::Method::Get(name == "getEffectiveSessionTrackingModes")),
+            (ContextImpl, "setSessionTrackingModes", "(Ljava/util/Set;)V") => Op::SessionTracking(session_tracking::Method::Set),
+            (SessionCookieConfig, "getName" | "getComment" | "getDomain" | "getPath", GET_STRING) => Op::Abstract,
+            (SessionCookieConfig, "setName" | "setComment" | "setDomain" | "setPath", SET_STRING) => Op::Abstract,
+            (SessionCookieConfig, "isHttpOnly" | "isSecure", "()Z") => Op::Abstract,
+            (SessionCookieConfig, "setHttpOnly" | "setSecure", "(Z)V") => Op::Abstract,
+            (SessionCookieConfig, "getMaxAge", "()I") => Op::Abstract,
+            (SessionCookieConfig, "setMaxAge", "(I)V") => Op::Abstract,
+            (SessionCookieConfig, "getAttribute", QUERY_STRING) => Op::Abstract,
+            (SessionCookieConfig, "getAttributes", "()Ljava/util/Map;") => Op::Abstract,
+            (SessionCookieConfig, "setAttribute", "(Ljava/lang/String;Ljava/lang/String;)V") => Op::Abstract,
+            (SessionCookieConfigImpl, "getName", GET_STRING) => Op::SessionCookie(session_cookie::Method::Name),
+            (SessionCookieConfigImpl, "setName", SET_STRING) => Op::SessionCookie(session_cookie::Method::SetName),
+            (SessionCookieConfigImpl, "getComment", GET_STRING) => Op::SessionCookie(session_cookie::Method::Comment(false)),
+            (SessionCookieConfigImpl, "setComment", SET_STRING) => Op::SessionCookie(session_cookie::Method::Comment(true)),
+            (SessionCookieConfigImpl, "getDomain", GET_STRING) => Op::SessionCookie(session_cookie::Method::Typed(session_cookie::Kind::Domain, false)),
+            (SessionCookieConfigImpl, "setDomain", SET_STRING) => Op::SessionCookie(session_cookie::Method::Typed(session_cookie::Kind::Domain, true)),
+            (SessionCookieConfigImpl, "getPath", GET_STRING) => Op::SessionCookie(session_cookie::Method::Typed(session_cookie::Kind::Path, false)),
+            (SessionCookieConfigImpl, "setPath", SET_STRING) => Op::SessionCookie(session_cookie::Method::Typed(session_cookie::Kind::Path, true)),
+            (SessionCookieConfigImpl, "isHttpOnly", "()Z") => Op::SessionCookie(session_cookie::Method::Typed(session_cookie::Kind::HttpOnly, false)),
+            (SessionCookieConfigImpl, "setHttpOnly", "(Z)V") => Op::SessionCookie(session_cookie::Method::Typed(session_cookie::Kind::HttpOnly, true)),
+            (SessionCookieConfigImpl, "isSecure", "()Z") => Op::SessionCookie(session_cookie::Method::Typed(session_cookie::Kind::Secure, false)),
+            (SessionCookieConfigImpl, "setSecure", "(Z)V") => Op::SessionCookie(session_cookie::Method::Typed(session_cookie::Kind::Secure, true)),
+            (SessionCookieConfigImpl, "getMaxAge", "()I") => Op::SessionCookie(session_cookie::Method::Typed(session_cookie::Kind::MaxAge, false)),
+            (SessionCookieConfigImpl, "setMaxAge", "(I)V") => Op::SessionCookie(session_cookie::Method::Typed(session_cookie::Kind::MaxAge, true)),
+            (SessionCookieConfigImpl, "getAttribute", QUERY_STRING) => Op::SessionCookie(session_cookie::Method::Attribute),
+            (SessionCookieConfigImpl, "getAttributes", "()Ljava/util/Map;") => Op::SessionCookie(session_cookie::Method::Attributes),
+            (SessionCookieConfigImpl, "setAttribute", "(Ljava/lang/String;Ljava/lang/String;)V") => Op::SessionCookie(session_cookie::Method::SetAttribute),
+            (SessionCookieComparator, "compare", "(Ljava/lang/Object;Ljava/lang/Object;)I") => Op::SessionCookie(session_cookie::Method::Compare),
+            (Context | ContextImpl, "getRequestCharacterEncoding", GET_STRING) => Op::Text(abi::SERVLET_CONTEXT_REQUEST_ENCODING, false),
+            (Context | ContextImpl, "getResponseCharacterEncoding", GET_STRING) => Op::Text(abi::SERVLET_CONTEXT_RESPONSE_ENCODING, false),
+            (Context | ContextImpl, "setRequestCharacterEncoding" | "setResponseCharacterEncoding", SET_STRING) => Op::Parameters(parameters::Method::SetContextEncoding(name == "setResponseCharacterEncoding")),
+            (Context, "setRequestCharacterEncoding" | "setResponseCharacterEncoding", "(Ljava/nio/charset/Charset;)V") => Op::Parameters(parameters::Method::ContextCharset(name == "setResponseCharacterEncoding")),
             (Context | ContextImpl, "getClassLoader", "()Ljava/lang/ClassLoader;") => Op::ContextLoader,
             (Context | ContextImpl, "getResource", "(Ljava/lang/String;)Ljava/net/URL;") => Op::ContextResource(resources::Operation::Url),
             (Context | ContextImpl, "getResourceAsStream", "(Ljava/lang/String;)Ljava/io/InputStream;") => Op::ContextResource(resources::Operation::Stream),
             (Context | ContextImpl, "getResourcePaths", "(Ljava/lang/String;)Ljava/util/Set;") => Op::ContextResource(resources::Operation::Paths),
             (Context | ContextImpl, "getMimeType", QUERY_STRING) => Op::ContextResource(resources::Operation::MimeType),
-            (Context | ContextImpl, "getRealPath", QUERY_STRING) => Op::Null,
+            (Context, "getRealPath", QUERY_STRING) => Op::Abstract,
+            (ContextImpl, "getRealPath", QUERY_STRING) => Op::Null,
+            (Context | ContextImpl, "createServlet", "(Ljava/lang/Class;)Ljakarta/servlet/Servlet;") => Op::CreateComponent(Servlet),
+            (Context | ContextImpl, "createFilter", "(Ljava/lang/Class;)Ljakarta/servlet/Filter;") => Op::CreateComponent(Filter),
+            (Context | ContextImpl, "createListener", "(Ljava/lang/Class;)Ljava/util/EventListener;") => Op::CreateComponent(EventListener),
+            (Context | ContextImpl, "getServletRegistration", "(Ljava/lang/String;)Ljakarta/servlet/ServletRegistration;") => Op::Registration(registration::Method::Lookup(false)),
+            (Context | ContextImpl, "getFilterRegistration", "(Ljava/lang/String;)Ljakarta/servlet/FilterRegistration;") => Op::Registration(registration::Method::Lookup(true)),
+            (Context | ContextImpl, "getServletRegistrations" | "getFilterRegistrations", "()Ljava/util/Map;") => Op::Registration(registration::Method::Catalog(name == "getFilterRegistrations")),
+            (Registration | ServletRegistrationImpl | FilterRegistrationImpl, "getName", GET_STRING) => Op::Field(0),
+            (Registration | ServletRegistrationImpl | FilterRegistrationImpl, "getClassName", GET_STRING) => Op::Field(2),
+            (Registration | ServletRegistrationImpl | FilterRegistrationImpl, "getInitParameter", QUERY_STRING) => Op::Registration(registration::Method::Parameter),
+            (Registration | ServletRegistrationImpl | FilterRegistrationImpl, "getInitParameters", "()Ljava/util/Map;") => Op::Registration(registration::Method::Parameters),
+            (Registration | ServletRegistrationImpl | FilterRegistrationImpl, "setInitParameter", "(Ljava/lang/String;Ljava/lang/String;)Z") => Op::Registration(registration::Method::SetParameter),
+            (Registration | ServletRegistrationImpl | FilterRegistrationImpl, "setInitParameters", "(Ljava/util/Map;)Ljava/util/Set;") => Op::Registration(registration::Method::SetParameters),
+            (RegistrationDynamic | ServletRegistrationImpl | FilterRegistrationImpl, "setAsyncSupported", "(Z)V") => Op::Registration(registration::Method::AsyncSupported(class == FilterRegistrationImpl)),
+            (ServletRegistrationDynamic | ServletRegistrationImpl, "setLoadOnStartup", "(I)V") => Op::Registration(registration::Method::LoadOnStartup),
+            (ServletRegistrationDynamic | ServletRegistrationImpl, "setMultipartConfig", "(Ljakarta/servlet/MultipartConfigElement;)V") => Op::Multipart(multipart::Method::SetConfig),
+            (MultipartConfigElement, "<init>", "(Ljava/lang/String;)V") => Op::Multipart(multipart::Method::ConfigDefaults),
+            (MultipartConfigElement, "<init>", "(Ljava/lang/String;JJI)V") => Op::Multipart(multipart::Method::ConfigValues),
+            (MultipartConfigElement, "<init>", "(Ljakarta/servlet/annotation/MultipartConfig;)V") => Op::Multipart(multipart::Method::ConfigAnnotation),
+            (MultipartConfigElement, "getLocation", GET_STRING) => Op::Field(multipart::LOCATION),
+            (MultipartConfigElement, "getMaxFileSize", "()J") => Op::Field(multipart::MAX_FILE),
+            (MultipartConfigElement, "getMaxRequestSize", "()J") => Op::Field(multipart::MAX_REQUEST),
+            (MultipartConfigElement, "getFileSizeThreshold", "()I") => Op::Field(multipart::THRESHOLD),
+            (ServletRegistration | ServletRegistrationImpl, "getMappings", "()Ljava/util/Collection;") => Op::Registration(registration::Method::ServletMappings(false)),
+            (ServletRegistration | ServletRegistrationImpl, "addMapping", "([Ljava/lang/String;)Ljava/util/Set;") => Op::Registration(registration::Method::ServletMappings(true)),
+            (ServletRegistration | ServletRegistrationImpl, "getRunAsRole", GET_STRING) => Op::Field(4),
+            (FilterRegistration | FilterRegistrationImpl, "getServletNameMappings" | "getUrlPatternMappings", "()Ljava/util/Collection;") => Op::Registration(registration::Method::FilterMappings(name == "getServletNameMappings")),
+            (FilterRegistration | FilterRegistrationImpl, "addMappingForServletNames" | "addMappingForUrlPatterns", "(Ljava/util/EnumSet;Z[Ljava/lang/String;)V") => Op::Registration(registration::Method::AddFilterMappings(name == "addMappingForServletNames")),
             (EventObject, "<init>", "(Ljava/lang/Object;)V") => Op::EventConstructor,
             (EventObject, "getSource", "()Ljava/lang/Object;") => Op::Field(0),
             (ContextEvent, "<init>", "(Ljakarta/servlet/ServletContext;)V") => Op::EventConstructor,
@@ -595,7 +860,7 @@ impl Method {
             (FilterConfig, "getFilterName", GET_STRING) => Op::Abstract,
             (FilterConfig, "getInitParameter", QUERY_STRING) => Op::Abstract,
             (FilterConfigImpl, "getFilterName", GET_STRING) => Op::ConfigName,
-            (FilterConfigImpl, "getInitParameter", QUERY_STRING) => Op::ConfigParameter,
+            (FilterConfigImpl, "getInitParameter", QUERY_STRING) => Op::Registration(registration::Method::Parameter),
             (FilterChain, "doFilter", SERVICE) => Op::Abstract,
             (FilterChainImpl, "doFilter", SERVICE) => Op::ContinueFilter,
             (Context | ContextImpl, "getRequestDispatcher", DISPATCHER) => Op::Dispatch(dispatch::Operation::Lookup(abi::DISPATCH_ABSOLUTE)),
@@ -642,6 +907,8 @@ impl Method {
             (DispatcherImpl, "include", SERVICE) => Op::Dispatch(dispatch::Operation::Call(abi::DISPATCH_INCLUDE)),
             (DispatcherType, "values", "()[Ljakarta/servlet/DispatcherType;") => Op::Dispatch(dispatch::Operation::Values),
             (DispatcherType, "valueOf", "(Ljava/lang/String;)Ljakarta/servlet/DispatcherType;") => Op::Dispatch(dispatch::Operation::ValueOf),
+            (SessionTrackingMode, "values", "()[Ljakarta/servlet/SessionTrackingMode;") => Op::Dispatch(dispatch::Operation::Values),
+            (SessionTrackingMode, "valueOf", "(Ljava/lang/String;)Ljakarta/servlet/SessionTrackingMode;") => Op::Dispatch(dispatch::Operation::ValueOf),
             (MappingMatch, "values", "()[Ljakarta/servlet/http/MappingMatch;") => Op::Dispatch(dispatch::Operation::Values),
             (MappingMatch, "valueOf", "(Ljava/lang/String;)Ljakarta/servlet/http/MappingMatch;") => Op::Dispatch(dispatch::Operation::ValueOf),
             (HttpRequest | RequestImpl, "getHttpServletMapping", "()Ljakarta/servlet/http/HttpServletMapping;") => Op::Dispatch(dispatch::Operation::Mapping),
@@ -651,33 +918,107 @@ impl Method {
             (MappingImpl, "getMatchValue", GET_STRING) => Op::Field(1),
             (MappingImpl, "getServletName", GET_STRING) => Op::Field(2),
             (MappingImpl, "getMappingMatch", "()Ljakarta/servlet/http/MappingMatch;") => Op::Field(3),
+            (Cookie, "<init>", "(Ljava/lang/String;Ljava/lang/String;)V") => Op::Cookies(cookies::Operation::Constructor),
+            (Cookie, "getName", GET_STRING) => Op::Field(cookies::NAME),
+            (Cookie, "getValue", GET_STRING) => Op::Field(cookies::VALUE),
+            (Cookie, "setValue", SET_STRING) => Op::Cookies(cookies::Operation::Value),
+            (Cookie, "clone", "()Ljava/lang/Object;") => Op::Cookies(cookies::Operation::Clone),
+            (Cookie, "equals", "(Ljava/lang/Object;)Z") => Op::Cookies(cookies::Operation::Equals),
+            (Cookie, "hashCode", "()I") => Op::Cookies(cookies::Operation::Hash),
+            (Cookie, "getComment", GET_STRING) => Op::Null,
+            (Cookie, "setComment", SET_STRING) => Op::Noop,
+            (Cookie, "setVersion", "(I)V") => Op::Noop,
+            (Cookie, "getVersion", "()I") => Op::Number(0),
+            (Cookie, "getAttribute", QUERY_STRING) => Op::Cookies(cookies::Operation::GetAttribute(None)),
+            (Cookie, "setAttribute", "(Ljava/lang/String;Ljava/lang/String;)V") => Op::Cookies(cookies::Operation::SetAttribute(None)),
+            (Cookie, "getAttributes", "()Ljava/util/Map;") => Op::Cookies(cookies::Operation::Attributes),
+            (CookieViewMap | CookieViewSet | CookieViewValues, "size", "()I") => Op::CookieAttributes(cookie_attributes::Operation::Size),
+            (CookieViewMap, "get", "(Ljava/lang/Object;)Ljava/lang/Object;") => Op::CookieAttributes(cookie_attributes::Operation::Get(false)),
+            (CookieViewMap, "containsKey", "(Ljava/lang/Object;)Z") => Op::CookieAttributes(cookie_attributes::Operation::Get(true)),
+            (CookieViewMap, "containsValue", "(Ljava/lang/Object;)Z") => Op::CookieAttributes(cookie_attributes::Operation::ContainsValue),
+            (CookieViewMap, "keySet", "()Ljava/util/Set;") => Op::CookieAttributes(cookie_attributes::Operation::KeySet),
+            (CookieViewMap, "values", "()Ljava/util/Collection;") => Op::CookieAttributes(cookie_attributes::Operation::Values),
+            (CookieViewMap, "entrySet", "()Ljava/util/Set;") => Op::CookieAttributes(cookie_attributes::Operation::EntrySet),
+            (CookieViewSet, "contains", "(Ljava/lang/Object;)Z") => Op::CookieAttributes(cookie_attributes::Operation::SetContains),
+            (CookieViewSet | CookieViewValues, "iterator", "()Ljava/util/Iterator;") => Op::CookieAttributes(cookie_attributes::Operation::Iterator),
+            (CookieViewIterator, "hasNext", "()Z") => Op::CookieAttributes(cookie_attributes::Operation::HasNext),
+            (CookieViewIterator, "next", "()Ljava/lang/Object;") => Op::CookieAttributes(cookie_attributes::Operation::Next),
+            (CookieViewEntry, "getKey", "()Ljava/lang/Object;") => Op::CookieAttributes(cookie_attributes::Operation::EntryKey),
+            (CookieViewEntry, "getValue", "()Ljava/lang/Object;") => Op::CookieAttributes(cookie_attributes::Operation::EntryValue),
+            (CookieViewEntry, "equals", "(Ljava/lang/Object;)Z") => Op::CookieAttributes(cookie_attributes::Operation::EntryDelegate("equals", "(Ljava/lang/Object;)Z")),
+            (CookieViewEntry, "hashCode", "()I") => Op::CookieAttributes(cookie_attributes::Operation::EntryDelegate("hashCode", "()I")),
+            (CookieViewEntry, "toString", GET_STRING) => Op::CookieAttributes(cookie_attributes::Operation::EntryDelegate("toString", GET_STRING)),
+            (Cookie, "getDomain", GET_STRING) => Op::Cookies(cookies::Operation::GetAttribute(Some(cookies::Attribute::Domain))),
+            (Cookie, "setDomain", SET_STRING) => Op::Cookies(cookies::Operation::SetAttribute(Some(cookies::Attribute::Domain))),
+            (Cookie, "getMaxAge", "()I") => Op::Cookies(cookies::Operation::GetAttribute(Some(cookies::Attribute::MaxAge))),
+            (Cookie, "setMaxAge", "(I)V") => Op::Cookies(cookies::Operation::SetAttribute(Some(cookies::Attribute::MaxAge))),
+            (Cookie, "getPath", GET_STRING) => Op::Cookies(cookies::Operation::GetAttribute(Some(cookies::Attribute::Path))),
+            (Cookie, "setPath", SET_STRING) => Op::Cookies(cookies::Operation::SetAttribute(Some(cookies::Attribute::Path))),
+            (Cookie, "getSecure", "()Z") => Op::Cookies(cookies::Operation::GetAttribute(Some(cookies::Attribute::Secure))),
+            (Cookie, "setSecure", "(Z)V") => Op::Cookies(cookies::Operation::SetAttribute(Some(cookies::Attribute::Secure))),
+            (Cookie, "isHttpOnly", "()Z") => Op::Cookies(cookies::Operation::GetAttribute(Some(cookies::Attribute::HttpOnly))),
+            (Cookie, "setHttpOnly", "(Z)V") => Op::Cookies(cookies::Operation::SetAttribute(Some(cookies::Attribute::HttpOnly))),
+            (HttpRequest | RequestImpl, "getCookies", "()[Ljakarta/servlet/http/Cookie;") => Op::Cookies(cookies::Operation::Request),
+            (HttpResponse | ResponseImpl, "addCookie", "(Ljakarta/servlet/http/Cookie;)V") => Op::Cookies(cookies::Operation::Add),
             (RequestWrapper, "<init>" | "setRequest", SET_REQUEST) => Op::SetWrapped,
             (ResponseWrapper, "<init>" | "setResponse", SET_RESPONSE) => Op::SetWrapped,
             (HttpRequestWrapper, "<init>", "(Ljakarta/servlet/http/HttpServletRequest;)V") => Op::SetWrapped,
             (HttpResponseWrapper, "<init>", "(Ljakarta/servlet/http/HttpServletResponse;)V") => Op::SetWrapped,
             (RequestWrapper, "getRequest", "()Ljakarta/servlet/ServletRequest;") => Op::GetWrapped,
             (ResponseWrapper, "getResponse", "()Ljakarta/servlet/ServletResponse;") => Op::GetWrapped,
+            (RequestWrapper, "isWrapperFor", "(Ljakarta/servlet/ServletRequest;)Z") => Op::IsWrapperFor(false),
+            (ResponseWrapper, "isWrapperFor", "(Ljakarta/servlet/ServletResponse;)Z") => Op::IsWrapperFor(false),
+            (RequestWrapper | ResponseWrapper, "isWrapperFor", "(Ljava/lang/Class;)Z") => Op::IsWrapperFor(true),
             (Http, "service", SERVICE) => Op::Service,
             (DefaultServlet, "service", SERVICE) => Op::StaticService,
             (Http, "service", HTTP_SERVICE) => Op::HttpService,
+            (Http, "getLastModified", GET_LAST_MODIFIED) => Op::LastModified,
             (Http, "doHead", HTTP_SERVICE) => Op::Head,
             (
                 Http,
-                "doGet" | "doPost" | "doPut" | "doDelete" | "doOptions" | "doTrace",
+                "doGet" | "doPatch" | "doPost" | "doPut" | "doDelete",
                 HTTP_SERVICE,
             ) => Op::MethodNotAllowed,
+            (Http, "doOptions", HTTP_SERVICE) => Op::Options,
+            (Http, "doTrace", HTTP_SERVICE) => Op::TraceDisabled,
             (Request | RequestImpl, "getParameter", QUERY_STRING) => Op::Parameters(parameters::Method::Get(abi::servlet_parameters::FIRST)),
             (Request | RequestImpl, "getParameterValues", "(Ljava/lang/String;)[Ljava/lang/String;") => Op::Parameters(parameters::Method::Get(abi::servlet_parameters::VALUES)),
             (Request | RequestImpl, "getParameterNames", ENUMERATION) => Op::Parameters(parameters::Method::Get(abi::servlet_parameters::NAMES)),
             (Request | RequestImpl, "getParameterMap", "()Ljava/util/Map;") => Op::Parameters(parameters::Method::Get(abi::servlet_parameters::MAP)),
             (Request | RequestImpl, "getCharacterEncoding", GET_STRING) => Op::Text(abi::SERVLET_REQUEST_ENCODING, false),
+            (Request | RequestImpl, "getProtocol", GET_STRING) => Op::Text(abi::servlet_request_origin::PROTOCOL, false),
+            (Request, "getRequestId", GET_STRING) => Op::Abstract,
+            (Request, "getProtocolRequestId", GET_STRING) => Op::Abstract,
+            (Request, "getServletConnection", CONNECTION) => Op::Abstract,
+            (RequestImpl, "getRequestId", GET_STRING) => Op::RequestIdentity(request_identity::Method::Id),
+            (RequestImpl, "getProtocolRequestId", GET_STRING) => Op::RequestIdentity(request_identity::Method::ProtocolId),
+            (RequestImpl, "getServletConnection", CONNECTION) => Op::RequestIdentity(request_identity::Method::Connection),
+            (Connection, "getConnectionId" | "getProtocol" | "getProtocolConnectionId", GET_STRING) => Op::Abstract,
+            (Connection, "isSecure", "()Z") => Op::Abstract,
+            (ConnectionImpl, "getConnectionId", GET_STRING) => Op::Field(0),
+            (ConnectionImpl, "getProtocol", GET_STRING) => Op::Field(1),
+            (ConnectionImpl, "getProtocolConnectionId", GET_STRING) => Op::EmptyString,
+            (ConnectionImpl, "isSecure", "()Z") => Op::Field(2),
+            (Request | RequestImpl, "getScheme", GET_STRING) => Op::Text(abi::servlet_request_origin::SCHEME, false),
+            (Request | RequestImpl, "getServerName", GET_STRING) => Op::Text(abi::servlet_request_origin::SERVER_NAME, false),
+            (Request | RequestImpl, "getRemoteAddr" | "getRemoteHost", GET_STRING) => Op::Text(abi::servlet_request_origin::REMOTE_ADDR, false),
+            (Request | RequestImpl, "getLocalAddr", GET_STRING) => Op::Text(abi::servlet_request_origin::LOCAL_ADDR, false),
+            (Request | RequestImpl, "getLocalName", GET_STRING) => Op::Text(abi::servlet_request_origin::LOCAL_NAME, false),
+            (Request | RequestImpl, "getServerPort", "()I") => Op::RequestOrigin(request_origin::Method::Number(abi::servlet_request_origin::SERVER_PORT)),
+            (Request | RequestImpl, "getRemotePort", "()I") => Op::RequestOrigin(request_origin::Method::Number(abi::servlet_request_origin::REMOTE_PORT)),
+            (Request | RequestImpl, "getLocalPort", "()I") => Op::RequestOrigin(request_origin::Method::Number(abi::servlet_request_origin::LOCAL_PORT)),
+            (Request, "isSecure", "()Z") => Op::Abstract,
+            (RequestImpl, "isSecure", "()Z") => Op::RequestOrigin(request_origin::Method::Number(abi::servlet_request_origin::SECURE)),
             (Request | RequestImpl, "getContentType", GET_STRING) => Op::Text(abi::SERVLET_REQUEST_CONTENT_TYPE, false),
+            (Request | RequestImpl, "getContentLength", "()I") => Op::ContentLength(false),
+            (Request | RequestImpl, "getContentLengthLong", "()J") => Op::ContentLength(true),
+            (Request | RequestImpl, "getLocale", "()Ljava/util/Locale;") => Op::RequestHeader(request_headers::Method::Locale(false)),
+            (Request | RequestImpl, "getLocales", ENUMERATION) => Op::RequestHeader(request_headers::Method::Locale(true)),
             (Request | RequestImpl, "setCharacterEncoding", SET_STRING) => Op::Parameters(parameters::Method::SetEncoding(false)),
             (Request, "setCharacterEncoding", "(Ljava/nio/charset/Charset;)V") => Op::Parameters(parameters::Method::DefaultCharset),
             (RequestImpl, "setCharacterEncoding", "(Ljava/nio/charset/Charset;)V") => Op::Parameters(parameters::Method::SetEncoding(true)),
-            (Request | RequestImpl, "getInputStream", "()Ljakarta/servlet/ServletInputStream;") => {
-                Op::GetInput
-            },
+            (Request | RequestImpl, "getInputStream", "()Ljakarta/servlet/ServletInputStream;") => Op::GetInput(false),
+            (Request | RequestImpl, "getReader", GET_READER) => Op::GetInput(true),
             (Request | RequestImpl | Context | ContextImpl | Session | SessionImpl, "getAttribute", "(Ljava/lang/String;)Ljava/lang/Object;") => {
                 Op::Attribute(attributes::Operation::Get)
             },
@@ -741,6 +1082,7 @@ impl Method {
             },
             (InputImpl, "readAllBytes", "()[B") => Op::ReadAll(false),
             (Input | InputImpl, "read", "(Ljava/nio/ByteBuffer;)I") => Op::ReadByteBuffer,
+            (Input | InputImpl, "readLine", "([BII)I") => Op::ReadLine,
             (Input, "<init>", "()V") => Op::Noop,
             (Input | InputImpl, "setReadListener", "(Ljakarta/servlet/ReadListener;)V") => Op::ReadListener,
             (ReadListener, "onDataAvailable" | "onAllDataRead", "()V") => Op::Abstract,
@@ -753,6 +1095,25 @@ impl Method {
             (HttpRequest | RequestImpl, "getHeader", QUERY_STRING) => {
                 Op::Text(abi::SERVLET_HEADER_VALUE, true)
             },
+            (HttpRequest | RequestImpl, "getHeaderNames", ENUMERATION) => Op::RequestHeader(request_headers::Method::Names),
+            (HttpRequest, "getAuthType" | "getRemoteUser", GET_STRING) => Op::Abstract,
+            (RequestImpl, "getAuthType", GET_STRING) => Op::Text(abi::servlet_authentication::AUTH_TYPE, false),
+            (RequestImpl, "getRemoteUser", GET_STRING) => Op::Text(abi::servlet_authentication::REMOTE_USER, false),
+            (HttpRequest, "getUserPrincipal", "()Ljava/security/Principal;") => Op::Abstract,
+            (RequestImpl, "getUserPrincipal", "()Ljava/security/Principal;") => Op::Authentication(authentication::Method::Principal),
+            (PrincipalImpl, "getName" | "toString", GET_STRING) => Op::Field(0),
+            (HttpRequest, "isUserInRole", "(Ljava/lang/String;)Z") => Op::Abstract,
+            (RequestImpl, "isUserInRole", "(Ljava/lang/String;)Z") => Op::Authentication(authentication::Method::Role),
+            (HttpRequest, "authenticate", "(Ljakarta/servlet/http/HttpServletResponse;)Z") => Op::Abstract,
+            (HttpRequest, "login", "(Ljava/lang/String;Ljava/lang/String;)V") => Op::Abstract,
+            (HttpRequest, "logout", "()V") => Op::Abstract,
+            (RequestImpl, "authenticate", "(Ljakarta/servlet/http/HttpServletResponse;)Z") => Op::ProgramAuthentication(program_authentication::Method::Authenticate),
+            (RequestImpl, "login", "(Ljava/lang/String;Ljava/lang/String;)V") => Op::ProgramAuthentication(program_authentication::Method::Login),
+            (RequestImpl, "logout", "()V") => Op::ProgramAuthentication(program_authentication::Method::Logout),
+            (HttpRequest | RequestImpl, "getHeaders", "(Ljava/lang/String;)Ljava/util/Enumeration;") => Op::RequestHeader(request_headers::Method::Values),
+            (HttpRequest | RequestImpl, "getIntHeader", "(Ljava/lang/String;)I") => Op::RequestHeader(request_headers::Method::Integer),
+            (HttpRequest | RequestImpl, "getDateHeader", "(Ljava/lang/String;)J") => Op::RequestHeader(request_headers::Method::Date),
+            (HttpRequest | RequestImpl, "getRequestURL", "()Ljava/lang/StringBuffer;") => Op::RequestOrigin(request_origin::Method::Url),
             (HttpRequest, "isTrailerFieldsReady", "()Z") => Op::RequestTrailers(trailers::Operation::DefaultReady),
             (HttpRequest, "getTrailerFields", "()Ljava/util/Map;") => Op::RequestTrailers(trailers::Operation::DefaultMap),
             (RequestImpl, "isTrailerFieldsReady", "()Z") => Op::BodyState(abi::SERVLET_BODY_TRAILERS_READY),
@@ -772,6 +1133,8 @@ impl Method {
             (HttpRequest | RequestImpl, "getPathInfo", GET_STRING) => {
                 Op::Text(abi::SERVLET_PATH_INFO, false)
             },
+            (HttpRequest, "getPathTranslated", GET_STRING) => Op::Abstract,
+            (RequestImpl, "getPathTranslated", GET_STRING) => Op::PathTranslated,
             (HttpRequest | RequestImpl, "getContextPath", GET_STRING) => {
                 Op::Text(abi::SERVLET_CONTEXT, false)
             },
@@ -779,18 +1142,34 @@ impl Method {
             (Response | ResponseImpl, "getOutputStream", "()Ljakarta/servlet/ServletOutputStream;") => Op::GetOutputStream,
             (Response | ResponseImpl, "getContentType", GET_STRING) => Op::Text(abi::SERVLET_CONTENT_TYPE, false),
             (Response | ResponseImpl, "getCharacterEncoding", GET_STRING) => Op::Text(abi::SERVLET_RESPONSE_ENCODING, false),
+            (Response, "getLocale", "()Ljava/util/Locale;") => Op::Abstract,
+            (Response, "setLocale", "(Ljava/util/Locale;)V") => Op::Abstract,
+            (ResponseImpl, "getLocale", "()Ljava/util/Locale;") => Op::ResponseLocale(response_locale::Method::Get),
+            (ResponseImpl, "setLocale", "(Ljava/util/Locale;)V") => Op::ResponseLocale(response_locale::Method::Set),
+            (HttpResponse, "setTrailerFields", SET_TRAILER_FIELDS) => Op::ResponseTrailers(response_trailers::Method::DefaultSet),
+            (HttpResponse, "getTrailerFields", GET_TRAILER_FIELDS) => Op::Null,
+            (ResponseImpl, "setTrailerFields", SET_TRAILER_FIELDS) => Op::ResponseTrailers(response_trailers::Method::Set),
+            (ResponseImpl, "getTrailerFields", GET_TRAILER_FIELDS) => Op::ResponseTrailers(response_trailers::Method::Get),
             (Response | ResponseImpl, "setContentLength", "(I)V") => Op::ResponseOutput(abi::SERVLET_OUTPUT_LENGTH),
             (Response | ResponseImpl, "setContentLengthLong", "(J)V") => Op::ResponseOutput(abi::SERVLET_OUTPUT_LENGTH),
             (Response | ResponseImpl, "resetBuffer", "()V") => Op::ResponseOutput(abi::SERVLET_OUTPUT_RESET_BUFFER),
             (Response | ResponseImpl, "reset", "()V") => Op::ResponseOutput(abi::SERVLET_OUTPUT_RESET),
             (Response | ResponseImpl, "getBufferSize", "()I") => Op::ResponseOutput(abi::SERVLET_OUTPUT_GET_BUFFER_SIZE),
             (Response | ResponseImpl, "setBufferSize", "(I)V") => Op::ResponseOutput(abi::SERVLET_OUTPUT_SET_BUFFER_SIZE),
-            (Response | ResponseImpl, "setContentType", SET_STRING) => Op::Header(2),
-            (Response | ResponseImpl, "setCharacterEncoding", SET_STRING) => Op::Header(3),
+            (Response | ResponseImpl, "setContentType", SET_STRING) => Op::Parameters(parameters::Method::ResponseText(abi::SERVLET_RESPONSE_MEDIA_TYPE, false)),
+            (Response | ResponseImpl, "setCharacterEncoding", SET_STRING) => Op::Parameters(parameters::Method::ResponseText(abi::SERVLET_RESPONSE_CHARSET, false)),
+            (ResponseImpl, "setCharacterEncoding", "(Ljava/nio/charset/Charset;)V") => Op::Parameters(parameters::Method::ResponseText(abi::SERVLET_RESPONSE_CHARSET, true)),
+            (Response, "setCharacterEncoding", "(Ljava/nio/charset/Charset;)V") => Op::Parameters(parameters::Method::DefaultResponseCharset),
             (Response | ResponseImpl, "isCommitted", "()Z") => Op::IsCommitted,
             (Response | ResponseImpl, "flushBuffer", "()V") => Op::Flush,
             (HttpResponse | ResponseImpl, "setHeader", SET_HEADER) => Op::Header(0),
             (HttpResponse | ResponseImpl, "addHeader", SET_HEADER) => Op::Header(1),
+            (HttpResponse | ResponseImpl, "containsHeader", "(Ljava/lang/String;)Z") => Op::ResponseHeader(response_headers::Method::Contains),
+            (HttpResponse | ResponseImpl, "getHeader", QUERY_STRING) => Op::Text(abi::SERVLET_RESPONSE_HEADER_VALUE, true),
+            (HttpResponse | ResponseImpl, "getHeaderNames", "()Ljava/util/Collection;") => Op::ResponseHeader(response_headers::Method::Names),
+            (HttpResponse | ResponseImpl, "getHeaders", "(Ljava/lang/String;)Ljava/util/Collection;") => Op::ResponseHeader(response_headers::Method::Values),
+            (HttpResponse | ResponseImpl, "setDateHeader" | "addDateHeader", "(Ljava/lang/String;J)V") => Op::ResponseHeader(response_headers::Method::Number { append: name == "addDateHeader", integer: false }),
+            (HttpResponse | ResponseImpl, "setIntHeader" | "addIntHeader", "(Ljava/lang/String;I)V") => Op::ResponseHeader(response_headers::Method::Number { append: name == "addIntHeader", integer: true }),
             (HttpResponse | ResponseImpl, "setStatus", "(I)V") => Op::Status(false),
             (HttpResponse | ResponseImpl, "getStatus", "()I") => Op::Status(true),
             (HttpResponse | ResponseImpl, "sendError", "(I)V" | "(ILjava/lang/String;)V") => Op::SendError(descriptor != "(I)V"),
@@ -828,6 +1207,12 @@ impl Method {
             Servlet
                 | Config
                 | Context
+                | Registration
+                | RegistrationDynamic
+                | ServletRegistration
+                | ServletRegistrationDynamic
+                | FilterRegistration
+                | FilterRegistrationDynamic
                 | Request
                 | HttpRequest
                 | AsyncContext
@@ -841,10 +1226,16 @@ impl Method {
             Op::Null
                 | Op::RedirectDefault { .. }
                 | Op::ReadByteBuffer
+                | Op::ReadLine
                 | Op::RequestTrailers(_)
-                | Op::Parameters(parameters::Method::DefaultCharset)
+                | Op::ResponseTrailers(_)
+                | Op::Parameters(
+                    parameters::Method::DefaultCharset
+                        | parameters::Method::ContextCharset(_)
+                        | parameters::Method::DefaultResponseCharset
+                )
         ) && !(class == Input && name == "<init>");
-        let flags = if matches!(class, DispatcherType | MappingMatch) {
+        let flags = if matches!(class, DispatcherType | MappingMatch | SessionTrackingMode) {
             PUBLIC | STATIC
         } else if abstract_api
             || matches!(
@@ -854,13 +1245,26 @@ impl Method {
         {
             PUBLIC | ABSTRACT
         } else if class == Http
-            && (name.starts_with("do") || name == "service" && descriptor == HTTP_SERVICE)
+            && (matches!(operation, Op::LastModified)
+                || name.starts_with("do")
+                || name == "service" && descriptor == HTTP_SERVICE)
         {
             PROTECTED
         } else if matches!(class, Input | Output) && name == "<init>" {
             PROTECTED
         } else {
             PUBLIC
+        };
+        let flags = if matches!(
+            operation,
+            Op::Registration(
+                registration::Method::ServletMappings(true)
+                    | registration::Method::AddFilterMappings(_)
+            )
+        ) {
+            flags | VARARGS
+        } else {
+            flags
         };
         let operation = if flags & ABSTRACT != 0 {
             Op::Abstract

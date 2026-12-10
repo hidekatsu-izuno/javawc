@@ -1,27 +1,35 @@
 //! Asynchronous HTTP transport for the WASI host and binary archives.
 
+pub(in crate::runtime_cli) mod expect;
+pub(in crate::runtime_cli) mod legacy;
+mod native_h2;
 mod pool;
+mod response_head;
 
 pub(super) use pool::Pool;
+pub(in crate::runtime_cli) use response_head::ResponseHead;
 
 use std::{
     future::Future,
     io,
     pin::{Pin, pin},
-    sync::{Arc, LazyLock},
+    sync::{
+        Arc, LazyLock,
+        atomic::{AtomicU64, Ordering},
+    },
     task::{Context, Poll},
     time::Duration,
 };
 
 use http_body_util::BodyExt;
 use hyper::{
-    Request, Response, Uri, Version,
+    HeaderMap, Request, Response, StatusCode, Uri, Version,
     body::{Body, Bytes, Frame, Incoming, SizeHint},
-    client::conn::{http1, http2},
+    client::conn::http1,
     header,
     http::uri::Authority,
 };
-use hyper_util::rt::{TokioExecutor, TokioIo};
+use hyper_util::rt::TokioIo;
 use javawc::wasm::archive_runtime::crypto as jca;
 use openssl::{
     error::ErrorStack,
@@ -36,7 +44,14 @@ use tokio_openssl::SslStream;
 use wasmtime_wasi_http::{Error, RequestOptions, WasiBody};
 
 use super::{
-    archive::http::handshake::{HttpEngine, Source as HandshakeCallbacks},
+    archive::http::{
+        continue_upload::Permit,
+        h2_exchange,
+        handshake::{HttpEngine, Source as HandshakeCallbacks},
+        local_address::{self, LocalAddress},
+        proxy::Endpoint,
+        request_headers::{self, ArchiveRequest},
+    },
     tls,
 };
 
@@ -47,6 +62,25 @@ static PLATFORM: LazyLock<Result<SslContext, ErrorStack>> =
     LazyLock::new(|| tls::context(jca::TLS_1_2 | jca::TLS_1_3));
 
 pub(super) type Driver = Pin<Box<dyn Future<Output = Result<(), Error>> + Send>>;
+
+#[derive(Clone, Copy)]
+pub(super) struct ConnectionLabel(u64);
+
+impl ConnectionLabel {
+    pub(super) fn new() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        Self(NEXT.fetch_add(1, Ordering::Relaxed))
+    }
+
+    pub(super) fn token(self) -> i64 {
+        self.0 as i64
+    }
+
+    pub(super) fn attach<B>(self, mut response: Response<B>) -> Response<B> {
+        response.extensions_mut().insert(self);
+        response
+    }
+}
 
 #[derive(Clone, Default)]
 pub(super) enum ClientContext {
@@ -219,23 +253,26 @@ pub(super) async fn send_cleartext(
     }
     let host = tls::host_name(authority.host());
     let port = authority.port_u16().unwrap_or(80);
+    let local = LocalAddress::for_request(&request);
+    let expect = expect::Settings::for_request(&request);
     let (mut sender, connection) =
         time::timeout(options.connect_timeout.unwrap_or(DEFAULT_TIMEOUT), async {
-            let stream = TcpStream::connect((host, port))
-                .await
-                .map_err(Error::Connect)?;
-            http1::handshake(TokioIo::new(stream))
+            let stream = local_address::connect(host, port, local).await?;
+            http1::handshake(TokioIo::new(expect::Io::new(stream, expect.clone())))
                 .await
                 .map_err(Error::from)
         })
         .await
         .map_err(|_| Error::ConnectionTimeout)??;
-    prepare_http1(&mut request)?;
-    send_request(sender.send_request(request), drive(connection), options).await
+    prepare_http1(&mut request, false)?;
+    let (mut response, driver) =
+        send_request(sender.send_request(request), drive(connection), options).await?;
+    expect.restore(&mut response);
+    Ok((response, driver))
 }
 
 pub(super) async fn send(
-    mut request: Request<WasiBody>,
+    request: Request<WasiBody>,
     options: RequestOptions,
     config: &ClientTls,
     prefer_http2: bool,
@@ -248,6 +285,13 @@ pub(super) async fn send(
         .ok_or(Error::HttpRequestUriInvalid)?
         .clone();
     let deadline = time::sleep(options.connect_timeout.unwrap_or(DEFAULT_TIMEOUT)).deadline();
+    let local = LocalAddress::for_request(&request);
+    let expect = expect::Settings::for_request(&request);
+    if prefer_http2 && request.extensions().get::<Permit>().is_some() {
+        // Hyper's HTTP/2 API does not expose interim responses. Keep the
+        // negotiated protocol and use the native h2 exchange for this request.
+        return send_with_continue(request, options, &authority, config, callbacks, deadline).await;
+    }
     if prefer_http2 && let Some(pool) = pool {
         let slot = pool.slot(&authority);
         for retry in [true, false] {
@@ -265,7 +309,7 @@ pub(super) async fn send(
                     cached.take();
                 }
                 let (sender, driver, session) =
-                    connect(&authority, config, true, callbacks).await?;
+                    connect(&authority, config, true, callbacks, local, expect.clone()).await?;
                 let mut cached = match cached {
                     Some(cached) => cached,
                     None => slot.lock().await,
@@ -287,9 +331,9 @@ pub(super) async fn send(
                         *cached = Some(Arc::clone(&connection));
                         Ok(Dispatch::Shared(connection))
                     }
-                    Sender::Http1(sender) => {
+                    sender @ Sender::Http1(..) => {
                         *cached = None;
-                        Ok(Dispatch::Exclusive(Sender::Http1(sender), driver, session))
+                        Ok(Dispatch::Exclusive(sender, driver, session))
                     }
                 }
             })
@@ -297,41 +341,39 @@ pub(super) async fn send(
             .map_err(|_| Error::ConnectionTimeout)??;
             match connection {
                 Dispatch::Shared(connection) => {
-                    prepare_http2(&mut request);
-                    let mut sender = connection.sender.clone();
-                    let head = time::timeout(
-                        options.first_byte_timeout.unwrap_or(DEFAULT_TIMEOUT),
-                        sender.try_send_request(request),
-                    )
-                    .await
-                    .map_err(|_| Error::ConnectionReadTimeout)?;
-                    match head {
-                        Ok(head) => {
+                    let head = time::Instant::now()
+                        + options.first_byte_timeout.unwrap_or(DEFAULT_TIMEOUT);
+                    let ready = time::timeout_at(head, connection.sender.clone().ready())
+                        .await
+                        .map_err(|_| Error::ConnectionReadTimeout)?;
+                    match ready {
+                        Ok(sender) => {
                             let session = connection.session.clone();
-                            return Ok((
-                                response_body(head, options, Some(connection)),
-                                None,
-                                session,
-                            ));
+                            let (response, upload) = native_h2::response(
+                                request,
+                                sender,
+                                head,
+                                options,
+                                connection.label,
+                                connection,
+                            )
+                            .await?;
+                            return Ok((response, upload, session));
                         }
-                        Err(mut error) => {
-                            // Hyper returns the request only if it was never sent.
-                            // Preserving that body allows a stale connection to be retried safely.
-                            if retry && let Some(unsent) = error.take_message() {
-                                let mut cached = time::timeout_at(deadline, slot.lock())
-                                    .await
-                                    .map_err(|_| Error::ConnectionTimeout)?;
-                                if cached
-                                    .as_ref()
-                                    .is_some_and(|cached| Arc::ptr_eq(cached, &connection))
-                                {
-                                    *cached = None;
-                                }
-                                request = unsent;
-                                continue;
+                        Err(_) if retry => {
+                            // Readiness failed before asking h2 to open a stream.
+                            // The original request still owns its untouched body.
+                            let mut cached = time::timeout_at(deadline, slot.lock())
+                                .await
+                                .map_err(|_| Error::ConnectionTimeout)?;
+                            if cached
+                                .as_ref()
+                                .is_some_and(|cached| Arc::ptr_eq(cached, &connection))
+                            {
+                                *cached = None;
                             }
-                            return Err(http_error(error.into_error()));
                         }
+                        Err(error) => return Err(h2_exchange::h2_error(error)),
                     }
                 }
                 Dispatch::Exclusive(sender, driver, session) => {
@@ -344,11 +386,147 @@ pub(super) async fn send(
 
     let (sender, driver, session) = time::timeout_at(
         deadline,
-        connect(&authority, config, prefer_http2, callbacks),
+        connect(&authority, config, prefer_http2, callbacks, local, expect),
     )
     .await
     .map_err(|_| Error::ConnectionTimeout)??;
     send_on(sender, driver, session, request, options).await
+}
+
+pub(super) async fn send_proxy(
+    mut request: Request<WasiBody>,
+    proxy: &Endpoint,
+    options: RequestOptions,
+    config: &ClientTls,
+    prefer_http2: bool,
+    callbacks: Option<&HandshakeCallbacks>,
+) -> Result<(Response<WasiBody>, Option<Driver>, Option<Session>), Error> {
+    let deadline = time::Instant::now() + options.connect_timeout.unwrap_or(DEFAULT_TIMEOUT);
+    let local = LocalAddress::for_request(&request);
+    let expect = expect::Settings::for_request(&request);
+    if request.uri().scheme_str() != Some("https") {
+        let (mut sender, connection) = time::timeout_at(deadline, async {
+            let stream = proxy.connect(local).await?;
+            http1::handshake(TokioIo::new(expect::Io::new(stream, expect.clone())))
+                .await
+                .map_err(Error::from)
+        })
+        .await
+        .map_err(|_| Error::ConnectionTimeout)??;
+        prepare_http1(&mut request, true)?;
+        let (mut response, driver) =
+            send_request(sender.send_request(request), drive(connection), options).await?;
+        expect.restore(&mut response);
+        return Ok((response, Some(driver), None));
+    }
+
+    let mut headers = HeaderMap::new();
+    request.headers_mut().retain(|name, value| {
+        if name.as_str().starts_with("proxy-") {
+            headers.append(name.clone(), value.clone());
+            return false;
+        }
+        true
+    });
+    let origin = request
+        .uri()
+        .authority()
+        .ok_or(Error::HttpRequestUriInvalid)?;
+    let port = origin.port_u16().unwrap_or(443);
+    let tunnel = time::timeout_at(
+        deadline,
+        connect_tunnel(proxy, origin.host(), port, headers, local, false),
+    )
+    .await
+    .map_err(|_| Error::ConnectionTimeout)??;
+    let stream = match tunnel {
+        Tunnel::Established(stream) => stream,
+        Tunnel::Rejected(response)
+            if response.status() == StatusCode::PROXY_AUTHENTICATION_REQUIRED =>
+        {
+            return Ok((response, None, None));
+        }
+        Tunnel::Rejected(_) => return Err(Error::HttpProtocolError),
+    };
+    let host = tls::host_name(origin.host());
+    let (stream, session) = time::timeout_at(
+        deadline,
+        secure_stream(stream, host, port, config, prefer_http2, callbacks),
+    )
+    .await
+    .map_err(|_| Error::ConnectionTimeout)??;
+    let http2 = stream.ssl().selected_alpn_protocol() == Some(b"h2");
+    let (response, driver, session) = if http2 && request.extensions().get::<Permit>().is_some() {
+        send_h2_continue(request, options, stream, session, deadline).await?
+    } else {
+        let (sender, driver) = time::timeout_at(deadline, protocol(stream, http2, expect))
+            .await
+            .map_err(|_| Error::ConnectionTimeout)??;
+        send_on(sender, driver, session, request, options).await?
+    };
+    Ok((response, driver, Some(session)))
+}
+
+#[derive(Clone)]
+pub(super) struct TunnelChallenge;
+
+pub(super) enum Tunnel {
+    Established(TokioIo<hyper::upgrade::Upgraded>),
+    Rejected(Response<WasiBody>),
+}
+
+pub(super) async fn connect_websocket_tunnel(
+    proxy: &Endpoint,
+    host: &str,
+    port: u16,
+    headers: HeaderMap,
+    local: Option<LocalAddress>,
+) -> Result<Tunnel, Error> {
+    connect_tunnel(proxy, host, port, headers, local, true).await
+}
+
+async fn connect_tunnel(
+    proxy: &Endpoint,
+    host: &str,
+    port: u16,
+    mut headers: HeaderMap,
+    local: Option<LocalAddress>,
+    exact_success: bool,
+) -> Result<Tunnel, Error> {
+    let stream = proxy.connect(local).await?;
+    let (mut sender, connection) = http1::handshake(TokioIo::new(stream)).await?;
+    let worker = wasmtime_wasi::runtime::spawn(connection.with_upgrades());
+    let authority = format!("{host}:{port}");
+    let target = Uri::builder()
+        .authority(authority.as_str())
+        .build()
+        .map_err(|_| Error::HttpRequestUriInvalid)?;
+    headers.insert(
+        header::HOST,
+        header::HeaderValue::from_str(&authority).map_err(|_| Error::HttpRequestUriInvalid)?,
+    );
+    let empty = || {
+        http_body_util::Empty::<Bytes>::new()
+            .map_err(|never| -> Error { match never {} })
+            .boxed_unsync()
+    };
+    let mut request = Request::builder()
+        .method(hyper::Method::CONNECT)
+        .uri(target)
+        .body(empty())
+        .map_err(|_| Error::HttpRequestUriInvalid)?;
+    *request.headers_mut() = headers;
+    let mut response = sender.send_request(request).await?;
+    if !response.status().is_success() || exact_success && response.status() != StatusCode::OK {
+        // A failed CONNECT has no origin body or TLS session.
+        let (mut parts, _) = response.into_parts();
+        parts.extensions.insert(TunnelChallenge);
+        parts.extensions.insert(ConnectionLabel::new());
+        return Ok(Tunnel::Rejected(Response::from_parts(parts, empty())));
+    }
+    let stream = hyper::upgrade::on(&mut response).await?;
+    worker.await?;
+    Ok(Tunnel::Established(TokioIo::new(stream)))
 }
 
 async fn connect(
@@ -356,30 +534,134 @@ async fn connect(
     config: &ClientTls,
     prefer_http2: bool,
     callbacks: Option<&HandshakeCallbacks>,
+    local: Option<LocalAddress>,
+    expect: expect::Settings,
 ) -> Result<(Sender, Driver, Session), Error> {
+    let (stream, session) =
+        connect_stream(authority, config, prefer_http2, callbacks, local).await?;
+    let http2 = stream.ssl().selected_alpn_protocol() == Some(b"h2");
+    let (sender, driver) = protocol(stream, http2, expect).await?;
+    Ok((sender, driver, session))
+}
+
+async fn protocol<S>(
+    stream: S,
+    http2: bool,
+    expect: expect::Settings,
+) -> Result<(Sender, Driver), Error>
+where
+    S: AsyncRead + AsyncWrite + Send + Unpin + 'static,
+{
+    if http2 {
+        let (sender, driver) = native_h2::handshake(stream).await?;
+        Ok((Sender::Http2(sender), driver))
+    } else {
+        let (sender, connection) =
+            http1::handshake(TokioIo::new(expect::Io::new(stream, expect.clone()))).await?;
+        Ok((Sender::Http1(sender, expect), drive(connection)))
+    }
+}
+
+async fn connect_stream(
+    authority: &Authority,
+    config: &ClientTls,
+    prefer_http2: bool,
+    callbacks: Option<&HandshakeCallbacks>,
+    local: Option<LocalAddress>,
+) -> Result<(SslStream<TcpStream>, Session), Error> {
     let host = tls::host_name(authority.host());
     let port = authority.port_u16().unwrap_or(443);
-    let tcp = TcpStream::connect((host, port))
-        .await
-        .map_err(Error::Connect)?;
+    let tcp = local_address::connect(host, port, local).await?;
+    secure_stream(tcp, host, port, config, prefer_http2, callbacks).await
+}
+
+pub(super) async fn connect_websocket<S: AsyncRead + AsyncWrite + Unpin>(
+    stream: S,
+    host: &str,
+    port: u16,
+    config: &ClientTls,
+    callbacks: Option<&HandshakeCallbacks>,
+) -> Result<(SslStream<S>, Session), Error> {
+    secure_stream(stream, host, port, config, false, callbacks).await
+}
+
+async fn secure_stream<S: AsyncRead + AsyncWrite + Unpin>(
+    stream: S,
+    host: &str,
+    port: u16,
+    config: &ClientTls,
+    prefer_http2: bool,
+    callbacks: Option<&HandshakeCallbacks>,
+) -> Result<(SslStream<S>, Session), Error> {
     let (stream, session) = config
-        .connect_with_callbacks(tcp, host, port, prefer_http2, callbacks)
+        .connect_with_callbacks(stream, host, port, prefer_http2, callbacks)
         .await?;
     let session = match session {
         Some(session) => session,
         None => tls::Session::capture(stream.ssl(), Some(host.to_owned()), i32::from(port))
             .map_err(tls_error)?,
     };
+    Ok((stream, session))
+}
+
+async fn send_with_continue(
+    request: Request<WasiBody>,
+    options: RequestOptions,
+    authority: &Authority,
+    config: &ClientTls,
+    callbacks: Option<&HandshakeCallbacks>,
+    deadline: time::Instant,
+) -> Result<(Response<WasiBody>, Option<Driver>, Session), Error> {
+    let local = LocalAddress::for_request(&request);
+    let (stream, session) = time::timeout_at(
+        deadline,
+        connect_stream(authority, config, true, callbacks, local),
+    )
+    .await
+    .map_err(|_| Error::ConnectionTimeout)??;
     let http2 = stream.ssl().selected_alpn_protocol() == Some(b"h2");
-    let io = TokioIo::new(stream);
-    let (sender, driver) = if http2 {
-        let (sender, connection) = http2::handshake(TokioExecutor::new(), io).await?;
-        (Sender::Http2(sender), drive(connection))
-    } else {
-        let (sender, connection) = http1::handshake(io).await?;
-        (Sender::Http1(sender), drive(connection))
-    };
-    Ok((sender, driver, session))
+    if !http2 {
+        let expect = expect::Settings::for_request(&request);
+        let (sender, driver) = time::timeout_at(deadline, protocol(stream, false, expect))
+            .await
+            .map_err(|_| Error::ConnectionTimeout)??;
+        return send_on(sender, driver, session, request, options).await;
+    }
+
+    send_h2_continue(request, options, stream, session, deadline).await
+}
+
+async fn send_h2_continue<S>(
+    request: Request<WasiBody>,
+    options: RequestOptions,
+    stream: S,
+    session: Session,
+    deadline: time::Instant,
+) -> Result<(Response<WasiBody>, Option<Driver>, Session), Error>
+where
+    S: AsyncRead + AsyncWrite + Send + Unpin + 'static,
+{
+    let (sender, connection) = time::timeout_at(
+        deadline,
+        h2::client::Builder::new()
+            .enable_push(false)
+            .handshake(stream),
+    )
+    .await
+    .map_err(|_| Error::ConnectionTimeout)?
+    .map_err(h2_exchange::h2_error)?;
+    let worker = wasmtime_wasi::runtime::spawn(connection);
+    let head = time::Instant::now() + options.first_byte_timeout.unwrap_or(DEFAULT_TIMEOUT);
+    let sender = time::timeout_at(head, sender.ready())
+        .await
+        .map_err(|_| Error::ConnectionReadTimeout)?
+        .map_err(h2_exchange::h2_error)?;
+    let (response, upload) = h2_exchange::send(request, sender, head).await?;
+    Ok((
+        ConnectionLabel::new().attach(h2_exchange::wrap(response, options, worker)),
+        upload,
+        session,
+    ))
 }
 
 async fn send_on(
@@ -390,21 +672,39 @@ async fn send_on(
     options: RequestOptions,
 ) -> Result<(Response<WasiBody>, Option<Driver>, Session), Error> {
     let (response, driver) = match sender {
-        Sender::Http1(mut sender) => {
-            prepare_http1(&mut request)?;
-            send_request(sender.send_request(request), driver, options).await?
+        Sender::Http1(mut sender, expect) => {
+            prepare_http1(&mut request, false)?;
+            let (mut response, driver) =
+                send_request(sender.send_request(request), driver, options).await?;
+            expect.restore(&mut response);
+            (response, Some(driver))
         }
-        Sender::Http2(mut sender) => {
-            prepare_http2(&mut request);
-            send_request(sender.send_request(request), driver, options).await?
+        Sender::Http2(sender) => {
+            let worker = wasmtime_wasi::runtime::spawn(driver);
+            let head = time::Instant::now() + options.first_byte_timeout.unwrap_or(DEFAULT_TIMEOUT);
+            let sender = time::timeout_at(head, sender.ready())
+                .await
+                .map_err(|_| Error::ConnectionReadTimeout)?
+                .map_err(h2_exchange::h2_error)?;
+            native_h2::response(
+                request,
+                sender,
+                head,
+                options,
+                ConnectionLabel::new(),
+                worker,
+            )
+            .await?
         }
     };
-    Ok((response, Some(driver), session))
+    Ok((response, driver, session))
 }
 
-fn prepare_http1(request: &mut Request<WasiBody>) -> Result<(), Error> {
+fn prepare_http1(request: &mut Request<WasiBody>, absolute: bool) -> Result<(), Error> {
     *request.version_mut() = Version::HTTP_11;
-    if !request.headers().contains_key(header::HOST) {
+    if request.extensions().get::<ArchiveRequest>().is_some() {
+        request_headers::prepare_http1(request)?;
+    } else if !request.headers().contains_key(header::HOST) {
         let authority = request
             .uri()
             .authority()
@@ -413,22 +713,18 @@ fn prepare_http1(request: &mut Request<WasiBody>) -> Result<(), Error> {
             .map_err(|_| Error::HttpRequestUriInvalid)?;
         request.headers_mut().insert(header::HOST, host);
     }
-    *request.uri_mut() = Uri::builder()
-        .path_and_query(
-            request
-                .uri()
-                .path_and_query()
-                .map_or("/", |path| path.as_str()),
-        )
-        .build()
-        .map_err(|_| Error::HttpRequestUriInvalid)?;
+    if !absolute {
+        *request.uri_mut() = Uri::builder()
+            .path_and_query(
+                request
+                    .uri()
+                    .path_and_query()
+                    .map_or("/", |path| path.as_str()),
+            )
+            .build()
+            .map_err(|_| Error::HttpRequestUriInvalid)?;
+    }
     Ok(())
-}
-
-fn prepare_http2(request: &mut Request<WasiBody>) {
-    *request.version_mut() = Version::HTTP_2;
-    // Hyper encodes the absolute URI as HTTP/2 pseudo-headers.
-    request.headers_mut().remove(header::HOST);
 }
 
 enum Dispatch {
@@ -437,8 +733,8 @@ enum Dispatch {
 }
 
 enum Sender {
-    Http1(http1::SendRequest<WasiBody>),
-    Http2(http2::SendRequest<WasiBody>),
+    Http1(http1::SendRequest<WasiBody>, expect::Settings),
+    Http2(h2::client::SendRequest<Bytes>),
 }
 
 fn drive(connection: impl Future<Output = hyper::Result<()>> + Send + 'static) -> Driver {
@@ -458,25 +754,30 @@ async fn send_request(
     let (head, connection) = tokio::select! {
         head = &mut head => (head, Some(connection)),
         result = &mut connection => {
-            result?;
-            (head.await, None)
+            drop(connection);
+            let head = head.await;
+            if !matches!(head, Ok(Ok(_))) {
+                result?;
+            }
+            // A peer can finish a valid response while an unfinished request
+            // body makes the HTTP/1 driver report an incomplete message.
+            // The response body still reports its own decoding errors.
+            (head, None)
         }
     };
     let head = head.map_err(|_| Error::ConnectionReadTimeout)??;
-    let response = response_body(head, options, None);
+    let response = response_body(head, options);
     let driver = connection.unwrap_or_else(|| Box::pin(async { Ok(()) }));
     Ok((response, driver))
 }
 
-fn response_body(
-    response: Response<Incoming>,
-    options: RequestOptions,
-    connection: Option<Arc<pool::Connection>>,
-) -> Response<WasiBody> {
+fn response_body(response: Response<Incoming>, options: RequestOptions) -> Response<WasiBody> {
     timed_response(
-        response.map(|body| body.map_err(http_error)),
+        ConnectionLabel::new()
+            .attach(response)
+            .map(|body| body.map_err(http_error)),
         options,
-        connection,
+        (),
     )
 }
 
@@ -575,8 +876,54 @@ mod tests {
 
     use http_body_util::{Empty, Full};
     use hyper::{header, server::conn::http1 as server_http, service::service_fn};
+    use hyper_util::rt::TokioExecutor;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     use super::*;
+
+    #[tokio::test]
+    async fn preserves_a_final_response_when_the_peer_declines_the_request_body() {
+        struct WaitingBody;
+
+        impl hyper::body::Body for WaitingBody {
+            type Data = Bytes;
+            type Error = Error;
+
+            fn poll_frame(
+                self: Pin<&mut Self>,
+                _: &mut std::task::Context<'_>,
+            ) -> std::task::Poll<Option<Result<hyper::body::Frame<Bytes>, Error>>> {
+                std::task::Poll::Pending
+            }
+        }
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut peer, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            while !request.ends_with(b"\r\n\r\n") {
+                request.push(peer.read_u8().await.unwrap());
+            }
+            let request = std::str::from_utf8(&request).unwrap();
+            assert!(request.contains("expect: 100-continue\r\n"));
+            peer.write_all(b"HTTP/1.1 417 Expectation Failed\r\nContent-Length: 8\r\nConnection: close\r\n\r\nrejected")
+                .await.unwrap();
+            peer.shutdown().await.unwrap();
+        });
+
+        let request = Request::post(format!("http://{address}/reject"))
+            .header(header::EXPECT, "100-continue")
+            .body(WaitingBody.boxed_unsync())
+            .unwrap();
+        let (response, driver) = send_cleartext(request, RequestOptions::default())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::EXPECTATION_FAILED);
+        let (body, _) = tokio::join!(response.into_body().collect(), driver);
+        assert_eq!(body.unwrap().to_bytes(), "rejected");
+        server.await.unwrap();
+    }
 
     #[tokio::test]
     async fn cleartext_uses_origin_form_and_retains_the_body_timeout() {
@@ -713,15 +1060,8 @@ mod tests {
             .unwrap();
         assert_eq!(stream.ssl().selected_alpn_protocol(), Some(&b"h2"[..]));
         let session = tls::Session::capture(stream.ssl(), Some("test.javawc".into()), 443).unwrap();
-        let (sender, connection) = http2::handshake(TokioExecutor::new(), TokioIo::new(stream))
-            .await
-            .unwrap();
-        let shared = Arc::new(pool::Connection::new(
-            sender,
-            drive(connection),
-            session,
-            config,
-        ));
+        let (sender, driver) = native_h2::handshake(stream).await.unwrap();
+        let shared = Arc::new(pool::Connection::new(sender, driver, session, config));
         let request = |path| {
             Request::builder()
                 .uri(format!("https://test.javawc{path}"))
@@ -733,13 +1073,27 @@ mod tests {
                 )
                 .unwrap()
         };
-        let mut sender = shared.sender.clone();
-        let held = sender.send_request(request("/held")).await.unwrap();
-        let mut held = Some(response_body(
-            held,
-            RequestOptions::default(),
-            Some(Arc::clone(&shared)),
-        ));
+        let send = |path| {
+            let request = request(path);
+            let shared = Arc::clone(&shared);
+            async move {
+                let sender = shared.sender.clone().ready().await.unwrap();
+                let deadline = time::Instant::now() + Duration::from_secs(2);
+                let (response, upload) = native_h2::response(
+                    request,
+                    sender,
+                    deadline,
+                    RequestOptions::default(),
+                    shared.label,
+                    shared,
+                )
+                .await
+                .unwrap();
+                assert!(upload.is_none());
+                response
+            }
+        };
+        let mut held = Some(send("/held").await);
         let first = held
             .as_mut()
             .unwrap()
@@ -755,7 +1109,7 @@ mod tests {
             if close_held {
                 drop(held.take());
             }
-            let other = sender.send_request(request("/fast")).await.unwrap();
+            let other = send("/fast").await;
             assert_eq!(other.version(), Version::HTTP_2);
             let body = other.into_body().collect().await.unwrap().to_bytes();
             assert_eq!(&body[..], b"second stream");

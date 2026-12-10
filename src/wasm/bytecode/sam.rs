@@ -40,6 +40,13 @@ pub(super) const RUNNABLE: Sam = Sam {
     descriptor: "()V",
 };
 
+pub(super) const UNCAUGHT_EXCEPTION_HANDLER: Sam = Sam {
+    name: "java/lang/Thread$UncaughtExceptionHandler",
+    parent: None,
+    method: "uncaughtException",
+    descriptor: "(Ljava/lang/Thread;Ljava/lang/Throwable;)V",
+};
+
 pub(super) const COMPARABLE: Sam = Sam {
     name: "java/lang/Comparable",
     parent: None,
@@ -54,6 +61,27 @@ pub(super) const CALLABLE: Sam = Sam {
     descriptor: "()Ljava/lang/Object;",
 };
 
+pub(super) const EXECUTOR: Sam = Sam {
+    name: "java/util/concurrent/Executor",
+    parent: None,
+    method: "execute",
+    descriptor: "(Ljava/lang/Runnable;)V",
+};
+
+pub(super) const THREAD_FACTORY: Sam = Sam {
+    name: "java/util/concurrent/ThreadFactory",
+    parent: None,
+    method: "newThread",
+    descriptor: "(Ljava/lang/Runnable;)Ljava/lang/Thread;",
+};
+
+pub(super) const INVOCATION_HANDLER: Sam = Sam {
+    name: "java/lang/reflect/InvocationHandler",
+    parent: None,
+    method: "invoke",
+    descriptor: "(Ljava/lang/Object;Ljava/lang/reflect/Method;[Ljava/lang/Object;)Ljava/lang/Object;",
+};
+
 pub(super) const COMPARATOR: Sam = Sam {
     name: "java/util/Comparator",
     parent: None,
@@ -62,15 +90,35 @@ pub(super) const COMPARATOR: Sam = Sam {
 };
 
 pub(super) const CONSUMER: Sam = function!("Consumer", "accept", "(Ljava/lang/Object;)V");
+pub(super) const LONG_CONSUMER: Sam = function!("LongConsumer", "accept", "(J)V");
 pub(super) const FUNCTION: Sam = function!(
     "Function",
     "apply",
     "(Ljava/lang/Object;)Ljava/lang/Object;"
 );
+pub(super) const UNARY_OPERATOR: Sam = function!(
+    "UnaryOperator",
+    "apply",
+    "(Ljava/lang/Object;)Ljava/lang/Object;",
+    "Function"
+);
+pub(super) const BI_CONSUMER: Sam = function!(
+    "BiConsumer",
+    "accept",
+    "(Ljava/lang/Object;Ljava/lang/Object;)V"
+);
+pub(super) const BI_FUNCTION: Sam = function!(
+    "BiFunction",
+    "apply",
+    "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;"
+);
 pub(super) const FUNCTION_FACTORY: &str = "()Ljava/util/function/Function;";
+pub(super) const FUNCTION_CHAIN: &str =
+    "(Ljava/util/function/Function;)Ljava/util/function/Function;";
 
 const INTERFACES: &[Sam] = &[
     RUNNABLE,
+    UNCAUGHT_EXCEPTION_HANDLER,
     COMPARABLE,
     Sam {
         name: "java/security/PrivilegedAction",
@@ -79,17 +127,12 @@ const INTERFACES: &[Sam] = &[
         descriptor: "()Ljava/lang/Object;",
     },
     CALLABLE,
+    EXECUTOR,
+    THREAD_FACTORY,
+    INVOCATION_HANDLER,
     COMPARATOR,
-    function!(
-        "BiConsumer",
-        "accept",
-        "(Ljava/lang/Object;Ljava/lang/Object;)V"
-    ),
-    function!(
-        "BiFunction",
-        "apply",
-        "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;"
-    ),
+    BI_CONSUMER,
+    BI_FUNCTION,
     function!(
         "BiPredicate",
         "test",
@@ -121,7 +164,7 @@ const INTERFACES: &[Sam] = &[
     function!("IntToLongFunction", "applyAsLong", "(I)J"),
     function!("IntUnaryOperator", "applyAsInt", "(I)I"),
     function!("LongBinaryOperator", "applyAsLong", "(JJ)J"),
-    function!("LongConsumer", "accept", "(J)V"),
+    LONG_CONSUMER,
     function!("LongFunction", "apply", "(J)Ljava/lang/Object;"),
     function!("LongPredicate", "test", "(J)Z"),
     function!("LongSupplier", "getAsLong", "()J"),
@@ -151,10 +194,11 @@ const INTERFACES: &[Sam] = &[
         "(Ljava/lang/Object;Ljava/lang/Object;)J"
     ),
     function!("ToLongFunction", "applyAsLong", "(Ljava/lang/Object;)J"),
-    function!(
-        "UnaryOperator",
-        "apply",
-        "(Ljava/lang/Object;)Ljava/lang/Object;",
-        "Function"
-    ),
+    UNARY_OPERATOR,
+    Sam {
+        name: super::security_domain::privileged::CHECKED,
+        parent: None,
+        method: "run",
+        descriptor: "()Ljava/lang/Object;",
+    },
 ];

@@ -30,10 +30,14 @@ pub(super) enum Method {
     Get(i32),
     SetEncoding(bool),
     DefaultCharset,
+    SetContextEncoding(bool),
+    ContextCharset(bool),
+    ResponseText(i32, bool),
+    DefaultResponseCharset,
 }
 
 const CHARSET: Builtin = Builtin::Document(documents::Class::Charset);
-const ENCODING_ERROR: Builtin = Builtin::Document(documents::Class::UnsupportedEncoding);
+pub(super) const ENCODING_ERROR: Builtin = Builtin::Document(documents::Class::UnsupportedEncoding);
 
 impl Method {
     pub(super) fn emit<R: Read + Seek>(
@@ -113,19 +117,7 @@ impl Method {
             }
             Self::SetEncoding(charset) => {
                 if charset {
-                    let name =
-                        virtual_call(request, CHARSET, "name", "()Ljava/lang/String;", linker)?;
-                    code.extend([
-                        W::LocalGet(1),
-                        W::RefIsNull,
-                        W::If(BlockType::Result(PAYLOAD)),
-                        W::RefNull(NULL_REF),
-                        W::Else,
-                        W::LocalGet(1),
-                        W::Call(name),
-                        W::End,
-                        W::LocalSet(1),
-                    ]);
+                    charset_name(request, linker, &mut code)?;
                 }
                 code.extend(get(request, 0, 0));
                 nullable_text(
@@ -177,10 +169,96 @@ impl Method {
                 ]);
                 vec![PAYLOAD]
             }
+            Self::SetContextEncoding(response) => {
+                nullable_text(
+                    1,
+                    linker.runtime_string(),
+                    linker.classes.load("[C")?,
+                    &mut code,
+                );
+                code.extend([
+                    W::Call(linker.import(if response {
+                        Import::ServletSetContextResponseEncoding
+                    } else {
+                        Import::ServletSetContextRequestEncoding
+                    })),
+                    W::If(BlockType::Empty),
+                ]);
+                code.extend(exceptions::throw_new(
+                    linker.exception(Builtin::IllegalStateException),
+                ));
+                code.push(W::End);
+                Vec::new()
+            }
+            Self::ContextCharset(_) | Self::DefaultResponseCharset => {
+                let (owner, setter) = match self {
+                    Self::ContextCharset(true) => (Class::Context, "setResponseCharacterEncoding"),
+                    Self::ContextCharset(false) => (Class::Context, "setRequestCharacterEncoding"),
+                    _ => (Class::Response, "setCharacterEncoding"),
+                };
+                let name = virtual_call(request, CHARSET, "name", "()Ljava/lang/String;", linker)?;
+                let setter = virtual_call(
+                    request,
+                    Builtin::Servlet(owner),
+                    setter,
+                    "(Ljava/lang/String;)V",
+                    linker,
+                )?;
+                code.extend([
+                    W::LocalGet(0),
+                    W::LocalGet(1),
+                    W::Call(name),
+                    W::Call(setter),
+                ]);
+                Vec::new()
+            }
+            Self::ResponseText(field, charset) => {
+                if charset {
+                    charset_name(request, linker, &mut code)?;
+                }
+                code.extend(get(request, 0, 0));
+                code.push(W::I32Const(field));
+                nullable_text(
+                    1,
+                    linker.runtime_string(),
+                    linker.classes.load("[C")?,
+                    &mut code,
+                );
+                code.extend([
+                    W::Call(linker.import(Import::ServletSetResponseText)),
+                    W::I32Eqz,
+                    W::If(BlockType::Empty),
+                ]);
+                code.extend(exceptions::throw_new(
+                    linker.exception(Builtin::IllegalStateException),
+                ));
+                code.push(W::End);
+                Vec::new()
+            }
         };
         code.push(W::End);
         Ok(Body::new(locals, code))
     }
+}
+
+fn charset_name<R: Read + Seek>(
+    caller: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let name = virtual_call(caller, CHARSET, "name", "()Ljava/lang/String;", linker)?;
+    code.extend([
+        W::LocalGet(1),
+        W::RefIsNull,
+        W::If(BlockType::Result(PAYLOAD)),
+        W::RefNull(NULL_REF),
+        W::Else,
+        W::LocalGet(1),
+        W::Call(name),
+        W::End,
+        W::LocalSet(1),
+    ]);
+    Ok(())
 }
 
 pub(super) fn nullable_text(local: u32, string: u32, chars: u32, code: &mut Vec<W<'static>>) {

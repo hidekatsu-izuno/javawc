@@ -19,6 +19,9 @@ use super::{
 };
 
 pub(super) use element::{ELEMENT_FIELDS, Element};
+pub(super) fn wire_slot(name: &str) -> Option<u32> {
+    element::wire_slot(name)
+}
 pub(super) use print::{
     Sink, default_print, emit as emit_print, print_to, uncaught, uncaught_thread,
 };
@@ -33,7 +36,7 @@ pub(super) enum Capture {
 
 #[derive(Clone, Copy)]
 pub(super) struct CaptureLayout {
-    array: u32,
+    pub(super) array: u32,
     chars: u32,
     string: u32,
     element: u32,
@@ -42,14 +45,30 @@ pub(super) struct CaptureLayout {
 
 impl CaptureLayout {
     pub fn new<R: Read + Seek>(linker: &mut Linker<R>) -> Result<Self> {
-        linker.classes.load(ELEMENT_ARRAY)?;
         Ok(Self {
-            array: linker.classes.reference_array().unwrap(),
+            array: linker.classes.load(ELEMENT_ARRAY)?,
             chars: linker.classes.load("[C")?,
             string: linker.runtime_string(),
             element: linker.builtin_instance(Builtin::StackTraceElement),
             capture: linker.import(Import::CaptureStackTrace),
         })
+    }
+
+    pub(super) fn capture(self, code: &mut Vec<W<'static>>) {
+        // The empty values carry the exact GC types into the Rust host.
+        code.extend([
+            W::ArrayNewFixed {
+                array_type_index: self.array,
+                array_size: 0,
+            },
+            W::StructNewDefault(self.element),
+            W::StructNewDefault(self.string),
+            W::ArrayNewFixed {
+                array_type_index: self.chars,
+                array_size: 0,
+            },
+            W::Call(self.capture),
+        ]);
     }
 }
 
@@ -67,24 +86,9 @@ impl Capture {
                 TRACE_DISABLED
             };
             writable(throwable, mask, &mut code);
-            // The empty values carry the exact GC types into the Rust host.
-            code.extend([
-                W::LocalGet(0),
-                cast(throwable),
-                W::ArrayNewFixed {
-                    array_type_index: layout.array,
-                    array_size: 0,
-                },
-                W::StructNewDefault(layout.element),
-                W::StructNewDefault(layout.string),
-                W::ArrayNewFixed {
-                    array_type_index: layout.chars,
-                    array_size: 0,
-                },
-                W::Call(layout.capture),
-                set(throwable, TRACE_FIELD),
-                W::End,
-            ]);
+            code.extend([W::LocalGet(0), cast(throwable)]);
+            layout.capture(&mut code);
+            code.extend([set(throwable, TRACE_FIELD), W::End]);
             if self == Self::Ensure {
                 code.push(W::End);
             }
@@ -107,6 +111,7 @@ pub(super) fn get_trace<R: Read + Seek>(
     mut code: Vec<W<'static>>,
 ) -> Result<Body> {
     let array = linker.enable_stack_traces()?.array;
+    let storage = linker.classes.reference_array().expect("reference array");
     code.extend(get(throwable, TRACE_FIELD, 0));
     code.extend([
         W::LocalTee(1),
@@ -119,7 +124,7 @@ pub(super) fn get_trace<R: Read + Seek>(
         W::Return,
         W::End,
     ]);
-    copy(array, 1, 2, 3, &mut code);
+    copy(array, storage, 1, 2, 3, &mut code);
     code.extend([W::LocalGet(3), W::End]);
     Ok(Body::new([PAYLOAD, ValType::I32, PAYLOAD], code))
 }
@@ -129,13 +134,13 @@ pub(super) fn set_trace<R: Read + Seek>(
     linker: &mut Linker<R>,
     mut code: Vec<W<'static>>,
 ) -> Result<Body> {
-    linker.classes.load(ELEMENT_ARRAY)?;
-    let array = linker.classes.reference_array().unwrap();
+    let array = linker.classes.load(ELEMENT_ARRAY)?;
+    let storage = linker.classes.reference_array().expect("reference array");
     let null = linker.exception(Builtin::NullPointerException);
     code.extend([W::LocalGet(1), W::RefIsNull, W::If(BlockType::Empty)]);
     code.extend(exceptions::throw_new(null));
     code.push(W::End);
-    copy(array, 1, 2, 3, &mut code);
+    copy(array, storage, 1, 2, 3, &mut code);
     code.extend([
         W::Block(BlockType::Empty),
         W::Loop(BlockType::Empty),
@@ -192,23 +197,30 @@ pub(super) fn set_trace<R: Read + Seek>(
     Ok(Body::new([ValType::I32, PAYLOAD, ValType::I32], code))
 }
 
-fn copy(array: u32, source: u32, length: u32, result: u32, code: &mut Vec<W<'static>>) {
+pub(super) fn copy(
+    array: u32,
+    storage: u32,
+    source: u32,
+    length: u32,
+    result: u32,
+    code: &mut Vec<W<'static>>,
+) {
     code.extend([
         W::LocalGet(source),
-        cast(array),
+        cast(storage),
         W::ArrayLen,
         W::LocalTee(length),
         W::ArrayNewDefault(array),
         W::LocalTee(result),
-        cast(array),
+        cast(storage),
         W::I32Const(0),
         W::LocalGet(source),
-        cast(array),
+        cast(storage),
         W::I32Const(0),
         W::LocalGet(length),
         W::ArrayCopy {
-            array_type_index_dst: array,
-            array_type_index_src: array,
+            array_type_index_dst: storage,
+            array_type_index_src: storage,
         },
     ]);
 }

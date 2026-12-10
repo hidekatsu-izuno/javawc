@@ -1,6 +1,6 @@
 //! Array names accepted by Class.forName.
 
-use javawc::wasm::archive_runtime::{Import, MODULE};
+use javawc::wasm::archive_runtime::{Import, MODULE, valid_binary_class_name};
 use wasmtime::{Caller, Linker, Result};
 
 use super::http::{GuestArray, char_array, units};
@@ -16,11 +16,11 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                 .take_while(|&&unit| unit == u16::from(b'['))
                 .count();
             let (rank, primitive, leaf) = match (rank, &name[rank..]) {
-                (0, name) if valid_binary_name(name) => (0, 0, None),
+                (0, name) if valid_binary_class_name(name) => (0, 0, None),
                 (1..=255, [tag, leaf @ .., end])
                     if *tag == u16::from(b'L')
                         && *end == u16::from(b';')
-                        && valid_binary_name(leaf) =>
+                        && valid_binary_class_name(leaf) =>
                 {
                     (
                         rank as i32,
@@ -39,8 +39,4 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
         },
     )?;
     Ok(())
-}
-
-fn valid_binary_name(name: &[u16]) -> bool {
-    !name.is_empty() && !name.iter().any(|&unit| matches!(unit, 0 | 47 | 59 | 91))
 }

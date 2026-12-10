@@ -19,6 +19,9 @@ use crate::{
     },
 };
 
+#[path = "body_eof.rs"]
+mod body_eof;
+
 use super::{Class, upload::virtual_call};
 
 #[derive(Clone, Copy)]
@@ -103,7 +106,9 @@ pub(in crate::wasm::bytecode) enum Support {
     Next,
     End,
     Error,
+    BodyEof,
     Fail,
+    InvalidRequest,
 }
 
 impl Support {
@@ -173,6 +178,10 @@ impl Support {
                 emit_error(0, W::RefNull(NULL_REF), linker, &mut code);
                 vec![Value::Int]
             }
+            Self::BodyEof => {
+                body_eof::throwable(linker, &mut code)?;
+                vec![Value::Int, Value::Long, Value::Long]
+            }
             Self::Fail => {
                 code.extend([
                     W::LocalGet(0),
@@ -182,16 +191,61 @@ impl Support {
                 ]);
                 vec![reference, reference]
             }
+            Self::InvalidRequest => {
+                invalid_request(linker, &mut code)?;
+                vec![Value::Long]
+            }
         };
         code.push(W::End);
         Ok((
             Signature {
                 params,
-                result: matches!(self, Self::Error).then_some(reference),
+                result: matches!(self, Self::Error | Self::BodyEof | Self::InvalidRequest)
+                    .then_some(reference),
             },
             Body::new([], code),
         ))
     }
+}
+
+fn invalid_request<R: Read + Seek>(
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let message = linker.call(
+        OBJECT,
+        &MethodRef {
+            class: Builtin::String.name().into(),
+            name: "valueOf".into(),
+            descriptor: "(J)Ljava/lang/String;".into(),
+        },
+        false,
+    )?;
+    let exception = linker.exception(Builtin::IllegalArgumentException);
+    let [cause, suppressed, _, flags, trace, create] =
+        exceptions::new_throwable(exception, W::RefNull(NULL_REF), W::Nop, false);
+    code.extend([cause, suppressed]);
+    if linker.classes.target_release() <= 11 {
+        code.extend([W::LocalGet(0), W::Call(message)]);
+    } else {
+        let prefix =
+            crate::wasm::bytecode::concat::word("non-positive subscription request: ", linker);
+        let concat = virtual_call(
+            linker,
+            Builtin::String.name(),
+            "concat",
+            "(Ljava/lang/String;)Ljava/lang/String;",
+            false,
+        )?;
+        code.extend([
+            W::Call(prefix),
+            W::LocalGet(0),
+            W::Call(message),
+            W::Call(concat),
+        ]);
+    }
+    code.extend([flags, trace, create]);
+    Ok(())
 }
 
 fn emit_error<R: Read + Seek>(

@@ -31,6 +31,19 @@ pub(in crate::wasm::bytecode) const ELEMENT_FIELDS: &[ValType] = &[
     ValType::I32,
 ];
 
+pub(super) fn wire_slot(name: &str) -> Option<u32> {
+    Some(match name {
+        "declaringClass" => CLASS,
+        "methodName" => METHOD,
+        "fileName" => FILE,
+        "lineNumber" => LINE,
+        "classLoaderName" => LOADER,
+        "moduleName" => MODULE,
+        "moduleVersion" => VERSION,
+        _ => return None,
+    })
+}
+
 const TEXT: &str = "()Ljava/lang/String;";
 const SHORT: &str = "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;I)V";
 const FULL: &str = "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;I)V";

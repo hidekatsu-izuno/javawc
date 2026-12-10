@@ -1,6 +1,7 @@
 //! Bit sets stored in little-endian order in WasmGC long arrays.
 
 mod conversion;
+pub(in crate::wasm::bytecode) mod wire;
 
 use std::io::{Read, Seek};
 
@@ -361,6 +362,32 @@ impl Layout {
         ]);
         self.storage(source, code);
         code.extend([W::I32Const(0), W::LocalGet(count), self.array_copy()]);
+    }
+
+    fn trim_capacity(
+        self,
+        owner: u32,
+        capacity: u32,
+        used: u32,
+        replacement: u32,
+        code: &mut Vec<W<'static>>,
+    ) {
+        self.storage(owner, code);
+        code.extend([W::ArrayLen, W::LocalSet(capacity)]);
+        self.get(owner, USED, code);
+        code.push(W::LocalSet(used));
+        self.get(owner, STICKY, code);
+        code.extend([
+            W::I32Eqz,
+            W::LocalGet(capacity),
+            W::LocalGet(used),
+            W::I32Ne,
+            W::I32And,
+            W::If(BlockType::Empty),
+        ]);
+        self.copy_words(owner, used, used, replacement, code);
+        self.set(owner, WORDS, W::LocalGet(replacement), code);
+        code.extend([W::LocalGet(used), W::LocalSet(capacity), W::End]);
     }
 
     fn array_copy(self) -> W<'static> {

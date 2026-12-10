@@ -1,6 +1,7 @@
 //! Stream fastxml events into the owning Java SAX reader.
 
 mod scope;
+mod validation;
 
 use std::{cell::RefCell, io};
 
@@ -67,6 +68,9 @@ fn parse<T: 'static>(
         failure: None,
     });
     let mut cursor = scope::Events::new(flags);
+    let validation = flags & abi::VALIDATION != 0;
+    let prolog = RefCell::new(validation::Prolog::default());
+    let mut validator = validation.then(validation::Validator::default);
 
     let result = (|| {
         bridge.borrow_mut().send(abi::START_DOCUMENT, &[], 1, 1)?;
@@ -82,12 +86,20 @@ fn parse<T: 'static>(
                         .send(abi::UNSUPPORTED_ENCODING, &[error.to_string()], 0, 0);
             }
         })?;
+        let input = validation::Observe {
+            input,
+            prolog: validation.then_some(&prolog),
+        };
         Parser::from_reader(io::BufReader::new(input)).for_each_event(|event| {
-            cursor.accept(
-                event,
-                || bridge.borrow_mut().options(),
-                |kind, values, line, column| bridge.borrow_mut().send(kind, values, line, column),
-            )
+            let mut send = |kind, values: &[String], line, column| {
+                bridge.borrow_mut().send(kind, values, line, column)
+            };
+            let validity = if let Some(validator) = &mut validator {
+                validator.accept(event, &prolog, &mut send)?
+            } else {
+                validation::Event::Unchanged
+            };
+            cursor.accept(event, validity, || bridge.borrow_mut().options(), send)
         })
     })();
 

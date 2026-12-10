@@ -15,6 +15,7 @@ pub(in crate::wasm::bytecode) enum Helper {
     Evict,
     Concurrent(ConcurrentOperation),
     Identity(TableOperation),
+    IdentityInsertForRead,
     Hashtable(TableOperation),
     Weak(weak::Operation),
 }
@@ -47,7 +48,7 @@ impl Helper {
         }
         let (shape, map_class) = match self {
             Self::Concurrent(_) => (Shape::Concurrent, ConcurrentHashMap),
-            Self::Identity(_) => (Shape::Identity, IdentityHashMap),
+            Self::Identity(_) | Self::IdentityInsertForRead => (Shape::Identity, IdentityHashMap),
             Self::Hashtable(_) => (Shape::Hashtable, Hashtable),
             _ => (Shape::Hash, HashMap),
         };
@@ -125,6 +126,7 @@ impl Helper {
             Self::Insert(_)
             | Self::Concurrent(ConcurrentOperation::Insert)
             | Self::Identity(TableOperation::Insert)
+            | Self::IdentityInsertForRead
             | Self::Hashtable(TableOperation::Insert) => (
                 vec![map_value, object, object, Value::Int],
                 None,
@@ -385,7 +387,9 @@ fn insert<R: Read + Seek>(
     let array = shape.array(linker)?;
     let resize = linker.map_helper(match operation {
         Helper::Insert(_) => Helper::Resize,
-        Helper::Identity(_) => Helper::Identity(TableOperation::Resize),
+        Helper::Identity(_) | Helper::IdentityInsertForRead => {
+            Helper::Identity(TableOperation::Resize)
+        }
         Helper::Hashtable(_) => Helper::Hashtable(TableOperation::Resize),
         _ => Helper::Concurrent(ConcurrentOperation::Resize),
     });
@@ -447,6 +451,10 @@ fn insert<R: Read + Seek>(
         code.extend([W::End, W::LocalTee(entry)]);
     }
     code.push(W::ArraySet(array));
+    if operation == Helper::IdentityInsertForRead {
+        // The stream establishes size before any entries are read.
+        return Ok(vec![PAYLOAD, ValType::I32, ValType::I32, PAYLOAD]);
+    }
     increment(map, MOD_COUNT, 0, code);
     increment(map, SIZE, 0, code);
     if shape != Shape::Hashtable {

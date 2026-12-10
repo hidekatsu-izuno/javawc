@@ -1,20 +1,29 @@
 //! Incremental text decoding for Java readers and the tool launcher.
 
 mod charset;
+mod encoder;
+mod input_reader;
+mod step;
 
 use std::sync::Mutex;
 
-use javawc::wasm::archive_runtime::{self as abi, Import, text_decoder::NEED_BYTES};
+use javawc::wasm::archive_runtime::{
+    self as abi, Import, charset_decoder, text_decoder::NEED_BYTES,
+};
 use wasmtime::{ArrayRef, Caller, ExternRef, Linker, Result, Rooted, ensure, error::Context};
 
 use crate::runtime_cli::http_io::GuestBytes;
 
 use super::{
-    http::{char_array, string},
+    Runtime,
+    http::{char_array, string, units},
     structured::Encoding,
 };
 
-pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
+pub(super) fn link<T: 'static>(
+    linker: &mut Linker<T>,
+    runtime: fn(&mut T) -> &mut Runtime,
+) -> Result<()> {
     linker.func_wrap(
         abi::MODULE,
         Import::Utf8DecoderNew.name(),
@@ -97,7 +106,88 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
             Ok(())
         },
     )?;
-    Ok(())
+    linker.func_wrap(
+        abi::MODULE,
+        Import::CharsetDecoderKind.name(),
+        |mut caller: Caller<'_, T>, label: Rooted<ArrayRef>| -> Result<i32> {
+            Ok(Encoding::open(&string(&mut caller, &label)?)
+                .and_then(charset::kind)
+                .unwrap_or(-1))
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::CharsetDecoderDecode.name(),
+        |mut caller: Caller<'_, T>,
+         bytes: Rooted<ArrayRef>,
+         start: i32,
+         length: i32,
+         kind: i32,
+         template: Rooted<ArrayRef>,
+         malformed: i32,
+         unmappable: i32|
+         -> Result<(Option<Rooted<ArrayRef>>, i32, i32, i32)> {
+            ensure!(
+                (charset_decoder::UTF8..=charset_decoder::WINDOWS_1252).contains(&kind),
+                "invalid charset decoder kind"
+            );
+            let source = GuestBytes::new(&caller, &bytes, start, length)?;
+            let mut input = vec![0; source.len()];
+            source.copy_to(&mut caller, 0, &mut input)?;
+            let replacement = if malformed == charset_decoder::REPLACE
+                || unmappable == charset_decoder::REPLACE
+            {
+                units(&mut caller, &template)?
+            } else {
+                Vec::new()
+            };
+            let mut capacity = (length as f32 * charset_decoder::average(kind)) as usize;
+            let mut output = Vec::with_capacity(capacity);
+            match charset::decode_complete(
+                kind,
+                &input,
+                &replacement,
+                malformed,
+                unmappable,
+                &mut output,
+            ) {
+                Ok(()) => {
+                    let written = i32::try_from(output.len())?;
+                    while capacity < output.len() {
+                        capacity = capacity * 2 + 1;
+                    }
+                    output.resize(capacity, 0);
+                    let array = char_array(&mut caller, &template, output)?;
+                    Ok((Some(array), length, 0, written))
+                }
+                Err(invalid) => {
+                    let width = invalid.length as i32;
+                    let status = if invalid.unmappable { -width } else { width };
+                    Ok((None, invalid.offset as i32, status, 0))
+                }
+            }
+        },
+    )?;
+    encoder::link(linker)?;
+    step::link(linker)?;
+    input_reader::link(linker, runtime)
+}
+
+pub(super) fn decode_replacing(encoding: Encoding, bytes: &[u8], out: &mut Vec<u16>) -> Result<()> {
+    if let Some(kind) = charset::kind(encoding) {
+        charset::decode_complete(
+            kind,
+            bytes,
+            &[0xfffd],
+            charset_decoder::REPLACE,
+            charset_decoder::REPLACE,
+            out,
+        )
+        .expect("replacement decoder cannot report errors");
+        Ok(())
+    } else {
+        charset::Decoder::new(encoding).decode(bytes, true, out)
+    }
 }
 
 fn decoder<'a, T>(

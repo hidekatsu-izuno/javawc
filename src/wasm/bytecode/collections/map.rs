@@ -1,18 +1,22 @@
 //! Reference-valued Java maps backed by WasmGC hash buckets and linked entries.
 
+pub(super) mod checked;
 mod concurrent;
 mod defaults;
-mod hashtable;
-mod identity;
+mod entry_comparator;
+pub(in crate::wasm::bytecode) mod hashtable;
+pub(in crate::wasm::bytecode) mod identity;
 mod immutable;
 mod linked;
 mod properties;
+pub(super) mod reverse_sorted;
 mod set_from_map;
 mod synchronized;
 mod table;
 mod unmodifiable;
 mod views;
 mod weak;
+pub(in crate::wasm::bytecode) mod wire;
 
 pub(super) use concurrent::{
     FIELDS as CONCURRENT_FIELDS, TRAVERSER_FIELDS as CONCURRENT_TRAVERSER_FIELDS,
@@ -22,6 +26,7 @@ pub(super) use linked::FIELDS as LINKED_FIELDS;
 pub(in crate::wasm::bytecode) use properties::{
     DEFAULTS as PROPERTY_DEFAULTS, defaults_field_access,
 };
+use entry_comparator::{COMPARE as ENTRY_COMPARE, NATURAL, WITH_COMPARATOR};
 pub(in crate::wasm::bytecode) use table::Helper;
 pub(super) use table::raw_hash;
 use table::{ConcurrentOperation, TableOperation};
@@ -29,6 +34,7 @@ use views::Iteration;
 pub(super) use weak::{
     ENTRY_FIELDS as WEAK_ENTRY_FIELDS, FIELDS as WEAK_FIELDS,
     ITERATOR_FIELDS as WEAK_ITERATOR_FIELDS,
+    SPLITERATOR_FIELDS as WEAK_SPLITERATOR_FIELDS,
 };
 
 use std::io::{Read, Seek};
@@ -204,6 +210,7 @@ pub(in crate::wasm::bytecode) enum EntryFields {
     Hashtable,
     Snapshot,
     Simple,
+    Tree,
 }
 
 impl EntryFields {
@@ -216,10 +223,18 @@ impl EntryFields {
     }
 
     fn access(self) -> u16 {
-        if matches!(self, Self::Simple | Self::Hashtable) {
+        if matches!(self, Self::Simple | Self::Hashtable | Self::Tree) {
             PUBLIC
         } else {
             PUBLIC | FINAL
+        }
+    }
+
+    fn value(self) -> u32 {
+        if matches!(self, Self::Tree) {
+            super::tree_map::VALUE
+        } else {
+            self.key() + 1
         }
     }
 
@@ -228,6 +243,7 @@ impl EntryFields {
             HashNode => Self::Node,
             HashtableEntry => Self::Hashtable,
             EntrySnapshot => Self::Snapshot,
+            TreeMapEntry => Self::Tree,
             _ => Self::Simple,
         }
     }
@@ -239,6 +255,8 @@ pub(in crate::wasm::bytecode) enum Method {
     AbstractInit,
     AbstractEmpty,
     AbstractString,
+    EntryComparatorFactory(bool, bool),
+    CompareEntries,
     Concurrent(concurrent::Method),
     Hashtable(hashtable::Method),
     Properties(properties::Method),
@@ -249,6 +267,8 @@ pub(in crate::wasm::bytecode) enum Method {
     Synchronized(synchronized::Method),
     Weak(weak::Method),
     Unmodifiable(unmodifiable::Method),
+    Checked(checked::Method),
+    ReverseSorted(reverse_sorted::Method),
     DefaultKey(Key),
     DefaultCompute(Compute),
     DefaultTraverse(bool),
@@ -342,7 +362,7 @@ impl Method {
             last: matches!(name, "lastEntry" | "pollLastEntry"),
             remove: matches!(name, "pollFirstEntry" | "pollLastEntry"),
         },
-        (SequencedMap, "putFirst" | "putLast", PAIR) => Self::Unsupported(true),
+        (SequencedMap | SortedMap, "putFirst" | "putLast", PAIR) => Self::Unsupported(true),
         (SequencedMap, "sequencedKeySet" | "sequencedEntrySet", SEQ_SET) => Self::DefaultView(if name == "sequencedKeySet" { Projection::Key } else { Projection::Entry }),
         (SequencedMap, "sequencedValues", SEQ_COLLECTION) => Self::DefaultView(Projection::Value),
         (SequencedCollection, "reversed", SEQ_COLLECTION) => Self::Abstract,
@@ -352,6 +372,9 @@ impl Method {
         (MapEntry, "setValue", GET) => Self::Abstract,
         (MapEntry, "equals", HAS) => Self::Abstract,
         (MapEntry, "hashCode", "()I") => Self::Abstract,
+        (MapEntry, "comparingByKey" | "comparingByValue", NATURAL | WITH_COMPARATOR) =>
+            Self::EntryComparatorFactory(name == "comparingByKey", descriptor == WITH_COMPARATOR),
+        (EntryComparator, "compare", ENTRY_COMPARE) => Self::CompareEntries,
         (AbstractMap, "<init>", "()V") => Self::AbstractInit,
         (AbstractMap, "isEmpty", "()Z") => Self::AbstractEmpty,
         (AbstractMap, "toString", "()Ljava/lang/String;") => Self::AbstractString,
@@ -427,13 +450,13 @@ impl Method {
         (HashIterator, "hasNext", HAS_NEXT) => Self::IterHasNext,
         (HashIterator, "next", NEXT) => Self::IterNext,
         (HashIterator, "remove", "()V") => Self::IterRemove,
-        (HashNode | HashtableEntry | EntrySnapshot | SimpleEntry | SimpleImmutableEntry | KeyValueHolder, "getKey" | "getValue", NEXT) => Self::EntryRead(name == "getKey", EntryFields::for_class(class)),
-        (HashNode | SimpleEntry, "setValue", GET) => Self::EntrySet(EntryFields::for_class(class)),
+        (HashNode | HashtableEntry | EntrySnapshot | SimpleEntry | SimpleImmutableEntry | KeyValueHolder | TreeMapEntry | ReverseSortedMapEntry, "getKey" | "getValue", NEXT) => Self::EntryRead(name == "getKey", EntryFields::for_class(class)),
+        (HashNode | SimpleEntry | TreeMapEntry, "setValue", GET) => Self::EntrySet(EntryFields::for_class(class)),
         (EntrySnapshot | SimpleImmutableEntry | KeyValueHolder, "setValue", GET) => Self::Unsupported(false),
-        (HashNode | HashtableEntry | EntrySnapshot | SimpleEntry | SimpleImmutableEntry | KeyValueHolder, "equals", HAS) => Self::EntryEquals(EntryFields::for_class(class)),
-        (HashNode | EntrySnapshot | SimpleEntry | SimpleImmutableEntry | KeyValueHolder, "hashCode", "()I") => Self::EntryHash(EntryFields::for_class(class)),
+        (HashNode | HashtableEntry | EntrySnapshot | SimpleEntry | SimpleImmutableEntry | KeyValueHolder | TreeMapEntry | ReverseSortedMapEntry, "equals", HAS) => Self::EntryEquals(EntryFields::for_class(class)),
+        (HashNode | EntrySnapshot | SimpleEntry | SimpleImmutableEntry | KeyValueHolder | TreeMapEntry | ReverseSortedMapEntry, "hashCode", "()I") => Self::EntryHash(EntryFields::for_class(class)),
         (SimpleEntry | SimpleImmutableEntry, "<init>", "(Ljava/lang/Object;Ljava/lang/Object;)V" | "(Ljava/util/Map$Entry;)V") => Self::EntryInit(descriptor == "(Ljava/util/Map$Entry;)V"),
-        (HashNode | HashtableEntry | SimpleEntry | SimpleImmutableEntry | KeyValueHolder, "toString", "()Ljava/lang/String;") => Self::EntryText(EntryFields::for_class(class)),
+        (HashNode | HashtableEntry | EntrySnapshot | SimpleEntry | SimpleImmutableEntry | KeyValueHolder | TreeMapEntry | ReverseSortedMapEntry, "toString", "()Ljava/lang/String;") => Self::EntryText(EntryFields::for_class(class)),
     }
 
     pub fn find(class: Class, name: &str, descriptor: &str) -> Option<Self> {
@@ -457,6 +480,8 @@ impl Method {
             .or_else(|| {
                 unmodifiable::Method::operation(class, name, descriptor).map(Self::Unmodifiable)
             })
+            .or_else(|| checked::Method::find(class, name, descriptor).map(Self::Checked))
+            .or_else(|| reverse_sorted::Method::find(class, name, descriptor).map(Self::ReverseSorted))
             .or_else(|| {
                 (class == ReversedLinkedMap)
                     .then(|| {
@@ -481,6 +506,8 @@ impl Method {
             .chain(set_from_map::Method::operation_signatures(class))
             .chain(weak::Method::signatures(class))
             .chain(unmodifiable::Method::operation_signatures(class))
+            .chain(checked::Method::signatures(class))
+            .chain(reverse_sorted::Method::signatures(class))
             .chain(
                 (class == ReversedLinkedMap)
                     .then(|| Self::operation_signatures(Map))
@@ -505,8 +532,10 @@ impl Method {
             Self::SetFromMap(method) => method.access(),
             Self::Weak(method) => method.access(),
             Self::Unmodifiable(method) => method.access(),
+            Self::Checked(method) => method.access(),
+            Self::ReverseSorted(method) => method.access(),
             Self::AbstractInit => PROTECTED,
-            Self::ExpectedSize(_) => PUBLIC | STATIC,
+            Self::ExpectedSize(_) | Self::EntryComparatorFactory(..) => PUBLIC | STATIC,
             Self::KeepEldest => PROTECTED,
             Self::EntryRead(_, fields)
             | Self::EntrySet(fields)
@@ -538,6 +567,7 @@ impl Method {
             | Self::DefaultViewOperation(..)
             | Self::DefaultViewReverse(_)
             | Self::DefaultViewEdge { .. }
+            | Self::ReverseSorted(_)
             | Self::ReverseDelegate(..) => 21,
             _ => 8,
         }
@@ -563,6 +593,11 @@ impl Method {
                 Vec::new()
             }
             Self::AbstractInit => Vec::new(),
+            Self::EntryComparatorFactory(key, custom) => {
+                entry_comparator::factory(key, custom, linker, &mut code);
+                Vec::new()
+            }
+            Self::CompareEntries => entry_comparator::compare(class, linker, &mut code)?,
             Self::Concurrent(method) => return method.emit(class, linker, code),
             Self::Hashtable(method) => return method.emit(class, linker, code),
             Self::Properties(method) => return method.emit(class, linker, code),
@@ -573,6 +608,8 @@ impl Method {
             Self::SetFromMap(method) => return method.emit(class, linker, code),
             Self::Weak(method) => return method.emit(class, linker, code),
             Self::Unmodifiable(method) => return method.emit(class, linker, code),
+            Self::Checked(method) => return method.emit(class, linker, code),
+            Self::ReverseSorted(method) => return method.emit(class, linker, code),
             Self::AbstractEmpty => {
                 code.extend([
                     W::LocalGet(0),
@@ -722,22 +759,29 @@ impl Method {
             Self::IterNext => views::next(class, Iteration::Hash, linker, &mut code)?,
             Self::IterRemove => views::remove_next(class, Iteration::Hash, linker, &mut code)?,
             Self::EntryRead(key, fields) => {
-                read(class, fields.key() + u32::from(!key), 0, &mut code);
+                read(
+                    class,
+                    if key { fields.key() } else { fields.value() },
+                    0,
+                    &mut code,
+                );
                 Vec::new()
             }
             Self::EntrySet(fields) => {
-                exchange_value(class, fields.key() + 1, 0, 1, &mut code);
+                exchange_value(class, fields.value(), 0, 1, &mut code);
                 Vec::new()
             }
             Self::EntryEquals(fields) => {
-                views::entry_equals(class, fields.key(), linker, &mut code)?
+                views::entry_equals(class, fields.key(), fields.value(), linker, &mut code)?
             }
-            Self::EntryHash(fields) => views::entry_hash(class, fields.key(), linker, &mut code)?,
+            Self::EntryHash(fields) => {
+                views::entry_hash(class, [fields.key(), fields.value()], linker, &mut code)?
+            }
             Self::EntryInit(copy) => views::initialize_entry(class, copy, linker, &mut code)?,
             Self::EntryText(fields) => {
-                for offset in 0..2 {
-                    read(class, fields.key() + offset, 0, &mut code);
-                    code.push(W::LocalSet(offset + 1));
+                for (field, local) in [(fields.key(), 1), (fields.value(), 2)] {
+                    read(class, field, 0, &mut code);
+                    code.push(W::LocalSet(local));
                 }
                 views::pair_text(1, 2, linker, &mut code)?;
                 vec![PAYLOAD; 2]
@@ -1211,7 +1255,7 @@ fn put_all<R: Read + Seek>(
     put_mappings(class, put, linker, code)
 }
 
-fn put_mappings<R: Read + Seek>(
+pub(super) fn put_mappings<R: Read + Seek>(
     class: u32,
     put: u32,
     linker: &mut Linker<R>,

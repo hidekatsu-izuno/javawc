@@ -20,6 +20,7 @@ use super::{
     Class,
     deployment::Phase,
     emit::{cast, get, virtual_method},
+    parameters::empty_array,
 };
 
 #[derive(Clone, Copy)]
@@ -385,6 +386,27 @@ pub(super) fn get_attribute<R: Read + Seek>(
         W::StructNew(string),
         W::Return,
         W::End,
+    ]);
+    Ok(())
+}
+
+pub(super) fn attribute_names<R: Read + Seek>(
+    request: u32,
+    array: u32,
+    names: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let chars = linker.classes.load("[C")?;
+    let string = linker.runtime_string();
+    code.extend(get(request, 0, 0));
+    code.extend([
+        W::LocalGet(names),
+        cast(array),
+        W::StructNewDefault(string),
+        empty_array(chars),
+        W::Call(linker.import(Import::ServletDispatchAttributeNames)),
+        cast(array),
     ]);
     Ok(())
 }

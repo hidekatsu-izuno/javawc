@@ -687,6 +687,7 @@ fn value_equality<R: Read + Seek>(
 pub(super) fn entry_equals<R: Read + Seek>(
     class: u32,
     key: u32,
+    value: u32,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
@@ -712,7 +713,7 @@ pub(super) fn entry_equals<R: Read + Seek>(
         W::Return,
         W::End,
     ]);
-    read(class, key + 1, 0, code);
+    read(class, value, 0, code);
     code.extend([
         W::LocalGet(1),
         W::Call(virtual_method(class, MapEntry, "getValue", NEXT, linker)?),
@@ -723,11 +724,11 @@ pub(super) fn entry_equals<R: Read + Seek>(
 
 pub(super) fn entry_hash<R: Read + Seek>(
     class: u32,
-    key: u32,
+    [key, value]: [u32; 2],
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
-    for (field, local) in [(key, 1), (key + 1, 2)] {
+    for (field, local) in [(key, 1), (value, 2)] {
         read(class, field, 0, code);
         code.push(W::LocalSet(local));
         table::raw_hash(local, linker, code)?;

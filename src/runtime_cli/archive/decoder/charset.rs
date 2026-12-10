@@ -1,5 +1,6 @@
 use std::borrow::Cow;
 
+use javawc::wasm::archive_runtime::charset_decoder as abi;
 use wasmtime::{Result, ensure, error::Context};
 
 use crate::runtime_cli::archive::structured::Encoding;
@@ -21,7 +22,186 @@ pub(super) enum Order {
     Little,
 }
 
+impl Order {
+    pub(super) fn read(self, bytes: [u8; 2]) -> u16 {
+        match self {
+            Self::Big => u16::from_be_bytes(bytes),
+            Self::Little => u16::from_le_bytes(bytes),
+        }
+    }
+}
+
 const REPLACEMENT: u16 = 0xfffd;
+
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Invalid {
+    pub offset: usize,
+    pub length: usize,
+    pub unmappable: bool,
+}
+
+#[derive(Clone, Copy)]
+struct Action<'a> {
+    mode: i32,
+    replacement: &'a [u16],
+}
+
+impl Action<'_> {
+    const READER: Self = Self {
+        mode: abi::REPLACE,
+        replacement: &[REPLACEMENT],
+    };
+
+    fn handle(
+        self,
+        offset: usize,
+        length: usize,
+        unmappable: bool,
+        out: &mut Vec<u16>,
+    ) -> std::result::Result<(), Invalid> {
+        if self.mode == abi::REPORT {
+            return Err(Invalid {
+                offset,
+                length,
+                unmappable,
+            });
+        }
+        if self.mode == abi::REPLACE {
+            out.extend_from_slice(self.replacement);
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn kind(encoding: Encoding) -> Option<i32> {
+    Some(match encoding {
+        Encoding::Utf8 => abi::UTF8,
+        Encoding::Utf16 => abi::UTF16,
+        Encoding::Utf16Be => abi::UTF16_BE,
+        Encoding::Utf16Le => abi::UTF16_LE,
+        Encoding::Ascii => abi::ASCII,
+        Encoding::Latin1 => abi::LATIN1,
+        Encoding::Other(encoding) if std::ptr::eq(encoding, encoding_rs::WINDOWS_1252) => {
+            abi::WINDOWS_1252
+        }
+        Encoding::Other(_) => return None,
+    })
+}
+
+pub(super) fn initial_order(kind: Option<i32>) -> Option<Order> {
+    match kind {
+        Some(abi::UTF16_BE) => Some(Order::Big),
+        Some(abi::UTF16_LE) => Some(Order::Little),
+        _ => None,
+    }
+}
+
+pub(super) fn utf16_order(input: &[u8]) -> (Order, usize) {
+    match input {
+        [0xfe, 0xff, ..] => (Order::Big, 2),
+        [0xff, 0xfe, ..] => (Order::Little, 2),
+        _ => (Order::Big, 0),
+    }
+}
+
+pub(super) fn single_byte(kind: i32, byte: u8) -> std::result::Result<u16, bool> {
+    if kind == abi::ASCII && !byte.is_ascii() {
+        return Err(false);
+    }
+    if kind == abi::WINDOWS_1252 && (0x80..=0x9f).contains(&byte) {
+        let unit = abi::WINDOWS_1252_EXTENDED[usize::from(byte - 0x80)];
+        return if unit == 0 { Err(true) } else { Ok(unit) };
+    }
+    Ok(u16::from(byte))
+}
+
+pub(super) fn decode_prefix(
+    kind: i32,
+    input: &[u8],
+    end: bool,
+    order: &mut Option<Order>,
+    out: &mut Vec<u16>,
+) -> std::result::Result<usize, Invalid> {
+    let mut pending = Vec::new();
+    let report = Action {
+        mode: abi::REPORT,
+        replacement: &[],
+    };
+    match kind {
+        abi::UTF8 => utf8(input, end, &mut pending, out, report)?,
+        abi::UTF16 | abi::UTF16_BE | abi::UTF16_LE => {
+            utf16(input, end, order, &mut pending, out, report)?;
+        }
+        _ => decode_complete(kind, input, &[], abi::REPORT, abi::REPORT, out)?,
+    }
+    Ok(input.len() - pending.len())
+}
+
+pub(super) fn reports_with_full_output(kind: Option<i32>, input: &[u8]) -> bool {
+    match kind {
+        Some(abi::UTF8) => {
+            matches!(input, [0x80..=0xc1 | 0xf5..=0xff, ..])
+                || matches!(
+                    input,
+                    [0xe0, 0x80..=0x9f, ..] | [0xf0, 0x80..=0x8f, ..] | [0xf4, 0x90..=0xbf, ..]
+                )
+        }
+        Some(abi::UTF16 | abi::UTF16_BE | abi::UTF16_LE) => input.len() >= 2,
+        _ => false,
+    }
+}
+
+pub(super) fn decode_complete(
+    kind: i32,
+    input: &[u8],
+    replacement: &[u16],
+    malformed: i32,
+    unmappable: i32,
+    out: &mut Vec<u16>,
+) -> std::result::Result<(), Invalid> {
+    let replace_malformed = Action {
+        mode: malformed,
+        replacement,
+    };
+    match kind {
+        abi::UTF8 => utf8(input, true, &mut Vec::new(), out, replace_malformed)?,
+        abi::UTF16 | abi::UTF16_BE | abi::UTF16_LE => {
+            let mut order = initial_order(Some(kind));
+            utf16(
+                input,
+                true,
+                &mut order,
+                &mut Vec::new(),
+                out,
+                replace_malformed,
+            )?;
+        }
+        abi::ASCII => {
+            for (offset, &byte) in input.iter().enumerate() {
+                if byte.is_ascii() {
+                    out.push(u16::from(byte));
+                } else {
+                    replace_malformed.handle(offset, 1, false, out)?;
+                }
+            }
+        }
+        abi::LATIN1 => out.extend(input.iter().copied().map(u16::from)),
+        abi::WINDOWS_1252 => {
+            let replace_unmappable = Action {
+                mode: unmappable,
+                replacement,
+            };
+            for (offset, &byte) in input.iter().enumerate() {
+                match single_byte(kind, byte) {
+                    Ok(unit) => out.push(unit),
+                    Err(unmappable) => replace_unmappable.handle(offset, 1, unmappable, out)?,
+                }
+            }
+        }
+        _ => unreachable!("validated charset decoder kind"),
+    }
+    Ok(())
+}
 
 impl Decoder {
     pub(super) fn new(encoding: Encoding) -> Self {
@@ -43,8 +223,12 @@ impl Decoder {
 
     pub(super) fn decode(&mut self, input: &[u8], end: bool, out: &mut Vec<u16>) -> Result<()> {
         match self {
-            Self::Utf8(pending) => utf8(input, end, pending, out),
-            Self::Utf16 { order, pending } => utf16(input, end, order, pending, out),
+            Self::Utf8(pending) => utf8(input, end, pending, out, Action::READER)
+                .expect("replacement decoder cannot report errors"),
+            Self::Utf16 { order, pending } => {
+                utf16(input, end, order, pending, out, Action::READER)
+                    .expect("replacement decoder cannot report errors")
+            }
             Self::Ascii => out.extend(input.iter().map(|&byte| {
                 if byte.is_ascii() {
                     u16::from(byte)
@@ -57,13 +241,15 @@ impl Decoder {
                 let capacity = decoder
                     .max_utf16_buffer_length(input.len())
                     .context("input is too large to decode")?;
-                out.resize(capacity, 0);
-                let (result, consumed, written, _) = decoder.decode_to_utf16(input, out, end);
+                let start = out.len();
+                out.resize(start + capacity, 0);
+                let (result, consumed, written, _) =
+                    decoder.decode_to_utf16(input, &mut out[start..], end);
                 ensure!(
                     result == encoding_rs::CoderResult::InputEmpty && consumed == input.len(),
                     "input buffer exceeded its decoded length"
                 );
-                out.truncate(written);
+                out.truncate(start + written);
             }
         }
         Ok(())
@@ -80,9 +266,15 @@ fn with_pending<'a>(pending: &mut Vec<u8>, input: &'a [u8]) -> Cow<'a, [u8]> {
     }
 }
 
-fn utf8(input: &[u8], end: bool, pending: &mut Vec<u8>, out: &mut Vec<u16>) {
-    let bytes = with_pending(pending, input);
-    let mut bytes = bytes.as_ref();
+fn utf8(
+    input: &[u8],
+    end: bool,
+    pending: &mut Vec<u8>,
+    out: &mut Vec<u16>,
+    action: Action<'_>,
+) -> std::result::Result<(), Invalid> {
+    let complete = with_pending(pending, input);
+    let mut bytes = complete.as_ref();
     while !bytes.is_empty() {
         match std::str::from_utf8(bytes) {
             Ok(text) => {
@@ -96,30 +288,18 @@ fn utf8(input: &[u8], end: bool, pending: &mut Vec<u8>, out: &mut Vec<u16>) {
                         .expect("validated UTF-8 prefix")
                         .encode_utf16(),
                 );
-                let count = if matches!(invalid, [0xed, 0xa0..=0xbf, ..]) {
-                    // OpenJDK treats an encoded surrogate as one malformed sequence.
-                    match invalid.get(2) {
-                        Some(0x80..=0xbf) => Some(3),
-                        None if !end => None,
-                        _ => Some(2),
-                    }
-                } else {
-                    error.error_len()
-                };
-                if let Some(count) = count {
-                    out.push(REPLACEMENT);
+                let count = abi::utf8_error_len(invalid, error.error_len(), end);
+                if let Some(count) = count.or_else(|| end.then_some(invalid.len())) {
+                    action.handle(complete.len() - invalid.len(), count, false, out)?;
                     bytes = &invalid[count..];
                 } else {
-                    if end {
-                        out.push(REPLACEMENT);
-                    } else {
-                        pending.extend_from_slice(invalid);
-                    }
+                    pending.extend_from_slice(invalid);
                     break;
                 }
             }
         }
     }
+    Ok(())
 }
 
 fn utf16(
@@ -128,58 +308,48 @@ fn utf16(
     order: &mut Option<Order>,
     pending: &mut Vec<u8>,
     out: &mut Vec<u16>,
-) {
-    let bytes = with_pending(pending, input);
-    let mut bytes = bytes.as_ref();
+    action: Action<'_>,
+) -> std::result::Result<(), Invalid> {
+    let complete = with_pending(pending, input);
+    let mut bytes = complete.as_ref();
     if order.is_none() {
         if bytes.len() < 2 && !end {
             pending.extend_from_slice(bytes);
-            return;
+            return Ok(());
         }
-        let initial = match bytes {
-            [0xfe, 0xff, tail @ ..] => {
-                bytes = tail;
-                Order::Big
-            }
-            [0xff, 0xfe, tail @ ..] => {
-                bytes = tail;
-                Order::Little
-            }
-            _ => Order::Big,
-        };
+        let (initial, skip) = utf16_order(bytes);
         *order = Some(initial);
+        bytes = &bytes[skip..];
     }
-    let read = match order.expect("UTF-16 byte order") {
-        Order::Big => u16::from_be_bytes,
-        Order::Little => u16::from_le_bytes,
-    };
+    let order = order.expect("UTF-16 byte order");
     while let [first, second, rest @ ..] = bytes {
-        let unit = read([*first, *second]);
+        let unit = order.read([*first, *second]);
         if (0xd800..=0xdbff).contains(&unit) {
             let [third, fourth, tail @ ..] = rest else {
                 break;
             };
-            let low = read([*third, *fourth]);
+            let low = order.read([*third, *fourth]);
             if (0xdc00..=0xdfff).contains(&low) {
                 out.extend([unit, low]);
             } else {
-                out.push(REPLACEMENT);
+                action.handle(complete.len() - bytes.len(), 4, false, out)?;
             }
             bytes = tail;
         } else {
-            out.push(if (0xdc00..=0xdfff).contains(&unit) {
-                REPLACEMENT
+            if (0xdc00..=0xdfff).contains(&unit) {
+                action.handle(complete.len() - bytes.len(), 2, false, out)?;
             } else {
-                unit
-            });
+                out.push(unit);
+            }
             bytes = rest;
         }
     }
     if end {
         if !bytes.is_empty() {
-            out.push(REPLACEMENT);
+            action.handle(complete.len() - bytes.len(), bytes.len(), false, out)?;
         }
     } else {
         pending.extend_from_slice(bytes);
     }
+    Ok(())
 }

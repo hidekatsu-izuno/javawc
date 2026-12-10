@@ -10,6 +10,7 @@ use super::{
     Body, arrays,
     boxing::Primitive,
     concat::{self, Argument},
+    data::TextData,
     documents::streams::{self, CharsetArg},
     exceptions::{self, Builtin, PAYLOAD},
     link::{CONSTRUCTOR, Linker},
@@ -19,8 +20,10 @@ use super::{
 mod content;
 pub(super) mod formatter;
 mod string_case;
+mod string_code_points;
+pub(super) mod string_ranges;
 mod string_replace;
-mod string_search;
+pub(super) mod string_search;
 use string_search::{Search, Start};
 
 const VALUE: u32 = 0;
@@ -29,19 +32,18 @@ pub(super) fn literal(
     chars: u32,
     string: u32,
     global: u32,
-    data: u32,
-    length: i32,
+    data: TextData,
     intern: Option<u32>,
 ) -> Body {
     let mut code = vec![
         W::GlobalGet(global),
         W::RefIsNull,
         W::If(BlockType::Empty),
-        W::I32Const(0),
-        W::I32Const(length),
+        W::I32Const(data.offset),
+        W::I32Const(data.length),
         W::ArrayNewData {
             array_type_index: chars,
-            array_data_index: data,
+            array_data_index: data.segment,
         },
         W::StructNew(string),
     ];
@@ -83,18 +85,25 @@ pub(super) enum StringMethod {
     Empty,
     Copy,
     FromChars { range: bool },
+    FromCodePoints,
     FromBytes { range: bool, charset: CharsetArg },
     GetBytes(CharsetArg),
+    GetChars,
     ToCharArray,
     Intern,
     Length,
     IsEmpty,
+    IsBlank,
     Concat,
+    Repeat,
     Contains,
     ContentEquals,
     Search(Search),
     CharAt,
     CodePointAt,
+    CodePointCount,
+    CodePointBefore,
+    CharacterStream(bool),
     Substring { end: bool },
     Trim,
     ChangeCase { upper: bool, locale: bool },
@@ -150,6 +159,7 @@ impl StringMethod {
         ("<init>", "(Ljava/lang/String;)V", Self::Copy),
         ("<init>", "([C)V", Self::FromChars { range: false }),
         ("<init>", "([CII)V", Self::FromChars { range: true }),
+        ("<init>", "([III)V", Self::FromCodePoints),
         (
             "<init>",
             "([B)V",
@@ -218,6 +228,7 @@ impl StringMethod {
             "(Ljava/lang/String;)Ljava/lang/String;",
             Self::Concat,
         ),
+        ("repeat", "(I)Ljava/lang/String;", Self::Repeat),
         ("contains", "(Ljava/lang/CharSequence;)Z", Self::Contains),
         (
             "contentEquals",
@@ -280,7 +291,13 @@ impl StringMethod {
             Self::Search(Search::new(true, true, Start::Offset)),
         ),
         ("charAt", "(I)C", Self::CharAt),
+        ("isBlank", "()Z", Self::IsBlank),
+        ("getChars", "(II[CI)V", Self::GetChars),
         ("codePointAt", "(I)I", Self::CodePointAt),
+        ("codePointCount", "(II)I", Self::CodePointCount),
+        ("codePointBefore", "(I)I", Self::CodePointBefore),
+        ("chars", "()Ljava/util/stream/IntStream;", Self::CharacterStream(false)),
+        ("codePoints", "()Ljava/util/stream/IntStream;", Self::CharacterStream(true)),
         ("trim", "()Ljava/lang/String;", Self::Trim),
         (
             "toLowerCase",
@@ -514,6 +531,9 @@ impl StringMethod {
     }
 
     pub fn since(&self) -> u16 {
+        if matches!(self, Self::IsBlank | Self::Repeat) {
+            return 11;
+        }
         if matches!(self, Self::Formatted) {
             return 15;
         }
@@ -611,12 +631,18 @@ impl StringMethod {
                 copy_chars(string, chars, range, linker, &mut code);
                 locals.extend([ValType::I32, PAYLOAD]);
             }
+            Self::FromCodePoints => locals.extend(string_code_points::construct(
+                string, chars, linker, &mut code,
+            )?),
             Self::Length | Self::IsEmpty => {
                 code.extend(text(0, string, chars));
                 code.push(W::ArrayLen);
                 if matches!(self, Self::IsEmpty) {
                     code.push(W::I32Eqz);
                 }
+            }
+            Self::IsBlank => {
+                locals.extend(string_ranges::is_blank(string, chars, linker, &mut code)?)
             }
             Self::Concat => {
                 super::documents::nonnull(1, linker, &mut code);
@@ -632,6 +658,9 @@ impl StringMethod {
                     W::LocalGet(1),
                     W::Call(linker.concatenate_strings(2)),
                 ]);
+            }
+            Self::Repeat => {
+                locals.extend(string_ranges::repeat(string, chars, linker, &mut code)?);
             }
             Self::Search(search) => locals.extend(search.emit(string, chars, linker, &mut code)),
             Self::Contains => {
@@ -665,6 +694,18 @@ impl StringMethod {
                 )?);
             }
             Self::CompareCase(comparison) => comparison.emit(string, chars, linker, &mut code),
+            Self::GetChars => {
+                locals.extend(string_ranges::get_chars(string, chars, linker, &mut code))
+            }
+            Self::CodePointCount => {
+                locals.extend(string_code_points::count(string, chars, linker, &mut code));
+            }
+            Self::CodePointBefore => {
+                locals.extend(string_code_points::before(string, chars, linker, &mut code));
+            }
+            Self::CharacterStream(points) => {
+                locals.extend(super::streams::string_stream(points, string, chars, linker, &mut code));
+            }
             Self::CharAt | Self::CodePointAt => {
                 code.extend(text(0, string, chars));
                 code.push(W::LocalSet(2));
@@ -705,9 +746,42 @@ impl StringMethod {
                     W::I32Or,
                     W::If(BlockType::Empty),
                 ]);
-                code.extend(exceptions::throw_new(
-                    linker.exception(Builtin::StringIndexOutOfBoundsException),
-                ));
+                if linker.classes.target_release() == 8 {
+                    code.extend([W::LocalGet(limit), W::LocalGet(1), W::I32Sub]);
+                    if end {
+                        code.extend([
+                            W::LocalGet(limit),
+                            W::LocalGet(limit),
+                            W::LocalGet(length),
+                            W::I32LeS,
+                            W::LocalGet(limit),
+                            W::LocalGet(1),
+                            W::I32Sub,
+                            W::I32Const(0),
+                            W::I32LtS,
+                            W::I32And,
+                            W::Select,
+                        ]);
+                    }
+                    code.extend([
+                        W::LocalGet(1),
+                        W::LocalGet(1),
+                        W::I32Const(0),
+                        W::I32GeS,
+                        W::Select,
+                        W::LocalSet(limit),
+                    ]);
+                    string_ranges::throw_indices(
+                        [string, chars],
+                        &[("String index out of range: ", limit)],
+                        linker,
+                        &mut code,
+                    );
+                } else {
+                    code.extend(exceptions::throw_new(
+                        linker.exception(Builtin::StringIndexOutOfBoundsException),
+                    ));
+                }
                 code.extend([
                     W::End,
                     W::LocalGet(1),

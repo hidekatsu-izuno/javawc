@@ -54,7 +54,12 @@ pub(in crate::wasm::bytecode) fn status<R: Read + Seek>(
     let mut code = Vec::new();
     documents::field(mirror, CLASS_ID, 0, &mut code);
     code.push(W::LocalSet(1));
-    for builtin in [Builtin::ClassLoader, Builtin::ArchiveClassLoader] {
+    for builtin in [
+        Builtin::ClassLoader,
+        Builtin::SecureClassLoader,
+        Builtin::UrlClassLoader,
+        Builtin::ArchiveClassLoader,
+    ] {
         if let Some(id) = classes.loaded(builtin.name()) {
             match_id(id, [W::I32Const(1)], &mut code);
         }

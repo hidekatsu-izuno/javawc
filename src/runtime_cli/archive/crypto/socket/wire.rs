@@ -52,6 +52,10 @@ impl Transport {
     pub(super) fn read_eof(&self) -> bool {
         self.read_eof.load(Ordering::Relaxed)
     }
+
+    pub(super) fn socket_ref(&self) -> socket2::SockRef<'_> {
+        socket2::SockRef::from(&self.stream)
+    }
 }
 
 pub(super) struct Wire {

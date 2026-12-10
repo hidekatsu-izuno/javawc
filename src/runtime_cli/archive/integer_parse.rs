@@ -1,4 +1,4 @@
-//! Parsing of Java signed integers with release-specific Character.digit rules.
+//! Parsing and formatting of Java integers with release-specific digit rules.
 
 use javawc::{
     java::identifier::digit_value,
@@ -9,6 +9,38 @@ use wasmtime::{Caller, Linker, Result};
 use super::http::{GuestArray, char_array, units};
 
 pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
+    linker.func_wrap(
+        MODULE,
+        Import::FormatIntegerRadix.name(),
+        |mut caller: Caller<'_, T>, value: i64, radix: i32, unsigned: i32, template: GuestArray| {
+            let radix = if (2..=36).contains(&radix) {
+                radix as u64
+            } else {
+                10
+            };
+            let mut magnitude = if unsigned != 0 {
+                value as u64
+            } else {
+                value.unsigned_abs()
+            };
+            let mut result = [0_u16; 65];
+            let mut start = result.len();
+            loop {
+                let digit = (magnitude % radix) as usize;
+                start -= 1;
+                result[start] = u16::from(b"0123456789abcdefghijklmnopqrstuvwxyz"[digit]);
+                magnitude /= radix;
+                if magnitude == 0 {
+                    break;
+                }
+            }
+            if unsigned == 0 && value < 0 {
+                start -= 1;
+                result[start] = u16::from(b'-');
+            }
+            char_array(&mut caller, &template, result[start..].iter().copied())
+        },
+    )?;
     linker.func_wrap(
         MODULE,
         Import::ParseSignedInteger.name(),
@@ -28,6 +60,17 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                 invalid_input(&text, radix, release)
             };
             Ok((0, Some(char_array(&mut caller, &input, error)?)))
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
+        Import::ParseUnsignedInteger.name(),
+        |mut caller: Caller<'_, T>, input: GuestArray, radix: i32, release: i32, wide: i32| {
+            let text = units(&mut caller, &input)?;
+            match parse_unsigned(&text, radix, release, wide != 0) {
+                Ok(value) => Ok((value as i64, None)),
+                Err(error) => Ok((0, Some(char_array(&mut caller, &input, error)?))),
+            }
         },
     )?;
     linker.func_wrap(
@@ -88,7 +131,7 @@ fn version_components(input: &[u16], release: i32) -> std::result::Result<Vec<i6
     Ok(components)
 }
 
-fn parse(input: &[u16], radix: i32, release: i32, wide: bool) -> Option<i64> {
+pub(super) fn parse(input: &[u16], radix: i32, release: i32, wide: bool) -> Option<i64> {
     let (digits, negative) = match input {
         [45, rest @ ..] => (rest, true),
         [43, rest @ ..] => (rest, false),
@@ -99,11 +142,7 @@ fn parse(input: &[u16], radix: i32, release: i32, wide: bool) -> Option<i64> {
     }
     // Accumulate the negative magnitude so the minimum signed value fits.
     let value = digits.iter().try_fold(0i64, |value, &unit| {
-        let digit = if unit <= 0x7f {
-            char::from(unit as u8).to_digit(radix as u32)
-        } else {
-            digit_value(i32::from(unit), release, radix)
-        }?;
+        let digit = radix_digit(unit, radix, release)?;
         value
             .checked_mul(i64::from(radix))?
             .checked_sub(i64::from(digit))
@@ -114,6 +153,150 @@ fn parse(input: &[u16], radix: i32, release: i32, wide: bool) -> Option<i64> {
         value.checked_neg()?
     };
     (wide || i32::try_from(value).is_ok()).then_some(value)
+}
+
+fn parse_unsigned(
+    input: &[u16],
+    radix: i32,
+    release: i32,
+    wide: bool,
+) -> std::result::Result<u64, Vec<u16>> {
+    let invalid_radix = || {
+        if radix < 2 {
+            Some(
+                format!("radix {radix} less than Character.MIN_RADIX")
+                    .encode_utf16()
+                    .collect(),
+            )
+        } else if radix > 36 {
+            Some(
+                format!("radix {radix} greater than Character.MAX_RADIX")
+                    .encode_utf16()
+                    .collect(),
+            )
+        } else {
+            None
+        }
+    };
+    if release >= 25
+        && let Some(error) = invalid_radix()
+    {
+        return Err(error);
+    }
+    let Some(&first) = input.first() else {
+        return Err(invalid_input(input, radix, release));
+    };
+    if first == u16::from(b'-') {
+        return Err(surround(
+            "Illegal leading minus sign on unsigned string ",
+            input,
+            ".",
+        ));
+    }
+    if let Some(error) = invalid_radix() {
+        return Err(error);
+    }
+    let overflow = || {
+        surround(
+            "String value ",
+            input,
+            if wide {
+                " exceeds range of unsigned long."
+            } else {
+                " exceeds range of unsigned int."
+            },
+        )
+    };
+    let invalid = || invalid_input(input, radix, release);
+    if release < 25 {
+        if !wide {
+            let value = parse(input, radix, release, true).ok_or_else(invalid)?;
+            return u32::try_from(value).map(u64::from).map_err(|_| overflow());
+        }
+        if input.len() <= 12 || (radix == 10 && input.len() <= 18) {
+            return parse(input, radix, release, true)
+                .map(|value| value as u64)
+                .ok_or_else(invalid);
+        }
+        let (last, prefix) = input.split_last().expect("nonempty unsigned input");
+        // The older Long parser reads a signed prefix and then the final
+        // digit. Its errors can refer to the prefix instead of the input.
+        let initial = match parse_positive_prefix(prefix, radix, release) {
+            Ok(value) => value as u64,
+            Err(_) if release == 8 => return Err(invalid_input(prefix, radix, release)),
+            Err(index) => {
+                return Err(surround(
+                    &format!("Error at index {index} in: \""),
+                    prefix,
+                    "\"",
+                ));
+            }
+        };
+        let digit = radix_digit(*last, radix, release)
+            .ok_or_else(|| surround("Bad digit at end of ", input, ""))?;
+        return initial
+            .checked_mul(radix as u64)
+            .and_then(|value| value.checked_add(u64::from(digit)))
+            .ok_or_else(overflow);
+    }
+    let digits = if first == u16::from(b'+') {
+        &input[1..]
+    } else {
+        input
+    };
+    if digits.is_empty() {
+        return Err(invalid());
+    }
+    let maximum = if wide { u64::MAX } else { u64::from(u32::MAX) };
+    let radix_u64 = radix as u64;
+    let (limit, remainder) = (maximum / radix_u64, maximum % radix_u64);
+    let mut result = 0;
+    for &unit in digits {
+        let digit = u64::from(radix_digit(unit, radix, release).ok_or_else(invalid)?);
+        if result > limit || (result == limit && digit > remainder) {
+            return Err(overflow());
+        }
+        result = result * radix_u64 + digit;
+    }
+    Ok(result)
+}
+
+fn parse_positive_prefix(
+    input: &[u16],
+    radix: i32,
+    release: i32,
+) -> std::result::Result<i64, usize> {
+    let start = usize::from(input.first() == Some(&u16::from(b'+')));
+    if start == input.len() {
+        return Err(start);
+    }
+    input
+        .iter()
+        .enumerate()
+        .skip(start)
+        .try_fold(0_i64, |value, (index, &unit)| {
+            let digit = radix_digit(unit, radix, release).ok_or(index)?;
+            value
+                .checked_mul(i64::from(radix))
+                .and_then(|value| value.checked_add(i64::from(digit)))
+                .ok_or(index)
+        })
+}
+
+fn radix_digit(unit: u16, radix: i32, release: i32) -> Option<u32> {
+    if unit <= 0x7f {
+        char::from(unit as u8).to_digit(radix as u32)
+    } else {
+        digit_value(i32::from(unit), release, radix)
+    }
+}
+
+fn surround(prefix: &str, text: &[u16], suffix: &str) -> Vec<u16> {
+    prefix
+        .encode_utf16()
+        .chain(text.iter().copied())
+        .chain(suffix.encode_utf16())
+        .collect()
 }
 
 fn invalid_input(text: &[u16], radix: i32, release: i32) -> Vec<u16> {

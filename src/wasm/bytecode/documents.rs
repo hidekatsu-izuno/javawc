@@ -1,12 +1,38 @@
 //! JSON-P and JAXP entry points backed by native document handles.
 
 mod array_reader;
+mod buffered_reader;
 mod builders;
 pub(super) mod dom;
+pub(super) mod file_reader;
+mod input_reader;
+pub(super) use input_reader::synchronize;
+mod json_builder_factory;
+mod json_document;
+mod json_factory;
+mod json_generator;
+mod json_merge_patch;
+mod json_numbers;
+mod json_parser;
+mod json_patch;
+mod json_pointer;
+mod json_provider;
+mod json_references;
+mod line_number_reader;
+mod object_io;
+pub(super) mod pipe;
+mod reader_defaults;
+mod reader_values;
 mod sax;
 mod stax;
+pub(super) mod stream_tokenizer;
 pub(super) mod streams;
+mod string_writer;
 mod transform;
+
+pub(super) use json_parser::EVENT_NAMES as PARSER_EVENTS;
+pub(super) use json_patch::OPERATIONS as PATCH_OPERATIONS;
+pub(super) use object_io::exceptions as object_io_exceptions;
 
 use std::io::{Read, Seek};
 
@@ -14,7 +40,7 @@ use anyhow::Result;
 use wasm_encoder::{AbstractHeapType, BlockType, HeapType, Instruction as W, RefType, ValType};
 
 use crate::{
-    java::classfile::{ABSTRACT, FINAL, INTERFACE, MethodRef, PUBLIC, STATIC},
+    java::classfile::{ABSTRACT, ENUM, FINAL, INTERFACE, MethodRef, PUBLIC, STATIC},
     wasm::archive_runtime::{Import, document as doc},
 };
 
@@ -26,9 +52,15 @@ use super::{
 };
 
 const EXTERN: ValType = ValType::Ref(RefType::EXTERNREF);
+pub(super) const READER_LOCK: u32 = 0;
+pub(super) const READER_SKIP_BUFFER: u32 = 1;
+pub(super) const READER_FIELDS: u32 = 2;
+pub(super) const GENERATOR_PRETTY_PRINTING: &str =
+    "jakarta.json.stream.JsonGenerator.prettyPrinting";
 const STRING: &str = "()Ljava/lang/String;";
-const JSON_READER: &str = "(Ljava/io/InputStream;)Ljakarta/json/JsonReader;";
-const JSON_CHAR_READER: &str = "(Ljava/io/Reader;)Ljakarta/json/JsonReader;";
+pub(super) const KEY_STRATEGIES: &[&str] = &["FIRST", "LAST", "NONE"];
+pub(super) const JSON_PROVIDER_PROPERTY: &str = "jakarta.json.provider";
+pub(super) const JSON_KEY_STRATEGY: &str = "jakarta.json.JsonConfig.keyStrategy";
 const DOC_PARSE: &str = "(Ljava/io/InputStream;)Lorg/w3c/dom/Document;";
 const GET_OBJECT: &str = "()Ljakarta/json/JsonObject;";
 const GET_ARRAY: &str = "()Ljakarta/json/JsonArray;";
@@ -77,13 +109,21 @@ pub(super) fn emit_json_constant<R: Read + Seek>(
             ty: AbstractHeapType::Array,
         }),
         W::Call(linker.import(Import::JsonValueNew)),
-        W::StructNew(instance(class, linker)),
     ]);
+    if matches!(class, ObjectImpl | ArrayImpl) {
+        code.push(W::RefNull(RefType::EQREF.heap_type));
+    }
+    code.push(W::StructNew(instance(class, linker)));
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Class {
     ByteArrayOutput,
+    Externalizable,
+    ObjectInput,
+    ObjectOutput,
+    DataInput,
+    DataOutput,
     StringWriter,
     Charset,
     StandardCharsets,
@@ -107,14 +147,36 @@ pub(super) enum Class {
     UriResolver,
     TransformErrorListener,
     Json,
+    JsonBackend,
     Reader,
     ReaderImpl,
+    ReaderFactory,
+    ReaderFactoryImpl,
     CharacterReader,
+    NullReader,
+    SequenceReader,
     StringReader,
     CharArrayReader,
+    InputStreamReader,
+    FileReader,
+    BufferedReader,
+    LineNumberReader,
+    PipedReader,
+    StreamTokenizer,
+    BufferedReaderLines,
     Writer,
     WriterImpl,
+    WriterFactory,
+    WriterFactoryImpl,
+    JsonWriterOutput,
+    JsonConfig,
+    JsonProvider,
+    JsonProviderImpl,
+    JsonBuilderFactory,
+    BuilderFactoryImpl,
+    JsonKeyStrategy,
     JsonNode,
+    RetainedCell,
     ObjectBuilder,
     ObjectBuilderImpl,
     ArrayBuilder,
@@ -126,6 +188,29 @@ pub(super) enum Class {
     String,
     Number,
     ValueType,
+    Pointer,
+    PointerImpl,
+    MergePatch,
+    MergePatchImpl,
+    Patch,
+    PatchImpl,
+    PatchBuilder,
+    PatchBuilderImpl,
+    PatchOperation,
+    Generator,
+    GeneratorImpl,
+    GeneratorFactory,
+    GeneratorFactoryImpl,
+    JsonGenerationError,
+    JsonParser,
+    JsonParserImpl,
+    JsonModelParser,
+    ParserFactory,
+    ParserFactoryImpl,
+    JsonParserView,
+    JsonParserEvent,
+    JsonLocation,
+    JsonLocationImpl,
     ObjectImpl,
     ArrayImpl,
     StringImpl,
@@ -190,6 +275,7 @@ pub(super) enum Class {
     XmlStreamReader,
     XmlStreamReaderImpl,
     XmlStreamError,
+    XmlInternalStreamError,
     XmlLocation,
     XmlLocationImpl,
     XmlQualifiedName,
@@ -202,6 +288,11 @@ use Class::*;
 impl Class {
     pub const ALL: &[Self] = &[
         ByteArrayOutput,
+        Externalizable,
+        ObjectInput,
+        ObjectOutput,
+        DataInput,
+        DataOutput,
         StringWriter,
         Charset,
         StandardCharsets,
@@ -225,14 +316,36 @@ impl Class {
         UriResolver,
         TransformErrorListener,
         Json,
+        JsonBackend,
         Reader,
         ReaderImpl,
+        ReaderFactory,
+        ReaderFactoryImpl,
         CharacterReader,
+        NullReader,
+        SequenceReader,
         StringReader,
         CharArrayReader,
+        InputStreamReader,
+        FileReader,
+        BufferedReader,
+        LineNumberReader,
+        PipedReader,
+        StreamTokenizer,
+        BufferedReaderLines,
         Writer,
         WriterImpl,
+        WriterFactory,
+        WriterFactoryImpl,
+        JsonWriterOutput,
+        JsonConfig,
+        JsonProvider,
+        JsonProviderImpl,
+        JsonBuilderFactory,
+        BuilderFactoryImpl,
+        JsonKeyStrategy,
         JsonNode,
+        RetainedCell,
         ObjectBuilder,
         ObjectBuilderImpl,
         ArrayBuilder,
@@ -244,6 +357,29 @@ impl Class {
         String,
         Number,
         ValueType,
+        Pointer,
+        PointerImpl,
+        MergePatch,
+        MergePatchImpl,
+        Patch,
+        PatchImpl,
+        PatchBuilder,
+        PatchBuilderImpl,
+        PatchOperation,
+        Generator,
+        GeneratorImpl,
+        GeneratorFactory,
+        GeneratorFactoryImpl,
+        JsonGenerationError,
+        JsonParser,
+        JsonParserImpl,
+        JsonModelParser,
+        ParserFactory,
+        ParserFactoryImpl,
+        JsonParserView,
+        JsonParserEvent,
+        JsonLocation,
+        JsonLocationImpl,
         ObjectImpl,
         ArrayImpl,
         StringImpl,
@@ -308,6 +444,7 @@ impl Class {
         XmlStreamReader,
         XmlStreamReaderImpl,
         XmlStreamError,
+        XmlInternalStreamError,
         XmlLocation,
         XmlLocationImpl,
         XmlQualifiedName,
@@ -318,6 +455,11 @@ impl Class {
     pub fn name(self) -> &'static str {
         match self {
             ByteArrayOutput => "java/io/ByteArrayOutputStream",
+            Externalizable => "java/io/Externalizable",
+            ObjectInput => "java/io/ObjectInput",
+            ObjectOutput => "java/io/ObjectOutput",
+            DataInput => "java/io/DataInput",
+            DataOutput => "java/io/DataOutput",
             StringWriter => "java/io/StringWriter",
             Charset => "java/nio/charset/Charset",
             StandardCharsets => "java/nio/charset/StandardCharsets",
@@ -341,13 +483,34 @@ impl Class {
             UriResolver => "javax/xml/transform/URIResolver",
             TransformErrorListener => "javax/xml/transform/ErrorListener",
             Json => "jakarta/json/Json",
+            JsonBackend => "jakarta/json/JavawcJsonBackend",
             Reader => "jakarta/json/JsonReader",
             ReaderImpl => "javawc/internal/JsonReader",
+            ReaderFactory => "jakarta/json/JsonReaderFactory",
+            ReaderFactoryImpl => "javawc/internal/JsonReaderFactory",
             CharacterReader => "java/io/Reader",
+            NullReader => "java/io/Reader$1",
+            SequenceReader => "java/io/Reader$2",
             StringReader => "java/io/StringReader",
             CharArrayReader => "java/io/CharArrayReader",
+            InputStreamReader => "java/io/InputStreamReader",
+            FileReader => "java/io/FileReader",
+            BufferedReader => "java/io/BufferedReader",
+            LineNumberReader => "java/io/LineNumberReader",
+            PipedReader => "java/io/PipedReader",
+            StreamTokenizer => "java/io/StreamTokenizer",
+            BufferedReaderLines => "java/io/BufferedReader$1",
             Writer => "jakarta/json/JsonWriter",
             WriterImpl => "javawc/internal/JsonWriter",
+            WriterFactory => "jakarta/json/JsonWriterFactory",
+            WriterFactoryImpl => "javawc/internal/JsonWriterFactory",
+            JsonWriterOutput => "javawc/internal/JsonWriterOutput",
+            JsonConfig => "jakarta/json/JsonConfig",
+            JsonProvider => "jakarta/json/spi/JsonProvider",
+            JsonProviderImpl => "jakarta/json/spi/JavawcJsonProvider",
+            JsonBuilderFactory => "jakarta/json/JsonBuilderFactory",
+            BuilderFactoryImpl => "jakarta/json/JavawcJsonBuilderFactory",
+            JsonKeyStrategy => "jakarta/json/JsonConfig$KeyStrategy",
             JsonNode => "javawc/internal/JsonValue",
             ObjectBuilder => "jakarta/json/JsonObjectBuilder",
             ObjectBuilderImpl => "javawc/internal/JsonObjectBuilder",
@@ -360,6 +523,30 @@ impl Class {
             String => "jakarta/json/JsonString",
             Number => "jakarta/json/JsonNumber",
             ValueType => "jakarta/json/JsonValue$ValueType",
+            Pointer => "jakarta/json/JsonPointer",
+            PointerImpl => "javawc/internal/JsonPointer",
+            MergePatch => "jakarta/json/JsonMergePatch",
+            MergePatchImpl => "javawc/internal/JsonMergePatch",
+            Patch => "jakarta/json/JsonPatch",
+            PatchImpl => "javawc/internal/JsonPatch",
+            PatchBuilder => "jakarta/json/JsonPatchBuilder",
+            PatchBuilderImpl => "javawc/internal/JsonPatchBuilder",
+            PatchOperation => "jakarta/json/JsonPatch$Operation",
+            Generator => "jakarta/json/stream/JsonGenerator",
+            GeneratorImpl => "javawc/internal/JsonGenerator",
+            GeneratorFactory => "jakarta/json/stream/JsonGeneratorFactory",
+            GeneratorFactoryImpl => "javawc/internal/JsonGeneratorFactory",
+            JsonGenerationError => "jakarta/json/stream/JsonGenerationException",
+            JsonParser => "jakarta/json/stream/JsonParser",
+            JsonParserImpl => "javawc/internal/JsonParser",
+            JsonModelParser => "javawc/internal/JsonModelParser",
+            ParserFactory => "jakarta/json/stream/JsonParserFactory",
+            ParserFactoryImpl => "javawc/internal/JsonParserFactory",
+            JsonParserView => "javawc/internal/JsonParserSpliterator",
+            JsonParserEvent => "jakarta/json/stream/JsonParser$Event",
+            JsonLocation => "jakarta/json/stream/JsonLocation",
+            JsonLocationImpl => "javawc/internal/JsonLocation",
+            RetainedCell => "javawc/internal/JsonRetentionCell",
             ObjectImpl => "javawc/internal/JsonObject",
             ArrayImpl => "javawc/internal/JsonArray",
             StringImpl => "javawc/internal/JsonString",
@@ -424,6 +611,7 @@ impl Class {
             XmlStreamReader => "javax/xml/stream/XMLStreamReader",
             XmlStreamReaderImpl => "javawc/internal/FastXmlStreamReader",
             XmlStreamError => "javax/xml/stream/XMLStreamException",
+            XmlInternalStreamError => "jdk/internal/util/xml/XMLStreamException",
             XmlLocation => "javax/xml/stream/Location",
             XmlLocationImpl => "javawc/internal/FastXmlLocation",
             XmlQualifiedName => "javax/xml/namespace/QName",
@@ -435,12 +623,20 @@ impl Class {
     pub fn access(self) -> u16 {
         match self {
             Reader
+            | Externalizable
+            | ObjectInput
+            | ObjectOutput
+            | DataInput
+            | DataOutput
             | TransformSource
             | TransformResult
             | Templates
             | UriResolver
             | TransformErrorListener
             | Writer
+            | JsonBuilderFactory
+            | ReaderFactory
+            | WriterFactory
             | Value
             | Structure
             | Object
@@ -455,6 +651,15 @@ impl Class {
             | NamedNodeMap
             | ObjectBuilder
             | ArrayBuilder
+            | Pointer
+            | MergePatch
+            | Patch
+            | PatchBuilder
+            | Generator
+            | GeneratorFactory
+            | JsonParser
+            | ParserFactory
+            | JsonLocation
             | DocumentFragment
             | CharacterData
             | Text
@@ -475,11 +680,12 @@ impl Class {
             | XmlLocation
             | XmlNamespaceContext
             | ProcessingInstruction => PUBLIC | ABSTRACT | INTERFACE,
-            Json | ValueType => PUBLIC | FINAL,
+            Json | JsonBackend | JsonConfig | ValueType => PUBLIC | FINAL,
+            PatchOperation | JsonParserEvent | JsonKeyStrategy => PUBLIC | FINAL | ENUM,
             CharacterReader | Transformer | TransformFactory | Charset | SaxFactory | SaxParser => {
                 PUBLIC | ABSTRACT
             }
-            XmlInputFactory => PUBLIC | ABSTRACT,
+            XmlInputFactory | JsonProvider => PUBLIC | ABSTRACT,
             ByteArrayOutput
             | StringWriter
             | DomSource
@@ -491,20 +697,23 @@ impl Class {
             | TransformError
             | TransformConfigurationError
             | TransformFactoryError => PUBLIC,
-            XmlStreamError | XmlQualifiedName => PUBLIC,
+            XmlStreamError | XmlInternalStreamError | XmlQualifiedName => PUBLIC,
             StandardCharsets | OutputKeys => PUBLIC | FINAL,
             JsonNode | NodeImpl | CharacterDataImpl => ABSTRACT,
-            TextImpl => 0,
-            StringReader | CharArrayReader | SaxDefaultHandler | SaxDefaultHandler2 => PUBLIC,
-            JsonError | JsonParsingError | Factory | Builder | SaxError | SaxParsingError
-            | SaxNotRecognized | SaxNotSupported | DomException => PUBLIC,
+            TextImpl | BufferedReaderLines | NullReader | SequenceReader => 0,
+            StringReader | CharArrayReader | InputStreamReader | FileReader | BufferedReader
+            | LineNumberReader | PipedReader | StreamTokenizer | SaxDefaultHandler
+            | SaxDefaultHandler2 => PUBLIC,
+            JsonError | JsonParsingError | JsonGenerationError | Factory | Builder | SaxError
+            | SaxParsingError | SaxNotRecognized | SaxNotSupported | DomException => PUBLIC,
             _ => FINAL,
         }
     }
 
     pub fn parent(self) -> Builtin {
         match self {
-            ValueType => Builtin::Enum,
+            ValueType | PatchOperation | JsonParserEvent | JsonKeyStrategy => Builtin::Enum,
+            JsonProviderImpl => Builtin::Document(JsonProvider),
             JsonError | DomException => Builtin::RuntimeException,
             DocumentImpl
             | ElementImpl
@@ -514,17 +723,21 @@ impl Class {
             | ProcessingInstructionImpl => Builtin::Document(NodeImpl),
             TextImpl | CommentImpl => Builtin::Document(CharacterDataImpl),
             CDataImpl => Builtin::Document(TextImpl),
-            JsonParsingError => Builtin::Document(JsonError),
+            JsonParsingError | JsonGenerationError => Builtin::Document(JsonError),
             SaxError => Builtin::Exception,
             SaxParsingError | SaxNotRecognized | SaxNotSupported => Builtin::Document(SaxError),
             SaxFactoryImpl => Builtin::Document(SaxFactory),
             SaxParserImpl => Builtin::Document(SaxParser),
             SaxDefaultHandler2 => Builtin::Document(SaxDefaultHandler),
             XmlInputFactoryImpl => Builtin::Document(XmlInputFactory),
-            XmlStreamError => Builtin::Exception,
-            StringReader | CharArrayReader => Builtin::Document(CharacterReader),
+            XmlStreamError | XmlInternalStreamError => Builtin::Exception,
+            NullReader | SequenceReader | StringReader | CharArrayReader | InputStreamReader
+            | BufferedReader | PipedReader => Builtin::Document(CharacterReader),
+            FileReader => Builtin::Document(InputStreamReader),
+            LineNumberReader => Builtin::Document(BufferedReader),
             StringWriter => Builtin::Writer(super::writers::Class::Writer),
             ByteArrayOutput => Builtin::OutputStream,
+            JsonWriterOutput => Builtin::FilterOutputStream,
             UnsupportedEncoding => Builtin::IOException,
             TransformError => Builtin::Exception,
             TransformConfigurationError => Builtin::Document(TransformError),
@@ -541,13 +754,36 @@ impl Class {
     pub fn interfaces(self) -> &'static [Builtin] {
         use Builtin::Document as Api;
         match self {
-            Reader | CharacterReader | Writer => &[Builtin::Closeable],
+            Reader | Writer => &[Builtin::Closeable],
+            CharacterReader => &[
+                Builtin::Nio(super::nio::Class::Readable),
+                Builtin::Closeable,
+            ],
+            BufferedReaderLines => &[Builtin::Collections(super::collections::Class::Iterator)],
+            Externalizable => &[Builtin::Serializable],
+            ObjectInput => &[Api(DataInput), Builtin::AutoCloseable],
+            ObjectOutput => &[Api(DataOutput), Builtin::AutoCloseable],
             ReaderImpl => &[Api(Reader)],
+            ReaderFactoryImpl => &[Api(ReaderFactory)],
             DomSource | StreamSource => &[Api(TransformSource)],
             DomResult | StreamResult => &[Api(TransformResult)],
             WriterImpl => &[Api(Writer)],
+            WriterFactoryImpl => &[Api(WriterFactory)],
             ObjectBuilderImpl => &[Api(ObjectBuilder)],
             ArrayBuilderImpl => &[Api(ArrayBuilder)],
+            BuilderFactoryImpl => &[Api(JsonBuilderFactory)],
+            PointerImpl => &[Api(Pointer)],
+            MergePatchImpl => &[Api(MergePatch)],
+            PatchImpl => &[Api(Patch)],
+            PatchBuilderImpl => &[Api(PatchBuilder)],
+            Generator => &[Builtin::Flushable, Builtin::Closeable],
+            GeneratorImpl => &[Api(Generator)],
+            GeneratorFactoryImpl => &[Api(GeneratorFactory)],
+            ParserFactoryImpl => &[Api(ParserFactory)],
+            JsonParser => &[Builtin::Closeable],
+            JsonParserImpl | JsonModelParser => &[Api(JsonParser)],
+            JsonParserView => &[Builtin::Collections(super::collections::Class::Spliterator)],
+            JsonLocationImpl => &[Api(JsonLocation)],
             Structure | String | Number | Literal => &[Api(Value)],
             Object => &[Api(Structure)],
             Array => &[
@@ -605,21 +841,49 @@ impl Class {
     pub fn fields(self) -> &'static [ValType] {
         match self {
             Factory | Builder => &[ValType::I32],
-            ReaderImpl => &[PAYLOAD, ValType::I32, ValType::I32],
-            StringReader | WriterImpl => &[PAYLOAD, ValType::I32],
+            ReaderImpl => &[PAYLOAD, ValType::I32],
+            CharacterReader => &[PAYLOAD; READER_FIELDS as usize],
+            NullReader => &[ValType::I32],
+            SequenceReader => &[ValType::I32, PAYLOAD, ValType::I32, ValType::I32],
+            StringReader => &[PAYLOAD, ValType::I32, ValType::I32],
+            WriterImpl => &[PAYLOAD, ValType::I32, ValType::I32],
+            ReaderFactoryImpl | WriterFactoryImpl | BuilderFactoryImpl => &[ValType::I32, PAYLOAD],
             CharArrayReader => array_reader::FIELDS,
-            ByteArrayOutput | StringWriter => &[EXTERN],
-            Charset => &[PAYLOAD],
+            InputStreamReader => input_reader::FIELDS,
+            BufferedReader => buffered_reader::FIELDS,
+            LineNumberReader => line_number_reader::FIELDS,
+            PipedReader => pipe::FIELDS,
+            StreamTokenizer => stream_tokenizer::FIELDS,
+            BufferedReaderLines => &[PAYLOAD; 2],
+            ByteArrayOutput => &[EXTERN],
+            StringWriter => &[PAYLOAD],
+            Charset => &[PAYLOAD, PAYLOAD],
             Transformer => &[EXTERN, PAYLOAD, PAYLOAD],
             TransformFactory => &[PAYLOAD, PAYLOAD, ValType::I32],
             DomSource => &[PAYLOAD; 2],
             DomResult | StreamResult => &[PAYLOAD; 3],
             StreamSource | InputSource => &[PAYLOAD; 5],
-            JsonNode | ObjectBuilderImpl | ArrayBuilderImpl => &[EXTERN],
+            JsonNode => &[EXTERN],
+            ObjectImpl | ArrayImpl => &[PAYLOAD],
+            ObjectBuilderImpl | ArrayBuilderImpl => &[EXTERN, PAYLOAD],
+            NumberImpl => &[PAYLOAD, PAYLOAD, ValType::I32],
+            RetainedCell => &[EXTERN, PAYLOAD, EXTERN],
+            PointerImpl => &[EXTERN, PAYLOAD],
+            MergePatchImpl | PatchImpl | PatchBuilderImpl => &[PAYLOAD],
+            GeneratorImpl => &[EXTERN, PAYLOAD],
+            GeneratorFactoryImpl => &[ValType::I32, PAYLOAD],
+            ParserFactoryImpl => &[PAYLOAD],
+            JsonParserImpl | JsonModelParser => {
+                &[EXTERN, PAYLOAD, PAYLOAD, ValType::I32, ValType::I32]
+            }
+            JsonParserView => json_parser::stream::FIELDS,
+            JsonLocationImpl => &[ValType::I64; 3],
+            JsonParsingError => &[PAYLOAD],
             NodeImpl | NodeListImpl | AttributeMapImpl => &[EXTERN, PAYLOAD],
             DocumentImpl | ElementImpl => &[PAYLOAD],
             DomException => &[ValType::I32],
             SaxFactory => &[ValType::I32],
+            SaxError => &[PAYLOAD],
             SaxParserImpl | SaxAttributesImpl => &[PAYLOAD],
             SaxReaderImpl => &[
                 PAYLOAD,
@@ -646,25 +910,40 @@ impl Class {
 
 #[derive(Clone, Copy)]
 enum Op {
-    Open(bool),
     Abstract,
     ReaderInit(bool),
     ReaderReadOne,
     ReaderReadArray,
+    ReaderReady,
     StringReaderInit,
     StreamIo(streams::Op),
+    StringWriter(string_writer::Method),
     Transform(transform::Op),
     Sax(sax::Method),
     Stax(stax::Method),
     StringReaderRead,
+    StringReaderReady,
     StringReaderClose,
     ArrayReader(array_reader::Op),
-    CreateWriter,
-    WriteJson,
-    CloseWriter,
+    InputReader(input_reader::Method),
+    FileReader(file_reader::Method),
+    BufferedReader(buffered_reader::Method),
+    LineNumberReader(line_number_reader::Method),
+    Pipe(pipe::Method),
+    StreamTokenizer(stream_tokenizer::Method),
+    ReaderDefault(reader_defaults::Method),
+    ReaderValue(reader_values::Method),
+    SequenceReader(reader_values::sequence::Method),
     BuildJson(builders::Op),
-    Read(i32),
-    Close,
+    JsonPointer(json_pointer::Method),
+    JsonMergePatch(json_merge_patch::Method),
+    JsonPatch(json_patch::Method),
+    JsonGenerator(json_generator::Method),
+    JsonFactory(json_factory::Method),
+    JsonDocument(json_document::Method),
+    JsonProvider(json_provider::Method),
+    JsonBuilderFactory(json_builder_factory::Method),
+    JsonParser(json_parser::Method),
     Kind,
     As(i32),
     Size,
@@ -672,8 +951,10 @@ enum Op {
     Integral,
     IntValue,
     ConvertNumber(i32),
+    BigJsonNumber(json_numbers::Value),
+    JsonNumberMethod(json_numbers::Method),
     Sub(i32, i32),
-    Scalar(i32, i32),
+    Scalar(i32, i32, bool),
     Text(i32, bool),
     Dom(dom::Op),
     NewFactory(bool),
@@ -694,16 +975,16 @@ pub(super) struct Method {
 impl Method {
     runtime_methods! {
         class, name, descriptor => Op;
-        (Json, "createReader", JSON_READER) => Op::Open(false),
-        (Json, "createReader", JSON_CHAR_READER) => Op::Open(true),
         (CharacterReader, "<init>", "()V") => Op::ReaderInit(false),
         (CharacterReader, "<init>", "(Ljava/lang/Object;)V") => Op::ReaderInit(true),
         (CharacterReader, "read", "()I") => Op::ReaderReadOne,
         (CharacterReader, "read", "([C)I") => Op::ReaderReadArray,
         (CharacterReader, "read", "([CII)I") => Op::Abstract,
+        (CharacterReader, "ready", "()Z") => Op::ReaderReady,
         (CharacterReader, "close", "()V") => Op::Abstract,
         (StringReader, "<init>", "(Ljava/lang/String;)V") => Op::StringReaderInit,
         (StringReader, "read", "([CII)I") => Op::StringReaderRead,
+        (StringReader, "ready", "()Z") => Op::StringReaderReady,
         (StringReader, "close", "()V") => Op::StringReaderClose,
         (CharArrayReader, "<init>", "([C)V" | "([CII)V") => Op::ArrayReader(array_reader::Op::Init(descriptor == "([CII)V")),
         (CharArrayReader, "read", "([CII)I") => Op::ArrayReader(array_reader::Op::Read),
@@ -713,46 +994,45 @@ impl Method {
         (CharArrayReader, "mark", "(I)V") => Op::ArrayReader(array_reader::Op::Mark),
         (CharArrayReader, "reset", "()V") => Op::ArrayReader(array_reader::Op::Reset),
         (CharArrayReader, "close", "()V") => Op::StringReaderClose,
-        (Json, "createWriter", "(Ljava/io/OutputStream;)Ljakarta/json/JsonWriter;") => Op::CreateWriter,
-        (Writer | WriterImpl, "writeArray", "(Ljakarta/json/JsonArray;)V") => Op::WriteJson,
-        (Writer | WriterImpl, "writeObject", "(Ljakarta/json/JsonObject;)V") => Op::WriteJson,
-        (Writer | WriterImpl, "write", "(Ljakarta/json/JsonStructure;)V" | "(Ljakarta/json/JsonValue;)V") => Op::WriteJson,
-        (Writer | WriterImpl, "close", "()V") => Op::CloseWriter,
-        (Reader | ReaderImpl, "read", "()Ljakarta/json/JsonStructure;") => Op::Read(-1),
-        (Reader | ReaderImpl, "readObject", GET_OBJECT) => Op::Read(doc::OBJECT),
-        (Reader | ReaderImpl, "readArray", GET_ARRAY) => Op::Read(doc::ARRAY),
-        (Reader | ReaderImpl, "readValue", GET_VALUE) => Op::Read(0),
-        (Reader | ReaderImpl, "close", "()V") => Op::Close,
         (Value | ObjectImpl | ArrayImpl | StringImpl | NumberImpl | Literal, "getValueType", TYPE) => Op::Kind,
         (Value | ObjectImpl | ArrayImpl | StringImpl | NumberImpl | Literal, "asJsonObject", GET_OBJECT) => Op::As(doc::OBJECT),
         (Value | ObjectImpl | ArrayImpl | StringImpl | NumberImpl | Literal, "asJsonArray", GET_ARRAY) => Op::As(doc::ARRAY),
         (Object | ObjectImpl | Array | ArrayImpl, "size", "()I") => Op::Size,
         (Object | ObjectImpl | Array | ArrayImpl, "isEmpty", "()Z") => Op::Empty,
-        (Object | ObjectImpl, "containsKey", "(Ljava/lang/Object;)Z") => Op::Scalar(doc::MEMBER, 0),
+        (Object | ObjectImpl, "containsKey", "(Ljava/lang/Object;)Z") => Op::Scalar(doc::MEMBER, 0, false),
         (Object | ObjectImpl, "get", "(Ljava/lang/Object;)Ljava/lang/Object;") => Op::Sub(doc::MEMBER, 0),
         (Object | ObjectImpl, "getJsonObject", "(Ljava/lang/String;)Ljakarta/json/JsonObject;") => Op::Sub(doc::MEMBER, doc::OBJECT),
         (Object | ObjectImpl, "getJsonArray", "(Ljava/lang/String;)Ljakarta/json/JsonArray;") => Op::Sub(doc::MEMBER, doc::ARRAY),
         (Object | ObjectImpl, "getJsonString", "(Ljava/lang/String;)Ljakarta/json/JsonString;") => Op::Sub(doc::MEMBER, doc::STRING),
         (Object | ObjectImpl, "getJsonNumber", "(Ljava/lang/String;)Ljakarta/json/JsonNumber;") => Op::Sub(doc::MEMBER, doc::NUMBER),
-        (Object | ObjectImpl, "getString", "(Ljava/lang/String;)Ljava/lang/String;") => Op::Scalar(doc::MEMBER, doc::STRING),
-        (Object | ObjectImpl, "getInt", "(Ljava/lang/String;)I") => Op::Scalar(doc::MEMBER, doc::NUMBER),
-        (Object | ObjectImpl, "getBoolean", "(Ljava/lang/String;)Z") => Op::Scalar(doc::MEMBER, doc::TRUE),
-        (Object | ObjectImpl, "isNull", "(Ljava/lang/String;)Z") => Op::Scalar(doc::MEMBER, doc::NULL),
+        (Object | ObjectImpl, "getString", "(Ljava/lang/String;)Ljava/lang/String;") => Op::Scalar(doc::MEMBER, doc::STRING, false),
+        (Object | ObjectImpl, "getInt", "(Ljava/lang/String;)I") => Op::Scalar(doc::MEMBER, doc::NUMBER, false),
+        (Object | ObjectImpl, "getBoolean", "(Ljava/lang/String;)Z") => Op::Scalar(doc::MEMBER, doc::TRUE, false),
+        (Object | ObjectImpl, "getString", "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;") => Op::Scalar(doc::MEMBER, doc::STRING, true),
+        (Object | ObjectImpl, "getInt", "(Ljava/lang/String;I)I") => Op::Scalar(doc::MEMBER, doc::NUMBER, true),
+        (Object | ObjectImpl, "getBoolean", "(Ljava/lang/String;Z)Z") => Op::Scalar(doc::MEMBER, doc::TRUE, true),
+        (Object | ObjectImpl, "isNull", "(Ljava/lang/String;)Z") => Op::Scalar(doc::MEMBER, doc::NULL, false),
         (Array | ArrayImpl, "get", "(I)Ljava/lang/Object;" | "(I)Ljakarta/json/JsonValue;") => Op::Sub(doc::ITEM, 0),
         (Array | ArrayImpl, "getJsonObject", "(I)Ljakarta/json/JsonObject;") => Op::Sub(doc::ITEM, doc::OBJECT),
         (Array | ArrayImpl, "getJsonArray", "(I)Ljakarta/json/JsonArray;") => Op::Sub(doc::ITEM, doc::ARRAY),
         (Array | ArrayImpl, "getJsonString", "(I)Ljakarta/json/JsonString;") => Op::Sub(doc::ITEM, doc::STRING),
         (Array | ArrayImpl, "getJsonNumber", "(I)Ljakarta/json/JsonNumber;") => Op::Sub(doc::ITEM, doc::NUMBER),
-        (Array | ArrayImpl, "getString", "(I)Ljava/lang/String;") => Op::Scalar(doc::ITEM, doc::STRING),
-        (Array | ArrayImpl, "getInt", "(I)I") => Op::Scalar(doc::ITEM, doc::NUMBER),
-        (Array | ArrayImpl, "getBoolean", "(I)Z") => Op::Scalar(doc::ITEM, doc::TRUE),
-        (Array | ArrayImpl, "isNull", "(I)Z") => Op::Scalar(doc::ITEM, doc::NULL),
+        (Array | ArrayImpl, "getString", "(I)Ljava/lang/String;") => Op::Scalar(doc::ITEM, doc::STRING, false),
+        (Array | ArrayImpl, "getInt", "(I)I") => Op::Scalar(doc::ITEM, doc::NUMBER, false),
+        (Array | ArrayImpl, "getBoolean", "(I)Z") => Op::Scalar(doc::ITEM, doc::TRUE, false),
+        (Array | ArrayImpl, "getString", "(ILjava/lang/String;)Ljava/lang/String;") => Op::Scalar(doc::ITEM, doc::STRING, true),
+        (Array | ArrayImpl, "getInt", "(II)I") => Op::Scalar(doc::ITEM, doc::NUMBER, true),
+        (Array | ArrayImpl, "getBoolean", "(IZ)Z") => Op::Scalar(doc::ITEM, doc::TRUE, true),
+        (Array | ArrayImpl, "isNull", "(I)Z") => Op::Scalar(doc::ITEM, doc::NULL, false),
         (String | StringImpl, "getString", STRING) => Op::Text(doc::STRING_VALUE, false),
         (Number | NumberImpl, "intValue", "()I") => Op::IntValue,
         (Number | NumberImpl, "intValueExact", "()I") => Op::ConvertNumber(doc::INT_EXACT),
         (Number | NumberImpl, "longValue", "()J") => Op::ConvertNumber(doc::LONG_VALUE),
         (Number | NumberImpl, "longValueExact", "()J") => Op::ConvertNumber(doc::LONG_EXACT),
         (Number | NumberImpl, "doubleValue", "()D") => Op::ConvertNumber(doc::DOUBLE_VALUE),
+        (Number | NumberImpl, "bigDecimalValue", "()Ljava/math/BigDecimal;") => Op::BigJsonNumber(json_numbers::Value::Decimal),
+        (Number | NumberImpl, "bigIntegerValue" | "bigIntegerValueExact", "()Ljava/math/BigInteger;") =>
+            Op::BigJsonNumber(json_numbers::Value::Integer(name == "bigIntegerValueExact")),
         (Number | NumberImpl, "isIntegral", "()Z") => Op::Integral,
         (ObjectImpl | ArrayImpl | StringImpl | NumberImpl | Literal, "toString", STRING) => Op::Text(doc::SERIALIZE, false),
         (ValueType, "values", "()[Ljakarta/json/JsonValue$ValueType;") => Op::Values,
@@ -767,6 +1047,19 @@ impl Method {
     }
 
     pub fn find(class: Class, name: &str, descriptor: &str) -> Option<Self> {
+        if let Some(method) = json_provider::Method::find(class, name, descriptor) {
+            return Some(Self {
+                op: Op::JsonProvider(method),
+                flags: method.flags(),
+            });
+        }
+        let class = if class == JsonBackend { Json } else { class };
+        if object_io::Checked::operation(class, name, descriptor).is_some() {
+            return Some(Self {
+                op: Op::Abstract,
+                flags: PUBLIC | ABSTRACT,
+            });
+        }
         if let Some(method) = stax::Method::find(class, name, descriptor) {
             return Some(Self {
                 op: Op::Stax(method),
@@ -785,6 +1078,66 @@ impl Method {
                 flags: operation.flags(class),
             });
         }
+        if let Some(method) = string_writer::Method::operation(class, name, descriptor) {
+            return Some(Self {
+                op: Op::StringWriter(method),
+                flags: method.flags(),
+            });
+        }
+        if let Some(method) = input_reader::Method::operation(class, name, descriptor) {
+            return Some(Self {
+                op: Op::InputReader(method),
+                flags: PUBLIC,
+            });
+        }
+        if let Some(method) = file_reader::Method::operation(class, name, descriptor) {
+            return Some(Self {
+                op: Op::FileReader(method),
+                flags: PUBLIC,
+            });
+        }
+        if let Some(method) = buffered_reader::Method::operation(class, name, descriptor) {
+            return Some(Self {
+                op: Op::BufferedReader(method),
+                flags: method.flags(),
+            });
+        }
+        if let Some(method) = line_number_reader::Method::operation(class, name, descriptor) {
+            return Some(Self {
+                op: Op::LineNumberReader(method),
+                flags: PUBLIC,
+            });
+        }
+        if let Some(method) = pipe::Method::operation(class, name, descriptor) {
+            return Some(Self {
+                op: Op::Pipe(method),
+                flags: method.access(),
+            });
+        }
+        if let Some(method) = stream_tokenizer::Method::operation(class, name, descriptor) {
+            return Some(Self {
+                op: Op::StreamTokenizer(method),
+                flags: PUBLIC,
+            });
+        }
+        if let Some(method) = reader_defaults::Method::operation(class, name, descriptor) {
+            return Some(Self {
+                op: Op::ReaderDefault(method),
+                flags: PUBLIC,
+            });
+        }
+        if let Some(method) = reader_values::Method::operation(class, name, descriptor) {
+            return Some(Self {
+                op: Op::ReaderValue(method),
+                flags: method.flags(),
+            });
+        }
+        if let Some(method) = reader_values::sequence::Method::operation(class, name, descriptor) {
+            return Some(Self {
+                op: Op::SequenceReader(method),
+                flags: method.flags(),
+            });
+        }
         if let Some(operation) = transform::Op::find(class, name, descriptor) {
             return Some(Self {
                 op: Op::Transform(operation),
@@ -795,16 +1148,57 @@ impl Method {
             Some(op) => op,
             None => dom::Op::find(class, name, descriptor)
                 .map(Op::Dom)
-                .or_else(|| builders::Op::find(class, name, descriptor).map(Op::BuildJson))?,
+                .or_else(|| builders::Op::find(class, name, descriptor).map(Op::BuildJson))
+                .or_else(|| {
+                    json_pointer::Method::operation(class, name, descriptor).map(Op::JsonPointer)
+                })
+                .or_else(|| {
+                    json_merge_patch::Method::operation(class, name, descriptor)
+                        .map(Op::JsonMergePatch)
+                })
+                .or_else(|| {
+                    json_patch::Method::operation(class, name, descriptor).map(Op::JsonPatch)
+                })
+                .or_else(|| {
+                    json_generator::Method::operation(class, name, descriptor)
+                        .map(Op::JsonGenerator)
+                })
+                .or_else(|| {
+                    json_factory::Method::operation(class, name, descriptor).map(Op::JsonFactory)
+                })
+                .or_else(|| {
+                    json_builder_factory::Method::operation(class, name, descriptor)
+                        .map(Op::JsonBuilderFactory)
+                })
+                .or_else(|| {
+                    json_numbers::Method::operation(class, name, descriptor)
+                        .map(Op::JsonNumberMethod)
+                })
+                .or_else(|| {
+                    json_document::Method::operation(class, name, descriptor).map(Op::JsonDocument)
+                })
+                .or_else(|| {
+                    json_parser::Method::find(class, name, descriptor).map(Op::JsonParser)
+                })?,
         };
         let default = matches!(op, Op::As(_))
+            || matches!(op, Op::JsonParser(method) if method.is_default())
+            || matches!(op, Op::JsonDocument(method) if method.is_default())
+            || matches!(op, Op::JsonBuilderFactory(method) if method.is_default())
+            || matches!(op, Op::JsonNumberMethod(method) if method.is_default())
             || matches!(op, Op::BuildJson(operation) if operation.has_default());
         let flags = if matches!(op, Op::ReaderInit(_)) {
             crate::java::classfile::PROTECTED
-        } else if matches!(
-            op,
-            Op::Open(_) | Op::CreateWriter | Op::NewFactory(_) | Op::Values | Op::ValueOf
-        ) || matches!(op, Op::BuildJson(operation) if operation.is_static())
+        } else if matches!(op, Op::NewFactory(_) | Op::Values | Op::ValueOf)
+            || matches!(op, Op::BuildJson(operation) if operation.is_static())
+            || matches!(op, Op::JsonPointer(method) if method.is_static())
+            || matches!(op, Op::JsonMergePatch(method) if method.is_static())
+            || matches!(op, Op::JsonPatch(method) if method.is_static())
+            || matches!(op, Op::JsonGenerator(method) if method.is_static())
+            || matches!(op, Op::JsonFactory(method) if method.is_static())
+            || matches!(op, Op::JsonParser(method) if method.is_static())
+            || matches!(op, Op::JsonDocument(method) if method.is_static())
+            || matches!(op, Op::JsonBuilderFactory(method) if method.is_static())
         {
             PUBLIC | STATIC
         } else if matches!(op, Op::Abstract) || class.access() & INTERFACE != 0 && !default {
@@ -818,6 +1212,10 @@ impl Method {
     pub fn since(self) -> u16 {
         match self.op {
             Op::StreamIo(operation) => operation.since(),
+            Op::ReaderDefault(operation) => operation.since(),
+            Op::ReaderValue(operation) => operation.since(),
+            Op::FileReader(operation) => operation.since(),
+            Op::SequenceReader(_) => 24,
             Op::Transform(operation) => operation.since(),
             Op::Sax(operation) => operation.since(),
             Op::Stax(operation) => operation.since(),
@@ -826,13 +1224,37 @@ impl Method {
     }
 
     pub fn signatures(class: Class) -> impl Iterator<Item = (&'static str, &'static str)> {
+        let provider_owner = class;
+        let class = if class == JsonBackend { Json } else { class };
         Self::operation_signatures(class)
+            .chain(object_io::Checked::operation_signatures(class))
             .chain(dom::Op::operation_signatures(class))
             .chain(transform::Op::operation_signatures(class))
             .chain(streams::Op::operation_signatures(class))
+            .chain(string_writer::Method::operation_signatures(class))
+            .chain(input_reader::Method::operation_signatures(class))
+            .chain(file_reader::Method::operation_signatures(class))
+            .chain(buffered_reader::Method::operation_signatures(class))
+            .chain(line_number_reader::Method::operation_signatures(class))
+            .chain(pipe::Method::operation_signatures(class))
+            .chain(stream_tokenizer::Method::operation_signatures(class))
+            .chain(reader_defaults::Method::operation_signatures(class))
+            .chain(reader_values::Method::operation_signatures(class))
+            .chain(reader_values::sequence_signatures(class))
             .chain(builders::Op::operation_signatures(class))
+            .chain(json_pointer::Method::operation_signatures(class))
+            .chain(json_merge_patch::Method::operation_signatures(class))
+            .chain(json_patch::Method::operation_signatures(class))
+            .chain(json_generator::Method::operation_signatures(class))
+            .chain(json_factory::Method::operation_signatures(class))
+            .chain(json_document::Method::operation_signatures(class))
+            .chain(json_provider::Method::signatures(provider_owner))
+            .chain(json_builder_factory::Method::operation_signatures(class))
+            .chain(json_numbers::Method::operation_signatures(class))
+            .chain(json_parser::Method::signatures(class))
             .chain(sax::Method::operation_signatures(class))
             .chain(sax::Method::attributes_signatures(class))
+            .chain(sax::Method::exception_signatures(class))
             .chain(stax::Method::operation_signatures(class))
             .chain(stax::Method::qname_signatures(class))
     }
@@ -844,6 +1266,14 @@ impl Method {
         linker: &mut Linker<R>,
         mut code: Vec<W<'static>>,
     ) -> Result<Body> {
+        if let Op::JsonProvider(json_provider::Method::Facade(name, descriptor)) = self.op
+            && !linker.classes.can_configure_json_provider()
+        {
+            json_provider::require_default(class, linker, &mut code)?;
+            return Self::find(JsonBackend, name, descriptor)
+                .expect("built-in JSON operation")
+                .emit(class, JsonBackend, linker, code);
+        }
         let mut locals = Vec::new();
         match self.op {
             Op::Sax(method) => locals.extend(method.emit(class, owner, linker, &mut code)?),
@@ -851,29 +1281,33 @@ impl Method {
             Op::Transform(operation) => {
                 locals.extend(operation.emit(class, owner, linker, &mut code)?)
             }
-            Op::StreamIo(operation) => {
-                locals.extend(operation.emit(class, owner, linker, &mut code)?)
-            }
+            Op::StreamIo(operation) => locals.extend(operation.emit(class, linker, &mut code)?),
+            Op::StringWriter(method) => locals.extend(method.emit(class, linker, &mut code)?),
 
             Op::BuildJson(operation) if owner.access() & INTERFACE != 0 => {
                 operation.emit_default(linker, &mut code)?;
             }
             Op::BuildJson(operation) => locals.extend(operation.emit(class, linker, &mut code)?),
-            Op::Dom(operation) => locals.extend(operation.emit(class, owner, linker, &mut code)?),
-            Op::Open(characters) => {
-                nonnull(0, linker, &mut code);
-                code.extend([
-                    W::LocalGet(0),
-                    W::I32Const(0),
-                    W::I32Const(i32::from(characters)),
-                    W::StructNew(instance(ReaderImpl, linker)),
-                ]);
+            Op::JsonPointer(method) => locals.extend(method.emit(class, linker, &mut code)?),
+            Op::JsonMergePatch(method) => locals.extend(method.emit(class, linker, &mut code)?),
+            Op::JsonPatch(method) => locals.extend(method.emit(class, linker, &mut code)?),
+            Op::JsonGenerator(method) => locals.extend(method.emit(class, linker, &mut code)?),
+            Op::JsonFactory(method) => locals.extend(method.emit(class, linker, &mut code)?),
+            Op::JsonDocument(method) => locals.extend(method.emit(class, linker, &mut code)?),
+            Op::JsonProvider(method) => locals.extend(method.emit(class, linker, &mut code)?),
+            Op::JsonBuilderFactory(method) => locals.extend(method.emit(class, linker, &mut code)?),
+            Op::JsonParser(method) => locals.extend(method.emit(class, linker, &mut code)?),
+            Op::JsonNumberMethod(method) => locals.extend(method.emit(class, linker, &mut code)?),
+            Op::BigJsonNumber(operation) => {
+                locals.extend(operation.emit(class, linker, &mut code)?)
             }
+            Op::Dom(operation) => locals.extend(operation.emit(class, owner, linker, &mut code)?),
             Op::Abstract => code.push(W::Unreachable),
             Op::ReaderInit(lock) => {
                 if lock {
                     nonnull(1, linker, &mut code);
                 }
+                set_reader_lock(class, u32::from(lock), &mut code);
             }
             Op::ReaderReadOne => {
                 let chars = linker.classes.load("[C")?;
@@ -925,6 +1359,7 @@ impl Method {
             }
             Op::StringReaderInit => {
                 nonnull(1, linker, &mut code);
+                set_reader_lock(class, 0, &mut code);
                 code.extend([W::LocalGet(0), cast(class)]);
                 code.extend(standard::text(
                     1,
@@ -933,169 +1368,118 @@ impl Method {
                 ));
                 code.push(W::StructSet {
                     struct_type_index: class,
-                    field_index: 0,
+                    field_index: READER_FIELDS,
                 });
             }
             Op::StringReaderRead => {
+                let body = code.len();
                 string_reader_range(class, None, linker, &mut code)?;
-                locals.extend([PAYLOAD, ValType::I32, ValType::I32]);
+                locals.extend(input_reader::synchronize(
+                    body,
+                    4,
+                    Some(ValType::I32),
+                    vec![PAYLOAD, ValType::I32, ValType::I32],
+                    reader_lock(class),
+                    linker,
+                    &mut code,
+                ));
             }
             Op::ArrayReader(operation) => {
                 locals.extend(operation.emit(class, linker, &mut code)?);
             }
+            Op::InputReader(method) => {
+                locals.extend(method.emit(class, linker, &mut code)?);
+            }
+            Op::FileReader(method) => {
+                locals.extend(method.emit(class, linker, &mut code)?);
+            }
+            Op::BufferedReader(method) => {
+                locals.extend(method.emit(class, linker, &mut code)?);
+            }
+            Op::LineNumberReader(method) => {
+                locals.extend(method.emit(class, linker, &mut code)?);
+            }
+            Op::Pipe(method) => {
+                locals.extend(method.emit(class, linker, &mut code)?);
+            }
+            Op::StreamTokenizer(method) => {
+                locals.extend(method.emit(class, linker, &mut code)?);
+            }
+            Op::ReaderDefault(method) => {
+                locals.extend(method.emit(class, linker, &mut code)?);
+            }
+            Op::ReaderValue(method) => {
+                locals.extend(method.emit(class, linker, &mut code)?);
+            }
+            Op::SequenceReader(method) => {
+                locals.extend(method.emit(class, linker, &mut code)?);
+            }
+            Op::ReaderReady => code.push(W::I32Const(0)),
+            Op::StringReaderReady => {
+                let body = code.len();
+                field(class, READER_FIELDS, 0, &mut code);
+                code.extend([W::RefIsNull, W::If(BlockType::Empty)]);
+                let exception = linker.exception(Builtin::IOException);
+                exceptions::throw_new_with_message(
+                    exception,
+                    W::Call(super::concat::word("Stream closed", linker)),
+                    &mut code,
+                );
+                code.extend([W::End, W::I32Const(1)]);
+                locals.extend(input_reader::synchronize(
+                    body,
+                    1,
+                    Some(ValType::I32),
+                    Vec::new(),
+                    reader_lock(class),
+                    linker,
+                    &mut code,
+                ));
+            }
             Op::StringReaderClose => {
+                let body = code.len();
                 code.extend([
                     W::LocalGet(0),
                     cast(class),
                     W::RefNull(RefType::EQREF.heap_type),
                     W::StructSet {
                         struct_type_index: class,
-                        field_index: 0,
+                        field_index: READER_FIELDS,
                     },
                 ]);
-            }
-            Op::CreateWriter => {
-                nonnull(0, linker, &mut code);
-                code.extend([
-                    W::LocalGet(0),
-                    W::I32Const(0),
-                    W::StructNew(instance(WriterImpl, linker)),
-                ]);
-            }
-            Op::WriteJson => {
-                field(class, 1, 0, &mut code);
-                code.push(W::If(BlockType::Empty));
-                throw(Builtin::IllegalStateException, linker, &mut code);
-                code.push(W::End);
-                nonnull(1, linker, &mut code);
-                let node = linker.classes.load_builtin(Builtin::Document(JsonNode));
-                code.extend([
-                    W::LocalGet(1),
-                    W::RefTestNonNull(wasm_encoder::HeapType::Concrete(node)),
-                    W::I32Eqz,
-                    W::If(BlockType::Empty),
-                ]);
-                throw(Builtin::Document(JsonError), linker, &mut code);
-                code.push(W::End);
-                set_flag(class, 1, &mut code);
-                field(class, 0, 0, &mut code);
-                field(node, 0, 1, &mut code);
-                code.extend([
-                    W::RefAsNonNull,
-                    W::I32Const(0),
-                    W::ArrayNewDefault(linker.classes.load("[B")?),
-                    W::Call(linker.import(Import::DocumentSerialize)),
-                    W::Call(virtual_call(
-                        Builtin::OutputStream,
-                        "write",
-                        "([B)V",
+                if owner != CharArrayReader || linker.classes.target_release() > 8 {
+                    locals.extend(input_reader::synchronize(
+                        body,
+                        1,
+                        None,
+                        Vec::new(),
+                        reader_lock(class),
                         linker,
-                    )?),
-                ]);
+                        &mut code,
+                    ));
+                }
             }
-            Op::CloseWriter => {
-                field(class, 1, 0, &mut code);
-                code.extend([W::I32Const(2), W::I32Ne, W::If(BlockType::Empty)]);
-                set_flag(class, 2, &mut code);
+            Op::Parse => {
+                let (input, kind, handle) = (2, 3, 4);
+                locals.extend([PAYLOAD, ValType::I32, EXTERN, PAYLOAD, EXTERN, ValType::I32]);
+                nonnull_with(1, Builtin::IllegalArgumentException, linker, &mut code);
+                code.extend([W::LocalGet(1), W::LocalSet(input)]);
+                read_stream(input, 5, false, linker, &mut code)?;
                 field(class, 0, 0, &mut code);
                 code.extend([
-                    W::Call(virtual_call(Builtin::OutputStream, "close", "()V", linker)?),
-                    W::End,
-                ]);
-            }
-            Op::Close => {
-                field(class, 1, 0, &mut code);
-                code.extend([W::I32Const(2), W::I32Ne, W::If(BlockType::Empty)]);
-                set_flag(class, 2, &mut code);
-                field(class, 2, 0, &mut code);
-                code.push(W::If(BlockType::Empty));
-                for (position, stream) in [Builtin::Document(CharacterReader), Builtin::InputStream]
-                    .into_iter()
-                    .enumerate()
-                {
-                    if position != 0 {
-                        code.push(W::Else);
-                    }
-                    field(class, 0, 0, &mut code);
-                    code.push(W::Call(virtual_call(stream, "close", "()V", linker)?));
-                }
-                code.extend([W::End, W::End]);
-            }
-            Op::Read(_) | Op::Parse => {
-                let xml = matches!(self.op, Op::Parse);
-                let expected = match self.op {
-                    Op::Read(expected) => expected,
-                    _ => doc::DOCUMENT,
-                };
-                let base = if xml { 2 } else { 1 };
-                let (input, kind, handle) = (base, base + 1, base + 2);
-                locals.extend([PAYLOAD, ValType::I32, EXTERN, PAYLOAD, EXTERN, ValType::I32]);
-                if xml {
-                    nonnull_with(1, Builtin::IllegalArgumentException, linker, &mut code);
-                    code.push(W::LocalGet(1));
-                } else {
-                    field(class, 1, 0, &mut code);
-                    code.extend([W::If(BlockType::Empty)]);
-                    throw(Builtin::IllegalStateException, linker, &mut code);
-                    code.push(W::End);
-                    set_flag(class, 1, &mut code);
-                    field(class, 0, 0, &mut code);
-                }
-                code.push(W::LocalSet(input));
-                if !xml {
-                    field(class, 2, 0, &mut code);
-                    code.push(W::If(BlockType::Result(EXTERN)));
-                    read_stream(input, base + 3, true, linker, &mut code)?;
-                    code.push(W::Else);
-                }
-                read_stream(input, base + 3, false, linker, &mut code)?;
-                if !xml {
-                    code.extend([W::End, W::RefAsNonNull]);
-                }
-                if xml {
-                    field(class, 0, 0, &mut code);
-                    code.extend([W::I32Const(doc::XML), W::I32Add]);
-                } else {
-                    code.push(W::I32Const(doc::JSON));
-                }
-                code.extend([
+                    W::I32Const(doc::XML),
+                    W::I32Add,
                     W::Call(linker.import(Import::DocumentParse)),
                     W::LocalSet(handle),
                     W::LocalSet(kind),
+                    W::LocalGet(kind),
+                    W::I32Const(doc::DOCUMENT),
+                    W::I32Ne,
+                    W::If(BlockType::Empty),
                 ]);
-                if expected == -1 {
-                    code.extend([
-                        W::LocalGet(kind),
-                        W::I32Const(doc::OBJECT),
-                        W::I32Eq,
-                        W::LocalGet(kind),
-                        W::I32Const(doc::ARRAY),
-                        W::I32Eq,
-                        W::I32Or,
-                        W::I32Eqz,
-                    ]);
-                } else if expected == 0 {
-                    code.extend([W::LocalGet(kind), W::I32Eqz]);
-                } else {
-                    code.extend([W::LocalGet(kind), W::I32Const(expected), W::I32Ne]);
-                }
-                code.push(W::If(BlockType::Empty));
-                throw(
-                    Builtin::Document(if xml {
-                        SaxParsingError
-                    } else {
-                        JsonParsingError
-                    }),
-                    linker,
-                    &mut code,
-                );
-                code.push(W::End);
-                if xml {
-                    code.push(W::LocalGet(handle));
-                    dom::new_document(linker, &mut code)?;
-                } else {
-                    wrap(kind, handle, linker, &mut code);
-                }
+                throw(Builtin::Document(SaxParsingError), linker, &mut code);
+                code.extend([W::End, W::LocalGet(handle)]);
+                dom::new_document(linker, &mut code)?;
             }
             Op::NewFactory(namespace) => code.extend([
                 W::I32Const(i32::from(namespace)),
@@ -1177,6 +1561,9 @@ impl Method {
                     Op::Integral => doc::INTEGRAL,
                     _ => doc::SIZE,
                 };
+                if owner == NumberImpl {
+                    json_numbers::prepare_handle(0, linker, &mut code)?;
+                }
                 field(class, 0, 0, &mut code);
                 code.extend([
                     W::RefAsNonNull,
@@ -1188,6 +1575,9 @@ impl Method {
                 }
             }
             Op::ConvertNumber(op) => {
+                if owner == NumberImpl {
+                    json_numbers::prepare_handle(0, linker, &mut code)?;
+                }
                 field(class, 0, 0, &mut code);
                 code.extend([
                     W::RefAsNonNull,
@@ -1205,14 +1595,23 @@ impl Method {
                 }
             }
             Op::Text(op, argument) => {
-                field(class, 0, 0, &mut code);
+                if matches!(owner, ObjectImpl | ArrayImpl) {
+                    json_references::materialized_handle(0, linker, &mut code)?;
+                } else {
+                    if owner == NumberImpl {
+                        json_numbers::prepare_handle(0, linker, &mut code)?;
+                    }
+                    field(class, 0, 0, &mut code);
+                }
                 text(op, argument, linker, &mut code)?;
                 locals.push(PAYLOAD);
             }
-            Op::Sub(op, expected) | Op::Scalar(op, expected) => {
-                let scalar = matches!(self.op, Op::Scalar(_, _));
+            Op::Sub(op, expected) | Op::Scalar(op, expected, _) => {
+                const DEFAULT: u32 = 2;
+                let scalar = matches!(self.op, Op::Scalar(_, _, _));
+                let has_default = matches!(self.op, Op::Scalar(_, _, true));
                 let arg = matches!(op, doc::MEMBER | doc::ITEM);
-                let kind = if arg { 2 } else { 1 };
+                let kind = 1 + u32::from(arg) + u32::from(has_default);
                 let handle = kind + 1;
                 locals.extend([ValType::I32, EXTERN]);
                 if scalar && expected == doc::STRING {
@@ -1221,7 +1620,7 @@ impl Method {
                 field(class, 0, 0, &mut code);
                 code.extend([W::RefAsNonNull, W::I32Const(op)]);
                 if op == doc::MEMBER {
-                    if op == doc::MEMBER && expected == 0 {
+                    if expected == 0 || has_default {
                         let string = linker.runtime_string();
                         code.extend([
                             W::LocalGet(1),
@@ -1229,7 +1628,9 @@ impl Method {
                             W::I32Eqz,
                             W::If(BlockType::Empty),
                         ]);
-                        code.push(if scalar {
+                        code.push(if has_default {
+                            W::LocalGet(DEFAULT)
+                        } else if scalar {
                             W::I32Const(0)
                         } else {
                             W::RefNull(RefType::EQREF.heap_type)
@@ -1259,7 +1660,7 @@ impl Method {
                     W::LocalSet(handle),
                     W::LocalSet(kind),
                 ]);
-                if op == doc::ITEM || scalar && expected != 0 {
+                if !has_default && (op == doc::ITEM || scalar && expected != 0) {
                     code.extend([W::LocalGet(kind), W::I32Eqz, W::If(BlockType::Empty)]);
                     throw(
                         if op == doc::ITEM {
@@ -1273,17 +1674,61 @@ impl Method {
                     code.push(W::End);
                 }
                 if expected != 0 && !(scalar && expected == doc::NULL) {
+                    code.extend([W::LocalGet(kind), W::I32Const(expected), W::I32Ne]);
+                    if expected == doc::TRUE || !has_default {
+                        code.extend([
+                            W::LocalGet(kind),
+                            W::I32Const(if expected == doc::TRUE { doc::FALSE } else { 0 }),
+                            W::I32Ne,
+                            W::I32And,
+                        ]);
+                    }
+                    code.push(W::If(BlockType::Empty));
+                    if has_default {
+                        code.extend([W::LocalGet(DEFAULT), W::Return]);
+                    } else {
+                        throw(Builtin::ClassCastException, linker, &mut code);
+                    }
+                    code.push(W::End);
+                }
+                if matches!(owner, ObjectImpl | ArrayImpl) && (!scalar || expected == doc::NUMBER) {
+                    let retained = handle + 1;
+                    locals.push(PAYLOAD);
+                    json_references::find(class, handle, linker, &mut code);
                     code.extend([
-                        W::LocalGet(kind),
-                        W::I32Const(expected),
-                        W::I32Ne,
-                        W::LocalGet(kind),
-                        W::I32Const(if expected == doc::TRUE { doc::FALSE } else { 0 }),
-                        W::I32Ne,
-                        W::I32And,
+                        W::LocalTee(retained),
+                        W::RefIsNull,
+                        W::I32Eqz,
                         W::If(BlockType::Empty),
                     ]);
-                    throw(Builtin::ClassCastException, linker, &mut code);
+                    let default_on_error = scalar && has_default && op == doc::ITEM;
+                    if default_on_error {
+                        exceptions::open_catch(&mut code);
+                    }
+                    code.push(W::LocalGet(retained));
+                    if scalar {
+                        code.push(W::Call(virtual_call(
+                            Builtin::Document(Number),
+                            "intValue",
+                            "()I",
+                            linker,
+                        )?));
+                    }
+                    code.push(W::Return);
+                    if default_on_error {
+                        exceptions::close_catch(&mut code);
+                        code.push(W::LocalTee(retained));
+                        let exception = linker.classes.load_builtin(Builtin::Exception);
+                        linker.type_test(exception, &mut code);
+                        code.extend([
+                            W::If(BlockType::Empty),
+                            W::LocalGet(DEFAULT),
+                            W::Return,
+                            W::End,
+                            W::LocalGet(retained),
+                            W::Throw(exceptions::TAG),
+                        ]);
+                    }
                     code.push(W::End);
                 }
                 if !scalar {
@@ -1317,7 +1762,7 @@ fn instance<R: Read + Seek>(class: Class, linker: &mut Linker<R>) -> u32 {
     linker.builtin_instance(Builtin::Document(class))
 }
 
-fn cast(class: u32) -> W<'static> {
+pub(super) fn cast(class: u32) -> W<'static> {
     W::RefCastNonNull(wasm_encoder::HeapType::Concrete(class))
 }
 
@@ -1444,7 +1889,7 @@ fn string_reader_range<R: Read + Seek>(
     const POSITION: u32 = 5;
     const COUNT: u32 = 6;
     let chars = linker.classes.load("[C")?;
-    field(class, 0, 0, code);
+    field(class, READER_FIELDS, 0, code);
     code.push(W::LocalSet(SOURCE));
     if limit.is_some() {
         array_reader::ensure_open(SOURCE, linker, code);
@@ -1477,7 +1922,7 @@ fn string_reader_range<R: Read + Seek>(
         W::Return,
         W::End,
     ]);
-    field(class, 1, 0, code);
+    field(class, READER_FIELDS + 1, 0, code);
     code.push(W::LocalSet(POSITION));
     if let Some(limit) = limit {
         field(class, limit, 0, code);
@@ -1518,16 +1963,49 @@ fn string_reader_range<R: Read + Seek>(
         W::I32Add,
         W::StructSet {
             struct_type_index: class,
-            field_index: 1,
+            field_index: READER_FIELDS + 1,
         },
         W::LocalGet(COUNT),
     ]);
     Ok(())
 }
 
+fn reader_lock(class: u32) -> [W<'static>; 3] {
+    [
+        W::LocalGet(0),
+        cast(class),
+        W::StructGet {
+            struct_type_index: class,
+            field_index: READER_LOCK,
+        },
+    ]
+}
+
+fn set_reader_lock(class: u32, lock: u32, code: &mut Vec<W<'static>>) {
+    code.extend([
+        W::LocalGet(0),
+        cast(class),
+        W::LocalGet(lock),
+        W::StructSet {
+            struct_type_index: class,
+            field_index: READER_LOCK,
+        },
+    ]);
+}
+
 fn wrap<R: Read + Seek>(
     kind: u32,
     handle: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) {
+    wrap_with_carrier(kind, handle, None, linker, code);
+}
+
+fn wrap_with_carrier<R: Read + Seek>(
+    kind: u32,
+    handle: u32,
+    cells: Option<u32>,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) {
@@ -1544,10 +2022,17 @@ fn wrap<R: Read + Seek>(
             W::I32Eq,
             W::If(BlockType::Empty),
             W::LocalGet(handle),
-            W::StructNew(instance(class, linker)),
-            W::Return,
-            W::End,
         ]);
+        if class == NumberImpl {
+            code.extend([
+                W::RefNull(RefType::EQREF.heap_type),
+                W::RefNull(RefType::EQREF.heap_type),
+                W::I32Const(0),
+            ]);
+        } else if matches!(class, ObjectImpl | ArrayImpl) {
+            code.push(cells.map_or(W::RefNull(RefType::EQREF.heap_type), W::LocalGet));
+        }
+        code.extend([W::StructNew(instance(class, linker)), W::Return, W::End]);
     }
     let builtin = Builtin::Document(Value);
     for (tag, name) in [

@@ -1,9 +1,11 @@
 //! Directory streams using provider dispatch and a lazy one-element iterator.
 
+mod list;
+
 use super::Class::*;
-use super::{Class, Layout, cast, system::EXTERN};
+use super::{Class, Layout, cast, system::EXTERN, temporary::entry};
 use crate::{
-    java::classfile::{ABSTRACT, MethodRef, PUBLIC, STATIC},
+    java::classfile::{ABSTRACT, MethodRef, PUBLIC, STATIC, VARARGS},
     wasm::{
         archive_runtime::{Import, filesystem::path_io as abi},
         bytecode::{
@@ -15,6 +17,7 @@ use crate::{
     },
 };
 use anyhow::Result;
+use list::LIST;
 use std::io::{Read, Seek};
 use wasm_encoder::{BlockType, HeapType, Instruction as W, ValType};
 
@@ -26,8 +29,14 @@ const FILE_SYSTEM: &str = "()Ljava/nio/file/FileSystem;";
 const PROVIDER: &str = "()Ljava/nio/file/spi/FileSystemProvider;";
 const PATH_MATCHER: &str = "(Ljava/lang/String;)Ljava/nio/file/PathMatcher;";
 const PATH: &str = "()Ljava/nio/file/Path;";
+const DELETE: &str = "(Ljava/nio/file/Path;)V";
+const DELETE_OPTIONAL: &str = "(Ljava/nio/file/Path;)Z";
 const RESOLVE: &str = "(Ljava/lang/String;)Ljava/nio/file/Path;";
 const READ_LINK: &str = "(Ljava/nio/file/Path;)Ljava/nio/file/Path;";
+const ATTRIBUTES: &str = "[Ljava/nio/file/attribute/FileAttribute;";
+const CREATE: &str =
+    "(Ljava/nio/file/Path;[Ljava/nio/file/attribute/FileAttribute;)Ljava/nio/file/Path;";
+const PROVIDER_CREATE: &str = "(Ljava/nio/file/Path;[Ljava/nio/file/attribute/FileAttribute;)V";
 const DIRECTORY: u32 = 0;
 const FILTER: u32 = 1;
 const HANDLE: u32 = 2;
@@ -49,11 +58,20 @@ pub(in crate::wasm::bytecode) enum Method {
     Close,
     HasNext,
     Next,
+    List,
+    ListIterator(bool),
+    ListClose,
     AcceptAll,
     MatchGlob,
     ReadLink,
     ReadWasiLink,
     UnsupportedLink,
+    CreateDirectory(bool),
+    CreateInWasi,
+    CreateInProvider,
+    Delete(bool),
+    DeleteInWasi(bool),
+    DeleteIfExistsDefault,
 }
 
 impl Method {
@@ -70,11 +88,26 @@ impl Method {
         (WasiDirectoryStream, "close", "()V") => Self::Close,
         (DirectoryIterator, "hasNext", "()Z") => Self::HasNext,
         (DirectoryIterator, "next", "()Ljava/lang/Object;") => Self::Next,
+        (Files, "list", LIST) => Self::List,
+        (DirectoryListIterator, "hasNext", "()Z") => Self::ListIterator(false),
+        (DirectoryListIterator, "next", "()Ljava/lang/Object;") => Self::ListIterator(true),
+        (DirectoryListClose, "run", "()V") => Self::ListClose,
         (AcceptAllDirectoryFilter, "accept", FILTER_ACCEPT) => Self::AcceptAll,
         (GlobDirectoryFilter, "accept", FILTER_ACCEPT) => Self::MatchGlob,
         (Files, "readSymbolicLink", READ_LINK) => Self::ReadLink,
         (Provider, "readSymbolicLink", READ_LINK) => Self::UnsupportedLink,
         (WasiProvider, "readSymbolicLink", READ_LINK) => Self::ReadWasiLink,
+        (FileAttribute, "name", "()Ljava/lang/String;") => Self::Abstract,
+        (FileAttribute, "value", "()Ljava/lang/Object;") => Self::Abstract,
+        (Files, "createDirectory" | "createDirectories", CREATE) => Self::CreateDirectory(name == "createDirectories"),
+        (Provider, "createDirectory", PROVIDER_CREATE) => Self::CreateInProvider,
+        (WasiProvider, "createDirectory", PROVIDER_CREATE) => Self::CreateInWasi,
+        (Files, "delete", DELETE) => Self::Delete(false),
+        (Files, "deleteIfExists", DELETE_OPTIONAL) => Self::Delete(true),
+        (Provider, "delete", DELETE) => Self::Abstract,
+        (Provider, "deleteIfExists", DELETE_OPTIONAL) => Self::DeleteIfExistsDefault,
+        (WasiProvider, "delete", DELETE) => Self::DeleteInWasi(false),
+        (WasiProvider, "deleteIfExists", DELETE_OPTIONAL) => Self::DeleteInWasi(true),
     }
 
     pub fn access(self) -> u16 {
@@ -82,6 +115,11 @@ impl Method {
             | match self {
                 Self::Abstract => ABSTRACT,
                 Self::OpenDefault | Self::OpenFiltered | Self::OpenGlob | Self::ReadLink => STATIC,
+                Self::List => STATIC,
+                Self::Delete(_) => STATIC,
+                Self::CreateDirectory(_) => STATIC | VARARGS,
+                Self::CreateInProvider => ABSTRACT | VARARGS,
+                Self::CreateInWasi => VARARGS,
                 _ => 0,
             }
     }
@@ -92,7 +130,7 @@ impl Method {
         mut code: Vec<W<'static>>,
     ) -> Result<Body> {
         let locals = match self {
-            Self::Abstract => {
+            Self::Abstract | Self::CreateInProvider => {
                 code.push(W::Unreachable);
                 vec![]
             }
@@ -101,6 +139,43 @@ impl Method {
                 vec![]
             }
             Self::Open => open(linker, &mut code)?,
+            Self::List => list::open(linker, &mut code)?,
+            Self::ListIterator(next) => list::iterate(next, linker, &mut code)?,
+            Self::ListClose => list::close(linker, &mut code)?,
+            Self::Delete(optional) => {
+                super::channel::provider_for(0, linker, &mut code)?;
+                let (name, descriptor) = if optional {
+                    ("deleteIfExists", DELETE_OPTIONAL)
+                } else {
+                    ("delete", DELETE)
+                };
+                code.extend([
+                    W::LocalGet(0),
+                    W::Call(method(Provider, name, descriptor, linker)?),
+                ]);
+                Vec::new()
+            }
+            Self::DeleteInWasi(optional) => delete_in_wasi(optional, linker, &mut code)?,
+            Self::DeleteIfExistsDefault => {
+                let delete = method(Provider, "delete", DELETE, linker)?;
+                let missing = linker.exception(Builtin::IoException(io::Class::NoSuchFile));
+                exceptions::open_catch(&mut code);
+                code.extend([
+                    W::LocalGet(0),
+                    W::LocalGet(1),
+                    W::Call(delete),
+                    W::I32Const(1),
+                    W::Return,
+                ]);
+                exceptions::close_catch(&mut code);
+                code.extend([
+                    W::LocalTee(2),
+                    W::RefTestNonNull(HeapType::Concrete(missing)),
+                ]);
+                return_if(0, &mut code);
+                code.extend([W::LocalGet(2), W::Throw(TAG)]);
+                vec![PAYLOAD]
+            }
             Self::Iterator => {
                 let stream = linked(WasiDirectoryStream, linker);
                 field(stream, HANDLE, 0, &mut code);
@@ -197,6 +272,8 @@ impl Method {
                 throw(Builtin::UnsupportedOperationException, linker, &mut code);
                 vec![]
             }
+            Self::CreateDirectory(parents) => create_directory(parents, linker, &mut code)?,
+            Self::CreateInWasi => create_in_wasi(1, 2, false, linker, &mut code)?,
         };
         code.push(W::End);
         Ok(Body::new(locals, code))
@@ -258,6 +335,217 @@ impl Method {
     }
 }
 
+pub(in crate::wasm::bytecode) fn class_signature(owner: &str) -> Option<&'static str> {
+    (owner == FileAttribute.name()).then_some("<T:Ljava/lang/Object;>Ljava/lang/Object;")
+}
+
+pub(in crate::wasm::bytecode) fn signature(
+    owner: &str,
+    name: &str,
+    descriptor: &str,
+) -> Option<&'static str> {
+    match (owner, name, descriptor) {
+        ("java/nio/file/attribute/FileAttribute", "value", "()Ljava/lang/Object;") => Some("()TT;"),
+        ("java/nio/file/Files", "list", LIST) => {
+            Some("(Ljava/nio/file/Path;)Ljava/util/stream/Stream<Ljava/nio/file/Path;>;")
+        }
+        ("java/nio/file/Files", "createDirectory" | "createDirectories", CREATE) => Some(
+            "(Ljava/nio/file/Path;[Ljava/nio/file/attribute/FileAttribute<*>;)Ljava/nio/file/Path;",
+        ),
+        ("java/nio/file/spi/FileSystemProvider", "createDirectory", PROVIDER_CREATE) => {
+            Some("(Ljava/nio/file/Path;[Ljava/nio/file/attribute/FileAttribute<*>;)V")
+        }
+        _ => None,
+    }
+}
+
+pub(in crate::wasm::bytecode) fn checked_exceptions(
+    owner: &str,
+    name: &str,
+    descriptor: &str,
+) -> Option<&'static [&'static str]> {
+    match (owner, name, descriptor) {
+        ("java/nio/file/Files", "list", LIST) => Some(&["java/io/IOException"]),
+        ("java/nio/file/Path" | "sun/nio/fs/UnixPath", "toRealPath", super::REAL_PATH) => {
+            Some(&["java/io/IOException"])
+        }
+        ("java/nio/file/Files", "createDirectory" | "createDirectories", CREATE)
+        | ("java/nio/file/spi/FileSystemProvider", "createDirectory", PROVIDER_CREATE) => {
+            Some(&["java/io/IOException"])
+        }
+        (
+            "java/nio/file/Files"
+            | "java/nio/file/spi/FileSystemProvider"
+            | "javawc/internal/WasiFileSystemProvider",
+            "readSymbolicLink",
+            READ_LINK,
+        ) => Some(&["java/io/IOException"]),
+        ("java/nio/file/Files" | "java/nio/file/spi/FileSystemProvider", "delete", DELETE)
+        | (
+            "java/nio/file/Files" | "java/nio/file/spi/FileSystemProvider",
+            "deleteIfExists",
+            DELETE_OPTIONAL,
+        ) => Some(&["java/io/IOException"]),
+        _ => None,
+    }
+}
+
+fn create_directory<R: Read + Seek>(
+    parents: bool,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    nonnull(0, linker, code);
+    let locals = if parents {
+        let unix = linked(UnixPath, linker);
+        code.extend([
+            W::LocalGet(0),
+            W::RefTestNonNull(HeapType::Concrete(unix)),
+            W::If(BlockType::Empty),
+        ]);
+        let locals = create_in_wasi(0, 1, true, linker, code)?;
+        code.extend([W::Return, W::End]);
+        locals
+    } else {
+        Vec::new()
+    };
+    code.extend([
+        W::LocalGet(0),
+        W::Call(method(Path, "getFileSystem", FILE_SYSTEM, linker)?),
+        W::Call(method(FileSystem, "provider", PROVIDER, linker)?),
+        W::LocalGet(0),
+        W::LocalGet(1),
+        W::Call(method(
+            Provider,
+            "createDirectory",
+            PROVIDER_CREATE,
+            linker,
+        )?),
+        W::LocalGet(0),
+    ]);
+    Ok(locals)
+}
+
+pub(super) fn check_attributes<R: Read + Seek>(
+    attrs: u32,
+    attribute: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    nonnull(attrs, linker, code);
+    let attributes = linker.classes.load(ATTRIBUTES)?;
+    let name = method(FileAttribute, "name", "()Ljava/lang/String;", linker)?;
+    code.extend([
+        W::LocalGet(attrs),
+        cast(attributes),
+        W::ArrayLen,
+        W::If(BlockType::Empty),
+        W::LocalGet(attrs),
+        cast(attributes),
+        W::I32Const(0),
+        W::ArrayGet(attributes),
+        W::LocalSet(attribute),
+    ]);
+    nonnull(attribute, linker, code);
+    code.extend([
+        W::LocalGet(attribute),
+        W::Call(name),
+        W::LocalSet(attribute),
+    ]);
+    nonnull(attribute, linker, code);
+    code.extend([
+        W::Call(concat::word("'", linker)),
+        W::LocalGet(attribute),
+        W::Call(concat::word("' not supported as initial attribute", linker)),
+        W::Call(linker.concatenate_strings(3)),
+        W::LocalSet(attribute),
+    ]);
+    exceptions::throw_new_with_message(
+        linker.exception(Builtin::UnsupportedOperationException),
+        W::LocalGet(attribute),
+        code,
+    );
+    code.push(W::End);
+    Ok(())
+}
+
+fn create_in_wasi<R: Read + Seek>(
+    path: u32,
+    attrs: u32,
+    parents: bool,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    let (status, failure, attribute, error_path) = (attrs + 1, attrs + 2, attrs + 3, attrs + 4);
+    let layout = Layout::new(linker)?;
+    check_wasi_path(&layout, path, linker, code);
+    if parents {
+        check_attributes(attrs, attribute, linker, code)?;
+    } else {
+        nonnull(attrs, linker, code);
+        let attributes = linker.classes.load(ATTRIBUTES)?;
+        code.extend([
+            W::LocalGet(attrs),
+            cast(attributes),
+            W::ArrayLen,
+            W::If(BlockType::Empty),
+        ]);
+        entry::native(path, attrs, true, false, error_path, &layout, linker, code)?;
+        code.extend([W::Return, W::End]);
+    }
+    layout.path_units(path, code);
+    code.extend([
+        W::I32Const(i32::from(parents)),
+        W::Call(linker.import(Import::DirectoryCreate)),
+        W::LocalSet(status),
+    ]);
+    let mut locals = vec![ValType::I32, PAYLOAD, PAYLOAD];
+    if parents {
+        let absolute = method(Path, "toAbsolutePath", PATH, linker)?;
+        code.extend([
+            W::LocalGet(path),
+            W::LocalSet(error_path),
+            W::LocalGet(status),
+            W::I32Const(abi::OK),
+            W::I32Ne,
+            W::LocalGet(status),
+            W::I32Const(abi::CREATED_PARENTS),
+            W::I32Ne,
+            W::I32And,
+            W::LocalGet(status),
+            W::I32Const(abi::ALREADY_EXISTS),
+            W::I32Ne,
+            W::I32And,
+            W::If(BlockType::Empty),
+            W::LocalGet(path),
+            W::Call(absolute),
+            W::LocalSet(error_path),
+            W::End,
+        ]);
+        path_errors(&layout, error_path, status, failure, linker, code)?;
+        if linker.classes.target_release() < 21 {
+            code.extend([
+                W::LocalGet(status),
+                W::I32Const(abi::CREATED_PARENTS),
+                W::I32Eq,
+                W::If(BlockType::Result(PAYLOAD)),
+                W::LocalGet(path),
+                W::Call(absolute),
+                W::Else,
+                W::LocalGet(path),
+                W::End,
+            ]);
+        } else {
+            code.push(W::LocalGet(path));
+        }
+        locals.push(PAYLOAD);
+    } else {
+        path_errors(&layout, path, status, failure, linker, code)?;
+        locals.extend(entry::LOCALS);
+    }
+    Ok(locals)
+}
+
 fn open<R: Read + Seek>(
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
@@ -313,7 +601,34 @@ fn read_link<R: Read + Seek>(
     Ok(vec![ValType::I32, PAYLOAD, PAYLOAD])
 }
 
-fn check_wasi_path<R: Read + Seek>(
+pub(super) fn real_path<R: Read + Seek>(
+    layout: &Layout,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    const PATH_ARG: u32 = 0;
+    const FOLLOW: u32 = 2;
+    const INDEX: u32 = 3;
+    const STATUS: u32 = 4;
+    const FAILURE: u32 = 5;
+    super::attributes::follows(1, FOLLOW, INDEX, linker, code)?;
+    layout.path_units(PATH_ARG, code);
+    code.extend([
+        W::LocalGet(FOLLOW),
+        W::I32Const(i32::from(linker.classes.target_release())),
+        W::Call(linker.import(Import::PathReal)),
+        cast(layout.chars),
+        W::StructNew(layout.string),
+        W::StructNew(layout.path),
+        W::LocalSet(PATH_ARG),
+        W::LocalSet(STATUS),
+    ]);
+    path_errors(layout, PATH_ARG, STATUS, FAILURE, linker, code)?;
+    code.push(W::LocalGet(PATH_ARG));
+    Ok(vec![ValType::I32, ValType::I32, ValType::I32, PAYLOAD])
+}
+
+pub(super) fn check_wasi_path<R: Read + Seek>(
     layout: &Layout,
     path: u32,
     linker: &mut Linker<R>,
@@ -330,7 +645,33 @@ fn check_wasi_path<R: Read + Seek>(
     code.push(W::End);
 }
 
-fn path_errors<R: Read + Seek>(
+fn delete_in_wasi<R: Read + Seek>(
+    optional: bool,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    const PATH: u32 = 1;
+    const STATUS: u32 = 2;
+    const FAILURE: u32 = 3;
+    let layout = Layout::new(linker)?;
+    check_wasi_path(&layout, PATH, linker, code);
+    layout.path_units(PATH, code);
+    code.extend([
+        W::Call(linker.import(Import::PathDelete)),
+        W::LocalSet(STATUS),
+    ]);
+    if optional {
+        code.extend([W::LocalGet(STATUS), W::I32Const(abi::MISSING), W::I32Eq]);
+        return_if(0, code);
+    }
+    path_errors(&layout, PATH, STATUS, FAILURE, linker, code)?;
+    if optional {
+        code.push(W::I32Const(1));
+    }
+    Ok(vec![ValType::I32, PAYLOAD])
+}
+
+pub(super) fn path_errors<R: Read + Seek>(
     layout: &Layout,
     path: u32,
     outcome: u32,
@@ -338,12 +679,51 @@ fn path_errors<R: Read + Seek>(
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<()> {
-    for (status, kind) in [
-        (abi::MISSING, io::Class::NoSuchFile),
-        (abi::DENIED, io::Class::AccessDenied),
-        (abi::NOT_DIRECTORY, io::Class::NotDirectory),
-        (abi::NOT_LINK, io::Class::NotLink),
-        (abi::FAILED, io::Class::FileSystem),
+    for (status, kind, reason) in [
+        (abi::MISSING, io::Class::NoSuchFile, None),
+        (abi::DENIED, io::Class::AccessDenied, None),
+        (abi::NOT_DIRECTORY, io::Class::NotDirectory, None),
+        (abi::DIRECTORY_NOT_EMPTY, io::Class::DirectoryNotEmpty, None),
+        (
+            abi::INVALID_DOS,
+            io::Class::FileSystem,
+            Some("Value of user.DOSATTRIB attribute is invalid"),
+        ),
+        (
+            abi::UNSAFE_LINK,
+            io::Class::FileSystem,
+            Some(
+                "Too many levels of symbolic links or unable to access attributes of symbolic link",
+            ),
+        ),
+        (
+            abi::SYMLINK_LOOP,
+            io::Class::FileSystem,
+            Some("Too many levels of symbolic links"),
+        ),
+        (
+            abi::READ_ONLY,
+            io::Class::FileSystem,
+            Some("Read-only file system"),
+        ),
+        (
+            abi::UNSUPPORTED_OPERATION,
+            io::Class::FileSystem,
+            Some("Operation not supported"),
+        ),
+        (abi::NOT_LINK, io::Class::NotLink, None),
+        (
+            abi::NAME_TOO_LONG,
+            io::Class::FileSystem,
+            Some("File name too long"),
+        ),
+        (abi::FAILED, io::Class::FileSystem, None),
+        (abi::ALREADY_EXISTS, io::Class::AlreadyExists, None),
+        (
+            abi::NOT_DIRECTORY_COMPONENT,
+            io::Class::FileSystem,
+            Some("Not a directory"),
+        ),
     ] {
         let builtin = Builtin::IoException(kind);
         let exception = linker.exception(builtin);
@@ -353,7 +733,12 @@ fn path_errors<R: Read + Seek>(
                 &MethodRef {
                     class: builtin.name().into(),
                     name: "<init>".into(),
-                    descriptor: io::SINGLE_FILE.into(),
+                    descriptor: if reason.is_some() {
+                        io::FILES_REASON
+                    } else {
+                        io::SINGLE_FILE
+                    }
+                    .into(),
                 },
                 exception,
                 exception,
@@ -368,6 +753,9 @@ fn path_errors<R: Read + Seek>(
             W::LocalTee(failure),
         ]);
         field(layout.path, 0, path, code);
+        if let Some(reason) = reason {
+            code.extend([W::RefNull(NULL_REF), W::Call(concat::word(reason, linker))]);
+        }
         code.extend([W::Call(init), W::LocalGet(failure), W::Throw(TAG), W::End]);
     }
     Ok(())

@@ -413,6 +413,7 @@ pub(in crate::wasm::bytecode) fn platform_default(
         (Builtin::Annotation(Class::Deprecated), "forRemoval") => {
             Some(AnnotationValue::Boolean(false))
         }
+        (Builtin::Annotation(Class::BeanTransient), "value") => Some(AnnotationValue::Boolean(true)),
         _ => None,
     }
 }

@@ -184,8 +184,8 @@ fn read_line<R: Read + Seek>(
         W::LocalSet(READER),
     ]);
     nonnull(READER, linker, code);
-    code.push(W::LocalGet(READER));
     decoded_input::new(
+        READER,
         [
             W::Call(encoding),
             W::RefCastNonNull(HeapType::Concrete(string)),

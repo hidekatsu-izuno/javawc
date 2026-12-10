@@ -1,0 +1,371 @@
+//! Numerical and ISO text operations for Java LocalDate.
+
+use super::gregorian::{civil_date, epoch_day, is_leap_year, month_length};
+
+pub const NOW: i32 = 0;
+pub const OF: i32 = 1;
+pub const OF_YEAR_DAY: i32 = 2;
+pub const OF_EPOCH_DAY: i32 = 3;
+pub const YEAR: i32 = 4;
+pub const MONTH: i32 = 5;
+pub const DAY_OF_MONTH: i32 = 6;
+pub const DAY_OF_YEAR: i32 = 7;
+pub const DAY_OF_WEEK: i32 = 8;
+pub const LEAP: i32 = 9;
+pub const MONTH_LENGTH: i32 = 10;
+pub const YEAR_LENGTH: i32 = 11;
+pub const HASH: i32 = 12;
+pub const COMPARE: i32 = 13;
+pub const PLUS: i32 = 14;
+pub const MINUS: i32 = 15;
+pub const WITH_YEAR: i32 = 16;
+pub const WITH_MONTH: i32 = 17;
+pub const WITH_DAY: i32 = 18;
+pub const WITH_YEAR_DAY: i32 = 19;
+pub const DAYS: i64 = 0;
+pub const WEEKS: i64 = 1;
+pub const MONTHS: i64 = 2;
+pub const YEARS: i64 = 3;
+
+pub const MIN_DAY: i64 = -365_243_219_162;
+pub const MAX_DAY: i64 = 365_241_780_471;
+const YEAR_RANGE: &str = "-999999999 - 999999999";
+pub const INVALID_DATE: i32 = 1;
+pub const OVERFLOW: i32 = 2;
+
+/// The ISO year, month and day components between two Java epoch days.
+pub fn period_between(start: i64, end: i64) -> Option<(i32, i32, i32)> {
+    if !(MIN_DAY..=MAX_DAY).contains(&start) || !(MIN_DAY..=MAX_DAY).contains(&end) {
+        return None;
+    }
+    let (start_year, start_month, start_day) = civil_date(start);
+    let (end_year, end_month, end_day) = civil_date(end);
+    let start_month = start_year * 12 + i64::from(start_month - 1);
+    let end_month_index = end_year * 12 + i64::from(end_month - 1);
+    let mut months = end_month_index - start_month;
+    let mut days = i64::from(end_day) - i64::from(start_day);
+    if months > 0 && days < 0 {
+        months -= 1;
+        let adjusted = start_month + months;
+        let year = adjusted.div_euclid(12);
+        let month = adjusted.rem_euclid(12) as u32 + 1;
+        days = end - epoch_day(year, month, start_day.min(month_length(year, month)));
+    } else if months < 0 && days > 0 {
+        months += 1;
+        days -= i64::from(month_length(end_year, end_month));
+    }
+    Some(((months / 12) as i32, (months % 12) as i32, days as i32))
+}
+
+pub const MONTH_NAMES: [&str; 12] = [
+    "JANUARY",
+    "FEBRUARY",
+    "MARCH",
+    "APRIL",
+    "MAY",
+    "JUNE",
+    "JULY",
+    "AUGUST",
+    "SEPTEMBER",
+    "OCTOBER",
+    "NOVEMBER",
+    "DECEMBER",
+];
+pub const WEEKDAY_NAMES: [&str; 7] = [
+    "MONDAY",
+    "TUESDAY",
+    "WEDNESDAY",
+    "THURSDAY",
+    "FRIDAY",
+    "SATURDAY",
+    "SUNDAY",
+];
+
+#[derive(Debug)]
+pub struct Failure {
+    pub kind: i32,
+    pub message: String,
+}
+
+impl Failure {
+    fn date(message: String) -> Self {
+        Self {
+            kind: INVALID_DATE,
+            message,
+        }
+    }
+
+    fn overflow() -> Self {
+        Self {
+            kind: OVERFLOW,
+            message: "long overflow".into(),
+        }
+    }
+}
+
+type DateResult = Result<i64, Failure>;
+
+pub fn invalid(field: &str, range: &str, value: i64) -> Failure {
+    Failure::date(format!(
+        "Invalid value for {field} (valid values {range}): {value}"
+    ))
+}
+
+fn valid_year(year: i64) -> DateResult {
+    if (-999_999_999..=999_999_999).contains(&year) {
+        Ok(year)
+    } else {
+        Err(invalid("Year", YEAR_RANGE, year))
+    }
+}
+
+fn valid_month(month: i64) -> Result<u32, Failure> {
+    if (1..=12).contains(&month) {
+        Ok(month as u32)
+    } else {
+        Err(invalid("MonthOfYear", "1 - 12", month))
+    }
+}
+
+pub fn of(year: i64, month: i64, day: i64) -> DateResult {
+    valid_year(year)?;
+    let month = valid_month(month)?;
+    if !(1..=31).contains(&day) {
+        return Err(invalid("DayOfMonth", "1 - 28/31", day));
+    }
+    if day > i64::from(month_length(year, month)) {
+        let message = if month == 2 && day == 29 {
+            format!("Invalid date 'February 29' as '{year}' is not a leap year")
+        } else {
+            format!("Invalid date '{} {day}'", MONTH_NAMES[month as usize - 1])
+        };
+        return Err(Failure::date(message));
+    }
+    Ok(epoch_day(year, month, day as u32))
+}
+
+fn of_year_day(year: i64, day: i64) -> DateResult {
+    valid_year(year)?;
+    if !(1..=366).contains(&day) {
+        return Err(invalid("DayOfYear", "1 - 365/366", day));
+    }
+    if day == 366 && !is_leap_year(year) {
+        return Err(Failure::date(format!(
+            "Invalid date 'DayOfYear 366' as '{year}' is not a leap year"
+        )));
+    }
+    Ok(epoch_day(year, 1, 1) + day - 1)
+}
+
+fn of_epoch_day(release: i32, day: i64) -> DateResult {
+    if (MIN_DAY..=MAX_DAY).contains(&day) {
+        return Ok(day);
+    }
+    if release == 8 {
+        // Java 8 checks the computed year after its wrapping intermediate estimate.
+        let mut shifted = day.wrapping_add(719_468);
+        let cycles = if shifted < 0 {
+            (shifted + 1) / 146_097 - 1
+        } else {
+            0
+        };
+        shifted = shifted.wrapping_sub(cycles.wrapping_mul(146_097));
+        let mut year = shifted.wrapping_mul(400).wrapping_add(591) / 146_097;
+        let days_before = |year: i64| year * 365 + year / 4 - year / 100 + year / 400;
+        let mut day_of_year = shifted.wrapping_sub(days_before(year));
+        if day_of_year < 0 {
+            year -= 1;
+            day_of_year = shifted.wrapping_sub(days_before(year));
+        }
+        let march_month = (day_of_year.wrapping_mul(5).wrapping_add(2) / 153) as i32;
+        return Err(invalid(
+            "Year",
+            YEAR_RANGE,
+            year + cycles * 400 + i64::from(march_month / 10),
+        ));
+    }
+    Err(invalid("EpochDay", "-365243219162 - 365241780471", day))
+}
+
+fn previous_valid(year: i64, month: u32, day: u32) -> i64 {
+    epoch_day(year, month, day.min(month_length(year, month)))
+}
+
+fn plus(release: i32, date: i64, amount: i64, unit: i64) -> DateResult {
+    let (year, month, day) = civil_date(date);
+    match unit {
+        DAYS => {
+            let dom = i64::from(day).wrapping_add(amount);
+            if month == 12 && (32..=59).contains(&dom) {
+                valid_year(year + 1)?;
+            }
+            of_epoch_day(
+                release,
+                date.checked_add(amount).ok_or_else(Failure::overflow)?,
+            )
+        }
+        WEEKS => plus(
+            release,
+            date,
+            amount.checked_mul(7).ok_or_else(Failure::overflow)?,
+            DAYS,
+        ),
+        MONTHS => {
+            let total = (year * 12 + i64::from(month) - 1).wrapping_add(amount);
+            let year = valid_year(total.div_euclid(12))?;
+            Ok(previous_valid(year, total.rem_euclid(12) as u32 + 1, day))
+        }
+        YEARS => Ok(previous_valid(
+            valid_year(year.wrapping_add(amount))?,
+            month,
+            day,
+        )),
+        _ => unreachable!("unknown local date unit"),
+    }
+}
+
+pub fn execute(release: i32, operation: i32, a: i64, b: i64, c: i64) -> DateResult {
+    match operation {
+        OF => return of(a, b, c),
+        OF_YEAR_DAY => return of_year_day(a, b),
+        OF_EPOCH_DAY => return of_epoch_day(release, a),
+        DAY_OF_WEEK => return Ok((a + 3).rem_euclid(7) + 1),
+        PLUS => return plus(release, a, b, c),
+        MINUS if b == i64::MIN => return plus(release, plus(release, a, i64::MAX, c)?, 1, c),
+        MINUS => return plus(release, a, -b, c),
+        _ => {}
+    }
+    let (year, month, day) = civil_date(a);
+    match operation {
+        YEAR => Ok(year),
+        MONTH => Ok(i64::from(month)),
+        DAY_OF_MONTH => Ok(i64::from(day)),
+        DAY_OF_YEAR => Ok(a - epoch_day(year, 1, 1) + 1),
+        LEAP => Ok(i64::from(is_leap_year(year))),
+        MONTH_LENGTH => Ok(i64::from(month_length(year, month))),
+        YEAR_LENGTH => Ok(365 + i64::from(is_leap_year(year))),
+        HASH => {
+            let year = year as i32;
+            let part = (year << 11)
+                .wrapping_add((month as i32) << 6)
+                .wrapping_add(day as i32);
+            Ok(i64::from((year & !0x7ff) ^ part))
+        }
+        COMPARE => {
+            let (other_year, other_month, other_day) = civil_date(b);
+            if year != other_year {
+                Ok(year - other_year)
+            } else if month != other_month {
+                Ok(i64::from(month) - i64::from(other_month))
+            } else {
+                Ok(i64::from(day) - i64::from(other_day))
+            }
+        }
+        WITH_YEAR => Ok(previous_valid(valid_year(b)?, month, day)),
+        WITH_MONTH => Ok(previous_valid(year, valid_month(b)?, day)),
+        WITH_DAY => of(year, i64::from(month), b),
+        WITH_YEAR_DAY => of_year_day(year, b),
+        _ => unreachable!("unknown local date operation"),
+    }
+}
+
+pub fn format(day: i64) -> String {
+    let (year, month, day) = civil_date(day);
+    let year = if year < 0 {
+        format!("-{:04}", -year)
+    } else if year > 9_999 {
+        format!("+{year}")
+    } else {
+        format!("{year:04}")
+    };
+    format!("{year}-{month:02}-{day:02}")
+}
+
+#[derive(Debug)]
+pub struct ParseFailure {
+    pub index: i32,
+    pub message: Vec<u16>,
+    pub cause: Option<String>,
+}
+
+pub fn parse(input: &[u16]) -> Result<i64, ParseFailure> {
+    let mut index = 0;
+    let digit = |unit: u16| {
+        unit.checked_sub(u16::from(b'0'))
+            .filter(|&digit| digit < 10)
+            .map(i64::from)
+    };
+    let error = |index, suffix: &str, cause| {
+        let mut message = "Text '".encode_utf16().collect::<Vec<_>>();
+        message.extend(&input[..input.len().min(64)]);
+        if input.len() > 64 {
+            message.extend("...".encode_utf16());
+        }
+        message.extend(suffix.encode_utf16());
+        ParseFailure {
+            index,
+            message,
+            cause,
+        }
+    };
+    let lexical = |index: usize| {
+        error(
+            index as i32,
+            &format!("' could not be parsed at index {index}"),
+            None,
+        )
+    };
+    let sign = match input.first().copied() {
+        Some(45) => -1,
+        Some(43) => 1,
+        _ => 0,
+    };
+    if sign != 0 {
+        index += 1;
+    }
+    let year_start = index;
+    let mut year = 0;
+    while index - year_start < 10 {
+        let Some(value) = input.get(index).and_then(|&unit| digit(unit)) else {
+            break;
+        };
+        year = year * 10 + value;
+        index += 1;
+    }
+    let width = index - year_start;
+    if width < 4 {
+        return Err(lexical(year_start));
+    }
+    if (sign == 0 && width > 4) || (sign == 1 && width == 4) || (sign == -1 && year == 0) {
+        return Err(lexical(0));
+    }
+    if sign == -1 {
+        year = -year;
+    }
+    let two = |index: usize| -> Option<i64> {
+        Some(digit(*input.get(index)?)? * 10 + digit(*input.get(index + 1)?)?)
+    };
+    if input.get(index) != Some(&45) {
+        return Err(lexical(index));
+    }
+    index += 1;
+    let month = two(index).ok_or_else(|| lexical(index))?;
+    index += 2;
+    if input.get(index) != Some(&45) {
+        return Err(lexical(index));
+    }
+    index += 1;
+    let day = two(index).ok_or_else(|| lexical(index))?;
+    index += 2;
+    if index != input.len() {
+        return Err(error(
+            index as i32,
+            &format!("' could not be parsed, unparsed text found at index {index}"),
+            None,
+        ));
+    }
+    of(year, month, day).map_err(|failure| {
+        let suffix = format!("' could not be parsed: {}", failure.message);
+        error(0, &suffix, Some(failure.message))
+    })
+}

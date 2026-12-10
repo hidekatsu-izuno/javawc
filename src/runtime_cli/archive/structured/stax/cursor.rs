@@ -68,7 +68,7 @@ impl Cursor {
             event: Event::Initial,
             document: None,
             elements: Vec::new(),
-            bindings: HashMap::from([("xml".into(), XML.into()), ("xmlns".into(), XMLNS.into())]),
+            bindings: HashMap::new(),
             result,
         }
     }
@@ -224,10 +224,7 @@ impl Cursor {
         let uri = if attribute && prefix.is_empty() {
             None
         } else {
-            self.bindings
-                .get(prefix)
-                .filter(|uri| !uri.is_empty())
-                .cloned()
+            self.namespace_uri(prefix).map(str::to_owned)
         };
         Name {
             uri,
@@ -260,6 +257,18 @@ impl Cursor {
             .namespaces
             .get(index as usize)
             .ok_or(abi::BAD_INDEX)
+    }
+
+    fn namespace_uri(&self, prefix: &str) -> Option<&str> {
+        match prefix {
+            "xml" => Some(XML),
+            "xmlns" => Some(XMLNS),
+            prefix => self
+                .bindings
+                .get(prefix)
+                .filter(|uri| !uri.is_empty())
+                .map(String::as_str),
+        }
     }
 
     fn prefix_candidates<'a, 'b>(
@@ -330,15 +339,11 @@ impl Cursor {
                 .element()
                 .ok()
                 .and_then(|element| element.name.uri.as_deref()),
-            abi::SCOPE_URI => self
-                .bindings
-                .get(first.unwrap_or(""))
-                .filter(|uri| !uri.is_empty())
-                .map(String::as_str),
+            abi::SCOPE_URI => self.namespace_uri(first.unwrap_or("")),
             abi::SCOPE_PREFIX => {
                 let uri = first.unwrap_or("");
                 self.prefix_candidates(uri)
-                    .find(|prefix| self.bindings.get(*prefix).is_some_and(|value| value == uri))
+                    .find(|prefix| self.namespace_uri(prefix) == Some(uri))
             }
             abi::DECL_PREFIX => {
                 let prefix = self.namespace(index)?.prefix();

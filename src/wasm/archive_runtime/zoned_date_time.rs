@@ -1,0 +1,904 @@
+//! Gregorian date-time formatting and zone resolution for archive guests.
+
+pub mod pattern;
+
+use std::{collections::HashSet, sync::OnceLock};
+
+use jiff::{
+    Timestamp,
+    tz::{AmbiguousOffset, TimeZone, TimeZoneDatabase},
+};
+
+use super::gregorian::{civil_date, epoch_day, month_length};
+
+pub const TO_STRING: i32 = 0;
+pub const RFC_1123: i32 = 1;
+pub const ISO_ZONED: i32 = 2;
+pub const ISO_OFFSET: i32 = 3;
+pub const ISO_LOCAL: i32 = 4;
+pub const OFFSET_ID: i32 = 5;
+pub const ISO_DATE: i32 = 6;
+pub const ISO_TIME: i32 = 7;
+pub const LOCAL_TIME_TEXT: i32 = 8;
+pub const LOCAL_DATE_TIME_TEXT: i32 = 9;
+pub const LOCAL_DATE_TIME_PARSE: i32 = 10;
+
+pub const EPOCH_DAY: i32 = 0;
+pub const YEAR: i32 = 1;
+pub const MONTH: i32 = 2;
+pub const DAY: i32 = 3;
+pub const DAY_OF_YEAR: i32 = 4;
+pub const WEEKDAY: i32 = 5;
+pub const HOUR: i32 = 6;
+pub const MINUTE: i32 = 7;
+pub const SECOND: i32 = 8;
+pub const LOCAL_HASH: i32 = 9;
+pub const SECOND_OF_DAY: i32 = 10;
+
+pub const REGION: i32 = i32::MIN;
+pub const LOCAL_NORMAL: i32 = 0;
+pub const LOCAL_GAP: i32 = 1;
+pub const LOCAL_FOLD: i32 = 2;
+pub const TRANSITION_LOCAL: i32 = 0;
+pub const TRANSITION_NEXT: i32 = 1;
+pub const TRANSITION_PREVIOUS: i32 = 2;
+pub const DAY_SECONDS: i64 = 86_400;
+pub const MAX_OFFSET: i32 = 18 * 3_600;
+const MAX_YEAR: i64 = 999_999_999;
+const WEEKDAYS: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+const MONTHS: [&str; 12] = [
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+];
+
+#[derive(Clone, Copy)]
+pub struct DateTime {
+    pub seconds: i64,
+    pub nanos: i32,
+    pub offset: i32,
+}
+
+pub struct Transition {
+    pub seconds: i64,
+    pub before: i32,
+    pub after: i32,
+}
+
+impl DateTime {
+    pub fn local(self) -> (i64, i64) {
+        let local = self.seconds.saturating_add(i64::from(self.offset));
+        (local.div_euclid(DAY_SECONDS), local.rem_euclid(DAY_SECONDS))
+    }
+
+    pub fn field(self, field: i32) -> i64 {
+        let (day, time) = self.local();
+        let (year, month, day_of_month) = civil_date(day);
+        match field {
+            EPOCH_DAY => day,
+            YEAR => year,
+            MONTH => i64::from(month),
+            DAY => i64::from(day_of_month),
+            DAY_OF_YEAR => day - epoch_day(year, 1, 1) + 1,
+            WEEKDAY => (day + 3).rem_euclid(7) + 1,
+            HOUR => time / 3_600,
+            MINUTE => time / 60 % 60,
+            SECOND => time % 60,
+            SECOND_OF_DAY => time,
+            LOCAL_HASH => {
+                let year = year as i32;
+                let date_hash =
+                    (year & !0x7ff) ^ ((year << 11) + ((month as i32) << 6) + day_of_month as i32);
+                let nanos = time * 1_000_000_000 + i64::from(self.nanos);
+                i64::from(date_hash ^ (nanos ^ (nanos >> 32)) as i32)
+            }
+            _ => 0,
+        }
+    }
+
+    pub fn format(self, mode: i32, region: Option<&str>) -> Result<String, String> {
+        use std::fmt::Write;
+        if mode == OFFSET_ID {
+            return Ok(offset_id(self.offset));
+        }
+        let (epoch, time) = self.local();
+        let (year, month, day) = civil_date(epoch);
+        let (hour, minute, second) = (time / 3_600, time / 60 % 60, time % 60);
+        if mode == RFC_1123 {
+            if year < 0 {
+                return Err(format!(
+                    "Field Year cannot be printed as the value {year} cannot be negative according to the SignStyle"
+                ));
+            }
+            if year > 9999 {
+                return Err(format!(
+                    "Field Year cannot be printed as the value {year} exceeds the maximum print width of 4"
+                ));
+            }
+            let offset = if self.offset == 0 {
+                "GMT".into()
+            } else {
+                let abs = self.offset.abs();
+                format!(
+                    "{}{:02}{:02}",
+                    if self.offset < 0 { '-' } else { '+' },
+                    abs / 3_600,
+                    abs / 60 % 60
+                )
+            };
+            return Ok(format!(
+                "{}, {day} {} {year:04} {hour:02}:{minute:02}:{second:02} {offset}",
+                WEEKDAYS[(epoch + 3).rem_euclid(7) as usize],
+                MONTHS[month as usize - 1],
+            ));
+        }
+        if mode == ISO_DATE {
+            return Ok(date_text(year, month, day));
+        }
+        let short = matches!(mode, TO_STRING | LOCAL_TIME_TEXT | LOCAL_DATE_TIME_TEXT);
+        let mut text = if matches!(mode, ISO_TIME | LOCAL_TIME_TEXT) {
+            format!("{hour:02}:{minute:02}")
+        } else {
+            format!("{}T{hour:02}:{minute:02}", date_text(year, month, day))
+        };
+        if !short || second != 0 || self.nanos != 0 {
+            write!(text, ":{second:02}").unwrap();
+        }
+        if self.nanos != 0 {
+            if short {
+                if self.nanos % 1_000_000 == 0 {
+                    write!(text, ".{:03}", self.nanos / 1_000_000).unwrap();
+                } else if self.nanos % 1000 == 0 {
+                    write!(text, ".{:06}", self.nanos / 1000).unwrap();
+                } else {
+                    write!(text, ".{:09}", self.nanos).unwrap();
+                }
+            } else {
+                let fraction = format!("{:09}", self.nanos);
+                write!(text, ".{}", fraction.trim_end_matches('0')).unwrap();
+            }
+        }
+        if !matches!(
+            mode,
+            ISO_LOCAL | ISO_TIME | LOCAL_TIME_TEXT | LOCAL_DATE_TIME_TEXT
+        ) {
+            text.push_str(&offset_id(self.offset));
+        }
+        if matches!(mode, TO_STRING | ISO_ZONED)
+            && let Some(region) = region
+        {
+            write!(text, "[{region}]").unwrap();
+        }
+        Ok(text)
+    }
+}
+
+fn date_text(year: i64, month: u32, day: u32) -> String {
+    match year {
+        ..=-1 => format!("-{:04}-{month:02}-{day:02}", year.abs()),
+        0..=9999 => format!("{year:04}-{month:02}-{day:02}"),
+        _ => format!("+{year}-{month:02}-{day:02}"),
+    }
+}
+
+pub fn offset_id(seconds: i32) -> String {
+    if seconds == 0 {
+        return "Z".into();
+    }
+    let sign = if seconds < 0 { '-' } else { '+' };
+    let seconds = seconds.abs();
+    let (hour, minute, second) = (seconds / 3_600, seconds / 60 % 60, seconds % 60);
+    if second == 0 {
+        format!("{sign}{hour:02}:{minute:02}")
+    } else {
+        format!("{sign}{hour:02}:{minute:02}:{second:02}")
+    }
+}
+
+pub struct Zone {
+    pub id: String,
+    pub fixed: Option<i32>,
+    rules: Option<TimeZone>,
+}
+
+impl Zone {
+    fn fixed(offset: i32) -> Self {
+        Self {
+            id: offset_id(offset),
+            fixed: Some(offset),
+            rules: None,
+        }
+    }
+
+    pub fn offset(&self, instant: i64) -> i32 {
+        if self.rules.is_none() {
+            return self.fixed.unwrap_or(0);
+        }
+        let zone = self.rules.as_ref().unwrap();
+        let time = Timestamp::from_second(instant).unwrap_or_else(|_| {
+            let (year, month, day) = civil_date(instant.div_euclid(DAY_SECONDS));
+            // Historical rules use their first offset before any transitions.
+            // Future recurring rules repeat with the Gregorian calendar.
+            let year = if year < 0 {
+                1200
+            } else {
+                2400 + year.rem_euclid(400)
+            };
+            Timestamp::from_second(
+                epoch_day(year, month, day.min(month_length(year, month))) * DAY_SECONDS
+                    + instant.rem_euclid(DAY_SECONDS),
+            )
+            .unwrap()
+        });
+        zone.to_offset(time).seconds()
+    }
+
+    pub fn local_offsets(&self, local_seconds: i64) -> (i32, i32, i32) {
+        if let Some(offset) = self.fixed {
+            return (LOCAL_NORMAL, offset, offset);
+        }
+        let (year, month, day) = civil_date(local_seconds.div_euclid(DAY_SECONDS));
+        let year = match year {
+            ..=-10_000 => 1200,
+            10_000.. => 2400 + year.rem_euclid(400),
+            _ => year,
+        };
+        let time = local_seconds.rem_euclid(DAY_SECONDS);
+        let date = jiff::civil::DateTime::new(
+            year as i16,
+            month as i8,
+            day.min(month_length(year, month)) as i8,
+            (time / 3600) as i8,
+            (time / 60 % 60) as i8,
+            (time % 60) as i8,
+            0,
+        )
+        .expect("archive civil date and time");
+        let rules = self.rules.as_ref().expect("the zone has offset rules");
+        match rules.to_ambiguous_timestamp(date).offset() {
+            AmbiguousOffset::Unambiguous { offset } => {
+                (LOCAL_NORMAL, offset.seconds(), offset.seconds())
+            }
+            AmbiguousOffset::Gap { before, after } => {
+                (LOCAL_GAP, before.seconds(), after.seconds())
+            }
+            AmbiguousOffset::Fold { before, after } => {
+                (LOCAL_FOLD, before.seconds(), after.seconds())
+            }
+        }
+    }
+
+    pub fn local_transition(&self, local_seconds: i64) -> Option<Transition> {
+        let (kind, before, after) = self.local_offsets(local_seconds);
+        if kind == LOCAL_NORMAL {
+            return None;
+        }
+        let earliest = local_seconds - i64::from(before.max(after));
+        let latest = local_seconds - i64::from(before.min(after));
+        self.transition(earliest, 0, true).filter(|transition| {
+            transition.seconds <= latest && transition.before == before && transition.after == after
+        })
+    }
+
+    pub fn transition(&self, seconds: i64, nanos: i32, forward: bool) -> Option<Transition> {
+        let rules = self.rules.as_ref()?;
+        let (point, shift, first_recurring_year) = match Timestamp::new(seconds, nanos) {
+            Ok(point) => (point, 0, i64::MIN),
+            Err(_) if seconds < 0 && forward => (Timestamp::MIN, 0, i64::MIN),
+            Err(_) if seconds < 0 => return None,
+            Err(_) => {
+                // Map far-future dates back by complete Gregorian cycles. A zone
+                // without future changes still reports its actual last transition.
+                let (year, _, _) = civil_date(seconds.div_euclid(DAY_SECONDS));
+                let equivalent = 2400 + year.rem_euclid(400);
+                let shift = (epoch_day(year, 1, 1) - epoch_day(equivalent, 1, 1)) * DAY_SECONDS;
+                (
+                    Timestamp::new(seconds - shift, nanos).ok()?,
+                    shift,
+                    epoch_day(equivalent - 1, 1, 1) * DAY_SECONDS,
+                )
+            }
+        };
+        let convert = |transition: jiff::tz::TimeZoneTransition<'_>| {
+            let epoch = transition.timestamp().as_second();
+            let preceding = Timestamp::from_second(epoch - 1).ok()?;
+            let before = rules.to_offset(preceding).seconds();
+            let after = transition.offset().seconds();
+            (before != after).then_some(Transition {
+                seconds: if epoch >= first_recurring_year {
+                    epoch + shift
+                } else {
+                    epoch
+                },
+                before,
+                after,
+            })
+        };
+        if forward {
+            rules.following(point).find_map(convert)
+        } else {
+            rules.preceding(point).find_map(convert)
+        }
+    }
+
+    pub fn is_fixed(&self) -> bool {
+        self.rules.as_ref().is_none_or(|rules| {
+            rules.to_fixed_offset().is_ok()
+                || !rules.preceding(Timestamp::MAX).any(|transition| {
+                    let before = Timestamp::from_second(transition.timestamp().as_second() - 1);
+                    before.is_ok_and(|before| rules.to_offset(before) != transition.offset())
+                })
+        })
+    }
+}
+
+pub struct ZoneError {
+    pub unknown: bool,
+    pub message: String,
+}
+
+pub fn region_rules(id: &str) -> Option<TimeZone> {
+    if let Ok(rules) = TimeZone::get(id)
+        && rules.iana_name() == Some(id)
+    {
+        return Some(rules);
+    }
+    // Some system tzdata builds omit backward links supplied with IANA tzdata.
+    // Check the bundled names before using Jiff's case-insensitive lookup.
+    static BUNDLED_NAMES: OnceLock<HashSet<String>> = OnceLock::new();
+    let database = TimeZoneDatabase::bundled();
+    let names =
+        BUNDLED_NAMES.get_or_init(|| database.available().map(|id| id.to_string()).collect());
+    if names.contains(id) {
+        database.get(id).ok()
+    } else {
+        None
+    }
+}
+
+pub fn zone(id: &str, offset_only: bool) -> Result<Zone, ZoneError> {
+    let starts_with_sign = id.starts_with(['+', '-']);
+    if id == "Z" || starts_with_sign || offset_only {
+        return numeric_zone(id)
+            .map(Zone::fixed)
+            .map_err(|message| ZoneError {
+                unknown: false,
+                message,
+            });
+    }
+    for prefix in ["UTC", "GMT", "UT"] {
+        if let Some(suffix) = id.strip_prefix(prefix) {
+            if suffix.is_empty() {
+                return Ok(Zone {
+                    id: prefix.into(),
+                    fixed: Some(0),
+                    rules: None,
+                });
+            }
+            if suffix.starts_with(['+', '-']) {
+                let offset = numeric_zone(suffix).map_err(|_| ZoneError {
+                    unknown: false,
+                    message: format!("Invalid ID for offset-based ZoneId: {id}"),
+                })?;
+                let id = if offset == 0 {
+                    prefix.into()
+                } else {
+                    format!("{prefix}{}", offset_id(offset))
+                };
+                return Ok(Zone {
+                    id,
+                    fixed: Some(offset),
+                    rules: None,
+                });
+            }
+        }
+    }
+    if id.len() < 2
+        || !id.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
+        || !id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"/~._+-".contains(&b))
+    {
+        return Err(ZoneError {
+            unknown: false,
+            message: format!("Invalid ID for region-based ZoneId, invalid format: {id}"),
+        });
+    }
+    if let Some(rules) = region_rules(id) {
+        return Ok(Zone {
+            id: id.into(),
+            fixed: None,
+            rules: Some(rules),
+        });
+    }
+    Err(ZoneError {
+        unknown: true,
+        message: format!("Unknown time-zone ID: {id}"),
+    })
+}
+
+fn numeric_zone(id: &str) -> Result<i32, String> {
+    if id == "Z" {
+        return Ok(0);
+    }
+    let invalid = || format!("Invalid ID for ZoneOffset, invalid format: {id}");
+    let bytes = id.as_bytes();
+    let digits = bytes.get(1..).ok_or_else(invalid)?;
+    let sign = match bytes[0] {
+        b'+' => 1,
+        b'-' => -1,
+        _ => return Err(invalid()),
+    };
+    let (hour, minute, second) = match digits {
+        [_] => (digits, &[][..], &[][..]),
+        [_, _] => (digits, &[][..], &[][..]),
+        [_, _, _, _] => (&digits[..2], &digits[2..], &[][..]),
+        [_, _, b':', _, _] => (&digits[..2], &digits[3..], &[][..]),
+        [_, _, _, _, _, _] => (&digits[..2], &digits[2..4], &digits[4..]),
+        [_, _, b':', _, _, b':', _, _] => (&digits[..2], &digits[3..5], &digits[6..]),
+        _ => return Err(invalid()),
+    };
+    let number = |digits: &[u8]| -> Result<i32, String> {
+        digits.iter().try_fold(0, |sum, &digit| {
+            if digit.is_ascii_digit() {
+                Ok(sum * 10 + i32::from(digit - b'0'))
+            } else {
+                Err(format!(
+                    "Invalid ID for ZoneOffset, non numeric characters found: {id}"
+                ))
+            }
+        })
+    };
+    let (hour, minute, second) = (number(hour)?, number(minute)?, number(second)?);
+    if hour > 18 {
+        return Err(format!(
+            "Zone offset hours not in valid range: value {} is not in the range -18 to 18",
+            hour * sign
+        ));
+    }
+    if minute > 59 {
+        return Err(format!(
+            "Zone offset minutes not in valid range: abs(value) {minute} is not in the range 0 to 59"
+        ));
+    }
+    if second > 59 {
+        return Err(format!(
+            "Zone offset seconds not in valid range: abs(value) {second} is not in the range 0 to 59"
+        ));
+    }
+    let offset = sign * (hour * 3_600 + minute * 60 + second);
+    if offset.abs() > MAX_OFFSET {
+        return Err("Zone offset not in valid range: -18:00 to +18:00".into());
+    }
+    Ok(offset)
+}
+
+pub struct ParseError {
+    pub index: usize,
+    pub cause: Option<String>,
+    trailing: bool,
+}
+
+impl ParseError {
+    fn syntax(index: usize) -> Self {
+        Self {
+            index,
+            cause: None,
+            trailing: false,
+        }
+    }
+    fn trailing(index: usize) -> Self {
+        Self {
+            index,
+            cause: None,
+            trailing: true,
+        }
+    }
+    fn invalid(cause: impl Into<String>) -> Self {
+        Self {
+            index: 0,
+            cause: Some(cause.into()),
+            trailing: false,
+        }
+    }
+
+    pub fn message(&self, text: &[u16]) -> Vec<u16> {
+        let mut message: Vec<_> = "Text '".encode_utf16().collect();
+        message.extend(text.iter().take(64));
+        if text.len() > 64 {
+            message.extend("...".encode_utf16());
+        }
+        message.extend("' could not be parsed".encode_utf16());
+        if let Some(cause) = &self.cause {
+            message.extend(": ".encode_utf16().chain(cause.encode_utf16()));
+        } else if self.trailing {
+            message.extend(format!(", unparsed text found at index {}", self.index).encode_utf16());
+        } else {
+            message.extend(format!(" at index {}", self.index).encode_utf16());
+        }
+        message
+    }
+}
+
+pub fn parse(
+    text: &[u16],
+    mode: i32,
+    release: i32,
+) -> Result<(DateTime, Option<String>), ParseError> {
+    let parsed = iso_parts(text, mode, release)?;
+    let IsoParts {
+        local_seconds,
+        nanos,
+        offset,
+        zone,
+    } = parsed;
+    if matches!(mode, ISO_TIME | LOCAL_DATE_TIME_PARSE) {
+        return Ok((
+            DateTime {
+                seconds: local_seconds,
+                nanos,
+                offset: 0,
+            },
+            None,
+        ));
+    }
+    let offset = offset.ok_or_else(|| {
+        let unresolved = DateTime { seconds: local_seconds, nanos, offset: 0 };
+        let text = unresolved.format(if mode == ISO_DATE { ISO_DATE } else { TO_STRING }, None).unwrap();
+        ParseError::invalid(format!(
+            "Unable to obtain ZonedDateTime from TemporalAccessor: {{}},ISO resolved to {} of type java.time.format.Parsed",
+            text.trim_end_matches('Z'),
+        ))
+    })?;
+    let bracket_fixed = zone.as_ref().and_then(|zone| {
+        (zone.id.starts_with(['+', '-']) || zone.id == "Z")
+            .then_some(zone.fixed)
+            .flatten()
+    });
+    let instant_offset = if release == 8 {
+        bracket_fixed.unwrap_or(offset)
+    } else {
+        offset
+    };
+    let seconds = local_seconds - i64::from(instant_offset);
+    let resolved_offset = zone.as_ref().map_or(offset, |zone| zone.offset(seconds));
+    let region = zone
+        .filter(|zone| !zone.id.starts_with(['+', '-']) && zone.id != "Z")
+        .map(|zone| zone.id);
+    let value = DateTime {
+        seconds,
+        nanos,
+        offset: resolved_offset,
+    };
+    super::local_date::execute(
+        release,
+        super::local_date::OF_EPOCH_DAY,
+        value.local().0,
+        0,
+        0,
+    )
+    .map_err(|error| ParseError::invalid(error.message))?;
+    Ok((value, region))
+}
+
+pub fn parse_temporal(
+    text: &[u16],
+    mode: i32,
+    release: i32,
+    override_zone: Option<&str>,
+) -> Result<pattern::Resolved, ParseError> {
+    let parts = iso_parts(text, mode, release)?;
+    Ok(pattern::Resolved::from_iso(
+        parts,
+        mode,
+        release,
+        override_zone,
+    ))
+}
+
+struct IsoParts {
+    local_seconds: i64,
+    nanos: i32,
+    offset: Option<i32>,
+    zone: Option<Zone>,
+}
+
+fn iso_parts(text: &[u16], mode: i32, release: i32) -> Result<IsoParts, ParseError> {
+    let mut p = Parser { text, position: 0 };
+    let rfc = mode == RFC_1123;
+    let (year, month, day, weekday) = if rfc {
+        let weekday = p.text_value(&WEEKDAYS).and_then(|weekday| {
+            if p.take(b',') && p.take(b' ') {
+                Some(weekday + 1)
+            } else {
+                None
+            }
+        });
+        if weekday.is_none() {
+            p.position = 0;
+        }
+        let day = p.number(1, 9)?;
+        p.expect(b' ')?;
+        let month = p
+            .text_value(&MONTHS)
+            .ok_or_else(|| ParseError::syntax(p.position))?
+            + 1;
+        p.expect(b' ')?;
+        let year = p.number(1, 9)?;
+        p.expect(b' ')?;
+        (year, i64::from(month), day, weekday)
+    } else if mode == ISO_TIME {
+        (1970, 1, 1, None)
+    } else {
+        let year = p.year()?;
+        p.expect(b'-')?;
+        let month = p.number(2, 2)?;
+        p.expect(b'-')?;
+        let day = p.number(2, 2)?;
+        if mode != ISO_DATE {
+            p.expect(b'T')?;
+        }
+        (year, month, day, None)
+    };
+    let (hour, minute, second, nanos) = if mode == ISO_DATE {
+        (0, 0, 0, 0)
+    } else {
+        p.time(rfc)?
+    };
+    if rfc {
+        p.expect(b' ')?;
+    }
+    let local_only = matches!(mode, ISO_TIME | LOCAL_DATE_TIME_PARSE);
+    let offset = if local_only || mode == ISO_LOCAL || mode == ISO_DATE {
+        None
+    } else {
+        Some(p.offset(rfc, release)?)
+    };
+    let zone = if mode == ISO_ZONED && p.current() == Some(u16::from(b'[')) {
+        let start = p.position;
+        let parsed = p.text[start + 1..]
+            .iter()
+            .position(|&unit| unit == u16::from(b']'))
+            .and_then(|end| {
+                let name = String::from_utf16(&p.text[start + 1..start + 1 + end]).ok()?;
+                Some((start + end + 2, zone(&name, false).ok()?))
+            });
+        if let Some((end, z)) = parsed {
+            p.position = end;
+            Some(z)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    if p.position != text.len() {
+        return Err(ParseError::trailing(p.position));
+    }
+    range("Year", year, -MAX_YEAR, MAX_YEAR)?;
+    range("MonthOfYear", month, 1, 12)?;
+    let month = month as u32;
+    range("DayOfMonth", day, 1, 31)?;
+    let limit = month_length(year, month);
+    let mut day = day as u32;
+    if day > limit && !rfc {
+        if month == 2 && day == 29 {
+            return Err(ParseError::invalid(format!(
+                "Invalid date 'February 29' as '{year}' is not a leap year"
+            )));
+        }
+        return Err(ParseError::invalid(format!(
+            "Invalid date '{} {day}'",
+            month_name(month)
+        )));
+    }
+    day = day.min(limit);
+    let epoch = epoch_day(year, month, day);
+    let end_of_day = rfc && hour == 24 && minute == 0 && second == 0;
+    if !end_of_day {
+        range("HourOfDay", hour, 0, 23)?;
+    }
+    range("MinuteOfHour", minute, 0, 59)?;
+    range("SecondOfMinute", second, 0, 59)?;
+    if let Some(weekday) = weekday {
+        let actual = (epoch + 3).rem_euclid(7) + 1;
+        if actual != i64::from(weekday) {
+            return Err(ParseError::invalid(format!(
+                "Conflict found: Field DayOfWeek {actual} differs from DayOfWeek {weekday} derived from {}",
+                date_text(year, month, day),
+            )));
+        }
+    }
+    let local_seconds = epoch * DAY_SECONDS + hour * 3_600 + minute * 60 + second;
+    if offset.is_some_and(|offset| offset.abs() > MAX_OFFSET) {
+        return Err(ParseError::invalid(
+            "Zone offset not in valid range: -18:00 to +18:00",
+        ));
+    }
+    Ok(IsoParts {
+        local_seconds,
+        nanos,
+        offset,
+        zone,
+    })
+}
+
+fn month_name(month: u32) -> &'static str {
+    [
+        "JANUARY",
+        "FEBRUARY",
+        "MARCH",
+        "APRIL",
+        "MAY",
+        "JUNE",
+        "JULY",
+        "AUGUST",
+        "SEPTEMBER",
+        "OCTOBER",
+        "NOVEMBER",
+        "DECEMBER",
+    ][month as usize - 1]
+}
+
+fn range(name: &str, value: i64, min: i64, max: i64) -> Result<(), ParseError> {
+    if (min..=max).contains(&value) {
+        Ok(())
+    } else if name == "DayOfMonth" {
+        Err(ParseError::invalid(format!(
+            "Invalid value for {name} (valid values 1 - 28/31): {value}"
+        )))
+    } else {
+        Err(ParseError::invalid(format!(
+            "Invalid value for {name} (valid values {min} - {max}): {value}"
+        )))
+    }
+}
+
+struct Parser<'a> {
+    text: &'a [u16],
+    position: usize,
+}
+
+impl Parser<'_> {
+    fn time(&mut self, rfc: bool) -> Result<(i64, i64, i64, i32), ParseError> {
+        let (min, max) = if rfc { (1, 9) } else { (2, 2) };
+        let hour = self.number(min, max)?;
+        self.expect(b':')?;
+        let minute = self.number(min, max)?;
+        let mut second = 0;
+        let mut nanos = 0;
+        let optional_start = self.position;
+        if self.take(b':') {
+            if let Ok(parsed) = self.number(min, max) {
+                second = parsed;
+                if !rfc && self.take(b'.') {
+                    for factor in [
+                        100_000_000,
+                        10_000_000,
+                        1_000_000,
+                        100_000,
+                        10_000,
+                        1_000,
+                        100,
+                        10,
+                        1,
+                    ] {
+                        let Some(digit) = self.digit() else { break };
+                        nanos += digit * factor;
+                    }
+                }
+            } else {
+                self.position = optional_start;
+            }
+        }
+        Ok((hour, minute, second, nanos))
+    }
+
+    fn current(&self) -> Option<u16> {
+        self.text.get(self.position).copied()
+    }
+
+    fn take(&mut self, ascii: u8) -> bool {
+        let matches = self
+            .current()
+            .and_then(|unit| u8::try_from(unit).ok())
+            .is_some_and(|value| value.eq_ignore_ascii_case(&ascii));
+        if matches {
+            self.position += 1;
+        }
+        matches
+    }
+
+    fn expect(&mut self, ascii: u8) -> Result<(), ParseError> {
+        if self.take(ascii) {
+            Ok(())
+        } else {
+            Err(ParseError::syntax(self.position))
+        }
+    }
+
+    fn digit(&mut self) -> Option<i32> {
+        let digit = self
+            .current()?
+            .checked_sub(u16::from(b'0'))
+            .filter(|&digit| digit < 10)?;
+        self.position += 1;
+        Some(i32::from(digit))
+    }
+
+    fn number(&mut self, min: usize, max: usize) -> Result<i64, ParseError> {
+        let start = self.position;
+        let mut number = 0;
+        for _ in 0..max {
+            let Some(digit) = self.digit() else { break };
+            number = number * 10 + i64::from(digit);
+        }
+        if self.position - start >= min {
+            Ok(number)
+        } else {
+            self.position = start;
+            Err(ParseError::syntax(start))
+        }
+    }
+
+    fn year(&mut self) -> Result<i64, ParseError> {
+        let start = self.position;
+        let negative = self.take(b'-');
+        let positive = !negative && self.take(b'+');
+        let digits = self.position;
+        let value = self.number(4, 10)?;
+        let count = self.position - digits;
+        if (positive && count <= 4)
+            || (!positive && !negative && count > 4)
+            || (negative && value == 0)
+        {
+            return Err(ParseError::syntax(start));
+        }
+        Ok(if negative { -value } else { value })
+    }
+
+    fn text_value(&mut self, values: &[&str]) -> Option<i32> {
+        let start = self.position;
+        for (index, value) in values.iter().enumerate() {
+            if value.bytes().all(|byte| self.take(byte)) {
+                return Some(index as i32);
+            }
+            self.position = start;
+        }
+        None
+    }
+
+    fn offset(&mut self, rfc: bool, release: i32) -> Result<i32, ParseError> {
+        let start = self.position;
+        if self
+            .text_value(if rfc { &["GMT"] } else { &["Z"] })
+            .is_some()
+        {
+            return Ok(0);
+        }
+        let sign = if self.take(b'+') {
+            1
+        } else if self.take(b'-') {
+            -1
+        } else {
+            return Err(ParseError::syntax(start));
+        };
+        let hour = self.number(2, 2).map_err(|_| ParseError::syntax(start))?;
+        let minute = self.offset_part(rfc);
+        if release == 8 && minute.is_none() {
+            return Err(ParseError::syntax(start));
+        }
+        let second = minute.and_then(|_| self.offset_part(rfc));
+        Ok(sign * (hour as i32 * 3_600 + minute.unwrap_or(0) * 60 + second.unwrap_or(0)))
+    }
+
+    fn offset_part(&mut self, compact: bool) -> Option<i32> {
+        let start = self.position;
+        if !compact && !self.take(b':') {
+            return None;
+        }
+        let value = self.number(2, 2).ok().filter(|&value| value < 60);
+        if value.is_none() {
+            self.position = start;
+        }
+        value.map(|value| value as i32)
+    }
+}

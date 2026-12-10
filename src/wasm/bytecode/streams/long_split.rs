@@ -1,6 +1,6 @@
 //! Primitive spliterators, lazy source binding, and concatenation for LongStream.
 
-mod concat;
+pub(super) mod concat;
 mod split;
 
 use super::*;
@@ -32,7 +32,7 @@ pub(super) const SIZED: i32 = 0x40;
 const NONNULL: i32 = 0x100;
 const IMMUTABLE: i32 = 0x400;
 const SUBSIZED: i32 = 0x4000;
-const SIZE_FLAGS: i32 = SIZED | SUBSIZED;
+pub(super) const SIZE_FLAGS: i32 = SIZED | SUBSIZED;
 pub(super) const ORDERED_SIZED: i32 = ORDERED | SIZE_FLAGS;
 pub(super) const ARRAY_FLAGS: i32 = ORDERED_SIZED | IMMUTABLE;
 const SPLIT_SUPPLIER: u32 = 0;
@@ -142,9 +142,11 @@ impl Method {
                 ]);
             }
             Self::Support(deferred) => locals = support(deferred, linker, &mut code)?,
-            Self::Concat => locals = concat::create(linker, &mut code)?,
+            Self::Concat => locals = concat::create(concat::Kind::Long, linker, &mut code)?,
             Self::Advance => advance(linker, &mut code)?,
-            Self::ConcatAdvance(each) => locals = concat::advance(each, linker, &mut code)?,
+            Self::ConcatAdvance(each) => {
+                locals = concat::advance(concat::Kind::Long, each, linker, &mut code)?;
+            }
             Self::Each | Self::PrimitiveEach => {
                 nonnull(1, linker, &mut code);
                 let (owner, signature) = if matches!(self, Self::PrimitiveEach) {
@@ -175,7 +177,7 @@ impl Method {
                 ]);
             }
             Self::TrySplit => locals = split::split(linker, &mut code)?,
-            Self::ConcatSplit => locals = concat::split(linker, &mut code)?,
+            Self::ConcatSplit => locals = concat::split(concat::Kind::Long, linker, &mut code)?,
             Self::Estimate | Self::Flags | Self::Comparator => {
                 code.extend(field(instance(LongSplit, linker), 0, 0));
                 code.push(W::Call(linker.stream_helper(
@@ -198,9 +200,13 @@ impl Method {
                     code.extend([W::End, W::RefNull(NULL_REF)]);
                 }
             }
-            Self::ConcatEstimate => locals = concat::estimate(linker, &mut code)?,
-            Self::ConcatFlags => concat::flags(linker, &mut code)?,
-            Self::ConcatComparator => concat::comparator(linker, &mut code)?,
+            Self::ConcatEstimate => {
+                locals = concat::estimate(concat::Kind::Long, linker, &mut code)?;
+            }
+            Self::ConcatFlags => concat::flags(concat::Kind::Long, linker, &mut code)?,
+            Self::ConcatComparator => {
+                concat::comparator(concat::Kind::Long, linker, &mut code)?;
+            }
             Self::Delegate(name, descriptor) => {
                 code.extend([
                     W::LocalGet(0),

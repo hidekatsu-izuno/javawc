@@ -1,5 +1,6 @@
 //! Collection views that share their owner's Java monitor.
 
+use super::super::empty::GENERATED_ARRAY;
 use super::*;
 use crate::wasm::bytecode::documents::{nonnull, virtual_call};
 
@@ -8,7 +9,6 @@ pub(super) const MUTEX: u32 = 1;
 const BULK: &str = "(Ljava/util/Collection;)Z";
 const ARRAY: &str = "()[Ljava/lang/Object;";
 const TYPED_ARRAY: &str = "([Ljava/lang/Object;)[Ljava/lang/Object;";
-const GENERATED_ARRAY: &str = "(Ljava/util/function/IntFunction;)[Ljava/lang/Object;";
 const TEXT: &str = "()Ljava/lang/String;";
 const EACH: &str = "(Ljava/util/function/Consumer;)V";
 const FILTER: &str = "(Ljava/util/function/Predicate;)Z";

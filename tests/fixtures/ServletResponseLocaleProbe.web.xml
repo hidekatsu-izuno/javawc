@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<web-app xmlns="https://jakarta.ee/xml/ns/jakartaee" version="6.1">
+  <servlet><servlet-name>probe</servlet-name><servlet-class>ServletResponseLocaleProbe</servlet-class></servlet>
+  <servlet-mapping><servlet-name>probe</servlet-name><url-pattern>/probe</url-pattern></servlet-mapping>
+  <locale-encoding-mapping-list>
+    <locale-encoding-mapping><locale>en_GB</locale><encoding>UTF-16LE</encoding></locale-encoding-mapping>
+    <locale-encoding-mapping><locale>en</locale><encoding>UTF-8</encoding></locale-encoding-mapping>
+  </locale-encoding-mapping-list>
+  <response-character-encoding>ISO-8859-1</response-character-encoding>
+</web-app>

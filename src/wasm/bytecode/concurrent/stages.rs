@@ -17,7 +17,7 @@ use super::{
         exceptions::{self, Builtin},
         link::{Linker, NULL_REF},
     },
-    Class, TASK, cast, get,
+    Class, PAYLOAD, TASK, cast, get,
 };
 
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
@@ -27,6 +27,9 @@ pub(in crate::wasm::bytecode) enum Support {
     Wrap,
     Cancel,
     Tick,
+    HttpExecutor,
+    Wait,
+    WebSocketEvent,
 }
 
 impl Support {
@@ -36,13 +39,57 @@ impl Support {
         (Self::Wrap, abi::FUTURE_WRAP),
         (Self::Cancel, abi::FUTURE_CANCEL),
         (Self::Tick, abi::FUTURE_TICK),
+        (Self::HttpExecutor, abi::FUTURE_HTTP_EXECUTOR),
     ];
 
     pub fn emit<R: Read + Seek>(self, linker: &mut Linker<R>) -> Result<(Signature, Body)> {
         let reference = Value::Ref(OBJECT);
         let mut code = Vec::new();
+        let mut locals = Vec::new();
         let (params, result) = match self {
+            Self::HttpExecutor => {
+                let http = linker
+                    .classes
+                    .load_builtin(Builtin::Concurrent(Class::HttpFuture));
+                code.extend([
+                    W::LocalGet(0),
+                    W::RefTestNonNull(HeapType::Concrete(http)),
+                    W::If(BlockType::Result(PAYLOAD)),
+                ]);
+                code.extend(get(http, HTTP_EXECUTOR, 0));
+                code.extend([W::Else, W::RefNull(NULL_REF), W::End]);
+                (vec![reference], Some(reference))
+            }
+            Self::Wait => {
+                locals = super::super::http::executor::wait_on_future(linker, &mut code)?;
+                (vec![reference, Value::Long], None)
+            }
+            Self::WebSocketEvent => {
+                locals = super::super::http::websocket::frames::event(linker, &mut code)?;
+                (vec![Value::Int, reference, reference, Value::Int], None)
+            }
             Self::Watch => {
+                if linker.classes.target_release() >= 11 {
+                    use super::super::http::Class::{WebSocketFuture, WebSocketSendFuture};
+                    for class in [WebSocketFuture, WebSocketSendFuture] {
+                        let websocket = linker.builtin_instance(Builtin::Http(class));
+                        code.extend([
+                            W::LocalGet(0),
+                            W::RefTestNonNull(HeapType::Concrete(websocket)),
+                            W::If(BlockType::Empty),
+                            W::LocalGet(0),
+                            cast(websocket),
+                        ]);
+                        code.extend(get(websocket, super::super::http::websocket::TASK, 0));
+                        code.extend([
+                            W::LocalGet(1),
+                            W::Call(linker.import(Import::FutureWatch)),
+                            W::I32Const(1),
+                            W::Return,
+                            W::End,
+                        ]);
+                    }
+                }
                 let future = linker
                     .classes
                     .load_builtin(Builtin::Concurrent(Class::Completable));
@@ -116,7 +163,7 @@ impl Support {
             }
         };
         code.push(W::End);
-        Ok((Signature { params, result }, Body::new([], code)))
+        Ok((Signature { params, result }, Body::new(locals, code)))
     }
 }
 

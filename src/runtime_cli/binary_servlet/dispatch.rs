@@ -1,47 +1,90 @@
 //! Synchronous redispatch of an active Servlet request.
 
-use std::borrow::Cow;
+mod registration;
 
-use javawc::wasm::archive_runtime::{self as abi, Import, MultipartConfig, ServletMappings, web};
-use wasmtime::{Caller, Linker};
+use std::{borrow::Cow, collections::HashMap};
 
-use super::{Exchange, GuestArray, Host, active, char_array, string};
-use crate::runtime_cli::{servlet_path, servlet_routing::Mappings};
+use indexmap::IndexSet;
+use javawc::wasm::archive_runtime::{self as abi, Import, ServletMappings, web};
+use wasmtime::{ArrayRef, ArrayRefPre, Caller, Linker, Rooted, StructRef, Val};
+
+use super::multipart::{Multipart, RegisteredConfig};
+use super::{
+    Exchange, GuestArray, Host, active, char_array, parameters::text_value, security, string,
+};
+use crate::runtime_cli::{
+    archive::object::{Payload, PayloadAllocator},
+    servlet_path,
+    servlet_routing::Mappings,
+};
+
+const ATTRIBUTE_SCOPES: [&str; 3] = ["include", "forward", "async"];
+const ATTRIBUTE_FIELDS: [&str; 6] = [
+    "request_uri",
+    "context_path",
+    "servlet_path",
+    "path_info",
+    "query_string",
+    "mapping",
+];
 
 pub(super) struct Routing {
     paths: Mappings,
+    pub(super) security: security::Policies,
     deployment: ServletMappings,
+    before_filter_count: usize,
+    multipart_overrides: HashMap<i32, RegisteredConfig>,
     pub(super) web: Option<web::Resources>,
 }
 
 impl Routing {
     pub(super) fn new(
-        deployment: ServletMappings,
+        mut deployment: ServletMappings,
         web: Option<web::Resources>,
+        https_redirect: Option<crate::runtime_cli::servlet_transport::HttpsRedirect>,
     ) -> anyhow::Result<Self> {
         let mut paths = Mappings::default();
-        for (index, (_, pattern)) in deployment.routes.iter().enumerate() {
-            paths.insert(
-                &pattern.encode_utf16().collect::<Vec<_>>(),
-                i32::try_from(index)?,
-            );
+        let mut security = security::Policies::new(
+            std::mem::take(&mut deployment.security),
+            std::mem::take(&mut deployment.descriptor_security),
+            deployment.deny_uncovered_methods,
+            std::mem::take(&mut deployment.role_references),
+            deployment.basic.take(),
+            std::mem::take(&mut deployment.protected_transport),
+            https_redirect,
+        )?;
+        for (index, (slot, pattern)) in deployment.routes.iter().enumerate() {
+            let pattern: Vec<_> = pattern.encode_utf16().collect();
+            paths.insert(&pattern, i32::try_from(index)?);
+            security.add_mapping(*slot, &pattern);
         }
         Ok(Self {
             paths,
+            security,
             deployment,
+            before_filter_count: 0,
+            multipart_overrides: HashMap::new(),
             web,
         })
     }
 
-    pub(super) fn request_encoding(&self) -> Option<&str> {
-        self.deployment.request_encoding.as_deref()
-    }
-
-    pub(super) fn multipart_config(&self, servlet: i32) -> Option<&MultipartConfig> {
-        self.deployment
+    pub(super) fn multipart(&self, servlet: i32) -> Multipart {
+        let registered = self.multipart_overrides.get(&servlet).cloned();
+        let config = self
+            .deployment
             .multipart
             .iter()
             .find_map(|(slot, config)| (*slot == servlet).then_some(config))
+            .cloned();
+        Multipart::new(config, registered)
+    }
+
+    pub(super) fn set_multipart_config(&mut self, servlet: i32, config: RegisteredConfig) -> bool {
+        if self.deployment.names.get(servlet as usize).is_none() {
+            return false;
+        }
+        self.multipart_overrides.insert(servlet, config);
+        true
     }
 
     fn application(&self, path: &str) -> Option<(i32, &str)> {
@@ -50,6 +93,10 @@ impl Routing {
             .select(&path.encode_utf16().collect::<Vec<_>>())?;
         let (servlet, pattern) = &self.deployment.routes[route as usize];
         Some((*servlet, pattern))
+    }
+
+    pub(super) fn secures_missing_resource(&self, path: &str) -> bool {
+        !protected(path) && self.security.matches_descriptor(path)
     }
 
     pub(super) fn select<'a>(
@@ -106,6 +153,25 @@ impl Routing {
             && filters
                 .iter()
                 .all(|filter| self.deployment.async_filters.contains(filter))
+    }
+
+    pub(super) fn set_async_supported(&mut self, filter: bool, slot: i32, enabled: bool) -> bool {
+        if slot < 0 || !filter && self.deployment.names.get(slot as usize).is_none() {
+            return false;
+        }
+        let slots = if filter {
+            &mut self.deployment.async_filters
+        } else {
+            &mut self.deployment.async_servlets
+        };
+        match slots.iter().position(|&entry| entry == slot) {
+            Some(index) if !enabled => {
+                slots.swap_remove(index);
+            }
+            None if enabled => slots.push(slot),
+            _ => {}
+        }
+        true
     }
 
     pub(super) fn name(&self, servlet: i32) -> &str {
@@ -248,6 +314,7 @@ fn without_slash(path: &str) -> &str {
 
 pub(super) struct Dispatch {
     kind: i32,
+    servlet: i32,
     filters: Vec<i32>,
     query: Option<String>,
     forwarded_from: Option<RequestPath>,
@@ -256,6 +323,14 @@ pub(super) struct Dispatch {
 }
 
 impl Exchange {
+    pub(super) fn role_servlet(&self) -> i32 {
+        self.dispatches
+            .last()
+            .map(|frame| frame.servlet)
+            .or_else(|| self.parked_async_cycle().map(|cycle| cycle.request_servlet))
+            .unwrap_or(self.original_servlet)
+    }
+
     pub(super) fn including(&self) -> bool {
         self.dispatches
             .iter()
@@ -275,6 +350,26 @@ impl Exchange {
             .iter()
             .rev()
             .filter_map(|frame| frame.query.as_deref())
+            .chain(
+                self.async_dispatch_cycle
+                    .as_ref()
+                    .or_else(|| self.parked_async_cycle())
+                    .into_iter()
+                    .flat_map(|cycle| cycle.request_queries.iter().map(String::as_str)),
+            )
+    }
+
+    fn parked_async_cycle(&self) -> Option<&super::asynchronous::Cycle> {
+        self.async_cycle.as_ref().filter(|_| !self.can_start_async)
+    }
+
+    pub(super) fn request_path(&self) -> &RequestPath {
+        if self.dispatches.is_empty()
+            && let Some(cycle) = self.parked_async_cycle()
+        {
+            return &cycle.request_path;
+        }
+        &self.view
     }
 
     pub(super) fn dispatch_attribute(&self, name: &str, remap: bool) -> Option<&str> {
@@ -285,30 +380,42 @@ impl Exchange {
                 None
             }
         })?;
-        if let Some(attribute) = name.strip_prefix("async.") {
-            return self.async_original.as_ref()?.attribute(attribute);
-        }
         let (scope, field) = name.split_once('.')?;
+        self.attribute_path(scope)?.attribute(field)
+    }
+
+    fn attribute_path(&self, scope: &str) -> Option<&RequestPath> {
         match scope {
             "forward" => self.forward_path(),
-            "include" => self.included_path(),
+            "include" => self.dispatches.last()?.included_path.as_ref(),
+            "async" => self.async_original.as_ref(),
             _ => None,
-        }?
-        .attribute(field)
+        }
+    }
+
+    fn dispatch_attribute_names(&self) -> IndexSet<String> {
+        let mut names = IndexSet::new();
+        for scope in ATTRIBUTE_SCOPES {
+            if let Some(path) = self.attribute_path(scope) {
+                for field in ATTRIBUTE_FIELDS {
+                    if field == "mapping" || path.attribute(field).is_some() {
+                        names.insert(format!("jakarta.servlet.{scope}.{field}"));
+                    }
+                }
+            }
+        }
+        names
     }
 
     pub(super) fn mapping_text(&self, field: i32, scope: &str) -> Option<&str> {
         match scope {
-            "current" => Some(&self.view),
-            "forward" => self.forward_path(),
-            "include" => self.included_path(),
-            "async" => self.async_original.as_ref(),
-            _ => None,
+            "current" => Some(self.request_path()),
+            _ => self.attribute_path(scope),
         }?
         .mapping(field)
     }
 
-    fn original_path(&self) -> Option<&RequestPath> {
+    pub(super) fn original_path(&self) -> Option<&RequestPath> {
         self.dispatches
             .iter()
             .find_map(|frame| frame.forwarded_from.as_ref())
@@ -338,11 +445,13 @@ impl Exchange {
     pub(super) fn begin_dispatch(
         &mut self,
         kind: i32,
+        servlet: i32,
         target: Option<RequestPath>,
         filters: Vec<i32>,
     ) {
         let mut frame = Dispatch {
             kind,
+            servlet,
             filters: std::mem::replace(&mut self.filters, filters),
             query: target.as_ref().and_then(|path| path.query.clone()),
             forwarded_from: None,
@@ -351,6 +460,7 @@ impl Exchange {
         };
         if matches!(kind, abi::DISPATCH_FORWARD | abi::DISPATCH_ERROR) {
             self.body.clear();
+            self.encoding.discard_buffer();
             if let Some(mut target) = target {
                 if target.query.is_none() {
                     target.query.clone_from(&self.view.query);
@@ -374,7 +484,12 @@ impl Exchange {
             if let Some(original) = frame.forwarded_from {
                 self.view = original;
             }
-            if succeeded && frame.kind == abi::DISPATCH_FORWARD && self.pending_error.is_none() {
+            // A pending async cycle owns the response as the enclosing dispatch returns.
+            if succeeded
+                && frame.kind == abi::DISPATCH_FORWARD
+                && self.pending_error.is_none()
+                && self.async_cycle.is_none()
+            {
                 self.committed = true;
                 self.closed = true;
             }
@@ -383,6 +498,7 @@ impl Exchange {
 }
 
 pub(super) fn link(linker: &mut Linker<Host>) -> wasmtime::Result<()> {
+    registration::link(linker)?;
     linker.func_wrap(abi::MODULE, Import::ServletDispatcherTarget.name(), target)?;
     linker.func_wrap(abi::MODULE, Import::ServletDispatchBegin.name(), begin)?;
     linker.func_wrap(
@@ -404,7 +520,55 @@ pub(super) fn link(linker: &mut Linker<Host>) -> wasmtime::Result<()> {
                 .map_or(abi::DISPATCH_REQUEST, |exchange| exchange.dispatch_type())
         },
     )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::ServletDispatchAttributeNames.name(),
+        attribute_names,
+    )?;
     Ok(())
+}
+
+fn attribute_names(
+    mut caller: Caller<'_, Host>,
+    token: i64,
+    existing: GuestArray,
+    text: Rooted<StructRef>,
+    chars: GuestArray,
+) -> wasmtime::Result<GuestArray> {
+    let Some(exchange) = active(&mut caller, token) else {
+        return Ok(existing);
+    };
+    let mut names = exchange.dispatch_attribute_names();
+    if names.is_empty() {
+        return Ok(existing);
+    }
+
+    let mut entries: Vec<_> = existing.elems(&mut caller)?.collect();
+    for entry in &entries {
+        let name = entry
+            .unwrap_anyref()
+            .ok_or_else(|| wasmtime::Error::msg("missing request attribute name"))?
+            .unwrap_struct(&caller)?;
+        let name = name
+            .payload_field(&mut caller, 0)?
+            .unwrap_anyref()
+            .ok_or_else(|| wasmtime::Error::msg("missing request attribute name contents"))?
+            .unwrap_array(&caller)?;
+        names.shift_remove(&string(&mut caller, &name)?);
+    }
+    if names.is_empty() {
+        return Ok(existing);
+    }
+
+    let ty = text.ty(&caller)?;
+    let allocator = PayloadAllocator::new(&mut caller, ty);
+    for name in names {
+        let text = text_value(&mut caller, &allocator, &chars, &name)?;
+        entries.push(Val::AnyRef(Some(text.into())));
+    }
+    let ty = existing.ty(&caller)?;
+    let array = ArrayRefPre::new(&mut caller, ty);
+    ArrayRef::new_fixed(&mut caller, &array, &entries)
 }
 
 fn target(
@@ -479,7 +643,7 @@ fn begin(
         }
         return Ok(abi::DISPATCH_NOT_FOUND);
     };
-    exchange.begin_dispatch(kind, target, filters);
+    exchange.begin_dispatch(kind, servlet, target, filters);
     exchange.async_allowed &= allowed;
     Ok(servlet)
 }

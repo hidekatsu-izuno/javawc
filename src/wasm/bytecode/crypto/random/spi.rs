@@ -1,0 +1,99 @@
+//! Java provider callbacks, with the synchronization required by SecureRandom.
+
+use crate::wasm::bytecode::monitor;
+
+use super::*;
+
+#[derive(Clone, Copy)]
+pub(super) enum Operation {
+    SetSeed,
+    SetLongSeed,
+    NextBytes,
+    GenerateSeed,
+}
+
+impl Operation {
+    fn name_and_descriptor(self) -> (&'static str, &'static str) {
+        match self {
+            Self::SetSeed | Self::SetLongSeed => ("engineSetSeed", BYTES),
+            Self::NextBytes => ("engineNextBytes", BYTES),
+            Self::GenerateSeed => ("engineGenerateSeed", "(I)[B"),
+        }
+    }
+
+    pub(super) fn invoke_if_present<R: Read + Seek>(
+        self,
+        class: u32,
+        linker: &mut Linker<R>,
+        code: &mut Vec<W<'static>>,
+    ) -> Result<()> {
+        let (name, descriptor) = self.name_and_descriptor();
+        let target = linker
+            .virtual_call(
+                class,
+                &provider::reference(SPI_CLASS, name, descriptor),
+                false,
+            )?
+            .0;
+
+        field(class, SPI, 0, code);
+        code.extend([W::RefIsNull, W::I32Eqz]);
+        field(class, ALGORITHM, 0, code);
+        code.extend([W::RefIsNull, W::I32Or, W::If(BlockType::Empty)]);
+        field(class, SPI, 0, code);
+        code.extend([W::RefIsNull, W::If(BlockType::Empty)]);
+        code.extend(exceptions::throw_new(
+            linker.exception(Builtin::NullPointerException),
+        ));
+        code.push(W::End);
+
+        if linker.classes.target_release() == 8 {
+            self.invoke(class, target, linker, code)?;
+            code.extend([W::Return, W::End]);
+            return Ok(());
+        }
+        field(class, THREAD_SAFE, 0, code);
+        code.push(W::If(BlockType::Empty));
+        self.invoke(class, target, linker, code)?;
+        code.extend([W::Return, W::End]);
+
+        let result = match self {
+            Self::GenerateSeed => BlockType::Result(PAYLOAD),
+            _ => BlockType::Empty,
+        };
+        let enter = linker.monitor(monitor::Operation::Enter);
+        let exit = linker.monitor(monitor::Operation::Exit);
+        code.extend([W::LocalGet(0), W::Call(enter), W::Block(result)]);
+        exceptions::open_catch(code);
+        self.invoke(class, target, linker, code)?;
+        code.push(W::Br(2));
+        exceptions::close_catch(code);
+        code.extend([
+            W::LocalGet(0),
+            W::Call(exit),
+            W::Throw(exceptions::TAG),
+            W::End,
+            W::LocalGet(0),
+            W::Call(exit),
+            W::Return,
+            W::End,
+        ]);
+        Ok(())
+    }
+    fn invoke<R: Read + Seek>(
+        self,
+        class: u32,
+        target: u32,
+        linker: &mut Linker<R>,
+        code: &mut Vec<W<'static>>,
+    ) -> Result<()> {
+        field(class, SPI, 0, code);
+        if matches!(self, Self::SetLongSeed) {
+            long_bytes(linker, code)?;
+        } else {
+            code.push(W::LocalGet(1));
+        }
+        code.push(W::Call(target));
+        Ok(())
+    }
+}

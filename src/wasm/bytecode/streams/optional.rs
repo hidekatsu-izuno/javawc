@@ -1,7 +1,7 @@
 //! Primitive optionals returned by stream terminals and library APIs.
 
 use super::*;
-use crate::wasm::bytecode::{concat, exceptions::TAG};
+use crate::wasm::bytecode::{Value, concat, exceptions::TAG};
 
 const PRESENT: u32 = 0;
 const VALUE: u32 = 1;
@@ -35,30 +35,39 @@ impl Method {
 
     runtime_methods! {
         class, name, descriptor => Operation;
+        (OptionalInt, "empty", "()Ljava/util/OptionalInt;") => Factory(false),
         (OptionalLong, "empty", "()Ljava/util/OptionalLong;") => Factory(false),
         (OptionalDouble, "empty", "()Ljava/util/OptionalDouble;") => Factory(false),
+        (OptionalInt, "of", "(I)Ljava/util/OptionalInt;") => Factory(true),
         (OptionalLong, "of", "(J)Ljava/util/OptionalLong;") => Factory(true),
         (OptionalDouble, "of", "(D)Ljava/util/OptionalDouble;") => Factory(true),
-        (OptionalLong | OptionalDouble, "isPresent", "()Z") => Present(false),
-        (OptionalLong | OptionalDouble, "isEmpty", "()Z") => Present(true),
+        (OptionalInt | OptionalLong | OptionalDouble, "isPresent", "()Z") => Present(false),
+        (OptionalInt | OptionalLong | OptionalDouble, "isEmpty", "()Z") => Present(true),
+        (OptionalInt, "getAsInt", "()I") => Require(false),
         (OptionalLong, "getAsLong", "()J") => Require(false),
         (OptionalDouble, "getAsDouble", "()D") => Require(false),
+        (OptionalInt, "orElseThrow", "()I") => Require(true),
         (OptionalLong, "orElseThrow", "()J") => Require(true),
         (OptionalDouble, "orElseThrow", "()D") => Require(true),
+        (OptionalInt, "orElse", "(I)I") => Else(false),
         (OptionalLong, "orElse", "(J)J") => Else(false),
         (OptionalDouble, "orElse", "(D)D") => Else(false),
+        (OptionalInt, "orElseGet", "(Ljava/util/function/IntSupplier;)I") => Else(true),
         (OptionalLong, "orElseGet", "(Ljava/util/function/LongSupplier;)J") => Else(true),
         (OptionalDouble, "orElseGet", "(Ljava/util/function/DoubleSupplier;)D") => Else(true),
+        (OptionalInt, "orElseThrow", "(Ljava/util/function/Supplier;)I") => ThrowFromSupplier,
         (OptionalLong, "orElseThrow", "(Ljava/util/function/Supplier;)J") => ThrowFromSupplier,
         (OptionalDouble, "orElseThrow", "(Ljava/util/function/Supplier;)D") => ThrowFromSupplier,
+        (OptionalInt, "ifPresent", "(Ljava/util/function/IntConsumer;)V") => Consume(false),
         (OptionalLong, "ifPresent", "(Ljava/util/function/LongConsumer;)V") => Consume(false),
         (OptionalDouble, "ifPresent", "(Ljava/util/function/DoubleConsumer;)V") => Consume(false),
+        (OptionalInt, "ifPresentOrElse", "(Ljava/util/function/IntConsumer;Ljava/lang/Runnable;)V") => Consume(true),
         (OptionalLong, "ifPresentOrElse", "(Ljava/util/function/LongConsumer;Ljava/lang/Runnable;)V") => Consume(true),
         (OptionalDouble, "ifPresentOrElse", "(Ljava/util/function/DoubleConsumer;Ljava/lang/Runnable;)V") => Consume(true),
         (OptionalLong, "stream", "()Ljava/util/stream/LongStream;") => ToStream,
-        (OptionalLong | OptionalDouble, "equals", "(Ljava/lang/Object;)Z") => Equals,
-        (OptionalLong | OptionalDouble, "hashCode", "()I") => Hash,
-        (OptionalLong | OptionalDouble, "toString", "()Ljava/lang/String;") => Text,
+        (OptionalInt | OptionalLong | OptionalDouble, "equals", "(Ljava/lang/Object;)Z") => Equals,
+        (OptionalInt | OptionalLong | OptionalDouble, "hashCode", "()I") => Hash,
+        (OptionalInt | OptionalLong | OptionalDouble, "toString", "()Ljava/lang/String;") => Text,
     }
 
     pub(super) fn flags(self) -> u16 {
@@ -84,20 +93,49 @@ impl Method {
         mut code: Vec<W<'static>>,
     ) -> Result<Body> {
         let class = linker.classes.load_builtin(Builtin::Streams(self.class));
-        let is_double = self.class == OptionalDouble;
-        let primitive = if is_double {
-            Primitive::Double
-        } else {
-            Primitive::Long
+        let (primitive, supplier, getter, consumer, name) = match self.class {
+            OptionalInt => (
+                Primitive::Int,
+                "IntSupplier",
+                "getAsInt",
+                "IntConsumer",
+                "OptionalInt",
+            ),
+            OptionalLong => (
+                Primitive::Long,
+                "LongSupplier",
+                "getAsLong",
+                "LongConsumer",
+                "OptionalLong",
+            ),
+            OptionalDouble => (
+                Primitive::Double,
+                "DoubleSupplier",
+                "getAsDouble",
+                "DoubleConsumer",
+                "OptionalDouble",
+            ),
+            _ => unreachable!("primitive Optional class"),
         };
         let descriptor = primitive.descriptor();
         match self.operation {
             Factory(present) => {
-                let class = instance(self.class, linker);
+                let instance = instance(self.class, linker);
                 if present {
-                    code.extend([W::I32Const(1), W::LocalGet(0), W::StructNew(class)]);
+                    code.extend([W::I32Const(1), W::LocalGet(0), W::StructNew(instance)]);
+                } else if self.class == OptionalInt {
+                    let empty = linker.global(Value::Ref(class));
+                    code.extend([
+                        W::GlobalGet(empty),
+                        W::RefIsNull,
+                        W::If(BlockType::Empty),
+                        W::StructNewDefault(instance),
+                        W::GlobalSet(empty),
+                        W::End,
+                        W::GlobalGet(empty),
+                    ]);
                 } else {
-                    code.push(W::StructNewDefault(class));
+                    code.push(W::StructNewDefault(instance));
                 }
             }
             Present(invert) => {
@@ -120,12 +158,12 @@ impl Method {
                     Else(false) => code.push(W::LocalGet(1)),
                     Else(true) => {
                         nonnull(1, linker, &mut code);
-                        let (owner, name) = if is_double {
-                            ("java/util/function/DoubleSupplier", "getAsDouble")
-                        } else {
-                            ("java/util/function/LongSupplier", "getAsLong")
-                        };
-                        let supplier = call(owner, name, &format!("(){descriptor}"), linker)?;
+                        let supplier = call(
+                            &format!("java/util/function/{supplier}"),
+                            getter,
+                            &format!("(){descriptor}"),
+                            linker,
+                        )?;
                         code.extend([W::LocalGet(1), W::Call(supplier)]);
                     }
                     ThrowFromSupplier => {
@@ -145,12 +183,12 @@ impl Method {
                 code.extend(field(class, 0, PRESENT));
                 code.push(W::If(BlockType::Empty));
                 nonnull(1, linker, &mut code);
-                let owner = if is_double {
-                    "java/util/function/DoubleConsumer"
-                } else {
-                    "java/util/function/LongConsumer"
-                };
-                let accept = call(owner, "accept", &format!("({descriptor})V"), linker)?;
+                let accept = call(
+                    &format!("java/util/function/{consumer}"),
+                    "accept",
+                    &format!("({descriptor})V"),
+                    linker,
+                )?;
                 code.push(W::LocalGet(1));
                 code.extend(field(class, 0, VALUE));
                 code.push(W::Call(accept));
@@ -205,36 +243,36 @@ impl Method {
                     W::Return,
                     W::End,
                 ]);
-                if is_double {
-                    let compare = primitive_method(class, primitive, "compare", "(DD)I", linker)?;
-                    code.extend(field(class, 0, VALUE));
-                    code.extend(field(class, 1, VALUE));
-                    code.extend([W::Call(compare), W::I32Eqz]);
-                } else {
-                    code.extend(field(class, 0, VALUE));
-                    code.extend(field(class, 1, VALUE));
-                    code.push(W::I64Eq);
+                code.extend(field(class, 0, VALUE));
+                code.extend(field(class, 1, VALUE));
+                match primitive {
+                    Primitive::Int => code.push(W::I32Eq),
+                    Primitive::Long => code.push(W::I64Eq),
+                    Primitive::Double => {
+                        let compare =
+                            primitive_method(class, primitive, "compare", "(DD)I", linker)?;
+                        code.extend([W::Call(compare), W::I32Eqz]);
+                    }
+                    _ => unreachable!("primitive Optional value"),
                 }
             }
             Hash => {
-                let hash = primitive_method(
-                    class,
-                    primitive,
-                    "hashCode",
-                    &format!("({descriptor})I"),
-                    linker,
-                )?;
                 code.extend(field(class, 0, PRESENT));
                 code.push(W::If(BlockType::Result(ValType::I32)));
                 code.extend(field(class, 0, VALUE));
-                code.extend([W::Call(hash), W::Else, W::I32Const(0), W::End]);
+                if primitive != Primitive::Int {
+                    let hash = primitive_method(
+                        class,
+                        primitive,
+                        "hashCode",
+                        &format!("({descriptor})I"),
+                        linker,
+                    )?;
+                    code.push(W::Call(hash));
+                }
+                code.extend([W::Else, W::I32Const(0), W::End]);
             }
             Text => {
-                let name = if is_double {
-                    "OptionalDouble"
-                } else {
-                    "OptionalLong"
-                };
                 let number = primitive_method(
                     class,
                     primitive,

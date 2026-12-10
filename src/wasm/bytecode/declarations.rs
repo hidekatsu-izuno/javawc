@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 
 use crate::java::classfile::{
     ABSTRACT, ANNOTATION, AnnotationValue, ENUM, FINAL, FieldRef, INTERFACE, Literal, MethodRef,
-    PRIVATE, PROTECTED, PUBLIC, RuntimeAnnotation, STATIC,
+    PRIVATE, PROTECTED, PUBLIC, RuntimeAnnotation, STATIC, SYNTHETIC, VOLATILE,
 };
 
 use super::{
@@ -43,11 +43,436 @@ pub(crate) struct PlatformField {
 
 pub(super) use literal::Field as LiteralField;
 
+pub(crate) fn platform_class_signature(owner: &str) -> Option<&'static str> {
+    super::naming::class_signature(owner)
+        .or_else(|| super::filesystem::path::class_signature(owner))
+        .or_else(|| super::concurrent::executor::class_signature(owner))
+        .or_else(|| super::concurrent::blocking_queue::class_signature(owner))
+        .or_else(|| super::concurrent::thread_pool::class_signature(owner))
+        .or_else(|| super::language::predicate::class_signature(owner))
+        .or_else(|| match owner {
+            "java/io/BufferedReader$1" => {
+                Some("Ljava/lang/Object;Ljava/util/Iterator<Ljava/lang/String;>;")
+            }
+            "java/util/Scanner" => Some(
+                "Ljava/lang/Object;Ljava/util/Iterator<Ljava/lang/String;>;Ljava/io/Closeable;",
+            ),
+            "java/lang/Thread$State" => Some("Ljava/lang/Enum<Ljava/lang/Thread$State;>;"),
+            "java/math/RoundingMode" => Some("Ljava/lang/Enum<Ljava/math/RoundingMode;>;"),
+            "java/nio/file/AccessMode" => Some("Ljava/lang/Enum<Ljava/nio/file/AccessMode;>;"),
+            "java/security/PrivilegedAction" | super::security_domain::privileged::CHECKED => {
+                Some("<T:Ljava/lang/Object;>Ljava/lang/Object;")
+            }
+            "java/util/Map$Entry" => {
+                Some("<K:Ljava/lang/Object;V:Ljava/lang/Object;>Ljava/lang/Object;")
+            }
+            "java/lang/ref/Reference" | "java/lang/ref/ReferenceQueue" => {
+                Some("<T:Ljava/lang/Object;>Ljava/lang/Object;")
+            }
+            "java/lang/ref/PhantomReference" => {
+                Some("<T:Ljava/lang/Object;>Ljava/lang/ref/Reference<TT;>;")
+            }
+            _ => None,
+        })
+}
+
 pub(crate) fn platform_method_signature(
     owner: &str,
     name: &str,
     descriptor: &str,
 ) -> Option<&'static str> {
+    match (owner, name, descriptor) {
+        (
+            "jakarta/json/JsonPointer",
+            "add" | "replace",
+            "(Ljakarta/json/JsonStructure;Ljakarta/json/JsonValue;)Ljakarta/json/JsonStructure;",
+        ) => {
+            return Some("<T::Ljakarta/json/JsonStructure;>(TT;Ljakarta/json/JsonValue;)TT;");
+        }
+        (
+            "jakarta/json/JsonPointer",
+            "remove",
+            "(Ljakarta/json/JsonStructure;)Ljakarta/json/JsonStructure;",
+        ) => return Some("<T::Ljakarta/json/JsonStructure;>(TT;)TT;"),
+        (
+            "jakarta/json/JsonPatch",
+            "apply",
+            "(Ljakarta/json/JsonStructure;)Ljakarta/json/JsonStructure;",
+        ) => return Some("<T::Ljakarta/json/JsonStructure;>(TT;)TT;"),
+        (
+            "jakarta/json/stream/JsonParser",
+            "getArrayStream" | "getValueStream",
+            "()Ljava/util/stream/Stream;",
+        ) => return Some("()Ljava/util/stream/Stream<Ljakarta/json/JsonValue;>;"),
+        ("jakarta/json/stream/JsonParser", "getObjectStream", "()Ljava/util/stream/Stream;") => {
+            return Some(
+                "()Ljava/util/stream/Stream<Ljava/util/Map$Entry<Ljava/lang/String;Ljakarta/json/JsonValue;>;>;",
+            );
+        }
+        (
+            "jakarta/json/JsonReaderFactory"
+            | "jakarta/json/JsonWriterFactory"
+            | "jakarta/json/stream/JsonParserFactory"
+            | "jakarta/json/stream/JsonGeneratorFactory",
+            "getConfigInUse",
+            "()Ljava/util/Map;",
+        ) => return Some("()Ljava/util/Map<Ljava/lang/String;*>;"),
+        ("java/security/Provider", "getServices", "()Ljava/util/Set;") => {
+            return Some("()Ljava/util/Set<Ljava/security/Provider$Service;>;");
+        }
+        (
+            "java/net/NetworkInterface",
+            "getNetworkInterfaces" | "getSubInterfaces",
+            "()Ljava/util/Enumeration;",
+        ) => {
+            return Some("()Ljava/util/Enumeration<Ljava/net/NetworkInterface;>;");
+        }
+        ("java/net/NetworkInterface", "getInetAddresses", "()Ljava/util/Enumeration;") => {
+            return Some("()Ljava/util/Enumeration<Ljava/net/InetAddress;>;");
+        }
+        (
+            "java/net/NetworkInterface",
+            "networkInterfaces" | "subInterfaces",
+            "()Ljava/util/stream/Stream;",
+        ) => {
+            return Some("()Ljava/util/stream/Stream<Ljava/net/NetworkInterface;>;");
+        }
+        ("java/net/NetworkInterface", "inetAddresses", "()Ljava/util/stream/Stream;") => {
+            return Some("()Ljava/util/stream/Stream<Ljava/net/InetAddress;>;");
+        }
+        ("java/net/NetworkInterface", "getInterfaceAddresses", "()Ljava/util/List;") => {
+            return Some("()Ljava/util/List<Ljava/net/InterfaceAddress;>;");
+        }
+        ("java/security/KeyStore", "aliases", "()Ljava/util/Enumeration;") => {
+            return Some("()Ljava/util/Enumeration<Ljava/lang/String;>;");
+        }
+        (
+            "java/security/DomainLoadStoreParameter",
+            "<init>",
+            "(Ljava/net/URI;Ljava/util/Map;)V",
+        ) => {
+            return Some(
+                "(Ljava/net/URI;Ljava/util/Map<Ljava/lang/String;Ljava/security/KeyStore$ProtectionParameter;>;)V",
+            );
+        }
+        ("java/security/DomainLoadStoreParameter", "getProtectionParams", "()Ljava/util/Map;") => {
+            return Some(
+                "()Ljava/util/Map<Ljava/lang/String;Ljava/security/KeyStore$ProtectionParameter;>;",
+            );
+        }
+        ("java/security/cert/CertPath", "getCertificates", "()Ljava/util/List;") => {
+            return Some("()Ljava/util/List<+Ljava/security/cert/Certificate;>;");
+        }
+        (
+            "java/security/cert/X509Certificate" | "javawc/internal/OpenSslCertificate",
+            "getSubjectAlternativeNames" | "getIssuerAlternativeNames",
+            "()Ljava/util/Collection;",
+        ) => return Some("()Ljava/util/Collection<Ljava/util/List<*>;>;"),
+        ("java/security/cert/PKIXParameters", "getTrustAnchors", "()Ljava/util/Set;") => {
+            return Some("()Ljava/util/Set<Ljava/security/cert/TrustAnchor;>;");
+        }
+        ("java/security/cert/PolicyNode", "getChildren", "()Ljava/util/Iterator;") => {
+            return Some("()Ljava/util/Iterator<+Ljava/security/cert/PolicyNode;>;");
+        }
+        ("java/security/cert/PolicyNode", "getPolicyQualifiers", "()Ljava/util/Set;") => {
+            return Some("()Ljava/util/Set<+Ljava/security/cert/PolicyQualifierInfo;>;");
+        }
+        ("java/security/cert/PolicyNode", "getExpectedPolicies", "()Ljava/util/Set;") => {
+            return Some("()Ljava/util/Set<Ljava/lang/String;>;");
+        }
+        (
+            "java/security/cert/PKIXParameters",
+            "<init>" | "setTrustAnchors",
+            "(Ljava/util/Set;)V",
+        ) => return Some("(Ljava/util/Set<Ljava/security/cert/TrustAnchor;>;)V"),
+        ("java/security/cert/PKIXParameters", "getInitialPolicies", "()Ljava/util/Set;") => {
+            return Some("()Ljava/util/Set<Ljava/lang/String;>;");
+        }
+        ("java/security/cert/PKIXParameters", "setInitialPolicies", "(Ljava/util/Set;)V") => {
+            return Some("(Ljava/util/Set<Ljava/lang/String;>;)V");
+        }
+        ("java/security/cert/PKIXParameters", "getCertStores", "()Ljava/util/List;") => {
+            return Some("()Ljava/util/List<Ljava/security/cert/CertStore;>;");
+        }
+        ("java/security/cert/PKIXParameters", "setCertStores", "(Ljava/util/List;)V") => {
+            return Some("(Ljava/util/List<Ljava/security/cert/CertStore;>;)V");
+        }
+        (
+            "java/security/cert/CollectionCertStoreParameters",
+            "<init>",
+            "(Ljava/util/Collection;)V",
+        ) => {
+            return Some("(Ljava/util/Collection<*>;)V");
+        }
+        (
+            "java/security/cert/CollectionCertStoreParameters",
+            "getCollection",
+            "()Ljava/util/Collection;",
+        ) => {
+            return Some("()Ljava/util/Collection<*>;");
+        }
+        (
+            "java/security/cert/CertStore" | "java/security/cert/CertStoreSpi",
+            "getCertificates" | "engineGetCertificates",
+            "(Ljava/security/cert/CertSelector;)Ljava/util/Collection;",
+        ) => {
+            return Some(
+                "(Ljava/security/cert/CertSelector;)Ljava/util/Collection<+Ljava/security/cert/Certificate;>;",
+            );
+        }
+        (
+            "java/security/cert/CertStore" | "java/security/cert/CertStoreSpi",
+            "getCRLs" | "engineGetCRLs",
+            "(Ljava/security/cert/CRLSelector;)Ljava/util/Collection;",
+        ) => {
+            return Some(
+                "(Ljava/security/cert/CRLSelector;)Ljava/util/Collection<+Ljava/security/cert/CRL;>;",
+            );
+        }
+        (
+            "sun/security/provider/certpath/X509CertPath",
+            "getCertificates",
+            "()Ljava/util/List;",
+        ) => {
+            return Some("()Ljava/util/List<Ljava/security/cert/X509Certificate;>;");
+        }
+        (
+            "java/security/cert/CertificateFactory",
+            "generateCertPath",
+            "(Ljava/util/List;)Ljava/security/cert/CertPath;",
+        ) => {
+            return Some(
+                "(Ljava/util/List<+Ljava/security/cert/Certificate;>;)Ljava/security/cert/CertPath;",
+            );
+        }
+        (
+            "java/security/cert/CertificateFactory",
+            "getCertPathEncodings",
+            "()Ljava/util/Iterator;",
+        )
+        | (
+            "java/security/cert/CertPath" | "sun/security/provider/certpath/X509CertPath",
+            "getEncodings",
+            "()Ljava/util/Iterator;",
+        ) => return Some("()Ljava/util/Iterator<Ljava/lang/String;>;"),
+        (
+            "java/lang/instrument/ClassFileTransformer",
+            "transform",
+            super::language::TRANSFORM_CLASS,
+        ) => {
+            return Some(
+                "(Ljava/lang/ClassLoader;Ljava/lang/String;Ljava/lang/Class<*>;Ljava/security/ProtectionDomain;[B)[B",
+            );
+        }
+        (
+            "java/lang/instrument/ClassFileTransformer",
+            "transform",
+            super::language::TRANSFORM_MODULE_CLASS,
+        ) => {
+            return Some(
+                "(Ljava/lang/Module;Ljava/lang/ClassLoader;Ljava/lang/String;Ljava/lang/Class<*>;Ljava/security/ProtectionDomain;[B)[B",
+            );
+        }
+        (
+            "java/security/Provider$Service",
+            "<init>",
+            "(Ljava/security/Provider;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/util/List;Ljava/util/Map;)V",
+        ) => {
+            return Some(
+                "(Ljava/security/Provider;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/util/List<Ljava/lang/String;>;Ljava/util/Map<Ljava/lang/String;Ljava/lang/String;>;)V",
+            );
+        }
+        ("java/util/Collections", "binarySearch", "(Ljava/util/List;Ljava/lang/Object;)I") => {
+            return Some(
+                "<T:Ljava/lang/Object;>(Ljava/util/List<+Ljava/lang/Comparable<-TT;>;>;TT;)I",
+            );
+        }
+        (
+            "java/util/Collections",
+            "binarySearch",
+            "(Ljava/util/List;Ljava/lang/Object;Ljava/util/Comparator;)I",
+        ) => {
+            return Some(
+                "<T:Ljava/lang/Object;>(Ljava/util/List<+TT;>;TT;Ljava/util/Comparator<-TT;>;)I",
+            );
+        }
+        ("java/util/Collections", "fill", "(Ljava/util/List;Ljava/lang/Object;)V") => {
+            return Some("<T:Ljava/lang/Object;>(Ljava/util/List<-TT;>;TT;)V");
+        }
+        ("java/util/Collections", "copy", "(Ljava/util/List;Ljava/util/List;)V") => {
+            return Some("<T:Ljava/lang/Object;>(Ljava/util/List<-TT;>;Ljava/util/List<+TT;>;)V");
+        }
+        (
+            "java/util/Collections",
+            "checkedCollection",
+            "(Ljava/util/Collection;Ljava/lang/Class;)Ljava/util/Collection;",
+        ) => {
+            return Some(
+                "<E:Ljava/lang/Object;>(Ljava/util/Collection<TE;>;Ljava/lang/Class<TE;>;)Ljava/util/Collection<TE;>;",
+            );
+        }
+        (
+            "java/util/Collections",
+            "checkedSet",
+            "(Ljava/util/Set;Ljava/lang/Class;)Ljava/util/Set;",
+        ) => {
+            return Some(
+                "<E:Ljava/lang/Object;>(Ljava/util/Set<TE;>;Ljava/lang/Class<TE;>;)Ljava/util/Set<TE;>;",
+            );
+        }
+        (
+            "java/util/Collections",
+            "checkedSortedSet",
+            "(Ljava/util/SortedSet;Ljava/lang/Class;)Ljava/util/SortedSet;",
+        ) => {
+            return Some(
+                "<E:Ljava/lang/Object;>(Ljava/util/SortedSet<TE;>;Ljava/lang/Class<TE;>;)Ljava/util/SortedSet<TE;>;",
+            );
+        }
+        (
+            "java/util/Collections",
+            "checkedNavigableSet",
+            "(Ljava/util/NavigableSet;Ljava/lang/Class;)Ljava/util/NavigableSet;",
+        ) => {
+            return Some(
+                "<E:Ljava/lang/Object;>(Ljava/util/NavigableSet<TE;>;Ljava/lang/Class<TE;>;)Ljava/util/NavigableSet<TE;>;",
+            );
+        }
+        (
+            "java/util/Collections",
+            "checkedList",
+            "(Ljava/util/List;Ljava/lang/Class;)Ljava/util/List;",
+        ) => {
+            return Some(
+                "<E:Ljava/lang/Object;>(Ljava/util/List<TE;>;Ljava/lang/Class<TE;>;)Ljava/util/List<TE;>;",
+            );
+        }
+        (
+            "java/util/Collections",
+            "checkedMap",
+            "(Ljava/util/Map;Ljava/lang/Class;Ljava/lang/Class;)Ljava/util/Map;",
+        ) => {
+            return Some(
+                "<K:Ljava/lang/Object;V:Ljava/lang/Object;>(Ljava/util/Map<TK;TV;>;Ljava/lang/Class<TK;>;Ljava/lang/Class<TV;>;)Ljava/util/Map<TK;TV;>;",
+            );
+        }
+        (
+            "java/util/Collections",
+            "checkedSortedMap",
+            "(Ljava/util/SortedMap;Ljava/lang/Class;Ljava/lang/Class;)Ljava/util/SortedMap;",
+        ) => {
+            return Some(
+                "<K:Ljava/lang/Object;V:Ljava/lang/Object;>(Ljava/util/SortedMap<TK;TV;>;Ljava/lang/Class<TK;>;Ljava/lang/Class<TV;>;)Ljava/util/SortedMap<TK;TV;>;",
+            );
+        }
+        (
+            "java/util/Collections",
+            "checkedNavigableMap",
+            "(Ljava/util/NavigableMap;Ljava/lang/Class;Ljava/lang/Class;)Ljava/util/NavigableMap;",
+        ) => {
+            return Some(
+                "<K:Ljava/lang/Object;V:Ljava/lang/Object;>(Ljava/util/NavigableMap<TK;TV;>;Ljava/lang/Class<TK;>;Ljava/lang/Class<TV;>;)Ljava/util/NavigableMap<TK;TV;>;",
+            );
+        }
+        (
+            "java/util/Collections",
+            "replaceAll",
+            "(Ljava/util/List;Ljava/lang/Object;Ljava/lang/Object;)Z",
+        ) => {
+            return Some("<T:Ljava/lang/Object;>(Ljava/util/List<TT;>;TT;TT;)Z");
+        }
+        ("java/util/Collections", "rotate", "(Ljava/util/List;I)V") => {
+            return Some("(Ljava/util/List<*>;I)V");
+        }
+        (
+            "java/lang/invoke/MethodHandles",
+            "privateLookupIn",
+            "(Ljava/lang/Class;Ljava/lang/invoke/MethodHandles$Lookup;)Ljava/lang/invoke/MethodHandles$Lookup;",
+        ) => {
+            return Some(
+                "(Ljava/lang/Class<*>;Ljava/lang/invoke/MethodHandles$Lookup;)Ljava/lang/invoke/MethodHandles$Lookup;",
+            );
+        }
+        ("java/lang/invoke/MethodHandles$Lookup", "defineClass", "([B)Ljava/lang/Class;") => {
+            return Some("([B)Ljava/lang/Class<*>;");
+        }
+        _ => {}
+    }
+    if (owner, name, descriptor)
+        == (
+            "java/util/Currency",
+            "getAvailableCurrencies",
+            "()Ljava/util/Set;",
+        )
+    {
+        return Some("()Ljava/util/Set<Ljava/util/Currency;>;");
+    }
+    if owner == "java/util/Map$Entry" {
+        match (name, descriptor) {
+            ("getKey", "()Ljava/lang/Object;") => return Some("()TK;"),
+            ("getValue", "()Ljava/lang/Object;") => return Some("()TV;"),
+            ("setValue", "(Ljava/lang/Object;)Ljava/lang/Object;") => return Some("(TV;)TV;"),
+            ("comparingByKey", "()Ljava/util/Comparator;") => {
+                return Some(
+                    "<K::Ljava/lang/Comparable<-TK;>;V:Ljava/lang/Object;>()Ljava/util/Comparator<Ljava/util/Map$Entry<TK;TV;>;>;",
+                );
+            }
+            ("comparingByValue", "()Ljava/util/Comparator;") => {
+                return Some(
+                    "<K:Ljava/lang/Object;V::Ljava/lang/Comparable<-TV;>;>()Ljava/util/Comparator<Ljava/util/Map$Entry<TK;TV;>;>;",
+                );
+            }
+            ("comparingByKey", "(Ljava/util/Comparator;)Ljava/util/Comparator;") => {
+                return Some(
+                    "<K:Ljava/lang/Object;V:Ljava/lang/Object;>(Ljava/util/Comparator<-TK;>;)Ljava/util/Comparator<Ljava/util/Map$Entry<TK;TV;>;>;",
+                );
+            }
+            ("comparingByValue", "(Ljava/util/Comparator;)Ljava/util/Comparator;") => {
+                return Some(
+                    "<K:Ljava/lang/Object;V:Ljava/lang/Object;>(Ljava/util/Comparator<-TV;>;)Ljava/util/Comparator<Ljava/util/Map$Entry<TK;TV;>;>;",
+                );
+            }
+            _ => {}
+        }
+    }
+    if owner == "java/time/Period" && name == "getUnits" && descriptor == "()Ljava/util/List;" {
+        return Some("()Ljava/util/List<Ljava/time/temporal/TemporalUnit;>;");
+    }
+    if owner == "java/util/Collections" && matches!(name, "min" | "max") {
+        match descriptor {
+            "(Ljava/util/Collection;)Ljava/lang/Object;" => {
+                return Some(
+                    "<T:Ljava/lang/Object;:Ljava/lang/Comparable<-TT;>;>(Ljava/util/Collection<+TT;>;)TT;",
+                );
+            }
+            "(Ljava/util/Collection;Ljava/util/Comparator;)Ljava/lang/Object;" => {
+                return Some(
+                    "<T:Ljava/lang/Object;>(Ljava/util/Collection<+TT;>;Ljava/util/Comparator<-TT;>;)TT;",
+                );
+            }
+            _ => {}
+        }
+    }
+    if owner == "java/lang/management/ManagementFactory" && descriptor == "()Ljava/util/List;" {
+        match name {
+            "getGarbageCollectorMXBeans" => {
+                return Some("()Ljava/util/List<Ljava/lang/management/GarbageCollectorMXBean;>;");
+            }
+            "getMemoryManagerMXBeans" => {
+                return Some("()Ljava/util/List<Ljava/lang/management/MemoryManagerMXBean;>;");
+            }
+            _ => {}
+        }
+    }
+    if let Some(signature) = super::concurrent::executor::signature(owner, name, descriptor) {
+        return Some(signature);
+    }
+    if let Some(signature) = super::concurrent::blocking_queue::signature(owner, name, descriptor) {
+        return Some(signature);
+    }
+    if let Some(signature) = super::concurrent::thread_pool::signature(owner, name, descriptor) {
+        return Some(signature);
+    }
     if matches!(
         owner,
         "java/lang/Class"
@@ -100,10 +525,74 @@ pub(crate) fn platform_method_signature(
         }
     }
     match (owner, name, descriptor) {
+        ("java/util/OptionalInt", "orElseThrow", "(Ljava/util/function/Supplier;)I") => {
+            return Some("<X:Ljava/lang/Throwable;>(Ljava/util/function/Supplier<+TX;>;)I^TX;");
+        }
         ("java/lang/Enum", "compareTo", "(Ljava/lang/Enum;)I") => return Some("(TE;)I"),
+        ("java/io/BufferedReader", "lines", "()Ljava/util/stream/Stream;") => {
+            return Some("()Ljava/util/stream/Stream<Ljava/lang/String;>;");
+        }
+        ("java/io/Reader" | "java/io/Reader$2", "readAllLines", "()Ljava/util/List;") => {
+            return Some("()Ljava/util/List<Ljava/lang/String;>;");
+        }
         ("java/lang/Class", "getDeclaringClass" | "getEnclosingClass", "()Ljava/lang/Class;") => {
             return Some("()Ljava/lang/Class<*>;");
         }
+        ("java/lang/ClassLoader", "findSystemClass", "(Ljava/lang/String;)Ljava/lang/Class;")
+        | ("java/net/URLClassLoader", "findClass", "(Ljava/lang/String;)Ljava/lang/Class;") => {
+            return Some("(Ljava/lang/String;)Ljava/lang/Class<*>;");
+        }
+        (
+            "java/net/URLClassLoader",
+            "findResources",
+            "(Ljava/lang/String;)Ljava/util/Enumeration;",
+        ) => {
+            return Some("(Ljava/lang/String;)Ljava/util/Enumeration<Ljava/net/URL;>;");
+        }
+        ("java/lang/Thread", "getAllStackTraces", "()Ljava/util/Map;") => {
+            return Some("()Ljava/util/Map<Ljava/lang/Thread;[Ljava/lang/StackTraceElement;>;");
+        }
+        ("java/lang/ProcessBuilder", "<init>", "(Ljava/util/List;)V") => {
+            return Some("(Ljava/util/List<Ljava/lang/String;>;)V");
+        }
+        ("java/lang/ProcessBuilder", "command", "(Ljava/util/List;)Ljava/lang/ProcessBuilder;") => {
+            return Some("(Ljava/util/List<Ljava/lang/String;>;)Ljava/lang/ProcessBuilder;");
+        }
+        ("java/lang/ProcessBuilder", "command", "()Ljava/util/List;") => {
+            return Some("()Ljava/util/List<Ljava/lang/String;>;");
+        }
+        ("java/lang/ProcessBuilder", "environment", "()Ljava/util/Map;") => {
+            return Some("()Ljava/util/Map<Ljava/lang/String;Ljava/lang/String;>;");
+        }
+        (
+            "java/lang/ref/Reference" | "java/lang/ref/PhantomReference",
+            "get",
+            "()Ljava/lang/Object;",
+        ) => {
+            return Some("()TT;");
+        }
+        ("java/lang/ref/Reference", "refersTo", "(Ljava/lang/Object;)Z") => return Some("(TT;)Z"),
+        (
+            "java/lang/ref/ReferenceQueue",
+            "poll" | "remove",
+            "()Ljava/lang/ref/Reference;" | "(J)Ljava/lang/ref/Reference;",
+        ) => {
+            return if descriptor.starts_with("(J") {
+                Some("(J)Ljava/lang/ref/Reference<+TT;>;")
+            } else {
+                Some("()Ljava/lang/ref/Reference<+TT;>;")
+            };
+        }
+        ("java/time/ZoneId", "of", "(Ljava/lang/String;Ljava/util/Map;)Ljava/time/ZoneId;") => {
+            return Some(
+                "(Ljava/lang/String;Ljava/util/Map<Ljava/lang/String;Ljava/lang/String;>;)Ljava/time/ZoneId;",
+            );
+        }
+        (
+            "java/lang/ref/PhantomReference",
+            "<init>",
+            "(Ljava/lang/Object;Ljava/lang/ref/ReferenceQueue;)V",
+        ) => return Some("(TT;Ljava/lang/ref/ReferenceQueue<-TT;>;)V"),
         ("java/lang/Class", "getEnclosingConstructor", "()Ljava/lang/reflect/Constructor;") => {
             return Some("()Ljava/lang/reflect/Constructor<*>;");
         }
@@ -113,10 +602,18 @@ pub(crate) fn platform_method_signature(
             "()Ljava/lang/reflect/GenericDeclaration;",
         ) => return Some("()TD;"),
         (
-            "java/lang/reflect/Method" | "java/lang/reflect/Executable" | "java/lang/reflect/Field",
+            "java/lang/reflect/Method"
+            | "java/lang/reflect/Executable"
+            | "java/lang/reflect/Field"
+            | "java/lang/reflect/Member",
             "getDeclaringClass" | "getReturnType" | "getType",
             "()Ljava/lang/Class;",
         ) => return Some("()Ljava/lang/Class<*>;"),
+        (
+            "java/lang/reflect/Member" | "java/lang/reflect/Executable" | "java/lang/reflect/Field",
+            "accessFlags",
+            "()Ljava/util/Set;",
+        ) => return Some("()Ljava/util/Set<Ljava/lang/reflect/AccessFlag;>;"),
         ("java/lang/reflect/Constructor", "getDeclaringClass", "()Ljava/lang/Class;") => {
             return Some("()Ljava/lang/Class<TT;>;");
         }
@@ -127,6 +624,15 @@ pub(crate) fn platform_method_signature(
             "getParameterTypes",
             "()[Ljava/lang/Class;",
         ) => return Some("()[Ljava/lang/Class<*>;"),
+        (
+            "java/lang/invoke/MethodHandles$Lookup",
+            "findVarHandle" | "findStaticVarHandle",
+            super::language::var_handle::fields::FIND,
+        ) => {
+            return Some(
+                "(Ljava/lang/Class<*>;Ljava/lang/String;Ljava/lang/Class<*>;)Ljava/lang/invoke/VarHandle;",
+            );
+        }
         (
             "java/lang/Class",
             "getMethod" | "getDeclaredMethod",
@@ -142,20 +648,357 @@ pub(crate) fn platform_method_signature(
         }
         _ => {}
     }
-    servlet_api::method(owner, name, descriptor)?.signature
+    super::security_domain::privileged::method_signature(owner, name, descriptor)
+        .or_else(|| super::naming::signature(owner, name, descriptor))
+        .or_else(|| super::beans::signature(owner, name, descriptor))
+        .or_else(|| super::language::predicate::signature(owner, name, descriptor))
+        .or_else(|| super::sql::jdbc::signature(owner, name, descriptor))
+        .or_else(|| super::sql::manager::driver_signature(owner, name, descriptor))
+        .or_else(|| super::filesystem::path::signature(owner, name, descriptor))
+        .or_else(|| servlet_api::method(owner, name, descriptor)?.signature)
 }
 
 pub(crate) fn platform_method_exceptions(
     owner: &str,
     name: &str,
     descriptor: &str,
+    release: u16,
 ) -> &'static [&'static str] {
     const IO: &[&str] = &["java/io/IOException"];
     const INTERRUPTED: &[&str] = &["java/lang/InterruptedException"];
+    match (owner, name, descriptor) {
+        ("java/util/logging/Handler", "setEncoding", "(Ljava/lang/String;)V") => {
+            return if release < 25 {
+                &[
+                    "java/lang/SecurityException",
+                    "java/io/UnsupportedEncodingException",
+                ]
+            } else {
+                &["java/io/UnsupportedEncodingException"]
+            };
+        }
+        ("java/util/logging/LogManager", "readConfiguration", "(Ljava/io/InputStream;)V") => {
+            return if release < 25 {
+                &["java/io/IOException", "java/lang/SecurityException"]
+            } else {
+                IO
+            };
+        }
+        ("java/util/logging/LogManager", "reset", "()V") if release < 25 => {
+            return &["java/lang/SecurityException"];
+        }
+        _ => {}
+    }
+    if matches!(
+        (owner, name, descriptor),
+        (
+            "java/lang/invoke/MethodHandles",
+            "privateLookupIn",
+            "(Ljava/lang/Class;Ljava/lang/invoke/MethodHandles$Lookup;)Ljava/lang/invoke/MethodHandles$Lookup;",
+        ) | (
+            "java/lang/invoke/MethodHandles$Lookup",
+            "defineClass",
+            "([B)Ljava/lang/Class;"
+        )
+    ) {
+        return &["java/lang/IllegalAccessException"];
+    }
+    if name == "decode"
+        && matches!(
+            (owner, descriptor),
+            ("java/lang/Byte", "(Ljava/lang/String;)Ljava/lang/Byte;")
+                | ("java/lang/Short", "(Ljava/lang/String;)Ljava/lang/Short;")
+                | (
+                    "java/lang/Integer",
+                    "(Ljava/lang/String;)Ljava/lang/Integer;"
+                )
+                | ("java/lang/Long", "(Ljava/lang/String;)Ljava/lang/Long;")
+        )
+    {
+        return &["java/lang/NumberFormatException"];
+    }
+    if owner == super::sam::INVOCATION_HANDLER.name
+        && super::sam::INVOCATION_HANDLER.declares(name, descriptor)
+    {
+        return &["java/lang/Throwable"];
+    }
+    if owner == super::security_domain::privileged::CHECKED
+        && name == "run"
+        && descriptor == "()Ljava/lang/Object;"
+    {
+        return &["java/lang/Exception"];
+    }
+    if owner == "java/security/AccessController"
+        && matches!(name, "doPrivileged" | "doPrivilegedWithCombiner")
+        && descriptor.starts_with("(Ljava/security/PrivilegedExceptionAction;")
+    {
+        return &["java/security/PrivilegedActionException"];
+    }
+    if let Some(exceptions) = super::documents::object_io_exceptions(owner, name, descriptor) {
+        return exceptions;
+    }
+    if owner == Builtin::JarUrlConnection.name()
+        && matches!(
+            (name, descriptor),
+            (CONSTRUCTOR, "(Ljava/net/URL;)V")
+                | ("getJarFile", "()Ljava/util/jar/JarFile;")
+                | ("getJarEntry", "()Ljava/util/jar/JarEntry;")
+                | ("getManifest", "()Ljava/util/jar/Manifest;")
+                | (
+                    "getMainAttributes" | "getAttributes",
+                    "()Ljava/util/jar/Attributes;"
+                )
+        )
+    {
+        return IO;
+    }
+    if owner == Builtin::DataInputStream.name()
+        && name != CONSTRUCTOR
+        && resource::data_input::Method::find(name, descriptor).is_some()
+    {
+        return IO;
+    }
+    if owner == Builtin::DataOutputStream.name()
+        && resource::data_output::Method::find(name, descriptor)
+            .is_some_and(resource::data_output::Method::throws_io)
+    {
+        return IO;
+    }
+    if owner == Builtin::ObjectInputStream.name()
+        && let Some(method) = resource::object_input::Method::find(name, descriptor)
+    {
+        return method.checked();
+    }
+    if owner == Builtin::ObjectOutputStream.name()
+        && resource::object_output::Method::find(name, descriptor).is_some()
+    {
+        return IO;
+    }
+    if owner == Builtin::InputStream.name()
+        && name == "transferTo"
+        && descriptor == "(Ljava/io/OutputStream;)J"
+    {
+        return IO;
+    }
+    if owner == Builtin::SequenceInputStream.name()
+        && resource::sequence::Method::find(name, descriptor)
+            .is_some_and(resource::sequence::Method::throws_io)
+    {
+        return IO;
+    }
+    if owner == Builtin::PushbackInputStream.name()
+        && resource::data_input::pushback::Method::find(name, descriptor)
+            .is_some_and(resource::data_input::pushback::Method::throws_io)
+    {
+        return IO;
+    }
+    if owner == "java/util/Properties" {
+        match (name, descriptor) {
+            ("loadFromXML", "(Ljava/io/InputStream;)V") => {
+                return &[
+                    "java/io/IOException",
+                    "java/util/InvalidPropertiesFormatException",
+                ];
+            }
+            (
+                "storeToXML",
+                "(Ljava/io/OutputStream;Ljava/lang/String;)V"
+                | "(Ljava/io/OutputStream;Ljava/lang/String;Ljava/lang/String;)V"
+                | "(Ljava/io/OutputStream;Ljava/lang/String;Ljava/nio/charset/Charset;)V",
+            ) => return IO,
+            _ => (),
+        }
+    }
+    if owner == "java/net/URI"
+        && name == CONSTRUCTOR
+        && matches!(
+            descriptor,
+            "(Ljava/lang/String;)V"
+                | "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V"
+                | "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V"
+                | "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ILjava/lang/String;Ljava/lang/String;Ljava/lang/String;)V"
+        )
+    {
+        return &["java/net/URISyntaxException"];
+    }
+    match (owner, name, descriptor) {
+        (
+            "java/net/URL",
+            CONSTRUCTOR,
+            "(Ljava/lang/String;)V"
+            | "(Ljava/net/URL;Ljava/lang/String;)V"
+            | "(Ljava/net/URL;Ljava/lang/String;Ljava/net/URLStreamHandler;)V"
+            | "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V"
+            | "(Ljava/lang/String;Ljava/lang/String;ILjava/lang/String;)V"
+            | "(Ljava/lang/String;Ljava/lang/String;ILjava/lang/String;Ljava/net/URLStreamHandler;)V",
+        )
+        | ("java/net/URI", "toURL", "()Ljava/net/URL;") => {
+            return &["java/net/MalformedURLException"];
+        }
+        ("java/net/URL", "toURI", "()Ljava/net/URI;") => return &["java/net/URISyntaxException"],
+        ("java/net/URL", "openStream", "()Ljava/io/InputStream;")
+        | ("java/net/URL", "openConnection", "()Ljava/net/URLConnection;")
+        | ("java/lang/System", "inheritedChannel", "()Ljava/nio/channels/Channel;") => return IO,
+        _ => (),
+    }
+    if let Some(exceptions) = super::naming::checked_exceptions(owner, name, descriptor) {
+        return exceptions;
+    }
+    if let Some(exceptions) = super::zip_reader::checked_exceptions(owner, name, descriptor) {
+        return exceptions;
+    }
+    if let Some(exceptions) = super::filesystem::path::checked_exceptions(owner, name, descriptor) {
+        return exceptions;
+    }
+    if let Some(exceptions) =
+        super::writers::file_writer::checked_exceptions(owner, name, descriptor)
+    {
+        return exceptions;
+    }
+    if let Some(exceptions) = super::beans::checked_exceptions(owner, name, descriptor) {
+        return exceptions;
+    }
+    if let Some(exceptions) = super::sql::jdbc::checked_exceptions(owner, name, descriptor) {
+        return exceptions;
+    }
+    if let Some(exceptions) = super::sql::manager::checked_exceptions(owner, name, descriptor) {
+        return exceptions;
+    }
+    if let Some(exceptions) =
+        super::concurrent::executor::checked_exceptions(owner, name, descriptor)
+    {
+        return exceptions;
+    }
+    if let Some(exceptions) =
+        super::concurrent::blocking_queue::checked_exceptions(owner, name, descriptor)
+    {
+        return exceptions;
+    }
     if let Some(method) = servlet_api::method(owner, name, descriptor) {
         return &method.exceptions;
     }
     match (owner, name, descriptor) {
+        ("java/lang/Object", "finalize", "()V") => &["java/lang/Throwable"],
+        ("java/text/DateFormat", "parse", "(Ljava/lang/String;)Ljava/util/Date;")
+        | ("java/text/Format", "parseObject", "(Ljava/lang/String;)Ljava/lang/Object;") => {
+            &["java/text/ParseException"]
+        }
+        ("java/lang/ClassLoader", "findSystemClass", "(Ljava/lang/String;)Ljava/lang/Class;")
+        | ("java/net/URLClassLoader", "findClass", "(Ljava/lang/String;)Ljava/lang/Class;") => {
+            &["java/lang/ClassNotFoundException"]
+        }
+        (
+            "java/net/URLClassLoader",
+            "findResources",
+            "(Ljava/lang/String;)Ljava/util/Enumeration;",
+        )
+        | ("java/net/URLClassLoader", "close", "()V") => &["java/io/IOException"],
+        ("java/net/HttpURLConnection", "setRequestMethod", "(Ljava/lang/String;)V") => {
+            &["java/net/ProtocolException"]
+        }
+        ("java/net/HttpURLConnection", "getResponseCode", "()I") => IO,
+        ("java/net/HttpURLConnection", "getResponseMessage", "()Ljava/lang/String;") => IO,
+        ("java/net/URLConnection", "connect", "()V") => IO,
+        ("java/net/URLConnection", "getInputStream", "()Ljava/io/InputStream;") => IO,
+        ("java/net/URLConnection", "getOutputStream", "()Ljava/io/OutputStream;") => IO,
+        (
+            "java/net/NetworkInterface",
+            "getNetworkInterfaces"
+            | "networkInterfaces"
+            | "getByName"
+            | "getByIndex"
+            | "getByInetAddress"
+            | "isUp"
+            | "isLoopback"
+            | "isPointToPoint"
+            | "supportsMulticast"
+            | "getMTU"
+            | "getHardwareAddress",
+            _,
+        ) => &["java/net/SocketException"],
+        ("java/lang/ProcessBuilder", "start", "()Ljava/lang/Process;") => &["java/io/IOException"],
+        (
+            "java/lang/Runtime",
+            "exec",
+            "([Ljava/lang/String;)Ljava/lang/Process;"
+            | "(Ljava/lang/String;)Ljava/lang/Process;"
+            | "([Ljava/lang/String;[Ljava/lang/String;)Ljava/lang/Process;"
+            | "(Ljava/lang/String;[Ljava/lang/String;)Ljava/lang/Process;"
+            | "([Ljava/lang/String;[Ljava/lang/String;Ljava/io/File;)Ljava/lang/Process;"
+            | "(Ljava/lang/String;[Ljava/lang/String;Ljava/io/File;)Ljava/lang/Process;",
+        ) => IO,
+        ("java/lang/Process", "waitFor", "()I") => &["java/lang/InterruptedException"],
+        (
+            "javax/net/ssl/KeyManagerFactory",
+            "getInstance",
+            "(Ljava/lang/String;)Ljavax/net/ssl/KeyManagerFactory;",
+        )
+        | (
+            "javax/net/ssl/TrustManagerFactory",
+            "getInstance",
+            "(Ljava/lang/String;)Ljavax/net/ssl/TrustManagerFactory;",
+        ) => &["java/security/NoSuchAlgorithmException"],
+        (
+            "java/security/SecureRandom",
+            "getInstance",
+            "(Ljava/lang/String;)Ljava/security/SecureRandom;"
+            | "(Ljava/lang/String;Ljava/security/Provider;)Ljava/security/SecureRandom;",
+        ) => &["java/security/NoSuchAlgorithmException"],
+        (
+            "java/security/SecureRandom",
+            "getInstance",
+            "(Ljava/lang/String;Ljava/lang/String;)Ljava/security/SecureRandom;",
+        ) => &[
+            "java/security/NoSuchAlgorithmException",
+            "java/security/NoSuchProviderException",
+        ],
+        (
+            "java/security/Provider$Service",
+            "newInstance",
+            "(Ljava/lang/Object;)Ljava/lang/Object;",
+        ) => &["java/security/NoSuchAlgorithmException"],
+        ("java/security/MessageDigest", "digest", "([BII)I")
+        | ("java/security/MessageDigestSpi", "engineDigest", "([BII)I") => {
+            &["java/security/DigestException"]
+        }
+        (
+            "java/lang/instrument/ClassFileTransformer",
+            "transform",
+            super::language::TRANSFORM_CLASS | super::language::TRANSFORM_MODULE_CLASS,
+        ) => &["java/lang/instrument/IllegalClassFormatException"],
+        (
+            "java/util/concurrent/CountDownLatch",
+            "await",
+            "()V" | "(JLjava/util/concurrent/TimeUnit;)Z",
+        ) => INTERRUPTED,
+        ("java/util/concurrent/ArrayBlockingQueue", "put", "(Ljava/lang/Object;)V")
+        | ("java/util/concurrent/ArrayBlockingQueue", "take", "()Ljava/lang/Object;")
+        | (
+            "java/util/concurrent/ArrayBlockingQueue",
+            "offer",
+            "(Ljava/lang/Object;JLjava/util/concurrent/TimeUnit;)Z",
+        )
+        | (
+            "java/util/concurrent/ArrayBlockingQueue",
+            "poll",
+            "(JLjava/util/concurrent/TimeUnit;)Ljava/lang/Object;",
+        ) => INTERRUPTED,
+        (
+            "java/lang/ref/ReferenceQueue",
+            "remove",
+            "()Ljava/lang/ref/Reference;" | "(J)Ljava/lang/ref/Reference;",
+        ) => INTERRUPTED,
+        ("java/util/OptionalInt", "orElseThrow", "(Ljava/util/function/Supplier;)I") => {
+            &["java/lang/Throwable"]
+        }
+        (
+            "java/lang/invoke/MethodHandles$Lookup",
+            "findVarHandle" | "findStaticVarHandle",
+            super::language::var_handle::fields::FIND,
+        ) => &[
+            "java/lang/NoSuchFieldException",
+            "java/lang/IllegalAccessException",
+        ],
         (
             "java/lang/Class",
             "getMethod" | "getDeclaredMethod",
@@ -195,6 +1038,7 @@ pub(crate) fn platform_method_exceptions(
             &["java/lang/IllegalAccessException"]
         }
         ("java/lang/AutoCloseable", "close", "()V") => &["java/lang/Exception"],
+        ("java/nio/channels/FileChannel", "transferFrom" | "transferTo", _) => IO,
         ("java/io/Closeable", "close", "()V")
         | ("java/io/Flushable", "flush", "()V")
         | ("java/io/ByteArrayInputStream" | "java/io/ByteArrayOutputStream", "close", "()V") => IO,
@@ -218,40 +1062,302 @@ pub(crate) fn platform_method_exceptions(
             IO
         }
         (
-            "java/io/OutputStream" | "java/io/FileOutputStream" | "java/io/BufferedOutputStream",
+            "java/io/OutputStream"
+            | "java/io/FileOutputStream"
+            | "java/io/FilterOutputStream"
+            | "java/io/BufferedOutputStream",
             "write" | "flush" | "close",
             _,
         ) => IO,
         (
-            "java/io/Reader" | "java/io/BufferedReader" | "java/io/InputStreamReader",
-            "read" | "readLine" | "skip" | "ready" | "reset" | "mark" | "transferTo" | "close",
+            "java/io/Reader"
+            | "java/io/BufferedReader"
+            | "java/io/InputStreamReader"
+            | "java/io/LineNumberReader",
+            "read" | "readLine" | "skip" | "ready" | "reset" | "mark" | "transferTo" | "close"
+            | "readAllLines" | "readAllAsString",
             _,
         ) => IO,
+        ("java/io/Reader$1", "read" | "skip" | "ready" | "transferTo", _) => IO,
+        (
+            "java/io/Reader$2",
+            "read" | "skip" | "ready" | "mark" | "reset" | "readAllLines" | "readAllAsString",
+            _,
+        ) => IO,
+        (
+            "java/io/StringReader" | "java/io/CharArrayReader",
+            "read" | "skip" | "ready" | "reset" | "mark",
+            _,
+        ) => IO,
+        ("java/io/InputStreamReader", "<init>", "(Ljava/io/InputStream;Ljava/lang/String;)V") => {
+            &["java/io/UnsupportedEncodingException"]
+        }
+        ("java/io/StreamTokenizer", "nextToken", "()I") => IO,
+        ("java/io/PipedReader", "connect" | "read" | "ready" | "receive" | "close", _)
+        | ("java/io/PipedWriter", "connect" | "write" | "flush" | "close", _)
+        | (
+            "java/io/PipedReader",
+            "<init>",
+            "(Ljava/io/PipedWriter;)V" | "(Ljava/io/PipedWriter;I)V",
+        )
+        | ("java/io/PipedWriter", "<init>", "(Ljava/io/PipedReader;)V") => IO,
         (
             "java/io/Writer" | "java/io/BufferedWriter" | "java/io/OutputStreamWriter",
             "write" | "append" | "newLine" | "flush" | "close",
             _,
         ) => IO,
+        ("java/io/StringWriter", "close", "()V") => IO,
+        ("java/io/CharArrayWriter", "writeTo", "(Ljava/io/Writer;)V") => IO,
+        ("java/io/StringWriter" | "java/io/CharArrayWriter", "append", signature)
+            if signature.ends_with(")Ljava/io/Writer;")
+                || signature.ends_with(")Ljava/lang/Appendable;") =>
+        {
+            IO
+        }
         ("java/io/FileInputStream" | "java/io/FileOutputStream", "<init>", signature)
             if !signature.starts_with("(Ljava/io/FileDescriptor;") =>
         {
             &["java/io/FileNotFoundException"]
         }
+        (
+            "java/nio/charset/CharsetDecoder",
+            "decode",
+            "(Ljava/nio/ByteBuffer;)Ljava/nio/CharBuffer;",
+        ) => &["java/nio/charset/CharacterCodingException"],
+        (
+            "java/nio/charset/CharsetEncoder",
+            "encode",
+            "(Ljava/nio/CharBuffer;)Ljava/nio/ByteBuffer;",
+        ) => &["java/nio/charset/CharacterCodingException"],
+        ("java/nio/charset/CoderResult", "throwException", "()V") => {
+            &["java/nio/charset/CharacterCodingException"]
+        }
+        (
+            "java/security/cert/CertificateFactory",
+            "getInstance",
+            "(Ljava/lang/String;Ljava/lang/String;)Ljava/security/cert/CertificateFactory;",
+        ) => &[
+            "java/security/cert/CertificateException",
+            "java/security/NoSuchProviderException",
+        ],
+        (
+            "java/security/cert/CertificateFactory",
+            "getInstance" | "generateCertificate" | "generateCertificates" | "generateCertPath",
+            _,
+        ) => &["java/security/cert/CertificateException"],
+        ("java/security/cert/CertificateFactory", "generateCRL" | "generateCRLs", _) => {
+            &["java/security/cert/CRLException"]
+        }
+        ("java/security/cert/PolicyQualifierInfo", "<init>", "([B)V") => &["java/io/IOException"],
+        (
+            "java/security/cert/PKIXParameters",
+            "<init>" | "setTrustAnchors",
+            "(Ljava/util/Set;)V",
+        ) => &["java/security/InvalidAlgorithmParameterException"],
+        (
+            "java/security/cert/CertPathValidator",
+            "getInstance",
+            "(Ljava/lang/String;Ljava/lang/String;)Ljava/security/cert/CertPathValidator;",
+        ) => &[
+            "java/security/NoSuchAlgorithmException",
+            "java/security/NoSuchProviderException",
+        ],
+        ("java/security/cert/CertPathValidator", "getInstance", _) => {
+            &["java/security/NoSuchAlgorithmException"]
+        }
+        ("java/security/cert/CertPathValidator", "validate", _) => &[
+            "java/security/cert/CertPathValidatorException",
+            "java/security/InvalidAlgorithmParameterException",
+        ],
+        (
+            "java/security/cert/CertStore",
+            "getInstance",
+            "(Ljava/lang/String;Ljava/security/cert/CertStoreParameters;Ljava/lang/String;)Ljava/security/cert/CertStore;",
+        ) => &[
+            "java/security/InvalidAlgorithmParameterException",
+            "java/security/NoSuchAlgorithmException",
+            "java/security/NoSuchProviderException",
+        ],
+        (
+            "java/security/cert/CertStore",
+            "getInstance",
+            "(Ljava/lang/String;Ljava/security/cert/CertStoreParameters;)Ljava/security/cert/CertStore;",
+        ) => &[
+            "java/security/InvalidAlgorithmParameterException",
+            "java/security/NoSuchAlgorithmException",
+        ],
+        ("java/security/cert/CertStore", "getInstance", _) => &[
+            "java/security/NoSuchAlgorithmException",
+            "java/security/InvalidAlgorithmParameterException",
+        ],
+        ("java/security/cert/CertStore", "getCertificates" | "getCRLs", _)
+        | (
+            "java/security/cert/CertStoreSpi"
+            | "sun/security/provider/certpath/CollectionCertStore",
+            "engineGetCertificates" | "engineGetCRLs",
+            _,
+        ) => &["java/security/cert/CertStoreException"],
+        (
+            "java/security/cert/CertStoreSpi"
+            | "sun/security/provider/certpath/CollectionCertStore",
+            "<init>",
+            _,
+        ) => &["java/security/InvalidAlgorithmParameterException"],
+        ("java/security/cert/PKIXParameters", "<init>", "(Ljava/security/KeyStore;)V") => &[
+            "java/security/KeyStoreException",
+            "java/security/InvalidAlgorithmParameterException",
+        ],
+        (
+            "java/security/KeyStore",
+            "getInstance",
+            "(Ljava/lang/String;Ljava/lang/String;)Ljava/security/KeyStore;",
+        ) => &[
+            "java/security/KeyStoreException",
+            "java/security/NoSuchProviderException",
+        ],
+        (
+            "java/security/KeyStore",
+            "getInstance",
+            "(Ljava/lang/String;)Ljava/security/KeyStore;"
+            | "(Ljava/lang/String;Ljava/security/Provider;)Ljava/security/KeyStore;",
+        ) => &["java/security/KeyStoreException"],
+        ("java/security/KeyStore", "aliases", "()Ljava/util/Enumeration;") => {
+            &["java/security/KeyStoreException"]
+        }
+        (
+            "javax/security/auth/Destroyable" | "java/security/KeyStore$PasswordProtection",
+            "destroy",
+            "()V",
+        ) => &["javax/security/auth/DestroyFailedException"],
+        (
+            "java/security/cert/X509Certificate" | "javawc/internal/OpenSslCertificate",
+            "checkValidity",
+            _,
+        ) => &[
+            "java/security/cert/CertificateExpiredException",
+            "java/security/cert/CertificateNotYetValidException",
+        ],
+        (
+            "java/security/cert/X509Certificate" | "javawc/internal/OpenSslCertificate",
+            "getTBSCertificate",
+            _,
+        ) => &["java/security/cert/CertificateEncodingException"],
+        (
+            "java/security/cert/X509Certificate" | "javawc/internal/OpenSslCertificate",
+            "getSubjectAlternativeNames" | "getIssuerAlternativeNames",
+            "()Ljava/util/Collection;",
+        ) => &["java/security/cert/CertificateParsingException"],
+        (
+            "java/security/cert/Certificate" | "javawc/internal/OpenSslCertificate",
+            "verify",
+            "(Ljava/security/PublicKey;)V",
+        ) => &[
+            "java/security/cert/CertificateException",
+            "java/security/NoSuchAlgorithmException",
+            "java/security/InvalidKeyException",
+            "java/security/NoSuchProviderException",
+            "java/security/SignatureException",
+        ],
+        (
+            "java/security/cert/CertPath" | "sun/security/provider/certpath/X509CertPath",
+            "getEncoded",
+            _,
+        ) => &["java/security/cert/CertificateEncodingException"],
+        ("java/security/KeyStore", "store", "(Ljava/io/OutputStream;[C)V") => &[
+            "java/security/KeyStoreException",
+            "java/io/IOException",
+            "java/security/NoSuchAlgorithmException",
+            "java/security/cert/CertificateException",
+        ],
+        (
+            "java/security/KeyStore",
+            "setKeyEntry",
+            "(Ljava/lang/String;Ljava/security/Key;[C[Ljava/security/cert/Certificate;)V",
+        ) => &["java/security/KeyStoreException"],
         ("java/net/http/HttpClient", "send", _) => {
             &["java/io/IOException", "java/lang/InterruptedException"]
         }
+        ("javax/net/ssl/SSLEngine", "wrap" | "unwrap", _) => &["javax/net/ssl/SSLException"],
+        ("java/io/File", "createTempFile" | "getCanonicalPath" | "getCanonicalFile", _) => IO,
+        (
+            "java/net/Socket" | "java/net/ServerSocket",
+            "setReceiveBufferSize"
+            | "getReceiveBufferSize"
+            | "setSendBufferSize"
+            | "getSendBufferSize"
+            | "setKeepAlive"
+            | "getKeepAlive"
+            | "setReuseAddress"
+            | "getReuseAddress"
+            | "setTcpNoDelay"
+            | "getTcpNoDelay"
+            | "setOOBInline"
+            | "getOOBInline"
+            | "setSoLinger"
+            | "getSoLinger",
+            _,
+        ) => &["java/net/SocketException"],
+        (
+            "java/net/URLDecoder",
+            "decode",
+            "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;",
+        )
+        | (
+            "java/net/URLEncoder",
+            "encode",
+            "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;",
+        ) => &["java/io/UnsupportedEncodingException"],
         (
             "java/net/http/HttpRequest$BodyPublishers",
             "ofFile",
             "(Ljava/nio/file/Path;)Ljava/net/http/HttpRequest$BodyPublisher;",
         ) => &["java/io/FileNotFoundException"],
-        ("java/lang/Object", "wait", _) | ("java/lang/Thread", "sleep" | "join", _) => INTERRUPTED,
+        ("java/lang/Object", "wait", _)
+        | ("java/lang/Thread", "sleep" | "join", _)
+        | (
+            "java/util/concurrent/locks/Lock"
+            | "java/util/concurrent/locks/ReentrantLock"
+            | "java/util/concurrent/locks/ReentrantReadWriteLock$ReadLock"
+            | "java/util/concurrent/locks/ReentrantReadWriteLock$WriteLock",
+            "lockInterruptibly" | "tryLock",
+            "()V" | "(JLjava/util/concurrent/TimeUnit;)Z",
+        )
+        | (
+            "java/util/concurrent/locks/Condition"
+            | "java/util/concurrent/locks/AbstractQueuedSynchronizer$ConditionObject",
+            "await" | "awaitNanos" | "awaitUntil",
+            _,
+        )
+        | (
+            "java/util/concurrent/locks/AbstractQueuedSynchronizer",
+            "acquireInterruptibly"
+            | "acquireSharedInterruptibly"
+            | "tryAcquireNanos"
+            | "tryAcquireSharedNanos",
+            _,
+        )
+        | ("java/util/concurrent/Semaphore", "acquire", "()V" | "(I)V")
+        | (
+            "java/util/concurrent/Semaphore",
+            "tryAcquire",
+            "(JLjava/util/concurrent/TimeUnit;)Z" | "(IJLjava/util/concurrent/TimeUnit;)Z",
+        )
+        | ("java/util/concurrent/TimeUnit", "timedWait" | "timedJoin" | "sleep", _) => INTERRUPTED,
+        ("java/security/Guard" | "java/security/Permission", "checkGuard", _) => {
+            &["java/lang/SecurityException"]
+        }
+        (
+            "java/security/AccessController" | "java/security/AccessControlContext",
+            "checkPermission",
+            _,
+        ) => &["java/security/AccessControlException"],
         _ => &[],
     }
 }
 
 pub(super) fn application_class(builtin: Builtin) -> bool {
-    builtin.name().starts_with("jakarta/servlet/")
+    let name = builtin.name();
+    name.starts_with("jakarta/servlet/") || name.starts_with("jakarta/json/")
 }
 
 pub(crate) fn platform_classes(release: u16) -> impl Iterator<Item = PlatformClass> {
@@ -359,6 +1465,27 @@ fn declaration(builtin: Builtin, module: &'static str, release: u16) -> Platform
 }
 
 pub(super) fn access(builtin: Builtin, release: u16) -> u16 {
+    if let Builtin::Serialization(class) = builtin {
+        return class.access();
+    }
+    if let Builtin::Process(class) = builtin {
+        return class.access();
+    }
+    if builtin == Builtin::IoException(exceptions::io::Class::ObjectStream) {
+        return PUBLIC | ABSTRACT;
+    }
+    if builtin == Builtin::IoException(exceptions::io::Class::OptionalData) {
+        return PUBLIC | FINAL;
+    }
+    if matches!(builtin, Builtin::UrlDecoder | Builtin::UrlEncoder) {
+        return PUBLIC | if release >= 25 { FINAL } else { 0 };
+    }
+    if builtin == Builtin::UrlStreamHandler {
+        return PUBLIC | ABSTRACT;
+    }
+    if builtin == Builtin::UrlStreamHandlerFactory {
+        return PUBLIC | ABSTRACT | INTERFACE;
+    }
     if let Builtin::Compiler(class) = builtin {
         return class.access()
             | if class == super::compiler::Class::Modifier && release < 17 {
@@ -370,13 +1497,59 @@ pub(super) fn access(builtin: Builtin, release: u16) -> u16 {
     if let Builtin::Annotation(class) = builtin {
         return class.access();
     }
-    if builtin == Builtin::ReflectArray {
+    if matches!(
+        builtin,
+        Builtin::ReflectArray | Builtin::Instant | Builtin::Period
+    ) {
         return PUBLIC | FINAL;
+    }
+    if builtin == Builtin::Language(super::language::Class::ReflectModifier) {
+        return if release >= 25 {
+            PUBLIC | FINAL
+        } else {
+            PUBLIC
+        };
     }
     if let Builtin::Reference(class) = builtin {
         return class.access();
     }
     if let Builtin::Calendar(class) = builtin {
+        return class.access();
+    }
+    if let Builtin::ClassFileApi(class) = builtin {
+        return class.access();
+    }
+    if let Builtin::LegacyTimeZone(class) = builtin {
+        return class.access();
+    }
+    if let Builtin::LocalDate(class) = builtin {
+        return class.access();
+    }
+    if matches!(builtin, Builtin::LocalTime | Builtin::LocalDateTime) {
+        return PUBLIC | FINAL;
+    }
+    if matches!(builtin, Builtin::ChronoField | Builtin::ChronoUnit) {
+        return PUBLIC | FINAL | ENUM;
+    }
+    if builtin == Builtin::IsoDateUnit {
+        return FINAL | ENUM;
+    }
+    if matches!(
+        builtin,
+        Builtin::ValueRange | Builtin::WeekFields | Builtin::IsoFields
+    ) {
+        return PUBLIC | FINAL;
+    }
+    if builtin == Builtin::TemporalAdjusters {
+        return PUBLIC | FINAL;
+    }
+    if builtin == Builtin::TemporalAdjusterValue {
+        return FINAL | SYNTHETIC;
+    }
+    if builtin == Builtin::ChronoLocalDateTime {
+        return PUBLIC | ABSTRACT | INTERFACE;
+    }
+    if let Builtin::ZonedDateTime(class) = builtin {
         return class.access();
     }
     if let Builtin::Text(class) = builtin {
@@ -389,12 +1562,32 @@ pub(super) fn access(builtin: Builtin, release: u16) -> u16 {
         return class.access();
     }
     if let Builtin::Concurrent(class) = builtin {
-        return class.access();
+        return class.access()
+            | if class == concurrent::Class::Executors && release >= 25 {
+                FINAL
+            } else {
+                0
+            };
     }
     if let Builtin::Collections(class) = builtin {
         return class.access();
     }
     if let Builtin::Streams(class) = builtin {
+        return class.access();
+    }
+    if let Builtin::Base64(class) = builtin {
+        return class.access();
+    }
+    if let Builtin::Naming(class) = builtin {
+        return class.access();
+    }
+    if let Builtin::Beans(class) = builtin {
+        return class.access();
+    }
+    if let Builtin::Sql(class) = builtin {
+        return class.access();
+    }
+    if let Builtin::Desktop(class) = builtin {
         return class.access();
     }
     if let Builtin::Services(class) = builtin {
@@ -421,14 +1614,42 @@ pub(super) fn access(builtin: Builtin, release: u16) -> u16 {
     if let Builtin::Document(class) = builtin {
         return class.access();
     }
+    if let Builtin::ThreadLocal(class) = builtin {
+        return class.flags();
+    }
+    if let Builtin::ThreadBuilder(class) = builtin {
+        return class.flags();
+    }
     if builtin.is_interface() {
         return PUBLIC | ABSTRACT | INTERFACE;
     }
     match builtin {
         Builtin::AbstractStringBuilder => return ABSTRACT,
+        Builtin::SecurityDomain(class) => return class.access(),
+        Builtin::Logging(class) => return class.flags(),
+        Builtin::SystemLogging(class) => return class.access(),
         Builtin::DecodedInput => return FINAL,
-        Builtin::Language(super::language::Class::KeyComparator) => return FINAL,
+        Builtin::ThreadState => return PUBLIC | FINAL | ENUM,
+        Builtin::Language(super::language::Class::HexFormat) => return PUBLIC | FINAL,
+        Builtin::Language(
+            super::language::Class::KeyComparator
+            | super::language::Class::ChainedComparator
+            | super::language::Class::NullComparator
+            | super::language::Class::PredicateAdapter(_),
+        ) => return FINAL,
+        super::language::comparator::order::NATURAL => return FINAL | ENUM,
+        Builtin::Language(super::language::Class::OrderComparator(_)) => return 0,
+        Builtin::Language(super::language::Class::Management(class)) => return class.flags(),
+        Builtin::Language(super::language::Class::EnvironmentMap) => return FINAL,
         Builtin::Language(super::language::Class::ArchiveModuleReader) => return FINAL,
+        Builtin::Language(super::language::Class::MethodHandlesLookup) => {
+            return PUBLIC | STATIC | FINAL;
+        }
+        Builtin::Language(super::language::Class::MethodHandles) => return PUBLIC | FINAL,
+        Builtin::Language(super::language::Class::VarHandle) => return PUBLIC | ABSTRACT,
+        Builtin::Language(
+            super::language::Class::ByteArrayVarHandle | super::language::Class::FieldVarHandle,
+        ) => return FINAL,
         Builtin::Language(
             super::language::Class::ModuleDirective(_) | super::language::Class::ModuleVersion,
         ) => {
@@ -456,8 +1677,10 @@ pub(super) fn access(builtin: Builtin, release: u16) -> u16 {
         | Builtin::Wrapper(_)
         | Builtin::Language(
             super::language::Class::AccessController
+            | super::language::Class::MethodType
             | super::language::Class::Math
             | super::language::Class::StrictMath
+            | super::language::Class::ExactConversionsSupport
             | super::language::Class::Package
             | super::language::Class::Module
             | super::language::Class::ModuleLayer
@@ -468,10 +1691,13 @@ pub(super) fn access(builtin: Builtin, release: u16) -> u16 {
             | super::language::Class::RuntimeVersion,
         )
         | Builtin::ArchiveClassLoader
+        | Builtin::UrlLoaderResources
         | Builtin::ArchiveInputStream => return PUBLIC | FINAL,
         Builtin::OutputStream
         | Builtin::InputStream
         | Builtin::UrlConnection
+        | Builtin::JarUrlConnection
+        | Builtin::HttpUrlConnection
         | Builtin::ClassLoader
         | Builtin::Number
         | Builtin::Executable
@@ -486,9 +1712,38 @@ pub(super) fn access(builtin: Builtin, release: u16) -> u16 {
     PUBLIC
 }
 
+pub(super) fn reflected_class_modifiers(builtin: Builtin, release: u16) -> u16 {
+    let flags = access(builtin, release);
+    if builtin == Builtin::Concurrent(concurrent::Class::DefaultThreadFactory) {
+        return flags | PRIVATE | STATIC;
+    }
+    let name = builtin.name();
+    if name.contains('$') && flags & (INTERFACE | ENUM) != 0
+        || matches!(
+            name,
+            "java/lang/Enum$EnumDesc"
+                | "java/lang/Runtime$Version"
+                | "java/net/http/HttpRequest$BodyPublishers"
+                | "java/net/http/HttpResponse$BodyHandlers"
+                | "java/net/http/HttpResponse$BodySubscribers"
+                | "java/text/AttributedCharacterIterator$Attribute"
+                | "java/text/Format$Field"
+                | "java/text/MessageFormat$Field"
+                | "java/util/AbstractMap$SimpleEntry"
+                | "java/util/AbstractMap$SimpleImmutableEntry"
+        )
+    {
+        flags | STATIC
+    } else {
+        flags
+    }
+}
+
 pub(super) fn interfaces(builtin: Builtin, release: u16) -> Vec<Builtin> {
     use super::language::Class::CharSequence;
     match builtin {
+        Builtin::UrlClassLoader => vec![Builtin::Closeable],
+        Builtin::UrlLoaderResources => vec![Builtin::Collections(collections::Class::Enumeration)],
         Builtin::Language(super::language::Class::ModuleReader) => {
             vec![Builtin::Closeable]
         }
@@ -509,6 +1764,8 @@ pub(super) fn interfaces(builtin: Builtin, release: u16) -> Vec<Builtin> {
             Builtin::Annotation(super::annotation::Class::GenericDeclaration),
             Builtin::Generic(super::reflection::generic::types::Class::Type),
         ],
+        Builtin::Language(super::language::Class::MethodType) => vec![Builtin::Serializable],
+        Builtin::Language(super::language::Class::Management(class)) => class.interfaces().to_vec(),
         Builtin::ReflectParameter
         | Builtin::AccessibleObject
         | Builtin::RecordComponent
@@ -517,17 +1774,52 @@ pub(super) fn interfaces(builtin: Builtin, release: u16) -> Vec<Builtin> {
                 super::annotation::Class::AnnotatedElement,
             )]
         }
-        Builtin::Executable => vec![Builtin::Annotation(
-            super::annotation::Class::GenericDeclaration,
-        )],
+        Builtin::Executable => vec![
+            Builtin::ReflectMember,
+            Builtin::Annotation(super::annotation::Class::GenericDeclaration),
+        ],
+        Builtin::Field => vec![Builtin::ReflectMember],
         Builtin::Collections(class) => class.interfaces(release).to_vec(),
         Builtin::Streams(class) => class.interfaces(),
+        Builtin::Document(super::documents::Class::Charset) => {
+            vec![Builtin::Sam(super::sam::COMPARABLE)]
+        }
+        Builtin::Naming(class) => class.interfaces().to_vec(),
+        Builtin::Beans(class) => class.interfaces().to_vec(),
+        Builtin::Sql(class) => class.interfaces(),
+        Builtin::Desktop(class) => class.interfaces().to_vec(),
+        Builtin::ZipReader(
+            super::zip_reader::Class::Entry | super::zip_reader::Class::Manifest,
+        ) => {
+            vec![Builtin::Cloneable]
+        }
+        Builtin::ZipReader(super::zip_reader::Class::Attributes) => {
+            vec![
+                Builtin::Collections(collections::Class::Map),
+                Builtin::Cloneable,
+            ]
+        }
+        Builtin::ZipReader(super::zip_reader::Class::File) => vec![Builtin::Closeable],
+        Builtin::ZipReader(super::zip_reader::Class::Crc) => {
+            vec![Builtin::ZipReader(super::zip_reader::Class::Checksum)]
+        }
+        Builtin::ZipReader(
+            super::zip_reader::Class::FileEntries | super::zip_reader::Class::JarEntries,
+        ) => {
+            vec![Builtin::Collections(collections::Class::Enumeration)]
+        }
+        Builtin::ZipReader(
+            super::zip_reader::Class::Inflater | super::zip_reader::Class::Deflater,
+        ) if release >= 25 => vec![Builtin::AutoCloseable],
         Builtin::Nio(super::nio::Class::CharBuffer) => vec![
             Builtin::Language(CharSequence),
             Builtin::Sam(super::sam::COMPARABLE),
             Builtin::Writer(super::writers::Class::Appendable),
             Builtin::Nio(super::nio::Class::Readable),
         ],
+        Builtin::Nio(super::nio::Class::IntBuffer | super::nio::Class::LongBuffer) => {
+            vec![Builtin::Sam(super::sam::COMPARABLE)]
+        }
         Builtin::PrintStream => {
             vec![Builtin::Writer(super::writers::Class::Appendable)]
         }
@@ -539,14 +1831,33 @@ pub(super) fn interfaces(builtin: Builtin, release: u16) -> Vec<Builtin> {
             Builtin::Language(CharSequence),
             Builtin::Sam(super::sam::COMPARABLE),
         ],
-        Builtin::SecurityDomain(super::security_domain::Class::CodeSource) => {
-            vec![Builtin::Serializable]
-        }
+        Builtin::SecurityDomain(class) => class.interfaces().to_vec(),
         Builtin::Date | Builtin::Calendar(super::calendar::Class::Calendar) => vec![
             Builtin::Cloneable,
             Builtin::Serializable,
             Builtin::Sam(super::sam::COMPARABLE),
         ],
+        Builtin::LocalDate(class) => class.interfaces(),
+        Builtin::ChronoField | Builtin::ComputedWeekField => {
+            vec![Builtin::Temporal(super::temporal::Class::Field)]
+        }
+        Builtin::ChronoUnit | Builtin::IsoDateUnit => {
+            vec![Builtin::Temporal(super::temporal::Class::Unit)]
+        }
+        Builtin::ValueRange | Builtin::WeekFields => vec![Builtin::Serializable],
+        Builtin::TemporalAdjusterValue => vec![Builtin::Temporal(super::temporal::Class::Adjuster)],
+        Builtin::SystemLogging(class) => class.interfaces(),
+        Builtin::LocalDateTime => vec![Builtin::ChronoLocalDateTime, Builtin::Serializable],
+        Builtin::ChronoLocalDateTime => vec![
+            Builtin::Temporal(super::temporal::Class::Temporal),
+            Builtin::Temporal(super::temporal::Class::Adjuster),
+            Builtin::Sam(super::sam::COMPARABLE),
+        ],
+        Builtin::ClassFileApi(class) => class.interfaces(),
+        Builtin::ZonedDateTime(class) => class.interfaces(release),
+        Builtin::LegacyTimeZone(super::legacy_time_zone::Class::Zone) => {
+            vec![Builtin::Serializable, Builtin::Cloneable]
+        }
         Builtin::AbstractStringBuilder => vec![
             Builtin::Language(CharSequence),
             Builtin::Writer(super::writers::Class::Appendable),
@@ -554,7 +1865,11 @@ pub(super) fn interfaces(builtin: Builtin, release: u16) -> Vec<Builtin> {
         Builtin::Formatter(super::formatter::Class::Formatter) => {
             vec![Builtin::Closeable, Builtin::Flushable]
         }
-        Builtin::Text(super::text::Class::Format) => {
+        Builtin::Text(
+            super::text::Class::Format
+            | super::text::Class::DecimalSymbols
+            | super::text::Class::DateSymbols,
+        ) => {
             vec![Builtin::Serializable, Builtin::Cloneable]
         }
         Builtin::Text(super::text::Class::Collator) => {
@@ -585,6 +1900,7 @@ pub(super) fn interfaces(builtin: Builtin, release: u16) -> Vec<Builtin> {
         }
         Builtin::Throwable
         | Builtin::LoggingLevel
+        | Builtin::Logging(super::logging::jul::Class::LogRecord)
         | Builtin::StackTraceElement
         | Builtin::StringBuilder
         | Builtin::StringBuffer
@@ -600,11 +1916,32 @@ pub(super) fn interfaces(builtin: Builtin, release: u16) -> Vec<Builtin> {
             vec![Builtin::Sam(super::sam::COMPARABLE)]
         }
         Builtin::Thread => vec![Builtin::Sam(super::sam::RUNNABLE)],
+        Builtin::ThreadGroup => vec![Builtin::Sam(super::sam::UNCAUGHT_EXCEPTION_HANDLER)],
+        Builtin::ThreadBuilder(class) => class.interfaces().to_vec(),
+        Builtin::Proxy => vec![Builtin::Serializable],
         Builtin::Compiler(class) => class.interfaces().to_vec(),
-        Builtin::Language(super::language::Class::KeyComparator) => {
+        Builtin::Language(
+            super::language::Class::KeyComparator
+            | super::language::Class::ChainedComparator
+            | super::language::Class::NullComparator,
+        ) => {
             vec![Builtin::Sam(super::sam::COMPARATOR), Builtin::Serializable]
         }
+        super::language::comparator::order::NATURAL => {
+            vec![Builtin::Sam(super::sam::COMPARATOR)]
+        }
+        Builtin::Language(super::language::Class::OrderComparator(_)) => {
+            vec![Builtin::Sam(super::sam::COMPARATOR), Builtin::Serializable]
+        }
+        Builtin::Language(super::language::Class::PredicateAdapter(kind)) => {
+            vec![Builtin::Sam(kind.sam())]
+        }
         Builtin::InputStream => vec![Builtin::Closeable],
+        Builtin::DataInputStream => vec![resource::data_input::DATA_INPUT],
+        Builtin::DataOutputStream => vec![resource::data_output::DATA_OUTPUT],
+        Builtin::ObjectInputStream => vec![resource::object_input::OBJECT_INPUT],
+        Builtin::ObjectOutputStream => vec![resource::object_output::OBJECT_OUTPUT],
+        Builtin::Serialization(class) => class.interfaces().to_vec(),
         Builtin::OutputStream => vec![Builtin::Closeable, Builtin::Flushable],
         Builtin::Closeable => vec![Builtin::AutoCloseable],
         Builtin::Sam(sam) => sam
@@ -613,23 +1950,46 @@ pub(super) fn interfaces(builtin: Builtin, release: u16) -> Vec<Builtin> {
             .map(Builtin::Sam)
             .into_iter()
             .collect(),
+        Builtin::Instant | Builtin::LocalTime => vec![
+            Builtin::Temporal(super::temporal::Class::Temporal),
+            Builtin::Temporal(super::temporal::Class::Adjuster),
+            Builtin::Sam(super::sam::COMPARABLE),
+            Builtin::Serializable,
+        ],
+        Builtin::Temporal(super::temporal::Class::Temporal) => {
+            vec![Builtin::Temporal(super::temporal::Class::Accessor)]
+        }
+        Builtin::Temporal(super::temporal::Class::ChronoPeriod) => {
+            vec![Builtin::Temporal(super::temporal::Class::Amount)]
+        }
+        Builtin::Period => vec![
+            Builtin::Temporal(super::temporal::Class::ChronoPeriod),
+            Builtin::Serializable,
+        ],
         Builtin::Http(class) => class.interfaces(release).to_vec(),
         Builtin::Servlet(class) => class.interfaces().to_vec(),
         Builtin::Crypto(class) => class.interfaces().to_vec(),
         Builtin::Document(class) => class.interfaces().to_vec(),
         Builtin::Writer(class) => class.interfaces().to_vec(),
+        Builtin::Concurrent(concurrent::Class::ExecutorService) if release >= 19 => {
+            vec![Builtin::Sam(super::sam::EXECUTOR), Builtin::AutoCloseable]
+        }
         Builtin::Concurrent(class) => class.interfaces().to_vec(),
+        Builtin::Reference(class) => class.interfaces().to_vec(),
         _ => Vec::new(),
     }
 }
 
 pub(super) fn members(builtin: Builtin, kind: MemberKind, release: u16) -> Vec<(u16, MethodRef)> {
     if kind == MemberKind::Field {
-        let compiler_fields = match builtin {
+        let instance_fields = match builtin {
             Builtin::Compiler(class) => class.instance_fields(),
+            Builtin::Naming(class) => class.instance_fields(),
+            Builtin::Beans(class) => class.instance_fields(),
+            Builtin::Sql(class) => class.instance_fields(),
             _ => &[],
         };
-        let compiler_fields = compiler_fields
+        let instance_fields = instance_fields
             .iter()
             .map(|&(_, access, name, descriptor)| {
                 (
@@ -666,6 +2026,19 @@ pub(super) fn members(builtin: Builtin, kind: MemberKind, release: u16) -> Vec<(
                 (PUBLIC | STATIC | FINAL, "err", "Ljava/io/PrintStream;"),
             ],
             Builtin::Wrapper(_) => &[(PUBLIC | STATIC | FINAL, "TYPE", "Ljava/lang/Class;")],
+            Builtin::Instant => &[
+                (PRIVATE | FINAL, "seconds", "J"),
+                (PRIVATE | FINAL, "nanos", "I"),
+            ],
+            Builtin::Period => &[
+                (PRIVATE | FINAL, "years", "I"),
+                (PRIVATE | FINAL, "months", "I"),
+                (PRIVATE | FINAL, "days", "I"),
+            ],
+            Builtin::DateTimeParseException => &[
+                (PRIVATE | FINAL, "parsedString", "Ljava/lang/String;"),
+                (PRIVATE | FINAL, "errorIndex", "I"),
+            ],
             Builtin::Collections(collections::Class::AbstractList) => &[(
                 PROTECTED | crate::java::classfile::TRANSIENT,
                 "modCount",
@@ -676,11 +2049,85 @@ pub(super) fn members(builtin: Builtin, kind: MemberKind, release: u16) -> Vec<(
                 (PRIVATE, "key", "Ljava/lang/String;"),
             ],
             Builtin::FilterOutputStream => &[(PROTECTED, "out", "Ljava/io/OutputStream;")],
+            Builtin::BufferedOutputStream => &[(PROTECTED, "buf", "[B"), (PROTECTED, "count", "I")],
+            Builtin::Writer(super::writers::Class::CharArrayWriter) => {
+                &[(PROTECTED, "buf", "[C"), (PROTECTED, "count", "I")]
+            }
+            Builtin::Document(super::documents::Class::CharacterReader) => &[
+                (PROTECTED, "lock", "Ljava/lang/Object;"),
+                (PRIVATE, "skipBuffer", "[C"),
+            ],
+            Builtin::Document(super::documents::Class::StreamTokenizer) => &[
+                (PUBLIC, "ttype", "I"),
+                (PUBLIC, "nval", "D"),
+                (PUBLIC, "sval", "Ljava/lang/String;"),
+            ],
+            Builtin::DataOutputStream => &[(PROTECTED, "written", "I")],
+            Builtin::Text(super::text::Class::DateFormat) => {
+                &[(PROTECTED, "calendar", "Ljava/util/Calendar;")]
+            }
+            Builtin::ZipReader(super::zip_reader::Class::Attributes) => {
+                &[(PROTECTED, "map", "Ljava/util/Map;")]
+            }
+            Builtin::ZipReader(super::zip_reader::Class::Deflating) => &[
+                (PROTECTED, "def", "Ljava/util/zip/Deflater;"),
+                (PROTECTED, "buf", "[B"),
+            ],
+            Builtin::ZipReader(super::zip_reader::Class::Inflating) => &[
+                (PROTECTED, "inf", "Ljava/util/zip/Inflater;"),
+                (PROTECTED, "buf", "[B"),
+                (PROTECTED, "len", "I"),
+            ],
+            Builtin::ZipReader(super::zip_reader::Class::GzipOutput) => {
+                &[(PROTECTED, "crc", "Ljava/util/zip/CRC32;")]
+            }
+            Builtin::ZipReader(super::zip_reader::Class::GzipInput) => &[
+                (PROTECTED, "crc", "Ljava/util/zip/CRC32;"),
+                (PROTECTED, "eos", "Z"),
+            ],
+            Builtin::IoException(exceptions::io::Class::OptionalData) => {
+                &[(PUBLIC, "length", "I"), (PUBLIC, "eof", "Z")]
+            }
             Builtin::FilterInputStream => &[(
                 PROTECTED | crate::java::classfile::VOLATILE,
                 "in",
                 "Ljava/io/InputStream;",
             )],
+            Builtin::SequenceInputStream if release >= 21 => &[
+                (PRIVATE | FINAL, "e", "Ljava/util/Enumeration;"),
+                (PRIVATE, "in", "Ljava/io/InputStream;"),
+            ],
+            Builtin::SequenceInputStream => &[
+                (0, "e", "Ljava/util/Enumeration;"),
+                (0, "in", "Ljava/io/InputStream;"),
+            ],
+            Builtin::PushbackInputStream => &[(PROTECTED, "buf", "[B"), (PROTECTED, "pos", "I")],
+            Builtin::Concurrent(concurrent::Class::AtomicInteger) => {
+                &[(PRIVATE | VOLATILE, "value", "I")]
+            }
+            Builtin::Concurrent(concurrent::Class::AtomicLong) => {
+                &[(PRIVATE | VOLATILE, "value", "J")]
+            }
+            Builtin::Concurrent(concurrent::Class::AtomicIntegerArray) => {
+                &[(PRIVATE | FINAL, "array", "[I")]
+            }
+            Builtin::Concurrent(concurrent::Class::AtomicLongArray) => {
+                &[(PRIVATE | FINAL, "array", "[J")]
+            }
+            Builtin::Concurrent(concurrent::Class::AtomicReferenceArray) => {
+                &[(PRIVATE | FINAL, "array", "[Ljava/lang/Object;")]
+            }
+            Builtin::Collections(collections::Class::Uuid) => &[
+                (PRIVATE | FINAL, "mostSigBits", "J"),
+                (PRIVATE | FINAL, "leastSigBits", "J"),
+            ],
+            super::desktop::point::OWNER => &[(PUBLIC, "x", "I"), (PUBLIC, "y", "I")],
+            super::desktop::rectangle::OWNER => &[
+                (PUBLIC, "x", "I"),
+                (PUBLIC, "y", "I"),
+                (PUBLIC, "width", "I"),
+                (PUBLIC, "height", "I"),
+            ],
             Builtin::DigestInputStream => &[(PROTECTED, "digest", "Ljava/security/MessageDigest;")],
             Builtin::Collections(collections::Class::ResourceBundle) => {
                 &[(PROTECTED, "parent", "Ljava/util/ResourceBundle;")]
@@ -689,6 +2136,10 @@ pub(super) fn members(builtin: Builtin, kind: MemberKind, release: u16) -> Vec<(
                 (PROTECTED, "elementData", "[Ljava/lang/Object;"),
                 (PROTECTED, "elementCount", "I"),
                 (PROTECTED, "capacityIncrement", "I"),
+            ],
+            Builtin::UrlConnection => &[
+                (PROTECTED, "url", "Ljava/net/URL;"),
+                (PROTECTED, "useCaches", "Z"),
             ],
             Builtin::Document(super::documents::Class::DomException) => &[(PUBLIC, "code", "S")],
             Builtin::CommandLine(super::command_line::Class::UnmatchedQuote) => {
@@ -718,7 +2169,7 @@ pub(super) fn members(builtin: Builtin, kind: MemberKind, release: u16) -> Vec<(
                     },
                 )
             })
-            .chain(compiler_fields)
+            .chain(instance_fields)
             .chain(object_fields)
             .chain(literals)
             .collect();
@@ -728,6 +2179,31 @@ pub(super) fn members(builtin: Builtin, kind: MemberKind, release: u16) -> Vec<(
             .map(str::to_owned)
             .collect();
         let descriptors: Vec<String> = match builtin {
+            Builtin::Beans(class) => super::beans::Method::signatures(class)
+                .filter(|&(name, _)| name == CONSTRUCTOR)
+                .map(|(_, descriptor)| descriptor.into())
+                .collect(),
+            Builtin::Sql(super::sql::Class::DriverManager) => vec!["()V".into()],
+            Builtin::ZipReader(class)
+                if !matches!(
+                    class,
+                    super::zip_reader::Class::Error | super::zip_reader::Class::DataFormat
+                ) =>
+            {
+                super::zip_reader::Method::signatures(class)
+                    .filter(|&(name, _)| name == CONSTRUCTOR)
+                    .map(|(_, descriptor)| descriptor.into())
+                    .collect()
+            }
+            Builtin::Sql(class) => super::sql::Method::operation_signatures(class)
+                .filter(|&(name, _)| name == CONSTRUCTOR)
+                .map(|(_, descriptor)| descriptor.into())
+                .collect(),
+            Builtin::Desktop(class) => super::desktop::Method::signatures(class)
+                .filter(|&(name, _)| name == CONSTRUCTOR)
+                .map(|(_, descriptor)| descriptor.to_owned())
+                .chain(throwable.iter().cloned())
+                .collect(),
             Builtin::Compiler(class) => super::compiler::Method::operation_signatures(class)
                 .filter(|&(name, _)| name == CONSTRUCTOR)
                 .map(|(_, descriptor)| descriptor.into())
@@ -755,9 +2231,20 @@ pub(super) fn members(builtin: Builtin, kind: MemberKind, release: u16) -> Vec<(
                 .map(|(_, descriptor)| descriptor.into())
                 .collect(),
             _ if !throwable.is_empty() => throwable,
-            Builtin::Object | Builtin::Record => vec!["()V".into()],
+            Builtin::Language(super::language::Class::Management(
+                super::language::management::Class::Jmx(class),
+            )) => class.constructors().map(str::to_owned).collect(),
+            Builtin::Object | Builtin::Record | Builtin::Number => vec!["()V".into()],
             Builtin::Enum => vec!["(Ljava/lang/String;I)V".into()],
             Builtin::File => super::filesystem::Method::signatures()
+                .filter(|&(name, _)| name == CONSTRUCTOR)
+                .map(|(_, descriptor)| descriptor.into())
+                .collect(),
+            Builtin::Url => resource::UrlMethod::signatures()
+                .filter(|&(name, _)| name == CONSTRUCTOR)
+                .map(|(_, descriptor)| descriptor.into())
+                .collect(),
+            Builtin::UrlStreamHandler => resource::UrlMethod::handler_signatures()
                 .filter(|&(name, _)| name == CONSTRUCTOR)
                 .map(|(_, descriptor)| descriptor.into())
                 .collect(),
@@ -765,11 +2252,13 @@ pub(super) fn members(builtin: Builtin, kind: MemberKind, release: u16) -> Vec<(
                 .filter(|&(name, _)| name == CONSTRUCTOR)
                 .map(|(_, descriptor)| descriptor.into())
                 .collect(),
-            Builtin::ClassLoader => resource::LoaderMethod::signatures(builtin)
-                .filter(|&(name, _)| name == CONSTRUCTOR)
-                .map(|(_, descriptor)| descriptor.into())
-                .collect(),
-            Builtin::Writer(class) => super::writers::Method::operation_signatures(class)
+            Builtin::ClassLoader | Builtin::SecureClassLoader | Builtin::UrlClassLoader => {
+                resource::LoaderMethod::signatures(builtin)
+                    .filter(|&(name, _)| name == CONSTRUCTOR)
+                    .map(|(_, descriptor)| descriptor.into())
+                    .collect()
+            }
+            Builtin::Writer(class) => super::writers::Method::signatures(class)
                 .filter(|&(name, _)| name == CONSTRUCTOR)
                 .map(|(_, descriptor)| descriptor.into())
                 .collect(),
@@ -781,16 +2270,18 @@ pub(super) fn members(builtin: Builtin, kind: MemberKind, release: u16) -> Vec<(
                 .filter(|&(name, _)| name == CONSTRUCTOR)
                 .map(|(_, descriptor)| descriptor.into())
                 .collect(),
+            Builtin::Logging(class) => super::logging::jul::Operation::signatures(class)
+                .filter(|&(name, _)| name == CONSTRUCTOR)
+                .map(|(_, descriptor)| descriptor.into())
+                .collect(),
             Builtin::Reference(class) => super::references::Method::signatures(class)
                 .filter(|&(name, _)| name == CONSTRUCTOR)
                 .map(|(_, descriptor)| descriptor.into())
                 .collect(),
-            Builtin::SecurityDomain(class) => {
-                super::security_domain::Method::operation_signatures(class)
-                    .filter(|&(name, _)| name == CONSTRUCTOR)
-                    .map(|(_, descriptor)| descriptor.into())
-                    .collect()
-            }
+            Builtin::SecurityDomain(class) => super::security_domain::Method::signatures(class)
+                .filter(|&(name, _)| name == CONSTRUCTOR)
+                .map(|(_, descriptor)| descriptor.into())
+                .collect(),
             Builtin::Text(class) => super::text::Method::signatures(class)
                 .filter(|&(name, _)| name == CONSTRUCTOR)
                 .map(|(_, descriptor)| descriptor.into())
@@ -799,7 +2290,7 @@ pub(super) fn members(builtin: Builtin, kind: MemberKind, release: u16) -> Vec<(
                 .filter(|&(name, _)| name == CONSTRUCTOR)
                 .map(|(_, descriptor)| descriptor.into())
                 .collect(),
-            Builtin::Concurrent(class) => concurrent::Method::operation_signatures(class)
+            Builtin::Concurrent(class) => concurrent::Method::signatures(class)
                 .filter(|&(name, _)| name == CONSTRUCTOR)
                 .map(|(_, descriptor)| descriptor.into())
                 .collect(),
@@ -823,11 +2314,35 @@ pub(super) fn members(builtin: Builtin, kind: MemberKind, release: u16) -> Vec<(
                 .filter(|&(name, _)| name == CONSTRUCTOR)
                 .map(|(_, descriptor)| descriptor.into())
                 .collect(),
+            Builtin::LegacyTimeZone(class) => {
+                super::legacy_time_zone::Method::operation_signatures(class)
+                    .filter(|&(name, _)| name == CONSTRUCTOR)
+                    .map(|(_, descriptor)| descriptor.into())
+                    .collect()
+            }
             Builtin::Thread => threads::Method::signatures()
                 .filter(|&(name, _)| name == CONSTRUCTOR)
                 .map(|(_, descriptor)| descriptor.into())
                 .collect(),
+            Builtin::ThreadGroup => threads::group::Method::signatures()
+                .filter(|&(name, _)| name == CONSTRUCTOR)
+                .map(|(_, descriptor)| descriptor.into())
+                .collect(),
+            Builtin::Proxy => super::proxy::Method::signatures()
+                .filter(|&(name, _)| name == CONSTRUCTOR)
+                .map(|(_, descriptor)| descriptor.into())
+                .collect(),
+            Builtin::ThreadLocal(class) => threads::local::Method::signatures(class)
+                .filter(|&(name, _)| name == CONSTRUCTOR)
+                .map(|(_, descriptor)| descriptor.into())
+                .collect(),
+            Builtin::Language(super::language::Class::ReflectModifier) => vec!["()V".into()],
             Builtin::Date => super::date::Method::signatures()
+                .filter(|&(name, _)| name == CONSTRUCTOR)
+                .map(|(_, descriptor)| descriptor.into())
+                .collect(),
+            Builtin::Instant => vec!["(JI)V".into()],
+            Builtin::DateTimeParseException => super::temporal::ParseMethod::signatures()
                 .filter(|&(name, _)| name == CONSTRUCTOR)
                 .map(|(_, descriptor)| descriptor.into())
                 .collect(),
@@ -837,6 +2352,44 @@ pub(super) fn members(builtin: Builtin, kind: MemberKind, release: u16) -> Vec<(
                     .map(|(_, descriptor)| descriptor.into())
                     .collect()
             }
+            Builtin::FilterOutputStream | Builtin::BufferedOutputStream => {
+                resource::output::Method::signatures(builtin)
+                    .filter(|&(name, _)| name == CONSTRUCTOR)
+                    .map(|(_, descriptor)| descriptor.into())
+                    .collect()
+            }
+            Builtin::DataInputStream => resource::data_input::Method::signatures()
+                .filter(|&(name, _)| name == CONSTRUCTOR)
+                .map(|(_, descriptor)| descriptor.into())
+                .collect(),
+            Builtin::DataOutputStream => resource::data_output::Method::signatures()
+                .filter(|&(name, _)| name == CONSTRUCTOR)
+                .map(|(_, descriptor)| descriptor.into())
+                .collect(),
+            Builtin::ObjectInputStream => resource::object_input::Method::signatures()
+                .filter(|&(name, _)| name == CONSTRUCTOR)
+                .map(|(_, descriptor)| descriptor.into())
+                .collect(),
+            Builtin::ObjectOutputStream => resource::object_output::Method::signatures()
+                .filter(|&(name, _)| name == CONSTRUCTOR)
+                .map(|(_, descriptor)| descriptor.into())
+                .collect(),
+            Builtin::Process(class) => super::process::Method::operation_signatures(class)
+                .filter(|&(name, _)| name == CONSTRUCTOR)
+                .map(|(_, descriptor)| descriptor.into())
+                .collect(),
+            Builtin::Serialization(class) => resource::serialization::Method::signatures(class)
+                .filter(|&(name, _)| name == CONSTRUCTOR)
+                .map(|(_, descriptor)| descriptor.into())
+                .collect(),
+            Builtin::SequenceInputStream => resource::sequence::Method::signatures()
+                .filter(|&(name, _)| name == CONSTRUCTOR)
+                .map(|(_, descriptor)| descriptor.into())
+                .collect(),
+            Builtin::PushbackInputStream => resource::data_input::pushback::Method::signatures()
+                .filter(|&(name, _)| name == CONSTRUCTOR)
+                .map(|(_, descriptor)| descriptor.into())
+                .collect(),
             Builtin::ByteArrayInputStream => resource::StreamMethod::BYTE_ARRAY_CONSTRUCTORS
                 .iter()
                 .map(|&(descriptor, _)| descriptor.into())
@@ -853,12 +2406,28 @@ pub(super) fn members(builtin: Builtin, kind: MemberKind, release: u16) -> Vec<(
                 .filter(|&(name, _)| name == CONSTRUCTOR)
                 .map(|(_, descriptor)| descriptor.into())
                 .collect(),
+            Builtin::Http(class @ (super::http::Class::Uri | super::http::Class::Client)) => {
+                super::http::Method::signatures(class)
+                    .filter(|&(name, _)| name == CONSTRUCTOR)
+                    .map(|(_, descriptor)| descriptor.into())
+                    .collect()
+            }
+            Builtin::Streams(class @ super::streams::Class::DoubleSummaryStatistics) => {
+                super::streams::Method::signatures(class)
+                    .filter(|&(name, _)| name == CONSTRUCTOR)
+                    .map(|(_, descriptor)| descriptor.into())
+                    .collect()
+            }
             Builtin::Servlet(class) => servlet::Method::signatures(class)
                 .filter(|&(name, _)| name == CONSTRUCTOR)
                 .map(|(_, descriptor)| descriptor.into())
                 .collect(),
             Builtin::Wrapper(primitive) if primitive.value().is_some() => {
-                vec![format!("({})V", primitive.descriptor())]
+                let mut constructors = vec![format!("({})V", primitive.descriptor())];
+                if matches!(primitive, Primitive::Byte | Primitive::Short) {
+                    constructors.push("(Ljava/lang/String;)V".into());
+                }
+                constructors
             }
             _ => return Vec::new(),
         };
@@ -909,12 +2478,44 @@ pub(super) fn literal_fields(
 
 pub(super) fn object_constants(builtin: Builtin, release: u16) -> Option<&'static [&'static str]> {
     match builtin {
+        Builtin::String => Some(&["CASE_INSENSITIVE_ORDER"]),
+        super::desktop::color::CLASS => Some(super::desktop::color::NAMES),
+        Builtin::SecurityDomain(super::security_domain::Class::Policy) => {
+            Some(super::security_domain::policy::OBJECT_CONSTANTS)
+        }
+        super::language::comparator::order::REVERSE_NATURAL => Some(&["REVERSE_ORDER"]),
+        Builtin::ZipReader(super::zip_reader::Class::AttributeName) => {
+            Some(super::zip_reader::manifest::attributes::names(release))
+        }
+        Builtin::LocalDate(class) => class.constants(release),
+        Builtin::LocalTime => Some(super::local_time::CONSTANTS),
+        Builtin::LocalDateTime => Some(super::local_date_time::CONSTANTS),
+        Builtin::WeekFields => Some(super::chrono::week_fields::CONSTANTS),
+        Builtin::IsoFields => Some(super::chrono::week_unit::CONSTANTS),
+        Builtin::ZonedDateTime(class) => class.constants(),
+        Builtin::Instant => Some(super::instant::CONSTANTS),
+        Builtin::Period | Builtin::Http(super::http::Class::Duration) => Some(&["ZERO"]),
+        Builtin::Http(super::http::Class::CookiePolicy) => {
+            Some(super::http::cookie_manager::POLICIES)
+        }
+        Builtin::Http(super::http::Class::Proxy | super::http::Class::ClientBuilder) => {
+            Some(&["NO_PROXY"])
+        }
         Builtin::Wrapper(Primitive::Boolean) => Some(&["FALSE", "TRUE"]),
         Builtin::LoggingLevel => Some(super::logging::CONSTANTS),
+        super::logging::jul::logger::LOGGER => Some(&["global"]),
         Builtin::Text(super::text::Class::MessageField) => Some(&["ARGUMENT"]),
         Builtin::Collections(collections::Class::Locale) => Some(collections::locale::CONSTANTS),
-        Builtin::Collections(class) => collections::empty::constants(class),
+        Builtin::Collections(class) => collections::empty::constants(class, release)
+            .or_else(|| enums::constants(builtin, release)),
         Builtin::Nio(super::nio::Class::ByteOrder) => Some(super::nio::BYTE_ORDERS),
+        Builtin::Nio(super::nio::Class::CoderResult) => Some(super::nio::coder_result::CONSTANTS),
+        Builtin::NioPath(super::filesystem::path::Class::Channel(
+            super::filesystem::path::channel::Kind::MapMode,
+        )) => Some(super::filesystem::path::channel::MAP_MODES),
+        Builtin::Nio(super::nio::Class::Decoder(super::nio::charset_decoder::Class::Action)) => {
+            Some(super::nio::charset_decoder::ACTIONS)
+        }
         Builtin::Document(super::documents::Class::Value) => Some(super::documents::JSON_CONSTANTS),
         Builtin::Document(super::documents::Class::StandardCharsets) => {
             Some(super::documents::streams::CHARSETS)
@@ -930,6 +2531,14 @@ pub(super) fn object_constants(builtin: Builtin, release: u16) -> Option<&'stati
             Some(&super::crypto::MGF_CONSTANTS[..count])
         }
         Builtin::Crypto(super::crypto::Class::PssParameterSpec) => Some(&["DEFAULT"]),
+        Builtin::Crypto(super::crypto::Class::BigDecimal) => Some(if release >= 19 {
+            &["ZERO", "ONE", "TWO", "TEN"][..]
+        } else {
+            &["ZERO", "ONE", "TEN"][..]
+        }),
+        Builtin::Crypto(super::crypto::Class::MathContext) => {
+            Some(super::crypto::math_context::CONSTANTS)
+        }
         Builtin::Crypto(super::crypto::Class::BigInteger) => Some(if release >= 11 {
             &["ZERO", "ONE", "TWO", "TEN"][..]
         } else {
@@ -944,12 +2553,31 @@ pub(super) fn object_constants(builtin: Builtin, release: u16) -> Option<&'stati
         Builtin::Crypto(super::crypto::Class::NamedParameterSpec) if release >= 11 => {
             Some(&["X25519", "X448"])
         }
-        _ => enums::constants(builtin, release),
+        _ => super::filesystem::path::channel::socket::option::constants(builtin, release)
+            .or_else(|| enums::constants(builtin, release)),
     }
 }
 
 fn object_constant_type(builtin: Builtin, name: &str) -> Builtin {
+    if let Some(option) = super::filesystem::path::channel::socket::option::constant_type(builtin) {
+        return option;
+    }
     match builtin {
+        Builtin::WeekFields | Builtin::IsoFields
+            if super::chrono::week_unit::CONSTANTS.contains(&name) =>
+        {
+            Builtin::Temporal(super::temporal::Class::Unit)
+        }
+        Builtin::String => Builtin::Sam(super::sam::COMPARATOR),
+        Builtin::SecurityDomain(super::security_domain::Class::Policy) => {
+            Builtin::SecurityDomain(super::security_domain::Class::PermissionCollection)
+        }
+        Builtin::ZonedDateTime(super::zoned_date_time::Class::ZoneId) if name == "SHORT_IDS" => {
+            Builtin::Collections(collections::Class::Map)
+        }
+        Builtin::Http(super::http::Class::ClientBuilder) if name == "NO_PROXY" => {
+            Builtin::Http(super::http::Class::ProxySelector)
+        }
         Builtin::Document(super::documents::Class::StandardCharsets) => {
             Builtin::Document(super::documents::Class::Charset)
         }
@@ -970,12 +2598,16 @@ pub(super) fn object_constant_declared_type(builtin: Builtin, name: &str) -> Bui
 }
 
 pub(super) fn object_constant_access(builtin: Builtin) -> u16 {
-    use collections::Class::{EmptyEnumeration, EmptyIterator, EmptyListIterator};
+    use collections::Class::{
+        EmptyEnumeration, EmptyIterator, EmptyListIterator, ImmutableCollections,
+    };
     STATIC
         | FINAL
         | if matches!(
             builtin,
-            Builtin::Collections(EmptyIterator | EmptyListIterator | EmptyEnumeration)
+            Builtin::Collections(
+                EmptyIterator | EmptyListIterator | EmptyEnumeration | ImmutableCollections
+            )
         ) {
             0
         } else {

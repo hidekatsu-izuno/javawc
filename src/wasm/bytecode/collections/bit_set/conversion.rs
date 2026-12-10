@@ -1,5 +1,5 @@
 use super::{
-    BIT_SET, BlockType, Builtin, Helper, Layout, Linker, PAYLOAD, Read, Result, STICKY, Seek, USED,
+    BIT_SET, BlockType, Builtin, Helper, Layout, Linker, PAYLOAD, Read, Result, Seek, USED,
     ValType, W, WORDS, cast, check_range, concat, nonnull_argument, step, virtual_call, word_index,
 };
 use crate::wasm::bytecode::nio;
@@ -21,23 +21,8 @@ pub(super) fn clone_set<R: Read + Seek>(
     const REPLACEMENT: u32 = 3;
     const COPY: u32 = 4;
 
-    layout.storage(0, code);
-    code.extend([W::ArrayLen, W::LocalSet(CAPACITY)]);
-    layout.get(0, USED, code);
-    code.push(W::LocalSet(USED_WORDS));
-    layout.get(0, STICKY, code);
-    code.extend([
-        W::I32Eqz,
-        W::LocalGet(CAPACITY),
-        W::LocalGet(USED_WORDS),
-        W::I32Ne,
-        W::I32And,
-        W::If(BlockType::Empty),
-    ]);
     // Cloning a non-sticky BitSet can trim the original's capacity as well.
-    layout.copy_words(0, USED_WORDS, USED_WORDS, REPLACEMENT, code);
-    layout.set(0, WORDS, W::LocalGet(REPLACEMENT), code);
-    code.extend([W::LocalGet(USED_WORDS), W::LocalSet(CAPACITY), W::End]);
+    layout.trim_capacity(0, CAPACITY, USED_WORDS, REPLACEMENT, code);
     code.extend([
         W::LocalGet(0),
         W::Call(linker.object_clone()),

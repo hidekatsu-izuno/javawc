@@ -5,6 +5,7 @@ mod iteration;
 mod reverse;
 mod ring;
 mod spliterator;
+pub(in crate::wasm::bytecode) mod wire;
 
 use std::io::{Read, Seek};
 

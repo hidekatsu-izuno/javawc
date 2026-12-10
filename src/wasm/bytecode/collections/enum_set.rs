@@ -1,5 +1,7 @@
 //! Enum sets indexed by Java ordinal.
 
+pub(in crate::wasm::bytecode) mod wire;
+
 use std::io::{Read, Seek};
 
 use anyhow::Result;
@@ -72,6 +74,7 @@ pub(in crate::wasm::bytecode) enum Method {
     Scan(bool),
     RemoveLast,
     Filter(bool),
+    WriteReplace,
 }
 
 #[derive(Clone, Copy)]
@@ -111,6 +114,7 @@ impl Method {
         (Class::EnumSetIterator, "hasNext", HAS_NEXT) => Self::Scan(false),
         (Class::EnumSetIterator, "next", NEXT) => Self::Scan(true),
         (Class::EnumSetIterator, "remove", "()V") => Self::RemoveLast,
+        (Class::EnumSet, "writeReplace", NEXT) => Self::WriteReplace,
     }
 
     pub(super) fn find(class: Class, name: &str, descriptor: &str) -> Option<Self> {
@@ -118,6 +122,9 @@ impl Method {
     }
 
     pub(super) fn access(self) -> u16 {
+        if matches!(self, Self::WriteReplace) {
+            return 0;
+        }
         let flags = match self {
             Self::ByClass(_)
             | Self::Of(_)
@@ -139,6 +146,7 @@ impl Method {
     ) -> Result<Body> {
         let layout = Layout::new(linker)?;
         let locals = match self {
+            Self::WriteReplace => wire::replace(&layout, linker, &mut code)?,
             Self::ByClass(all) => {
                 let constants = virtual_call(
                     Builtin::Class,

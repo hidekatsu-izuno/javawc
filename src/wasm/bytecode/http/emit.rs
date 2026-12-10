@@ -10,18 +10,24 @@ use crate::{
 
 use super::{Class, Method, Operation};
 use crate::wasm::bytecode::{
-    Body, concurrent, crypto, enums,
+    Body, concat, concurrent, crypto, enums,
     exceptions::{self, Builtin, PAYLOAD},
     link::{Linker, NULL_REF},
     standard,
 };
 
 use http_layout::{
-    REQUEST_HEADERS as HEADERS, REQUEST_METHOD as METHOD, REQUEST_PUBLISHER as PUBLISHER,
-    REQUEST_TIMEOUT as TIMEOUT, REQUEST_URI as ADDRESS, REQUEST_VERSION,
+    REQUEST_EXPECT_CONTINUE, REQUEST_HEADERS as HEADERS, REQUEST_METHOD as METHOD,
+    REQUEST_PUBLISHER as PUBLISHER, REQUEST_TIMEOUT as TIMEOUT, REQUEST_URI as ADDRESS,
+    REQUEST_VERSION,
 };
 
 const CLIENT_BUILDER_VERSION: u32 = 4;
+const CLIENT_BUILDER_COOKIE_HANDLER: u32 = 5;
+const CLIENT_BUILDER_PROXY: u32 = 6;
+const CLIENT_BUILDER_AUTHENTICATOR: u32 = 7;
+const CLIENT_BUILDER_EXECUTOR: u32 = 8;
+const CLIENT_BUILDER_LOCAL_ADDRESS: u32 = 9;
 
 impl Method {
     pub fn emit<R: Read + Seek>(
@@ -35,19 +41,77 @@ impl Method {
         match self.operation {
             Op::Abstract => code.push(W::Unreachable),
             Op::Field(field) => code.extend(get(class, field, 0)),
+            Op::InetAddress(operation) => locals = operation.emit(class, linker, &mut code)?,
+            Op::NetworkInterface(operation) => locals = operation.emit(class, linker, &mut code)?,
             Op::Uri(operation) => locals = operation.emit(class, linker, &mut code)?,
+            Op::WebSocket(operation) => locals = operation.emit(class, linker, &mut code)?,
+            Op::RequestEquals | Op::RequestHash => super::request_value::emit(
+                class,
+                matches!(self.operation, Op::RequestEquals),
+                linker,
+                &mut code,
+            )?,
+            Op::RequestText => locals = super::request_value::text(linker, &mut code)?,
             Op::DurationOf(per_second) => {
-                if per_second == 1 {
-                    code.extend([W::LocalGet(0), W::I32Const(0)]);
+                let nanos = if per_second == 1 {
+                    code.extend([W::I32Const(0), W::LocalSet(1)]);
+                    1
                 } else {
-                    duration_parts(per_second, &mut code);
+                    duration_parts(0, 1, per_second, &mut code);
                     locals.push(ValType::I64);
-                }
-                code.push(W::StructNew(instance(Class::Duration, linker)));
+                    code.extend([W::LocalSet(2), W::LocalSet(0)]);
+                    2
+                };
+                locals.push(ValType::I32);
+                create_duration(0, nanos, linker, &mut code);
+            }
+            Op::DurationAdjusted => {
+                const SECONDS: u32 = 0;
+                const ADJUSTMENT: u32 = 1;
+                const REMAINDER: u32 = 2;
+                const NANOS: u32 = 3;
+                duration_parts(ADJUSTMENT, REMAINDER, 1_000_000_000, &mut code);
+                code.extend([W::LocalSet(NANOS), W::LocalSet(ADJUSTMENT)]);
+                checked_duration_sum(SECONDS, ADJUSTMENT, REMAINDER, linker, &mut code);
+                code.push(W::LocalSet(SECONDS));
+                create_duration(SECONDS, NANOS, linker, &mut code);
+                locals.extend([ValType::I64, ValType::I32]);
             }
             Op::DurationToMillis => {
                 duration_to_millis(class, linker, &mut code);
                 locals.extend([ValType::I64; 3]);
+            }
+            Op::DurationText => {
+                code.extend(get(class, 0, 0));
+                code.push(W::I64Eqz);
+                code.extend(get(class, 1, 0));
+                code.extend([
+                    W::I32Eqz,
+                    W::I32And,
+                    W::If(BlockType::Empty),
+                    W::Call(concat::word("PT0S", linker)),
+                    W::Return,
+                    W::End,
+                ]);
+                let chars = linker.classes.load("[C")?;
+                code.extend([W::I32Const(0), W::ArrayNewDefault(chars)]);
+                code.extend(get(class, 0, 0));
+                code.extend(get(class, 1, 0));
+                code.extend([
+                    W::I32Const(i32::from(linker.classes.target_release())),
+                    W::Call(linker.import(Import::DurationFormat)),
+                    W::StructNew(linker.runtime_string()),
+                ]);
+            }
+            Op::DurationSign(negative) => {
+                code.extend(get(class, 0, 0));
+                if negative {
+                    code.extend([W::I64Const(0), W::I64LtS]);
+                } else {
+                    code.push(W::I64Eqz);
+                    code.extend(get(class, 1, 0));
+                    code.extend([W::I32Eqz, W::I32And]);
+                }
             }
             Op::OptionalEmpty => {
                 let class = instance(Class::Optional, linker);
@@ -129,6 +193,7 @@ impl Method {
                 linker,
             ))),
             Op::ClientBuild => {
+                code.push(W::Call(linker.import(Import::InitializeHttpHeaders)));
                 let default_client = self.flags & crate::java::classfile::STATIC != 0;
                 if default_client {
                     code.push(W::RefNull(NULL_REF));
@@ -163,8 +228,158 @@ impl Method {
                     code.extend(get(class, CLIENT_BUILDER_VERSION, 0));
                     code.push(W::End);
                 }
+                if default_client {
+                    code.push(W::RefNull(NULL_REF));
+                } else {
+                    code.extend(get(class, CLIENT_BUILDER_COOKIE_HANDLER, 0));
+                }
+                if default_client {
+                    code.push(W::RefNull(NULL_REF));
+                } else {
+                    code.extend(get(class, CLIENT_BUILDER_PROXY, 0));
+                }
+                super::proxy::default::effective_selector(
+                    class,
+                    default_client,
+                    CLIENT_BUILDER_PROXY,
+                    linker,
+                    &mut code,
+                )?;
+                linker.http_upload(super::upload::Support::Proxy);
+                if default_client {
+                    code.push(W::RefNull(NULL_REF));
+                } else {
+                    code.extend(get(class, CLIENT_BUILDER_AUTHENTICATOR, 0));
+                }
+                code.push(W::I32Const(i32::from(linker.classes.target_release())));
+                if default_client {
+                    code.push(W::RefNull(NULL_REF));
+                } else {
+                    code.extend(get(class, CLIENT_BUILDER_EXECUTOR, 0));
+                }
+                if default_client {
+                    code.push(W::RefNull(NULL_REF));
+                } else {
+                    code.extend(get(class, CLIENT_BUILDER_LOCAL_ADDRESS, 0));
+                }
                 code.push(W::StructNew(instance(Class::ClientImpl, linker)));
             }
+            Op::ClientCookieHandler => {
+                code.extend(get(class, http_layout::CLIENT_COOKIE_HANDLER, 0));
+                code.push(W::StructNew(instance(Class::Optional, linker)));
+            }
+            Op::ClientProxy => {
+                code.extend(get(class, http_layout::CLIENT_PROXY_SELECTOR, 0));
+                code.push(W::StructNew(instance(Class::Optional, linker)));
+            }
+            Op::ClientExecutor => {
+                let context = linker
+                    .classes
+                    .load_builtin(Builtin::Http(Class::ExecutorContext));
+                code.extend(get(class, http_layout::CLIENT_EXECUTOR, 0));
+                code.extend([
+                    W::LocalTee(1),
+                    W::RefIsNull,
+                    W::If(BlockType::Result(PAYLOAD)),
+                    W::RefNull(NULL_REF),
+                    W::Else,
+                ]);
+                code.extend(get(context, 0, 1));
+                code.extend([W::End, W::StructNew(instance(Class::Optional, linker))]);
+                locals.push(PAYLOAD);
+            }
+            Op::SetClientExecutor => {
+                nonnull(1, linker, &mut code);
+                code.extend([
+                    W::LocalGet(0),
+                    cast(class),
+                    W::LocalGet(1),
+                    W::StructNew(instance(Class::ExecutorContext, linker)),
+                    W::StructSet {
+                        struct_type_index: class,
+                        field_index: CLIENT_BUILDER_EXECUTOR,
+                    },
+                    W::LocalGet(0),
+                ]);
+            }
+            Op::SetClientLocalAddress => {
+                if class
+                    == linker
+                        .classes
+                        .load_builtin(Builtin::Http(Class::ClientBuilder))
+                {
+                    code.extend(exceptions::throw_new(
+                        linker.exception(Builtin::UnsupportedOperationException),
+                    ));
+                } else {
+                    assign(
+                        class,
+                        CLIENT_BUILDER_LOCAL_ADDRESS,
+                        W::LocalGet(1),
+                        &mut code,
+                    );
+                    code.push(W::LocalGet(0));
+                }
+            }
+            Op::SetClientPriority => {
+                code.extend([
+                    W::LocalGet(1),
+                    W::I32Const(1),
+                    W::I32LtS,
+                    W::LocalGet(1),
+                    W::I32Const(256),
+                    W::I32GtS,
+                    W::I32Or,
+                    W::If(BlockType::Empty),
+                ]);
+                let error = linker.exception(Builtin::IllegalArgumentException);
+                let message = concat::word("priority must be between 1 and 256", linker);
+                exceptions::throw_new_with_message(error, W::Call(message), &mut code);
+                // OpenJDK's built client does not use this builder setting through Java 25.
+                code.extend([W::End, W::LocalGet(0)]);
+            }
+            Op::ExecutorRun(admission) => {
+                super::executor::run(class, admission, linker, &mut code)?
+            }
+            Op::ExecutorAwait => locals = super::executor::await_cooperatively(linker, &mut code)?,
+            Op::SetClientProxy => {
+                nonnull(1, linker, &mut code);
+                assign(class, CLIENT_BUILDER_PROXY, W::LocalGet(1), &mut code);
+                code.push(W::LocalGet(0));
+            }
+            Op::ProxyMethod(method) => locals = method.emit(class, linker, &mut code)?,
+            Op::ClientAuthenticator => {
+                code.extend(get(class, http_layout::CLIENT_AUTHENTICATOR, 0));
+                code.push(W::StructNew(instance(Class::Optional, linker)));
+            }
+            Op::SetClientAuthenticator => {
+                linker.http_upload(super::upload::Support::Authentication);
+                linker.http_upload(super::upload::Support::ProxyAuthentication);
+                nonnull(1, linker, &mut code);
+                assign(
+                    class,
+                    CLIENT_BUILDER_AUTHENTICATOR,
+                    W::LocalGet(1),
+                    &mut code,
+                );
+                code.push(W::LocalGet(0));
+            }
+            Op::Authentication(method) => locals = method.emit(class, linker, &mut code)?,
+            Op::SetClientCookieHandler => {
+                linker.http_upload(super::upload::Support::Cookies);
+                nonnull(1, linker, &mut code);
+                assign(
+                    class,
+                    CLIENT_BUILDER_COOKIE_HANDLER,
+                    W::LocalGet(1),
+                    &mut code,
+                );
+                code.push(W::LocalGet(0));
+            }
+            Op::CookieHandlerConstructor => {}
+            Op::CookieValue(method) => locals = method.emit(class, linker, &mut code)?,
+            Op::CookieManager(method) => locals = method.emit(class, linker, &mut code)?,
+            Op::CookieStore(method) => locals = method.emit(class, linker, &mut code)?,
             Op::ClientRedirect => {
                 nonnull(1, linker, &mut code);
                 assign(class, 1, W::LocalGet(1), &mut code);
@@ -177,12 +392,9 @@ impl Method {
             }
             Op::SetVersion(field_index) => {
                 nonnull(1, linker, &mut code);
-                let version = instance(Class::Version, linker);
                 code.extend([W::LocalGet(0), cast(class)]);
-                code.extend(get(version, 1, 1));
+                http_version(1, linker, &mut code);
                 code.extend([
-                    W::I32Const(abi::HTTP_VERSION_1_1),
-                    W::I32Add,
                     W::StructSet {
                         struct_type_index: class,
                         field_index,
@@ -229,48 +441,35 @@ impl Method {
                 code.push(W::StructNew(instance(Class::Optional, linker)));
             }
             Op::Shutdown(operation) => {
-                assign(
-                    class,
-                    http_layout::CLIENT_SHUTDOWN,
-                    W::I32Const(1),
-                    &mut code,
-                );
-                if operation != Some(abi::HTTP_TASKS_CANCEL) {
-                    client_tasks(class, abi::HTTP_TASKS_SHUTDOWN, 0, linker, &mut code);
-                    code.push(W::Drop);
-                }
-                if let Some(operation) = operation {
-                    client_tasks(class, operation, -1, linker, &mut code);
-                    code.push(W::Drop);
+                if operation == Some(abi::HTTP_TASKS_WAIT) {
+                    locals = super::lifecycle::close(class, linker, &mut code)?;
+                } else {
+                    super::lifecycle::shutdown(
+                        class,
+                        operation.unwrap_or(abi::HTTP_TASKS_SHUTDOWN),
+                        linker,
+                        &mut code,
+                    );
                 }
             }
-            Op::Terminated => {
-                code.extend(get(class, http_layout::CLIENT_SHUTDOWN, 0));
-                code.push(W::If(BlockType::Result(ValType::I32)));
-                client_tasks(class, abi::HTTP_TASKS_WAIT, 0, linker, &mut code);
-                code.extend([W::Else, W::I32Const(0), W::End]);
-            }
+            Op::Terminated => super::lifecycle::terminated(class, linker, &mut code),
             Op::AwaitTermination => {
-                nonnull(1, linker, &mut code);
-                let duration = instance(Class::Duration, linker);
-                code.extend([
-                    W::LocalGet(0),
-                    cast(class),
-                    W::I32Const(abi::HTTP_TASKS_AWAIT_TERMINATION),
-                ]);
-                code.extend(get(duration, 0, 1));
-                code.extend([
-                    W::I64Const(0),
-                    W::I64LtS,
-                    W::If(BlockType::Result(ValType::I64)),
-                ]);
-                code.extend([W::I64Const(0), W::Else, W::LocalGet(1)]);
-                deadline(1, linker, &mut code);
-                code.extend([W::End, W::Call(linker.import(Import::HttpClientTasks))]);
+                locals = super::lifecycle::await_termination(class, linker, &mut code)?;
             }
-            Op::Send { asynchronous } => {
-                send(class, asynchronous, linker, &mut code)?;
+            Op::DefaultLifecycle(method) => locals = method.emit(class, linker, &mut code)?,
+            Op::Send { .. } | Op::SendManaged => {
+                let asynchronous = !matches!(
+                    self.operation,
+                    Op::Send {
+                        asynchronous: false
+                    }
+                );
+                let submit = matches!(self.operation, Op::Send { asynchronous: true });
+                send(class, asynchronous, submit, linker, &mut code)?;
                 locals.extend([PAYLOAD, ValType::I32]);
+                if asynchronous {
+                    locals.extend([ValType::Ref(RefType::EXTERNREF), PAYLOAD]);
+                }
             }
             Op::RequestBuilder { has_uri } => {
                 if has_uri {
@@ -286,6 +485,7 @@ impl Method {
                     empty_array(headers),
                     W::RefNull(NULL_REF),
                     W::I32Const(abi::HTTP_VERSION_UNSPECIFIED),
+                    W::I32Const(abi::HTTP_EXPECT_DISABLED),
                     W::StructNew(instance(Class::RequestBuilderImpl, linker)),
                 ]);
             }
@@ -293,6 +493,38 @@ impl Method {
                 validate_request_uri(1, linker, &mut code)?;
                 assign(class, ADDRESS, W::LocalGet(1), &mut code);
                 code.push(W::LocalGet(0));
+            }
+            Op::ProtectedConstructor => {}
+            Op::RequestSnapshot => {
+                locals.extend(super::request_snapshot::emit(class, linker, &mut code)?);
+            }
+            Op::RequestFrom => locals = super::request_builder::copy(class, linker, &mut code)?,
+            Op::RequestExpectContinue => {
+                code.extend(get(class, REQUEST_EXPECT_CONTINUE, 0));
+                code.extend([W::I32Const(abi::HTTP_EXPECT_DISABLED), W::I32Ne]);
+            }
+            Op::SetExpectContinue => {
+                let enabled = if linker.classes.target_release() >= 24 {
+                    abi::HTTP_EXPECT_FALLBACK
+                } else {
+                    abi::HTTP_EXPECT_CONTINUE
+                };
+                code.extend([
+                    W::LocalGet(0),
+                    cast(class),
+                    W::I32Const(enabled),
+                    W::I32Const(abi::HTTP_EXPECT_DISABLED),
+                    W::LocalGet(1),
+                    W::Select,
+                    W::StructSet {
+                        struct_type_index: class,
+                        field_index: REQUEST_EXPECT_CONTINUE,
+                    },
+                    W::LocalGet(0),
+                ]);
+            }
+            Op::RequestHeaderPairs => {
+                locals = super::request_builder::add_pairs(linker, &mut code)?
             }
             Op::RequestMethod(name, has_body) => {
                 if name.is_none() {
@@ -317,8 +549,18 @@ impl Method {
                 code.push(W::LocalGet(0));
             }
             Op::RequestHeader { replace } => {
-                nonnull(1, linker, &mut code);
-                nonnull(2, linker, &mut code);
+                let chars = linker.classes.load("[C")?;
+                let string = linker.runtime_string();
+                let null = linker.exception(Builtin::NullPointerException);
+                for (argument, label) in [(1, "name"), (2, "value")] {
+                    code.extend([W::LocalGet(argument), W::RefIsNull, W::If(BlockType::Empty)]);
+                    exceptions::throw_new_with_message(
+                        null,
+                        W::Call(literal(label, linker)),
+                        &mut code,
+                    );
+                    code.push(W::End);
+                }
                 let headers = linker.classes.load("[[C")?;
                 code.extend(get(class, HEADERS, 0));
                 code.push(cast(headers));
@@ -326,18 +568,27 @@ impl Method {
                 string_chars(2, linker, &mut code)?;
                 code.extend([
                     W::I32Const(i32::from(replace)),
-                    W::Call(linker.import(Import::AddHttpHeader)),
-                    W::LocalTee(3),
+                    W::Call(linker.import(Import::WriteHttpRequestHeader)),
+                    W::LocalSet(4),
+                    W::LocalSet(3),
+                    W::LocalGet(4),
                     W::RefIsNull,
                     W::I32Eqz,
+                    W::If(BlockType::Empty),
+                    W::LocalGet(4),
+                    cast(chars),
+                    W::StructNew(string),
+                    W::LocalSet(4),
                 ]);
-                require(
+                exceptions::throw_new_with_message(
                     linker.exception(Builtin::IllegalArgumentException),
+                    W::LocalGet(4),
                     &mut code,
                 );
+                code.push(W::End);
                 assign(class, HEADERS, W::LocalGet(3), &mut code);
                 code.push(W::LocalGet(0));
-                locals.push(PAYLOAD);
+                locals.extend([PAYLOAD, PAYLOAD]);
             }
             Op::RequestBuild | Op::RequestCopy => {
                 let building = matches!(self.operation, Op::RequestBuild);
@@ -345,8 +596,9 @@ impl Method {
                     code.extend(get(class, ADDRESS, 0));
                     code.extend([W::RefIsNull, W::I32Eqz]);
                     require(linker.exception(Builtin::IllegalStateException), &mut code);
+                    code.push(W::Call(linker.import(Import::InitializeHttpHeaders)));
                 }
-                for field in ADDRESS..=REQUEST_VERSION {
+                for field in ADDRESS..=REQUEST_EXPECT_CONTINUE {
                     code.extend(get(class, field, 0));
                 }
                 let result = if building {
@@ -387,7 +639,10 @@ impl Method {
             }
             Op::Incoming(method) => return super::incoming::emit(method, class, linker, code),
             Op::Flow(method) => return method.emit(class, linker, code),
+            Op::Aggregate(method) => return method.emit(class, linker, code),
+            Op::StreamPublisherFlow(method) => return method.emit(class, linker, code),
             Op::File(method) => return method.emit(class, linker, code),
+            Op::Iterable(method) => return method.emit(class, linker, code),
             Op::PublisherResponse(method) => return method.emit(class, linker, code),
             Op::Handled(method) => return method.emit(class, linker, code),
             Op::PublisherStream => {
@@ -492,11 +747,47 @@ impl Method {
                 code.extend(get(class, field, 0));
                 code.push(W::StructNew(instance(Class::Optional, linker)));
             }
+            Op::ResponseConnectionLabel => {
+                if linker.classes.builtin(class) == Some(Builtin::Http(Class::ResponseImpl)) {
+                    let format = super::super::instant::static_call(
+                        class,
+                        Builtin::String,
+                        "valueOf",
+                        "(J)Ljava/lang/String;",
+                        linker,
+                    )?;
+                    code.extend(get(class, http_layout::RESPONSE_CONNECTION_LABEL, 0));
+                    code.extend([
+                        W::LocalTee(1),
+                        W::I64Eqz,
+                        W::If(BlockType::Result(PAYLOAD)),
+                        W::RefNull(NULL_REF),
+                        W::Else,
+                        W::LocalGet(1),
+                        W::Call(format),
+                        W::End,
+                    ]);
+                    locals.push(ValType::I64);
+                } else {
+                    code.push(W::RefNull(NULL_REF));
+                }
+                code.push(W::StructNew(instance(Class::Optional, linker)));
+            }
             Op::Headers(method) => locals = method.emit(class, linker, &mut code)?,
         }
         code.push(W::End);
         Ok(Body::new(locals, code))
     }
+}
+
+pub(super) fn http_version<R: Read + Seek>(
+    local: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) {
+    let version = instance(Class::Version, linker);
+    code.extend(get(version, 1, local));
+    code.extend([W::I32Const(abi::HTTP_VERSION_1_1), W::I32Add]);
 }
 
 fn client_tls<R: Read + Seek>(
@@ -555,18 +846,21 @@ fn copy_ssl_parameters<R: Read + Seek>(
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) {
-    let parameters = linker.builtin_instance(Builtin::Crypto(crypto::Class::SslParameters));
+    let layout = crypto::Class::SslParameters;
+    let parameters = linker.builtin_instance(Builtin::Crypto(layout));
+    let legacy_client_auth = linker.classes.target_release() < 25;
     // The parameter object's arrays are private. Setters replace them, and getters copy them.
-    for field in [
-        jca::PARAMETERS_PROTOCOLS,
-        jca::PARAMETERS_ENDPOINT,
-        jca::PARAMETERS_CIPHERS,
-        jca::PARAMETERS_APPLICATION_PROTOCOLS,
-        jca::PARAMETERS_CLIENT_AUTH,
-        jca::PARAMETERS_SERVER_NAMES,
-        jca::PARAMETERS_SNI_MATCHERS,
-    ] {
+    for field in 0..layout.fields().len() {
+        if field == jca::PARAMETERS_APPLICATION_PROTOCOLS {
+            // HttpClient selects application protocols from the requested HTTP version.
+            code.push(W::RefNull(NULL_REF));
+            continue;
+        }
         code.extend(get(parameters, field as u32, source));
+        if field == jca::PARAMETERS_CLIENT_AUTH && legacy_client_auth {
+            // Legacy HttpClient applies setWantClientAuth last, which clears needClientAuth.
+            code.extend([W::I32Const(jca::CLIENT_AUTH_WANT), W::I32Eq]);
+        }
     }
     code.push(W::StructNew(parameters));
 }
@@ -574,18 +868,29 @@ fn copy_ssl_parameters<R: Read + Seek>(
 fn send<R: Read + Seek>(
     client: u32,
     asynchronous: bool,
+    submit: bool,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<()> {
     const SCRATCH: u32 = 3;
     const STATUS: u32 = 4;
+    const TASK: u32 = 5;
+    const EXECUTOR: u32 = 6;
     let request = instance(Class::RequestImpl, linker);
     let response = instance(Class::ResponseImpl, linker);
     let headers = instance(Class::Headers, linker);
     let session = linker.builtin_instance(Builtin::Crypto(crypto::Class::HttpSessionImpl));
     let bindings = linker.builtin_instance(Builtin::Crypto(crypto::Class::SslSessionValues));
     for &(support, _) in super::upload::Support::EXPORTS {
-        linker.http_upload(support);
+        if !matches!(
+            support,
+            super::upload::Support::Cookies
+                | super::upload::Support::UrlCookies
+                | super::upload::Support::UrlCookieIoError
+                | super::upload::Support::Proxy
+        ) {
+            linker.http_upload(support);
+        }
     }
     linker.future_support(concurrent::stages::Support::Tick);
     let handler = linker
@@ -599,26 +904,21 @@ fn send<R: Read + Seek>(
     instance(Class::Uri, linker);
     nonnull(1, linker, code);
     nonnull(2, linker, code);
-    code.extend([
-        W::LocalGet(1),
-        W::RefTestNonNull(HeapType::Concrete(request)),
-    ]);
-    require(
-        linker.exception(Builtin::UnsupportedOperationException),
-        code,
-    );
     if !asynchronous {
         code.extend([
             W::LocalGet(2),
             W::RefTestNonNull(HeapType::Concrete(handler)),
             W::I32Eqz,
-            W::If(BlockType::Empty),
         ]);
-        let start = super::upload::virtual_call(
-            linker,
-            Class::Client.name(),
-            "sendAsync",
-            super::SEND_ASYNC,
+        code.extend(get(client, http_layout::CLIENT_EXECUTOR, 0));
+        code.extend([W::RefIsNull, W::I32Eqz, W::I32Or, W::If(BlockType::Empty)]);
+        let (start, _) = linker.special_call(
+            client,
+            &MethodRef {
+                class: Class::ClientImpl.name().into(),
+                name: super::SEND_MANAGED.into(),
+                descriptor: super::SEND_ASYNC.into(),
+            },
             false,
         )?;
         code.extend([
@@ -634,18 +934,42 @@ fn send<R: Read + Seek>(
     code.extend(get(client, http_layout::CLIENT_SHUTDOWN, 0));
     if asynchronous {
         code.extend([W::If(BlockType::Empty), W::I32Const(2)]);
-        code.push(W::StructNewDefault(linker.exception(Builtin::IOException)));
+        code.extend(super::lifecycle::failure("closed", linker));
         concurrent::empty_links(code);
         code.push(W::StructNew(linker.builtin_instance(Builtin::Concurrent(
             concurrent::Class::Completable,
         ))));
         code.extend([W::Return, W::End]);
     } else {
-        code.push(W::I32Eqz);
-        require(linker.exception(Builtin::IOException), code);
+        code.push(W::If(BlockType::Empty));
+        code.extend(super::lifecycle::failure("closed", linker));
+        code.extend([W::Throw(exceptions::TAG), W::End]);
     }
 
+    let snapshot = linker.call(
+        request,
+        &MethodRef {
+            class: Class::RequestImpl.name().into(),
+            name: "snapshotRequest".into(),
+            descriptor: super::REQUEST_SNAPSHOT.into(),
+        },
+        false,
+    )?;
+    code.extend([
+        W::LocalGet(1),
+        W::RefTestNonNull(HeapType::Concrete(request)),
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+        W::LocalGet(1),
+        W::Call(snapshot),
+        W::LocalSet(1),
+    ]);
+    super::request_snapshot::null_version_failure(request, SCRATCH, asynchronous, linker, code)?;
+    code.push(W::End);
+
     if asynchronous {
+        code.extend(get(client, http_layout::CLIENT_EXECUTOR, 0));
+        code.push(W::LocalSet(EXECUTOR));
         code.extend([W::I32Const(0), W::RefNull(NULL_REF)]);
         concurrent::empty_links(code);
         code.extend([W::LocalGet(0), cast(client)]);
@@ -680,9 +1004,32 @@ fn send<R: Read + Seek>(
     code.extend(get(client, 0, 0));
     deadline(SCRATCH, linker, code);
     code.extend(get(client, 2, 0));
-    code.extend([cast(redirect), field(redirect, 1)]);
+    code.extend([
+        cast(redirect),
+        field(redirect, 1),
+        W::I32Const(
+            abi::HTTP_ENFORCE_RETRY_LIMIT
+                | abi::HTTP_ENFORCE_INTERIM_LIMIT
+                | abi::HTTP_REPLAY_EMPTY_HEAD,
+        ),
+        W::I32Or,
+    ]);
     if asynchronous {
-        code.extend([W::Call(linker.import(Import::StartHttp)), W::LocalGet(1)]);
+        let scheduling = if submit {
+            abi::HTTP_EXECUTOR_DEFERRED
+        } else {
+            abi::HTTP_EXECUTOR_IMMEDIATE
+        };
+        code.extend([
+            W::I32Const(scheduling),
+            W::I32Const(0),
+            W::LocalGet(EXECUTOR),
+            W::RefIsNull,
+            W::I32Eqz,
+            W::Select,
+            W::Call(linker.import(Import::PrepareHttp)),
+        ]);
+        code.extend([W::LocalTee(TASK), W::LocalGet(1)]);
         response_template(
             response,
             headers,
@@ -694,12 +1041,24 @@ fn send<R: Read + Seek>(
         );
         code.extend([
             empty_array(bytes),
+            W::LocalGet(EXECUTOR),
+            W::RefNull(RefType::EXTERNREF.heap_type),
             W::StructNew(
                 linker.builtin_instance(Builtin::Concurrent(concurrent::Class::HttpFuture)),
             ),
         ]);
+        code.push(W::LocalSet(SCRATCH));
+        if submit {
+            code.extend([
+                W::LocalGet(EXECUTOR),
+                W::RefIsNull,
+                W::I32Eqz,
+                W::If(BlockType::Empty),
+            ]);
+            super::executor::start(EXECUTOR, TASK, linker, code)?;
+            code.push(W::End);
+        }
         code.extend([
-            W::LocalSet(SCRATCH),
             W::LocalGet(2),
             W::RefTestNonNull(HeapType::Concrete(handler)),
             W::I32Eqz,
@@ -721,6 +1080,10 @@ fn send<R: Read + Seek>(
         W::LocalGet(STATUS),
         W::I32Const(abi::HTTP_TLS_CALLBACK_FAILURE),
         W::I32Eq,
+        W::LocalGet(STATUS),
+        W::I32Const(abi::HTTP_COOKIE_CALLBACK_FAILURE),
+        W::I32Eq,
+        W::I32Or,
         W::If(BlockType::Empty),
         W::LocalGet(SCRATCH),
         W::Throw(exceptions::TAG),
@@ -732,13 +1095,65 @@ fn send<R: Read + Seek>(
     ]);
     super::upload::sync_failure(SCRATCH, linker, code)?;
     code.extend([W::Throw(exceptions::TAG), W::End]);
+    code.extend([
+        W::LocalGet(STATUS),
+        W::I32Const(abi::HTTP_BIND_FAILURE),
+        W::I32Eq,
+        W::If(BlockType::Empty),
+    ]);
+    super::inet_address::bind_failure(SCRATCH, true, linker, code);
+    code.extend([W::Throw(exceptions::TAG), W::End]);
+    code.extend([
+        W::LocalGet(STATUS),
+        W::I32Const(abi::HTTP_PROTOCOL_FAILURE),
+        W::I32Eq,
+        W::If(BlockType::Empty),
+    ]);
+    code.extend(protocol_failure(SCRATCH, linker));
+    code.extend([W::Throw(exceptions::TAG), W::End]);
+    for (status, exhausted) in [
+        (abi::HTTP_NO_RESPONSE_HEAD, false),
+        (abi::HTTP_NO_HEAD_RETRY_LIMIT, true),
+    ] {
+        code.extend([
+            W::LocalGet(STATUS),
+            W::I32Const(status),
+            W::I32Eq,
+            W::If(BlockType::Empty),
+        ]);
+        no_response_head(exhausted, linker, code);
+        code.push(W::LocalSet(SCRATCH));
+        super::upload::sync_failure(SCRATCH, linker, code)?;
+        code.extend([W::Throw(exceptions::TAG), W::End]);
+    }
+    for (status, message) in [
+        (abi::HTTP_CLIENT_CLOSED, "closed"),
+        (abi::HTTP_CLIENT_ABORTED, "shutdownNow"),
+        (abi::HTTP_RETRY_LIMIT, "Too many retries"),
+    ] {
+        code.extend([
+            W::LocalGet(STATUS),
+            W::I32Const(status),
+            W::I32Eq,
+            W::If(BlockType::Empty),
+        ]);
+        code.extend(super::lifecycle::failure(message, linker));
+        code.extend([W::Throw(exceptions::TAG), W::End]);
+    }
+    code.extend([
+        W::LocalGet(STATUS),
+        W::I32Const(abi::HTTP_TIMEOUT),
+        W::I32Eq,
+        W::If(BlockType::Empty),
+    ]);
+    code.extend(request_timeout(linker));
+    code.extend([W::Throw(exceptions::TAG), W::End]);
     for (error, exception) in [
         (abi::HTTP_IO_ERROR, Builtin::IOException),
         (
             abi::HTTP_TLS_FAILURE,
             Builtin::Crypto(crypto::Class::HandshakeException),
         ),
-        (abi::HTTP_TIMEOUT, Builtin::Http(Class::Timeout)),
         (
             abi::HTTP_CONNECT_TIMEOUT,
             Builtin::Http(Class::ConnectTimeout),
@@ -749,6 +1164,49 @@ fn send<R: Read + Seek>(
     }
     code.push(W::LocalGet(SCRATCH));
     Ok(())
+}
+
+pub(in crate::wasm::bytecode) fn request_timeout<R: Read + Seek>(
+    linker: &mut Linker<R>,
+) -> [W<'static>; 6] {
+    let timeout = linker.exception(Builtin::Http(Class::Timeout));
+    let detail = concat::word("request timed out", linker);
+    exceptions::new_throwable(timeout, W::RefNull(NULL_REF), W::Call(detail), false)
+}
+
+pub(in crate::wasm::bytecode) fn no_response_head<R: Read + Seek>(
+    exhausted: bool,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) {
+    let eof = linker.exception(Builtin::EOFException);
+    let reason = concat::word("EOF reached while reading", linker);
+    code.extend(exceptions::new_throwable(
+        eof,
+        W::RefNull(NULL_REF),
+        W::Call(reason),
+        false,
+    ));
+    let io = linker.exception(Builtin::IOException);
+    let detail = concat::word("HTTP/1.1 header parser received no bytes", linker);
+    let [_, suppressed, detail, flags, trace, make] =
+        exceptions::new_throwable(io, W::Nop, W::Call(detail), true);
+    code.extend([suppressed, detail, flags, trace, make]);
+    if exhausted {
+        // The previous failed exchange is the cause of budget exhaustion.
+        let text = concat::word("Too many retries", linker);
+        let [_, suppressed, detail, flags, trace, make] =
+            exceptions::new_throwable(io, W::Nop, W::Call(text), true);
+        code.extend([suppressed, detail, flags, trace, make]);
+    }
+}
+
+pub(in crate::wasm::bytecode) fn protocol_failure<R: Read + Seek>(
+    message: u32,
+    linker: &mut Linker<R>,
+) -> [W<'static>; 6] {
+    let protocol = linker.exception(Builtin::ProtocolException);
+    exceptions::new_throwable(protocol, W::RefNull(NULL_REF), W::LocalGet(message), false)
 }
 
 fn response_template(
@@ -789,41 +1247,54 @@ fn response_template(
         W::RefNull(NULL_REF),
     ]);
     crypto::session::witness(session.0, session.1, code);
-    code.extend([W::I32Const(abi::HTTP_VERSION_1_1), W::StructNew(response)]);
-}
-
-fn client_tasks<R: Read + Seek>(
-    class: u32,
-    operation: i32,
-    timeout: i64,
-    linker: &mut Linker<R>,
-    code: &mut Vec<W<'static>>,
-) {
     code.extend([
-        W::LocalGet(0),
-        cast(class),
-        W::I32Const(operation),
-        W::I64Const(timeout),
-        W::Call(linker.import(Import::HttpClientTasks)),
+        W::I32Const(abi::HTTP_VERSION_1_1),
+        W::I64Const(0),
+        W::StructNew(response),
     ]);
 }
 
-fn duration_parts(per_second: i64, code: &mut Vec<W<'static>>) {
+fn create_duration<R: Read + Seek>(
+    seconds: u32,
+    nanos: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) {
+    let duration = instance(Class::Duration, linker);
+    let zero = linker.object_constant(Builtin::Http(Class::Duration), "ZERO");
     code.extend([
-        W::LocalGet(0),
+        W::LocalGet(seconds),
+        W::I64Eqz,
+        W::LocalGet(nanos),
+        W::I32Eqz,
+        W::I32And,
+        W::If(BlockType::Result(PAYLOAD)),
+        W::Call(linker.initialize(zero.owner)),
+        W::GlobalGet(zero.index),
+        W::Else,
+        W::LocalGet(seconds),
+        W::LocalGet(nanos),
+        W::StructNew(duration),
+        W::End,
+    ]);
+}
+
+fn duration_parts(value: u32, remainder: u32, per_second: i64, code: &mut Vec<W<'static>>) {
+    code.extend([
+        W::LocalGet(value),
         W::I64Const(per_second),
         W::I64RemS,
-        W::LocalSet(1),
-        W::LocalGet(0),
+        W::LocalSet(remainder),
+        W::LocalGet(value),
         W::I64Const(per_second),
         W::I64DivS,
-        W::LocalGet(1),
+        W::LocalGet(remainder),
         W::I64Const(0),
         W::I64LtS,
         W::I64ExtendI32U,
         W::I64Sub,
-        W::LocalGet(1),
-        W::LocalGet(1),
+        W::LocalGet(remainder),
+        W::LocalGet(remainder),
         W::I64Const(0),
         W::I64LtS,
         W::If(BlockType::Result(ValType::I64)),
@@ -882,32 +1353,48 @@ fn duration_to_millis<R: Read + Seek>(
         W::I32Or,
         W::If(BlockType::Empty),
     ]);
-    exceptions::throw_new_with_message(overflow, message.clone(), code);
+    exceptions::throw_new_with_message(overflow, message, code);
     code.extend([
         W::End,
         W::LocalGet(WHOLE),
         W::I64Const(MILLIS_PER_SECOND),
         W::I64Mul,
-        W::LocalTee(WHOLE),
+        W::LocalSet(WHOLE),
         W::LocalGet(FRACTION),
         W::I64Const(1_000_000),
         W::I64DivS,
-        W::LocalTee(FRACTION),
+        W::LocalSet(FRACTION),
+    ]);
+    checked_duration_sum(WHOLE, FRACTION, RESULT, linker, code);
+}
+
+fn checked_duration_sum<R: Read + Seek>(
+    whole: u32,
+    fraction: u32,
+    result: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) {
+    code.extend([
+        W::LocalGet(whole),
+        W::LocalGet(fraction),
         W::I64Add,
-        W::LocalSet(RESULT),
-        W::LocalGet(WHOLE),
-        W::LocalGet(RESULT),
+        W::LocalSet(result),
+        W::LocalGet(whole),
+        W::LocalGet(result),
         W::I64Xor,
-        W::LocalGet(FRACTION),
-        W::LocalGet(RESULT),
+        W::LocalGet(fraction),
+        W::LocalGet(result),
         W::I64Xor,
         W::I64And,
         W::I64Const(0),
         W::I64LtS,
         W::If(BlockType::Empty),
     ]);
+    let overflow = linker.exception(Builtin::ArithmeticException);
+    let message = W::Call(literal("long overflow", linker));
     exceptions::throw_new_with_message(overflow, message, code);
-    code.extend([W::End, W::LocalGet(RESULT)]);
+    code.extend([W::End, W::LocalGet(result)]);
 }
 
 fn positive_duration<R: Read + Seek>(
@@ -926,7 +1413,11 @@ fn positive_duration<R: Read + Seek>(
     require(linker.exception(Builtin::IllegalArgumentException), code);
 }
 
-fn deadline<R: Read + Seek>(local: u32, linker: &mut Linker<R>, code: &mut Vec<W<'static>>) {
+pub(super) fn deadline<R: Read + Seek>(
+    local: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) {
     let duration = linker.classes.load_builtin(Builtin::Http(Class::Duration));
     const NANOS: i64 = 1_000_000_000;
     code.extend([
@@ -988,7 +1479,7 @@ fn validate_request_uri<R: Read + Seek>(
     code: &mut Vec<W<'static>>,
 ) -> Result<()> {
     nonnull(local, linker, code);
-    super::uri::read_text(local, linker, code)?;
+    super::uri::request_text(local, linker, code)?;
     code.push(W::Call(linker.import(Import::ValidateHttpUri)));
     require(linker.exception(Builtin::IllegalArgumentException), code);
     Ok(())
@@ -1027,7 +1518,7 @@ pub(super) fn get(class: u32, index: u32, local: u32) -> [W<'static>; 3] {
     [W::LocalGet(local), cast(class), field(class, index)]
 }
 
-fn assign(class: u32, field: u32, value: W<'static>, code: &mut Vec<W<'static>>) {
+pub(super) fn assign(class: u32, field: u32, value: W<'static>, code: &mut Vec<W<'static>>) {
     code.extend([
         W::LocalGet(0),
         cast(class),

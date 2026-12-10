@@ -230,7 +230,8 @@ impl<R: Read + Seek> BinaryArchive<R> {
                 library: Some(self.dependencies.len()),
                 ..unit
             });
-            self.dependencies.push(jar.archive.root);
+            self.dependencies
+                .push(Dependency::Jar(jar.archive.root.expect("root archive")));
         }
         let system_descriptors = resolved.system.iter().map(|name| &system.descriptors[name]);
         self.module_reads = platform::readability(names.values().chain(system_descriptors));

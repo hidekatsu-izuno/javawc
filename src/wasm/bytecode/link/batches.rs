@@ -1,0 +1,197 @@
+use std::{
+    collections::{HashMap, hash_map::Entry},
+    io::{Read, Seek},
+};
+
+use wasm_encoder::{CodeSection, FunctionSection, TypeSection, ValType};
+
+use super::super::{
+    body::{Emission, FunctionTarget},
+    identity,
+};
+use super::{Body, Call, Definition, DispatchTarget, Linker, Signature, Task, Value};
+
+const ARMS_PER_FUNCTION: u8 = 64;
+
+#[derive(Clone, Copy, Eq, Hash, PartialEq)]
+enum Kind {
+    Reflection(Call),
+    StringLiteral,
+}
+
+#[derive(Default)]
+struct Batch {
+    arms: u8,
+    signature: Option<Signature>,
+    bodies: Vec<Body>,
+}
+
+#[derive(Eq, Hash, PartialEq)]
+struct Dispatch {
+    params: Vec<ValType>,
+    result: Option<ValType>,
+    null_pointer: u32,
+    incompatible: Option<u32>,
+    cases: Vec<(u32, DispatchTarget)>,
+}
+
+pub(super) struct Batches {
+    first: u32,
+    batches: Vec<Batch>,
+    emitted: Vec<bool>,
+}
+
+impl Batches {
+    pub fn plan<R: Read + Seek>(
+        definitions: &[Definition],
+        linker: &Linker<R>,
+    ) -> (Vec<FunctionTarget>, Self) {
+        let imports = definitions
+            .iter()
+            .filter(|definition| matches!(definition, Definition::Import(_)))
+            .count() as u32;
+        let mut next_import = 0;
+        let mut next_direct = imports;
+        let mut open = HashMap::<(Kind, &[ValType]), usize>::new();
+        let mut batches: Vec<Batch> = Vec::new();
+        let mut targets = Vec::with_capacity(definitions.len());
+        let mut emitted = vec![true; definitions.len()];
+        let mut dispatches = HashMap::new();
+        for (index, (definition, task)) in definitions.iter().zip(&linker.queue).enumerate() {
+            if let Definition::Virtual(signature, call, null_pointer, incompatible) = definition {
+                let dispatch = Dispatch {
+                    params: signature.params.iter().copied().map(Value::wasm).collect(),
+                    result: signature.result.map(Value::wasm),
+                    null_pointer: *null_pointer,
+                    incompatible: *incompatible,
+                    cases: linker.virtual_cases(call).collect(),
+                };
+                match dispatches.entry(dispatch) {
+                    Entry::Occupied(shared) => {
+                        targets.push(FunctionTarget {
+                            index: *shared.get(),
+                            arm: None,
+                        });
+                        emitted[index] = false;
+                        continue;
+                    }
+                    Entry::Vacant(new) => {
+                        new.insert(next_direct);
+                    }
+                }
+            }
+            let key = match definition {
+                Definition::ReflectAdapter(adapter) => {
+                    let call = match task {
+                        Task::ReflectAdapter(_, call) => *call,
+                        Task::ReflectCallerAdapter(..) => Call::Invoke,
+                        _ => unreachable!("reflective adapter task"),
+                    };
+                    Some((Kind::Reflection(call), adapter.body.locals()))
+                }
+                Definition::StringLiteral { .. } => Some((Kind::StringLiteral, &[][..])),
+                _ => None,
+            };
+            if let Some(key) = key {
+                let batch = open
+                    .get(&key)
+                    .copied()
+                    .filter(|&index| batches[index].arms < ARMS_PER_FUNCTION)
+                    .unwrap_or_else(|| {
+                        let index = batches.len();
+                        batches.push(Batch::default());
+                        open.insert(key, index);
+                        index
+                    });
+                let arm = batches[batch].arms;
+                batches[batch].arms += 1;
+                targets.push(FunctionTarget {
+                    index: batch as u32,
+                    arm: Some(arm),
+                });
+            } else {
+                let next = if matches!(definition, Definition::Import(_)) {
+                    &mut next_import
+                } else {
+                    &mut next_direct
+                };
+                targets.push(FunctionTarget {
+                    index: *next,
+                    arm: None,
+                });
+                *next += 1;
+            }
+        }
+        for target in &mut targets {
+            if target.arm.is_some() {
+                target.index += next_direct;
+            }
+        }
+        (
+            targets,
+            Self {
+                first: next_direct,
+                batches,
+                emitted,
+            },
+        )
+    }
+
+    pub fn emits(&self, logical_index: usize) -> bool {
+        self.emitted[logical_index]
+    }
+
+    pub fn function_count(&self) -> u32 {
+        self.first + self.batches.len() as u32
+    }
+
+    pub fn function_types(&self, type_base: u32, targets: &[FunctionTarget]) -> Vec<u32> {
+        let mut types = vec![0; self.first as usize];
+        // The binary lists imports first, while type declarations are emitted
+        // in definition order. Grouped functions follow all direct definitions.
+        let direct = targets
+            .iter()
+            .zip(&self.emitted)
+            .filter_map(|(target, &emitted)| (emitted && target.arm.is_none()).then_some(target));
+        for (index, target) in direct.enumerate() {
+            types[target.index as usize] = type_base + index as u32;
+        }
+        types.extend((self.first..self.function_count()).map(|index| type_base + index));
+        types
+    }
+
+    pub fn push(&mut self, target: FunctionTarget, signature: Signature, body: Body) {
+        let batch = &mut self.batches[(target.index - self.first) as usize];
+        debug_assert_eq!(target.arm.map(usize::from), Some(batch.bodies.len()));
+        batch.signature.get_or_insert(signature);
+        batch.bodies.push(body);
+    }
+
+    pub fn emit(
+        self,
+        type_base: u32,
+        emission: Emission<'_>,
+        identity: &mut identity::Layout,
+        types: &mut TypeSection,
+        functions: &mut FunctionSection,
+        code: &mut CodeSection,
+    ) {
+        for (index, batch) in self.batches.into_iter().enumerate() {
+            debug_assert_eq!(batch.bodies.len(), usize::from(batch.arms));
+            let signature = batch.signature.expect("nonempty function batch");
+            let selector = (signature.params.len() - 1) as u32;
+            let result = signature.result.map(Value::wasm);
+            types
+                .ty()
+                .function(signature.params.into_iter().map(Value::wasm), result);
+            functions.function(type_base + self.first + index as u32);
+            code.function(&Body::emit_batch(
+                batch.bodies,
+                selector,
+                result,
+                emission,
+                identity,
+            ));
+        }
+    }
+}

@@ -26,6 +26,8 @@ pub(super) enum Op {
     Constant(Number),
     String(Vec<u16>),
     ClassLiteral(String),
+    MethodTypeLiteral(String),
+    DynamicConstant(u16),
     Load(Value, u16),
     Store(Value, u16),
     Increment(u16, i32),
@@ -166,21 +168,41 @@ fn instruction(class: &ClassFile, input: &mut Reader<'_>, offset: usize) -> Resu
             } else {
                 input.u16()?
             };
-            match class.literal(index)? {
-                Literal::Number(number) => {
-                    ensure!(
-                        matches!(number, Number::Long(_) | Number::Double(_)) == (opcode == 0x14),
-                        "invalid constant width for ldc"
-                    );
-                    Op::Constant(number)
-                }
-                Literal::String(units) => {
-                    ensure!(opcode != 0x14, "ldc2_w cannot load a string");
-                    Op::String(units)
-                }
-                Literal::Class(class) => {
-                    ensure!(opcode != 0x14, "ldc2_w cannot load a class mirror");
-                    Op::ClassLiteral(class)
+            if let Some(constant) = class.dynamic_constant(index)? {
+                ensure!(
+                    class.version.major >= 55,
+                    "dynamic constants require Java 11 classfiles"
+                );
+                ensure!(
+                    matches!(constant.descriptor.as_str(), "J" | "D") == (opcode == 0x14),
+                    "invalid dynamic constant width for ldc"
+                );
+                Op::DynamicConstant(index)
+            } else if let Some(descriptor) = class.method_type_constant(index)? {
+                ensure!(
+                    class.version.major >= 51,
+                    "method type constants require Java 7 classfiles"
+                );
+                ensure!(opcode != 0x14, "ldc2_w cannot load a method type");
+                Op::MethodTypeLiteral(descriptor)
+            } else {
+                match class.literal(index)? {
+                    Literal::Number(number) => {
+                        ensure!(
+                            matches!(number, Number::Long(_) | Number::Double(_))
+                                == (opcode == 0x14),
+                            "invalid constant width for ldc"
+                        );
+                        Op::Constant(number)
+                    }
+                    Literal::String(units) => {
+                        ensure!(opcode != 0x14, "ldc2_w cannot load a string");
+                        Op::String(units)
+                    }
+                    Literal::Class(class) => {
+                        ensure!(opcode != 0x14, "ldc2_w cannot load a class mirror");
+                        Op::ClassLiteral(class)
+                    }
                 }
             }
         }
@@ -243,8 +265,8 @@ fn instruction(class: &ClassFile, input: &mut Reader<'_>, offset: usize) -> Resu
         }
         0x6e => num(vec![W::F32Div], Float, Some(Float), Float),
         0x6f => num(vec![W::F64Div], Double, Some(Double), Double),
-        0x6c | 0x6d | 0x70 | 0x71 => Op::Divide {
-            value: if opcode % 2 == 0 { Int } else { Long },
+        0x6c | 0x6d | 0x70..=0x73 => Op::Divide {
+            value: primitive[usize::from(opcode % 4)],
             remainder: opcode >= 0x70,
         },
         0x74 => num(vec![W::I32Const(-1), W::I32Mul], Int, None, Int),
@@ -384,8 +406,10 @@ fn instruction(class: &ClassFile, input: &mut Reader<'_>, offset: usize) -> Resu
             class: class.class_ref(input.u16()?)?,
             test: opcode == 0xc1,
         },
-        0xc2 => Op::Monitor(super::monitor::Operation::Enter),
-        0xc3 => Op::Monitor(super::monitor::Operation::Exit),
+        0xc2 => Op::Monitor(super::monitor::Operation::Tracking(
+            super::monitor::TraceAction::Enter(false),
+        )),
+        0xc3 => Op::Monitor(super::monitor::Operation::ExitTracked),
         0xc4 => {
             let wide = input.u8()?;
             let slot = input.u16()?;

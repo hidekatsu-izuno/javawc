@@ -1,4 +1,4 @@
-use anyhow::{Result, bail, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use indexmap::IndexMap;
 
 use super::{Constant, Number, Pool, Reader, attributes};
@@ -22,6 +22,14 @@ pub(crate) enum AnnotationValue {
     Annotation(RuntimeAnnotation),
     Array(Vec<Self>),
     Class(String),
+}
+
+pub(crate) struct ClassDeclarations {
+    pub access: u16,
+    pub name: String,
+    pub parents: Vec<String>,
+    pub annotations: Vec<RuntimeAnnotation>,
+    pub member_annotations: Vec<RuntimeAnnotation>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -169,6 +177,60 @@ pub(crate) fn runtime_annotations(
     Ok(annotations.unwrap_or_default())
 }
 
+/// Reads hierarchy and matching declaration annotations without decoding method bodies.
+pub(crate) fn class_declarations(
+    bytes: &[u8],
+    remap_servlet: bool,
+    include: impl Fn(&str) -> bool,
+) -> Result<ClassDeclarations> {
+    let mut input = Reader::new(bytes);
+    ensure!(input.u32()? == 0xcafebabe, "invalid classfile magic");
+    input.bytes(4)?; // Version
+    let mut pool = Pool::read(&mut input)?;
+    pool.remap_servlet = remap_servlet;
+    let access = input.u16()?;
+    let name = pool.class(input.u16()?)?;
+    let mut parents = Vec::new();
+    let parent = input.u16()?;
+    if parent != 0 {
+        parents.push(pool.class(parent)?);
+    }
+    for _ in 0..input.u16()? {
+        parents.push(pool.class(input.u16()?)?);
+    }
+    let mut member_annotations = Vec::new();
+    for _ in 0..2 {
+        for _ in 0..input.u16()? {
+            input.bytes(6)?; // Access flags, name, and descriptor
+            attributes(&pool, &mut input, |attribute, bytes| {
+                if attribute == "RuntimeVisibleAnnotations" {
+                    member_annotations.extend(read_attribute(&pool, bytes, &include)?);
+                }
+                Ok(())
+            })?;
+        }
+    }
+    let mut annotations = None;
+    attributes(&pool, &mut input, |attribute, bytes| {
+        if attribute == "RuntimeVisibleAnnotations" {
+            ensure!(
+                annotations.is_none(),
+                "duplicate RuntimeVisibleAnnotations attribute"
+            );
+            annotations = Some(read_attribute(&pool, bytes, &include)?);
+        }
+        Ok(())
+    })?;
+    input.finish()?;
+    Ok(ClassDeclarations {
+        access,
+        name,
+        parents,
+        annotations: annotations.unwrap_or_default(),
+        member_annotations,
+    })
+}
+
 pub(super) fn read_attribute(
     pool: &Pool,
     bytes: &[u8],
@@ -254,10 +316,11 @@ impl AnnotationValue {
                 _ => bail!("wrong numeric constant in annotation"),
             },
             b's' => {
-                let Constant::Utf8(units) = pool.entry(input.u16()?)? else {
-                    bail!("expected a Utf8 constant in annotation");
-                };
-                Self::String(units.clone())
+                let units = pool
+                    .entry(input.u16()?)?
+                    .text_units()
+                    .context("expected a Utf8 constant in annotation")?;
+                Self::String(units)
             }
             b'e' => Self::Enum {
                 descriptor: pool.descriptor(input.u16()?)?,

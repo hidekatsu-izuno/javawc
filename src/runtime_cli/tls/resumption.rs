@@ -30,10 +30,7 @@ static CONTEXT: LazyLock<Result<Index<SslContext, NativeContext>, ErrorStack>> =
 static CONNECTION: LazyLock<Result<Index<Ssl, Mutex<Connection>>, ErrorStack>> =
     LazyLock::new(Ssl::new_ex_index);
 
-type OptionBits = <SslOptions as bitflags::Flags>::Bits;
-
 unsafe extern "C" {
-    fn SSL_set_options(ssl: *mut ffi::SSL, options: OptionBits) -> OptionBits;
     fn SSL_CTX_set_timeout(context: *mut ffi::SSL_CTX, seconds: c_long) -> c_long;
     fn SSL_SESSION_is_resumable(session: *const ffi::SSL_SESSION) -> c_int;
 }
@@ -182,7 +179,7 @@ fn prepare(
     let candidate = if key.is_server() {
         // Servers use stateful TLS 1.3 tickets and TLS 1.2 session IDs.
         // Clients can still accept a remote server's TLS 1.2 stateless tickets.
-        unsafe { SSL_set_options(ssl.as_ptr(), SslOptions::NO_TICKET.bits()) };
+        super::set_option(ssl, SslOptions::NO_TICKET, true);
         None
     } else {
         native

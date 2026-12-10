@@ -312,6 +312,7 @@ struct CopyingHeap {
 
     finalizers: Finalizers,
     weak_slots: Vec<Weak<AtomicU32>>,
+    phantom_slots: Vec<Weak<AtomicU32>>,
     soft_slots: Vec<(Weak<AtomicU32>, Weak<AtomicU32>)>,
     gc_allocation_pressure: bool,
     weak_collection_epoch: u64,
@@ -334,6 +335,7 @@ impl CopyingHeap {
             idle_extern_ref_set_head: None,
             finalizers: Finalizers::default(),
             weak_slots: Vec::new(),
+            phantom_slots: Vec::new(),
             soft_slots: Vec::new(),
             gc_allocation_pressure: false,
             weak_collection_epoch: 0,
@@ -610,10 +612,18 @@ impl CopyingHeap {
         Ok(self.bump_ptr() != before)
     }
 
-    fn refresh_weak_slots(&mut self) -> Result<()> {
+    fn reference_slots(&mut self, phantom: bool) -> &mut Vec<Weak<AtomicU32>> {
+        if phantom {
+            &mut self.phantom_slots
+        } else {
+            &mut self.weak_slots
+        }
+    }
+
+    fn refresh_reference_slots(&mut self, phantom: bool) -> Result<()> {
         let mut retained = 0;
-        for index in 0..self.weak_slots.len() {
-            let Some(slot) = self.weak_slots[index].upgrade() else {
+        for index in 0..self.reference_slots(phantom).len() {
+            let Some(slot) = self.reference_slots(phantom)[index].upgrade() else {
                 continue;
             };
             let raw = slot.load(Ordering::Relaxed);
@@ -631,11 +641,16 @@ impl CopyingHeap {
                 .is_ok()
                 && replacement != 0
             {
-                self.weak_slots.swap(retained, index);
+                self.reference_slots(phantom).swap(retained, index);
                 retained += 1;
             }
         }
-        self.weak_slots.truncate(retained);
+        self.reference_slots(phantom).truncate(retained);
+        Ok(())
+    }
+
+    fn refresh_weak_slots(&mut self) -> Result<()> {
+        self.refresh_reference_slots(false)?;
         self.soft_slots.retain(|(referent, owner)| {
             let live = |slot: &Weak<AtomicU32>| {
                 slot.upgrade()
@@ -643,7 +658,6 @@ impl CopyingHeap {
             };
             live(referent) && live(owner)
         });
-        self.weak_collection_epoch = self.weak_collection_epoch.wrapping_add(1);
         Ok(())
     }
 
@@ -877,6 +891,7 @@ unsafe impl GcHeap for CopyingHeap {
             trace_infos,
             finalizers,
             weak_slots,
+            phantom_slots,
             soft_slots,
             gc_allocation_pressure,
             weak_collection_epoch,
@@ -893,6 +908,7 @@ unsafe impl GcHeap for CopyingHeap {
         trace_infos.clear();
         *finalizers = Finalizers::default();
         weak_slots.clear();
+        phantom_slots.clear();
         soft_slots.clear();
         *gc_allocation_pressure = false;
         *weak_collection_epoch = 0;
@@ -1140,6 +1156,11 @@ unsafe impl GcHeap for CopyingHeap {
         Ok(())
     }
 
+    fn register_phantom(&mut self, slot: Weak<AtomicU32>) -> Result<()> {
+        self.phantom_slots.push(slot);
+        Ok(())
+    }
+
     fn register_soft(&mut self, slot: Weak<AtomicU32>, owner: Weak<AtomicU32>) -> Result<()> {
         self.weak_slots.push(slot.clone());
         self.soft_slots.push((slot, owner));
@@ -1332,6 +1353,8 @@ impl CopyingCollection<'_, '_> {
                         return Ok(GcProgress::Continue);
                     }
                 }
+                self.heap.refresh_reference_slots(true)?;
+                self.heap.weak_collection_epoch = self.heap.weak_collection_epoch.wrapping_add(1);
                 self.phase = CopyingCollectionPhase::SweepExternRefs;
             }
             log::trace!("End processing worklist increment (has_more={has_more})");

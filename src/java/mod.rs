@@ -3,10 +3,14 @@
 pub mod access_flags;
 pub mod binary_archive;
 pub(crate) mod classfile;
+#[doc(hidden)]
+pub use classfile::modified_utf8;
 pub mod compiler;
 #[doc(hidden)]
 pub mod floating;
 pub mod identifier;
+#[doc(hidden)]
+pub mod jar_signing;
 pub(crate) mod manifest;
 pub mod module_descriptor;
 pub(crate) mod platform;

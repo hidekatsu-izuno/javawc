@@ -7,7 +7,11 @@ use wasm_encoder::{BlockType, HeapType, Instruction as W, ValType};
 
 use crate::java::classfile::MethodRef;
 
-use super::{Class, Class::*};
+use super::{
+    Class,
+    Class::*,
+    empty::{TYPED_ARRAY, empty_list},
+};
 use crate::wasm::bytecode::{
     Body,
     arrays::Helper as ArrayHelper,
@@ -18,6 +22,7 @@ use crate::wasm::bytecode::{
 
 const OBJECT_RESULT: &str = "()Ljava/lang/Object;";
 const ELEMENTS: u32 = 1;
+const ALLOW_NULLS: u32 = 2;
 const ITERATOR_ELEMENTS: u32 = 0;
 const CURSOR: u32 = 1;
 const LAST: u32 = 2;
@@ -26,12 +31,14 @@ const IMMUTABLE: i32 = -2;
 #[derive(Clone, Copy)]
 pub(in crate::wasm::bytecode) enum Method {
     Factory { arity: u32, legacy: bool },
+    FromArray(bool),
     Size,
     Get,
     Set,
     Index(bool, bool),
     Equals,
     ToArray,
+    TypedArray,
     Iterator(bool),
     Unmodifiable,
     Has(bool),
@@ -57,10 +64,51 @@ pub(in crate::wasm::bytecode) fn snapshot_list<R: Read + Seek>(
     code: &mut Vec<W<'static>>,
     elements: impl FnOnce(&mut Linker<R>, &mut Vec<W<'static>>) -> Result<()>,
 ) -> Result<()> {
+    immutable_list(ImmutableList, linker, code, elements)
+}
+
+pub(in crate::wasm::bytecode) fn stream_list<R: Read + Seek>(
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+    elements: u32,
+) -> Result<()> {
+    let list = linker.builtin_instance(Builtin::Collections(ListN));
+    let array = linker
+        .classes
+        .reference_array()
+        .expect("reference array storage");
+    code.extend([
+        W::LocalGet(elements),
+        cast(array),
+        W::ArrayLen,
+        W::I32Eqz,
+        W::If(BlockType::Result(PAYLOAD)),
+    ]);
+    empty_list(true, linker, code);
+    code.extend([
+        W::Else,
+        W::I32Const(0), // AbstractList.modCount
+        W::LocalGet(elements),
+        W::I32Const(1), // allowNulls
+        W::StructNew(list),
+        W::End,
+    ]);
+    Ok(())
+}
+
+fn immutable_list<R: Read + Seek>(
+    kind: Class,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+    elements: impl FnOnce(&mut Linker<R>, &mut Vec<W<'static>>) -> Result<()>,
+) -> Result<()> {
     code.push(W::I32Const(0)); // AbstractList.modCount
     elements(linker, code)?;
+    if kind == ListN {
+        code.push(W::I32Const(0)); // allowNulls
+    }
     code.push(W::StructNew(
-        linker.builtin_instance(Builtin::Collections(ImmutableList)),
+        linker.builtin_instance(Builtin::Collections(kind)),
     ));
     Ok(())
 }
@@ -94,24 +142,35 @@ impl Method {
         (List, "of", "()Ljava/util/List;") => Self::Factory { arity: 0, legacy: false },
         (List, "of", "(Ljava/lang/Object;)Ljava/util/List;") => Self::Factory { arity: 1, legacy: false },
         (List, "of", "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/util/List;") => Self::Factory { arity: 2, legacy: false },
-        (SingletonList | ImmutableList | ArraysList, "size", "()I") => Self::Size,
-        (SingletonList | ImmutableList | ArraysList, "get", "(I)Ljava/lang/Object;") => Self::Get,
+        (List, "of", "(Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;)Ljava/util/List;") => Self::Factory { arity: 3, legacy: false },
+        (List, "of", "(Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;)Ljava/util/List;") => Self::Factory { arity: 4, legacy: false },
+        (List, "of", "(Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;)Ljava/util/List;") => Self::Factory { arity: 5, legacy: false },
+        (List, "of", "(Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;)Ljava/util/List;") => Self::Factory { arity: 6, legacy: false },
+        (List, "of", "(Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;)Ljava/util/List;") => Self::Factory { arity: 7, legacy: false },
+        (List, "of", "(Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;)Ljava/util/List;") => Self::Factory { arity: 8, legacy: false },
+        (List, "of", "(Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;)Ljava/util/List;") => Self::Factory { arity: 9, legacy: false },
+        (List, "of", "(Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;)Ljava/util/List;") => Self::Factory { arity: 10, legacy: false },
+        (List, "of", "([Ljava/lang/Object;)Ljava/util/List;") => Self::FromArray(false),
+        (List, "copyOf", "(Ljava/util/Collection;)Ljava/util/List;") => Self::FromArray(true),
+        (SingletonList | ImmutableList | List12 | ListN | ArraysList, "size", "()I") => Self::Size,
+        (SingletonList | ImmutableList | List12 | ListN | ArraysList, "get", "(I)Ljava/lang/Object;") => Self::Get,
         (ArraysList, "set", "(ILjava/lang/Object;)Ljava/lang/Object;") => Self::Set,
-        (SingletonList | ImmutableList | ArraysList, "contains", "(Ljava/lang/Object;)Z") => Self::Index(false, true),
-        (SingletonList | ImmutableList | ArraysList, "indexOf", "(Ljava/lang/Object;)I") => Self::Index(false, false),
-        (SingletonList | ImmutableList | ArraysList, "lastIndexOf", "(Ljava/lang/Object;)I") => Self::Index(true, false),
-        (SingletonList | ImmutableList | ArraysList, "equals", "(Ljava/lang/Object;)Z") => Self::Equals,
-        (SingletonList | ImmutableList | ArraysList, "toArray", "()[Ljava/lang/Object;") => Self::ToArray,
-        (SingletonList | ImmutableList | ArraysList, "iterator", "()Ljava/util/Iterator;") => Self::Iterator(false),
-        (SingletonList | ImmutableList | ArraysList, "listIterator", "()Ljava/util/ListIterator;") => Self::Iterator(false),
-        (SingletonList | ImmutableList | ArraysList, "listIterator", "(I)Ljava/util/ListIterator;") => Self::Iterator(true),
-        (SingletonList | ImmutableList, "clear", "()V") => Self::Unmodifiable,
-        (SingletonList | ImmutableList, "addAll", "(Ljava/util/Collection;)Z" | "(ILjava/util/Collection;)Z") => Self::Unmodifiable,
-        (SingletonList | ImmutableList, "remove", "(Ljava/lang/Object;)Z") => Self::Unmodifiable,
-        (SingletonList | ImmutableList, "removeAll" | "retainAll", "(Ljava/util/Collection;)Z") => Self::Unmodifiable,
-        (SingletonList | ImmutableList, "removeIf", "(Ljava/util/function/Predicate;)Z") => Self::Unmodifiable,
-        (SingletonList | ImmutableList, "replaceAll", "(Ljava/util/function/UnaryOperator;)V") => Self::Unmodifiable,
-        (SingletonList | ImmutableList, "sort", "(Ljava/util/Comparator;)V") => Self::Unmodifiable,
+        (SingletonList | ImmutableList | List12 | ListN | ArraysList, "contains", "(Ljava/lang/Object;)Z") => Self::Index(false, true),
+        (SingletonList | ImmutableList | List12 | ListN | ArraysList, "indexOf", "(Ljava/lang/Object;)I") => Self::Index(false, false),
+        (SingletonList | ImmutableList | List12 | ListN | ArraysList, "lastIndexOf", "(Ljava/lang/Object;)I") => Self::Index(true, false),
+        (SingletonList | ImmutableList | List12 | ListN | ArraysList, "equals", "(Ljava/lang/Object;)Z") => Self::Equals,
+        (SingletonList | ImmutableList | List12 | ListN | ArraysList, "toArray", "()[Ljava/lang/Object;") => Self::ToArray,
+        (SingletonList | ImmutableList | List12 | ListN | ArraysList, "toArray", TYPED_ARRAY) => Self::TypedArray,
+        (SingletonList | ImmutableList | List12 | ListN | ArraysList, "iterator", "()Ljava/util/Iterator;") => Self::Iterator(false),
+        (SingletonList | ImmutableList | List12 | ListN | ArraysList, "listIterator", "()Ljava/util/ListIterator;") => Self::Iterator(false),
+        (SingletonList | ImmutableList | List12 | ListN | ArraysList, "listIterator", "(I)Ljava/util/ListIterator;") => Self::Iterator(true),
+        (SingletonList | ImmutableList | List12 | ListN, "clear", "()V") => Self::Unmodifiable,
+        (SingletonList | ImmutableList | List12 | ListN, "addAll", "(Ljava/util/Collection;)Z" | "(ILjava/util/Collection;)Z") => Self::Unmodifiable,
+        (SingletonList | ImmutableList | List12 | ListN, "remove", "(Ljava/lang/Object;)Z") => Self::Unmodifiable,
+        (SingletonList | ImmutableList | List12 | ListN, "removeAll" | "retainAll", "(Ljava/util/Collection;)Z") => Self::Unmodifiable,
+        (SingletonList | ImmutableList | List12 | ListN, "removeIf", "(Ljava/util/function/Predicate;)Z") => Self::Unmodifiable,
+        (SingletonList | ImmutableList | List12 | ListN, "replaceAll", "(Ljava/util/function/UnaryOperator;)V") => Self::Unmodifiable,
+        (SingletonList | ImmutableList | List12 | ListN, "sort", "(Ljava/util/Comparator;)V") => Self::Unmodifiable,
         (SingletonListIterator, "remove", "()V") => Self::Unmodifiable,
         (SingletonListIterator, "add", "(Ljava/lang/Object;)V") => Self::Unmodifiable,
         (SingletonListIterator, "set", "(Ljava/lang/Object;)V") => Self::IteratorSet,
@@ -147,10 +206,13 @@ impl Method {
                         throw_if(Builtin::NullPointerException, linker, &mut code);
                     }
                 }
-                if arity == 1 {
+                if legacy {
                     singleton_list(linker, &mut code, |code| code.push(W::LocalGet(0)))?;
+                } else if arity == 0 {
+                    empty_list(false, linker, &mut code);
                 } else {
-                    snapshot_list(linker, &mut code, |_, code| {
+                    let kind = if arity <= 2 { List12 } else { ListN };
+                    immutable_list(kind, linker, &mut code, |_, code| {
                         code.extend((0..arity).map(W::LocalGet));
                         code.push(W::ArrayNewFixed {
                             array_type_index: object_array,
@@ -159,6 +221,9 @@ impl Method {
                         Ok(())
                     })?;
                 }
+            }
+            Self::FromArray(copy) => {
+                locals = immutable_array(copy, array, object_array, linker, &mut code)?;
             }
             Self::Size => array_len(class, ELEMENTS, array, &mut code),
             Self::Get | Self::Set => {
@@ -178,6 +243,18 @@ impl Method {
                 }
             }
             Self::Index(reverse, contains) => {
+                match linker.classes.builtin(class) {
+                    Some(Builtin::Collections(List12)) => {
+                        super::super::documents::nonnull(1, linker, &mut code);
+                    }
+                    Some(Builtin::Collections(ListN)) => {
+                        code.extend(get(class, ALLOW_NULLS));
+                        code.extend([W::I32Eqz, W::If(BlockType::Empty)]);
+                        super::super::documents::nonnull(1, linker, &mut code);
+                        code.push(W::End);
+                    }
+                    _ => {}
+                }
                 let equals = dispatch(
                     linker,
                     Builtin::Object,
@@ -258,6 +335,11 @@ impl Method {
                     code.extend(get(class, ELEMENTS));
                     code.push(W::Call(linker.array_helper(ArrayHelper::Clone)));
                 }
+            }
+            Self::TypedArray => {
+                super::super::documents::nonnull(1, linker, &mut code);
+                code.extend(get(class, ELEMENTS));
+                locals = super::list::reverse::array::finish_typed_array(false, linker, &mut code)?;
             }
             Self::Iterator(indexed) => {
                 if indexed {
@@ -342,6 +424,115 @@ impl Method {
         code.push(W::End);
         Ok(Body::new(locals, code))
     }
+}
+
+fn immutable_array<R: Read + Seek>(
+    copy: bool,
+    array: u32,
+    object_array: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    use super::super::documents::nonnull;
+    const SOURCE: u32 = 0;
+    const LENGTH: u32 = 1;
+    const TARGET: u32 = 2;
+    const INDEX: u32 = 3;
+    const ELEMENT: u32 = 4;
+
+    let small = linker.builtin_instance(Builtin::Collections(List12));
+    let general = linker.builtin_instance(Builtin::Collections(ListN));
+    nonnull(SOURCE, linker, code);
+    if copy {
+        let to_array = dispatch(
+            linker,
+            Builtin::Collections(Collection),
+            "toArray",
+            "()[Ljava/lang/Object;",
+            true,
+        )?;
+        code.extend([
+            W::LocalGet(SOURCE),
+            W::RefTestNonNull(HeapType::Concrete(small)),
+            W::If(BlockType::Empty),
+            W::LocalGet(SOURCE),
+            W::Return,
+            W::End,
+            W::LocalGet(SOURCE),
+            W::RefTestNonNull(HeapType::Concrete(general)),
+            W::If(BlockType::Empty),
+            W::LocalGet(SOURCE),
+            cast(general),
+            W::StructGet {
+                struct_type_index: general,
+                field_index: ALLOW_NULLS,
+            },
+            W::I32Eqz,
+            W::If(BlockType::Empty),
+            W::LocalGet(SOURCE),
+            W::Return,
+            W::End,
+            W::End,
+            W::LocalGet(SOURCE),
+            W::Call(to_array),
+            W::LocalSet(SOURCE),
+        ]);
+        nonnull(SOURCE, linker, code);
+    }
+    code.extend([
+        W::LocalGet(SOURCE),
+        cast(array),
+        W::ArrayLen,
+        W::LocalTee(LENGTH),
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+    ]);
+    empty_list(false, linker, code);
+    code.extend([
+        W::Return,
+        W::End,
+        W::LocalGet(LENGTH),
+        W::ArrayNewDefault(object_array),
+        W::LocalSet(TARGET),
+        W::Block(BlockType::Empty),
+        W::Loop(BlockType::Empty),
+        W::LocalGet(INDEX),
+        W::LocalGet(LENGTH),
+        W::I32GeU,
+        W::BrIf(1),
+        W::LocalGet(SOURCE),
+        cast(array),
+        W::LocalGet(INDEX),
+        W::ArrayGet(array),
+        W::LocalSet(ELEMENT),
+    ]);
+    nonnull(ELEMENT, linker, code);
+    code.extend([
+        W::LocalGet(TARGET),
+        cast(array),
+        W::LocalGet(INDEX),
+        W::LocalGet(ELEMENT),
+        W::ArraySet(array),
+        W::LocalGet(INDEX),
+        W::I32Const(1),
+        W::I32Add,
+        W::LocalSet(INDEX),
+        W::Br(0),
+        W::End,
+        W::End,
+        W::LocalGet(LENGTH),
+        W::I32Const(2),
+        W::I32LeU,
+        W::If(BlockType::Result(PAYLOAD)),
+    ]);
+    for kind in [List12, ListN] {
+        immutable_list(kind, linker, code, |_, code| {
+            code.push(W::LocalGet(TARGET));
+            Ok(())
+        })?;
+        code.push(if kind == List12 { W::Else } else { W::End });
+    }
+    Ok(vec![ValType::I32, PAYLOAD, ValType::I32, PAYLOAD])
 }
 
 fn store<R: Read + Seek>(
@@ -449,7 +640,7 @@ fn equals<R: Read + Seek>(
     Ok(())
 }
 
-fn nullable_equals(left: u32, right: u32, equals: u32, code: &mut Vec<W<'static>>) {
+pub(super) fn nullable_equals(left: u32, right: u32, equals: u32, code: &mut Vec<W<'static>>) {
     code.extend([
         W::LocalGet(left),
         W::RefIsNull,

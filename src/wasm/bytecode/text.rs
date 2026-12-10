@@ -3,7 +3,10 @@
 mod boundaries;
 mod character_iterator;
 mod collator;
-mod date_format;
+pub(super) mod date_format;
+mod date_symbols;
+mod decimal_format;
+mod decimal_symbols;
 mod message;
 mod position;
 pub(super) mod regular;
@@ -55,6 +58,10 @@ pub(super) enum Class {
     MessageFormat,
     DateFormat,
     SimpleDateFormat,
+    DateSymbols,
+    NumberFormat,
+    DecimalFormat,
+    DecimalSymbols,
     FieldPosition,
     ParsePosition,
     ParseException,
@@ -66,7 +73,7 @@ pub(super) enum Class {
 use Class::*;
 
 impl Class {
-    pub const ALL: [Self; 24] = [
+    pub const ALL: [Self; 28] = [
         BreakIterator,
         RuleBreakIterator,
         DictionaryBreakIterator,
@@ -85,6 +92,10 @@ impl Class {
         MessageFormat,
         DateFormat,
         SimpleDateFormat,
+        DateSymbols,
+        NumberFormat,
+        DecimalFormat,
+        DecimalSymbols,
         FieldPosition,
         ParsePosition,
         ParseException,
@@ -119,6 +130,10 @@ impl Class {
             MessageFormat => "java/text/MessageFormat",
             DateFormat => "java/text/DateFormat",
             SimpleDateFormat => "java/text/SimpleDateFormat",
+            DateSymbols => "java/text/DateFormatSymbols",
+            NumberFormat => "java/text/NumberFormat",
+            DecimalFormat => "java/text/DecimalFormat",
+            DecimalSymbols => "java/text/DecimalFormatSymbols",
             FieldPosition => "java/text/FieldPosition",
             ParsePosition => "java/text/ParsePosition",
             ParseException => "java/text/ParseException",
@@ -130,7 +145,9 @@ impl Class {
 
     pub fn access(self) -> u16 {
         match self {
-            Format | DateFormat | BreakIterator | Collator | CollationKey => PUBLIC | ABSTRACT,
+            Format | DateFormat | NumberFormat | BreakIterator | Collator | CollationKey => {
+                PUBLIC | ABSTRACT
+            }
             CharacterIterator | MatchResult => PUBLIC | ABSTRACT | INTERFACE,
             StringCharacterIterator | RegexPattern | RegexMatcher => PUBLIC | FINAL,
             GraphemeBreakIterator | ImmutableMatchResult | RuleBasedCollationKey => FINAL,
@@ -144,8 +161,9 @@ impl Class {
             DictionaryBreakIterator => RuleBreakIterator.builtin(),
             RuleBasedCollator => Collator.builtin(),
             RuleBasedCollationKey => CollationKey.builtin(),
-            MessageFormat | DateFormat => Format.builtin(),
+            MessageFormat | DateFormat | NumberFormat => Format.builtin(),
             SimpleDateFormat => DateFormat.builtin(),
+            DecimalFormat => NumberFormat.builtin(),
             ParseException => Builtin::Exception,
             FormatField => CharacterAttribute.builtin(),
             MessageField => FormatField.builtin(),
@@ -166,8 +184,12 @@ impl Class {
             MatchResult => &[],
             Format => &[],
             MessageFormat => message::FIELDS,
-            DateFormat => &[],
+            DateFormat => date_format::DATE_FIELDS,
+            NumberFormat => &[],
             SimpleDateFormat => date_format::FIELDS,
+            DateSymbols => date_symbols::FIELDS,
+            DecimalSymbols => decimal_symbols::FIELDS,
+            DecimalFormat => decimal_format::FIELDS,
             FieldPosition => &[ValType::I32, ValType::I32, ValType::I32, PAYLOAD],
             ParsePosition => &[ValType::I32; 2],
             ParseException => &[ValType::I32],
@@ -208,6 +230,9 @@ pub(super) enum Method {
     Collator(collator::Method),
     Regex(regular::Method),
     Date(date_format::Method),
+    DateSymbols(date_symbols::Method),
+    DecimalSymbols(decimal_symbols::Method),
+    Decimal(decimal_format::Method),
 }
 
 impl Method {
@@ -258,6 +283,9 @@ impl Method {
             .chain(collator::Method::operation_signatures(class))
             .chain(regular::Method::operation_signatures(class))
             .chain(date_format::Method::operation_signatures(class))
+            .chain(date_symbols::Method::operation_signatures(class))
+            .chain(decimal_symbols::Method::operation_signatures(class))
+            .chain(decimal_format::Method::operation_signatures(class))
     }
 
     pub(super) fn find(class: Class, name: &str, descriptor: &str) -> Option<Self> {
@@ -270,11 +298,22 @@ impl Method {
             .or_else(|| regular::Method::operation(class, name, descriptor).map(Self::Regex))
             .or_else(|| collator::Method::operation(class, name, descriptor).map(Self::Collator))
             .or_else(|| date_format::Method::operation(class, name, descriptor).map(Self::Date))
+            .or_else(|| {
+                date_symbols::Method::operation(class, name, descriptor).map(Self::DateSymbols)
+            })
+            .or_else(|| {
+                decimal_symbols::Method::operation(class, name, descriptor)
+                    .map(Self::DecimalSymbols)
+            })
+            .or_else(|| {
+                decimal_format::Method::operation(class, name, descriptor).map(Self::Decimal)
+            })
     }
 
     pub(super) fn since(self) -> u16 {
         match self {
             Self::Regex(method) => method.since(),
+            Self::DecimalSymbols(method) => method.since(),
             _ => 8,
         }
     }
@@ -286,6 +325,9 @@ impl Method {
             Self::Collator(method) => method.access(),
             Self::Regex(method) => method.access(),
             Self::Date(method) => method.access(),
+            Self::DateSymbols(method) => method.access(),
+            Self::DecimalSymbols(method) => method.access(),
+            Self::Decimal(method) => method.access(),
             Self::Abstract => PUBLIC | ABSTRACT,
             Self::FormatInit | Self::AttributeInit | Self::AttributeName => PROTECTED,
             Self::StaticFormat => PUBLIC | STATIC,
@@ -306,6 +348,9 @@ impl Method {
             Self::Collator(method) => method.emit(class, linker, &mut code)?,
             Self::Regex(method) => method.emit(class, linker, &mut code)?,
             Self::Date(method) => method.emit(class, linker, &mut code)?,
+            Self::DateSymbols(method) => method.emit(class, linker, &mut code)?,
+            Self::DecimalSymbols(method) => method.emit(class, linker, &mut code)?,
+            Self::Decimal(method) => method.emit(class, linker, &mut code)?,
             Self::Abstract => {
                 code.push(W::Unreachable);
                 Vec::new()

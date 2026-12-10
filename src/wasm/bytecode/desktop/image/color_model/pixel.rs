@@ -1,0 +1,182 @@
+//! Convert transfer elements from the models used by the predefined images.
+
+use super::*;
+
+pub(super) mod encode;
+
+const INPUT: u32 = 1;
+const KIND: u32 = 2;
+const COLOR: u32 = 3;
+const ALPHA: u32 = 4;
+const LENGTH: u32 = 5;
+const ELEMENT: u32 = 6;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Transfer {
+    Int,
+    Short,
+    Byte,
+    Rgb,
+    Rgba,
+}
+
+impl Transfer {
+    fn of(format: Format) -> Self {
+        match (format.transfer, format.class, format.components()) {
+            (3, _, _) => Self::Int,
+            (1, _, _) => Self::Short,
+            (_, ComponentColorModel, 3) => Self::Rgb,
+            (_, ComponentColorModel, 4) => Self::Rgba,
+            _ => Self::Byte,
+        }
+    }
+
+    fn descriptor(self) -> &'static str {
+        match self {
+            Self::Int => "[I",
+            Self::Short => "[S",
+            _ => "[B",
+        }
+    }
+
+    fn channels(self) -> &'static [(i32, i32)] {
+        match self {
+            Self::Rgb => &[(0, 16), (1, 8), (2, 0)],
+            Self::Rgba => &[(3, 24), (0, 16), (1, 8), (2, 0)],
+            _ => &[(0, 0)],
+        }
+    }
+}
+
+pub(super) fn rgb<R: Read + Seek>(
+    class: u32,
+    object: bool,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    read(class, FORMAT, code);
+    code.push(W::LocalSet(KIND));
+    if object {
+        transfer_value(linker, code)?;
+    } else {
+        code.extend([
+            W::LocalGet(KIND),
+            W::I32Const(BYTE_BGR),
+            W::I32GeU,
+            W::LocalGet(KIND),
+            W::I32Const(BYTE_ABGR_PRE),
+            W::I32LeU,
+            W::I32And,
+            W::If(BlockType::Empty),
+        ]);
+        exceptions::throw_new_with_message(
+            linker.exception(Builtin::IllegalArgumentException),
+            literal("More than one component per pixel", linker),
+            code,
+        );
+        code.extend([W::End, W::LocalGet(INPUT)]);
+    }
+
+    // Packed color models use only the bits exposed by their masks. Gray and
+    // indexed models likewise ignore bits above their supported sample size.
+    let masks = FORMATS.map(|format| match (format.class, format.size) {
+        (ComponentColorModel, 8) | (IndexColorModel, 8) => 255,
+        (ComponentColorModel, 16) => 65_535,
+        (IndexColorModel, 1) => 1,
+        _ => -1,
+    });
+    raster::by_kind(
+        KIND,
+        BlockType::Result(ValType::I32),
+        masks,
+        code,
+        raster::emit_number,
+    );
+    code.extend([W::I32And, W::LocalSet(COLOR)]);
+    components(
+        FormatField {
+            class,
+            index: FORMAT,
+        },
+        COLOR,
+        ALPHA,
+        false,
+        conversions(class, false, linker)?,
+        code,
+    );
+    Ok(vec![ValType::I32; if object { 5 } else { 3 }])
+}
+
+fn transfer_value<R: Read + Seek>(
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    code.extend([W::LocalGet(INPUT), W::RefIsNull, W::If(BlockType::Empty)]);
+    code.extend(exceptions::throw_new(
+        linker.exception(Builtin::NullPointerException),
+    ));
+    code.push(W::End);
+    let mut cases = Vec::new();
+    for transfer in [
+        Transfer::Int,
+        Transfer::Short,
+        Transfer::Byte,
+        Transfer::Rgb,
+        Transfer::Rgba,
+    ] {
+        let array = linker.classes.load(transfer.descriptor())?;
+        let mut body = vec![W::LocalGet(INPUT)];
+        linker.checked_cast(array, INPUT, &mut body);
+        body.extend([
+            W::RefCastNonNull(HeapType::Concrete(array)),
+            W::ArrayLen,
+            W::LocalSet(LENGTH),
+        ]);
+        for (channel, (index, shift)) in transfer.channels().iter().copied().enumerate() {
+            body.extend([
+                W::I32Const(index),
+                W::LocalTee(ELEMENT),
+                W::LocalGet(LENGTH),
+                W::I32GeU,
+                W::If(BlockType::Empty),
+            ]);
+            throw_array_index(ELEMENT, LENGTH, linker, &mut body)?;
+            body.extend([
+                W::End,
+                W::LocalGet(INPUT),
+                W::RefCastNonNull(HeapType::Concrete(array)),
+                W::LocalGet(ELEMENT),
+                if transfer == Transfer::Int {
+                    W::ArrayGet(array)
+                } else {
+                    W::ArrayGetU(array)
+                },
+            ]);
+            if shift > 0 {
+                body.extend([W::I32Const(shift), W::I32Shl]);
+            }
+            if channel != 0 {
+                body.push(W::I32Or);
+            }
+        }
+        cases.push((transfer, body));
+    }
+    raster::by_kind(
+        KIND,
+        BlockType::Result(ValType::I32),
+        FORMATS.map(Transfer::of),
+        code,
+        |transfer, code| {
+            code.extend(
+                cases
+                    .iter()
+                    .find(|(kind, _)| *kind == transfer)
+                    .unwrap()
+                    .1
+                    .iter()
+                    .cloned(),
+            );
+        },
+    );
+    Ok(())
+}

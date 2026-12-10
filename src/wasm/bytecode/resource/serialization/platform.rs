@@ -1,0 +1,253 @@
+//! Wire descriptors and storage for supported platform classes.
+
+use super::*;
+use crate::wasm::bytecode::{
+    collections::enum_set::wire as enum_set,
+    collections::{self, Class as Collection, uuid},
+    desktop::point,
+    exceptions::io,
+    language::comparator::order,
+    stack_trace,
+};
+
+pub(in crate::wasm::bytecode) type Fields = &'static [(&'static str, &'static str)];
+pub(in crate::wasm::bytecode) const LIST_ELEMENTS: u32 = collections::ARRAY_LIST_ELEMENTS;
+pub(in crate::wasm::bytecode) const LIST_SIZE: u32 = collections::ARRAY_LIST_SIZE;
+
+pub(in crate::wasm::bytecode) fn slot(builtin: Builtin, name: &str) -> Option<u32> {
+    Some(match (builtin, name) {
+        (Builtin::StackTraceElement, name) => return stack_trace::wire_slot(name),
+        (Builtin::Collections(Collection::ArraysList), "a") => LIST_ELEMENTS,
+        (Builtin::Collections(Collection::Uuid), "leastSigBits") => uuid::LEAST,
+        (Builtin::Collections(Collection::Uuid), "mostSigBits") => uuid::MOST,
+        (point::OWNER, "x") => 0,
+        (point::OWNER, "y") => 1,
+        (Builtin::Collections(Collection::UnmodifiableCollection), "c")
+        | (Builtin::Collections(Collection::UnmodifiableList), "list") => 0,
+        (order::WRAPPER, "cmp") => 0,
+        (Builtin::Collections(Collection::PriorityQueue), "size") => {
+            collections::priority_queue::wire::WIRE_SIZE
+        }
+        (Builtin::Collections(Collection::PriorityQueue), "comparator") => {
+            collections::priority_queue::wire::WIRE_ORDERING
+        }
+        (enum_set::PROXY, "elementType") => enum_set::ELEMENT_TYPE,
+        (enum_set::PROXY, "elements") => enum_set::ELEMENTS,
+        (Builtin::Collections(Collection::LinkedHashMap), "accessOrder") => {
+            collections::map::wire::WIRE_ACCESS_ORDER
+        }
+        (Builtin::IoException(io::Class::OptionalData), "eof") => io::OPTIONAL_EOF,
+        (Builtin::IoException(io::Class::OptionalData), "length") => io::OPTIONAL_LENGTH,
+        (Builtin::IoException(io::Class::WriteAborted), "detail") => io::ABORT_DETAIL,
+        _ => return None,
+    })
+}
+
+pub(in crate::wasm::bytecode) struct Descriptor {
+    pub uid: i64,
+    pub fields: Fields,
+    pub custom: bool,
+}
+
+const TRACE_8: Fields = &[
+    ("lineNumber", "I"),
+    ("declaringClass", "Ljava/lang/String;"),
+    ("fileName", "Ljava/lang/String;"),
+    ("methodName", "Ljava/lang/String;"),
+];
+const TRACE_9: Fields = &[
+    ("format", "B"),
+    ("lineNumber", "I"),
+    ("classLoaderName", "Ljava/lang/String;"),
+    ("declaringClass", "Ljava/lang/String;"),
+    ("fileName", "Ljava/lang/String;"),
+    ("methodName", "Ljava/lang/String;"),
+    ("moduleName", "Ljava/lang/String;"),
+    ("moduleVersion", "Ljava/lang/String;"),
+];
+
+pub(in crate::wasm::bytecode) fn descriptor(builtin: Builtin, release: u16) -> Option<Descriptor> {
+    use Builtin::*;
+    let (uid, fields, custom): (i64, Fields, bool) = match builtin {
+        Throwable => (
+            -3042686055658047285,
+            &[
+                ("cause", "Ljava/lang/Throwable;"),
+                ("detailMessage", "Ljava/lang/String;"),
+                ("stackTrace", "[Ljava/lang/StackTraceElement;"),
+                ("suppressedExceptions", "Ljava/util/List;"),
+            ],
+            true,
+        ),
+        Exception => (-3387516993124229948, &[], false),
+        RuntimeException => (-7034897190745766939, &[], false),
+        IllegalArgumentException => (-5365630128856068164, &[], false),
+        IllegalStateException => (-1848914673093119416, &[], false),
+        UnsupportedOperationException => (-1242599979055084673, &[], false),
+        NullPointerException => (5162710183389028792, &[], false),
+        IOException => (7818375828146090155, &[], false),
+        EOFException => (6433858223774886977, &[], false),
+        UtfDataFormatException => (420743449228280612, &[], false),
+        CharConversionException => (-8680016352018427031, &[], false),
+        FileNotFoundException => (-897856973823710492, &[], false),
+        IoException(io::Class::ObjectStream) => (7260898174833392607, &[], false),
+        IoException(io::Class::StreamCorrupted) => (8983558202217591746, &[], false),
+        IoException(io::Class::OptionalData) => (
+            -8011121865681257820,
+            &[("eof", "Z"), ("length", "I")],
+            false,
+        ),
+        IoException(io::Class::NotSerializable) => (2906642554793891381, &[], false),
+        IoException(io::Class::NotActive) => (-3893467273049808895, &[], false),
+        IoException(io::Class::InvalidClass) => (
+            -4333316296251054416,
+            &[("classname", "Ljava/lang/String;")],
+            false,
+        ),
+        IoException(io::Class::InvalidObject) => (3233174318281839583, &[], false),
+        IoException(io::Class::WriteAborted) => (
+            -3326426625597282442,
+            &[("detail", "Ljava/lang/Exception;")],
+            false,
+        ),
+        Collections(Collection::EmptyList) => (8842843931221139166, &[], false),
+        point::OWNER => (-5276940640259749850, &[("x", "I"), ("y", "I")], false),
+        Collections(Collection::Uuid) => (
+            -4856846361193249489,
+            &[("leastSigBits", "J"), ("mostSigBits", "J")],
+            false,
+        ),
+        Collections(Collection::BitSet) => (7997698588986878753, &[("bits", "[J")], true),
+        Collections(Collection::ArrayDeque) => (2340985798034038923, &[], true),
+        Collections(Collection::Vector) => (
+            -2767605614048989439,
+            &[
+                ("capacityIncrement", "I"),
+                ("elementCount", "I"),
+                ("elementData", "[Ljava/lang/Object;"),
+            ],
+            true,
+        ),
+        Collections(Collection::Stack) => (1224463164541339165, &[], false),
+        Collections(Collection::HashSet) => (-5024744406713321676, &[], true),
+        Collections(Collection::LinkedHashSet) => (-2851667679971038690, &[], false),
+        Collections(Collection::PriorityQueue) => (
+            -7720805057305804111,
+            &[("size", "I"), ("comparator", "Ljava/util/Comparator;")],
+            true,
+        ),
+        Collections(Collection::EnumMap) => (
+            458661240069192865,
+            &[("keyType", "Ljava/lang/Class;")],
+            true,
+        ),
+        enum_set::PROXY => (
+            362491234563181265,
+            &[
+                ("elementType", "Ljava/lang/Class;"),
+                ("elements", "[Ljava/lang/Enum;"),
+            ],
+            false,
+        ),
+        Collections(Collection::ArrayList) => (8683452581122892189, &[("size", "I")], true),
+        Collections(Collection::ArraysList) => {
+            (-2764017481108945198, &[("a", "[Ljava/lang/Object;")], false)
+        }
+        Collections(Collection::SingletonList) => (
+            3093736618740652951,
+            &[("element", "Ljava/lang/Object;")],
+            false,
+        ),
+        Collections(Collection::LinkedList) => (876323262645176354, &[], true),
+        Collections(Collection::HashMap) => (
+            362498820763181265,
+            &[("loadFactor", "F"), ("threshold", "I")],
+            true,
+        ),
+        Collections(Collection::IdentityHashMap) => (8188218128353913216, &[("size", "I")], true),
+        Collections(Collection::Hashtable) => (
+            1421746759512286392,
+            &[("loadFactor", "F"), ("threshold", "I")],
+            true,
+        ),
+        Collections(Collection::LinkedHashMap) => {
+            (3801124242820219131, &[("accessOrder", "Z")], false)
+        }
+        Collections(Collection::TreeMap) => (
+            919286545866124006,
+            &[("comparator", "Ljava/util/Comparator;")],
+            true,
+        ),
+        Collections(Collection::TreeSet) => (-2479143000061671589, &[], true),
+        order::REVERSE_NATURAL => (7207038068494060240, &[], false),
+        order::WRAPPER => (4374092139857, &[("cmp", "Ljava/util/Comparator;")], false),
+        order::CASE_INSENSITIVE => (8575799808933029326, &[], false),
+        Collections(Collection::UnmodifiableCollection) => (
+            1820017752578914078,
+            &[("c", "Ljava/util/Collection;")],
+            false,
+        ),
+        Collections(Collection::UnmodifiableList) => {
+            (-283967356065247728, &[("list", "Ljava/util/List;")], false)
+        }
+        StackTraceElement => (
+            6992337162326171013,
+            if release < 9 { TRACE_8 } else { TRACE_9 },
+            false,
+        ),
+        _ => return None,
+    };
+    Some(Descriptor {
+        uid,
+        fields,
+        custom,
+    })
+}
+
+pub(in crate::wasm::bytecode) fn linked<R: Read + Seek>(
+    class: u32,
+    linker: &Linker<R>,
+) -> Option<Descriptor> {
+    descriptor(
+        linker.classes.builtin(class)?,
+        linker.classes.target_release(),
+    )
+}
+
+pub(super) fn metadata<R: Read + Seek>(
+    fields: Fields,
+    linker: &mut Linker<R>,
+) -> Result<(u32, Vec<W<'static>>)> {
+    let member = linker.builtin_instance(MEMBER);
+    let mut primitive_offset = 0;
+    let mut reference_offset = 0;
+    let mut code = Vec::new();
+    for &(name, signature) in fields {
+        let kind = signature.as_bytes()[0];
+        let (mirror, offset) = if matches!(kind, b'L' | b'[') {
+            let ty = if kind == b'[' {
+                signature
+            } else {
+                &signature[1..signature.len() - 1]
+            };
+            let ty = linker.classes.load(ty)?;
+            let offset = reference_offset;
+            reference_offset += 1;
+            (linker.class_mirror(ty).1, offset)
+        } else {
+            let primitive = Primitive::of(kind).expect("platform field type");
+            let offset = primitive_offset;
+            primitive_offset += named::width(kind);
+            (linker.primitive_mirror(primitive).1, offset)
+        };
+        code.extend([
+            W::Call(concat::word(name, linker)),
+            W::Call(mirror),
+            W::Call(concat::word(signature, linker)),
+            W::I32Const(offset as i32),
+            W::I32Const(0),
+            W::StructNew(member),
+        ]);
+    }
+    Ok((fields.len() as u32, code))
+}

@@ -2,11 +2,11 @@
 
 use std::io::{Read, Seek};
 
-use wasm_encoder::{Instruction as W, ValType};
+use wasm_encoder::{BlockType, Instruction as W, ValType};
 
 use super::{
     CAPACITY, Class, LIMIT, Layout, MARK, OFFSET, POSITION, array_length, cast,
-    char_buffer::Helper, check_range, nonnull, reject,
+    char_buffer::Helper, check_range, mapping, nonnull, reject,
 };
 use crate::wasm::bytecode::{exceptions::Builtin, link::Linker};
 
@@ -118,12 +118,42 @@ fn element<R: Read + Seek>(
         code.push(W::Call(linker.char_buffer_helper(Helper::Read)));
         return Vec::new();
     }
-    layout.contents(0, code);
-    if indexed {
-        layout.address(0, 1, code);
-    } else {
-        layout.position_address(0, code);
+    let address = |code: &mut Vec<W<'static>>| {
+        if indexed {
+            layout.address(0, 1, code);
+        } else {
+            layout.position_address(0, code);
+        }
+    };
+    if !layout.character {
+        mapping::test(layout, 0, code);
+        code.push(W::If(if write {
+            BlockType::Empty
+        } else {
+            BlockType::Result(ValType::I32)
+        }));
+        let value = if write {
+            vec![W::LocalGet(if indexed { 2 } else { 1 }), W::I64ExtendI32U]
+        } else {
+            vec![W::I64Const(0)]
+        };
+        mapping::bits(
+            layout,
+            address,
+            1,
+            W::I32Const(1),
+            value,
+            write,
+            linker,
+            code,
+        );
+        if !write {
+            code.extend([W::I32WrapI64, W::I32Extend8S]);
+        }
+        code.push(W::Else);
     }
+    layout.array_contents(0, code);
+    address(code);
     if write {
         code.extend([
             W::LocalGet(if indexed { 2 } else { 1 }),
@@ -131,6 +161,9 @@ fn element<R: Read + Seek>(
         ]);
     } else {
         code.push(W::ArrayGetS(layout.array));
+    }
+    if !layout.character {
+        code.push(W::End);
     }
     if !indexed {
         advance(layout, 0, W::I32Const(1), code);
@@ -182,8 +215,21 @@ fn array<R: Read + Seek>(
             code,
         );
     }
+    if !layout.character {
+        mapping::test(layout, 0, code);
+        code.push(W::If(BlockType::Empty));
+        let buffer = mapping::Operand::Buffer(0, indexed.then_some(1));
+        let bytes = mapping::Operand::Array(array, offset.clone());
+        let (source, target) = if write {
+            (bytes, buffer)
+        } else {
+            (buffer, bytes)
+        };
+        mapping::copy(layout, source, target, count, linker, code);
+        code.push(W::Else);
+    }
     let buffer_operand = |code: &mut Vec<W<'static>>| {
-        layout.contents(0, code);
+        layout.array_contents(0, code);
         if indexed {
             layout.address(0, 1, code)
         } else {
@@ -200,6 +246,9 @@ fn array<R: Read + Seek>(
     } else {
         array_operand(code);
         copy_from_buffer(layout, 0, indexed.then_some(1), count, linker, code);
+    }
+    if !layout.character {
+        code.push(W::End);
     }
     if !indexed {
         advance(layout, 0, W::LocalGet(count), code);
@@ -223,9 +272,7 @@ fn buffer<R: Read + Seek>(
         layout.get(0, LIMIT, code);
         code.push(W::LocalSet(5));
         check_range(1, 4, 5, linker, code);
-        layout.contents(0, code);
-        layout.address(0, 1, code);
-        copy_from_buffer(layout, 2, Some(3), 4, linker, code);
+        transfer(layout, 2, Some(3), Some(1), 4, linker, code);
     } else {
         code.extend([W::LocalGet(0), W::LocalGet(1), W::RefEq]);
         reject(Builtin::IllegalArgumentException, linker, code);
@@ -235,14 +282,47 @@ fn buffer<R: Read + Seek>(
         layout.remaining(0, code);
         code.push(W::I32GtU);
         reject(Builtin::BufferOverflowException, linker, code);
-        layout.contents(0, code);
-        layout.position_address(0, code);
-        copy_from_buffer(layout, 1, None, 2, linker, code);
+        transfer(layout, 1, None, None, 2, linker, code);
         advance(layout, 0, W::LocalGet(2), code);
         advance(layout, 1, W::LocalGet(2), code);
     }
     code.push(W::LocalGet(0));
     vec![ValType::I32]
+}
+
+fn transfer<R: Read + Seek>(
+    layout: Layout,
+    source: u32,
+    source_index: Option<u32>,
+    target_index: Option<u32>,
+    count: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) {
+    if !layout.character {
+        mapping::test(layout, 0, code);
+        mapping::test(layout, source, code);
+        code.extend([W::I32Or, W::If(BlockType::Empty)]);
+        mapping::copy(
+            layout,
+            mapping::Operand::Buffer(source, source_index),
+            mapping::Operand::Buffer(0, target_index),
+            count,
+            linker,
+            code,
+        );
+        code.push(W::Else);
+    }
+    layout.array_contents(0, code);
+    if let Some(index) = target_index {
+        layout.address(0, index, code);
+    } else {
+        layout.position_address(0, code);
+    }
+    copy_from_buffer(layout, source, source_index, count, linker, code);
+    if !layout.character {
+        code.push(W::End);
+    }
 }
 
 fn copy_from_buffer<R: Read + Seek>(
@@ -265,7 +345,7 @@ fn copy_from_buffer<R: Read + Seek>(
             W::Call(linker.char_buffer_helper(Helper::Copy)),
         ]);
     } else {
-        layout.contents(source, code);
+        layout.array_contents(source, code);
         if let Some(index) = index {
             layout.address(source, index, code);
         } else {
@@ -281,12 +361,29 @@ fn compact<R: Read + Seek>(
     code: &mut Vec<W<'static>>,
 ) -> Vec<ValType> {
     layout.require_writable(0, linker, code);
-    layout.contents(0, code);
-    layout.get(0, OFFSET, code);
-    layout.contents(0, code);
-    layout.position_address(0, code);
     layout.remaining(0, code);
-    code.extend([W::LocalTee(1), layout.copy()]);
+    code.push(W::LocalSet(1));
+    if !layout.character {
+        mapping::test(layout, 0, code);
+        code.push(W::If(BlockType::Empty));
+        mapping::copy(
+            layout,
+            mapping::Operand::Buffer(0, None),
+            mapping::Operand::Start,
+            1,
+            linker,
+            code,
+        );
+        code.push(W::Else);
+    }
+    layout.array_contents(0, code);
+    layout.get(0, OFFSET, code);
+    layout.array_contents(0, code);
+    layout.position_address(0, code);
+    code.extend([W::LocalGet(1), layout.copy()]);
+    if !layout.character {
+        code.push(W::End);
+    }
     layout.set(0, POSITION, code, |code| code.push(W::LocalGet(1)));
     layout.set(0, LIMIT, code, |code| layout.get(0, CAPACITY, code));
     layout.set(0, MARK, code, |code| code.push(W::I32Const(-1)));

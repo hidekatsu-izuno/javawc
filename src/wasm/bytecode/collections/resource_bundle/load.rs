@@ -1,5 +1,7 @@
 //! Caller-scoped resource bundle factories over the linked deployment.
 
+mod loader;
+
 use anyhow::Context;
 
 use super::*;
@@ -38,13 +40,14 @@ pub(in crate::wasm::bytecode) struct Entry {
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
 pub(in crate::wasm::bytecode) enum Scope {
     Archive,
+    Explicit,
     Named(NamedModule),
 }
 
 impl Scope {
     pub fn module_name(self) -> Option<&'static str> {
         match self {
-            Self::Archive => None,
+            Self::Archive | Self::Explicit => None,
             Self::Named(module) => Some(module.name),
         }
     }
@@ -54,6 +57,7 @@ impl Scope {
 pub(in crate::wasm::bytecode) enum Request {
     Default,
     Explicit,
+    ExplicitLoader,
     Clear,
 }
 
@@ -79,16 +83,17 @@ impl Request {
         }
 
         const REQUESTED: u32 = 1;
-        const FALLBACK: u32 = 2;
-        const FOUND: u32 = 3;
-        const CANDIDATE: u32 = 4;
-        const TEXT: u32 = 5;
-        const FAILURE_STATE: u32 = 6;
-        const CAUSE: u32 = 7;
+        const LOADER: u32 = 2;
+        const FALLBACK: u32 = 3;
+        const FOUND: u32 = 4;
+        const CANDIDATE: u32 = 5;
+        const TEXT: u32 = 6;
+        const FAILURE_STATE: u32 = 7;
+        const CAUSE: u32 = 8;
         let bundle = linker.classes.load_builtin(BUNDLE);
         let locale = linker.classes.load_builtin(LOCALE);
         let string = linker.runtime_string();
-        let explicit = matches!(self, Self::Explicit);
+        let explicit = matches!(self, Self::Explicit | Self::ExplicitLoader);
         let mut params = vec![Value::Ref(string)];
         let mut code = Vec::new();
         nonnull(BASE, linker, &mut code);
@@ -96,6 +101,15 @@ impl Request {
             params.push(Value::Ref(locale));
             nonnull(REQUESTED, linker, &mut code);
         }
+        let scope = if matches!(self, Self::ExplicitLoader) {
+            params.push(Value::Ref(
+                linker.classes.load_builtin(Builtin::ClassLoader),
+            ));
+            nonnull(LOADER, linker, &mut code);
+            Scope::Explicit
+        } else {
+            scope
+        };
         let default = linker.call(
             bundle,
             &MethodRef {
@@ -119,6 +133,7 @@ impl Request {
             W::LocalGet(BASE),
             W::LocalGet(REQUESTED),
             W::LocalGet(FAILURE_STATE),
+            W::LocalGet(LOADER),
             W::Call(path),
             W::LocalSet(FOUND),
         ]);
@@ -150,6 +165,7 @@ impl Request {
                 W::LocalGet(BASE),
                 W::LocalGet(FALLBACK),
                 W::LocalGet(FAILURE_STATE),
+                W::LocalGet(LOADER),
                 W::Call(path),
                 W::LocalTee(CANDIDATE),
                 W::RefIsNull,
@@ -211,11 +227,7 @@ impl Request {
             W::LocalGet(FOUND),
             W::End,
         ]);
-        let locals = if explicit {
-            vec![PAYLOAD; 6]
-        } else {
-            vec![PAYLOAD; 7]
-        };
+        let locals = vec![PAYLOAD; CAUSE as usize + 1 - params.len()];
         Ok((
             Signature {
                 params,
@@ -232,11 +244,12 @@ pub(in crate::wasm::bytecode) fn path<R: Read + Seek>(
 ) -> Result<(Signature, Body)> {
     const REQUESTED: u32 = 1;
     const FAILURE_STATE: u32 = 2;
-    const CANDIDATES: u32 = 3;
-    const INDEX: u32 = 4;
-    const PARENT: u32 = 5;
-    const FOUND: u32 = 6;
-    const CANDIDATE_LOCALE: u32 = 7;
+    const LOADER: u32 = 3;
+    const CANDIDATES: u32 = 4;
+    const INDEX: u32 = 5;
+    const PARENT: u32 = 6;
+    const FOUND: u32 = 7;
+    const CANDIDATE_LOCALE: u32 = 8;
     let bundle = linker.classes.load_builtin(BUNDLE);
     let failure = linker.classes.load_builtin(FAILURE);
     let locale = linker.classes.load_builtin(LOCALE);
@@ -244,7 +257,27 @@ pub(in crate::wasm::bytecode) fn path<R: Read + Seek>(
     let chars = linker.classes.load("[C")?;
     let array = list::arrays(linker)?;
     let lookup = linker.bundle_candidate(scope);
-    let mut code = Vec::from(standard::text(BASE, string, chars));
+    let loader = linker.classes.load_builtin(Builtin::ClassLoader);
+    let mut code = Vec::new();
+    if scope == Scope::Explicit {
+        let application = linker.application_loader();
+        let application = linker.loader(application);
+        let archive = linker.bundle_path(Scope::Archive);
+        code.extend([
+            W::LocalGet(LOADER),
+            W::Call(application),
+            W::RefEq,
+            W::If(BlockType::Empty),
+            W::LocalGet(BASE),
+            W::LocalGet(REQUESTED),
+            W::LocalGet(FAILURE_STATE),
+            W::LocalGet(LOADER),
+            W::Call(archive),
+            W::Return,
+            W::End,
+        ]);
+    }
+    code.extend(standard::text(BASE, string, chars));
     code.extend([
         W::LocalGet(REQUESTED),
         cast(locale),
@@ -282,6 +315,11 @@ pub(in crate::wasm::bytecode) fn path<R: Read + Seek>(
         W::LocalGet(CANDIDATE_LOCALE),
         W::LocalGet(PARENT),
         W::LocalGet(FAILURE_STATE),
+    ]);
+    if scope == Scope::Explicit {
+        code.push(W::LocalGet(LOADER));
+    }
+    code.extend([
         W::Call(lookup),
         W::LocalTee(FOUND),
         W::RefIsNull,
@@ -302,7 +340,12 @@ pub(in crate::wasm::bytecode) fn path<R: Read + Seek>(
     ]);
     Ok((
         Signature {
-            params: vec![Value::Ref(string), Value::Ref(locale), Value::Ref(failure)],
+            params: vec![
+                Value::Ref(string),
+                Value::Ref(locale),
+                Value::Ref(failure),
+                Value::Ref(loader),
+            ],
             result: Some(Value::Ref(bundle)),
         },
         Body::new([PAYLOAD, ValType::I32, PAYLOAD, PAYLOAD, PAYLOAD], code),
@@ -313,6 +356,9 @@ pub(in crate::wasm::bytecode) fn candidate<R: Read + Seek>(
     scope: Scope,
     linker: &mut Linker<R>,
 ) -> Result<(Signature, Body)> {
+    if scope == Scope::Explicit {
+        return loader::candidate(linker);
+    }
     const STATE: u32 = 5;
     const CAUGHT: u32 = 6;
     let string = linker.runtime_string();
@@ -517,6 +563,7 @@ pub(in crate::wasm::bytecode) fn factory<R: Read + Seek>(
         W::LocalGet(LOCALE_ARG),
         W::LocalGet(FOUND),
         W::GlobalGet(cache),
+        W::RefNull(NULL_REF),
         W::StructNew(entry),
         W::GlobalSet(cache),
         W::LocalGet(FOUND),

@@ -1,8 +1,11 @@
 mod annotated;
+mod dispatch;
+mod metadata;
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     io::{Read, Seek},
+    rc::Rc,
 };
 
 use anyhow::Result;
@@ -26,9 +29,14 @@ use crate::wasm::{
 
 use super::super::{Kind, Layout, Member, Registry, Type as Erased, method_object};
 use super::{Annotated, CLASS_ARRAY, Query, TYPE_ARRAY, VARIABLE_ARRAY, types::Class as Generic};
+use metadata::Metadata;
 
 type Code = Vec<W<'static>>;
 type Linked<T> = std::result::Result<T, Failure>;
+
+// Large, single-function metadata tables make the native compiler run
+// liveness analysis and register allocation over all rows at once.
+const MAX_PAGE_OPERATORS: usize = 4096;
 
 #[derive(Clone, Debug)]
 enum Failure {
@@ -97,6 +105,86 @@ struct Table {
     scanned: usize,
     rows: BTreeMap<(u32, u32), Code>,
     fallback: Code,
+    pages: Vec<(u32, u32)>,
+}
+
+impl Table {
+    fn row(&mut self, id: u32, index: u32, value: Code) {
+        // Linked IDs never take the runtime-defined-class failure in the fallback.
+        let fallback = id < CLASS_ID_BASE as u32
+            && match (value.as_slice(), self.fallback.last()) {
+                ([W::RefNull(value)], Some(W::RefNull(default))) => value == default,
+                (
+                    [
+                        W::ArrayNewFixed {
+                            array_type_index: value,
+                            array_size: 0,
+                        },
+                    ],
+                    Some(W::ArrayNewFixed {
+                        array_type_index: default,
+                        array_size: 0,
+                    }),
+                ) => value == default,
+                _ => false,
+            };
+        if !fallback {
+            self.rows.insert((id, index), value);
+        }
+    }
+
+    fn page_ranges(&self) -> Vec<(u32, u32)> {
+        let Some((&(mut first, _), _)) = self.rows.first_key_value() else {
+            return Vec::new();
+        };
+        let mut pages = Vec::new();
+        let mut last = first;
+        let mut operators = 0;
+        for (&(id, _), value) in &self.rows {
+            let size = value.len() + 12;
+            if id != last && operators + size > MAX_PAGE_OPERATORS {
+                pages.push((first, last));
+                first = id;
+                operators = 0;
+            }
+            operators += size;
+            last = id;
+        }
+        pages.push((first, last));
+        pages
+    }
+
+    fn emit_rows<'a>(
+        &self,
+        query: Query,
+        rows: impl Iterator<Item = (&'a (u32, u32), &'a Code)> + Clone,
+    ) -> Body {
+        if !query.indexed()
+            && let Some(mut code) = dispatch::dense(rows.clone())
+        {
+            code.extend(self.fallback.iter().cloned());
+            code.push(W::End);
+            return Body::new([], code);
+        }
+        let mut code = Vec::new();
+        for (&(id, index), value) in rows {
+            code.extend([W::LocalGet(0), W::I32Const(id as i32), W::I32Eq]);
+            if query.indexed() {
+                code.extend([
+                    W::LocalGet(1),
+                    W::I32Const(index as i32),
+                    W::I32Eq,
+                    W::I32And,
+                ]);
+            }
+            code.push(W::If(BlockType::Empty));
+            code.extend(value.iter().cloned());
+            code.extend([W::Return, W::End]);
+        }
+        code.extend(self.fallback.iter().cloned());
+        code.push(W::End);
+        Body::new([], code)
+    }
 }
 
 #[derive(Default)]
@@ -108,6 +196,7 @@ pub(in crate::wasm::bytecode) struct Plan {
     lexical_classes: BTreeSet<u32>,
     enclosing_executables: HashMap<MethodRef, Option<(u32, Kind)>>,
     reflect_enclosures: bool,
+    metadata: Metadata,
 }
 
 impl Plan {
@@ -253,6 +342,7 @@ impl Plan {
                 scanned: 0,
                 rows: BTreeMap::new(),
                 fallback,
+                pages: Vec::new(),
             }
         });
         Ok(())
@@ -295,13 +385,11 @@ impl Plan {
                             for (index, component) in
                                 self.components(owner, linker).into_iter().enumerate()
                             {
-                                table
-                                    .rows
-                                    .insert((owner, index as u32), finish(component, linker));
+                                table.row(owner, index as u32, finish(component, linker));
                             }
                         } else {
                             let value = self.class_query(query, owner, linker);
-                            table.rows.insert((owner, 0), finish(value, linker));
+                            table.row(owner, 0, finish(value, linker));
                         }
                     }
                 }
@@ -315,11 +403,11 @@ impl Plan {
                             for (index, value) in
                                 self.parameters(id, member, linker).into_iter().enumerate()
                             {
-                                table.rows.insert((id, index as u32), finish(value, linker));
+                                table.row(id, index as u32, finish(value, linker));
                             }
                         } else {
                             let value = self.member_query(query, id, member, linker);
-                            table.rows.insert((id, 0), finish(value, linker));
+                            table.row(id, 0, finish(value, linker));
                         }
                     }
                     table.scanned = members.len();
@@ -337,7 +425,7 @@ impl Plan {
                     let scope = variable.scope;
                     let bounds = variable.parameter.bounds.clone();
                     let value = self.bounds(&bounds, scope, linker);
-                    table.rows.insert((id as u32, 0), finish(value, linker));
+                    table.row(id as u32, 0, finish(value, linker));
                     table.scanned += 1;
                 }
             }
@@ -352,25 +440,45 @@ impl Plan {
             self.scan_variable_annotations(table, members, linker);
         }
         self.queries = queries;
+        self.metadata = Metadata::default();
         Ok(())
+    }
+
+    pub(in crate::wasm::bytecode) fn finalize_pages(
+        &mut self,
+        mut register: impl FnMut(Query, u32, Body) -> u32,
+    ) {
+        for (&query, table) in &mut self.queries {
+            let ranges = table.page_ranges();
+            if ranges.len() <= 1 {
+                continue;
+            }
+            for (first, last) in ranges {
+                let body = table.emit_rows(query, table.rows.range((first, 0)..=(last, u32::MAX)));
+                table.pages.push((last, register(query, first, body)));
+            }
+            table.rows.clear();
+        }
     }
 
     pub(in crate::wasm::bytecode) fn emit(&self, query: Query) -> Body {
         let table = &self.queries[&query];
+        if table.pages.is_empty() {
+            return table.emit_rows(query, table.rows.iter());
+        }
         let mut code = Vec::new();
-        for (&(id, index), value) in &table.rows {
-            code.extend([W::LocalGet(0), W::I32Const(id as i32), W::I32Eq]);
+        for &(last, page) in &table.pages {
+            code.extend([
+                W::LocalGet(0),
+                W::I32Const(last as i32),
+                W::I32LeU,
+                W::If(BlockType::Empty),
+                W::LocalGet(0),
+            ]);
             if query.indexed() {
-                code.extend([
-                    W::LocalGet(1),
-                    W::I32Const(index as i32),
-                    W::I32Eq,
-                    W::I32And,
-                ]);
+                code.push(W::LocalGet(1));
             }
-            code.push(W::If(BlockType::Empty));
-            code.extend(value.iter().cloned());
-            code.extend([W::Return, W::End]);
+            code.extend([W::Call(page), W::Return, W::End]);
         }
         code.extend(table.fallback.iter().cloned());
         code.push(W::End);
@@ -389,7 +497,7 @@ impl Plan {
         let signature = if query == Query::RawInterfaces {
             None
         } else {
-            class_signature(owner, linker)?
+            self.metadata.class_signature(owner, linker)?
         };
         let scope = Scope::class(owner);
         match query {
@@ -415,9 +523,9 @@ impl Plan {
             }
             Query::ClassVariables => {
                 let parameters = signature
-                    .map(|signature| signature.parameters)
-                    .unwrap_or_default();
-                self.declared_variables(&parameters, scope, linker)
+                    .as_ref()
+                    .map_or(&[][..], |signature| signature.parameters.as_slice());
+                self.declared_variables(parameters, scope, linker)
             }
             _ => unreachable!("class generic query"),
         }
@@ -472,7 +580,125 @@ impl Plan {
                     .classes
                     .file(member.owner)
                     .and_then(|file| {
-                        member_method(member, &file).map(|method| method.exceptions.clone())
+                        self.metadata
+                            .method(id, &member.reference, &file)
+                            .map(|method| method.exceptions.clone())
+                    })
+                    .or_else(|| {
+                        let owner = linker.classes.builtin(member.owner)?.name();
+                        let name = &member.reference.name;
+                        let descriptor = &member.reference.descriptor;
+                        let exceptions = if owner.starts_with("java/util/concurrent/")
+                            || matches!(
+                                owner,
+                                "java/util/OptionalInt"
+                                    | "java/io/File"
+                                    | "java/io/FileWriter"
+                                    | "java/io/Reader"
+                                    | "java/io/Reader$1"
+                                    | "java/io/Reader$2"
+                                    | "java/io/DataInputStream"
+                                    | "java/io/DataOutputStream"
+                                    | "java/io/FilterOutputStream"
+                                    | "java/io/BufferedOutputStream"
+                                    | "java/io/ObjectInputStream"
+                                    | "java/io/PushbackInputStream"
+                                    | "java/io/SequenceInputStream"
+                                    | "java/io/InputStream"
+                                    | "java/lang/Byte"
+                                    | "java/lang/Short"
+                                    | "java/lang/Integer"
+                                    | "java/lang/Long"
+                                    | "java/lang/ClassLoader"
+                                    | "java/lang/Process"
+                                    | "java/lang/ProcessBuilder"
+                                    | "java/lang/invoke/MethodHandles"
+                                    | "java/lang/invoke/MethodHandles$Lookup"
+                                    | "java/lang/instrument/ClassFileTransformer"
+                                    | "java/lang/Runtime"
+                                    | "java/security/AccessController"
+                                    | "java/security/PrivilegedExceptionAction"
+                                    | "java/security/SecureRandom"
+                                    | "java/security/KeyStore"
+                                    | "java/security/KeyStore$PasswordProtection"
+                                    | "javax/security/auth/Destroyable"
+                                    | "javax/net/ssl/KeyManagerFactory"
+                                    | "javax/net/ssl/TrustManagerFactory"
+                                    | "java/security/MessageDigest"
+                                    | "java/security/MessageDigestSpi"
+                                    | "java/security/Provider$Service"
+                                    | "java/security/cert/CertificateFactory"
+                                    | "java/security/cert/CertPathValidator"
+                                    | "java/security/cert/CertStore"
+                                    | "java/security/cert/CertStoreSpi"
+                                    | "java/security/cert/PolicyQualifierInfo"
+                                    | "sun/security/provider/certpath/CollectionCertStore"
+                                    | "java/security/cert/Certificate"
+                                    | "java/security/cert/X509Certificate"
+                                    | "javawc/internal/OpenSslCertificate"
+                                    | "java/security/cert/CertPath"
+                                    | "java/security/cert/PKIXParameters"
+                                    | "sun/security/provider/certpath/X509CertPath"
+                                    | "java/lang/ref/ReferenceQueue"
+                                    | "java/net/URI"
+                                    | "java/net/NetworkInterface"
+                                    | "java/net/URL"
+                                    | "java/net/JarURLConnection"
+                                    | "java/util/Properties"
+                                    | "java/util/logging/Handler"
+                                    | "java/util/logging/LogManager"
+                                    | "java/text/DateFormat"
+                                    | "java/text/Format"
+                            ) {
+                            Some(
+                                super::super::super::declarations::platform_method_exceptions(
+                                    owner,
+                                    name,
+                                    descriptor,
+                                    linker.classes.target_release(),
+                                ),
+                            )
+                        } else {
+                            super::super::super::documents::object_io_exceptions(
+                                owner, name, descriptor,
+                            )
+                            .or_else(|| {
+                                super::super::super::naming::checked_exceptions(
+                                    owner, name, descriptor,
+                                )
+                            })
+                            .or_else(|| {
+                                super::super::super::zip_reader::checked_exceptions(
+                                    owner, name, descriptor,
+                                )
+                            })
+                            .or_else(|| {
+                                super::super::super::filesystem::path::checked_exceptions(
+                                    owner, name, descriptor,
+                                )
+                            })
+                            .or_else(|| {
+                                super::super::super::documents::file_reader::checked_exceptions(
+                                    owner, name, descriptor,
+                                )
+                            })
+                            .or_else(|| {
+                                super::super::super::beans::checked_exceptions(
+                                    owner, name, descriptor,
+                                )
+                            })
+                            .or_else(|| {
+                                super::super::super::sql::jdbc::checked_exceptions(
+                                    owner, name, descriptor,
+                                )
+                            })
+                        };
+                        exceptions.map(|exceptions| {
+                            exceptions
+                                .iter()
+                                .map(|&exception| exception.to_owned())
+                                .collect()
+                        })
                     })
                     .unwrap_or_default();
                 let types = exceptions
@@ -483,9 +709,9 @@ impl Plan {
             }
             Query::MemberVariables => {
                 let parameters = signature
-                    .map(|signature| signature.parameters)
-                    .unwrap_or_default();
-                self.declared_variables(&parameters, scope, linker)
+                    .as_ref()
+                    .map_or(&[][..], |signature| signature.parameters.as_slice());
+                self.declared_variables(parameters, scope, linker)
             }
             _ => unreachable!("member generic query"),
         }
@@ -540,7 +766,7 @@ impl Plan {
                 if ordinary != signature.formals.len() {
                     return Err(Failure::Format);
                 }
-                let mut types = signature.formals.into_iter();
+                let mut types = signature.formals.iter().cloned();
                 flags
                     .into_iter()
                     .map(|param| {
@@ -552,7 +778,7 @@ impl Plan {
                     })
                     .collect::<Vec<_>>()
             } else if signature.formals.len() == arity {
-                signature.formals.into_iter().map(Some).collect()
+                signature.formals.iter().cloned().map(Some).collect()
             } else {
                 vec![None; arity]
             }
@@ -603,16 +829,10 @@ impl Plan {
         id: u32,
         member: &Member,
         linker: &Linker<R>,
-    ) -> Linked<Option<MethodSignature>> {
-        let signature = linker
-            .classes
-            .file(member.owner)
-            .and_then(|file| {
-                member_method(member, &file)
-                    .and_then(|method| method.signature.as_deref())
-                    .map(|signature| signatures::method(signature).ok_or(Failure::Format))
-            })
-            .transpose()?;
+    ) -> Linked<Option<Rc<MethodSignature>>> {
+        let signature =
+            self.metadata
+                .method_signature(id, member.owner, &member.reference, linker)?;
         if let Some(signature) = &signature
             && !self.method_parameters.contains_key(&id)
         {
@@ -690,13 +910,13 @@ impl Plan {
             if !seen.insert(candidate) {
                 return Err(Failure::Format);
             }
-            if let Some(signature) = class_signature(candidate, linker)?
+            if let Some(signature) = self.metadata.class_signature(candidate, linker)?
                 && let Some(parameter) = signature
                     .parameters
-                    .into_iter()
+                    .iter()
                     .find(|parameter| parameter.name == name)
             {
-                return Ok(self.variable(Scope::class(candidate), parameter, linker));
+                return Ok(self.variable(Scope::class(candidate), parameter.clone(), linker));
             }
             if let Some(enclosing) = linker
                 .classes
@@ -748,23 +968,12 @@ impl Plan {
         let parameters = match entry {
             Entry::Occupied(entry) => entry.into_mut(),
             Entry::Vacant(entry) => {
-                let signature = linker
-                    .classes
-                    .file(owner)
-                    .and_then(|file| {
-                        file.methods
-                            .iter()
-                            .find(|method| {
-                                method.name == reference.name
-                                    && method.descriptor == reference.descriptor
-                            })
-                            .and_then(|method| method.signature.as_deref())
-                            .map(|signature| signatures::method(signature).ok_or(Failure::Format))
-                    })
-                    .transpose()?;
+                let signature = self
+                    .metadata
+                    .method_signature(id, owner, reference, linker)?;
                 entry.insert(
                     signature
-                        .map(|signature| signature.parameters)
+                        .map(|signature| signature.parameters.clone())
                         .unwrap_or_default(),
                 )
             }
@@ -849,7 +1058,10 @@ impl Plan {
                     });
                 }
                 if linker.classes.file(raw).is_some()
-                    && class_signature(raw, linker)?.map_or(0, |sig| sig.parameters.len())
+                    && self
+                        .metadata
+                        .class_signature(raw, linker)?
+                        .map_or(0, |sig| sig.parameters.len())
                         != arguments.len()
                 {
                     return Err(Failure::Malformed);
@@ -951,30 +1163,6 @@ impl Plan {
         ));
         Ok(Node { name, code })
     }
-}
-
-fn class_signature<R: Read + Seek>(
-    class: u32,
-    linker: &Linker<R>,
-) -> Linked<Option<signatures::ClassSignature>> {
-    linker
-        .classes
-        .file(class)
-        .and_then(|file| {
-            file.signature
-                .as_deref()
-                .map(|signature| signatures::class(signature).ok_or(Failure::Format))
-        })
-        .transpose()
-}
-
-fn member_method<'a>(
-    member: &Member,
-    file: &'a crate::java::classfile::ClassFile,
-) -> Option<&'a crate::java::classfile::Method> {
-    file.methods.iter().find(|method| {
-        method.name == member.reference.name && method.descriptor == member.reference.descriptor
-    })
 }
 
 fn declaring_class<R: Read + Seek>(class: u32, linker: &mut Linker<R>) -> Linked<Option<u32>> {

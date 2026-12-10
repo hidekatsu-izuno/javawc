@@ -4,6 +4,7 @@ mod attributes;
 mod bridge;
 pub(super) use bridge::read_stream_callback;
 mod features;
+mod parse_error;
 
 use super::*;
 use crate::wasm::{
@@ -50,7 +51,6 @@ pub(super) enum Method {
     Abstract,
     Ignore,
     Null,
-    False,
     ThrowArgument,
     Factory(bool, u16),
     Parser,
@@ -61,15 +61,15 @@ pub(super) enum Method {
     ParserProperty(bool),
     ReaderProperty(bool),
     Feature(bool),
-    FactoryNamespace(bool),
-    Namespace,
+    FactoryOption(i32, bool),
+    ParserOption(i32),
     Parse,
     ParseWithHandler(bool, bool),
     GuestRead,
     GuestEvent,
     Attributes(attributes::Method),
     Location(u32),
-    EmbeddedException,
+    Exception(parse_error::Method),
     ResolveEntity,
 }
 
@@ -81,8 +81,10 @@ impl Method {
         (SaxFactory, "newInstance", FACTORY) => Self::Factory(false, 8),
         (SaxFactory, "newDefaultInstance", FACTORY) => Self::Factory(false, 9),
         (SaxFactory, "newNSInstance" | "newDefaultNSInstance", FACTORY) => Self::Factory(true, 13),
-        (SaxFactory, "isNamespaceAware", "()Z") => Self::FactoryNamespace(false),
-        (SaxFactory, "setNamespaceAware", "(Z)V") => Self::FactoryNamespace(true),
+        (SaxFactory, "isNamespaceAware", "()Z") => Self::FactoryOption(abi::NAMESPACES, false),
+        (SaxFactory, "setNamespaceAware", "(Z)V") => Self::FactoryOption(abi::NAMESPACES, true),
+        (SaxFactory, "isValidating", "()Z") => Self::FactoryOption(abi::VALIDATION, false),
+        (SaxFactory, "setValidating", "(Z)V") => Self::FactoryOption(abi::VALIDATION, true),
         (SaxFactory, "getFeature", GET_FEATURE) => Self::Abstract,
         (SaxFactory, "setFeature", SET_FEATURE) => Self::Abstract,
         (SaxFactoryImpl | SaxReader | SaxReaderImpl, "getFeature", GET_FEATURE) => Self::Feature(false),
@@ -94,8 +96,8 @@ impl Method {
         (SaxParser, "reset", "()V") => Self::ResetUnsupported,
         (SaxParserImpl, "reset", "()V") => Self::Reset,
         (SaxParser, "isNamespaceAware" | "isValidating", "()Z") => Self::Abstract,
-        (SaxParserImpl, "isNamespaceAware", "()Z") => Self::Namespace,
-        (SaxParserImpl, "isValidating", "()Z") => Self::False,
+        (SaxParserImpl, "isNamespaceAware", "()Z") => Self::ParserOption(abi::NAMESPACES),
+        (SaxParserImpl, "isValidating", "()Z") => Self::ParserOption(abi::VALIDATION),
         (SaxParser, "getProperty", GET_PROPERTY) => Self::Abstract,
         (SaxParser, "setProperty", SET_PROPERTY) => Self::Abstract,
         (SaxParserImpl, "getProperty", GET_PROPERTY) => Self::ParserProperty(false),
@@ -143,15 +145,18 @@ impl Method {
         (SaxLocator | SaxLocatorImpl | SaxParsingError, "getSystemId", STRING) => Self::Location(1),
         (SaxLocator | SaxLocatorImpl | SaxParsingError, "getLineNumber", "()I") => Self::Location(2),
         (SaxLocator | SaxLocatorImpl | SaxParsingError, "getColumnNumber", "()I") => Self::Location(3),
-        (SaxError, "getException", "()Ljava/lang/Exception;") => Self::EmbeddedException,
         (SaxContext, "read", GUEST_READ) => Self::GuestRead,
         (SaxContext, "event", GUEST_EVENT) => Self::GuestEvent,
     }
 
     pub(super) fn find(class: Class, name: &str, descriptor: &str) -> Option<Self> {
-        let method = Self::operation(class, name, descriptor).or_else(|| {
-            attributes::Method::operation(class, name, descriptor).map(Self::Attributes)
-        })?;
+        let method = Self::operation(class, name, descriptor)
+            .or_else(|| {
+                attributes::Method::operation(class, name, descriptor).map(Self::Attributes)
+            })
+            .or_else(|| {
+                parse_error::Method::operation(class, name, descriptor).map(Self::Exception)
+            })?;
         Some(if class.access() & INTERFACE != 0 {
             Self::Abstract
         } else {
@@ -163,6 +168,12 @@ impl Method {
         class: Class,
     ) -> impl Iterator<Item = (&'static str, &'static str)> {
         attributes::Method::operation_signatures(class)
+    }
+
+    pub(super) fn exception_signatures(
+        class: Class,
+    ) -> impl Iterator<Item = (&'static str, &'static str)> {
+        parse_error::Method::operation_signatures(class)
     }
 
     pub(super) fn flags(self, class: Class) -> u16 {
@@ -194,7 +205,6 @@ impl Method {
             Self::Abstract => code.push(W::Unreachable),
             Self::Ignore => {}
             Self::Null => code.push(NO_REF),
-            Self::False => code.push(W::I32Const(0)),
             Self::ThrowArgument => code.extend([W::LocalGet(1), W::Throw(exceptions::TAG)]),
             Self::Factory(aware, _) => code.extend([
                 W::I32Const(if aware { abi::NAMESPACES } else { 0 }),
@@ -229,13 +239,13 @@ impl Method {
                 });
                 return Ok(vec![PAYLOAD]);
             }
-            Self::Namespace => {
+            Self::ParserOption(mask) => {
                 field(class, 0, 0, code);
                 let reader = instance(SaxReaderImpl, linker);
                 code.extend([
                     cast(reader),
                     get(reader, OPTIONS),
-                    W::I32Const(abi::NAMESPACES),
+                    W::I32Const(mask),
                     W::I32And,
                     W::I32Eqz,
                     W::I32Eqz,
@@ -264,35 +274,18 @@ impl Method {
                     code,
                 ));
             }
-            Self::FactoryNamespace(set) => features::factory_namespace(class, set, code),
+            Self::FactoryOption(mask, set) => features::factory_option(class, mask, set, code),
             Self::Location(slot) => {
-                field(
-                    class,
-                    if owner == SaxParsingError {
-                        slot + 5
-                    } else {
-                        slot
-                    },
-                    0,
-                    code,
-                );
-                if slot >= 2 {
-                    code.extend([
-                        W::LocalTee(1),
-                        W::I32Eqz,
-                        W::If(BlockType::Result(ValType::I32)),
-                        W::I32Const(-1),
-                        W::Else,
-                        W::LocalGet(1),
-                        W::End,
-                    ]);
-                    return Ok(vec![ValType::I32]);
+                if owner == SaxParsingError {
+                    field(class, parse_error::LOCATION + slot, 0, code);
+                    if slot >= 2 {
+                        code.extend([W::I32Const(1), W::I32Sub]);
+                    }
+                } else {
+                    field(class, slot, 0, code);
                 }
             }
-            Self::EmbeddedException => {
-                code.push(W::LocalGet(0));
-                code.extend(exceptions::get_cause(linker.exception(Builtin::Throwable)));
-            }
+            Self::Exception(method) => return method.emit(class, linker, code),
             Self::ResolveEntity => code.extend([
                 W::LocalGet(0),
                 NO_REF,
@@ -335,7 +328,7 @@ fn lexical_property<R: Read + Seek>(
         W::LocalGet(1),
         W::Call(concat::word("' is not recognized.", linker)),
     ]);
-    exceptions::throw_new_with_message(
+    parse_error::throw_message(
         linker.exception(Builtin::Document(SaxNotRecognized)),
         W::Call(linker.concatenate_strings(3)),
         code,
@@ -354,7 +347,7 @@ fn lexical_property<R: Read + Seek>(
         ]);
         linker.type_test(lexical, code);
         code.extend([W::I32Eqz, W::If(BlockType::Empty)]);
-        exceptions::throw_new_with_message(
+        parse_error::throw_message(
             linker.exception(Builtin::Document(SaxNotSupported)),
             W::Call(concat::word(
                 "The value specified for property 'http://xml.org/sax/properties/lexical-handler' cannot be casted to org.xml.sax.ext.LexicalHandler.",

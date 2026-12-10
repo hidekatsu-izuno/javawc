@@ -1,6 +1,7 @@
 //! Decimal pattern formatting with the selected OpenJDK release's locale data.
 
 use std::{
+    borrow::Cow,
     collections::HashMap,
     sync::{LazyLock, OnceLock},
 };
@@ -49,17 +50,85 @@ pub(super) struct Symbols {
     monetary_decimal: char,
     percent: char,
     permille: char,
-    minus: &'static str,
-    currency: &'static str,
-    currency_code: &'static str,
-    nan: &'static str,
-    infinity: &'static str,
-    exponent: &'static str,
+    minus: Cow<'static, str>,
+    currency: Cow<'static, str>,
+    currency_code: Cow<'static, str>,
+    nan: Cow<'static, str>,
+    infinity: Cow<'static, str>,
+    exponent: Cow<'static, str>,
+    public_minus: u16,
+    pattern_separator: u16,
+    monetary_grouping: u16,
     patterns: [&'static str; 4],
     styles: [OnceLock<Box<Decimal>>; 4],
 }
 
 impl Symbols {
+    pub(super) fn characters(&self) -> [u16; 10] {
+        [
+            self.zero as u16,
+            self.grouping as u16,
+            self.decimal as u16,
+            self.permille as u16,
+            self.percent as u16,
+            b'#'.into(),
+            self.pattern_separator,
+            self.public_minus,
+            self.monetary_decimal as u16,
+            self.monetary_grouping,
+        ]
+    }
+
+    pub(super) fn texts(&self) -> [&str; 5] {
+        [
+            self.infinity.as_ref(),
+            self.nan.as_ref(),
+            self.currency.as_ref(),
+            self.currency_code.as_ref(),
+            self.exponent.as_ref(),
+        ]
+    }
+
+    pub(super) fn with_public(&self, characters: [u16; 10], texts: &[Option<Vec<u16>>; 5]) -> Self {
+        let symbol = |slot| {
+            char::from_u32(u32::from(characters[slot])).unwrap_or(char::REPLACEMENT_CHARACTER)
+        };
+        let text = |slot: usize| {
+            Cow::Owned(
+                texts[slot]
+                    .as_deref()
+                    .map_or_else(|| "null".into(), String::from_utf16_lossy),
+            )
+        };
+        Self {
+            zero: symbol(0),
+            grouping: symbol(1),
+            decimal: symbol(2),
+            permille: symbol(3),
+            percent: symbol(4),
+            pattern_separator: characters[6],
+            public_minus: characters[7],
+            monetary_decimal: symbol(8),
+            monetary_grouping: characters[9],
+            minus: if characters[7] == self.public_minus {
+                self.minus.clone()
+            } else {
+                Cow::Owned(symbol(7).to_string())
+            },
+            currency: text(2),
+            currency_code: text(3),
+            nan: text(1),
+            infinity: text(0),
+            exponent: text(4),
+            patterns: self.patterns,
+            styles: std::array::from_fn(|_| OnceLock::new()),
+        }
+    }
+
+    pub(super) fn number_pattern(&self) -> &'static str {
+        self.patterns[0]
+    }
+
     pub(super) fn formatter(&self) -> (char, char, char, usize) {
         (
             self.zero,
@@ -97,6 +166,21 @@ impl Symbols {
 type Locales = HashMap<&'static str, Symbols>;
 
 static SYMBOLS: LazyLock<HashMap<i32, Locales>> = LazyLock::new(|| {
+    // Older formatting data stores the complete minus affix, which differs from
+    // the public char field when the locale adds directionality marks.
+    let extra: HashMap<(i32, &str), [u16; 3]> =
+        include_str!("../../../runtime_data/decimal-symbols-extra.tsv")
+            .lines()
+            .map(|row| {
+                let mut fields = row.split('\t');
+                let release = fields.next().unwrap().parse().expect("JDK release");
+                let locale = fields.next().unwrap();
+                let values = std::array::from_fn(|_| {
+                    fields.next().unwrap().parse().expect("decimal symbol")
+                });
+                ((release, locale), values)
+            })
+            .collect();
     include_str!("../../../runtime_data/decimal-formats.tsv")
         .lines()
         .map(|line| {
@@ -124,8 +208,13 @@ static SYMBOLS: LazyLock<HashMap<i32, Locales>> = LazyLock::new(|| {
                 .collect::<Vec<_>>()
                 .try_into()
                 .expect("decimal symbols");
+            let release = release.parse().expect("JDK release");
+            let [public_minus, pattern_separator, monetary_grouping] = extra
+                .get(&(release, *locale))
+                .copied()
+                .unwrap_or([b'-'.into(), b';'.into(), chars[2] as u16]);
             (
-                (release.parse().expect("JDK release"), *locale),
+                (release, *locale),
                 Symbols {
                     zero: chars[0],
                     decimal: chars[1],
@@ -133,12 +222,15 @@ static SYMBOLS: LazyLock<HashMap<i32, Locales>> = LazyLock::new(|| {
                     monetary_decimal: chars[3],
                     percent: chars[4],
                     permille: chars[5],
-                    minus,
-                    currency,
-                    currency_code,
-                    nan,
-                    infinity,
-                    exponent,
+                    minus: Cow::Borrowed(minus),
+                    currency: Cow::Borrowed(currency),
+                    currency_code: Cow::Borrowed(currency_code),
+                    nan: Cow::Borrowed(nan),
+                    infinity: Cow::Borrowed(infinity),
+                    exponent: Cow::Borrowed(exponent),
+                    public_minus,
+                    pattern_separator,
+                    monetary_grouping,
                     patterns: [number, integer, currency_pattern, percent_pattern],
                     styles: std::array::from_fn(|_| OnceLock::new()),
                 },
@@ -290,7 +382,7 @@ impl Decimal {
             None
         };
         let before = if negative && affix.is_none() {
-            symbols.minus
+            symbols.minus.as_ref()
         } else {
             ""
         };
@@ -309,15 +401,15 @@ impl Decimal {
         }
     }
 
-    fn format(&self, symbols: &Symbols, value: Number) -> String {
+    pub(super) fn format(&self, symbols: &Symbols, value: Number) -> String {
         let negative = match value {
             Number::Int(value) => value < 0,
-            Number::Float(value) if value.is_nan() => return symbols.nan.to_owned(),
+            Number::Float(value) if value.is_nan() => return symbols.nan.to_string(),
             Number::Float(value) => value.is_sign_negative(),
         };
         let (mut result, suffix) = self.affixes(symbols, negative);
         if matches!(value, Number::Float(value) if value.is_infinite()) {
-            result.push_str(symbols.infinity);
+            result.push_str(&symbols.infinity);
             result.push_str(&suffix);
             return result;
         }
@@ -329,7 +421,7 @@ impl Decimal {
             _ => {
                 let value = value.as_float().abs() * f64::from(self.multiplier);
                 if !value.is_finite() {
-                    result.push_str(symbols.infinity);
+                    result.push_str(&symbols.infinity);
                     result.push_str(&suffix);
                     return result;
                 }
@@ -374,9 +466,9 @@ impl Decimal {
             ));
         }
         if let Some(exponent) = exponent {
-            result.push_str(symbols.exponent);
+            result.push_str(&symbols.exponent);
             if exponent < 0 {
-                result.push_str(symbols.minus);
+                result.push_str(&symbols.minus);
             }
             let power = exponent.unsigned_abs().to_string();
             result.extend(std::iter::repeat_n(
@@ -622,14 +714,14 @@ fn render_affix(parts: &[AffixPart], symbols: &Symbols, prefix: &str) -> String 
     for part in parts {
         match *part {
             AffixPart::Text(ch) => result.push(ch),
-            AffixPart::Currency(true) => result.push_str(symbols.currency_code),
-            AffixPart::Currency(false) => result.push_str(symbols.currency),
+            AffixPart::Currency(true) => result.push_str(&symbols.currency_code),
+            AffixPart::Currency(false) => result.push_str(&symbols.currency),
             AffixPart::Percent => result.push(symbols.percent),
             AffixPart::Permille => result.push(symbols.permille),
             AffixPart::Minus => result.push_str(if symbols.minus.is_empty() {
                 "-"
             } else {
-                symbols.minus
+                symbols.minus.as_ref()
             }),
         }
     }

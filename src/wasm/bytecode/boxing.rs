@@ -1,4 +1,9 @@
 pub(super) mod bits;
+mod decode;
+pub(super) mod exact;
+mod property;
+mod sequence_parse;
+pub(super) mod unsigned;
 
 use std::io::{Read, Seek};
 
@@ -6,6 +11,7 @@ use anyhow::Result;
 use wasm_encoder::{BlockType, HeapType, Instruction as W, ValType};
 
 use crate::java::classfile::MethodRef;
+use crate::wasm::archive_runtime::Import;
 
 use super::{
     Body, Value,
@@ -174,32 +180,154 @@ pub(super) enum Method {
         target: Primitive,
     },
     NumberValue,
+    NumberNarrow(Primitive),
     ParseBoolean {
         boxed: bool,
     },
-    ParseSignedInteger {
+    Property(property::Method),
+    ParseInteger {
         wide: bool,
         explicit_radix: bool,
+        unsigned: bool,
     },
+    ParseNarrow(Primitive, bool),
+    NarrowConstructor(Primitive),
+    ParseSequence(bool),
     ParseFloating(Primitive),
+    BoxParsed {
+        primitive: Primitive,
+        explicit_radix: bool,
+    },
+    Decode(Primitive),
     FloatingBits(Primitive, FloatingBits),
     Classify(Primitive, FloatingClass, bool),
     Bits(bits::Operation, bool),
     ToString(Primitive, bool),
     HexString(bool),
+    RadixString {
+        wide: bool,
+        unsigned: bool,
+        radix: Option<i32>,
+    },
     Equals(Primitive),
     Hash(Primitive),
     PrimitiveHash(Primitive),
     CompareTo(Primitive, bool),
     Compare(Primitive),
-    LongArithmetic(LongArithmetic),
+    Unsigned(unsigned::Method),
+    Signum(bool),
+    Arithmetic(Primitive, Arithmetic),
 }
 
 #[derive(Clone, Copy)]
-pub(super) enum LongArithmetic {
+pub(super) enum Arithmetic {
     Sum,
     Min,
     Max,
+}
+
+impl Arithmetic {
+    const METHODS: [(Self, &'static str); 3] =
+        [(Self::Sum, "sum"), (Self::Min, "min"), (Self::Max, "max")];
+
+    fn descriptor(primitive: Primitive) -> Option<&'static str> {
+        match primitive {
+            Primitive::Int => Some("(II)I"),
+            Primitive::Long => Some("(JJ)J"),
+            Primitive::Float => Some("(FF)F"),
+            Primitive::Double => Some("(DD)D"),
+            _ => None,
+        }
+    }
+
+    fn find(primitive: Primitive, name: &str, descriptor: &str) -> Option<Self> {
+        if Self::descriptor(primitive)? != descriptor {
+            return None;
+        }
+        Self::METHODS
+            .into_iter()
+            .find_map(|(operation, candidate)| (candidate == name).then_some(operation))
+    }
+
+    pub fn signatures(primitive: Primitive) -> impl Iterator<Item = (&'static str, &'static str)> {
+        Self::descriptor(primitive)
+            .into_iter()
+            .flat_map(|descriptor| {
+                Self::METHODS
+                    .into_iter()
+                    .map(move |(_, name)| (name, descriptor))
+            })
+    }
+
+    fn emit(self, primitive: Primitive, code: &mut Vec<W<'static>>) {
+        match self {
+            Self::Sum => code.extend([
+                W::LocalGet(0),
+                W::LocalGet(1),
+                match primitive {
+                    Primitive::Int => W::I32Add,
+                    Primitive::Long => W::I64Add,
+                    Primitive::Float => W::F32Add,
+                    Primitive::Double => W::F64Add,
+                    _ => unreachable!("wrapper sum type"),
+                },
+            ]),
+            Self::Min => min_max(primitive, true, code),
+            Self::Max => min_max(primitive, false, code),
+        }
+    }
+}
+
+pub(super) fn min_max(primitive: Primitive, min: bool, code: &mut Vec<W<'static>>) {
+    if matches!(primitive, Primitive::Int | Primitive::Long) {
+        code.extend([
+            W::LocalGet(0),
+            W::LocalGet(1),
+            W::LocalGet(0),
+            W::LocalGet(1),
+            match (primitive, min) {
+                (Primitive::Int, true) => W::I32LtS,
+                (Primitive::Int, false) => W::I32GtS,
+                (Primitive::Long, true) => W::I64LtS,
+                _ => W::I64GtS,
+            },
+            W::Select,
+        ]);
+        return;
+    }
+    let (ty, ne, compare) = match primitive {
+        Primitive::Float => (
+            ValType::F32,
+            W::F32Ne,
+            if min { W::F32Min } else { W::F32Max },
+        ),
+        Primitive::Double => (
+            ValType::F64,
+            W::F64Ne,
+            if min { W::F64Min } else { W::F64Max },
+        ),
+        _ => unreachable!("numeric minimum and maximum type"),
+    };
+    // Return the first NaN operand unchanged. Wasm min/max handle signed zeros.
+    code.extend([
+        W::LocalGet(0),
+        W::LocalGet(0),
+        ne.clone(),
+        W::If(BlockType::Result(ty)),
+        W::LocalGet(0),
+        W::Else,
+        W::LocalGet(1),
+        W::LocalGet(1),
+        ne,
+        W::If(BlockType::Result(ty)),
+        W::LocalGet(1),
+        W::Else,
+        W::LocalGet(0),
+        W::LocalGet(1),
+        compare,
+        W::End,
+        W::End,
+    ]);
 }
 
 #[derive(Clone, Copy)]
@@ -230,16 +358,29 @@ impl Method {
             _ => None,
         };
         if class == Builtin::Number {
-            return target
-                .filter(|target| target.number())
-                .map(|_| Self::NumberValue);
+            return match target {
+                Some(target @ (Primitive::Byte | Primitive::Short)) => {
+                    Some(Self::NumberNarrow(target))
+                }
+                Some(target) if target.number() => Some(Self::NumberValue),
+                _ => None,
+            };
         }
         let Builtin::Wrapper(source) = class else {
             return None;
         };
         source.value()?;
+        if let Some(method) = property::Method::find(source, name, descriptor) {
+            return Some(Self::Property(method));
+        }
+        if let Some(method) = unsigned::Method::operation(source, name, descriptor) {
+            return Some(Self::Unsigned(method));
+        }
         if let Some((operation, wide)) = bits::Operation::find(source, name, descriptor) {
             return Some(Self::Bits(operation, wide));
+        }
+        if let Some(operation) = Arithmetic::find(source, name, descriptor) {
+            return Some(Self::Arithmetic(source, operation));
         }
         match (source, name, descriptor) {
             (Primitive::Boolean, "parseBoolean", "(Ljava/lang/String;)Z") => {
@@ -248,16 +389,74 @@ impl Method {
             (Primitive::Boolean, "valueOf", "(Ljava/lang/String;)Ljava/lang/Boolean;") => {
                 return Some(Self::ParseBoolean { boxed: true });
             }
-            (Primitive::Int, "parseInt", "(Ljava/lang/String;)I" | "(Ljava/lang/String;I)I")
-            | (Primitive::Long, "parseLong", "(Ljava/lang/String;)J" | "(Ljava/lang/String;I)J") => {
-                return Some(Self::ParseSignedInteger {
+            (Primitive::Int, "parseInt", sequence_parse::INT)
+            | (Primitive::Long, "parseLong", sequence_parse::LONG) => {
+                return Some(Self::ParseSequence(source == Primitive::Long));
+            }
+            (Primitive::Byte, "parseByte", "(Ljava/lang/String;)B" | "(Ljava/lang/String;I)B")
+            | (
+                Primitive::Short,
+                "parseShort",
+                "(Ljava/lang/String;)S" | "(Ljava/lang/String;I)S",
+            ) => {
+                return Some(Self::ParseNarrow(source, descriptor.contains(";I)")));
+            }
+            (Primitive::Byte | Primitive::Short, "<init>", "(Ljava/lang/String;)V") => {
+                return Some(Self::NarrowConstructor(source));
+            }
+            (
+                Primitive::Int,
+                "parseInt" | "parseUnsignedInt",
+                "(Ljava/lang/String;)I" | "(Ljava/lang/String;I)I",
+            )
+            | (
+                Primitive::Long,
+                "parseLong" | "parseUnsignedLong",
+                "(Ljava/lang/String;)J" | "(Ljava/lang/String;I)J",
+            ) => {
+                return Some(Self::ParseInteger {
                     wide: source == Primitive::Long,
                     explicit_radix: descriptor.contains(";I)"),
+                    unsigned: matches!(name, "parseUnsignedInt" | "parseUnsignedLong"),
                 });
             }
             (Primitive::Float, "parseFloat", "(Ljava/lang/String;)F")
             | (Primitive::Double, "parseDouble", "(Ljava/lang/String;)D") => {
                 return Some(Self::ParseFloating(source));
+            }
+            (Primitive::Float, "valueOf", "(Ljava/lang/String;)Ljava/lang/Float;")
+            | (Primitive::Double, "valueOf", "(Ljava/lang/String;)Ljava/lang/Double;")
+            | (
+                Primitive::Byte,
+                "valueOf",
+                "(Ljava/lang/String;)Ljava/lang/Byte;" | "(Ljava/lang/String;I)Ljava/lang/Byte;",
+            )
+            | (
+                Primitive::Short,
+                "valueOf",
+                "(Ljava/lang/String;)Ljava/lang/Short;" | "(Ljava/lang/String;I)Ljava/lang/Short;",
+            )
+            | (
+                Primitive::Int,
+                "valueOf",
+                "(Ljava/lang/String;)Ljava/lang/Integer;"
+                | "(Ljava/lang/String;I)Ljava/lang/Integer;",
+            )
+            | (
+                Primitive::Long,
+                "valueOf",
+                "(Ljava/lang/String;)Ljava/lang/Long;" | "(Ljava/lang/String;I)Ljava/lang/Long;",
+            ) => {
+                return Some(Self::BoxParsed {
+                    primitive: source,
+                    explicit_radix: descriptor.contains(";I)"),
+                });
+            }
+            (Primitive::Byte, "decode", "(Ljava/lang/String;)Ljava/lang/Byte;")
+            | (Primitive::Short, "decode", "(Ljava/lang/String;)Ljava/lang/Short;")
+            | (Primitive::Int, "decode", "(Ljava/lang/String;)Ljava/lang/Integer;")
+            | (Primitive::Long, "decode", "(Ljava/lang/String;)Ljava/lang/Long;") => {
+                return Some(Self::Decode(source));
             }
             (Primitive::Float, "floatToRawIntBits", "(F)I")
             | (Primitive::Double, "doubleToRawLongBits", "(D)J") => {
@@ -276,15 +475,8 @@ impl Method {
                     return Some(method);
                 }
             }
-            (Primitive::Long, "sum", "(JJ)J") => {
-                return Some(Self::LongArithmetic(LongArithmetic::Sum));
-            }
-            (Primitive::Long, "min", "(JJ)J") => {
-                return Some(Self::LongArithmetic(LongArithmetic::Min));
-            }
-            (Primitive::Long, "max", "(JJ)J") => {
-                return Some(Self::LongArithmetic(LongArithmetic::Max));
-            }
+            (Primitive::Int, "signum", "(I)I") => return Some(Self::Signum(false)),
+            (Primitive::Long, "signum", "(J)I") => return Some(Self::Signum(true)),
             _ => {}
         }
         if name == "toString" {
@@ -300,6 +492,34 @@ impl Method {
                 (Primitive::Int, "(I)Ljava/lang/String;") => return Some(Self::HexString(false)),
                 (Primitive::Long, "(J)Ljava/lang/String;") => return Some(Self::HexString(true)),
                 _ => {}
+            }
+        }
+        if matches!(source, Primitive::Int | Primitive::Long) {
+            let wide = source == Primitive::Long;
+            let single = if wide {
+                "(J)Ljava/lang/String;"
+            } else {
+                "(I)Ljava/lang/String;"
+            };
+            let explicit = if wide {
+                "(JI)Ljava/lang/String;"
+            } else {
+                "(II)Ljava/lang/String;"
+            };
+            let format = match name {
+                "toString" if descriptor == explicit => Some((false, None)),
+                "toUnsignedString" if descriptor == explicit => Some((true, None)),
+                "toUnsignedString" if descriptor == single => Some((true, Some(10))),
+                "toBinaryString" if descriptor == single => Some((true, Some(2))),
+                "toOctalString" if descriptor == single => Some((true, Some(8))),
+                _ => None,
+            };
+            if let Some((unsigned, radix)) = format {
+                return Some(Self::RadixString {
+                    wide,
+                    unsigned,
+                    radix,
+                });
             }
         }
         if name == "equals" && descriptor == "(Ljava/lang/Object;)Z" {
@@ -333,20 +553,36 @@ impl Method {
             .map(|target| Self::Value { source, target })
     }
 
+    pub fn since(&self) -> u16 {
+        match self {
+            Self::ParseSequence(_) => 9,
+            Self::Unsigned(method) => method.since(),
+            _ => 8,
+        }
+    }
+
     pub fn access(&self) -> u16 {
         use crate::java::classfile::{ABSTRACT, BRIDGE, PUBLIC, STATIC, SYNTHETIC};
         PUBLIC
             | match self {
                 Self::Factory(_)
                 | Self::Compare(_)
-                | Self::LongArithmetic(_)
+                | Self::Signum(_)
+                | Self::Arithmetic(..)
                 | Self::PrimitiveHash(_)
                 | Self::ToString(_, true)
                 | Self::HexString(_)
+                | Self::RadixString { .. }
                 | Self::ParseBoolean { .. }
-                | Self::ParseSignedInteger { .. }
+                | Self::Property(_)
+                | Self::ParseInteger { .. }
+                | Self::ParseNarrow(..)
+                | Self::Unsigned(_)
+                | Self::ParseSequence(_)
                 | Self::Bits(..)
                 | Self::ParseFloating(_)
+                | Self::BoxParsed { .. }
+                | Self::Decode(_)
                 | Self::FloatingBits(_, _)
                 | Self::Classify(_, _, true) => STATIC,
                 Self::CompareTo(_, true) => BRIDGE | SYNTHETIC,
@@ -363,23 +599,47 @@ impl Method {
     ) -> Result<Body> {
         let heap = HeapType::Concrete(class);
         let locals = match self {
-            Self::LongArithmetic(operation) => {
-                code.extend([W::LocalGet(0), W::LocalGet(1)]);
-                match operation {
-                    LongArithmetic::Sum => code.push(W::I64Add),
-                    LongArithmetic::Min | LongArithmetic::Max => {
-                        code.extend([
-                            W::LocalGet(0),
-                            W::LocalGet(1),
-                            if matches!(operation, LongArithmetic::Min) {
-                                W::I64LtS
-                            } else {
-                                W::I64GtS
-                            },
-                            W::Select,
-                        ]);
-                    }
-                }
+            Self::Property(method) => method.emit(class, linker, &mut code)?,
+            Self::Signum(wide) => {
+                let (zero, positive, negative) = if wide {
+                    (W::I64Const(0), W::I64GtS, W::I64LtS)
+                } else {
+                    (W::I32Const(0), W::I32GtS, W::I32LtS)
+                };
+                code.extend([
+                    W::LocalGet(0),
+                    zero.clone(),
+                    positive,
+                    W::LocalGet(0),
+                    zero,
+                    negative,
+                    W::I32Sub,
+                ]);
+                Vec::new()
+            }
+            Self::Arithmetic(primitive, operation) => {
+                operation.emit(primitive, &mut code);
+                Vec::new()
+            }
+            Self::Unsigned(method) => {
+                method.emit(linker, &mut code);
+                Vec::new()
+            }
+            Self::ParseNarrow(primitive, explicit_radix) => {
+                parse_narrow(primitive, explicit_radix, class, linker, &mut code)?
+            }
+            Self::NarrowConstructor(primitive) => {
+                let parse = narrow_parser(primitive, false, class, linker)?;
+                code.extend([
+                    W::LocalGet(0),
+                    W::RefCastNonNull(heap),
+                    W::LocalGet(1),
+                    W::Call(parse),
+                    W::StructSet {
+                        struct_type_index: class,
+                        field_index: 0,
+                    },
+                ]);
                 Vec::new()
             }
             Self::Bits(operation, wide) => {
@@ -409,11 +669,26 @@ impl Method {
                 let wide = primitive == Primitive::Double;
                 let string = linker.runtime_string();
                 let chars = linker.classes.load("[C")?;
-                super::documents::nonnull(0, linker, &mut code);
+                let release = linker.classes.target_release();
+                let null = linker.exception(Builtin::NullPointerException);
+                code.extend([W::LocalGet(0), W::RefIsNull, W::If(BlockType::Empty)]);
+                let message = match release {
+                    8 | 11 => None,
+                    17 => Some("Cannot invoke \"String.trim()\" because \"<parameter1>\" is null"),
+                    21 => Some("Cannot invoke \"String.trim()\" because \"in\" is null"),
+                    _ => Some("Cannot invoke \"String.length()\" because \"in\" is null"),
+                };
+                if let Some(message) = message {
+                    let message = W::Call(super::concat::word(message, linker));
+                    super::exceptions::throw_new_with_message(null, message, &mut code);
+                } else {
+                    code.extend(super::exceptions::throw_new(null));
+                }
+                code.push(W::End);
                 code.extend(super::standard::text(0, string, chars));
                 code.extend([
                     W::I32Const(i32::from(wide)),
-                    W::I32Const(i32::from(linker.classes.target_release())),
+                    W::I32Const(i32::from(release)),
                     W::Call(linker.import(crate::wasm::archive_runtime::Import::ParseFloating)),
                 ]);
                 number_parse_error(1, chars, string, linker, &mut code);
@@ -424,9 +699,43 @@ impl Method {
                 }
                 vec![PAYLOAD]
             }
-            Self::ParseSignedInteger {
+            Self::BoxParsed {
+                primitive,
+                explicit_radix,
+            } => {
+                let parser = match primitive {
+                    Primitive::Byte => "parseByte",
+                    Primitive::Short => "parseShort",
+                    Primitive::Int => "parseInt",
+                    Primitive::Long => "parseLong",
+                    Primitive::Float => "parseFloat",
+                    Primitive::Double => "parseDouble",
+                    _ => unreachable!("numeric wrapper with a String factory"),
+                };
+                let radix = if explicit_radix { "I" } else { "" };
+                let target = MethodRef {
+                    class: primitive.wrapper().into(),
+                    name: parser.into(),
+                    descriptor: format!("(Ljava/lang/String;{radix}){}", primitive.descriptor()),
+                };
+                code.push(W::LocalGet(0));
+                if explicit_radix {
+                    code.push(W::LocalGet(1));
+                }
+                code.extend([
+                    W::Call(linker.call(class, &target, false)?),
+                    W::Call(linker.wrapper_factory(primitive)),
+                ]);
+                Vec::new()
+            }
+            Self::Decode(primitive @ (Primitive::Byte | Primitive::Short)) => {
+                decode::narrow(primitive, class, linker, &mut code)?.to_vec()
+            }
+            Self::Decode(primitive) => decode::emit(primitive, class, linker, &mut code)?.to_vec(),
+            Self::ParseInteger {
                 wide,
                 explicit_radix,
+                unsigned,
             } => {
                 let string = linker.runtime_string();
                 let chars = linker.classes.load("[C")?;
@@ -455,9 +764,11 @@ impl Method {
                     },
                     W::I32Const(i32::from(release)),
                     W::I32Const(i32::from(wide)),
-                    W::Call(
-                        linker.import(crate::wasm::archive_runtime::Import::ParseSignedInteger),
-                    ),
+                    W::Call(linker.import(if unsigned {
+                        crate::wasm::archive_runtime::Import::ParseUnsignedInteger
+                    } else {
+                        crate::wasm::archive_runtime::Import::ParseSignedInteger
+                    })),
                 ]);
                 number_parse_error(
                     1 + u32::from(explicit_radix),
@@ -471,6 +782,7 @@ impl Method {
                 }
                 vec![PAYLOAD]
             }
+            Self::ParseSequence(wide) => sequence_parse::emit(wide, class, linker, &mut code)?,
             Self::FloatingBits(primitive, operation) => {
                 operation.emit(primitive, &mut code);
                 Vec::new()
@@ -499,14 +811,7 @@ impl Method {
                 Vec::new()
             }
             Self::Value { source, target } => {
-                code.extend([
-                    W::LocalGet(0),
-                    W::RefCastNonNull(heap),
-                    W::StructGet {
-                        struct_type_index: class,
-                        field_index: 0,
-                    },
-                ]);
+                code.extend(load_value(class, 0));
                 source.convert(target, &mut code);
                 Vec::new()
             }
@@ -584,7 +889,45 @@ impl Method {
                 code.push(W::Unreachable);
                 Vec::new()
             }
+            Self::NumberNarrow(primitive) => {
+                let method = MethodRef {
+                    class: Builtin::Number.name().into(),
+                    name: "intValue".into(),
+                    descriptor: "()I".into(),
+                };
+                code.extend([
+                    W::LocalGet(0),
+                    W::Call(linker.virtual_call(class, &method, false)?.0),
+                ]);
+                Primitive::Int.convert(primitive, &mut code);
+                Vec::new()
+            }
             Self::HexString(wide) => hex_string(wide, linker, &mut code)?,
+            Self::RadixString {
+                wide,
+                unsigned,
+                radix,
+            } => {
+                let chars = linker.classes.load("[C")?;
+                let string = linker.runtime_string();
+                code.push(W::LocalGet(0));
+                if !wide {
+                    code.push(if unsigned {
+                        W::I64ExtendI32U
+                    } else {
+                        W::I64ExtendI32S
+                    });
+                }
+                code.extend([
+                    radix.map_or(W::LocalGet(1), W::I32Const),
+                    W::I32Const(i32::from(unsigned)),
+                    W::I32Const(0),
+                    W::ArrayNewDefault(chars),
+                    W::Call(linker.import(Import::FormatIntegerRadix)),
+                    W::StructNew(string),
+                ]);
+                Vec::new()
+            }
         };
         code.push(W::End);
         Ok(Body::new(locals, code))
@@ -822,19 +1165,20 @@ fn hash_bits(
     Vec::new()
 }
 
+pub(super) fn load_value(class: u32, receiver: u32) -> [W<'static>; 3] {
+    [
+        W::LocalGet(receiver),
+        W::RefCastNonNull(HeapType::Concrete(class)),
+        W::StructGet {
+            struct_type_index: class,
+            field_index: 0,
+        },
+    ]
+}
+
 fn equal_values(primitive: Primitive, class: u32, code: &mut Vec<W<'static>>) {
-    let load = |receiver| {
-        [
-            W::LocalGet(receiver),
-            W::RefCastNonNull(HeapType::Concrete(class)),
-            W::StructGet {
-                struct_type_index: class,
-                field_index: 0,
-            },
-        ]
-    };
     for receiver in 0..2 {
-        code.extend(load(receiver));
+        code.extend(load_value(class, receiver));
         match primitive {
             Primitive::Float => code.push(W::I32ReinterpretF32),
             Primitive::Double => code.push(W::I64ReinterpretF64),
@@ -847,8 +1191,8 @@ fn equal_values(primitive: Primitive, class: u32, code: &mut Vec<W<'static>>) {
     });
     if matches!(primitive, Primitive::Float | Primitive::Double) {
         for receiver in 0..2 {
-            code.extend(load(receiver));
-            code.extend(load(receiver));
+            code.extend(load_value(class, receiver));
+            code.extend(load_value(class, receiver));
             code.push(if primitive == Primitive::Float {
                 W::F32Ne
             } else {
@@ -932,6 +1276,81 @@ fn factory<R: Read + Seek>(
         W::End,
         W::LocalGet(2),
     ]);
+    Ok(vec![ValType::I32, PAYLOAD])
+}
+
+fn narrow_parser<R: Read + Seek>(
+    primitive: Primitive,
+    explicit_radix: bool,
+    caller: u32,
+    linker: &mut Linker<R>,
+) -> Result<u32> {
+    let name = if primitive == Primitive::Byte {
+        "parseByte"
+    } else {
+        "parseShort"
+    };
+    let radix = if explicit_radix { "I" } else { "" };
+    linker.call(
+        caller,
+        &MethodRef {
+            class: primitive.wrapper().into(),
+            name: name.into(),
+            descriptor: format!("(Ljava/lang/String;{radix}){}", primitive.descriptor()),
+        },
+        false,
+    )
+}
+
+fn parse_narrow<R: Read + Seek>(
+    primitive: Primitive,
+    explicit_radix: bool,
+    caller: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    let parsed = 1 + u32::from(explicit_radix);
+    let text = parsed + 1;
+    let radix = if explicit_radix {
+        W::LocalGet(1)
+    } else {
+        W::I32Const(10)
+    };
+    let parse = MethodRef {
+        class: "java/lang/Integer".into(),
+        name: "parseInt".into(),
+        descriptor: "(Ljava/lang/String;I)I".into(),
+    };
+    let decimal = MethodRef {
+        class: "java/lang/String".into(),
+        name: "valueOf".into(),
+        descriptor: "(I)Ljava/lang/String;".into(),
+    };
+    code.extend([
+        W::LocalGet(0),
+        radix.clone(),
+        W::Call(linker.call(caller, &parse, false)?),
+        W::LocalTee(parsed),
+    ]);
+    code.extend(narrow(primitive.descriptor()));
+    code.extend([
+        W::LocalGet(parsed),
+        W::I32Ne,
+        W::If(BlockType::Empty),
+        W::Call(super::concat::word("Value out of range. Value:\"", linker)),
+        W::LocalGet(0),
+        W::Call(super::concat::word("\" Radix:", linker)),
+        radix,
+        W::Call(linker.call(caller, &decimal, false)?),
+        W::Call(linker.concatenate_strings(4)),
+        W::LocalSet(text),
+    ]);
+    super::exceptions::throw_new_with_message(
+        linker.exception(Builtin::NumberFormatException),
+        W::LocalGet(text),
+        code,
+    );
+    code.extend([W::End, W::LocalGet(parsed)]);
     Ok(vec![ValType::I32, PAYLOAD])
 }
 

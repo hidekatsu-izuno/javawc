@@ -202,6 +202,7 @@ fn configure_modules(
     use anyhow::Context;
 
     let Some(paths) = module_path else {
+        archive.resolve_manifest_class_path(application, version)?;
         for warning in archive.configure_class_path_modules(version, options)? {
             eprintln!("WARNING: {warning}");
         }

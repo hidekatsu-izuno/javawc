@@ -1,8 +1,11 @@
 //! Character streams backed by Java writers, output streams, or a Servlet response.
 
 mod buffered;
+pub(super) mod char_array;
 mod encoder;
+pub(super) mod file_writer;
 mod print;
+mod supplied_encoder;
 
 use std::io::{Read, Seek};
 
@@ -10,7 +13,7 @@ use anyhow::Result;
 use wasm_encoder::{BlockType, HeapType, Instruction as W, RefType, ValType};
 
 use crate::{
-    java::classfile::{ABSTRACT, FINAL, INTERFACE, MethodRef, PROTECTED, PUBLIC},
+    java::classfile::{ABSTRACT, FINAL, INTERFACE, MethodRef, PROTECTED, PUBLIC, VARARGS},
     wasm::archive_runtime::Import,
 };
 
@@ -34,30 +37,42 @@ const STD_STREAM: &str = "(Ljava/io/OutputStream;)V";
 const AUTO_STREAM: &str = "(Ljava/io/OutputStream;Z)V";
 const ENCODING: &str = "(Ljava/io/OutputStream;Ljava/lang/String;)V";
 const CHARSET: &str = "(Ljava/io/OutputStream;Ljava/nio/charset/Charset;)V";
+const CHARSET_ENCODER: &str = "(Ljava/io/OutputStream;Ljava/nio/charset/CharsetEncoder;)V";
 const AUTO_CHARSET: &str = "(Ljava/io/OutputStream;ZLjava/nio/charset/Charset;)V";
 const CHAR: &str = "(I)V";
 const CHARS: &str = "([C)V";
 const CHAR_RANGE: &str = "([CII)V";
 const TEXT: &str = "(Ljava/lang/String;)V";
 const TEXT_RANGE: &str = "(Ljava/lang/String;II)V";
+const FORMAT: &str = "(Ljava/lang/String;[Ljava/lang/Object;)Ljava/io/PrintWriter;";
+const LOCAL_FORMAT: &str =
+    "(Ljava/util/Locale;Ljava/lang/String;[Ljava/lang/Object;)Ljava/io/PrintWriter;";
+const PIPE_READER: &str = "(Ljava/io/PipedReader;)V";
+use documents::pipe::writer as pipe;
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(super) enum Class {
     Appendable,
     Writer,
     BufferedWriter,
+    CharArrayWriter,
     OutputStreamWriter,
+    FileWriter,
     PrintWriter,
+    PipedWriter,
     ServletWriter,
 }
 
 impl Class {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 9] = [
         Self::Appendable,
         Self::Writer,
         Self::BufferedWriter,
+        Self::CharArrayWriter,
         Self::OutputStreamWriter,
+        Self::FileWriter,
         Self::PrintWriter,
+        Self::PipedWriter,
         Self::ServletWriter,
     ];
 
@@ -66,8 +81,11 @@ impl Class {
             Self::Appendable => "java/lang/Appendable",
             Self::Writer => "java/io/Writer",
             Self::BufferedWriter => "java/io/BufferedWriter",
+            Self::CharArrayWriter => "java/io/CharArrayWriter",
             Self::OutputStreamWriter => "java/io/OutputStreamWriter",
+            Self::FileWriter => "java/io/FileWriter",
             Self::PrintWriter => "java/io/PrintWriter",
+            Self::PipedWriter => "java/io/PipedWriter",
             Self::ServletWriter => "javawc/internal/ResponseWriter",
         }
     }
@@ -75,6 +93,7 @@ impl Class {
     pub fn parent(self) -> Builtin {
         match self {
             Self::Appendable | Self::Writer => Builtin::Object,
+            Self::FileWriter => Builtin::Writer(Self::OutputStreamWriter),
             _ => Builtin::Writer(Self::Writer),
         }
     }
@@ -102,8 +121,10 @@ impl Class {
     pub fn fields(self) -> &'static [ValType] {
         match self {
             Self::BufferedWriter => &[PAYLOAD, PAYLOAD, ValType::I32],
-            Self::OutputStreamWriter => &[PAYLOAD, EXTERN],
-            Self::PrintWriter => &[PAYLOAD, PAYLOAD, ValType::I32, ValType::I32],
+            Self::CharArrayWriter => char_array::FIELDS,
+            Self::OutputStreamWriter => supplied_encoder::FIELDS,
+            Self::PrintWriter => &[PAYLOAD, PAYLOAD, ValType::I32, ValType::I32, PAYLOAD],
+            Self::PipedWriter => pipe::FIELDS,
             Self::ServletWriter => &[ValType::I64],
             _ => &[],
         }
@@ -161,7 +182,11 @@ enum Op {
     Abstract,
     WriterInit(bool),
     BufferInit(bool),
+    CharArray(char_array::Method),
     StreamInit(CharsetArg),
+    StreamInitEncoder,
+    FileWriter(file_writer::Method),
+    Pipe(pipe::Method),
     PrintInit {
         charset: Option<CharsetArg>,
         auto: bool,
@@ -172,6 +197,10 @@ enum Op {
         argument: Option<Argument>,
         array: bool,
         line: bool,
+    },
+    Format {
+        locale: bool,
+        alias: bool,
     },
     Append {
         unit: bool,
@@ -200,6 +229,12 @@ impl Method {
         (OutputStreamWriter, "<init>", STD_STREAM) => Op::StreamInit(CharsetArg::Default),
         (OutputStreamWriter, "<init>", ENCODING) => Op::StreamInit(CharsetArg::Name),
         (OutputStreamWriter, "<init>", CHARSET) => Op::StreamInit(CharsetArg::Object),
+        (OutputStreamWriter, "<init>", CHARSET_ENCODER) => Op::StreamInitEncoder,
+        (PipedWriter, "<init>", "()V" | PIPE_READER) => Op::Pipe(pipe::Method::Init(descriptor == PIPE_READER)),
+        (PipedWriter, "connect", PIPE_READER) => Op::Pipe(pipe::Method::Connect),
+        (PipedWriter, "write", CHAR | CHAR_RANGE) => Op::Pipe(pipe::Method::Write(descriptor == CHAR_RANGE)),
+        (PipedWriter, "flush", "()V") => Op::Pipe(pipe::Method::Flush),
+        (PipedWriter, "close", "()V") => Op::Pipe(pipe::Method::Close),
         (PrintWriter, "<init>", STD_WRITER | AUTO_WRITER) => Op::PrintInit { charset: None, auto: descriptor == AUTO_WRITER },
         (PrintWriter, "<init>", STD_STREAM | AUTO_STREAM) => Op::PrintInit { charset: Some(CharsetArg::Default), auto: descriptor == AUTO_STREAM },
         (PrintWriter, "<init>", AUTO_CHARSET) => Op::PrintInit { charset: Some(CharsetArg::Object), auto: true },
@@ -218,6 +253,7 @@ impl Method {
         (PrintWriter, "print" | "println", "(Ljava/lang/Object;)V") => Op::Print { argument: Some(Argument::Object), array: false, line: name == "println" },
         (PrintWriter, "print" | "println", CHARS) => Op::Print { argument: None, array: true, line: name == "println" },
         (PrintWriter, "print" | "println", CHAR | "(Z)V" | "(C)V" | "(J)V" | "(F)V" | "(D)V") => Op::Print { argument: Some(Argument::Primitive(Primitive::of(descriptor.as_bytes()[1]).unwrap())), array: false, line: name == "println" },
+        (PrintWriter, "format" | "printf", FORMAT | LOCAL_FORMAT) => Op::Format { locale: descriptor == LOCAL_FORMAT, alias: name == "printf" },
         (PrintWriter, "checkError", "()Z") => Op::CheckError,
         (PrintWriter, "setError" | "clearError", "()V") => Op::SetError(i32::from(name == "setError")),
         (Appendable, "append", "(C)Ljava/lang/Appendable;" | "(Ljava/lang/CharSequence;)Ljava/lang/Appendable;" | "(Ljava/lang/CharSequence;II)Ljava/lang/Appendable;") => Op::Abstract,
@@ -230,10 +266,22 @@ impl Method {
         if descriptor.ends_with("Ljava/io/PrintWriter;") && class != PrintWriter {
             return None;
         }
-        Self::operation(class, name, descriptor).map(|op| Self { owner: class, op })
+        Self::operation(class, name, descriptor)
+            .or_else(|| file_writer::Method::operation(class, name, descriptor).map(Op::FileWriter))
+            .or_else(|| char_array::Method::operation(class, name, descriptor).map(Op::CharArray))
+            .map(|op| Self { owner: class, op })
+    }
+
+    pub(super) fn signatures(class: Class) -> impl Iterator<Item = (&'static str, &'static str)> {
+        Self::operation_signatures(class)
+            .chain(file_writer::Method::operation_signatures(class))
+            .chain(char_array::Method::operation_signatures(class))
     }
 
     pub fn since(self) -> u16 {
+        if let Op::FileWriter(method) = self.op {
+            return method.since();
+        }
         if matches!(
             self.op,
             Op::PrintInit {
@@ -251,6 +299,9 @@ impl Method {
         match self.op {
             Op::Abstract => PUBLIC | ABSTRACT,
             Op::WriterInit(_) | Op::SetError(_) => PROTECTED,
+            Op::Format { .. } => PUBLIC | VARARGS,
+            Op::CharArray(method) => method.flags(),
+            Op::Pipe(method) => method.access(),
             _ => PUBLIC,
         }
     }
@@ -274,7 +325,11 @@ impl Method {
                 Vec::new()
             }
             Op::BufferInit(capacity) => buffered::init(class, capacity, linker, &mut code)?,
+            Op::CharArray(method) => method.emit(class, linker, &mut code)?,
             Op::StreamInit(charset) => encoder::init(class, charset, linker, &mut code)?,
+            Op::StreamInitEncoder => supplied_encoder::init(class, linker, &mut code)?,
+            Op::FileWriter(method) => method.emit(class, linker, &mut code)?,
+            Op::Pipe(method) => method.emit(class, linker, &mut code)?,
             Op::PrintInit { charset, auto } => {
                 print::init(class, charset, auto, linker, &mut code)?
             }
@@ -310,6 +365,7 @@ impl Method {
                 array,
                 line,
             } => print::print(class, argument, array, line, linker, &mut code)?,
+            Op::Format { locale, alias } => print::format(class, locale, alias, linker, &mut code)?,
             Op::Append { unit, range } => append(class, unit, range, linker, &mut code)?,
             Op::NewLine => print::newline(class, linker, &mut code)?,
             Op::BufferLine => {
@@ -333,6 +389,7 @@ pub(super) fn buffered_output<R: Read + Seek>(
     code: &mut Vec<W<'static>>,
 ) -> Result<()> {
     let writer = linker.builtin_instance(Builtin::Writer(OutputStreamWriter));
+    code.extend(supplied_encoder::empty_fields());
     code.push(W::StructNew(writer));
     buffered::wrap(linker, code)
 }
@@ -357,6 +414,7 @@ pub(super) fn response<R: Read + Seek>(linker: &mut Linker<R>, code: &mut Vec<W<
         W::RefNull(NULL_REF),
         W::I32Const(0),
         W::I32Const(0),
+        W::RefNull(NULL_REF),
         W::StructNew(frontend),
     ]);
 }

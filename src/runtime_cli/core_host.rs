@@ -12,7 +12,7 @@ use std::{
 
 use anyhow::{Context, Result, bail};
 use javawc::wasm::{foreign_upcalls, nio_file_abi};
-use wasmtime::{Caller, Extern, Linker, Module, Store, Val, ValType};
+use wasmtime::{Caller, Extern, Linker, Store, Val, ValType};
 use wasmtime_wasi::{
     FsPerms, I32Exit, WasiCtx,
     filesystem::{Descriptor, WasiFilesystemView},
@@ -29,7 +29,6 @@ struct Host {
     archive: super::archive::Runtime,
     wasi: WasiP1Ctx,
     container_metrics: Option<container_metrics::Snapshot>,
-    finalizers: finalization::Finalizers,
     network: network::Network,
     datagrams: super::datagrams::Datagrams,
     timezone: timezone::Output,
@@ -94,6 +93,7 @@ pub(super) fn run(
     arguments: &[OsString],
     directories: &[(PathBuf, String)],
     environment: &[(String, String)],
+    processes: &super::archive::process::Capabilities,
     preloads: &[(String, PathBuf, OsString)],
 ) -> Result<()> {
     let preloads = preloads
@@ -111,7 +111,8 @@ pub(super) fn run(
         .chain(preloads.iter().map(|(_, bytes)| bytes.as_slice()))
         .any(|bytes| super::archive::stack_trace::section(bytes).is_some());
     let engine = super::archive_engine(scheduler, java_traces)?;
-    let module = Module::new(&engine, bytes)?;
+    let (module, compilation) = super::archive::compile_module(&engine, bytes);
+    let module = module?;
     let mut linker = Linker::new(&engine);
     super::archive::link(
         &mut linker,
@@ -147,7 +148,7 @@ pub(super) fn run(
         },
     )?;
     heap::link_core(&mut linker)?;
-    finalization::link(&mut linker, |host| &mut host.finalizers)?;
+    finalization::link(&mut linker, |host| &mut host.archive.finalizers)?;
     network::link_core(&mut linker, |host| &mut host.network)?;
     network::link_core_proxies(&mut linker, |host| (&mut host.network, &mut host.wasi))?;
     super::datagrams::link_core(&mut linker, |host| {
@@ -341,13 +342,15 @@ pub(super) fn run(
     let datagrams = super::datagrams::Datagrams::for_command(&mut builder);
     let mut wasi = builder.build_p1();
     let mounts = unix_filesystem::mounts(&mut wasi)?;
+    let mut archive = super::archive::Runtime::new(arguments, environment, mounts);
+    archive.share_command_streams(&datagrams);
+    archive.processes = processes.clone();
     let mut store = Store::new(
         &engine,
         Host {
-            archive: super::archive::Runtime::new(arguments, environment, mounts),
+            archive,
             wasi,
             container_metrics: None,
-            finalizers: finalization::Finalizers::default(),
             network: network::Network::default(),
             datagrams,
             timezone: timezone::Output::default(),
@@ -365,15 +368,16 @@ pub(super) fn run(
     store
         .data_mut()
         .archive
-        .register_trace_map(&module, bytes)?;
+        .register_module_metadata(&module, bytes, compilation)?;
     let dependencies = preloads
         .into_iter()
         .map(|(name, bytes)| {
-            let module = Module::new(&engine, &bytes)?;
+            let (module, compilation) = super::archive::compile_module(&engine, &bytes);
+            let module = module?;
             store
                 .data_mut()
                 .archive
-                .register_trace_map(&module, &bytes)?;
+                .register_module_metadata(&module, &bytes, compilation)?;
             Ok((name, module))
         })
         .collect::<Result<Vec<_>>>()?;
@@ -385,10 +389,15 @@ pub(super) fn run(
                 .any(|import| import.module() == foreign_upcalls::MODULE)
         })
     {
-        let registry = Module::new(&engine, foreign_upcalls::registry())?;
+        let (registry, compilation) =
+            super::archive::compile_module(&engine, foreign_upcalls::registry());
+        let registry = registry?;
+        store.data_mut().archive.record_compilation(compilation);
         let instance = linker.instantiate(&mut store, &registry)?;
+        store.data_mut().archive.record_native_image(&registry);
         linker.instance(&mut store, foreign_upcalls::MODULE, instance)?;
     }
+    let _java = store.data().archive.enter_java();
     for (name, dependency) in dependencies {
         linker.module(&mut store, name, &dependency)?;
     }
@@ -423,7 +432,9 @@ pub(super) fn run(
         }
     }
     let mut results = vec![Val::I32(0); ty.results().len()];
-    function.call(&mut store, &params, &mut results)?;
+    let called = function.call(&mut store, &params, &mut results);
+    super::archive::report_gc(&mut store, |host: &mut Host| &mut host.archive);
+    called?;
     for result in results {
         match result {
             Val::I32(value) => println!("{value}"),

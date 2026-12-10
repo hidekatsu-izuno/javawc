@@ -1,20 +1,22 @@
-//! Bridge between the copying collector and compiled Reference Handler code.
+//! Delivery of the copying collector's pending Java finalizers.
 
 use std::collections::HashMap;
 
+use javawc::wasm::archive_runtime::{self as abi, Import};
 use wasmtime::error::Context;
 use wasmtime::{
     AsContextMut, Caller, EqRef, Extern, Global, Linker, OwnedRooted, Result, Rooted, StructRef,
     Val, bail, ensure,
 };
 
+use super::archive::Runtime;
+
 pub(super) const MODULE: &str = "javawc.vm.finalization";
 const OWNER: &str = "javawc.vm.finalizer-owner";
 
 struct Registration {
     owner: i64,
-    reference: OwnedRooted<StructRef>,
-    referent: usize,
+    wrapper: Option<(OwnedRooted<StructRef>, usize)>,
 }
 
 #[derive(Default)]
@@ -23,6 +25,25 @@ pub(super) struct Finalizers {
     next_token: u64,
     registrations: HashMap<u64, Registration>,
     ready: HashMap<i64, Vec<OwnedRooted<StructRef>>>,
+    archive_ready: HashMap<i64, Vec<OwnedRooted<EqRef>>>,
+}
+
+impl Finalizers {
+    fn owner(&mut self) -> Result<i64> {
+        self.next_owner = self
+            .next_owner
+            .checked_add(1)
+            .context("too many finalizer owners")?;
+        Ok(self.next_owner)
+    }
+
+    fn token(&mut self) -> Result<u64> {
+        self.next_token = self
+            .next_token
+            .checked_add(1)
+            .context("too many finalization registrations")?;
+        Ok(self.next_token)
+    }
 }
 
 pub(super) fn link<T: 'static>(
@@ -40,6 +61,66 @@ pub(super) fn link<T: 'static>(
         poll(caller, state, field)
     })?;
     Ok(())
+}
+
+pub(super) fn link_archive<T: 'static>(
+    linker: &mut Linker<T>,
+    runtime: fn(&mut T) -> &mut Runtime,
+) -> Result<()> {
+    linker.func_wrap(
+        abi::MODULE,
+        Import::FinalizerOwner.name(),
+        move |mut caller: Caller<'_, T>| runtime(caller.data_mut()).finalizers.owner(),
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::FinalizerRegister.name(),
+        move |mut caller: Caller<'_, T>, owner: i64, object: Rooted<EqRef>| {
+            let token = runtime(caller.data_mut()).finalizers.token()?;
+            if caller
+                .as_context_mut()
+                .gc_register_finalizer(object.to_anyref(), token)?
+            {
+                runtime(caller.data_mut()).finalizers.registrations.insert(
+                    token,
+                    Registration {
+                        owner,
+                        wrapper: None,
+                    },
+                );
+            }
+            Ok(())
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::FinalizerPoll.name(),
+        move |mut caller: Caller<'_, T>, owner: i64| {
+            if owner == 0 {
+                return Ok(None);
+            }
+            collect_pending(&mut caller, |state| &mut runtime(state).finalizers)?;
+            let ready = &mut runtime(caller.data_mut()).finalizers.archive_ready;
+            let Some(batch) = ready.get_mut(&owner) else {
+                return Ok(None);
+            };
+            let next = batch.pop();
+            if batch.is_empty() {
+                ready.remove(&owner);
+            }
+            Ok(next.map(|object| object.to_rooted(&mut caller)))
+        },
+    )?;
+    Ok(())
+}
+
+pub(super) fn pending_archived<T>(
+    caller: &mut Caller<'_, T>,
+    runtime: fn(&mut T) -> &mut Runtime,
+) -> Result<i32> {
+    collect_pending(caller, |state| &mut runtime(state).finalizers)?;
+    let ready = &runtime(caller.data_mut()).finalizers.archive_ready;
+    Ok(i32::try_from(ready.values().map(Vec::len).sum::<usize>()).unwrap_or(i32::MAX))
 }
 
 fn owner<T>(caller: &mut Caller<'_, T>) -> Result<(Global, i64)> {
@@ -69,18 +150,10 @@ fn register<T>(
     };
     let (global, mut owner) = self::owner(&mut caller)?;
     if owner == 0 {
-        let finalizers = state(caller.data_mut());
-        owner = finalizers
-            .next_owner
-            .checked_add(1)
-            .context("too many finalizer owners")?;
-        finalizers.next_owner = owner;
+        owner = state(caller.data_mut()).owner()?;
         global.set(&mut caller, Val::I64(owner))?;
     }
-    let token = state(caller.data_mut())
-        .next_token
-        .checked_add(1)
-        .context("too many finalization registrations")?;
+    let token = state(caller.data_mut()).token()?;
     let rooted = reference.to_owned_rooted(&mut caller)?;
     // The Java list keeps the Finalizer wrapper alive. Remove its strong
     // referent edge until the collector has discovered the target.
@@ -91,13 +164,11 @@ fn register<T>(
         ensure!(registered?, "referent already registered for finalization");
     }
     let finalizers = state(caller.data_mut());
-    finalizers.next_token = token;
     finalizers.registrations.insert(
         token,
         Registration {
             owner,
-            reference: rooted,
-            referent: field,
+            wrapper: Some((rooted, field)),
         },
     );
     Ok(())
@@ -115,20 +186,7 @@ fn poll<T>(
     if owner == 0 {
         return Ok((None, None));
     }
-    while let Some((object, token)) = caller.as_context_mut().gc_take_pending_finalizer() {
-        let record = state(caller.data_mut())
-            .registrations
-            .remove(&token)
-            .context("unknown finalization registration")?;
-        record
-            .reference
-            .set_field(&mut caller, record.referent, Val::AnyRef(Some(object)))?;
-        state(caller.data_mut())
-            .ready
-            .entry(record.owner)
-            .or_default()
-            .push(record.reference);
-    }
+    collect_pending(&mut caller, state)?;
     let Some(ready) = state(caller.data_mut()).ready.remove(&owner) else {
         return Ok((None, None));
     };
@@ -145,4 +203,35 @@ fn poll<T>(
         head = Some(reference);
     }
     Ok((head, tail))
+}
+
+fn collect_pending<T>(
+    caller: &mut Caller<'_, T>,
+    state: impl Fn(&mut T) -> &mut Finalizers,
+) -> Result<()> {
+    while let Some((object, token)) = caller.as_context_mut().gc_take_pending_finalizer() {
+        let record = state(caller.data_mut())
+            .registrations
+            .remove(&token)
+            .context("unknown finalization registration")?;
+        if let Some((reference, field)) = record.wrapper {
+            reference.set_field(&mut *caller, field, Val::AnyRef(Some(object)))?;
+            state(caller.data_mut())
+                .ready
+                .entry(record.owner)
+                .or_default()
+                .push(reference);
+        } else {
+            let object = object
+                .as_eqref(&mut *caller)?
+                .context("invalid archive finalizer")?;
+            let object = object.to_owned_rooted(&mut *caller)?;
+            state(caller.data_mut())
+                .archive_ready
+                .entry(record.owner)
+                .or_default()
+                .push(object);
+        }
+    }
+    Ok(())
 }

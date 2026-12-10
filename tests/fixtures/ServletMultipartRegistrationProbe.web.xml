@@ -1,0 +1,20 @@
+<web-app xmlns="https://jakarta.ee/xml/ns/jakartaee" version="6.1">
+  <listener><listener-class>ServletMultipartRegistrationProbe$Startup</listener-class></listener>
+  <servlet>
+    <servlet-name>file</servlet-name><servlet-class>ServletMultipartRegistrationProbe$Endpoint</servlet-class>
+    <multipart-config><max-file-size>1</max-file-size><max-request-size>10</max-request-size></multipart-config>
+  </servlet>
+  <servlet><servlet-name>request</servlet-name><servlet-class>ServletMultipartRegistrationProbe$Endpoint</servlet-class></servlet>
+  <servlet><servlet-name>adaptive</servlet-name><servlet-class>ServletMultipartRegistrationProbe$Endpoint</servlet-class></servlet>
+  <servlet><servlet-name>parameters</servlet-name><servlet-class>ServletMultipartRegistrationProbe$Endpoint</servlet-class></servlet>
+  <servlet><servlet-name>location</servlet-name><servlet-class>ServletMultipartRegistrationProbe$Endpoint</servlet-class></servlet>
+  <servlet><servlet-name>missing-location</servlet-name><servlet-class>ServletMultipartRegistrationProbe$Endpoint</servlet-class></servlet>
+  <servlet><servlet-name>unset</servlet-name><servlet-class>ServletMultipartRegistrationProbe$Endpoint</servlet-class></servlet>
+  <servlet-mapping><servlet-name>file</servlet-name><url-pattern>/file</url-pattern></servlet-mapping>
+  <servlet-mapping><servlet-name>request</servlet-name><url-pattern>/request</url-pattern></servlet-mapping>
+  <servlet-mapping><servlet-name>adaptive</servlet-name><url-pattern>/adaptive</url-pattern></servlet-mapping>
+  <servlet-mapping><servlet-name>parameters</servlet-name><url-pattern>/parameters</url-pattern></servlet-mapping>
+  <servlet-mapping><servlet-name>location</servlet-name><url-pattern>/location</url-pattern></servlet-mapping>
+  <servlet-mapping><servlet-name>missing-location</servlet-name><url-pattern>/missing-location</url-pattern></servlet-mapping>
+  <servlet-mapping><servlet-name>unset</servlet-name><url-pattern>/unset</url-pattern></servlet-mapping>
+</web-app>

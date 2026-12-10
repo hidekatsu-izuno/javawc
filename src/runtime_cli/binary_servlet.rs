@@ -2,11 +2,22 @@
 
 mod asynchronous;
 mod context_resources;
+mod cookies;
 mod dispatch;
 mod error;
 mod multipart;
 mod parameters;
+mod redirect_location;
+mod request_headers;
+mod request_identity;
+mod request_locales;
+mod request_origin;
+mod response_encoding;
+mod response_headers;
+mod response_locale;
 mod response_output;
+mod response_trailers;
+mod security;
 mod session_urls;
 mod sessions;
 mod static_files;
@@ -16,19 +27,20 @@ mod upgrade;
 use anyhow::{Context, Result};
 use http_body_util::{BodyExt, Full};
 use hyper::{
-    Method, Request, Response, StatusCode,
+    Method, Request, Response, StatusCode, Version,
     body::{Body, Bytes},
     header::{self, HeaderMap, HeaderName, HeaderValue},
-    http::uri::Authority,
+    http::uri::{Authority, PathAndQuery},
 };
 use javawc::wasm::archive_runtime::{self as abi, Import, ServletMappings};
-use std::path::PathBuf;
+use std::{cell::OnceCell, path::PathBuf};
 use tokio::sync::oneshot;
-use wasmtime::{Caller, Linker, Module, Store, TypedFunc};
+use wasmtime::{Caller, Linker, Store, TypedFunc};
 use wasmtime_wasi::{FsPerms, WasiCtx};
 use wasmtime_wasi_http::{Error, WasiBody};
 
 use self::dispatch::{Dispatch, RequestPath, Routing};
+use self::response_encoding::ResponseEncoding;
 use self::response_output::{COPY_SIZE, Delivery, flush_pending};
 use super::{
     archive::{
@@ -37,10 +49,12 @@ use super::{
         stages::{self, IoEvents},
     },
     http_io::{BodyFrames, GuestBytes, bytes_array},
+    servlet_connection::{CloseConnection, SocketConnection},
     servlet_host::empty_response,
     servlet_path::RoutePath,
 };
 pub(super) use asynchronous::Pending;
+pub(super) use request_identity::ConnectionObject;
 pub(super) use upgrade::Handshake;
 
 pub(super) enum Work {
@@ -84,6 +98,16 @@ struct Host {
     sessions: sessions::Sessions,
     routing: Routing,
     resources: context_resources::Catalogue,
+    default_encodings: DefaultEncodings,
+    locale_encodings: response_locale::Charsets,
+    starting: bool,
+    realm: super::servlet_realm::Realm,
+}
+
+#[derive(Clone)]
+struct DefaultEncodings {
+    request: Option<Vec<u16>>,
+    response: Option<Vec<u16>>,
 }
 
 impl Deployment {
@@ -92,9 +116,18 @@ impl Deployment {
         metadata: &[u8],
         environment: &[(String, String)],
         directories: &[(PathBuf, String)],
+        realm: super::servlet_realm::Realm,
+        https_redirect: Option<super::servlet_transport::HttpsRedirect>,
     ) -> Result<Self> {
-        let mappings =
+        let mut mappings =
             ServletMappings::decode(metadata).context("reading binary Servlet mappings")?;
+        let units = |label: String| label.encode_utf16().collect();
+        let default_encodings = DefaultEncodings {
+            request: mappings.request_encoding.take().map(units),
+            response: mappings.response_encoding.take().map(units),
+        };
+        let locale_encodings =
+            response_locale::Charsets::new(std::mem::take(&mut mappings.locale_encodings));
         let sessions = sessions::Sessions::new(&mappings.sessions)?;
         let web = section(bytes, abi::web::SECTION)
             .map(|metadata| abi::web::Resources::decode(metadata, bytes))
@@ -108,15 +141,17 @@ impl Deployment {
             .map(context_resources::Catalogue::new)
             .transpose()?
             .unwrap_or_default();
-        let routing = Routing::new(mappings, web)?;
+        let routing = Routing::new(mappings, web, https_redirect)?;
         let engine = super::archive_engine(
             javawc::wasm::uses_thread_scheduler(bytes),
             archive::stack_trace::section(bytes).is_some(),
         )?;
-        let module = Module::new(&engine, bytes)?;
+        let (module, compilation) = archive::compile_module(&engine, bytes);
+        let module = module?;
         let mut linker = Linker::new(&engine);
         archive::link(&mut linker, |host: &mut Host| &mut host.archive, None)?;
         link(&mut linker)?;
+        security::link(&mut linker)?;
         dispatch::link(&mut linker)?;
         asynchronous::link(&mut linker)?;
         error::link(&mut linker)?;
@@ -124,6 +159,7 @@ impl Deployment {
         static_files::link(&mut linker)?;
         context_resources::link(&mut linker)?;
         response_output::link(&mut linker)?;
+        response_trailers::link(&mut linker)?;
         upgrade::link(&mut linker)?;
         let mut wasi = WasiCtx::builder();
         for (host, guest) in directories {
@@ -141,12 +177,17 @@ impl Deployment {
                 sessions,
                 routing,
                 resources,
+                default_encodings,
+                locale_encodings,
+                starting: false,
+                realm,
             },
         );
         store
             .data_mut()
             .archive
-            .register_trace_map(&module, bytes)?;
+            .register_module_metadata(&module, bytes, compilation)?;
+        let _java = store.data().archive.enter_java();
         let instance = linker.instantiate(&mut store, &module)?;
         let asynchronous = asynchronous::Exports::from_instance(&mut store, &instance)?;
         let stream_callbacks = asynchronous::StreamCallbacks::from_instance(&mut store, &instance)?;
@@ -162,7 +203,11 @@ impl Deployment {
             .get_func(&mut store, abi::FUTURE_TICK)
             .map(|function| function.typed(&store))
             .transpose()?;
-        if let Err(error) = start.call(&mut store, ()) {
+        store.data_mut().starting = true;
+        let started = start.call(&mut store, ());
+        archive::report_gc(&mut store, |host: &mut Host| &mut host.archive);
+        store.data_mut().starting = false;
+        if let Err(error) = started {
             sessions::discard_exception(&mut store, &error);
             if let Err(cleanup) = stop.call(&mut store, ()) {
                 eprintln!("error cleaning up binary Servlet deployment: {cleanup:#}");
@@ -182,21 +227,27 @@ impl Deployment {
         })
     }
 
-    pub(super) fn handle<B>(
-        &mut self,
-        request: Request<B>,
-        reply: oneshot::Sender<Response<WasiBody>>,
-    ) -> Option<Work>
+    pub(super) fn handle<B>(&mut self, request: Request<B>, reply: ResponseSender) -> Option<Work>
     where
         B: Body<Data = Bytes> + Send + 'static,
         B::Error: Into<Error>,
     {
+        // A pipelined request may have reached Hyper while the previous Java
+        // handler was unwinding after it had already closed the response body.
+        if request
+            .extensions()
+            .get::<CloseConnection>()
+            .is_some_and(CloseConnection::requested)
+        {
+            let _ = reply.send(Err(std::io::ErrorKind::ConnectionAborted.into()));
+            return None;
+        }
         let mut reply = Some(reply);
         match self.dispatch(request, &mut reply) {
             Ok(pending) => pending,
             Err(status) => {
                 if let Some(reply) = reply {
-                    let _ = reply.send(empty_response(status));
+                    let _ = reply.send(Ok(empty_response(status)));
                 }
                 None
             }
@@ -206,7 +257,7 @@ impl Deployment {
     fn dispatch<B>(
         &mut self,
         mut request: Request<B>,
-        reply: &mut Option<oneshot::Sender<Response<WasiBody>>>,
+        reply: &mut Option<ResponseSender>,
     ) -> std::result::Result<Option<Work>, StatusCode>
     where
         B: Body<Data = Bytes> + Send + 'static,
@@ -217,20 +268,56 @@ impl Deployment {
             RoutePath::RequestPath => request.uri().path().to_owned(),
             RoutePath::Normalized(path) => path,
         };
-        let routing = &self.store.data().routing;
+        if let Err(error) = self.expire_sessions() {
+            eprintln!("error expiring binary Servlet sessions: {error:#}");
+            return Err(StatusCode::INTERNAL_SERVER_ERROR);
+        }
+        let host = self.store.data_mut();
+        let routing = &host.routing;
+        let secures_missing = routing.secures_missing_resource(&path);
         let (servlet, pattern, mapped) = match routing.select(&path, false) {
             Some(route) => route,
-            None if routing.error_page(404).is_some() => {
+            None if secures_missing || routing.error_page(404).is_some() => {
                 (-1, "/", std::borrow::Cow::Borrowed(path.as_str()))
             }
             None => return Err(StatusCode::NOT_FOUND),
         };
+        let session = host.sessions.begin(request.headers(), request.uri().path());
+        let cached = host.sessions.authentication(&session);
+        let basic = routing.security.basic.as_ref();
+        let check_security = servlet >= 0 || secures_missing;
+        let pending_security = (check_security && basic.is_some_and(|basic| basic.session_authentication))
+            .then(|| security::Pending {
+                path: path.clone(),
+                mapped: mapped.to_string(),
+                missing_resource: servlet < 0,
+            });
+        let mut admission = if check_security && pending_security.is_none() {
+            routing.security.admit(
+                security::Incoming {
+                    path: &path,
+                    mapped: &mapped,
+                    method: request.method(),
+                    headers: request.headers(),
+                    target: request.uri().path_and_query(),
+                    secure: request
+                        .extensions()
+                        .get::<SocketConnection>()
+                        .is_some_and(|socket| socket.is_secure()),
+                },
+                &host.realm,
+                cached,
+            )
+        } else {
+            security::Admission { identity: cached.cloned(), ..security::Admission::default() }
+        };
+        let denied = admission.status.is_some();
         let name = if servlet < 0 {
             "default"
         } else {
             routing.name(servlet)
         };
-        let filters = if servlet >= 0 {
+        let filters = if servlet >= 0 && !denied {
             routing.filters(servlet, Some(&mapped), abi::DISPATCH_REQUEST)
         } else {
             Vec::new()
@@ -242,44 +329,54 @@ impl Deployment {
             pattern,
             name,
         );
-        let default_encoding = routing.request_encoding().map(str::to_owned);
-        let multipart = routing.multipart_config(servlet).cloned();
+        let default_encodings = host.default_encodings.clone();
+        let multipart = routing.multipart(servlet);
         let async_allowed =
-            self.asynchronous.is_some() && routing.async_supported(servlet, &filters);
-        if let Err(error) = self.expire_sessions() {
-            eprintln!("error expiring binary Servlet sessions: {error:#}");
-            return Err(StatusCode::INTERNAL_SERVER_ERROR);
-        }
+            !denied && self.asynchronous.is_some() && routing.async_supported(servlet, &filters);
         let Some(token) = self.token.checked_add(1) else {
             return Err(StatusCode::INTERNAL_SERVER_ERROR);
         };
         self.token = token;
-        let session = self
-            .store
-            .data_mut()
-            .sessions
-            .begin(request.headers(), request.uri().path());
         let upgrade = upgrade::offered(&mut request);
         let delivery = Delivery::Pending(reply.take().expect("request response sender"));
         let mut exchange = Exchange::new(
             token,
+            servlet,
             request,
             view,
             filters,
             session,
             delivery,
-            default_encoding,
+            default_encodings,
         );
-        exchange.multipart.config = multipart;
+        exchange.multipart = multipart;
         exchange.upgrade = upgrade;
         exchange.async_allowed = async_allowed;
         exchange.can_start_async = true;
-        if servlet < 0 {
-            let missing = error::missing_resource(&exchange.view.uri);
-            exchange.send_error(404, Some(missing));
+        exchange.authentication = security::basic::RequestAuthentication::new(
+            admission.identity.take(), basic.is_none(),
+        );
+        exchange.pending_security = pending_security;
+        if !denied && servlet < 0 && exchange.pending_security.is_none() {
+            exchange.send_missing_resource();
         }
+        exchange.apply_admission(admission);
         self.store.data_mut().exchange = Some(exchange);
-        let result = self.handle.call(&mut self.store, (servlet, token));
+        let _java = self.store.data().archive.enter_java();
+        let selected = if denied { -1 } else { servlet };
+        let result = self.handle.call(&mut self.store, (selected, token));
+        let java_failure = result
+            .as_ref()
+            .is_err_and(|error| error.is::<wasmtime::ThrownException>());
+        let result = result.and_then(|()| {
+            let exchange = self.active_exchange();
+            if exchange.async_cycle.is_none() && exchange.committed_error_close.is_none()
+            {
+                response_trailers::collect(&mut self.store, token)?;
+            }
+            Ok(())
+        });
+        archive::report_gc(&mut self.store, |host: &mut Host| &mut host.archive);
         let mut exchange = self
             .store
             .data_mut()
@@ -295,6 +392,16 @@ impl Deployment {
             sessions::discard_exception(&mut self.store, error);
             eprintln!("error calling binary Servlet deployment: {error:#}");
         }
+        if exchange.committed
+            && !exchange.defers_upgrade_response()
+            && (java_failure || exchange.committed_error_close.is_some())
+        {
+            exchange.finish_committed_error();
+            return Ok(None);
+        }
+        if java_failure && !exchange.committed {
+            exchange.report_uncaught_exception();
+        }
         Ok(upgrade::finish_http(exchange, result.is_ok()).map(Work::Upgrade))
     }
 
@@ -307,12 +414,14 @@ impl Deployment {
     }
 
     pub(super) fn stop(&mut self) -> Result<()> {
+        let _java = self.store.data().archive.enter_java();
         self.stop
             .call(&mut self.store, ())
             .map_err(|error| error.context("stopping binary Servlet deployment").into())
     }
 
     pub(super) fn expire_sessions(&mut self) -> Result<()> {
+        let _java = self.store.data().archive.enter_java();
         if let Some(tick) = &self.future_tick {
             tick.call(&mut self.store, ())?;
         }
@@ -322,29 +431,42 @@ impl Deployment {
 
 struct Exchange {
     token: i64,
+    original_servlet: i32,
     session: sessions::RequestSession,
     filters: Vec<i32>,
     dispatches: Vec<Dispatch>,
     method: Method,
+    version: Version,
+    sockets: Option<SocketConnection>,
+    close_connection: Option<CloseConnection>,
+    local_name: OnceCell<String>,
     view: RequestPath,
     authority: Option<Authority>,
+    transport_target: Option<PathAndQuery>,
     request_headers: HeaderMap,
+    identity: request_identity::State,
+    authentication: security::basic::RequestAuthentication,
+    pending_security: Option<security::Pending>,
+    request_content_length: i64,
     request_body: RequestBody,
     parameters_state: parameters::RequestParameters,
     multipart: multipart::Multipart,
     status: StatusCode,
-    headers: HeaderMap,
+    headers: response_headers::Fields,
     body: Vec<u8>,
     body_sent: usize,
     delivery: Delivery,
-    encoding: Encoding,
+    encoding: ResponseEncoding,
+    locale: response_locale::State,
     output: response_output::Mode,
+    response_trailers: response_trailers::State,
     write_listener: Option<response_output::WriteRegistration>,
     buffer_size: usize,
     committed: bool,
     closed: bool,
     pending_error: Option<error::Report>,
     active_error: Option<error::Dispatch>,
+    committed_error_close: Option<bool>,
     async_allowed: bool,
     can_start_async: bool,
     async_generation: i64,
@@ -361,14 +483,42 @@ enum RedirectBody {
 }
 
 impl Exchange {
+    fn is_secure(&self) -> bool {
+        self.sockets.is_some_and(SocketConnection::is_secure)
+    }
+
+    fn send_missing_resource(&mut self) {
+        let message = error::missing_resource(&self.view.uri);
+        self.send_error(404, Some(message));
+    }
+
+    fn apply_admission(&mut self, admission: security::Admission) {
+        if admission.private {
+            self.headers.insert(header::CACHE_CONTROL, header::HeaderValue::from_static("private"));
+        }
+        if let Some(status) = admission.status {
+            if let Some(location) = admission.redirect.as_deref()
+                && self.redirect(Some(location), i32::from(StatusCode::FOUND.as_u16()), RedirectBody::Empty) == 1
+            {
+                return;
+            }
+            let message = admission.protected_transport.then(|| self.view.uri.clone());
+            self.send_error(i32::from(status.as_u16()), message);
+            if let Some(challenge) = admission.challenge {
+                self.headers.insert(header::WWW_AUTHENTICATE, challenge);
+            }
+        }
+    }
+
     fn new<B>(
         token: i64,
+        original_servlet: i32,
         request: Request<B>,
         view: RequestPath,
         filters: Vec<i32>,
         session: sessions::RequestSession,
         delivery: Delivery,
-        default_encoding: Option<String>,
+        default_encodings: DefaultEncodings,
     ) -> Self
     where
         B: Body<Data = Bytes> + Send + 'static,
@@ -376,9 +526,10 @@ impl Exchange {
     {
         let (request, body) = request.into_parts();
         let trailers_possible = trailers::request_can_have_trailers(&request);
+        let identity = request_identity::State::new(&request);
         let parameters_state = parameters::RequestParameters::new(
             parameters::request_encoding(&request.headers),
-            default_encoding,
+            default_encodings.request,
         );
         let authority = request.uri.authority().cloned().or_else(|| {
             request
@@ -391,12 +542,22 @@ impl Exchange {
         });
         Self {
             token,
+            original_servlet,
             session,
             filters,
             dispatches: Vec::new(),
             method: request.method,
+            version: request.version,
+            sockets: request.extensions.get::<SocketConnection>().copied(),
+            close_connection: request.extensions.get::<CloseConnection>().cloned(),
+            local_name: OnceCell::new(),
+            identity,
+            authentication: security::basic::RequestAuthentication::default(),
+            pending_security: None,
             view,
             authority,
+            transport_target: request.uri.path_and_query().cloned(),
+            request_content_length: request_headers::content_length(&request.headers),
             request_headers: request.headers,
             request_body: RequestBody {
                 frames: BodyFrames::new(body.map_err(Into::into).boxed_unsync()),
@@ -407,18 +568,21 @@ impl Exchange {
             parameters_state,
             multipart: multipart::Multipart::default(),
             status: StatusCode::OK,
-            headers: HeaderMap::new(),
+            headers: response_headers::Fields::default(),
             body: Vec::new(),
             body_sent: 0,
             delivery,
-            encoding: Encoding::Latin1,
+            encoding: ResponseEncoding::new(default_encodings.response),
+            locale: response_locale::State::default(),
             output: response_output::Mode::Unselected,
+            response_trailers: response_trailers::State::default(),
             write_listener: None,
             buffer_size: response_output::DEFAULT_BUFFER_SIZE,
             committed: false,
             closed: false,
             pending_error: None,
             active_error: None,
+            committed_error_close: None,
             async_allowed: false,
             can_start_async: false,
             async_generation: 0,
@@ -430,6 +594,31 @@ impl Exchange {
     }
 
     fn text(&self, kind: i32, name: Option<&str>) -> Option<Vec<u16>> {
+        if kind == abi::SERVLET_REQUEST_ENCODING {
+            return self.parameters_state.encoding_units();
+        }
+        if kind == abi::SERVLET_REQUEST_READER_ENCODING {
+            return Some(parameters::reader_encoding(self));
+        }
+        if kind == abi::SERVLET_RESPONSE_ENCODING {
+            return Some(self.encoding.units());
+        }
+        if kind == abi::SERVLET_RESPONSE_HEADER_VALUE {
+            return self
+                .response_header(name?)
+                .map(|value| value.encode_utf16().collect());
+        }
+        if let Some(text) = request_origin::text(self, kind) {
+            return Some(text);
+        }
+        if let Some(text) = request_identity::text(self, kind) {
+            return Some(text);
+        }
+        if matches!(kind, abi::servlet_authentication::AUTH_TYPE | abi::servlet_authentication::REMOTE_USER) {
+            let identity = self.authentication.identity()?;
+            let value = if kind == abi::servlet_authentication::AUTH_TYPE { identity.scheme() } else { identity.name() };
+            return Some(value.encode_utf16().collect());
+        }
         if matches!(
             kind,
             abi::SERVLET_HEADER_VALUE | abi::SERVLET_REQUEST_CONTENT_TYPE
@@ -459,10 +648,10 @@ impl Exchange {
         }
         let text = match kind {
             abi::SERVLET_METHOD => self.dispatch_method().as_str(),
-            abi::SERVLET_URI => &self.view.uri,
-            abi::SERVLET_QUERY => self.view.query.as_deref()?,
-            abi::SERVLET_PATH => &self.view.servlet_path,
-            abi::SERVLET_PATH_INFO => self.view.path_info.as_deref()?,
+            abi::SERVLET_URI => &self.request_path().uri,
+            abi::SERVLET_QUERY => self.request_path().query.as_deref()?,
+            abi::SERVLET_PATH => &self.request_path().servlet_path,
+            abi::SERVLET_PATH_INFO => self.request_path().path_info.as_deref()?,
             abi::SERVLET_CONTEXT => "",
             abi::SERVLET_DISPATCH_ATTRIBUTE | abi::SERVLET_LEGACY_DISPATCH_ATTRIBUTE => {
                 self.dispatch_attribute(name?, kind == abi::SERVLET_LEGACY_DISPATCH_ATTRIBUTE)?
@@ -471,8 +660,6 @@ impl Exchange {
                 self.mapping_text(kind, name?)?
             }
             abi::SERVLET_ERROR_ATTRIBUTE => self.error_text(name?)?,
-            abi::SERVLET_RESPONSE_ENCODING => self.encoding.name(),
-            abi::SERVLET_REQUEST_ENCODING => self.parameters_state.encoding()?,
             abi::SERVLET_CONTENT_TYPE => self.headers.get(header::CONTENT_TYPE)?.to_str().ok()?,
             _ => return None,
         };
@@ -494,9 +681,14 @@ impl Exchange {
         } else {
             Bytes::new()
         };
-        let body = Full::new(data)
-            .map_err(|never| match never {})
-            .boxed_unsync();
+        let body = Full::new(data).map_err(|never| match never {});
+        let trailers = std::mem::take(&mut self.response_trailers.fields);
+        let body = if trailers.is_empty() {
+            body.boxed_unsync()
+        } else {
+            body.with_trailers(std::future::ready(Some(Ok(trailers))))
+                .boxed_unsync()
+        };
         let mut response = self.response_with_body(body);
         if head && self.status_allows_body() {
             response
@@ -508,16 +700,27 @@ impl Exchange {
     }
 
     fn response_with_body(&mut self, body: WasiBody) -> Response<WasiBody> {
+        if self.chunked_trailers() {
+            self.headers.remove(header::CONTENT_LENGTH);
+            self.headers.insert(
+                header::TRANSFER_ENCODING,
+                HeaderValue::from_static("chunked"),
+            );
+        }
+        self.locale.apply_header(&mut self.headers);
         let mut response = Response::new(body);
         *response.status_mut() = self.status;
-        *response.headers_mut() = self.headers.clone();
+        *response.headers_mut() = (*self.headers).clone();
         self.add_session_cookie(&mut response);
         response
     }
 
     fn add_session_cookie(&mut self, response: &mut Response<WasiBody>) {
         if let Some(cookie) = self.session.cookie.take() {
-            response.headers_mut().append(header::SET_COOKIE, cookie);
+            response
+                .headers_mut()
+                .append(header::SET_COOKIE, cookie.clone());
+            self.headers.append(header::SET_COOKIE, cookie);
         }
     }
 
@@ -549,49 +752,50 @@ impl Exchange {
         1
     }
 
-    fn header(&mut self, name: &str, value: &str, mode: i32) -> bool {
+    fn header(&mut self, spelling: &str, value: Option<&str>, mode: i32) -> bool {
         if self.is_committed() || self.including() {
             return true;
         }
-        let (name, value) = match mode {
-            2 => (header::CONTENT_TYPE, name),
+        let name = match mode {
+            2 => return self.set_content_type(Some(spelling)),
             3 => {
-                if self.output != response_output::Mode::Writer
-                    && let Some(encoding) = Encoding::lookup(name)
-                {
-                    self.encoding = encoding;
-                }
+                self.set_response_encoding(Some(spelling.encode_utf16().collect()));
                 return true;
             }
             0 | 1 => {
-                let Ok(name) = name.parse::<HeaderName>() else {
+                if spelling.is_empty() || (mode == 1 && value.is_none()) {
+                    return true;
+                }
+                let Ok(name) = spelling.parse::<HeaderName>() else {
                     return false;
                 };
-                (name, value)
+                name
             }
             _ => return false,
         };
-        let output_type;
-        let value = if name == header::CONTENT_TYPE {
-            if self.output == response_output::Mode::Writer {
-                output_type = content_type_with_encoding(value, self.encoding);
-                output_type.as_str()
+        if name == header::CONTENT_TYPE {
+            return self.set_content_type(value);
+        }
+        if name == header::CONTENT_LENGTH {
+            if let Some(length) = value.and_then(|value| value.parse::<i64>().ok())
+                && length >= 0
+            {
+                self.headers.insert(name, HeaderValue::from(length));
             } else {
-                if let Some(encoding) = charset(value).and_then(Encoding::lookup) {
-                    self.encoding = encoding;
-                }
-                value
+                self.headers.remove(name);
             }
-        } else {
-            value
-        };
-        let Ok(value) = HeaderValue::from_str(value) else {
+            return true;
+        }
+        let Ok(value) = value.map(HeaderValue::from_str).transpose() else {
             return false;
         };
-        if mode == 1 {
-            self.headers.append(name, value);
-        } else {
-            self.headers.insert(name, value);
+        if mode == 0 && name == header::SET_COOKIE {
+            self.session.cookie = None;
+        }
+        match value {
+            Some(value) if mode == 1 => self.headers.add(name, value, spelling),
+            Some(value) => self.headers.set(name, value, spelling),
+            None => self.headers.remove(name),
         }
         true
     }
@@ -603,11 +807,12 @@ impl Exchange {
         if self.is_committed() {
             return 0;
         }
-        let Some(location) = location.filter(|location| session_urls::valid_reference(location))
+        let Some(location) =
+            location.and_then(|location| redirect_location::resolve(self, location))
         else {
             return abi::SERVLET_REDIRECT_BAD_INPUT;
         };
-        let Ok(location_header) = HeaderValue::from_str(location) else {
+        let Ok(location_header) = HeaderValue::from_str(&location) else {
             return abi::SERVLET_REDIRECT_BAD_INPUT;
         };
         if status < 100 || self.status(status) == 0 {
@@ -632,51 +837,18 @@ impl Exchange {
     }
 
     fn write(&mut self, text: &str, mode: i32) -> bool {
-        if mode != -3 && self.pending_error.is_some() {
+        if self.pending_error.is_some() {
             return true;
         }
         match mode {
-            -3 => {
-                if self.output == response_output::Mode::Stream {
-                    return false;
-                }
-                if self.output == response_output::Mode::Writer {
-                    return true;
-                }
-                self.output = response_output::Mode::Writer;
-                if let Some(content_type) = self
-                    .headers
-                    .get(header::CONTENT_TYPE)
-                    .and_then(|value| value.to_str().ok())
-                    && let Ok(value) = HeaderValue::from_str(&content_type_with_encoding(
-                        content_type,
-                        self.encoding,
-                    ))
-                {
-                    self.headers.insert(header::CONTENT_TYPE, value);
-                }
-            }
             -2 => {
                 self.closed = true;
                 self.committed = true;
             }
             -1 => return self.commit_buffer(),
             0 | 1 if !self.closed => {
-                return match self.encoding {
-                    Encoding::Utf8 => self.write_bytes(text.as_bytes()),
-                    Encoding::Latin1 | Encoding::Ascii => {
-                        let max = if matches!(self.encoding, Encoding::Latin1) {
-                            255
-                        } else {
-                            127
-                        };
-                        let bytes: Vec<_> = text
-                            .chars()
-                            .map(|ch| if u32::from(ch) <= max { ch as u8 } else { b'?' })
-                            .collect();
-                        self.write_bytes(&bytes)
-                    }
-                };
+                let bytes = self.encoding.encode(text);
+                return self.write_bytes(&bytes);
             }
             0 | 1 => {}
             _ => return false,
@@ -684,6 +856,8 @@ impl Exchange {
         true
     }
 }
+
+type ResponseSender = oneshot::Sender<std::io::Result<Response<WasiBody>>>;
 
 struct RequestBody {
     frames: BodyFrames,
@@ -697,11 +871,14 @@ impl RequestBody {
         !self.trailers_possible || self.frames.completed()
     }
 
-    async fn read(&mut self, count: usize) -> Result<Bytes, Error> {
+    async fn prepare_read(&mut self, count: usize) -> Result<(), Error> {
         if self.closed {
             return Err(Error::ConnectionTerminated);
         }
-        let result = self.frames.read(count).await;
+        if count == 0 {
+            return Ok(());
+        }
+        let result = self.frames.fill().await;
         if result.is_err() {
             self.closed = true;
         }
@@ -727,8 +904,44 @@ impl RequestBody {
 
 fn link(linker: &mut Linker<Host>) -> wasmtime::Result<()> {
     parameters::link(linker)?;
+    request_headers::link(linker)?;
+    request_origin::link(linker)?;
+    request_identity::link(linker)?;
+    cookies::link(linker)?;
+    response_encoding::link(linker)?;
+    response_locale::link(linker)?;
+    response_headers::link(linker)?;
     multipart::link(linker)?;
     trailers::link(linker)?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::ServletContextConfigure.name(),
+        |mut caller: Caller<'_, Host>, operation: i32, value: i32| {
+            if !caller.data().starting {
+                return 0;
+            }
+            use abi::servlet_context_settings::*;
+            match operation {
+                CHECK_STARTING => 1,
+                SESSION_TIMEOUT => {
+                    caller.data_mut().sessions.set_default_timeout(value);
+                    1
+                }
+                SESSION_TRACKING_MODES => {
+                    i32::from(caller.data_mut().sessions.set_tracking_modes(value))
+                }
+                SERVLET_ASYNC_ENABLE
+                | SERVLET_ASYNC_DISABLE
+                | FILTER_ASYNC_ENABLE
+                | FILTER_ASYNC_DISABLE => i32::from(caller.data_mut().routing.set_async_supported(
+                    matches!(operation, FILTER_ASYNC_ENABLE | FILTER_ASYNC_DISABLE),
+                    value,
+                    matches!(operation, SERVLET_ASYNC_ENABLE | FILTER_ASYNC_ENABLE),
+                )),
+                _ => 0,
+            }
+        },
+    )?;
     linker.func_wrap(
         abi::MODULE,
         Import::ServletText.name(),
@@ -738,8 +951,31 @@ fn link(linker: &mut Linker<Host>) -> wasmtime::Result<()> {
          name: Option<GuestArray>,
          template: GuestArray| {
             let name = name.map(|name| string(&mut caller, &name)).transpose()?;
-            let value = active(&mut caller, token)
-                .and_then(|exchange| exchange.text(kind, name.as_deref()));
+            // Older programmatic BASIC artifacts share the local-name selector.
+            let challenge = matches!(
+                kind,
+                abi::servlet_credentials::CHALLENGE_TEXT | abi::servlet_request_origin::LOCAL_NAME
+            ) && active(&mut caller, token)
+                .is_some_and(|exchange| exchange.authentication.take_challenge());
+            let value = match kind {
+                abi::SERVLET_CONTEXT_REQUEST_ENCODING => {
+                    caller.data().default_encodings.request.clone()
+                }
+                abi::SERVLET_CONTEXT_RESPONSE_ENCODING => {
+                    caller.data().default_encodings.response.clone()
+                }
+                abi::SERVLET_CONTEXT_SERVER_INFO => Some(
+                    concat!("JavaWC/", env!("CARGO_PKG_VERSION"))
+                        .encode_utf16()
+                        .collect(),
+                ),
+                _ if challenge => caller.data().routing.security.basic
+                    .as_ref()
+                    .and_then(|basic| std::str::from_utf8(basic.challenge.as_bytes()).ok())
+                    .map(|text| text.encode_utf16().collect()),
+                _ => active(&mut caller, token)
+                    .and_then(|exchange| exchange.text(kind, name.as_deref())),
+            };
             value
                 .map(|units| char_array(&mut caller, &template, units))
                 .transpose()
@@ -786,9 +1022,14 @@ fn link(linker: &mut Linker<Host>) -> wasmtime::Result<()> {
          mode: i32|
          -> wasmtime::Result<i32> {
             let name = string(&mut caller, &name)?;
-            let value = string(&mut caller, &value)?;
+            let value = if mode & abi::SERVLET_HEADER_NULL_VALUE == 0 {
+                Some(string(&mut caller, &value)?)
+            } else {
+                None
+            };
+            let mode = mode & !abi::SERVLET_HEADER_NULL_VALUE;
             Ok(i32::from(active(&mut caller, token).is_some_and(
-                |exchange| exchange.header(&name, &value, mode),
+                |exchange| exchange.header(&name, value.as_deref(), mode),
             )))
         },
     )?;
@@ -826,6 +1067,9 @@ fn link(linker: &mut Linker<Host>) -> wasmtime::Result<()> {
          text: Option<GuestArray>,
          mode: i32|
          -> wasmtime::Result<i32> {
+            if mode == -3 {
+                return Ok(active(&mut caller, token).map_or(0, Exchange::select_writer));
+            }
             if mode == -1
                 && let Some(exchange) = active(&mut caller, token)
                 && exchange.write_listener.is_some()
@@ -869,11 +1113,18 @@ fn link(linker: &mut Linker<Host>) -> wasmtime::Result<()> {
         Import::ServletBodyState.name(),
         |mut caller: Caller<'_, Host>, token: i64, operation: i32| {
             active(&mut caller, token).map_or(0, |exchange| {
-                if operation == abi::SERVLET_BODY_SELECT {
+                if operation == abi::SERVLET_BODY_READER_SELECTED {
+                    i32::from(exchange.parameters_state.has_reader())
+                } else if matches!(
+                    operation,
+                    abi::SERVLET_BODY_SELECT | abi::SERVLET_BODY_SELECT_READER
+                ) {
                     if exchange.multipart.reading() {
                         abi::servlet_parameters::REENTRANT
                     } else {
-                        exchange.parameters_state.select_input()
+                        exchange
+                            .parameters_state
+                            .select_input(operation == abi::SERVLET_BODY_SELECT_READER)
                     }
                 } else {
                     exchange.request_body.state(operation)
@@ -905,7 +1156,7 @@ fn write_text(
 ) -> wasmtime::Result<bool> {
     if mode < 0 {
         let accepted = active(caller, token).is_some_and(|exchange| exchange.write(text, mode));
-        return Ok(accepted && (mode == -3 || flush_pending(caller, token)?));
+        return Ok(accepted && flush_pending(caller, token)?);
     }
     while !text.is_empty() {
         let (chunk, rest) = text.split_at(text.floor_char_boundary(COPY_SIZE));
@@ -929,8 +1180,21 @@ fn read_body(
     output: Option<GuestArray>,
     offset: i32,
     length: i32,
-    fill: i32,
+    mode: i32,
 ) -> wasmtime::Result<i32> {
+    if mode == abi::SERVLET_READ_ONLY_BUFFER || mode == abi::SERVLET_READ_BUFFER && length == 0 {
+        let status = inspect_chunk(&mut caller, token, length as usize, |frames, length| {
+            if length == 0 {
+                0
+            } else if frames.available() == 0 {
+                -1
+            } else {
+                abi::SERVLET_BODY_READ_ONLY
+            }
+        })?;
+        return Ok(status.unwrap_or_else(|failure| failure));
+    }
+    let fill = mode == 1;
     let output = output
         .as_ref()
         .map(|output| GuestBytes::new(&caller, output, offset, length))
@@ -949,7 +1213,7 @@ fn read_body(
             Err(status) => return Ok(status),
         };
         if bytes.is_empty() {
-            return Ok(if count == 0 && fill == 0 {
+            return Ok(if count == 0 && !fill {
                 -1
             } else {
                 count as i32
@@ -960,7 +1224,7 @@ fn read_body(
         };
         output.copy_from(&mut caller, count, &bytes)?;
         count += bytes.len();
-        if fill == 0 {
+        if !fill {
             break;
         }
     }
@@ -997,16 +1261,28 @@ fn read_chunk(
     token: i64,
     length: usize,
 ) -> wasmtime::Result<std::result::Result<Bytes, i32>> {
+    inspect_chunk(caller, token, length, BodyFrames::take)
+}
+
+fn inspect_chunk<T>(
+    caller: &mut Caller<'_, Host>,
+    token: i64,
+    length: usize,
+    read: impl FnOnce(&mut BodyFrames, usize) -> T,
+) -> wasmtime::Result<std::result::Result<T, i32>> {
     loop {
         let events = IoEvents::new(&caller.data().archive);
         let Some(exchange) = active(caller, token) else {
             return Ok(Err(abi::SERVLET_BODY_ERROR));
         };
-        if let Some(bytes) = exchange.request_body.nonblocking_read(length) {
-            return Ok(bytes);
+        let body = &mut exchange.request_body;
+        if let Some(ready) = body.nonblocking_readiness() {
+            return Ok(ready.map(|()| read(&mut body.frames, length)));
         }
-        if let Some(data) = events.wait(exchange.request_body.read(length)) {
-            return Ok(data.map_err(|_| abi::SERVLET_BODY_ERROR));
+        if let Some(ready) = events.wait(body.prepare_read(length)) {
+            return Ok(ready
+                .map(|()| read(&mut body.frames, length))
+                .map_err(|_| abi::SERVLET_BODY_ERROR));
         }
         // Release the exchange borrow before entering Java on the owning store.
         stages::poll_ready(caller, |host| &mut host.archive)?;
@@ -1019,57 +1295,4 @@ fn active<'a>(caller: &'a mut Caller<'_, Host>, token: i64) -> Option<&'a mut Ex
         .exchange
         .as_mut()
         .filter(|exchange| exchange.token == token)
-}
-
-#[derive(Clone, Copy)]
-enum Encoding {
-    Utf8,
-    Latin1,
-    Ascii,
-}
-
-impl Encoding {
-    fn lookup(name: &str) -> Option<Self> {
-        match name.to_ascii_lowercase().as_str() {
-            "utf-8" | "utf8" => Some(Self::Utf8),
-            "iso-8859-1" | "iso8859-1" | "latin1" => Some(Self::Latin1),
-            "us-ascii" | "ascii" => Some(Self::Ascii),
-            _ => None,
-        }
-    }
-
-    fn name(self) -> &'static str {
-        match self {
-            Self::Utf8 => "UTF-8",
-            Self::Latin1 => "ISO-8859-1",
-            Self::Ascii => "US-ASCII",
-        }
-    }
-}
-
-fn charset(content_type: &str) -> Option<&str> {
-    content_type.split(';').skip(1).find_map(|parameter| {
-        let (key, value) = parameter.split_once('=')?;
-        key.trim()
-            .eq_ignore_ascii_case("charset")
-            .then(|| value.trim().trim_matches('"'))
-    })
-}
-
-fn content_type_with_encoding(content_type: &str, encoding: Encoding) -> String {
-    use std::fmt::Write;
-
-    let mut parts = content_type.split(';');
-    let mut value = parts.next().unwrap_or_default().to_owned();
-    for part in parts {
-        if !part
-            .split_once('=')
-            .is_some_and(|(key, _)| key.trim().eq_ignore_ascii_case("charset"))
-        {
-            value.push(';');
-            value.push_str(part);
-        }
-    }
-    write!(value, ";charset={}", encoding.name()).unwrap();
-    value
 }

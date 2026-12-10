@@ -1,24 +1,31 @@
 //! Metadata and invocation adapters for methods in the linked class universe.
 
+pub(super) mod class_lookup;
 pub(super) mod defined;
+mod dispatch;
 pub(super) mod enclosing;
+pub(super) mod executable_pages;
 mod field;
 pub(super) mod generic;
 mod invoke;
+pub(super) mod member;
+pub(super) mod metadata;
+pub(super) mod method_text;
 pub(super) mod parameter_annotations;
 pub(super) mod parameters;
+pub(super) mod proxy_methods;
 mod records;
 mod sealed;
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashMap},
     io::{Read, Seek},
 };
 
 use anyhow::{Context, Result, ensure};
 use wasm_encoder::{BlockType, HeapType, Instruction as W, ValType};
 
-use crate::java::classfile::{MethodRef, PUBLIC};
+use crate::java::classfile::{MethodRef, PUBLIC, STATIC};
 
 use super::{
     Body, Signature, Value,
@@ -28,17 +35,31 @@ use super::{
     collections, concurrent,
     exceptions::{self, Builtin, PAYLOAD},
     http,
-    link::Linker,
+    link::{Linker, NULL_REF},
     read_value, servlet,
 };
 
+pub(super) use dispatch::{
+    Permissions, dispatcher, member_flags as dispatch_flags, route, updater_policy,
+};
 pub(super) use invoke::Adapter;
-pub(super) use invoke::dispatcher;
+pub(super) use invoke::Helper as InvokeHelper;
 pub(super) use records::{
     RECORD_COMPONENT_FIELDS, RECORD_COMPONENT_INDEX, RECORD_COMPONENT_OWNER, Records,
 };
 
 pub(super) const CLASS_ID: u32 = 3;
+
+#[derive(Clone, Copy)]
+pub(super) enum Hint {
+    IntZero,
+    StringLiteral(u32),
+    StringSet(u32),
+    ClassLiteral(u32),
+    ClassByName(u32),
+    ClassSet(u32),
+    ClassBound(u32),
+}
 
 const FIELD_PRIMITIVES: [(&str, Primitive); 8] = [
     ("Boolean", Primitive::Boolean),
@@ -196,6 +217,7 @@ pub(super) enum Operation {
     Hash,
     Modifiers,
     TestModifier(u16),
+    MemberAccessFlags(Option<member::Location>),
     Equals,
     SetAccessible,
     TrySetAccessible,
@@ -369,6 +391,15 @@ impl Operation {
             (Builtin::Field, "isEnumConstant", "()Z") => {
                 Self::TestModifier(crate::java::classfile::ENUM)
             }
+            (Builtin::ReflectMember, "accessFlags", "()Ljava/util/Set;") => {
+                Self::MemberAccessFlags(None)
+            }
+            (Builtin::Field, "accessFlags", "()Ljava/util/Set;") => {
+                Self::MemberAccessFlags(Some(member::Location::Field))
+            }
+            (Builtin::Executable, "accessFlags", "()Ljava/util/Set;") => {
+                Self::MemberAccessFlags(Some(member::Location::Method))
+            }
             (
                 Builtin::Method | Builtin::ReflectConstructor | Builtin::Field,
                 "equals",
@@ -393,7 +424,7 @@ impl Operation {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub(super) enum Type {
     Reference(u32),
     Primitive(Primitive),
@@ -448,6 +479,7 @@ pub(super) struct Member {
     pub result: Type,
     name: u32,
     owner_mirror: u32,
+    owner_major: u16,
     param_mirrors: Vec<u32>,
     result_mirror: u32,
     pub scoped_resource: Option<super::resource::module::Access>,
@@ -477,6 +509,8 @@ impl Member {
             || self.reference.class == Builtin::ClassLoader.name()
                 && super::resource::parallel::is_registration(&self.reference)
             || super::language::package::caller_query(&self.reference).is_some()
+            || super::language::lookup::is_original(&self.reference)
+            || concurrent::field_updater::Kind::factory(&self.reference).is_some()
             || self.access_override().is_some()
             || self.scoped_resource.is_some()
     }
@@ -519,6 +553,12 @@ impl Member {
         let param_mirrors = params.iter().map(|param| param.mirror(linker)).collect();
         let result_mirror = result.mirror(linker);
         let owner_mirror = linker.class_mirror(owner).1;
+        let owner_major = linker
+            .classes
+            .file(owner)
+            .map_or(linker.classes.target_release() + 44, |file| {
+                file.version.major
+            });
         let name = if kind == Kind::Constructor {
             reference.class.replace('/', ".")
         } else {
@@ -541,6 +581,7 @@ impl Member {
             result,
             name,
             owner_mirror,
+            owner_major,
             param_mirrors,
             result_mirror,
             scoped_resource,
@@ -556,9 +597,7 @@ pub(super) struct Layout {
     pub classes: u32,
     member_types: [(u32, u32); 3],
     reference_array: u32,
-    equals: u32,
     null: u32,
-    no_method: u32,
     no_field: u32,
 }
 
@@ -577,9 +616,7 @@ impl Layout {
             );
         }
         let reference_array = linker.classes.reference_array().unwrap();
-        let equals = linker.string_equals();
         let null = linker.exception(Builtin::NullPointerException);
-        let no_method = linker.exception(Builtin::NoSuchMethodException);
         let no_field = linker.exception(Builtin::NoSuchFieldException);
         Ok(Self {
             accessible_object,
@@ -587,9 +624,7 @@ impl Layout {
             classes,
             member_types,
             reference_array,
-            equals,
             null,
-            no_method,
             no_field,
         })
     }
@@ -619,6 +654,7 @@ pub(super) enum Access {
     Allowed,
     Receiver(u32),
     Denied,
+    NestFailure(u32),
 }
 
 #[derive(Default)]
@@ -626,22 +662,59 @@ pub(super) struct Registry {
     pub layout: Option<Layout>,
     pub invokes: BTreeSet<(u32, Call)>,
     pub members: Vec<Member>,
-    enclosure_kinds: BTreeSet<Kind>,
-    enclosure_descriptors: BTreeMap<u32, u32>,
     pub access: BTreeMap<u32, Vec<Access>>,
     caller_adapters: BTreeMap<(u32, u32), u32>,
+    shared_adapters: BTreeMap<SharedAdapter, u32>,
+    adapter_scan: AdapterScan,
     queries: BTreeMap<Kind, Vec<Query>>,
+    bounded_queries: BTreeMap<BoundedQuery, BTreeSet<u32>>,
     scanned: BTreeMap<(u32, Kind), usize>,
     by_owner: BTreeMap<(u32, Kind), BTreeMap<usize, u32>>,
     records: Option<Records>,
     permits: Option<sealed::Permits>,
     pub parameters: Option<parameters::Parameters>,
     pub parameter_annotations: Option<parameter_annotations::ParameterAnnotations>,
+    pub member_flags: Option<member::Flags>,
+}
+
+#[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
+enum SharedAdapter {
+    CanAccess(Option<u32>),
+    InvalidFieldAccess(u32, Call, field::Failure),
+}
+
+impl SharedAdapter {
+    fn for_member<R>(member: &Member, call: Call, classes: &Classes<R>) -> Option<Self> {
+        match call {
+            Call::CanAccess => Some(Self::CanAccess(
+                (member.kind != Kind::Constructor && member.access & STATIC == 0)
+                    .then_some(member.owner),
+            )),
+            Call::Get(_) | Call::Set(_) => field::failure(member, call, classes)
+                .map(|failure| Self::InvalidFieldAccess(member.owner, call, failure)),
+            Call::Invoke | Call::Construct => None,
+        }
+    }
+}
+
+#[derive(Default)]
+struct AdapterScan {
+    members: usize,
+    calls: usize,
+    invoke_callers: usize,
 }
 
 #[derive(PartialEq)]
 struct Query {
     owners: Option<BTreeSet<u32>>,
+    name: Option<String>,
+}
+
+#[derive(Eq, Ord, PartialEq, PartialOrd)]
+struct BoundedQuery {
+    kind: Kind,
+    base: u32,
+    inherited: bool,
     name: Option<String>,
 }
 
@@ -658,9 +731,32 @@ impl Query {
 }
 
 impl Registry {
-    pub fn enable_runtime_enclosure(&mut self, kind: Kind) {
-        self.enclosure_kinds.insert(kind);
-        self.query(kind, None, None);
+    pub(super) fn force_method<R: Read + Seek>(
+        &mut self,
+        owner: u32,
+        reference: &MethodRef,
+        linker: &mut Linker<R>,
+    ) -> Result<u32> {
+        let (position, (access, declaration)) = linker
+            .reflected_declarations(owner, Kind::Method)
+            .into_iter()
+            .enumerate()
+            .find(|(_, (_, method))| method == reference)
+            .with_context(|| {
+                format!(
+                    "missing reflected method {}.{}",
+                    reference.class, reference.name
+                )
+            })?;
+        let ids = self.by_owner.entry((owner, Kind::Method)).or_default();
+        if let Some(&id) = ids.get(&position) {
+            return Ok(id);
+        }
+        let member = Member::new(Kind::Method, owner, access, declaration, linker)?;
+        let id = self.members.len() as u32;
+        self.members.push(member);
+        ids.insert(position, id);
+        Ok(id)
     }
 
     pub fn query(&mut self, kind: Kind, owners: Option<BTreeSet<u32>>, name: Option<String>) {
@@ -673,6 +769,53 @@ impl Registry {
         if queries.last() != Some(&broad) && !queries.contains(&query) {
             queries.push(query);
         }
+    }
+
+    pub fn query_subclasses(
+        &mut self,
+        kind: Kind,
+        base: u32,
+        inherited: bool,
+        name: Option<String>,
+    ) {
+        self.bounded_queries
+            .entry(BoundedQuery {
+                kind,
+                base,
+                inherited,
+                name,
+            })
+            .or_default();
+    }
+
+    fn expand_bounded_queries<R>(&mut self, classes: &Classes<R>, owners: &BTreeSet<u32>) {
+        let mut queries = std::mem::take(&mut self.bounded_queries);
+        for (query, registered) in &mut queries {
+            if self.queries.get(&query.kind).is_some_and(|queries| {
+                queries.iter().any(|other| {
+                    other.owners.is_none() && (other.name.is_none() || other.name == query.name)
+                })
+            }) {
+                continue;
+            }
+            let mut pending = BTreeSet::new();
+            for &owner in owners {
+                if registered.contains(&owner) || !classes.is_subclass(owner, query.base) {
+                    continue;
+                }
+                if query.inherited {
+                    pending.extend(classes.ancestors(owner));
+                    pending.extend(classes.superinterfaces(owner));
+                } else {
+                    pending.insert(owner);
+                }
+            }
+            pending.retain(|&owner| registered.insert(owner));
+            if !pending.is_empty() {
+                self.query(query.kind, Some(pending), query.name.clone());
+            }
+        }
+        self.bounded_queries = queries;
     }
 
     pub fn set_accessible<R: Read + Seek>(
@@ -708,9 +851,7 @@ impl Registry {
                 W::End,
             ]);
         }
-        let member_id = if trying { 1 } else { 2 };
-        layout.member_id(&mut code);
-        code.push(W::LocalSet(member_id));
+        let mut denied = vec![0u32; self.members.len().div_ceil(32)];
         for (id, member) in self.members.iter().enumerate() {
             if classes.can_override_member_access(caller, member.owner, member.access)
                 && !(member.kind == Kind::Constructor
@@ -718,12 +859,42 @@ impl Registry {
             {
                 continue;
             }
+            denied[id / 32] |= 1 << (id % 32);
+        }
+        let mut denied = denied
+            .into_iter()
+            .enumerate()
+            .filter(|&(_, mask)| mask != 0)
+            .peekable();
+        let has_denied_members = denied.peek().is_some();
+        if has_denied_members {
+            let member_id = if trying { 1 } else { 2 };
+            let word = member_id + 1;
+            layout.member_id(&mut code);
             code.extend([
-                W::LocalGet(member_id),
-                W::I32Const(id as i32),
-                W::I32Eq,
-                W::If(BlockType::Empty),
+                W::LocalTee(member_id),
+                W::I32Const(5),
+                W::I32ShrU,
+                W::LocalSet(word),
+                W::Block(BlockType::Result(ValType::I32)),
             ]);
+            for (index, mask) in denied {
+                // Wasm masks the shift count to the low five bits of the member ID.
+                code.extend([
+                    W::LocalGet(word),
+                    W::I32Const(index as i32),
+                    W::I32Eq,
+                    W::If(BlockType::Empty),
+                    W::I32Const(mask as i32),
+                    W::LocalGet(member_id),
+                    W::I32ShrU,
+                    W::I32Const(1),
+                    W::I32And,
+                    W::Br(1),
+                    W::End,
+                ]);
+            }
+            code.extend([W::I32Const(0), W::End, W::If(BlockType::Empty)]);
             if trying {
                 code.extend([W::I32Const(0), W::Return]);
             } else {
@@ -741,7 +912,10 @@ impl Registry {
             code.push(W::I32Const(1));
         }
         code.push(W::End);
-        Body::new([ValType::I32], code)
+        Body::new(
+            vec![ValType::I32; 2 * usize::from(has_denied_members)],
+            code,
+        )
     }
 
     pub fn enable_records(&mut self, records: Records) {
@@ -758,6 +932,7 @@ impl Registry {
             return Ok(());
         }
         let owners = linker.reflected_classes();
+        self.expand_bounded_queries(&linker.classes, &owners);
         for &owner in &owners {
             for (&kind, queries) in &self.queries {
                 let scanned = self.scanned.entry((owner, kind)).or_default();
@@ -780,6 +955,13 @@ impl Registry {
                     {
                         continue;
                     }
+                    if self
+                        .by_owner
+                        .get(&(owner, kind))
+                        .is_some_and(|ids| ids.contains_key(&position))
+                    {
+                        continue;
+                    }
                     // An optional dependency may leave a declaration's JVM type unresolved.
                     if let Ok(member) = Member::new(kind, owner, access, reference, linker) {
                         let id = self.members.len() as u32;
@@ -789,19 +971,6 @@ impl Registry {
                             .or_default()
                             .insert(position, id);
                     }
-                }
-            }
-        }
-        if !self.enclosure_kinds.is_empty() {
-            for (id, member) in self.members.iter().enumerate() {
-                if self.enclosure_kinds.contains(&member.kind) {
-                    self.enclosure_descriptors
-                        .entry(id as u32)
-                        .or_insert_with(|| {
-                            let descriptor: Vec<_> =
-                                member.reference.descriptor.encode_utf16().collect();
-                            linker.string_literal(&descriptor).1
-                        });
                 }
             }
         }
@@ -828,45 +997,69 @@ impl Registry {
         }
         if !self.invokes.is_empty() {
             let calls: BTreeSet<_> = self.invokes.iter().map(|&(_, call)| call).collect();
-            for (id, member) in self.members.iter_mut().enumerate() {
+            let invoke_callers: Vec<_> = self
+                .invokes
+                .iter()
+                .filter_map(|&(caller, call)| (call == Call::Invoke).then_some(caller))
+                .collect();
+            // Calls and their callers only grow during linking. A new one may
+            // need adapters for earlier members, so revisit that prefix then.
+            let start = if self.adapter_scan.calls == calls.len()
+                && self.adapter_scan.invoke_callers == invoke_callers.len()
+            {
+                self.adapter_scan.members
+            } else {
+                0
+            };
+            for (id, member) in self.members.iter_mut().enumerate().skip(start) {
                 for &call in &calls {
                     if call == Call::Invoke && member.uses_caller() {
-                        for &(caller, call) in &self.invokes {
-                            if call == Call::Invoke {
-                                self.caller_adapters
-                                    .entry((caller, id as u32))
-                                    .or_insert_with(|| {
-                                        linker.reflect_caller_adapter(id as u32, caller)
-                                    });
-                            }
+                        for &caller in &invoke_callers {
+                            self.caller_adapters
+                                .entry((caller, id as u32))
+                                .or_insert_with(|| {
+                                    linker.reflect_caller_adapter(id as u32, caller)
+                                });
                         }
                         continue;
                     }
-                    if call.kind().is_none_or(|kind| member.kind == kind) {
-                        member
-                            .adapters
-                            .entry(call)
-                            .or_insert_with(|| linker.reflect_adapter(id as u32, call));
+                    if call.kind().is_none_or(|kind| member.kind == kind)
+                        && !member.adapters.contains_key(&call)
+                    {
+                        // Member-specific access checks stay in the dispatcher.
+                        // Failing field operations still initialize their declaring class.
+                        let shared = SharedAdapter::for_member(member, call, &linker.classes);
+                        let adapter = if let Some(shared) = shared {
+                            *self
+                                .shared_adapters
+                                .entry(shared)
+                                .or_insert_with(|| linker.reflect_adapter(id as u32, call))
+                        } else {
+                            linker.reflect_adapter(id as u32, call)
+                        };
+                        member.adapters.insert(call, adapter);
                     }
                 }
             }
+            self.adapter_scan = AdapterScan {
+                members: self.members.len(),
+                calls: calls.len(),
+                invoke_callers: invoke_callers.len(),
+            };
             for &(caller, _) in &self.invokes {
                 let list = self.access.entry(caller).or_default();
-                for member in &self.members[list.len()..] {
-                    list.push(linker.reflect_access(caller, member));
+                let pending = &self.members[list.len()..];
+                if !pending.is_empty() {
+                    let source = linker.classes.reflected_caller(caller);
+                    list.extend(
+                        pending
+                            .iter()
+                            .map(|member| linker.reflect_access(caller, source, member)),
+                    );
                 }
             }
         }
         Ok(())
-    }
-
-    fn adapter(&self, caller: u32, id: usize, call: Call) -> Option<u32> {
-        let member = &self.members[id];
-        if call == Call::Invoke && member.uses_caller() {
-            self.caller_adapters.get(&(caller, id as u32)).copied()
-        } else {
-            member.adapters.get(&call).copied()
-        }
     }
 
     pub fn emit<R: Read + Seek>(
@@ -876,20 +1069,39 @@ impl Registry {
         mut code: Vec<W<'static>>,
         defined_helper: Option<u32>,
         clone_defined_parameters: Option<u32>,
+        class_lookup_table: Option<class_lookup::Table>,
+        member_metadata: Option<&metadata::Table>,
+        verify_class: Option<u32>,
+        missing_executable: Option<u32>,
     ) -> Body {
         let layout = self.layout.unwrap();
         let locals = match operation {
-            Operation::Lookup { kind, public } => {
-                self.search(layout, kind, public, classes, &mut code, defined_helper);
-                vec![ValType::I32, ValType::I32, PAYLOAD]
+            Operation::Lookup { kind, .. } => {
+                Self::search(
+                    layout,
+                    kind,
+                    classes,
+                    &mut code,
+                    defined_helper,
+                    class_lookup_table.expect("linked reflection lookup table"),
+                    verify_class,
+                    missing_executable,
+                );
+                class_lookup::SEARCH_LOCALS.to_vec()
             }
-            Operation::Enumerate { kind, public } => {
-                self.enumerate(layout, kind, public, classes, &mut code);
-                vec![ValType::I32, PAYLOAD]
+            Operation::Enumerate { kind, .. } => {
+                if let Some(verify) = verify_class {
+                    code.extend(Layout::field(layout.class, 0, CLASS_ID));
+                    code.push(W::Call(verify));
+                }
+                class_lookup_table
+                    .expect("linked reflection enumeration table")
+                    .enumerate(layout, kind, &mut code);
+                class_lookup::ENUMERATION_LOCALS.to_vec()
             }
             Operation::RecordComponents => {
                 self.records.as_ref().unwrap().emit(layout, &mut code);
-                vec![ValType::I32]
+                vec![ValType::I32, PAYLOAD]
             }
             Operation::Parameters => self.parameters.as_ref().unwrap().emit(
                 &self.members,
@@ -949,10 +1161,13 @@ impl Registry {
                 Vec::new()
             }
             Operation::Call(_) => unreachable!("caller-sensitive invocation must be specialized"),
-            _ => {
-                self.metadata(layout, operation, clone_defined_parameters, &mut code);
-                vec![ValType::I32]
-            }
+            _ => self.metadata(
+                layout,
+                operation,
+                clone_defined_parameters,
+                member_metadata,
+                &mut code,
+            ),
         };
         code.push(W::End);
         Body::new(locals, code)
@@ -1007,18 +1222,24 @@ impl Registry {
         ids
     }
 
-    fn search<R>(
-        &self,
+    fn search<R: Read + Seek>(
         layout: Layout,
         kind: Kind,
-        public: bool,
         classes: &Classes<R>,
         code: &mut Vec<W<'static>>,
         defined_lookup: Option<u32>,
+        table: class_lookup::Table,
+        verify_class: Option<u32>,
+        missing_executable: Option<u32>,
     ) {
-        let input_count = if kind == Kind::Method { 3 } else { 2 };
-        let (requested, length, actual) = (input_count, input_count + 1, input_count + 2);
+        let requested = if kind == Kind::Method { 3 } else { 2 };
+        let length = requested + 1;
         let parameters = if kind == Kind::Constructor { 1 } else { 2 };
+        let verify_first = classes.target_release() == 8;
+        if verify_first && let Some(verify) = verify_class {
+            code.extend(Layout::field(layout.class, 0, CLASS_ID));
+            code.push(W::Call(verify));
+        }
         if kind != Kind::Constructor {
             code.push(W::LocalGet(1));
             exceptions::check_nonnull(code, 1, layout.null);
@@ -1026,6 +1247,9 @@ impl Registry {
         }
         code.extend(Layout::field(layout.class, 0, CLASS_ID));
         code.push(W::LocalSet(requested));
+        if !verify_first && let Some(verify) = verify_class {
+            code.extend([W::LocalGet(requested), W::Call(verify)]);
+        }
         if kind == Kind::Method
             && let Some(defined_lookup) = defined_lookup
         {
@@ -1059,107 +1283,22 @@ impl Registry {
                 W::End,
             ]);
         }
-        let (member_class, _) = layout.member_types[kind as usize];
-        for owner in 0..classes.count() {
-            let ids = self.ids(owner, kind, public, classes);
-            if ids.is_empty() {
-                continue;
-            }
-            code.extend([
-                W::LocalGet(requested),
-                W::I32Const(owner as i32),
-                W::I32Eq,
-                W::If(BlockType::Empty),
-            ]);
-            let ids = if kind == Kind::Method {
-                preferred(&ids, &self.members, classes)
-            } else {
-                ids
-            };
-            for id in ids {
-                let member = &self.members[id as usize];
-                code.push(W::Block(BlockType::Empty));
-                if kind != Kind::Field {
-                    code.extend([
-                        W::LocalGet(length),
-                        W::I32Const(member.params.len() as i32),
-                        W::I32Ne,
-                        W::BrIf(0),
-                    ]);
-                }
-                if kind != Kind::Constructor {
-                    code.extend([
-                        W::Call(member.name),
-                        W::LocalGet(1),
-                        W::Call(layout.equals),
-                        W::I32Eqz,
-                        W::BrIf(0),
-                    ]);
-                }
-                for (index, param) in member.params.iter().enumerate() {
-                    code.extend([
-                        W::LocalGet(parameters),
-                        W::RefCastNonNull(HeapType::Concrete(layout.reference_array)),
-                        W::I32Const(index as i32),
-                        W::ArrayGet(layout.reference_array),
-                        W::LocalTee(actual),
-                        W::RefIsNull,
-                        W::BrIf(0),
-                    ]);
-                    code.extend(Layout::field(layout.class, actual, CLASS_ID));
-                    code.extend([W::I32Const(param.id()), W::I32Ne, W::BrIf(0)]);
-                }
-                method_object(kind, member_class, id, code);
-                code.extend([W::Return, W::End]);
-            }
-            code.push(W::End);
-        }
-        code.extend(exceptions::throw_new(if kind == Kind::Field {
-            layout.no_field
+        table.search(layout, kind, classes, code);
+        if kind == Kind::Field {
+            exceptions::throw_new_with_message(layout.no_field, W::LocalGet(1), code);
         } else {
-            layout.no_method
-        }));
-    }
-
-    fn enumerate<R>(
-        &self,
-        layout: Layout,
-        kind: Kind,
-        public: bool,
-        classes: &Classes<R>,
-        code: &mut Vec<W<'static>>,
-    ) {
-        code.extend(Layout::field(layout.class, 0, CLASS_ID));
-        code.push(W::LocalSet(1));
-        let (member_class, array) = layout.member_types[kind as usize];
-        for owner in 0..classes.count() {
-            let ids = self.ids(owner, kind, public, classes);
-            if ids.is_empty() {
-                continue;
-            }
             code.extend([
-                W::LocalGet(1),
-                W::I32Const(owner as i32),
-                W::I32Eq,
-                W::If(BlockType::Empty),
+                W::LocalGet(0),
+                if kind == Kind::Constructor {
+                    W::RefNull(NULL_REF)
+                } else {
+                    W::LocalGet(1)
+                },
+                W::LocalGet(parameters),
+                W::Call(missing_executable.expect("linked missing executable diagnostic")),
+                W::Unreachable,
             ]);
-            code.extend([
-                W::I32Const(ids.len() as i32),
-                W::ArrayNewDefault(array),
-                W::LocalSet(2),
-            ]);
-            for (index, &id) in ids.iter().enumerate() {
-                code.extend([
-                    W::LocalGet(2),
-                    W::RefCastNonNull(HeapType::Concrete(array)),
-                    W::I32Const(index as i32),
-                ]);
-                method_object(kind, member_class, id, code);
-                code.push(W::ArraySet(array));
-            }
-            code.extend([W::LocalGet(2), W::Return, W::End]);
         }
-        code.extend([W::I32Const(0), W::ArrayNewDefault(array)]);
     }
 
     fn metadata(
@@ -1167,47 +1306,45 @@ impl Registry {
         layout: Layout,
         operation: Operation,
         clone_defined_parameters: Option<u32>,
+        table: Option<&metadata::Table>,
         code: &mut Vec<W<'static>>,
-    ) {
+    ) -> Vec<ValType> {
         layout.member_id(code);
         code.push(W::LocalSet(1));
         if clone_defined_parameters.is_some() {
-            defined::metadata(
-                layout.member_types[Kind::Method as usize].0,
-                operation,
-                clone_defined_parameters,
-                code,
-            );
+            let method = layout.member_types[Kind::Method as usize].0;
+            if let Operation::MemberAccessFlags(Some(location)) = operation {
+                defined::access_flags(method, location, self.member_flags.unwrap(), code);
+            } else {
+                defined::metadata(method, operation, clone_defined_parameters, code);
+            }
         }
-        for (id, member) in self.members.iter().enumerate() {
+        if let Some(table) = table {
             code.extend([
                 W::LocalGet(1),
-                W::I32Const(id as i32),
-                W::I32Eq,
+                W::I32Const(self.members.len() as i32),
+                W::I32GeU,
                 W::If(BlockType::Empty),
+                W::Unreachable,
+                W::End,
             ]);
-            match operation {
-                Operation::Name => code.push(W::Call(member.name)),
-                Operation::Owner => code.push(W::Call(member.owner_mirror)),
-                Operation::ReturnType => code.push(W::Call(member.result_mirror)),
-                Operation::ParameterTypes => {
-                    code.extend(member.param_mirrors.iter().copied().map(W::Call));
-                    code.push(W::ArrayNewFixed {
-                        array_type_index: layout.classes,
-                        array_size: member.params.len() as u32,
-                    });
-                }
-                Operation::Count => code.push(W::I32Const(member.params.len() as i32)),
-                Operation::Hash => code.push(W::I32Const(member.hash_code())),
-                Operation::Modifiers => code.push(W::I32Const(i32::from(member.access))),
-                Operation::TestModifier(flag) => {
-                    code.push(W::I32Const(i32::from(member.access & flag != 0)))
-                }
-                _ => unreachable!("method metadata operation"),
-            }
-            code.extend([W::Return, W::End]);
+            table.emit(operation, layout, self.member_flags, code)
+        } else {
+            code.push(W::Unreachable);
+            vec![ValType::I32]
         }
-        code.push(W::Unreachable);
+    }
+
+    pub fn metadata_dependencies(&self, operation: Operation, output: &mut Vec<u32>) {
+        for member in &self.members {
+            match operation {
+                Operation::Name => output.push(member.name),
+                Operation::Owner => output.push(member.owner_mirror),
+                Operation::ReturnType => output.push(member.result_mirror),
+                Operation::ParameterTypes => output.extend(&member.param_mirrors),
+                _ => return,
+            }
+        }
     }
 }
 
@@ -1224,7 +1361,11 @@ fn declared_ids(
 }
 
 fn method_object(kind: Kind, class: u32, id: u32, code: &mut Vec<W<'static>>) {
-    code.extend([W::I32Const(0), W::I32Const(id as i32)]);
+    method_object_with_id(kind, class, W::I32Const(id as i32), code);
+}
+
+fn method_object_with_id(kind: Kind, class: u32, id: W<'static>, code: &mut Vec<W<'static>>) {
+    code.extend([W::I32Const(0), id]);
     if kind != Kind::Field {
         code.push(W::RefNull(super::link::NULL_REF));
     }
@@ -1236,27 +1377,22 @@ fn method_object(kind: Kind, class: u32, id: u32, code: &mut Vec<W<'static>>) {
 }
 
 fn preferred<R>(ids: &[u32], members: &[Member], classes: &Classes<R>) -> Vec<u32> {
-    let mut chosen: Vec<u32> = Vec::new();
+    let mut chosen = Vec::<u32>::new();
+    let mut slots = HashMap::new();
     for &id in ids {
         let member = &members[id as usize];
-        if let Some(other) = chosen.iter_mut().find(|other| {
-            let other = &members[**other as usize];
-            member.reference.name == other.reference.name
-                && member
-                    .params
-                    .iter()
-                    .map(|param| param.id())
-                    .eq(other.params.iter().map(|param| param.id()))
-        }) {
-            let old = &members[*other as usize];
+        let key = (member.reference.name.as_str(), member.params.as_slice());
+        if let Some(&position) = slots.get(&key) {
+            let old = &members[chosen[position] as usize];
             if let (Type::Reference(actual), Type::Reference(previous)) =
                 (member.result, old.result)
                 && actual != previous
                 && classes.is_assignable(actual, previous)
             {
-                *other = id;
+                chosen[position] = id;
             }
         } else {
+            slots.insert(key, chosen.len());
             chosen.push(id);
         }
     }
@@ -1292,6 +1428,26 @@ pub(super) fn builtin_signatures(builtin: Builtin) -> Vec<(String, String)> {
             return methods(collections::Method::signatures(class));
         }
         Builtin::Streams(class) => return methods(super::streams::Method::signatures(class)),
+        Builtin::Base64(class) => {
+            return methods(super::base64::Method::operation_signatures(class));
+        }
+        Builtin::Naming(class) => {
+            return methods(super::naming::Method::operation_signatures(class));
+        }
+        Builtin::Beans(class) => return methods(super::beans::Method::signatures(class)),
+        Builtin::Sql(super::sql::Class::Contract(contract)) => {
+            return methods(contract.signatures());
+        }
+        Builtin::Sql(super::sql::Class::DriverManager) => {
+            return methods(super::sql::manager::Method::signatures());
+        }
+        Builtin::Sql(class) => return methods(super::sql::Method::signatures(class)),
+        Builtin::Desktop(class) => {
+            return methods(super::desktop::Method::signatures(class));
+        }
+        Builtin::ZipReader(class) if class != super::zip_reader::Class::Error => {
+            return methods(super::zip_reader::Method::signatures(class));
+        }
         Builtin::Compiler(class) => {
             return methods(super::compiler::Method::operation_signatures(class));
         }
@@ -1314,7 +1470,7 @@ pub(super) fn builtin_signatures(builtin: Builtin) -> Vec<(String, String)> {
             );
         }
         Builtin::Concurrent(class) => {
-            return methods(concurrent::Method::operation_signatures(class));
+            return methods(concurrent::Method::signatures(class));
         }
         Builtin::Servlet(class) => {
             return methods(
@@ -1357,25 +1513,122 @@ pub(super) fn builtin_signatures(builtin: Builtin) -> Vec<(String, String)> {
         Builtin::PrintStream => return methods(super::print_stream::Method::signatures()),
         Builtin::StandardIo => return methods(super::standard_io::Method::signatures()),
         Builtin::Writer(class) => {
-            return methods(super::writers::Method::operation_signatures(class));
+            return methods(super::writers::Method::signatures(class));
         }
         Builtin::StackTraceElement => return methods(super::stack_trace::Element::signatures()),
         Builtin::LoggingLevel => return methods(super::logging::Method::signatures()),
+        Builtin::Logging(class) => {
+            return methods(super::logging::jul::Operation::signatures(class));
+        }
+        Builtin::SystemLogging(class) => {
+            return methods(super::logging::system::Method::signatures(class));
+        }
         Builtin::Reference(class) => return methods(super::references::Method::signatures(class)),
+        Builtin::ThreadLocal(class) => {
+            return methods(super::threads::local::Method::signatures(class));
+        }
+        Builtin::ThreadBuilder(class) => {
+            return methods(super::threads::builder::Method::signatures(class));
+        }
         Builtin::Text(class) => return methods(super::text::Method::signatures(class)),
         Builtin::SecurityDomain(class) => {
-            return methods(super::security_domain::Method::operation_signatures(class));
+            return methods(super::security_domain::Method::signatures(class));
         }
         Builtin::String => return methods(super::standard::StringMethod::signatures()),
         Builtin::StringBuilder => return methods(super::builder::Method::signatures()),
         Builtin::StringBuffer => return methods(super::builder::Method::buffer_signatures()),
         Builtin::StringJoiner => return methods(super::joiner::Method::signatures()),
         Builtin::Date => return methods(super::date::Method::signatures()),
+        Builtin::Instant => return methods(super::instant::Method::signatures()),
+        Builtin::Period => return methods(super::period::Method::operation_signatures(builtin)),
+        Builtin::ChronoField | Builtin::ChronoUnit | Builtin::ValueRange => {
+            return methods(super::chrono::Method::signatures(builtin));
+        }
+        Builtin::TemporalAdjusters | Builtin::TemporalAdjusterValue => {
+            return methods(super::chrono::adjusters::Method::signatures(builtin));
+        }
+        Builtin::WeekFields => {
+            return methods(super::chrono::week_fields::Method::signatures(builtin));
+        }
+        Builtin::ComputedWeekField => {
+            return methods(super::chrono::week_field::Method::signatures(builtin));
+        }
+        Builtin::IsoDateUnit => {
+            return methods(super::chrono::week_unit::Method::signatures(builtin));
+        }
+        Builtin::LocalTime => {
+            return methods(
+                super::local_time::Method::operation_signatures(builtin)
+                    .chain(super::chrono::local::Method::signatures(builtin))
+                    .chain(super::chrono::adjusters::Method::signatures(builtin)),
+            );
+        }
+        Builtin::LocalDateTime | Builtin::ChronoLocalDateTime => {
+            return methods(
+                super::local_date_time::Method::operation_signatures(builtin)
+                    .chain(super::chrono::local::Method::signatures(builtin))
+                    .chain(super::chrono::adjusters::Method::signatures(builtin)),
+            );
+        }
+        Builtin::DateTimeParseException => {
+            return methods(super::temporal::ParseMethod::signatures());
+        }
+        Builtin::Temporal(class) => return methods(class.methods().iter().copied()),
         Builtin::Calendar(class) => return methods(super::calendar::Method::signatures(class)),
+        Builtin::ClassFileApi(class) => {
+            return methods(super::class_file::Method::operation_signatures(class));
+        }
+        Builtin::LegacyTimeZone(class) => {
+            return methods(super::legacy_time_zone::Method::operation_signatures(class));
+        }
+        Builtin::LocalDate(class) => {
+            return methods(
+                super::local_date::Method::signatures(class)
+                    .chain(super::chrono::local::Method::signatures(builtin))
+                    .chain(super::chrono::adjusters::Method::signatures(builtin)),
+            );
+        }
+        Builtin::ZonedDateTime(class) => {
+            return methods(super::zoned_date_time::Method::signatures(class));
+        }
         Builtin::FilterInputStream | Builtin::DigestInputStream => {
             return methods(super::resource::filter::Method::signatures(builtin));
         }
-        Builtin::Class | Builtin::ClassLoader | Builtin::Thread => {
+        Builtin::FilterOutputStream | Builtin::BufferedOutputStream => {
+            return methods(super::resource::output::Method::signatures(builtin));
+        }
+        Builtin::DataInputStream => {
+            return methods(super::resource::data_input::Method::signatures());
+        }
+        Builtin::DataOutputStream => {
+            return methods(super::resource::data_output::Method::signatures());
+        }
+        Builtin::ObjectInputStream => {
+            return methods(super::resource::object_input::Method::signatures());
+        }
+        Builtin::ObjectOutputStream => {
+            return methods(super::resource::object_output::Method::signatures());
+        }
+        Builtin::Process(class) => {
+            return methods(super::process::Method::operation_signatures(class));
+        }
+        Builtin::Serialization(class) => {
+            return methods(super::resource::serialization::Method::signatures(class));
+        }
+        Builtin::SequenceInputStream => {
+            return methods(super::resource::sequence::Method::signatures());
+        }
+        Builtin::PushbackInputStream => {
+            return methods(super::resource::data_input::pushback::Method::signatures());
+        }
+        Builtin::ThreadGroup => return methods(super::threads::group::Method::signatures()),
+        Builtin::ThreadState => return methods(super::threads::Method::state_signatures()),
+        Builtin::Proxy => return methods(super::proxy::Method::signatures()),
+        Builtin::Class
+        | Builtin::ClassLoader
+        | Builtin::SecureClassLoader
+        | Builtin::UrlClassLoader
+        | Builtin::Thread => {
             let mut declarations = methods(super::resource::LoaderMethod::signatures(builtin));
             if builtin == Builtin::Thread {
                 declarations.extend(methods(super::threads::Method::signatures()));
@@ -1434,17 +1687,37 @@ pub(super) fn builtin_signatures(builtin: Builtin) -> Vec<(String, String)> {
             }
             return declarations;
         }
+        Builtin::ReflectMember => {
+            return methods(member::ACCESSORS.into_iter().chain([member::ACCESS_FLAGS]));
+        }
+        Builtin::Executable => {
+            return methods(
+                member::ACCESSORS
+                    .into_iter()
+                    .chain([
+                        member::ACCESS_FLAGS,
+                        ("toGenericString", "()Ljava/lang/String;"),
+                        ("isVarArgs", "()Z"),
+                        ("getParameters", "()[Ljava/lang/reflect/Parameter;"),
+                        (
+                            "getParameterAnnotations",
+                            "()[[Ljava/lang/annotation/Annotation;",
+                        ),
+                    ])
+                    .chain(generic::signatures(builtin)),
+            );
+        }
         Builtin::Field => {
             let mut declarations = methods(
                 [
                     ("get", "(Ljava/lang/Object;)Ljava/lang/Object;"),
                     ("set", "(Ljava/lang/Object;Ljava/lang/Object;)V"),
                     ("getType", "()Ljava/lang/Class;"),
-                    ("getDeclaringClass", "()Ljava/lang/Class;"),
-                    ("getModifiers", "()I"),
-                    ("getName", "()Ljava/lang/String;"),
+                    ("isEnumConstant", "()Z"),
+                    member::ACCESS_FLAGS,
                 ]
                 .into_iter()
+                .chain(member::ACCESSORS)
                 .chain(generic::signatures(builtin)),
             );
             for (suffix, primitive) in FIELD_PRIMITIVES {
@@ -1490,30 +1763,43 @@ pub(super) fn builtin_signatures(builtin: Builtin) -> Vec<(String, String)> {
             );
         }
         Builtin::Url => return methods(super::resource::UrlMethod::signatures()),
+        Builtin::UrlStreamHandler => {
+            return methods(super::resource::UrlMethod::handler_signatures());
+        }
+        Builtin::UrlStreamHandlerFactory => {
+            return methods(super::resource::UrlMethod::factory_signatures().into_iter());
+        }
+        Builtin::UrlDecoder | Builtin::UrlEncoder => {
+            return methods(super::form_url::Method::signatures(
+                builtin == Builtin::UrlEncoder,
+            ));
+        }
         Builtin::OutputStream => {
             return methods(super::servlet::output::Method::standard_signatures());
         }
-        Builtin::UrlConnection | Builtin::ArchiveUrlConnection => {
-            return methods(super::resource::UrlMethod::connection_signatures());
+        Builtin::UrlConnection
+        | Builtin::ArchiveUrlConnection
+        | Builtin::JarUrlConnection
+        | Builtin::ArchiveJarUrlConnection
+        | Builtin::HttpUrlConnection
+        | Builtin::LiveHttpUrlConnection
+        | Builtin::FileUrlConnection
+        | Builtin::HttpUrlRequestOutputStream
+        | Builtin::HttpRetryException => {
+            return methods(super::resource::UrlMethod::connection_signatures(builtin));
         }
         _ => {}
     }
     if let Builtin::Sam(sam) = builtin {
-        return sam
-            .parent
-            .is_none()
-            .then(|| (sam.method.into(), sam.descriptor.into()))
-            .into_iter()
-            .collect();
+        return methods(
+            sam.parent
+                .is_none()
+                .then_some((sam.method, sam.descriptor))
+                .into_iter()
+                .chain(super::language::predicate::Method::signatures(builtin)),
+        );
     }
     let signatures: &[(&str, &str)] = match builtin {
-        Builtin::Executable => &[
-            ("getParameters", "()[Ljava/lang/reflect/Parameter;"),
-            (
-                "getParameterAnnotations",
-                "()[[Ljava/lang/annotation/Annotation;",
-            ),
-        ],
         Builtin::Method => &[
             ("getDeclaringClass", "()Ljava/lang/Class;"),
             ("getModifiers", "()I"),
@@ -1522,8 +1808,11 @@ pub(super) fn builtin_signatures(builtin: Builtin) -> Vec<(String, String)> {
             ("getParameterTypes", "()[Ljava/lang/Class;"),
             ("getReturnType", "()Ljava/lang/Class;"),
             ("hashCode", "()I"),
+            ("toString", "()Ljava/lang/String;"),
+            ("toGenericString", "()Ljava/lang/String;"),
             ("getDefaultValue", "()Ljava/lang/Object;"),
             ("isBridge", "()Z"),
+            ("isDefault", "()Z"),
             ("isSynthetic", "()Z"),
             ("isVarArgs", "()Z"),
             (
@@ -1538,6 +1827,7 @@ pub(super) fn builtin_signatures(builtin: Builtin) -> Vec<(String, String)> {
             ("getParameterCount", "()I"),
             ("getParameterTypes", "()[Ljava/lang/Class;"),
             ("hashCode", "()I"),
+            ("toGenericString", "()Ljava/lang/String;"),
             ("isSynthetic", "()Z"),
             ("isVarArgs", "()Z"),
             ("newInstance", "([Ljava/lang/Object;)Ljava/lang/Object;"),
@@ -1545,6 +1835,7 @@ pub(super) fn builtin_signatures(builtin: Builtin) -> Vec<(String, String)> {
         Builtin::Object => &[
             ("clone", "()Ljava/lang/Object;"),
             ("equals", "(Ljava/lang/Object;)Z"),
+            ("finalize", "()V"),
             ("getClass", "()Ljava/lang/Class;"),
             ("hashCode", "()I"),
             ("toString", "()Ljava/lang/String;"),
@@ -1590,6 +1881,7 @@ pub(super) fn builtin_signatures(builtin: Builtin) -> Vec<(String, String)> {
             ("available", "()I"),
             ("skip", "(J)J"),
             ("skipNBytes", "(J)V"),
+            ("transferTo", "(Ljava/io/OutputStream;)J"),
             ("close", "()V"),
             ("mark", "(I)V"),
             ("markSupported", "()Z"),
@@ -1636,6 +1928,13 @@ pub(super) fn builtin_signatures(builtin: Builtin) -> Vec<(String, String)> {
     if builtin == Builtin::Language(super::language::Class::Package) {
         methods.push(("isAnnotationPresent".into(), "(Ljava/lang/Class;)Z".into()));
     }
+    if builtin == Builtin::System {
+        methods.extend(
+            super::logging::system::FACTORIES
+                .iter()
+                .map(|&(name, descriptor)| (name.into(), descriptor.into())),
+        );
+    }
     if let Builtin::Wrapper(primitive) = builtin
         && primitive.value().is_some()
     {
@@ -1645,30 +1944,86 @@ pub(super) fn builtin_signatures(builtin: Builtin) -> Vec<(String, String)> {
             "toString".into(),
             format!("({})Ljava/lang/String;", primitive.descriptor()),
         ));
-        if matches!(primitive, Primitive::Int | Primitive::Long) {
+        if matches!(primitive, Primitive::Byte | Primitive::Short) {
             methods.push((
-                "toHexString".into(),
-                format!("({})Ljava/lang/String;", primitive.descriptor()),
+                "decode".into(),
+                format!("(Ljava/lang/String;)L{};", primitive.wrapper()),
             ));
         }
+        if matches!(primitive, Primitive::Int | Primitive::Long) {
+            for name in [
+                "toHexString",
+                "toOctalString",
+                "toBinaryString",
+                "toUnsignedString",
+            ] {
+                methods.push((
+                    name.into(),
+                    format!("({})Ljava/lang/String;", primitive.descriptor()),
+                ));
+            }
+            for name in ["toString", "toUnsignedString"] {
+                methods.push((
+                    name.into(),
+                    format!("({}I)Ljava/lang/String;", primitive.descriptor()),
+                ));
+            }
+        }
         let named_conversions: &[(&str, &str)] = match primitive {
+            Primitive::Byte => &[
+                ("parseByte", "(Ljava/lang/String;)B"),
+                ("parseByte", "(Ljava/lang/String;I)B"),
+                ("valueOf", "(Ljava/lang/String;)Ljava/lang/Byte;"),
+                ("valueOf", "(Ljava/lang/String;I)Ljava/lang/Byte;"),
+            ],
+            Primitive::Short => &[
+                ("parseShort", "(Ljava/lang/String;)S"),
+                ("parseShort", "(Ljava/lang/String;I)S"),
+                ("valueOf", "(Ljava/lang/String;)Ljava/lang/Short;"),
+                ("valueOf", "(Ljava/lang/String;I)Ljava/lang/Short;"),
+            ],
             Primitive::Int => &[
+                ("signum", "(I)I"),
                 ("parseInt", "(Ljava/lang/String;)I"),
                 ("parseInt", "(Ljava/lang/String;I)I"),
+                ("parseUnsignedInt", "(Ljava/lang/String;)I"),
+                ("parseUnsignedInt", "(Ljava/lang/String;I)I"),
+                ("parseInt", "(Ljava/lang/CharSequence;III)I"),
+                ("valueOf", "(Ljava/lang/String;)Ljava/lang/Integer;"),
+                ("valueOf", "(Ljava/lang/String;I)Ljava/lang/Integer;"),
+                ("decode", "(Ljava/lang/String;)Ljava/lang/Integer;"),
+                ("getInteger", "(Ljava/lang/String;)Ljava/lang/Integer;"),
+                ("getInteger", "(Ljava/lang/String;I)Ljava/lang/Integer;"),
+                (
+                    "getInteger",
+                    "(Ljava/lang/String;Ljava/lang/Integer;)Ljava/lang/Integer;",
+                ),
             ],
             Primitive::Long => &[
+                ("signum", "(J)I"),
                 ("parseLong", "(Ljava/lang/String;)J"),
                 ("parseLong", "(Ljava/lang/String;I)J"),
-                ("sum", "(JJ)J"),
-                ("min", "(JJ)J"),
-                ("max", "(JJ)J"),
+                ("parseUnsignedLong", "(Ljava/lang/String;)J"),
+                ("parseUnsignedLong", "(Ljava/lang/String;I)J"),
+                ("parseLong", "(Ljava/lang/CharSequence;III)J"),
+                ("valueOf", "(Ljava/lang/String;)Ljava/lang/Long;"),
+                ("valueOf", "(Ljava/lang/String;I)Ljava/lang/Long;"),
+                ("decode", "(Ljava/lang/String;)Ljava/lang/Long;"),
+                ("getLong", "(Ljava/lang/String;)Ljava/lang/Long;"),
+                ("getLong", "(Ljava/lang/String;J)Ljava/lang/Long;"),
+                (
+                    "getLong",
+                    "(Ljava/lang/String;Ljava/lang/Long;)Ljava/lang/Long;",
+                ),
             ],
             Primitive::Boolean => &[
                 ("parseBoolean", "(Ljava/lang/String;)Z"),
+                ("getBoolean", "(Ljava/lang/String;)Z"),
                 ("valueOf", "(Ljava/lang/String;)Ljava/lang/Boolean;"),
             ],
             Primitive::Float => &[
                 ("parseFloat", "(Ljava/lang/String;)F"),
+                ("valueOf", "(Ljava/lang/String;)Ljava/lang/Float;"),
                 ("floatToIntBits", "(F)I"),
                 ("floatToRawIntBits", "(F)I"),
                 ("intBitsToFloat", "(I)F"),
@@ -1680,6 +2035,7 @@ pub(super) fn builtin_signatures(builtin: Builtin) -> Vec<(String, String)> {
             ],
             Primitive::Double => &[
                 ("parseDouble", "(Ljava/lang/String;)D"),
+                ("valueOf", "(Ljava/lang/String;)Ljava/lang/Double;"),
                 ("doubleToLongBits", "(D)J"),
                 ("doubleToRawLongBits", "(D)J"),
                 ("longBitsToDouble", "(J)D"),
@@ -1698,6 +2054,14 @@ pub(super) fn builtin_signatures(builtin: Builtin) -> Vec<(String, String)> {
         );
         methods.extend(
             super::boxing::bits::Operation::signatures(primitive)
+                .map(|(name, descriptor)| (name.into(), descriptor.into())),
+        );
+        methods.extend(
+            super::boxing::Arithmetic::signatures(primitive)
+                .map(|(name, descriptor)| (name.into(), descriptor.into())),
+        );
+        methods.extend(
+            super::boxing::unsigned::Method::signatures(primitive)
                 .map(|(name, descriptor)| (name.into(), descriptor.into())),
         );
         methods.push(("equals".into(), "(Ljava/lang/Object;)Z".into()));

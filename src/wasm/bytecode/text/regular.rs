@@ -7,7 +7,7 @@ use crate::wasm::archive_runtime::regex as abi;
 pub(super) const PATTERN_FIELDS: &[ValType] = &[EXTERN, PAYLOAD, ValType::I32];
 pub(super) const MATCHER_FIELDS: &[ValType] = &[PAYLOAD, PAYLOAD, EXTERN];
 
-const PROGRAM: u32 = 0;
+pub(in crate::wasm::bytecode) const PROGRAM: u32 = 0;
 const SOURCE: u32 = 1;
 const FLAGS: u32 = 2;
 const PATTERN: u32 = 0;

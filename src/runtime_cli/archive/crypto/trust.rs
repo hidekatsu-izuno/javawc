@@ -2,19 +2,30 @@
 
 use crate::runtime_cli::archive::object::{Payload as _, PayloadAllocator, PayloadType as _};
 
+mod anchor;
+mod cert_algorithm;
+mod cert_details;
+mod cert_path;
+mod cert_verify;
+mod domain_store;
+mod jks;
 mod keys;
+mod path_builder;
 mod pkcs12;
+mod pkcs12_attribute;
 pub(super) mod principal;
+mod validator;
 
 pub(super) use keys::manager_identities;
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     sync::{Arc, Mutex},
 };
 
 use javawc::wasm::archive_runtime::{self as abi, Import, crypto as jca};
 use openssl::{
+    pkey::{PKey, Private},
     stack::Stack,
     x509::{CrlStatus, X509, X509Crl, X509PurposeId, X509StoreContext},
 };
@@ -26,7 +37,10 @@ use zeroize::Zeroizing;
 
 use super::{GuestArray, Handle, state, string};
 use crate::runtime_cli::{
-    archive::{http::units, structured::take_bytes},
+    archive::{
+        http::{char_array, units},
+        structured::take_bytes,
+    },
     http_io::bytes_array,
     tls,
 };
@@ -34,23 +48,56 @@ use crate::runtime_cli::{
 #[derive(Default)]
 struct KeyStore {
     entries: Option<BTreeMap<String, Entry>>,
+    domain: Option<domain_store::Domain>,
+    jks: bool,
+    requested_jks: bool,
+    compatible: bool,
+    case_exact: bool,
 }
 
-enum Entry {
+struct Entry {
+    created: i64,
+    contents: EntryContents,
+    bag: Option<pkcs12::Metadata>,
+}
+
+enum EntryContents {
     Trusted(X509),
-    Private {
-        key: pkcs12::ProtectedKey,
-        chain: Vec<X509>,
-    },
+    Private { key: ProtectedKey, chain: Vec<X509> },
+}
+
+enum ProtectedKey {
+    Pkcs12(pkcs12::ProtectedKey),
+    Jks(Zeroizing<Vec<u8>>),
+}
+
+impl ProtectedKey {
+    fn recover(&self, password: Option<&[u16]>) -> Option<PKey<Private>> {
+        match self {
+            Self::Pkcs12(key) => {
+                let password =
+                    password.map(|units| Zeroizing::new(String::from_utf16_lossy(units)));
+                key.recover(password.as_deref().map(String::as_str)).ok()
+            }
+            Self::Jks(key) => jks::recover(key, password?).ok(),
+        }
+    }
 }
 
 impl Entry {
     fn certificate(&self) -> Option<&X509> {
-        match self {
-            Self::Trusted(certificate) => Some(certificate),
-            Self::Private { chain, .. } => chain.first(),
+        match &self.contents {
+            EntryContents::Trusted(certificate) => Some(certificate),
+            EntryContents::Private { chain, .. } => chain.first(),
         }
     }
+}
+
+fn now_millis() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|value| value.as_millis().min(i64::MAX as u128) as i64)
+        .unwrap_or_default()
 }
 
 pub(super) enum Trust {
@@ -117,15 +164,62 @@ fn password<T>(
     caller: &mut Caller<'_, T>,
     chars: Option<GuestArray>,
 ) -> Result<Option<Zeroizing<String>>> {
+    Ok(
+        password_units(caller, chars)?
+            .map(|units| Zeroizing::new(String::from_utf16_lossy(&units))),
+    )
+}
+
+fn password_units<T>(
+    caller: &mut Caller<'_, T>,
+    chars: Option<GuestArray>,
+) -> Result<Option<Zeroizing<Vec<u16>>>> {
     chars
-        .map(|chars| {
-            let units = Zeroizing::new(units(caller, &chars)?);
-            Ok(Zeroizing::new(String::from_utf16_lossy(&units)))
-        })
+        .map(|chars| units(caller, &chars).map(Zeroizing::new))
         .transpose()
 }
 
-pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
+fn protect_entry<T>(
+    caller: &mut Caller<'_, T>,
+    key: Option<Handle>,
+    encoded: Option<GuestArray>,
+    password: Option<&[u16]>,
+    is_jks: bool,
+) -> Result<Option<ProtectedKey>> {
+    let key = if let Some(key) = key {
+        object::<PKey<Private>, _>(caller, &key)?.clone()
+    } else if let Some(encoded) = encoded {
+        let len = i32::try_from(encoded.len(&*caller)?)?;
+        let bytes = super::read_bytes(caller, &encoded, 0, len)?;
+        if is_jks {
+            return Ok(jks::valid_key(&bytes).then_some(ProtectedKey::Jks(bytes)));
+        }
+        let Ok(key) = PKey::private_key_from_pkcs8(&bytes) else {
+            return Ok(None);
+        };
+        key
+    } else {
+        return Ok(None);
+    };
+    if is_jks {
+        return Ok(password
+            .and_then(|password| jks::protect(&key, password).ok())
+            .map(|encoded| ProtectedKey::Jks(Zeroizing::new(encoded))));
+    }
+    let password = password.map(|units| Zeroizing::new(String::from_utf16_lossy(units)));
+    Ok(
+        pkcs12::protect(&key, password.as_deref().map(String::as_str))
+            .ok()
+            .map(ProtectedKey::Pkcs12),
+    )
+}
+
+pub(super) fn link<T: 'static>(
+    linker: &mut Linker<T>,
+    runtime: fn(&mut T) -> &mut super::super::Runtime,
+) -> Result<()> {
+    domain_store::link(linker, runtime)?;
+    pkcs12_attribute::link(linker, runtime)?;
     linker.func_wrap(
         abi::MODULE,
         Import::TlsSessionChain.name(),
@@ -170,23 +264,75 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
     )?;
     linker.func_wrap(
         abi::MODULE,
+        Import::KeyStoreOpenJks.name(),
+        |mut caller: Caller<'_, T>| {
+            let store = KeyStore {
+                requested_jks: true,
+                ..KeyStore::default()
+            };
+            ExternRef::new(&mut caller, Arc::new(Mutex::new(store)))
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::KeyStoreOpenCompatible.name(),
+        |mut caller: Caller<'_, T>, flags: i32| {
+            let store = KeyStore {
+                requested_jks: flags & jca::KEYSTORE_JKS != 0,
+                compatible: flags & jca::KEYSTORE_COMPATIBLE != 0,
+                case_exact: flags & jca::KEYSTORE_CASE_EXACT != 0,
+                ..KeyStore::default()
+            };
+            ExternRef::new(&mut caller, Arc::new(Mutex::new(store)))
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
         Import::KeyStoreLoad.name(),
         |mut caller: Caller<'_, T>,
          handle: Handle,
          stream: Option<Handle>,
          password: Option<GuestArray>| {
-            let entries = if let Some(stream) = stream {
-                let bytes = Zeroizing::new(take_bytes(&caller, &stream)?);
+            let state = state::<KeyStore, _>(&caller, &handle)?;
+            let (requested_jks, compatible) = {
+                let state = state.lock().expect("keystore");
+                (state.requested_jks, state.compatible)
+            };
+            let bytes = stream
+                .as_ref()
+                .map(|stream| take_bytes(&caller, stream).map(Zeroizing::new))
+                .transpose()?;
+            let is_jks = match (&bytes, compatible) {
+                (Some(bytes), true) => jks::matches(bytes),
+                _ => requested_jks,
+            };
+            if is_jks {
+                let records = if let Some(bytes) = bytes {
+                    let password = password_units(&mut caller, password)?;
+                    match jks::entries(&bytes, password.as_deref().map(Vec::as_slice)) {
+                        Ok(records) => records,
+                        Err(jks::Failure::Format) => return Ok(jca::JKS_FORMAT),
+                        Err(jks::Failure::Password) => return Ok(jca::JKS_STORE_PASSWORD),
+                    }
+                } else {
+                    BTreeMap::new()
+                };
+                state.lock().expect("keystore").initialize_jks(records);
+                return Ok(jca::OK);
+            }
+            let entries = if let Some(bytes) = bytes {
                 let password = self::password(&mut caller, password)?;
                 match pkcs12::entries(&bytes, password.as_ref().map(|p| p.as_str())) {
                     Ok(entries) => entries,
+                    Err(_) if requested_jks => return Ok(jca::JKS_FORMAT),
                     Err(_) => return Ok(jca::FAILED),
                 }
             } else {
                 BTreeMap::new()
             };
-            let state = state::<KeyStore, _>(&caller, &handle)?;
-            state.lock().expect("keystore").entries = Some(entries);
+            let mut state = state.lock().expect("keystore");
+            state.jks = false;
+            state.initialize(entries);
             Ok(jca::OK)
         },
     )?;
@@ -196,24 +342,116 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
         |caller: Caller<'_, T>, handle: Handle| {
             let state = state::<KeyStore, _>(&caller, &handle)?;
             let state = state.lock().expect("keystore");
-            Ok(state
-                .entries
-                .as_ref()
-                .map_or(-1, |entries| entries.len() as i32))
+            Ok(state.size().map_or(-1, |size| size as i32))
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::KeyStoreCreationDate.name(),
+        |mut caller: Caller<'_, T>, handle: Handle, alias: GuestArray| {
+            let alias = string(&mut caller, &alias)?;
+            let store = state::<KeyStore, _>(&caller, &handle)?;
+            let store = store.lock().expect("keystore");
+            let date = store.lookup(&alias, |_| true).map(|entry| entry.created);
+            Ok((i32::from(date.is_some()), date.unwrap_or_default()))
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::KeyStoreStore.name(),
+        |mut caller: Caller<'_, T>,
+         handle: Handle,
+         chars: Option<GuestArray>,
+         template: GuestArray| {
+            let password = password_units(&mut caller, chars)?;
+            let state = state::<KeyStore, _>(&caller, &handle)?;
+            let encoded = {
+                let state = state.lock().expect("keystore");
+                let Some(entries) = &state.entries else {
+                    return Ok((jca::UNINITIALIZED, None));
+                };
+                if state.jks {
+                    let Some(password) = password.as_deref() else {
+                        return Ok((jca::JKS_NULL_PASSWORD, None));
+                    };
+                    state.write_jks(password).ok()
+                } else {
+                    let password = password
+                        .as_ref()
+                        .map(|units| Zeroizing::new(String::from_utf16_lossy(units)));
+                    pkcs12::encode(entries, password.as_deref().map(String::as_str)).ok()
+                }
+            };
+            match encoded {
+                Some(encoded) => Ok((
+                    jca::OK,
+                    Some(bytes_array(&mut caller, &template, &encoded)?),
+                )),
+                None => Ok((jca::FAILED, None)),
+            }
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::KeyStoreSetPrivateKey.name(),
+        |mut caller: Caller<'_, T>,
+         handle: Handle,
+         name: GuestArray,
+         key: Option<Handle>,
+         encoded: Option<GuestArray>,
+         chars: Option<GuestArray>,
+         chain: Option<GuestArray>| {
+            let name = string(&mut caller, &name)?;
+            let password = password_units(&mut caller, chars)?;
+            let Some(chain) = chain else {
+                return Ok(jca::FAILED);
+            };
+            let Some(chain) = certificates(&mut caller, &chain)? else {
+                return Ok(jca::FAILED);
+            };
+            if !valid_key_chain(&chain)? {
+                return Ok(jca::FAILED);
+            }
+            let state = state::<KeyStore, _>(&caller, &handle)?;
+            let jks = state.lock().expect("keystore").jks;
+            let Some(key) = protect_entry(
+                &mut caller,
+                key,
+                encoded,
+                password.as_deref().map(Vec::as_slice),
+                jks,
+            )?
+            else {
+                return Ok(jca::FAILED);
+            };
+            let mut state = state.lock().expect("keystore");
+            let Some((entries, name)) = state.writable(&name) else {
+                return Ok(jca::UNINITIALIZED);
+            };
+            let created = now_millis();
+            let bag = (!jks).then(|| pkcs12::Metadata::private(name.clone(), created));
+            let contents = EntryContents::Private { key, chain };
+            entries.insert(
+                name,
+                Entry {
+                    created,
+                    contents,
+                    bag,
+                },
+            );
+            Ok(jca::OK)
         },
     )?;
     linker.func_wrap(
         abi::MODULE,
         Import::KeyStoreCertificate.name(),
         |mut caller: Caller<'_, T>, handle: Handle, alias: GuestArray| {
-            let alias = string(&mut caller, &alias)?.to_lowercase();
+            let alias = string(&mut caller, &alias)?;
             let state = state::<KeyStore, _>(&caller, &handle)?;
             let certificate = state
                 .lock()
                 .expect("keystore")
-                .entries
-                .as_ref()
-                .and_then(|entries| entries.get(&alias))
+                .lookup(&alias, |entry| entry.certificate().is_some())
                 .and_then(Entry::certificate)
                 .cloned();
             certificate
@@ -228,7 +466,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
          handle: Handle,
          alias: GuestArray,
          certificate: Option<Handle>| {
-            let alias = string(&mut caller, &alias)?.to_lowercase();
+            let input_alias = string(&mut caller, &alias)?;
             let cert = certificate
                 .as_ref()
                 .map(|cert| object::<X509, _>(&caller, cert))
@@ -236,18 +474,91 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                 .cloned();
             let state = state::<KeyStore, _>(&caller, &handle)?;
             let mut state = state.lock().expect("keystore");
-            let Some(entries) = state.entries.as_mut() else {
+            let bag_alias = state.unqualify_alias(&input_alias).unwrap_or(&input_alias);
+            let bag = (!state.jks && cert.is_some())
+                .then(|| pkcs12::Metadata::trusted(bag_alias.to_owned()));
+            let Some((entries, alias)) = state.writable(&input_alias) else {
                 return Ok(jca::UNINITIALIZED);
             };
             if let Some(cert) = cert {
-                if matches!(entries.get(&alias), Some(Entry::Private { .. })) {
+                if matches!(
+                    entries.get(&alias).map(|entry| &entry.contents),
+                    Some(EntryContents::Private { .. })
+                ) {
                     return Ok(jca::FAILED);
                 }
-                entries.insert(alias, Entry::Trusted(cert));
+                entries.insert(
+                    alias,
+                    Entry {
+                        created: now_millis(),
+                        contents: EntryContents::Trusted(cert),
+                        bag,
+                    },
+                );
             } else {
                 entries.remove(&alias);
             }
             Ok(jca::OK)
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::KeyStoreReadAttributes.name(),
+        |mut caller: Caller<'_, T>,
+         handle: Handle,
+         alias: GuestArray,
+         bytes: GuestArray,
+         array: GuestArray| {
+            let alias = string(&mut caller, &alias)?;
+            let store = state::<KeyStore, _>(&caller, &handle)?;
+            let attributes = store.lock().expect("keystore").entry_attributes(&alias);
+            let array_type = array.ty(&caller)?;
+            let array = ArrayRefPre::new(&mut caller, array_type);
+            let values = attributes
+                .iter()
+                .map(|encoded| {
+                    let value = bytes_array(&mut caller, &bytes, encoded)?;
+                    Ok(Val::AnyRef(Some(value.to_anyref())))
+                })
+                .collect::<Result<Vec<_>>>()?;
+            ArrayRef::new_fixed(&mut caller, &array, &values)
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::KeyStoreUnqualifyAlias.name(),
+        |mut caller: Caller<'_, T>, handle: Handle, alias: GuestArray, template: GuestArray| {
+            let alias = string(&mut caller, &alias)?;
+            let store = state::<KeyStore, _>(&caller, &handle)?;
+            let store = store.lock().expect("keystore");
+            store
+                .unqualify_alias(&alias)
+                .map(|alias| char_array(&mut caller, &template, alias.encode_utf16()))
+                .transpose()
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::KeyStoreAliases.name(),
+        |mut caller: Caller<'_, T>,
+         handle: Handle,
+         chars: GuestArray,
+         array: GuestArray,
+         string: Rooted<StructRef>| {
+            let store = state::<KeyStore, _>(&caller, &handle)?;
+            let aliases = store
+                .lock()
+                .expect("keystore")
+                .entries()
+                .map(|(alias, _)| alias.encode_utf16().collect())
+                .collect();
+            crate::runtime_cli::archive::command_line::strings(
+                &mut caller,
+                chars,
+                array,
+                string,
+                aliases,
+            )
         },
     )?;
     linker.func_wrap(
@@ -291,16 +602,26 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
     )?;
     linker.func_wrap(
         abi::MODULE,
+        Import::CertificateBasicConstraints.name(),
+        |caller: Caller<'_, T>, certificate: Handle| {
+            Ok(cert_path::basic_constraints(object::<X509, _>(
+                &caller,
+                &certificate,
+            )?))
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
         Import::TlsTrustManager.name(),
         |mut caller: Caller<'_, T>, store: Option<Handle>| {
             let trust = if let Some(store) = store {
                 let store = state::<KeyStore, _>(&caller, &store)?;
                 let state = store.lock().expect("keystore");
-                let Some(entries) = state.entries.as_ref() else {
+                if state.size().is_none() {
                     return Ok(None);
-                };
+                }
                 let mut anchors = Vec::new();
-                for certificate in entries.values().filter_map(Entry::certificate) {
+                for certificate in state.entries().filter_map(|(_, entry)| entry.certificate()) {
                     if !anchors.contains(certificate) {
                         anchors.push(certificate.clone());
                     }
@@ -405,15 +726,22 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
             )))
         },
     )?;
+    cert_path::link(linker)?;
+    cert_details::link(linker)?;
+    cert_algorithm::link(linker)?;
+    anchor::link(linker)?;
+    validator::link(linker)?;
+    path_builder::link(linker)?;
+    cert_verify::link(linker)?;
     principal::link(linker)?;
     keys::link(linker)
 }
 
-pub(super) fn certificate_array<T>(
+pub(in crate::runtime_cli::archive) fn certificate_array<T, Cert: Send + Sync + 'static>(
     caller: &mut Caller<'_, T>,
     array: &GuestArray,
     template: &Rooted<StructRef>,
-    certificates: Vec<X509>,
+    certificates: Vec<Cert>,
 ) -> Result<GuestArray> {
     let array_type = array.ty(&*caller)?;
     let cert_type = template.ty(&*caller)?;
@@ -427,6 +755,28 @@ pub(super) fn certificate_array<T>(
         values.push(Val::AnyRef(Some(certificate.to_anyref())));
     }
     ArrayRef::new_fixed(caller, &array, &values)
+}
+
+fn valid_key_chain(chain: &[X509]) -> Result<bool> {
+    if chain.is_empty() {
+        return Ok(false);
+    }
+    let mut encoded = BTreeSet::new();
+    for cert in chain {
+        if !encoded.insert(cert.to_der()?) {
+            return Ok(false);
+        }
+    }
+    for pair in chain.windows(2) {
+        if !pair[0]
+            .issuer_name()
+            .try_cmp(pair[1].subject_name())?
+            .is_eq()
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 pub(super) fn certificates<T>(

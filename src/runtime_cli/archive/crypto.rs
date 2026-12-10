@@ -6,6 +6,7 @@ mod alpn;
 mod cipher;
 pub(in crate::runtime_cli) mod engine;
 mod key_selection;
+mod random;
 pub(super) mod session;
 mod settings;
 pub(super) mod signature;
@@ -28,6 +29,8 @@ use openssl::{
 };
 use wasmtime::{Caller, ExternRef, Linker, Result, Rooted, error::Context};
 use zeroize::Zeroizing;
+
+pub(super) use trust::certificate_array;
 
 use super::http::{GuestArray, string};
 use crate::runtime_cli::{
@@ -225,6 +228,7 @@ struct Tls {
     protocol: Protocol,
     context: Option<Arc<SslContext>>,
     sessions: tls::SessionContexts,
+    prefer_local_cipher_order: bool,
 }
 
 fn status(result: std::result::Result<(), ErrorStack>) -> i32 {
@@ -252,6 +256,43 @@ pub(super) fn ssl_context<T>(
         .context
         .clone()
         .map(|context| (context, tls.protocol.protocols())))
+}
+
+fn ssl_settings<T>(caller: &Caller<'_, T>, handle: &Handle) -> Result<Option<settings::Settings>> {
+    let state = state::<Tls, _>(caller, handle)?;
+    let tls = state.lock().expect("TLS context state");
+    Ok(tls.context.as_deref().cloned().map(|context| {
+        let mut settings = settings::Settings::new(context, tls.protocol.protocols());
+        settings.prefer_local_cipher_order = tls.prefer_local_cipher_order;
+        settings
+    }))
+}
+
+fn open_context<T>(
+    mut caller: Caller<'_, T>,
+    protocol: GuestArray,
+    prefer_local_cipher_order: bool,
+) -> Result<(i32, Option<Handle>)> {
+    let protocol = string(&mut caller, &protocol)?;
+    let Some(protocol) = Protocol::parse(&protocol) else {
+        return Ok((jca::UNSUPPORTED, None));
+    };
+    let sessions = tls::SessionContexts::default();
+    let context = if matches!(protocol, Protocol::Default) {
+        match tls::context_with_sessions(protocol.protocols(), None, &[], Some(&sessions)) {
+            Ok(context) => Some(Arc::new(context)),
+            Err(_) => return Ok((jca::FAILED, None)),
+        }
+    } else {
+        None
+    };
+    let state = Arc::new(Mutex::new(Tls {
+        protocol,
+        context,
+        sessions,
+        prefer_local_cipher_order,
+    }));
+    Ok((jca::OK, Some(ExternRef::new(&mut caller, state)?)))
 }
 
 enum Keys {
@@ -408,26 +449,13 @@ pub(super) fn link<T: 'static>(
     linker.func_wrap(
         abi::MODULE,
         Import::TlsOpen.name(),
-        |mut caller: Caller<'_, T>, protocol: GuestArray| {
-            let protocol = string(&mut caller, &protocol)?;
-            let Some(protocol) = Protocol::parse(&protocol) else {
-                return Ok((jca::UNSUPPORTED, None));
-            };
-            let sessions = tls::SessionContexts::default();
-            let context = if matches!(protocol, Protocol::Default) {
-                match tls::context_with_sessions(protocol.protocols(), None, &[], Some(&sessions)) {
-                    Ok(context) => Some(Arc::new(context)),
-                    Err(_) => return Ok((jca::FAILED, None)),
-                }
-            } else {
-                None
-            };
-            let state = Arc::new(Mutex::new(Tls {
-                protocol,
-                context,
-                sessions,
-            }));
-            Ok((jca::OK, Some(ExternRef::new(&mut caller, state)?)))
+        |caller: Caller<'_, T>, protocol: GuestArray| open_context(caller, protocol, false),
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::TlsOpenWithCipherOrder.name(),
+        |caller: Caller<'_, T>, protocol: GuestArray, cipher_order: i32| {
+            open_context(caller, protocol, cipher_order != 0)
         },
     )?;
     linker.func_wrap(
@@ -524,13 +552,14 @@ pub(super) fn link<T: 'static>(
             },
         )?;
     }
-    trust::link(linker)?;
+    trust::link(linker, runtime)?;
     session::link(linker, runtime)?;
     cipher::link(linker)?;
+    random::link(linker)?;
     signature::link(linker)?;
     alpn::link(linker)?;
     key_selection::link(linker)?;
     verification::link(linker)?;
-    socket::link(linker)?;
+    socket::link(linker, runtime)?;
     engine::link(linker)
 }

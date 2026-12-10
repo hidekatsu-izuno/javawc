@@ -1,0 +1,64 @@
+//! Authenticate archive members before they are compiled or embedded.
+
+use super::*;
+use crate::java::jar_signing::Plan;
+use openssl::x509::X509;
+
+impl<R: Read + Seek> BinaryArchive<R> {
+    /// Signers listed in the authenticated manifest for a successfully read entry.
+    pub(crate) fn entry_signer_chains(&self, unit: usize, entry: usize) -> Option<&[Vec<X509>]> {
+        let unit = &self.units[unit];
+        let plan = self.signing.get(&unit.library)?.as_ref()?;
+        let name = &unit.entries[entry].archive_name;
+        Some(&plan.entry(name)?.signers)
+    }
+
+    pub(super) fn verify_entry(&mut self, unit: usize, entry: usize, bytes: &[u8]) -> Result<()> {
+        let library = self.units[unit].library;
+        self.load_signatures(library)?;
+        let name = &self.units[unit].entries[entry].archive_name;
+        self.verify_signature(library, name, bytes)
+    }
+
+    pub(super) fn verify_member(
+        &mut self,
+        library: Option<usize>,
+        name: &str,
+        bytes: &[u8],
+    ) -> Result<()> {
+        self.load_signatures(library)?;
+        self.verify_signature(library, name, bytes)
+    }
+
+    fn verify_signature(&self, library: Option<usize>, name: &str, bytes: &[u8]) -> Result<()> {
+        if let Some(Some(plan)) = self.signing.get(&library) {
+            plan.verify(name, bytes).map_err(|error| {
+                anyhow::anyhow!("JAR signature verification failed for {name}: {error:?}",)
+            })?;
+        }
+        Ok(())
+    }
+
+    fn load_signatures(&mut self, library: Option<usize>) -> Result<()> {
+        if self.signing.contains_key(&library) {
+            return Ok(());
+        }
+        let release = self.release;
+        let plan = match library {
+            None => self
+                .root
+                .as_mut()
+                .map(|root| Plan::load(root, release))
+                .transpose(),
+            Some(index) => match self.dependencies.get_mut(index) {
+                Some(Dependency::Jar(jar)) => Plan::load(jar, release).map(Some),
+                _ => Ok(None),
+            },
+        }
+        .map_err(|error| {
+            anyhow::anyhow!("JAR signature metadata verification failed: {error:?}")
+        })?;
+        self.signing.insert(library, plan);
+        Ok(())
+    }
+}

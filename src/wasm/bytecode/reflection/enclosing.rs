@@ -1,4 +1,7 @@
-use std::io::{Read, Seek};
+use std::{
+    collections::HashMap,
+    io::{Read, Seek},
+};
 
 use anyhow::Result;
 use wasm_encoder::{BlockType, HeapType, Instruction as W, ValType};
@@ -13,8 +16,9 @@ use super::{
         Body, Signature, Value, classes::Classes, concat, documents, link::NULL_REF,
         resource::class_type::CLASS_KIND,
     },
-    Builtin, CLASS_ID, Kind, Linker, MethodRef, PAYLOAD, Registry, defined, exceptions, generic,
-    method_object,
+    Builtin, CLASS_ID, Kind, Linker, MethodRef, PAYLOAD, Registry,
+    class_lookup::{self, Row, Table, Text},
+    declared_ids, defined, exceptions, generic, method_object, method_object_with_id,
 };
 
 pub(in crate::wasm::bytecode) struct Linked {
@@ -121,10 +125,10 @@ impl Linked {
 }
 
 pub(in crate::wasm::bytecode) struct Runtime {
-    kind: Kind,
+    pub kind: Kind,
     mirror: u32,
     executable: u32,
-    equals: u32,
+    chars: u32,
     not_found: Vec<W<'static>>,
     code: Vec<W<'static>>,
     locals: Vec<ValType>,
@@ -140,6 +144,7 @@ impl Runtime {
         let mirror = linker.classes.load_builtin(Builtin::Class);
         let executable = linker.builtin_instance(kind.builtin());
         let not_found = missing_executable(kind, linker);
+        linker.classes.load("[I")?;
         let chars = linker.classes.load("[C")?;
         let string = linker.runtime_string();
         let mut code = vec![
@@ -156,6 +161,10 @@ impl Runtime {
             W::Return,
             W::End,
         ];
+        documents::field(mirror, CLASS_ID, Self::OWNER, &mut code);
+        code.push(W::LocalSet(Self::OWNER_ID));
+        runtime_class(Self::OWNER_ID, &mut code);
+        code.push(W::If(BlockType::Empty));
         for local in [Self::NAME, Self::DESCRIPTOR] {
             code.extend([
                 W::LocalGet(local),
@@ -164,10 +173,6 @@ impl Runtime {
                 W::LocalSet(local),
             ]);
         }
-        documents::field(mirror, CLASS_ID, Self::OWNER, &mut code);
-        code.push(W::LocalSet(Self::OWNER_ID));
-        runtime_class(Self::OWNER_ID, &mut code);
-        code.push(W::If(BlockType::Empty));
         let mut locals = vec![PAYLOAD, PAYLOAD, ValType::I32];
         locals.extend(defined::enclosing(
             kind,
@@ -187,7 +192,7 @@ impl Runtime {
             kind,
             mirror,
             executable,
-            equals: linker.string_equals(),
+            chars,
             not_found,
             code,
             locals,
@@ -201,43 +206,91 @@ impl Runtime {
         }
     }
 
-    pub fn emit(self, registry: &Registry) -> Body {
+    pub fn pack(&self, registry: &Registry, owners: u32) -> Vec<u32> {
+        let mut words = class_lookup::owner_rows(owners, |owner| {
+            declared_ids(&registry.by_owner, owner, self.kind).collect()
+        });
+        let mut strings = HashMap::new();
+        class_lookup::append_records(&mut words, owners, registry.members.len(), |id, words| {
+            let reference = &registry.members[id as usize].reference;
+            let descriptor_slot = words.len();
+            words.push(0);
+            if self.kind == Kind::Method {
+                words.push(0);
+                words[descriptor_slot + 1] =
+                    class_lookup::text_offset(words, &mut strings, &reference.name);
+            }
+            words[descriptor_slot] =
+                class_lookup::text_offset(words, &mut strings, &reference.descriptor);
+        });
+        words
+    }
+
+    pub fn emit(self, table: Table) -> Body {
         let mut code = self.code;
-        for (&(owner, kind), descriptors) in &registry.by_owner {
-            if kind != self.kind {
-                continue;
-            }
-            code.extend([
-                W::LocalGet(Self::OWNER_ID),
-                W::I32Const(owner as i32),
-                W::I32Eq,
-                W::If(BlockType::Empty),
-            ]);
-            for &id in descriptors.values() {
-                if self.kind == Kind::Method {
-                    code.extend([
-                        W::LocalGet(Self::NAME),
-                        W::Call(registry.members[id as usize].name),
-                        W::Call(self.equals),
-                    ]);
-                }
-                code.extend([
-                    W::LocalGet(Self::DESCRIPTOR),
-                    W::Call(registry.enclosure_descriptors[&id]),
-                    W::Call(self.equals),
-                ]);
-                if self.kind == Kind::Method {
-                    code.push(W::I32And);
-                }
-                code.push(W::If(BlockType::Empty));
-                method_object(self.kind, self.executable, id, &mut code);
-                code.extend([W::Return, W::End]);
-            }
-            code.push(W::End);
+        let mut locals = self.locals;
+        let first = locals.len() as u32 + 2;
+        let row = Row {
+            table: first,
+            start: first + 1,
+            end: first + 2,
+        };
+        let (record, text_start, offset) = (first + 3, first + 4, first + 5);
+        locals.extend([
+            PAYLOAD,
+            ValType::I32,
+            ValType::I32,
+            ValType::I32,
+            ValType::I32,
+            ValType::I32,
+        ]);
+        table.open_row(Self::OWNER_ID, &row, &mut code);
+        row.open_loop(&mut code);
+        table.word(row.table, [W::LocalGet(row.start)], &mut code);
+        code.extend([W::LocalSet(record), W::Block(BlockType::Empty)]);
+        if self.kind == Kind::Method {
+            table.word(
+                row.table,
+                [W::LocalGet(record), W::I32Const(2), W::I32Add],
+                &mut code,
+            );
+            code.push(W::LocalSet(text_start));
+            table.match_text(
+                row.table,
+                text_start,
+                Text {
+                    array: self.chars,
+                    value: Self::NAME,
+                    offset,
+                },
+                &mut code,
+            );
         }
+        table.word(
+            row.table,
+            [W::LocalGet(record), W::I32Const(1), W::I32Add],
+            &mut code,
+        );
+        code.push(W::LocalSet(text_start));
+        table.match_text(
+            row.table,
+            text_start,
+            Text {
+                array: self.chars,
+                value: Self::DESCRIPTOR,
+                offset,
+            },
+            &mut code,
+        );
+        table.word(row.table, [W::LocalGet(record)], &mut code);
+        code.push(W::LocalSet(record));
+        method_object_with_id(self.kind, self.executable, W::LocalGet(record), &mut code);
+        code.extend([W::Return, W::End]);
+        row.close_loop(&mut code);
+        code.push(W::End);
         code.extend(self.not_found);
         code.push(W::End);
-        Body::new(self.locals, code)
+        Body::new(locals, code)
     }
 }
 

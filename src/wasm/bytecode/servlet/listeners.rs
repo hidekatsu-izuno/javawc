@@ -14,7 +14,9 @@ use super::{
 use crate::wasm::bytecode::{
     Body, Signature, Value,
     classes::OBJECT,
-    exceptions::{Builtin, PAYLOAD},
+    concat::word,
+    documents::virtual_call,
+    exceptions::{self, Builtin, PAYLOAD},
     link::{Linker, NULL_REF},
 };
 
@@ -75,6 +77,40 @@ impl Scope {
             Self::Session => Class::SessionAttributeListener,
         }
     }
+}
+
+pub(super) fn check_created_listener<R: Read + Seek>(
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let expected = Scope::ALL
+        .into_iter()
+        .flat_map(|scope| [scope.lifecycle_listener(), scope.attribute_listener()])
+        .chain([Class::SessionIdListener]);
+    code.push(W::I32Const(0));
+    for api in expected {
+        let listener = linker.classes.load_builtin(Builtin::Servlet(api));
+        code.push(W::LocalGet(2));
+        linker.type_test(listener, code);
+        code.push(W::I32Or);
+    }
+    code.extend([W::I32Eqz, W::If(BlockType::Empty)]);
+    let name = virtual_call(Builtin::Class, "getName", "()Ljava/lang/String;", linker)?;
+    code.extend([
+        W::Call(word("The type specified [", linker)),
+        W::LocalGet(1),
+        W::Call(name),
+        W::Call(word("] is not one of the expected listener types", linker)),
+        W::Call(linker.concatenate_strings(3)),
+        W::LocalSet(3),
+    ]);
+    exceptions::throw_new_with_message(
+        linker.exception(Builtin::IllegalArgumentException),
+        W::LocalGet(3),
+        code,
+    );
+    code.push(W::End);
+    Ok(())
 }
 
 impl Plan {

@@ -7,7 +7,7 @@ use std::{
     },
     pin::Pin,
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicBool, Ordering::Relaxed},
     },
     task::{Context, Poll},
@@ -27,15 +27,15 @@ use super::super::{
     IoBuffer, Memory, Result, abi, address_part, canonical, encode_address, options::Name, selector,
 };
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct CommandStreams {
-    pub(super) socket: Option<Arc<SocketFile>>,
+    socket: Arc<Mutex<Option<Arc<SocketFile>>>>,
     detached: [Arc<AtomicBool>; 3],
 }
 
 impl CommandStreams {
     pub(super) fn capture(builder: &mut WasiCtxBuilder) -> Self {
-        let mut streams = Self::default();
+        let streams = Self::default();
         let Ok(fd) = io::stdin().as_fd().try_clone_to_owned() else {
             return streams;
         };
@@ -43,7 +43,7 @@ impl CommandStreams {
         let Ok(kind @ (Type::STREAM | Type::DGRAM)) = socket.r#type() else {
             return streams;
         };
-        streams.socket = Some(Arc::new(SocketFile::new(socket, kind)));
+        *streams.socket.lock().unwrap() = Some(Arc::new(SocketFile::new(socket, kind)));
         builder
             .stdin(Input(streams.detached[0].clone()))
             .stdout(Output(streams.detached[1].clone(), false))
@@ -54,8 +54,16 @@ impl CommandStreams {
     pub(super) fn detach(&mut self, fd: usize) {
         self.detached[fd].store(true, Relaxed);
         if fd == 0 {
-            self.socket = None;
+            *self.socket.lock().unwrap() = None;
         }
+    }
+
+    pub(super) fn socket(&self) -> Option<Arc<SocketFile>> {
+        self.socket.lock().unwrap().clone()
+    }
+
+    pub(super) fn is_detached(&self, fd: usize) -> bool {
+        self.detached[fd].load(Relaxed)
     }
 }
 

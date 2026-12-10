@@ -1,0 +1,321 @@
+//! Buffered byte decoding for InputStreamReader. Java invokes the underlying stream.
+
+use std::sync::{Arc, Mutex};
+
+use javawc::wasm::archive_runtime::{
+    Import, MODULE, charset_decoder as action, input_stream_reader as abi,
+};
+use wasmtime::{
+    Caller, ExternRef, Linker, Result, Rooted, StorageType, Val, ensure, error::Context,
+};
+
+use crate::runtime_cli::http_io::GuestBytes;
+
+use super::{Encoding, charset};
+use crate::runtime_cli::archive::{
+    Runtime,
+    http::{GuestArray, char_array, string},
+};
+
+type Handle = Rooted<ExternRef>;
+
+pub(super) fn link<T: 'static>(
+    linker: &mut Linker<T>,
+    runtime: fn(&mut T) -> &mut Runtime,
+) -> Result<()> {
+    linker.func_wrap(
+        MODULE,
+        Import::InputReaderOpen.name(),
+        move |mut caller: Caller<'_, T>,
+              label: Option<GuestArray>,
+              template: GuestArray|
+              -> Result<(Option<Handle>, Option<GuestArray>)> {
+            let encoding = match label {
+                Some(label) => Encoding::open(&string(&mut caller, &label)?),
+                None => Some(
+                    runtime(caller.data_mut())
+                        .properties
+                        .get("file.encoding")
+                        .and_then(|label| Encoding::open(label))
+                        .unwrap_or(Encoding::Utf8),
+                ),
+            };
+            let Some(encoding) = encoding else {
+                return Ok((None, None));
+            };
+            let name = char_array(
+                &mut caller,
+                &template,
+                historical_name(encoding).encode_utf16(),
+            )?;
+            let state = Arc::new(Mutex::new(Reader::new(encoding)));
+            Ok((Some(ExternRef::new(&mut caller, state)?), Some(name)))
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
+        Import::InputReaderPrepare.name(),
+        |mut caller: Caller<'_, T>, handle: Handle, buffer: GuestArray| -> Result<i32> {
+            let state = reader(&caller, &handle)?;
+            let mut state = state.lock().unwrap();
+            let remaining = state.input_position;
+            state.input.drain(..remaining);
+            state.input_position = 0;
+            let count = i32::try_from(state.input.len())?;
+            GuestBytes::new(&caller, &buffer, 0, count)?.copy_from(&mut caller, 0, &state.input)?;
+            Ok(count)
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
+        Import::InputReaderFeed.name(),
+        |mut caller: Caller<'_, T>,
+         handle: Handle,
+         buffer: GuestArray,
+         length: i32|
+         -> Result<()> {
+            let state = reader(&caller, &handle)?;
+            let mut state = state.lock().unwrap();
+            if length < 0 {
+                state.eof = true;
+                return Ok(());
+            }
+            let count = i32::try_from(state.input.len())? + length;
+            let bytes = GuestBytes::new(&caller, &buffer, 0, count)?;
+            state.input.resize(bytes.len(), 0);
+            bytes.copy_to(&mut caller, 0, &mut state.input)
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
+        Import::InputReaderRead.name(),
+        |mut caller: Caller<'_, T>,
+         handle: Handle,
+         output: GuestArray,
+         offset: i32,
+         count: i32,
+         malformed: i32,
+         unmappable: i32,
+         replacement: i32,
+         revision: i32|
+         -> Result<(i32, i32)> {
+            let state = reader(&caller, &handle)?;
+            let offset = u32::try_from(offset)?;
+            let count = u32::try_from(count)?;
+            let length = output.len(&caller)?;
+            ensure!(
+                offset <= length && count <= length - offset,
+                "invalid reader character range"
+            );
+            ensure!(
+                matches!(output.ty(&caller)?.element_type(), StorageType::I16),
+                "expected reader character array"
+            );
+            let options = Options {
+                malformed,
+                unmappable,
+                replacement: replacement as u16,
+                revision,
+            };
+            let answer = state.lock().unwrap().read(count, options, |index, unit| {
+                output.set(&mut caller, offset + index, Val::I32(i32::from(unit)))
+            })?;
+            Ok(answer)
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
+        Import::InputReaderBuffered.name(),
+        |caller: Caller<'_, T>, handle: Handle| -> Result<i32> {
+            let state = reader(&caller, &handle)?;
+            let state = state.lock().unwrap();
+            Ok(i32::from(
+                state.input_position < state.input.len()
+                    || state.output_position < state.output.len(),
+            ))
+        },
+    )?;
+    Ok(())
+}
+
+fn reader<T>(caller: &Caller<'_, T>, handle: &Handle) -> Result<Arc<Mutex<Reader>>> {
+    handle
+        .data(caller)?
+        .and_then(|state| state.downcast_ref())
+        .cloned()
+        .context("invalid input stream reader")
+}
+
+fn historical_name(encoding: Encoding) -> &'static str {
+    match encoding.name() {
+        "UTF-8" => "UTF8",
+        "UTF-16BE" => "UnicodeBigUnmarked",
+        "UTF-16LE" => "UnicodeLittleUnmarked",
+        "US-ASCII" => "ASCII",
+        "ISO-8859-1" => "ISO8859_1",
+        "windows-1252" => "Cp1252",
+        "Shift_JIS" => "SJIS",
+        "ISO-2022-JP" => "ISO2022JP",
+        name => name,
+    }
+}
+
+struct Options {
+    malformed: i32,
+    unmappable: i32,
+    replacement: u16,
+    revision: i32,
+}
+
+struct Reader {
+    encoding: Encoding,
+    kind: Option<i32>,
+    other: Option<charset::Decoder>,
+    order: Option<charset::Order>,
+    input: Vec<u8>,
+    input_position: usize,
+    output: Vec<u16>,
+    output_position: usize,
+    fault: Option<charset::Invalid>,
+    eof: bool,
+    flushed_other: bool,
+    revision: i32,
+    bad_end: bool,
+}
+
+impl Reader {
+    fn new(encoding: Encoding) -> Self {
+        let kind = charset::kind(encoding);
+        Self {
+            encoding,
+            kind,
+            other: kind.is_none().then(|| charset::Decoder::new(encoding)),
+            order: charset::initial_order(kind),
+            input: Vec::new(),
+            input_position: 0,
+            output: Vec::new(),
+            output_position: 0,
+            fault: None,
+            eof: false,
+            flushed_other: false,
+            revision: 0,
+            bad_end: false,
+        }
+    }
+
+    fn read(
+        &mut self,
+        count: u32,
+        options: Options,
+        mut write: impl FnMut(u32, u16) -> Result<()>,
+    ) -> Result<(i32, i32)> {
+        if self.revision != options.revision {
+            self.reset(options.revision);
+        }
+        if self.bad_end {
+            return Ok((0, abi::DECODER_ENDED));
+        }
+        let mut written = 0;
+        loop {
+            let remaining = &self.output[self.output_position..];
+            let copy = usize::min((count - written) as usize, remaining.len());
+            let splits_pair = remaining
+                .get(copy)
+                .is_some_and(|unit| (0xdc00..=0xdfff).contains(unit))
+                && copy > 0
+                && (0xd800..=0xdbff).contains(&remaining[copy - 1]);
+            let length = copy - usize::from(splits_pair);
+            for &unit in &remaining[..length] {
+                write(written, unit)?;
+                written += 1;
+            }
+            self.output_position += length;
+            if self.output_position < self.output.len() {
+                return Ok((written as i32, 0));
+            }
+            if let Some(fault) = self.fault {
+                let mode = if fault.unmappable {
+                    options.unmappable
+                } else {
+                    options.malformed
+                };
+                let input = &self.input[self.input_position..];
+                if written == count && !charset::reports_with_full_output(self.kind, input) {
+                    return Ok((written as i32, 0));
+                }
+                if mode == action::REPORT {
+                    self.bad_end = self.eof;
+                    let width = fault.length as i32;
+                    return Ok((
+                        written as i32,
+                        if fault.unmappable { -width } else { width },
+                    ));
+                }
+                if mode == action::REPLACE {
+                    if written == count {
+                        return Ok((written as i32, 0));
+                    }
+                    write(written, options.replacement)?;
+                    written += 1;
+                }
+                self.input_position += fault.length;
+                self.fault = None;
+            }
+            if self.input_position < self.input.len()
+                || self.eof && self.other.is_some() && !self.flushed_other
+            {
+                self.decode_prefix()?;
+                if !self.output.is_empty() || self.fault.is_some() {
+                    continue;
+                }
+            }
+            if self.eof {
+                self.eof = false;
+                self.order = charset::initial_order(self.kind);
+                if self.other.is_some() {
+                    self.other = Some(charset::Decoder::new(self.encoding));
+                }
+                self.flushed_other = false;
+                return Ok((written as i32, abi::END));
+            }
+            return Ok((
+                written as i32,
+                if written == count { 0 } else { abi::NEED_INPUT },
+            ));
+        }
+    }
+
+    fn decode_prefix(&mut self) -> Result<()> {
+        self.output.clear();
+        self.output_position = 0;
+        let input = &self.input[self.input_position..];
+        if let Some(kind) = self.kind {
+            match charset::decode_prefix(kind, input, self.eof, &mut self.order, &mut self.output) {
+                Ok(consumed) => self.input_position += consumed,
+                Err(fault) => {
+                    self.input_position += fault.offset;
+                    self.fault = Some(fault);
+                }
+            }
+        } else if let Some(other) = &mut self.other {
+            other.decode(input, self.eof, &mut self.output)?;
+            self.input_position = self.input.len();
+            self.flushed_other = self.eof;
+        }
+        Ok(())
+    }
+
+    fn reset(&mut self, revision: i32) {
+        self.revision = revision;
+        self.bad_end = false;
+        self.eof = false;
+        self.fault = None;
+        self.order = charset::initial_order(self.kind);
+        if self.kind == Some(action::UTF16) {
+            // A reset must inspect any unread UTF-16 bytes for a new byte-order mark.
+            self.input_position -= (self.output.len() - self.output_position) * 2;
+            self.output.clear();
+            self.output_position = 0;
+        }
+    }
+}

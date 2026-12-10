@@ -5,7 +5,7 @@ use std::io::{Read, Seek};
 use anyhow::{Context, Result};
 use wasm_encoder::{BlockType, HeapType, Instruction as W, ValType};
 
-use crate::java::classfile::{FINAL, MethodRef, PUBLIC, STATIC};
+use crate::java::classfile::{FINAL, MethodRef, PRIVATE, PUBLIC, STATIC};
 use crate::wasm::bytecode::{
     Body, concat,
     documents::{nonnull, virtual_call},
@@ -32,6 +32,7 @@ pub(super) const REMOVE_IF: &str = "(Ljava/util/function/Predicate;)Z";
 pub(super) const REPLACE_ALL: &str = "(Ljava/util/function/UnaryOperator;)V";
 pub(super) const SORT: &str = "(Ljava/util/Comparator;)V";
 pub(super) const TYPED_ARRAY: &str = "([Ljava/lang/Object;)[Ljava/lang/Object;";
+pub(super) const GENERATED_ARRAY: &str = "(Ljava/util/function/IntFunction;)[Ljava/lang/Object;";
 
 const MAP_FIELD: &str = "EMPTY_MAP";
 pub(super) const IMMUTABLE_MAP_FIELD: &str = "EMPTY_MAP";
@@ -39,10 +40,19 @@ const SET_FIELD: &str = "EMPTY_SET";
 const LIST_FIELD: &str = "EMPTY_LIST";
 const ITER_FIELD: &str = "EMPTY_ITERATOR";
 const ENUM_FIELD: &str = "EMPTY_ENUMERATION";
+pub(super) const IMMUTABLE_LIST_FIELD: &str = "EMPTY_LIST";
+pub(super) const NULL_TOLERANT_LIST_FIELD: &str = "EMPTY_LIST_NULLS";
 
-pub(in crate::wasm::bytecode) fn constants(class: Class) -> Option<&'static [&'static str]> {
+pub(in crate::wasm::bytecode) fn constants(
+    class: Class,
+    release: u16,
+) -> Option<&'static [&'static str]> {
     match class {
         Collections => Some(&[SET_FIELD, LIST_FIELD, MAP_FIELD]),
+        ImmutableCollections if release >= 16 => {
+            Some(&[IMMUTABLE_LIST_FIELD, NULL_TOLERANT_LIST_FIELD])
+        }
+        ImmutableCollections => Some(&[IMMUTABLE_LIST_FIELD]),
         ImmutableMapN => Some(&[IMMUTABLE_MAP_FIELD]),
         EmptyIterator | EmptyListIterator => Some(&[ITER_FIELD]),
         EmptyEnumeration => Some(&[ENUM_FIELD]),
@@ -59,6 +69,9 @@ pub(in crate::wasm::bytecode) fn constant_types(
         (ImmutableMapN, IMMUTABLE_MAP_FIELD) => Some((Map, ImmutableMapN)),
         (Collections, SET_FIELD) => Some((Set, EmptySet)),
         (Collections, LIST_FIELD) => Some((List, EmptyList)),
+        (ImmutableCollections, IMMUTABLE_LIST_FIELD | NULL_TOLERANT_LIST_FIELD) => {
+            Some((ListN, ListN))
+        }
         (EmptyIterator | EmptyListIterator, ITER_FIELD) | (EmptyEnumeration, ENUM_FIELD) => {
             Some((class, class))
         }
@@ -66,10 +79,45 @@ pub(in crate::wasm::bytecode) fn constant_types(
     }
 }
 
+pub(in crate::wasm::bytecode) fn empty_list<R: Read + Seek>(
+    nullable: bool,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) {
+    let name = if nullable {
+        NULL_TOLERANT_LIST_FIELD
+    } else {
+        IMMUTABLE_LIST_FIELD
+    };
+    let slot = linker.object_constant(Builtin::Collections(ImmutableCollections), name);
+    code.extend([
+        W::Call(linker.initialize(slot.owner)),
+        W::GlobalGet(slot.index),
+    ]);
+}
+
+pub(in crate::wasm::bytecode) fn emit_empty_list<R: Read + Seek>(
+    name: &str,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    code.extend([
+        W::I32Const(0),
+        W::ArrayNewFixed {
+            array_type_index: linker.classes.load("[Ljava/lang/Object;")?,
+            array_size: 0,
+        },
+        W::I32Const(i32::from(name == NULL_TOLERANT_LIST_FIELD)),
+        W::StructNew(linker.builtin_instance(Builtin::Collections(ListN))),
+    ]);
+    Ok(())
+}
+
 #[derive(Clone, Copy)]
 pub(in crate::wasm::bytecode) enum Method {
     Factory(Class, &'static str),
     Constant(Class, &'static str, u16),
+    ResolveList,
     Int(i32),
     Null,
     Noop,
@@ -100,6 +148,7 @@ impl Method {
         (EmptyMap | EmptySet | EmptyList, "size", "()I") => Self::Int(0),
         (EmptyMap | EmptySet | EmptyList, "isEmpty", "()Z") => Self::Int(1),
         (EmptyMap | EmptySet | EmptyList, "clear", "()V") => Self::Noop,
+        (EmptyList, "readResolve", NEXT) => Self::ResolveList,
         (EmptyMap | EmptySet, "hashCode", "()I") => Self::Int(0),
         (EmptyList, "hashCode", "()I") => Self::Int(1),
         (EmptyMap, "toString", STRING) => Self::Text("{}"),
@@ -162,6 +211,7 @@ impl Method {
         match self {
             Self::Factory(Collections, _) => PUBLIC | STATIC | FINAL,
             Self::Factory(..) => PUBLIC | STATIC,
+            Self::ResolveList => PRIVATE,
             _ => PUBLIC,
         }
     }
@@ -180,6 +230,10 @@ impl Method {
         mut code: Vec<W<'static>>,
     ) -> Result<Body> {
         let locals = match self {
+            Self::ResolveList => {
+                push_constant(Collections, LIST_FIELD, linker, &mut code);
+                Vec::new()
+            }
             Self::Factory(owner, name) | Self::Constant(owner, name, _) => {
                 push_constant(owner, name, linker, &mut code);
                 Vec::new()

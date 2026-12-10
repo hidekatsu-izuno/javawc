@@ -1,5 +1,7 @@
 //! The synchronized Dictionary and Map implementation backed by WasmGC nodes.
 
+pub(in crate::wasm::bytecode) mod wire;
+
 use super::*;
 use crate::{
     java::classfile::SYNCHRONIZED,

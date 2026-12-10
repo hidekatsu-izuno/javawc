@@ -1,54 +1,116 @@
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.InputStream;
 import java.net.URI;
 import java.net.URISyntaxException;
-import java.nio.file.*;
-import java.util.Collections;
 
 public final class FileUriProbe {
-    static void print(URI uri) {
-        System.out.println(uri.getScheme() + " " + uri.getRawAuthority()
-            + " " + uri.getUserInfo() + " " + uri.getHost() + " " + uri.getPort());
-        System.out.println(uri.isAbsolute() + " " + uri.isOpaque()
-            + " " + uri.getRawPath() + " " + uri.getPath() + " " + uri.getQuery()
-            + " " + uri.getFragment() + " " + uri.getSchemeSpecificPart());
+    private static final class CallbackFile extends File {
+        private final String name;
+        private final boolean directory;
+        private final StringBuilder calls;
+
+        CallbackFile(String name, boolean directory, StringBuilder calls) {
+            super("ignored");
+            this.name = name;
+            this.directory = directory;
+            this.calls = calls;
+        }
+
+        @Override
+        public File getAbsoluteFile() {
+            calls.append("absolute;");
+            return this;
+        }
+
+        @Override
+        public String getPath() {
+            calls.append("path;");
+            return name;
+        }
+
+        @Override
+        public boolean isDirectory() {
+            calls.append("directory;");
+            return directory;
+        }
     }
 
-    public static void main(String[] args) throws URISyntaxException {
-        print(new URI("https://user%20one@example.com:8080/a%20b?q=x%2Fy#hi%20you"));
-        print(URI.create("../data/%CE%BB?q=x#fragment"));
-        print(new URI("urn:example:a%20b"));
-        URI plain = new URI("http://example.com/café");
-        System.out.println(plain.toString() + " " + plain.toASCIIString());
-        try { new URI("file:///bad name"); }
-        catch (URISyntaxException ex) {
-            System.out.println(ex.getReason() + " " + ex.getIndex() + " " + ex.getInput());
+    private static void describe(String label, File file) {
+        URI uri = file.toURI();
+        System.out.println(label + "=" + uri + "|" + uri.toASCIIString()
+                + "|" + uri.getPath().replace("\0", "<NUL>")
+                + "|" + uri.getRawAuthority() + "|" + uri.isOpaque());
+    }
+
+    private static void construct(String label, URI uri) {
+        try {
+            File file = new File(uri);
+            System.out.println(label + "=" + file.getPath().replace("\0", "<NUL>")
+                    + "|" + file.isAbsolute());
+        } catch (RuntimeException failure) {
+            System.out.println(label + "=" + failure.getClass().getSimpleName()
+                    + "|" + failure.getMessage());
         }
-        try { URI.create("file:///bad%q0"); }
-        catch (IllegalArgumentException ex) {
-            System.out.println(ex.getCause().getClass().getName() + " " + ex.getMessage());
+    }
+
+    @SuppressWarnings("unchecked")
+    private static <E extends Throwable> File raise(Throwable failure) throws E {
+        throw (E) failure;
+    }
+
+    public static void main(String[] args) throws Exception {
+        describe("relative-file", new File("données/a b+%#?.txt"));
+        describe("relative-directory", new File("données"));
+        describe("absolute-directory", new File(new File("données").getAbsolutePath()));
+        describe("dot-segments", new File("données/../données/."));
+        describe("cwd", new File(""));
+        describe("root", new File("/"));
+        describe("missing", new File("missing/"));
+        describe("directory-link", new File("alias"));
+        describe("regular-link", new File("payload-link"));
+        describe("literal-windows-text", new File("C:\\a b\\file.txt"));
+        describe("quoted", new File("x[\\] {} \0"));
+        try (InputStream contents = new File("données/a b+%#?.txt").toURI().toURL().openStream()) {
+            System.out.println("open=" + contents.read() + "|" + contents.read());
         }
-        System.out.println(FileSystems.getFileSystem(URI.create("FILE:///")) == FileSystems.getDefault());
-        System.out.println(FileSystems.getFileSystem(URI.create("javawc-test:any")) == FileSystems.getDefault());
-        System.out.println(Paths.get(URI.create("javawc-test:any")));
-        Path path = Paths.get(URI.create("file:///__javawc_probe__/hello%20%C3%A9"));
-        System.out.println(path + " " + path.toUri());
-        System.out.println(Paths.get("file % literal").toUri().getRawPath().endsWith("/file%20%25%20literal"));
-        try { Paths.get(URI.create("a/relative")); }
-        catch (IllegalArgumentException ex) { System.out.println(ex.getMessage()); }
-        try { Paths.get(URI.create("file://remote/path")); }
-        catch (IllegalArgumentException ex) { System.out.println(ex.getMessage()); }
-        try { Paths.get(URI.create("file:///path?q=1")); }
-        catch (IllegalArgumentException ex) { System.out.println(ex.getMessage()); }
-        try { FileSystems.getFileSystem(URI.create("file:///path")); }
-        catch (IllegalArgumentException ex) { System.out.println(ex.getMessage()); }
-        try { FileSystems.getFileSystem(URI.create("a/relative")); }
-        catch (RuntimeException ex) { System.out.println(ex.getClass().getName() + " " + ex.getMessage()); }
-        try { FileSystems.getFileSystem(URI.create("unavailable:any")); }
-        catch (ProviderNotFoundException ex) { System.out.println(ex.getMessage()); }
-        try { FileSystems.newFileSystem(URI.create("file:///"), Collections.emptyMap()); }
-        catch (FileSystemAlreadyExistsException ex) { System.out.println(ex.getClass().getName()); }
-        catch (java.io.IOException ex) { throw new AssertionError(ex); }
-        try { FileSystems.newFileSystem(URI.create("javawc-test:any"), Collections.emptyMap()); }
-        catch (ProviderNotFoundException | UnsupportedOperationException ex) { System.out.println(ex.getClass().getName() + " " + ex.getMessage()); }
-        catch (java.io.IOException ex) { throw new AssertionError(ex); }
+        File original = new File("données/a b+%#?.txt");
+        File decoded = new File(original.toURI());
+        System.out.println("round-trip=" + original.getAbsoluteFile().equals(decoded));
+        try (InputStream contents = new FileInputStream(decoded)) {
+            System.out.println("round-trip-open=" + contents.read() + "|" + contents.read());
+        }
+        for (String text : new String[]{"relative", "http:opaque", "file:relative", "http:/path",
+                "file://localhost/path?q#r", "file:/path?q#r", "file:/path?", "file:///#",
+                "FILE:/a%2Fb/%00/%ED%A0%80/", "file:////server/share//"}) {
+            construct(text, new URI(text));
+        }
+        construct("null-uri", null);
+
+        StringBuilder calls = new StringBuilder();
+        describe("callback-unc", new CallbackFile("//server/share a", true, calls));
+        describe("callback-relative", new CallbackFile("synthetic/path", false, calls));
+        describe("callback-slashed", new CallbackFile("/last/", true, calls));
+        System.out.println("calls=" + calls);
+        File overridden = new File("ignored") {
+            @Override
+            public String getAbsolutePath() {
+                return "/synthetic ü #";
+            }
+        };
+        describe("absolute-path-callback", overridden);
+
+        URISyntaxException failure = new URISyntaxException("illegal", "synthetic");
+        try {
+            new File("ignored") {
+                @Override
+                public File getAbsoluteFile() {
+                    return raise(failure);
+                }
+            }.toURI();
+            System.out.println("wrapped=missing");
+        } catch (Error error) {
+            System.out.println("wrapped=" + (error.getCause() == failure) + "|" + error.getMessage());
+        }
     }
 }

@@ -166,31 +166,80 @@ pub(super) fn compare<R: Read + Seek>(
 
 pub(super) fn constants(builtin: Builtin, release: u16) -> Option<&'static [&'static str]> {
     match builtin {
+        super::language::comparator::order::NATURAL => Some(&["INSTANCE"]),
+        Builtin::LocalDate(class) => class.enum_names(),
+        Builtin::Collections(super::collections::Class::LocaleCategory) => {
+            Some(super::collections::locale::CATEGORIES)
+        }
+        Builtin::ChronoField => Some(crate::wasm::archive_runtime::chrono::Field::NAMES),
+        Builtin::ChronoUnit => Some(crate::wasm::archive_runtime::chrono::Unit::NAMES),
+        Builtin::IsoDateUnit => Some(super::chrono::week_unit::CONSTANTS),
+        Builtin::SystemLogging(super::logging::system::Class::Level) => {
+            Some(super::logging::system::LEVELS)
+        }
         Builtin::Annotation(class) => class.constants(release),
         Builtin::Compiler(class) => class.constants(release),
         Builtin::Language(super::language::Class::ModuleModifier(class)) => Some(class.names()),
         Builtin::Language(super::language::Class::Access(class)) => Some(class.names(release)),
+        Builtin::Language(super::language::Class::Management(
+            super::language::management::Class::MemoryType,
+        )) => Some(super::language::management::memory_pool::TYPES),
         Builtin::Crypto(super::crypto::Class::EngineStatus) => {
             Some(super::crypto::engine::STATUSES)
         }
+        Builtin::Crypto(super::crypto::Class::RoundingMode) => {
+            Some(&crate::wasm::archive_runtime::big_decimal::Rounding::NAMES)
+        }
+        Builtin::Crypto(super::crypto::Class::CertPathBasicReason) => {
+            Some(super::crypto::pkix_error::BASIC)
+        }
+        Builtin::Crypto(super::crypto::Class::PkixReason) => Some(super::crypto::pkix_error::PKIX),
+        Builtin::Crypto(super::crypto::Class::CrlReason) => Some(super::crypto::revoked::REASONS),
         Builtin::Crypto(super::crypto::Class::HandshakeStatus) => {
             let names = super::crypto::engine::HANDSHAKES;
             Some(if release == 8 { &names[..5] } else { names })
         }
         Builtin::Document(super::documents::Class::ValueType) => Some(super::documents::TYPES),
+        Builtin::Document(super::documents::Class::JsonKeyStrategy) => Some(super::documents::KEY_STRATEGIES),
+        Builtin::Document(super::documents::Class::JsonParserEvent) => Some(super::documents::PARSER_EVENTS),
+        Builtin::Document(super::documents::Class::PatchOperation) => {
+            Some(super::documents::PATCH_OPERATIONS)
+        }
         Builtin::Http(http::Class::Redirect) => Some(&http::REDIRECT_CONSTANTS),
         Builtin::Http(http::Class::Version) => Some(http::VERSIONS),
-        Builtin::Concurrent(concurrent::Class::TimeUnit) => Some(&concurrent::TIME_UNITS),
+        Builtin::Http(http::Class::ProxyType) => Some(http::proxy::TYPES),
+        Builtin::Http(http::Class::RequestorType) => Some(http::authentication::TYPES),
+        Builtin::Concurrent(concurrent::Class::TimeUnit) => Some(&concurrent::time_unit::NAMES),
+        Builtin::ThreadState => Some(&super::threads::STATES),
         Builtin::Streams(super::streams::Class::Characteristics) => {
             Some(super::streams::CHARACTERISTICS)
         }
         Builtin::Nio(super::nio::Class::FileVisitOption) => Some(&["FOLLOW_LINKS"]),
         Builtin::NioPath(super::filesystem::path::Class::LinkOption) => Some(&["NOFOLLOW_LINKS"]),
+        Builtin::NioPath(super::filesystem::path::Class::AccessMode) => {
+            Some(super::filesystem::path::access::NAMES)
+        }
+        Builtin::NioPath(super::filesystem::path::Class::PosixPermission) => {
+            Some(super::filesystem::path::attributes::PERMISSIONS)
+        }
         Builtin::NioPath(super::filesystem::path::Class::StandardOpenOption) => {
             Some(crate::wasm::archive_runtime::filesystem::output::STANDARD_OPTIONS)
         }
+        Builtin::NioPath(super::filesystem::path::Class::StandardCopyOption) => {
+            Some(crate::wasm::archive_runtime::filesystem::move_file::OPTIONS)
+        }
+        Builtin::NioPath(super::filesystem::path::Class::Channel(
+            super::filesystem::path::channel::Kind::Socket(
+                super::filesystem::path::channel::socket::Kind::StandardFamily,
+            ),
+        )) => Some(super::filesystem::path::channel::socket::family::constants(
+            release,
+        )),
         Builtin::Servlet(servlet::Class::DispatcherType) => {
             Some(&crate::wasm::archive_runtime::DISPATCH_TYPES)
+        }
+        Builtin::Servlet(servlet::Class::SessionTrackingMode) => {
+            Some(servlet::session_tracking::CONSTANTS)
         }
         Builtin::Servlet(servlet::Class::MappingMatch) => {
             Some(&crate::wasm::archive_runtime::SERVLET_MAPPING_KINDS)

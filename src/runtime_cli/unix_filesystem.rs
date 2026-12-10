@@ -97,33 +97,70 @@ pub(super) fn query_at(dir: &Dir, path: &str, argument: i32, operation: i32) -> 
     platform_query(&dir.dir, path, query)
 }
 
-#[cfg(target_os = "linux")]
-fn platform_query(dir: &File, path: &str, query: Query) -> i64 {
-    use rustix::fs::{Mode, OFlags, ResolveFlags, fstatvfs, openat2};
-    use std::os::fd::AsRawFd;
+pub(super) fn check_access(dir: &Dir, path: &str, access: i32) -> std::io::Result<()> {
+    if access & 2 != 0 && dir.perms.write_not_permitted() {
+        return Err(std::io::ErrorKind::PermissionDenied.into());
+    }
+    platform_access(&dir.dir, path, access)
+}
 
-    let Ok(target) = openat2(
+#[cfg(target_os = "linux")]
+fn platform_access(dir: &File, path: &str, access: i32) -> std::io::Result<()> {
+    let target = open_target(dir, path).map_err(std::io::Error::from)?;
+    access_descriptor(&target, access)
+}
+
+#[cfg(target_os = "linux")]
+fn open_target(dir: &File, path: &str) -> rustix::io::Result<std::os::fd::OwnedFd> {
+    use rustix::fs::{Mode, OFlags, ResolveFlags, openat2};
+    openat2(
         dir,
         path,
         OFlags::PATH | OFlags::CLOEXEC,
         Mode::empty(),
         ResolveFlags::BENEATH | ResolveFlags::NO_MAGICLINKS,
-    ) else {
+    )
+}
+
+#[cfg(target_os = "linux")]
+fn access_descriptor(target: &std::os::fd::OwnedFd, access: i32) -> std::io::Result<()> {
+    use std::os::fd::AsRawFd;
+    loop {
+        // The live O_PATH descriptor pins the target after the confined lookup.
+        let status = unsafe {
+            libc::syscall(
+                libc::SYS_faccessat2,
+                target.as_raw_fd(),
+                c"".as_ptr(),
+                access,
+                libc::AT_EMPTY_PATH,
+            )
+        };
+        if status == 0 {
+            return Ok(());
+        }
+        let error = std::io::Error::last_os_error();
+        if error.kind() != std::io::ErrorKind::Interrupted {
+            return Err(error);
+        }
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn platform_access(_: &File, _: &str, _: i32) -> std::io::Result<()> {
+    Err(std::io::ErrorKind::Unsupported.into())
+}
+
+#[cfg(target_os = "linux")]
+fn platform_query(dir: &File, path: &str, query: Query) -> i64 {
+    use rustix::fs::fstatvfs;
+    use std::os::fd::AsRawFd;
+
+    let Ok(target) = open_target(dir, path) else {
         return 0;
     };
     match query {
-        Query::Access(access) => {
-            // The live O_PATH descriptor pins the target after the confined lookup.
-            i64::from(retry_on_interrupt(|| unsafe {
-                libc::syscall(
-                    libc::SYS_faccessat2,
-                    target.as_raw_fd(),
-                    c"".as_ptr(),
-                    access,
-                    libc::AT_EMPTY_PATH,
-                )
-            }))
-        }
+        Query::Access(access) => i64::from(access_descriptor(&target, access).is_ok()),
         Query::Change {
             access,
             enable,

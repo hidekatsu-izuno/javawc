@@ -1,0 +1,290 @@
+//! Operations on the seconds and nanosecond fields of a Java Instant.
+
+use super::gregorian::{civil_date, epoch_day, month_length};
+
+pub const MIN_SECOND: i64 = -31_557_014_167_219_200;
+pub const MAX_SECOND: i64 = 31_556_889_864_403_199;
+pub const NANOS_PER_SECOND: i64 = 1_000_000_000;
+
+pub const NORMALIZE: i32 = 0;
+pub const ADD: i32 = 1;
+pub const SUBTRACT: i32 = 2;
+pub const SECONDS: i32 = 0;
+pub const MILLIS: i32 = 1;
+pub const NANOS: i32 = 2;
+
+pub const OK: i32 = 0;
+pub const OVERFLOW: i32 = 1;
+pub const OUT_OF_RANGE: i32 = 2;
+pub const PARSED_INSTANT_RANGE: i32 = 1;
+pub const PARSED_OFFSET_RANGE: i32 = 2;
+pub const INSTANT_RANGE_MESSAGE: &str = "Instant exceeds minimum or maximum instant";
+
+#[derive(Clone, Copy)]
+pub struct Instant {
+    pub seconds: i64,
+    pub nanos: i32,
+}
+
+#[derive(Clone, Copy)]
+pub enum MathError {
+    Overflow,
+    OutOfRange,
+}
+
+impl MathError {
+    pub fn status(self) -> i32 {
+        match self {
+            Self::Overflow => OVERFLOW,
+            Self::OutOfRange => OUT_OF_RANGE,
+        }
+    }
+}
+
+impl Instant {
+    pub fn normalize(seconds: i64, adjustment: i64) -> Result<Self, MathError> {
+        let seconds = seconds
+            .checked_add(adjustment.div_euclid(NANOS_PER_SECOND))
+            .ok_or(MathError::Overflow)?;
+        if !(MIN_SECOND..=MAX_SECOND).contains(&seconds) {
+            return Err(MathError::OutOfRange);
+        }
+        Ok(Self {
+            seconds,
+            nanos: adjustment.rem_euclid(NANOS_PER_SECOND) as i32,
+        })
+    }
+
+    pub fn shift(self, operation: i32, amount: i64, unit: i32) -> Result<Self, MathError> {
+        match operation {
+            ADD => self.add(amount, unit),
+            SUBTRACT if amount == i64::MIN => self.add(i64::MAX, unit)?.add(1, unit),
+            SUBTRACT => self.add(-amount, unit),
+            _ => unreachable!("invalid Instant arithmetic operation"),
+        }
+    }
+
+    fn add(self, amount: i64, unit: i32) -> Result<Self, MathError> {
+        let (seconds, nanos) = match unit {
+            SECONDS => (amount, 0),
+            MILLIS => (amount / 1_000, (amount % 1_000) * 1_000_000),
+            NANOS => (amount / NANOS_PER_SECOND, amount % NANOS_PER_SECOND),
+            _ => unreachable!("invalid Instant arithmetic unit"),
+        };
+        let seconds = self
+            .seconds
+            .checked_add(seconds)
+            .ok_or(MathError::Overflow)?;
+        Self::normalize(seconds, i64::from(self.nanos) + nanos)
+    }
+
+    pub fn epoch_milli(self) -> Result<i64, MathError> {
+        let nanos = i64::from(self.nanos) / 1_000_000;
+        let (seconds, remainder) = if self.seconds < 0 && self.nanos != 0 {
+            (self.seconds + 1, nanos - 1_000)
+        } else {
+            (self.seconds, nanos)
+        };
+        seconds
+            .checked_mul(1_000)
+            .and_then(|millis| millis.checked_add(remainder))
+            .ok_or(MathError::Overflow)
+    }
+
+    pub fn format(self) -> String {
+        let (year, month, day) = civil_date(self.seconds.div_euclid(86_400));
+        let time = self.seconds.rem_euclid(86_400);
+        let year = match year {
+            0..=9999 => format!("{year:04}"),
+            10000.. => format!("+{year}"),
+            _ => format!("-{:04}", year.abs()),
+        };
+        let hour = time / 3_600;
+        let minute = time / 60 % 60;
+        let second = time % 60;
+        let mut text = format!("{year}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}");
+        if self.nanos != 0 {
+            use std::fmt::Write;
+            if self.nanos % 1_000_000 == 0 {
+                write!(text, ".{:03}", self.nanos / 1_000_000).unwrap();
+            } else if self.nanos % 1_000 == 0 {
+                write!(text, ".{:06}", self.nanos / 1_000).unwrap();
+            } else {
+                write!(text, ".{:09}", self.nanos).unwrap();
+            }
+        }
+        text.push('Z');
+        text
+    }
+}
+
+pub struct ParseError {
+    pub index: usize,
+    pub kind: ParseErrorKind,
+}
+
+pub enum ParseErrorKind {
+    Syntax,
+    Trailing,
+    OffsetRange,
+    Range(Instant),
+}
+
+pub fn parse(text: &[u16], release: i32) -> Result<Instant, ParseError> {
+    let mut parser = Parser { text, position: 0 };
+    let year = parser.year().map_err(syntax)?;
+    parser.expect(b'-').map_err(syntax)?;
+    let month = parser.two_digits().map_err(syntax)?;
+    parser.expect(b'-').map_err(syntax)?;
+    let day = parser.two_digits().map_err(syntax)?;
+    parser.expect(b'T').map_err(syntax)?;
+    let hour = parser.two_digits().map_err(syntax)?;
+    parser.expect(b':').map_err(syntax)?;
+    let minute = parser.two_digits().map_err(syntax)?;
+    parser.expect(b':').map_err(syntax)?;
+    let second = parser.two_digits().map_err(syntax)?;
+    let nanos = parser.fraction();
+    let offset = parser.offset(release)?;
+    // ISO_INSTANT resolves the year within a 10,000-year cycle before
+    // applying the cycle count. The date itself repeats every 400 years.
+    let year_in_cycle = i64::from(year as i32 % 10_000);
+
+    if !(1..=12).contains(&month) || day == 0 || day > month_length(year_in_cycle, month) {
+        return Err(syntax(0));
+    }
+    let time = match (hour, minute, second, nanos) {
+        (24, 0, 0, 0) => 86_400,
+        (23, 59, 60, _) => 86_399,
+        (0..=23, 0..=59, 0..=59, _) => hour * 3_600 + minute * 60 + second,
+        _ => return Err(syntax(0)),
+    };
+    if offset.unsigned_abs() > 18 * 3_600 {
+        return Err(syntax(0));
+    }
+    if parser.position < text.len() {
+        return Err(ParseError {
+            index: parser.position,
+            kind: ParseErrorKind::Trailing,
+        });
+    }
+    let days = epoch_day(year_in_cycle, month, day) + year / 10_000 * 3_652_425;
+    let seconds = days * 86_400 + i64::from(time) - i64::from(offset);
+    Instant::normalize(seconds, i64::from(nanos)).map_err(|_| ParseError {
+        index: 0,
+        kind: ParseErrorKind::Range(Instant { seconds, nanos }),
+    })
+}
+
+fn syntax(index: usize) -> ParseError {
+    ParseError {
+        index,
+        kind: ParseErrorKind::Syntax,
+    }
+}
+
+struct Parser<'a> {
+    text: &'a [u16],
+    position: usize,
+}
+
+impl Parser<'_> {
+    fn peek(&self) -> Option<u8> {
+        self.text
+            .get(self.position)
+            .and_then(|&unit| u8::try_from(unit).ok())
+    }
+
+    fn take(&mut self, character: u8) -> bool {
+        if self
+            .peek()
+            .is_some_and(|unit| unit.eq_ignore_ascii_case(&character))
+        {
+            self.position += 1;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn expect(&mut self, character: u8) -> Result<(), usize> {
+        self.take(character).then_some(()).ok_or(self.position)
+    }
+
+    fn digits(&mut self, limit: usize) -> (i64, usize) {
+        let start = self.position;
+        let mut value = 0;
+        while self.position - start < limit {
+            let Some(digit @ b'0'..=b'9') = self.peek() else {
+                break;
+            };
+            value = value * 10 + i64::from(digit - b'0');
+            self.position += 1;
+        }
+        (value, self.position - start)
+    }
+
+    fn two_digits(&mut self) -> Result<u32, usize> {
+        let start = self.position;
+        let (value, length) = self.digits(2);
+        (length == 2).then_some(value as u32).ok_or(start)
+    }
+
+    fn year(&mut self) -> Result<i64, usize> {
+        let negative = self.take(b'-');
+        let positive = !negative && self.take(b'+');
+        let start = self.position;
+        let (year, length) = self.digits(10);
+        if length < 4 {
+            return Err(start);
+        }
+        if (length > 4 && !negative) != positive || (negative && year == 0) {
+            return Err(0);
+        }
+        Ok(if negative { -year } else { year })
+    }
+
+    fn fraction(&mut self) -> i32 {
+        if !self.take(b'.') {
+            return 0;
+        }
+        let (value, length) = self.digits(9);
+        value as i32 * 10_i32.pow(9 - length as u32)
+    }
+
+    fn offset(&mut self, release: i32) -> Result<i32, ParseError> {
+        let start = self.position;
+        if self.take(b'Z') {
+            return Ok(0);
+        }
+        if release <= 11 {
+            return Err(syntax(start));
+        }
+        let negative = self.take(b'-');
+        if !negative && !self.take(b'+') {
+            return Err(syntax(start));
+        }
+        let hour = self.two_digits().map_err(|_| syntax(start))?;
+        self.expect(b':').map_err(|_| syntax(start))?;
+        let minute = self.two_digits().map_err(|_| syntax(start))?;
+        if hour > 23 || minute > 59 {
+            return Err(ParseError {
+                index: 0,
+                kind: ParseErrorKind::OffsetRange,
+            });
+        }
+        let second_start = self.position;
+        let second = if self.take(b':') {
+            match self.two_digits() {
+                Ok(second @ 0..=59) => second,
+                _ => {
+                    self.position = second_start;
+                    0
+                }
+            }
+        } else {
+            0
+        };
+        let parts = (hour * 3_600 + minute * 60 + second) as i32;
+        Ok(if negative { -parts } else { parts })
+    }
+}

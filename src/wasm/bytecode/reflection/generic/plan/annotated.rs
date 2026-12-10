@@ -62,11 +62,11 @@ impl Plan {
                             } else {
                                 Target::ClassTypeParameter(position)
                             };
-                            Site::new(&annotations, target)
+                            Site::new(annotations.as_deref().unwrap_or_default(), target)
                         });
                     site.emit(&[], linker)
                 });
-            table.rows.insert((id as u32, 0), finish(result, linker));
+            table.row(id as u32, 0, finish(result, linker));
         }
         table.scanned = self.variables.len();
     }
@@ -101,13 +101,11 @@ impl Plan {
                                 Scope::class(owner),
                                 linker,
                             );
-                            table
-                                .rows
-                                .insert((owner, index as u32), finish(result, linker));
+                            table.row(owner, index as u32, finish(result, linker));
                         }
                     } else {
                         let result = self.annotated_class(query, owner, linker);
-                        table.rows.insert((owner, 0), finish(result, linker));
+                        table.row(owner, 0, finish(result, linker));
                     }
                 }
             }
@@ -118,7 +116,7 @@ impl Plan {
                     let scope = variable.scope;
                     let parameter = variable.parameter.clone();
                     let result = self.annotated_bounds(&parameter, scope, members, linker);
-                    table.rows.insert((id as u32, 0), finish(result, linker));
+                    table.row(id as u32, 0, finish(result, linker));
                     table.scanned += 1;
                 }
             }
@@ -132,17 +130,15 @@ impl Plan {
                         let params = self.annotated_parameters(id, member, linker);
                         if query == Annotated::Parameter {
                             for (index, result) in params.into_iter().enumerate() {
-                                table
-                                    .rows
-                                    .insert((id, index as u32), finish(result, linker));
+                                table.row(id, index as u32, finish(result, linker));
                             }
                         } else {
                             let result = annotated_array(params, linker);
-                            table.rows.insert((id, 0), finish(result, linker));
+                            table.row(id, 0, finish(result, linker));
                         }
                     } else {
                         let result = self.annotated_member(query, id, member, linker);
-                        table.rows.insert((id, 0), finish(result, linker));
+                        table.row(id, 0, finish(result, linker));
                     }
                 }
                 table.scanned = members.len();
@@ -168,43 +164,41 @@ impl Plan {
             };
         }
         let scope = Scope::class(owner);
-        let signature = class_signature(owner, linker)?;
-        let annotations = linker.classes.file(owner).map_or(Ok(Vec::new()), |file| {
-            read_annotations(&file, file.visible_type_annotations.as_deref())
-        })?;
+        let signature = self.metadata.class_signature(owner, linker)?;
+        let file = linker.classes.file(owner);
+        let annotations = self.metadata.class_annotations(owner, file.as_deref())?;
+        let annotations = annotations.as_deref().unwrap_or_default();
         if superclass {
             let Some(parent) = linker.classes.parent(owner) else {
                 return Ok(vec![W::RefNull(NULL_REF)]);
             };
-            let ty = signature.map_or_else(
-                || raw_type(linker.classes.name(parent).to_owned()),
-                |signature| {
-                    signature
-                        .parents
-                        .into_iter()
-                        .next()
-                        .expect("superclass signature")
-                },
-            );
-            let site = Site::new(&annotations, Target::Supertype(u16::MAX));
-            self.annotated_type(&ty, scope, site, &[], linker)
+            let raw;
+            let ty = if let Some(signature) = &signature {
+                &signature.parents[0]
+            } else {
+                raw = raw_type(linker.classes.name(parent).to_owned());
+                &raw
+            };
+            let site = Site::new(annotations, Target::Supertype(u16::MAX));
+            self.annotated_type(ty, scope, site, &[], linker)
         } else {
-            let types = signature.map_or_else(
-                || {
-                    linker
-                        .classes
-                        .interfaces(owner)
-                        .iter()
-                        .map(|&parent| raw_type(linker.classes.name(parent).to_owned()))
-                        .collect()
-                },
-                |signature| signature.parents.into_iter().skip(1).collect::<Vec<_>>(),
-            );
+            let raw;
+            let types = if let Some(signature) = &signature {
+                &signature.parents[1..]
+            } else {
+                raw = linker
+                    .classes
+                    .interfaces(owner)
+                    .iter()
+                    .map(|&parent| raw_type(linker.classes.name(parent).to_owned()))
+                    .collect::<Vec<_>>();
+                &raw
+            };
             let entries = types
                 .iter()
                 .enumerate()
                 .map(|(index, ty)| {
-                    let site = Site::new(&annotations, Target::Supertype(index as u16));
+                    let site = Site::new(annotations, Target::Supertype(index as u16));
                     self.annotated_type(ty, scope, site, &[], linker)
                 })
                 .collect::<Vec<_>>();
@@ -239,7 +233,7 @@ impl Plan {
         linker: &mut Linker<R>,
     ) -> Linked<Code> {
         if query == Annotated::Receiver {
-            return self.annotated_receiver(member, linker);
+            return self.annotated_receiver(id, member, linker);
         }
         let scope = Scope::member(id, member);
         let file = linker.classes.file(member.owner);
@@ -261,36 +255,53 @@ impl Plan {
             let ty = erased_type(member.result, linker)?;
             return self.annotated_type(&ty, scope, Site::empty(), &[], linker);
         }
-        let method = file.as_ref().and_then(|file| member_method(member, file));
-        let annotations = method_annotations(file.as_deref(), member)?;
+        let annotations =
+            self.metadata
+                .method_annotations(id, &member.reference, file.as_deref())?;
+        let annotations = annotations.as_deref().unwrap_or_default();
         if query == Annotated::Return {
-            let ty = if member.kind == Kind::Constructor {
-                raw_type(linker.classes.name(member.owner).to_owned())
-            } else if let Some(signature) = self.method_signature(id, member, linker)? {
-                signature.result
+            let signature = if member.kind == Kind::Constructor {
+                None
             } else {
-                erased_type(member.result, linker)?
+                self.method_signature(id, member, linker)?
             };
-            let site = Site::new(&annotations, Target::Return);
-            self.annotated_type(&ty, scope, site, &[], linker)
+            let raw;
+            let ty = if let Some(signature) = &signature {
+                &signature.result
+            } else {
+                raw = if member.kind == Kind::Constructor {
+                    raw_type(linker.classes.name(member.owner).to_owned())
+                } else {
+                    erased_type(member.result, linker)?
+                };
+                &raw
+            };
+            let site = Site::new(annotations, Target::Return);
+            self.annotated_type(ty, scope, site, &[], linker)
         } else {
-            let types = self
-                .method_signature(id, member, linker)?
-                .map(|signature| signature.throws)
-                .filter(|types| !types.is_empty())
-                .unwrap_or_else(|| {
-                    method
-                        .into_iter()
-                        .flat_map(|method| &method.exceptions)
-                        .cloned()
-                        .map(raw_type)
-                        .collect()
-                });
+            let signature = self.method_signature(id, member, linker)?;
+            let raw;
+            let types = if let Some(signature) = signature
+                .as_ref()
+                .filter(|signature| !signature.throws.is_empty())
+            {
+                &signature.throws[..]
+            } else {
+                raw = file
+                    .as_ref()
+                    .and_then(|file| self.metadata.method(id, &member.reference, file))
+                    .into_iter()
+                    .flat_map(|method| &method.exceptions)
+                    .cloned()
+                    .map(raw_type)
+                    .collect::<Vec<_>>();
+                &raw
+            };
             let entries = types
                 .iter()
                 .enumerate()
                 .map(|(index, ty)| {
-                    let site = Site::new(&annotations, Target::Throws(index as u16));
+                    let site = Site::new(annotations, Target::Throws(index as u16));
                     self.annotated_type(ty, scope, site, &[], linker)
                 })
                 .collect();
@@ -300,6 +311,7 @@ impl Plan {
 
     fn annotated_receiver<R: Read + Seek>(
         &mut self,
+        id: u32,
         member: &Member,
         linker: &mut Linker<R>,
     ) -> Linked<Code> {
@@ -311,13 +323,15 @@ impl Plan {
         let Some(class) = class else {
             return Ok(vec![W::RefNull(NULL_REF)]);
         };
-        let ty = receiver_type(class, linker)?;
+        let ty = receiver_type(&self.metadata, class, linker)?;
         let file = linker.classes.file(member.owner);
-        let annotations = method_annotations(file.as_deref(), member)?;
+        let annotations =
+            self.metadata
+                .method_annotations(id, &member.reference, file.as_deref())?;
         self.annotated_type(
             &ty,
             TypeScope::Receiver,
-            Site::new(&annotations, Target::Receiver),
+            Site::new(annotations.as_deref().unwrap_or_default(), Target::Receiver),
             &[],
             linker,
         )
@@ -330,13 +344,17 @@ impl Plan {
         linker: &mut Linker<R>,
     ) -> Vec<Linked<Code>> {
         let file = linker.classes.file(member.owner);
-        let (aligned, annotations) = match self
-            .parameter_types(id, member, linker)
-            .and_then(|types| Ok((types, method_annotations(file.as_deref(), member)?)))
-        {
-            Ok(metadata) => metadata,
-            Err(error) => return vec![Err(error); member.params.len()],
-        };
+        let (aligned, annotations) =
+            match self.parameter_types(id, member, linker).and_then(|types| {
+                Ok((
+                    types,
+                    self.metadata
+                        .method_annotations(id, &member.reference, file.as_deref())?,
+                ))
+            }) {
+                Ok(metadata) => metadata,
+                Err(error) => return vec![Err(error); member.params.len()],
+            };
         let outer_parameter = member.kind == Kind::Constructor && file.is_some_and(|file| {
             file.access & ENUM == 0 &&
                 matches!(file.nesting, ClassNesting::Member { access, .. } if access & STATIC == 0)
@@ -349,7 +367,10 @@ impl Plan {
             .map(|(index, (ty, &erased))| {
                 let ty = ty.map_or_else(|| erased_type(erased, linker), Ok)?;
                 let site = if let Some(index) = index.checked_sub(usize::from(outer_parameter)) {
-                    Site::new(&annotations, Target::Parameter(index as u8))
+                    Site::new(
+                        annotations.as_deref().unwrap_or_default(),
+                        Target::Parameter(index as u8),
+                    )
                 } else {
                     Site::empty()
                 };
@@ -364,7 +385,7 @@ impl Plan {
         scope: Scope,
         members: &[Member],
         linker: &Linker<R>,
-    ) -> Linked<(usize, Vec<TypeAnnotation>)> {
+    ) -> Linked<(usize, metadata::Annotations)> {
         let file = linker.classes.file(scope.class);
         let (position, annotations) = if let Some((id, _)) = scope.executable {
             let position = self
@@ -372,17 +393,24 @@ impl Plan {
                 .get(&id)
                 .and_then(|params| params.iter().position(|param| param.name == name));
             let member = members.get(id as usize).ok_or(Failure::Format)?;
-            (position, method_annotations(file.as_deref(), member)?)
+            (
+                position,
+                self.metadata
+                    .method_annotations(id, &member.reference, file.as_deref())?,
+            )
         } else {
-            let position = class_signature(scope.class, linker)?.and_then(|signature| {
-                signature
-                    .parameters
-                    .iter()
-                    .position(|param| param.name == name)
-            });
-            let annotations = file.as_ref().map_or(Ok(Vec::new()), |file| {
-                read_annotations(file, file.visible_type_annotations.as_deref())
-            })?;
+            let position = self
+                .metadata
+                .class_signature(scope.class, linker)?
+                .and_then(|signature| {
+                    signature
+                        .parameters
+                        .iter()
+                        .position(|param| param.name == name)
+                });
+            let annotations = self
+                .metadata
+                .class_annotations(scope.class, file.as_deref())?;
             (position, annotations)
         };
         Ok((position.ok_or(Failure::Format)?, annotations))
@@ -421,7 +449,7 @@ impl Plan {
                         } else {
                             Target::ClassBound(position, index)
                         };
-                        Site::new(&annotations, target)
+                        Site::new(annotations.as_deref().unwrap_or_default(), target)
                     }
                     _ => Site::empty(),
                 };
@@ -536,16 +564,6 @@ fn read_annotations(file: &ClassFile, attribute: Option<&[u8]>) -> Linked<Vec<Ty
         .map_err(|error| Failure::Annotation(error.to_string()))
 }
 
-fn method_annotations(file: Option<&ClassFile>, member: &Member) -> Linked<Vec<TypeAnnotation>> {
-    let Some(file) = file else {
-        return Ok(Vec::new());
-    };
-    read_annotations(
-        file,
-        member_method(member, file).and_then(|method| method.visible_type_annotations.as_deref()),
-    )
-}
-
 fn inner_enclosing_class<R: Read + Seek>(
     class: u32,
     linker: &mut Linker<R>,
@@ -561,18 +579,27 @@ fn inner_enclosing_class<R: Read + Seek>(
     }
 }
 
-fn receiver_type<R: Read + Seek>(mut class: u32, linker: &mut Linker<R>) -> Linked<Type> {
+fn receiver_type<R: Read + Seek>(
+    metadata: &Metadata,
+    mut class: u32,
+    linker: &mut Linker<R>,
+) -> Linked<Type> {
     let mut chain = Vec::new();
     let mut seen = BTreeSet::new();
     loop {
         if !seen.insert(class) {
             return Err(Failure::Format);
         }
-        let arguments = class_signature(class, linker)?
-            .into_iter()
-            .flat_map(|signature| signature.parameters)
-            .map(|parameter| Argument::Exact(Type::Variable(parameter.name)))
-            .collect();
+        let arguments =
+            metadata
+                .class_signature(class, linker)?
+                .map_or_else(Vec::new, |signature| {
+                    signature
+                        .parameters
+                        .iter()
+                        .map(|parameter| Argument::Exact(Type::Variable(parameter.name.clone())))
+                        .collect()
+                });
         chain.push((linker.classes.name(class).to_owned(), arguments));
         let Some(owner) = inner_enclosing_class(class, linker)? else {
             break;

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<web-app xmlns="https://jakarta.ee/xml/ns/jakartaee" version="6.1">
+    <listener>
+        <listener-class>ServletContextEncodingProbe$Startup</listener-class>
+    </listener>
+    <request-character-encoding>ISO-8859-1</request-character-encoding>
+</web-app>

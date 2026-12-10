@@ -51,9 +51,13 @@ pub(in crate::wasm::bytecode) fn lookup<R: Read + Seek>(
         W::I32Eqz,
         W::If(BlockType::Empty),
     ]);
-    code.extend(exceptions::throw_new(
-        linker.exception(Builtin::NoSuchMethodException),
-    ));
+    code.extend([
+        W::LocalGet(0),
+        W::LocalGet(1),
+        W::LocalGet(2),
+        W::Call(linker.reflect_missing_executable()),
+        W::Unreachable,
+    ]);
     code.extend([
         W::End,
         W::LocalGet(2),
@@ -297,6 +301,36 @@ pub(super) fn metadata(
         ]),
         _ => {}
     }
+    code.extend([W::Return, W::End]);
+}
+
+pub(super) fn access_flags(
+    method: u32,
+    location: super::member::Location,
+    flags: super::member::Flags,
+    code: &mut Vec<W<'static>>,
+) {
+    code.extend([
+        W::LocalGet(1),
+        W::I32Const(0),
+        W::I32LtS,
+        W::If(BlockType::Empty),
+    ]);
+    documents::field(method, MODIFIERS, 0, code);
+    code.extend([W::LocalTee(1), W::I32Const(0xffff), W::I32And]);
+    flags.select(
+        location,
+        [
+            W::LocalGet(1),
+            W::I32Const(dynamic_class::DECLARING_CLASS_MAJOR_SHIFT),
+            W::I32ShrU,
+            W::LocalTee(1),
+            W::I32Const(i32::from(flags.major)),
+            W::LocalGet(1),
+            W::Select,
+        ],
+        code,
+    );
     code.extend([W::Return, W::End]);
 }
 

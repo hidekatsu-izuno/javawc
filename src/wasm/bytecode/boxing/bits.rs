@@ -13,6 +13,8 @@ pub(in crate::wasm::bytecode) enum Operation {
     RotateRight,
     Highest,
     Lowest,
+    Reverse,
+    ReverseBytes,
 }
 
 impl Operation {
@@ -24,6 +26,8 @@ impl Operation {
         ("rotateRight", "(II)I", "(JI)J", Self::RotateRight),
         ("highestOneBit", "(I)I", "(J)J", Self::Highest),
         ("lowestOneBit", "(I)I", "(J)J", Self::Lowest),
+        ("reverse", "(I)I", "(J)J", Self::Reverse),
+        ("reverseBytes", "(I)I", "(J)J", Self::ReverseBytes),
     ];
 
     pub(super) fn find(primitive: Primitive, name: &str, descriptor: &str) -> Option<(Self, bool)> {
@@ -112,8 +116,54 @@ impl Operation {
                     W::I32And,
                 ]
             }),
+            Self::Reverse | Self::ReverseBytes => {
+                reverse(wide, matches!(self, Self::Reverse), code)
+            }
         }
     }
+}
+
+fn reverse(wide: bool, bits: bool, code: &mut Vec<W<'static>>) {
+    const LANES: [(u32, u64); 5] = [
+        (1, 0x5555_5555_5555_5555),
+        (2, 0x3333_3333_3333_3333),
+        (4, 0x0f0f_0f0f_0f0f_0f0f),
+        (8, 0x00ff_00ff_00ff_00ff),
+        (16, 0x0000_ffff_0000_ffff),
+    ];
+    let half = if wide { 32 } else { 16 };
+    let constant = |value: u64| {
+        if wide {
+            W::I64Const(value as i64)
+        } else {
+            W::I32Const(value as i32)
+        }
+    };
+    let and = || if wide { W::I64And } else { W::I32And };
+    for (width, mask) in LANES {
+        if width >= half || !bits && width < 8 {
+            continue;
+        }
+        code.extend([
+            W::LocalGet(0),
+            constant(u64::from(width)),
+            if wide { W::I64ShrU } else { W::I32ShrU },
+            constant(mask),
+            and(),
+            W::LocalGet(0),
+            constant(mask),
+            and(),
+            constant(u64::from(width)),
+            if wide { W::I64Shl } else { W::I32Shl },
+            if wide { W::I64Or } else { W::I32Or },
+            W::LocalSet(0),
+        ]);
+    }
+    code.extend([
+        W::LocalGet(0),
+        constant(u64::from(half)),
+        if wide { W::I64Rotl } else { W::I32Rotl },
+    ]);
 }
 
 fn wide(primitive: Primitive) -> Option<bool> {

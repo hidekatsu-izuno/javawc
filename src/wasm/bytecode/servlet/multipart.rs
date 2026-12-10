@@ -1,5 +1,9 @@
 //! Jakarta Part objects and independent input stream cursors.
 
+mod configuration;
+
+pub(super) use configuration::{LOCATION, MAX_FILE, MAX_REQUEST, THRESHOLD};
+
 use std::io::{Read, Seek};
 
 use anyhow::Result;
@@ -24,6 +28,10 @@ const POSITION: u32 = 2;
 
 #[derive(Clone, Copy)]
 pub(super) enum Method {
+    ConfigDefaults,
+    ConfigValues,
+    ConfigAnnotation,
+    SetConfig,
     Get(bool),
     Text(i32),
     Action(i32),
@@ -41,6 +49,23 @@ impl Method {
         mut code: Vec<W<'static>>,
     ) -> Result<Body> {
         let locals = match self {
+            Self::ConfigDefaults | Self::ConfigValues => {
+                configuration::construct(
+                    class,
+                    matches!(self, Self::ConfigValues),
+                    linker,
+                    &mut code,
+                );
+                Vec::new()
+            }
+            Self::ConfigAnnotation => {
+                configuration::from_annotation(class, linker, &mut code)?;
+                Vec::new()
+            }
+            Self::SetConfig => {
+                configuration::register(class, linker, &mut code)?;
+                Vec::new()
+            }
             Self::Get(one) => {
                 let status = signature.params.len() as u32;
                 let result = status + 1;
@@ -90,9 +115,29 @@ impl Method {
                         W::If(BlockType::Empty),
                     ]);
                     let message = concat::word(message, linker);
+                    let detail = if failure == abi::REENTRANT {
+                        let selected = concat::word(
+                            "getReader() has already been called for this request",
+                            linker,
+                        );
+                        code.extend(emit::get(class, TOKEN, 0));
+                        code.extend([
+                            W::I32Const(crate::wasm::archive_runtime::SERVLET_BODY_READER_SELECTED),
+                            W::Call(linker.import(Import::ServletBodyState)),
+                            W::If(BlockType::Result(PAYLOAD)),
+                            W::Call(selected),
+                            W::Else,
+                            W::Call(message),
+                            W::End,
+                            W::LocalSet(result),
+                        ]);
+                        W::LocalGet(result)
+                    } else {
+                        W::Call(message)
+                    };
                     exceptions::throw_new_with_message(
                         linker.exception(exception),
-                        W::Call(message),
+                        detail,
                         &mut code,
                     );
                     code.push(W::End);

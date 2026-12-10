@@ -1,23 +1,27 @@
-//! Stable bottom-up merge sort over a privately buffered reference array.
+//! Stable bottom-up merge sort over a range of a WasmGC reference array.
 
 use super::*;
 
 use crate::wasm::bytecode::{Signature, Value};
 
 const INPUT: u32 = 0;
-const COMPARATOR: u32 = 1;
-const SOURCE: u32 = 2;
-const TARGET: u32 = 3;
-const LENGTH: u32 = 4;
-const WIDTH: u32 = 5;
-const START: u32 = 6;
-const MIDDLE: u32 = 7;
-const END: u32 = 8;
-const LEFT: u32 = 9;
-const RIGHT: u32 = 10;
-const INDEX: u32 = 11;
-const FIRST: u32 = 12;
-const SECOND: u32 = 13;
+const FROM: u32 = 1;
+const UNTIL: u32 = 2;
+const COMPARATOR: u32 = 3;
+const SOURCE: u32 = 4;
+const TARGET: u32 = 5;
+const SOURCE_OFFSET: u32 = 6;
+const TARGET_OFFSET: u32 = 7;
+const LENGTH: u32 = 8;
+const WIDTH: u32 = 9;
+const START: u32 = 10;
+const MIDDLE: u32 = 11;
+const END: u32 = 12;
+const LEFT: u32 = 13;
+const RIGHT: u32 = 14;
+const INDEX: u32 = 15;
+const FIRST: u32 = 16;
+const SECOND: u32 = 17;
 
 pub(super) fn emit<R: Read + Seek>(linker: &mut Linker<R>) -> Result<(Signature, Body)> {
     let array = references(linker)?;
@@ -36,17 +40,19 @@ pub(super) fn emit<R: Read + Seek>(linker: &mut Linker<R>) -> Result<(Signature,
         linker,
     )?;
     let mut code = vec![
-        W::LocalGet(INPUT),
-        W::LocalTee(SOURCE),
-        cast(array),
-        W::ArrayLen,
+        W::LocalGet(UNTIL),
+        W::LocalGet(FROM),
+        W::I32Sub,
         W::LocalTee(LENGTH),
         W::I32Const(2),
         W::I32LtU,
         W::If(BlockType::Empty),
-        W::LocalGet(SOURCE),
         W::Return,
         W::End,
+        W::LocalGet(INPUT),
+        W::LocalSet(SOURCE),
+        W::LocalGet(FROM),
+        W::LocalSet(SOURCE_OFFSET),
         W::LocalGet(LENGTH),
         W::ArrayNewDefault(array),
         W::LocalSet(TARGET),
@@ -84,6 +90,8 @@ pub(super) fn emit<R: Read + Seek>(linker: &mut Linker<R>) -> Result<(Signature,
         W::LocalGet(TARGET),
         cast(array),
         W::LocalGet(INDEX),
+        W::LocalGet(TARGET_OFFSET),
+        W::I32Add,
         W::LocalGet(LEFT),
         W::LocalGet(MIDDLE),
         W::I32GeU,
@@ -107,20 +115,20 @@ pub(super) fn emit<R: Read + Seek>(linker: &mut Linker<R>) -> Result<(Signature,
         W::LocalGet(COMPARATOR),
         W::RefIsNull,
         W::If(BlockType::Result(ValType::I32)),
-        W::LocalGet(FIRST),
-    ]);
-    linker.checked_cast(comparable, FIRST, &mut code);
-    code.extend([
         W::LocalGet(SECOND),
+    ]);
+    linker.checked_cast(comparable, SECOND, &mut code);
+    code.extend([
+        W::LocalGet(FIRST),
         W::Call(natural),
         W::Else,
         W::LocalGet(COMPARATOR),
-        W::LocalGet(FIRST),
         W::LocalGet(SECOND),
+        W::LocalGet(FIRST),
         W::Call(compare),
         W::End,
         W::I32Const(0),
-        W::I32LeS,
+        W::I32GeS,
         W::If(BlockType::Result(PAYLOAD)),
     ]);
     take(array, LEFT, &mut code);
@@ -147,6 +155,10 @@ pub(super) fn emit<R: Read + Seek>(linker: &mut Linker<R>) -> Result<(Signature,
         W::LocalGet(TARGET),
         W::LocalSet(SOURCE),
         W::LocalSet(TARGET),
+        W::LocalGet(SOURCE_OFFSET),
+        W::LocalGet(TARGET_OFFSET),
+        W::LocalSet(SOURCE_OFFSET),
+        W::LocalSet(TARGET_OFFSET),
         W::LocalGet(WIDTH),
         W::I32Const(1),
         W::I32Shl,
@@ -154,17 +166,37 @@ pub(super) fn emit<R: Read + Seek>(linker: &mut Linker<R>) -> Result<(Signature,
         W::Br(0),
         W::End,
         W::End,
+        W::LocalGet(TARGET),
+        W::LocalGet(INPUT),
+        W::RefEq,
+        W::If(BlockType::Empty),
+        W::LocalGet(INPUT),
+        cast(array),
+        W::LocalGet(FROM),
         W::LocalGet(SOURCE),
+        cast(array),
+        W::I32Const(0),
+        W::LocalGet(LENGTH),
+        W::ArrayCopy {
+            array_type_index_dst: array,
+            array_type_index_src: array,
+        },
+        W::End,
         W::End,
     ]);
     let locals = [PAYLOAD, PAYLOAD]
         .into_iter()
-        .chain([ValType::I32; 8])
+        .chain([ValType::I32; 10])
         .chain([PAYLOAD, PAYLOAD]);
     Ok((
         Signature {
-            params: vec![Value::Ref(array), Value::Ref(ordering)],
-            result: Some(Value::Ref(array)),
+            params: vec![
+                Value::Ref(array),
+                Value::Int,
+                Value::Int,
+                Value::Ref(ordering),
+            ],
+            result: None,
         },
         Body::new(locals, code),
     ))
@@ -185,11 +217,13 @@ fn bounded_end(start: u32, end: u32, code: &mut Vec<W<'static>>) {
     ]);
 }
 
-fn element(array: u32, cursor: u32) -> [W<'static>; 4] {
+fn element(array: u32, cursor: u32) -> [W<'static>; 6] {
     [
         W::LocalGet(SOURCE),
         cast(array),
         W::LocalGet(cursor),
+        W::LocalGet(SOURCE_OFFSET),
+        W::I32Add,
         W::ArrayGet(array),
     ]
 }

@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<web-app xmlns="https://jakarta.ee/xml/ns/jakartaee"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="https://jakarta.ee/xml/ns/jakartaee https://jakarta.ee/xml/ns/jakartaee/web-app_6_1.xsd"
+         version="6.1">
+  <context-param>
+    <param-name>stored</param-name>
+    <param-value>descriptor</param-value>
+  </context-param>
+  <filter>
+    <filter-name>startup</filter-name>
+    <filter-class>ServletContextSettingsProbe$StartupFilter</filter-class>
+  </filter>
+  <filter-mapping>
+    <filter-name>startup</filter-name>
+    <url-pattern>/*</url-pattern>
+  </filter-mapping>
+  <listener>
+    <listener-class>ServletContextSettingsProbe$Setup</listener-class>
+  </listener>
+  <servlet>
+    <servlet-name>context-settings</servlet-name>
+    <servlet-class>ServletContextSettingsProbe</servlet-class>
+    <init-param>
+      <param-name>stored</param-name>
+      <param-value>servlet-only</param-value>
+    </init-param>
+    <load-on-startup>1</load-on-startup>
+  </servlet>
+  <servlet-mapping>
+    <servlet-name>context-settings</servlet-name>
+    <url-pattern>/context-settings</url-pattern>
+  </servlet-mapping>
+  <session-config>
+    <session-timeout>3</session-timeout>
+  </session-config>
+</web-app>

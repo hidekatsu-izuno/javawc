@@ -13,16 +13,16 @@ use std::{
 
 use http_body_util::BodyExt;
 use hyper::{
-    Response, StatusCode,
+    StatusCode,
     body::{Body, Bytes, Frame},
-    header::{self, HeaderValue},
+    header::{self, HeaderMap, HeaderValue},
 };
 use javawc::wasm::archive_runtime::{self as abi, Import};
 use tokio::sync::{mpsc, oneshot};
 use wasmtime::{
     AsContextMut, Caller, EqRef, Linker, OwnedRooted, RootScope, Rooted, StructRef, Val,
 };
-use wasmtime_wasi_http::{Error, WasiBody};
+use wasmtime_wasi_http::Error;
 
 use crate::runtime_cli::{
     archive::{
@@ -33,14 +33,14 @@ use crate::runtime_cli::{
     servlet_host::empty_response,
 };
 
-use super::{Encoding, Exchange, GuestArray, Host, active};
+use super::{Exchange, GuestArray, Host, ResponseSender, active};
 
 pub(super) const DEFAULT_BUFFER_SIZE: usize = 8192;
 pub(super) const COPY_SIZE: usize = 8192;
 const QUEUE_CAPACITY: usize = 2;
 
 pub(super) enum Delivery {
-    Pending(oneshot::Sender<Response<WasiBody>>),
+    Pending(ResponseSender),
     Streaming(StreamSender),
     Closed,
     Disconnected,
@@ -53,6 +53,7 @@ impl Delivery {
             frames,
             finished: Arc::new(AtomicBool::new(false)),
             pending: VecDeque::new(),
+            trailers: None,
         });
         (delivery, receiver)
     }
@@ -87,6 +88,13 @@ impl Delivery {
         }
     }
 
+    pub(super) fn abort(&mut self) {
+        // Committed bodies already observe termination when their sender is dropped.
+        if let Self::Pending(reply) = std::mem::replace(self, Self::Disconnected) {
+            let _ = reply.send(Err(std::io::ErrorKind::ConnectionAborted.into()));
+        }
+    }
+
     fn writable(&self) -> bool {
         match self {
             Self::Pending(reply) => !reply.is_closed(),
@@ -114,6 +122,7 @@ pub(super) struct StreamSender {
     frames: mpsc::Sender<Bytes>,
     finished: Arc<AtomicBool>,
     pending: VecDeque<Bytes>,
+    trailers: Option<oneshot::Sender<HeaderMap>>,
 }
 
 impl StreamSender {
@@ -187,6 +196,7 @@ struct StreamBody {
     frames: mpsc::Receiver<Bytes>,
     finished: Arc<AtomicBool>,
     end: StreamEnd,
+    trailers: Option<oneshot::Receiver<HeaderMap>>,
 }
 
 enum StreamEnd {
@@ -216,7 +226,12 @@ impl Body for StreamBody {
                     self.end = StreamEnd::Ended;
                     Poll::Ready(Some(Err(Error::ConnectionTerminated)))
                 }
-                _ => Poll::Ready(None),
+                _ => Poll::Ready(self.trailers.take().and_then(|mut trailers| {
+                    trailers
+                        .try_recv()
+                        .ok()
+                        .map(|trailers| Ok(Frame::trailers(trailers)))
+                })),
             },
             Poll::Pending => Poll::Pending,
         }
@@ -305,7 +320,11 @@ impl Exchange {
     }
 
     pub(super) fn finish_closed_output(&mut self) -> bool {
-        if self.closed && !self.including() && !self.output_draining() {
+        if self.closed
+            && !self.including()
+            && !self.output_draining()
+            && !self.response_trailers.collecting
+        {
             self.finish_response(true)
         } else {
             !matches!(self.delivery, Delivery::Disconnected)
@@ -356,8 +375,12 @@ impl Exchange {
                 if action == abi::SERVLET_OUTPUT_RESET {
                     self.status = StatusCode::OK;
                     self.headers.clear();
-                    self.encoding = Encoding::Latin1;
+                    self.encoding.reset();
+                    self.locale = Default::default();
                     self.output = Mode::Unselected;
+                    self.response_trailers = Default::default();
+                } else {
+                    self.encoding.discard_buffer();
                 }
             }
             abi::SERVLET_OUTPUT_GET_BUFFER_SIZE => return self.buffer_size as i32,
@@ -378,6 +401,9 @@ impl Exchange {
     }
 
     pub(super) fn content_length(&self) -> Option<usize> {
+        if self.chunked_trailers() {
+            return None;
+        }
         self.headers
             .get(header::CONTENT_LENGTH)?
             .to_str()
@@ -399,7 +425,9 @@ impl Exchange {
         }
         if !self.is_committed() {
             self.committed = true;
-            if !self.sends_body() || self.content_length() == Some(0) {
+            if !self.sends_body()
+                || (self.content_length() == Some(0) && !self.has_response_trailers())
+            {
                 if self.method != hyper::Method::HEAD {
                     self.closed = true;
                     return self.finish_response(true);
@@ -408,18 +436,21 @@ impl Exchange {
                 std::mem::replace(&mut self.delivery, Delivery::Closed)
             {
                 let (send, receive) = mpsc::channel(QUEUE_CAPACITY);
+                let (send_trailers, receive_trailers) = oneshot::channel();
                 let finished = Arc::new(AtomicBool::new(false));
                 let stream = StreamBody {
                     frames: receive,
                     finished: Arc::clone(&finished),
                     end: StreamEnd::Open,
+                    trailers: Some(receive_trailers),
                 };
                 let response = self.response_with_body(stream.boxed_unsync());
-                self.delivery = if reply.send(response).is_ok() {
+                self.delivery = if reply.send(Ok(response)).is_ok() {
                     Delivery::Streaming(StreamSender {
                         frames: send,
                         finished,
                         pending: VecDeque::new(),
+                        trailers: Some(send_trailers),
                     })
                 } else {
                     Delivery::Disconnected
@@ -460,7 +491,7 @@ impl Exchange {
         let written = self.body_sent + self.body.len();
         let count = length.map_or(size, |limit| size.min(limit.saturating_sub(written)));
         append(&mut self.body, count);
-        if length == Some(written + count) {
+        if length == Some(written + count) && !self.has_response_trailers() {
             if self.write_listener.is_some() && !self.commit_if_full() {
                 return false;
             }
@@ -472,17 +503,25 @@ impl Exchange {
     }
 
     pub(super) fn finish_response(&mut self, succeeded: bool) -> bool {
+        self.finish_response_with(Completion::Normal(succeeded))
+    }
+
+    pub(super) fn finish_http2_application_error(&mut self) {
+        self.finish_response_with(Completion::Http2ApplicationError);
+    }
+
+    fn finish_response_with(&mut self, completion: Completion) -> bool {
         match std::mem::replace(&mut self.delivery, Delivery::Closed) {
             Delivery::Pending(reply) => {
                 self.finish_error();
-                let response = if succeeded || self.committed {
+                let response = if !matches!(completion, Completion::Normal(false)) || self.committed {
                     self.buffered_response()
                 } else {
                     let mut response = empty_response(StatusCode::INTERNAL_SERVER_ERROR);
                     self.add_session_cookie(&mut response);
                     response
                 };
-                if reply.send(response).is_err() {
+                if reply.send(Ok(response)).is_err() {
                     self.delivery = Delivery::Disconnected;
                     return false;
                 }
@@ -490,10 +529,24 @@ impl Exchange {
             }
             Delivery::Streaming(stream) => {
                 let length = self.content_length();
-                let finished = succeeded
-                    && self.body.is_empty()
+                let finished = self.body.is_empty()
                     && stream.pending.is_empty()
-                    && length.is_none_or(|len| len == self.body_sent);
+                    && match completion {
+                        Completion::Normal(succeeded) => {
+                            succeeded && length.is_none_or(|len| len == self.body_sent)
+                        }
+                        // Preserve the already transmitted header. The peer
+                        // can detect a short content length at END_STREAM.
+                        Completion::Http2ApplicationError => true,
+                    };
+                let trailers = std::mem::take(&mut self.response_trailers.fields);
+                if finished
+                    && matches!(completion, Completion::Normal(true))
+                    && !trailers.is_empty()
+                    && let Some(sender) = stream.trailers
+                {
+                    let _ = sender.send(trailers);
+                }
                 stream.finished.store(finished, Ordering::Release);
                 (finished && length.is_some()) || !stream.frames.is_closed()
             }
@@ -506,7 +559,21 @@ impl Exchange {
     }
 }
 
+enum Completion {
+    Normal(bool),
+    Http2ApplicationError,
+}
+
 pub(super) fn flush_pending(caller: &mut Caller<'_, Host>, token: i64) -> wasmtime::Result<bool> {
+    let Some(exchange) = active(caller, token) else {
+        return Ok(false);
+    };
+    if exchange.response_trailers.collecting {
+        return Ok(true);
+    }
+    if exchange.closed && !exchange.including() {
+        super::response_trailers::collect(&mut *caller, token)?;
+    }
     loop {
         let Some(exchange) = active(caller, token) else {
             return Ok(false);
@@ -674,7 +741,9 @@ fn write_range(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::runtime_cli::binary_servlet::{dispatch::RequestPath, sessions::Sessions};
+    use crate::runtime_cli::binary_servlet::{
+        DefaultEncodings, dispatch::RequestPath, sessions::Sessions,
+    };
     use http_body_util::Empty;
     use hyper::Request;
     use javawc::wasm::archive_runtime::SessionSettings;
@@ -687,6 +756,7 @@ mod tests {
             frames,
             finished: Arc::new(AtomicBool::new(false)),
             pending: VecDeque::from([Bytes::from(vec![7; COPY_SIZE + 1])]),
+            trailers: None,
         });
         assert!(delivery.draining());
         let drain = delivery.wait_output(true, true);
@@ -718,14 +788,17 @@ mod tests {
                 Vec::new(),
                 session,
                 Delivery::Pending(head),
-                None,
+                DefaultEncodings {
+                    request: None,
+                    response: None,
+                },
             );
 
-            assert!(exchange.header("x-stage", "early", 0));
+            assert!(exchange.header("x-stage", Some("early"), 0));
             assert!(response.try_recv().is_err());
             assert!(exchange.commit_buffer());
-            let mut response = response.try_recv().unwrap();
-            assert!(exchange.header("x-stage", "late", 0));
+            let mut response = response.try_recv().unwrap().unwrap();
+            assert!(exchange.header("x-stage", Some("late"), 0));
             assert_eq!(response.headers()["x-stage"], "early");
 
             let Delivery::Streaming(stream) = &exchange.delivery else {

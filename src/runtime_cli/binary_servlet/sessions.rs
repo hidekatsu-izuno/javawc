@@ -8,9 +8,12 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result};
 use hyper::header::{self, HeaderMap, HeaderName, HeaderValue};
-use javawc::wasm::archive_runtime::{self as abi, Import, SessionSettings};
+use javawc::wasm::archive_runtime::{
+    self as abi, Import, SessionSettings,
+    servlet_context_settings::{DEFAULT_TRACKING, TRACK_COOKIE, TRACK_URL},
+};
 use openssl::rand::rand_bytes;
 use wasmtime::{
     AsContextMut, Caller, EqRef, Extern, Linker, OwnedRooted, RootScope, Rooted, StructRef,
@@ -20,6 +23,7 @@ use wasmtime::{
 use super::{
     Host, active,
     archive::http::{GuestArray, char_array, string},
+    cookies,
     session_urls::UrlTracking,
 };
 
@@ -29,8 +33,9 @@ pub(super) struct Sessions {
     timeouts: BTreeSet<(Instant, i64)>,
     next_handle: i64,
     timeout: i32,
-    cookie: Option<Cookie>,
-    urls: Option<UrlTracking>,
+    tracking_modes: i32,
+    cookie: Cookie,
+    urls: UrlTracking,
 }
 
 struct Session {
@@ -45,6 +50,7 @@ struct Session {
     expires: Option<Instant>,
     new: bool,
     invalidating: bool,
+    authentication: Option<super::security::basic::Identity>,
 }
 
 impl Session {
@@ -56,7 +62,7 @@ impl Session {
 
 struct Cookie {
     name: String,
-    suffix: String,
+    attributes: Vec<(String, String)>,
 }
 
 pub(super) struct RequestSession {
@@ -72,24 +78,84 @@ struct RequestedId {
 }
 
 impl Sessions {
+    pub(super) fn has_live_session(&self, request: &RequestSession) -> bool {
+        self.session(request).is_some()
+    }
+
+    pub(super) fn authentication(
+        &self,
+        request: &RequestSession,
+    ) -> Option<&super::security::basic::Identity> {
+        self.session(request)?.authentication.as_ref()
+    }
+
+    pub(super) fn cache_authentication(
+        &mut self,
+        request: &RequestSession,
+        identity: super::security::basic::Identity,
+    ) {
+        if let Some(session) = request
+            .handle
+            .and_then(|handle| self.entries.get_mut(&handle))
+            && !session.invalidating
+        {
+            session.authentication = Some(identity);
+        }
+    }
+
+    pub(super) fn clear_authentication(&mut self, request: &RequestSession) {
+        if let Some(session) = request
+            .handle
+            .and_then(|handle| self.entries.get_mut(&handle))
+        {
+            session.authentication = None;
+        }
+    }
+
+    fn session(&self, request: &RequestSession) -> Option<&Session> {
+        let session = self.entries.get(&request.handle?)?;
+        (!session.invalidating).then_some(session)
+    }
+
     pub(super) fn new(settings: &SessionSettings) -> Result<Self> {
-        let cookie = settings
-            .cookies
-            .then(|| Cookie::new(settings))
-            .transpose()?;
+        let url_name = settings.url_parameter.as_deref().unwrap_or_else(|| {
+            if settings.cookie_name_explicit {
+                &settings.cookie_name
+            } else {
+                "jsessionid"
+            }
+        });
         Ok(Self {
             by_id: HashMap::new(),
             entries: HashMap::new(),
             timeouts: BTreeSet::new(),
             next_handle: 0,
             timeout: settings.timeout_seconds,
-            cookie,
-            urls: settings
-                .url_parameter
-                .as_deref()
-                .map(UrlTracking::new)
-                .transpose()?,
+            tracking_modes: (i32::from(settings.cookies) * TRACK_COOKIE)
+                | (i32::from(settings.url_parameter.is_some()) * TRACK_URL),
+            cookie: Cookie::new(settings)?,
+            urls: UrlTracking::new(url_name)?,
         })
+    }
+
+    pub(super) fn set_default_timeout(&mut self, minutes: i32) {
+        self.timeout = minutes.wrapping_mul(60);
+    }
+
+    pub(super) fn set_tracking_modes(&mut self, modes: i32) -> bool {
+        if modes & !DEFAULT_TRACKING != 0 {
+            return false;
+        }
+        self.tracking_modes = modes;
+        true
+    }
+
+    fn cookie(&self) -> Option<&Cookie> {
+        (self.tracking_modes & TRACK_COOKIE != 0).then_some(&self.cookie)
+    }
+
+    fn url_tracking(&self) -> Option<&UrlTracking> {
+        (self.tracking_modes & TRACK_URL != 0).then_some(&self.urls)
     }
 
     fn expiration_candidates(&self, all: bool) -> Vec<i64> {
@@ -107,8 +173,7 @@ impl Sessions {
 
     pub(super) fn begin(&mut self, headers: &HeaderMap, path: &str) -> RequestSession {
         let requested = self
-            .cookie
-            .as_ref()
+            .cookie()
             .and_then(|cookie| cookie.read(headers))
             .map(|value| RequestedId {
                 value,
@@ -116,7 +181,7 @@ impl Sessions {
             })
             .or_else(|| {
                 Some(RequestedId {
-                    value: self.urls.as_ref()?.requested_id(path)?,
+                    value: self.url_tracking()?.requested_id(path)?,
                     from_cookie: false,
                 })
             });
@@ -203,57 +268,40 @@ impl Sessions {
         }
     }
 
-    fn header(&self, id: &str) -> wasmtime::Result<Option<HeaderValue>> {
-        self.cookie
-            .as_ref()
-            .map(|cookie| cookie.header(id))
-            .transpose()
-            .map_err(Into::into)
+    fn header(&self, id: &str, secure: bool) -> wasmtime::Result<Option<HeaderValue>> {
+        self.cookie().map(|cookie| cookie.header(id, secure)).transpose()
     }
 }
 
 impl Cookie {
     fn new(settings: &SessionSettings) -> Result<Self> {
-        HeaderName::try_from(settings.cookie_name.as_str())
-            .context("invalid Servlet session cookie name")?;
-        let mut path = "/";
-        let mut domain = None;
-        let mut max_age = None;
-        let mut http_only = true;
-        let mut secure = false;
-        for (name, value) in &settings.cookie_attributes {
-            ensure!(
-                value
-                    .bytes()
-                    .all(|byte| (0x20..=0x7e).contains(&byte) && byte != b';'),
-                "invalid value for Servlet session cookie {name}"
-            );
-            match name.as_str() {
-                "Path" => path = value,
-                "Domain" => domain = Some(value),
-                "Max-Age" => max_age = Some(value.parse::<i32>()?),
-                "HttpOnly" => http_only = value.parse()?,
-                "Secure" => secure = value.parse()?,
-                _ => anyhow::bail!("unsupported Servlet session cookie setting {name}"),
-            }
-        }
-        let mut suffix = format!("; Path={path}");
-        if let Some(domain) = domain.filter(|domain| !domain.is_empty()) {
-            write!(suffix, "; Domain={domain}").expect("writing to a string");
-        }
-        if let Some(max_age) = max_age.filter(|&age| age >= 0) {
-            write!(suffix, "; Max-Age={max_age}").expect("writing to a string");
-        }
-        if secure {
-            suffix.push_str("; Secure");
-        }
-        if http_only {
-            suffix.push_str("; HttpOnly");
-        }
-        Ok(Self {
+        let cookie = Self {
             name: settings.cookie_name.clone(),
-            suffix,
-        })
+            attributes: settings.cookie_attributes.clone(),
+        };
+        if settings.cookies {
+            HeaderName::try_from(settings.cookie_name.as_str())
+                .context("invalid Servlet session cookie name")?;
+            cookie
+                .header("validation", false)
+                .map_err(|error| anyhow::anyhow!("{error}"))?;
+        }
+        Ok(cookie)
+    }
+
+    fn update_attribute(&mut self, name: String, value: Option<String>) {
+        let position = self
+            .attributes
+            .iter()
+            .position(|(key, _)| key.eq_ignore_ascii_case(&name));
+        match (position, value) {
+            (Some(index), Some(value)) => self.attributes[index].1 = value,
+            (Some(index), None) => {
+                self.attributes.remove(index);
+            }
+            (None, Some(value)) => self.attributes.push((name, value)),
+            (None, None) => {}
+        }
     }
 
     fn read(&self, headers: &HeaderMap) -> Option<String> {
@@ -274,8 +322,36 @@ impl Cookie {
             })
     }
 
-    fn header(&self, id: &str) -> Result<HeaderValue, header::InvalidHeaderValue> {
-        HeaderValue::from_str(&format!("{}={id}{}", self.name, self.suffix))
+    fn header(&self, id: &str, secure: bool) -> wasmtime::Result<HeaderValue> {
+        let mut attributes = Vec::with_capacity(self.attributes.len() + 3);
+        let mut path = "/";
+        let mut explicit_secure = false;
+        let mut http_only = true;
+        for (name, value) in &self.attributes {
+            match name.to_ascii_lowercase().as_str() {
+                "path" if !value.is_empty() => path = value,
+                "path" | "comment" | "version" => {}
+                "secure" if value.eq_ignore_ascii_case("true") => {
+                    if !explicit_secure {
+                        attributes.push(("Secure".into(), String::new()));
+                        explicit_secure = true;
+                    }
+                }
+                "secure" => {}
+                "httponly" => http_only = value.eq_ignore_ascii_case("true"),
+                "domain" => attributes.push(("Domain".into(), value.to_ascii_lowercase())),
+                _ => attributes.push((name.clone(), value.clone())),
+            }
+        }
+        attributes.push(("Path".into(), path.into()));
+        if secure && !explicit_secure {
+            attributes.push(("Secure".into(), String::new()));
+        }
+        if http_only {
+            attributes.push(("HttpOnly".into(), String::new()));
+        }
+        cookies::serialize(&self.name, id, &attributes)
+            .ok_or_else(|| wasmtime::Error::msg("invalid Servlet session cookie configuration"))
     }
 }
 
@@ -284,6 +360,11 @@ pub(super) fn link(linker: &mut Linker<Host>) -> wasmtime::Result<()> {
     linker.func_wrap(abi::MODULE, Import::ServletNewSession.name(), create)?;
     linker.func_wrap(abi::MODULE, Import::ServletSessionText.name(), text)?;
     linker.func_wrap(abi::MODULE, Import::ServletSessionState.name(), state)?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::ServletSessionCookieConfigure.name(),
+        configure_cookie,
+    )?;
     linker.func_wrap(
         abi::MODULE,
         Import::ServletAccessSession.name(),
@@ -305,6 +386,33 @@ pub(super) fn link(linker: &mut Linker<Host>) -> wasmtime::Result<()> {
             Ok(())
         },
     )?;
+    Ok(())
+}
+
+fn configure_cookie(
+    mut caller: Caller<'_, Host>,
+    set_name: i32,
+    key: Option<GuestArray>,
+    value: Option<GuestArray>,
+) -> wasmtime::Result<()> {
+    if !caller.data().starting {
+        return Err(wasmtime::Error::msg(
+            "Servlet session cookie configuration is closed",
+        ));
+    }
+    let key = key.map(|key| string(&mut caller, &key)).transpose()?;
+    let value = value.map(|value| string(&mut caller, &value)).transpose()?;
+    let sessions = &mut caller.data_mut().sessions;
+    if set_name != 0 {
+        let configured = key.filter(|name| !name.is_empty());
+        sessions.urls = UrlTracking::new(configured.as_deref().unwrap_or("jsessionid"))
+            .map_err(|error| wasmtime::Error::msg(error.to_string()))?;
+        sessions.cookie.name = configured.unwrap_or_else(|| "JSESSIONID".into());
+    } else {
+        let key = key
+            .ok_or_else(|| wasmtime::Error::msg("missing Servlet session cookie attribute name"))?;
+        sessions.cookie.update_attribute(key, value);
+    }
     Ok(())
 }
 
@@ -369,7 +477,7 @@ fn encode_url(
     input: GuestArray,
 ) -> wasmtime::Result<Option<GuestArray>> {
     let host = caller.data();
-    if host.sessions.urls.is_none() {
+    if host.sessions.url_tracking().is_none() {
         return Ok(None);
     }
     let Some(exchange) = host
@@ -397,17 +505,14 @@ fn encode_url(
     let id = session.id.clone();
     let reference = string(&mut caller, &input)?;
     let host = caller.data();
-    let urls = host
-        .sessions
-        .urls
-        .as_ref()
-        .expect("session tracking config");
+    let urls = &host.sessions.urls;
     let exchange = host.exchange.as_ref().expect("active request");
     urls.encode(
         &reference,
         &exchange.view.uri,
         exchange.view.query.as_deref(),
         exchange.authority.as_ref(),
+        super::request_origin::scheme(exchange),
         &id,
     )
     .map(|url| char_array(&mut caller, &input, url.encode_utf16()))
@@ -430,8 +535,9 @@ fn create(
         return Ok(0);
     };
     let (committed, now) = (exchange.is_committed(), exchange.session.accessed);
+    let secure = exchange.is_secure();
     let sessions = &caller.data().sessions;
-    if committed && sessions.cookie.is_some() {
+    if committed && sessions.cookie().is_some() {
         return Ok(0);
     }
     let handle = sessions
@@ -439,7 +545,7 @@ fn create(
         .checked_add(1)
         .ok_or_else(|| wasmtime::Error::msg("too many Servlet sessions"))?;
     let id = sessions.make_id()?;
-    let cookie = sessions.header(&id)?;
+    let cookie = sessions.header(&id, secure)?;
     let chars = char_array(&mut caller, &template, id.encode_utf16())?;
     object.set_payload_field(
         &mut caller,
@@ -470,6 +576,7 @@ fn create(
             expires: None,
             new: true,
             invalidating: false,
+            authentication: None,
         },
     );
     let exchange = host.exchange.as_mut().expect("active request");
@@ -499,8 +606,9 @@ fn text(
         return Ok(None);
     };
     let (handle, committed) = (exchange.session.handle, exchange.is_committed());
+    let secure = exchange.is_secure();
     let sessions = &caller.data().sessions;
-    if committed && sessions.cookie.is_some() {
+    if committed && sessions.cookie().is_some() {
         return Ok(None);
     }
     let Some((handle, object)) = handle.and_then(|handle| {
@@ -512,7 +620,7 @@ fn text(
         return Ok(None);
     };
     let id = sessions.make_id()?;
-    let cookie = sessions.header(&id)?;
+    let cookie = sessions.header(&id, secure)?;
     let chars = char_array(&mut caller, &template, id.encode_utf16())?;
     object.set_payload_field(
         &mut caller,
@@ -711,6 +819,7 @@ mod tests {
                 expires: Some(now),
                 new: false,
                 invalidating: false,
+                authentication: None,
             },
         );
         sessions.timeouts.insert((now, 1));

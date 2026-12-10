@@ -1,0 +1,23 @@
+<web-app xmlns="https://jakarta.ee/xml/ns/jakartaee" version="6.1">
+    <listener>
+        <listener-class>ServletDynamicMappingProbe$Startup</listener-class>
+    </listener>
+    <filter>
+        <filter-name>named</filter-name>
+        <filter-class>ServletDynamicMappingProbe$NamedFilter</filter-class>
+    </filter>
+    <filter-mapping>
+        <filter-name>named</filter-name>
+        <servlet-name>mapped</servlet-name>
+        <dispatcher>REQUEST</dispatcher>
+        <dispatcher>FORWARD</dispatcher>
+    </filter-mapping>
+    <servlet>
+        <servlet-name>mapped</servlet-name>
+        <servlet-class>ServletDynamicMappingProbe$Mapped</servlet-class>
+        <init-param>
+            <param-name>base</param-name>
+            <param-value>descriptor</param-value>
+        </init-param>
+    </servlet>
+</web-app>

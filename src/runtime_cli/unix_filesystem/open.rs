@@ -75,11 +75,18 @@ pub(in crate::runtime_cli) fn resolve_mount(
     mounts: &[(String, Dir)],
     path: &[u8],
 ) -> Result<(Dir, Vec<u8>), i32> {
+    resolve_mount_entry(mounts, path).map(|(_, dir, suffix)| (dir.clone(), suffix.to_vec()))
+}
+
+pub(in crate::runtime_cli) fn resolve_mount_entry<'mounts, 'path>(
+    mounts: &'mounts [(String, Dir)],
+    path: &'path [u8],
+) -> Result<(&'mounts [u8], &'mounts Dir, &'path [u8]), i32> {
     if path.is_empty() {
         return Err(ENOENT);
     }
     let path = trim_prefix(path);
-    let mut best = None;
+    let mut best: Option<(&[u8], &Dir, &[u8])> = None;
     for (name, dir) in mounts {
         let prefix = trim_prefix(name.as_bytes());
         let end = prefix
@@ -96,22 +103,12 @@ pub(in crate::runtime_cli) fn resolve_mount(
                 _ => continue,
             }
         };
-        if best
-            .as_ref()
-            .is_none_or(|&(size, _, _)| prefix.len() > size)
-        {
-            best = Some((prefix.len(), dir, suffix));
+        if best.is_none_or(|(previous, _, _)| prefix.len() > previous.len()) {
+            best = Some((prefix, dir, suffix));
         }
     }
-    let (_, dir, suffix) = best.ok_or(EACCES)?;
-    Ok((
-        dir.clone(),
-        if suffix.is_empty() {
-            b".".to_vec()
-        } else {
-            suffix.to_vec()
-        },
-    ))
+    let (prefix, dir, suffix) = best.ok_or(EACCES)?;
+    Ok((prefix, dir, if suffix.is_empty() { b"." } else { suffix }))
 }
 
 fn trim_slashes(path: &[u8]) -> &[u8] {
@@ -128,6 +125,36 @@ fn trim_prefix(mut path: &[u8]) -> &[u8] {
         match path.strip_prefix(b"./") {
             Some(suffix) => path = suffix,
             None => return if path == b"." { &[] } else { path },
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub(in crate::runtime_cli) fn pin_path(
+    directory: &std::fs::File,
+    path: &[u8],
+    follow: bool,
+) -> Result<rustix::fd::OwnedFd, rustix::io::Errno> {
+    use rustix::{
+        fs::{Mode, OFlags, ResolveFlags, openat2},
+        io::Errno,
+    };
+    use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+
+    let mut flags = OFlags::PATH | OFlags::CLOEXEC;
+    if !follow {
+        flags |= OFlags::NOFOLLOW;
+    }
+    loop {
+        match openat2(
+            directory,
+            OsStr::from_bytes(path),
+            flags,
+            Mode::empty(),
+            ResolveFlags::BENEATH | ResolveFlags::NO_MAGICLINKS,
+        ) {
+            Err(Errno::INTR) => continue,
+            result => return result,
         }
     }
 }

@@ -11,7 +11,8 @@ use crate::wasm::{
     bytecode::{
         Body, concat,
         documents::nonnull,
-        exceptions::{Builtin, PAYLOAD},
+        enums,
+        exceptions::{self, Builtin, PAYLOAD},
         link::Linker,
         standard,
     },
@@ -19,12 +20,16 @@ use crate::wasm::{
 
 use super::{
     Class,
-    Class::Locale,
+    Class::{Locale, LocaleCategory},
     list::{cast, get},
 };
 
 pub(super) const LOCALE_DESCRIPTOR: &str = "()Ljava/util/Locale;";
+const CATEGORY: Builtin = Builtin::Collections(LocaleCategory);
+pub(in crate::wasm::bytecode) const CATEGORIES: &[&str] = &["DISPLAY", "FORMAT"];
 const STRING: &str = "()Ljava/lang/String;";
+const LOCALIZED_NAME: &str = "(Ljava/util/Locale;)Ljava/lang/String;";
+const EXTENSIONS: u32 = 4;
 
 pub(in crate::wasm::bytecode) const CONSTANTS: &[&str] = &[
     "ROOT",
@@ -57,8 +62,14 @@ pub(in crate::wasm::bytecode) enum Method {
     Factory(u32),
     Default,
     SetDefault,
+    CategoryDefault(bool),
+    CategoryValues,
+    CategoryValueOf,
     Part(u32),
-    Text,
+    Text(bool),
+    ParseTag,
+    HasExtensions,
+    Display { country: bool, explicit: bool },
     Equals,
     Hash,
     Clone,
@@ -75,11 +86,19 @@ impl Method {
         (Locale, "of", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Ljava/util/Locale;") => Self::Factory(3),
         (Locale, "getDefault", LOCALE_DESCRIPTOR) => Self::Default,
         (Locale, "setDefault", "(Ljava/util/Locale;)V") => Self::SetDefault,
+        (Locale, "getDefault", "(Ljava/util/Locale$Category;)Ljava/util/Locale;") => Self::CategoryDefault(false),
+        (Locale, "setDefault", "(Ljava/util/Locale$Category;Ljava/util/Locale;)V") => Self::CategoryDefault(true),
+        (LocaleCategory, "values", "()[Ljava/util/Locale$Category;") => Self::CategoryValues,
+        (LocaleCategory, "valueOf", "(Ljava/lang/String;)Ljava/util/Locale$Category;") => Self::CategoryValueOf,
         (Locale, "getLanguage", STRING) => Self::Part(0),
         (Locale, "getScript", STRING) => Self::Part(1),
         (Locale, "getCountry", STRING) => Self::Part(2),
         (Locale, "getVariant", STRING) => Self::Part(3),
-        (Locale, "toString", STRING) => Self::Text,
+        (Locale, "toString" | "toLanguageTag", STRING) => Self::Text(name == "toLanguageTag"),
+        (Locale, "forLanguageTag", "(Ljava/lang/String;)Ljava/util/Locale;") => Self::ParseTag,
+        (Locale, "hasExtensions", "()Z") => Self::HasExtensions,
+        (Locale, "getDisplayLanguage" | "getDisplayCountry", STRING | LOCALIZED_NAME) =>
+            Self::Display { country: name == "getDisplayCountry", explicit: descriptor == LOCALIZED_NAME },
         (Locale, "equals", "(Ljava/lang/Object;)Z") => Self::Equals,
         (Locale, "hashCode", "()I") => Self::Hash,
         (Locale, "clone", "()Ljava/lang/Object;") => Self::Clone,
@@ -90,7 +109,16 @@ impl Method {
     }
 
     pub fn access(self) -> u16 {
-        if matches!(self, Self::Factory(_) | Self::Default | Self::SetDefault) {
+        if matches!(
+            self,
+            Self::Factory(_)
+                | Self::Default
+                | Self::SetDefault
+                | Self::CategoryDefault(_)
+                | Self::CategoryValues
+                | Self::CategoryValueOf
+                | Self::ParseTag
+        ) {
             PUBLIC | STATIC
         } else {
             PUBLIC
@@ -135,14 +163,55 @@ impl Method {
                     W::GlobalSet(linker.default_locale()),
                     W::LocalGet(0),
                     W::GlobalSet(linker.format_locale_slot()),
+                    W::LocalGet(0),
+                    W::GlobalSet(linker.display_locale_slot()),
                 ]);
+                Vec::new()
+            }
+            Self::CategoryDefault(set) => {
+                nonnull(0, linker, &mut code);
+                if set {
+                    nonnull(1, linker, &mut code);
+                }
+                let enumeration = linker.classes.load_builtin(Builtin::Enum);
+                code.extend(get(enumeration, 1, 0));
+                code.extend([
+                    W::I32Eqz,
+                    W::If(if set {
+                        BlockType::Empty
+                    } else {
+                        BlockType::Result(PAYLOAD)
+                    }),
+                ]);
+                let display = linker.display_locale_slot();
+                if set {
+                    code.extend([
+                        W::LocalGet(1),
+                        W::GlobalSet(display),
+                        W::Else,
+                        W::LocalGet(1),
+                        W::GlobalSet(linker.format_locale_slot()),
+                    ]);
+                } else {
+                    emit_default(class, display, 3, linker, &mut code)?;
+                    code.extend([W::Else, W::Call(linker.format_locale())]);
+                }
+                code.push(W::End);
+                Vec::new()
+            }
+            Self::CategoryValues => {
+                enums::values(CATEGORY, linker, &mut code)?;
+                Vec::new()
+            }
+            Self::CategoryValueOf => {
+                enums::value_of(CATEGORY, linker, &mut code);
                 Vec::new()
             }
             Self::Part(field) => {
                 code.extend(get(class, field, 0));
                 Vec::new()
             }
-            Self::Text => {
+            Self::Text(tag) => {
                 let chars = linker.classes.load("[C")?;
                 let string = linker.runtime_string();
                 code.extend([
@@ -150,10 +219,60 @@ impl Method {
                     cast(class),
                     W::I32Const(0),
                     W::ArrayNewDefault(chars),
-                    W::Call(linker.import(Import::LocaleText)),
+                    W::Call(linker.import(if tag {
+                        Import::LocaleLanguageTag
+                    } else {
+                        Import::LocaleText
+                    })),
                     W::RefCastNonNull(wasm_encoder::HeapType::Concrete(chars)),
                     W::StructNew(string),
                 ]);
+                Vec::new()
+            }
+            Self::ParseTag => {
+                let null_parameter = match linker.classes.target_release() {
+                    17 => Some("<parameter1>"),
+                    release if release >= 21 => Some("s"),
+                    _ => None,
+                };
+                if let Some(parameter) = null_parameter {
+                    let message = concat::word(
+                        &format!(
+                            "Cannot invoke \"String.length()\" because \"{parameter}\" is null"
+                        ),
+                        linker,
+                    );
+                    code.extend([W::LocalGet(0), W::RefIsNull, W::If(BlockType::Empty)]);
+                    exceptions::throw_new_with_message(
+                        linker.exception(Builtin::NullPointerException),
+                        W::Call(message),
+                        &mut code,
+                    );
+                    code.push(W::End);
+                } else {
+                    nonnull(0, linker, &mut code);
+                }
+                let locale = linker.builtin_instance(Builtin::Collections(Locale));
+                let string = linker.runtime_string();
+                let chars = linker.classes.load("[C")?;
+                code.extend([
+                    W::StructNewDefault(locale),
+                    W::LocalTee(1),
+                    cast(locale),
+                    W::Call(concat::word("", linker)),
+                    cast(string),
+                ]);
+                code.extend(standard::text(0, string, chars));
+                code.extend([
+                    W::I32Const(i32::from(linker.classes.target_release())),
+                    W::Call(linker.import(Import::LocaleParseLanguageTag)),
+                    W::LocalGet(1),
+                ]);
+                vec![PAYLOAD]
+            }
+            Self::HasExtensions => {
+                code.extend(get(class, EXTENSIONS, 0));
+                code.extend([W::RefIsNull, W::I32Eqz]);
                 Vec::new()
             }
             Self::Equals => {
@@ -184,6 +303,50 @@ impl Method {
                         code.push(W::I32And);
                     }
                 }
+                code.extend(get(class, EXTENSIONS, 0));
+                code.push(W::LocalTee(2));
+                code.extend(get(class, EXTENSIONS, 1));
+                code.extend([
+                    W::LocalTee(3),
+                    W::RefEq,
+                    W::If(BlockType::Result(wasm_encoder::ValType::I32)),
+                    W::I32Const(1),
+                    W::Else,
+                    W::LocalGet(2),
+                    W::RefIsNull,
+                    W::If(BlockType::Result(wasm_encoder::ValType::I32)),
+                    W::I32Const(0),
+                    W::Else,
+                    W::LocalGet(2),
+                    W::LocalGet(3),
+                    W::Call(equals),
+                    W::End,
+                    W::End,
+                    W::I32And,
+                ]);
+                vec![PAYLOAD; 2]
+            }
+            Self::Display { country, explicit } => {
+                let chars = linker.classes.load("[C")?;
+                let string = linker.runtime_string();
+                code.extend([W::LocalGet(0), cast(class)]);
+                if explicit {
+                    nonnull(1, linker, &mut code);
+                    code.push(W::LocalGet(1));
+                } else {
+                    let slot = linker.display_locale_slot();
+                    emit_default(class, slot, 3, linker, &mut code)?;
+                }
+                code.extend([
+                    cast(class),
+                    W::I32Const(0),
+                    W::ArrayNewDefault(chars),
+                    W::I32Const(i32::from(country)),
+                    W::I32Const(i32::from(linker.classes.target_release())),
+                    W::Call(linker.import(Import::LocaleDisplayNamePart)),
+                    W::RefCastNonNull(HeapType::Concrete(chars)),
+                    W::StructNew(string),
+                ]);
                 Vec::new()
             }
             Self::Hash => {
@@ -196,7 +359,7 @@ impl Method {
                 Vec::new()
             }
             Self::Clone => {
-                for field in 0..4 {
+                for field in 0..=EXTENSIONS {
                     code.extend(get(class, field, 0));
                 }
                 code.push(W::StructNew(class));
@@ -309,5 +472,8 @@ pub(in crate::wasm::bytecode) fn emit_constant<R: Read + Seek>(
     };
     linker.builtin_instance(builtin);
     code.extend([language, "", country, ""].map(|text| W::Call(concat::word(text, linker))));
-    code.push(W::StructNew(class));
+    code.extend([
+        W::RefNull(crate::wasm::bytecode::link::NULL_REF),
+        W::StructNew(class),
+    ]);
 }

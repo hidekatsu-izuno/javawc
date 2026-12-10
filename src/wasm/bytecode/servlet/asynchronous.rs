@@ -3,12 +3,13 @@
 use std::io::{Read, Seek};
 
 use anyhow::Result;
-use wasm_encoder::{BlockType, Instruction as W, ValType};
+use wasm_encoder::{BlockType, HeapType, Instruction as W, RefType, ValType};
 
 use super::{
     Class,
     dispatch::unwrap_token,
     emit::{cast, get, set, virtual_method},
+    error::{EXCEPTION_ATTRIBUTE, SET_ATTRIBUTE},
 };
 use crate::java::classfile::MethodRef;
 use crate::wasm::{
@@ -17,6 +18,7 @@ use crate::wasm::{
         Body, Signature, Value,
         arrays::ARRAY_HEAP,
         classes::OBJECT,
+        concat,
         exceptions::{self, Builtin, PAYLOAD, TAG},
         link::{Linker, NULL_REF},
     },
@@ -77,7 +79,7 @@ impl Operation {
                 locals.extend([ValType::I64, PAYLOAD]);
                 let implementation =
                     linker.builtin_instance(Builtin::Servlet(Class::AsyncContextImpl));
-                code.extend(request_state(class, 0, abi::ASYNC_START, linker));
+                start_request(class, supplied, linker, &mut code);
                 code.push(W::LocalTee(generation));
                 require(linker, &mut code);
                 code.extend(get(class, REQUEST_ASYNC, 0));
@@ -196,10 +198,22 @@ impl Operation {
                     ));
                     code.push(W::End);
                 }
+                if path == 0 {
+                    context_state(
+                        class,
+                        abi::ASYNC_DISPATCH_READY,
+                        false,
+                        false,
+                        linker,
+                        &mut code,
+                    );
+                    require(linker, &mut code);
+                }
                 code.extend(get(class, 0, 0));
                 code.extend(get(class, 1, 0));
                 if path == 0 {
-                    code.push(W::RefNull(ARRAY_HEAP));
+                    default_dispatch_path(class, linker, &mut code)?;
+                    locals.push(PAYLOAD);
                 } else {
                     super::super::nio::nonnull(path, linker, &mut code);
                     code.extend(get(linker.runtime_string(), 0, path));
@@ -231,7 +245,7 @@ impl Operation {
             Self::CreateListener => {
                 context_state(class, abi::ASYNC_VALID, false, false, linker, &mut code);
                 require(linker, &mut code);
-                create_component(Class::AsyncListener, linker, &mut code)?;
+                create_component(Class::AsyncListener, false, linker, &mut code)?;
                 locals.extend([PAYLOAD, PAYLOAD]);
             }
             Self::Event(supplied, throwable) => {
@@ -284,6 +298,7 @@ fn event_constructor<R: Read + Seek>(
 
 pub(super) fn create_component<R: Read + Seek>(
     component: Class,
+    reflective_errors_only: bool,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<()> {
@@ -336,8 +351,20 @@ pub(super) fn create_component<R: Read + Seek>(
     linker.checked_cast(class, 2, code);
     code.extend([W::LocalSet(2), W::Br(2)]);
     exceptions::close_catch(code);
+    code.push(W::LocalSet(2));
+    if reflective_errors_only {
+        let reflective = linker.exception(Builtin::ReflectiveOperationException);
+        code.extend([
+            W::LocalGet(2),
+            W::RefTestNonNull(HeapType::Concrete(reflective)),
+            W::I32Eqz,
+            W::If(BlockType::Empty),
+            W::LocalGet(2),
+            W::Throw(TAG),
+            W::End,
+        ]);
+    }
     code.extend([
-        W::LocalSet(2),
         W::Call(linker.initialize(exception)),
         W::StructNewDefault(exception),
         W::LocalTee(3),
@@ -373,6 +400,53 @@ fn reflection_call<R: Read + Seek>(
 pub(super) struct Notifications {
     event: u32,
     callbacks: [u32; 4],
+    set_attribute: u32,
+    exception_attribute: u32,
+}
+
+pub(super) struct ErrorCause {
+    attribute: u32,
+    getter: u32,
+    throwable: u32,
+}
+
+impl ErrorCause {
+    pub(super) fn new<R: Read + Seek>(linker: &mut Linker<R>) -> Result<Self> {
+        Ok(Self {
+            attribute: concat::word(EXCEPTION_ATTRIBUTE, linker),
+            getter: virtual_method(
+                OBJECT,
+                Class::Request,
+                "getAttribute",
+                "(Ljava/lang/String;)Ljava/lang/Object;",
+                linker,
+            )?,
+            throwable: linker.classes.load_builtin(Builtin::Throwable),
+        })
+    }
+
+    pub(super) fn emit(&self, context: u32) -> (Signature, Body) {
+        let mut code = get(context, ORIGINAL_REQUEST, 0).to_vec();
+        code.extend([
+            W::Call(self.attribute),
+            W::Call(self.getter),
+            W::LocalTee(1),
+            W::RefTestNonNull(HeapType::Concrete(self.throwable)),
+            W::If(BlockType::Result(PAYLOAD)),
+            W::LocalGet(1),
+            W::Else,
+            W::RefNull(NULL_REF),
+            W::End,
+            W::End,
+        ]);
+        (
+            Signature {
+                params: vec![Value::Ref(OBJECT)],
+                result: Some(Value::Ref(self.throwable)),
+            },
+            Body::new([PAYLOAD], code),
+        )
+    }
 }
 
 impl Notifications {
@@ -385,11 +459,33 @@ impl Notifications {
                 virtual_method(OBJECT, Class::AsyncListener, "onError", EVENT, linker)?,
                 virtual_method(OBJECT, Class::AsyncListener, "onStartAsync", EVENT, linker)?,
             ],
+            set_attribute: virtual_method(
+                OBJECT,
+                Class::Request,
+                "setAttribute",
+                SET_ATTRIBUTE,
+                linker,
+            )?,
+            exception_attribute: concat::word(EXCEPTION_ATTRIBUTE, linker),
         })
     }
 
     pub(super) fn emit(&self, context: u32) -> (Signature, Body) {
-        let mut code = vec![W::LocalGet(1)];
+        let mut code = vec![
+            W::LocalGet(6),
+            W::I32Const(abi::ASYNC_STORE_ERROR),
+            W::I32Eq,
+            W::If(BlockType::Empty),
+        ];
+        code.extend(get(context, ORIGINAL_REQUEST, 1));
+        code.extend([
+            W::Call(self.exception_attribute),
+            W::LocalGet(4),
+            W::Call(self.set_attribute),
+            W::Return,
+            W::End,
+            W::LocalGet(1),
+        ]);
         for (argument, field) in [(2, 2), (3, 3)] {
             code.extend([
                 W::LocalGet(5),
@@ -425,6 +521,98 @@ impl Notifications {
             Body::new([PAYLOAD], code),
         )
     }
+}
+
+fn start_request<R: Read + Seek>(
+    class: u32,
+    supplied: bool,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) {
+    code.extend(get(class, 0, 0));
+    code.extend([W::I64Const(0), W::I32Const(abi::ASYNC_START)]);
+    if supplied {
+        let request = linker
+            .classes
+            .load_builtin(Builtin::Servlet(Class::HttpRequest));
+        code.push(W::LocalGet(1));
+        linker.type_test(request, code);
+        code.extend([
+            W::If(BlockType::Result(ValType::I64)),
+            W::I64Const(abi::ASYNC_START_SUPPLIED_REQUEST),
+            W::Else,
+        ]);
+    }
+    code.push(W::I64Const(abi::ASYNC_START_ORIGINAL_REQUEST));
+    if supplied {
+        code.push(W::End);
+    }
+    code.extend([
+        W::RefNull(NULL_REF),
+        W::Call(linker.import(Import::ServletAsync)),
+    ]);
+}
+
+fn default_dispatch_path<R: Read + Seek>(
+    class: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    const REQUEST: u32 = 1;
+    const STRING: &str = "()Ljava/lang/String;";
+    let http = linker
+        .classes
+        .load_builtin(Builtin::Servlet(Class::HttpRequest));
+    let base = linker
+        .classes
+        .load_builtin(Builtin::Servlet(Class::RequestImpl));
+    code.extend(get(class, 2, 0));
+    code.push(W::LocalTee(REQUEST));
+    linker.type_test(http, code);
+    code.push(W::LocalGet(REQUEST));
+    linker.type_test(base, code);
+    code.extend([
+        W::I32Eqz,
+        W::I32And,
+        W::If(BlockType::Result(ValType::Ref(RefType::ARRAYREF))),
+        W::LocalGet(REQUEST),
+        W::Call(virtual_method(
+            OBJECT,
+            Class::HttpRequest,
+            "getRequestURI",
+            STRING,
+            linker,
+        )?),
+        W::LocalGet(REQUEST),
+        W::Call(virtual_method(
+            OBJECT,
+            Class::HttpRequest,
+            "getContextPath",
+            STRING,
+            linker,
+        )?),
+        W::Call(super::super::documents::virtual_call(
+            Builtin::String,
+            "length",
+            "()I",
+            linker,
+        )?),
+        W::Call(super::super::documents::virtual_call(
+            Builtin::String,
+            "substring",
+            "(I)Ljava/lang/String;",
+            linker,
+        )?),
+        W::LocalSet(REQUEST),
+    ]);
+    code.extend(get(linker.runtime_string(), 0, REQUEST));
+    code.extend([
+        W::RefCastNonNull(ARRAY_HEAP),
+        W::Else,
+        W::RefNull(ARRAY_HEAP),
+        W::End,
+    ]);
+    Ok(())
 }
 
 fn validate_supplied<R: Read + Seek>(

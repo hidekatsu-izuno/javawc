@@ -18,10 +18,19 @@ const FORM: &str = "application/x-www-form-urlencoded";
 
 #[derive(Default)]
 pub(super) struct RequestParameters {
-    input_selected: bool,
-    encoding: Option<String>,
-    default_encoding: Option<String>,
+    input: Input,
+    header_encoding: Option<String>,
+    override_encoding: Option<String>,
+    default_encoding: Option<Vec<u16>>,
     state: State,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Input {
+    #[default]
+    Unselected,
+    Stream,
+    Reader,
 }
 
 #[derive(Default)]
@@ -58,30 +67,57 @@ impl Failure {
 }
 
 impl RequestParameters {
-    pub(super) fn new(encoding: Option<String>, default_encoding: Option<String>) -> Self {
+    pub(super) fn new(header_encoding: Option<String>, default_encoding: Option<Vec<u16>>) -> Self {
         Self {
-            encoding,
+            header_encoding,
             default_encoding,
             ..Self::default()
         }
     }
 
-    pub(super) fn encoding(&self) -> Option<&str> {
-        self.encoding
-            .as_deref()
-            .or(self.default_encoding.as_deref())
+    pub(super) fn encoding_units(&self) -> Option<Vec<u16>> {
+        match self.explicit_encoding() {
+            Some(label) => Some(label.encode_utf16().collect()),
+            None => self.default_encoding.clone(),
+        }
     }
 
-    pub(super) fn select_input(&mut self) -> i32 {
+    fn explicit_encoding(&self) -> Option<&str> {
+        self.override_encoding
+            .as_deref()
+            .or(self.header_encoding.as_deref())
+    }
+
+    pub(super) fn select_input(&mut self, reader: bool) -> i32 {
         if matches!(self.state, State::Reading) {
             return abi::REENTRANT;
         }
-        self.input_selected = true;
-        abi::OK
+        let input = if reader { Input::Reader } else { Input::Stream };
+        if self.select(input) {
+            abi::OK
+        } else {
+            abi::BODY_ACCESS_CONFLICT
+        }
+    }
+
+    pub(super) fn select_multipart(&mut self) -> bool {
+        self.select(Input::Stream)
+    }
+
+    pub(super) fn has_reader(&self) -> bool {
+        self.input == Input::Reader
+    }
+
+    fn select(&mut self, input: Input) -> bool {
+        if self.input != Input::Unselected && self.input != input {
+            return false;
+        }
+        self.input = input;
+        true
     }
 
     fn set_encoding(&mut self, encoding: Option<String>) -> i32 {
-        if self.input_selected || !matches!(self.state, State::Initial) {
+        if self.has_reader() || !matches!(self.state, State::Initial) {
             return abi::OK;
         }
         if encoding
@@ -90,18 +126,16 @@ impl RequestParameters {
         {
             return abi::INVALID;
         }
-        self.encoding = encoding;
+        self.override_encoding = encoding;
         abi::OK
     }
 
     pub(super) fn form_encoding(&self) -> TextEncoding {
-        self.encoding
-            .as_deref()
+        self.explicit_encoding()
             .and_then(TextEncoding::open)
             .or_else(|| {
-                self.default_encoding
-                    .as_deref()
-                    .and_then(TextEncoding::open)
+                let label = String::from_utf16(self.default_encoding.as_deref()?).ok()?;
+                TextEncoding::open(&label)
             })
             .unwrap_or(TextEncoding::Latin1)
     }
@@ -175,11 +209,16 @@ fn parse(caller: &mut Caller<'_, Host>, token: i64) -> Result<()> {
         return Ok(());
     }
     if multipart::is_multipart(exchange)
-        && exchange.multipart.config.is_some()
-        && (exchange.multipart.started() || !exchange.parameters_state.input_selected)
+        && exchange.multipart.configured()
+        && (exchange.multipart.parsed() || exchange.parameters_state.input == Input::Unselected)
     {
         exchange.parameters_state.state = State::Reading;
-        multipart::parse(caller, token)?;
+        if let Err(error) = multipart::parse(caller, token) {
+            if let Some(exchange) = active(caller, token) {
+                exchange.parameters_state.state = State::Initial;
+            }
+            return Err(error);
+        }
         if let Some(exchange) = active(caller, token) {
             let result = exchange
                 .multipart
@@ -190,7 +229,9 @@ fn parse(caller: &mut Caller<'_, Host>, token: i64) -> Result<()> {
                     }
                     multipart::Failure::Limit => Failure::Limit,
                     multipart::Failure::Io => Failure::Io,
-                    multipart::Failure::Reentrant => Failure::Reentrant,
+                    multipart::Failure::Reentrant | multipart::Failure::ReaderSelected => {
+                        Failure::Reentrant
+                    }
                 })
                 .and_then(|form| {
                     parsed.count += exchange.multipart.count();
@@ -210,7 +251,7 @@ fn parse(caller: &mut Caller<'_, Host>, token: i64) -> Result<()> {
         }
         return Ok(());
     }
-    if exchange.parameters_state.input_selected
+    if exchange.parameters_state.input != Input::Unselected
         || exchange.method != Method::POST
         || !is_form(exchange)
     {
@@ -242,6 +283,20 @@ fn parse(caller: &mut Caller<'_, Host>, token: i64) -> Result<()> {
         exchange.parameters_state.state = State::Complete(result);
     }
     Ok(())
+}
+
+pub(super) fn reader_encoding(exchange: &Exchange) -> Vec<u16> {
+    exchange
+        .parameters_state
+        .encoding_units()
+        .unwrap_or_else(|| {
+            let default = if is_form(exchange) {
+                "US-ASCII"
+            } else {
+                "ISO-8859-1"
+            };
+            default.encode_utf16().collect()
+        })
 }
 
 fn is_form(exchange: &Exchange) -> bool {
@@ -288,6 +343,28 @@ fn effective(exchange: &Exchange) -> std::result::Result<Cow<'_, Parsed>, Failur
 }
 
 pub(super) fn link(linker: &mut Linker<Host>) -> Result<()> {
+    for (import, response) in [
+        (Import::ServletSetContextRequestEncoding, false),
+        (Import::ServletSetContextResponseEncoding, true),
+    ] {
+        linker.func_wrap(
+            MODULE,
+            import.name(),
+            move |mut caller: Caller<'_, Host>, encoding: Option<GuestArray>| -> Result<i32> {
+                if !caller.data().starting {
+                    return Ok(1);
+                }
+                let encoding = guest_units(&mut caller, encoding)?;
+                let defaults = &mut caller.data_mut().default_encodings;
+                if response {
+                    defaults.response = encoding;
+                } else {
+                    defaults.request = encoding;
+                }
+                Ok(0)
+            },
+        )?;
+    }
     linker.func_wrap(
         MODULE,
         Import::ServletSetRequestEncoding.name(),
@@ -306,6 +383,20 @@ pub(super) fn link(linker: &mut Linker<Host>) -> Result<()> {
     )?;
     linker.func_wrap(MODULE, Import::ServletParameters.name(), parameters)?;
     Ok(())
+}
+
+pub(super) fn guest_units(
+    caller: &mut Caller<'_, Host>,
+    array: Option<GuestArray>,
+) -> Result<Option<Vec<u16>>> {
+    array
+        .map(|array| {
+            Ok(array
+                .elems(caller)?
+                .map(|unit| unit.unwrap_i32() as u16)
+                .collect())
+        })
+        .transpose()
 }
 
 fn parameters(

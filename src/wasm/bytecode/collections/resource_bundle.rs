@@ -76,6 +76,7 @@ impl Method {
         (ResourceBundle, "getLocale", "()Ljava/util/Locale;") => Self::BundleField(BUNDLE_LOCALE),
         (ResourceBundle, "getBundle", "(Ljava/lang/String;)Ljava/util/ResourceBundle;") => Self::Load(load::Request::Default),
         (ResourceBundle, "getBundle", "(Ljava/lang/String;Ljava/util/Locale;)Ljava/util/ResourceBundle;") => Self::Load(load::Request::Explicit),
+        (ResourceBundle, "getBundle", "(Ljava/lang/String;Ljava/util/Locale;Ljava/lang/ClassLoader;)Ljava/util/ResourceBundle;") => Self::Load(load::Request::ExplicitLoader),
         (ResourceBundle, "clearCache", "()V") => Self::Load(load::Request::Clear),
         (ListResourceBundle, "getContents", CONTENTS) => Self::Abstract(PROTECTED),
         (ListResourceBundle, "handleGetObject", GET_OBJECT) => Self::ListGet,

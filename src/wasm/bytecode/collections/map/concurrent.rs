@@ -1,5 +1,6 @@
-//! ConcurrentHashMap storage for the archive runtime's guest Java thread.
+//! Concurrent map APIs and ConcurrentHashMap storage.
 
+mod defaults;
 mod traverser;
 mod view;
 
@@ -20,6 +21,7 @@ const MAP_TYPE: &str = "()Ljava/util/concurrent/ConcurrentHashMap;";
 const COUNT: &str = "()J";
 const ENUMERATION: &str = "()Ljava/util/Enumeration;";
 const COLLECTION_ARG: &str = "(Ljava/util/Collection;)Z";
+const ENTRY_ACTION: &str = crate::wasm::bytecode::sam::BI_CONSUMER.descriptor;
 
 pub(in crate::wasm::bytecode) const FIELDS: &[ValType] = &[
     PAYLOAD,
@@ -45,6 +47,11 @@ pub(in crate::wasm::bytecode) enum Constructor {
 #[derive(Clone, Copy)]
 pub(in crate::wasm::bytecode) enum Method {
     Abstract,
+    DefaultGet,
+    DefaultForEach,
+    DefaultReplaceAll,
+    DefaultCompute(Compute),
+    ReplaceEntry,
     Init(Constructor),
     Key(Key),
     Compute(Compute),
@@ -81,6 +88,14 @@ impl Method {
         (ConcurrentMap, "putIfAbsent" | "replace", PAIR) => Self::Abstract,
         (ConcurrentMap, "remove", MATCH) => Self::Abstract,
         (ConcurrentMap, "replace", REPLACE) => Self::Abstract,
+        (ConcurrentMap, "getOrDefault", PAIR) => Self::DefaultGet,
+        (ConcurrentMap, "forEach", FOR_EACH) => Self::DefaultForEach,
+        (ConcurrentMap, "replaceAll", REPLACE_ALL) => Self::DefaultReplaceAll,
+        (ConcurrentMap, "computeIfAbsent", COMPUTE_FUNCTION) => Self::DefaultCompute(Compute::Absent),
+        (ConcurrentMap, "computeIfPresent", COMPUTE_BINARY) => Self::DefaultCompute(Compute::Present),
+        (ConcurrentMap, "compute", COMPUTE_BINARY) => Self::DefaultCompute(Compute::Always),
+        (ConcurrentMap, "merge", MERGE) => Self::DefaultCompute(Compute::Merge),
+        (ConcurrentReplaceAllAction, "accept", ENTRY_ACTION) => Self::ReplaceEntry,
         (ConcurrentHashMap, "<init>", "()V") => Self::Init(Constructor::Default),
         (ConcurrentHashMap, "<init>", "(I)V") => Self::Init(Constructor::Capacity),
         (ConcurrentHashMap, "<init>", MAP) => Self::Init(Constructor::Map),
@@ -117,6 +132,8 @@ impl Method {
         (ConcurrentCollectionView, "size", "()I") => Self::ViewOperation(ViewOperation::Size),
         (ConcurrentCollectionView, "isEmpty", "()Z") => Self::ViewOperation(ViewOperation::Empty),
         (ConcurrentCollectionView, "clear", "()V") => Self::ViewOperation(ViewOperation::Clear),
+        (ConcurrentCollectionView, "toArray", "()[Ljava/lang/Object;") => Self::ViewOperation(ViewOperation::ToArray(false)),
+        (ConcurrentCollectionView, "toArray", "([Ljava/lang/Object;)[Ljava/lang/Object;") => Self::ViewOperation(ViewOperation::ToArray(true)),
         (ConcurrentCollectionView | ConcurrentKeySet, "getMap", MAP_TYPE) => Self::ViewOperation(ViewOperation::Map),
         (ConcurrentKeySet, "getMappedValue", NEXT) => Self::ViewOperation(ViewOperation::MappedValue),
         (ConcurrentKeySet | ConcurrentValues | ConcurrentEntries, "iterator", ITERATOR) => Self::ViewOperation(ViewOperation::Iterator(projection(class))),
@@ -173,6 +190,13 @@ impl Method {
                 code.push(W::Unreachable);
                 Vec::new()
             }
+            Self::DefaultGet => defaults::get_or_default(class, linker, &mut code)?,
+            Self::DefaultForEach => defaults::for_each(class, linker, &mut code)?,
+            Self::DefaultReplaceAll => defaults::replace_all(class, linker, &mut code)?,
+            Self::DefaultCompute(operation) => {
+                defaults::compute(class, operation, linker, &mut code)?
+            }
+            Self::ReplaceEntry => defaults::replace_entry(class, linker, &mut code)?,
             Self::Init(constructor) => initialize(class, constructor, linker, &mut code)?,
             Self::Key(operation) => {
                 apply(class, operation, Storage::Concurrent, linker, &mut code)?

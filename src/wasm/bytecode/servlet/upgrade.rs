@@ -44,7 +44,7 @@ impl Operation {
                     W::Call(registration),
                 ]);
                 require(linker, &mut code);
-                asynchronous::create_component(Class::UpgradeHandler, linker, &mut code)?;
+                asynchronous::create_component(Class::UpgradeHandler, false, linker, &mut code)?;
                 code.push(W::LocalSet(2));
                 code.extend(emit::get(class, 0, 0));
                 code.extend([

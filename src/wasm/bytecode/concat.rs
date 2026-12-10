@@ -13,6 +13,7 @@ use crate::{
 use super::{
     Body, Signature, Value,
     boxing::Primitive,
+    data::TextData,
     exceptions::{self, Builtin, PAYLOAD},
     link::{Linker, narrow},
     read_value, standard,
@@ -49,7 +50,7 @@ pub(super) enum Argument {
 
 enum Part {
     Argument(u32),
-    Literal { data: u32, length: i32 },
+    Literal(TextData),
 }
 
 #[derive(Default)]
@@ -137,11 +138,9 @@ pub(super) fn interpolate<R: Read + Seek>(
     let mut literal_length = 0;
     for (index, literal) in literals.into_iter().enumerate() {
         if !literal.is_empty() {
-            let length = i32::try_from(literal.len()).context("oversized concatenation literal")?;
-            let data =
-                linker.passive_data(literal.into_iter().flat_map(u16::to_le_bytes).collect());
-            parts.push(Part::Literal { data, length });
-            literal_length += i64::from(length);
+            let data = linker.passive_utf16(&literal)?;
+            literal_length += i64::from(data.length);
+            parts.push(Part::Literal(data));
         }
         if index < arguments.len() {
             parts.push(Part::Argument(index as u32));
@@ -214,16 +213,16 @@ fn emit_parts<R: Read + Seek>(
             W::LocalGet(offset),
         ]);
         let size = match part {
-            Part::Literal { data, length } => {
+            Part::Literal(data) => {
                 code.extend([
-                    W::I32Const(0),
-                    W::I32Const(length),
+                    W::I32Const(data.offset),
+                    W::I32Const(data.length),
                     W::ArrayInitData {
                         array_type_index: chars,
-                        array_data_index: data,
+                        array_data_index: data.segment,
                     },
                 ]);
-                vec![W::I32Const(length)]
+                vec![W::I32Const(data.length)]
             }
             Part::Argument(index) => {
                 let local = rendered + index;
@@ -277,13 +276,10 @@ fn recipe<R: Read + Seek>(
     let release = linker.classes.target_release();
     let mut flush = |literal: &mut Vec<u16>, parts: &mut Vec<Part>| -> Result<()> {
         if !literal.is_empty() {
-            let length: i32 = literal
-                .len()
-                .try_into()
-                .context("oversized concatenation literal")?;
-            let data = linker.passive_data(literal.drain(..).flat_map(u16::to_le_bytes).collect());
-            parts.push(Part::Literal { data, length });
-            literal_length += i64::from(length);
+            let data = linker.passive_utf16(literal)?;
+            literal.clear();
+            literal_length += i64::from(data.length);
+            parts.push(Part::Literal(data));
         }
         Ok(())
     };

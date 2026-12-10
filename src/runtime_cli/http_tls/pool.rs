@@ -5,12 +5,13 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use hyper::{client::conn::http2, http::uri::Authority};
+use h2::client::SendRequest;
+use hyper::{body::Bytes, http::uri::Authority};
 use tokio::sync::Mutex as AsyncMutex;
 use wasmtime_wasi::runtime::{self, AbortOnDropJoinHandle};
-use wasmtime_wasi_http::{Error, WasiBody};
+use wasmtime_wasi_http::Error;
 
-use super::{ClientTls, Driver, Session};
+use super::{ClientTls, ConnectionLabel, Driver, Session};
 
 type Slot = Arc<AsyncMutex<Option<Arc<Connection>>>>;
 
@@ -32,7 +33,7 @@ impl Pool {
                 || slot.try_lock().ok().is_none_or(|entry| {
                     entry
                         .as_ref()
-                        .is_some_and(|connection| !connection.sender.is_closed())
+                        .is_some_and(|connection| connection.is_open())
                 })
         });
         Arc::clone(origins.entry(authority.clone()).or_default())
@@ -44,15 +45,16 @@ impl Pool {
 }
 
 pub(super) struct Connection {
-    pub sender: http2::SendRequest<WasiBody>,
+    pub sender: SendRequest<Bytes>,
     pub session: Session,
+    pub label: ConnectionLabel,
     config: ClientTls,
-    _driver: AbortOnDropJoinHandle<Result<(), Error>>,
+    driver: AbortOnDropJoinHandle<Result<(), Error>>,
 }
 
 impl Connection {
     pub(super) fn new(
-        sender: http2::SendRequest<WasiBody>,
+        sender: SendRequest<Bytes>,
         driver: Driver,
         session: Session,
         config: ClientTls,
@@ -60,12 +62,17 @@ impl Connection {
         Self {
             sender,
             session,
+            label: ConnectionLabel::new(),
             config,
-            _driver: runtime::spawn(driver),
+            driver: runtime::spawn(driver),
         }
     }
 
     pub(super) fn matches(&self, config: &ClientTls) -> bool {
-        !self.sender.is_closed() && self.config.matches(config)
+        self.is_open() && self.config.matches(config)
+    }
+
+    fn is_open(&self) -> bool {
+        !self.driver.is_finished()
     }
 }

@@ -21,7 +21,9 @@ mod servlet_connection;
 mod servlet_host;
 mod servlet_path;
 mod servlet_realm;
+mod servlet_transport;
 mod servlet_routing;
+mod servlet_tls;
 mod signals;
 mod terminal_echo;
 mod timezone;
@@ -52,15 +54,19 @@ fn current_time_millis() -> i64 {
 const RUNTIME_HELP: &str = "\
 Usage: javawc-cli run [-Dkey=value] [--env NAME=VALUE] [--dir HOST[::GUEST]] [--module NAME=PATH] [--invoke EXPORT] <file.wasm> [-- args...]
        javawc-cli run [--java-version 8|11|17|21|25] [--enable-preview] [--no-javax-to-jakarta] [--module-path PATHS] <app.jar|app.war> [-- args...]
-       javawc-cli serve [-Dkey=value] [--env NAME=VALUE] [--dir HOST[::GUEST]] [--addr ADDRESS] [--handler EXPORT] [--realm PATH] <deployment.wasm>
+       javawc-cli serve [-Dkey=value] [--env NAME=VALUE] [--dir HOST[::GUEST]] [--addr ADDRESS] [--handler EXPORT] [--realm PATH] [--https-redirect-origin https://HOST[:PORT]] [--tls-cert PEM_CHAIN --tls-key PEM_KEY] <deployment.wasm>
 
 Assertion switches are -ea[:SELECTOR], -da[:SELECTOR], -esa, and -dsa.
 Module launch options are --add-modules, --add-reads, --add-exports, and --add-opens.
-Set JAVAWC_WASMTIME to select the external Wasmtime executable. Binary archive commands, Servlet, HTTP proxy, Unix filesystem, GC heap, native memory, network, and thread scheduler services use embedded Wasmtime.";
+For embedded run, --allow-process NAME=ABSOLUTE_PATH maps a Java command to a host executable.
+Set JAVAWC_WASMTIME to select the external Wasmtime executable. Binary archive commands, Servlet, HTTP proxy, Unix filesystem, GC heap, native memory, network, and thread scheduler services use embedded Wasmtime. Core --invoke also uses embedded Wasmtime if the default executable is missing.";
 
 pub fn run(action: &str, mut args: impl Iterator<Item = OsString>) -> Result<ExitCode, String> {
-    let executable = std::env::var_os("JAVAWC_WASMTIME").unwrap_or_else(|| "wasmtime".into());
-    let mut command = Command::new(&executable);
+    let external = std::env::var_os("JAVAWC_WASMTIME");
+    let executable = external
+        .as_deref()
+        .unwrap_or_else(|| OsStr::new("wasmtime"));
+    let mut command = Command::new(executable);
     command.arg(action);
 
     let mut module = None;
@@ -75,11 +81,16 @@ pub fn run(action: &str, mut args: impl Iterator<Item = OsString>) -> Result<Exi
     let mut addr = None;
     let mut handler = None;
     let mut realm = None;
+    let mut https_redirect = None;
+    let mut tls_cert = None;
+    let mut tls_key = None;
     let mut directories = Vec::new();
     let mut environment = Vec::new();
+    let mut processes = archive::process::Capabilities::default();
     let mut vm_arguments = Vec::new();
     let mut assertion_arguments = Vec::new();
     let mut trailing = Vec::new();
+    let mut embedded_invoke = None;
     while let Some(arg) = args.next() {
         match arg.to_str() {
             Some("-h" | "--help") => {
@@ -117,7 +128,10 @@ pub fn run(action: &str, mut args: impl Iterator<Item = OsString>) -> Result<Exi
                         .parse::<JavaVersion>()?,
                 );
             }
-            Some("--enable-preview") if action == "run" => preview = true,
+            Some("--enable-preview") if action == "run" => {
+                preview = true;
+                vm_arguments.push("--enable-preview".to_owned());
+            }
             Some("--module-path") if action == "run" && module_path.is_none() => {
                 module_path = Some(args.next().ok_or("--module-path requires a path list")?);
             }
@@ -144,6 +158,23 @@ pub fn run(action: &str, mut args: impl Iterator<Item = OsString>) -> Result<Exi
                     .filter(|(name, _)| !name.is_empty())
                     .ok_or("--env requires a UTF-8 name and value in NAME=VALUE form")?;
                 environment.push((name.to_owned(), value.to_owned()));
+            }
+            Some("--allow-process") if action == "run" => {
+                let spec = args
+                    .next()
+                    .ok_or("--allow-process requires NAME=ABSOLUTE_PATH")?;
+                let (name, executable) = spec
+                    .to_str()
+                    .and_then(|text| text.split_once('='))
+                    .filter(|(name, path)| !name.is_empty() && Path::new(path).is_absolute())
+                    .ok_or("--allow-process requires NAME=ABSOLUTE_PATH")?;
+                if processes
+                    .programs
+                    .insert(name.to_owned(), PathBuf::from(executable))
+                    .is_some()
+                {
+                    return Err(format!("duplicate --allow-process command {name}"));
+                }
             }
             Some(option) if option.starts_with("-D") => {
                 let property = &option[2..];
@@ -178,6 +209,18 @@ pub fn run(action: &str, mut args: impl Iterator<Item = OsString>) -> Result<Exi
             Some("--realm") if action == "serve" && realm.is_none() => {
                 realm = Some(PathBuf::from(args.next().ok_or("--realm requires a path")?));
             }
+            Some("--https-redirect-origin") if action == "serve" && https_redirect.is_none() => {
+                let origin = args.next().and_then(|origin| origin.into_string().ok())
+                    .ok_or("--https-redirect-origin requires an HTTPS origin")?;
+                https_redirect = Some(servlet_transport::HttpsRedirect::parse(&origin)
+                    .map_err(|error| format!("{error:#}"))?);
+            }
+            Some("--tls-cert") if action == "serve" && tls_cert.is_none() => {
+                tls_cert = Some(PathBuf::from(args.next().ok_or("--tls-cert requires a PEM certificate path")?));
+            }
+            Some("--tls-key") if action == "serve" && tls_key.is_none() => {
+                tls_key = Some(PathBuf::from(args.next().ok_or("--tls-key requires a PEM private key path")?));
+            }
             Some(option) if option.starts_with('-') => {
                 return Err(format!("unknown {action} option {option}"));
             }
@@ -187,6 +230,20 @@ pub fn run(action: &str, mut args: impl Iterator<Item = OsString>) -> Result<Exi
     }
 
     let module = module.ok_or(RUNTIME_HELP)?;
+    let runtime_arguments = javawc::wasm::archive_runtime::management::RUNTIME_ARGUMENTS_ENV;
+    environment.retain(|(name, _)| name != runtime_arguments);
+    if !vm_arguments.is_empty() {
+        let value = serde_json::to_string(&vm_arguments).expect("serialize VM input arguments");
+        environment.push((runtime_arguments.to_owned(), value));
+    }
+    let class_path = format!(
+        "{}java.class.path",
+        javawc::wasm::SYSTEM_PROPERTY_ENV_PREFIX
+    );
+    if !environment.iter().any(|(name, _)| *name == class_path) {
+        environment.push((class_path, module.to_string_lossy().into_owned()));
+    }
+    processes.directory = directories.first().map(|(host, _)| host.clone());
     if !assertion_arguments.is_empty() {
         use javawc::wasm::archive_runtime::ASSERTION_OPTIONS_ENV;
 
@@ -234,6 +291,7 @@ pub fn run(action: &str, mut args: impl Iterator<Item = OsString>) -> Result<Exi
             &trailing,
             &directories,
             &environment,
+            &processes,
             &preloads,
         ));
     }
@@ -265,7 +323,17 @@ pub fn run(action: &str, mut args: impl Iterator<Item = OsString>) -> Result<Exi
         }
     };
     let mut linked = None;
+    if tls_cert.is_some() != tls_key.is_some() {
+        return Err("--tls-cert and --tls-key must be specified together".into());
+    }
+    let tls_paths = tls_cert.as_deref().zip(tls_key.as_deref());
     if let Some(handler) = handler {
+        if tls_paths.is_some() {
+            return Err("--tls-cert and --tls-key require a binary Servlet deployment".into());
+        }
+        if https_redirect.is_some() {
+            return Err("--https-redirect-origin requires a binary Servlet deployment".into());
+        }
         if realm.is_some() {
             return Err("--realm requires a Servlet deployment".into());
         }
@@ -277,7 +345,7 @@ pub fn run(action: &str, mut args: impl Iterator<Item = OsString>) -> Result<Exi
             &mut environment,
         );
         if imports_embedded_runtime(&bytes) {
-            return serve_embedded(&bytes, addr.as_deref(), &directories, &environment, None)
+            return serve_embedded(&bytes, addr.as_deref(), &directories, &environment, None, None, None)
                 .map(|()| ExitCode::SUCCESS);
         }
         linked = Some(
@@ -291,8 +359,11 @@ pub fn run(action: &str, mut args: impl Iterator<Item = OsString>) -> Result<Exi
             &mut environment,
         );
         let binary = binary_servlet::routes(&bytes).is_some();
-        if binary && realm.is_some() {
-            return Err("--realm requires a component Servlet deployment".into());
+        if !binary && tls_paths.is_some() {
+            return Err("--tls-cert and --tls-key require a binary Servlet deployment".into());
+        }
+        if !binary && https_redirect.is_some() {
+            return Err("--https-redirect-origin requires a binary Servlet deployment".into());
         }
         if binary || javawc::wasm::is_servlet_component(&bytes) {
             return serve_embedded(
@@ -301,6 +372,8 @@ pub fn run(action: &str, mut args: impl Iterator<Item = OsString>) -> Result<Exi
                 &directories,
                 &environment,
                 realm.as_deref(),
+                https_redirect,
+                tls_paths,
             )
             .map(|()| ExitCode::SUCCESS);
         }
@@ -308,7 +381,7 @@ pub fn run(action: &str, mut args: impl Iterator<Item = OsString>) -> Result<Exi
             return Err("--realm requires a Servlet deployment".into());
         }
         if imports_embedded_runtime(&bytes) {
-            return serve_embedded(&bytes, addr.as_deref(), &directories, &environment, None)
+            return serve_embedded(&bytes, addr.as_deref(), &directories, &environment, None, None, None)
                 .map(|()| ExitCode::SUCCESS);
         }
     } else if is_component(&module)? {
@@ -373,20 +446,27 @@ pub fn run(action: &str, mut args: impl Iterator<Item = OsString>) -> Result<Exi
                 &trailing,
                 &directories,
                 &environment,
+                &processes,
                 &preloads,
             ));
         }
-        for (_, _, spec) in preloads {
+        if invoke.is_some() && external.is_none() {
+            embedded_invoke = Some(core);
+        }
+        for (_, _, spec) in &preloads {
             command.arg("--preload").arg(spec);
         }
     }
 
+    if !processes.programs.is_empty() {
+        return Err("--allow-process requires an embedded Java archive command".into());
+    }
     // Prefix relative filenames so even a leading '-' can't be read as a
     // Wasmtime option, and leave all guest arguments after the input path.
     if let Some(addr) = addr {
         command.arg("--addr").arg(addr);
     }
-    for (name, value) in environment {
+    for (name, value) in &environment {
         command.arg("--env").arg(format!("{name}={value}"));
     }
     let module = linked
@@ -397,11 +477,29 @@ pub fn run(action: &str, mut args: impl Iterator<Item = OsString>) -> Result<Exi
     } else {
         module.to_path_buf()
     };
-    let status = command
-        .arg(&module)
-        .args(trailing)
-        .status()
-        .map_err(|error| format!("unable to run {}: {error}", executable.to_string_lossy()))?;
+    let status = match command.arg(&module).args(&trailing).status() {
+        Ok(status) => status,
+        Err(error) => {
+            if error.kind() == std::io::ErrorKind::NotFound
+                && let Some(core) = embedded_invoke
+            {
+                return embedded_status(core_host::run(
+                    &core,
+                    &module,
+                    invoke.as_deref(),
+                    &trailing,
+                    &directories,
+                    &environment,
+                    &processes,
+                    &preloads,
+                ));
+            }
+            return Err(format!(
+                "unable to run {}: {error}",
+                executable.to_string_lossy()
+            ));
+        }
+    };
     if status.success() {
         return Ok(ExitCode::SUCCESS);
     }
@@ -447,6 +545,8 @@ fn serve_embedded(
     directories: &[(PathBuf, String)],
     environment: &[(String, String)],
     realm: Option<&Path>,
+    https_redirect: Option<servlet_transport::HttpsRedirect>,
+    tls_paths: Option<(&Path, &Path)>,
 ) -> Result<(), String> {
     let addr = addr.unwrap_or_else(|| OsStr::new("0.0.0.0:8080"));
     let addr = addr.to_str().ok_or("serve address must be UTF-8")?;
@@ -455,7 +555,11 @@ fn serve_embedded(
         .transpose()
         .map_err(|error| format!("{error:#}"))?
         .unwrap_or_default();
-    servlet_host::serve(bytes, addr, directories, environment, realm)
+    let tls = tls_paths
+        .map(|(certificate, key)| servlet_tls::Tls::load(certificate, key))
+        .transpose()
+        .map_err(|error| format!("{error:#}"))?;
+    servlet_host::serve(bytes, addr, directories, environment, realm, https_redirect, tls)
         .map_err(|error| format!("Wasmtime serve failed: {error:#}"))
 }
 

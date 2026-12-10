@@ -5,22 +5,25 @@ use std::io::{Read, Seek};
 use anyhow::Result;
 use wasm_encoder::{BlockType, HeapType, Instruction as W, ValType};
 
-use crate::wasm::{
-    archive_runtime::filesystem::output as options,
-    bytecode::{
-        concat,
-        filesystem::path::{self, Class as PathClass},
-        standard,
+use crate::{
+    java::classfile::MethodRef,
+    wasm::{
+        archive_runtime::filesystem::output as options,
+        bytecode::{
+            Value, collections, concat, filesystem::path::Class as PathClass, nio, standard,
+            streams,
+        },
     },
 };
 
-use super::{body::write_batch, *};
+use super::*;
 
 const PATH: u32 = 1;
 const OPTIONS: u32 = 2;
 const SUBSCRIPTION: u32 = 3;
 const OUTPUT: u32 = 4;
 const SUBSCRIBED: u32 = 5;
+const CHANNEL: &str = "java/nio/channels/FileChannel";
 
 #[derive(Clone, Copy)]
 pub(in crate::wasm::bytecode) enum Method {
@@ -68,31 +71,15 @@ impl Method {
             }
             Self::ApplyDownload => apply_download(class, linker, &mut code)?,
             Self::Subscribe => subscribe(class, linker, &mut code)?,
-            Self::Next => {
-                exceptions::open_catch(&mut code);
-                write_batch(
-                    class,
-                    OUTPUT,
-                    Builtin::OutputStream.name(),
-                    linker,
-                    &mut code,
-                )?;
-                request(class, linker, &mut code)?;
-                code.push(W::Return);
-                exceptions::close_catch(&mut code);
-                fail(class, 2, 3, false, linker, &mut code)?;
-                vec![PAYLOAD; 3]
-            }
+            Self::Next => next(class, linker, &mut code)?,
             Self::Error => {
                 nonnull(1, linker, &mut code);
-                close(class, 2, linker, &mut code)?;
-                set(class, SUBSCRIPTION, W::RefNull(NULL_REF), &mut code);
                 finish(class, W::LocalGet(1), true, linker, &mut code)?;
+                close(class, 2, linker, &mut code)?;
                 vec![PAYLOAD]
             }
             Self::Complete => {
                 close(class, 1, linker, &mut code)?;
-                set(class, SUBSCRIPTION, W::RefNull(NULL_REF), &mut code);
                 code.extend(get(class, 0, FUTURE));
                 code.extend(get(class, 0, PATH));
                 code.extend([W::Call(complete(false, linker)?), W::Drop]);
@@ -121,7 +108,7 @@ fn factory<R: Read + Seek>(
             options::READ | options::DELETE_ON_CLOSE,
             linker,
             code,
-        )
+        )?
     } else {
         Vec::new()
     };
@@ -156,7 +143,7 @@ fn copy_options<R: Read + Seek>(
     forbidden: i32,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
-) -> Vec<ValType> {
+) -> Result<Vec<ValType>> {
     const COUNT: u32 = 2;
     const INDEX: u32 = 3;
     const COPY: u32 = 4;
@@ -222,10 +209,32 @@ fn copy_options<R: Read + Seek>(
             code,
         );
     } else {
-        code.extend(exceptions::throw_new(illegal));
+        let arrays = linker.call(
+            0,
+            &MethodRef {
+                class: streams::Class::Arrays.name().into(),
+                name: "toString".into(),
+                descriptor: "([Ljava/lang/Object;)Ljava/lang/String;".into(),
+            },
+            false,
+        )?;
+        code.extend([
+            W::Call(concat::word("invalid openOptions: ", linker)),
+            W::LocalGet(COPY),
+            W::Call(arrays),
+            W::Call(linker.concatenate_strings(2)),
+            W::LocalSet(OPTION),
+        ]);
+        exceptions::throw_new_with_message(illegal, W::LocalGet(OPTION), code);
     }
     code.push(W::End);
-    vec![ValType::I32, ValType::I32, PAYLOAD, PAYLOAD, ValType::I32]
+    Ok(vec![
+        ValType::I32,
+        ValType::I32,
+        PAYLOAD,
+        PAYLOAD,
+        ValType::I32,
+    ])
 }
 
 fn download_factory<R: Read + Seek>(
@@ -237,7 +246,7 @@ fn download_factory<R: Read + Seek>(
     nonnull(0, linker, code);
     let array = linker.classes.load("[Ljava/nio/file/OpenOption;")?;
     let option = linker.builtin_instance(Builtin::NioPath(PathClass::StandardOpenOption));
-    let mut locals = copy_options(array, option, options::DELETE_ON_CLOSE, linker, code);
+    let mut locals = copy_options(array, option, options::DELETE_ON_CLOSE, linker, code)?;
     locals.extend([PAYLOAD; 2]);
 
     let path = linker.builtin_instance(Builtin::NioPath(PathClass::UnixPath));
@@ -416,24 +425,142 @@ fn subscribe<R: Read + Seek>(
     ]);
     set(class, SUBSCRIBED, W::I32Const(1), code);
     set(class, SUBSCRIPTION, W::LocalGet(1), code);
-    code.extend(get(class, 0, PATH));
-    code.push(W::LocalSet(2));
-    code.extend(get(class, 0, OPTIONS));
-    code.push(W::LocalSet(3));
+    let open = linker.call(
+        0,
+        &MethodRef {
+            class: CHANNEL.into(),
+            name: "open".into(),
+            descriptor:
+                "(Ljava/nio/file/Path;[Ljava/nio/file/OpenOption;)Ljava/nio/channels/FileChannel;"
+                    .into(),
+        },
+        false,
+    )?;
+    code.push(W::Block(BlockType::Empty));
     exceptions::open_catch(code);
     code.extend([W::LocalGet(0), cast(class)]);
-    let mut locals = vec![PAYLOAD; 2];
-    locals.extend(path::open_file_channel(2, 3, 4, linker, code)?);
-    code.push(W::StructSet {
-        struct_type_index: class,
-        field_index: OUTPUT,
-    });
-    request(class, linker, code)?;
-    code.push(W::Return);
+    code.extend(get(class, 0, PATH));
+    code.extend(get(class, 0, OPTIONS));
+    code.extend([
+        W::Call(open),
+        W::StructSet {
+            struct_type_index: class,
+            field_index: OUTPUT,
+        },
+        W::Br(2),
+    ]);
     exceptions::close_catch(code);
-    fail(class, 12, 13, true, linker, code)?;
-    locals.extend([PAYLOAD; 2]);
-    Ok(locals)
+    code.push(W::LocalSet(2));
+    throw_unless_io(2, linker, code);
+    finish(class, W::LocalGet(2), true, linker, code)?;
+    throw_transport_failure(class, 2, linker, code);
+    if linker.classes.target_release() > 11 {
+        cancel_subscription(class, linker, code)?;
+    }
+    code.extend([W::Return, W::End]);
+    request(class, linker, code)?;
+    Ok(vec![PAYLOAD])
+}
+
+fn next<R: Read + Seek>(
+    class: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    const STREAM: u32 = 2;
+    const BUFFERS: u32 = 3;
+    const ERROR: u32 = 4;
+    const ITEM: u32 = 5;
+    const INDEX: u32 = 6;
+    let list = Builtin::Collections(collections::Class::List);
+    let to_array = virtual_call(
+        linker,
+        list.name(),
+        "toArray",
+        "([Ljava/lang/Object;)[Ljava/lang/Object;",
+        true,
+    )?;
+    let write = virtual_call(linker, CHANNEL, "write", "([Ljava/nio/ByteBuffer;)J", false)?;
+    let buffers = linker.classes.load("[Ljava/nio/ByteBuffer;")?;
+    let empty = linker.global(Value::Ref(buffers));
+    let layout = nio::Layout::load(linker)?;
+    code.push(W::Block(BlockType::Empty));
+    exceptions::open_catch(code);
+    nonnull(1, linker, code);
+    let list = linker.classes.load_builtin(list);
+    code.push(W::LocalGet(1));
+    linker.checked_cast(list, BUFFERS, code);
+    code.extend([
+        W::GlobalGet(empty),
+        W::RefIsNull,
+        W::If(BlockType::Empty),
+        W::I32Const(0),
+        W::ArrayNewDefault(buffers),
+        W::GlobalSet(empty),
+        W::End,
+        W::GlobalGet(empty),
+        W::Call(to_array),
+    ]);
+    linker.checked_cast(buffers, BUFFERS, code);
+    code.push(W::LocalSet(BUFFERS));
+    code.extend(get(class, 0, OUTPUT));
+    code.push(W::LocalSet(STREAM));
+    nonnull(STREAM, linker, code);
+
+    // Gathering writes may make partial progress. Retry until all limits are reached.
+    code.extend([
+        W::Block(BlockType::Empty),
+        W::Loop(BlockType::Empty),
+        W::LocalGet(STREAM),
+        W::LocalGet(BUFFERS),
+        W::Call(write),
+        W::Drop,
+        W::I32Const(0),
+        W::LocalSet(INDEX),
+        W::Loop(BlockType::Empty),
+        W::LocalGet(INDEX),
+        W::LocalGet(BUFFERS),
+        cast(buffers),
+        W::ArrayLen,
+        W::I32Eq,
+        W::BrIf(2),
+        W::LocalGet(BUFFERS),
+        cast(buffers),
+        W::LocalGet(INDEX),
+        W::ArrayGet(buffers),
+        W::LocalSet(ITEM),
+    ]);
+    layout.remaining(ITEM, code);
+    code.extend([
+        W::BrIf(1),
+        W::LocalGet(INDEX),
+        W::I32Const(1),
+        W::I32Add,
+        W::LocalSet(INDEX),
+        W::Br(0),
+        W::End,
+        W::End,
+        W::End,
+        W::Br(2),
+    ]);
+    exceptions::close_catch(code);
+    code.push(W::LocalSet(ERROR));
+    throw_unless_io(ERROR, linker, code);
+    close(class, STREAM, linker, code)?;
+    // The runtime pump preserves the original exception when the callback throws.
+    code.extend(get(class, 0, SUBSCRIPTION));
+    code.extend([
+        W::RefTestNonNull(HeapType::Concrete(instance(ResponseSubscription, linker))),
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+    ]);
+    cancel_subscription(class, linker, code)?;
+    code.push(W::End);
+    finish(class, W::LocalGet(ERROR), true, linker, code)?;
+    throw_transport_failure(class, ERROR, linker, code);
+    code.push(W::End);
+    request(class, linker, code)?;
+    Ok(vec![PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, ValType::I32])
 }
 
 fn request<R: Read + Seek>(
@@ -447,19 +574,7 @@ fn request<R: Read + Seek>(
     Ok(())
 }
 
-fn fail<R: Read + Seek>(
-    class: u32,
-    error: u32,
-    subscription: u32,
-    opening: bool,
-    linker: &mut Linker<R>,
-    code: &mut Vec<W<'static>>,
-) -> Result<()> {
-    code.push(W::LocalSet(error));
-    close(class, subscription, linker, code)?;
-    code.extend(get(class, 0, SUBSCRIPTION));
-    code.push(W::LocalSet(subscription));
-    set(class, SUBSCRIPTION, W::RefNull(NULL_REF), code);
+fn throw_unless_io<R: Read + Seek>(error: u32, linker: &mut Linker<R>, code: &mut Vec<W<'static>>) {
     let io = linker.exception(Builtin::IOException);
     code.extend([
         W::LocalGet(error),
@@ -470,33 +585,36 @@ fn fail<R: Read + Seek>(
         W::Throw(TAG),
         W::End,
     ]);
-    finish(class, W::LocalGet(error), true, linker, code)?;
-    // The transport preserves the original cause when a subscriber callback throws.
+}
+
+fn throw_transport_failure<R: Read + Seek>(
+    class: u32,
+    error: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) {
+    code.extend(get(class, 0, SUBSCRIPTION));
     code.extend([
-        W::LocalGet(subscription),
         W::RefTestNonNull(HeapType::Concrete(instance(ResponseSubscription, linker))),
         W::If(BlockType::Empty),
         W::LocalGet(error),
         W::Throw(TAG),
         W::End,
     ]);
-    if opening && linker.classes.target_release() <= 11 {
-        return Ok(());
-    }
-    code.extend([
-        W::LocalGet(subscription),
-        W::RefIsNull,
-        W::I32Eqz,
-        W::If(BlockType::Empty),
-        W::LocalGet(subscription),
-        W::Call(cancel(linker)?),
-        W::End,
-    ]);
-    Ok(())
 }
 
 fn cancel<R: Read + Seek>(linker: &mut Linker<R>) -> Result<u32> {
     virtual_call(linker, FlowSubscription.name(), "cancel", "()V", true)
+}
+
+fn cancel_subscription<R: Read + Seek>(
+    class: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    code.extend(get(class, 0, SUBSCRIPTION));
+    code.push(W::Call(cancel(linker)?));
+    Ok(())
 }
 
 fn close<R: Read + Seek>(
@@ -505,7 +623,7 @@ fn close<R: Read + Seek>(
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<()> {
-    let close = virtual_call(linker, Builtin::OutputStream.name(), "close", "()V", false)?;
+    let close = virtual_call(linker, CHANNEL, "close", "()V", false)?;
     code.extend(get(class, 0, OUTPUT));
     code.extend([
         W::LocalTee(stream),
@@ -513,8 +631,12 @@ fn close<R: Read + Seek>(
         W::I32Eqz,
         W::If(BlockType::Empty),
     ]);
-    set(class, OUTPUT, W::RefNull(NULL_REF), code);
-    code.extend([W::LocalGet(stream), W::Call(close), W::End]);
+    exceptions::open_catch(code);
+    code.extend([W::LocalGet(stream), W::Call(close), W::Br(2)]);
+    exceptions::close_catch(code);
+    code.push(W::LocalSet(stream));
+    throw_unless_io(stream, linker, code);
+    code.push(W::End);
     Ok(())
 }
 

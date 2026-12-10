@@ -1,5 +1,7 @@
 //! The iterator-based methods inherited from AbstractCollection and AbstractList.
 
+pub(in crate::wasm::bytecode::collections) mod array;
+
 use super::*;
 use crate::wasm::bytecode::documents::{nonnull, virtual_call};
 
@@ -7,9 +9,11 @@ use crate::wasm::bytecode::documents::{nonnull, virtual_call};
 pub(in crate::wasm::bytecode) enum Method {
     Contains(bool),
     Bulk(Bulk),
+    Clear,
     Equals,
     Hash,
     Text,
+    ToArray(bool),
 }
 
 #[derive(Clone, Copy)]
@@ -41,9 +45,11 @@ impl Method {
         match self {
             Self::Contains(remove) => contains(remove, linker, code),
             Self::Bulk(operation) => bulk(operation, linker, code),
+            Self::Clear => clear_collection(linker, code),
             Self::Equals => equals(linker, code),
             Self::Hash => hash(linker, code),
             Self::Text => text(class, linker, code),
+            Self::ToArray(typed) => array::to_array(typed, linker, code),
         }
     }
 }
@@ -86,6 +92,27 @@ impl IteratorCalls {
     }
 }
 
+fn clear_collection<R: Read + Seek>(
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    const CURSOR: u32 = 1;
+    let iterator = IteratorCalls::collection(linker)?;
+    let remove = call(linker, Iterator, "remove", "()V")?;
+    iterator.create(0, CURSOR, code);
+    iterator.open_loop(CURSOR, code);
+    iterator.next(CURSOR, code);
+    code.extend([
+        W::Drop,
+        W::LocalGet(CURSOR),
+        W::Call(remove),
+        W::Br(0),
+        W::End,
+        W::End,
+    ]);
+    Ok(vec![PAYLOAD])
+}
+
 fn contains<R: Read + Seek>(
     remove: bool,
     linker: &mut Linker<R>,
@@ -124,6 +151,156 @@ fn contains<R: Read + Seek>(
         W::I32Const(0),
     ]);
     Ok(vec![PAYLOAD])
+}
+
+pub(super) fn add_all_at<R: Read + Seek>(
+    linker: &mut Linker<R>,
+    mut code: Vec<W<'static>>,
+) -> Result<Body> {
+    const INDEX: u32 = 1;
+    const SOURCE: u32 = 2;
+    const CURSOR: u32 = 3;
+    const CHANGED: u32 = 4;
+    code.extend([W::LocalGet(INDEX), W::LocalGet(0)]);
+    code.extend([
+        W::Call(call(linker, List, "size", "()I")?),
+        W::Call(linker.list_helper(Helper::Bounds(true))),
+    ]);
+    let iterator = IteratorCalls::collection(linker)?;
+    iterator.create(SOURCE, CURSOR, &mut code);
+    iterator.open_loop(CURSOR, &mut code);
+    code.extend([W::LocalGet(0), W::LocalGet(INDEX)]);
+    iterator.next(CURSOR, &mut code);
+    code.extend([
+        W::Call(call(linker, List, "add", ADD_AT)?),
+        W::I32Const(1),
+        W::LocalSet(CHANGED),
+        W::LocalGet(INDEX),
+        W::I32Const(1),
+        W::I32Add,
+        W::LocalSet(INDEX),
+        W::Br(0),
+        W::End,
+        W::End,
+        W::LocalGet(CHANGED),
+        W::End,
+    ]);
+    Ok(Body::new([PAYLOAD, ValType::I32], code))
+}
+
+pub(super) const REMOVE_RANGE: &str = "(II)V";
+
+pub(super) fn range_method<R: Read + Seek>(class: u32, linker: &mut Linker<R>) -> Result<u32> {
+    let target = MethodRef {
+        class: AbstractList.name().into(),
+        name: "removeRange".into(),
+        descriptor: REMOVE_RANGE.into(),
+    };
+    Ok(linker.virtual_call(class, &target, false)?.0)
+}
+
+pub(super) fn clear<R: Read + Seek>(
+    class: u32,
+    linker: &mut Linker<R>,
+    mut code: Vec<W<'static>>,
+) -> Result<Body> {
+    code.extend([
+        W::LocalGet(0),
+        W::I32Const(0),
+        W::LocalGet(0),
+        W::Call(call(linker, List, "size", "()I")?),
+        W::Call(range_method(class, linker)?),
+        W::End,
+    ]);
+    Ok(Body::new([], code))
+}
+
+pub(super) fn remove_range<R: Read + Seek>(
+    linker: &mut Linker<R>,
+    mut code: Vec<W<'static>>,
+) -> Result<Body> {
+    const COUNT: u32 = 2;
+    const CURSOR: u32 = 3;
+    code.extend([
+        W::LocalGet(0),
+        W::LocalGet(1),
+        W::Call(call(linker, List, "listIterator", LIST_ITERATOR_AT)?),
+        W::LocalSet(CURSOR),
+        W::LocalGet(COUNT),
+        W::LocalGet(1),
+        W::I32Sub,
+        W::LocalSet(COUNT),
+        W::Block(BlockType::Empty),
+        W::Loop(BlockType::Empty),
+        W::LocalGet(COUNT),
+        W::I32Const(0),
+        W::I32LeS,
+        W::BrIf(1),
+        W::LocalGet(CURSOR),
+        W::Call(call(linker, Iterator, "next", ELEMENT)?),
+        W::Drop,
+        W::LocalGet(CURSOR),
+        W::Call(call(linker, Iterator, "remove", "()V")?),
+        W::LocalGet(COUNT),
+        W::I32Const(1),
+        W::I32Sub,
+        W::LocalSet(COUNT),
+        W::Br(0),
+        W::End,
+        W::End,
+        W::End,
+    ]);
+    Ok(Body::new([PAYLOAD], code))
+}
+
+pub(super) fn index<R: Read + Seek>(
+    reverse: bool,
+    linker: &mut Linker<R>,
+    mut code: Vec<W<'static>>,
+) -> Result<Body> {
+    const ITER: u32 = 2;
+    const ITEM: u32 = 3;
+    let (has, next, index) = if reverse {
+        ("hasPrevious", "previous", "nextIndex")
+    } else {
+        ("hasNext", "next", "previousIndex")
+    };
+    code.push(W::LocalGet(0));
+    if reverse {
+        code.extend([W::LocalGet(0), W::Call(call(linker, List, "size", "()I")?)]);
+    }
+    let signature = if reverse {
+        LIST_ITERATOR_AT
+    } else {
+        LIST_ITERATOR
+    };
+    code.extend([
+        W::Call(call(linker, List, "listIterator", signature)?),
+        W::LocalSet(ITER),
+        W::Block(BlockType::Empty),
+        W::Loop(BlockType::Empty),
+        W::LocalGet(ITER),
+        W::Call(call(linker, ListIterator, has, "()Z")?),
+        W::I32Eqz,
+        W::BrIf(1),
+        W::LocalGet(ITER),
+        W::Call(call(linker, ListIterator, next, ELEMENT)?),
+        W::LocalSet(ITEM),
+    ]);
+    super::super::singleton::nullable_equals(1, ITEM, object_equals(linker)?, &mut code);
+    code.extend([
+        W::If(BlockType::Empty),
+        W::LocalGet(ITER),
+        W::Call(call(linker, ListIterator, index, "()I")?),
+        W::Return,
+        W::End,
+        W::Br(0),
+        W::End,
+        W::End,
+        W::I32Const(-1),
+        W::End,
+    ]);
+    Ok(Body::new([PAYLOAD; 2], code))
 }
 
 fn bulk<R: Read + Seek>(

@@ -6,8 +6,13 @@ use wasmtime::{
 use super::{
     Runtime,
     http::{char_array, units},
-    object::{Payload, PayloadAllocator},
+    object::{Payload, PayloadAllocator, PayloadType},
 };
+
+mod currency;
+mod display;
+mod language_tag;
+mod week;
 
 type Characters = Vec<u16>;
 type Array = Rooted<ArrayRef>;
@@ -21,12 +26,15 @@ struct Locale {
     script: Characters,
     country: Characters,
     variant: Characters,
+    extensions: Option<String>,
 }
 
 pub(super) fn link<T: 'static>(
     linker: &mut Linker<T>,
     runtime: fn(&mut T) -> &mut Runtime,
 ) -> Result<()> {
+    currency::link(linker)?;
+    week::link(linker)?;
     linker.func_wrap(
         abi::MODULE,
         Import::LocaleInitialize.name(),
@@ -41,11 +49,7 @@ pub(super) fn link<T: 'static>(
               release: i32|
               -> Result<()> {
             let runtime = runtime(caller.data_mut());
-            let old_language_codes = release <= 11
-                || runtime
-                    .properties
-                    .get("java.locale.useOldISOCodes")
-                    .is_some_and(|value| value.eq_ignore_ascii_case("true"));
+            let old_language_codes = old_language_codes(runtime, release);
             let locale = match default {
                 1 => default_locale(runtime),
                 2 => {
@@ -56,6 +60,19 @@ pub(super) fn link<T: 'static>(
                         script,
                         country,
                         variant,
+                        extensions: None,
+                    }
+                }
+                3 => {
+                    let [language, script, country, variant] =
+                        default_category_locale(runtime, Some("display"))
+                            .map(|part| part.encode_utf16().collect());
+                    Locale {
+                        language,
+                        script,
+                        country,
+                        variant,
+                        extensions: None,
                     }
                 }
                 _ => Locale {
@@ -66,12 +83,21 @@ pub(super) fn link<T: 'static>(
                 },
             };
             let locale = locale.normalized(old_language_codes);
-            let string = allocator(&mut caller, &string)?;
-            for (index, text) in locale.fields().into_iter().enumerate() {
-                let value = java_string(&mut caller, &string, &chars, text)?;
-                target.set_payload_field(&mut caller, index, value)?;
-            }
-            Ok(())
+            write_locale(&mut caller, target, string, &chars, locale)
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::LocaleParseLanguageTag.name(),
+        move |mut caller: Caller<'_, T>,
+              target: Object,
+              string: Object,
+              chars: Array,
+              release: i32| {
+            let tag = String::from_utf16_lossy(&units(&mut caller, &chars)?);
+            let old = old_language_codes(runtime(caller.data_mut()), release);
+            let locale = language_tag::parse(&tag).normalized(old);
+            write_locale(&mut caller, target, string, &chars, locale)
         },
     )?;
     linker.func_wrap(
@@ -84,20 +110,51 @@ pub(super) fn link<T: 'static>(
     )?;
     linker.func_wrap(
         abi::MODULE,
+        Import::LocaleLanguageTag.name(),
+        |mut caller: Caller<'_, T>, locale: Object, chars: Array| {
+            let locale = read_locale(&mut caller, &locale)?;
+            char_array(
+                &mut caller,
+                &chars,
+                language_tag::render(locale).encode_utf16(),
+            )
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::LocaleDisplayNamePart.name(),
+        |mut caller: Caller<'_, T>,
+         source: Object,
+         display: Object,
+         chars: Array,
+         country: i32,
+         release: i32| {
+            let component = component(&mut caller, &source, if country != 0 { 2 } else { 0 })?;
+            let display_locale = read_locale(&mut caller, &display)?;
+            let name = display::name(component, display_locale, country != 0, release)?;
+            char_array(&mut caller, &chars, name)
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
         Import::LocaleHash.name(),
         |mut caller: Caller<'_, T>, locale: Object, release: i32| -> Result<i32> {
             let locale = read_locale(&mut caller, &locale)?;
+            let extension_hash = locale
+                .extensions
+                .as_deref()
+                .map_or(0, |value| value.encode_utf16().fold(0_i32, hash_unit));
             if release <= 21 {
                 return Ok(locale.fields().into_iter().fold(0_i32, |hash, text| {
                     hash.wrapping_mul(31)
                         .wrapping_add(text.into_iter().fold(0_i32, hash_unit))
-                }));
+                }) ^ extension_hash);
             }
             let base = [locale.language, locale.script, locale.country]
                 .into_iter()
                 .flatten()
                 .map(lowercase);
-            Ok(base.chain(locale.variant).fold(0_i32, hash_unit))
+            Ok(base.chain(locale.variant).fold(0_i32, hash_unit) ^ extension_hash)
         },
     )?;
     linker.func_wrap(
@@ -107,6 +164,7 @@ pub(super) fn link<T: 'static>(
             let name = units(&mut caller, &base)?;
             let parts = read_locale(&mut caller, &locale)?;
             let string = allocator(&mut caller, &string)?;
+            let extended = has_extension_slot(&mut caller, &locale)?;
             let locale = allocator(&mut caller, &locale)?;
             let mut values = Vec::new();
             // The least specific bundle is loaded first so children can retain their parent.
@@ -126,11 +184,7 @@ pub(super) fn link<T: 'static>(
                     Val::AnyRef(None)
                 };
                 values.push(alias);
-                let fields = parts
-                    .fields()
-                    .into_iter()
-                    .map(|text| java_string(&mut caller, &string, &base, text))
-                    .collect::<Result<Vec<_>>>()?;
+                let fields = field_values(&mut caller, &string, &base, parts, extended)?;
                 let instance = PayloadAllocator::allocate(&mut caller, &locale, &fields)?;
                 values.push(Val::AnyRef(Some(instance.to_anyref())));
             }
@@ -167,7 +221,7 @@ pub(super) fn break_locales<T>(
     locale_array(caller, locale, string, chars, array, rows)
 }
 
-pub(super) fn locale_array<'a, T>(
+pub(in crate::runtime_cli) fn locale_array<'a, T>(
     mut caller: Caller<'_, T>,
     locale: Object,
     string: Object,
@@ -175,19 +229,39 @@ pub(super) fn locale_array<'a, T>(
     array: Array,
     rows: impl IntoIterator<Item = impl Iterator<Item = &'a str>>,
 ) -> Result<Array> {
+    let extended = has_extension_slot(&mut caller, &locale)?;
     let locale = allocator(&mut caller, &locale)?;
     let string = allocator(&mut caller, &string)?;
     let mut values = Vec::new();
     for row in rows {
-        let fields = row
-            .map(|part| java_string(&mut caller, &string, &chars, part.encode_utf16().collect()))
-            .collect::<Result<Vec<_>>>()?;
+        let [language, script, country, variant] = row
+            .map(|part| part.encode_utf16().collect())
+            .collect::<Vec<_>>()
+            .try_into()
+            .map_err(|_| wasmtime::format_err!("expected four locale fields"))?;
+        let mut parts = Locale {
+            language,
+            script,
+            country,
+            variant,
+            extensions: None,
+        };
+        parts.extensions = parts.compatibility_extensions();
+        let fields = field_values(&mut caller, &string, &chars, parts, extended)?;
         let instance = PayloadAllocator::allocate(&mut caller, &locale, &fields)?;
         values.push(Val::AnyRef(Some(instance.to_anyref())));
     }
     let ty = array.ty(&caller)?;
     let array = ArrayRefPre::new(&mut caller, ty);
     ArrayRef::new_fixed(&mut caller, &array, &values)
+}
+
+pub(in crate::runtime_cli) fn old_language_codes(runtime: &Runtime, release: i32) -> bool {
+    release <= 11
+        || runtime
+            .properties
+            .get("java.locale.useOldISOCodes")
+            .is_some_and(|value| value.eq_ignore_ascii_case("true"))
 }
 
 fn default_locale(runtime: &Runtime) -> Locale {
@@ -216,19 +290,28 @@ fn default_locale(runtime: &Runtime) -> Locale {
         } else {
             property("user.variant", "")
         },
+        extensions: None,
     }
 }
 
 pub(super) fn default_format_locale(runtime: &Runtime, category: bool) -> [String; 4] {
+    default_category_locale(runtime, category.then_some("format"))
+}
+
+fn default_category_locale(runtime: &Runtime, category: Option<&str>) -> [String; 4] {
     let fields = default_locale(runtime).fields();
     std::array::from_fn(|index| {
         let properties = [
-            "user.language.format",
-            "user.script.format",
-            "user.country.format",
-            "user.variant.format",
+            "user.language",
+            "user.script",
+            "user.country",
+            "user.variant",
         ];
-        if category && let Some(value) = runtime.properties.get(properties[index]) {
+        if let Some(category) = category
+            && let Some(value) = runtime
+                .properties
+                .get(&format!("{}.{category}", properties[index]))
+        {
             return value.clone();
         }
         String::from_utf16_lossy(&fields[index])
@@ -261,16 +344,30 @@ fn optional_chars<T>(caller: &mut Caller<'_, T>, array: Option<Array>) -> Result
 }
 
 fn read_locale<T>(caller: &mut Caller<'_, T>, locale: &Object) -> Result<Locale> {
-    Ok(Locale {
+    let mut parts = Locale {
         language: component(caller, locale, 0)?,
         script: component(caller, locale, 1)?,
         country: component(caller, locale, 2)?,
         variant: component(caller, locale, 3)?,
-    })
+        extensions: None,
+    };
+    if has_extension_slot(caller, locale)? {
+        let extensions = locale.payload_field(&mut *caller, 4)?;
+        if extensions.anyref().flatten().is_some() {
+            parts.extensions = Some(String::from_utf16_lossy(&read_string(caller, extensions)?));
+        }
+    } else {
+        parts.extensions = parts.compatibility_extensions();
+    }
+    Ok(parts)
 }
 
 fn component<T>(caller: &mut Caller<'_, T>, locale: &Object, index: usize) -> Result<Characters> {
     let field = locale.payload_field(&mut *caller, index)?;
+    read_string(caller, field)
+}
+
+fn read_string<T>(caller: &mut Caller<'_, T>, field: Val) -> Result<Characters> {
     let string = field
         .anyref()
         .flatten()
@@ -287,6 +384,53 @@ fn component<T>(caller: &mut Caller<'_, T>, locale: &Object, index: usize) -> Re
     units(caller, &chars)
 }
 
+fn has_extension_slot<T>(caller: &mut Caller<'_, T>, locale: &Object) -> Result<bool> {
+    Ok(locale.ty(&*caller)?.payload_field(4).is_some())
+}
+
+fn field_values<T>(
+    caller: &mut Caller<'_, T>,
+    string: &PayloadAllocator,
+    chars: &Array,
+    locale: Locale,
+    extended: bool,
+) -> Result<Vec<Val>> {
+    let Locale {
+        language,
+        script,
+        country,
+        variant,
+        extensions,
+    } = locale;
+    let mut fields = [language, script, country, variant]
+        .into_iter()
+        .map(|text| java_string(caller, string, chars, text))
+        .collect::<Result<Vec<_>>>()?;
+    if extended {
+        let value = extensions.map_or(Ok(Val::AnyRef(None)), |extensions| {
+            java_string(caller, string, chars, extensions.encode_utf16().collect())
+        })?;
+        fields.push(value);
+    }
+    Ok(fields)
+}
+
+fn write_locale<T>(
+    caller: &mut Caller<'_, T>,
+    target: Object,
+    string: Object,
+    chars: &Array,
+    locale: Locale,
+) -> Result<()> {
+    let extended = has_extension_slot(caller, &target)?;
+    let string = allocator(caller, &string)?;
+    let fields = field_values(caller, &string, chars, locale, extended)?;
+    for (index, value) in fields.into_iter().enumerate() {
+        target.set_payload_field(&mut *caller, index, value)?;
+    }
+    Ok(())
+}
+
 pub(super) fn language<T>(caller: &mut Caller<'_, T>, locale: &Object) -> Result<String> {
     Ok(String::from_utf16_lossy(&component(caller, locale, 0)?))
 }
@@ -297,6 +441,34 @@ pub(super) fn decimal_locale<T>(
 ) -> Result<[String; 4]> {
     let locale = read_locale(caller, locale)?;
     Ok(locale.fields().map(|part| String::from_utf16_lossy(&part)))
+}
+
+fn unicode_value<'a>(extensions: Option<&'a str>, expected: &str) -> Option<&'a str> {
+    let mut tags = extensions?.split('-');
+    tags.find(|&tag| tag == "u" || tag == "x")
+        .filter(|&tag| tag == "u")?;
+    let mut tags = tags.peekable();
+    while let Some(tag) = tags.next() {
+        match tag.len() {
+            1 => break,
+            2 if tag == expected => {
+                return tags.next().filter(|next| {
+                    next.len() >= 3 && tags.peek().is_none_or(|following| following.len() <= 2)
+                });
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn region_override(locale: &Locale, release: i32) -> Option<String> {
+    if release < 10 {
+        return None;
+    }
+    let code = unicode_value(locale.extensions.as_deref(), "rg")?.strip_suffix("zzzz")?;
+    (code.len() == 2 && code.bytes().all(|unit| unit.is_ascii_alphabetic()))
+        .then(|| code.to_ascii_uppercase())
 }
 
 impl Locale {
@@ -320,14 +492,38 @@ impl Locale {
             *first = uppercase(*first);
             rest.iter_mut().for_each(|unit| *unit = lowercase(*unit));
         }
+        if self.extensions.is_none() {
+            self.extensions = self.compatibility_extensions();
+        }
         self
+    }
+
+    fn compatibility_extensions(&self) -> Option<String> {
+        if !self.script.is_empty() {
+            return None;
+        }
+        let matches = |language: &str, country: &str| {
+            self.language.iter().copied().eq(language.encode_utf16())
+                && self.country.iter().copied().eq(country.encode_utf16())
+                && self.variant == self.country
+        };
+        if matches("ja", "JP") {
+            Some("u-ca-japanese".into())
+        } else if matches("th", "TH") {
+            Some("u-nu-thai".into())
+        } else {
+            None
+        }
     }
 
     fn legacy_text(self) -> Characters {
         let has_language = !self.language.is_empty();
         let has_country = !self.country.is_empty();
         let mut result = self.language;
-        if has_country || has_language && (!self.variant.is_empty() || !self.script.is_empty()) {
+        let has_script = !self.script.is_empty();
+        let has_extensions = self.extensions.is_some();
+        if has_country || has_language && (!self.variant.is_empty() || has_script || has_extensions)
+        {
             result.push(UNDERSCORE);
             result.extend(self.country);
         }
@@ -336,9 +532,15 @@ impl Locale {
                 result.push(UNDERSCORE);
                 result.extend(self.variant);
             }
-            if !self.script.is_empty() {
+            if has_script || has_extensions {
                 result.extend([UNDERSCORE, b'#' as u16]);
                 result.extend(self.script);
+                if let Some(extensions) = self.extensions {
+                    if has_script {
+                        result.push(UNDERSCORE);
+                    }
+                    result.extend(extensions.encode_utf16());
+                }
             }
         }
         result
@@ -371,6 +573,7 @@ impl Locale {
     }
 
     fn candidates(mut self) -> Vec<Self> {
+        self.extensions = None;
         let mut language = String::from_utf16_lossy(&self.language);
         let country = String::from_utf16_lossy(&self.country);
         let variant = String::from_utf16_lossy(&self.variant);

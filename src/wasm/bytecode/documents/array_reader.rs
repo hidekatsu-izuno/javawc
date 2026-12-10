@@ -1,9 +1,9 @@
 use super::*;
 
-const ARRAY: u32 = 0;
-const POSITION: u32 = 1;
-const LIMIT: u32 = 2;
-const MARK: u32 = 3;
+const ARRAY: u32 = READER_FIELDS;
+const POSITION: u32 = ARRAY + 1;
+const LIMIT: u32 = ARRAY + 2;
+const MARK: u32 = ARRAY + 3;
 pub(super) const FIELDS: &[ValType] = &[PAYLOAD, ValType::I32, ValType::I32, ValType::I32];
 
 #[derive(Clone, Copy)]
@@ -24,15 +24,20 @@ impl Op {
         linker: &mut Linker<R>,
         code: &mut Vec<W<'static>>,
     ) -> Result<Vec<ValType>> {
-        match self {
-            Self::Init(range) => init(range, class, linker, code),
+        let body = code.len();
+        let (params, result, locals) = match self {
+            Self::Init(range) => return init(range, class, linker, code),
             Self::Read => {
                 string_reader_range(class, Some(LIMIT), linker, code)?;
-                Ok(vec![PAYLOAD, ValType::I32, ValType::I32])
+                (
+                    4,
+                    Some(ValType::I32),
+                    vec![PAYLOAD, ValType::I32, ValType::I32],
+                )
             }
             Self::MarkSupported => {
                 code.push(W::I32Const(1));
-                Ok(vec![])
+                return Ok(Vec::new());
             }
             _ => {
                 field(class, ARRAY, 0, code);
@@ -40,13 +45,13 @@ impl Op {
                 match self {
                     Self::Skip => {
                         skip(class, code);
-                        Ok(vec![ValType::I64])
+                        (2, Some(ValType::I64), vec![ValType::I64])
                     }
                     Self::Ready => {
                         field(class, POSITION, 0, code);
                         field(class, LIMIT, 0, code);
                         code.push(W::I32LtS);
-                        Ok(vec![])
+                        (1, Some(ValType::I32), Vec::new())
                     }
                     Self::Mark | Self::Reset => {
                         let (target, source) = if matches!(self, Self::Mark) {
@@ -57,12 +62,25 @@ impl Op {
                         receiver(class, code);
                         field(class, source, 0, code);
                         code.push(set(class, target));
-                        Ok(vec![])
+                        (
+                            if matches!(self, Self::Mark) { 2 } else { 1 },
+                            None,
+                            Vec::new(),
+                        )
                     }
                     _ => unreachable!(),
                 }
             }
-        }
+        };
+        Ok(input_reader::synchronize(
+            body,
+            params,
+            result,
+            locals,
+            reader_lock(class),
+            linker,
+            code,
+        ))
     }
 }
 
@@ -116,6 +134,7 @@ fn init<R: Read + Seek>(
         code.push(W::End);
     }
     nonnull(1, linker, code);
+    set_reader_lock(class, 0, code);
     code.extend([
         W::LocalGet(1),
         cast(chars),

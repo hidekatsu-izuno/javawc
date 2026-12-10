@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex};
 
 use javawc::wasm::archive_runtime::{self as abi, Import, filesystem::path_io};
 use wasmtime::{Caller, ExternRef, Linker, Result, Rooted, error::Context};
-use wasmtime_wasi::p2::bindings::filesystem::types::DirectoryEntryStream;
+use wasmtime_wasi::p2::{FsError, bindings::filesystem::types::DirectoryEntryStream};
 
 use super::*;
 
@@ -20,6 +20,38 @@ pub(super) fn link<T: 'static>(
     linker: &mut Linker<T>,
     runtime: fn(&mut T) -> &mut Runtime,
 ) -> Result<()> {
+    linker.func_wrap(
+        abi::MODULE,
+        Import::DirectoryCreate.name(),
+        move |mut caller: Caller<'_, T>, path: GuestArray, parents: i32| {
+            let path = units(&mut caller, &path)?;
+            let Some(location) = location(runtime(caller.data_mut()), &path) else {
+                return Ok(path_io::DENIED);
+            };
+            Ok(match in_tokio(create(location, parents != 0)) {
+                Ok(true) => path_io::CREATED_PARENTS,
+                Ok(false) => path_io::OK,
+                Err(ErrorCode::Exist) => path_io::ALREADY_EXISTS,
+                Err(ErrorCode::NotDirectory) => path_io::NOT_DIRECTORY_COMPONENT,
+                Err(error) => status(error),
+            })
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::PathDelete.name(),
+        move |mut caller: Caller<'_, T>, path: GuestArray| {
+            let path = units(&mut caller, &path)?;
+            let Some(location) = location(runtime(caller.data_mut()), &path) else {
+                return Ok(path_io::DENIED);
+            };
+            Ok(match in_tokio(delete(location)) {
+                Ok(()) => path_io::OK,
+                Err(ErrorCode::NotDirectory) => path_io::NOT_DIRECTORY_COMPONENT,
+                Err(error) => status(error),
+            })
+        },
+    )?;
     linker.func_wrap(
         abi::MODULE,
         Import::DirectoryOpen.name(),
@@ -93,6 +125,41 @@ pub(super) fn link<T: 'static>(
     Ok(())
 }
 
+async fn create(location: Location, parents: bool) -> std::result::Result<bool, ErrorCode> {
+    let mut fs = Filesystem::default();
+    let (dir, path) = fs.location(location).map_err(|_| ErrorCode::Io)?;
+    let mut view = fs.view();
+    if parents {
+        mkdirs(&mut view, dir, &path, true).await
+    } else {
+        view.create_directory_at(dir, path)
+            .await
+            .map(|()| false)
+            .map_err(|error| error.downcast_ref().copied().unwrap_or(ErrorCode::Io))
+    }
+}
+
+async fn delete(location: Location) -> std::result::Result<(), ErrorCode> {
+    let mut fs = Filesystem::default();
+    let (dir, path) = fs.location(location).map_err(|_| ErrorCode::Io)?;
+    let mut view = fs.view();
+    let fs_error = |error: FsError| error.downcast_ref().copied().unwrap_or(ErrorCode::Io);
+    let metadata = view
+        .stat_at(copy(&dir), PathFlags::empty(), path.clone())
+        .await
+        .map_err(fs_error)?;
+    if metadata.type_ == types::DescriptorType::Directory {
+        view.remove_directory_at(dir, path)
+            .await
+            .map_err(|error| match fs_error(error) {
+                ErrorCode::Exist => ErrorCode::NotEmpty,
+                error => error,
+            })
+    } else {
+        view.unlink_file_at(dir, path).await.map_err(fs_error)
+    }
+}
+
 impl Cursor {
     async fn open(location: Location) -> std::result::Result<Self, ErrorCode> {
         let mut fs = Filesystem::default();
@@ -142,6 +209,7 @@ fn status(error: ErrorCode) -> i32 {
     match error {
         ErrorCode::NoEntry => path_io::MISSING,
         ErrorCode::NotDirectory => path_io::NOT_DIRECTORY,
+        ErrorCode::NotEmpty => path_io::DIRECTORY_NOT_EMPTY,
         ErrorCode::Access | ErrorCode::NotPermitted => path_io::DENIED,
         _ => path_io::FAILED,
     }

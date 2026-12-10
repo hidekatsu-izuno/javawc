@@ -1,5 +1,6 @@
 //! Mutable UTF-16 storage for archive-compiled StringBuilder.
 
+mod mutations;
 mod sequence;
 
 use std::io::{Read, Seek};
@@ -16,6 +17,7 @@ use super::{
     concat::{self, Argument},
     documents::virtual_call,
     exceptions::{self, Builtin, PAYLOAD},
+    language::character,
     link::Linker,
     standard,
 };
@@ -90,12 +92,23 @@ pub(super) enum Method {
     Empty,
     WithCapacity,
     FromString,
+    FromSequence,
     Append(Argument),
     AppendChars,
+    AppendCharRange,
+    AppendCodePoint,
     AppendSequence(bool),
     AppendBridge(Bridge),
+    DeleteRange,
+    DeleteCharAt,
+    InsertString,
+    InsertChar,
     Length,
+    SetLength,
     CharAt,
+    SetCharAt,
+    Search { backwards: bool, offset: bool },
+    Substring { end: bool },
     Capacity,
     ToString,
 }
@@ -139,6 +152,7 @@ impl Method {
             Self::Append(Argument::Object),
         ),
         ("([C)Ljava/lang/StringBuffer;", Self::AppendChars),
+        ("([CII)Ljava/lang/StringBuffer;", Self::AppendCharRange),
         (
             "(Ljava/lang/CharSequence;)Ljava/lang/StringBuffer;",
             Self::AppendSequence(false),
@@ -173,14 +187,48 @@ impl Method {
         ),
     ];
 
+    const BUFFER_MUTATIONS: &[(&str, &str, Self)] = &[
+        (
+            "appendCodePoint",
+            "(I)Ljava/lang/StringBuffer;",
+            Self::AppendCodePoint,
+        ),
+        (
+            "delete",
+            "(II)Ljava/lang/StringBuffer;",
+            Self::DeleteRange,
+        ),
+        (
+            "deleteCharAt",
+            "(I)Ljava/lang/StringBuffer;",
+            Self::DeleteCharAt,
+        ),
+        (
+            "insert",
+            "(ILjava/lang/String;)Ljava/lang/StringBuffer;",
+            Self::InsertString,
+        ),
+        ("insert", "(IC)Ljava/lang/StringBuffer;", Self::InsertChar),
+    ];
+
     pub(super) fn buffer_signatures() -> impl Iterator<Item = (&'static str, &'static str)> {
         Self::signatures()
-            .filter(|&(name, _)| name != "append")
+            .filter(|&(name, _)| {
+                name != "append"
+                    && !Self::BUFFER_MUTATIONS
+                        .iter()
+                        .any(|&(method, _, _)| name == method)
+            })
             .chain(
                 Self::BUFFER_APPEND
                     .iter()
                     .chain(Self::BRIDGES)
                     .map(|&(descriptor, _)| ("append", descriptor)),
+            )
+            .chain(
+                Self::BUFFER_MUTATIONS
+                    .iter()
+                    .map(|&(name, descriptor, _)| (name, descriptor)),
             )
     }
 
@@ -190,6 +238,15 @@ impl Method {
                 .iter()
                 .find_map(|&(signature, method)| (signature == descriptor).then_some(method))
                 .or_else(|| Self::bridge(descriptor))
+        } else if Self::BUFFER_MUTATIONS
+            .iter()
+            .any(|&(method, _, _)| name == method)
+        {
+            Self::BUFFER_MUTATIONS
+                .iter()
+                .find_map(|&(method, signature, operation)| {
+                    ((name, descriptor) == (method, signature)).then_some(operation)
+                })
         } else {
             Self::find(name, descriptor)
         }
@@ -198,7 +255,12 @@ impl Method {
     pub(super) fn buffer_synchronized(self) -> bool {
         !matches!(
             self,
-            Self::Empty | Self::WithCapacity | Self::FromString | Self::AppendBridge(_)
+            Self::Empty
+                | Self::WithCapacity
+                | Self::FromString
+                | Self::FromSequence
+                | Self::AppendBridge(_)
+                | Self::Search { offset: false, .. }
         )
     }
 
@@ -206,8 +268,46 @@ impl Method {
         ("<init>", "()V", Self::Empty),
         ("<init>", "(I)V", Self::WithCapacity),
         ("<init>", "(Ljava/lang/String;)V", Self::FromString),
+        ("<init>", "(Ljava/lang/CharSequence;)V", Self::FromSequence),
         ("length", "()I", Self::Length),
+        ("setLength", "(I)V", Self::SetLength),
         ("charAt", "(I)C", Self::CharAt),
+        ("setCharAt", "(IC)V", Self::SetCharAt),
+        ("indexOf", "(Ljava/lang/String;)I", Self::Search { backwards: false, offset: false }),
+        ("indexOf", "(Ljava/lang/String;I)I", Self::Search { backwards: false, offset: true }),
+        ("lastIndexOf", "(Ljava/lang/String;)I", Self::Search { backwards: true, offset: false }),
+        ("lastIndexOf", "(Ljava/lang/String;I)I", Self::Search { backwards: true, offset: true }),
+        (
+            "substring",
+            "(I)Ljava/lang/String;",
+            Self::Substring { end: false },
+        ),
+        (
+            "substring",
+            "(II)Ljava/lang/String;",
+            Self::Substring { end: true },
+        ),
+        (
+            "subSequence",
+            "(II)Ljava/lang/CharSequence;",
+            Self::Substring { end: true },
+        ),
+        (
+            "delete",
+            "(II)Ljava/lang/StringBuilder;",
+            Self::DeleteRange,
+        ),
+        (
+            "deleteCharAt",
+            "(I)Ljava/lang/StringBuilder;",
+            Self::DeleteCharAt,
+        ),
+        (
+            "insert",
+            "(ILjava/lang/String;)Ljava/lang/StringBuilder;",
+            Self::InsertString,
+        ),
+        ("insert", "(IC)Ljava/lang/StringBuilder;", Self::InsertChar),
         ("capacity", "()I", Self::Capacity),
         ("toString", "()Ljava/lang/String;", Self::ToString),
         (
@@ -221,6 +321,16 @@ impl Method {
             Self::Append(Argument::Object),
         ),
         ("append", "([C)Ljava/lang/StringBuilder;", Self::AppendChars),
+        (
+            "append",
+            "([CII)Ljava/lang/StringBuilder;",
+            Self::AppendCharRange,
+        ),
+        (
+            "appendCodePoint",
+            "(I)Ljava/lang/StringBuilder;",
+            Self::AppendCodePoint,
+        ),
         (
             "append",
             "(Ljava/lang/CharSequence;)Ljava/lang/StringBuilder;",
@@ -346,9 +456,19 @@ impl Method {
                 layout.store(VALUE, dest, &mut code);
                 layout.store(LENGTH, length, &mut code);
                 if sequence::reads_after_inflating(linker.classes.target_release()) {
-                    sequence::track_encoding(layout, source, length, capacity, &mut code);
+                    sequence::track_encoding(
+                        layout,
+                        source,
+                        W::I32Const(0),
+                        length,
+                        capacity,
+                        &mut code,
+                    );
                 }
                 locals.extend([PAYLOAD, ValType::I32, ValType::I32, PAYLOAD]);
+            }
+            Self::FromSequence => {
+                locals.extend(sequence::construct(layout, string, linker, &mut code)?);
             }
             Self::Append(_) | Self::AppendChars => {
                 if let Self::Append(argument) = self {
@@ -378,6 +498,24 @@ impl Method {
                     PAYLOAD,
                 ]);
             }
+            Self::AppendCharRange => {
+                locals.extend(append_char_range(layout, string, linker, &mut code))
+            }
+            Self::AppendCodePoint => {
+                locals.extend(append_code_point(layout, class, linker, &mut code)?)
+            }
+            Self::DeleteCharAt => {
+                locals.extend(mutations::delete_char(layout, string, linker, &mut code));
+            }
+            Self::DeleteRange => {
+                locals.extend(mutations::delete_range(layout, string, linker, &mut code));
+            }
+            Self::InsertString => {
+                locals.extend(mutations::insert_string(layout, string, linker, &mut code)?);
+            }
+            Self::InsertChar => {
+                locals.extend(mutations::insert_char(layout, string, linker, &mut code));
+            }
             Self::AppendBridge(part) => {
                 let owner = linker.classes.builtin(class).expect("builder class");
                 let (arguments, count) = match part {
@@ -397,29 +535,113 @@ impl Method {
                 layout.receiver(&mut code);
                 code.push(layout.get(LENGTH));
             }
-            Self::CharAt => {
-                layout.receiver(&mut code);
-                code.extend([
-                    layout.get(LENGTH),
-                    W::LocalGet(1),
-                    W::I32LeU,
-                    W::If(BlockType::Empty),
-                ]);
-                code.extend(exceptions::throw_new(
-                    linker.exception(Builtin::StringIndexOutOfBoundsException),
-                ));
-                code.push(W::End);
+            Self::SetLength => locals.extend(set_length(layout, string, linker, &mut code)),
+            Self::CharAt | Self::SetCharAt => {
+                let setting = matches!(self, Self::SetCharAt);
+                let length = if setting { 3 } else { 2 };
+                mutations::require_index(layout, string, 1, length, linker, &mut code);
+                locals.push(ValType::I32);
                 layout.receiver(&mut code);
                 code.extend([
                     layout.get(VALUE),
                     layout.cast_chars(),
                     W::LocalGet(1),
-                    W::ArrayGetU(chars),
                 ]);
+                if setting {
+                    code.extend([
+                        W::LocalGet(2),
+                        W::ArraySet(chars),
+                        W::LocalGet(2),
+                        W::I32Const(255),
+                        W::I32GtU,
+                        W::If(BlockType::Empty),
+                    ]);
+                    sequence::set_utf16(layout, &mut code);
+                    code.push(W::End);
+                } else {
+                    code.push(W::ArrayGetU(chars));
+                }
             }
             Self::Capacity => {
                 layout.receiver(&mut code);
                 code.extend([layout.get(VALUE), layout.cast_chars(), W::ArrayLen]);
+            }
+            Self::Search { backwards, offset: false }
+                if linker.classes.builtin(class) == Some(Builtin::StringBuffer) =>
+            {
+                let name = if backwards { "lastIndexOf" } else { "indexOf" };
+                let search = super::documents::virtual_call(
+                    Builtin::StringBuffer, name, "(Ljava/lang/String;I)I", linker,
+                )?;
+                code.extend([W::LocalGet(0), W::LocalGet(1)]);
+                if backwards {
+                    layout.receiver(&mut code);
+                    code.push(layout.get(LENGTH));
+                } else {
+                    code.push(W::I32Const(0));
+                }
+                code.push(W::Call(search));
+            }
+            Self::Search { backwards, offset } => {
+                use standard::string_search::Search;
+                locals.extend(Search::substring(backwards, offset).emit_on(
+                    [string, chars], linker, &mut code, |haystack, length, code| {
+                        layout.receiver(code);
+                        code.extend([layout.get(VALUE), W::LocalSet(haystack)]);
+                        layout.receiver(code);
+                        code.extend([layout.get(LENGTH), W::LocalSet(length)]);
+                    },
+                ));
+            }
+            Self::Substring { end } => {
+                let (length, stop, count, result) = if end { (3, 2, 4, 5) } else { (2, 2, 3, 4) };
+                layout.receiver(&mut code);
+                code.extend([
+                    layout.get(LENGTH),
+                    W::LocalSet(length),
+                    W::LocalGet(1),
+                    W::LocalGet(stop),
+                    W::I32GtU,
+                    W::LocalGet(stop),
+                    W::LocalGet(length),
+                    W::I32GtU,
+                    W::I32Or,
+                    W::If(BlockType::Empty),
+                ]);
+                code.extend(exceptions::throw_new(
+                    linker.exception(Builtin::StringIndexOutOfBoundsException),
+                ));
+                code.extend([
+                    W::End,
+                    W::LocalGet(stop),
+                    W::LocalGet(1),
+                    W::I32Sub,
+                    W::LocalTee(count),
+                    W::I32Eqz,
+                    W::If(BlockType::Empty),
+                    W::Call(linker.string_literal(&[]).1),
+                    W::Return,
+                    W::End,
+                    W::LocalGet(count),
+                    W::ArrayNewDefault(chars),
+                    W::LocalTee(result),
+                    layout.cast_chars(),
+                    W::I32Const(0),
+                ]);
+                layout.receiver(&mut code);
+                code.extend([
+                    layout.get(VALUE),
+                    layout.cast_chars(),
+                    W::LocalGet(1),
+                    W::LocalGet(count),
+                    W::ArrayCopy {
+                        array_type_index_dst: chars,
+                        array_type_index_src: chars,
+                    },
+                    W::LocalGet(result),
+                    W::StructNew(string),
+                ]);
+                locals.extend([ValType::I32, ValType::I32, PAYLOAD]);
             }
             Self::ToString => {
                 let (length, source, dest) = (1, 2, 3);
@@ -498,13 +720,25 @@ impl Layout {
         length: u32,
         code: &mut Vec<W<'static>>,
     ) {
+        self.copy_range(dest, offset, source, W::I32Const(0), length, code);
+    }
+
+    fn copy_range(
+        &self,
+        dest: u32,
+        offset: W<'static>,
+        source: u32,
+        start: W<'static>,
+        length: u32,
+        code: &mut Vec<W<'static>>,
+    ) {
         code.extend([
             W::LocalGet(dest),
             self.cast_chars(),
             offset,
             W::LocalGet(source),
             self.cast_chars(),
-            W::I32Const(0),
+            start,
             W::LocalGet(length),
             W::ArrayCopy {
                 array_type_index_dst: self.chars,
@@ -512,6 +746,51 @@ impl Layout {
             },
         ]);
     }
+}
+
+fn set_length<R: Read + Seek>(
+    layout: Layout,
+    string: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> [ValType; 4] {
+    let (length, old_length, buffer, capacity, grown) = (1, 2, 3, 4, 5);
+    code.extend([
+        W::LocalGet(length),
+        W::I32Const(0),
+        W::I32LtS,
+        W::If(BlockType::Empty),
+    ]);
+    standard::string_ranges::throw_indices(
+        [string, layout.chars],
+        &[("String index out of range: ", length)],
+        linker,
+        code,
+    );
+    code.push(W::End);
+    layout.receiver(code);
+    code.extend([
+        layout.get(LENGTH),
+        W::LocalTee(old_length),
+        W::LocalGet(length),
+        W::I32LtU,
+        W::If(BlockType::Empty),
+    ]);
+    prepare_append(layout, [buffer, old_length, length, capacity, grown], code);
+    code.extend([
+        W::LocalGet(buffer),
+        layout.cast_chars(),
+        W::LocalGet(old_length),
+        W::I32Const(0),
+        W::LocalGet(length),
+        W::LocalGet(old_length),
+        W::I32Sub,
+        W::ArrayFill(layout.chars),
+    ]);
+    layout.store(VALUE, buffer, code);
+    code.push(W::End);
+    layout.store(LENGTH, length, code);
+    [ValType::I32, PAYLOAD, ValType::I32, PAYLOAD]
 }
 
 fn append(layout: Layout, oom: u32, track_encoding: bool, code: &mut Vec<W<'static>>) {
@@ -530,14 +809,196 @@ fn append(layout: Layout, oom: u32, track_encoding: bool, code: &mut Vec<W<'stat
     layout.store(VALUE, buffer, code);
     layout.store(LENGTH, total, code);
     if track_encoding {
-        sequence::track_encoding(layout, suffix, added, capacity, code);
+        sequence::track_encoding(layout, suffix, W::I32Const(0), added, capacity, code);
     }
     code.push(W::LocalGet(0));
 }
 
+fn append_char_range<R: Read + Seek>(
+    layout: Layout,
+    string: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> [ValType; 7] {
+    let (length, total, buffer, capacity, grown, source_length, end) = (4, 5, 6, 7, 8, 9, 10);
+    let release = linker.classes.target_release();
+    let oom = linker.exception(Builtin::OutOfMemoryError);
+    let grow = |code: &mut Vec<W<'static>>| {
+        layout.receiver(code);
+        code.extend([layout.get(LENGTH), W::LocalTee(length), W::LocalGet(3)]);
+        if release == 8 {
+            // A negative count will fail in arraycopy without contributing to capacity.
+            code.extend([
+                W::I32Const(0),
+                W::LocalGet(3),
+                W::I32Const(0),
+                W::I32GeS,
+                W::Select,
+            ]);
+        }
+        checked_add(total, oom, code);
+        prepare_append(layout, [buffer, length, total, capacity, grown], code);
+        layout.store(VALUE, buffer, code);
+    };
+    if release == 8 {
+        grow(code);
+    }
+    code.extend([W::LocalGet(1), W::RefIsNull, W::If(BlockType::Empty)]);
+    let null = linker.exception(Builtin::NullPointerException);
+    if release >= 17 {
+        let parameter = if release == 17 { "<parameter1>" } else { "str" };
+        let message = concat::word(
+            &format!("Cannot read the array length because \"{parameter}\" is null"),
+            linker,
+        );
+        exceptions::throw_new_with_message(null, W::Call(message), code);
+    } else {
+        code.extend(exceptions::throw_new(null));
+    }
+    code.extend([
+        W::End,
+        W::LocalGet(2),
+        W::LocalGet(3),
+        W::I32Add,
+        W::LocalSet(end),
+        W::LocalGet(1),
+        layout.cast_chars(),
+        W::ArrayLen,
+        W::LocalSet(source_length),
+        W::LocalGet(2),
+        W::LocalGet(source_length),
+        W::I32GtU,
+        W::LocalGet(3),
+        W::LocalGet(source_length),
+        W::LocalGet(2),
+        W::I32Sub,
+        W::I32GtU,
+        W::I32Or,
+        W::If(BlockType::Empty),
+    ]);
+    if release == 8 {
+        code.extend(exceptions::throw_new(
+            linker.exception(Builtin::ArrayIndexOutOfBoundsException),
+        ));
+    } else {
+        let parts = if release >= 21 {
+            [
+                ("Range [", 2),
+                (", ", end),
+                (") out of bounds for length ", source_length),
+            ]
+        } else {
+            [("start ", 2), (", end ", end), (", length ", source_length)]
+        };
+        standard::string_ranges::throw_index_message(
+            Builtin::IndexOutOfBoundsException,
+            [string, layout.chars],
+            &parts,
+            linker,
+            code,
+        );
+    }
+    code.push(W::End);
+    if release != 8 {
+        grow(code);
+    }
+    layout.copy_range(buffer, W::LocalGet(length), 1, W::LocalGet(2), 3, code);
+    layout.store(LENGTH, total, code);
+    if sequence::reads_after_inflating(release) {
+        sequence::track_encoding(layout, 1, W::LocalGet(2), end, capacity, code);
+    }
+    code.push(W::LocalGet(0));
+    [
+        ValType::I32,
+        ValType::I32,
+        PAYLOAD,
+        ValType::I32,
+        PAYLOAD,
+        ValType::I32,
+        ValType::I32,
+    ]
+}
+
+fn append_code_point<R: Read + Seek>(
+    layout: Layout,
+    class: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<[ValType; 6]> {
+    let (length, total, buffer, capacity, grown, supplementary) = (2, 3, 4, 5, 6, 7);
+    let release = linker.classes.target_release();
+    character::validate_code_point(class, 1, linker, code)?;
+    layout.receiver(code);
+    code.extend([
+        layout.get(LENGTH),
+        W::LocalTee(length),
+        W::LocalGet(1),
+        W::I32Const(0x10000),
+        W::I32GeU,
+        W::LocalTee(supplementary),
+        W::I32Const(1),
+        W::I32Add,
+    ]);
+    checked_add(total, linker.exception(Builtin::OutOfMemoryError), code);
+    prepare_append(layout, [buffer, length, total, capacity, grown], code);
+    code.extend([
+        W::LocalGet(buffer),
+        layout.cast_chars(),
+        W::LocalGet(length),
+        W::LocalGet(supplementary),
+        W::If(BlockType::Result(ValType::I32)),
+    ]);
+    character::surrogate(1, true, code);
+    code.extend([
+        W::Else,
+        W::LocalGet(1),
+        W::End,
+        W::ArraySet(layout.chars),
+        W::LocalGet(supplementary),
+        W::If(BlockType::Empty),
+        W::LocalGet(buffer),
+        layout.cast_chars(),
+        W::LocalGet(length),
+        W::I32Const(1),
+        W::I32Add,
+    ]);
+    character::surrogate(1, false, code);
+    code.extend([W::ArraySet(layout.chars), W::End]);
+    layout.store(VALUE, buffer, code);
+    layout.store(LENGTH, total, code);
+    if sequence::reads_after_inflating(release) {
+        code.extend([
+            W::LocalGet(1),
+            W::I32Const(255),
+            W::I32GtU,
+            W::If(BlockType::Empty),
+        ]);
+        sequence::set_utf16(layout, code);
+        code.push(W::End);
+    }
+    code.push(W::LocalGet(0));
+    Ok([
+        ValType::I32,
+        ValType::I32,
+        PAYLOAD,
+        ValType::I32,
+        PAYLOAD,
+        ValType::I32,
+    ])
+}
+
 fn prepare_append(
     layout: Layout,
+    locals: [u32; 5],
+    code: &mut Vec<W<'static>>,
+) {
+    prepare_growth(layout, locals, None, code);
+}
+
+fn prepare_growth(
+    layout: Layout,
     [buffer, length, total, capacity, grown]: [u32; 5],
+    character: Option<u32>,
     code: &mut Vec<W<'static>>,
 ) {
     layout.receiver(code);
@@ -552,9 +1013,26 @@ fn prepare_append(
         W::If(BlockType::Empty),
     ]);
     // Preserve the old buffer until its contents have reached the new allocation.
+    code.push(W::LocalGet(capacity));
+    if let Some(character) = character {
+        layout.receiver(code);
+        code.extend([
+            layout.get(UTF16),
+            W::I32Eqz,
+            W::LocalGet(character),
+            W::I32Const(255),
+            W::I32GtU,
+            W::I32And,
+            W::If(BlockType::Result(ValType::I32)),
+            W::I32Const(1),
+            W::Else,
+            W::I32Const(2),
+            W::End,
+        ]);
+    } else {
+        code.push(W::I32Const(2));
+    }
     code.extend([
-        W::LocalGet(capacity),
-        W::I32Const(2),
         W::I32Mul,
         W::I32Const(2),
         W::I32Add,

@@ -1,12 +1,15 @@
 //! JSSE engine and session methods over the shared NIO storage.
 
+pub(super) mod result;
+mod vector;
+
 use std::io::{Read, Seek};
 
 use anyhow::Result;
 use wasm_encoder::{AbstractHeapType, BlockType, HeapType, Instruction as W, RefType, ValType};
 
 use crate::{
-    java::classfile::{ABSTRACT, PUBLIC, STATIC},
+    java::classfile::{ABSTRACT, FINAL, PROTECTED, PUBLIC, STATIC},
     wasm::archive_runtime::{Import, crypto as jca},
 };
 
@@ -17,6 +20,8 @@ use super::{
     fail_if, field, instance, literal, native, nonnull, nonnull_with, set_field, text, throw,
 };
 use crate::wasm::bytecode::{enums, nio};
+use result::{INIT, INIT_SEQUENCE, STATUS};
+use vector::{SINGLE, UNWRAP_ALL, UNWRAP_RANGE, WRAP_ALL, WRAP_RANGE};
 
 pub(in crate::wasm::bytecode) const STATUSES: &[&str] =
     &["BUFFER_UNDERFLOW", "BUFFER_OVERFLOW", "OK", "CLOSED"];
@@ -43,6 +48,7 @@ const SESSION_CERTIFICATES: u32 = 4;
 
 #[derive(Clone, Copy)]
 pub(super) enum Op {
+    Constructor(bool),
     Open(bool),
     Control(i32, bool),
     SetMode,
@@ -55,6 +61,8 @@ pub(super) enum Op {
     Selector(bool),
     Handshake,
     Transfer(bool),
+    TransferConvenience(bool, bool),
+    TransferRange(bool),
     Session,
     HandshakeSession,
     SessionChain(bool),
@@ -63,6 +71,10 @@ pub(super) enum Op {
     PeerPort,
     Task,
     ResultEnum(Class, u32),
+    ResultInit(bool),
+    ResultCount(u32),
+    ResultSequence,
+    ResultText,
     Field(u32),
     Size(i32),
     Abstract,
@@ -73,6 +85,8 @@ pub(super) enum Op {
 impl Op {
     runtime_methods! {
         class, name, descriptor => Self;
+        (SslEngine, "<init>", "()V") => Self::Constructor(false),
+        (SslEngine, "<init>", "(Ljava/lang/String;I)V") => Self::Constructor(true),
         (SslContext, "createSSLEngine", "()Ljavax/net/ssl/SSLEngine;") => Self::Open(false),
         (SslContext, "createSSLEngine", "(Ljava/lang/String;I)Ljavax/net/ssl/SSLEngine;") => Self::Open(true),
         (SslEngine, "beginHandshake", "()V") => Self::Control(jca::ENGINE_BEGIN, false),
@@ -95,8 +109,13 @@ impl Op {
         (SslEngine, "setEnabledProtocols", "([Ljava/lang/String;)V") => Self::Configure(false),
         (SslEngine, "setSSLParameters", "(Ljavax/net/ssl/SSLParameters;)V") => Self::Configure(true),
         (SslEngine, "getHandshakeStatus", HANDSHAKE) => Self::Handshake,
-        (SslEngine, "wrap", "(Ljava/nio/ByteBuffer;Ljava/nio/ByteBuffer;)Ljavax/net/ssl/SSLEngineResult;") => Self::Transfer(true),
-        (SslEngine, "unwrap", "(Ljava/nio/ByteBuffer;Ljava/nio/ByteBuffer;)Ljavax/net/ssl/SSLEngineResult;") => Self::Transfer(false),
+        (SslEngine, "wrap", SINGLE | WRAP_ALL) => Self::TransferConvenience(true, descriptor == SINGLE),
+        (SslEngine, "unwrap", SINGLE | UNWRAP_ALL) => Self::TransferConvenience(false, descriptor == SINGLE),
+        (SslEngine, "wrap", WRAP_RANGE) => Self::Abstract,
+        (SslEngine, "unwrap", UNWRAP_RANGE) => Self::Abstract,
+        (SslEngineImpl, "wrap" | "unwrap", SINGLE) => Self::Transfer(name == "wrap"),
+        (SslEngineImpl, "wrap", WRAP_RANGE) => Self::TransferRange(true),
+        (SslEngineImpl, "unwrap", UNWRAP_RANGE) => Self::TransferRange(false),
         (SslEngine, "getSession", "()Ljavax/net/ssl/SSLSession;") => Self::Session,
         (SslEngine, "getHandshakeSession", "()Ljavax/net/ssl/SSLSession;") => Self::HandshakeSession,
         (SslEngine, "getPeerHost", PEER_HOST) => Self::PeerHost,
@@ -106,10 +125,12 @@ impl Op {
         (SslEngine, "closeOutbound", "()V") => Self::Control(jca::ENGINE_CLOSE_OUTBOUND, false),
         (SslEngine, "isInboundDone", "()Z") => Self::Control(jca::ENGINE_INBOUND_DONE, true),
         (SslEngine, "isOutboundDone", "()Z") => Self::Control(jca::ENGINE_OUTBOUND_DONE, true),
-        (EngineResult, "getStatus", "()Ljavax/net/ssl/SSLEngineResult$Status;") => Self::ResultEnum(EngineStatus, 0),
+        (EngineResult, "<init>", INIT | INIT_SEQUENCE) => Self::ResultInit(descriptor == INIT_SEQUENCE),
+        (EngineResult, "getStatus", STATUS) => Self::ResultEnum(EngineStatus, 0),
         (EngineResult, "getHandshakeStatus", HANDSHAKE) => Self::ResultEnum(HandshakeStatus, 1),
-        (EngineResult, "bytesConsumed", "()I") => Self::Field(2),
-        (EngineResult, "bytesProduced", "()I") => Self::Field(3),
+        (EngineResult, "bytesConsumed" | "bytesProduced", "()I") => Self::ResultCount(if name == "bytesConsumed" { 2 } else { 3 }),
+        (EngineResult, "sequenceNumber", "()J") => Self::ResultSequence,
+        (EngineResult, "toString", STRING) => Self::ResultText,
         (EngineStatus, "values", "()[Ljavax/net/ssl/SSLEngineResult$Status;") => Self::Values,
         (HandshakeStatus, "values", "()[Ljavax/net/ssl/SSLEngineResult$HandshakeStatus;") => Self::Values,
         (EngineStatus, "valueOf", "(Ljava/lang/String;)Ljavax/net/ssl/SSLEngineResult$Status;") => Self::ValueOf,
@@ -135,10 +156,14 @@ impl Op {
     }
 
     pub(super) fn flags(self) -> u16 {
+        if matches!(self, Self::Constructor(_)) {
+            return PROTECTED;
+        }
         PUBLIC
             | match self {
                 Self::Values | Self::ValueOf => STATIC,
                 Self::Abstract => ABSTRACT,
+                Self::ResultEnum(_, _) | Self::ResultCount(_) | Self::ResultSequence => FINAL,
                 _ => 0,
             }
     }
@@ -152,6 +177,21 @@ impl Op {
     ) -> Result<Vec<ValType>> {
         let mut locals = Vec::new();
         match self {
+            Self::Constructor(named) => {
+                if named {
+                    set_field(class, 1, [W::LocalGet(1)], code);
+                }
+                set_field(
+                    class,
+                    2,
+                    [if named {
+                        W::LocalGet(2)
+                    } else {
+                        W::I32Const(-1)
+                    }],
+                    code,
+                );
+            }
             Self::Open(named) => {
                 let handle = if named { 3 } else { 1 };
                 locals.push(EXTERN);
@@ -286,6 +326,11 @@ impl Op {
                         code,
                     )?;
                     field(class, SNI_MATCHERS, 0, code);
+                    native(class, code);
+                    code.extend([
+                        W::I32Const(jca::ENGINE_CIPHER_ORDER),
+                        W::Call(linker.import(Import::TlsEngineControl)),
+                    ]);
                     code.push(W::StructNew(instance(SslParameters, linker)));
                 }
             }
@@ -442,9 +487,14 @@ impl Op {
                     W::LocalGet(4),
                     W::LocalGet(5),
                     W::LocalGet(6),
+                    W::I64Const(-1),
                     W::StructNew(instance(EngineResult, linker)),
                 ]);
             }
+            Self::TransferConvenience(wrap, single) => {
+                vector::convenience(wrap, single, linker, code)?
+            }
+            Self::TransferRange(wrap) => locals = vector::transfer(class, wrap, linker, code)?,
             Self::Session => {
                 locals.extend([PAYLOAD, ValType::I32]);
                 native(class, code);
@@ -545,6 +595,10 @@ impl Op {
                 code.push(W::LocalSet(1));
                 enum_value(kind, 1, linker, code);
             }
+            Self::ResultInit(sequence) => result::construct(class, sequence, linker, code)?,
+            Self::ResultCount(index) => field(class, index, 0, code),
+            Self::ResultSequence => field(class, result::SEQUENCE, 0, code),
+            Self::ResultText => result::text(class, linker, code)?,
             Self::Field(index) => field(class, index, 0, code),
             Self::Size(size) => code.push(W::I32Const(size)),
             Self::Abstract => code.push(W::Unreachable),

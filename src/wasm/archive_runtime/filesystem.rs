@@ -1,5 +1,7 @@
 //! Operand selectors for file paths and WASI-backed filesystem operations.
 
+pub mod file_time;
+
 pub const SEPARATOR: u16 = b'/' as u16;
 pub const PATH_SEPARATOR: u16 = b':' as u16;
 pub const ROOT: &str = "/";
@@ -17,6 +19,8 @@ pub mod text {
     pub const NAME: i32 = 2;
     pub const PARENT: i32 = 3;
     pub const ABSOLUTE: i32 = 4;
+    pub const URI_PATH: i32 = 5;
+    pub const URI_DIRECTORY_PATH: i32 = 6;
 }
 
 pub mod attribute {
@@ -79,6 +83,104 @@ pub mod path_io {
     pub const NOT_DIRECTORY: i32 = 3;
     pub const FAILED: i32 = 4;
     pub const NOT_LINK: i32 = 5;
+    pub const ALREADY_EXISTS: i32 = 6;
+    pub const CREATED_PARENTS: i32 = 7;
+    pub const NOT_DIRECTORY_COMPONENT: i32 = 8;
+    pub const DIRECTORY_NOT_EMPTY: i32 = 9;
+    pub const INVALID_DOS: i32 = 10;
+    pub const UNSAFE_LINK: i32 = 11;
+    pub const READ_ONLY: i32 = 12;
+    pub const UNSUPPORTED_OPERATION: i32 = 13;
+    pub const NAME_TOO_LONG: i32 = 14;
+    pub const SYMLINK_LOOP: i32 = 15;
+}
+
+pub mod real_path {
+    pub const FILE_CANONICAL: i32 = 2;
+}
+
+pub mod file_permission {
+    pub const EXECUTE: i32 = 1;
+    pub const WRITE: i32 = 2;
+    pub const READ: i32 = 4;
+    pub const DELETE: i32 = 8;
+    pub const READ_LINK: i32 = 16;
+
+    pub const CANONICAL: i32 = 1;
+    pub const DIRECTORY: i32 = 2;
+    pub const RECURSIVE: i32 = 4;
+    pub const ALL_FILES: i32 = 8;
+    pub const INVALID: i32 = 16;
+}
+
+pub mod move_file {
+    pub const OPTIONS: &[&str] = &["REPLACE_EXISTING", "COPY_ATTRIBUTES", "ATOMIC_MOVE"];
+    pub const REPLACE: i32 = 1;
+    pub const ATOMIC: i32 = 2;
+    pub const COPY_ATTRIBUTES: i32 = 4;
+    pub const NOFOLLOW: i32 = 8;
+
+    pub const SOURCE: i32 = 0;
+    pub const TARGET: i32 = 1;
+    pub const BOTH: i32 = 2;
+
+    pub const ATOMIC_UNSUPPORTED: i32 = 16;
+}
+
+pub mod path_attributes {
+    pub const GET_MODE: i32 = 0;
+    pub const SET_MODE: i32 = 1;
+    pub const GET_DOS: i32 = 2;
+    pub const SET_DOS: i32 = 3;
+    /// Positive masks enable permission bits and negative masks clear them.
+    pub const UPDATE_MODE: i32 = 4;
+}
+
+pub mod temporary {
+    pub const PROPERTY: &str = "java.io.tmpdir";
+    pub const DEFAULT: &str = "/tmp";
+    pub const STARTUP: i32 = 0;
+    pub const LEGACY_CACHED: i32 = 1;
+    pub const LEGACY_INSTALL: i32 = 2;
+    pub const CLASSIC_CACHED: i32 = 3;
+    pub const CLASSIC_INSTALL: i32 = 4;
+    pub const CLASSIC_INVALID_NAME: i32 = -1;
+}
+
+pub mod basic {
+    pub const MODIFIED: i32 = 0;
+    pub const ACCESS: i32 = 1;
+    pub const CREATED: i32 = 2;
+
+    pub const SIZE: i32 = 0;
+    pub const DEVICE: i32 = 1;
+    pub const INODE: i32 = 2;
+    pub const KIND: i32 = 3;
+
+    pub const REGULAR: i32 = 0;
+    pub const DIRECTORY: i32 = 1;
+    pub const SYMLINK: i32 = 2;
+    pub const OTHER: i32 = 3;
+
+    pub const CHANGE_MODIFIED: i32 = 1;
+    pub const CHANGE_ACCESS: i32 = 2;
+}
+
+pub mod store {
+    pub const NAME: i32 = 0;
+    pub const TYPE: i32 = 1;
+    pub const DISPLAY: i32 = 2;
+
+    pub const TOTAL: i32 = 0;
+    pub const FREE: i32 = 1;
+    pub const USABLE: i32 = 2;
+    pub const BLOCK: i32 = 3;
+    pub const READ_ONLY: i32 = 4;
+    pub const POSIX: i32 = 5;
+    pub const OWNER: i32 = 6;
+    pub const XATTR: i32 = 7;
+    pub const IDENTITY: i32 = 8;
+    pub const HASH: i32 = 9;
 }
 
 pub mod output {
@@ -108,6 +210,7 @@ pub mod output {
     pub const NOFOLLOW: i32 = 1 << 10;
     pub const FILE_OUTPUT_STREAM: i32 = 1 << 11;
     pub const FILE_CHANNEL: i32 = 1 << 12;
+    pub const NATIVE_CHANNEL: i32 = 1 << 13;
 
     pub const OK: i32 = 0;
     pub const MISSING: i32 = 1;
@@ -118,4 +221,48 @@ pub mod output {
     pub const CLOSED: i32 = 6;
     pub const INVALID_PATH: i32 = 7;
     pub const NON_WRITABLE: i32 = 8;
+}
+
+pub mod asynchronous {
+    pub const PENDING: i32 = 0;
+    pub const SUCCESS: i32 = 1;
+    pub const CANCELLED: i32 = 2;
+    pub const ASYNC_CLOSED: i32 = -8;
+}
+
+pub mod mapping {
+    pub const READ_ONLY: i32 = 0;
+    pub const READ_WRITE: i32 = 1;
+    pub const PRIVATE: i32 = 2;
+    pub const IS_LOADED: i32 = 0;
+    pub const LOAD: i32 = 1;
+    pub const FORCE: i32 = 2;
+    pub const CANNOT_EXTEND: i32 = -8;
+}
+
+pub mod channel {
+    pub const POSITION: i32 = 0;
+    pub const SEEK: i32 = 1;
+    pub const SIZE: i32 = 2;
+    pub const TRUNCATE: i32 = 3;
+    pub const FORCE: i32 = 4;
+    pub const CLOSE: i32 = 5;
+    pub const SET_LENGTH: i32 = 6;
+    pub const AVAILABLE: i32 = 7;
+    pub const SKIP: i32 = 8;
+    pub const REGULAR: i32 = 9;
+
+    pub const EOF: i32 = -1;
+    pub const CLOSED: i32 = -2;
+    pub const NOT_READABLE: i32 = -3;
+    pub const NOT_WRITABLE: i32 = -4;
+    pub const IO: i32 = -5;
+    pub const IS_DIRECTORY: i32 = -6;
+    pub const LOCK_OVERLAP: i32 = -7;
+    pub const TRANSFER_FALLBACK: i64 = -9;
+
+    pub const LOCK_POLL: i32 = 0;
+    pub const LOCK_RELEASE: i32 = 1;
+    pub const LOCK_READY: i32 = 0;
+    pub const LOCK_WAITING: i32 = 1;
 }

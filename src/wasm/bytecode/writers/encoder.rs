@@ -62,7 +62,9 @@ pub(super) fn wrap<R: Read + Seek>(
     let class = linker.builtin_instance(Builtin::Writer(OutputStreamWriter));
     documents::nonnull(1, linker, code);
     encoder(charset, false, param, local, linker, code)?;
-    code.extend([W::LocalGet(1), W::LocalGet(local), W::StructNew(class)]);
+    code.extend([W::LocalGet(1), W::LocalGet(local)]);
+    code.extend(supplied_encoder::empty_fields());
+    code.push(W::StructNew(class));
     Ok(())
 }
 
@@ -93,8 +95,9 @@ pub(super) fn file<R: Read + Seek>(
         W::LocalGet(options),
         W::Call(stream),
         W::LocalGet(encoder_local),
-        W::StructNew(writer),
     ]);
+    code.extend(supplied_encoder::empty_fields());
+    code.push(W::StructNew(writer));
     Ok(())
 }
 
@@ -111,6 +114,10 @@ pub(super) fn encoding<R: Read + Seek>(
         W::Return,
         W::End,
     ]);
+    code.extend(get(class, supplied_encoder::ENCODER_OBJECT, 0));
+    code.extend([W::RefIsNull, W::I32Eqz, W::If(BlockType::Empty)]);
+    supplied_encoder::encoding(class, 1, linker, code)?;
+    code.push(W::End);
     code.extend(get(class, HANDLE, 0));
     code.push(W::RefAsNonNull);
     template("[C", linker, code)?;
@@ -118,7 +125,7 @@ pub(super) fn encoding<R: Read + Seek>(
         W::Call(linker.import(Import::StreamWriterEncoding)),
         W::StructNew(linker.runtime_string()),
     ]);
-    Ok(Vec::new())
+    Ok(vec![PAYLOAD])
 }
 
 pub(super) fn write<R: Read + Seek>(
@@ -130,6 +137,11 @@ pub(super) fn write<R: Read + Seek>(
     let chars = linker.classes.load("[C")?;
     documents::nonnull(1, linker, code);
     check_range(1, 2, 3, chars, linker, code);
+    code.extend(get(class, supplied_encoder::ENCODER_OBJECT, 0));
+    code.extend([W::RefIsNull, W::I32Eqz, W::If(BlockType::Empty)]);
+    // Local slots 4 through 7 are reserved for the native batch path.
+    let supplied = supplied_encoder::write(class, 8, linker, code)?;
+    code.push(W::End);
     code.extend(get(class, HANDLE, 0));
     code.extend([
         W::RefAsNonNull,
@@ -139,7 +151,9 @@ pub(super) fn write<R: Read + Seek>(
         W::LocalGet(3),
         W::I32Const(0),
     ]);
-    encode(class, 4, linker, code)
+    let mut locals = encode(class, 4, linker, code)?;
+    locals.extend(supplied);
+    Ok(locals)
 }
 
 pub(super) fn change<R: Read + Seek>(
@@ -149,7 +163,9 @@ pub(super) fn change<R: Read + Seek>(
     code: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
     let close = matches!(change, Change::Close);
-    let mut drain = Vec::from(get(class, HANDLE, 0));
+    let mut drain = Vec::from(get(class, supplied_encoder::ENCODER_OBJECT, 0));
+    drain.extend([W::RefIsNull, W::If(BlockType::Empty)]);
+    drain.extend(get(class, HANDLE, 0));
     drain.extend([
         W::RefAsNonNull,
         W::RefNull(ARRAYS),
@@ -157,7 +173,16 @@ pub(super) fn change<R: Read + Seek>(
         W::I32Const(0),
         W::I32Const(if close { 2 } else { 1 }),
     ]);
-    let locals = encode(class, 1, linker, &mut drain)?;
+    let mut locals = encode(class, 1, linker, &mut drain)?;
+    drain.push(W::Else);
+    locals.extend(supplied_encoder::drain(
+        class,
+        close,
+        1 + locals.len() as u32,
+        linker,
+        &mut drain,
+    )?);
+    drain.push(W::End);
     let flush = call(class, Builtin::OutputStream, "flush", "()V", linker)?;
     if close {
         let release = [
@@ -297,63 +322,9 @@ fn encode<R: Read + Seek>(
         W::End,
     ]);
     code.extend([W::LocalGet(status), W::If(BlockType::Empty)]);
-    coding_error(class, status, chunk, linker, code)?;
+    exceptions::io::coding_error(class, status, chunk, linker, code)?;
     code.push(W::End);
     Ok(vec![PAYLOAD, ValType::I32, PAYLOAD, ValType::I32])
-}
-
-fn coding_error<R: Read + Seek>(
-    from: u32,
-    status: u32,
-    throwable: u32,
-    linker: &mut Linker<R>,
-    code: &mut Vec<W<'static>>,
-) -> Result<()> {
-    use exceptions::io::Class;
-    for (kind, negative) in [
-        (Class::MalformedInput, false),
-        (Class::UnmappableCharacter, true),
-    ] {
-        let builtin = Builtin::IoException(kind);
-        let class = linker.exception(builtin);
-        let initialize = linker
-            .construct(
-                from,
-                &MethodRef {
-                    class: builtin.name().into(),
-                    name: "<init>".into(),
-                    descriptor: "(I)V".into(),
-                },
-                class,
-                class,
-            )?
-            .expect("coding exception constructor");
-        if !negative {
-            code.extend([
-                W::LocalGet(status),
-                W::I32Const(0),
-                W::I32GtS,
-                W::If(BlockType::Empty),
-            ]);
-        }
-        code.extend([W::StructNewDefault(class), W::LocalTee(throwable)]);
-        if negative {
-            code.push(W::I32Const(0));
-        }
-        code.push(W::LocalGet(status));
-        if negative {
-            code.push(W::I32Sub);
-        }
-        code.extend([
-            W::Call(initialize),
-            W::LocalGet(throwable),
-            W::Throw(exceptions::TAG),
-        ]);
-        if !negative {
-            code.push(W::End);
-        }
-    }
-    Ok(())
 }
 
 fn template<R: Read + Seek>(

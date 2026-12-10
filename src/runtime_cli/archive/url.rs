@@ -1,0 +1,349 @@
+//! String URL construction and the components exposed by Java's URL handlers.
+
+mod handler;
+mod parts;
+
+use std::net::Ipv6Addr;
+
+use javawc::wasm::archive_runtime::{Import, MODULE, url as abi};
+use wasmtime::{Caller, Linker, Result, error::Context};
+
+use super::http::{GuestArray, char_array, string};
+
+pub(super) fn link<T: 'static>(
+    linker: &mut Linker<T>,
+    runtime: fn(&mut T) -> &mut super::Runtime,
+) -> Result<()> {
+    parts::link(linker)?;
+    handler::link(linker)?;
+    linker.func_wrap(
+        MODULE,
+        Import::UrlParse.name(),
+        |mut caller: Caller<'_, T>,
+         input: Option<GuestArray>,
+         template: GuestArray,
+         release: i32| {
+            let input = input
+                .as_ref()
+                .map(|input| string(&mut caller, input))
+                .transpose()?;
+            let result = input.as_deref().map(|input| Url::parse(input, release));
+            let (status, text) = match result {
+                Some(Ok(url)) => (0, Some(url.external())),
+                Some(Err(message)) => (1, Some(message)),
+                None => {
+                    let argument = match release {
+                        17 => Some("<parameter2>"),
+                        21.. => Some("spec"),
+                        _ => None,
+                    };
+                    (
+                        2,
+                        argument.map(|arg| {
+                            format!("Cannot invoke \"String.length()\" because \"{arg}\" is null")
+                        }),
+                    )
+                }
+            };
+            let text = text
+                .map(|text| char_array(&mut caller, &template, text.encode_utf16()))
+                .transpose()?;
+            Ok((status, text))
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
+        Import::JarUrlParts.name(),
+        |mut caller: Caller<'_, T>, input: GuestArray, release: i32| {
+            let input_text = string(&mut caller, &input)?;
+            let Some((archive, entry)) = input_text
+                .strip_prefix("jar:")
+                .and_then(|path| path.split_once("!/"))
+            else {
+                return Ok((None, None, None, None));
+            };
+            let (scheme, path) = if let Some(path) = archive.strip_prefix("javawc:") {
+                ("javawc".to_owned(), path)
+            } else if let Ok(url) = Url::parse(archive, release) {
+                (url.protocol, url.path)
+            } else {
+                return Ok((None, None, None, None));
+            };
+            let entry = entry.split_once('#').map_or(entry, |(entry, _)| entry);
+            let entry = if entry.is_empty() {
+                None
+            } else if let Some(entry) = decode_path(entry) {
+                Some(char_array(&mut caller, &input, entry.encode_utf16())?)
+            } else {
+                return Ok((None, None, None, None));
+            };
+            Ok((
+                Some(char_array(&mut caller, &input, archive.encode_utf16())?),
+                Some(char_array(&mut caller, &input, scheme.encode_utf16())?),
+                Some(char_array(&mut caller, &input, path.encode_utf16())?),
+                entry,
+            ))
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
+        Import::UrlText.name(),
+        |mut caller: Caller<'_, T>, input: GuestArray, component: i32, release: i32| {
+            let spec = string(&mut caller, &input)?;
+            let url = Url::parse(&spec, release)
+                .ok()
+                .context("invalid stored URL")?;
+            let text = match component {
+                abi::PROTOCOL => Some(url.protocol.as_str().into()),
+                abi::AUTHORITY => url.authority.map(Into::into),
+                abi::HOST => Some(url.host.into()),
+                abi::USER_INFO => url.user_info.map(Into::into),
+                abi::PATH => Some(url.path.into()),
+                abi::FILE => Some(url.file()),
+                abi::QUERY => url.query.map(Into::into),
+                abi::REF => url.fragment.map(Into::into),
+                abi::LOCAL_FILE => {
+                    if url.protocol == "file"
+                        && (url.host.is_empty()
+                            || url.host.eq_ignore_ascii_case("localhost")
+                            || url.host == "~")
+                    {
+                        decode_path(url.path)
+                    } else {
+                        None
+                    }
+                }
+                _ => wasmtime::bail!("unknown URL component"),
+            };
+            text.map(|text| char_array(&mut caller, &input, text.encode_utf16()))
+                .transpose()
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
+        Import::UrlPort.name(),
+        |mut caller: Caller<'_, T>, input: GuestArray, default: i32, release: i32| {
+            let spec = string(&mut caller, &input)?;
+            let url = Url::parse(&spec, release)
+                .ok()
+                .context("invalid stored URL")?;
+            Ok(if default != 0 {
+                match url.protocol.as_str() {
+                    "http" => 80,
+                    "https" => 443,
+                    "ftp" => 21,
+                    _ => -1,
+                }
+            } else {
+                url.port
+            })
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
+        Import::FileUrlMetadata.name(),
+        move |mut caller: Caller<'_, T>, input: Option<GuestArray>, op: i32| {
+            let path = input
+                .map(|input| super::http::units(&mut caller, &input))
+                .transpose()?;
+            Ok(super::filesystem::url_metadata(
+                runtime(caller.data_mut()),
+                path.as_deref(),
+                op,
+            ))
+        },
+    )?;
+    Ok(())
+}
+
+struct Url<'a> {
+    protocol: String,
+    authority: Option<&'a str>,
+    host: &'a str,
+    port: i32,
+    user_info: Option<&'a str>,
+    path: &'a str,
+    query: Option<&'a str>,
+    fragment: Option<&'a str>,
+}
+
+impl<'a> Url<'a> {
+    fn parse(spec: &'a str, release: i32) -> std::result::Result<Self, String> {
+        let text = spec.trim_matches(|ch| ch <= '\u{20}');
+        let text = if text
+            .get(..4)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("url:"))
+        {
+            &text[4..]
+        } else {
+            text
+        };
+        let (protocol, rest) = text
+            .split_once(':')
+            .filter(|(scheme, _)| valid_scheme(scheme))
+            .ok_or_else(|| format!("no protocol: {spec}"))?;
+        let protocol = protocol.to_ascii_lowercase();
+        match protocol.as_str() {
+            "https" | "http" | "file" | "ftp" | "jar" | "mailto" => {}
+            "jrt" if release >= 9 => {}
+            _ => return Err(format!("unknown protocol: {protocol}")),
+        }
+        let (file, fragment) = rest
+            .split_once('#')
+            .map_or((rest, None), |(file, reference)| (file, Some(reference)));
+        let (location, query) = file
+            .split_once('?')
+            .map_or((file, None), |(path, query)| (path, Some(query)));
+        if protocol == "jar" && !location.contains("!/") {
+            return Err("no !/ in spec".into());
+        }
+        if protocol == "mailto" && location.trim().is_empty() {
+            return Err("No email address".into());
+        }
+        let (authority, path) = match location.strip_prefix("//") {
+            Some(rest) if !matches!(protocol.as_str(), "jar" | "mailto") => {
+                let split = rest.find('/').unwrap_or(rest.len());
+                (Some(&rest[..split]), &rest[split..])
+            }
+            _ => (None, location),
+        };
+        let (user_info, host, port) = parse_authority(authority.unwrap_or_default(), release)?;
+        Ok(Self {
+            protocol,
+            authority,
+            host,
+            port,
+            user_info,
+            path,
+            query,
+            fragment,
+        })
+    }
+
+    fn file(&self) -> String {
+        self.query.map_or_else(
+            || self.path.into(),
+            |query| format!("{}?{query}", self.path),
+        )
+    }
+
+    fn external(&self) -> String {
+        let mut text = format!("{}:", self.protocol);
+        if let Some(authority) = self.authority.filter(|value| !value.is_empty()) {
+            text.push_str("//");
+            text.push_str(authority);
+        }
+        text.push_str(&self.file());
+        if let Some(fragment) = self.fragment {
+            text.push('#');
+            text.push_str(fragment);
+        }
+        text
+    }
+}
+
+fn valid_scheme(scheme: &str) -> bool {
+    let mut bytes = scheme.bytes();
+    bytes.next().is_some_and(|byte| byte.is_ascii_alphabetic())
+        && bytes.all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'-' | b'.'))
+}
+
+fn parse_authority(
+    authority: &str,
+    release: i32,
+) -> std::result::Result<(Option<&str>, &str, i32), String> {
+    let (user_info, endpoint) = match authority.split_once('@') {
+        Some((_, endpoint)) if endpoint.contains('@') => return Ok((None, "", -1)),
+        Some((user, endpoint)) => (Some(user), endpoint),
+        None => (None, authority),
+    };
+    let (host, port) = if endpoint.starts_with('[') {
+        let invalid = || format!("Invalid authority field: {authority}");
+        let end = endpoint
+            .find(']')
+            .filter(|&end| end > 2)
+            .ok_or_else(invalid)?;
+        let address = endpoint[1..end].split('%').next().unwrap_or_default();
+        if address.parse::<Ipv6Addr>().is_err() {
+            return Err(format!("Invalid host: {}", &endpoint[..=end]));
+        }
+        let suffix = &endpoint[end + 1..];
+        (
+            &endpoint[..=end],
+            if suffix.is_empty() {
+                ""
+            } else {
+                suffix.strip_prefix(':').ok_or_else(invalid)?
+            },
+        )
+    } else {
+        endpoint.split_once(':').unwrap_or((endpoint, ""))
+    };
+    let port = if port.is_empty() {
+        -1
+    } else {
+        port.parse::<i32>().map_err(|_| {
+            if release == 8 {
+                format!("For input string: \"{port}\"")
+            } else {
+                let digits = port.trim_start_matches(['+', '-']);
+                let index = digits
+                    .bytes()
+                    .position(|byte| !byte.is_ascii_digit())
+                    .unwrap_or_else(|| digits.len().saturating_sub(1));
+                format!(
+                    "Error at index {} in: \"{port}\"",
+                    index + port.len() - digits.len()
+                )
+            }
+        })?
+    };
+    if port < -1 {
+        return Err(format!("Invalid port number :{port}"));
+    }
+    Ok((user_info, host, port))
+}
+
+fn decode_path(path: &str) -> Option<String> {
+    let mut input = path.as_bytes();
+    let mut decoded = Vec::with_capacity(input.len());
+    while let Some((&byte, tail)) = input.split_first() {
+        if byte == b'%' {
+            let (first, remainder) = tail.split_first()?;
+            let (second, remainder) = remainder.split_first()?;
+            let high = char::from(*first).to_digit(16)? as u8;
+            let low = char::from(*second).to_digit(16)? as u8;
+            decoded.push(high << 4 | low);
+            input = remainder;
+        } else {
+            decoded.push(byte);
+            input = tail;
+        }
+    }
+    Some(String::from_utf8_lossy(&decoded).into_owned())
+}
+
+pub(super) fn network_address(spec: &str, release: i32) -> Option<String> {
+    use std::fmt::Write;
+
+    let url = Url::parse(spec, release).ok()?;
+    if !matches!(url.protocol.as_str(), "http" | "https") || url.host.is_empty() || url.port > 65535
+    {
+        return None;
+    }
+    let mut address = format!("{}://{}", url.protocol, url.host);
+    if url.port != -1 {
+        write!(address, ":{}", url.port).ok()?;
+    }
+    if url.path.is_empty() {
+        address.push('/');
+    }
+    for byte in url.file().bytes() {
+        if byte <= b' ' || !byte.is_ascii() || byte == 127 {
+            write!(address, "%{byte:02X}").ok()?;
+        } else {
+            address.push(char::from(byte));
+        }
+    }
+    Some(address)
+}

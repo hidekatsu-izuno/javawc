@@ -8,7 +8,8 @@ use wasmtime::{Caller, ExternRef, Linker, Result, Rooted, StructRef};
 use zeroize::Zeroizing;
 
 use super::{
-    Entry, GuestArray, Handle, KeyStore, certificate_array, object, password, state, string,
+    Entry, EntryContents, GuestArray, Handle, KeyStore, certificate_array, object, password_units,
+    state, string,
 };
 use crate::runtime_cli::tls::identity::{issuer_matches, key_type};
 use crate::runtime_cli::{archive::http::char_array, http_io::bytes_array, tls::Identity};
@@ -120,16 +121,13 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
         abi::MODULE,
         Import::KeyStoreEntryType.name(),
         |mut caller: Caller<'_, T>, store: Handle, alias: GuestArray| {
-            let alias = string(&mut caller, &alias)?.to_lowercase();
+            let alias = string(&mut caller, &alias)?;
             let store = state::<KeyStore, _>(&caller, &store)?;
             let store = store.lock().expect("keystore");
-            let entry = store
-                .entries
-                .as_ref()
-                .and_then(|entries| entries.get(&alias));
-            Ok(match entry {
-                Some(Entry::Private { .. }) => jca::STORE_PRIVATE_KEY,
-                Some(Entry::Trusted(_)) => jca::STORE_TRUSTED_CERTIFICATE,
+            let entry = store.lookup(&alias, |_| true);
+            Ok(match entry.map(|entry| &entry.contents) {
+                Some(EntryContents::Private { .. }) => jca::STORE_PRIVATE_KEY,
+                Some(EntryContents::Trusted(_)) => jca::STORE_TRUSTED_CERTIFICATE,
                 None => 0,
             })
         },
@@ -141,20 +139,22 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
          store: Handle,
          alias: GuestArray,
          password_array: Option<GuestArray>| {
-            let alias = string(&mut caller, &alias)?.to_lowercase();
-            let password = password(&mut caller, password_array)?;
+            let alias = string(&mut caller, &alias)?;
+            let password = password_units(&mut caller, password_array)?;
             let store = state::<KeyStore, _>(&caller, &store)?;
             let store = store.lock().expect("keystore");
-            let entry = store
-                .entries
-                .as_ref()
-                .and_then(|entries| entries.get(&alias));
-            let Some(Entry::Private { key, .. }) = entry else {
+            let entry = store.lookup(&alias, |entry| {
+                matches!(&entry.contents, EntryContents::Private { .. })
+            });
+            let Some(EntryContents::Private { key, .. }) = entry.map(|entry| &entry.contents)
+            else {
                 return Ok((jca::OK, None));
             };
-            match key.recover(password.as_ref().map(|pass| pass.as_str())) {
-                Ok(key) => Ok((jca::OK, Some(ExternRef::new(&mut caller, key)?))),
-                Err(_) => Ok((jca::INVALID_KEY, None)),
+            match key.recover(password.as_deref().map(Vec::as_slice)) {
+                Some(key) => Ok((jca::OK, Some(ExternRef::new(&mut caller, key)?))),
+                None if store.jks && password.is_none() => Ok((jca::JKS_NULL_PASSWORD, None)),
+                None if store.jks => Ok((jca::JKS_KEY_PASSWORD, None)),
+                None => Ok((jca::INVALID_KEY, None)),
             }
         },
     )?;
@@ -162,19 +162,19 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
         abi::MODULE,
         Import::KeyManagerOpen.name(),
         |mut caller: Caller<'_, T>, store: Option<Handle>, password_array: Option<GuestArray>| {
-            let password = password(&mut caller, password_array)?;
+            let password = password_units(&mut caller, password_array)?;
             let mut keys = BTreeMap::new();
             if let Some(store) = store {
                 let store = state::<KeyStore, _>(&caller, &store)?;
                 let store = store.lock().expect("keystore");
-                let Some(entries) = &store.entries else {
+                if store.size().is_none() {
                     return Ok((jca::UNINITIALIZED, None));
-                };
-                for (alias, entry) in entries {
-                    let Entry::Private { key, chain } = entry else {
+                }
+                for (alias, entry) in store.entries() {
+                    let EntryContents::Private { key, chain } = &entry.contents else {
                         continue;
                     };
-                    let Ok(key) = key.recover(password.as_ref().map(|pass| pass.as_str())) else {
+                    let Some(key) = key.recover(password.as_deref().map(Vec::as_slice)) else {
                         return Ok((jca::INVALID_KEY, None));
                     };
                     let Some(certificate) = chain.first() else {
@@ -187,7 +187,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                         return Ok((jca::INVALID_KEY, None));
                     }
                     keys.insert(
-                        alias.clone(),
+                        alias.into_owned(),
                         Identity {
                             key,
                             certificates: chain.clone(),
@@ -224,15 +224,15 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                     .get(&alias)
                     .map(|entry| entry.certificates.clone())
             } else {
-                let alias = alias.to_lowercase();
                 let store = state::<KeyStore, _>(&caller, &handle)?;
                 let store = store.lock().expect("keystore");
-                match store
-                    .entries
-                    .as_ref()
-                    .and_then(|entries| entries.get(&alias))
-                {
-                    Some(Entry::Private { chain, .. }) if !chain.is_empty() => Some(chain.clone()),
+                match store.lookup(&alias, |entry| {
+                    matches!(&entry.contents, EntryContents::Private { .. })
+                }) {
+                    Some(Entry {
+                        contents: EntryContents::Private { chain, .. },
+                        ..
+                    }) if !chain.is_empty() => Some(chain.clone()),
                     _ => None,
                 }
             };

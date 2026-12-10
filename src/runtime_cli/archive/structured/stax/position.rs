@@ -161,3 +161,32 @@ impl<R: BufRead> Read for Positioned<'_, R> {
         Ok(count)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::BufReader;
+
+    #[test]
+    fn split_crlf_and_supplementary_character_preserve_reader_offsets() {
+        for capacity in 1..7 {
+            let raw = "a\r\n😀b\r<c";
+            let tracker = Tracker::new();
+            let mut source =
+                Positioned::new(BufReader::with_capacity(capacity, raw.as_bytes()), &tracker);
+            let mut normalized = Vec::new();
+            let mut byte = [0];
+            while source.read(&mut byte).unwrap() != 0 {
+                normalized.push(byte[0]);
+                if byte[0] == b'<' {
+                    let text_end = tracker.position(true, true);
+                    assert_eq!((text_end.line, text_end.column, text_end.offset), (3, 1, 7));
+                }
+            }
+            assert_eq!(normalized, "a\n😀b\n<c".as_bytes());
+            let end = tracker.position(false, true);
+            assert_eq!((end.line, end.column, end.offset), (3, 3, 9));
+            assert_eq!(tracker.position(false, false).offset, -1);
+        }
+    }
+}

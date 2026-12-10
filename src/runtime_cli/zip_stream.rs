@@ -1,8 +1,8 @@
 //! zlib stream ownership and the result protocol used by OpenJDK ZIP classes.
 
-use std::{cell::RefCell, collections::BTreeMap, ptr};
+use std::{cell::RefCell, collections::BTreeMap, ffi::CStr, ptr};
 
-use wasmtime::{Caller, Result, component::WasmList, ensure, error::Context};
+use wasmtime::{Caller, Result, WeakGcRef, component::WasmList, ensure, error::Context};
 use zlib_rs::{
     DeflateConfig, DeflateFlush, InflateConfig, InflateFlush, ReturnCode, Strategy,
     c_api::z_stream,
@@ -27,11 +27,14 @@ pub(super) struct Streams(RefCell<StreamTable>);
 struct StreamTable {
     next: i64,
     entries: BTreeMap<i64, Stream>,
+    owner_epoch: u64,
 }
 
 struct Stream {
     inflate: bool,
+    nowrap: bool,
     state: Box<z_stream>,
+    owner: Option<WeakGcRef>,
 }
 
 // The box keeps zlib's stream at one address. Its allocator uses only Rust
@@ -64,7 +67,12 @@ impl Stream {
             )
         };
         if status == ReturnCode::Ok {
-            Ok(Self { inflate, state })
+            Ok(Self {
+                inflate,
+                nowrap,
+                state,
+                owner: None,
+            })
         } else {
             Err(status as i32)
         }
@@ -100,6 +108,15 @@ impl Stream {
             }
         };
         status as i32
+    }
+
+    fn message(&self) -> Option<Vec<u16>> {
+        if self.state.msg.is_null() {
+            return None;
+        }
+        // zlib-rs uses static, nul-terminated diagnostic messages.
+        let message = unsafe { CStr::from_ptr(self.state.msg) };
+        Some(message.to_string_lossy().encode_utf16().collect())
     }
 
     fn step(&mut self, input: &[u8], mut output: Vec<u8>, flush: i32, params: i32) -> Step {
@@ -186,8 +203,35 @@ struct Step {
     output: Vec<u8>,
 }
 
+/// An owned raw DEFLATE decoder for a single random-access ZIP entry.
+pub(super) struct ZipInflater(Stream);
+
+impl ZipInflater {
+    pub(super) fn new() -> std::result::Result<Self, i32> {
+        Stream::new(true, 0, 0, true).map(Self)
+    }
+
+    pub(super) fn inflate(&mut self, input: &[u8], output: Vec<u8>) -> (usize, bool, i32, Vec<u8>) {
+        entry_result(self.0.step(input, output, 0, 0))
+    }
+}
+
+fn entry_result(step: Step) -> (usize, bool, i32, Vec<u8>) {
+    let status = if step.packed < 0 {
+        ReturnCode::NeedDict as i32
+    } else {
+        step.status
+    };
+    (
+        (step.packed & 0x7fff_ffff) as usize,
+        step.packed & (1 << 62) != 0,
+        status,
+        step.output,
+    )
+}
+
 impl Streams {
-    fn open(&self, inflate: i32, level: i32, strategy: i32, nowrap: i32) -> i64 {
+    pub(super) fn open(&self, inflate: i32, level: i32, strategy: i32, nowrap: i32) -> i64 {
         let mut table = self.0.borrow_mut();
         let Some(id) = table.next.checked_add(1) else {
             return i64::from(ReturnCode::MemError as i32);
@@ -216,10 +260,88 @@ impl Streams {
         Ok(operation(stream))
     }
 
-    fn close(&self, id: i64, inflate: bool) -> Result<()> {
+    pub(super) fn close(&self, id: i64, inflate: bool) -> Result<()> {
         self.with_stream(id, inflate, |_| ())?;
         self.0.borrow_mut().entries.remove(&id);
         Ok(())
+    }
+
+    pub(super) fn open_owned(
+        &self,
+        inflate: i32,
+        level: i32,
+        nowrap: i32,
+        owner: WeakGcRef,
+        epoch: u64,
+    ) -> Result<i64> {
+        {
+            let mut table = self.0.borrow_mut();
+            if table.owner_epoch != epoch {
+                table.entries.retain(|_, stream| {
+                    stream
+                        .owner
+                        .as_ref()
+                        .is_none_or(|owner| !owner.is_cleared())
+                });
+                table.owner_epoch = epoch;
+            }
+        }
+        let id = self.open(inflate, level, 0, nowrap);
+        if id > 0 {
+            self.with_stream(id, inflate != 0, |stream| stream.owner = Some(owner))?;
+        }
+        Ok(id)
+    }
+
+    pub(super) fn reset(&self, id: i64, inflate: bool) -> Result<i32> {
+        self.with_stream(id, inflate, Stream::reset)
+    }
+
+    pub(super) fn adler(&self, id: i64, inflate: bool) -> Result<i32> {
+        self.with_stream(id, inflate, |stream| {
+            if stream.inflate && stream.nowrap {
+                0
+            } else {
+                stream.state.adler as i32
+            }
+        })
+    }
+
+    pub(super) fn dictionary(&self, id: i64, inflate: bool, bytes: &[u8]) -> Result<i32> {
+        self.with_stream(id, inflate, |stream| stream.dictionary(bytes))
+    }
+
+    pub(super) fn message(&self, id: i64, inflate: bool) -> Result<Option<Vec<u16>>> {
+        self.with_stream(id, inflate, |stream| stream.message())
+    }
+
+    pub(super) fn codec_step(
+        &self,
+        id: i64,
+        inflate: bool,
+        input: &[u8],
+        output: Vec<u8>,
+        flush: i32,
+        params: i32,
+    ) -> Result<(i64, i32, Vec<u8>)> {
+        let step = self.with_stream(id, inflate, |stream| {
+            stream.step(input, output, flush, params)
+        })?;
+        Ok((step.packed, step.status, step.output))
+    }
+
+    pub(super) fn inflate_entry(
+        &self,
+        id: i64,
+        input: &[u8],
+        capacity: usize,
+    ) -> Result<(i32, bool, i32, Vec<u8>)> {
+        let Some(output) = native_memory::zeroed(capacity) else {
+            return Ok((0, false, ReturnCode::MemError as i32, Vec::new()));
+        };
+        let step = self.with_stream(id, true, |stream| stream.step(input, output, 0, 0))?;
+        let (read, finished, status, output) = entry_result(step);
+        Ok((read as i32, finished, status, output))
     }
 }
 

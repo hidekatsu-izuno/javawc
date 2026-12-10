@@ -1,9 +1,13 @@
 //! Comparator factories for naturally ordered, custom, and primitive keys.
 
+mod composition;
+pub(in crate::wasm::bytecode) mod order;
+
 use super::{
     BlockType, Builtin, Class as LanguageClass, HeapType, Linker, MethodRef, PAYLOAD, Primitive,
     Read, Result, STATIC, Seek, ValType, W,
 };
+use crate::java::classfile::{PRIVATE, PUBLIC};
 use crate::wasm::bytecode::{
     documents::{nonnull, virtual_call},
     link::NULL_REF,
@@ -15,6 +19,44 @@ type Class = Builtin;
 const ADAPTER: Builtin = Builtin::Language(LanguageClass::KeyComparator);
 const COMPARATOR_TYPE: Builtin = Builtin::Sam(COMPARATOR);
 const APPLY: &str = "(Ljava/lang/Object;)Ljava/lang/Object;";
+
+pub(in crate::wasm::bytecode) fn compare_for_search<R: Read + Seek>(
+    element: u32,
+    key: u32,
+    comparator: Option<u32>,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    if let Some(comparator) = comparator {
+        let compare = virtual_call(
+            COMPARATOR_TYPE,
+            "compare",
+            "(Ljava/lang/Object;Ljava/lang/Object;)I",
+            linker,
+        )?;
+        code.extend([
+            W::LocalGet(comparator),
+            W::RefIsNull,
+            W::I32Eqz,
+            W::If(BlockType::Result(ValType::I32)),
+            W::LocalGet(comparator),
+            W::LocalGet(element),
+            W::LocalGet(key),
+            W::Call(compare),
+            W::Else,
+        ]);
+    }
+    let owner = Builtin::Sam(COMPARABLE);
+    let class = linker.classes.load_builtin(owner);
+    let compare = virtual_call(owner, "compareTo", "(Ljava/lang/Object;)I", linker)?;
+    code.push(W::LocalGet(element));
+    linker.checked_cast(class, element, code);
+    code.extend([W::LocalGet(key), W::Call(compare)]);
+    if comparator.is_some() {
+        code.push(W::End);
+    }
+    Ok(())
+}
 
 #[derive(Clone, Copy)]
 pub(in crate::wasm::bytecode) enum Key {
@@ -28,6 +70,8 @@ pub(in crate::wasm::bytecode) enum Key {
 pub(in crate::wasm::bytecode) enum Method {
     Factory(Key, bool),
     Compare,
+    Composition(composition::Method),
+    Order(Builtin, order::Method),
 }
 
 impl Method {
@@ -41,10 +85,32 @@ impl Method {
         (ADAPTER, "compare", "(Ljava/lang/Object;Ljava/lang/Object;)I") => Self::Compare,
     }
 
-    pub(super) fn flags(self) -> u16 {
+    pub(super) fn find(builtin: Builtin, name: &str, descriptor: &str) -> Option<Self> {
+        Self::operation(builtin, name, descriptor)
+            .or_else(|| {
+                composition::Method::operation(builtin, name, descriptor).map(Self::Composition)
+            })
+            .or_else(|| {
+                order::Method::operation(builtin, name, descriptor)
+                    .map(|method| Self::Order(builtin, method))
+            })
+    }
+
+    pub(super) fn signatures(
+        builtin: Builtin,
+    ) -> impl Iterator<Item = (&'static str, &'static str)> {
+        Self::operation_signatures(builtin)
+            .chain(composition::Method::operation_signatures(builtin))
+            .chain(order::Method::operation_signatures(builtin))
+    }
+
+    pub(super) fn access(self) -> u16 {
         match self {
-            Self::Factory(_, _) => STATIC,
-            Self::Compare => 0,
+            Self::Factory(_, _) => PUBLIC | STATIC,
+            Self::Compare => PUBLIC,
+            Self::Composition(method) => PUBLIC | method.flags(),
+            Self::Order(_, order::Method::ReadResolve) => PRIVATE,
+            Self::Order(builtin, method) => PUBLIC | method.flags(builtin),
         }
     }
 
@@ -53,28 +119,39 @@ impl Method {
         linker: &mut Linker<R>,
         code: &mut Vec<W<'static>>,
     ) -> Result<Vec<ValType>> {
-        let adapter = linker.builtin_instance(ADAPTER);
         match self {
             Self::Factory(key, custom) => {
-                nonnull(0, linker, code);
-                if custom {
-                    nonnull(1, linker, code);
-                }
-                code.extend([
-                    W::I32Const(key as i32),
-                    W::LocalGet(0),
-                    if custom {
-                        W::LocalGet(1)
-                    } else {
-                        W::RefNull(NULL_REF)
-                    },
-                    W::StructNew(adapter),
-                ]);
+                factory(key, custom, 0, linker, code);
                 Ok(vec![])
             }
-            Self::Compare => compare(adapter, linker, code),
+            Self::Compare => compare(linker.builtin_instance(ADAPTER), linker, code),
+            Self::Composition(method) => method.emit(linker, code),
+            Self::Order(builtin, method) => method.emit(builtin, linker, code),
         }
     }
+}
+
+fn factory<R: Read + Seek>(
+    key: Key,
+    custom: bool,
+    extract: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) {
+    nonnull(extract, linker, code);
+    if custom {
+        nonnull(extract + 1, linker, code);
+    }
+    code.extend([
+        W::I32Const(key as i32),
+        W::LocalGet(extract),
+        if custom {
+            W::LocalGet(extract + 1)
+        } else {
+            W::RefNull(NULL_REF)
+        },
+        W::StructNew(linker.builtin_instance(ADAPTER)),
+    ]);
 }
 
 fn field(adapter: u32, slot: u32) -> [W<'static>; 3] {

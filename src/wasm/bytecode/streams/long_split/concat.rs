@@ -1,4 +1,4 @@
-//! A concatenating OfLong spliterator and ordered close handlers for both inputs.
+//! Concatenating spliterators and ordered close handlers for their inputs.
 
 use super::*;
 
@@ -6,7 +6,30 @@ pub(super) const LEFT: u32 = 0;
 pub(super) const RIGHT: u32 = 1;
 const UNSIZED: u32 = 2;
 
-pub(super) fn create<R: Read + Seek>(
+#[derive(Clone, Copy)]
+pub(in crate::wasm::bytecode::streams) enum Kind {
+    Long,
+    Reference,
+}
+
+impl Kind {
+    fn class(self) -> Class {
+        match self {
+            Self::Long => LongConcatSplit,
+            Self::Reference => ReferenceConcatSplit,
+        }
+    }
+
+    fn spliterator(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Long => (LongSpliterator.name(), LONG_SPLIT),
+            Self::Reference => (SPLITERATOR, GENERIC_SPLIT),
+        }
+    }
+}
+
+pub(in crate::wasm::bytecode::streams) fn create<R: Read + Seek>(
+    kind: Kind,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
@@ -15,16 +38,24 @@ pub(super) fn create<R: Read + Seek>(
     const COMBINED: u32 = 4;
     nonnull(0, linker, code);
     nonnull(1, linker, code);
-    let view = call(LongStream.name(), "spliterator", LONG_SPLIT, linker)?;
+    let (stream, factory_name, factory_sig) = match kind {
+        Kind::Long => (LongStream, "longStream", SUPPORT),
+        Kind::Reference => (
+            Stream,
+            "stream",
+            "(Ljava/util/Spliterator;Z)Ljava/util/stream/Stream;",
+        ),
+    };
+    let view = call(stream.name(), "spliterator", kind.spliterator().1, linker)?;
     let estimate = call(SPLITERATOR, "estimateSize", "()J", linker)?;
     let parallel = call(Base.name(), "isParallel", "()Z", linker)?;
-    let owner = linker.classes.load_builtin(Builtin::Streams(LongStream));
+    let owner = linker.classes.load_builtin(Builtin::Streams(stream));
     let support = linker.call(
         owner,
         &MethodRef {
             class: StreamSupport.name().into(),
-            name: "longStream".into(),
-            descriptor: SUPPORT.into(),
+            name: factory_name.into(),
+            descriptor: factory_sig.into(),
         },
         false,
     )?;
@@ -34,8 +65,7 @@ pub(super) fn create<R: Read + Seek>(
         "(Ljava/lang/Runnable;)Ljava/util/stream/BaseStream;",
         linker,
     )?;
-    let split = instance(LongConcatSplit, linker);
-    let close = instance(LongInputClose, linker);
+    let split = instance(kind.class(), linker);
     code.extend([
         W::LocalGet(0),
         W::Call(view),
@@ -62,31 +92,53 @@ pub(super) fn create<R: Read + Seek>(
         W::Call(support),
         W::LocalSet(COMBINED),
     ]);
-    for input in 0..=1 {
-        code.extend([
-            W::LocalGet(COMBINED),
-            W::LocalGet(input),
-            W::StructNew(close),
-            W::Call(on_close),
-            W::Drop,
-        ]);
+    match kind {
+        Kind::Long => {
+            let close = instance(LongInputClose, linker);
+            for input in 0..=1 {
+                code.extend([
+                    W::LocalGet(COMBINED),
+                    W::LocalGet(input),
+                    W::StructNew(close),
+                    W::Call(on_close),
+                    W::Drop,
+                ]);
+            }
+        }
+        Kind::Reference => {
+            code.extend([
+                W::LocalGet(COMBINED),
+                W::LocalGet(0),
+                W::LocalGet(1),
+                W::StructNew(instance(ReferenceConcatClose, linker)),
+                W::Call(on_close),
+                W::Drop,
+            ]);
+        }
     }
     code.push(W::LocalGet(COMBINED));
     Ok(vec![PAYLOAD; 3])
 }
 
-pub(super) fn advance<R: Read + Seek>(
+pub(in crate::wasm::bytecode::streams) fn advance<R: Read + Seek>(
+    kind: Kind,
     each: bool,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
-    let class = instance(LongConcatSplit, linker);
-    let (name, descriptor) = if each {
-        ("forEachRemaining", EACH)
+    let class = instance(kind.class(), linker);
+    let name = if each {
+        "forEachRemaining"
     } else {
-        ("tryAdvance", ADVANCE)
+        "tryAdvance"
     };
-    let take = call(LongSpliterator.name(), name, descriptor, linker)?;
+    let descriptor = match (kind, each) {
+        (Kind::Long, true) => EACH,
+        (Kind::Long, false) => ADVANCE,
+        (Kind::Reference, true) => "(Ljava/util/function/Consumer;)V",
+        (Kind::Reference, false) => "(Ljava/util/function/Consumer;)Z",
+    };
+    let take = call(kind.spliterator().0, name, descriptor, linker)?;
     nonnull(1, linker, code);
     code.extend(field(class, 0, LEFT));
     code.extend([
@@ -100,10 +152,12 @@ pub(super) fn advance<R: Read + Seek>(
     ]);
     if !each {
         code.extend([W::If(BlockType::Empty), W::I32Const(1), W::Return, W::End]);
-        code.extend([
-            W::LocalGet(2),
-            W::Call(linker.stream_helper(Helper::ReleaseLongSplit)),
-        ]);
+        if matches!(kind, Kind::Long) {
+            code.extend([
+                W::LocalGet(2),
+                W::Call(linker.stream_helper(Helper::ReleaseLongSplit)),
+            ]);
+        }
         code.extend(write(class, 0, LEFT, W::RefNull(NULL_REF)));
     }
     code.push(W::End);
@@ -112,12 +166,14 @@ pub(super) fn advance<R: Read + Seek>(
     Ok(vec![PAYLOAD])
 }
 
-pub(super) fn split<R: Read + Seek>(
+pub(in crate::wasm::bytecode::streams) fn split<R: Read + Seek>(
+    kind: Kind,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
-    let class = instance(LongConcatSplit, linker);
-    let split = call(LongSpliterator.name(), "trySplit", LONG_SPLIT, linker)?;
+    let class = instance(kind.class(), linker);
+    let (owner, descriptor) = kind.spliterator();
+    let split = call(owner, "trySplit", descriptor, linker)?;
     code.extend(field(class, 0, LEFT));
     code.extend([W::LocalTee(1), W::RefIsNull, W::If(BlockType::Empty)]);
     code.extend(field(class, 0, RIGHT));
@@ -127,11 +183,12 @@ pub(super) fn split<R: Read + Seek>(
     Ok(vec![PAYLOAD])
 }
 
-pub(super) fn estimate<R: Read + Seek>(
+pub(in crate::wasm::bytecode::streams) fn estimate<R: Read + Seek>(
+    kind: Kind,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
-    let class = instance(LongConcatSplit, linker);
+    let class = instance(kind.class(), linker);
     let estimate = call(SPLITERATOR, "estimateSize", "()J", linker)?;
     code.extend(field(class, 0, LEFT));
     code.extend([W::LocalTee(1), W::RefIsNull, W::If(BlockType::Empty)]);
@@ -159,11 +216,12 @@ pub(super) fn estimate<R: Read + Seek>(
     Ok(vec![PAYLOAD, ValType::I64])
 }
 
-pub(super) fn flags<R: Read + Seek>(
+pub(in crate::wasm::bytecode::streams) fn flags<R: Read + Seek>(
+    kind: Kind,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<()> {
-    let class = instance(LongConcatSplit, linker);
+    let class = instance(kind.class(), linker);
     let flags = call(SPLITERATOR, "characteristics", "()I", linker)?;
     code.extend(field(class, 0, LEFT));
     code.extend([W::RefIsNull, W::If(BlockType::Empty)]);
@@ -185,11 +243,12 @@ pub(super) fn flags<R: Read + Seek>(
     Ok(())
 }
 
-pub(super) fn comparator<R: Read + Seek>(
+pub(in crate::wasm::bytecode::streams) fn comparator<R: Read + Seek>(
+    kind: Kind,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<()> {
-    let class = instance(LongConcatSplit, linker);
+    let class = instance(kind.class(), linker);
     code.extend(field(class, 0, LEFT));
     code.extend([W::RefIsNull, W::I32Eqz, W::If(BlockType::Empty)]);
     code.extend(exceptions::throw_new(
@@ -204,4 +263,33 @@ pub(super) fn comparator<R: Read + Seek>(
         linker,
     )?));
     Ok(())
+}
+
+pub(in crate::wasm::bytecode::streams) fn close<R: Read + Seek>(
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    let class = instance(ReferenceConcatClose, linker);
+    let close = call(Base.name(), "close", "()V", linker)?;
+    let suppress = call(
+        "java/lang/Throwable",
+        "addSuppressed",
+        "(Ljava/lang/Throwable;)V",
+        linker,
+    )?;
+    for input in [LEFT, RIGHT] {
+        let mut invoke = field(class, 0, input).to_vec();
+        invoke.push(W::Call(close));
+        pipeline::catch_close(invoke, 1, 2, suppress, code);
+    }
+    code.extend([
+        W::LocalGet(1),
+        W::RefIsNull,
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+        W::LocalGet(1),
+        W::Throw(TAG),
+        W::End,
+    ]);
+    Ok(vec![PAYLOAD; 2])
 }

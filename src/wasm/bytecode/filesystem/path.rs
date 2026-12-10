@@ -1,9 +1,26 @@
 //! Default filesystem paths in WasmGC and the Path API's host calls.
 
+pub(in crate::wasm::bytecode) mod access;
+pub(in crate::wasm::bytecode) mod attributes;
+mod basic;
+pub(in crate::wasm::bytecode) mod channel;
+mod posix_permissions;
+mod contents;
+mod descriptor;
 mod directory;
+mod file_input;
+mod file_output;
+mod file_store;
+mod file_stream;
+mod file_time;
+mod input;
+mod links;
+mod move_file;
 mod output;
+mod random_access;
+mod stream_copy;
 pub(in crate::wasm::bytecode) mod system;
-pub(in crate::wasm::bytecode) use output::open_file_channel;
+mod temporary;
 
 use std::io::{Read, Seek};
 
@@ -11,7 +28,7 @@ use anyhow::Result;
 use wasm_encoder::{BlockType, HeapType, Instruction as W, ValType};
 
 use crate::{
-    java::classfile::{ABSTRACT, ENUM, FINAL, INTERFACE, MethodRef, PUBLIC, STATIC},
+    java::classfile::{ABSTRACT, ENUM, FINAL, INTERFACE, MethodRef, PUBLIC, STATIC, VARARGS},
     wasm::archive_runtime::{
         Import,
         filesystem::{attribute, path as abi},
@@ -29,6 +46,7 @@ use crate::wasm::bytecode::{
 const PATH: &str = "()Ljava/nio/file/Path;";
 const PATH_ARG: &str = "(Ljava/nio/file/Path;)Ljava/nio/file/Path;";
 const STRING_ARG: &str = "(Ljava/lang/String;)Ljava/nio/file/Path;";
+const REAL_PATH: &str = "([Ljava/nio/file/LinkOption;)Ljava/nio/file/Path;";
 const INPUT: u32 = THROWABLE_FIELDS.len() as u32;
 const INDEX: u32 = INPUT + 1;
 
@@ -55,17 +73,31 @@ pub(in crate::wasm::bytecode) enum Class {
     PatternSyntax,
     Files,
     LinkOption,
+    AccessMode,
     StandardOpenOption,
+    StandardCopyOption,
+    PosixPermission,
+    PosixPermissions,
+    PosixPermissionAttribute,
     WasiOutput,
     FileOutput,
+    FileInput,
     OpenOption,
     CopyOption,
     DirectoryStream,
     DirectoryFilter,
+    FileAttribute,
     WasiDirectoryStream,
     DirectoryIterator,
+    DirectoryListIterator,
+    DirectoryListClose,
     AcceptAllDirectoryFilter,
     GlobDirectoryFilter,
+    Channel(channel::Kind),
+    FileStore(file_store::Kind),
+    FileTime,
+    BasicFile(basic::Kind),
+    Random(random_access::Kind),
 }
 
 impl Class {
@@ -91,21 +123,159 @@ impl Class {
         Self::PatternSyntax,
         Self::Files,
         Self::LinkOption,
+        Self::AccessMode,
         Self::StandardOpenOption,
+        Self::StandardCopyOption,
+        Self::PosixPermission,
+        Self::PosixPermissions,
+        Self::PosixPermissionAttribute,
+        Self::FileTime,
+        Self::BasicFile(basic::Kind::Attributes),
+        Self::BasicFile(basic::Kind::UnixAttributes),
+        Self::BasicFile(basic::Kind::UnixView),
+        Self::BasicFile(basic::Kind::Key),
         Self::WasiOutput,
         Self::FileOutput,
+        Self::FileInput,
         Self::OpenOption,
         Self::CopyOption,
         Self::DirectoryStream,
         Self::DirectoryFilter,
+        Self::FileAttribute,
         Self::WasiDirectoryStream,
         Self::DirectoryIterator,
+        Self::DirectoryListIterator,
+        Self::DirectoryListClose,
         Self::AcceptAllDirectoryFilter,
         Self::GlobDirectoryFilter,
+        Self::FileStore(file_store::Kind::Store),
+        Self::FileStore(file_store::Kind::Linux),
+        Self::FileStore(file_store::Kind::Attribute),
+        Self::FileStore(file_store::Kind::FileAttribute),
+        Self::FileStore(file_store::Kind::StoreAttribute),
+        Self::FileStore(file_store::Kind::Basic),
+        Self::FileStore(file_store::Kind::Owner),
+        Self::FileStore(file_store::Kind::Posix),
+        Self::FileStore(file_store::Kind::Dos),
+        Self::FileStore(file_store::Kind::User),
+        Self::Channel(channel::Kind::Channel),
+        Self::Channel(channel::Kind::Readable),
+        Self::Channel(channel::Kind::Writable),
+        Self::Channel(channel::Kind::Byte),
+        Self::Channel(channel::Kind::Seekable),
+        Self::Channel(channel::Kind::Scattering),
+        Self::Channel(channel::Kind::Gathering),
+        Self::Channel(channel::Kind::Interruptible),
+        Self::Channel(channel::Kind::AbstractInterruptible),
+        Self::Channel(channel::Kind::File),
+        Self::Channel(channel::Kind::WasiFile),
+        Self::Channel(channel::Kind::Adapters),
+        Self::Channel(channel::Kind::InputAdapter),
+        Self::Channel(channel::Kind::OutputAdapter),
+        Self::Channel(channel::Kind::FileLock),
+        Self::Channel(channel::Kind::NativeLock),
+        Self::Channel(channel::Kind::OverlappingLock),
+        Self::Channel(channel::Kind::LockInterrupted),
+        Self::Channel(channel::Kind::AsyncClose),
+        Self::Channel(channel::Kind::ClosedByInterrupt),
+        Self::Channel(channel::Kind::MapMode),
+        Self::Channel(channel::Kind::AsyncChannel),
+        Self::Channel(channel::Kind::AsyncByte),
+        Self::Channel(channel::Kind::AsyncFile),
+        Self::Channel(channel::Kind::WasiAsyncFile),
+        Self::Channel(channel::Kind::AsyncFileFuture),
+        Self::Channel(channel::Kind::AsyncFileTask),
+        Self::Channel(channel::Kind::CompletionHandler),
+        Self::Channel(channel::Kind::Socket(channel::socket::Kind::Network)),
+        Self::Channel(channel::Kind::Socket(channel::socket::Kind::Selectable)),
+        Self::Channel(channel::Kind::Socket(
+            channel::socket::Kind::AbstractSelectable,
+        )),
+        Self::Channel(channel::Kind::Socket(channel::socket::Kind::Socket)),
+        Self::Channel(channel::Kind::Socket(channel::socket::Kind::Native)),
+        Self::Channel(channel::Kind::Socket(channel::socket::Kind::Server)),
+        Self::Channel(channel::Kind::Socket(channel::socket::Kind::NativeServer)),
+        Self::Channel(channel::Kind::Socket(channel::socket::Kind::Family)),
+        Self::Channel(channel::Kind::Socket(channel::socket::Kind::StandardFamily)),
+        Self::Channel(channel::Kind::Socket(channel::socket::Kind::Selector)),
+        Self::Channel(channel::Kind::Socket(
+            channel::socket::Kind::AbstractSelector,
+        )),
+        Self::Channel(channel::Kind::Socket(channel::socket::Kind::NativeSelector)),
+        Self::Channel(channel::Kind::Socket(channel::socket::Kind::SelectionKey)),
+        Self::Channel(channel::Kind::Socket(channel::socket::Kind::AbstractKey)),
+        Self::Channel(channel::Kind::Socket(channel::socket::Kind::NativeKey)),
+        Self::Channel(channel::Kind::Socket(channel::socket::Kind::SelectedKeys)),
+        Self::Channel(channel::Kind::Socket(channel::socket::Kind::ClosedSelector)),
+        Self::Channel(channel::Kind::Socket(
+            channel::socket::Kind::IllegalSelector,
+        )),
+        Self::Channel(channel::Kind::Socket(
+            channel::socket::Kind::IllegalBlocking,
+        )),
+        Self::Channel(channel::Kind::Socket(channel::socket::Kind::ClientAdaptor)),
+        Self::Channel(channel::Kind::Socket(
+            channel::socket::Kind::ListenerAdaptor,
+        )),
+        Self::Channel(channel::Kind::Socket(channel::socket::Kind::AdaptorInput)),
+        Self::Channel(channel::Kind::Socket(channel::socket::Kind::AdaptorOutput)),
+        Self::Channel(channel::Kind::Socket(channel::socket::Kind::AlreadyBound)),
+        Self::Channel(channel::Kind::Socket(
+            channel::socket::Kind::AlreadyConnected,
+        )),
+        Self::Channel(channel::Kind::Socket(
+            channel::socket::Kind::ConnectionPending,
+        )),
+        Self::Channel(channel::Kind::Socket(channel::socket::Kind::NoPending)),
+        Self::Channel(channel::Kind::Socket(channel::socket::Kind::NotConnected)),
+        Self::Channel(channel::Kind::Socket(channel::socket::Kind::NotBound)),
+        Self::Channel(channel::Kind::Socket(channel::socket::Kind::Unresolved)),
+        Self::Channel(channel::Kind::Socket(
+            channel::socket::Kind::UnsupportedAddress,
+        )),
+        Self::Channel(channel::Kind::Socket(channel::socket::Kind::CancelledKey)),
+        Self::Channel(channel::Kind::Socket(channel::socket::Kind::AsyncSocket)),
+        Self::Channel(channel::Kind::Socket(
+            channel::socket::Kind::NativeAsyncSocket,
+        )),
+        Self::Channel(channel::Kind::Socket(
+            channel::socket::Kind::AsyncSocketOperation,
+        )),
+        Self::Channel(channel::Kind::Socket(
+            channel::socket::Kind::AsyncSocketTask,
+        )),
+        Self::Channel(channel::Kind::Socket(channel::socket::Kind::ReadPending)),
+        Self::Channel(channel::Kind::Socket(channel::socket::Kind::WritePending)),
+        Self::Channel(channel::Kind::Socket(
+            channel::socket::Kind::InterruptedTimeout,
+        )),
+        Self::Channel(channel::Kind::Socket(channel::socket::Kind::AsyncServer)),
+        Self::Channel(channel::Kind::Socket(
+            channel::socket::Kind::NativeAsyncServer,
+        )),
+        Self::Channel(channel::Kind::Socket(channel::socket::Kind::AcceptPending)),
+        Self::Channel(channel::Kind::Socket(channel::socket::Kind::AsyncGroup)),
+        Self::Channel(channel::Kind::Socket(channel::socket::Kind::NativeAsyncGroup)),
+        Self::Channel(channel::Kind::Socket(channel::socket::Kind::ShutdownAsyncGroup)),
+        Self::Channel(channel::Kind::Socket(channel::socket::Kind::SocketOption)),
+        Self::Channel(channel::Kind::Socket(
+            channel::socket::Kind::StandardOptions,
+        )),
+        Self::Channel(channel::Kind::Socket(channel::socket::Kind::StandardOption)),
+        Self::Channel(channel::Kind::Socket(channel::socket::Kind::ExtendedOptions)),
+        Self::Channel(channel::Kind::Socket(channel::socket::Kind::ExtendedOption)),
+        Self::Random(random_access::Kind::RandomFile),
+        Self::Random(random_access::Kind::FileDescriptor),
+        Self::Random(random_access::Kind::SyncFailure),
     ];
 
     pub fn name(self) -> &'static str {
         match self {
+            Self::Channel(class) => class.name(),
+            Self::FileStore(class) => class.name(),
+            Self::FileTime => "java/nio/file/attribute/FileTime",
+            Self::BasicFile(class) => class.name(),
+            Self::Random(class) => class.name(),
             Self::Path => "java/nio/file/Path",
             Self::UnixPath => "sun/nio/fs/UnixPath",
             Self::Paths => "java/nio/file/Paths",
@@ -127,15 +297,24 @@ impl Class {
             Self::PatternSyntax => "java/util/regex/PatternSyntaxException",
             Self::Files => "java/nio/file/Files",
             Self::LinkOption => "java/nio/file/LinkOption",
+            Self::AccessMode => "java/nio/file/AccessMode",
             Self::StandardOpenOption => "java/nio/file/StandardOpenOption",
+            Self::StandardCopyOption => "java/nio/file/StandardCopyOption",
+            Self::PosixPermission => "java/nio/file/attribute/PosixFilePermission",
+            Self::PosixPermissions => "java/nio/file/attribute/PosixFilePermissions",
+            Self::PosixPermissionAttribute => "java/nio/file/attribute/PosixFilePermissions$1",
             Self::WasiOutput => "javawc/internal/WasiFileOutputStream",
             Self::FileOutput => "java/io/FileOutputStream",
+            Self::FileInput => "java/io/FileInputStream",
             Self::OpenOption => "java/nio/file/OpenOption",
             Self::CopyOption => "java/nio/file/CopyOption",
             Self::DirectoryStream => "java/nio/file/DirectoryStream",
             Self::DirectoryFilter => "java/nio/file/DirectoryStream$Filter",
+            Self::FileAttribute => "java/nio/file/attribute/FileAttribute",
             Self::WasiDirectoryStream => "javawc/internal/WasiDirectoryStream",
             Self::DirectoryIterator => "javawc/internal/DirectoryIterator",
+            Self::DirectoryListIterator => "javawc/internal/DirectoryListIterator",
+            Self::DirectoryListClose => "javawc/internal/DirectoryListClose",
             Self::AcceptAllDirectoryFilter => "javawc/internal/AcceptAllDirectoryFilter",
             Self::GlobDirectoryFilter => "javawc/internal/GlobDirectoryFilter",
         }
@@ -143,15 +322,24 @@ impl Class {
 
     pub fn access(self) -> u16 {
         match self {
+            Self::Channel(class) => class.access(),
+            Self::FileStore(class) => class.access(),
+            Self::BasicFile(class) => class.access(),
+            Self::Random(class) => class.access(),
             Self::Path
             | Self::Watchable
             | Self::PathMatcher
             | Self::OpenOption
             | Self::CopyOption
             | Self::DirectoryStream
+            | Self::FileAttribute
             | Self::DirectoryFilter => PUBLIC | INTERFACE | ABSTRACT,
-            Self::LinkOption | Self::StandardOpenOption => PUBLIC | FINAL | ENUM,
-            Self::UnixPath => 0,
+            Self::LinkOption
+            | Self::AccessMode
+            | Self::StandardOpenOption
+            | Self::StandardCopyOption
+            | Self::PosixPermission => PUBLIC | FINAL | ENUM,
+            Self::UnixPath | Self::PosixPermissionAttribute => 0,
             Self::WasiOutput => FINAL,
             Self::Iterator
             | Self::WasiFileSystem
@@ -159,11 +347,14 @@ impl Class {
             | Self::WasiMatcher
             | Self::WasiDirectoryStream
             | Self::DirectoryIterator
+            | Self::DirectoryListIterator
+            | Self::DirectoryListClose
             | Self::AcceptAllDirectoryFilter
             | Self::GlobDirectoryFilter => FINAL,
-            Self::Paths | Self::FileSystems | Self::Files => PUBLIC | FINAL,
+            Self::Paths | Self::FileSystems | Self::Files | Self::FileTime | Self::PosixPermissions => PUBLIC | FINAL,
             Self::FileSystem | Self::Provider => PUBLIC | ABSTRACT,
             Self::InvalidPath
+            | Self::FileInput
             | Self::FileOutput
             | Self::ProviderMismatch
             | Self::FileSystemNotFound
@@ -176,8 +367,16 @@ impl Class {
 
     pub fn parent(self) -> Builtin {
         match self {
-            Self::LinkOption | Self::StandardOpenOption => Builtin::Enum,
+            Self::Channel(class) => class.parent(),
+            Self::FileStore(class) => class.parent(),
+            Self::Random(class) => class.parent(),
+            Self::LinkOption
+            | Self::AccessMode
+            | Self::StandardOpenOption
+            | Self::StandardCopyOption
+            | Self::PosixPermission => Builtin::Enum,
             Self::WasiOutput | Self::FileOutput => Builtin::OutputStream,
+            Self::FileInput => Builtin::InputStream,
             Self::InvalidPath | Self::ProviderMismatch | Self::PatternSyntax => {
                 Builtin::IllegalArgumentException
             }
@@ -193,15 +392,21 @@ impl Class {
 
     pub fn interfaces(self) -> &'static [Builtin] {
         match self {
+            Self::Channel(class) => class.interfaces(),
+            Self::FileStore(class) => class.interfaces(),
+            Self::BasicFile(class) => class.interfaces(),
+            Self::Random(class) => class.interfaces(),
+            Self::FileTime => &[Builtin::Sam(sam::COMPARABLE)],
             Self::Path => &[
                 Builtin::Sam(sam::COMPARABLE),
                 Builtin::Collections(collections::Class::Iterable),
                 Builtin::NioPath(Self::Watchable),
             ],
             Self::UnixPath => &[Builtin::NioPath(Self::Path)],
-            Self::Iterator | Self::DirectoryIterator => {
+            Self::Iterator | Self::DirectoryIterator | Self::DirectoryListIterator => {
                 &[Builtin::Collections(collections::Class::Iterator)]
             }
+            Self::DirectoryListClose => &[Builtin::Sam(sam::RUNNABLE)],
             Self::DirectoryStream => &[
                 Builtin::Closeable,
                 Builtin::Collections(collections::Class::Iterable),
@@ -217,19 +422,30 @@ impl Class {
             ],
             Self::WasiMatcher => &[Builtin::NioPath(Self::PathMatcher)],
             Self::StandardOpenOption => &[Builtin::NioPath(Self::OpenOption)],
+            Self::StandardCopyOption => &[Builtin::NioPath(Self::CopyOption)],
+            Self::PosixPermissionAttribute => &[Builtin::NioPath(Self::FileAttribute)],
             _ => &[],
         }
     }
 
     pub fn fields(self) -> &'static [ValType] {
         match self {
+            Self::Channel(class) => class.fields(),
+            Self::FileStore(class) => class.fields(),
+            Self::FileTime => file_time::FIELDS,
+            Self::BasicFile(class) => class.fields(),
+            Self::Random(class) => class.fields(),
             Self::UnixPath => &[PAYLOAD],
             Self::Iterator | Self::InvalidPath => &[PAYLOAD, ValType::I32],
             Self::PatternSyntax => &[PAYLOAD, PAYLOAD, ValType::I32],
-            Self::WasiMatcher | Self::WasiOutput | Self::FileOutput => &[system::EXTERN],
+            Self::WasiMatcher | Self::WasiOutput => &[system::EXTERN],
+            Self::FileOutput => file_stream::FIELDS,
+            Self::FileInput => file_input::FIELDS,
             Self::WasiDirectoryStream => directory::STREAM_FIELDS,
             Self::DirectoryIterator => &[PAYLOAD, PAYLOAD, ValType::I32],
+            Self::DirectoryListIterator | Self::DirectoryListClose => &[PAYLOAD],
             Self::GlobDirectoryFilter => &[PAYLOAD],
+            Self::PosixPermissionAttribute => &[PAYLOAD],
             _ => &[],
         }
     }
@@ -241,6 +457,7 @@ pub(in crate::wasm::bytecode) enum Method {
     Make(u16),
     String,
     ToFile,
+    RealPath(bool),
     Iter,
     HasNext,
     Next,
@@ -253,9 +470,25 @@ pub(in crate::wasm::bytecode) enum Method {
     InvalidMessage,
     System(system::Method),
     FileTest(i32),
+    Access(access::Method),
     Options(Class, bool),
+    Channel(channel::Method),
+    Attributes(attributes::Method),
+    PosixPermissions(posix_permissions::Method),
+    Contents(contents::Method),
+    Store(file_store::Method),
+    Time(file_time::Method),
+    Basic(basic::Method),
+    Input(input::Method),
     Output(output::Method),
+    StreamCopy(stream_copy::Method),
+    FileInput(file_input::Method),
+    FileOutput(file_output::Method),
     Directory(directory::Method),
+    Links(links::Method),
+    Move(move_file::Method),
+    Temporary(temporary::Method),
+    Random(random_access::Method),
 }
 
 impl Method {
@@ -276,6 +509,7 @@ impl Method {
             Self::Text(abi::SUBPATH),
         ),
         ("toAbsolutePath", PATH, Self::Text(abi::ABSOLUTE)),
+        ("toRealPath", REAL_PATH, Self::RealPath(true)),
         ("normalize", PATH, Self::Text(abi::NORMALIZE)),
         ("resolve", PATH_ARG, Self::TextWithPath(abi::RESOLVE, false)),
         (
@@ -373,12 +607,6 @@ impl Method {
 
     const FILE_TEST: &str = "(Ljava/nio/file/Path;[Ljava/nio/file/LinkOption;)Z";
     const FILE_TESTS: &[(&str, &str, Self)] = &[
-        ("exists", Self::FILE_TEST, Self::FileTest(attribute::EXISTS)),
-        (
-            "notExists",
-            Self::FILE_TEST,
-            Self::FileTest(attribute::NOT_EXISTS),
-        ),
         (
             "isRegularFile",
             Self::FILE_TEST,
@@ -421,12 +649,73 @@ impl Method {
         ),
     ];
 
+    const COPY_OPTIONS: &[(&str, &str, Self)] = &[
+        (
+            "values",
+            "()[Ljava/nio/file/StandardCopyOption;",
+            Self::Options(Class::StandardCopyOption, false),
+        ),
+        (
+            "valueOf",
+            "(Ljava/lang/String;)Ljava/nio/file/StandardCopyOption;",
+            Self::Options(Class::StandardCopyOption, true),
+        ),
+    ];
+
     pub fn find(class: Class, name: &str, descriptor: &str) -> Option<Self> {
+        if let Some(method) = access::Method::operation(class, name, descriptor) {
+            return Some(Self::Access(method));
+        }
+        if let Some(method) = attributes::Method::operation(class, name, descriptor) {
+            return Some(Self::Attributes(method));
+        }
+        if let Some(method) = posix_permissions::Method::operation(class, name, descriptor) {
+            return Some(Self::PosixPermissions(method));
+        }
+        if let Some(method) = channel::Method::find(class, name, descriptor) {
+            return Some(Self::Channel(method));
+        }
+        if let Some(method) = random_access::Method::find(class, name, descriptor) {
+            return Some(Self::Random(method));
+        }
         if let Some(method) = directory::Method::operation(class, name, descriptor) {
             return Some(Self::Directory(method));
         }
+        if let Some(method) = links::Method::operation(class, name, descriptor) {
+            return Some(Self::Links(method));
+        }
+        if let Some(method) = move_file::Method::operation(class, name, descriptor) {
+            return Some(Self::Move(method));
+        }
+        if let Some(method) = temporary::Method::operation(class, name, descriptor) {
+            return Some(Self::Temporary(method));
+        }
+        if let Some(method) = input::Method::operation(class, name, descriptor) {
+            return Some(Self::Input(method));
+        }
+        if let Some(method) = stream_copy::Method::operation(class, name, descriptor) {
+            return Some(Self::StreamCopy(method));
+        }
+        if let Some(method) = contents::Method::operation(class, name, descriptor) {
+            return Some(Self::Contents(method));
+        }
+        if let Some(method) = file_store::Method::operation(class, name, descriptor) {
+            return Some(Self::Store(method));
+        }
+        if let Some(method) = file_time::Method::operation(class, name, descriptor) {
+            return Some(Self::Time(method));
+        }
+        if let Some(method) = basic::Method::operation(class, name, descriptor) {
+            return Some(Self::Basic(method));
+        }
         if let Some(method) = output::Method::operation(class, name, descriptor) {
             return Some(Self::Output(method));
+        }
+        if let Some(method) = file_input::Method::operation(class, name, descriptor) {
+            return Some(Self::FileInput(method));
+        }
+        if let Some(method) = file_output::Method::operation(class, name, descriptor) {
+            return Some(Self::FileOutput(method));
         }
         if let Some(method) = system::Method::find(class, name, descriptor) {
             return Some(Self::System(method));
@@ -439,12 +728,10 @@ impl Method {
         Self::operations(class)
             .iter()
             .find(|&&(method, signature, _)| (method, signature) == (name, descriptor))
-            .map(|&(_, _, method)| {
-                if class == Class::Path {
-                    Self::Abstract
-                } else {
-                    method
-                }
+            .map(|&(_, _, method)| match (class, method) {
+                (Class::Path, Self::RealPath(_)) => Self::RealPath(false),
+                (Class::Path, _) => Self::Abstract,
+                _ => method,
             })
     }
 
@@ -456,6 +743,7 @@ impl Method {
             Class::Files => Self::FILE_TESTS,
             Class::LinkOption => Self::LINK_OPTIONS,
             Class::StandardOpenOption => Self::OPEN_OPTIONS,
+            Class::StandardCopyOption => Self::COPY_OPTIONS,
             _ => &[],
         }
     }
@@ -470,17 +758,81 @@ impl Method {
             .iter()
             .map(|&(name, descriptor, _)| (name, descriptor))
             .chain(factory)
+            .chain(access::Method::operation_signatures(class))
+            .chain(attributes::Method::operation_signatures(class))
+            .chain(posix_permissions::Method::operation_signatures(class))
+            .chain(channel::Method::signatures(class))
+            .chain(random_access::Method::signatures(class))
+            .chain(contents::Method::operation_signatures(class))
+            .chain(file_store::Method::operation_signatures(class))
+            .chain(file_time::Method::operation_signatures(class))
+            .chain(basic::Method::operation_signatures(class))
             .chain(output::Method::operation_signatures(class))
+            .chain(file_input::Method::operation_signatures(class))
+            .chain(file_output::Method::operation_signatures(class))
+            .chain(input::Method::operation_signatures(class))
+            .chain(stream_copy::Method::operation_signatures(class))
             .chain(directory::Method::operation_signatures(class))
+            .chain(links::Method::operation_signatures(class))
+            .chain(move_file::Method::operation_signatures(class))
+            .chain(temporary::Method::operation_signatures(class))
             .chain(system::Method::operation_signatures(class))
             .chain(system::pattern_error_signatures(class))
     }
 
     pub fn access(self) -> u16 {
+        if let Self::Access(method) = self {
+            return method.access();
+        }
+        if let Self::Attributes(method) = self {
+            return method.access();
+        }
+        if let Self::PosixPermissions(method) = self {
+            return method.access();
+        }
+        if let Self::Channel(method) = self {
+            return method.access();
+        }
+        if let Self::Random(method) = self {
+            return method.access();
+        }
         if let Self::Directory(method) = self {
             return method.access();
         }
+        if let Self::Links(method) = self {
+            return method.access();
+        }
+        if let Self::Move(method) = self {
+            return method.access();
+        }
+        if let Self::Temporary(_) = self {
+            return temporary::Method::ACCESS;
+        }
         if let Self::Output(method) = self {
+            return method.access();
+        }
+        if let Self::FileInput(method) = self {
+            return method.flags();
+        }
+        if let Self::FileOutput(method) = self {
+            return method.access();
+        }
+        if let Self::Input(method) = self {
+            return method.access();
+        }
+        if let Self::StreamCopy(method) = self {
+            return method.access();
+        }
+        if let Self::Contents(_) = self {
+            return contents::Method::ACCESS;
+        }
+        if let Self::Store(method) = self {
+            return method.access();
+        }
+        if let Self::Time(method) = self {
+            return method.access();
+        }
+        if let Self::Basic(method) = self {
             return method.access();
         }
         if let Self::System(method) = self {
@@ -490,6 +842,8 @@ impl Method {
             | match self {
                 Self::Make(_) | Self::FileTest(_) | Self::Options(_, _) => STATIC,
                 Self::Abstract => ABSTRACT,
+                Self::RealPath(true) => VARARGS,
+                Self::RealPath(false) => ABSTRACT | VARARGS,
                 _ => 0,
             }
     }
@@ -497,6 +851,11 @@ impl Method {
     pub fn since(self) -> u16 {
         match self {
             Self::Make(release) => release,
+            Self::Channel(method) => method.since(),
+            Self::Access(method) => method.since(),
+            Self::Contents(method) => method.since(),
+            Self::FileInput(method) => method.since(),
+            Self::Store(method) => method.since(),
             Self::System(method) => method.since(),
             _ => 8,
         }
@@ -507,25 +866,94 @@ impl Method {
         linker: &mut Linker<R>,
         mut code: Vec<W<'static>>,
     ) -> Result<Body> {
+        if let Self::Access(method) = self {
+            return method.emit(linker, code);
+        }
+        if let Self::PosixPermissions(method) = self {
+            return method.emit(linker, code);
+        }
+        if let Self::Attributes(method) = self {
+            return method.emit(linker, code);
+        }
+        if let Self::Channel(method) = self {
+            return method.emit(linker, code);
+        }
+        if let Self::Random(method) = self {
+            return method.emit(linker, code);
+        }
         if let Self::Output(method) = self {
             return method.emit(linker, code);
         }
+        if let Self::FileInput(method) = self {
+            return method.emit(linker, code);
+        }
+        if let Self::FileOutput(method) = self {
+            return method.emit(linker, code);
+        }
+        if let Self::Input(method) = self {
+            return method.emit(linker, code);
+        }
+        if let Self::StreamCopy(method) = self {
+            return method.emit(linker, code);
+        }
+        if let Self::Contents(method) = self {
+            return method.emit(linker, code);
+        }
+        if let Self::Store(method) = self {
+            return method.emit(linker, code);
+        }
+        if let Self::Time(method) = self {
+            return method.emit(linker, code);
+        }
+        if let Self::Basic(method) = self {
+            return method.emit(linker, code);
+        }
         if let Self::Directory(method) = self {
+            return method.emit(linker, code);
+        }
+        if let Self::Links(method) = self {
+            return method.emit(linker, code);
+        }
+        if let Self::Move(method) = self {
+            return method.emit(linker, code);
+        }
+        if let Self::Temporary(method) = self {
             return method.emit(linker, code);
         }
         if let Self::System(method) = self {
             return method.emit(linker, code);
         }
         let mut locals = Vec::new();
-        if matches!(self, Self::Abstract) {
+        if matches!(self, Self::Abstract | Self::RealPath(false)) {
             code.extend([W::Unreachable, W::End]);
             return Ok(Body::new(locals, code));
         }
         let layout = Layout::new(linker)?;
         match self {
-            Self::Abstract | Self::Output(_) | Self::System(_) | Self::Directory(_) => {
+            Self::Abstract
+            | Self::RealPath(false)
+            | Self::Access(_)
+            | Self::Attributes(_)
+            | Self::PosixPermissions(_)
+            | Self::Channel(_)
+            | Self::Random(_)
+            | Self::Contents(_)
+            | Self::Store(_)
+            | Self::Time(_)
+            | Self::Basic(_)
+            | Self::Output(_)
+            | Self::FileInput(_)
+            | Self::FileOutput(_)
+            | Self::Input(_)
+            | Self::StreamCopy(_)
+            | Self::System(_)
+            | Self::Directory(_)
+            | Self::Links(_)
+            | Self::Move(_)
+            | Self::Temporary(_) => {
                 unreachable!("method is emitted separately")
             }
+            Self::RealPath(true) => locals = directory::real_path(&layout, linker, &mut code)?,
             Self::Options(class, by_name) => {
                 let option = Builtin::NioPath(class);
                 if by_name {
@@ -800,6 +1228,63 @@ impl Method {
         code.push(W::End);
         Ok(Body::new(locals, code))
     }
+}
+
+pub(in crate::wasm::bytecode) fn class_signature(owner: &str) -> Option<&'static str> {
+    match owner {
+        "java/nio/file/attribute/FileTime" => {
+            Some("Ljava/lang/Object;Ljava/lang/Comparable<Ljava/nio/file/attribute/FileTime;>;")
+        }
+        _ => directory::class_signature(owner)
+            .or_else(|| posix_permissions::class_signature(owner))
+            .or_else(|| channel::async_class_signature(owner))
+            .or_else(|| channel::socket::option::class_signature(owner)),
+    }
+}
+
+pub(in crate::wasm::bytecode) fn signature(
+    owner: &str,
+    name: &str,
+    descriptor: &str,
+) -> Option<&'static str> {
+    directory::signature(owner, name, descriptor)
+        .or_else(|| links::signature(owner, name, descriptor))
+        .or_else(|| temporary::signature(owner, name, descriptor))
+        .or_else(|| contents::signature(owner, name, descriptor))
+        .or_else(|| file_store::signature(owner, name, descriptor))
+        .or_else(|| attributes::signature(owner, name, descriptor))
+        .or_else(|| posix_permissions::signature(owner, name, descriptor))
+        .or_else(|| basic::signature(owner, name, descriptor))
+        .or_else(|| channel::async_signature(owner, name, descriptor))
+        .or_else(|| channel::socket::asynchronous::signature(owner, name, descriptor))
+        .or_else(|| channel::socket::option::signature(owner, name, descriptor))
+}
+
+pub(in crate::wasm::bytecode) fn checked_exceptions(
+    owner: &str,
+    name: &str,
+    descriptor: &str,
+) -> Option<&'static [&'static str]> {
+    if (owner, name, descriptor) == ("java/nio/channels/AsynchronousChannel", "close", "()V") {
+        return Some(&["java/io/IOException"]);
+    }
+    directory::checked_exceptions(owner, name, descriptor)
+        .or_else(|| links::checked_exceptions(owner, name, descriptor))
+        .or_else(|| move_file::checked_exceptions(owner, name, descriptor))
+        .or_else(|| temporary::checked_exceptions(owner, name, descriptor))
+        .or_else(|| access::checked_exceptions(owner, name, descriptor))
+        .or_else(|| random_access::checked_exceptions(owner, name, descriptor))
+        .or_else(|| file_input::checked_exceptions(owner, name, descriptor))
+        .or_else(|| file_output::checked_exceptions(owner, name, descriptor))
+        .or_else(|| input::checked_exceptions(owner, name, descriptor))
+        .or_else(|| output::checked_exceptions(owner, name, descriptor))
+        .or_else(|| stream_copy::checked_exceptions(owner, name, descriptor))
+        .or_else(|| contents::checked_exceptions(owner, name, descriptor))
+        .or_else(|| file_store::checked_exceptions(owner, name, descriptor))
+        .or_else(|| attributes::checked_exceptions(owner, name, descriptor))
+        .or_else(|| basic::checked_exceptions(owner, name, descriptor))
+        .or_else(|| channel::socket::asynchronous::checked_exceptions(owner, name, descriptor))
+        .or_else(|| channel::socket::option::checked_exceptions(owner, name, descriptor))
 }
 
 pub(super) struct Layout {

@@ -1,0 +1,96 @@
+use std::mem::size_of;
+
+use anyhow::{Context, Result};
+use wasm_encoder::DataSection;
+
+/// A sequence of UTF-16 code units in a passive data segment.
+pub(super) struct TextData {
+    pub segment: u32,
+    pub offset: i32,
+    pub length: i32,
+}
+
+#[derive(Default)]
+pub(super) struct PassiveData {
+    segments: Vec<Vec<u8>>,
+    text: Option<u32>,
+}
+
+impl PassiveData {
+    pub fn len(&self) -> u32 {
+        self.segments.len() as u32
+    }
+
+    pub fn append(&mut self, bytes: Vec<u8>) -> u32 {
+        let index = self.len();
+        self.segments.push(bytes);
+        index
+    }
+
+    pub fn append_utf16(&mut self, units: &[u16]) -> Result<TextData> {
+        const TEXT_SEGMENT_BYTES: usize = 8 * 1024 * 1024;
+        let length = i32::try_from(units.len()).context("oversized UTF-16 data")?;
+        let byte_count = units.len() * size_of::<u16>();
+        let reusable = self.text.filter(|&index| {
+            let segment = &self.segments[index as usize];
+            byte_count <= TEXT_SEGMENT_BYTES.saturating_sub(segment.len())
+        });
+        let segment = reusable.unwrap_or_else(|| {
+            let index = self.append(Vec::new());
+            self.text = Some(index);
+            index
+        });
+        let bytes = &mut self.segments[segment as usize];
+        let offset = i32::try_from(bytes.len()).context("oversized UTF-16 segment offset")?;
+        bytes.extend(units.iter().copied().flat_map(u16::to_le_bytes));
+        Ok(TextData {
+            segment,
+            offset,
+            length,
+        })
+    }
+
+    pub fn finish(self) -> DataSection {
+        let mut data = DataSection::new();
+        for bytes in self.segments {
+            data.passive(bytes);
+        }
+        data
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use wasm_encoder::Module;
+    use wasmparser::{Parser, Payload};
+
+    use super::*;
+
+    #[test]
+    fn utf16_slices_use_byte_offsets_and_keep_other_segment_indices() {
+        let mut data = PassiveData::default();
+        let first = data.append_utf16(&[0x00e9, 0xd800]).unwrap();
+        let binary = data.append(vec![0x55]);
+        let second = data.append_utf16(&[0x203b]).unwrap();
+        let empty = data.append_utf16(&[]).unwrap();
+        assert_eq!((first.segment, first.offset, first.length), (0, 0, 2));
+        assert_eq!(binary, 1);
+        assert_eq!((second.segment, second.offset, second.length), (0, 4, 1));
+        assert_eq!((empty.segment, empty.offset, empty.length), (0, 6, 0));
+
+        let mut module = Module::new();
+        module.section(&data.finish());
+        let bytes = module.finish();
+        let segments = Parser::new(0)
+            .parse_all(&bytes)
+            .find_map(|section| match section.unwrap() {
+                Payload::DataSection(segments) => Some(segments),
+                _ => None,
+            })
+            .unwrap()
+            .into_iter()
+            .map(|segment| segment.unwrap().data)
+            .collect::<Vec<_>>();
+        assert_eq!(segments, [b"\xe9\x00\x00\xd8\x3b\x20".as_slice(), b"\x55"]);
+    }
+}

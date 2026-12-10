@@ -3,13 +3,14 @@
 use std::io::{Read, Seek};
 
 use anyhow::{Context, Result};
-use wasm_encoder::{BlockType, HeapType, Instruction as W, ValType};
+use wasm_encoder::{BlockType, HeapType, Instruction as W, RefType, ValType};
 
 use crate::{
     java::classfile::MethodRef,
     wasm::{
         archive_runtime::{Import, uri as part},
         bytecode::{
+            arrays::ARRAY_HEAP,
             concat,
             documents::{field, nonnull, virtual_call},
             exceptions::{self, Builtin, DETAIL_FIELD, PAYLOAD, TAG, THROWABLE_FIELDS},
@@ -25,10 +26,17 @@ use super::{
 };
 
 const STRING: &str = "()Ljava/lang/String;";
+const URI: &str = "()Ljava/net/URI;";
+const WITH_URI: &str = "(Ljava/net/URI;)Ljava/net/URI;";
+const WITH_STRING: &str = "(Ljava/lang/String;)Ljava/net/URI;";
 const INPUT: u32 = THROWABLE_FIELDS.len() as u32;
 const INDEX: u32 = INPUT + 1;
 const CHECKED: Builtin = Builtin::Http(UriSyntax);
 const INIT: &str = "(Ljava/lang/String;Ljava/lang/String;I)V";
+const SERVER_INIT: &str = "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ILjava/lang/String;Ljava/lang/String;Ljava/lang/String;)V";
+const SPECIFIC_INIT: &str = "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V";
+const HOST_INIT: &str =
+    "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V";
 
 pub(in crate::wasm::bytecode) fn from_text<R: Read + Seek>(
     linker: &mut Linker<R>,
@@ -42,10 +50,17 @@ pub(in crate::wasm::bytecode) fn from_text<R: Read + Seek>(
 pub(in crate::wasm::bytecode) enum Method {
     Create,
     Construct,
+    ConstructServer,
+    ConstructSpecific,
+    ConstructHost,
     Part(i32, bool),
     Port,
     Absolute,
     Opaque,
+    Normalize,
+    Resolve(bool),
+    Equals,
+    Hash,
     ToUrl,
     SyntaxConstructor(bool),
     SyntaxField(u32),
@@ -56,6 +71,9 @@ impl Method {
     runtime_methods! {
         class, name, descriptor => Self;
         (Uri, "<init>", "(Ljava/lang/String;)V") => Self::Construct,
+        (Uri, "<init>", SERVER_INIT) => Self::ConstructServer,
+        (Uri, "<init>", SPECIFIC_INIT) => Self::ConstructSpecific,
+        (Uri, "<init>", HOST_INIT) => Self::ConstructHost,
         (Uri, "create", "(Ljava/lang/String;)Ljava/net/URI;") => Self::Create,
         (Uri, "toASCIIString", STRING) => Self::Part(part::ASCII, false),
         (Uri, "getScheme", STRING) => Self::Part(part::SCHEME, false),
@@ -75,6 +93,11 @@ impl Method {
         (Uri, "getPort", "()I") => Self::Port,
         (Uri, "isAbsolute", "()Z") => Self::Absolute,
         (Uri, "isOpaque", "()Z") => Self::Opaque,
+        (Uri, "normalize", URI) => Self::Normalize,
+        (Uri, "resolve", WITH_URI) => Self::Resolve(false),
+        (Uri, "resolve", WITH_STRING) => Self::Resolve(true),
+        (Uri, "equals", "(Ljava/lang/Object;)Z") => Self::Equals,
+        (Uri, "hashCode", "()I") => Self::Hash,
         (Uri, "toURL", "()Ljava/net/URL;") => Self::ToUrl,
         (UriSyntax, "<init>", INIT) => Self::SyntaxConstructor(true),
         (UriSyntax, "<init>", "(Ljava/lang/String;Ljava/lang/String;)V") => Self::SyntaxConstructor(false),
@@ -98,6 +121,35 @@ impl Method {
             Self::Create | Self::Construct => {
                 parse(matches!(self, Self::Create), class, linker, code)?
             }
+            Self::ConstructServer | Self::ConstructSpecific => {
+                construct_parts(class, matches!(self, Self::ConstructServer), linker, code)?
+            }
+            Self::ConstructHost => {
+                let initializer = linker
+                    .construct(
+                        class,
+                        &MethodRef {
+                            class: "java/net/URI".into(),
+                            name: "<init>".into(),
+                            descriptor: SERVER_INIT.into(),
+                        },
+                        class,
+                        class,
+                    )?
+                    .context("missing URI server constructor")?;
+                code.extend([
+                    W::LocalGet(0),
+                    W::LocalGet(1),
+                    W::RefNull(NULL_REF),
+                    W::LocalGet(2),
+                    W::I32Const(-1),
+                    W::LocalGet(3),
+                    W::RefNull(NULL_REF),
+                    W::LocalGet(4),
+                    W::Call(initializer),
+                ]);
+                Vec::new()
+            }
             Self::Part(part, decoded) => {
                 component(part, decoded, linker, code)?;
                 let string = linker.runtime_string();
@@ -116,8 +168,20 @@ impl Method {
                 vec![PAYLOAD]
             }
             Self::Port => {
+                let parts = linker.classes.load("[[C")?;
+                field_value(class, 0, 1, code);
+                code.extend([
+                    W::RefTestNonNull(HeapType::Concrete(parts)),
+                    W::If(BlockType::Result(ValType::I32)),
+                ]);
+                field_value(class, 0, 1, code);
+                code.extend([
+                    W::RefCastNonNull(HeapType::Concrete(parts)),
+                    W::Call(linker.import(Import::UriDerivedPort)),
+                    W::Else,
+                ]);
                 read_text(0, linker, code)?;
-                code.push(W::Call(linker.import(Import::UriPort)));
+                code.extend([W::Call(linker.import(Import::UriPort)), W::End]);
                 Vec::new()
             }
             Self::Absolute | Self::Opaque => {
@@ -134,13 +198,46 @@ impl Method {
                 }
                 Vec::new()
             }
+            Self::Normalize => transform(class, None, linker, code)?,
+            Self::Resolve(string) => transform(class, Some(string), linker, code)?,
+            Self::Equals | Self::Hash => {
+                let equal = matches!(self, Self::Equals);
+                if equal {
+                    code.extend([
+                        W::LocalGet(0),
+                        W::LocalGet(1),
+                        W::RefEq,
+                        W::If(BlockType::Empty),
+                        W::I32Const(1),
+                        W::Return,
+                        W::End,
+                        W::LocalGet(1),
+                        W::RefTestNonNull(HeapType::Concrete(class)),
+                        W::I32Eqz,
+                        W::If(BlockType::Empty),
+                        W::I32Const(0),
+                        W::Return,
+                        W::End,
+                    ]);
+                }
+                read_text(0, linker, code)?;
+                metadata(class, 0, linker, code)?;
+                if equal {
+                    read_text(1, linker, code)?;
+                    metadata(class, 1, linker, code)?;
+                } else {
+                    code.extend([W::RefNull(ARRAY_HEAP), W::RefNull(ARRAY_HEAP)]);
+                }
+                code.push(W::Call(linker.import(Import::UriDerivedValue)));
+                Vec::new()
+            }
             Self::ToUrl => {
                 nonnull(0, linker, code);
+                let url = linker.builtin_instance(Builtin::Url);
                 field(class, 1, 0, code);
                 code.extend([
                     W::LocalTee(1),
-                    W::RefIsNull,
-                    W::I32Eqz,
+                    W::RefTestNonNull(HeapType::Concrete(url)),
                     W::If(BlockType::Empty),
                     W::LocalGet(1),
                     W::Return,
@@ -163,9 +260,21 @@ impl Method {
                     W::Return,
                     W::End,
                 ]);
-                let malformed = linker.exception(Builtin::MalformedURLException);
-                let message = concat::word("URI has no embedded URL handler", linker);
-                exceptions::throw_new_with_message(malformed, W::Call(message), code);
+                let construct = linker
+                    .construct(
+                        class,
+                        &MethodRef {
+                            class: Builtin::Url.name().into(),
+                            name: "<init>".into(),
+                            descriptor: "(Ljava/lang/String;)V".into(),
+                        },
+                        url,
+                        url,
+                    )?
+                    .expect("URL constructor");
+                code.extend([W::StructNewDefault(url), W::LocalTee(1)]);
+                field(class, 0, 0, code);
+                code.extend([W::Call(construct), W::LocalGet(1)]);
                 vec![PAYLOAD]
             }
             Self::SyntaxConstructor(indexed) => {
@@ -260,29 +369,7 @@ fn parse<R: Read + Seek>(
         W::I32Eqz,
         W::If(BlockType::Empty),
     ]);
-    let error = linker.exception(CHECKED);
-    let initializer = linker
-        .construct(
-            class,
-            &MethodRef {
-                class: CHECKED.name().into(),
-                name: "<init>".into(),
-                descriptor: INIT.into(),
-            },
-            error,
-            error,
-        )?
-        .context("missing URI syntax error constructor")?;
-    code.extend([
-        W::StructNewDefault(error),
-        W::LocalTee(cause),
-        W::LocalGet(input),
-        W::LocalGet(reason),
-        W::RefCastNonNull(HeapType::Concrete(chars)),
-        W::StructNew(string),
-        W::LocalGet(index),
-        W::Call(initializer),
-    ]);
+    syntax_error(class, input, index, reason, cause, linker, code)?;
     if create {
         code.extend([
             W::LocalGet(cause),
@@ -308,18 +395,251 @@ fn parse<R: Read + Seek>(
     Ok(vec![ValType::I32, PAYLOAD, PAYLOAD])
 }
 
+fn construct_parts<R: Read + Seek>(
+    class: u32,
+    server: bool,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    let parameters = if server { 7 } else { 3 };
+    let input = parameters + 1;
+    let index = input + 1;
+    let reason = index + 1;
+    let cause = reason + 1;
+    let string = linker.runtime_string();
+    let chars = linker.classes.load("[C")?;
+    for local in 1..=parameters {
+        code.push(W::LocalGet(local));
+        if server && local == 4 {
+            continue;
+        }
+        code.extend([
+            W::RefIsNull,
+            W::If(BlockType::Result(ValType::Ref(wasm_encoder::RefType {
+                nullable: true,
+                heap_type: ARRAY_HEAP,
+            }))),
+            W::RefNull(ARRAY_HEAP),
+            W::Else,
+        ]);
+        code.extend(standard::text(local, string, chars));
+        code.push(W::End);
+    }
+    code.extend([
+        W::I32Const(i32::from(linker.classes.target_release())),
+        W::I32Const(0),
+        W::ArrayNewDefault(chars),
+        W::Call(linker.import(if server {
+            Import::UriServerParts
+        } else {
+            Import::UriSpecificParts
+        })),
+        W::LocalSet(reason),
+        W::LocalSet(index),
+        W::StructNew(string),
+        W::LocalSet(input),
+        W::LocalGet(reason),
+        W::RefIsNull,
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+    ]);
+    syntax_error(class, input, index, reason, cause, linker, code)?;
+    code.extend([W::LocalGet(cause), W::Throw(TAG), W::End]);
+    write_field(class, 0, W::LocalGet(input), code);
+    Ok(vec![PAYLOAD, ValType::I32, PAYLOAD, PAYLOAD])
+}
+
+fn syntax_error<R: Read + Seek>(
+    class: u32,
+    input: u32,
+    index: u32,
+    reason: u32,
+    cause: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let error = linker.exception(CHECKED);
+    let chars = linker.classes.load("[C")?;
+    let string = linker.runtime_string();
+    let initializer = linker
+        .construct(
+            class,
+            &MethodRef {
+                class: CHECKED.name().into(),
+                name: "<init>".into(),
+                descriptor: INIT.into(),
+            },
+            error,
+            error,
+        )?
+        .context("missing URI syntax error constructor")?;
+    code.extend([
+        W::StructNewDefault(error),
+        W::LocalTee(cause),
+        W::LocalGet(input),
+        W::LocalGet(reason),
+        W::RefCastNonNull(HeapType::Concrete(chars)),
+        W::StructNew(string),
+        W::LocalGet(index),
+        W::Call(initializer),
+    ]);
+    Ok(())
+}
+
+fn transform<R: Read + Seek>(
+    class: u32,
+    reference: Option<bool>,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    let release = linker.classes.target_release();
+    if let Some(string) = reference {
+        if release >= 17 {
+            let message = if string {
+                "Cannot invoke \"String.length()\" because \"this.input\" is null"
+            } else if release == 17 {
+                "Cannot invoke \"java.net.URI.isOpaque()\" because \"<parameter2>\" is null"
+            } else {
+                "Cannot invoke \"java.net.URI.isOpaque()\" because \"child\" is null"
+            };
+            code.extend([W::LocalGet(1), W::RefIsNull, W::If(BlockType::Empty)]);
+            let message = concat::word(message, linker);
+            exceptions::throw_new_with_message(
+                linker.exception(Builtin::NullPointerException),
+                W::Call(message),
+                code,
+            );
+            code.push(W::End);
+        } else {
+            nonnull(1, linker, code);
+        }
+        if string {
+            let create = linker.call(
+                class,
+                &MethodRef {
+                    class: Uri.name().into(),
+                    name: "create".into(),
+                    descriptor: WITH_STRING.into(),
+                },
+                false,
+            )?;
+            code.extend([W::LocalGet(1), W::Call(create), W::LocalSet(1)]);
+        }
+    }
+    let action = if reference.is_some() { 2 } else { 1 };
+    let text = action + 1;
+    let parts = action + 2;
+    let chars = linker.classes.load("[C")?;
+    let pairs = linker.classes.load("[[C")?;
+    let string = linker.runtime_string();
+
+    read_text(0, linker, code)?;
+    metadata(class, 0, linker, code)?;
+    if reference.is_some() {
+        read_text(1, linker, code)?;
+        metadata(class, 1, linker, code)?;
+    } else {
+        code.extend([W::RefNull(ARRAY_HEAP), W::RefNull(ARRAY_HEAP)]);
+    }
+    code.extend([
+        W::I32Const(i32::from(release)),
+        W::ArrayNewFixed {
+            array_type_index: pairs,
+            array_size: 0,
+        },
+        W::Call(linker.import(Import::UriTransform)),
+        W::LocalSet(parts),
+        W::LocalSet(text),
+        W::LocalTee(action),
+        W::I32Const(part::REUSE_BASE),
+        W::I32Eq,
+        W::If(BlockType::Empty),
+        W::LocalGet(0),
+        W::Return,
+        W::End,
+    ]);
+    if reference.is_some() {
+        code.extend([
+            W::LocalGet(action),
+            W::I32Const(part::REUSE_CHILD),
+            W::I32Eq,
+            W::If(BlockType::Empty),
+            W::LocalGet(1),
+            W::Return,
+            W::End,
+        ]);
+    }
+    code.extend([
+        W::LocalGet(text),
+        W::RefCastNonNull(HeapType::Concrete(chars)),
+        W::StructNew(string),
+        W::LocalGet(parts),
+        W::StructNew(class),
+    ]);
+    Ok(vec![ValType::I32, PAYLOAD, PAYLOAD])
+}
+
+fn metadata<R: Read + Seek>(
+    class: u32,
+    local: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let parts = linker.classes.load("[[C")?;
+    field_value(class, local, 1, code);
+    code.extend([
+        W::RefTestNonNull(HeapType::Concrete(parts)),
+        W::If(BlockType::Result(ValType::Ref(RefType::ARRAYREF))),
+    ]);
+    field_value(class, local, 1, code);
+    code.extend([
+        W::RefCastNonNull(HeapType::Concrete(parts)),
+        W::Else,
+        W::RefNull(ARRAY_HEAP),
+        W::End,
+    ]);
+    Ok(())
+}
+
 fn component<R: Read + Seek>(
     part: i32,
     decoded: bool,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<()> {
+    let decode = if !decoded {
+        0
+    } else if linker.classes.target_release() == 8 {
+        part::DECODE_PRESERVE_BRACKETS
+    } else {
+        part::DECODE_ALL
+    };
+    if part != part::ASCII {
+        let uri = linker.classes.load_builtin(Builtin::Http(Uri));
+        let parts = linker.classes.load("[[C")?;
+        field_value(uri, 0, 1, code);
+        code.extend([
+            W::RefTestNonNull(HeapType::Concrete(parts)),
+            W::If(BlockType::Result(ValType::Ref(RefType::ARRAYREF))),
+        ]);
+        field_value(uri, 0, 1, code);
+        code.extend([
+            W::RefCastNonNull(HeapType::Concrete(parts)),
+            W::I32Const(part),
+            W::I32Const(decode),
+            W::Call(linker.import(Import::UriDerivedComponent)),
+            W::Else,
+        ]);
+    }
     read_text(0, linker, code)?;
     code.extend([
         W::I32Const(part),
-        W::I32Const(i32::from(decoded)),
+        W::I32Const(decode),
         W::Call(linker.import(Import::UriComponent)),
     ]);
+    if part != part::ASCII {
+        code.push(W::End);
+    }
     Ok(())
 }
 
@@ -333,6 +653,18 @@ pub(in crate::wasm::bytecode) fn read_text<R: Read + Seek>(
     let chars = linker.classes.load("[C")?;
     field_value(uri, local, 0, code);
     code.extend(standard::backing(string, chars));
+    Ok(())
+}
+
+pub(super) fn request_text<R: Read + Seek>(
+    local: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    read_text(local, linker, code)?;
+    let uri = linker.classes.load_builtin(Builtin::Http(Uri));
+    metadata(uri, local, linker, code)?;
+    code.push(W::Call(linker.import(Import::UriHttpAddress)));
     Ok(())
 }
 

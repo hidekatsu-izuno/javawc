@@ -1,0 +1,450 @@
+//! Per-class readObject callbacks and the custom data boundary.
+
+use super::*;
+use crate::wasm::bytecode::reflection::CLASS_ID;
+
+const NOT_ACTIVE: Builtin = Builtin::IoException(io::Class::NotActive);
+const QUERY: i32 = 0;
+const INVOKE: i32 = 1;
+
+pub(in crate::wasm::bytecode) struct Dispatch {
+    stream: u32,
+    wire: u32,
+    mirror: u32,
+}
+
+impl Dispatch {
+    pub fn new<R: Read + Seek>(linker: &mut Linker<R>) -> Self {
+        Self {
+            stream: linker.classes.load_builtin(STREAM),
+            wire: linker.builtin_instance(WIRE_CLASS),
+            mirror: linker.builtin_instance(Builtin::Class),
+        }
+    }
+
+    pub fn emit(self, targets: &[(u32, u32)]) -> (Signature, Body) {
+        let mut code = Vec::new();
+        let (mirror, id) = (4, 5);
+        if !targets.is_empty() {
+            field(self.wire, wire_values::MIRROR, 1, &mut code);
+            code.extend([W::LocalTee(mirror), W::RefIsNull, W::If(BlockType::Empty)]);
+            code.extend([W::I32Const(0), W::Return, W::End]);
+            field(self.mirror, CLASS_ID, mirror, &mut code);
+            code.push(W::LocalSet(id));
+            for &(class, callback) in targets {
+                code.extend([
+                    W::LocalGet(id),
+                    W::I32Const(class as i32),
+                    W::I32Eq,
+                    W::LocalGet(2),
+                    W::RefTestNonNull(HeapType::Concrete(class)),
+                    W::I32And,
+                    W::If(BlockType::Empty),
+                    W::LocalGet(3),
+                    W::If(BlockType::Empty),
+                    W::LocalGet(2),
+                    W::LocalGet(0),
+                    W::Call(callback),
+                    W::End,
+                    W::I32Const(1),
+                    W::Return,
+                    W::End,
+                ]);
+            }
+        }
+        code.extend([W::I32Const(0), W::End]);
+        (
+            Signature {
+                params: vec![
+                    Value::Ref(self.stream),
+                    Value::Ref(self.wire),
+                    Value::Ref(OBJECT_TYPE),
+                    Value::Int,
+                ],
+                result: Some(Value::Int),
+            },
+            Body::new([PAYLOAD, ValType::I32], code),
+        )
+    }
+}
+
+pub(super) fn has_callbacks<R: Read + Seek>(
+    stream: u32,
+    wire: u32,
+    linker: &mut Linker<R>,
+) -> (Signature, Body) {
+    let mut code = vec![W::Loop(BlockType::Empty)];
+    field(wire, fields::SUPER, 1, &mut code);
+    code.extend([
+        W::LocalTee(3),
+        W::RefIsNull,
+        W::If(BlockType::Empty),
+        W::I32Const(0),
+        W::Return,
+        W::End,
+        W::LocalGet(0),
+        W::LocalGet(1),
+        W::LocalGet(2),
+        W::I32Const(QUERY),
+        W::Call(linker.object_graph(Helper::ReadCallback)),
+        W::If(BlockType::Empty),
+        W::I32Const(1),
+        W::Return,
+        W::End,
+        W::LocalGet(3),
+        W::LocalSet(1),
+        W::Br(0),
+        W::End,
+        W::Unreachable,
+        W::End,
+    ]);
+    (
+        Signature {
+            params: vec![
+                Value::Ref(stream),
+                Value::Ref(wire),
+                Value::Ref(OBJECT_TYPE),
+            ],
+            result: Some(Value::Int),
+        },
+        Body::new([PAYLOAD], code),
+    )
+}
+
+pub(super) fn slots<R: Read + Seek>(
+    stream: u32,
+    wire: u32,
+    linker: &mut Linker<R>,
+) -> Result<(Signature, Body)> {
+    let (parent, slot_value, flags) = (4, 5, 6);
+    let slot = linker.builtin_instance(fields::SLOT);
+    let mut code = vec![
+        W::LocalGet(1),
+        W::RefIsNull,
+        W::If(BlockType::Empty),
+        null(),
+        W::Return,
+        W::End,
+        W::LocalGet(0),
+    ];
+    field(wire, fields::SUPER, 1, &mut code);
+    code.extend([
+        W::LocalGet(2),
+        W::LocalGet(3),
+        W::Call(linker.object_graph(Helper::ReadValues)),
+        W::LocalSet(parent),
+    ]);
+    use crate::wasm::bytecode::collections::Class as Collection;
+    for (class, read) in [
+        (Collection::ArrayList, Helper::ReadList),
+        (Collection::LinkedList, Helper::ReadLinkedList),
+        (Collection::TreeMap, Helper::ReadTree(true)),
+        (Collection::TreeSet, Helper::ReadTree(false)),
+        (Collection::HashMap, Helper::ReadHashMap),
+        (Collection::Hashtable, Helper::ReadHashtable),
+        (Collection::IdentityHashMap, Helper::ReadIdentityHashMap),
+        (Collection::EnumMap, Helper::ReadEnumMap),
+        (Collection::BitSet, Helper::ReadBitSet),
+        (Collection::PriorityQueue, Helper::ReadPriorityQueue),
+        (Collection::ArrayDeque, Helper::ReadArrayDeque),
+        (Collection::HashSet, Helper::ReadHashSet),
+        (Collection::Vector, Helper::ReadVector),
+    ] {
+        let class = linker.classes.load_builtin(Builtin::Collections(class));
+        field(wire, wire_values::MIRROR, 1, &mut code);
+        code.extend([
+            W::Call(linker.class_mirror(class).1),
+            W::RefEq,
+            W::LocalGet(2),
+            W::RefTestNonNull(HeapType::Concrete(class)),
+            W::I32And,
+            W::If(BlockType::Empty),
+            W::LocalGet(0),
+        ]);
+        if matches!(
+            read,
+            Helper::ReadHashMap
+                | Helper::ReadHashtable
+                | Helper::ReadIdentityHashMap
+                | Helper::ReadBitSet
+                | Helper::ReadPriorityQueue
+                | Helper::ReadArrayDeque
+                | Helper::ReadHashSet
+                | Helper::ReadVector
+        ) {
+            code.push(W::LocalGet(1));
+        }
+        code.extend([
+            W::LocalGet(2),
+            W::Call(linker.object_graph(read)),
+            W::LocalGet(parent),
+            W::Return,
+            W::End,
+        ]);
+    }
+    code.extend([
+        W::LocalGet(0),
+        W::LocalGet(1),
+        W::LocalGet(2),
+        W::I32Const(QUERY),
+        W::Call(linker.object_graph(Helper::ReadCallback)),
+        W::If(BlockType::Empty),
+        W::LocalGet(0),
+        W::LocalGet(1),
+        W::LocalGet(2),
+        W::Call(linker.object_graph(Helper::InvokeReadCallback)),
+        W::LocalGet(parent),
+        W::LocalSet(slot_value),
+        W::Else,
+        W::LocalGet(0),
+        W::LocalGet(1),
+        W::LocalGet(2),
+        W::LocalGet(parent),
+        W::Call(linker.object_graph(Helper::ReadSlot)),
+        W::LocalSet(slot_value),
+        W::LocalGet(3),
+        W::If(BlockType::Empty),
+    ]);
+    if linker.classes.target_release() > 8 {
+        commit(slot_value, 2, linker, &mut code);
+    }
+    code.extend([null(), W::LocalSet(slot_value), W::End, W::End]);
+    field(wire, wire_values::FLAGS, 1, &mut code);
+    code.extend([
+        W::I32Const(wire_values::WRITE_METHOD),
+        W::I32And,
+        W::LocalTee(flags),
+        W::If(BlockType::Empty),
+        W::LocalGet(0),
+        W::Call(linker.object_graph(Helper::SkipCustom)),
+        W::End,
+        W::LocalGet(slot_value),
+        W::End,
+    ]);
+    Ok((
+        Signature {
+            params: vec![
+                Value::Ref(stream),
+                Value::Ref(wire),
+                Value::Ref(OBJECT_TYPE),
+                Value::Int,
+            ],
+            result: Some(Value::Ref(slot)),
+        },
+        Body::new([PAYLOAD, PAYLOAD, ValType::I32], code),
+    ))
+}
+
+pub(super) fn invoke<R: Read + Seek>(
+    stream: u32,
+    wire: u32,
+    linker: &mut Linker<R>,
+) -> (Signature, Body) {
+    let (input, old_desc, old_object, failure) = (3, 4, 5, 6);
+    let block = linker.classes.load_builtin(BLOCK);
+    let mut code = Vec::new();
+    field(stream, FRAMING, 0, &mut code);
+    code.push(W::LocalSet(input));
+    field(stream, ACTIVE_DESC, 0, &mut code);
+    code.push(W::LocalSet(old_desc));
+    field(stream, ACTIVE_OBJECT, 0, &mut code);
+    code.push(W::LocalSet(old_object));
+    put(stream, ACTIVE_DESC, 0, [W::LocalGet(1)], &mut code);
+    put(stream, ACTIVE_OBJECT, 0, [W::LocalGet(2)], &mut code);
+    block::resume(block, input, &mut code);
+    exceptions::open_catch(&mut code);
+    code.extend([
+        W::LocalGet(0),
+        W::LocalGet(1),
+        W::LocalGet(2),
+        W::I32Const(INVOKE),
+        W::Call(linker.object_graph(Helper::ReadCallback)),
+        W::Drop,
+    ]);
+    restore(stream, block, input, old_desc, old_object, &mut code);
+    field(wire, wire_values::FLAGS, 1, &mut code);
+    code.extend([
+        W::I32Const(wire_values::WRITE_METHOD),
+        W::I32And,
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+    ]);
+    put(block, block::MODE, input, [W::I32Const(0)], &mut code);
+    code.extend([W::End, W::Return]);
+    exceptions::close_catch(&mut code);
+    code.push(W::LocalSet(failure));
+    restore(stream, block, input, old_desc, old_object, &mut code);
+    code.extend([W::LocalGet(failure), W::Throw(exceptions::TAG), W::End]);
+    (
+        Signature {
+            params: vec![
+                Value::Ref(stream),
+                Value::Ref(wire),
+                Value::Ref(OBJECT_TYPE),
+            ],
+            result: None,
+        },
+        Body::new([PAYLOAD; 4], code),
+    )
+}
+
+fn restore(
+    stream: u32,
+    block: u32,
+    input: u32,
+    old_desc: u32,
+    old_object: u32,
+    code: &mut Vec<W<'static>>,
+) {
+    put(stream, ACTIVE_DESC, 0, [W::LocalGet(old_desc)], code);
+    put(stream, ACTIVE_OBJECT, 0, [W::LocalGet(old_object)], code);
+    put(
+        block,
+        block::DEFAULT_DATA_END,
+        input,
+        [W::I32Const(0)],
+        code,
+    );
+}
+
+pub(super) fn skip<R: Read + Seek>(
+    stream: u32,
+    linker: &mut Linker<R>,
+) -> Result<(Signature, Body)> {
+    let (input, token) = (1, 2);
+    let block = linker.classes.load_builtin(BLOCK);
+    let mut code = Vec::new();
+    field(stream, FRAMING, 0, &mut code);
+    code.extend([W::LocalSet(input), W::Loop(BlockType::Empty)]);
+    field(block, block::MODE, input, &mut code);
+    code.extend([
+        W::If(BlockType::Empty),
+        W::LocalGet(input),
+        W::I64Const(i64::MAX),
+        W::Call(block_call(stream, "skip", "(J)J", linker)?),
+        W::Drop,
+    ]);
+    put(block, block::MODE, input, [W::I32Const(0)], &mut code);
+    code.extend([
+        W::End,
+        W::LocalGet(input),
+        W::Call(block_call(stream, "peekRaw", SINGLE, linker)?),
+        W::LocalSet(token),
+    ]);
+    matches_token(token, TC_ENDBLOCKDATA, &mut code);
+    block::consume_peek(block, input, &mut code);
+    code.extend([W::Return, W::End]);
+    code.extend([
+        W::LocalGet(token),
+        W::I32Const(0x77),
+        W::I32Eq,
+        W::LocalGet(token),
+        W::I32Const(0x7a),
+        W::I32Eq,
+        W::I32Or,
+        W::If(BlockType::Empty),
+    ]);
+    block::resume(block, input, &mut code);
+    code.extend([
+        W::Else,
+        W::LocalGet(0),
+        W::I32Const(0),
+        W::Call(linker.object_graph(Helper::Read)),
+        W::Drop,
+        W::End,
+        W::Br(0),
+        W::End,
+        W::End,
+    ]);
+    Ok((
+        Signature {
+            params: vec![Value::Ref(stream)],
+            result: None,
+        },
+        Body::new([PAYLOAD, ValType::I32], code),
+    ))
+}
+
+pub(in crate::wasm::bytecode) fn read_fields<R: Read + Seek>(
+    stream: u32,
+    named: bool,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    let (descriptor, object, input, value) = (1, 2, 3, 4);
+    let wire = linker.builtin_instance(WIRE_CLASS);
+    let block = linker.classes.load_builtin(BLOCK);
+    field(stream, ACTIVE_DESC, 0, code);
+    code.extend([
+        W::LocalTee(descriptor),
+        W::RefIsNull,
+        W::If(BlockType::Empty),
+    ]);
+    fail(NOT_ACTIVE, "not in call to readObject", linker, code);
+    code.push(W::End);
+    field(stream, ACTIVE_OBJECT, 0, code);
+    code.extend([W::LocalTee(object), W::RefIsNull, W::If(BlockType::Empty)]);
+    fail(
+        NOT_ACTIVE,
+        "not in readObject invocation or fields already read",
+        linker,
+        code,
+    );
+    code.push(W::End);
+    put(stream, ACTIVE_OBJECT, 0, [null()], code);
+    field(stream, FRAMING, 0, code);
+    code.push(W::LocalSet(input));
+    block::buffered(block, input, code);
+    code.extend([W::I32Const(0), W::I32GtS, W::If(BlockType::Empty)]);
+    fail(
+        Builtin::IllegalStateException,
+        "unread block data",
+        linker,
+        code,
+    );
+    code.push(W::End);
+    put(block, block::MODE, input, [W::I32Const(0)], code);
+    code.extend([
+        W::LocalGet(0),
+        W::LocalGet(descriptor),
+        if named { null() } else { W::LocalGet(object) },
+        null(),
+        W::Call(linker.object_graph(Helper::ReadSlot)),
+        W::LocalSet(value),
+    ]);
+    if !named && linker.classes.target_release() > 8 {
+        commit(value, object, linker, code);
+    }
+    block::resume(block, input, code);
+    field(wire, wire_values::FLAGS, descriptor, code);
+    code.extend([W::I32Const(wire_values::WRITE_METHOD), W::I32And, W::I32Eqz]);
+    code.push(W::LocalSet(value + 1));
+    put(
+        block,
+        block::DEFAULT_DATA_END,
+        input,
+        [W::LocalGet(value + 1)],
+        code,
+    );
+    if named {
+        code.push(W::LocalGet(value));
+    }
+    Ok(vec![PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, ValType::I32])
+}
+
+pub(super) fn commit<R: Read + Seek>(
+    slot: u32,
+    object: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) {
+    let visit = linker.object_graph(Helper::VisitValues);
+    for mode in [fields::apply::CHECK, fields::apply::STORE] {
+        code.extend([
+            W::LocalGet(slot),
+            W::LocalGet(object),
+            W::I32Const(mode),
+            W::Call(visit),
+        ]);
+    }
+}

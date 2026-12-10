@@ -1,6 +1,9 @@
 //! Request-owned multipart parts and their WasmGC handles.
 
 mod form;
+mod registration;
+
+pub(super) use registration::RegisteredConfig;
 
 use std::io::{self, Read, Seek};
 
@@ -22,7 +25,8 @@ pub(super) const MEDIA_TYPE: &str = "multipart/form-data";
 
 #[derive(Default)]
 pub(super) struct Multipart {
-    pub config: Option<MultipartConfig>,
+    config: Option<MultipartConfig>,
+    registered: Option<RegisteredConfig>,
     state: State,
 }
 
@@ -52,6 +56,7 @@ pub(super) enum Failure {
     Limit,
     Io,
     Reentrant,
+    ReaderSelected,
 }
 
 impl Failure {
@@ -61,7 +66,7 @@ impl Failure {
             Self::Invalid => abi::INVALID,
             Self::Limit => abi::LIMIT,
             Self::Io => abi::IO,
-            Self::Reentrant => abi::REENTRANT,
+            Self::Reentrant | Self::ReaderSelected => abi::REENTRANT,
         }
     }
 }
@@ -73,12 +78,28 @@ impl From<io::Error> for Failure {
 }
 
 impl Multipart {
+    pub fn new(config: Option<MultipartConfig>, registered: Option<RegisteredConfig>) -> Self {
+        Self {
+            config,
+            registered,
+            state: State::Initial,
+        }
+    }
+
+    pub fn configured(&self) -> bool {
+        self.config.is_some() || self.registered.is_some()
+    }
+
     pub fn started(&self) -> bool {
         !matches!(self.state, State::Initial)
     }
 
     pub fn reading(&self) -> bool {
         matches!(self.state, State::Reading)
+    }
+
+    pub fn parsed(&self) -> bool {
+        matches!(self.state, State::Parsed(Ok(_)))
     }
 
     pub fn parameters(&self) -> std::result::Result<&[(String, String)], Failure> {
@@ -124,11 +145,31 @@ pub(super) fn parse(caller: &mut Caller<'_, Host>, token: i64) -> Result<()> {
     let Some(exchange) = active(caller, token) else {
         return Ok(());
     };
-    if exchange.multipart.started() || exchange.multipart.config.is_none() {
+    if exchange.multipart.started() || !exchange.multipart.configured() {
         return Ok(());
     }
+    let registered = exchange.multipart.registered.take();
+    exchange.multipart.state = State::Reading;
+    if let Some(registered) = registered {
+        let config = registered.resolve(caller);
+        let Some(exchange) = active(caller, token) else {
+            return Ok(());
+        };
+        match config {
+            Ok(config) => exchange.multipart.config = Some(config),
+            Err(error) => {
+                exchange.multipart.registered = Some(registered);
+                exchange.multipart.state = State::Initial;
+                return Err(error);
+            }
+        }
+    }
+    let Some(exchange) = active(caller, token) else {
+        return Ok(());
+    };
     let config = exchange.multipart.config.as_ref().unwrap().clone();
     let charset = exchange.parameters_state.form_encoding();
+    let multipart = is_multipart(exchange);
     let headers = &exchange.request_headers;
     let too_large = config.max_request_size >= 0
         && headers
@@ -137,65 +178,82 @@ pub(super) fn parse(caller: &mut Caller<'_, Host>, token: i64) -> Result<()> {
             .is_some_and(|length| length > config.max_request_size as u64);
     let boundary = (|| {
         let value = headers.get(header::CONTENT_TYPE)?.to_str().ok()?;
-        let (kind, params) = form::media_parameters(value).ok()?;
-        if !kind.eq_ignore_ascii_case(MEDIA_TYPE) {
-            return None;
-        }
+        let (_, params) = form::media_parameters(value).ok()?;
         params.into_iter().find_map(|(key, value)| {
             (key.eq_ignore_ascii_case("boundary") && form::valid_boundary(&value)).then_some(value)
         })
     })();
-    exchange.multipart.state = State::Reading;
-    let result = if too_large {
-        Err(Failure::Limit)
-    } else if let Some(boundary) = boundary {
-        let mut trap = None;
-        let data = form::read(boundary.as_bytes(), &config, || {
-            match read_chunk(caller, token, COPY_SIZE) {
-                Ok(Ok(chunk)) => Ok(chunk),
-                Ok(Err(_)) => Err(Failure::Io),
-                Err(error) => {
-                    trap = Some(error);
-                    Err(Failure::Io)
-                }
-            }
-        });
-        if let Some(error) = trap {
-            return Err(error);
+    let directory = (!config.location.is_empty())
+        .then(|| filesystem::TemporaryDirectory::open(&caller.data().archive, &config.location))
+        .transpose();
+    let prepared = directory.map_err(Failure::from).and_then(|directory| {
+        if !multipart {
+            return Err(Failure::Invalid);
         }
-        data.and_then(|data| {
-            let mut parameters = Vec::new();
-            let mut parts = Vec::with_capacity(data.len());
-            let mut form_size = 0;
-            for mut field in data {
-                let size = field.content.len();
-                if field.filename.is_none() {
-                    form_size += size + field.name.len() as u64 + 2;
-                    if form_size > super::parameters::MAX_POST_BYTES as u64 {
-                        return Err(Failure::Limit);
+        if too_large {
+            return Err(Failure::Limit);
+        }
+        let exchange = active(caller, token).ok_or(Failure::Io)?;
+        if !exchange.parameters_state.select_multipart() {
+            return Err(Failure::ReaderSelected);
+        }
+        Ok((directory, boundary.ok_or(Failure::Io)?))
+    });
+    let result = match prepared {
+        Err(error) => Err(error),
+        Ok((directory, boundary)) => {
+            let mut trap = None;
+            let spill = || {
+                directory.as_ref().map_or_else(
+                    tempfile::tempfile,
+                    filesystem::TemporaryDirectory::create_file,
+                )
+            };
+            let data = form::read(boundary.as_bytes(), &config, spill, || {
+                match read_chunk(caller, token, COPY_SIZE) {
+                    Ok(Ok(chunk)) => Ok(chunk),
+                    Ok(Err(_)) => Err(Failure::Io),
+                    Err(error) => {
+                        trap = Some(error);
+                        Err(Failure::Io)
                     }
-                    let value = match &mut field.content {
-                        form::Content::Memory(bytes) => charset.decode(bytes).into_owned(),
-                        form::Content::File(file, _) => {
-                            let mut bytes = vec![0; size as usize];
-                            file.rewind()?;
-                            file.read_exact(&mut bytes)?;
-                            charset.decode(&bytes).into_owned()
-                        }
-                        form::Content::Deleted => unreachable!("new multipart content"),
-                    };
-                    parameters.push((field.name.clone(), value));
                 }
-                parts.push(Part {
-                    field,
-                    size,
-                    object: None,
-                });
+            });
+            if let Some(error) = trap {
+                return Err(error);
             }
-            Ok(Parts { parts, parameters })
-        })
-    } else {
-        Err(Failure::Invalid)
+            data.and_then(|data| {
+                let mut parameters = Vec::new();
+                let mut parts = Vec::with_capacity(data.len());
+                let mut form_size = 0;
+                for mut field in data {
+                    let size = field.content.len();
+                    if field.filename.is_none() {
+                        form_size += size + field.name.len() as u64 + 2;
+                        if form_size > super::parameters::MAX_POST_BYTES as u64 {
+                            return Err(Failure::Limit);
+                        }
+                        let value = match &mut field.content {
+                            form::Content::Memory(bytes) => charset.decode(bytes).into_owned(),
+                            form::Content::File(file, _) => {
+                                let mut bytes = vec![0; size as usize];
+                                file.rewind()?;
+                                file.read_exact(&mut bytes)?;
+                                charset.decode(&bytes).into_owned()
+                            }
+                            form::Content::Deleted => unreachable!("new multipart content"),
+                        };
+                        parameters.push((field.name.clone(), value));
+                    }
+                    parts.push(Part {
+                        field,
+                        size,
+                        object: None,
+                    });
+                }
+                Ok(Parts { parts, parameters })
+            })
+        }
     };
     if let Some(exchange) = active(caller, token) {
         if result.is_ok() {
@@ -207,6 +265,7 @@ pub(super) fn parse(caller: &mut Caller<'_, Host>, token: i64) -> Result<()> {
 }
 
 pub(super) fn link(linker: &mut Linker<Host>) -> Result<()> {
+    registration::link(linker)?;
     linker.func_wrap(MODULE, Import::ServletGetParts.name(), get_parts)?;
     linker.func_wrap(MODULE, Import::ServletPartText.name(), text)?;
     linker.func_wrap(MODULE, Import::ServletPartAction.name(), action)?;

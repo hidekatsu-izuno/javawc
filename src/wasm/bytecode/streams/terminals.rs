@@ -1,5 +1,7 @@
 //! Terminal stream operations and Java reduction callbacks.
 
+mod typed_array;
+
 use super::pipeline::current;
 use super::*;
 
@@ -10,6 +12,7 @@ pub(in crate::wasm::bytecode) enum Terminal {
     Match(bool, bool),
     ForEach,
     ToArray,
+    TypedArray,
     ToList,
     Reduce(bool),
     Collect(bool),
@@ -119,29 +122,16 @@ impl Terminal {
             }
             Self::ToArray | Self::ToList => {
                 const LIST: u32 = 1;
-                collector::new_collection(collections::Class::ArrayList, LIST, linker, &mut code)?;
-                let add = call(
-                    "java/util/ArrayList",
-                    "add",
-                    "(Ljava/lang/Object;)Z",
-                    linker,
-                )?;
-                traversal.each(&mut code, |code| {
-                    code.push(W::LocalGet(LIST));
-                    traversal.element(code);
-                    code.extend([W::Call(add), W::Drop]);
-                });
+                collect_list(&traversal, LIST, linker, &mut code)?;
                 let copy = call("java/util/ArrayList", "toArray", ARRAY, linker)?;
+                code.extend([W::LocalGet(LIST), W::Call(copy)]);
                 if matches!(self, Self::ToList) {
-                    collections::snapshot_list(linker, &mut code, |_, code| {
-                        code.extend([W::LocalGet(LIST), W::Call(copy)]);
-                        Ok(())
-                    })?;
-                } else {
-                    code.extend([W::LocalGet(LIST), W::Call(copy)]);
+                    code.push(W::LocalSet(LIST));
+                    collections::stream_list(linker, &mut code, LIST)?;
                 }
                 vec![PAYLOAD]
             }
+            Self::TypedArray => typed_array::emit(&traversal, linker, &mut code)?,
             Self::Reduce(identity) => reduce(identity, traversal, linker, &mut code)?,
             Self::Collect(collector) => collect(collector, traversal, linker, &mut code)?,
         };
@@ -249,6 +239,27 @@ impl Traversal {
         code.push(W::LocalGet(0));
         code.extend(current(self.stream));
     }
+}
+
+fn collect_list<R: Read + Seek>(
+    traversal: &Traversal,
+    list: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    collector::new_collection(collections::Class::ArrayList, list, linker, code)?;
+    let add = call(
+        "java/util/ArrayList",
+        "add",
+        "(Ljava/lang/Object;)Z",
+        linker,
+    )?;
+    traversal.each(code, |code| {
+        code.push(W::LocalGet(list));
+        traversal.element(code);
+        code.extend([W::Call(add), W::Drop]);
+    });
+    Ok(())
 }
 
 fn optional<R: Read + Seek>(linker: &mut Linker<R>) -> u32 {

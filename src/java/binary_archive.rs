@@ -1,14 +1,17 @@
 //! Class and resource indexing for JAR, WAR and Spring Boot executable archives.
 
+mod class_path;
 mod modules;
+mod signatures;
 
 pub use modules::{ModuleOptions, ModulePathJar};
 
 use std::{
     borrow::Cow,
     collections::{BTreeMap, HashMap, HashSet},
-    fmt,
-    io::{Cursor, Read, Seek},
+    fmt, fs,
+    io::{Cursor, Read, Seek, SeekFrom, Write},
+    path::PathBuf,
 };
 
 use anyhow::{Context, Result, bail, ensure};
@@ -48,7 +51,7 @@ pub enum Scope {
 pub struct Entry {
     /// The effective path relative to this classpath entry.
     pub name: String,
-    /// The original member name in the ZIP, including any release prefix.
+    /// The original member name in the classpath unit, including any release prefix.
     pub archive_name: String,
     pub release: Option<u32>,
     index: usize,
@@ -88,10 +91,17 @@ pub(crate) struct ResourceNames {
     pub system_count: usize,
 }
 
+enum Dependency {
+    Jar(ZipArchive<Cursor<Vec<u8>>>),
+    Directory(PathBuf),
+}
+
 /// An archive and its distinct classpath units. Entry contents are read on demand.
 pub struct BinaryArchive<R> {
-    root: ZipArchive<R>,
-    dependencies: Vec<ZipArchive<Cursor<Vec<u8>>>>,
+    release: u16,
+    signing: HashMap<Option<usize>, Option<super::jar_signing::Plan>>,
+    root: Option<ZipArchive<R>>,
+    dependencies: Vec<Dependency>,
     units: Vec<Unit>,
     kind: Kind,
     main_class: Option<String>,
@@ -118,8 +128,11 @@ impl<R: Read + Seek> BinaryArchive<R> {
             Some(name)
         })?;
         let automatic_module_name = manifest.get("Automatic-Module-Name").map(str::to_owned);
+        let manifest_class_path = class_path::entries(&manifest).map(str::to_owned).collect();
         Ok(Self {
-            root,
+            release: target.release(),
+            signing: HashMap::new(),
+            root: Some(root),
             dependencies: Vec::new(),
             units: vec![Unit {
                 path: ".".to_owned(),
@@ -131,7 +144,7 @@ impl<R: Read + Seek> BinaryArchive<R> {
             kind: Kind::Jar,
             main_class: None,
             start_class: None,
-            manifest_class_path: Vec::new(),
+            manifest_class_path,
             automatic_module_name,
             outer_resources: Vec::new(),
             named_modules: BTreeMap::new(),
@@ -148,12 +161,7 @@ impl<R: Read + Seek> BinaryArchive<R> {
         let main_class = manifest.get("Main-Class").map(str::to_owned);
         let start_class = manifest.get("Start-Class").map(str::to_owned);
         let automatic_module_name = manifest.get("Automatic-Module-Name").map(str::to_owned);
-        let manifest_class_path = manifest
-            .get("Class-Path")
-            .unwrap_or_default()
-            .split_ascii_whitespace()
-            .map(str::to_owned)
-            .collect();
+        let manifest_class_path = class_path::entries(&manifest).map(str::to_owned).collect();
         let executable = main_class.as_deref().is_some_and(|name| {
             name.starts_with("org.springframework.boot.loader.") && name.ends_with("Launcher")
         });
@@ -232,7 +240,7 @@ impl<R: Read + Seek> BinaryArchive<R> {
                 library: Some(dependencies.len()),
                 manifest,
             });
-            dependencies.push(library);
+            dependencies.push(Dependency::Jar(library));
         }
         if kind != Kind::Jar {
             units.push(Unit {
@@ -252,7 +260,9 @@ impl<R: Read + Seek> BinaryArchive<R> {
             });
         }
         Ok(Self {
-            root,
+            release: target.release(),
+            signing: HashMap::new(),
+            root: Some(root),
             dependencies,
             units,
             kind,
@@ -288,6 +298,8 @@ impl<R: Read + Seek> BinaryArchive<R> {
 
     pub(crate) fn root_names(&self) -> impl Iterator<Item = Result<Cow<'_, str>>> {
         self.root
+            .as_ref()
+            .expect("root archive")
             .file_names()
             .map(|name| name.context("reading an archive member name"))
     }
@@ -320,6 +332,17 @@ impl<R: Read + Seek> BinaryArchive<R> {
     }
     pub fn manifest_class_path(&self) -> &[String] {
         &self.manifest_class_path
+    }
+
+    pub(crate) fn has_classpath_resource(&self, name: &str) -> bool {
+        self.outer_resources.iter().any(|entry| entry.name == name)
+            || self.units.iter().enumerate().any(|(index, unit)| {
+                matches!(
+                    unit.scope,
+                    Scope::Application | Scope::Dependency | Scope::Provided
+                ) && !self.named_modules.contains_key(&index)
+                    && unit.entries.iter().any(|entry| entry.name == name)
+            })
     }
 
     pub(crate) fn resource_names(&self) -> BTreeMap<Vec<u16>, ResourceNames> {
@@ -360,28 +383,113 @@ impl<R: Read + Seek> BinaryArchive<R> {
         &mut self,
         entry: ResourceEntry,
     ) -> Result<(Vec<u8>, bool, String, Option<&str>)> {
-        if let Some(library) = entry.library {
-            let (bytes, stored, member) =
-                read_resource(&mut self.dependencies[library], entry.index)?;
+        let (bytes, stored, member) = self.read_raw_resource(entry)?;
+        let origin = entry
+            .library
+            .map(|library| self.units[library + 1].path.as_str());
+        Ok((resource_bytes(&member, bytes)?, stored, member, origin))
+    }
+
+    fn read_raw_resource(&mut self, entry: ResourceEntry) -> Result<(Vec<u8>, bool, String)> {
+        let (bytes, stored, name) = if let Some(library) = entry.library {
             // The application unit precedes the dependency units.
             let unit = &self.units[library + 1];
-            Ok((bytes, stored, member, Some(&unit.path)))
+            match &mut self.dependencies[library] {
+                Dependency::Jar(jar) => read_raw_resource(jar, entry.index),
+                Dependency::Directory(directory) => {
+                    let name = &unit.entries[entry.index].archive_name;
+                    let path = directory.join(name);
+                    let bytes = fs::read(&path)
+                        .with_context(|| format!("reading resource {}", path.display()))?;
+                    Ok((bytes, true, name.clone()))
+                }
+            }
         } else {
-            let (bytes, stored, member) = read_resource(&mut self.root, entry.index)?;
-            Ok((bytes, stored, member, None))
+            read_raw_resource(self.root.as_mut().expect("root archive"), entry.index)
+        }?;
+        self.verify_member(entry.library, &name, &bytes)?;
+        Ok((bytes, stored, name))
+    }
+
+    pub(crate) fn binding_archive(&mut self) -> Result<Option<Vec<u8>>> {
+        let suffix = ".class".encode_utf16().collect::<Vec<_>>();
+        let entries = self
+            .resource_names()
+            .into_iter()
+            .filter_map(|(name, entries)| name.ends_with(&suffix).then_some(entries.entries))
+            .flatten();
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated);
+        let mut archive = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        let mut included = HashSet::new();
+        for entry in entries {
+            let (body, _, _) = self.read_raw_resource(entry)?;
+            let digest = openssl::sha::sha256(&body);
+            if included.insert(digest) {
+                archive.start_file(crate::wasm::dynamic_class::binding_member(&digest), options)?;
+                archive.write_all(&body)?;
+            }
         }
+        if included.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(archive.finish()?.into_inner()))
+    }
+
+    pub(crate) fn resource_is_zip(&self, entry: ResourceEntry) -> bool {
+        entry
+            .library
+            .is_none_or(|library| matches!(self.dependencies[library], Dependency::Jar(_)))
+    }
+
+    pub(crate) fn resource_archives(&mut self) -> Result<Vec<(Option<String>, Vec<u8>)>> {
+        let mut input = self.root.take().expect("root archive").into_inner();
+        let mut bytes = Vec::new();
+        let copied = input
+            .seek(SeekFrom::Start(0))
+            .and_then(|_| input.read_to_end(&mut bytes));
+        self.root = Some(ZipArchive::new(input).context("reopening the root resource archive")?);
+        copied.context("copying the root resource archive")?;
+        let mut archives = vec![(None, bytes)];
+        for (index, dependency) in self.dependencies.iter().enumerate() {
+            if let Dependency::Jar(jar) = dependency {
+                let name = self.units[index + 1].path.clone();
+                archives.push((Some(name), jar.clone().into_inner().into_inner()));
+            }
+        }
+        Ok(archives)
     }
 
     pub fn read_entry(&mut self, unit: usize, entry: usize) -> Result<Vec<u8>> {
-        self.with_entry(unit, entry, read_all)
+        let bytes = self.with_entry(unit, entry, read_all)?;
+        self.verify_entry(unit, entry, &bytes)?;
+        Ok(bytes)
     }
 
-    /// Reads an exact ZIP member name without multi-release classpath selection.
+    /// Reads an exact member name without multi-release classpath selection.
     pub fn read_member(&mut self, unit: usize, archive_name: &str) -> Result<Vec<u8>> {
-        self.with_member(unit, archive_name, |entry| read_all(entry))
+        self.read_member_with_modified(unit, archive_name)
+            .map(|(bytes, _)| bytes)
     }
 
-    pub(crate) fn with_member<T>(
+    pub(crate) fn target_release(&self) -> u16 {
+        self.release
+    }
+
+    pub(crate) fn read_member_with_modified(
+        &mut self,
+        unit: usize,
+        archive_name: &str,
+    ) -> Result<(Vec<u8>, Option<i64>)> {
+        let (bytes, modified) = self.with_member(unit, archive_name, |entry| {
+            let bytes = read_all(entry)?;
+            Ok((bytes, entry.modified_seconds()))
+        })?;
+        self.verify_member(self.units[unit].library, archive_name, &bytes)?;
+        Ok((bytes, modified))
+    }
+
+    fn with_member<T>(
         &mut self,
         unit: usize,
         archive_name: &str,
@@ -392,16 +500,31 @@ impl<R: Read + Seek> BinaryArchive<R> {
             .get(unit)
             .context("archive unit index out of bounds")?;
         let read = || -> String { format!("reading {archive_name} in {}", unit.path) };
-        if let Some(library) = unit.library {
-            read_entry(
-                &mut self.dependencies[library]
+        match unit.library.map(|library| &mut self.dependencies[library]) {
+            Some(Dependency::Jar(jar)) => {
+                read_entry(&mut jar.by_name(archive_name).with_context(read)?)
+            }
+            Some(Dependency::Directory(directory)) => {
+                ensure!(
+                    unit.entries
+                        .binary_search_by(|entry| entry.name.as_str().cmp(archive_name))
+                        .is_ok(),
+                    "member {archive_name} is absent from {}",
+                    unit.path,
+                );
+                let mut file = fs::File::open(directory.join(archive_name)).with_context(read)?;
+                read_entry(&mut file)
+            }
+            None => read_entry(
+                &mut self
+                    .root
+                    .as_mut()
+                    .expect("root archive")
                     .by_name(archive_name)
                     .with_context(read)?,
-            )
-            .with_context(read)
-        } else {
-            read_entry(&mut self.root.by_name(archive_name).with_context(read)?).with_context(read)
+            ),
         }
+        .with_context(read)
     }
 
     /// Reads the classfile header for reporting the major and minor version.
@@ -435,16 +558,21 @@ impl<R: Read + Seek> BinaryArchive<R> {
             .get(entry)
             .context("archive entry index out of bounds")?;
         let read = || format!("reading {} in {}", entry.archive_name, unit.path);
-        if let Some(library) = unit.library {
-            load(
-                &mut self.dependencies[library]
+        match unit.library.map(|library| &mut self.dependencies[library]) {
+            Some(Dependency::Jar(jar)) => load(&mut jar.by_index(entry.index).with_context(read)?),
+            Some(Dependency::Directory(directory)) => {
+                load(&mut fs::File::open(directory.join(&entry.archive_name)).with_context(read)?)
+            }
+            None => load(
+                &mut self
+                    .root
+                    .as_mut()
+                    .expect("root archive")
                     .by_index(entry.index)
                     .with_context(read)?,
-            )
-            .with_context(read)
-        } else {
-            load(&mut self.root.by_index(entry.index).with_context(read)?).with_context(read)
+            ),
         }
+        .with_context(read)
     }
 }
 
@@ -585,7 +713,7 @@ fn read<R: Read + Seek>(archive: &mut ZipArchive<R>, index: usize) -> Result<Vec
     read_all(&mut archive.by_index(index)?)
 }
 
-fn read_resource<R: Read + Seek>(
+fn read_raw_resource<R: Read + Seek>(
     archive: &mut ZipArchive<R>,
     index: usize,
 ) -> Result<(Vec<u8>, bool, String)> {
@@ -593,22 +721,40 @@ fn read_resource<R: Read + Seek>(
     let stored = file.compression() == zip::CompressionMethod::Stored;
     let name = file.name().context("reading a resource name")?.into_owned();
     let bytes = read_all(&mut file).with_context(|| format!("reading resource {name}"))?;
-    let bytes = if name.ends_with(".class") {
-        super::classfile::declaration_stub(&bytes)
-            .with_context(|| format!("building a virtual class for {name}"))?
-    } else {
-        bytes
-    };
     Ok((bytes, stored, name))
 }
 
+fn resource_bytes(name: &str, bytes: Vec<u8>) -> Result<Vec<u8>> {
+    if name.ends_with(".class") {
+        super::classfile::bound_declaration_stub(&bytes)
+            .with_context(|| format!("building a virtual class for {name}"))
+    } else {
+        Ok(bytes)
+    }
+}
+
 pub(crate) trait ArchiveMember: Read {
-    /// DOS timestamps have no time zone. Treat them as UTC in the deployment.
+    /// Modification time in Unix seconds.
     fn modified_seconds(&self) -> Option<i64>;
+}
+
+impl ArchiveMember for fs::File {
+    fn modified_seconds(&self) -> Option<i64> {
+        self.metadata()
+            .ok()?
+            .modified()
+            .ok()?
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()?
+            .as_secs()
+            .try_into()
+            .ok()
+    }
 }
 
 impl<R: Read> ArchiveMember for zip::read::ZipFile<'_, R> {
     fn modified_seconds(&self) -> Option<i64> {
+        // DOS timestamps have no time zone. Treat them as UTC in the deployment.
         let date = self.last_modified()?;
         let date = jiff::civil::DateTime::new(
             i16::try_from(date.year()).ok()?,
@@ -796,6 +942,142 @@ mod tests {
         let mut jar = BinaryArchive::open(Cursor::new(multi), JavaVersion::Java25, false).unwrap();
         assert_eq!(jar.kind(), Kind::Jar);
         assert_eq!(jar.class_version(0, 1).unwrap().major, 65);
+    }
+
+    #[test]
+    fn resolves_local_manifest_class_path_in_java_loader_order() {
+        let directory = tempfile::tempdir().unwrap();
+        let deployment = directory.path();
+        std::fs::create_dir(deployment.join("lib")).unwrap();
+        let manifest = "META-INF/MANIFEST.MF";
+        let resource = "deployment.txt";
+        let root = zip(&[
+            (manifest, b"Class-Path: missing.jar corrupt.jar lib/first%20jar.jar last.zip middle.jar lib https://example.invalid/remote.jar\r\n\r\n"),
+            (resource, b"root"),
+        ]);
+        let first = zip(&[
+            (manifest, b"Class-Path: ../middle.jar ../app.jar\r\n\r\n"),
+            (resource, b"first"),
+        ]);
+        let middle = zip(&[
+            (
+                manifest,
+                b"Multi-Release: true\r\nClass-Path: lib/first%20jar.jar#unused\r\n\r\n",
+            ),
+            (resource, b"middle base"),
+            ("META-INF/versions/17/deployment.txt", b"middle 17"),
+        ]);
+        let last = zip(&[(resource, b"last")]);
+        for (name, content) in [
+            ("app.jar", root),
+            ("lib/first jar.jar", first),
+            ("middle.jar", middle),
+            ("last.zip", last),
+            ("corrupt.jar", b"invalid ZIP".to_vec()),
+        ] {
+            std::fs::write(deployment.join(name), content).unwrap();
+        }
+        let path = deployment.join("app.jar");
+        for (target, version) in [
+            (JavaVersion::Java8, b"middle base".as_slice()),
+            (JavaVersion::Java17, b"middle 17".as_slice()),
+        ] {
+            let file = std::fs::File::open(&path).unwrap();
+            let mut archive = BinaryArchive::open(file, target, false).unwrap();
+            archive.resolve_manifest_class_path(&path, target).unwrap();
+            let order: Vec<_> = archive
+                .units
+                .iter()
+                .map(|unit| unit.path.as_str())
+                .collect();
+            let first_path = std::path::Path::new("lib").join("first jar.jar");
+            assert_eq!(
+                order,
+                [".", first_path.to_str().unwrap(), "middle.jar", "last.zip"]
+            );
+            let name: Vec<_> = resource.encode_utf16().collect();
+            let names = archive.resource_names();
+            assert_eq!(names[&name].system_count, 4);
+            let contents: Vec<_> = names[&name]
+                .entries
+                .iter()
+                .map(|&entry| archive.read_resource(entry).unwrap().0)
+                .collect();
+            assert_eq!(contents, [b"root".as_slice(), b"first", version, b"last"]);
+        }
+    }
+
+    #[test]
+    fn indexes_manifest_class_path_directories_as_separate_units() {
+        let deployment = tempfile::tempdir().unwrap();
+        let root = deployment.path();
+        let directory = root.join("class files");
+        let manifest = "META-INF/MANIFEST.MF";
+        let resource = "settings/choice.txt";
+        for path in ["settings", "META-INF/versions/17/settings", "demo"] {
+            std::fs::create_dir_all(directory.join(path)).unwrap();
+        }
+        let path = root.join("app.jar");
+        std::fs::write(
+            &path,
+            zip(&[(
+                manifest,
+                b"Class-Path: class%20files/ tail.jar class%20files/\r\n\r\n",
+            )]),
+        )
+        .unwrap();
+        std::fs::write(root.join("tail.jar"), zip(&[(resource, b"jar")])).unwrap();
+        std::fs::write(root.join("ignored.jar"), zip(&[(resource, b"ignored")])).unwrap();
+        for (name, contents) in [
+            (
+                manifest,
+                b"Class-Path: ignored.jar\r\nMulti-Release: true\r\n\r\n".as_slice(),
+            ),
+            (resource, b"directory"),
+            ("META-INF/versions/17/settings/choice.txt", b"raw"),
+            ("demo/DirectoryClass.class", b"\xca\xfe\xba\xbe\0\0\0\x34"),
+        ] {
+            std::fs::write(directory.join(name), contents).unwrap();
+        }
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&directory, directory.join("cycle")).unwrap();
+
+        let target = JavaVersion::Java25;
+        let file = std::fs::File::open(&path).unwrap();
+        let mut archive = BinaryArchive::open(file, target, false).unwrap();
+        archive.resolve_manifest_class_path(&path, target).unwrap();
+        let units: Vec<_> = archive
+            .units
+            .iter()
+            .map(|unit| unit.path.as_str())
+            .collect();
+        assert_eq!(units, [".", "class files/", "tail.jar"]);
+        assert_eq!(archive.classpath_class_names(), ["demo/DirectoryClass"]);
+        assert_eq!(archive.class_version(1, 2).unwrap().major, 52);
+        assert_eq!(
+            archive
+                .read_member(1, "META-INF/versions/17/settings/choice.txt")
+                .unwrap(),
+            b"raw"
+        );
+        assert!(archive.read_member(1, "../tail.jar").is_err());
+        let resources = archive.resource_names();
+        let cycle: Vec<_> = "cycle/settings/choice.txt".encode_utf16().collect();
+        assert!(!resources.contains_key(&cycle));
+        let name: Vec<_> = resource.encode_utf16().collect();
+        let names = &resources[&name];
+        assert_eq!(names.system_count, 2);
+        let directory = archive.read_resource(names.entries[0]).unwrap();
+        assert_eq!(
+            directory,
+            (
+                b"directory".to_vec(),
+                true,
+                resource.into(),
+                Some("class files/")
+            )
+        );
+        assert_eq!(archive.read_resource(names.entries[1]).unwrap().0, b"jar");
     }
 
     fn zip(files: &[(&str, &[u8])]) -> Vec<u8> {

@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<web-app xmlns="https://jakarta.ee/xml/ns/jakartaee" version="6.1">
+    <context-param>
+        <param-name>mode</param-name>
+        <param-value>override</param-value>
+    </context-param>
+    <listener>
+        <listener-class>ServletResponseEncodingProbe$Startup</listener-class>
+    </listener>
+    <request-character-encoding>US-ASCII</request-character-encoding>
+    <response-character-encoding>windows-1252</response-character-encoding>
+</web-app>

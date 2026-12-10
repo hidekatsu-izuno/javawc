@@ -67,6 +67,8 @@ pub struct GcStore {
     /// `None` if no collection has been performed yet. Used by the
     /// grow-or-collect heuristic.
     pub last_post_gc_allocated_bytes: Option<usize>,
+    last_post_gc_capacity: usize,
+    peak_heap_usage: (usize, usize),
 
     /// An allocation counter that triggers GC when it reaches zero.
     ///
@@ -118,6 +120,8 @@ impl GcStore {
             #[cfg(feature = "stack-switching")]
             cont_ref_table,
             last_post_gc_allocated_bytes: None,
+            last_post_gc_capacity: 0,
+            peak_heap_usage: (0, 0),
             #[cfg(gc_zeal)]
             gc_zeal_alloc_counter,
             #[cfg(gc_zeal)]
@@ -135,6 +139,27 @@ impl GcStore {
         self.gc_heap.heap_slice().len()
     }
 
+    fn current_heap_usage(&self) -> (usize, usize) {
+        (self.gc_heap.allocated_bytes(), self.gc_heap_capacity())
+    }
+
+    /// Returns allocated and capacity bytes at the greatest observed use.
+    /// With the copying collector, usage only decreases during collection.
+    pub fn peak_heap_usage(&self) -> (usize, usize) {
+        self.peak_heap_usage.max(self.current_heap_usage())
+    }
+
+    /// Clears all earlier peak samples.
+    pub fn reset_peak_heap_usage(&mut self) {
+        self.peak_heap_usage = self.current_heap_usage();
+    }
+
+    /// Returns allocated and capacity bytes after the last collection.
+    pub fn post_collection_heap_usage(&self) -> Option<(usize, usize)> {
+        self.last_post_gc_allocated_bytes
+            .map(|used| (used, self.last_post_gc_capacity))
+    }
+
     /// Asynchronously perform garbage collection within this heap.
     pub async fn gc(
         &mut self,
@@ -144,6 +169,7 @@ impl GcStore {
         gc_host_alloc_types: &StoreGcHostAllocTypes,
         yield_fn: impl AsyncFn(),
     ) -> Result<()> {
+        self.peak_heap_usage = self.peak_heap_usage();
         let mut trace_state = GcStoreTraceState {
             host_data_table: &mut self.host_data_table,
             modules,
@@ -151,11 +177,10 @@ impl GcStore {
         };
         let collection = self.gc_heap.gc(roots, &mut trace_state);
         collect_async(collection, asyncness, yield_fn).await?;
-        self.last_post_gc_allocated_bytes = Some({
-            let size = self.gc_heap.allocated_bytes();
-            log::trace!("After collection, GC heap's allocated bytes = {size:#x} bytes");
-            size
-        });
+        let (used, capacity) = self.current_heap_usage();
+        log::trace!("After collection, GC heap's allocated bytes = {used:#x} bytes");
+        self.last_post_gc_allocated_bytes = Some(used);
+        self.last_post_gc_capacity = capacity;
         Ok(())
     }
 

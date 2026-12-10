@@ -1,6 +1,6 @@
 //! Container error reports and synchronous dispatch to configured error pages.
 
-use hyper::{Method, StatusCode, header};
+use hyper::{Method, StatusCode, Version, header};
 use javawc::wasm::archive_runtime::{self as abi, Import};
 use wasmtime::{Caller, Linker};
 
@@ -9,10 +9,19 @@ use super::{Exchange, GuestArray, Host, active, string};
 pub(super) struct Report {
     status: StatusCode,
     message: String,
+    source: ReportSource,
+}
+
+enum ReportSource {
+    SendError,
+    Dispatch,
+    Exception,
 }
 
 pub(super) struct Dispatch {
     report: Report,
+    included: bool,
+    exception_page: bool,
     uri: String,
     query: Option<String>,
     servlet: String,
@@ -28,7 +37,11 @@ impl Exchange {
     }
 
     pub(super) fn dispatch_method(&self) -> &Method {
-        if self.active_error.is_some() {
+        if self
+            .active_error
+            .as_ref()
+            .is_some_and(|error| !error.included)
+        {
             &Method::GET
         } else {
             &self.method
@@ -54,6 +67,7 @@ impl Exchange {
         self.pending_error = Some(Report {
             status,
             message: message.unwrap_or_default(),
+            source: ReportSource::SendError,
         });
         1
     }
@@ -75,11 +89,43 @@ impl Exchange {
             return;
         };
         self.end_dispatch(succeeded);
+        if active.included {
+            // A failed exception page already owns the error report. Status
+            // pages only take ownership when their include succeeds.
+            self.committed_error_close = Some(succeeded || !active.exception_page);
+            return;
+        }
         if !succeeded && self.pending_error.is_none() {
             self.pending_error = Some(active.report);
-        } else if self.pending_error.is_none() {
+        } else if let Some(pending) = &mut self.pending_error {
+            pending.source = ReportSource::Dispatch;
+        } else {
             self.committed = true;
             self.closed = true;
+        }
+    }
+
+    pub(super) fn report_uncaught_exception(&mut self) {
+        let report = self.pending_error.get_or_insert_with(|| Report {
+            status: StatusCode::INTERNAL_SERVER_ERROR,
+            message: String::new(),
+            source: ReportSource::Exception,
+        });
+        if matches!(report.source, ReportSource::SendError) {
+            report.status = StatusCode::INTERNAL_SERVER_ERROR;
+            report.source = ReportSource::Exception;
+        }
+    }
+
+    pub(super) fn finish_committed_error(&mut self) {
+        if self.version == Version::HTTP_2 {
+            self.finish_http2_application_error();
+        } else {
+            let close = self.committed_error_close.unwrap_or(true);
+            self.finish_response(!close);
+            if close && let Some(connection) = &self.close_connection {
+                connection.request();
+            }
         }
     }
 
@@ -91,6 +137,19 @@ impl Exchange {
             return;
         }
         self.status = error.status;
+        self.committed = true;
+        self.closed = true;
+        if matches!(error.source, ReportSource::Exception) {
+            if self.status == StatusCode::INTERNAL_SERVER_ERROR
+                && matches!(self.version, Version::HTTP_10 | Version::HTTP_11)
+            {
+                self.headers
+                    .insert(header::CONNECTION, header::HeaderValue::from_static("close"));
+            }
+            if !self.body.is_empty() {
+                return;
+            }
+        }
         self.headers.remove(header::CONTENT_LENGTH);
         self.headers.insert(
             header::CONTENT_TYPE,
@@ -113,8 +172,6 @@ impl Exchange {
         escape_html(detail, &mut page);
         page.push_str("</p>");
         self.body = page.into_bytes();
-        self.committed = true;
-        self.closed = true;
     }
 }
 
@@ -174,49 +231,70 @@ fn begin(
     let Some(exchange) = active(&mut caller, token) else {
         return Ok((abi::DISPATCH_INACTIVE, 0));
     };
-    if exchange.committed || exchange.active_error.is_some() {
+    if exchange.active_error.is_some()
+        || (exchange.committed
+            && (exception != abi::SERVLET_ERROR_EXCEPTION_ALLOW_COMMITTED
+                || exchange.async_cycle.is_some()))
+    {
         return Ok((abi::DISPATCH_INACTIVE, 0));
     }
+    let included = exchange.committed;
     let pending = exchange.pending_error.take();
     let report = if exception != 0 {
-        let status = if location.is_some()
-            || !exchange.status.is_client_error() && !exchange.status.is_server_error()
-        {
-            StatusCode::INTERNAL_SERVER_ERROR
-        } else {
+        let status = if included && location.is_none() {
             exchange.status
+        } else {
+            StatusCode::INTERNAL_SERVER_ERROR
         };
-        let message = message
-            .or_else(|| pending.map(|pending| pending.message))
-            .unwrap_or_default();
-        Report { status, message }
-    } else if let Some(pending) = pending {
+        let message = if location.is_some() {
+            message
+        } else {
+            pending.map(|pending| pending.message)
+        };
+        Report {
+            status,
+            message: message.unwrap_or_default(),
+            source: ReportSource::Exception,
+        }
+    } else if let Some(mut pending) = pending {
+        pending.source = ReportSource::Dispatch;
         pending
     } else {
         return Ok((abi::DISPATCH_INACTIVE, 0));
     };
     let status = report.status.as_u16();
+    let kind = if included {
+        abi::DISPATCH_INCLUDE
+    } else {
+        abi::DISPATCH_ERROR
+    };
     let routing = &caller.data().routing;
     let destination = location
         .as_deref()
         .or_else(|| routing.error_page(status))
-        .and_then(|path| routing.destination(path, false, abi::DISPATCH_ERROR));
+        .and_then(|path| routing.destination(path, false, kind));
     let exchange = active(&mut caller, token).expect("active error response");
     let Some((servlet, target, filters)) = destination else {
-        exchange.pending_error = Some(report);
+        if !included {
+            exchange.pending_error = Some(report);
+        }
         return Ok((abi::DISPATCH_NOT_FOUND, i32::from(status)));
     };
     exchange.active_error = Some(Dispatch {
         report,
+        included,
+        exception_page: location.is_some(),
         uri: exchange.view.uri.clone(),
         query: exchange.view.query.clone(),
         servlet: exchange.view.servlet.clone(),
     });
-    exchange.status = StatusCode::from_u16(status).expect("valid error status");
-    exchange.headers.remove(header::CONTENT_LENGTH);
-    exchange.output = super::response_output::Mode::Unselected;
-    exchange.closed = false;
-    exchange.begin_dispatch(abi::DISPATCH_ERROR, target, filters);
+    if !included {
+        exchange.status = StatusCode::from_u16(status).expect("valid error status");
+        exchange.headers.remove(header::CONTENT_LENGTH);
+        exchange.output = super::response_output::Mode::Unselected;
+        exchange.closed = false;
+    }
+    exchange.begin_dispatch(kind, servlet, target, filters);
     exchange.async_allowed = false;
     Ok((servlet, i32::from(status)))
 }

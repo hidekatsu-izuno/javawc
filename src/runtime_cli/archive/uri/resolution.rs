@@ -1,0 +1,417 @@
+//! Resolve URI paths while retaining the raw components of derived URIs.
+
+use std::{borrow::Cow, fmt::Write as _};
+
+use javawc::wasm::archive_runtime::uri as part;
+use wasmtime::{Caller, Linker, Result, Val, error::Context};
+
+use super::super::http::array;
+use super::{
+    GuestArray, Uri, abi, broad, char_array, construct, decode, parse, path_char, server, units,
+    value,
+};
+
+pub(super) const PORT: usize = 8;
+const COUNT: usize = PORT + 1;
+pub(super) type Fields<T> = [Option<T>; COUNT];
+
+struct Hierarchical<'a> {
+    scheme: Option<&'a str>,
+    authority: Option<&'a str>,
+    path: Cow<'a, str>,
+    query: Option<&'a str>,
+    fragment: Option<&'a str>,
+}
+
+enum Resolution<'a> {
+    Base,
+    Child,
+    Derived(Hierarchical<'a>),
+}
+
+fn normalize(path: &str) -> Cow<'_, str> {
+    let absolute = path.starts_with('/');
+    let mut segments = Vec::new();
+    for segment in path.split_inclusive('/') {
+        let terminated = segment.ends_with('/');
+        let word = segment.strip_suffix('/').unwrap_or(segment);
+        match word {
+            "" | "." => {}
+            ".." if segments
+                .last()
+                .is_some_and(|&(previous, _)| previous != "..") =>
+            {
+                segments.pop();
+            }
+            _ => segments.push((word, terminated)),
+        }
+    }
+    let mut normalized = String::with_capacity(path.len());
+    if absolute {
+        normalized.push('/');
+    } else if segments
+        .first()
+        .is_some_and(|&(first, _)| first.contains(':'))
+    {
+        normalized.push_str("./");
+    }
+    for (segment, terminated) in segments {
+        normalized.push_str(segment);
+        if terminated {
+            normalized.push('/');
+        }
+    }
+    if normalized == path {
+        Cow::Borrowed(path)
+    } else {
+        Cow::Owned(normalized)
+    }
+}
+
+fn transform<'a>(base: Uri<'a>, child: Option<Uri<'a>>, release: i32) -> Resolution<'a> {
+    let Some(child) = child else {
+        let Some(path) = base.path else {
+            return Resolution::Base;
+        };
+        let normalized = normalize(path);
+        return if matches!(normalized, Cow::Borrowed(_)) {
+            Resolution::Base
+        } else {
+            Resolution::Derived(Hierarchical {
+                scheme: base.scheme,
+                authority: base.authority,
+                path: normalized,
+                query: base.query,
+                fragment: base.fragment,
+            })
+        };
+    };
+    let Some(base_path) = base.path else {
+        return Resolution::Child;
+    };
+    let Some(child_path) = child.path else {
+        return Resolution::Child;
+    };
+    if child.scheme.is_some() {
+        return Resolution::Child;
+    }
+    if child_path.is_empty()
+        && child.authority.is_none()
+        && child.query.is_none()
+        && child.fragment.is_some()
+    {
+        return if child.fragment == base.fragment {
+            Resolution::Base
+        } else {
+            Resolution::Derived(Hierarchical {
+                scheme: base.scheme,
+                authority: base.authority,
+                path: Cow::Borrowed(base_path),
+                query: base.query,
+                fragment: child.fragment,
+            })
+        };
+    }
+    let path = if child.authority.is_some() || child_path.starts_with('/') {
+        Cow::Borrowed(child_path)
+    } else {
+        let directory = base_path
+            .rfind('/')
+            .map_or("", |slash| &base_path[..=slash]);
+        let directory = if directory.is_empty()
+            && !child_path.is_empty()
+            && base.scheme.is_some()
+            && release >= 13
+        {
+            "/"
+        } else {
+            directory
+        };
+        let joined = format!("{directory}{child_path}");
+        Cow::Owned(normalize(&joined).into_owned())
+    };
+    Resolution::Derived(Hierarchical {
+        scheme: base.scheme,
+        authority: child.authority.or(base.authority),
+        path,
+        query: child.query,
+        fragment: child.fragment,
+    })
+}
+
+impl Hierarchical<'_> {
+    fn render(&self, release: i32) -> (String, Fields<String>) {
+        let server = self.authority.and_then(server);
+        let (user, host, port) = server.map_or((None, None, -1), |server| {
+            (server.user_info, Some(server.host), server.port)
+        });
+        let mut specific = String::new();
+        if let Some(authority) = self.authority {
+            specific.push_str("//");
+            if let Some(host) = host {
+                if let Some(user) = user {
+                    specific.push_str(user);
+                    specific.push('@');
+                }
+                specific.push_str(host);
+                if port != -1 {
+                    write!(specific, ":{port}").expect("write URI port");
+                }
+            } else {
+                specific.push_str(authority);
+            }
+        }
+        specific.push_str(&self.path);
+        if let Some(query) = self.query {
+            specific.push('?');
+            specific.push_str(query);
+        }
+        let mut text = self
+            .scheme
+            .map_or_else(String::new, |scheme| format!("{scheme}:"));
+        text.push_str(&specific);
+        if let Some(fragment) = self.fragment {
+            text.push('#');
+            text.push_str(fragment);
+        }
+        if release == 8 && specific.contains('%') {
+            specific = self.legacy_specific(user, host, port);
+        }
+        let parts = [
+            self.scheme.map(str::to_owned),
+            Some(specific),
+            self.authority.map(str::to_owned),
+            user.map(str::to_owned),
+            host.map(str::to_owned),
+            Some(self.path.to_string()),
+            self.query.map(str::to_owned),
+            self.fragment.map(str::to_owned),
+            Some(port.to_string()),
+        ];
+        (text, parts)
+    }
+
+    fn legacy_specific(&self, user: Option<&str>, host: Option<&str>, port: i32) -> String {
+        let mut specific = String::new();
+        if let Some(authority) = self.authority {
+            specific.push_str("//");
+            if let Some(host) = host {
+                if let Some(user) = user {
+                    construct::quote(&mut specific, &decode(user, false), |byte| {
+                        path_char(byte) && !matches!(byte, b'@' | b'/')
+                    });
+                    specific.push('@');
+                }
+                specific.push_str(host);
+                if port != -1 {
+                    write!(specific, ":{port}").expect("write URI port");
+                }
+            } else {
+                construct::quote(&mut specific, &decode(authority, true), |byte| {
+                    broad(byte) && byte != b'?'
+                });
+            }
+        }
+        construct::quote(&mut specific, &decode(&self.path, false), path_char);
+        if let Some(query) = self.query {
+            specific.push('?');
+            construct::quote(&mut specific, &decode(query, false), broad);
+        }
+        specific
+    }
+}
+
+fn slot<T>(caller: &mut Caller<'_, T>, entry: Val) -> Result<Option<GuestArray>> {
+    entry
+        .anyref()
+        .flatten()
+        .map(|value| {
+            value
+                .as_array(&*caller)?
+                .context("URI metadata must contain character arrays")
+        })
+        .transpose()
+}
+
+pub(super) fn read_metadata<T>(
+    caller: &mut Caller<'_, T>,
+    metadata: Option<GuestArray>,
+) -> Result<Option<Fields<Vec<u16>>>> {
+    let Some(metadata) = metadata else {
+        return Ok(None);
+    };
+    let entries: Vec<_> = metadata.elems(&mut *caller)?.collect();
+    wasmtime::ensure!(entries.len() == COUNT, "invalid URI metadata layout");
+    let mut fields = [const { None }; COUNT];
+    for (field, stored) in fields.iter_mut().zip(entries) {
+        *field = slot(caller, stored)?
+            .map(|chars| units(caller, &chars))
+            .transpose()?;
+    }
+    Ok(Some(fields))
+}
+
+fn parse_metadata<'a>(text: &'a str, metadata: Option<&'a Fields<String>>) -> Result<Uri<'a>> {
+    if let Some(metadata) = metadata {
+        let field = |index: i32| metadata[index as usize].as_deref();
+        let authority = field(part::AUTHORITY);
+        return Ok(Uri {
+            scheme: field(part::SCHEME),
+            specific: field(part::SPECIFIC).context("missing URI metadata")?,
+            authority,
+            server: authority.and_then(server),
+            path: field(part::PATH),
+            query: field(part::QUERY),
+            fragment: field(part::FRAGMENT),
+        });
+    }
+    parse(text).ok().context("invalid stored URI")
+}
+
+pub(in crate::runtime_cli::archive) fn request_address<T>(
+    caller: &mut Caller<'_, T>,
+    text: GuestArray,
+    metadata: Option<GuestArray>,
+) -> Result<GuestArray> {
+    let Some(fields) = read_metadata(caller, metadata)? else {
+        return Ok(text);
+    };
+    let (Some(scheme), Some(authority), Some(path)) = (
+        &fields[part::SCHEME as usize],
+        &fields[part::AUTHORITY as usize],
+        &fields[part::PATH as usize],
+    ) else {
+        return Ok(text);
+    };
+    if path.is_empty() || path[0] == u16::from(b'/') {
+        return Ok(text);
+    }
+    // Older URI implementations can concatenate a relative path directly to
+    // the displayed authority. Preserve the actual origin for HTTP routing.
+    let mut address = Vec::new();
+    address.extend(scheme);
+    address.extend("://".encode_utf16());
+    address.extend(authority);
+    address.push(u16::from(b'/'));
+    address.extend(path);
+    for (component, delimiter) in [(part::QUERY, b'?'), (part::FRAGMENT, b'#')] {
+        if let Some(value) = &fields[component as usize] {
+            address.push(u16::from(delimiter));
+            address.extend(value);
+        }
+    }
+    char_array(caller, &text, address)
+}
+
+pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
+    use abi::Import;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::UriTransform.name(),
+        |mut caller: Caller<'_, T>,
+         base: GuestArray,
+         base_fields: Option<GuestArray>,
+         child: Option<GuestArray>,
+         child_fields: Option<GuestArray>,
+         release: i32,
+         witness: GuestArray| {
+            let base_text = super::read(&mut caller, &base)?;
+            let metadata = |fields: Option<Fields<Vec<u16>>>| {
+                fields.map(|fields| {
+                    fields.map(|field| field.map(|units| String::from_utf16_lossy(&units)))
+                })
+            };
+            let base_fields = metadata(read_metadata(&mut caller, base_fields)?);
+            let base_uri = parse_metadata(&base_text, base_fields.as_ref())?;
+            let child_text = child
+                .map(|text| super::read(&mut caller, &text))
+                .transpose()?;
+            let child_fields = metadata(read_metadata(&mut caller, child_fields)?);
+            let child_uri = child_text
+                .as_deref()
+                .map(|text| parse_metadata(text, child_fields.as_ref()))
+                .transpose()?;
+            match transform(base_uri, child_uri, release) {
+                Resolution::Base => Ok((part::REUSE_BASE, None, None)),
+                Resolution::Child => Ok((part::REUSE_CHILD, None, None)),
+                Resolution::Derived(uri) => {
+                    let (text, fields) = uri.render(release);
+                    let text = char_array(&mut caller, &base, text.encode_utf16())?;
+                    let mut metadata = Vec::with_capacity(COUNT);
+                    for field in fields {
+                        let chars = field
+                            .map(|field| char_array(&mut caller, &base, field.encode_utf16()))
+                            .transpose()?;
+                        metadata.push(Val::AnyRef(chars.map(Into::into)));
+                    }
+                    let metadata = array(&mut caller, &witness, &metadata)?;
+                    Ok((part::DERIVED, Some(text), Some(metadata)))
+                }
+            }
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::UriDerivedValue.name(),
+        |mut caller: Caller<'_, T>,
+         first: GuestArray,
+         first_parts: Option<GuestArray>,
+         second: Option<GuestArray>,
+         second_parts: Option<GuestArray>| {
+            let first = units(&mut caller, &first)?;
+            let first_parts = read_metadata(&mut caller, first_parts)?;
+            let second = second.map(|array| units(&mut caller, &array)).transpose()?;
+            let second_parts = read_metadata(&mut caller, second_parts)?;
+            value::operation_derived(
+                &first,
+                first_parts.as_ref(),
+                second.as_deref(),
+                second_parts.as_ref(),
+            )
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::UriDerivedComponent.name(),
+        |mut caller: Caller<'_, T>, metadata: GuestArray, component: i32, decoded: i32| {
+            let index = usize::try_from(component).context("invalid URI component")?;
+            let entry = metadata
+                .elems(&mut caller)?
+                .nth(index)
+                .context("invalid URI metadata field")?;
+            let raw = slot(&mut caller, entry)?;
+            let Some(raw) = raw else {
+                return Ok(None);
+            };
+            if decoded == 0 {
+                return Ok(Some(raw));
+            }
+            let text = super::read(&mut caller, &raw)?;
+            let preserve = decoded == part::DECODE_PRESERVE_BRACKETS
+                || matches!(component, part::AUTHORITY | part::SPECIFIC);
+            char_array(&mut caller, &raw, decode(&text, preserve).encode_utf16()).map(Some)
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::UriDerivedPort.name(),
+        |mut caller: Caller<'_, T>, metadata: GuestArray| {
+            let entry = metadata
+                .elems(&mut caller)?
+                .nth(PORT)
+                .context("missing URI metadata port")?;
+            let port = slot(&mut caller, entry)?.context("missing URI port value")?;
+            super::read(&mut caller, &port)?
+                .parse::<i32>()
+                .context("invalid URI port value")
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::UriHttpAddress.name(),
+        |mut caller: Caller<'_, T>, text: GuestArray, metadata: Option<GuestArray>| {
+            request_address(&mut caller, text, metadata)
+        },
+    )?;
+    Ok(())
+}

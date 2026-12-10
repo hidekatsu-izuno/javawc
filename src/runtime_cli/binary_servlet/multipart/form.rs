@@ -37,7 +37,12 @@ impl Content {
         }
     }
 
-    fn append(&mut self, data: &[u8], config: &MultipartConfig) -> Result<(), Failure> {
+    fn append(
+        &mut self,
+        data: &[u8],
+        config: &MultipartConfig,
+        spill: &impl Fn() -> io::Result<File>,
+    ) -> Result<(), Failure> {
         let size = self.len() + data.len() as u64;
         if config.max_file_size >= 0 && size > config.max_file_size as u64 {
             return Err(Failure::Limit);
@@ -47,7 +52,7 @@ impl Content {
                 bytes.extend_from_slice(data);
                 return Ok(());
             }
-            let mut file = tempfile::tempfile()?;
+            let mut file = spill()?;
             file.write_all(bytes)?;
             *self = Self::File(file, bytes.len() as u64);
         }
@@ -78,6 +83,7 @@ impl Content {
 pub(super) fn read(
     boundary: &[u8],
     config: &MultipartConfig,
+    spill: impl Fn() -> io::Result<File>,
     mut chunk: impl FnMut() -> Result<Bytes, Failure>,
 ) -> Result<Vec<Field>, Failure> {
     let mut framing = Framing::new(boundary, config.max_request_size);
@@ -89,7 +95,7 @@ pub(super) fn read(
             }
             let mut part = framing.headers(&mut chunk)?;
             let finished =
-                framing.boundary(&mut chunk, |data| part.content.append(data, config))?;
+                framing.boundary(&mut chunk, |data| part.content.append(data, config, &spill))?;
             fields.push(part);
             if finished {
                 break;
@@ -339,7 +345,7 @@ mod tests {
         chunk_size: usize,
     ) -> Result<Vec<Field>, Failure> {
         let mut chunks = input.chunks(chunk_size);
-        read(b"Boundary", config, || {
+        read(b"Boundary", config, tempfile::tempfile, || {
             Ok(chunks
                 .next()
                 .map(Bytes::copy_from_slice)

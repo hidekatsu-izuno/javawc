@@ -1,5 +1,7 @@
 //! Host-side parsing and formatting for Java MessageFormat.
 
+mod decimal_symbols;
+mod decimal_format;
 mod number;
 mod pattern;
 
@@ -25,6 +27,8 @@ pub(super) fn formatter_symbols(release: i32, locale: &[String; 4]) -> (char, ch
 }
 
 pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
+    decimal_symbols::link(linker)?;
+    decimal_format::link(linker)?;
     linker.func_wrap(
         MODULE,
         Import::MessageCompile.name(),

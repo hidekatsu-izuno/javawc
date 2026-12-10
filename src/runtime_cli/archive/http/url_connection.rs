@@ -1,0 +1,590 @@
+//! Lazily connected HTTP URL requests and their response metadata.
+
+mod auth;
+mod output;
+pub(in crate::runtime_cli::archive) use auth::Cache as UrlAuthCache;
+pub(super) use output::Source;
+
+use std::{collections::HashMap, sync::Mutex, time::UNIX_EPOCH};
+
+use super::{
+    url_input::{Legacy, Received, connect, fetch_async},
+    *,
+};
+use javawc::wasm::archive_runtime::url_connection as op;
+use javawc::wasm::archive_runtime::url_output as modes;
+
+enum Receive {
+    Request(Fetch),
+    Complete(Received),
+}
+
+struct Fetch {
+    address: String,
+    method: Method,
+    headers: HeaderMap,
+    release: i32,
+    follow: bool,
+    legacy: Legacy,
+}
+
+impl Fetch {
+    async fn run(
+        self,
+        cookies: Option<Arc<cookies::Source>>,
+    ) -> std::result::Result<Received, i32> {
+        fetch_async(
+            &self.address,
+            self.release,
+            &self.method,
+            self.headers,
+            self.follow,
+            Some(self.legacy),
+            cookies,
+        )
+        .await
+    }
+}
+
+struct Connection {
+    address: String,
+    release: i32,
+    method: Method,
+    request_headers: HeaderMap,
+    request_header_names: HashMap<header::HeaderName, String>,
+    follow: bool,
+    connected: bool,
+    redirect_location: Option<String>,
+    response: Option<std::result::Result<Received, i32>>,
+    receiving: bool,
+    connect_timeout: i32,
+    read_timeout: i32,
+    prepared: Option<http_tls::legacy::Connection>,
+    do_output: bool,
+    output: Option<Arc<output::Output>>,
+    fixed_int: Option<u64>,
+    fixed_long: Option<u64>,
+    chunked: Option<u32>,
+    auth: auth::State,
+}
+
+impl Connection {
+    fn framing(&self) -> Option<output::Framing> {
+        self.fixed_long
+            .or(self.fixed_int)
+            .map(output::Framing::Fixed)
+            .or_else(|| self.chunked.map(output::Framing::Chunked))
+    }
+
+    fn output(&mut self) -> std::result::Result<Arc<output::Output>, i32> {
+        use abi::url_output as status;
+        if !self.do_output {
+            return Err(status::DISABLED);
+        }
+        if self.method == Method::TRACE
+            && self
+                .address
+                .split_once(':')
+                .is_some_and(|(scheme, _)| scheme.eq_ignore_ascii_case("http"))
+        {
+            return Err(status::TRACE);
+        }
+        if self.response.is_some() {
+            return Err(status::INPUT_STARTED);
+        }
+        if self.method == Method::GET {
+            self.method = Method::POST;
+        }
+        let established = self.establish();
+        if established != 0 {
+            return Err(established);
+        }
+        if let Some(output) = &self.output {
+            return Ok(Arc::clone(output));
+        }
+        let output = match self.framing() {
+            Some(framing) => {
+                let address = self.address.clone();
+                let release = self.release;
+                let method = self.method.clone();
+                let follow = self.follow;
+                let mut headers = self.request_headers.clone();
+                self.auth.apply(&address, &mut headers);
+                let timeouts = self.timeouts();
+                let prepared = self.prepared.take();
+                output::Output::streaming(framing, |body, gate| {
+                    runtime::spawn(async move {
+                        fetch_async(
+                            &address,
+                            release,
+                            &method,
+                            headers,
+                            follow,
+                            Some(Legacy {
+                                timeouts,
+                                prepared,
+                                body: Some(body),
+                                read_gate: Some(gate),
+                            }),
+                            None,
+                        )
+                        .await
+                    })
+                })
+            }
+            None => output::Output::default(),
+        };
+        let output = Arc::new(output);
+        self.output = Some(Arc::clone(&output));
+        Ok(output)
+    }
+
+    fn timeouts(&self) -> http_tls::legacy::Timeouts {
+        http_tls::legacy::Timeouts::new(self.connect_timeout, self.read_timeout)
+    }
+
+    fn establish(&mut self) -> i32 {
+        if self.connected {
+            return 0;
+        }
+        match connect(&self.address, self.release, self.timeouts()) {
+            Ok(connection) => {
+                self.prepared = Some(connection);
+                self.response = None;
+                self.connected = true;
+                0
+            }
+            Err(status) => status,
+        }
+    }
+
+    fn response(&mut self) -> std::result::Result<&Received, i32> {
+        if self.receiving {
+            return Err(abi::HTTP_IO_ERROR);
+        }
+        if self.response.is_none() {
+            let received = self.receive_plan().and_then(|plan| match plan {
+                Receive::Request(fetch) => runtime::in_tokio(fetch.run(None)),
+                Receive::Complete(response) => Ok(response),
+            });
+            self.save_response(received);
+        }
+        self.response
+            .as_ref()
+            .expect("URL response state")
+            .as_ref()
+            .map_err(|&status| status)
+    }
+
+    fn save_response(&mut self, received: std::result::Result<Received, i32>) {
+        self.receiving = false;
+        self.connected = received.as_ref().is_ok_and(|response| {
+            response.method != Method::HEAD
+                && !matches!(response.status, 204 | 304)
+                && response
+                    .headers
+                    .get(header::CONTENT_LENGTH)
+                    .is_none_or(|length| length != "0")
+        });
+        if let Ok(response) = &received {
+            if self.method != response.method {
+                self.auth.body = None;
+            }
+            self.method.clone_from(&response.method);
+            if let Some(address) = &response.redirect_location {
+                self.address.clone_from(address);
+                self.redirect_location = Some(address.clone());
+                self.request_headers.clone_from(&response.request_headers);
+                self.auth.strip_generated_header(&mut self.request_headers);
+            }
+        }
+        self.response = Some(received);
+    }
+
+    fn receive_plan(&mut self) -> std::result::Result<Receive, i32> {
+        if self.output.is_none() && self.framing().is_some() {
+            self.output().map_err(|status| match status {
+                modes::DISABLED => modes::RESPONSE_DISABLED,
+                modes::TRACE => modes::RESPONSE_TRACE,
+                status => status,
+            })?;
+        }
+        let body = match (self.auth.body.clone(), self.output.as_ref()) {
+            (Some(body), _) => Some(body),
+            (None, Some(output)) => match output.finish() {
+                output::Finished::Buffered(body) => {
+                    self.output = None;
+                    Some(self.auth.save_body(body))
+                }
+                output::Finished::Streaming(response) => return response.map(Receive::Complete),
+            },
+            (None, None) => None,
+        };
+        let mut headers = self.request_headers.clone();
+        self.auth.apply(&self.address, &mut headers);
+        Ok(Receive::Request(Fetch {
+            address: self.address.clone(),
+            release: self.release,
+            method: self.method.clone(),
+            headers,
+            follow: self.follow,
+            legacy: Legacy {
+                timeouts: self.timeouts(),
+                prepared: self.prepared.take(),
+                body,
+                read_gate: None,
+            },
+        }))
+    }
+
+    fn number(&mut self, operation: i32, value: i32) -> Result<i64> {
+        Ok(match operation {
+            op::DISCONNECT => {
+                if let Some(Ok(response)) = self.response.take() {
+                    response.body.close();
+                }
+                self.prepared = None;
+                if let Some(output) = self.output.take() {
+                    output.abort();
+                }
+                self.connected = false;
+                self.receiving = false;
+                self.auth = auth::State::default();
+                0
+            }
+            op::CONNECTED => i64::from(self.connected),
+            op::AUTH_STARTED => i64::from(self.connected || self.response.is_some()),
+            op::CONNECT => i64::from(self.establish()),
+            op::RESPONSE_CODE => i64::from(
+                self.response()
+                    .map_or_else(|error| error, |response| response.status),
+            ),
+            op::SET_CONNECT_TIMEOUT => {
+                self.connect_timeout = value;
+                0
+            }
+            op::SET_READ_TIMEOUT => {
+                self.read_timeout = value;
+                0
+            }
+            op::SET_DO_OUTPUT => {
+                self.do_output = value != 0;
+                0
+            }
+            op::OUTPUT_RETRY => self
+                .response
+                .as_ref()
+                .and_then(|response| response.as_ref().ok())
+                .map_or(0, |response| i64::from(response.retry)),
+            op::CONTENT_LENGTH => self
+                .response()
+                .ok()
+                .and_then(|response| response.headers.get(header::CONTENT_LENGTH))
+                .and_then(|value| value.to_str().ok()?.parse().ok())
+                .unwrap_or(-1),
+            op::LAST_MODIFIED => self
+                .response()
+                .ok()
+                .and_then(|response| response.headers.get(header::LAST_MODIFIED))
+                .and_then(|value| {
+                    value
+                        .to_str()
+                        .ok()
+                        .and_then(|value| httpdate::parse_http_date(value).ok())
+                })
+                .map_or(0, |date| match date.duration_since(UNIX_EPOCH) {
+                    Ok(duration) => duration.as_millis() as i64,
+                    Err(error) => -(error.duration().as_millis() as i64),
+                }),
+            op::SET_FOLLOW => {
+                self.follow = value != 0;
+                0
+            }
+            op::GET_FOLLOW => i64::from(self.follow),
+            _ => wasmtime::bail!("unknown HTTP URL connection operation {operation}"),
+        })
+    }
+
+    fn text(
+        &mut self,
+        operation: i32,
+        key: Option<&str>,
+        value: Option<&str>,
+    ) -> Result<(i32, Option<String>)> {
+        match operation {
+            op::REQUEST_METHOD => Ok((0, Some(self.method.as_str().to_owned()))),
+            op::REDIRECT_LOCATION => Ok((0, self.redirect_location.take())),
+            op::RESPONSE_MESSAGE => Ok((
+                0,
+                self.response().ok().and_then(|response| {
+                    let line = status_line(response);
+                    line.splitn(3, ' ').nth(2).map(str::to_owned)
+                }),
+            )),
+            op::SET_REQUEST_METHOD => {
+                if self.connected {
+                    return Ok((op::ALREADY_CONNECTED, None));
+                }
+                let Some(method) =
+                    key.and_then(|key| key.parse::<Method>().ok())
+                        .filter(|method| {
+                            matches!(
+                                *method,
+                                Method::GET
+                                    | Method::POST
+                                    | Method::HEAD
+                                    | Method::OPTIONS
+                                    | Method::PUT
+                                    | Method::DELETE
+                                    | Method::TRACE
+                            )
+                        })
+                else {
+                    return Ok((op::BAD_METHOD, None));
+                };
+                self.method = method;
+                Ok((0, None))
+            }
+            op::SET_REQUEST_HEADER | op::ADD_REQUEST_HEADER => {
+                if self.connected {
+                    return Ok((op::ALREADY_CONNECTED, None));
+                }
+                let Some((key, name)) = key.and_then(|key| {
+                    key.parse::<header::HeaderName>()
+                        .ok()
+                        .map(|name| (key, name))
+                }) else {
+                    return Ok((op::BAD_HEADER, None));
+                };
+                let Ok(value) = HeaderValue::from_str(value.unwrap_or_default()) else {
+                    return Ok((op::BAD_HEADER, None));
+                };
+                self.request_header_names
+                    .insert(name.clone(), key.to_owned());
+                if operation == op::SET_REQUEST_HEADER {
+                    self.request_headers.insert(name, value);
+                } else {
+                    self.request_headers.append(name, value);
+                }
+                Ok((0, None))
+            }
+            op::GET_REQUEST_HEADER => {
+                if self.connected {
+                    return Ok((op::ALREADY_CONNECTED, None));
+                }
+                Ok((
+                    0,
+                    key.and_then(|key| self.request_headers.get_all(key).iter().last())
+                        .map(header_text),
+                ))
+            }
+            op::RESPONSE_HEADER => {
+                let Some(response) = self.response().ok() else {
+                    return Ok((0, None));
+                };
+                if let Some(key) = key {
+                    return Ok((
+                        0,
+                        response.headers.get_all(key).iter().last().map(header_text),
+                    ));
+                }
+                Ok((0, Some(status_line(response))))
+            }
+            _ => wasmtime::bail!("unknown HTTP URL connection text operation {operation}"),
+        }
+    }
+}
+
+fn status_line(response: &Received) -> String {
+    if let Some(head) = &response.response_head {
+        return head.status_line.clone();
+    }
+    let status = hyper::StatusCode::from_u16(response.status as u16).ok();
+    let reason = status
+        .and_then(|status| status.canonical_reason())
+        .unwrap_or_default();
+    format!("HTTP/1.1 {} {reason}", response.status)
+}
+
+fn indexed_header(response: &Received, index: i32, key: bool) -> Option<String> {
+    if index == 0 {
+        return (!key).then(|| status_line(response));
+    }
+    let offset = usize::try_from(index.checked_sub(1)?).ok()?;
+    if let Some(head) = &response.response_head {
+        let (name, value) = head.fields.get(offset)?;
+        return Some(if key { name } else { value }.clone());
+    }
+    let (name, value) = response.headers.iter().nth(offset)?;
+    Some(if key {
+        name.as_str().to_owned()
+    } else {
+        header_text(value)
+    })
+}
+
+fn header_text(value: &HeaderValue) -> String {
+    value.as_bytes().iter().copied().map(char::from).collect()
+}
+
+pub(super) fn link<T: 'static>(
+    linker: &mut Linker<T>,
+    runtime: fn(&mut T) -> &mut super::super::Runtime,
+) -> Result<()> {
+    auth::link(linker, runtime)?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::NewHttpUrlConnection.name(),
+        |mut caller: Caller<'_, T>, source: GuestArray, release: i32| {
+            let address = string(&mut caller, &source)?;
+            ExternRef::new(
+                &mut caller,
+                Mutex::new(Connection {
+                    address,
+                    release,
+                    method: Method::GET,
+                    request_headers: HeaderMap::new(),
+                    request_header_names: HashMap::new(),
+                    follow: true,
+                    connected: false,
+                    redirect_location: None,
+                    response: None,
+                    receiving: false,
+                    connect_timeout: 0,
+                    read_timeout: 0,
+                    prepared: None,
+                    do_output: false,
+                    output: None,
+                    fixed_int: None,
+                    fixed_long: None,
+                    chunked: None,
+                    auth: auth::State::default(),
+                }),
+            )
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::OpenHttpUrlOutput.name(),
+        |mut caller: Caller<'_, T>, reference: Rooted<ExternRef>| {
+            let stream = connection(&caller, &reference)?
+                .lock()
+                .expect("HTTP URL connection")
+                .output();
+            match stream {
+                Ok(stream) => Ok((0, Some(ExternRef::new(&mut caller, stream)?))),
+                Err(status) => Ok((status, None)),
+            }
+        },
+    )?;
+    output::link(linker)?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::ConfigureHttpUrlOutput.name(),
+        |caller: Caller<'_, T>, reference: Rooted<ExternRef>, operation: i32, value: i64| {
+            let mut connection = connection(&caller, &reference)?
+                .lock()
+                .expect("HTTP URL connection");
+            match operation {
+                modes::FIXED_INT => connection.fixed_int = Some(u64::try_from(value)?),
+                modes::FIXED_LONG => connection.fixed_long = Some(u64::try_from(value)?),
+                modes::CHUNKED => connection.chunked = Some(u32::try_from(value)?),
+                _ => wasmtime::bail!("unknown URL request streaming mode {operation}"),
+            }
+            Ok(())
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::HttpUrlConnectionNumber.name(),
+        |caller: Caller<'_, T>, reference: Rooted<ExternRef>, operation: i32, value: i32| {
+            connection(&caller, &reference)?
+                .lock()
+                .expect("HTTP URL connection")
+                .number(operation, value)
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::HttpUrlConnectionText.name(),
+        |mut caller: Caller<'_, T>,
+         reference: Rooted<ExternRef>,
+         operation: i32,
+         key: Option<GuestArray>,
+         value: Option<GuestArray>,
+         template: GuestArray| {
+            let key = key.map(|key| string(&mut caller, &key)).transpose()?;
+            let value = value.map(|value| string(&mut caller, &value)).transpose()?;
+            let (status, output) = connection(&caller, &reference)?
+                .lock()
+                .expect("HTTP URL connection")
+                .text(operation, key.as_deref(), value.as_deref())?;
+            let output = output
+                .map(|text| char_array(&mut caller, &template, text.encode_utf16()))
+                .transpose()?;
+            Ok((status, output))
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::HttpUrlConnectionIndexedHeader.name(),
+        |mut caller: Caller<'_, T>,
+         reference: Rooted<ExternRef>,
+         index: i32,
+         key: i32,
+         template: GuestArray| {
+            let value = connection(&caller, &reference)?
+                .lock()
+                .expect("HTTP URL connection")
+                .response()
+                .ok()
+                .and_then(|response| indexed_header(response, index, key != 0));
+            value
+                .map(|text| char_array(&mut caller, &template, text.encode_utf16()))
+                .transpose()
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::HttpUrlConnectionBody.name(),
+        |mut caller: Caller<'_, T>, reference: Rooted<ExternRef>, error_stream: i32| {
+            let (status, body) = {
+                let mut connection = connection(&caller, &reference)?
+                    .lock()
+                    .expect("HTTP URL connection");
+                let response = if error_stream != 0 {
+                    connection
+                        .response
+                        .as_ref()
+                        .and_then(|result| result.as_ref().ok())
+                        .ok_or(abi::HTTP_IO_ERROR)
+                } else {
+                    connection.response()
+                };
+                match response {
+                    Ok(response) => (
+                        response.status,
+                        (response.retry == 0 && (response.status >= 400) == (error_stream != 0))
+                            .then(|| Arc::clone(&response.body)),
+                    ),
+                    Err(status) => (status, None),
+                }
+            };
+            let body = body
+                .map(|body| ExternRef::new(&mut caller, body))
+                .transpose()?;
+            Ok((status, body))
+        },
+    )?;
+    Ok(())
+}
+
+fn connection<'a, T>(
+    caller: &'a Caller<'_, T>,
+    handle: &Rooted<ExternRef>,
+) -> Result<&'a Mutex<Connection>> {
+    handle
+        .data(caller)?
+        .and_then(|value| value.downcast_ref())
+        .context("invalid HTTP URL connection")
+}

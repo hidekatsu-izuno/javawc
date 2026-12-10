@@ -385,6 +385,13 @@ pub unsafe trait GcHeap: 'static + Send + Sync {
         ))
     }
 
+    /// Updates a phantom slot after tracing the full finalization graph.
+    fn register_phantom(&mut self, _slot: Weak<AtomicU32>) -> Result<()> {
+        Err(crate::format_err!(
+            "phantom references require the copying collector"
+        ))
+    }
+
     /// Process the reference as weak when collecting for an allocation.
     /// A collection without allocation pressure may retain it while the owner is live.
     fn register_soft(&mut self, _slot: Weak<AtomicU32>, _owner: Weak<AtomicU32>) -> Result<()> {

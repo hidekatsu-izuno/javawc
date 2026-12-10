@@ -1,5 +1,7 @@
 //! Java stream sockets backed by WASI 0.2 TCP resources.
 
+pub(in crate::runtime_cli) mod archive;
+
 use std::collections::VecDeque;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 
@@ -27,6 +29,7 @@ pub(in crate::runtime_cli) const INTERFACE: &str = "javawc:runtime/network@0.15.
 pub(super) struct Socket {
     handle: Option<Resource<TcpSocket>>,
     prefer_ipv6: bool,
+    archive_ipv6_wildcard: bool,
     connecting: bool,
     connect_failure: Option<i32>,
     listening: bool,
@@ -46,6 +49,7 @@ impl Socket {
         Self {
             handle: None,
             prefer_ipv6,
+            archive_ipv6_wildcard: false,
             connecting: false,
             connect_failure: None,
             listening: false,
@@ -371,23 +375,35 @@ impl Socket {
         buffers: &[IoBuffer],
         block: bool,
     ) -> Result<i32> {
+        self.receive_into(wasi, buffer_length(buffers), block, |bytes| {
+            scatter(memory, buffers, bytes)
+        })
+        .await
+    }
+
+    async fn receive_into(
+        &mut self,
+        wasi: &mut WasiSocketsCtxView<'_>,
+        length: usize,
+        block: bool,
+        output: impl FnOnce(&[u8]) -> Result<()>,
+    ) -> Result<i32> {
         let Some(streams) = &self.streams else {
             return Ok(abi::FAILED);
         };
-        let length = buffer_length(buffers);
         if length == 0 {
             return Ok(0);
         }
         let queued = length.min(self.received.len());
         if queued > 0 {
-            scatter(memory, buffers, &self.received.make_contiguous()[..queued])?;
+            output(&self.received.make_contiguous()[..queued])?;
             self.received.drain(..queued);
             return Ok(queued as i32);
         }
         loop {
             match wasi.table.get_mut(&streams.input)?.read(length) {
                 Ok(bytes) if !bytes.is_empty() => {
-                    scatter(memory, buffers, &bytes)?;
+                    output(&bytes)?;
                     return Ok(bytes.len() as i32);
                 }
                 Ok(_) => {}
@@ -409,10 +425,37 @@ impl Socket {
         buffers: &[IoBuffer],
         block: bool,
     ) -> Result<i32> {
+        self.send_from(
+            wasi,
+            buffer_length(buffers),
+            block,
+            (memory, buffers),
+            |(memory, buffers), length| {
+                let mut bytes = Vec::with_capacity(length);
+                for entry in buffers {
+                    let count = entry.length.min(length - bytes.len());
+                    memory.with_bytes(entry.address, count as i64, |part| {
+                        bytes.extend_from_slice(part);
+                        Ok(())
+                    })?;
+                }
+                Ok(bytes)
+            },
+        )
+        .await
+    }
+
+    async fn send_from<T>(
+        &self,
+        wasi: &mut WasiSocketsCtxView<'_>,
+        length: usize,
+        block: bool,
+        context: T,
+        input: impl FnOnce(T, usize) -> Result<Vec<u8>>,
+    ) -> Result<i32> {
         let Some(streams) = &self.streams else {
             return Ok(abi::FAILED);
         };
-        let length = buffer_length(buffers);
         if length == 0 {
             return Ok(0);
         }
@@ -421,14 +464,7 @@ impl Socket {
             match output.check_write() {
                 Ok(permit) if permit > 0 => {
                     let length = length.min(permit);
-                    let mut bytes = Vec::with_capacity(length);
-                    for entry in buffers {
-                        let count = entry.length.min(length - bytes.len());
-                        memory.with_bytes(entry.address, count as i64, |part| {
-                            bytes.extend_from_slice(part);
-                            Ok(())
-                        })?;
-                    }
+                    let bytes = input(context, length)?;
                     return match output.write(bytes.into()) {
                         Ok(()) => Ok(length as i32),
                         Err(error) => stream_failure(error),

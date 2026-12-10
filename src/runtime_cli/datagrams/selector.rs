@@ -341,7 +341,7 @@ impl Datagrams {
         Ok(events.len() as i32)
     }
 
-    async fn poll_sources(
+    pub(super) async fn poll_sources(
         &mut self,
         sources: HashMap<i32, i32>,
         timeout: i64,

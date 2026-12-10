@@ -25,6 +25,8 @@ enum Descriptor {
 #[derive(Default)]
 pub(super) struct NativeSockets {
     descriptors: HashMap<i32, Descriptor>,
+    #[cfg(target_os = "linux")]
+    archive_channel: Option<i32>,
     #[cfg(unix)]
     command: unix::CommandStreams,
 }
@@ -78,6 +80,17 @@ impl NativeSockets {
     }
 
     pub(super) fn close(&mut self, fd: i32) -> bool {
+        #[cfg(target_os = "linux")]
+        if self.archive_channel == Some(fd) {
+            self.archive_channel = None;
+            if let Some(socket) = self.socket(fd) {
+                // Release the live socket even while the launcher still owns its descriptor.
+                socket.shutdown(2);
+            }
+            for stream in 0..3 {
+                self.command.detach(stream);
+            }
+        }
         self.descriptors.remove(&fd).is_some()
     }
 
@@ -110,8 +123,8 @@ impl NativeSockets {
     fn duplicate(&self, fd: i32) -> Option<Descriptor> {
         if fd == 0 {
             #[cfg(unix)]
-            if let Some(socket) = &self.command.socket {
-                return Some(Descriptor::Socket(socket.clone()));
+            if let Some(socket) = self.command.socket() {
+                return Some(Descriptor::Socket(socket));
             }
             return Some(Descriptor::Stdin);
         }
@@ -189,6 +202,25 @@ impl Datagrams {
         }
     }
 
+    pub(in crate::runtime_cli) fn share_command_streams(&mut self, source: &Self) {
+        #[cfg(unix)]
+        {
+            self.native.command = source.native.command.clone();
+        }
+        #[cfg(not(unix))]
+        let _ = source;
+    }
+
+    pub(in crate::runtime_cli) fn command_stream_detached(&self, fd: usize) -> bool {
+        #[cfg(unix)]
+        return self.native.command.is_detached(fd);
+        #[cfg(not(unix))]
+        {
+            let _ = fd;
+            false
+        }
+    }
+
     fn insert_inherited(&mut self, entry: Descriptor) -> i32 {
         let Some(fd) = self.next_descriptor() else {
             return abi::FAILED;
@@ -196,6 +228,31 @@ impl Datagrams {
         self.next += 1;
         self.native.descriptors.insert(fd, entry);
         fd
+    }
+
+    pub(super) fn archive_inherited_socket(&mut self) -> (i32, i32) {
+        #[cfg(target_os = "linux")]
+        {
+            use javawc::wasm::archive_runtime::nio_socket as channel;
+
+            if let Some(socket) = self.native.command.socket()
+                && socket.is_stream()
+                && matches!(socket.property(1), 1 | 2)
+            {
+                let kind = if socket.property(2) != 0 {
+                    channel::INHERITED_CONNECTED
+                } else {
+                    channel::INHERITED_LISTENER
+                };
+                let fd = self.insert_inherited(Descriptor::Socket(socket));
+                if fd < 0 {
+                    return (-1, channel::IO);
+                }
+                self.native.archive_channel = Some(fd);
+                return (fd, kind);
+            }
+        }
+        (-1, 0)
     }
 
     fn duplicate_inherited(&mut self, fd: i32) -> i32 {

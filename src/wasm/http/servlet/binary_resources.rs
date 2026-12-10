@@ -57,11 +57,7 @@ pub(super) fn collect<R: Read + Seek>(
     files.sort_unstable();
     for path in files {
         if available(&web, &path) {
-            let (bytes, modified) = archive.with_member(0, &path[1..], |entry| {
-                let mut bytes = Vec::new();
-                entry.read_to_end(&mut bytes)?;
-                Ok((bytes, entry.modified_seconds()))
-            })?;
+            let (bytes, modified) = archive.read_member_with_modified(0, &path[1..])?;
             let bytes = if path.ends_with(".class") {
                 declaration_stub(&bytes)?
             } else {

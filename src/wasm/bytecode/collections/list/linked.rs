@@ -1,16 +1,21 @@
 //! Double-ended lists backed by linked WasmGC nodes.
 
 mod iterator;
+mod reverse;
 mod sequential;
+mod spliterator;
+
+pub(in crate::wasm::bytecode::collections) use reverse::FIELDS as REVERSED_FIELDS;
+pub(in crate::wasm::bytecode::collections) use spliterator::FIELDS as SPLITERATOR_FIELDS;
 
 use super::*;
 use crate::wasm::bytecode::arrays::Helper as ArrayHelper;
 
-const SIZE: u32 = 1;
-const FIRST: u32 = 2;
+pub(in crate::wasm::bytecode) const SIZE: u32 = 1;
+pub(in crate::wasm::bytecode) const FIRST: u32 = 2;
 const LAST: u32 = 3;
-const ITEM: u32 = 0;
-const NEXT: u32 = 1;
+pub(in crate::wasm::bytecode) const ITEM: u32 = 0;
+pub(in crate::wasm::bytecode) const NEXT: u32 = 1;
 const PREVIOUS: u32 = 2;
 
 #[derive(Clone, Copy)]
@@ -44,6 +49,8 @@ pub(in crate::wasm::bytecode) enum Method {
     Descending,
     Traverse(iterator::Traversal),
     Descend(&'static str, &'static str),
+    Reverse(reverse::Method),
+    Spliterator(spliterator::Method),
 }
 
 #[derive(Clone, Copy)]
@@ -115,18 +122,35 @@ impl Method {
 
     pub(super) fn find(class: Class, name: &str, descriptor: &str) -> Option<Self> {
         Self::operation(class, name, descriptor)
+            .or_else(|| reverse::Method::operation(class, name, descriptor).map(Self::Reverse))
+            .or_else(|| {
+                spliterator::Method::operation(class, name, descriptor).map(Self::Spliterator)
+            })
+    }
+
+    pub(super) fn signatures(
+        class: Class,
+    ) -> impl std::iter::Iterator<Item = (&'static str, &'static str)> {
+        Self::operation_signatures(class)
+            .chain(reverse::Method::operation_signatures(class))
+            .chain(spliterator::Method::operation_signatures(class))
     }
 
     pub(super) fn access(self) -> u16 {
         match self {
             Self::Abstract => PUBLIC | ABSTRACT,
             Self::Sequential(sequential::Method::Constructor) => PROTECTED,
+            Self::Reverse(method) => method.access(),
             _ => PUBLIC,
         }
     }
 
     pub(super) fn since(self) -> u16 {
-        8
+        if matches!(self, Self::Reverse(_)) {
+            21
+        } else {
+            8
+        }
     }
 
     pub(super) fn emit<R: Read + Seek>(
@@ -230,6 +254,8 @@ impl Method {
                 code.push(W::Call(call(linker, ListIterator, name, descriptor)?));
                 Vec::new()
             }
+            Self::Reverse(method) => return method.emit(class, linker, code),
+            Self::Spliterator(method) => method.emit(layout, class, linker, &mut code)?,
         };
         code.push(W::End);
         Ok(Body::new(locals, code))

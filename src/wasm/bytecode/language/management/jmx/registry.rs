@@ -1,0 +1,672 @@
+//! Archive-local registrations with virtual dispatch to Java DynamicMBean objects.
+
+use std::io::{Read, Seek};
+
+use anyhow::{Context, Result};
+use wasm_encoder::{BlockType, Instruction as W, ValType};
+
+use crate::{
+    java::classfile::MethodRef,
+    wasm::bytecode::{
+        boxing::Primitive,
+        collections,
+        concat::word,
+        documents::{field, virtual_call},
+        exceptions::{self, Builtin, PAYLOAD, TAG},
+        link::{Linker, NULL_REF},
+    },
+};
+
+use super::super::{FACTORY, NAME};
+use super::{Class, Class::*, builtin, values};
+
+const MAP: Builtin = Builtin::Collections(collections::Class::LinkedHashMap);
+const SET: Builtin = Builtin::Collections(collections::Class::LinkedHashSet);
+const ARRAY_LIST: Builtin = Builtin::Collections(collections::Class::ArrayList);
+const SET_API: Builtin = Builtin::Collections(collections::Class::Set);
+const ITERATOR: Builtin = Builtin::Collections(collections::Class::Iterator);
+
+const TABLE: u32 = 0;
+const DOMAIN: u32 = 1;
+const RECEIVER: u32 = 0;
+const INSTANCE: u32 = 1;
+
+const ITEM: &str = "()Ljava/lang/Object;";
+const STR: &str = "()Ljava/lang/String;";
+const LOOKUP: &str = "(Ljava/lang/Object;)Ljava/lang/Object;";
+const PUT: &str = "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;";
+const GET_INFO: &str = "()Ljavax/management/MBeanInfo;";
+const MATCH_NAME: &str = "(Ljavax/management/ObjectName;)Z";
+const BIND_QUERY: &str = "(Ljavax/management/MBeanServer;)V";
+const PRE_REGISTER: &str =
+    "(Ljavax/management/MBeanServer;Ljavax/management/ObjectName;)Ljavax/management/ObjectName;";
+const POST_REGISTER: &str = "(Ljava/lang/Boolean;)V";
+
+#[derive(Clone, Copy)]
+pub(in crate::wasm::bytecode) enum Method {
+    Register,
+    Remove,
+    Instance,
+    Registered,
+    Count,
+    Domain,
+    Query(bool),
+    Delegate(&'static str, &'static str, u32),
+}
+
+impl Method {
+    runtime_methods! {
+        [pub(super) fn] class, name, descriptor => Self;
+        (Server | ServerImpl, "registerMBean", "(Ljava/lang/Object;Ljavax/management/ObjectName;)Ljavax/management/ObjectInstance;") => Self::Register,
+        (Server | ServerConnection | ServerImpl, "unregisterMBean", "(Ljavax/management/ObjectName;)V") => Self::Remove,
+        (Server | ServerConnection | ServerImpl, "getObjectInstance", "(Ljavax/management/ObjectName;)Ljavax/management/ObjectInstance;") => Self::Instance,
+        (Server | ServerConnection | ServerImpl, "isRegistered", MATCH_NAME) => Self::Registered,
+        (Server | ServerConnection | ServerImpl, "getMBeanCount", "()Ljava/lang/Integer;") => Self::Count,
+        (Server | ServerConnection | ServerImpl, "getDefaultDomain", STR) => Self::Domain,
+        (Server | ServerConnection | ServerImpl, "queryNames", "(Ljavax/management/ObjectName;Ljavax/management/QueryExp;)Ljava/util/Set;") => Self::Query(false),
+        (Server | ServerConnection | ServerImpl, "queryMBeans", "(Ljavax/management/ObjectName;Ljavax/management/QueryExp;)Ljava/util/Set;") => Self::Query(true),
+        (Server | ServerConnection | ServerImpl, "invoke", "(Ljavax/management/ObjectName;Ljava/lang/String;[Ljava/lang/Object;[Ljava/lang/String;)Ljava/lang/Object;") =>
+            Self::Delegate("invoke", "(Ljava/lang/String;[Ljava/lang/Object;[Ljava/lang/String;)Ljava/lang/Object;", 4),
+        (Server | ServerConnection | ServerImpl, "getMBeanInfo", "(Ljavax/management/ObjectName;)Ljavax/management/MBeanInfo;") =>
+            Self::Delegate("getMBeanInfo", GET_INFO, 1),
+        (Server | ServerConnection | ServerImpl, "getAttribute", "(Ljavax/management/ObjectName;Ljava/lang/String;)Ljava/lang/Object;") =>
+            Self::Delegate("getAttribute", "(Ljava/lang/String;)Ljava/lang/Object;", 2),
+        (Server | ServerConnection | ServerImpl, "setAttribute", "(Ljavax/management/ObjectName;Ljavax/management/Attribute;)V") =>
+            Self::Delegate("setAttribute", "(Ljavax/management/Attribute;)V", 2),
+        (Server | ServerConnection | ServerImpl, "getAttributes", "(Ljavax/management/ObjectName;[Ljava/lang/String;)Ljavax/management/AttributeList;") =>
+            Self::Delegate("getAttributes", "([Ljava/lang/String;)Ljavax/management/AttributeList;", 2),
+        (Server | ServerConnection | ServerImpl, "setAttributes", "(Ljavax/management/ObjectName;Ljavax/management/AttributeList;)Ljavax/management/AttributeList;") =>
+            Self::Delegate("setAttributes", "(Ljavax/management/AttributeList;)Ljavax/management/AttributeList;", 2),
+    }
+
+    pub(super) fn emit<R: Read + Seek>(
+        self,
+        class: u32,
+        linker: &mut Linker<R>,
+        code: &mut Vec<W<'static>>,
+    ) -> Result<Vec<ValType>> {
+        match self {
+            Self::Register => return register(class, linker, code),
+            Self::Remove => return remove(class, linker, code),
+            Self::Query(instances) => return query(class, instances, linker, code),
+            Self::Count => {
+                field(class, TABLE, 0, code);
+                code.push(W::Call(virtual_call(MAP, "size", "()I", linker)?));
+                let wrapper = Builtin::Wrapper(Primitive::Int);
+                code.push(W::Call(static_method(
+                    class,
+                    wrapper,
+                    "valueOf",
+                    "(I)Ljava/lang/Integer;",
+                    linker,
+                )?));
+            }
+            Self::Domain => field(class, DOMAIN, 0, code),
+            Self::Registered => {
+                values::checked_null(1, linker, code);
+                normalize(class, 1, linker, code)?;
+                lookup(class, 1, linker, code)?;
+                code.extend([W::RefIsNull, W::I32Eqz]);
+            }
+            Self::Instance => {
+                let entry = 2;
+                require_record(class, entry, linker, code)?;
+                field(
+                    linker.classes.load_builtin(builtin(Record)),
+                    INSTANCE,
+                    entry,
+                    code,
+                );
+                return Ok(vec![PAYLOAD]);
+            }
+            Self::Delegate(method, descriptor, arguments) => {
+                let entry = arguments + 1;
+                require_record(class, entry, linker, code)?;
+                if arguments > 1 && method != "invoke" {
+                    values::checked_null(2, linker, code);
+                }
+                field(
+                    linker.classes.load_builtin(builtin(Record)),
+                    RECEIVER,
+                    entry,
+                    code,
+                );
+                code.extend((2..=arguments).map(W::LocalGet));
+                code.push(W::Call(virtual_call(
+                    builtin(Dynamic),
+                    method,
+                    descriptor,
+                    linker,
+                )?));
+                return Ok(vec![PAYLOAD]);
+            }
+        }
+        Ok(Vec::new())
+    }
+}
+
+pub(super) fn platform<R: Read + Seek>(
+    class: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    let cache = linker.object_constant(FACTORY, "platformMBeanServer").index;
+    let server = linker.builtin_instance(builtin(ServerImpl));
+    code.extend([W::GlobalGet(cache), W::RefIsNull, W::If(BlockType::Empty)]);
+    allocate(class, MAP, "()V", &[], 0, linker, code)?;
+    code.extend([
+        W::Call(word("DefaultDomain", linker)),
+        W::StructNew(server),
+        W::GlobalSet(cache),
+        W::End,
+        W::GlobalGet(cache),
+    ]);
+    Ok(vec![PAYLOAD])
+}
+
+fn normalize<R: Read + Seek>(
+    class: u32,
+    name: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let domain = virtual_call(NAME, "getDomain", STR, linker)?;
+    let empty = virtual_call(Builtin::String, "isEmpty", "()Z", linker)?;
+    code.extend([
+        W::LocalGet(name),
+        W::Call(domain),
+        W::Call(empty),
+        W::If(BlockType::Empty),
+    ]);
+    field(class, DOMAIN, 0, code);
+    code.extend([
+        W::LocalGet(name),
+        W::Call(virtual_call(NAME, "toString", STR, linker)?),
+        W::Call(linker.concatenate_strings(2)),
+        W::Call(static_method(
+            class,
+            NAME,
+            "getInstance",
+            "(Ljava/lang/String;)Ljavax/management/ObjectName;",
+            linker,
+        )?),
+        W::LocalSet(name),
+        W::End,
+    ]);
+    Ok(())
+}
+
+fn lookup<R: Read + Seek>(
+    class: u32,
+    name: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    field(class, TABLE, 0, code);
+    code.extend([
+        W::LocalGet(name),
+        W::Call(virtual_call(MAP, "get", LOOKUP, linker)?),
+    ]);
+    Ok(())
+}
+
+fn require_record<R: Read + Seek>(
+    class: u32,
+    entry: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    values::checked_null(1, linker, code);
+    normalize(class, 1, linker, code)?;
+    lookup(class, 1, linker, code)?;
+    code.extend([W::LocalTee(entry), W::RefIsNull, W::If(BlockType::Empty)]);
+    throw_named(InstanceNotFound, 1, linker, code)?;
+    code.push(W::End);
+    Ok(())
+}
+
+fn register<R: Read + Seek>(
+    class: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    const INFO: u32 = 3;
+    const CAUSE: u32 = 4;
+    const RESULT: u32 = 5;
+    let dynamic = linker.classes.load_builtin(builtin(Dynamic));
+    let lifecycle = linker.classes.load_builtin(builtin(Registration));
+    let register = virtual_call(builtin(Registration), "preRegister", PRE_REGISTER, linker)?;
+    values::checked_null(1, linker, code);
+    code.push(W::LocalGet(1));
+    linker.type_test(dynamic, code);
+    code.extend([W::I32Eqz, W::If(BlockType::Empty)]);
+    code.extend(exceptions::throw_new(
+        linker.exception(builtin(NotCompliant)),
+    ));
+    code.push(W::End);
+    code.extend([
+        W::LocalGet(1),
+        W::Call(virtual_call(
+            builtin(Dynamic),
+            "getMBeanInfo",
+            GET_INFO,
+            linker,
+        )?),
+        W::LocalTee(INFO),
+        W::RefIsNull,
+        W::If(BlockType::Empty),
+    ]);
+    code.extend(exceptions::throw_new(
+        linker.exception(builtin(NotCompliant)),
+    ));
+    code.push(W::End);
+
+    code.extend([
+        W::LocalGet(2),
+        W::RefIsNull,
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+    ]);
+    normalize(class, 2, linker, code)?;
+    code.push(W::End);
+    code.push(W::LocalGet(1));
+    linker.type_test(lifecycle, code);
+    code.push(W::If(BlockType::Empty));
+    checked_callback(
+        class,
+        "preRegister",
+        [
+            W::LocalGet(1),
+            W::LocalGet(0),
+            W::LocalGet(2),
+            W::Call(register),
+            W::LocalSet(2),
+        ],
+        CAUSE,
+        linker,
+        code,
+    )?;
+    code.push(W::End);
+    code.extend([W::LocalGet(2), W::RefIsNull, W::If(BlockType::Empty)]);
+    post_register(1, false, lifecycle, linker, code)?;
+    values::checked_null(2, linker, code);
+    code.push(W::End);
+    normalize(class, 2, linker, code)?;
+    code.extend([
+        W::LocalGet(2),
+        W::Call(virtual_call(NAME, "isPattern", "()Z", linker)?),
+        W::If(BlockType::Empty),
+    ]);
+    post_register(1, false, lifecycle, linker, code)?;
+    code.extend(exceptions::throw_new(
+        linker.exception(builtin(NotCompliant)),
+    ));
+    code.push(W::End);
+    lookup(class, 2, linker, code)?;
+    code.extend([W::RefIsNull, W::I32Eqz, W::If(BlockType::Empty)]);
+    post_register(1, false, lifecycle, linker, code)?;
+    throw_named(AlreadyExists, 2, linker, code)?;
+    code.push(W::End);
+    field(class, TABLE, 0, code);
+    code.extend([
+        W::LocalGet(2),
+        W::LocalGet(1),
+        W::LocalGet(2),
+        W::LocalGet(INFO),
+        W::Call(values::info_class_name(linker)?),
+        W::StructNew(linker.builtin_instance(builtin(Instance))),
+        W::LocalTee(RESULT),
+        W::StructNew(linker.builtin_instance(builtin(Record))),
+        W::Call(virtual_call(MAP, "put", PUT, linker)?),
+        W::Drop,
+    ]);
+    post_register(1, true, lifecycle, linker, code)?;
+    code.push(W::LocalGet(RESULT));
+    Ok(vec![PAYLOAD; 3])
+}
+
+fn post_register<R: Read + Seek>(
+    object: u32,
+    succeeded: bool,
+    lifecycle: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    code.push(W::LocalGet(object));
+    linker.type_test(lifecycle, code);
+    code.push(W::If(BlockType::Empty));
+    let value = linker.object_constant(
+        Builtin::Wrapper(Primitive::Boolean),
+        if succeeded { "TRUE" } else { "FALSE" },
+    );
+    code.extend([
+        W::LocalGet(object),
+        W::Call(linker.initialize(value.owner)),
+        W::GlobalGet(value.index),
+        W::Call(virtual_call(
+            builtin(Registration),
+            "postRegister",
+            POST_REGISTER,
+            linker,
+        )?),
+        W::End,
+    ]);
+    Ok(())
+}
+
+fn remove<R: Read + Seek>(
+    class: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    const ENTRY: u32 = 2;
+    const OBJECT: u32 = 3;
+    const CAUSE: u32 = 4;
+    require_record(class, ENTRY, linker, code)?;
+    let record = linker.classes.load_builtin(builtin(Record));
+    let lifecycle = linker.classes.load_builtin(builtin(Registration));
+    let pre = virtual_call(builtin(Registration), "preDeregister", "()V", linker)?;
+    let post = virtual_call(builtin(Registration), "postDeregister", "()V", linker)?;
+    field(record, RECEIVER, ENTRY, code);
+    code.push(W::LocalTee(OBJECT));
+    linker.type_test(lifecycle, code);
+    code.push(W::If(BlockType::Empty));
+    checked_callback(
+        class,
+        "preDeregister",
+        [W::LocalGet(OBJECT), W::Call(pre)],
+        CAUSE,
+        linker,
+        code,
+    )?;
+    code.push(W::End);
+    field(class, TABLE, 0, code);
+    code.extend([
+        W::LocalGet(1),
+        W::Call(virtual_call(MAP, "remove", LOOKUP, linker)?),
+        W::Drop,
+        W::LocalGet(OBJECT),
+    ]);
+    linker.type_test(lifecycle, code);
+    code.extend([
+        W::If(BlockType::Empty),
+        W::LocalGet(OBJECT),
+        W::Call(post),
+        W::End,
+    ]);
+    Ok(vec![PAYLOAD; 3])
+}
+
+fn checked_callback<R: Read + Seek>(
+    class: u32,
+    callback: &str,
+    instructions: impl IntoIterator<Item = W<'static>>,
+    cause: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    code.push(W::Block(BlockType::Empty));
+    exceptions::open_catch(code);
+    code.extend(instructions);
+    code.push(W::Br(2));
+    exceptions::close_catch(code);
+    code.push(W::LocalSet(cause));
+
+    let registration = linker.classes.load_builtin(builtin(RegistrationException));
+    code.push(W::LocalGet(cause));
+    linker.type_test(registration, code);
+    code.extend([
+        W::If(BlockType::Empty),
+        W::LocalGet(cause),
+        W::Throw(TAG),
+        W::End,
+    ]);
+
+    // Each allocation below is on the exceptional path and can reuse locals 1 and 2.
+    const DETAIL: u32 = 1;
+    const WRAPPER: u32 = 2;
+    for (base, wrapper, descriptor, label) in [
+        (
+            Builtin::RuntimeException,
+            RuntimeMBeanException,
+            "(Ljava/lang/RuntimeException;Ljava/lang/String;)V",
+            "RuntimeException",
+        ),
+        (
+            Builtin::Error,
+            RuntimeErrorException,
+            "(Ljava/lang/Error;Ljava/lang/String;)V",
+            "Error",
+        ),
+        (
+            Builtin::Exception,
+            RegistrationException,
+            "(Ljava/lang/Exception;Ljava/lang/String;)V",
+            "Exception",
+        ),
+    ] {
+        let base = linker.classes.load_builtin(base);
+        code.push(W::LocalGet(cause));
+        linker.type_test(base, code);
+        let message = format!("{label} thrown in {callback} method");
+        code.extend([
+            W::If(BlockType::Empty),
+            W::Call(word(&message, linker)),
+            W::LocalSet(DETAIL),
+        ]);
+        allocate(
+            class,
+            builtin(wrapper),
+            descriptor,
+            &[cause, DETAIL],
+            WRAPPER,
+            linker,
+            code,
+        )?;
+        code.extend([W::Throw(TAG), W::End]);
+    }
+    allocate(
+        class,
+        Builtin::RuntimeException,
+        "(Ljava/lang/Throwable;)V",
+        &[cause],
+        WRAPPER,
+        linker,
+        code,
+    )?;
+    code.extend([W::Throw(TAG), W::End]);
+    Ok(())
+}
+
+fn query<R: Read + Seek>(
+    class: u32,
+    instances: bool,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    const RESULT: u32 = 3;
+    const CURSOR: u32 = 4;
+    const NAME_LOCAL: u32 = 5;
+    const RECORD_LOCAL: u32 = 6;
+    const KEYS: u32 = 7;
+    const CONSTRUCTED: u32 = 8;
+    allocate(class, SET, "()V", &[], CONSTRUCTED, linker, code)?;
+    code.push(W::LocalSet(RESULT));
+    field(class, TABLE, 0, code);
+    code.extend([
+        W::Call(virtual_call(MAP, "keySet", "()Ljava/util/Set;", linker)?),
+        W::LocalSet(KEYS),
+    ]);
+    allocate(
+        class,
+        ARRAY_LIST,
+        "(Ljava/util/Collection;)V",
+        &[KEYS],
+        CONSTRUCTED,
+        linker,
+        code,
+    )?;
+    code.extend([
+        W::Call(virtual_call(
+            ARRAY_LIST,
+            "iterator",
+            "()Ljava/util/Iterator;",
+            linker,
+        )?),
+        W::LocalSet(CURSOR),
+        W::LocalGet(1),
+        W::RefIsNull,
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+    ]);
+    normalize(class, 1, linker, code)?;
+    let set_server = virtual_call(builtin(Query), "setMBeanServer", BIND_QUERY, linker)?;
+    let apply = virtual_call(builtin(Query), "apply", MATCH_NAME, linker)?;
+    code.extend([
+        W::End,
+        W::Block(BlockType::Empty),
+        W::Loop(BlockType::Empty),
+        W::LocalGet(CURSOR),
+        W::Call(virtual_call(ITERATOR, "hasNext", "()Z", linker)?),
+        W::I32Eqz,
+        W::BrIf(1),
+        W::LocalGet(CURSOR),
+        W::Call(virtual_call(ITERATOR, "next", ITEM, linker)?),
+        W::LocalSet(NAME_LOCAL),
+        W::LocalGet(1),
+        W::RefIsNull,
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+        W::LocalGet(1),
+        W::LocalGet(NAME_LOCAL),
+        W::Call(virtual_call(NAME, "apply", MATCH_NAME, linker)?),
+        W::I32Eqz,
+        W::BrIf(1),
+        W::End,
+        W::LocalGet(2),
+        W::RefIsNull,
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+        W::LocalGet(2),
+        W::LocalGet(0),
+        W::Call(set_server),
+    ]);
+    predicate(apply, NAME_LOCAL, code);
+    code.extend([
+        W::LocalGet(2),
+        W::RefNull(NULL_REF),
+        W::Call(set_server),
+        W::I32Eqz,
+        W::BrIf(1),
+        W::End,
+    ]);
+    lookup(class, NAME_LOCAL, linker, code)?;
+    code.extend([
+        W::LocalTee(RECORD_LOCAL),
+        W::RefIsNull,
+        W::BrIf(0),
+        W::LocalGet(RESULT),
+    ]);
+    if instances {
+        field(
+            linker.classes.load_builtin(builtin(Record)),
+            INSTANCE,
+            RECORD_LOCAL,
+            code,
+        );
+    } else {
+        code.push(W::LocalGet(NAME_LOCAL));
+    }
+    code.extend([
+        W::Call(virtual_call(
+            SET_API,
+            "add",
+            "(Ljava/lang/Object;)Z",
+            linker,
+        )?),
+        W::Drop,
+        W::Br(0),
+        W::End,
+        W::End,
+        W::LocalGet(RESULT),
+    ]);
+    Ok(vec![PAYLOAD; 6])
+}
+
+fn predicate(apply: u32, name: u32, code: &mut Vec<W<'static>>) {
+    code.extend([
+        W::Block(BlockType::Result(ValType::I32)),
+        W::Block(BlockType::Result(PAYLOAD)),
+        W::TryTable(
+            BlockType::Empty,
+            std::borrow::Cow::Borrowed(&[wasm_encoder::Catch::One { tag: TAG, label: 0 }]),
+        ),
+        W::LocalGet(2),
+        W::LocalGet(name),
+        W::Call(apply),
+        W::Br(2),
+        W::End,
+        W::Unreachable,
+        W::End,
+        W::Drop,
+        W::I32Const(0),
+        W::End,
+    ]);
+}
+
+fn throw_named<R: Read + Seek>(
+    error: Class,
+    name: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    code.extend([
+        W::LocalGet(name),
+        W::Call(virtual_call(NAME, "toString", STR, linker)?),
+        W::LocalSet(name),
+    ]);
+    exceptions::throw_new_with_message(linker.exception(builtin(error)), W::LocalGet(name), code);
+    Ok(())
+}
+
+fn allocate<R: Read + Seek>(
+    caller: u32,
+    builtin: Builtin,
+    descriptor: &str,
+    arguments: &[u32],
+    local: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let class = linker.builtin_instance(builtin);
+    let method = MethodRef {
+        class: builtin.name().into(),
+        name: "<init>".into(),
+        descriptor: descriptor.into(),
+    };
+    let init = linker
+        .construct(caller, &method, class, class)?
+        .context("JMX collection constructor")?;
+    code.extend([W::StructNewDefault(class), W::LocalTee(local)]);
+    code.extend(arguments.iter().copied().map(W::LocalGet));
+    code.extend([W::Call(init), W::LocalGet(local)]);
+    Ok(())
+}
+
+fn static_method<R: Read + Seek>(
+    caller: u32,
+    builtin: Builtin,
+    name: &str,
+    descriptor: &str,
+    linker: &mut Linker<R>,
+) -> Result<u32> {
+    linker.call(
+        caller,
+        &MethodRef {
+            class: builtin.name().into(),
+            name: name.into(),
+            descriptor: descriptor.into(),
+        },
+        false,
+    )
+}

@@ -1,0 +1,115 @@
+//! JMX exceptions and their legacy target accessors.
+
+use std::io::{Read, Seek};
+
+use anyhow::{Context, Result};
+use wasm_encoder::Instruction as W;
+
+use crate::{
+    java::classfile::{MethodRef, PUBLIC},
+    wasm::bytecode::{
+        documents::{cast, field},
+        exceptions::THROWABLE_FIELDS,
+        link::Linker,
+    },
+};
+
+use super::{Class, Class::*};
+
+const EMPTY: &str = "()V";
+const MESSAGE: &str = "(Ljava/lang/String;)V";
+const MESSAGE_CAUSE: &str = "(Ljava/lang/String;Ljava/lang/Throwable;)V";
+const EXCEPTION: &str = "(Ljava/lang/Exception;)V";
+const EXCEPTION_MESSAGE: &str = "(Ljava/lang/Exception;Ljava/lang/String;)V";
+const RUNTIME: &str = "(Ljava/lang/RuntimeException;)V";
+const RUNTIME_MESSAGE: &str = "(Ljava/lang/RuntimeException;Ljava/lang/String;)V";
+const ERROR: &str = "(Ljava/lang/Error;)V";
+const ERROR_MESSAGE: &str = "(Ljava/lang/Error;Ljava/lang/String;)V";
+const TARGET: u32 = THROWABLE_FIELDS.len() as u32;
+
+#[derive(Clone, Copy)]
+pub(in crate::wasm::bytecode) enum Method {
+    Plain(bool),
+    MessageCause,
+    Wrap(Class, bool),
+    Target,
+}
+
+impl Method {
+    runtime_methods! {
+        [pub(super) fn] class, name, descriptor => Self;
+        (Exception | OperationsException | MalformedName | InstanceNotFound | AlreadyExists
+            | NotCompliant | AttributeNotFound | InvalidAttribute | Introspection | ServiceNotFound
+            | RuntimeBase, "<init>", EMPTY | MESSAGE) => Self::Plain(descriptor == MESSAGE),
+        (RuntimeBase, "<init>", MESSAGE_CAUSE) => Self::MessageCause,
+        (MBeanException | RegistrationException | ReflectionException,
+            "<init>", EXCEPTION | EXCEPTION_MESSAGE) => Self::Wrap(class, descriptor == EXCEPTION_MESSAGE),
+        (RuntimeOperationsException | RuntimeMBeanException, "<init>", RUNTIME | RUNTIME_MESSAGE) =>
+            Self::Wrap(class, descriptor == RUNTIME_MESSAGE),
+        (RuntimeErrorException, "<init>", ERROR | ERROR_MESSAGE) =>
+            Self::Wrap(class, descriptor == ERROR_MESSAGE),
+        (MBeanException | ReflectionException, "getTargetException", "()Ljava/lang/Exception;") =>
+            Self::Target,
+        (RuntimeOperationsException | RuntimeMBeanException, "getTargetException",
+            "()Ljava/lang/RuntimeException;") => Self::Target,
+        (RuntimeErrorException, "getTargetError", "()Ljava/lang/Error;") => Self::Target,
+        (MBeanException | ReflectionException | RuntimeOperationsException | RuntimeMBeanException
+            | RuntimeErrorException, "getCause", "()Ljava/lang/Throwable;") => Self::Target,
+    }
+
+    pub(super) fn flags(self) -> u16 {
+        if matches!(self, Self::MessageCause) {
+            0
+        } else {
+            PUBLIC
+        }
+    }
+
+    pub(super) fn emit<R: Read + Seek>(
+        self,
+        class: u32,
+        linker: &mut Linker<R>,
+        code: &mut Vec<W<'static>>,
+    ) -> Result<()> {
+        if matches!(self, Self::Target) {
+            field(class, TARGET, 0, code);
+            return Ok(());
+        }
+        let parent = linker
+            .classes
+            .parent(class)
+            .context("JMX exception superclass")?;
+        let (descriptor, args) = match self {
+            Self::Wrap(RegistrationException, false) => (EXCEPTION, &[1][..]),
+            Self::Wrap(RegistrationException, true) => (EXCEPTION_MESSAGE, &[1, 2][..]),
+            Self::Plain(false) | Self::Wrap(_, false) => (EMPTY, &[][..]),
+            Self::Plain(true) => (MESSAGE, &[1][..]),
+            Self::MessageCause => (MESSAGE_CAUSE, &[1, 2][..]),
+            Self::Wrap(_, true) => (MESSAGE, &[2][..]),
+            Self::Target => unreachable!(),
+        };
+        let reference = MethodRef {
+            class: linker.classes.name(parent).to_owned(),
+            name: "<init>".into(),
+            descriptor: descriptor.into(),
+        };
+        let ctor = linker
+            .construct(class, &reference, parent, class)?
+            .context("JMX exception superclass constructor")?;
+        code.push(W::LocalGet(0));
+        code.extend(args.iter().copied().map(W::LocalGet));
+        code.push(W::Call(ctor));
+        if matches!(self, Self::Wrap(owner, _) if owner != RegistrationException) {
+            code.extend([
+                W::LocalGet(0),
+                cast(class),
+                W::LocalGet(1),
+                W::StructSet {
+                    struct_type_index: class,
+                    field_index: TARGET,
+                },
+            ]);
+        }
+        Ok(())
+    }
+}

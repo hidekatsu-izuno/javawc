@@ -113,38 +113,11 @@ pub(super) fn replace_all<R: Read + Seek>(
 }
 
 pub(super) fn sort<R: Read + Seek>(
-    class: u32,
     linker: &mut Linker<R>,
     mut code: Vec<W<'static>>,
 ) -> Result<Body> {
-    const STREAM: &str = "Ljava/util/stream/Stream;";
-    let array_to_stream = linker.call(
-        class,
-        &MethodRef {
-            class: Builtin::Streams(streams::Class::Arrays).name().into(),
-            name: "stream".into(),
-            descriptor: format!("([Ljava/lang/Object;){STREAM}"),
-        },
-        false,
-    )?;
     let array = arrays(linker)?;
     let to_array = call(linker, Collection, "toArray", TO_ARRAY)?;
-    let stream = Builtin::Streams(streams::Class::Stream);
-    let natural = invoke(
-        linker,
-        stream.name(),
-        "sorted",
-        &format!("(){STREAM}"),
-        true,
-    )?;
-    let compare = invoke(
-        linker,
-        stream.name(),
-        "sorted",
-        &format!("(Ljava/util/Comparator;){STREAM}"),
-        true,
-    )?;
-    let sorted_array = invoke(linker, stream.name(), "toArray", TO_ARRAY, true)?;
     let iterate = call(linker, List, "listIterator", LIST_ITERATOR)?;
     let next = call(linker, Iterator, "next", ELEMENT)?;
     let set = call(linker, ListIterator, "set", ELEMENT_VOID)?;
@@ -154,20 +127,13 @@ pub(super) fn sort<R: Read + Seek>(
     code.extend([
         W::LocalGet(0),
         W::Call(to_array),
-        W::Call(array_to_stream),
-        W::LocalSet(SORTED),
-        W::LocalGet(1),
-        W::RefIsNull,
-        W::If(BlockType::Result(PAYLOAD)),
+        W::LocalTee(SORTED),
+        W::I32Const(0),
         W::LocalGet(SORTED),
-        W::Call(natural),
-        W::Else,
-        W::LocalGet(SORTED),
+        cast(array),
+        W::ArrayLen,
         W::LocalGet(1),
-        W::Call(compare),
-        W::End,
-        W::Call(sorted_array),
-        W::LocalSet(SORTED),
+        W::Call(linker.stream_helper(streams::Helper::Sort)),
         W::LocalGet(0),
         W::Call(iterate),
         W::LocalSet(ITERATOR),

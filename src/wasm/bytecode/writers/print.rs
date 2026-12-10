@@ -1,8 +1,10 @@
 use super::*;
+use crate::wasm::bytecode::{collections, formatter, instant::static_call};
 
 const STREAM: u32 = 1;
 const AUTO: u32 = 2;
 const ERROR: u32 = 3;
+const FORMATTER: u32 = 4;
 
 pub(super) fn init<R: Read + Seek>(
     class: u32,
@@ -60,7 +62,7 @@ pub(super) fn write<R: Read + Seek>(
         W::Call(writer(class, "write", input.descriptor(), linker)?),
         W::Return,
     ]);
-    Ok(record_error(class, input.params(), linker, code))
+    record_error(class, input.params(), true, linker, code)
 }
 
 pub(super) fn change<R: Read + Seek>(
@@ -88,7 +90,7 @@ pub(super) fn change<R: Read + Seek>(
         ]);
     }
     code.push(W::Return);
-    Ok(record_error(class, 1, linker, code))
+    record_error(class, 1, false, linker, code)
 }
 
 pub(super) fn print<R: Read + Seek>(
@@ -156,7 +158,96 @@ pub(super) fn newline<R: Read + Seek>(
         W::End,
         W::Return,
     ]);
-    Ok(record_error(class, 1, linker, code))
+    record_error(class, 1, true, linker, code)
+}
+
+pub(super) fn format<R: Read + Seek>(
+    class: u32,
+    explicit: bool,
+    alias: bool,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    let params = 3 + u32::from(explicit);
+    if alias {
+        let descriptor = if explicit { LOCAL_FORMAT } else { FORMAT };
+        code.extend((0..params).map(W::LocalGet));
+        code.push(W::Call(call(
+            class,
+            Builtin::Writer(PrintWriter),
+            "format",
+            descriptor,
+            linker,
+        )?));
+        return Ok(Vec::new());
+    }
+    let (locale, cached, error) = (params, params + 1, params + 2);
+    let formatter = formatter::Class::Formatter.builtin();
+    let concrete = linker.builtin_instance(formatter);
+    let locale_method = call(class, formatter, "locale", "()Ljava/util/Locale;", linker)?;
+    let format_method = call(class, formatter, "format", formatter::LOCAL_FORMAT, linker)?;
+    exceptions::open_catch(code);
+    open(class, linker, code);
+    if explicit {
+        code.push(W::LocalGet(1));
+    } else {
+        let default = static_call(
+            class,
+            Builtin::Collections(collections::Class::Locale),
+            "getDefault",
+            "()Ljava/util/Locale;",
+            linker,
+        )?;
+        code.push(W::Call(default));
+    }
+    code.push(W::LocalSet(locale));
+    code.extend(get(class, FORMATTER, 0));
+    code.extend([
+        W::LocalTee(cached),
+        W::RefIsNull,
+        W::If(BlockType::Result(ValType::I32)),
+        W::I32Const(1),
+        W::Else,
+        W::LocalGet(cached),
+        W::Call(locale_method),
+        W::LocalGet(locale),
+        W::RefEq,
+        W::I32Eqz,
+        W::End,
+        W::If(BlockType::Empty),
+        W::LocalGet(0),
+        cast(class),
+        W::LocalGet(0),
+        if explicit {
+            W::LocalGet(locale)
+        } else {
+            W::Call(linker.format_locale())
+        },
+    ]);
+    formatter::make(concrete, code);
+    code.extend([
+        W::LocalTee(cached),
+        set(class, FORMATTER),
+        W::End,
+        W::LocalGet(cached),
+        W::LocalGet(locale),
+        W::LocalGet(params - 2),
+        W::LocalGet(params - 1),
+        W::Call(format_method),
+        W::Drop,
+    ]);
+    code.extend(get(class, AUTO, 0));
+    code.push(W::If(BlockType::Empty));
+    code.extend(get(class, OUT, 0));
+    code.extend([
+        W::Call(writer(class, "flush", "()V", linker)?),
+        W::End,
+        W::LocalGet(0),
+        W::Return,
+    ]);
+    record_error(class, error, true, linker, code)?;
+    code.push(W::LocalGet(0));
+    Ok(vec![PAYLOAD; 3])
 }
 
 pub(super) fn error<R: Read + Seek>(
@@ -206,9 +297,10 @@ pub(super) fn set_error(class: u32, error: i32, code: &mut Vec<W<'static>>) {
 fn record_error<R: Read + Seek>(
     class: u32,
     error: u32,
+    interrupt: bool,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
-) -> Vec<ValType> {
+) -> Result<Vec<ValType>> {
     exceptions::close_catch(code);
     code.extend([
         W::LocalTee(error),
@@ -217,6 +309,24 @@ fn record_error<R: Read + Seek>(
         W::If(BlockType::Empty),
     ]);
     code.extend([W::LocalGet(error), W::Throw(exceptions::TAG), W::End]);
+    if interrupt {
+        let interrupted = linker.exception(Builtin::Crypto(
+            crate::wasm::bytecode::crypto::Class::InterruptedIo,
+        ));
+        let current = linker.current_thread();
+        let restart = call(class, Builtin::Thread, "interrupt", "()V", linker)?;
+        code.extend([
+            W::LocalGet(error),
+            W::RefTestNonNull(HeapType::Concrete(interrupted)),
+            W::If(BlockType::Empty),
+            W::Call(current),
+            W::Call(restart),
+            W::Else,
+        ]);
+    }
     set_error(class, 1, code);
-    vec![PAYLOAD]
+    if interrupt {
+        code.push(W::End);
+    }
+    Ok(vec![PAYLOAD])
 }

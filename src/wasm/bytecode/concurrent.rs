@@ -1,6 +1,29 @@
-//! Java futures and time units used by the archive runtime.
+//! Java concurrency types used by the archive runtime.
 
+mod adder;
+mod array_blocking_queue;
+mod atomic_array;
+mod atomic_boolean;
+mod atomic_integer;
+mod atomic_reference;
+mod atomic_reference_array;
+pub(super) mod blocking_queue;
+mod count_down_latch;
+mod delay_queue;
+pub(super) mod executor;
+mod executor_bulk;
+pub(super) mod field_updater;
+mod future_task;
+mod linked_blocking_deque;
+pub(super) mod locks;
+mod priority_blocking_queue;
 pub(super) mod stages;
+mod synchronous_queue;
+mod thread_factory;
+pub(super) mod thread_pool;
+mod thread_random;
+pub(super) mod time_unit;
+mod timer;
 
 use std::io::{Read, Seek};
 
@@ -8,7 +31,7 @@ use anyhow::Result;
 use wasm_encoder::{AbstractHeapType, BlockType, HeapType, Instruction as W, RefType, ValType};
 
 use crate::{
-    java::classfile::{ABSTRACT, ENUM, FINAL, INTERFACE, PUBLIC, STATIC},
+    java::classfile::{ABSTRACT, ENUM, FINAL, INTERFACE, PRIVATE, PUBLIC, STATIC},
     wasm::archive_runtime::{self as abi, Import, future::*},
 };
 
@@ -17,6 +40,7 @@ use super::{
     exceptions::{self, Builtin, CAUSE_FIELD, PAYLOAD, TAG},
     http,
     link::{Linker, NULL_REF},
+    threads::lock_support,
 };
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -28,6 +52,74 @@ pub(super) enum Class {
     HandledHttpFuture,
     Listener,
     TimeUnit,
+    AtomicBoolean,
+    AtomicInteger,
+    AtomicIntegerFieldUpdater,
+    IntegerFieldUpdaterImpl,
+    AtomicLongFieldUpdater,
+    LongFieldUpdaterImpl,
+    AtomicLong,
+    AtomicLongArray,
+    AtomicIntegerArray,
+    AtomicReference,
+    AtomicReferenceArray,
+    Striped64,
+    LongAdder,
+    DoubleAdder,
+    Lock,
+    LockSupport,
+    ReentrantLock,
+    ReadWriteLock,
+    ReentrantReadWriteLock,
+    ReadLock,
+    WriteLock,
+    OwnableSynchronizer,
+    QueuedSynchronizer,
+    Semaphore,
+    SemaphoreSync,
+    SemaphoreFair,
+    SemaphoreNonfair,
+    Condition,
+    LockCondition,
+    LockQueue,
+    LockWaiter,
+    Executors,
+    DefaultThreadFactory,
+    ExecutorService,
+    AbstractExecutorService,
+    RunnableFuture,
+    FutureTask,
+    CountDownLatch,
+    Timer,
+    TimerTask,
+    TimerWorker,
+    TimerEntry,
+    TimerReaper,
+    QueueingFuture,
+    BlockingQueue,
+    LinkedBlockingQueue,
+    BlockingDeque,
+    LinkedBlockingDeque,
+    LinkedDequeNode,
+    LinkedDequeIterator,
+    LinkedDequeDescendingIterator,
+    ConcurrentLinkedDeque,
+    ThreadLocalRandom,
+    ConcurrentDequeNode,
+    ConcurrentDequeIterator,
+    ConcurrentDequeDescendingIterator,
+    ConcurrentDequeSpliterator,
+    ArrayBlockingQueue,
+    ArrayQueueEntry,
+    ArrayQueueIterator,
+    SynchronousQueue,
+    SynchronousWaiter,
+    Delayed,
+    DelayQueue,
+    PriorityBlockingQueue,
+    PriorityBlockingIterator,
+    PriorityBlockingSpliterator,
+    Pool(thread_pool::Kind),
 }
 
 use Class::*;
@@ -41,6 +133,91 @@ impl Class {
         HandledHttpFuture,
         Listener,
         TimeUnit,
+        AtomicBoolean,
+        AtomicInteger,
+        AtomicIntegerFieldUpdater,
+        IntegerFieldUpdaterImpl,
+        AtomicLongFieldUpdater,
+        LongFieldUpdaterImpl,
+        AtomicLong,
+        AtomicLongArray,
+        AtomicIntegerArray,
+        AtomicReference,
+        AtomicReferenceArray,
+        Striped64,
+        LongAdder,
+        DoubleAdder,
+        Lock,
+        LockSupport,
+        ReentrantLock,
+        ReadWriteLock,
+        ReentrantReadWriteLock,
+        ReadLock,
+        WriteLock,
+        OwnableSynchronizer,
+        QueuedSynchronizer,
+        Semaphore,
+        SemaphoreSync,
+        SemaphoreFair,
+        SemaphoreNonfair,
+        Condition,
+        LockCondition,
+        LockQueue,
+        LockWaiter,
+        Executors,
+        DefaultThreadFactory,
+        ExecutorService,
+        AbstractExecutorService,
+        RunnableFuture,
+        FutureTask,
+        CountDownLatch,
+        Timer,
+        TimerTask,
+        TimerWorker,
+        TimerEntry,
+        TimerReaper,
+        QueueingFuture,
+        BlockingQueue,
+        LinkedBlockingQueue,
+        BlockingDeque,
+        LinkedBlockingDeque,
+        LinkedDequeNode,
+        LinkedDequeIterator,
+        LinkedDequeDescendingIterator,
+        ConcurrentLinkedDeque,
+        ThreadLocalRandom,
+        ConcurrentDequeNode,
+        ConcurrentDequeIterator,
+        ConcurrentDequeDescendingIterator,
+        ConcurrentDequeSpliterator,
+        ArrayBlockingQueue,
+        ArrayQueueEntry,
+        ArrayQueueIterator,
+        SynchronousQueue,
+        SynchronousWaiter,
+        Delayed,
+        DelayQueue,
+        PriorityBlockingQueue,
+        PriorityBlockingIterator,
+        PriorityBlockingSpliterator,
+        Pool(thread_pool::Kind::Pool),
+        Pool(thread_pool::Kind::Worker),
+        Pool(thread_pool::Kind::Handler),
+        Pool(thread_pool::Kind::Abort),
+        Pool(thread_pool::Kind::CallerRuns),
+        Pool(thread_pool::Kind::Discard),
+        Pool(thread_pool::Kind::DiscardOldest),
+        Pool(thread_pool::Kind::Delegated),
+        Pool(thread_pool::Kind::DelegatedScheduled),
+        Pool(thread_pool::Kind::FinalizableSingle),
+        Pool(thread_pool::Kind::AutoShutdownSingle),
+        Pool(thread_pool::Kind::AutoShutdownAction),
+        Pool(thread_pool::Kind::ScheduledService),
+        Pool(thread_pool::Kind::ScheduledFuture),
+        Pool(thread_pool::Kind::RunnableScheduled),
+        Pool(thread_pool::Kind::ScheduledPool),
+        Pool(thread_pool::Kind::ScheduledTask),
+        Pool(thread_pool::Kind::DelayedWorkQueue),
     ];
 
     pub fn name(self) -> &'static str {
@@ -52,6 +229,84 @@ impl Class {
             HandledHttpFuture => "javawc/internal/HandledHttpFuture",
             Listener => "javawc/internal/FutureListener",
             TimeUnit => "java/util/concurrent/TimeUnit",
+            AtomicBoolean => "java/util/concurrent/atomic/AtomicBoolean",
+            AtomicInteger => "java/util/concurrent/atomic/AtomicInteger",
+            AtomicIntegerFieldUpdater => "java/util/concurrent/atomic/AtomicIntegerFieldUpdater",
+            IntegerFieldUpdaterImpl => {
+                "java/util/concurrent/atomic/AtomicIntegerFieldUpdater$AtomicIntegerFieldUpdaterImpl"
+            }
+            AtomicLongFieldUpdater => "java/util/concurrent/atomic/AtomicLongFieldUpdater",
+            LongFieldUpdaterImpl => "java/util/concurrent/atomic/AtomicLongFieldUpdater$CASUpdater",
+            AtomicLong => "java/util/concurrent/atomic/AtomicLong",
+            AtomicLongArray => "java/util/concurrent/atomic/AtomicLongArray",
+            AtomicIntegerArray => "java/util/concurrent/atomic/AtomicIntegerArray",
+            AtomicReference => "java/util/concurrent/atomic/AtomicReference",
+            AtomicReferenceArray => "java/util/concurrent/atomic/AtomicReferenceArray",
+            Striped64 => "java/util/concurrent/atomic/Striped64",
+            LongAdder => "java/util/concurrent/atomic/LongAdder",
+            DoubleAdder => "java/util/concurrent/atomic/DoubleAdder",
+            Lock => "java/util/concurrent/locks/Lock",
+            LockSupport => "java/util/concurrent/locks/LockSupport",
+            ReentrantLock => "java/util/concurrent/locks/ReentrantLock",
+            ReadWriteLock => "java/util/concurrent/locks/ReadWriteLock",
+            ReentrantReadWriteLock => "java/util/concurrent/locks/ReentrantReadWriteLock",
+            ReadLock => "java/util/concurrent/locks/ReentrantReadWriteLock$ReadLock",
+            WriteLock => "java/util/concurrent/locks/ReentrantReadWriteLock$WriteLock",
+            OwnableSynchronizer => "java/util/concurrent/locks/AbstractOwnableSynchronizer",
+            QueuedSynchronizer => "java/util/concurrent/locks/AbstractQueuedSynchronizer",
+            Semaphore => "java/util/concurrent/Semaphore",
+            SemaphoreSync => "java/util/concurrent/Semaphore$Sync",
+            SemaphoreFair => "java/util/concurrent/Semaphore$FairSync",
+            SemaphoreNonfair => "java/util/concurrent/Semaphore$NonfairSync",
+            Condition => "java/util/concurrent/locks/Condition",
+            LockCondition => {
+                "java/util/concurrent/locks/AbstractQueuedSynchronizer$ConditionObject"
+            }
+            LockQueue => "javawc/internal/LockQueue",
+            LockWaiter => "javawc/internal/LockWaiter",
+            Executors => "java/util/concurrent/Executors",
+            DefaultThreadFactory => "java/util/concurrent/Executors$DefaultThreadFactory",
+            ExecutorService => "java/util/concurrent/ExecutorService",
+            AbstractExecutorService => "java/util/concurrent/AbstractExecutorService",
+            RunnableFuture => "java/util/concurrent/RunnableFuture",
+            FutureTask => "java/util/concurrent/FutureTask",
+            CountDownLatch => "java/util/concurrent/CountDownLatch",
+            Timer => "java/util/Timer",
+            TimerTask => "java/util/TimerTask",
+            TimerWorker => "javawc/internal/TimerWorker",
+            TimerEntry => "javawc/internal/TimerEntry",
+            TimerReaper => "javawc/internal/TimerReaper",
+            QueueingFuture => "java/util/concurrent/ExecutorCompletionService$QueueingFuture",
+            BlockingQueue => "java/util/concurrent/BlockingQueue",
+            LinkedBlockingQueue => "java/util/concurrent/LinkedBlockingQueue",
+            BlockingDeque => "java/util/concurrent/BlockingDeque",
+            LinkedBlockingDeque => "java/util/concurrent/LinkedBlockingDeque",
+            LinkedDequeNode => "java/util/concurrent/LinkedBlockingDeque$Node",
+            LinkedDequeIterator => "java/util/concurrent/LinkedBlockingDeque$Itr",
+            LinkedDequeDescendingIterator => {
+                "java/util/concurrent/LinkedBlockingDeque$DescendingItr"
+            }
+            ConcurrentLinkedDeque => "java/util/concurrent/ConcurrentLinkedDeque",
+            ThreadLocalRandom => "java/util/concurrent/ThreadLocalRandom",
+            ConcurrentDequeNode => "java/util/concurrent/ConcurrentLinkedDeque$Node",
+            ConcurrentDequeIterator => "java/util/concurrent/ConcurrentLinkedDeque$Itr",
+            ConcurrentDequeDescendingIterator => {
+                "java/util/concurrent/ConcurrentLinkedDeque$DescendingItr"
+            }
+            ConcurrentDequeSpliterator => {
+                "java/util/concurrent/ConcurrentLinkedDeque$CLDSpliterator"
+            }
+            ArrayBlockingQueue => "java/util/concurrent/ArrayBlockingQueue",
+            ArrayQueueEntry => "javawc/internal/ArrayBlockingQueueEntry",
+            ArrayQueueIterator => "java/util/concurrent/ArrayBlockingQueue$Itr",
+            SynchronousQueue => "java/util/concurrent/SynchronousQueue",
+            SynchronousWaiter => "javawc/internal/SynchronousQueueWaiter",
+            Delayed => "java/util/concurrent/Delayed",
+            DelayQueue => "java/util/concurrent/DelayQueue",
+            PriorityBlockingQueue => "java/util/concurrent/PriorityBlockingQueue",
+            PriorityBlockingIterator => "java/util/concurrent/PriorityBlockingQueue$Itr",
+            PriorityBlockingSpliterator => "java/util/concurrent/PriorityBlockingQueue$PBQSpliterator",
+            Pool(kind) => kind.name(),
         }
     }
 
@@ -59,6 +314,27 @@ impl Class {
         match self {
             HttpFuture | HandledHttpFuture => Builtin::Concurrent(Completable),
             TimeUnit => Builtin::Enum,
+            AtomicInteger | AtomicLong | Striped64 => Builtin::Number,
+            IntegerFieldUpdaterImpl => Builtin::Concurrent(AtomicIntegerFieldUpdater),
+            LongFieldUpdaterImpl => Builtin::Concurrent(AtomicLongFieldUpdater),
+            LongAdder | DoubleAdder => Builtin::Concurrent(Striped64),
+            QueuedSynchronizer => Builtin::Concurrent(OwnableSynchronizer),
+            SemaphoreSync => Builtin::Concurrent(QueuedSynchronizer),
+            SemaphoreFair | SemaphoreNonfair => Builtin::Concurrent(SemaphoreSync),
+            QueueingFuture => Builtin::Concurrent(FutureTask),
+            LinkedBlockingQueue
+            | LinkedBlockingDeque
+            | ArrayBlockingQueue
+            | SynchronousQueue
+            | DelayQueue
+            | PriorityBlockingQueue => {
+                Builtin::Collections(super::collections::Class::AbstractQueue)
+            }
+            ConcurrentLinkedDeque => {
+                Builtin::Collections(super::collections::Class::AbstractCollection)
+            }
+            ThreadLocalRandom => Builtin::Collections(super::collections::Class::Random),
+            Pool(kind) => kind.parent(),
             _ => Builtin::Object,
         }
     }
@@ -66,34 +342,188 @@ impl Class {
     pub fn interfaces(self) -> &'static [Builtin] {
         match self {
             Completable => &[Builtin::Concurrent(Future), Builtin::Concurrent(Stage)],
+            AtomicBoolean | AtomicInteger | AtomicLong | AtomicLongArray | AtomicIntegerArray
+            | AtomicReference | AtomicReferenceArray | LongAdder | DoubleAdder => {
+                &[Builtin::Serializable]
+            }
+            ReentrantLock => &[Builtin::Concurrent(Lock), Builtin::Serializable],
+            ReentrantReadWriteLock => &[Builtin::Concurrent(ReadWriteLock), Builtin::Serializable],
+            ReadLock | WriteLock => &[Builtin::Concurrent(Lock), Builtin::Serializable],
+            OwnableSynchronizer | QueuedSynchronizer | Semaphore => &[Builtin::Serializable],
+            LockCondition => &[Builtin::Concurrent(Condition), Builtin::Serializable],
+            DefaultThreadFactory => &[Builtin::Sam(super::sam::THREAD_FACTORY)],
+            ExecutorService => &[Builtin::Sam(super::sam::EXECUTOR)],
+            AbstractExecutorService => &[executor::EXECUTOR_SERVICE],
+            RunnableFuture => &[
+                Builtin::Sam(super::sam::RUNNABLE),
+                Builtin::Concurrent(Future),
+            ],
+            FutureTask => &[executor::RUNNABLE_FUTURE],
+            TimerTask | TimerWorker | TimerReaper => &[Builtin::Sam(super::sam::RUNNABLE)],
+            TimerEntry => &[Builtin::Sam(super::sam::COMPARABLE)],
+            BlockingQueue => &[Builtin::Collections(super::collections::Class::Queue)],
+            BlockingDeque => &[
+                Builtin::Concurrent(BlockingQueue),
+                Builtin::Collections(super::collections::Class::Deque),
+            ],
+            LinkedBlockingDeque => &[Builtin::Concurrent(BlockingDeque), Builtin::Serializable],
+            ConcurrentLinkedDeque => &[
+                Builtin::Collections(super::collections::Class::Deque),
+                Builtin::Serializable,
+            ],
+            LinkedBlockingQueue | ArrayBlockingQueue | SynchronousQueue => {
+                &[Builtin::Concurrent(BlockingQueue), Builtin::Serializable]
+            }
+            ArrayQueueIterator
+            | LinkedDequeIterator
+            | LinkedDequeDescendingIterator
+            | ConcurrentDequeIterator
+            | ConcurrentDequeDescendingIterator
+            | PriorityBlockingIterator => {
+                &[Builtin::Collections(super::collections::Class::Iterator)]
+            }
+            ConcurrentDequeSpliterator | PriorityBlockingSpliterator => {
+                &[Builtin::Collections(super::collections::Class::Spliterator)]
+            }
+            Delayed => &[Builtin::Sam(super::sam::COMPARABLE)],
+            DelayQueue => &[Builtin::Concurrent(BlockingQueue)],
+            PriorityBlockingQueue => &[Builtin::Concurrent(BlockingQueue), Builtin::Serializable],
+            Pool(kind) => kind.interfaces(),
             _ => &[],
         }
     }
 
     pub fn access(self) -> u16 {
         match self {
-            Future | Stage => PUBLIC | ABSTRACT | INTERFACE,
-            Completable => PUBLIC,
-            HttpFuture | HandledHttpFuture | Listener => FINAL,
+            Future | Stage | Lock | ReadWriteLock | Condition | ExecutorService
+            | RunnableFuture | BlockingQueue | BlockingDeque | Delayed => {
+                PUBLIC | ABSTRACT | INTERFACE
+            }
+            Striped64 => ABSTRACT,
+            SemaphoreSync => ABSTRACT,
+            SemaphoreFair | SemaphoreNonfair => FINAL,
+            IntegerFieldUpdaterImpl | LongFieldUpdaterImpl => FINAL,
+            AtomicIntegerFieldUpdater | AtomicLongFieldUpdater => PUBLIC | ABSTRACT,
+            AbstractExecutorService | OwnableSynchronizer | QueuedSynchronizer => PUBLIC | ABSTRACT,
+            LongAdder | DoubleAdder => PUBLIC,
+            Completable
+            | AtomicBoolean
+            | AtomicInteger
+            | AtomicLong
+            | AtomicLongArray
+            | AtomicIntegerArray
+            | AtomicReference
+            | AtomicReferenceArray
+            | ReentrantLock
+            | ReentrantReadWriteLock
+            | ReadLock
+            | WriteLock
+            | LockCondition
+            | FutureTask
+            | CountDownLatch
+            | Semaphore
+            | Timer
+            | LinkedBlockingQueue
+            | LinkedBlockingDeque
+            | ConcurrentLinkedDeque
+            | ArrayBlockingQueue
+            | SynchronousQueue
+            | DelayQueue
+            | PriorityBlockingQueue => PUBLIC,
+            LockSupport => PUBLIC | FINAL,
+            TimerTask => PUBLIC | ABSTRACT,
+            ThreadLocalRandom => PUBLIC | FINAL,
+            TimerWorker => PUBLIC | FINAL,
+            TimerEntry | TimerReaper => FINAL,
+            HttpFuture
+            | HandledHttpFuture
+            | Listener
+            | LockQueue
+            | LockWaiter
+            | SynchronousWaiter
+            | ArrayQueueEntry
+            | LinkedDequeNode
+            | ConcurrentDequeNode
+            | ConcurrentDequeSpliterator => FINAL,
+            ArrayQueueIterator | LinkedDequeIterator | LinkedDequeDescendingIterator => 0,
+            ConcurrentDequeIterator | ConcurrentDequeDescendingIterator => PRIVATE,
+            PriorityBlockingIterator | PriorityBlockingSpliterator => FINAL,
             TimeUnit => PUBLIC | FINAL | ENUM,
+            Executors => PUBLIC,
+            DefaultThreadFactory => 0,
+            QueueingFuture => FINAL,
+            Pool(kind) => kind.access(),
         }
     }
 
     pub fn fields(self) -> &'static [ValType] {
         match self {
             Completable => &[ValType::I32, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD],
-            HttpFuture => &[ValType::Ref(RefType::EXTERNREF), PAYLOAD, PAYLOAD, PAYLOAD],
+            HttpFuture => &[
+                ValType::Ref(RefType::EXTERNREF),
+                PAYLOAD,
+                PAYLOAD,
+                PAYLOAD,
+                PAYLOAD,
+                ValType::Ref(RefType::EXTERNREF),
+            ],
             HandledHttpFuture => &[PAYLOAD],
             Listener => &[PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, ValType::I32],
+            AtomicBoolean | AtomicInteger => &[ValType::I32],
+            IntegerFieldUpdaterImpl | LongFieldUpdaterImpl => field_updater::FIELDS,
+            AtomicLong | Striped64 => &[ValType::I64],
+            AtomicReference | AtomicLongArray | AtomicIntegerArray | AtomicReferenceArray => {
+                &[PAYLOAD]
+            }
+            TimeUnit => &[ValType::I64],
+            ReentrantLock => &[PAYLOAD, PAYLOAD, ValType::I32, ValType::I32],
+            ReentrantReadWriteLock => locks::READ_WRITE_FIELDS,
+            ReadLock | WriteLock => locks::READ_WRITE_VIEW_FIELDS,
+            OwnableSynchronizer => locks::SYNCHRONIZER_OWNER_FIELDS,
+            QueuedSynchronizer => locks::SYNCHRONIZER_FIELDS,
+            Semaphore => locks::SEMAPHORE_FIELDS,
+            LockCondition => &[PAYLOAD, PAYLOAD],
+            LockQueue => &[PAYLOAD, PAYLOAD, ValType::I32],
+            LockWaiter => &[PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, ValType::I32],
+            DefaultThreadFactory => thread_factory::FIELDS,
+            FutureTask => future_task::FIELDS,
+            CountDownLatch => count_down_latch::FIELDS,
+            Timer => timer::TIMER_FIELDS,
+            TimerTask => timer::TASK_FIELDS,
+            TimerWorker => timer::WORKER_FIELDS,
+            TimerEntry => timer::ENTRY_FIELDS,
+            TimerReaper => timer::REAPER_FIELDS,
+            QueueingFuture => &[PAYLOAD, PAYLOAD],
+            LinkedBlockingQueue => blocking_queue::FIELDS,
+            LinkedBlockingDeque => linked_blocking_deque::FIELDS,
+            ConcurrentLinkedDeque => linked_blocking_deque::unbounded::FIELDS,
+            LinkedDequeNode | ConcurrentDequeNode => linked_blocking_deque::NODE_FIELDS,
+            LinkedDequeIterator
+            | LinkedDequeDescendingIterator
+            | ConcurrentDequeIterator
+            | ConcurrentDequeDescendingIterator => linked_blocking_deque::CURSOR_FIELDS,
+            ConcurrentDequeSpliterator => super::collections::concurrent_queue::split::FIELDS,
+            ArrayBlockingQueue => array_blocking_queue::FIELDS,
+            ArrayQueueEntry => array_blocking_queue::ENTRY_FIELDS,
+            ArrayQueueIterator => array_blocking_queue::ITERATOR_FIELDS,
+            SynchronousQueue => synchronous_queue::QUEUE_FIELDS,
+            SynchronousWaiter => synchronous_queue::WAITER_FIELDS,
+            DelayQueue => delay_queue::FIELDS,
+            PriorityBlockingQueue => priority_blocking_queue::FIELDS,
+            PriorityBlockingIterator => priority_blocking_queue::ITERATOR_FIELDS,
+            PriorityBlockingSpliterator => priority_blocking_queue::SPLITERATOR_FIELDS,
+            Pool(kind) => kind.fields(),
             _ => &[],
         }
     }
 }
 
+pub(super) const ATOMIC_VALUE: u32 = 0;
 const TASK: u32 = 5;
 const REQUEST: u32 = 6;
 const RESPONSE: u32 = 7;
 const BYTE_ARRAY: u32 = 8;
+const DELIVERY: u32 = 10;
 const EXTERN_HEAP: HeapType = HeapType::Abstract {
     shared: false,
     ty: AbstractHeapType::Extern,
@@ -119,25 +549,6 @@ const STAGE_BI_CONSUMER: &str =
     "(Ljava/util/function/BiConsumer;)Ljava/util/concurrent/CompletionStage;";
 const FUTURE_BI_CONSUMER: &str =
     "(Ljava/util/function/BiConsumer;)Ljava/util/concurrent/CompletableFuture;";
-pub(super) const TIME_UNITS: [&str; 7] = [
-    "NANOSECONDS",
-    "MICROSECONDS",
-    "MILLISECONDS",
-    "SECONDS",
-    "MINUTES",
-    "HOURS",
-    "DAYS",
-];
-const NANOS: [i64; TIME_UNITS.len()] = [
-    1,
-    1_000,
-    1_000_000,
-    1_000_000_000,
-    60_000_000_000,
-    3_600_000_000_000,
-    86_400_000_000_000,
-];
-
 #[derive(Clone, Copy)]
 enum Operation {
     Constructor,
@@ -153,12 +564,36 @@ enum Operation {
     GetNow,
     Identity,
     Stage(i32),
-    ToNanos,
+    Unit(time_unit::Method),
     UnitValues,
     UnitValueOf,
+    Atomic(atomic_boolean::Method, u16),
+    AtomicNumber(atomic_integer::Method),
+    FieldUpdater(field_updater::Method),
+    AtomicArray(atomic_array::Method),
+    Adder(adder::Method),
+    AtomicReference(atomic_reference::Method),
+    AtomicReferenceArray(atomic_reference_array::Method),
+    Lock(locks::Method),
+    LockSupport(lock_support::Method),
+    ThreadFactory(thread_factory::Method),
+    ThreadRandom(thread_random::Method),
+    Executor(executor::Method),
+    FutureTask(future_task::Method),
+    Latch(count_down_latch::Method),
+    Timer(timer::Method),
+    BlockingQueue(blocking_queue::Method),
+    BlockingDeque(linked_blocking_deque::Method),
+    ConcurrentDeque(linked_blocking_deque::unbounded::Method),
+    ArrayQueue(array_blocking_queue::Method),
+    SynchronousQueue(synchronous_queue::Method),
+    DelayQueue(delay_queue::Method),
+    PriorityBlocking(priority_blocking_queue::Method),
+    ThreadPool(thread_pool::Method),
 }
 
 use Operation as Op;
+use atomic_boolean::Method as Atomic;
 
 pub(super) struct Method {
     pub flags: u16,
@@ -198,18 +633,127 @@ impl Method {
             (Completable, "handle", FUTURE_BI_FUNCTION) => Op::Stage(HANDLE),
             (Stage | Completable, "whenComplete", STAGE_BI_CONSUMER) => Op::Stage(OBSERVE),
             (Completable, "whenComplete", FUTURE_BI_CONSUMER) => Op::Stage(OBSERVE),
-            (TimeUnit, "toNanos", "(J)J") => Op::ToNanos,
+            (TimeUnit, "toNanos", "(J)J") => Op::Unit(time_unit::Method::To(time_unit::NANO)),
+            (TimeUnit, "toMicros", "(J)J") => Op::Unit(time_unit::Method::To(time_unit::MICRO)),
+            (TimeUnit, "toMillis", "(J)J") => Op::Unit(time_unit::Method::To(time_unit::MILLI)),
+            (TimeUnit, "toSeconds", "(J)J") => Op::Unit(time_unit::Method::To(time_unit::SECOND)),
+            (TimeUnit, "toMinutes", "(J)J") => Op::Unit(time_unit::Method::To(time_unit::MINUTE)),
+            (TimeUnit, "toHours", "(J)J") => Op::Unit(time_unit::Method::To(time_unit::HOUR)),
+            (TimeUnit, "toDays", "(J)J") => Op::Unit(time_unit::Method::To(time_unit::DAY)),
+            (TimeUnit, "convert", "(JLjava/util/concurrent/TimeUnit;)J") => Op::Unit(time_unit::Method::FromUnit),
+            (TimeUnit, "convert", "(Ljava/time/Duration;)J") => Op::Unit(time_unit::Method::FromDuration),
+            (TimeUnit, "timedWait", "(Ljava/lang/Object;J)V") => Op::Unit(time_unit::Method::Wait),
+            (TimeUnit, "timedJoin", "(Ljava/lang/Thread;J)V") => Op::Unit(time_unit::Method::Join),
+            (TimeUnit, "sleep", "(J)V") => Op::Unit(time_unit::Method::Sleep),
             (TimeUnit, "values", "()[Ljava/util/concurrent/TimeUnit;") => Op::UnitValues,
             (TimeUnit, "valueOf", "(Ljava/lang/String;)Ljava/util/concurrent/TimeUnit;") => Op::UnitValueOf,
+            (AtomicBoolean, "<init>", "()V") => Op::Constructor,
+            (AtomicBoolean, "<init>", "(Z)V") => Op::Atomic(Atomic::Initialize, 8),
+            (AtomicBoolean, "get", "()Z") => Op::Atomic(Atomic::Read, 8),
+            (AtomicBoolean, "getPlain" | "getOpaque" | "getAcquire", "()Z") => Op::Atomic(Atomic::Read, 9),
+            (AtomicBoolean, "set" | "lazySet", "(Z)V") => Op::Atomic(Atomic::Write, 8),
+            (AtomicBoolean, "setPlain" | "setOpaque" | "setRelease", "(Z)V") => Op::Atomic(Atomic::Write, 9),
+            (AtomicBoolean, "getAndSet", "(Z)Z") => Op::Atomic(Atomic::Exchange, 8),
+            (AtomicBoolean, "compareAndSet", "(ZZ)Z") => Op::Atomic(Atomic::CompareAndSet, 8),
+            (AtomicBoolean, "weakCompareAndSet", "(ZZ)Z") => Op::Atomic(Atomic::WeakCompareAndSet, 8),
+            (AtomicBoolean, "weakCompareAndSetPlain", "(ZZ)Z") => Op::Atomic(Atomic::WeakCompareAndSet, 9),
+            (AtomicBoolean, "weakCompareAndSetVolatile" | "weakCompareAndSetAcquire" | "weakCompareAndSetRelease", "(ZZ)Z") => Op::Atomic(Atomic::CompareAndSet, 9),
+            (AtomicBoolean, "compareAndExchange" | "compareAndExchangeAcquire" | "compareAndExchangeRelease", "(ZZ)Z") => Op::Atomic(Atomic::CompareAndExchange, 9),
+            (AtomicBoolean, "toString", "()Ljava/lang/String;") => Op::Atomic(Atomic::Text, 8),
     }
 
     pub fn find(class: Class, name: &str, descriptor: &str) -> Option<Self> {
-        let operation = Self::operation(class, name, descriptor)?;
-        let flags = if matches!(class, Future | Stage) {
+        let operation = Self::operation(class, name, descriptor)
+            .or_else(|| adder::Method::operation(class, name, descriptor).map(Op::Adder))
+            .or_else(|| atomic_integer::Method::find(class, name, descriptor).map(Op::AtomicNumber))
+            .or_else(|| field_updater::Method::find(class, name, descriptor).map(Op::FieldUpdater))
+            .or_else(|| atomic_array::Method::find(class, name, descriptor).map(Op::AtomicArray))
+            .or_else(|| {
+                atomic_reference::Method::find(class, name, descriptor).map(Op::AtomicReference)
+            })
+            .or_else(|| {
+                atomic_reference_array::Method::operation(class, name, descriptor)
+                    .map(Op::AtomicReferenceArray)
+            })
+            .or_else(|| locks::Method::find(class, name, descriptor).map(Op::Lock))
+            .or_else(|| {
+                lock_support::Method::operation(class, name, descriptor).map(Op::LockSupport)
+            })
+            .or_else(|| {
+                thread_factory::Method::operation(class, name, descriptor).map(Op::ThreadFactory)
+            })
+            .or_else(|| executor::Method::operation(class, name, descriptor).map(Op::Executor))
+            .or_else(|| future_task::Method::operation(class, name, descriptor).map(Op::FutureTask))
+            .or_else(|| count_down_latch::Method::operation(class, name, descriptor).map(Op::Latch))
+            .or_else(|| timer::Method::operation(class, name, descriptor).map(Op::Timer))
+            .or_else(|| {
+                blocking_queue::Method::operation(class, name, descriptor).map(Op::BlockingQueue)
+            })
+            .or_else(|| {
+                linked_blocking_deque::Method::operation(class, name, descriptor)
+                    .map(Op::BlockingDeque)
+            })
+            .or_else(|| {
+                array_blocking_queue::Method::operation(class, name, descriptor).map(Op::ArrayQueue)
+            })
+            .or_else(|| {
+                synchronous_queue::Method::operation(class, name, descriptor)
+                    .map(Op::SynchronousQueue)
+            })
+            .or_else(|| delay_queue::Method::operation(class, name, descriptor).map(Op::DelayQueue))
+            .or_else(|| {
+                priority_blocking_queue::Method::operation(class, name, descriptor)
+                    .map(Op::PriorityBlocking)
+            })
+            .or_else(|| {
+                linked_blocking_deque::unbounded::Method::operation(class, name, descriptor)
+                    .map(Op::ConcurrentDeque)
+            })
+            .or_else(|| {
+                thread_random::Method::operation(class, name, descriptor).map(Op::ThreadRandom)
+            })
+            .or_else(|| thread_pool::Method::find(class, name, descriptor).map(Op::ThreadPool))?;
+        let flags = if matches!(class, Future | Stage | Lock | ReadWriteLock | Condition) {
             PUBLIC | ABSTRACT
+        } else if let Op::Lock(method) = operation {
+            method.flags()
+        } else if let Op::ThreadFactory(method) = operation {
+            method.flags()
+        } else if let Op::ThreadRandom(method) = operation {
+            method.flags()
+        } else if let Op::Executor(method) = operation {
+            method.flags()
+        } else if let Op::FutureTask(method) = operation {
+            method.flags()
+        } else if let Op::BlockingQueue(method) = operation {
+            method.flags()
+        } else if let Op::BlockingDeque(method) = operation {
+            method.flags()
+        } else if let Op::SynchronousQueue(method) = operation {
+            method.flags()
+        } else if let Op::DelayQueue(method) = operation {
+            method.flags()
+        } else if let Op::PriorityBlocking(method) = operation {
+            method.flags()
+        } else if let Op::ThreadPool(method) = operation {
+            method.flags()
+        } else if let Op::Timer(method) = operation {
+            method.flags()
+        } else if let Op::Atomic(method, _) = operation {
+            method.flags()
+        } else if let Op::AtomicNumber(method) = operation {
+            method.flags()
+        } else if let Op::FieldUpdater(method) = operation {
+            method.flags()
+        } else if let Op::AtomicArray(method) = operation {
+            method.flags()
+        } else if let Op::AtomicReference(method) = operation {
+            method.flags()
+        } else if let Op::AtomicReferenceArray(method) = operation {
+            method.flags()
         } else if matches!(
             operation,
-            Op::Completed(_) | Op::UnitValues | Op::UnitValueOf
+            Op::Completed(_) | Op::UnitValues | Op::UnitValueOf | Op::LockSupport(_)
         ) {
             PUBLIC | STATIC
         } else {
@@ -218,11 +762,67 @@ impl Method {
         Some(Self { flags, operation })
     }
 
+    pub(super) fn signatures(class: Class) -> impl Iterator<Item = (&'static str, &'static str)> {
+        Self::operation_signatures(class)
+            .chain(adder::Method::operation_signatures(class))
+            .chain(atomic_integer::Method::signatures(class))
+            .chain(field_updater::Method::signatures(class))
+            .chain(atomic_array::Method::signatures(class))
+            .chain(atomic_reference::Method::signatures(class))
+            .chain(atomic_reference_array::Method::operation_signatures(class))
+            .chain(locks::Method::signatures(class))
+            .chain(lock_support::Method::signatures(class))
+            .chain(thread_factory::Method::operation_signatures(class))
+            .chain(thread_random::Method::operation_signatures(class))
+            .chain(executor::Method::operation_signatures(class))
+            .chain(future_task::Method::operation_signatures(class))
+            .chain(count_down_latch::Method::operation_signatures(class))
+            .chain(timer::Method::operation_signatures(class))
+            .chain(blocking_queue::Method::operation_signatures(class))
+            .chain(linked_blocking_deque::Method::operation_signatures(class))
+            .chain(array_blocking_queue::Method::operation_signatures(class))
+            .chain(synchronous_queue::Method::operation_signatures(class))
+            .chain(delay_queue::Method::operation_signatures(class))
+            .chain(priority_blocking_queue::Method::operation_signatures(class))
+            .chain(linked_blocking_deque::unbounded::Method::signatures(class))
+            .chain(thread_pool::Method::signatures(class))
+    }
+
     pub fn since(&self) -> u16 {
         match self.operation {
             Op::Completed(true) => 9,
             Op::Stage(RECOVER_COMPOSE) => 12,
+            Op::Unit(method) => method.since(),
+            Op::Atomic(_, release) => release,
+            Op::AtomicNumber(method) => method.since(),
+            Op::AtomicArray(method) => method.since(),
+            Op::AtomicReference(method) => method.since(),
+            Op::AtomicReferenceArray(method) => method.since(),
+            Op::LockSupport(method) => method.since(),
+            Op::Executor(method) => method.since(),
+            Op::PriorityBlocking(method) => method.since(),
+            Op::ThreadPool(method) => method.since(),
             _ => 8,
+        }
+    }
+
+    pub(super) fn backing_monitor(&self) -> Option<u32> {
+        match self.operation {
+            Op::BlockingQueue(method) => method.lock(),
+            Op::SynchronousQueue(method) => method.lock(),
+            Op::DelayQueue(method) => method.lock(),
+            Op::PriorityBlocking(method) => method.lock(),
+            Op::Latch(method) => method.lock(),
+            Op::ThreadPool(method) => method.lock(),
+            _ => None,
+        }
+    }
+
+    pub(super) fn queue_guard(&self) -> Option<array_blocking_queue::Guard> {
+        match self.operation {
+            Op::ArrayQueue(method) => method.guard(),
+            Op::BlockingDeque(method) => method.guard(),
+            _ => None,
         }
     }
 
@@ -239,13 +839,33 @@ impl Method {
         }
         match self.operation {
             Op::Constructor => {}
+            Op::Atomic(method, _) => locals = method.emit(class, linker, &mut code),
+            Op::AtomicNumber(method) => locals = method.emit(class, linker, &mut code)?,
+            Op::AtomicArray(method) => locals = method.emit(class, linker, &mut code)?,
+            Op::Adder(method) => method.emit(class, linker, &mut code)?,
+            Op::AtomicReference(method) => locals = method.emit(class, linker, &mut code)?,
+            Op::FieldUpdater(method) => locals = method.emit(class, linker, &mut code)?,
+            Op::AtomicReferenceArray(method) => locals = method.emit(class, linker, &mut code)?,
+            Op::Lock(method) => locals = method.emit(class, linker, &mut code)?,
+            Op::LockSupport(method) => locals = method.emit(linker, &mut code),
+            Op::ThreadFactory(method) => locals = method.emit(class, linker, &mut code)?,
+            Op::ThreadRandom(method) => locals = method.emit(class, linker, &mut code)?,
+            Op::Executor(method) => locals = method.emit(class, linker, &mut code)?,
+            Op::FutureTask(method) => locals = method.emit(class, linker, &mut code)?,
+            Op::BlockingQueue(method) => locals = method.emit(class, linker, &mut code)?,
+            Op::BlockingDeque(method) => locals = method.emit(class, linker, &mut code)?,
+            Op::ConcurrentDeque(method) => locals = method.emit(class, linker, &mut code)?,
+            Op::ArrayQueue(method) => locals = method.emit(class, linker, &mut code)?,
+            Op::SynchronousQueue(method) => locals = method.emit(class, linker, &mut code)?,
+            Op::DelayQueue(method) => locals = method.emit(class, linker, &mut code)?,
+            Op::PriorityBlocking(method) => locals = method.emit(class, linker, &mut code)?,
+            Op::Latch(method) => locals = method.emit(class, linker, &mut code)?,
+            Op::Timer(method) => locals = method.emit(class, linker, &mut code)?,
+            Op::ThreadPool(method) => locals = method.emit(class, linker, &mut code)?,
             Op::Identity => code.push(W::LocalGet(0)),
             Op::UnitValues => enums::values(Builtin::Concurrent(TimeUnit), linker, &mut code)?,
             Op::UnitValueOf => enums::value_of(Builtin::Concurrent(TimeUnit), linker, &mut code),
-            Op::ToNanos => {
-                nanos(class, 0, 1, 2, &mut code);
-                locals.extend([ValType::I32, ValType::I64]);
-            }
+            Op::Unit(method) => locals = method.emit(class, linker, &mut code)?,
             Op::Completed(failure) => {
                 initial_state(failure, 0, linker, &mut code);
                 code.push(W::LocalGet(0));
@@ -275,19 +895,19 @@ impl Method {
                         nonnull(2, linker, &mut code);
                         let unit = linker.classes.load_builtin(Builtin::Concurrent(TimeUnit));
                         code.extend([W::LocalGet(0), cast(class)]);
-                        nanos(unit, 2, 1, 3, &mut code);
+                        time_unit::to_nanos(unit, 2, 1, 3, &mut code);
                         // Negative Java timeouts are immediate. -1 on the ABI means wait forever.
                         code.extend([
-                            W::LocalTee(4),
+                            W::LocalTee(3),
                             W::I64Const(0),
-                            W::LocalGet(4),
+                            W::LocalGet(3),
                             W::I64Const(0),
                             W::I64GtS,
                             W::Select,
                             W::Call(drive(linker)),
                         ]);
-                        locals.extend([ValType::I32, ValType::I64]);
-                        5
+                        locals.push(ValType::I64);
+                        4
                     }
                     Op::GetNow => {
                         poll(W::I64Const(0), linker, &mut code);
@@ -334,16 +954,32 @@ impl Method {
             W::RefTestNonNull(HeapType::Concrete(http)),
             W::If(BlockType::Empty),
         ]);
-        unwatch_http(class, http, linker, code);
-        code.extend(get(http, TASK, 0));
-        code.push(if cancel {
+        let interrupt = if cancel {
             W::LocalGet(1)
         } else {
             W::I32Const(0)
-        });
-        code.push(W::Call(linker.import(Import::ReleaseHttp)));
-        clear_http(http, code);
+        };
+        release_http(class, http, interrupt, linker, code);
         code.push(W::End);
+        if linker.classes.target_release() >= 11 {
+            let opening = linker.builtin_instance(Builtin::Http(http::Class::WebSocketFuture));
+            code.extend([
+                W::LocalGet(0),
+                W::RefTestNonNull(HeapType::Concrete(opening)),
+                W::If(BlockType::Empty),
+            ]);
+            http::websocket::finish_opening(class, opening, cancel, linker, code);
+            code.push(W::End);
+
+            let send = linker.builtin_instance(Builtin::Http(http::Class::WebSocketSendFuture));
+            code.extend([
+                W::LocalGet(0),
+                W::RefTestNonNull(HeapType::Concrete(send)),
+                W::If(BlockType::Empty),
+            ]);
+            http::websocket::release(send, linker, code);
+            code.push(W::End);
+        }
         code.extend([W::LocalGet(0), cast(class)]);
         if cancel {
             code.push(W::I32Const(CANCELLED));
@@ -485,6 +1121,7 @@ impl Method {
 pub(super) fn refresh<R: Read + Seek>(linker: &mut Linker<R>) -> Result<(Signature, Body)> {
     const RESULT: u32 = 2;
     const STATUS: u32 = 3;
+    const EXECUTOR: u32 = 4;
     let future = linker
         .classes
         .load_builtin(Builtin::Concurrent(Completable));
@@ -497,6 +1134,7 @@ pub(super) fn refresh<R: Read + Seek>(linker: &mut Linker<R>) -> Result<(Signatu
         .load_builtin(Builtin::Http(http::Class::ResponseImpl));
     let bytes = linker.classes.load("[B")?;
     let mut code = Vec::new();
+    let mut locals = vec![PAYLOAD, ValType::I32, PAYLOAD];
     code.extend(get(future, STATE, 0));
     code.extend([
         W::I32Const(PENDING),
@@ -505,11 +1143,48 @@ pub(super) fn refresh<R: Read + Seek>(linker: &mut Linker<R>) -> Result<(Signatu
         W::Return,
         W::End,
     ]);
+    if linker.classes.target_release() >= 11 {
+        locals.extend(http::websocket::refresh(future, linker, &mut code)?);
+    }
     code.extend([
         W::LocalGet(0),
         W::RefTestNonNull(HeapType::Concrete(http)),
         W::If(BlockType::Empty),
     ]);
+    code.extend(get(http, HTTP_EXECUTOR, 0));
+    code.extend([
+        W::LocalTee(EXECUTOR),
+        W::RefIsNull,
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+    ]);
+    http_task(http, &mut code);
+    code.extend([
+        W::Call(linker.import(Import::HttpTaskAborted)),
+        W::If(BlockType::Empty),
+    ]);
+    release_http(future, http, W::I32Const(1), linker, &mut code);
+    code.extend([
+        W::LocalGet(0),
+        cast(future),
+        W::I32Const(FAILURE),
+        set(future, STATE),
+        W::LocalGet(0),
+        cast(future),
+    ]);
+    code.extend(http::lifecycle::failure("shutdownNow", linker));
+    code.extend([
+        set(future, OUTCOME),
+        W::LocalGet(0),
+        cast(future),
+        W::Call(linker.import(Import::FutureNotify)),
+        W::Return,
+        W::End,
+        W::End,
+    ]);
+    // A queued executor may own completion after the native transfer is consumed.
+    code.extend(get(http, TASK, 0));
+    code.extend([W::RefIsNull, W::If(BlockType::Empty), W::Return, W::End]);
     code.extend(get(http, TASK, 0));
     for (slot, kind) in [
         (REQUEST, request),
@@ -532,21 +1207,45 @@ pub(super) fn refresh<R: Read + Seek>(linker: &mut Linker<R>) -> Result<(Signatu
         W::End,
     ]);
     unwatch_http(future, http, linker, &mut code);
+    code.extend([
+        W::LocalGet(EXECUTOR),
+        W::RefIsNull,
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+    ]);
+    code.extend([W::LocalGet(0), cast(http)]);
+    code.extend(get(http, TASK, 0));
+    code.extend([set(http, DELIVERY), W::End]);
     clear_http(http, &mut code);
     code.extend([
-        W::LocalGet(0),
-        cast(future),
         W::LocalGet(STATUS),
-        W::I32Eqz,
-        W::If(BlockType::Result(ValType::I32)),
-        W::I32Const(SUCCESS),
-        W::Else,
-        W::I32Const(FAILURE),
-        W::End,
-        set(future, STATE),
-        W::LocalGet(0),
-        cast(future),
+        W::I32Const(abi::HTTP_BIND_FAILURE),
+        W::I32Eq,
+        W::If(BlockType::Empty),
     ]);
+    http::inet_address::bind_failure(RESULT, false, linker, &mut code);
+    code.extend([W::LocalSet(RESULT), W::End]);
+    code.extend([
+        W::LocalGet(STATUS),
+        W::I32Const(abi::HTTP_PROTOCOL_FAILURE),
+        W::I32Eq,
+        W::If(BlockType::Empty),
+    ]);
+    code.extend(http::protocol_failure(RESULT, linker));
+    code.extend([W::LocalSet(RESULT), W::End]);
+    for (status, exhausted) in [
+        (abi::HTTP_NO_RESPONSE_HEAD, false),
+        (abi::HTTP_NO_HEAD_RETRY_LIMIT, true),
+    ] {
+        code.extend([
+            W::LocalGet(STATUS),
+            W::I32Const(status),
+            W::I32Eq,
+            W::If(BlockType::Empty),
+        ]);
+        http::no_response_head(exhausted, linker, &mut code);
+        code.extend([W::LocalSet(RESULT), W::End]);
+    }
     code.extend([
         W::LocalGet(STATUS),
         W::I32Eqz,
@@ -570,9 +1269,13 @@ pub(super) fn refresh<R: Read + Seek>(linker: &mut Linker<R>) -> Result<(Signatu
             W::I32Const(status),
             W::I32Eq,
             W::If(BlockType::Result(PAYLOAD)),
-            W::StructNewDefault(linker.exception(exception)),
-            W::Else,
         ]);
+        if status == abi::HTTP_TIMEOUT {
+            code.extend(http::request_timeout(linker));
+        } else {
+            code.push(W::StructNewDefault(linker.exception(exception)));
+        }
+        code.push(W::Else);
     }
     code.extend([
         W::LocalGet(STATUS),
@@ -582,9 +1285,43 @@ pub(super) fn refresh<R: Read + Seek>(linker: &mut Linker<R>) -> Result<(Signatu
         W::I32Const(abi::HTTP_TLS_CALLBACK_FAILURE),
         W::I32Eq,
         W::I32Or,
+        W::LocalGet(STATUS),
+        W::I32Const(abi::HTTP_COOKIE_CALLBACK_FAILURE),
+        W::I32Eq,
+        W::I32Or,
+        W::LocalGet(STATUS),
+        W::I32Const(abi::HTTP_BIND_FAILURE),
+        W::I32Eq,
+        W::I32Or,
+        W::LocalGet(STATUS),
+        W::I32Const(abi::HTTP_PROTOCOL_FAILURE),
+        W::I32Eq,
+        W::I32Or,
+        W::LocalGet(STATUS),
+        W::I32Const(abi::HTTP_NO_RESPONSE_HEAD),
+        W::I32Eq,
+        W::I32Or,
+        W::LocalGet(STATUS),
+        W::I32Const(abi::HTTP_NO_HEAD_RETRY_LIMIT),
+        W::I32Eq,
+        W::I32Or,
         W::If(BlockType::Result(PAYLOAD)),
     ]);
     code.extend([W::LocalGet(RESULT), W::Else]);
+    for (status, message) in [
+        (abi::HTTP_CLIENT_CLOSED, "closed"),
+        (abi::HTTP_CLIENT_ABORTED, "shutdownNow"),
+        (abi::HTTP_RETRY_LIMIT, "Too many retries"),
+    ] {
+        code.extend([
+            W::LocalGet(STATUS),
+            W::I32Const(status),
+            W::I32Eq,
+            W::If(BlockType::Result(PAYLOAD)),
+        ]);
+        code.extend(http::lifecycle::failure(message, linker));
+        code.push(W::Else);
+    }
     code.extend([
         W::StructNewDefault(linker.exception(Builtin::IOException)),
         W::End,
@@ -592,6 +1329,31 @@ pub(super) fn refresh<R: Read + Seek>(linker: &mut Linker<R>) -> Result<(Signatu
         W::End,
         W::End,
         W::End,
+        W::End,
+        W::End,
+        W::End,
+        W::LocalSet(RESULT),
+    ]);
+    code.extend([
+        W::LocalGet(EXECUTOR),
+        W::RefIsNull,
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+    ]);
+    http::executor::deliver(EXECUTOR, RESULT, STATUS, linker, &mut code)?;
+    code.extend([
+        W::End,
+        W::LocalGet(0),
+        cast(future),
+        W::I32Const(SUCCESS),
+        W::I32Const(FAILURE),
+        W::LocalGet(STATUS),
+        W::I32Eqz,
+        W::Select,
+        set(future, STATE),
+        W::LocalGet(0),
+        cast(future),
+        W::LocalGet(RESULT),
         set(future, OUTCOME),
         W::LocalGet(0),
         cast(future),
@@ -615,7 +1377,7 @@ pub(super) fn refresh<R: Read + Seek>(linker: &mut Linker<R>) -> Result<(Signatu
             params: vec![Value::Ref(future), Value::Long],
             result: None,
         },
-        Body::new([PAYLOAD, ValType::I32], code),
+        Body::new(locals, code),
     ))
 }
 
@@ -629,7 +1391,8 @@ fn poll<R: Read + Seek>(wait: W<'static>, linker: &mut Linker<R>, code: &mut Vec
 pub(super) fn drive<R: Read + Seek>(linker: &mut Linker<R>) -> u32 {
     linker.future_refresh();
     linker.future_support(stages::Support::Watch);
-    linker.import(Import::FutureDrive)
+    linker.future_support(stages::Support::HttpExecutor);
+    linker.future_support(stages::Support::Wait)
 }
 
 pub(super) fn empty_links(code: &mut Vec<W<'static>>) {
@@ -668,44 +1431,6 @@ fn completion_state<R: Read + Seek>(
     }
 }
 
-fn nanos(class: u32, receiver: u32, value: u32, ordinal: u32, code: &mut Vec<W<'static>>) {
-    let factor = ordinal + 1;
-    code.extend(get(class, 1, receiver));
-    code.push(W::LocalSet(ordinal));
-    for (index, nanos) in NANOS.iter().enumerate().take(NANOS.len() - 1) {
-        code.extend([
-            W::LocalGet(ordinal),
-            W::I32Const(index as i32),
-            W::I32Eq,
-            W::If(BlockType::Result(ValType::I64)),
-            W::I64Const(*nanos),
-            W::Else,
-        ]);
-    }
-    code.push(W::I64Const(NANOS[NANOS.len() - 1]));
-    code.extend((1..NANOS.len()).map(|_| W::End));
-    code.push(W::LocalSet(factor));
-    for (bound, beyond) in [(i64::MAX, W::I64GtS), (i64::MIN, W::I64LtS)] {
-        code.extend([
-            W::LocalGet(value),
-            W::I64Const(bound),
-            W::LocalGet(factor),
-            W::I64DivS,
-            beyond,
-            W::If(BlockType::Result(ValType::I64)),
-            W::I64Const(bound),
-            W::Else,
-        ]);
-    }
-    code.extend([
-        W::LocalGet(value),
-        W::LocalGet(factor),
-        W::I64Mul,
-        W::End,
-        W::End,
-    ]);
-}
-
 fn clear_http(class: u32, code: &mut Vec<W<'static>>) {
     for (field, heap) in [
         (TASK, EXTERN_HEAP),
@@ -718,6 +1443,39 @@ fn clear_http(class: u32, code: &mut Vec<W<'static>>) {
             cast(class),
             W::RefNull(heap),
             set(class, field),
+        ]);
+    }
+}
+
+fn http_task(class: u32, code: &mut Vec<W<'static>>) {
+    code.extend(get(class, TASK, 0));
+    code.extend([
+        W::RefIsNull,
+        W::If(BlockType::Result(ValType::Ref(RefType::EXTERNREF))),
+    ]);
+    code.extend(get(class, DELIVERY, 0));
+    code.push(W::Else);
+    code.extend(get(class, TASK, 0));
+    code.push(W::End);
+}
+
+fn release_http<R: Read + Seek>(
+    future: u32,
+    http: u32,
+    interrupt: W<'static>,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) {
+    unwatch_http(future, http, linker, code);
+    http_task(http, code);
+    code.extend([interrupt, W::Call(linker.import(Import::ReleaseHttp))]);
+    clear_http(http, code);
+    for (slot, heap) in [(HTTP_EXECUTOR, NULL_REF), (DELIVERY, EXTERN_HEAP)] {
+        code.extend([
+            W::LocalGet(0),
+            cast(http),
+            W::RefNull(heap),
+            set(http, slot),
         ]);
     }
 }

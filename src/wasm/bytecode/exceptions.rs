@@ -7,20 +7,20 @@ pub(super) use throwable::{
     RESOURCE_CLASS, RESOURCE_KEY, ThrowableMethod, initialization_error, wrap_cause,
 };
 
-use std::{borrow::Cow, fmt};
+use std::{borrow::Cow, collections::HashMap, fmt, sync::LazyLock};
 
 use wasm_encoder::{BlockType, Catch, HeapType, Instruction as W, RefType, ValType};
 
 use super::{
-    annotation,
+    annotation, base64, beans,
     boxing::{self, Primitive},
-    builder, collections, compiler, concurrent,
+    builder, collections, compiler, concurrent, desktop,
     filesystem::path,
-    http, language, nio,
+    http, language, naming, nio,
     reflection::{Call, Operation, generic::types as generic},
     resource::{LoaderMethod, StreamMethod, UrlMethod},
     sam::Sam,
-    services, servlet,
+    services, servlet, sql,
     standard::StringMethod,
     streams,
 };
@@ -33,6 +33,7 @@ pub(super) enum Builtin {
     Annotation(annotation::Class),
     Generic(generic::Class),
     Compiler(compiler::Class),
+    ClassFileApi(super::class_file::Class),
     Sam(Sam),
     Collections(collections::Class),
     Streams(streams::Class),
@@ -49,6 +50,12 @@ pub(super) enum Builtin {
     Formatter(super::formatter::Class),
     Document(super::documents::Class),
     Writer(super::writers::Class),
+    Base64(base64::Class),
+    Beans(beans::Class),
+    Naming(naming::Class),
+    Sql(sql::Class),
+    Desktop(desktop::Class),
+    ZipReader(super::zip_reader::Class),
     Crypto(super::crypto::Class),
     String,
     StringBuilder,
@@ -59,6 +66,8 @@ pub(super) enum Builtin {
     Wrapper(Primitive),
     Class,
     ReflectArray,
+    Proxy,
+    ReflectMember,
     AccessibleObject,
     Executable,
     Method,
@@ -68,17 +77,62 @@ pub(super) enum Builtin {
     Record,
     RecordComponent,
     Date,
+    Instant,
+    Period,
+    Temporal(super::temporal::Class),
     Calendar(super::calendar::Class),
+    LegacyTimeZone(super::legacy_time_zone::Class),
+    LocalDate(super::local_date::Class),
+    LocalTime,
+    LocalDateTime,
+    ChronoLocalDateTime,
+    ChronoField,
+    ChronoUnit,
+    ValueRange,
+    WeekFields,
+    ComputedWeekField,
+    IsoFields,
+    IsoDateUnit,
+    TemporalAdjusters,
+    TemporalAdjusterValue,
+    ZonedDateTime(super::zoned_date_time::Class),
     FormatError(crate::wasm::archive_runtime::formatter::Error),
     Enum,
     ClassLoader,
+    SecureClassLoader,
+    UrlClassLoader,
+    UrlLoaderResources,
     ArchiveClassLoader,
     Url,
+    UrlStreamHandler,
+    UrlStreamHandlerFactory,
+    UrlDecoder,
+    UrlEncoder,
     UrlConnection,
     ArchiveUrlConnection,
+    JarUrlConnection,
+    ArchiveJarUrlConnection,
+    HttpUrlConnection,
+    LiveHttpUrlConnection,
+    HttpUrlRequestOutputStream,
+    FileUrlConnection,
     Thread,
+    ThreadState,
+    ThreadGroup,
+    ThreadBuilder(super::threads::builder::Class),
+    ThreadLocal(super::threads::local::Class),
     InputStream,
     FilterInputStream,
+    SequenceInputStream,
+    DataInputStream,
+    DataOutputStream,
+    ObjectInputStream,
+    ObjectOutputStream,
+    Process(super::process::Class),
+    Serialization(super::resource::serialization::Class),
+    ObjectBlockInputStream,
+    ObjectBlockOutputStream,
+    PushbackInputStream,
     BufferedInputStream,
     WasiInputStream,
     DigestInputStream,
@@ -91,10 +145,13 @@ pub(super) enum Builtin {
     StandardIo,
     DecodedInput,
     LoggingLevel,
+    Logging(super::logging::jul::Class),
+    SystemLogging(super::logging::system::Class),
     Reference(super::references::Class),
     Text(super::text::Class),
     PrintStream,
     FilterOutputStream,
+    BufferedOutputStream,
     OutputStream,
     Cloneable,
     Serializable,
@@ -102,29 +159,40 @@ pub(super) enum Builtin {
     StackTraceElement,
     TracePrintVisit,
     MonitorEntry,
+    MonitorAcquisition,
     Exception,
     CloneNotSupportedException,
     InterruptedException,
     ExecutionException,
     CompletionException,
     CancellationException,
+    RejectedExecutionException,
     TimeoutException,
     ReflectiveOperationException,
+    IllegalClassFormatException,
     ClassNotFoundException,
     NoSuchMethodException,
     NoSuchFieldException,
     InstantiationException,
     IllegalAccessException,
     InvocationTargetException,
+    UndeclaredThrowableException,
     IOException,
     IOError,
     UncheckedIOException,
     CharConversionException,
     MalformedURLException,
+    ProtocolException,
+    HttpRetryException,
+    UnknownServiceException,
     FileNotFoundException,
     EOFException,
+    UtfDataFormatException,
     RuntimeException,
+    DateTimeException,
+    DateTimeParseException,
     Error,
+    ThreadDeath,
     AssertionError,
     ServiceConfigurationError,
     VirtualMachineError,
@@ -132,6 +200,7 @@ pub(super) enum Builtin {
     OutOfMemoryError,
     InternalError,
     LinkageError,
+    UnsatisfiedLinkError,
     ClassFormatError,
     ClassCircularityError,
     UnsupportedClassVersionError,
@@ -145,8 +214,11 @@ pub(super) enum Builtin {
     ArithmeticException,
     NullPointerException,
     ClassCastException,
+    WrongMethodTypeException,
     MatchException,
     IllegalArgumentException,
+    UnsupportedCharsetException,
+    IllegalCharsetNameException,
     IllegalThreadStateException,
     SecurityException,
     NumberFormatException,
@@ -163,6 +235,7 @@ pub(super) enum Builtin {
     BufferUnderflowException,
     InvalidMarkException,
     NoSuchElementException,
+    InputMismatchException,
     EmptyStackException,
     MissingResourceException,
     ConcurrentModificationException,
@@ -200,6 +273,12 @@ impl Builtin {
             Self::Formatter(class) => class.name(),
             Self::Document(class) => class.name(),
             Self::Writer(class) => class.name(),
+            Self::Base64(class) => class.name(),
+            Self::Naming(class) => class.name(),
+            Self::Beans(class) => class.name(),
+            Self::Sql(class) => class.name(),
+            Self::Desktop(class) => class.name(),
+            Self::ZipReader(class) => class.name(),
             Self::Crypto(class) => class.name(),
             Self::String => "java/lang/String",
             Self::StringBuilder => "java/lang/StringBuilder",
@@ -210,6 +289,8 @@ impl Builtin {
             Self::Wrapper(primitive) => primitive.wrapper(),
             Self::Class => "java/lang/Class",
             Self::ReflectArray => "java/lang/reflect/Array",
+            Self::Proxy => "java/lang/reflect/Proxy",
+            Self::ReflectMember => "java/lang/reflect/Member",
             Self::AccessibleObject => "java/lang/reflect/AccessibleObject",
             Self::Executable => "java/lang/reflect/Executable",
             Self::Method => "java/lang/reflect/Method",
@@ -219,17 +300,63 @@ impl Builtin {
             Self::Record => "java/lang/Record",
             Self::RecordComponent => "java/lang/reflect/RecordComponent",
             Self::Date => "java/util/Date",
+            Self::Instant => "java/time/Instant",
+            Self::Period => "java/time/Period",
+            Self::Temporal(class) => class.name(),
             Self::Calendar(class) => class.name(),
+            Self::ClassFileApi(class) => class.name(),
+            Self::LegacyTimeZone(class) => class.name(),
+            Self::LocalDate(class) => class.name(),
+            Self::LocalTime => "java/time/LocalTime",
+            Self::LocalDateTime => "java/time/LocalDateTime",
+            Self::ChronoLocalDateTime => "java/time/chrono/ChronoLocalDateTime",
+            Self::ChronoField => "java/time/temporal/ChronoField",
+            Self::ChronoUnit => "java/time/temporal/ChronoUnit",
+            Self::ValueRange => "java/time/temporal/ValueRange",
+            Self::WeekFields => "java/time/temporal/WeekFields",
+            Self::ComputedWeekField => "java/time/temporal/WeekFields$ComputedDayOfField",
+            Self::IsoFields => "java/time/temporal/IsoFields",
+            Self::IsoDateUnit => "java/time/temporal/IsoFields$Unit",
+            Self::TemporalAdjusters => "java/time/temporal/TemporalAdjusters",
+            Self::TemporalAdjusterValue => "java/time/temporal/TemporalAdjusters$Adjustment",
+            Self::ZonedDateTime(class) => class.name(),
             Self::FormatError(error) => error.name(),
             Self::Enum => "java/lang/Enum",
             Self::ClassLoader => "java/lang/ClassLoader",
+            Self::SecureClassLoader => "java/security/SecureClassLoader",
+            Self::UrlClassLoader => "java/net/URLClassLoader",
+            Self::UrlLoaderResources => "javawc/internal/UrlLoaderResources",
             Self::ArchiveClassLoader => "javawc/internal/ArchiveClassLoader",
             Self::Url => "java/net/URL",
+            Self::UrlStreamHandler => "java/net/URLStreamHandler",
+            Self::UrlStreamHandlerFactory => "java/net/URLStreamHandlerFactory",
+            Self::UrlDecoder => "java/net/URLDecoder",
+            Self::UrlEncoder => "java/net/URLEncoder",
             Self::UrlConnection => "java/net/URLConnection",
             Self::ArchiveUrlConnection => "javawc/internal/ArchiveURLConnection",
+            Self::JarUrlConnection => "java/net/JarURLConnection",
+            Self::ArchiveJarUrlConnection => "javawc/internal/ArchiveJarURLConnection",
+            Self::HttpUrlConnection => "java/net/HttpURLConnection",
+            Self::LiveHttpUrlConnection => "sun/net/www/protocol/http/HttpURLConnection",
+            Self::HttpUrlRequestOutputStream => "javawc/internal/HttpUrlRequestOutputStream",
+            Self::FileUrlConnection => "sun/net/www/protocol/file/FileURLConnection",
             Self::Thread => "java/lang/Thread",
+            Self::ThreadState => "java/lang/Thread$State",
+            Self::ThreadGroup => "java/lang/ThreadGroup",
+            Self::ThreadBuilder(class) => class.name(),
+            Self::ThreadLocal(class) => class.name(),
             Self::InputStream => "java/io/InputStream",
             Self::FilterInputStream => "java/io/FilterInputStream",
+            Self::SequenceInputStream => "java/io/SequenceInputStream",
+            Self::DataInputStream => "java/io/DataInputStream",
+            Self::DataOutputStream => "java/io/DataOutputStream",
+            Self::ObjectInputStream => "java/io/ObjectInputStream",
+            Self::ObjectOutputStream => "java/io/ObjectOutputStream",
+            Self::Process(class) => class.name(),
+            Self::Serialization(class) => class.name(),
+            Self::ObjectBlockInputStream => "javawc/internal/ObjectBlockInputStream",
+            Self::ObjectBlockOutputStream => "javawc/internal/ObjectBlockOutputStream",
+            Self::PushbackInputStream => "java/io/PushbackInputStream",
             Self::BufferedInputStream => "java/io/BufferedInputStream",
             Self::WasiInputStream => "javawc/internal/WasiInputStream",
             Self::DigestInputStream => "java/security/DigestInputStream",
@@ -242,10 +369,13 @@ impl Builtin {
             Self::StandardIo => "java/lang/IO",
             Self::DecodedInput => "javawc/internal/DecodedInput",
             Self::LoggingLevel => "java/util/logging/Level",
+            Self::Logging(class) => class.name(),
+            Self::SystemLogging(class) => class.name(),
             Self::Reference(class) => class.name(),
             Self::Text(class) => class.name(),
             Self::PrintStream => "java/io/PrintStream",
             Self::FilterOutputStream => "java/io/FilterOutputStream",
+            Self::BufferedOutputStream => "java/io/BufferedOutputStream",
             Self::OutputStream => "java/io/OutputStream",
             Self::Cloneable => "java/lang/Cloneable",
             Self::Serializable => "java/io/Serializable",
@@ -253,29 +383,40 @@ impl Builtin {
             Self::StackTraceElement => "java/lang/StackTraceElement",
             Self::TracePrintVisit => "javawc/internal/TracePrintVisit",
             Self::MonitorEntry => "javawc/internal/MonitorEntry",
+            Self::MonitorAcquisition => "javawc/internal/MonitorAcquisition",
             Self::Exception => "java/lang/Exception",
             Self::CloneNotSupportedException => "java/lang/CloneNotSupportedException",
             Self::InterruptedException => "java/lang/InterruptedException",
             Self::ExecutionException => "java/util/concurrent/ExecutionException",
             Self::CompletionException => "java/util/concurrent/CompletionException",
             Self::CancellationException => "java/util/concurrent/CancellationException",
+            Self::RejectedExecutionException => "java/util/concurrent/RejectedExecutionException",
             Self::TimeoutException => "java/util/concurrent/TimeoutException",
             Self::ReflectiveOperationException => "java/lang/ReflectiveOperationException",
+            Self::IllegalClassFormatException => "java/lang/instrument/IllegalClassFormatException",
             Self::ClassNotFoundException => "java/lang/ClassNotFoundException",
             Self::NoSuchMethodException => "java/lang/NoSuchMethodException",
             Self::NoSuchFieldException => "java/lang/NoSuchFieldException",
             Self::InstantiationException => "java/lang/InstantiationException",
             Self::IllegalAccessException => "java/lang/IllegalAccessException",
             Self::InvocationTargetException => "java/lang/reflect/InvocationTargetException",
+            Self::UndeclaredThrowableException => "java/lang/reflect/UndeclaredThrowableException",
             Self::IOException => "java/io/IOException",
             Self::IOError => "java/io/IOError",
             Self::UncheckedIOException => "java/io/UncheckedIOException",
             Self::CharConversionException => "java/io/CharConversionException",
             Self::MalformedURLException => "java/net/MalformedURLException",
+            Self::ProtocolException => "java/net/ProtocolException",
+            Self::HttpRetryException => "java/net/HttpRetryException",
+            Self::UnknownServiceException => "java/net/UnknownServiceException",
             Self::FileNotFoundException => "java/io/FileNotFoundException",
             Self::EOFException => "java/io/EOFException",
+            Self::UtfDataFormatException => "java/io/UTFDataFormatException",
             Self::RuntimeException => "java/lang/RuntimeException",
+            Self::DateTimeException => "java/time/DateTimeException",
+            Self::DateTimeParseException => "java/time/format/DateTimeParseException",
             Self::Error => "java/lang/Error",
+            Self::ThreadDeath => "java/lang/ThreadDeath",
             Self::AssertionError => "java/lang/AssertionError",
             Self::ServiceConfigurationError => "java/util/ServiceConfigurationError",
             Self::VirtualMachineError => "java/lang/VirtualMachineError",
@@ -283,6 +424,7 @@ impl Builtin {
             Self::OutOfMemoryError => "java/lang/OutOfMemoryError",
             Self::InternalError => "java/lang/InternalError",
             Self::LinkageError => "java/lang/LinkageError",
+            Self::UnsatisfiedLinkError => "java/lang/UnsatisfiedLinkError",
             Self::ClassFormatError => "java/lang/ClassFormatError",
             Self::ClassCircularityError => "java/lang/ClassCircularityError",
             Self::UnsupportedClassVersionError => "java/lang/UnsupportedClassVersionError",
@@ -296,8 +438,11 @@ impl Builtin {
             Self::ArithmeticException => "java/lang/ArithmeticException",
             Self::NullPointerException => "java/lang/NullPointerException",
             Self::ClassCastException => "java/lang/ClassCastException",
+            Self::WrongMethodTypeException => "java/lang/invoke/WrongMethodTypeException",
             Self::MatchException => "java/lang/MatchException",
             Self::IllegalArgumentException => "java/lang/IllegalArgumentException",
+            Self::UnsupportedCharsetException => "java/nio/charset/UnsupportedCharsetException",
+            Self::IllegalCharsetNameException => "java/nio/charset/IllegalCharsetNameException",
             Self::IllegalThreadStateException => "java/lang/IllegalThreadStateException",
             Self::SecurityException => "java/lang/SecurityException",
             Self::NumberFormatException => "java/lang/NumberFormatException",
@@ -316,6 +461,7 @@ impl Builtin {
             Self::BufferUnderflowException => "java/nio/BufferUnderflowException",
             Self::InvalidMarkException => "java/nio/InvalidMarkException",
             Self::NoSuchElementException => "java/util/NoSuchElementException",
+            Self::InputMismatchException => "java/util/InputMismatchException",
             Self::EmptyStackException => "java/util/EmptyStackException",
             Self::MissingResourceException => "java/util/MissingResourceException",
             Self::ConcurrentModificationException => "java/util/ConcurrentModificationException",
@@ -340,6 +486,8 @@ impl Builtin {
         Self::Number,
         Self::Class,
         Self::ReflectArray,
+        Self::Proxy,
+        Self::ReflectMember,
         Self::AccessibleObject,
         Self::Executable,
         Self::Method,
@@ -349,16 +497,53 @@ impl Builtin {
         Self::Record,
         Self::RecordComponent,
         Self::Date,
+        Self::Instant,
+        Self::Period,
+        Self::LocalTime,
+        Self::LocalDateTime,
+        Self::ChronoLocalDateTime,
+        Self::ChronoField,
+        Self::ChronoUnit,
+        Self::ValueRange,
+        Self::WeekFields,
+        Self::ComputedWeekField,
+        Self::IsoFields,
+        Self::IsoDateUnit,
+        Self::TemporalAdjusters,
+        Self::TemporalAdjusterValue,
         Self::Enum,
         Self::File,
         Self::ClassLoader,
+        Self::SecureClassLoader,
+        Self::UrlClassLoader,
+        Self::UrlLoaderResources,
         Self::ArchiveClassLoader,
         Self::Url,
+        Self::UrlStreamHandler,
+        Self::UrlStreamHandlerFactory,
+        Self::UrlDecoder,
+        Self::UrlEncoder,
         Self::UrlConnection,
         Self::ArchiveUrlConnection,
+        Self::JarUrlConnection,
+        Self::ArchiveJarUrlConnection,
+        Self::HttpUrlConnection,
+        Self::LiveHttpUrlConnection,
+        Self::HttpUrlRequestOutputStream,
+        Self::FileUrlConnection,
         Self::Thread,
+        Self::ThreadState,
+        Self::ThreadGroup,
         Self::InputStream,
         Self::FilterInputStream,
+        Self::SequenceInputStream,
+        Self::DataInputStream,
+        Self::DataOutputStream,
+        Self::ObjectInputStream,
+        Self::ObjectOutputStream,
+        Self::ObjectBlockInputStream,
+        Self::ObjectBlockOutputStream,
+        Self::PushbackInputStream,
         Self::BufferedInputStream,
         Self::WasiInputStream,
         Self::DigestInputStream,
@@ -373,6 +558,7 @@ impl Builtin {
         Self::LoggingLevel,
         Self::PrintStream,
         Self::FilterOutputStream,
+        Self::BufferedOutputStream,
         Self::OutputStream,
         Self::Cloneable,
         Self::Serializable,
@@ -380,29 +566,40 @@ impl Builtin {
         Self::StackTraceElement,
         Self::TracePrintVisit,
         Self::MonitorEntry,
+        Self::MonitorAcquisition,
         Self::Exception,
         Self::CloneNotSupportedException,
         Self::InterruptedException,
         Self::ExecutionException,
         Self::CompletionException,
         Self::CancellationException,
+        Self::RejectedExecutionException,
         Self::TimeoutException,
         Self::ReflectiveOperationException,
+        Self::IllegalClassFormatException,
         Self::ClassNotFoundException,
         Self::NoSuchMethodException,
         Self::NoSuchFieldException,
         Self::InstantiationException,
         Self::IllegalAccessException,
         Self::InvocationTargetException,
+        Self::UndeclaredThrowableException,
         Self::IOException,
         Self::IOError,
         Self::UncheckedIOException,
         Self::CharConversionException,
         Self::MalformedURLException,
+        Self::ProtocolException,
+        Self::HttpRetryException,
+        Self::UnknownServiceException,
         Self::FileNotFoundException,
         Self::EOFException,
+        Self::UtfDataFormatException,
         Self::RuntimeException,
+        Self::DateTimeException,
+        Self::DateTimeParseException,
         Self::Error,
+        Self::ThreadDeath,
         Self::AssertionError,
         Self::ServiceConfigurationError,
         Self::VirtualMachineError,
@@ -410,6 +607,7 @@ impl Builtin {
         Self::OutOfMemoryError,
         Self::InternalError,
         Self::LinkageError,
+        Self::UnsatisfiedLinkError,
         Self::ClassFormatError,
         Self::ClassCircularityError,
         Self::UnsupportedClassVersionError,
@@ -423,8 +621,11 @@ impl Builtin {
         Self::ArithmeticException,
         Self::NullPointerException,
         Self::ClassCastException,
+        Self::WrongMethodTypeException,
         Self::MatchException,
         Self::IllegalArgumentException,
+        Self::UnsupportedCharsetException,
+        Self::IllegalCharsetNameException,
         Self::IllegalThreadStateException,
         Self::SecurityException,
         Self::NumberFormatException,
@@ -441,6 +642,7 @@ impl Builtin {
         Self::BufferUnderflowException,
         Self::InvalidMarkException,
         Self::NoSuchElementException,
+        Self::InputMismatchException,
         Self::EmptyStackException,
         Self::MissingResourceException,
         Self::ConcurrentModificationException,
@@ -458,6 +660,17 @@ impl Builtin {
             .iter()
             .copied()
             .chain(language::Class::ALL.into_iter().map(Self::Language))
+            .chain(super::process::Class::ALL.into_iter().map(Self::Process))
+            .chain(
+                super::logging::jul::Class::ALL
+                    .into_iter()
+                    .map(Self::Logging),
+            )
+            .chain(
+                super::logging::system::Class::ALL
+                    .into_iter()
+                    .map(Self::SystemLogging),
+            )
             .chain(
                 super::formatter::Class::ALL
                     .into_iter()
@@ -472,6 +685,11 @@ impl Builtin {
             )
             .chain(generic::Class::ALL.iter().copied().map(Self::Generic))
             .chain(compiler::Class::ALL.into_iter().map(Self::Compiler))
+            .chain(
+                super::class_file::Class::ALL
+                    .into_iter()
+                    .map(Self::ClassFileApi),
+            )
             .chain(
                 Primitive::VALUES
                     .into_iter()
@@ -497,9 +715,16 @@ impl Builtin {
                     .into_iter()
                     .map(Self::CommandLine),
             )
-            .chain(io::Class::ALL.into_iter().map(Self::IoException))
+            .chain(io::Class::ALL.iter().copied().map(Self::IoException))
+            .chain(super::resource::serialization::Class::ALL.map(Self::Serialization))
             .chain(http::Class::ALL.iter().copied().map(Self::Http))
             .chain(concurrent::Class::ALL.iter().copied().map(Self::Concurrent))
+            .chain(super::threads::builder::Class::ALL.map(Self::ThreadBuilder))
+            .chain(
+                super::threads::local::Class::ALL
+                    .into_iter()
+                    .map(Self::ThreadLocal),
+            )
             .chain(
                 super::references::Class::ALL
                     .into_iter()
@@ -507,6 +732,22 @@ impl Builtin {
             )
             .chain(super::text::Class::ALL.into_iter().map(Self::Text))
             .chain(super::calendar::Class::ALL.into_iter().map(Self::Calendar))
+            .chain(
+                super::legacy_time_zone::Class::ALL
+                    .into_iter()
+                    .map(Self::LegacyTimeZone),
+            )
+            .chain(
+                super::local_date::Class::ALL
+                    .into_iter()
+                    .map(Self::LocalDate),
+            )
+            .chain(
+                super::zoned_date_time::Class::ALL
+                    .into_iter()
+                    .map(Self::ZonedDateTime),
+            )
+            .chain(super::temporal::Class::ALL.into_iter().map(Self::Temporal))
             .chain(
                 crate::wasm::archive_runtime::formatter::Error::ALL
                     .into_iter()
@@ -516,6 +757,17 @@ impl Builtin {
             .chain(nio::Class::ALL.iter().copied().map(Self::Nio))
             .chain(path::Class::ALL.iter().copied().map(Self::NioPath))
             .chain(super::writers::Class::ALL.into_iter().map(Self::Writer))
+            .chain(base64::Class::ALL.iter().copied().map(Self::Base64))
+            .chain(naming::Class::ALL.iter().copied().map(Self::Naming))
+            .chain(beans::Class::ALL.iter().copied().map(Self::Beans))
+            .chain(sql::Class::ALL.iter().copied().map(Self::Sql))
+            .chain(desktop::Class::ALL.iter().copied().map(Self::Desktop))
+            .chain(sql::jdbc::Contract::builtins())
+            .chain(
+                super::zip_reader::Class::ALL
+                    .into_iter()
+                    .map(Self::ZipReader),
+            )
             .chain(super::crypto::Class::ALL.iter().copied().map(Self::Crypto))
             .chain(
                 super::documents::Class::ALL
@@ -526,10 +778,41 @@ impl Builtin {
     }
 
     pub fn by_name(name: &str) -> Option<Self> {
-        Self::all().find(|class| class.name() == name)
+        static BY_NAME: LazyLock<HashMap<&'static str, Builtin>> = LazyLock::new(|| {
+            let mut by_name = HashMap::new();
+            for class in Builtin::all() {
+                by_name.entry(class.name()).or_insert(class);
+            }
+            by_name
+        });
+        BY_NAME.get(name).copied()
     }
 
     pub fn since(self) -> u16 {
+        if let Self::ZonedDateTime(class) = self {
+            return class.since();
+        }
+        if let Self::Reference(class) = self {
+            return class.since();
+        }
+        if matches!(self, Self::SystemLogging(_)) {
+            return 9;
+        }
+        if self == Self::Document(super::documents::Class::NullReader) {
+            return 11;
+        }
+        if self == Self::Document(super::documents::Class::SequenceReader) {
+            return 24;
+        }
+        if matches!(self, Self::ClassFileApi(_)) {
+            return 24;
+        }
+        if self == Self::Language(language::Class::ExactConversionsSupport) {
+            return 23;
+        }
+        if self == Self::Language(language::Class::HexFormat) {
+            return 17;
+        }
         if matches!(self, Self::Language(language::Class::Access(_))) {
             return 20;
         }
@@ -542,11 +825,15 @@ impl Builtin {
         if let Self::Services(class) = self {
             return class.since();
         }
+        if let Self::Sql(sql::Class::Contract(contract)) = self {
+            return contract.since();
+        }
         if matches!(
             self,
             Self::CommandLine(_)
                 | Self::Text(super::text::Class::GraphemeBreakIterator)
                 | Self::MatchException
+                | Self::ThreadBuilder(_)
         ) {
             return 21;
         }
@@ -566,13 +853,18 @@ impl Builtin {
                     | language::Class::ModuleModifier(_)
                     | language::Class::ModuleVersion
                     | language::Class::RuntimeVersion
+                    | language::Class::VarHandle
+                    | language::Class::ByteArrayVarHandle
+                    | language::Class::FieldVarHandle
             ) | Self::IllegalCallerException
                 | Self::InaccessibleObjectException
                 | Self::InvalidModuleDescriptorException
         ) {
             return 9;
         }
-        if self == Self::Crypto(super::crypto::Class::NamedParameterSpec) {
+        if self == Self::Crypto(super::crypto::Class::SecureRandomParameters) {
+            9
+        } else if self == Self::Crypto(super::crypto::Class::NamedParameterSpec) {
             11
         } else if matches!(
             self,
@@ -604,27 +896,49 @@ impl Builtin {
                 Some(Self::Language(language::Class::ModuleReference))
             }
             Self::Language(language::Class::ModuleModifier(_)) => Some(Self::Enum),
+            Self::Language(
+                language::Class::ByteArrayVarHandle | language::Class::FieldVarHandle,
+            ) => Some(Self::Language(language::Class::VarHandle)),
             Self::Language(language::Class::Access(_)) => Some(Self::Enum),
+            language::comparator::order::NATURAL => Some(Self::Enum),
+            Self::Language(language::Class::Management(class)) => Some(class.parent()),
+            Self::Language(language::Class::EnvironmentMap) => Some(language::environment::PARENT),
             Self::Language(_) => Some(Self::Object),
+            Self::Logging(class) => Some(class.parent()),
+            Self::SystemLogging(class) => Some(class.parent()),
             Self::Annotation(class) => Some(class.parent()),
             Self::Generic(class) => Some(class.parent()),
             Self::Compiler(class) => Some(class.parent()),
+            Self::ClassFileApi(_) => Some(Self::Object),
             Self::Collections(class) => Some(class.parent()),
             Self::Streams(class) => Some(class.parent()),
             Self::CommandLine(class) => Some(class.parent()),
             Self::Formatter(class) => Some(class.parent()),
             Self::IoException(class) => Some(class.parent()),
-            Self::Services(_) | Self::SecurityDomain(_) => Some(Self::Object),
+            Self::Services(_) => Some(Self::Object),
+            Self::SecurityDomain(class) => Some(class.parent()),
             Self::Http(class) => Some(class.parent()),
             Self::Concurrent(class) => Some(class.parent()),
             Self::Reference(class) => Some(class.parent()),
+            Self::ThreadLocal(class) => Some(class.parent()),
+            Self::ThreadBuilder(class) => Some(class.parent()),
+            Self::ThreadState => Some(Self::Enum),
             Self::Text(class) => Some(class.parent()),
             Self::Calendar(class) => Some(class.parent()),
+            Self::LegacyTimeZone(class) => Some(class.parent()),
+            Self::LocalDate(class) => Some(class.parent()),
+            Self::ZonedDateTime(class) => Some(class.parent()),
             Self::Servlet(class) => Some(class.parent()),
             Self::Nio(class) => Some(class.parent()),
             Self::NioPath(class) => Some(class.parent()),
             Self::Document(class) => Some(class.parent()),
             Self::Writer(class) => Some(class.parent()),
+            Self::Base64(class) => Some(class.parent()),
+            Self::Naming(class) => Some(class.parent()),
+            Self::Beans(class) => Some(class.parent()),
+            Self::Sql(class) => Some(class.parent()),
+            Self::Desktop(class) => Some(class.parent()),
+            Self::ZipReader(class) => Some(class.parent()),
             Self::Crypto(class) => Some(class.parent()),
             Self::Wrapper(primitive) => Some(if primitive.number() {
                 Self::Number
@@ -635,6 +949,7 @@ impl Builtin {
             | Self::StackTraceElement
             | Self::TracePrintVisit
             | Self::MonitorEntry
+            | Self::MonitorAcquisition
             | Self::Objects
             | Self::Sam(_)
             | Self::Cloneable
@@ -645,6 +960,8 @@ impl Builtin {
             | Self::Number
             | Self::Class
             | Self::ReflectArray
+            | Self::Proxy
+            | Self::ReflectMember
             | Self::Record
             | Self::RecordComponent
             | Self::ReflectParameter
@@ -652,9 +969,15 @@ impl Builtin {
             | Self::Enum
             | Self::AccessibleObject
             | Self::ClassLoader
+            | Self::UrlLoaderResources
             | Self::Url
+            | Self::UrlStreamHandler
+            | Self::UrlStreamHandlerFactory
+            | Self::UrlDecoder
+            | Self::UrlEncoder
             | Self::UrlConnection
             | Self::Thread
+            | Self::ThreadGroup
             | Self::InputStream
             | Self::Closeable
             | Self::Flushable
@@ -663,8 +986,17 @@ impl Builtin {
             | Self::LoggingLevel
             | Self::File
             | Self::OutputStream => Some(Self::Object),
-            Self::ArchiveClassLoader => Some(Self::ClassLoader),
-            Self::ArchiveUrlConnection => Some(Self::UrlConnection),
+            Self::Serialization(class) => Some(class.parent()),
+            Self::Process(class) => Some(class.parent()),
+            Self::SecureClassLoader | Self::ArchiveClassLoader => Some(Self::ClassLoader),
+            Self::UrlClassLoader => Some(Self::SecureClassLoader),
+            Self::ArchiveUrlConnection
+            | Self::HttpUrlConnection
+            | Self::FileUrlConnection
+            | Self::JarUrlConnection => Some(Self::UrlConnection),
+            Self::ArchiveJarUrlConnection => Some(Self::JarUrlConnection),
+            Self::LiveHttpUrlConnection => Some(Self::HttpUrlConnection),
+            Self::HttpUrlRequestOutputStream => Some(Self::OutputStream),
             Self::StringBuilder | Self::StringBuffer => Some(Self::AbstractStringBuilder),
             Self::Executable => Some(Self::AccessibleObject),
             Self::Method | Self::ReflectConstructor => Some(Self::Executable),
@@ -672,11 +1004,34 @@ impl Builtin {
             Self::ArchiveInputStream
             | Self::ByteArrayInputStream
             | Self::FilterInputStream
+            | Self::SequenceInputStream
+            | Self::ObjectInputStream
+            | Self::ObjectBlockInputStream
             | Self::WasiInputStream => Some(Self::InputStream),
-            Self::DigestInputStream | Self::BufferedInputStream => Some(Self::FilterInputStream),
-            Self::PrintStream => Some(Self::FilterOutputStream),
-            Self::FilterOutputStream => Some(Self::OutputStream),
+            Self::DigestInputStream
+            | Self::BufferedInputStream
+            | Self::DataInputStream
+            | Self::PushbackInputStream => Some(Self::FilterInputStream),
+            Self::PrintStream | Self::DataOutputStream | Self::BufferedOutputStream => {
+                Some(Self::FilterOutputStream)
+            }
+            Self::FilterOutputStream | Self::ObjectOutputStream | Self::ObjectBlockOutputStream => {
+                Some(Self::OutputStream)
+            }
             Self::StandardIo => Some(Self::Object),
+            Self::Instant
+            | Self::Period
+            | Self::LocalTime
+            | Self::LocalDateTime
+            | Self::ChronoLocalDateTime
+            | Self::ValueRange
+            | Self::WeekFields
+            | Self::ComputedWeekField
+            | Self::IsoFields
+            | Self::TemporalAdjusters
+            | Self::TemporalAdjusterValue
+            | Self::Temporal(_) => Some(Self::Object),
+            Self::ChronoField | Self::ChronoUnit | Self::IsoDateUnit => Some(Self::Enum),
             Self::Exception | Self::Error => Some(Self::Throwable),
             Self::IOError => Some(Self::Error),
             Self::DecodedInput => Some(Self::Document(super::documents::Class::CharacterReader)),
@@ -684,6 +1039,7 @@ impl Builtin {
             Self::InterruptedException
             | Self::CloneNotSupportedException
             | Self::ReflectiveOperationException
+            | Self::IllegalClassFormatException
             | Self::ExecutionException
             | Self::TimeoutException => Some(Self::Exception),
             Self::ClassNotFoundException
@@ -692,17 +1048,27 @@ impl Builtin {
             | Self::InstantiationException
             | Self::IllegalAccessException
             | Self::InvocationTargetException => Some(Self::ReflectiveOperationException),
+            Self::UndeclaredThrowableException => Some(Self::RuntimeException),
             Self::IOException => Some(Self::Exception),
             Self::EOFException
+            | Self::UtfDataFormatException
             | Self::FileNotFoundException
             | Self::MalformedURLException
+            | Self::ProtocolException
+            | Self::HttpRetryException
+            | Self::UnknownServiceException
             | Self::CharConversionException => Some(Self::IOException),
             Self::RuntimeException => Some(Self::Exception),
-            Self::NumberFormatException => Some(Self::IllegalArgumentException),
+            Self::DateTimeException => Some(Self::RuntimeException),
+            Self::DateTimeParseException => Some(Self::DateTimeException),
+            Self::NumberFormatException
+            | Self::UnsupportedCharsetException
+            | Self::IllegalCharsetNameException => Some(Self::IllegalArgumentException),
             Self::ReadOnlyBufferException | Self::ReadOnlyFileSystemException => {
                 Some(Self::UnsupportedOperationException)
             }
             Self::InvalidMarkException => Some(Self::IllegalStateException),
+            Self::InputMismatchException => Some(Self::NoSuchElementException),
             Self::BufferOverflowException | Self::BufferUnderflowException => {
                 Some(Self::RuntimeException)
             }
@@ -712,10 +1078,11 @@ impl Builtin {
             Self::OutOfMemoryError | Self::InternalError | Self::StackOverflowError => {
                 Some(Self::VirtualMachineError)
             }
-            Self::LinkageError | Self::AssertionError => Some(Self::Error),
-            Self::ClassFormatError | Self::ClassCircularityError | Self::VerifyError => {
-                Some(Self::LinkageError)
-            }
+            Self::LinkageError | Self::AssertionError | Self::ThreadDeath => Some(Self::Error),
+            Self::ClassFormatError
+            | Self::ClassCircularityError
+            | Self::VerifyError
+            | Self::UnsatisfiedLinkError => Some(Self::LinkageError),
             Self::UnsupportedClassVersionError => Some(Self::ClassFormatError),
             Self::IncompatibleClassChangeError => Some(Self::LinkageError),
             Self::AbstractMethodError
@@ -723,8 +1090,10 @@ impl Builtin {
             | Self::NoSuchMethodError
             | Self::NoSuchFieldError => Some(Self::IncompatibleClassChangeError),
             Self::ArithmeticException
+            | Self::RejectedExecutionException
             | Self::NullPointerException
             | Self::ClassCastException
+            | Self::WrongMethodTypeException
             | Self::MatchException
             | Self::IllegalArgumentException
             | Self::SecurityException
@@ -763,9 +1132,112 @@ impl Builtin {
         {
             return Some(BuiltinMethod::Date(method));
         }
+        if self == Self::Instant {
+            return super::instant::Method::find(name, descriptor).map(BuiltinMethod::Instant);
+        }
+        if self == Self::Period {
+            return super::period::Method::operation(self, name, descriptor)
+                .map(BuiltinMethod::Period);
+        }
+        if matches!(
+            self,
+            Self::ChronoField | Self::ChronoUnit | Self::ValueRange
+        ) {
+            return super::chrono::Method::find(self, name, descriptor)
+                .map(|method| BuiltinMethod::Chrono(self, method));
+        }
+        if let Some(method) = super::chrono::local::Method::operation(self, name, descriptor) {
+            return Some(BuiltinMethod::LocalChrono(self, method));
+        }
+        if let Some(method) = super::chrono::adjusters::Method::operation(self, name, descriptor) {
+            return Some(BuiltinMethod::TemporalAdjuster(self, method));
+        }
+        if self == Self::WeekFields {
+            return super::chrono::week_fields::Method::operation(self, name, descriptor)
+                .map(BuiltinMethod::WeekFields);
+        }
+        if self == Self::ComputedWeekField {
+            return super::chrono::week_field::Method::operation(self, name, descriptor)
+                .map(BuiltinMethod::ComputedWeekField);
+        }
+        if self == Self::IsoDateUnit {
+            return super::chrono::week_unit::Method::operation(self, name, descriptor)
+                .map(BuiltinMethod::IsoDateUnit);
+        }
+        if self == Self::LocalTime {
+            return super::local_time::Method::operation(self, name, descriptor)
+                .map(BuiltinMethod::LocalTime);
+        }
+        if matches!(self, Self::LocalDateTime | Self::ChronoLocalDateTime) {
+            return super::local_date_time::Method::operation(self, name, descriptor)
+                .map(BuiltinMethod::LocalDateTime);
+        }
+        if self == Self::DateTimeParseException
+            && let Some(method) = super::temporal::ParseMethod::find(name, descriptor)
+        {
+            return Some(BuiltinMethod::DateTimeParse(method));
+        }
+        if let Self::Temporal(class) = self
+            && class.methods().contains(&(name, descriptor))
+        {
+            return Some(
+                if class == super::temporal::Class::Accessor
+                    && name == "query"
+                    && descriptor == super::temporal::QUERY
+                {
+                    BuiltinMethod::TemporalQueryDefault
+                } else {
+                    BuiltinMethod::Abstract
+                },
+            );
+        }
         if matches!(self, Self::FilterInputStream | Self::DigestInputStream) {
             return super::resource::filter::Method::find(self, name, descriptor)
                 .map(BuiltinMethod::FilterInput);
+        }
+        if matches!(self, Self::FilterOutputStream | Self::BufferedOutputStream) {
+            return super::resource::output::Method::operation(self, name, descriptor)
+                .map(BuiltinMethod::FilteredOutput);
+        }
+        if self == Self::DataInputStream {
+            return super::resource::data_input::Method::find(name, descriptor)
+                .map(BuiltinMethod::DataInput);
+        }
+        if self == Self::DataOutputStream {
+            return super::resource::data_output::Method::find(name, descriptor)
+                .map(BuiltinMethod::DataOutput);
+        }
+        if self == Self::ObjectInputStream {
+            return super::resource::object_input::Method::find(name, descriptor)
+                .map(BuiltinMethod::ObjectInput);
+        }
+        if self == Self::ObjectOutputStream {
+            return super::resource::object_output::Method::find(name, descriptor)
+                .map(BuiltinMethod::ObjectOutput);
+        }
+        if let Self::Serialization(class) = self {
+            return super::resource::serialization::Method::find(class, name, descriptor)
+                .map(BuiltinMethod::Serialization);
+        }
+        if let Self::Process(class) = self {
+            return super::process::Method::operation(class, name, descriptor)
+                .map(BuiltinMethod::Process);
+        }
+        if self == Self::ObjectBlockInputStream {
+            return super::resource::object_input::block::Method::find(name, descriptor)
+                .map(BuiltinMethod::ObjectBlockInput);
+        }
+        if self == Self::ObjectBlockOutputStream {
+            return super::resource::object_output::block::Method::find(name, descriptor)
+                .map(BuiltinMethod::ObjectBlockOutput);
+        }
+        if self == Self::SequenceInputStream {
+            return super::resource::sequence::Method::find(name, descriptor)
+                .map(BuiltinMethod::SequenceInput);
+        }
+        if self == Self::PushbackInputStream {
+            return super::resource::data_input::pushback::Method::find(name, descriptor)
+                .map(BuiltinMethod::PushbackInput);
         }
         if self == Self::StringJoiner {
             return super::joiner::Method::find(name, descriptor).map(BuiltinMethod::StringJoiner);
@@ -783,8 +1255,29 @@ impl Builtin {
             return super::calendar::Method::find(class, name, descriptor)
                 .map(|method| BuiltinMethod::Calendar(class, method));
         }
+        if let Self::ClassFileApi(class) = self
+            && let Some(method) = super::class_file::Method::operation(class, name, descriptor)
+        {
+            return Some(BuiltinMethod::ClassFileApi(method));
+        }
+        if let Self::LegacyTimeZone(class) = self
+            && let Some(method) =
+                super::legacy_time_zone::Method::operation(class, name, descriptor)
+        {
+            return Some(BuiltinMethod::LegacyTimeZone(method));
+        }
+        if let Self::LocalDate(class) = self
+            && let Some(method) = super::local_date::Method::find(class, name, descriptor)
+        {
+            return Some(BuiltinMethod::LocalDate(class, method));
+        }
+        if let Self::ZonedDateTime(class) = self
+            && let Some(method) = super::zoned_date_time::Method::find(class, name, descriptor)
+        {
+            return Some(BuiltinMethod::ZonedDateTime(class, method));
+        }
         if let Self::SecurityDomain(class) = self {
-            return super::security_domain::Method::operation(class, name, descriptor)
+            return super::security_domain::Method::find(class, name, descriptor)
                 .map(BuiltinMethod::SecurityDomain);
         }
         if let Self::Text(class) = self {
@@ -792,6 +1285,14 @@ impl Builtin {
         }
         if self == Self::LoggingLevel {
             return super::logging::Method::find(name, descriptor).map(BuiltinMethod::LoggingLevel);
+        }
+        if let Self::Logging(class) = self {
+            return super::logging::jul::Operation::find(class, name, descriptor)
+                .map(BuiltinMethod::Logging);
+        }
+        if let Self::SystemLogging(class) = self {
+            return super::logging::system::Method::operation(class, name, descriptor)
+                .map(BuiltinMethod::SystemLogging);
         }
         if let Self::Formatter(class) = self
             && class != super::formatter::Class::Closed
@@ -806,13 +1307,61 @@ impl Builtin {
         if let Self::IoException(class) = self {
             return io::Method::find(class, name, descriptor).map(BuiltinMethod::IoException);
         }
+        if super::reflection::member::abstract_declaration(self, name, descriptor) {
+            return Some(BuiltinMethod::Abstract);
+        }
+        if descriptor == "()Ljava/lang/String;" {
+            match (self, name) {
+                (Self::Method, "toString" | "toGenericString") => {
+                    return Some(BuiltinMethod::MethodText {
+                        generic: name == "toGenericString",
+                        constructor: false,
+                    });
+                }
+                (Self::ReflectConstructor, "toGenericString") => {
+                    return Some(BuiltinMethod::MethodText {
+                        generic: true,
+                        constructor: true,
+                    });
+                }
+                (Self::Executable, "toGenericString") => return Some(BuiltinMethod::Abstract),
+                _ => {}
+            }
+        }
+        if self == Self::Method && name == "isDefault" && descriptor == "()Z" {
+            return Some(BuiltinMethod::MethodDefault);
+        }
+        if self == Self::Object && name == "finalize" && descriptor == "()V" {
+            return Some(BuiltinMethod::ObjectFinalize);
+        }
         if let Some(method) = Operation::find(self, name, descriptor) {
             return Some(BuiltinMethod::Reflection(method));
+        }
+        if self == Self::Proxy {
+            return super::proxy::Method::find(name, descriptor).map(BuiltinMethod::Proxy);
         }
         if self == Self::Thread
             && let Some(method) = super::threads::Method::find(name, descriptor)
         {
             return Some(BuiltinMethod::Thread(method));
+        }
+        if self == Self::ThreadState
+            && let Some(method) = super::threads::Method::find_state(name, descriptor)
+        {
+            return Some(BuiltinMethod::Thread(method));
+        }
+        if self == Self::ThreadGroup
+            && let Some(method) = super::threads::group::Method::find(name, descriptor)
+        {
+            return Some(BuiltinMethod::ThreadGroup(method));
+        }
+        if let Self::ThreadLocal(class) = self {
+            return super::threads::local::Method::operation(class, name, descriptor)
+                .map(BuiltinMethod::ThreadLocal);
+        }
+        if let Self::ThreadBuilder(class) = self {
+            return super::threads::builder::Method::find(class, name, descriptor)
+                .map(BuiltinMethod::ThreadBuilder);
         }
         if let Some(method) = LoaderMethod::find(self, name, descriptor) {
             return Some(BuiltinMethod::Loader(method));
@@ -821,6 +1370,26 @@ impl Builtin {
             && let Some(method) = path::Method::find(class, name, descriptor)
         {
             return Some(BuiltinMethod::NioPath(method));
+        }
+        if let Self::Naming(class) = self {
+            return naming::Method::operation(class, name, descriptor)
+                .map(|method| BuiltinMethod::Naming(class, method));
+        }
+        if let Self::Beans(class) = self {
+            return beans::Method::find(class, name, descriptor).map(BuiltinMethod::Beans);
+        }
+        if let Self::Sql(class) = self {
+            return sql::Method::find(class, name, descriptor).map(BuiltinMethod::Sql);
+        }
+        if let Self::Desktop(class) = self
+            && let Some(method) = desktop::Method::find(class, name, descriptor)
+        {
+            return Some(BuiltinMethod::Desktop(method));
+        }
+        if let Self::ZipReader(class) = self
+            && let Some(method) = super::zip_reader::Method::find(class, name, descriptor)
+        {
+            return Some(BuiltinMethod::ZipReader(method));
         }
         if let Some(method) = ThrowableMethod::find(self, name, descriptor) {
             return Some(BuiltinMethod::Throwable(method));
@@ -866,6 +1435,10 @@ impl Builtin {
             Self::File => {
                 return super::filesystem::Method::find(name, descriptor).map(BuiltinMethod::File);
             }
+            Self::Base64(class) => {
+                return base64::Method::operation(class, name, descriptor)
+                    .map(|method| BuiltinMethod::Base64(class, method));
+            }
             Self::Crypto(class) => {
                 return super::crypto::Method::find(class, name, descriptor)
                     .map(|method| BuiltinMethod::Crypto(class, method));
@@ -885,10 +1458,19 @@ impl Builtin {
                 {
                     return Some(BuiltinMethod::FunctionIdentity);
                 }
+                if sam == super::sam::FUNCTION
+                    && matches!(name, "andThen" | "compose")
+                    && descriptor == super::sam::FUNCTION_CHAIN
+                {
+                    return Some(BuiltinMethod::FunctionChain(name == "compose"));
+                }
                 if sam == super::sam::COMPARATOR
                     && let Some(method) = language::Method::find(self, name, descriptor)
                 {
                     return Some(BuiltinMethod::Language(method));
+                }
+                if let Some(method) = language::predicate::Method::find(self, name, descriptor) {
+                    return Some(BuiltinMethod::Language(language::Method::Predicate(method)));
                 }
                 return sam
                     .declares(name, descriptor)
@@ -903,9 +1485,13 @@ impl Builtin {
                     });
             }
             Self::Language(language::Class::CharSequence) => {
-                return language::CHAR_SEQUENCE_METHODS
-                    .contains(&(name, descriptor))
-                    .then_some(BuiltinMethod::Abstract);
+                return language::Method::find(self, name, descriptor)
+                    .map(BuiltinMethod::Language)
+                    .or_else(|| {
+                        language::CHAR_SEQUENCE_METHODS
+                            .contains(&(name, descriptor))
+                            .then_some(BuiltinMethod::Abstract)
+                    });
             }
             Self::Language(_) => {
                 return language::Method::find(self, name, descriptor).map(BuiltinMethod::Language);
@@ -952,8 +1538,28 @@ impl Builtin {
             }
             Self::String => return StringMethod::find(name, descriptor).map(BuiltinMethod::String),
             Self::Url => return UrlMethod::find(name, descriptor).map(BuiltinMethod::Url),
-            Self::UrlConnection | Self::ArchiveUrlConnection => {
-                return UrlMethod::connection(name, descriptor).map(BuiltinMethod::Url);
+            Self::UrlStreamHandler => {
+                return UrlMethod::handler_find(name, descriptor).map(BuiltinMethod::Url);
+            }
+            Self::UrlStreamHandlerFactory => {
+                return UrlMethod::factory_signatures()
+                    .contains(&(name, descriptor))
+                    .then_some(BuiltinMethod::Abstract);
+            }
+            Self::UrlDecoder | Self::UrlEncoder => {
+                return super::form_url::Method::find(self == Self::UrlEncoder, name, descriptor)
+                    .map(BuiltinMethod::FormUrl);
+            }
+            Self::UrlConnection
+            | Self::ArchiveUrlConnection
+            | Self::JarUrlConnection
+            | Self::ArchiveJarUrlConnection
+            | Self::HttpUrlConnection
+            | Self::LiveHttpUrlConnection
+            | Self::FileUrlConnection
+            | Self::HttpUrlRequestOutputStream
+            | Self::HttpRetryException => {
+                return UrlMethod::connection(self, name, descriptor).map(BuiltinMethod::Url);
             }
             Self::StringBuilder => {
                 return builder::Method::find(name, descriptor).map(BuiltinMethod::StringBuilder);
@@ -976,6 +1582,9 @@ impl Builtin {
                     .then_some(BuiltinMethod::DecodedInputRead);
             }
             Self::System => {
+                if let Some(method) = super::logging::system::Method::factory(name, descriptor) {
+                    return Some(BuiltinMethod::SystemLogging(method));
+                }
                 if let Some(method) = language::Method::find(self, name, descriptor) {
                     return Some(BuiltinMethod::Language(method));
                 }
@@ -996,12 +1605,15 @@ impl Builtin {
                     _ => None,
                 };
             }
-            Self::Cloneable | Self::Serializable | Self::FilterOutputStream => return None,
+            Self::Cloneable | Self::Serializable | Self::ReflectMember => return None,
             Self::Class => {
                 return (name == "getEnumConstants" && descriptor == "()[Ljava/lang/Object;")
                     .then_some(BuiltinMethod::EnumConstants);
             }
             Self::ClassLoader
+            | Self::SecureClassLoader
+            | Self::UrlClassLoader
+            | Self::UrlLoaderResources
             | Self::ArchiveClassLoader
             | Self::Thread
             | Self::AccessibleObject
@@ -1084,18 +1696,57 @@ impl Builtin {
                     | Self::Closeable
                     | Self::Flushable
                     | Self::AutoCloseable
+                    | Self::ReflectMember
+                    | Self::UrlStreamHandlerFactory
                     | Self::Sam(_)
-                    | Self::Language(language::Class::CharSequence | language::Class::ModuleReader)
+                    | Self::Language(
+                        language::Class::CharSequence
+                            | language::Class::ModuleReader
+                            | language::Class::ClassFileTransformer
+                    )
                     | Self::Nio(nio::Class::Readable)
+                    | Self::ZipReader(super::zip_reader::Class::Checksum)
             )
             || matches!(self, Self::Collections(class) if class.is_interface())
+            || matches!(self, Self::Desktop(class) if class.is_interface())
+            || matches!(self, Self::ThreadBuilder(class) if class.is_interface())
+            || matches!(
+                self,
+                Self::SecurityDomain(
+                    super::security_domain::Class::Guard
+                        | super::security_domain::Class::DomainCombiner
+                        | super::security_domain::Class::PolicyParameters
+                )
+            )
+            || matches!(self, Self::Language(language::Class::Management(class))
+                if class.flags() & crate::java::classfile::INTERFACE != 0)
+            || matches!(self, Self::LocalDate(super::local_date::Class::Chrono))
+            || self == Self::ChronoLocalDateTime
+            || matches!(
+                self,
+                Self::ZonedDateTime(
+                    super::zoned_date_time::Class::Chrono
+                        | super::zoned_date_time::Class::InstantSource
+                )
+            )
+            || matches!(self, Self::Temporal(_))
             || matches!(self, Self::Annotation(class) if class.is_interface())
             || matches!(self, Self::Generic(class) if class.is_interface())
             || matches!(self, Self::Compiler(class) if class.access() & crate::java::classfile::INTERFACE != 0)
+            || matches!(self, Self::ClassFileApi(class) if class.access() & crate::java::classfile::INTERFACE != 0)
             || matches!(self, Self::Services(services::Class::ProviderInterface))
+            || matches!(self, Self::Sql(sql::Class::Contract(_)))
             || matches!(self, Self::Streams(class) if class.is_interface())
+            || matches!(self, Self::Logging(super::logging::jul::Class::Filter))
+            || matches!(
+                self,
+                Self::SystemLogging(super::logging::system::Class::Logger)
+            )
+            || matches!(self, Self::Naming(class) if class.access() & crate::java::classfile::INTERFACE != 0)
+            || matches!(self, Self::Beans(class) if class.access() & crate::java::classfile::INTERFACE != 0)
             || matches!(self, Self::Http(class) if class.access() & crate::java::classfile::INTERFACE != 0)
             || matches!(self, Self::Concurrent(class) if class.access() & crate::java::classfile::INTERFACE != 0)
+            || matches!(self, Self::Reference(class) if class.access() & crate::java::classfile::INTERFACE != 0)
             || matches!(self, Self::Servlet(class) if class.access() & crate::java::classfile::INTERFACE != 0)
             || matches!(self, Self::Crypto(class) if class.access() & crate::java::classfile::INTERFACE != 0)
             || matches!(self, Self::Document(class) if class.access() & crate::java::classfile::INTERFACE != 0)
@@ -1104,18 +1755,8 @@ impl Builtin {
                 self,
                 Self::Text(super::text::Class::CharacterIterator | super::text::Class::MatchResult)
             )
-            || matches!(
-                self,
-                Self::NioPath(
-                    path::Class::Path
-                        | path::Class::DirectoryStream
-                        | path::Class::DirectoryFilter
-                        | path::Class::Watchable
-                        | path::Class::PathMatcher
-                        | path::Class::OpenOption
-                        | path::Class::CopyOption
-                )
-            )
+            || matches!(self, Self::NioPath(class)
+                if class.access() & crate::java::classfile::INTERFACE != 0)
     }
 }
 
@@ -1171,16 +1812,21 @@ pub(super) enum BuiltinMethod {
     DecodedInputRead,
     BufferedInput(super::resource::buffered::Method),
     FunctionIdentity,
+    FunctionChain(bool),
     Annotation(annotation::Class, annotation::Method),
     Generic(generic::Class, generic::Method),
     Compiler(compiler::Class, compiler::Method),
+    ClassFileApi(super::class_file::Method),
     CommandLine(super::command_line::Method),
     IoException(io::Method),
     LoggingLevel(super::logging::Method),
+    Logging(super::logging::jul::Operation),
+    SystemLogging(super::logging::system::Method),
     Reference(super::references::Method),
     Text(super::text::Method),
     SecurityDomain(super::security_domain::Method),
     Calendar(super::calendar::Class, super::calendar::Method),
+    LegacyTimeZone(super::legacy_time_zone::Method),
     Streams(streams::Method),
     File(super::filesystem::Method),
     NioPath(path::Method),
@@ -1193,6 +1839,7 @@ pub(super) enum BuiltinMethod {
     Equals,
     ObjectHash,
     ObjectClone,
+    ObjectFinalize,
     ObjectMonitor(super::threads::scheduler::ObjectMonitor),
     IdentityHash,
     ObjectClass,
@@ -1209,12 +1856,35 @@ pub(super) enum BuiltinMethod {
     EnumCompare(bool),
     EnumValueOf,
     Reflection(Operation),
+    Proxy(super::proxy::Method),
+    MethodText {
+        generic: bool,
+        constructor: bool,
+    },
+    MethodDefault,
     String(StringMethod),
     FormatErrorField(u32),
     StringBuilder(builder::Method),
     StringBuffer(builder::Method),
     StringJoiner(super::joiner::Method),
     Date(super::date::Method),
+    LocalDate(super::local_date::Class, super::local_date::Method),
+    LocalTime(super::local_time::Method),
+    LocalDateTime(super::local_date_time::Method),
+    Chrono(Builtin, super::chrono::Method),
+    LocalChrono(Builtin, super::chrono::local::Method),
+    TemporalAdjuster(Builtin, super::chrono::adjusters::Method),
+    TemporalQueryDefault,
+    WeekFields(super::chrono::week_fields::Method),
+    ComputedWeekField(super::chrono::week_field::Method),
+    IsoDateUnit(super::chrono::week_unit::Method),
+    ZonedDateTime(
+        super::zoned_date_time::Class,
+        super::zoned_date_time::Method,
+    ),
+    Instant(super::instant::Method),
+    Period(super::period::Method),
+    DateTimeParse(super::temporal::ParseMethod),
     Collections(collections::Method),
     Services(services::Method),
     Http(http::Method),
@@ -1223,6 +1893,12 @@ pub(super) enum BuiltinMethod {
     Nio(nio::Class, nio::Method),
     Document(super::documents::Class, super::documents::Method),
     Writer(super::writers::Method),
+    Base64(base64::Class, base64::Method),
+    Naming(naming::Class, naming::Method),
+    Beans(beans::Method),
+    Sql(sql::Method),
+    Desktop(desktop::Method),
+    ZipReader(super::zip_reader::Method),
     Crypto(super::crypto::Class, super::crypto::Method),
     Print(super::print_stream::Method),
     Formatter(super::formatter::Method),
@@ -1230,15 +1906,33 @@ pub(super) enum BuiltinMethod {
     Exit,
     Loader(LoaderMethod),
     Thread(super::threads::Method),
+    ThreadGroup(super::threads::group::Method),
+    ThreadBuilder(super::threads::builder::Method),
+    ThreadLocal(super::threads::local::Method),
     Url(UrlMethod),
+    FormUrl(super::form_url::Method),
     Stream(Builtin, StreamMethod),
     FilterInput(super::resource::filter::Method),
+    FilteredOutput(super::resource::output::Method),
+    DataInput(super::resource::data_input::Method),
+    DataOutput(super::resource::data_output::Method),
+    ObjectInput(super::resource::object_input::Method),
+    ObjectOutput(super::resource::object_output::Method),
+    Process(super::process::Method),
+    Serialization(super::resource::serialization::Method),
+    ObjectBlockInput(super::resource::object_input::block::Method),
+    ObjectBlockOutput(super::resource::object_output::block::Method),
+    PushbackInput(super::resource::data_input::pushback::Method),
+    SequenceInput(super::resource::sequence::Method),
     OutputStream(servlet::output::Method),
 }
 
 impl BuiltinMethod {
     pub fn since(&self) -> u16 {
         match self {
+            Self::Instant(method) => method.since(),
+            Self::Boxing(method) => method.since(),
+            Self::LocalTime(method) => method.since(),
             Self::Collections(method) => method.since(),
             Self::Annotation(_, method) => method.since(),
             Self::Generic(_, method) => method.since(),
@@ -1248,29 +1942,41 @@ impl BuiltinMethod {
             Self::Concurrent(method) => method.since(),
             Self::StackTraceElement(method) => method.since(),
             Self::Loader(method) => method.since(),
+            Self::PushbackInput(method) => method.since(),
+            Self::SequenceInput(method) => method.since(),
             Self::Thread(method) => method.since(),
+            Self::ThreadBuilder(_) => 21,
             Self::Nio(_, method) => method.since(),
+            Self::FormUrl(method) => method.since(),
+            Self::Url(UrlMethod::Connection(method)) => method.since(),
             Self::NioPath(method) => method.since(),
             Self::Http(method) => method.since(),
             Self::Crypto(_, method) => method.since(),
+            Self::IoException(method) => method.since(),
             Self::Document(_, method) => method.since(),
             Self::Writer(method) => method.since(),
             Self::Print(method) => method.since(),
             Self::Formatter(method) => method.since(),
             Self::Stream(_, method) => method.since(),
             Self::Language(method) => method.since(),
+            Self::Logging(method) => method.since(),
+            Self::SystemLogging(_) => 9,
+            Self::SecurityDomain(method) => method.since(),
             Self::Reference(method) => method.since(),
+            Self::Sql(method) => method.since(),
+            Self::ZipReader(method) => method.since(),
             Self::Text(method) => method.since(),
             Self::String(method) => method.since(),
             Self::Reflection(Operation::RecordComponents | Operation::RecordComponent(_)) => 16,
             Self::Reflection(Operation::PermittedSubclasses) => 17,
+            Self::Reflection(Operation::MemberAccessFlags(_)) => 20,
             Self::Reflection(Operation::Parameter(method)) => method.since(),
             _ => 8,
         }
     }
 
     pub fn access(&self, release: u16) -> u16 {
-        use crate::java::classfile::{ABSTRACT, FINAL, PROTECTED, PUBLIC, STATIC};
+        use crate::java::classfile::{ABSTRACT, FINAL, PROTECTED, PUBLIC, STATIC, SYNCHRONIZED};
         if let Self::Formatter(method) = self {
             return method.access();
         }
@@ -1280,10 +1986,34 @@ impl BuiltinMethod {
         if let Self::StandardIo(method) = self {
             return method.access();
         }
+        if matches!(self, Self::FormUrl(_)) {
+            return PUBLIC | STATIC;
+        }
+        if let Self::Url(UrlMethod::Connection(method)) = self {
+            return method.access();
+        }
+        if let Self::Url(UrlMethod::Handler(method)) = self {
+            return method.access();
+        }
+        if matches!(self, Self::Url(UrlMethod::HashCode)) {
+            return PUBLIC | SYNCHRONIZED;
+        }
+        if matches!(self, Self::Url(UrlMethod::SetHandlerFactory)) {
+            return PUBLIC | STATIC;
+        }
+        if let Self::Url(UrlMethod::JarConnection(method)) = self {
+            return method.access();
+        }
         if let Self::CommandLine(method) = self {
             return method.access();
         }
         if let Self::LoggingLevel(method) = self {
+            return method.access();
+        }
+        if let Self::Logging(method) = self {
+            return method.access();
+        }
+        if let Self::SystemLogging(method) = self {
             return method.access();
         }
         if let Self::Reference(method) = self {
@@ -1291,6 +2021,51 @@ impl BuiltinMethod {
         }
         if let Self::Calendar(class, method) = self {
             return method.access(*class);
+        }
+        if let Self::ClassFileApi(method) = self {
+            return method.access();
+        }
+        if let Self::LegacyTimeZone(method) = self {
+            return method.access();
+        }
+        if let Self::LocalDate(_, method) = self {
+            return method.access();
+        }
+        if let Self::LocalTime(method) = self {
+            return method.access();
+        }
+        if let Self::LocalDateTime(method) = self {
+            return method.access();
+        }
+        if let Self::Chrono(_, method) = self {
+            return method.access();
+        }
+        if let Self::LocalChrono(_, method) = self {
+            return method.access();
+        }
+        if let Self::TemporalAdjuster(_, method) = self {
+            return method.access();
+        }
+        if let Self::WeekFields(method) = self {
+            return method.access();
+        }
+        if let Self::ComputedWeekField(method) = self {
+            return method.access();
+        }
+        if let Self::IsoDateUnit(method) = self {
+            return method.access();
+        }
+        if let Self::ZonedDateTime(_, method) = self {
+            return method.access();
+        }
+        if let Self::Instant(method) = self {
+            return method.access();
+        }
+        if let Self::Period(method) = self {
+            return method.access();
+        }
+        if let Self::DateTimeParse(method) = self {
+            return method.access();
         }
         if let Self::SecurityDomain(method) = self {
             return method.access();
@@ -1324,7 +2099,10 @@ impl BuiltinMethod {
         }
         if matches!(
             self,
-            Self::EnumConstructor | Self::ProtectedConstructor | Self::ObjectClone
+            Self::EnumConstructor
+                | Self::ProtectedConstructor
+                | Self::ObjectClone
+                | Self::ObjectFinalize
         ) {
             return PROTECTED;
         }
@@ -1353,6 +2131,18 @@ impl BuiltinMethod {
         if let Self::Thread(method) = self {
             return method.access();
         }
+        if let Self::Proxy(method) = self {
+            return method.access();
+        }
+        if let Self::ThreadGroup(method) = self {
+            return method.access();
+        }
+        if let Self::ThreadBuilder(method) = self {
+            return method.flags();
+        }
+        if let Self::ThreadLocal(method) = self {
+            return method.access();
+        }
         if let Self::Loader(method) = self {
             return method.access();
         }
@@ -1361,6 +2151,36 @@ impl BuiltinMethod {
         }
         if let Self::FilterInput(method) = self {
             return method.access();
+        }
+        if let Self::FilteredOutput(method) = self {
+            return method.access(release);
+        }
+        if let Self::DataInput(method) = self {
+            return method.flags();
+        }
+        if let Self::DataOutput(method) = self {
+            return method.flags();
+        }
+        if let Self::ObjectInput(method) = self {
+            return method.flags();
+        }
+        if let Self::ObjectOutput(method) = self {
+            return method.flags();
+        }
+        if let Self::Process(method) = self {
+            return method.flags();
+        }
+        if let Self::Serialization(method) = self {
+            return method.flags();
+        }
+        if let Self::IoException(method) = self {
+            return method.access();
+        }
+        if let Self::SequenceInput(method) = self {
+            return method.access();
+        }
+        if let Self::PushbackInput(method) = self {
+            return method.flags(release);
         }
         if let Self::Boxing(method) = self {
             return method.access();
@@ -1372,7 +2192,7 @@ impl BuiltinMethod {
             return method.access();
         }
         if let Self::Language(method) = self {
-            return method.access();
+            return method.access(release);
         }
         if let Self::Collections(method) = self {
             return method.access(release);
@@ -1424,8 +2244,26 @@ impl BuiltinMethod {
         if let Self::NioPath(method) = self {
             return method.access();
         }
+        if let Self::Base64(_, method) = self {
+            return method.access();
+        }
+        if let Self::Naming(_, method) = self {
+            return method.access();
+        }
+        if let Self::Beans(method) = self {
+            return method.access();
+        }
+        if let Self::Sql(method) = self {
+            return method.access();
+        }
+        if let Self::Desktop(method) = self {
+            return method.access();
+        }
+        if let Self::ZipReader(method) = self {
+            return method.flags();
+        }
         if let Self::Crypto(_, method) = self {
-            return method.flags;
+            return method.access(release);
         }
         if let Self::Document(_, method) = self {
             return method.flags;
@@ -1472,8 +2310,8 @@ pub(super) const SUPPRESSED_FIELD: u32 = 1;
 pub(super) const DETAIL_FIELD: u32 = 2;
 pub(super) const FLAGS_FIELD: u32 = 3;
 pub(super) const TRACE_FIELD: u32 = 4;
-const CAUSE_LOCKED: i32 = 1;
-const SUPPRESSION_DISABLED: i32 = 2;
+pub(super) const CAUSE_LOCKED: i32 = 1;
+pub(super) const SUPPRESSION_DISABLED: i32 = 2;
 pub(super) const TRACE_DISABLED: i32 = 4;
 pub(super) const TRACE_CAPTURED: i32 = 8;
 pub(super) const THROWABLE_FIELDS: &[ValType] = &[PAYLOAD, PAYLOAD, PAYLOAD, ValType::I32, PAYLOAD];

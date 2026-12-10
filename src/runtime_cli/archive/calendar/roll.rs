@@ -3,7 +3,7 @@
 use super::{
     AM_PM, Calendar, CalendarResult, DAY_OF_MONTH, DAY_OF_WEEK, DAY_OF_WEEK_IN_MONTH, DAY_OF_YEAR,
     ERA, HOUR, HOUR_MILLIS, HOUR_OF_DAY, MAXIMUM, MINIMUM, MONTH, WEEK_OF_MONTH, WEEK_OF_YEAR,
-    YEAR, ZONE_OFFSET, abi, civil, month_length, on_calendar, period_start, resolve_wall, weekday,
+    YEAR, ZONE_OFFSET, abi, civil, month_length, on_calendar, period_start, weekday,
 };
 
 impl Calendar {
@@ -85,14 +85,8 @@ impl Calendar {
         };
         let within_hour = self.clock_millis() % HOUR_MILLIS;
         let offset = self.explicit_offsets();
-        let convert = |hour| {
-            resolve_wall(
-                &self.zone.zone,
-                day,
-                (hour + half_day) * HOUR_MILLIS + within_hour,
-                offset,
-            )
-        };
+        let convert =
+            |hour| self.resolve_wall(day, (hour + half_day) * HOUR_MILLIS + within_hour, offset);
         let hour = rolled(self.fields[field], amount, 0, max);
         let mut target = convert(hour);
         if self.fields_at(target, offset)[HOUR_OF_DAY] == current {

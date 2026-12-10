@@ -192,31 +192,91 @@ pub(super) fn check_index(array: u32, index: u32, bounds: u32, code: &mut Vec<W<
     code.push(W::End);
 }
 
-pub(super) fn type_test<R>(
-    classes: &Classes<R>,
-    value: u32,
-    expected: u32,
-    runtime: Option<RuntimeArrayTypes<'_>>,
-    code: &mut Vec<W<'static>>,
-) {
-    if expected == OBJECT {
-        code.extend([W::LocalGet(value), W::RefIsNull, W::I32Eqz]);
-    } else if classes.is_interface(expected)
-        || matches!(classes.component(expected), Some(Component::Reference(_)))
-    {
-        code.push(W::Block(BlockType::Result(ValType::I32)));
-        for actual in classes
-            .java_types()
-            .filter(|&actual| classes.is_assignable(actual, expected))
-        {
-            code.extend([
-                W::I32Const(1),
-                W::LocalGet(value),
-                W::RefTestNonNull(HeapType::Concrete(actual)),
-                W::BrIf(0),
-                W::Drop,
-            ]);
+pub(super) struct TypeTests {
+    implementors: Vec<Vec<u32>>,
+    reference_arrays: Vec<u32>,
+    helpers: Vec<Option<u32>>,
+}
+
+impl TypeTests {
+    pub(super) fn new<R>(
+        classes: &Classes<R>,
+        helpers: impl IntoIterator<Item = (u32, u32)>,
+    ) -> Self {
+        let mut implementors = vec![Vec::new(); classes.count() as usize];
+        let mut reference_arrays = Vec::new();
+        for actual in classes.java_types() {
+            for &interface in classes.superinterfaces(actual) {
+                implementors[interface as usize].push(actual);
+            }
+            if matches!(classes.component(actual), Some(Component::Reference(_))) {
+                reference_arrays.push(actual);
+            }
         }
+        let mut functions = vec![None; classes.count() as usize];
+        for (expected, helper) in helpers {
+            functions[expected as usize] = Some(helper);
+        }
+        Self {
+            implementors,
+            reference_arrays,
+            helpers: functions,
+        }
+    }
+
+    pub(super) fn call_or_emit<R>(
+        &self,
+        classes: &Classes<R>,
+        value: u32,
+        expected: u32,
+        runtime: Option<RuntimeArrayTypes<'_>>,
+        code: &mut Vec<W<'static>>,
+    ) {
+        if let Some(helper) = self.helpers[expected as usize] {
+            code.extend([W::LocalGet(value), W::Call(helper)]);
+        } else {
+            self.emit(classes, value, expected, runtime, code);
+        }
+    }
+
+    fn emit<R>(
+        &self,
+        classes: &Classes<R>,
+        value: u32,
+        expected: u32,
+        runtime: Option<RuntimeArrayTypes<'_>>,
+        code: &mut Vec<W<'static>>,
+    ) {
+        if expected == OBJECT {
+            code.extend([W::LocalGet(value), W::RefIsNull, W::I32Eqz]);
+            return;
+        }
+        let interface = classes.is_interface(expected);
+        let candidates = if interface {
+            &self.implementors[expected as usize]
+        } else if matches!(classes.component(expected), Some(Component::Reference(_))) {
+            &self.reference_arrays
+        } else {
+            code.extend([
+                W::LocalGet(value),
+                W::RefTestNonNull(HeapType::Concrete(expected)),
+            ]);
+            return;
+        };
+
+        code.push(W::Block(BlockType::Result(ValType::I32)));
+        for &actual in candidates {
+            if interface || classes.is_assignable(actual, expected) {
+                code.extend([
+                    W::I32Const(1),
+                    W::LocalGet(value),
+                    W::RefTestNonNull(HeapType::Concrete(actual)),
+                    W::BrIf(0),
+                    W::Drop,
+                ]);
+            }
+        }
+
         if let Some(runtime) = runtime {
             runtime.layout.if_array(value, code);
             runtime.layout.read(value, code);
@@ -228,11 +288,6 @@ pub(super) fn type_test<R>(
             ]);
         }
         code.extend([W::I32Const(0), W::End]);
-    } else {
-        code.extend([
-            W::LocalGet(value),
-            W::RefTestNonNull(HeapType::Concrete(expected)),
-        ]);
     }
 }
 
@@ -281,15 +336,16 @@ impl Helper {
         classes: &Classes<R>,
         exception: Option<u32>,
         runtime: Option<RuntimeArrayTypes<'_>>,
+        tests: &TypeTests,
     ) -> Result<Body> {
         let mut code = Vec::new();
         let locals = match self {
             Self::Test(target) => {
-                type_test(classes, 0, target, runtime, &mut code);
+                tests.emit(classes, 0, target, runtime, &mut code);
                 Vec::new()
             }
             Self::Store | Self::StoreFits => {
-                store_check(classes, exception, runtime, &mut code);
+                store_check(classes, exception, runtime, tests, &mut code);
                 Vec::new()
             }
             Self::Clone => {
@@ -386,6 +442,7 @@ fn store_check<R>(
     classes: &Classes<R>,
     exception: Option<u32>,
     runtime: Option<RuntimeArrayTypes<'_>>,
+    tests: &TypeTests,
     code: &mut Vec<W<'static>>,
 ) {
     code.extend([W::LocalGet(1), W::RefIsNull, W::If(BlockType::Empty)]);
@@ -402,7 +459,7 @@ fn store_check<R>(
             W::RefTestNonNull(HeapType::Concrete(array)),
             W::If(BlockType::Empty),
         ]);
-        type_test(classes, 1, component, runtime, code);
+        tests.call_or_emit(classes, 1, component, runtime, code);
         finish_store(exception, code);
         code.push(W::End);
     }

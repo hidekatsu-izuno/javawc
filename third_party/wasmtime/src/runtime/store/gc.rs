@@ -27,6 +27,9 @@ use wasmtime_environ::packed_option::ReservedValue;
 pub(crate) struct StoreGcData {
     gc_roots: RootSet,
     gc_roots_list: GcRootsList,
+    completed_collections: u64,
+    #[cfg(feature = "std")]
+    collection_time: core::time::Duration,
     // Types for which the embedder has created an allocator for.
     gc_host_alloc_types: StoreGcHostAllocTypes,
     /// Pending exception, if any. This is also a GC root, because it
@@ -170,6 +173,19 @@ impl<T> StoreContext<'_, T> {
             .map_or(0, |store| store.gc_heap.weak_collection_epoch())
     }
 
+    /// Returns the number of completed garbage collections in this store.
+    pub fn gc_collection_count(&self) -> u64 {
+        self.0.gc_data.completed_collections
+    }
+
+    /// Returns the time spent doing GC work, excluding async yields.
+    pub fn gc_collection_time(&self) -> Option<core::time::Duration> {
+        #[cfg(feature = "std")]
+        return Some(self.0.gc_data.collection_time);
+        #[cfg(not(feature = "std"))]
+        None
+    }
+
     /// Returns the current capacity of the store's GC heap in bytes.
     ///
     /// Same as [`Store::gc_heap_capacity`].
@@ -187,6 +203,38 @@ impl<T> StoreContext<'_, T> {
             .map_or(0, |store| store.gc_heap.available_bytes())
     }
 
+    /// Returns allocated bytes in the current GC allocation space.
+    ///
+    /// This includes objects that have not yet been collected and returns zero
+    /// before the GC heap is initialized. This does not collect or grow the heap.
+    pub fn gc_heap_allocated_bytes(&self) -> usize {
+        self.0
+            .gc_store
+            .as_ref()
+            .map_or(0, |store| store.gc_heap.allocated_bytes())
+    }
+
+    /// Returns (allocated bytes, capacity) at the greatest observed GC heap
+    /// use since the heap was initialized or the peak was reset.
+    ///
+    /// Samples at each collection and at the time of this query. This gives
+    /// the allocation watermark when using the copying collector.
+    pub fn gc_heap_peak_usage(&self) -> (usize, usize) {
+        self.0
+            .gc_store
+            .as_ref()
+            .map_or((0, 0), GcStore::peak_heap_usage)
+    }
+
+    /// Returns (allocated bytes, capacity) after the last completed
+    /// collection, or `None` before the first collection.
+    pub fn gc_heap_post_collection_usage(&self) -> Option<(usize, usize)> {
+        self.0
+            .gc_store
+            .as_ref()
+            .and_then(GcStore::post_collection_heap_usage)
+    }
+
     /// Returns the addressable byte limit of the GC heap's backing memory.
     /// This is independent of its current capacity. Resource limits and the
     /// host platform can restrict growth below this bound.
@@ -201,6 +249,13 @@ impl<T> StoreContext<'_, T> {
 }
 
 impl<'a, T> StoreContextMut<'a, T> {
+    /// Resets the remembered peak GC heap usage to the current usage.
+    pub fn gc_reset_heap_peak_usage(&mut self) {
+        if let Some(store) = self.0.gc_store.as_mut() {
+            store.reset_peak_heap_usage();
+        }
+    }
+
     /// Register a heap object to be returned once after it becomes unreachable.
     ///
     /// The token is returned unchanged with the object and can identify an
@@ -719,6 +774,32 @@ impl StoreOpaque {
             return Ok(());
         }
 
+        #[cfg(feature = "std")]
+        {
+            use core::future::{Future, poll_fn};
+            use core::pin::pin;
+            use std::time::{Duration, Instant};
+
+            let mut elapsed = Duration::ZERO;
+            {
+                let mut collection = pin!(self.run_gc(asyncness, under_pressure));
+                poll_fn(|cx| {
+                    let start = Instant::now();
+                    let result = collection.as_mut().poll(cx);
+                    elapsed = elapsed.saturating_add(start.elapsed());
+                    result
+                })
+                .await?;
+            }
+            self.gc_data.collection_time = self.gc_data.collection_time.saturating_add(elapsed);
+        }
+        #[cfg(not(feature = "std"))]
+        self.run_gc(asyncness, under_pressure).await?;
+        self.gc_data.completed_collections = self.gc_data.completed_collections.saturating_add(1);
+        Ok(())
+    }
+
+    async fn run_gc(&mut self, asyncness: Asyncness, under_pressure: bool) -> Result<()> {
         if log::log_enabled!(log::Level::Trace) {
             let gc_store = self.gc_store.as_ref().unwrap();
             let capacity = gc_store.gc_heap_capacity();

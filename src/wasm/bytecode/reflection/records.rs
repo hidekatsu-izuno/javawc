@@ -10,7 +10,7 @@ use super::{CLASS_ID, Kind, Layout, Member, Type, method_object};
 use crate::wasm::bytecode::{
     boxing::Primitive,
     concat::word,
-    exceptions::{Builtin, PAYLOAD},
+    exceptions::{self, Builtin, LinkageFailure, PAYLOAD, TAG},
     link::{Linker, NULL_REF},
 };
 
@@ -37,7 +37,33 @@ pub(in crate::wasm::bytecode) const RECORD_COMPONENT_INDEX: u32 = ACCESSORS.len(
 pub(in crate::wasm::bytecode) struct Records {
     component: u32,
     array: u32,
-    by_owner: BTreeMap<u32, Vec<Component>>,
+    by_owner: BTreeMap<u32, Result<Vec<Component>, MissingType>>,
+}
+
+struct MissingType {
+    no_class_def: u32,
+    class_not_found: u32,
+    type_name: u32,
+    cause_name: u32,
+}
+
+impl MissingType {
+    fn emit(&self, code: &mut Vec<W<'static>>) {
+        code.extend(exceptions::new_throwable(
+            self.class_not_found,
+            W::RefNull(NULL_REF),
+            W::Call(self.cause_name),
+            true,
+        ));
+        code.push(W::LocalSet(2));
+        code.extend(exceptions::new_throwable(
+            self.no_class_def,
+            W::LocalGet(2),
+            W::Call(self.type_name),
+            true,
+        ));
+        code.push(W::Throw(TAG));
+    }
 }
 
 struct Component {
@@ -79,7 +105,42 @@ impl Records {
         let mut metadata = Vec::with_capacity(components.len());
         for component in components {
             let mut descriptor = component.descriptor.as_str();
-            let kind = Type::parse(&mut descriptor, linker)?;
+            let kind = match Type::parse(&mut descriptor, linker) {
+                Ok(kind) => kind,
+                Err(error) => {
+                    let Some(missing) = error
+                        .downcast_ref::<LinkageFailure>()
+                        .filter(|failure| failure.class == Builtin::NoClassDefFoundError)
+                        .and_then(|failure| failure.message.as_deref())
+                    else {
+                        return Err(error);
+                    };
+                    let descriptor = component.descriptor.as_str();
+                    let element = descriptor.trim_start_matches('[');
+                    let name = if descriptor.starts_with('[')
+                        && element
+                            .strip_prefix('L')
+                            .and_then(|name| name.strip_suffix(';'))
+                            == Some(missing)
+                    {
+                        descriptor
+                    } else {
+                        missing
+                    };
+                    // A record can be loaded before its component types are resolved.
+                    // Raise the deferred error only when its components are requested.
+                    self.by_owner.insert(
+                        owner,
+                        Err(MissingType {
+                            no_class_def: linker.exception(Builtin::NoClassDefFoundError),
+                            class_not_found: linker.exception(Builtin::ClassNotFoundException),
+                            type_name: word(name, linker),
+                            cause_name: word(&missing.replace('/', "."), linker),
+                        }),
+                    );
+                    return Ok(());
+                }
+            };
             ensure!(
                 descriptor.is_empty() && kind.value().is_some(),
                 "invalid record component type"
@@ -104,7 +165,7 @@ impl Records {
                 display: word(&display, linker),
             });
         }
-        self.by_owner.insert(owner, metadata);
+        self.by_owner.insert(owner, Ok(metadata));
         Ok(())
     }
 
@@ -118,6 +179,14 @@ impl Records {
                 W::I32Eq,
                 W::If(BlockType::Empty),
             ]);
+            let components = match components {
+                Ok(components) => components,
+                Err(missing) => {
+                    missing.emit(code);
+                    code.push(W::End);
+                    continue;
+                }
+            };
             for (index, component) in components.iter().enumerate() {
                 code.extend([
                     W::Call(component.name),

@@ -3,18 +3,24 @@ use std::{
     ffi::OsString,
     io::{self, Write},
     sync::LazyLock,
-    time::Instant,
+    time::{Duration, Instant},
 };
 use wasmtime_wasi::filesystem::Dir;
 
 mod array_classes;
+mod array_order;
 pub(super) mod assertions;
+mod base64;
+mod big_decimal;
 mod big_integer;
 mod break_iterator;
 mod calendar;
+mod chrono;
+mod class_file;
 mod class_name;
 mod collator;
 mod command_line;
+mod compilation;
 mod compiler;
 mod crypto;
 mod date_format;
@@ -22,26 +28,45 @@ mod decoder;
 mod dynamic_classes;
 pub(super) mod filesystem;
 mod floating_parse;
+mod form_url;
 mod formatter;
 pub(super) mod http;
+mod instant;
 mod integer_parse;
+mod jar_manifest;
 mod language;
-mod locale;
+mod legacy_time_zone;
+mod local_date;
+pub(super) mod locale;
+mod management;
 mod message_format;
 mod module_descriptor;
 pub(super) mod object;
+pub(super) mod process;
 mod properties;
+mod property_permission;
 mod references;
 mod regex;
+pub(super) mod servlet_cookie;
+mod sql_date_time;
 pub(super) mod stack_trace;
 pub(super) mod stages;
 mod stdin;
+mod stream_tokenizer;
 mod string_case;
 mod string_intern;
 mod string_replace;
+mod string_tokenizer;
 mod structured;
 mod uri;
+mod url;
+mod uuid;
+mod zip_input;
+mod zoned_date_time;
 
+pub(super) use compilation::compile_module;
+pub(super) use date_format::servlet_http_date;
+pub(super) use management::memory::report_gc;
 pub(super) use structured::Encoding as TextEncoding;
 pub(super) use structured::char_range;
 type WasiAccess<T> = Option<fn(&mut T) -> &mut wasmtime_wasi::p1::WasiP1Ctx>;
@@ -58,8 +83,20 @@ pub(super) struct Runtime {
     arguments: Vec<Vec<u16>>,
     assertions: assertions::Launch,
     properties: HashMap<String, String>,
+    property_overrides: HashMap<Vec<u16>, Option<Vec<u16>>>,
+    system_properties: Option<wasmtime::OwnedRooted<wasmtime::EqRef>>,
+    startup_charset: Option<structured::Encoding>,
+    startup_line_separator: Option<String>,
+    legacy_temporary_directory: Option<Vec<u16>>,
+    legacy_file_temporary_directory: Option<Vec<u16>>,
     environment: HashMap<String, String>,
+    pub(super) processes: process::Capabilities,
+    legacy_time_zone_default: Option<legacy_time_zone::Shared>,
     pub mounts: Vec<(String, Dir)>,
+    channel_locks: filesystem::ChannelLocks,
+    delete_on_exit: filesystem::PendingDeletions,
+    nio_sockets: super::datagrams::Datagrams,
+    pub(super) finalizers: super::finalization::Finalizers,
     high_surrogate: [Option<u16>; 2],
     array_classes: array_classes::ArrayClasses,
     defined_classes: dynamic_classes::DefinedClasses,
@@ -68,10 +105,22 @@ pub(super) struct Runtime {
     print_error: [bool; 2],
     stages: stages::Stages,
     uploads: http::upload::Uploads,
+    http_headers: http::request_headers::Settings,
+    http_retry_limit: Option<usize>,
+    http_interim_limit: Option<u32>,
     responses: http::response::Responses,
     handshakes: http::handshake::Handshakes,
+    cookies: http::cookies::Cookies,
+    url_auth_cache: std::sync::Arc<http::UrlAuthCache>,
     tls_bindings: crypto::session::Bindings,
     traces: stack_trace::Traces,
+    zip_inflaters: super::zip_stream::Streams,
+    operating_system: management::Measurements,
+    runtime_info: management::runtime::Info,
+    compilation_time: Duration,
+    memory: management::memory::Memory,
+    synchronizers: management::Synchronizers,
+    thread_cpu: Option<management::thread_cpu::Tracking>,
 }
 
 impl Runtime {
@@ -80,31 +129,68 @@ impl Runtime {
         environment: &[(String, String)],
         mounts: Vec<(String, Dir)>,
     ) -> Self {
+        let properties: HashMap<_, _> = environment
+            .iter()
+            .filter_map(|(name, value)| {
+                name.strip_prefix(javawc::wasm::SYSTEM_PROPERTY_ENV_PREFIX)
+                    .map(|key| (key.to_owned(), value.clone()))
+            })
+            .collect();
+        let startup_charset = properties
+            .get("file.encoding")
+            .and_then(|name| structured::Encoding::open(name));
+        let startup_line_separator = properties.get("line.separator").cloned();
         Self {
             arguments: arguments
                 .iter()
                 .map(|arg| arg.to_string_lossy().encode_utf16().collect())
                 .collect(),
             assertions: assertions::Launch::from_environment(environment),
-            properties: environment
-                .iter()
-                .filter_map(|(name, value)| {
-                    name.strip_prefix(javawc::wasm::SYSTEM_PROPERTY_ENV_PREFIX)
-                        .map(|key| (key.to_owned(), value.clone()))
-                })
-                .collect(),
+            runtime_info: management::runtime::Info::from_environment(environment),
+            properties,
+            startup_charset,
+            startup_line_separator,
             environment: environment.iter().cloned().collect(),
             mounts,
             ..Self::default()
         }
     }
 
-    pub fn register_trace_map(
+    pub(super) fn share_command_streams(&mut self, sockets: &super::datagrams::Datagrams) {
+        self.nio_sockets.share_command_streams(sockets);
+    }
+
+    pub fn register_module_metadata(
         &mut self,
         module: &wasmtime::Module,
         bytes: &[u8],
+        compilation: Duration,
     ) -> anyhow::Result<()> {
+        self.record_compilation(compilation);
+        self.record_native_image(module);
+        if self.thread_cpu.is_none()
+            && module.imports().any(|import| {
+                import.module() == abi::MODULE && import.name() == Import::ThreadCpuMetric.name()
+            })
+        {
+            self.thread_cpu = Some(management::thread_cpu::Tracking::new());
+        }
+        self.defined_classes.register_bindings(bytes)?;
         self.traces.register(module, bytes)
+    }
+
+    pub(super) fn record_compilation(&mut self, compilation: Duration) {
+        self.compilation_time = self.compilation_time.saturating_add(compilation);
+    }
+
+    pub(super) fn record_native_image(&mut self, module: &wasmtime::Module) {
+        self.memory.record_image(module);
+    }
+
+    pub(super) fn enter_java(&self) -> Option<management::thread_cpu::Invocation> {
+        self.thread_cpu
+            .as_ref()
+            .map(management::thread_cpu::Tracking::enter)
     }
 
     fn argument(&self, index: i32) -> Result<&[u16]> {
@@ -114,23 +200,31 @@ impl Runtime {
             .context("invalid Java argument index")
     }
 
+    fn line_separator(&self) -> &str {
+        self.startup_line_separator
+            .as_deref()
+            .unwrap_or(language::PLATFORM_LINE_SEPARATOR)
+    }
+
     fn print(
         &mut self,
         stream: i32,
         units: impl IntoIterator<Item = u16>,
         line: bool,
     ) -> Result<()> {
-        let pending = match stream {
-            1 => &mut self.high_surrogate[0],
-            2 => &mut self.high_surrogate[1],
-            _ => bail!("invalid Java standard stream"),
-        };
-        let mut buffer = String::new();
+        ensure!(matches!(stream, 1 | 2), "invalid Java standard stream");
+        if self.nio_sockets.command_stream_detached(stream as usize) {
+            return Ok(());
+        }
         let newline = if line {
-            if cfg!(windows) { "\r\n" } else { "\n" }
+            self.startup_line_separator
+                .as_deref()
+                .unwrap_or(language::PLATFORM_LINE_SEPARATOR)
         } else {
             ""
         };
+        let pending = &mut self.high_surrogate[stream as usize - 1];
+        let mut buffer = String::new();
         for unit in units.into_iter().chain(newline.encode_utf16()) {
             if let Some(high) = pending.take() {
                 if (0xdc00..=0xdfff).contains(&unit) {
@@ -172,28 +266,23 @@ pub(super) fn link<T: 'static>(
 ) -> Result<()> {
     linker.func_wrap(
         abi::MODULE,
-        Import::SortLongArray.name(),
-        |mut caller: Caller<'_, T>, array: Rooted<ArrayRef>| {
-            ensure!(
-                matches!(
-                    array.ty(&caller)?.element_type(),
-                    StorageType::ValType(wasmtime::ValType::I64)
-                ),
-                "long sort requires an i64 array"
-            );
-            let mut values: Vec<_> = array
-                .elems(&mut caller)?
-                .map(|value| value.unwrap_i64())
-                .collect();
-            values.sort_unstable();
-            for (index, value) in values.into_iter().enumerate() {
-                array.set(&mut caller, index as u32, Val::I64(value))?;
-            }
-            Ok(())
+        Import::TextDefaultCharset.name(),
+        move |mut caller: Caller<'_, T>, template: Rooted<ArrayRef>| {
+            let encoding = runtime(caller.data_mut())
+                .startup_charset
+                .unwrap_or(structured::Encoding::Utf8);
+            http::char_array(&mut caller, &template, encoding.name().encode_utf16())
         },
     )?;
+    array_order::link(linker)?;
     http::link(linker, runtime)?;
+    servlet_cookie::link(linker)?;
     language::link(linker, runtime)?;
+    property_permission::link(linker)?;
+    management::link(linker, runtime)?;
+    super::finalization::link_archive(linker, runtime)?;
+    zip_input::link(linker, runtime)?;
+    jar_manifest::link(linker)?;
     module_descriptor::link(linker)?;
     class_name::link(linker)?;
     array_classes::link(linker, runtime)?;
@@ -201,27 +290,43 @@ pub(super) fn link<T: 'static>(
     stdin::link(linker, runtime, wasi)?;
     assertions::link(linker, runtime)?;
     uri::link(linker)?;
+    url::link(linker, runtime)?;
     locale::link(linker, runtime)?;
     string_case::link(linker)?;
     string_intern::link(linker, runtime)?;
     string_replace::link(linker)?;
+    string_tokenizer::link(linker)?;
+    uuid::link(linker)?;
     break_iterator::link(linker)?;
     collator::link(linker)?;
     regex::link(linker)?;
     message_format::link(linker)?;
     formatter::link(linker, runtime)?;
     date_format::link(linker, runtime)?;
+    sql_date_time::link(linker, runtime)?;
     calendar::link(linker, runtime)?;
+    class_file::link(linker)?;
+    legacy_time_zone::link(linker, runtime)?;
+    chrono::link(linker)?;
+    local_date::link(linker, runtime)?;
     properties::link(linker, runtime)?;
-    references::link(linker)?;
+    process::link(linker, runtime)?;
+    references::link(linker, runtime)?;
     command_line::link(linker, runtime)?;
     compiler::link(linker, runtime)?;
-    decoder::link(linker)?;
+    decoder::link(linker, runtime)?;
+    form_url::link(linker, runtime)?;
+    stream_tokenizer::link(linker)?;
     filesystem::link(linker, runtime)?;
+    super::datagrams::tcp::archive::link(linker, move |value| &mut runtime(value).nio_sockets)?;
     floating_parse::link(linker)?;
+    instant::link(linker)?;
+    zoned_date_time::link(linker, runtime)?;
     integer_parse::link(linker)?;
     stages::link(linker, runtime)?;
+    base64::link(linker)?;
     structured::link(linker)?;
+    big_decimal::link(linker)?;
     big_integer::link(linker)?;
     crypto::link(linker, runtime)?;
     stack_trace::link(linker, runtime)?;
@@ -279,6 +384,12 @@ pub(super) fn link<T: 'static>(
               start: i32,
               len: i32| {
             ensure!(matches!(stream, 1 | 2), "invalid Java standard stream");
+            if runtime(caller.data_mut())
+                .nio_sockets
+                .command_stream_detached(stream as usize)
+            {
+                return Ok(());
+            }
             let mut failed = false;
             let mut stdout;
             let mut stderr;

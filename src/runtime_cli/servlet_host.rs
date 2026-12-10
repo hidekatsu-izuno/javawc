@@ -1,19 +1,22 @@
 //! A WASI HTTP host that preserves one Java deployment across requests.
 
-use std::{convert::Infallible, path::PathBuf, sync::Arc, time::Duration};
+use std::{path::PathBuf, sync::Arc, time::Duration};
 
 use super::{
     binary_servlet,
     http_host::HostState,
-    servlet_connection::{self, SocketConnection},
+    servlet_connection::{self, CloseConnection, SocketConnection},
     servlet_realm::Realm,
     servlet_routing,
+    servlet_tls::{Protocol, Tls},
+    servlet_transport::HttpsRedirect,
 };
 use anyhow::{Context, Result};
 use http_body_util::{BodyExt, Empty};
 use hyper::{
     Request, Response, StatusCode,
     body::{Body, Bytes},
+    server::conn::{http1, http2},
     service::service_fn,
 };
 use hyper_util::{
@@ -21,6 +24,7 @@ use hyper_util::{
     server::conn::auto::Builder,
 };
 use tokio::{
+    io::{AsyncRead, AsyncWrite},
     net::TcpListener,
     sync::{Mutex, mpsc, oneshot, watch},
     task::JoinSet,
@@ -49,6 +53,8 @@ pub(super) fn serve(
     directories: &[(PathBuf, String)],
     environment: &[(String, String)],
     realm: Realm,
+    https_redirect: Option<HttpsRedirect>,
+    tls: Option<Tls>,
 ) -> Result<()> {
     tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -59,7 +65,7 @@ pub(super) fn serve(
                 .context("binding HTTP listener")?;
             let deployment = if let Some(routes) = binary_servlet::routes(bytes) {
                 let instance = tokio::task::block_in_place(|| {
-                    binary_servlet::Deployment::instantiate(bytes, routes, environment, directories)
+                    binary_servlet::Deployment::instantiate(bytes, routes, environment, directories, realm, https_redirect)
                 })?;
                 Serving::Binary(Arc::new(Mutex::new(instance)))
             } else {
@@ -72,7 +78,8 @@ pub(super) fn serve(
             maintenance.set_missed_tick_behavior(MissedTickBehavior::Skip);
             let signal = shutdown_signal();
             tokio::pin!(signal);
-            eprintln!("Serving HTTP on http://{}/", listener.local_addr()?);
+            let scheme = if tls.is_some() { "https" } else { "http" };
+            eprintln!("Serving HTTP on {scheme}://{}/", listener.local_addr()?);
             let result = loop {
                 tokio::select! {
                     biased;
@@ -92,39 +99,27 @@ pub(super) fn serve(
                             Ok(connection) => connection,
                             Err(error) => break Err(error).context("accepting HTTP connection"),
                         };
-                        let sockets = SocketConnection::new(peer, stream.local_addr().ok());
+                        let local = stream.local_addr().ok();
                         let deployment = deployment.clone();
+                        let tls = tls.clone();
                         let mut stopping = shutdown.subscribe();
                         connections.spawn(async move {
-                            let (upgrade, mut upgraded) = mpsc::unbounded_channel();
-                            let result = {
-                                let deployment = deployment.clone();
-                                let service = service_fn(move |mut request: Request<_>| {
-                                    let deployment = deployment.clone();
-                                    let upgrade = upgrade.clone();
-                                    request.extensions_mut().insert(sockets);
-                                    async move {
-                                        Ok::<_, Infallible>(deployment.handle(request, upgrade).await)
+                            if let Some(tls) = tls {
+                                let accepted = tokio::select! {
+                                    _ = stopping.changed() => return,
+                                    accepted = time::timeout(Duration::from_secs(10), tls.accept(stream)) => accepted,
+                                };
+                                match accepted {
+                                    Ok(Ok((stream, protocol))) => {
+                                        let sockets = SocketConnection::new(peer, local, true);
+                                        serve_client(stream, Some(protocol), sockets, deployment, stopping).await;
                                     }
-                                });
-                                let builder = Builder::new(TokioExecutor::new());
-                                let connection = builder.serve_connection_with_upgrades(TokioIo::new(stream), service);
-                                tokio::pin!(connection);
-                                tokio::select! {
-                                    result = &mut connection => result,
-                                    _ = stopping.changed() => {
-                                        connection.as_mut().graceful_shutdown();
-                                        connection.await
-                                    }
+                                    Ok(Err(error)) => eprintln!("TLS handshake failed for {peer}: {error}"),
+                                    Err(_) => eprintln!("TLS handshake timed out for {peer}"),
                                 }
-                            };
-                            if let Err(error) = result {
-                                eprintln!("error serving HTTP client {peer}: {error}");
-                            }
-                            if let Some(upgrade) = upgraded.recv().await
-                                && let Serving::Binary(instance) = deployment
-                            {
-                                upgrade.run(instance, stopping).await;
+                            } else {
+                                let sockets = SocketConnection::new(peer, local, false);
+                                serve_client(stream, None, sockets, deployment, stopping).await;
                             }
                         });
                     }
@@ -146,6 +141,75 @@ pub(super) fn serve(
             };
             result.and(stopped)
         })
+}
+
+async fn serve_client<S>(
+    stream: S,
+    protocol: Option<Protocol>,
+    sockets: SocketConnection,
+    deployment: Serving,
+    mut stopping: watch::Receiver<bool>,
+) where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    let (upgrade, mut upgraded) = mpsc::unbounded_channel();
+    let (close, mut close_requested) = CloseConnection::channel();
+    let result = {
+        let deployment = deployment.clone();
+        let connection_object = matches!(deployment, Serving::Binary(_))
+            .then(binary_servlet::ConnectionObject::default);
+        let service = service_fn(move |mut request: Request<_>| {
+            let deployment = deployment.clone();
+            let upgrade = upgrade.clone();
+            request.extensions_mut().insert(sockets);
+            request.extensions_mut().insert(close.clone());
+            if let Some(object) = &connection_object {
+                request.extensions_mut().insert(object.clone());
+            }
+            async move { deployment.handle(request, upgrade).await }
+        });
+        macro_rules! drive {
+            ($connection:expr) => {{
+                let connection = $connection;
+                tokio::pin!(connection);
+                tokio::select! {
+                    result = &mut connection => result,
+                    _ = async {
+                        tokio::select! {
+                            _ = stopping.changed() => {}
+                            _ = close_requested.changed() => {}
+                        }
+                    } => {
+                        connection.as_mut().graceful_shutdown();
+                        connection.await
+                    }
+                }
+            }};
+        }
+        let io = TokioIo::new(stream);
+        match protocol {
+            Some(Protocol::Http1) => {
+                let builder = http1::Builder::new();
+                drive!(builder.serve_connection(io, service).with_upgrades()).map_err(Into::into)
+            }
+            Some(Protocol::Http2) => {
+                let builder = http2::Builder::new(TokioExecutor::new());
+                drive!(builder.serve_connection(io, service)).map_err(Into::into)
+            }
+            None => {
+                let builder = Builder::new(TokioExecutor::new());
+                drive!(builder.serve_connection_with_upgrades(io, service))
+            }
+        }
+    };
+    if let Err(error) = result {
+        eprintln!("error serving HTTP client {}: {error}", sockets.remote());
+    }
+    if let Some(upgrade) = upgraded.recv().await
+        && let Serving::Binary(instance) = deployment
+    {
+        upgrade.run(instance, stopping).await;
+    }
 }
 
 #[derive(Clone)]
@@ -176,9 +240,9 @@ impl Serving {
         self,
         request: Request<hyper::body::Incoming>,
         upgrade: mpsc::UnboundedSender<binary_servlet::Handshake>,
-    ) -> Response<WasiBody> {
+    ) -> std::io::Result<Response<WasiBody>> {
         match self {
-            Self::Component(instance) => handle(instance, request).await,
+            Self::Component(instance) => Ok(handle(instance, request).await),
             Self::Binary(instance) => {
                 let (send, receive) = oneshot::channel();
                 // Hyper must poll the connection while Java reads or writes the body.
@@ -204,7 +268,7 @@ impl Serving {
                 });
                 receive
                     .await
-                    .unwrap_or_else(|_| empty_response(StatusCode::INTERNAL_SERVER_ERROR))
+                    .unwrap_or_else(|_| Ok(empty_response(StatusCode::INTERNAL_SERVER_ERROR)))
             }
         }
     }

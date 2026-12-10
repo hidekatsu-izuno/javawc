@@ -30,6 +30,12 @@ pub(in crate::wasm::bytecode) enum Support {
     Kind,
     TlsEngine,
     TlsTask,
+    Cookies,
+    UrlCookies,
+    UrlCookieIoError,
+    Proxy,
+    Authentication,
+    ProxyAuthentication,
     Flow(flow::Support),
     Response(response::Support),
 }
@@ -43,6 +49,12 @@ impl Support {
         (Self::Kind, abi::HTTP_UPLOAD_KIND),
         (Self::TlsEngine, abi::HTTP_TLS_ENGINE),
         (Self::TlsTask, abi::HTTP_TLS_TASK),
+        (Self::Cookies, abi::HTTP_COOKIE_CALLBACK),
+        (Self::UrlCookies, abi::HTTP_URL_COOKIE_CALLBACK),
+        (Self::UrlCookieIoError, abi::HTTP_URL_COOKIE_IO_ERROR),
+        (Self::Proxy, abi::HTTP_PROXY_CALLBACK),
+        (Self::Authentication, abi::HTTP_AUTH_CALLBACK),
+        (Self::ProxyAuthentication, abi::HTTP_PROXY_AUTH_CALLBACK),
         (Self::Flow(flow::Support::Template), abi::HTTP_FLOW_TEMPLATE),
         (Self::Flow(flow::Support::Length), abi::HTTP_FLOW_LENGTH),
         (
@@ -68,8 +80,16 @@ impl Support {
             abi::HTTP_RESPONSE_ERROR,
         ),
         (
+            Self::Response(response::Support::BodyEof),
+            abi::HTTP_RESPONSE_BODY_EOF,
+        ),
+        (
             Self::Response(response::Support::Fail),
             abi::HTTP_RESPONSE_FAIL,
+        ),
+        (
+            Self::Response(response::Support::InvalidRequest),
+            abi::HTTP_RESPONSE_INVALID_REQUEST,
         ),
     ];
 
@@ -79,6 +99,18 @@ impl Support {
         }
         if let Self::Response(support) = self {
             return support.emit(linker);
+        }
+        if matches!(self, Self::Cookies | Self::UrlCookies) {
+            return super::cookies::callback(self == Self::UrlCookies, linker);
+        }
+        if self == Self::UrlCookieIoError {
+            return Ok(super::cookies::io_error(linker));
+        }
+        if self == Self::Proxy {
+            return super::proxy::callback(linker);
+        }
+        if matches!(self, Self::Authentication | Self::ProxyAuthentication) {
+            return super::authentication::callback(self == Self::ProxyAuthentication, linker);
         }
         if matches!(self, Self::TlsEngine | Self::TlsTask) {
             let mut code = Vec::new();
@@ -249,8 +281,17 @@ impl Support {
                 code.push(W::I32Const(abi::HTTP_UPLOAD_FLOW));
                 Some(Value::Int)
             }
-            Self::Flow(_) | Self::Response(_) | Self::TlsEngine | Self::TlsTask => {
-                unreachable!("Flow has its own guest callback emitters")
+            Self::Flow(_)
+            | Self::Response(_)
+            | Self::TlsEngine
+            | Self::TlsTask
+            | Self::Cookies
+            | Self::UrlCookies
+            | Self::UrlCookieIoError
+            | Self::Proxy
+            | Self::Authentication
+            | Self::ProxyAuthentication => {
+                unreachable!("handled by the dedicated callback emitters")
             }
         };
         code.push(W::End);

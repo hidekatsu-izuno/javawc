@@ -1,6 +1,6 @@
 use wasm_encoder::{BlockType, HeapType, Instruction as W, ValType};
 
-use super::{ARRAY_HEAP, Component, RuntimeArrayTypes, type_test};
+use super::{ARRAY_HEAP, Component, RuntimeArrayTypes, TypeTests};
 use crate::wasm::bytecode::{
     Body, Signature, Value,
     classes::{Classes, OBJECT},
@@ -32,7 +32,12 @@ impl ArrayCopy {
         }
     }
 
-    pub fn emit<R>(&self, classes: &Classes<R>, runtime: Option<RuntimeArrayTypes<'_>>) -> Body {
+    pub fn emit<R>(
+        &self,
+        classes: &Classes<R>,
+        runtime: Option<RuntimeArrayTypes<'_>>,
+        tests: &TypeTests,
+    ) -> Body {
         let mut code = Vec::from([
             W::LocalGet(SOURCE),
             W::RefIsNull,
@@ -75,7 +80,7 @@ impl ArrayCopy {
                     W::RefTestNonNull(HeapType::Concrete(target)),
                     W::If(BlockType::Empty),
                 ]);
-                type_test(classes, SOURCE, target, runtime, &mut code);
+                tests.call_or_emit(classes, SOURCE, target, runtime, &mut code);
                 code.push(W::If(BlockType::Empty));
                 bulk_copy(storage, &mut code);
                 code.extend([W::Return, W::End, W::End]);

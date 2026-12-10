@@ -63,6 +63,24 @@ impl Locks {
         length: i64,
         shared: bool,
     ) -> i32 {
+        loop {
+            match self.try_lock(descriptor, start, length, shared) {
+                abi::NO_LOCK if blocking => {
+                    // Keep blocking host calls cancellable while a different process owns the range.
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                status => return status,
+            }
+        }
+    }
+
+    pub(super) fn try_lock(
+        &mut self,
+        descriptor: &WasiFile,
+        start: i64,
+        length: i64,
+        shared: bool,
+    ) -> i32 {
         let Some(range) = Range::new(start, length) else {
             return abi::LOCK_FAILED;
         };
@@ -80,27 +98,17 @@ impl Locks {
             Mode::Exclusive
         };
 
-        loop {
-            match change_lock(&descriptor.file, range, mode) {
-                Ok(()) => {
-                    self.files.insert(
-                        Arc::as_ptr(&descriptor.file) as usize,
-                        Arc::downgrade(&descriptor.file),
-                    );
-                    return abi::LOCKED;
-                }
-                Err(error) if contention(&error) => {
-                    if !blocking {
-                        return abi::NO_LOCK;
-                    }
-                    // Keep blocking host calls cancellable while a different process owns the range.
-                    tokio::time::sleep(Duration::from_millis(10)).await;
-                }
-                Err(error) if error.kind() == io::ErrorKind::Interrupted => {
-                    return abi::LOCK_INTERRUPTED;
-                }
-                Err(_) => return abi::LOCK_FAILED,
+        match change_lock(&descriptor.file, range, mode) {
+            Ok(()) => {
+                self.files.insert(
+                    Arc::as_ptr(&descriptor.file) as usize,
+                    Arc::downgrade(&descriptor.file),
+                );
+                abi::LOCKED
             }
+            Err(error) if contention(&error) => abi::NO_LOCK,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => abi::LOCK_INTERRUPTED,
+            Err(_) => abi::LOCK_FAILED,
         }
     }
 

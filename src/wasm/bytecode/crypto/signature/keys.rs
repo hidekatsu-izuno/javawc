@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::wasm::bytecode::crypto::{clone_array, literal, set_field, throw};
+use crate::wasm::bytecode::{instant::static_call, streams};
 
 const ALGORITHM: u32 = 0;
 const KIND: u32 = 1;
@@ -20,6 +21,7 @@ pub(in crate::wasm::bytecode::crypto) enum Op {
     PairInit,
     PairKey(bool),
     PublicKey(bool),
+    PublicKeyValue(bool),
     EncodedInit,
     Encoded,
     Format,
@@ -53,6 +55,8 @@ impl Op {
         (PublicKeyImpl, "getAlgorithm", "()Ljava/lang/String;") => Self::PublicKey(false),
         (PublicKeyImpl, "getEncoded", "()[B") => Self::PublicKey(true),
         (PublicKeyImpl, "getFormat", "()Ljava/lang/String;") => Self::Format,
+        (PublicKeyImpl, "equals", "(Ljava/lang/Object;)Z") => Self::PublicKeyValue(true),
+        (PublicKeyImpl, "hashCode", "()I") => Self::PublicKeyValue(false),
         (Pkcs8KeySpec | X509KeySpec, "<init>", "([B)V") => Self::EncodedInit,
         (EncodedKeySpec, "getEncoded", "()[B") => Self::Encoded,
         (EncodedKeySpec, "getFormat", "()Ljava/lang/String;") => Self::Abstract,
@@ -129,6 +133,7 @@ impl Op {
                 field(class, u32::from(private), 0, code);
                 Ok(vec![])
             }
+            Self::PublicKeyValue(compare) => public_key_value(class, compare, linker, code),
             Self::PublicKey(encoded) => {
                 native(class, code);
                 let array = linker.classes.load(if encoded { "[B" } else { "[C" })?;
@@ -241,6 +246,96 @@ fn initialize_generator<R: Read + Seek>(
     } else {
         vec![ValType::I32]
     })
+}
+
+fn public_key_value<R: Read + Seek>(
+    class: u32,
+    compare: bool,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    let key = Builtin::Crypto(Key);
+    let arrays = Builtin::Streams(streams::Class::Arrays);
+    let encoded = virtual_call(key, "getEncoded", "()[B", linker)?;
+    if compare {
+        code.extend([
+            W::LocalGet(0),
+            W::LocalGet(1),
+            W::RefEq,
+            W::If(BlockType::Empty),
+            W::I32Const(1),
+            W::Return,
+            W::End,
+            W::LocalGet(1),
+        ]);
+        let key = linker.classes.load_builtin(key);
+        linker.type_test(key, code);
+        code.extend([
+            W::I32Eqz,
+            W::If(BlockType::Empty),
+            W::I32Const(0),
+            W::Return,
+            W::End,
+            W::LocalGet(0),
+            W::Call(encoded),
+            W::LocalGet(1),
+            W::Call(encoded),
+        ]);
+        code.push(W::Call(static_call(
+            class, arrays, "equals", "([B[B)Z", linker,
+        )?));
+    } else if linker.classes.target_release() < 25 {
+        return legacy_public_key_hash(encoded, linker, code);
+    } else {
+        let hash = static_call(class, arrays, "hashCode", "([B)I", linker)?;
+        code.extend([W::LocalGet(0), W::Call(encoded), W::Call(hash)]);
+    }
+    Ok(Vec::new())
+}
+
+fn legacy_public_key_hash<R: Read + Seek>(
+    encoded: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    const DATA: u32 = 1;
+    const LENGTH: u32 = 2;
+    const INDEX: u32 = 3;
+    const HASH: u32 = 4;
+    let bytes = linker.classes.load("[B")?;
+    code.extend([
+        W::LocalGet(0),
+        W::Call(encoded),
+        W::LocalTee(DATA),
+        cast(bytes),
+        W::ArrayLen,
+        W::LocalTee(LENGTH),
+        W::LocalSet(HASH),
+        W::Block(BlockType::Empty),
+        W::Loop(BlockType::Empty),
+        W::LocalGet(INDEX),
+        W::LocalGet(LENGTH),
+        W::I32GeU,
+        W::BrIf(1),
+        W::LocalGet(HASH),
+        W::LocalGet(DATA),
+        cast(bytes),
+        W::LocalGet(INDEX),
+        W::ArrayGetU(bytes),
+        W::I32Const(37),
+        W::I32Mul,
+        W::I32Add,
+        W::LocalSet(HASH),
+        W::LocalGet(INDEX),
+        W::I32Const(1),
+        W::I32Add,
+        W::LocalSet(INDEX),
+        W::Br(0),
+        W::End,
+        W::End,
+        W::LocalGet(HASH),
+    ]);
+    Ok(vec![PAYLOAD, ValType::I32, ValType::I32, ValType::I32])
 }
 
 fn generate<R: Read + Seek>(

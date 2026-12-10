@@ -177,7 +177,7 @@ fn java_hash(value: &BigNumRef) -> i32 {
     }
 }
 
-fn read(value: &BigNumRef, method: i32, arg: i32) -> Option<i64> {
+pub(super) fn read(value: &BigNumRef, method: i32, arg: i32) -> Option<i64> {
     Some(match method {
         op::SIGN => {
             if value.is_negative() {
@@ -249,7 +249,7 @@ fn bit_binary(left: &BigNumRef, right: &BigNumRef, operation: i32) -> Option<Big
     from_bytes(bytes, op::TWOS_COMPLEMENT)
 }
 
-fn binary(left: &BigNumRef, right: &BigNumRef, operation: i32) -> Option<BigNum> {
+pub(super) fn binary(left: &BigNumRef, right: &BigNumRef, operation: i32) -> Option<BigNum> {
     let mut output = BigNum::new().ok()?;
     match operation {
         op::ADD => output.checked_add(left, right),
@@ -321,7 +321,7 @@ fn pair(left: &BigNumRef, right: Option<&BigNum>, operation: i32) -> Option<(Big
     }
 }
 
-fn unary(input: &BigNumRef, operation: i32, arg: i32) -> Option<BigNum> {
+pub(super) fn unary(input: &BigNumRef, operation: i32, arg: i32) -> Option<BigNum> {
     match operation {
         op::NEGATE | op::ABS => {
             let mut output = input.to_owned().ok()?;

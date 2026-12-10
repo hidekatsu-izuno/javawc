@@ -8,15 +8,15 @@ pub(super) const CORE_MODULE: &str = "javawc:runtime/gc";
 pub(super) const COMPONENT_INTERFACE: &str = "javawc:runtime/gc@0.1.0";
 pub(super) const COMPONENT_INTERFACE_WITH_MEMORY_LIMITS: &str = "javawc:runtime/gc@0.2.0";
 
-fn capacity(store: impl AsContext) -> i64 {
+pub(super) fn capacity(store: impl AsContext) -> i64 {
     i64::try_from(store.as_context().gc_heap_capacity()).unwrap_or(i64::MAX)
 }
 
-fn free_memory(store: impl AsContext) -> i64 {
+pub(super) fn free_memory(store: impl AsContext) -> i64 {
     i64::try_from(store.as_context().gc_heap_available_bytes()).unwrap_or(i64::MAX)
 }
 
-fn max_memory(store: impl AsContext) -> i64 {
+pub(super) fn max_memory(store: impl AsContext) -> i64 {
     i64::try_from(store.as_context().gc_heap_maximum_bytes()).unwrap_or(i64::MAX)
 }
 

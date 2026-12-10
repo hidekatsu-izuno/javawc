@@ -2,6 +2,14 @@
 
 use std::net::IpAddr;
 
+pub(in crate::runtime_cli) fn confirmed(address: IpAddr, policy: i32) -> Option<String> {
+    resolve(address).filter(|host| {
+        super::lookup::resolve(Some(host.clone()), policy)
+            .iter()
+            .any(|forward| forward.ip() == address)
+    })
+}
+
 pub(super) fn name(length: i32, low: u64, high: u64) -> Option<String> {
     let low = low.to_le_bytes();
     let address = match length {
@@ -18,7 +26,7 @@ pub(super) fn name(length: i32, low: u64, high: u64) -> Option<String> {
 }
 
 #[cfg(unix)]
-fn resolve(address: IpAddr) -> Option<String> {
+pub(in crate::runtime_cli) fn resolve(address: IpAddr) -> Option<String> {
     use std::{mem, ptr};
 
     fn get_name<T>(socket: &T, name: &mut [u8]) -> libc::c_int {
@@ -61,7 +69,7 @@ fn resolve(address: IpAddr) -> Option<String> {
 }
 
 #[cfg(windows)]
-fn resolve(address: IpAddr) -> Option<String> {
+pub(in crate::runtime_cli) fn resolve(address: IpAddr) -> Option<String> {
     use std::{mem, ptr};
     use windows_sys::Win32::Networking::WinSock::{
         AF_INET, AF_INET6, GetNameInfoW, NI_NAMEREQD, SOCKADDR_IN, SOCKADDR_IN6,
@@ -111,6 +119,6 @@ fn resolve(address: IpAddr) -> Option<String> {
 }
 
 #[cfg(not(any(unix, windows)))]
-fn resolve(_: IpAddr) -> Option<String> {
+pub(in crate::runtime_cli) fn resolve(_: IpAddr) -> Option<String> {
     None
 }

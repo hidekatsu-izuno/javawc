@@ -80,7 +80,7 @@ impl Lookup {
     }
 }
 
-pub(super) fn resolve(name: Option<String>, policy: i32) -> Vec<SocketAddr> {
+pub(in crate::runtime_cli) fn resolve(name: Option<String>, policy: i32) -> Vec<SocketAddr> {
     let Some(name) = name else {
         return Vec::new();
     };
@@ -93,6 +93,18 @@ pub(super) fn resolve(name: Option<String>, policy: i32) -> Vec<SocketAddr> {
     let mut addresses = system_lookup(&name, family);
     apply_policy(&mut addresses, family, policy);
     addresses
+}
+
+pub(in crate::runtime_cli) fn java_policy(prefer_ipv4: bool, prefer_ipv6: Option<&str>) -> i32 {
+    if prefer_ipv4 {
+        return IPV4;
+    }
+    let order = match prefer_ipv6 {
+        Some(value) if value.eq_ignore_ascii_case("true") => IPV6_FIRST,
+        Some(value) if value.eq_ignore_ascii_case("system") => 0,
+        _ => IPV4_FIRST,
+    };
+    IPV4 | IPV6 | order
 }
 
 fn apply_policy(addresses: &mut Vec<SocketAddr>, family: Family, policy: i32) {

@@ -1,7 +1,9 @@
 //! The logging Level values and their per-runtime registry.
 
 mod decimal;
+pub(super) mod jul;
 mod labels;
+pub(super) mod system;
 
 use std::io::{Read, Seek};
 
@@ -26,9 +28,10 @@ const NAME: u32 = 0;
 const VALUE: u32 = 1;
 const BUNDLE: u32 = 2;
 const NEXT: u32 = 3;
+const MIRROR: u32 = 4;
 const STRING: &str = "()Ljava/lang/String;";
 
-pub(super) const FIELDS: &[ValType] = &[PAYLOAD, ValType::I32, PAYLOAD, PAYLOAD];
+pub(super) const FIELDS: &[ValType] = &[PAYLOAD, ValType::I32, PAYLOAD, PAYLOAD, PAYLOAD];
 
 #[derive(Clone, Copy)]
 pub(super) enum Method {
@@ -40,6 +43,7 @@ pub(super) enum Method {
     Equal,
     Localized(bool),
     Parse,
+    Find,
 }
 
 impl Method {
@@ -64,6 +68,11 @@ impl Method {
             "(Ljava/lang/String;)Ljava/util/logging/Level;",
             Self::Parse,
         ),
+        (
+            "findLevel",
+            "(Ljava/lang/String;)Ljava/util/logging/Level;",
+            Self::Find,
+        ),
     ];
 
     pub(super) fn signatures() -> impl Iterator<Item = (&'static str, &'static str)> {
@@ -86,6 +95,7 @@ impl Method {
             Self::InternalName => FINAL,
             Self::Localized(true) => FINAL | SYNCHRONIZED,
             Self::Parse => PUBLIC | STATIC | SYNCHRONIZED,
+            Self::Find => STATIC,
             _ => PUBLIC,
         }
     }
@@ -143,7 +153,9 @@ impl Method {
                 Vec::new()
             }
             Self::Localized(true) => labels::localized(class, linker, &mut code)?,
-            Self::Parse => parse(class, linker, &mut code)?,
+            Self::Parse | Self::Find => {
+                parse(class, matches!(self, Self::Find), linker, &mut code)?
+            }
         };
         code.push(W::End);
         Ok(Body::new(locals, code))
@@ -162,6 +174,7 @@ pub(super) fn constant<R: Read + Seek>(
         W::I32Const(VALUES[ordinal]),
         W::Call(concat::word(DEFAULT_BUNDLE, linker)),
         W::GlobalGet(head),
+        W::RefNull(NULL_REF),
         W::StructNew(class),
         W::LocalTee(0),
         W::GlobalSet(head),
@@ -197,6 +210,7 @@ const NUMBER: u32 = 3;
 
 fn parse<R: Read + Seek>(
     class: u32,
+    mirrored: bool,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
@@ -205,7 +219,7 @@ fn parse<R: Read + Seek>(
     let equals = linker.string_equals();
     let mut by_name = get(class, CURRENT, NAME).to_vec();
     by_name.extend([W::LocalGet(0), W::Call(equals)]);
-    scan(class, head, by_name, code);
+    scan(class, head, by_name, mirrored, linker, code);
 
     let decimal_locals = decimal::parse(0, NUMBER, linker, code)?;
     code.extend([
@@ -216,13 +230,14 @@ fn parse<R: Read + Seek>(
     ]);
     let mut by_value = get(class, CURRENT, VALUE).to_vec();
     by_value.extend([W::LocalGet(NUMBER), W::I32WrapI64, W::I32Eq]);
-    scan(class, head, by_value, code);
+    scan(class, head, by_value, mirrored, linker, code);
     code.extend([
         W::LocalGet(0),
         W::LocalGet(NUMBER),
         W::I32WrapI64,
         W::RefNull(NULL_REF),
         W::GlobalGet(head),
+        W::RefNull(NULL_REF),
         W::StructNew(class),
         W::LocalTee(MATCHED),
         W::GlobalSet(head),
@@ -241,22 +256,28 @@ fn parse<R: Read + Seek>(
             W::LocalGet(0),
             W::Call(equals),
         ],
+        mirrored,
+        linker,
         code,
     );
-    code.extend([
-        W::Call(concat::word("Bad level \"", linker)),
-        W::LocalGet(0),
-        W::Call(concat::word("\"", linker)),
-        W::Call(linker.concatenate_strings(3)),
-        W::LocalSet(MATCHED),
-    ]);
-    code.extend(exceptions::new_throwable(
-        linker.exception(Builtin::IllegalArgumentException),
-        W::RefNull(NULL_REF),
-        W::LocalGet(MATCHED),
-        true,
-    ));
-    code.push(W::Throw(TAG));
+    if mirrored {
+        code.push(W::RefNull(NULL_REF));
+    } else {
+        code.extend([
+            W::Call(concat::word("Bad level \"", linker)),
+            W::LocalGet(0),
+            W::Call(concat::word("\"", linker)),
+            W::Call(linker.concatenate_strings(3)),
+            W::LocalSet(MATCHED),
+        ]);
+        code.extend(exceptions::new_throwable(
+            linker.exception(Builtin::IllegalArgumentException),
+            W::RefNull(NULL_REF),
+            W::LocalGet(MATCHED),
+            true,
+        ));
+        code.push(W::Throw(TAG));
+    }
     let mut locals = vec![PAYLOAD; 2];
     locals.extend(decimal_locals);
     Ok(locals)
@@ -271,10 +292,12 @@ fn localized_method<R: Read + Seek>(caller: u32, linker: &mut Linker<R>) -> Resu
     Ok(linker.virtual_call(caller, &reference, false)?.0)
 }
 
-fn scan(
+fn scan<R: Read + Seek>(
     class: u32,
     head: u32,
     test: impl IntoIterator<Item = W<'static>>,
+    mirrored: bool,
+    linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) {
     code.extend([
@@ -305,8 +328,41 @@ fn scan(
         W::RefIsNull,
         W::I32Eqz,
         W::If(BlockType::Empty),
-        W::LocalGet(MATCHED),
-        W::Return,
-        W::End,
     ]);
+    if mirrored {
+        mirror_level(class, linker, code);
+    } else {
+        code.push(W::LocalGet(MATCHED));
+    }
+    code.extend([W::Return, W::End]);
+}
+
+fn mirror_level<R: Read + Seek>(class: u32, linker: &mut Linker<R>, code: &mut Vec<W<'static>>) {
+    // Management returns a stable base Level for each registered subclass instance.
+    code.extend(get(class, MATCHED, MIRROR));
+    code.extend([
+        W::LocalTee(CURRENT),
+        W::RefIsNull,
+        W::If(BlockType::Result(PAYLOAD)),
+        W::LocalGet(MATCHED),
+        W::Call(linker.object_class_function()),
+        W::Call(linker.class_mirror(class).1),
+        W::RefEq,
+        W::If(BlockType::Result(PAYLOAD)),
+        W::LocalGet(MATCHED),
+        W::Else,
+        W::LocalGet(MATCHED),
+        cast(class),
+    ]);
+    for field in [NAME, VALUE, BUNDLE] {
+        code.extend(get(class, MATCHED, field));
+    }
+    code.extend([
+        W::RefNull(NULL_REF),
+        W::RefNull(NULL_REF),
+        W::StructNew(linker.builtin_instance(Builtin::LoggingLevel)),
+        set(class, MIRROR),
+    ]);
+    code.extend(get(class, MATCHED, MIRROR));
+    code.extend([W::End, W::Else, W::LocalGet(CURRENT), W::End]);
 }

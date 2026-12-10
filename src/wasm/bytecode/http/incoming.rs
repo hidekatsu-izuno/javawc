@@ -8,7 +8,7 @@ use crate::wasm::{
     bytecode::{
         Body,
         exceptions::{self, Builtin, PAYLOAD},
-        link::{Linker, NULL_REF},
+        link::Linker,
         resource::{StreamMethod, buffer_capacity, check_buffer},
     },
 };
@@ -67,7 +67,7 @@ pub(super) fn emit<R: Read + Seek>(
                 W::Call(linker.import(Import::ReadHttpBody)),
                 W::LocalSet(status),
             ]);
-            read_error(status, linker, &mut code);
+            read_error(class, status, linker, &mut code);
             code.push(W::LocalGet(status));
         }
         ReadAll | ReadN => {
@@ -94,7 +94,7 @@ pub(super) fn emit<R: Read + Seek>(
                 W::LocalSet(array),
                 W::LocalSet(status),
             ]);
-            read_error(status, linker, &mut code);
+            read_error(class, status, linker, &mut code);
             code.extend([
                 W::LocalGet(status),
                 W::I32Const(abi::HTTP_BODY_CAPACITY),
@@ -117,7 +117,15 @@ pub(super) fn emit<R: Read + Seek>(
                 W::I64LtS,
                 W::If(BlockType::Empty),
             ]);
-            throw_closed(linker, &mut code);
+            code.extend([
+                W::LocalGet(2),
+                W::I64Const(i64::from(abi::HTTP_BODY_TIMEOUT)),
+                W::I64Eq,
+                W::If(BlockType::Empty),
+            ]);
+            throw_timeout(linker, &mut code);
+            code.push(W::End);
+            throw_closed(class, linker, &mut code);
             code.extend([W::End, W::LocalGet(2)]);
             if matches!(method, SkipN) {
                 code.extend([W::LocalGet(1), W::I64LtS, W::If(BlockType::Empty)]);
@@ -149,25 +157,53 @@ pub(super) fn emit<R: Read + Seek>(
     Ok(Body::new(locals, code))
 }
 
-fn read_error<R: Read + Seek>(status: u32, linker: &mut Linker<R>, code: &mut Vec<W<'static>>) {
+fn read_error<R: Read + Seek>(
+    class: u32,
+    status: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) {
+    code.extend([
+        W::LocalGet(status),
+        W::I32Const(abi::HTTP_BODY_TIMEOUT),
+        W::I32Eq,
+        W::If(BlockType::Empty),
+    ]);
+    throw_timeout(linker, code);
+    code.push(W::End);
     code.extend([
         W::LocalGet(status),
         W::I32Const(abi::HTTP_BODY_IO_ERROR),
         W::I32Eq,
         W::If(BlockType::Empty),
     ]);
-    throw_closed(linker, code);
+    throw_closed(class, linker, code);
     code.push(W::End);
 }
 
-fn throw_closed<R: Read + Seek>(linker: &mut Linker<R>, code: &mut Vec<W<'static>>) {
+fn throw_timeout<R: Read + Seek>(linker: &mut Linker<R>, code: &mut Vec<W<'static>>) {
+    let timeout = linker.exception(Builtin::Crypto(super::super::crypto::Class::SocketTimeout));
+    let message = super::super::concat::word("Read timed out", linker);
+    exceptions::throw_new_with_message(timeout, W::Call(message), code);
+}
+
+fn throw_closed<R: Read + Seek>(stream: u32, linker: &mut Linker<R>, code: &mut Vec<W<'static>>) {
     let class = linker.exception(Builtin::IOException);
     let message = linker
         .string_literal(&"closed".encode_utf16().collect::<Vec<_>>())
         .1;
+    code.extend([
+        W::LocalGet(0),
+        W::RefCastNonNull(HeapType::Concrete(stream)),
+        W::StructGet {
+            struct_type_index: stream,
+            field_index: 0,
+        },
+        W::Call(linker.import(Import::HttpBodyFailure)),
+    ]);
     code.extend(exceptions::new_throwable(
         class,
-        W::RefNull(NULL_REF),
+        W::Nop,
         W::Call(message),
         true,
     ));

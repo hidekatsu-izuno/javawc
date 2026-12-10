@@ -10,21 +10,12 @@ pub(crate) struct Manifest {
 }
 
 impl Manifest {
-    pub(crate) fn parse(mut bytes: &[u8]) -> Self {
+    pub(crate) fn parse(bytes: &[u8]) -> Self {
         let mut manifest = Self::default();
         let mut main = true;
         let mut attributes = Attributes::new();
         let mut current = None;
-        while !bytes.is_empty() {
-            let end = bytes
-                .iter()
-                .position(|&byte| matches!(byte, b'\r' | b'\n'))
-                .unwrap_or(bytes.len());
-            let (line, rest) = bytes.split_at(end);
-            bytes = rest
-                .strip_prefix(b"\r\n")
-                .or_else(|| rest.get(1..))
-                .unwrap_or_default();
+        for (line, _) in physical_lines(bytes) {
             if line.is_empty() {
                 manifest.add_section(main, std::mem::take(&mut attributes));
                 main = false;
@@ -77,6 +68,26 @@ impl Manifest {
                 .append(&mut attributes);
         }
     }
+}
+
+pub(crate) fn physical_lines(mut bytes: &[u8]) -> impl Iterator<Item = (&[u8], usize)> {
+    std::iter::from_fn(move || {
+        if bytes.is_empty() {
+            return None;
+        }
+        let end = bytes
+            .iter()
+            .position(|&byte| matches!(byte, b'\r' | b'\n'))
+            .unwrap_or(bytes.len());
+        let (line, rest) = bytes.split_at(end);
+        let terminator = if rest.starts_with(b"\r\n") {
+            2
+        } else {
+            usize::from(!rest.is_empty())
+        };
+        bytes = &rest[terminator..];
+        Some((line, terminator))
+    })
 }
 
 fn get<'a>(attributes: &'a Attributes, key: &str) -> Option<&'a str> {

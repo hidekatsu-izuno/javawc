@@ -199,6 +199,21 @@ fn combine<R: Read + Seek>(
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
+    combine_entries(linker, code, |linker, code| {
+        code.extend(field(instance(GroupCombiner, linker), 0, 0));
+        code.extend([
+            W::Call(call(MAP, "merge", super::to_map::MERGE, linker)?),
+            W::Drop,
+        ]);
+        Ok(())
+    })
+}
+
+pub(super) fn combine_entries<R: Read + Seek>(
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+    insert: impl FnOnce(&mut Linker<R>, &mut Vec<W<'static>>) -> Result<()>,
+) -> Result<Vec<ValType>> {
     const ITERATOR_LOCAL: u32 = 3;
     const ENTRY_LOCAL: u32 = 4;
     let map = linker.classes.load(MAP)?;
@@ -231,20 +246,7 @@ fn combine<R: Read + Seek>(
         W::LocalGet(ENTRY_LOCAL),
         W::Call(call(ENTRY, "getValue", OBJECT, linker)?),
     ]);
-    code.extend(field(instance(GroupCombiner, linker), 0, 0));
-    let merge = call(
-        MAP,
-        "merge",
-        "(Ljava/lang/Object;Ljava/lang/Object;Ljava/util/function/BiFunction;)Ljava/lang/Object;",
-        linker,
-    )?;
-    code.extend([
-        W::Call(merge),
-        W::Drop,
-        W::Br(0),
-        W::End,
-        W::End,
-        W::LocalGet(1),
-    ]);
+    insert(linker, code)?;
+    code.extend([W::Br(0), W::End, W::End, W::LocalGet(1)]);
     Ok(vec![PAYLOAD; 2])
 }

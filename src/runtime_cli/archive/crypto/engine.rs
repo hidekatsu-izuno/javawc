@@ -312,6 +312,7 @@ impl Engine {
             jca::ENGINE_PROTOCOLS => self.settings.protocols,
             jca::ENGINE_SESSION_READY => i32::from(!self.handshaking && self.session_ready()),
             jca::ENGINE_CLIENT_AUTH => self.settings.client_auth,
+            jca::ENGINE_CIPHER_ORDER => i32::from(self.settings.prefer_local_cipher_order),
             jca::ENGINE_SET_ALPN_SELECTOR | jca::ENGINE_CLEAR_ALPN_SELECTOR => {
                 self.settings.alpn_selector = operation == jca::ENGINE_SET_ALPN_SELECTOR;
                 jca::ENGINE_OK
@@ -715,6 +716,7 @@ fn open<T>(
     };
     let peer = peer.map(|chars| string(&mut caller, &chars)).transpose()?;
     let mut engine = Engine::new(context, tls.protocol.protocols(), peer);
+    engine.settings.prefer_local_cipher_order = tls.prefer_local_cipher_order;
     engine.peer_port = port;
     Ok((
         jca::ENGINE_OK,
@@ -1062,6 +1064,57 @@ mod tests {
                 server.session.status_responses(),
                 std::slice::from_ref(&der)
             );
+        }
+    }
+
+    #[test]
+    fn server_cipher_order_is_per_engine() {
+        let (client_context, server_context) = tls::test_contexts();
+        for (protocols, protocol, suites) in [
+            (
+                jca::TLS_1_2,
+                "TLSv1.2",
+                [
+                    "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256",
+                    "TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384",
+                ],
+            ),
+            (
+                jca::TLS_1_3,
+                "TLSv1.3",
+                ["TLS_AES_128_GCM_SHA256", "TLS_AES_256_GCM_SHA384"],
+            ),
+        ] {
+            for prefer_local in [true, false] {
+                let mut client = Engine::new(client_context.clone(), protocols, None);
+                let mut server = Engine::new(server_context.clone(), protocols, None);
+                client.control(jca::ENGINE_SET_CLIENT);
+                server.control(jca::ENGINE_SET_SERVER);
+                server.settings.prefer_local_cipher_order = prefer_local;
+                let names = |order: [usize; 2]| {
+                    Some(
+                        order
+                            .into_iter()
+                            .map(|index| Some(suites[index].into()))
+                            .collect(),
+                    )
+                };
+                assert_eq!(
+                    client.set_options(-1, None, names([0, 1]), None),
+                    jca::ENGINE_OK
+                );
+                assert_eq!(
+                    server.set_options(-1, None, names([1, 0]), None),
+                    jca::ENGINE_OK
+                );
+                assert_eq!(client.begin(), jca::ENGINE_OK);
+                assert_eq!(server.begin(), jca::ENGINE_OK);
+                assert_eq!(handshake(&mut client, &mut server), jca::ENGINE_OK);
+                assert_eq!(
+                    server.session(),
+                    (protocol, suites[usize::from(prefer_local)])
+                );
+            }
         }
     }
 

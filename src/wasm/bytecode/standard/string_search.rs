@@ -33,6 +33,36 @@ impl Search {
         linker: &mut Linker<R>,
         code: &mut Vec<W<'static>>,
     ) -> [ValType; 8] {
+        self.emit_on([string, chars], linker, code, |haystack, length, code| {
+            code.extend(text(0, string, chars));
+            code.extend([
+                W::LocalTee(haystack),
+                W::RefCastNonNull(HeapType::Concrete(chars)),
+                W::ArrayLen,
+                W::LocalSet(length),
+            ]);
+        })
+    }
+
+    pub(in crate::wasm::bytecode) fn substring(backwards: bool, offset: bool) -> Self {
+        Self::new(
+            true,
+            backwards,
+            if offset {
+                Start::Offset
+            } else {
+                Start::Unspecified
+            },
+        )
+    }
+
+    pub(in crate::wasm::bytecode) fn emit_on<R: Read + Seek>(
+        self,
+        [string, chars]: [u32; 2],
+        linker: &mut Linker<R>,
+        code: &mut Vec<W<'static>>,
+        load_haystack: impl FnOnce(u32, u32, &mut Vec<W<'static>>),
+    ) -> [ValType; 8] {
         let first = match self.start {
             Start::Unspecified => 2,
             Start::Offset => 3,
@@ -62,13 +92,7 @@ impl Search {
         } else {
             code.extend([W::I32Const(1), W::LocalSet(width)]);
         }
-        code.extend(text(0, string, chars));
-        code.extend([
-            W::LocalTee(haystack),
-            cast.clone(),
-            W::ArrayLen,
-            W::LocalSet(length),
-        ]);
+        load_haystack(haystack, length, code);
         if matches!(self.start, Start::Range) {
             check_range(string, chars, length, needle, linker, code);
             code.extend([

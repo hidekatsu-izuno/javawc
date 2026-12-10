@@ -1,6 +1,13 @@
 //! Ordered, immutable JSON-P values and the builders that produce them.
 
+mod comparison;
+mod generator;
+mod merge_patch;
 mod number;
+mod parser;
+mod patch;
+mod pointer;
+mod retained;
 
 use std::{
     collections::HashSet,
@@ -21,13 +28,43 @@ pub(super) enum Json {
     Parsed(Value),
     Object(Arc<IndexMap<String, Json>>),
     Array(Arc<Vec<Json>>),
+    Retained(u64, i32),
 }
 
 impl Json {
+    fn object_members(&self) -> IndexMap<String, Self> {
+        let mut result = IndexMap::new();
+        let _ = self.extend_object(&mut result);
+        result
+    }
+
+    fn extend_object(&self, target: &mut IndexMap<String, Self>) -> Option<()> {
+        match self {
+            Self::Object(source) => {
+                target.extend(
+                    source
+                        .iter()
+                        .map(|(name, value)| (name.clone(), value.clone())),
+                );
+            }
+            Self::Parsed(source) => {
+                target.extend(
+                    source
+                        .as_object()?
+                        .iter()
+                        .map(|(name, value)| (name.to_owned(), Self::Parsed(value.clone()))),
+                );
+            }
+            Self::Array(_) | Self::Retained(..) => return None,
+        }
+        Some(())
+    }
+
     pub(super) fn kind(&self) -> i32 {
         match self {
             Self::Object(_) => doc::OBJECT,
             Self::Array(_) => doc::ARRAY,
+            Self::Retained(_, kind) => *kind,
             Self::Parsed(value) => match value.get_type() {
                 JsonType::Object => doc::OBJECT,
                 JsonType::Array => doc::ARRAY,
@@ -49,7 +86,7 @@ impl Json {
                 .filter(|(key, _)| *key == name)
                 .last()
                 .map(|(_, value)| Self::Parsed(value.clone())),
-            Self::Array(_) => None,
+            Self::Array(_) | Self::Retained(..) => None,
         }
     }
 
@@ -57,7 +94,7 @@ impl Json {
         match self {
             Self::Array(array) => array.get(index).cloned(),
             Self::Parsed(value) => value.get(index).cloned().map(Self::Parsed),
-            Self::Object(_) => None,
+            Self::Object(_) | Self::Retained(..) => None,
         }
     }
 
@@ -65,6 +102,7 @@ impl Json {
         match self {
             Self::Array(array) => array.len(),
             Self::Object(object) => object.len(),
+            Self::Retained(..) => 0,
             Self::Parsed(value) => {
                 if let Some(object) = value.as_object() {
                     object
@@ -128,49 +166,43 @@ impl Serialize for Json {
             Self::Parsed(value) => value.serialize(serializer),
             Self::Object(object) => serializer.collect_map(object.iter()),
             Self::Array(array) => serializer.collect_seq(array.iter()),
+            Self::Retained(..) => Err(serde::ser::Error::custom("unmaterialized Java JSON value")),
         }
     }
 }
 
 enum Builder {
-    Object(IndexMap<String, Json>),
+    Object(IndexMap<String, Json>, i32),
     Array(Vec<Json>),
 }
 
 impl Builder {
     fn new(kind: i32) -> Result<Self> {
+        let strategy = kind >> doc::BUILDER_STRATEGY_SHIFT;
+        let kind = kind & ((1 << doc::BUILDER_STRATEGY_SHIFT) - 1);
+        use abi::json_parser::{KEY_FIRST, KEY_LAST, KEY_NONE};
         match kind {
-            doc::OBJECT => Ok(Self::Object(IndexMap::new())),
-            doc::ARRAY => Ok(Self::Array(Vec::new())),
+            doc::OBJECT if matches!(strategy, KEY_LAST | KEY_FIRST | KEY_NONE) => {
+                Ok(Self::Object(IndexMap::new(), strategy))
+            }
+            doc::ARRAY if strategy == KEY_LAST => Ok(Self::Array(Vec::new())),
             _ => bail!("invalid JSON builder kind"),
         }
     }
 
     fn build(&mut self) -> Json {
         match self {
-            Self::Object(values) => Json::Object(Arc::new(std::mem::take(values))),
+            Self::Object(values, _) => Json::Object(Arc::new(std::mem::take(values))),
             Self::Array(values) => Json::Array(Arc::new(std::mem::take(values))),
         }
     }
 
     fn merge(&mut self, source: &Json) -> Result<()> {
         match (self, source) {
-            (Self::Object(target), Json::Object(source)) => {
-                target.extend(
-                    source
-                        .iter()
-                        .map(|(name, value)| (name.clone(), value.clone())),
-                );
-            }
+            (Self::Object(target, _), source) => source
+                .extend_object(target)
+                .context("expected a JSON object")?,
             (Self::Array(target), Json::Array(source)) => target.extend(source.iter().cloned()),
-            (Self::Object(target), Json::Parsed(source)) => {
-                let source = source.as_object().context("expected a JSON object")?;
-                target.extend(
-                    source
-                        .iter()
-                        .map(|(name, value)| (name.to_owned(), Json::Parsed(value.clone()))),
-                );
-            }
             (Self::Array(target), Json::Parsed(source)) => {
                 let source = source.as_array().context("expected a JSON array")?;
                 target.extend(source.iter().cloned().map(Json::Parsed));
@@ -192,12 +224,23 @@ impl Builder {
             return Ok(0);
         }
         match self {
-            Self::Object(values) => {
+            Self::Object(values, strategy) => {
+                use abi::json_parser::{KEY_FIRST, KEY_LAST};
                 let name = name.context("missing JSON member name")?;
                 if op == doc::JSON_REMOVE {
                     values.shift_remove(&name);
                 } else {
-                    values.insert(name, payload.context("missing JSON value")?);
+                    let value = payload.context("missing JSON value")?;
+                    match values.entry(name) {
+                        indexmap::map::Entry::Vacant(entry) => {
+                            entry.insert(value);
+                        }
+                        indexmap::map::Entry::Occupied(mut entry) if *strategy == KEY_LAST => {
+                            entry.insert(value);
+                        }
+                        indexmap::map::Entry::Occupied(_) if *strategy == KEY_FIRST => {}
+                        indexmap::map::Entry::Occupied(_) => return Ok(doc::JSON_DUPLICATE_KEY),
+                    }
                 }
             }
             Self::Array(values) => {
@@ -263,9 +306,17 @@ fn scalar<T>(
             };
             sonic_rs::from_str(&text).context("converting a Java double to JSON")?
         }
+        doc::JSON_ARBITRARY_PRECISION => {
+            let text = string(caller, &text.context("missing JSON number")?)?;
+            match sonic_rs::from_str::<Value>(&text) {
+                Ok(value) if value.is_number() => value,
+                _ => return Ok(None),
+            }
+        }
         doc::JSON_BOOLEAN => Value::from(bits != 0),
         doc::JSON_STRING => Value::from(&string(caller, &text.context("missing JSON string")?)?),
         doc::JSON_NULL => Value::new_null(),
+        doc::JSON_RETAINED => return retained::marker(bits as i32).map(Some),
         doc::JSON_EMPTY_OBJECT => return Ok(Some(Json::Object(Arc::default()))),
         doc::JSON_EMPTY_ARRAY => return Ok(Some(Json::Array(Arc::default()))),
         _ => bail!("invalid JSON scalar kind"),
@@ -274,6 +325,12 @@ fn scalar<T>(
 }
 
 pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
+    pointer::link(linker)?;
+    merge_patch::link(linker)?;
+    patch::link(linker)?;
+    generator::link(linker)?;
+    parser::link(linker)?;
+    retained::link(linker)?;
     linker.func_wrap(
         abi::MODULE,
         Import::JsonValueNew.name(),

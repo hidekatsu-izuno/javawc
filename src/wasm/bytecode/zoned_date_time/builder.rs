@@ -1,0 +1,253 @@
+//! Java DateTimeFormatterBuilder operations over an owned native pattern.
+
+use super::*;
+use wasm_encoder::{AbstractHeapType, RefType};
+
+pub(super) const FIELDS: &[ValType] = &[ValType::Ref(RefType::EXTERNREF)];
+const STATE: u32 = 0;
+const BUILDER: &str = "()Ljava/time/format/DateTimeFormatterBuilder;";
+const PATTERN: &str = "(Ljava/lang/String;)Ljava/time/format/DateTimeFormatterBuilder;";
+const CHAR: &str = "(C)Ljava/time/format/DateTimeFormatterBuilder;";
+const FORMATTED: &str = "()Ljava/time/format/DateTimeFormatter;";
+const LOCALIZED: &str = "(Ljava/util/Locale;)Ljava/time/format/DateTimeFormatter;";
+const COMPOSE: &str =
+    "(Ljava/time/format/DateTimeFormatter;)Ljava/time/format/DateTimeFormatterBuilder;";
+const VALUE: &str =
+    "(Ljava/time/temporal/TemporalField;)Ljava/time/format/DateTimeFormatterBuilder;";
+const FIXED: &str =
+    "(Ljava/time/temporal/TemporalField;I)Ljava/time/format/DateTimeFormatterBuilder;";
+const FRACTION: &str =
+    "(Ljava/time/temporal/TemporalField;IIZ)Ljava/time/format/DateTimeFormatterBuilder;";
+
+#[derive(Clone, Copy)]
+pub(in crate::wasm::bytecode) enum Method {
+    Init,
+    Insensitive(bool),
+    Append { pattern: bool, character: bool },
+    Compose,
+    Number(Number),
+    Offset,
+    Formatter(bool),
+}
+
+#[derive(Clone, Copy)]
+pub(in crate::wasm::bytecode) enum Number {
+    Value,
+    Fixed,
+    Fraction,
+}
+
+impl Method {
+    runtime_methods! {
+        [pub(super) fn] class, name, descriptor => Self;
+        (FormatterBuilder, "<init>", "()V") => Self::Init,
+        (FormatterBuilder, "parseCaseInsensitive", BUILDER) => Self::Insensitive(true),
+        (FormatterBuilder, "parseCaseSensitive", BUILDER) => Self::Insensitive(false),
+        (FormatterBuilder, "appendPattern", PATTERN) => Self::Append { pattern: true, character: false },
+        (FormatterBuilder, "appendLiteral", PATTERN | CHAR) => Self::Append { pattern: false, character: descriptor == CHAR },
+        (FormatterBuilder, "append", COMPOSE) => Self::Compose,
+        (FormatterBuilder, "appendValue", VALUE | FIXED) => Self::Number(if descriptor == VALUE { Number::Value } else { Number::Fixed }),
+        (FormatterBuilder, "appendFraction", FRACTION) => Self::Number(Number::Fraction),
+        (FormatterBuilder, "appendOffsetId", BUILDER) => Self::Offset,
+        (FormatterBuilder, "toFormatter", FORMATTED | LOCALIZED) => Self::Formatter(descriptor == LOCALIZED),
+    }
+
+    pub(super) fn emit<R: Read + Seek>(
+        self,
+        class: u32,
+        linker: &mut Linker<R>,
+        code: &mut Vec<W<'static>>,
+    ) -> Result<Vec<ValType>> {
+        match self {
+            Self::Init => code.extend([
+                W::LocalGet(0),
+                W::RefCastNonNull(HeapType::Concrete(class)),
+                W::Call(linker.import(Import::ZonedBuilderNew)),
+                W::StructSet {
+                    struct_type_index: class,
+                    field_index: STATE,
+                },
+            ]),
+            Self::Insensitive(insensitive) => {
+                state(class, code);
+                code.extend([
+                    W::I32Const(i32::from(insensitive)),
+                    W::Call(linker.import(Import::ZonedBuilderCase)),
+                    W::LocalGet(0),
+                ]);
+            }
+            Self::Append { pattern, character } => {
+                return append(class, pattern, character, linker, code);
+            }
+            Self::Compose => {
+                require_nonnull(1, "formatter", linker, code);
+                state(class, code);
+                let formatter = linker.builtin_instance(Formatter.builtin());
+                field(formatter, super::formatters::PROGRAM, 1, code);
+                field(formatter, STYLE, 1, code);
+                code.extend([
+                    W::Call(linker.import(Import::ZonedBuilderCompose)),
+                    W::LocalGet(0),
+                ]);
+            }
+            Self::Number(operation) => return number(class, operation, linker, code),
+            Self::Offset => {
+                state(class, code);
+                code.extend([
+                    W::Call(linker.import(Import::ZonedBuilderOffset)),
+                    W::LocalGet(0),
+                ]);
+            }
+            Self::Formatter(explicit) => return finish(class, explicit, linker, code),
+        }
+        Ok(vec![])
+    }
+}
+
+fn state(class: u32, code: &mut Vec<W<'static>>) {
+    field(class, STATE, 0, code);
+    code.push(W::RefAsNonNull);
+}
+
+fn append<R: Read + Seek>(
+    class: u32,
+    pattern: bool,
+    character: bool,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    if !character {
+        require_nonnull(1, if pattern { "pattern" } else { "literal" }, linker, code);
+    }
+    state(class, code);
+    let string = linker.runtime_string();
+    let chars = linker.classes.load("[C")?;
+    if character {
+        code.extend([
+            W::LocalGet(1),
+            W::ArrayNewFixed {
+                array_type_index: chars,
+                array_size: 1,
+            },
+        ]);
+    } else {
+        code.extend(super::super::standard::text(1, string, chars));
+    }
+    code.extend([
+        W::I32Const(i32::from(pattern)),
+        W::Call(linker.import(Import::ZonedBuilderAppend)),
+    ]);
+    append_result(2, chars, linker, code);
+    Ok(vec![PAYLOAD])
+}
+
+fn number<R: Read + Seek>(
+    class: u32,
+    operation: Number,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    require_nonnull(1, "field", linker, code);
+    let chrono_field = linker.builtin_instance(Builtin::ChronoField);
+    code.push(W::LocalGet(1));
+    linker.type_test(chrono_field, code);
+    code.extend([W::I32Eqz, W::If(BlockType::Empty)]);
+    let message = concat::word("Formatter builder requires a ChronoField", linker);
+    exceptions::throw_new_with_message(
+        linker.exception(Builtin::UnsupportedOperationException),
+        W::Call(message),
+        code,
+    );
+    code.push(W::End);
+    state(class, code);
+    field(chrono_field, 1, 1, code);
+    let error = match operation {
+        Number::Value => {
+            code.extend([W::I32Const(0), W::I32Const(0), W::I32Const(0)]);
+            2
+        }
+        Number::Fixed => {
+            code.extend([W::I32Const(1), W::LocalGet(2), W::I32Const(0)]);
+            3
+        }
+        Number::Fraction => {
+            code.extend([
+                W::LocalGet(4),
+                W::I32Eqz,
+                W::I32Eqz,
+                W::I32Const(2),
+                W::I32Add,
+                W::LocalGet(2),
+                W::LocalGet(3),
+            ]);
+            5
+        }
+    };
+    let chars = linker.classes.load("[C")?;
+    code.extend([
+        W::I32Const(i32::from(linker.classes.target_release())),
+        W::ArrayNewFixed {
+            array_type_index: chars,
+            array_size: 0,
+        },
+        W::Call(linker.import(Import::ZonedBuilderNumber)),
+    ]);
+    append_result(error, chars, linker, code);
+    Ok(vec![PAYLOAD])
+}
+
+fn append_result<R: Read + Seek>(
+    error: u32,
+    chars: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) {
+    let string = linker.runtime_string();
+    code.extend([
+        W::LocalTee(error),
+        W::RefIsNull,
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+        W::LocalGet(error),
+        W::RefCastNonNull(HeapType::Concrete(chars)),
+        W::StructNew(string),
+        W::LocalSet(error),
+    ]);
+    code.extend(exceptions::new_throwable(
+        linker.exception(Builtin::IllegalArgumentException),
+        W::RefNull(NULL_REF),
+        W::LocalGet(error),
+        false,
+    ));
+    code.extend([W::Throw(TAG), W::End, W::LocalGet(0)]);
+}
+
+fn finish<R: Read + Seek>(
+    class: u32,
+    explicit: bool,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    let locals = if explicit {
+        require_nonnull(1, "locale", linker, code);
+        vec![]
+    } else {
+        code.extend([W::Call(linker.format_locale()), W::LocalSet(1)]);
+        vec![PAYLOAD]
+    };
+    code.push(W::I32Const(abi::ISO_LOCAL));
+    state(class, code);
+    code.extend([
+        W::LocalGet(1),
+        W::RefCastNonNull(HeapType::Abstract {
+            shared: false,
+            ty: AbstractHeapType::Struct,
+        }),
+        W::I32Const(i32::from(linker.classes.target_release())),
+        W::Call(linker.import(Import::ZonedBuilderFinish)),
+        W::LocalGet(1),
+        W::RefNull(NULL_REF),
+        W::StructNew(linker.builtin_instance(Formatter.builtin())),
+    ]);
+    Ok(locals)
+}

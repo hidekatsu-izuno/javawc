@@ -436,8 +436,10 @@ where
 
         if let Some(inner) = self.connection.next_incoming() {
             tracing::trace!("received incoming");
-            let (head, _) = inner.take_request().into_parts();
+            let (mut head, _) = inner.take_request().into_parts();
             let body = RecvStream::new(FlowControl::new(inner.clone_to_opaque()));
+            // Preserve the identifier when HTTP server adapters wrap the body.
+            head.extensions.insert(body.stream_id());
 
             let request = Request::from_parts(head, body);
             let respond = SendResponse { inner };

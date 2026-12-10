@@ -3,6 +3,7 @@
 mod dom;
 mod json;
 mod output;
+mod property_xml;
 mod sax;
 mod stax;
 mod xml_input;
@@ -54,6 +55,7 @@ enum Node {
 }
 
 pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
+    property_xml::link(linker)?;
     sax::link(linker)?;
     stax::link(linker)?;
     linker.func_wrap(

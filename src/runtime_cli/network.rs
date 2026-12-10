@@ -1,11 +1,11 @@
 //! Network capabilities and local host names for Wasmtime guests.
 
-mod interfaces;
-mod lookup;
+pub(in crate::runtime_cli) mod interfaces;
+pub(super) mod lookup;
 mod ports;
 mod proxy;
 mod reachability;
-mod reverse;
+pub(super) mod reverse;
 
 use std::cell::OnceCell;
 
@@ -173,7 +173,7 @@ fn ipv6_configured() -> bool {
 }
 
 #[cfg(unix)]
-fn local_hostname() -> Option<String> {
+pub(super) fn local_hostname() -> Option<String> {
     let mut name = [0u8; 1025];
     // gethostname receives the complete writable buffer. It can omit the
     // terminator on truncation, so decoding stays inside the buffer.
@@ -214,7 +214,7 @@ impl Drop for Winsock {
 }
 
 #[cfg(windows)]
-fn local_hostname() -> Option<String> {
+pub(super) fn local_hostname() -> Option<String> {
     use windows_sys::Win32::Networking::WinSock::GetHostNameW;
 
     let _winsock = Winsock::start()?;
@@ -232,7 +232,7 @@ fn local_hostname() -> Option<String> {
 }
 
 #[cfg(not(any(unix, windows)))]
-fn local_hostname() -> Option<String> {
+pub(super) fn local_hostname() -> Option<String> {
     None
 }
 

@@ -1,0 +1,396 @@
+use std::io::{Read, Seek};
+
+use anyhow::Result;
+use wasm_encoder::{BlockType, HeapType, Instruction as W, ValType};
+
+use crate::{
+    java::classfile::{BRIDGE, PUBLIC, SYNTHETIC},
+    wasm::archive_runtime::{Import, chrono as abi},
+};
+
+use super::{
+    ADJUST_INTO, BETWEEN, Builtin, FIELD, FIELD_ARG, FIELD_RANGE, GET_FROM, GET_LONG,
+    RANGE_CHECK_INT, UNIT, UNIT_ARG,
+};
+use crate::wasm::bytecode::{
+    Body,
+    documents::{field, nonnull, virtual_call},
+    exceptions::{PAYLOAD, throw_new_with_message},
+    instant::static_call,
+    link::Linker,
+    local_date, zoned_date_time,
+};
+
+const DATE: Builtin = Builtin::LocalDate(local_date::Class::Date);
+use Builtin::{LocalDateTime, LocalTime};
+type Class = Builtin;
+
+const FIELD_INT: &str = "(Ljava/time/temporal/TemporalField;)I";
+const TIME_WITH: &str = "(Ljava/time/temporal/TemporalField;J)Ljava/time/LocalTime;";
+const DATE_WITH: &str = "(Ljava/time/temporal/TemporalField;J)Ljava/time/LocalDate;";
+const DATE_TIME_WITH: &str = "(Ljava/time/temporal/TemporalField;J)Ljava/time/LocalDateTime;";
+const CHRONO_DATE_WITH: &str =
+    "(Ljava/time/temporal/TemporalField;J)Ljava/time/chrono/ChronoLocalDate;";
+const CHRONO_DATE_TIME_WITH: &str =
+    "(Ljava/time/temporal/TemporalField;J)Ljava/time/chrono/ChronoLocalDateTime;";
+const TIME_ADD: &str = "(JLjava/time/temporal/TemporalUnit;)Ljava/time/LocalTime;";
+const DATE_ADD: &str = "(JLjava/time/temporal/TemporalUnit;)Ljava/time/LocalDate;";
+const DATE_TIME_ADD: &str = "(JLjava/time/temporal/TemporalUnit;)Ljava/time/LocalDateTime;";
+const CHRONO_DATE_ADD: &str =
+    "(JLjava/time/temporal/TemporalUnit;)Ljava/time/chrono/ChronoLocalDate;";
+const CHRONO_DATE_TIME_ADD: &str =
+    "(JLjava/time/temporal/TemporalUnit;)Ljava/time/chrono/ChronoLocalDateTime;";
+
+use super::{PLUS, UNTIL, WITH};
+
+#[derive(Clone, Copy)]
+pub(in crate::wasm::bytecode) enum Method {
+    Supported(bool),
+    Get(bool),
+    Range,
+    With(bool),
+    Plus(bool, bool),
+    Until,
+}
+
+impl Method {
+    runtime_methods! {
+        [pub(in crate::wasm::bytecode) fn] class, name, descriptor => Self;
+        (DATE | LocalTime | LocalDateTime, "isSupported", FIELD_ARG | UNIT_ARG) => Self::Supported(descriptor == UNIT_ARG),
+        (DATE | LocalTime | LocalDateTime, "get", FIELD_INT) => Self::Get(true),
+        (DATE | LocalTime | LocalDateTime, "getLong", GET_LONG) => Self::Get(false),
+        (DATE | LocalTime | LocalDateTime, "range", FIELD_RANGE) => Self::Range,
+        (DATE | LocalTime | LocalDateTime, "with", WITH) => Self::With(true),
+        (DATE, "with", DATE_WITH | CHRONO_DATE_WITH) => Self::With(descriptor != DATE_WITH),
+        (LocalTime, "with", TIME_WITH) => Self::With(false),
+        (LocalDateTime, "with", DATE_TIME_WITH | CHRONO_DATE_TIME_WITH) => Self::With(descriptor != DATE_TIME_WITH),
+        (DATE | LocalTime | LocalDateTime, "plus" | "minus", PLUS) => Self::Plus(name == "minus", true),
+        (DATE, "plus" | "minus", DATE_ADD | CHRONO_DATE_ADD) => Self::Plus(name == "minus", descriptor != DATE_ADD),
+        (LocalTime, "plus" | "minus", TIME_ADD) => Self::Plus(name == "minus", false),
+        (LocalDateTime, "plus" | "minus", DATE_TIME_ADD | CHRONO_DATE_TIME_ADD) => Self::Plus(name == "minus", descriptor != DATE_TIME_ADD),
+        (DATE | LocalTime | LocalDateTime, "until", UNTIL) => Self::Until,
+    }
+
+    pub(in crate::wasm::bytecode) fn signatures(
+        builtin: Builtin,
+    ) -> impl Iterator<Item = (&'static str, &'static str)> {
+        Self::operation_signatures(builtin)
+    }
+
+    pub(in crate::wasm::bytecode) fn access(self) -> u16 {
+        PUBLIC
+            | if matches!(self, Self::With(true) | Self::Plus(_, true)) {
+                BRIDGE | SYNTHETIC
+            } else {
+                0
+            }
+    }
+
+    fn selector(self) -> u32 {
+        if matches!(self, Self::Plus(_, _) | Self::Until) {
+            2
+        } else {
+            1
+        }
+    }
+
+    fn unit(self) -> bool {
+        matches!(self, Self::Supported(true) | Self::Plus(_, _) | Self::Until)
+    }
+
+    fn operation_arg(self) -> i32 {
+        match self {
+            Self::Get(_) => abi::FIELD_GET,
+            Self::Range => abi::FIELD_RANGE,
+            Self::With(_) => abi::FIELD_WITH,
+            Self::Plus(false, _) => abi::UNIT_PLUS,
+            Self::Plus(true, _) => abi::UNIT_MINUS,
+            Self::Until => abi::UNIT_UNTIL,
+            Self::Supported(_) => unreachable!(),
+        }
+    }
+}
+
+fn coordinates<R: Read + Seek>(
+    builtin: Builtin,
+    this: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) {
+    let class = linker.classes.load_builtin(builtin);
+    for (part, index) in [(DATE, 0), (LocalTime, 1)] {
+        if builtin == part {
+            field(class, 0, this, code);
+        } else if builtin == LocalDateTime {
+            let type_index = linker.classes.load_builtin(part);
+            field(class, index, this, code);
+            code.extend([
+                W::RefCastNonNull(HeapType::Concrete(type_index)),
+                W::StructGet {
+                    struct_type_index: type_index,
+                    field_index: 0,
+                },
+            ]);
+        } else {
+            code.push(W::I64Const(abi::ABSENT));
+        }
+    }
+}
+
+fn from<R: Read + Seek>(builtin: Builtin, linker: &mut Linker<R>) -> Result<u32> {
+    let descriptor = match builtin {
+        DATE => "(Ljava/time/temporal/TemporalAccessor;)Ljava/time/LocalDate;",
+        LocalTime => "(Ljava/time/temporal/TemporalAccessor;)Ljava/time/LocalTime;",
+        _ => "(Ljava/time/temporal/TemporalAccessor;)Ljava/time/LocalDateTime;",
+    };
+    let caller = linker.classes.load_builtin(builtin);
+    static_call(caller, builtin, "from", descriptor, linker)
+}
+
+fn local_result<R: Read + Seek>(
+    builtin: Builtin,
+    start: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) {
+    if builtin == LocalDateTime {
+        for (offset, part) in [(0, DATE), (1, LocalTime)] {
+            code.extend([
+                W::LocalGet(start + offset),
+                W::StructNew(linker.builtin_instance(part)),
+            ]);
+        }
+    } else {
+        code.push(W::LocalGet(start + u32::from(builtin == LocalTime)));
+    }
+    code.push(W::StructNew(linker.builtin_instance(builtin)));
+}
+
+fn custom<R: Read + Seek>(
+    method: Method,
+    selector: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let owner = if method.unit() { UNIT } else { FIELD };
+    let (name, descriptor, last) = match method {
+        Method::Supported(true) => ("isSupportedBy", "(Ljava/time/temporal/Temporal;)Z", None),
+        Method::Supported(false) => (
+            "isSupportedBy",
+            "(Ljava/time/temporal/TemporalAccessor;)Z",
+            None,
+        ),
+        Method::Get(_) => ("getFrom", GET_FROM, None),
+        Method::Range => (
+            "rangeRefinedBy",
+            "(Ljava/time/temporal/TemporalAccessor;)Ljava/time/temporal/ValueRange;",
+            None,
+        ),
+        Method::With(_) => ("adjustInto", ADJUST_INTO, Some(W::LocalGet(2))),
+        Method::Plus(false, _) => ("addTo", ADJUST_INTO, Some(W::LocalGet(1))),
+        Method::Until => ("between", BETWEEN, Some(W::LocalGet(1))),
+        Method::Plus(true, _) => {
+            let add = virtual_call(UNIT, "addTo", ADJUST_INTO, linker)?;
+            code.extend([
+                W::LocalGet(1),
+                W::I64Const(i64::MIN),
+                W::I64Eq,
+                W::If(BlockType::Empty),
+                W::LocalGet(2),
+                W::LocalGet(2),
+                W::LocalGet(0),
+                W::I64Const(i64::MAX),
+                W::Call(add),
+                W::I64Const(1),
+                W::Call(add),
+                W::Return,
+                W::End,
+            ]);
+            ("addTo", ADJUST_INTO, None)
+        }
+    };
+    if matches!(method, Method::Get(true)) {
+        code.extend([
+            W::LocalGet(1),
+            W::LocalGet(0),
+            W::Call(virtual_call(
+                FIELD,
+                "rangeRefinedBy",
+                "(Ljava/time/temporal/TemporalAccessor;)Ljava/time/temporal/ValueRange;",
+                linker,
+            )?),
+        ]);
+    }
+    code.extend([W::LocalGet(selector), W::LocalGet(0)]);
+    code.extend(last);
+    if matches!(method, Method::Plus(true, _)) {
+        code.extend([W::I64Const(0), W::LocalGet(1), W::I64Sub]);
+    }
+    code.push(W::Call(virtual_call(owner, name, descriptor, linker)?));
+    if matches!(method, Method::Get(true)) {
+        code.extend([
+            W::LocalGet(1),
+            W::Call(virtual_call(
+                Builtin::ValueRange,
+                "checkValidIntValue",
+                RANGE_CHECK_INT,
+                linker,
+            )?),
+        ]);
+    }
+    Ok(())
+}
+
+fn support_interval(builtin: Builtin, unit: bool) -> (i32, i32) {
+    use abi::{Field, Unit};
+    if unit {
+        match builtin {
+            DATE => (Unit::Days as i32, Unit::Eras as i32),
+            LocalTime => (0, Unit::HalfDays as i32),
+            _ => (0, Unit::Eras as i32),
+        }
+    } else {
+        match builtin {
+            DATE => (Field::DayOfWeek as i32, Field::Era as i32),
+            LocalTime => (0, Field::AmPmOfDay as i32),
+            _ => (0, Field::Era as i32),
+        }
+    }
+}
+
+pub(in crate::wasm::bytecode) fn emit<R: Read + Seek>(
+    builtin: Builtin,
+    method: Method,
+    linker: &mut Linker<R>,
+) -> Result<Body> {
+    use ValType::{I32, I64};
+    let selector = method.selector();
+    let mut code = Vec::new();
+    if matches!(method, Method::Supported(_)) {
+        code.extend([
+            W::LocalGet(selector),
+            W::RefIsNull,
+            W::If(BlockType::Empty),
+            W::I32Const(0),
+            W::Return,
+            W::End,
+        ]);
+    } else {
+        if matches!(method, Method::Until) {
+            code.extend([
+                W::LocalGet(1),
+                W::Call(from(builtin, linker)?),
+                W::LocalSet(1),
+            ]);
+        }
+        nonnull(selector, linker, &mut code);
+    }
+    let enum_kind = if method.unit() {
+        Builtin::ChronoUnit
+    } else {
+        Builtin::ChronoField
+    };
+    let enum_type = linker.classes.load_builtin(enum_kind);
+    code.extend([
+        W::LocalGet(selector),
+        W::RefTestNonNull(HeapType::Concrete(enum_type)),
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+    ]);
+    custom(method, selector, linker, &mut code)?;
+    code.extend([W::Return, W::End]);
+    if let Method::Supported(unit) = method {
+        let (min, max) = support_interval(builtin, unit);
+        field(enum_type, 1, selector, &mut code);
+        code.extend([
+            W::I32Const(min),
+            W::I32Sub,
+            W::I32Const(max - min),
+            W::I32LeU,
+            W::End,
+        ]);
+        return Ok(Body::new([], code));
+    }
+    let first = if matches!(method, Method::With(_)) {
+        3
+    } else {
+        selector + 1
+    };
+    let (status, message) = (first + 4, first + 5);
+    code.extend([
+        W::I32Const(i32::from(linker.classes.target_release())),
+        W::I32Const(method.operation_arg()),
+    ]);
+    field(enum_type, 1, selector, &mut code);
+    coordinates(builtin, 0, linker, &mut code);
+    if matches!(method, Method::Until) {
+        coordinates(builtin, 1, linker, &mut code);
+    } else {
+        code.push(match method {
+            Method::With(_) => W::LocalGet(2),
+            Method::Plus(_, _) => W::LocalGet(1),
+            Method::Get(int) => W::I64Const(i64::from(int)),
+            _ => W::I64Const(0),
+        });
+        code.push(W::I64Const(0));
+    }
+    let chars = linker.classes.load("[C")?;
+    let string = linker.runtime_string();
+    code.extend([
+        W::ArrayNewFixed {
+            array_type_index: chars,
+            array_size: 0,
+        },
+        W::Call(linker.import(Import::ChronoOp)),
+    ]);
+    code.extend((first..=message).rev().map(W::LocalSet));
+    code.extend([
+        W::LocalGet(status),
+        W::If(BlockType::Empty),
+        W::LocalGet(message),
+        W::RefCastNonNull(HeapType::Concrete(chars)),
+        W::StructNew(string),
+        W::LocalSet(message),
+    ]);
+    for (error, ty) in [
+        (
+            abi::UNSUPPORTED,
+            zoned_date_time::Class::UnsupportedField.builtin(),
+        ),
+        (
+            crate::wasm::archive_runtime::local_date::OVERFLOW,
+            Builtin::ArithmeticException,
+        ),
+    ] {
+        code.extend([
+            W::LocalGet(status),
+            W::I32Const(error),
+            W::I32Eq,
+            W::If(BlockType::Empty),
+        ]);
+        throw_new_with_message(linker.exception(ty), W::LocalGet(message), &mut code);
+        code.push(W::End);
+    }
+    throw_new_with_message(
+        linker.exception(Builtin::DateTimeException),
+        W::LocalGet(message),
+        &mut code,
+    );
+    code.push(W::End);
+    match method {
+        Method::Range => {
+            code.extend((first..first + 4).map(W::LocalGet));
+            code.push(W::StructNew(linker.builtin_instance(Builtin::ValueRange)));
+        }
+        Method::With(_) | Method::Plus(_, _) => local_result(builtin, first, linker, &mut code),
+        Method::Get(_) | Method::Until => {
+            code.push(W::LocalGet(first));
+            if matches!(method, Method::Get(true)) {
+                code.push(W::I32WrapI64);
+            }
+        }
+        Method::Supported(_) => unreachable!(),
+    }
+    code.push(W::End);
+    Ok(Body::new([I64, I64, I64, I64, I32, PAYLOAD], code))
+}

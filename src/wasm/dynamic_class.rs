@@ -5,17 +5,38 @@ use std::{
     sync::OnceLock,
 };
 
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use zip::{ZipWriter, write::SimpleFileOptions};
 
 use crate::java::{
     JavaVersion,
     binary_archive::BinaryArchive,
-    classfile::{AnnotationMetadata, ClassFile, ClassNesting, MODULE, PUBLIC, STATIC},
+    classfile::{
+        AnnotationMetadata, ClassFile, ClassNesting, FINAL, MODULE, PRIVATE, PROTECTED, PUBLIC,
+        STATIC,
+    },
 };
+
+pub type LinkedFinalMethods = std::collections::BTreeMap<i32, FinalMethodClass>;
+
+#[derive(serde::Deserialize, serde::Serialize)]
+pub struct FinalMethodClass {
+    pub name: String,
+    pub methods: Vec<(String, String, bool)>,
+}
+
+pub fn required_override_package(access: u16, name: &str) -> Option<bool> {
+    (access & FINAL != 0 && can_override(access, name))
+        .then_some(access & (PUBLIC | PROTECTED) == 0)
+}
+
+fn can_override(access: u16, name: &str) -> bool {
+    access & (PRIVATE | STATIC) == 0 && !name.starts_with('<')
+}
 
 pub const CLASS_ID_BASE: i32 = 1 << 30;
 pub const PUBLIC_DECLARING_CLASS: i32 = 1 << 16;
+pub const DECLARING_CLASS_MAJOR_SHIFT: i32 = 17;
 pub const PARAMETER_NAME_PRESENT: i32 = 1 << 16;
 pub const PRIMITIVE_DESCRIPTORS: &[u8] = b"ZBSCIJFD";
 pub const INITIALIZER: &str = "javawc.initialize-defined-class";
@@ -70,6 +91,16 @@ pub(crate) fn nesting_flags(file: &ClassFile) -> i32 {
     }
 }
 
+pub fn binding_member(digest: &[u8; 32]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut member = String::with_capacity(64);
+    for &byte in digest {
+        member.push(char::from(HEX[usize::from(byte >> 4)]));
+        member.push(char::from(HEX[usize::from(byte & 15)]));
+    }
+    member
+}
+
 pub struct Class {
     bytes: Vec<u8>,
     file: ClassFile,
@@ -81,11 +112,35 @@ pub struct Class {
 
 impl Class {
     pub fn read(bytes: Vec<u8>, target: JavaVersion, preview: bool, remap: bool) -> Result<Self> {
-        let file = ClassFile::read_with_servlet_namespace(&bytes, target, preview, remap)?;
-        ensure!(
-            !file.runtime_binding,
-            "virtual class declaration has no implementation"
-        );
+        Self::read_with_binding(bytes, target, preview, remap, |_| Ok(None))
+    }
+
+    pub fn read_with_binding(
+        mut bytes: Vec<u8>,
+        target: JavaVersion,
+        preview: bool,
+        remap: bool,
+        bind: impl FnOnce(&[u8; 32]) -> Result<Option<Vec<u8>>>,
+    ) -> Result<Self> {
+        let mut file = ClassFile::read_with_servlet_namespace(&bytes, target, preview, remap)?;
+        if file.runtime_binding {
+            let digest = file
+                .runtime_binding_digest
+                .context("virtual class declaration has no implementation")?;
+            let body = bind(&digest)?.context("virtual class declaration has no implementation")?;
+            ensure!(
+                openssl::sha::sha256(&body) == digest,
+                "virtual class implementation digest mismatch"
+            );
+            let implementation =
+                ClassFile::read_with_servlet_namespace(&body, target, preview, remap)?;
+            ensure!(
+                !implementation.runtime_binding && file.matches_declaration(&implementation),
+                "virtual class declaration does not match its implementation"
+            );
+            file = implementation;
+            bytes = body;
+        }
         ensure!(
             file.access & MODULE == 0,
             "module descriptor is not a class definition"
@@ -157,8 +212,38 @@ impl Class {
         self.file.access
     }
 
+    pub fn release(&self) -> u16 {
+        self.target.release()
+    }
+
+    pub fn override_signatures(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.file.methods.iter().filter_map(|method| {
+            can_override(method.access, &method.name)
+                .then_some((method.name.as_str(), method.descriptor.as_str()))
+        })
+    }
+
+    pub fn final_method_requires_package(&self, name: &str, descriptor: &str) -> Option<bool> {
+        let method = self
+            .file
+            .methods
+            .iter()
+            .find(|method| method.name == name && method.descriptor == descriptor)?;
+        required_override_package(method.access, name)
+    }
+
+    pub fn modifiers(&self) -> u16 {
+        self.file.reflected_class_modifiers()
+    }
+
     pub fn is_public(&self) -> bool {
         self.file.access & PUBLIC != 0
+    }
+
+    pub fn reflected_method_flags(&self, access: u16) -> i32 {
+        i32::from(access)
+            | (i32::from(self.is_public()) * PUBLIC_DECLARING_CLASS)
+            | (i32::from(self.file.version.major) << DECLARING_CLASS_MAJOR_SHIFT)
     }
 
     pub fn annotation_bits(&self, queried_name: Option<&str>) -> i32 {

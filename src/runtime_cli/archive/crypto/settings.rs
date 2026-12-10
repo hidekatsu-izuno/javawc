@@ -5,7 +5,7 @@ use std::{io, sync::Arc};
 use javawc::wasm::archive_runtime::crypto as jca;
 use openssl::{
     error::ErrorStack,
-    ssl::{Ssl, SslContext, SslVerifyMode},
+    ssl::{Ssl, SslContext, SslOptions, SslVerifyMode},
 };
 use wasmtime::{ArrayRef, Caller, Result, Rooted, StructRef, error::Context};
 
@@ -22,6 +22,7 @@ pub(super) struct Settings {
     pub(super) alpn_selector: bool,
     verify_endpoint: bool,
     pub(super) client_auth: i32,
+    pub(super) prefer_local_cipher_order: bool,
     server_names: Option<Arc<[ServerName]>>,
     sni_matchers: bool,
 }
@@ -37,6 +38,7 @@ impl Settings {
             alpn_selector: false,
             verify_endpoint: false,
             client_auth: jca::CLIENT_AUTH_NONE,
+            prefer_local_cipher_order: false,
             server_names: None,
             sni_matchers: false,
         }
@@ -90,6 +92,11 @@ impl Settings {
             }
         } else {
             ssl.set_accept_state();
+            tls::set_option(
+                &mut ssl,
+                SslOptions::CIPHER_SERVER_PREFERENCE,
+                self.prefer_local_cipher_order,
+            );
             if self.sni_matchers {
                 tls::matcher::prepare(&mut ssl)?;
             }
@@ -178,6 +185,7 @@ pub(super) struct Update {
     server_names: Option<Arc<[ServerName]>>,
     client_auth: Option<i32>,
     sni_matchers: Option<bool>,
+    prefer_local_cipher_order: Option<bool>,
 }
 
 impl Update {
@@ -216,6 +224,7 @@ impl Update {
             server_names: None,
             client_auth: None,
             sni_matchers: None,
+            prefer_local_cipher_order: None,
         }))
     }
 
@@ -262,6 +271,16 @@ impl Update {
         update.client_auth = parameters
             .payload_field(&mut *caller, jca::PARAMETERS_CLIENT_AUTH)?
             .i32();
+        if parameters
+            .ty(&*caller)?
+            .payload_field(jca::PARAMETERS_CIPHER_ORDER)
+            .is_some()
+        {
+            update.prefer_local_cipher_order = parameters
+                .payload_field(&mut *caller, jca::PARAMETERS_CIPHER_ORDER)?
+                .i32()
+                .map(|value| value != 0);
+        }
         Ok(Some(update))
     }
 
@@ -277,6 +296,9 @@ impl Update {
             }
             if let Some(enabled) = self.sni_matchers {
                 settings.sni_matchers = enabled;
+            }
+            if let Some(enabled) = self.prefer_local_cipher_order {
+                settings.prefer_local_cipher_order = enabled;
             }
         }
         status

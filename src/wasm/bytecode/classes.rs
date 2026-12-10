@@ -2,6 +2,7 @@
 
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
+    fmt,
     io::{Read, Seek},
     rc::Rc,
 };
@@ -31,10 +32,49 @@ use super::{
 pub(super) const OBJECT: u32 = 0;
 const OBJECT_NAME: &str = "java/lang/Object";
 
+#[derive(Debug)]
+struct MissingRuntimeClass(String);
+
+impl fmt::Display for MissingRuntimeClass {
+    fn fmt(&self, output: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            output,
+            "{} requires the Java standard library runtime",
+            self.0
+        )
+    }
+}
+
+impl std::error::Error for MissingRuntimeClass {}
+
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+pub(super) struct NestHostFailure {
+    pub member: String,
+    pub host: String,
+    pub missing: String,
+}
+
+impl fmt::Display for NestHostFailure {
+    fn fmt(&self, output: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            output,
+            "Unable to load nest-host class ({}) of {}",
+            self.host,
+            self.member.replace('/', ".")
+        )
+    }
+}
+
+struct VerificationType {
+    name: String,
+    missing_dependency: String,
+}
+
 struct Layout {
     file: Option<Rc<ClassFile>>,
     builtin: Option<Builtin>,
     hidden: Option<(u32, String)>,
+    verification_type: Option<Box<VerificationType>>,
     parent: Option<u32>,
     interfaces: Vec<u32>,
     superinterfaces: BTreeSet<u32>,
@@ -42,16 +82,38 @@ struct Layout {
     array: Option<(String, Component)>,
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct ReflectedType {
+    package: usize,
+    module: i32,
+    caller_module: i32,
+    in_archive: bool,
+    public: bool,
+    available: bool,
+    exported_to_unnamed: bool,
+}
+
 pub(super) struct Classes<R> {
     archive: BinaryArchive<R>,
+    class_sources: Option<HashMap<String, Vec<(usize, usize)>>>,
     module_names: Vec<String>,
-    origins: HashMap<String, usize>,
+    origins: HashMap<String, (usize, usize)>,
     split_packages: HashSet<String>,
+    reflected_types: Vec<Option<ReflectedType>>,
+    reflected_package_ids: HashMap<String, usize>,
+    reflected_packages: Vec<String>,
+    reflected_exports: HashMap<(i32, i32, usize), bool>,
+    nest_hosts: HashMap<u32, u32>,
+    missing_nest_dependencies: HashMap<String, String>,
     target: JavaVersion,
     preview: bool,
     remap_servlet: bool,
+    json_provider_declared: Option<bool>,
+    json_provider_possible: Option<bool>,
     indices: HashMap<String, u32>,
+    verification_types: HashMap<String, u32>,
     layouts: Vec<Layout>,
+    proxy_access: HashMap<u32, u16>,
     reference_array: Option<u32>,
     dynamic_array: Option<u32>,
 }
@@ -92,17 +154,29 @@ impl<R: Read + Seek> Classes<R> {
         }
         Self {
             archive,
+            class_sources: None,
             module_names,
             origins: HashMap::new(),
             split_packages,
+            reflected_types: Vec::new(),
+            reflected_package_ids: HashMap::new(),
+            reflected_packages: Vec::new(),
+            reflected_exports: HashMap::new(),
+            nest_hosts: HashMap::new(),
+            missing_nest_dependencies: HashMap::new(),
             target,
             preview,
             remap_servlet: false,
+            json_provider_declared: None,
+            json_provider_possible: None,
             indices: HashMap::from([(OBJECT_NAME.to_owned(), OBJECT)]),
+            verification_types: HashMap::new(),
+            proxy_access: HashMap::new(),
             layouts: vec![Layout {
                 file: None,
                 builtin: Some(Builtin::Object),
                 hidden: None,
+                verification_type: None,
                 parent: None,
                 interfaces: Vec::new(),
                 superinterfaces: BTreeSet::new(),
@@ -130,7 +204,12 @@ impl<R: Read + Seek> Classes<R> {
     }
 
     pub fn archive_unit(&self, class: u32) -> Option<usize> {
-        self.origins.get(self.name(class)).copied()
+        self.origins.get(self.name(class)).map(|&(unit, _)| unit)
+    }
+
+    pub fn archive_signer_chains(&self, class: u32) -> Option<&[Vec<openssl::x509::X509>]> {
+        let &(unit, entry) = self.origins.get(self.name(class))?;
+        self.archive.entry_signer_chains(unit, entry)
     }
 
     pub fn package_attribute(&self, unit: usize, section: &str, name: &str) -> Option<&str> {
@@ -154,7 +233,7 @@ impl<R: Read + Seek> Classes<R> {
     }
 
     fn archive_module_of(&self, name: &str) -> Option<usize> {
-        let unit = *self.origins.get(name)?;
+        let &(unit, _) = self.origins.get(name)?;
         self.archive
             .named_modules()
             .contains_key(&unit)
@@ -327,6 +406,84 @@ impl<R: Read + Seek> Classes<R> {
             .is_none_or(|module| self.archive.module_reads(from, module))
     }
 
+    fn reflected_type(&mut self, class: u32) -> ReflectedType {
+        if let Some(Some(info)) = self.reflected_types.get(class as usize) {
+            return *info;
+        }
+        let package_name = package(self.name(class));
+        let package = if let Some(&id) = self.reflected_package_ids.get(package_name) {
+            id
+        } else {
+            let id = self.reflected_packages.len();
+            let dotted = package_name.replace('/', ".");
+            let slash = package_name.to_owned();
+            self.reflected_packages.push(dotted);
+            self.reflected_package_ids.insert(slash, id);
+            id
+        };
+        let archive_unit = self.archive_unit(class);
+        let caller_module = archive_unit
+            .and_then(|unit| self.archive_modules().get(&unit))
+            .map_or(0, |module| self.module_id(&module.name));
+        let module = self
+            .module_name(class)
+            .map_or(0, |name| self.module_id(name));
+        let public = self.access(class) & PUBLIC != 0;
+        let info = ReflectedType {
+            package,
+            module,
+            caller_module,
+            in_archive: archive_unit.is_some(),
+            public,
+            available: self.system_type_available(class),
+            exported_to_unnamed: module == 0
+                || public && self.reflected_exported(module, package, 0),
+        };
+        if self.reflected_types.len() <= class as usize {
+            self.reflected_types.resize(self.count() as usize, None);
+        }
+        self.reflected_types[class as usize] = Some(info);
+        info
+    }
+
+    pub fn reflected_caller(&mut self, class: u32) -> ReflectedType {
+        self.reflected_type(self.defining_class(class))
+    }
+
+    // Module exports and package identity are common to all members declared
+    // in a type. Keep the small package/module cache separate from the per-caller
+    // member table and from bytecode's additional module readability check.
+    pub fn reflect_type_access(&mut self, source: ReflectedType, target: u32) -> (bool, bool) {
+        let target = self.reflected_type(target);
+        let same_package = source.package == target.package;
+        let allowed = if source.in_archive && !target.available {
+            false
+        } else if !target.public {
+            same_package
+        } else if !source.in_archive || target.module == 0 || source.caller_module == target.module
+        {
+            true
+        } else if source.caller_module == 0 {
+            target.exported_to_unnamed
+        } else {
+            self.reflected_exported(target.module, target.package, source.caller_module)
+        };
+        (allowed, same_package)
+    }
+
+    fn reflected_exported(&mut self, module: i32, package: usize, to: i32) -> bool {
+        let key = (module, to, package);
+        if let Some(&allowed) = self.reflected_exports.get(&key) {
+            return allowed;
+        }
+        let target = (to != 0).then(|| self.module_names[(to - 1) as usize].as_str());
+        let module = &self.module_names[(module - 1) as usize];
+        let allowed =
+            self.module_package_access(module, &self.reflected_packages[package], target, false);
+        self.reflected_exports.insert(key, allowed);
+        allowed
+    }
+
     pub fn check_type_access(
         &self,
         from: &str,
@@ -334,7 +491,7 @@ impl<R: Read + Seek> Classes<R> {
         require_readability: bool,
     ) -> Result<()> {
         let target_name = self.name(target);
-        let from_unit = self.origins.get(from).copied();
+        let from_unit = self.origins.get(from).map(|&(unit, _)| unit);
         if from_unit.is_some() && !self.system_type_available(target) {
             return Err(LinkageFailure::missing_class(target_name).into());
         }
@@ -448,10 +605,60 @@ impl<R: Read + Seek> Classes<R> {
 
     pub fn remap_servlet_namespace(&mut self, remap: bool) {
         self.remap_servlet = remap;
+        self.json_provider_declared = None;
+        self.json_provider_possible = None;
     }
 
     pub fn servlet_namespace_remapped(&self) -> bool {
         self.remap_servlet
+    }
+
+    pub(super) fn declares_json_provider(&mut self) -> bool {
+        *self.json_provider_declared.get_or_insert_with(|| {
+            self.archive.named_modules().values().any(|module| {
+                module
+                    .provides
+                    .iter()
+                    .any(|(service, _)| service == "jakarta/json/spi/JsonProvider")
+            }) || self
+                .archive
+                .has_classpath_resource("META-INF/services/jakarta.json.spi.JsonProvider")
+                || self.remap_servlet
+                    && self
+                        .archive
+                        .has_classpath_resource("META-INF/services/javax.json.spi.JsonProvider")
+        })
+    }
+
+    pub(super) fn can_configure_json_provider(&mut self) -> bool {
+        if let Some(possible) = self.json_provider_possible {
+            return possible;
+        }
+        let possible = self.declares_json_provider()
+            || self.classpath_class_names().into_iter().any(|name| {
+                // Classpath definitions for builtins are replaced during loading.
+                if Builtin::by_name(&name).is_some() {
+                    return false;
+                }
+                let requires_lookup = |file: &ClassFile| {
+                    matches!(
+                        file.super_class.as_deref(),
+                        Some(
+                            "jakarta/json/spi/JsonProvider"
+                                | "java/lang/ClassLoader"
+                                | "java/security/SecureClassLoader"
+                                | "java/net/URLClassLoader"
+                        )
+                    ) || file.may_define_classes()
+                };
+                if let Some(file) = self.loaded(&name).and_then(|id| self.file(id)) {
+                    requires_lookup(&file)
+                } else {
+                    self.read(&name).as_ref().map_or(true, requires_lookup)
+                }
+            });
+        self.json_provider_possible = Some(possible);
+        possible
     }
 
     pub fn classpath_class_names(&self) -> Vec<String> {
@@ -461,9 +668,12 @@ impl<R: Read + Seek> Classes<R> {
     pub fn bundle_class_names(&mut self) -> Vec<String> {
         let mut children = HashMap::<String, Vec<String>>::new();
         for name in self.classpath_class_names() {
-            if let Ok(file) = self.read(&name)
-                && let Some(parent) = file.super_class
-            {
+            let parent = if let Some(file) = self.loaded(&name).and_then(|class| self.file(class)) {
+                file.super_class.clone()
+            } else {
+                self.read(&name).ok().and_then(|file| file.super_class)
+            };
+            if let Some(parent) = parent {
                 children.entry(parent).or_default().push(name);
             }
         }
@@ -497,6 +707,10 @@ impl<R: Read + Seek> Classes<R> {
         self.archive.resource_names()
     }
 
+    pub fn resource_is_zip(&self, entry: ResourceEntry) -> bool {
+        self.archive.resource_is_zip(entry)
+    }
+
     pub fn resource_module(&self, entry: ResourceEntry) -> Option<&ModuleDescriptor> {
         self.archive.resource_module(entry)
     }
@@ -511,6 +725,14 @@ impl<R: Read + Seek> Classes<R> {
         entry: ResourceEntry,
     ) -> Result<(Vec<u8>, bool, String, Option<&str>)> {
         self.archive.read_resource(entry)
+    }
+
+    pub(super) fn resource_archives(&mut self) -> Result<Vec<(Option<String>, Vec<u8>)>> {
+        self.archive.resource_archives()
+    }
+
+    pub(super) fn binding_archive(&mut self) -> Result<Option<Vec<u8>>> {
+        self.archive.binding_archive()
     }
 
     pub fn load(&mut self, class: &str) -> Result<u32> {
@@ -563,6 +785,72 @@ impl<R: Read + Seek> Classes<R> {
             }
         }
         Ok(self.indices[class])
+    }
+
+    pub fn verification_type(&mut self, name: &str) -> Result<u32> {
+        self.verification_operand(name).map(|(class, _)| class)
+    }
+
+    pub fn verification_operand(&mut self, name: &str) -> Result<(u32, Option<anyhow::Error>)> {
+        match self.load(name) {
+            Ok(class) => Ok((class, None)),
+            Err(error) => match self.absent_verification_type(name, &error) {
+                Some(class) => Ok((class, Some(error))),
+                None => Err(error),
+            },
+        }
+    }
+
+    fn absent_verification_type(&mut self, name: &str, error: &anyhow::Error) -> Option<u32> {
+        let failure = error.downcast_ref::<LinkageFailure>()?;
+        if failure.class != Builtin::NoClassDefFoundError {
+            return None;
+        }
+        let missing_dependency = failure.message.as_deref()?;
+        if let Some(&class) = self.verification_types.get(name) {
+            return Some(class);
+        }
+        // Verification can compare the nominal type in a descriptor before the
+        // JVM resolves a class reference. This identity has no runtime mirror or
+        // allocation path and is deliberately absent from the loader's index.
+        if let Some(component) = name.strip_prefix('[') {
+            let component = if component.starts_with('[') {
+                component
+            } else {
+                component.strip_prefix('L')?.strip_suffix(';')?
+            };
+            let component = self.absent_verification_type(component, error)?;
+            return Some(self.define_array_layouts(
+                name,
+                1,
+                Component::Reference(component),
+                Some(missing_dependency),
+            ));
+        }
+        let class = self.count();
+        self.layouts.push(Layout {
+            file: None,
+            builtin: None,
+            hidden: None,
+            verification_type: Some(Box::new(VerificationType {
+                name: name.to_owned(),
+                missing_dependency: missing_dependency.to_owned(),
+            })),
+            parent: Some(OBJECT),
+            interfaces: Vec::new(),
+            superinterfaces: BTreeSet::new(),
+            fields: self.layouts[OBJECT as usize].fields.clone(),
+            array: None,
+        });
+        self.verification_types.insert(name.to_owned(), class);
+        Some(class)
+    }
+
+    pub fn missing_verification_dependency(&self, class: u32) -> Option<&str> {
+        self.layouts[class as usize]
+            .verification_type
+            .as_ref()
+            .map(|kind| kind.missing_dependency.as_str())
     }
 
     fn define(&mut self, file: ClassFile) -> Result<()> {
@@ -627,6 +915,7 @@ impl<R: Read + Seek> Classes<R> {
             file: Some(Rc::new(file)),
             builtin: None,
             hidden: None,
+            verification_type: None,
             parent: Some(parent),
             interfaces,
             superinterfaces,
@@ -654,6 +943,7 @@ impl<R: Read + Seek> Classes<R> {
             file: None,
             builtin: None,
             hidden: Some((owner, name)),
+            verification_type: None,
             parent: Some(OBJECT),
             interfaces,
             superinterfaces,
@@ -669,11 +959,54 @@ impl<R: Read + Seek> Classes<R> {
         id
     }
 
+    pub fn define_proxy(
+        &mut self,
+        owner: u32,
+        parent: u32,
+        interface: Option<u32>,
+        ordinal: usize,
+    ) -> u32 {
+        let public = interface.is_none_or(|interface| self.access(interface) & PUBLIC != 0);
+        let package = if public {
+            if self.target.release() >= 9 {
+                "jdk/proxy1"
+            } else {
+                "com/sun/proxy"
+            }
+        } else {
+            package(self.name(owner))
+        };
+        let name = if package.is_empty() {
+            format!("$Proxy{ordinal}")
+        } else {
+            format!("{package}/$Proxy{ordinal}")
+        };
+        let id = self.count();
+        let interfaces: Vec<_> = interface.into_iter().collect();
+        let superinterfaces = self.collect_superinterfaces(parent, &interfaces);
+        let fields = self.layouts[parent as usize].fields.clone();
+        self.layouts.push(Layout {
+            file: None,
+            builtin: None,
+            hidden: Some((owner, name.clone())),
+            verification_type: None,
+            parent: Some(parent),
+            interfaces,
+            superinterfaces,
+            fields,
+            array: None,
+        });
+        self.indices.insert(name, id);
+        self.proxy_access
+            .insert(id, FINAL | if public { PUBLIC } else { 0 });
+        id
+    }
+
     fn load_array(&mut self, descriptor: &str) -> Result<u32> {
         let rank = descriptor.bytes().take_while(|&byte| byte == b'[').count();
         ensure!((1..=255).contains(&rank), "invalid array rank");
         let leaf = &descriptor[rank..];
-        let mut component = if let Some(name) = leaf
+        let component = if let Some(name) = leaf
             .strip_prefix('L')
             .and_then(|name| name.strip_suffix(';'))
         {
@@ -689,13 +1022,28 @@ impl<R: Read + Seek> Classes<R> {
             Value::from_descriptor(byte)?;
             Component::Primitive(byte)
         };
+        Ok(self.define_array_layouts(descriptor, rank, component, None))
+    }
+
+    fn define_array_layouts(
+        &mut self,
+        descriptor: &str,
+        rank: usize,
+        mut component: Component,
+        missing_dependency: Option<&str>,
+    ) -> u32 {
         let interfaces = vec![
             self.load_builtin(Builtin::Cloneable),
             self.load_builtin(Builtin::Serializable),
         ];
+        let indices = if missing_dependency.is_some() {
+            &mut self.verification_types
+        } else {
+            &mut self.indices
+        };
         for index in (0..rank).rev() {
             let name = &descriptor[index..];
-            let id = if let Some(&id) = self.indices.get(name) {
+            let id = if let Some(&id) = indices.get(name) {
                 id
             } else {
                 if matches!(component, Component::Reference(_)) && self.reference_array.is_none() {
@@ -704,6 +1052,7 @@ impl<R: Read + Seek> Classes<R> {
                         file: None,
                         builtin: None,
                         hidden: None,
+                        verification_type: None,
                         parent: None,
                         interfaces: Vec::new(),
                         superinterfaces: BTreeSet::new(),
@@ -716,18 +1065,24 @@ impl<R: Read + Seek> Classes<R> {
                     file: None,
                     builtin: None,
                     hidden: None,
+                    verification_type: missing_dependency.map(|dependency| {
+                        Box::new(VerificationType {
+                            name: name.to_owned(),
+                            missing_dependency: dependency.to_owned(),
+                        })
+                    }),
                     parent: Some(OBJECT),
                     interfaces: interfaces.clone(),
                     superinterfaces: interfaces.iter().copied().collect(),
                     fields: Vec::new(),
                     array: Some((name.into(), component)),
                 });
-                self.indices.insert(name.into(), id);
+                indices.insert(name.into(), id);
                 id
             };
             component = Component::Reference(id);
         }
-        Ok(self.indices[descriptor])
+        indices[descriptor]
     }
 
     /// Runtime-defined array classes share this distinct reference-array type.
@@ -741,6 +1096,7 @@ impl<R: Read + Seek> Classes<R> {
             file: None,
             builtin: None,
             hidden: None,
+            verification_type: None,
             parent: Some(OBJECT),
             interfaces: self.interfaces(object_array).to_vec(),
             superinterfaces: self.superinterfaces(object_array).clone(),
@@ -757,35 +1113,45 @@ impl<R: Read + Seek> Classes<R> {
     fn read(&mut self, class: &str) -> Result<ClassFile> {
         ensure!(
             !class.starts_with("java/"),
-            "{class} requires the Java standard library runtime"
+            MissingRuntimeClass(class.to_owned())
         );
-        let name = format!("{class}.class");
-        let mut selected = Vec::new();
-        for (unit_index, unit) in self.archive.units().iter().enumerate() {
-            if unit.scope == Scope::WebRoot {
-                continue;
+        let units = self.archive.units();
+        let sources = self.class_sources.get_or_insert_with(|| {
+            let mut sources = HashMap::<String, Vec<(usize, usize)>>::new();
+            for (unit_index, unit) in units.iter().enumerate() {
+                if unit.scope == Scope::WebRoot {
+                    continue;
+                }
+                for (index, entry) in unit.entries.iter().enumerate() {
+                    if let Some(name) = entry.name.strip_suffix(".class") {
+                        sources
+                            .entry(name.to_owned())
+                            .or_default()
+                            .push((unit_index, index));
+                    }
+                }
             }
-            let Ok(index) = unit.entries.binary_search_by(|entry| entry.name.cmp(&name)) else {
-                continue;
-            };
-            ensure!(
-                unit.scope != Scope::Launcher,
-                "{class} requires Spring Boot launcher class loading"
-            );
-            selected.push((unit_index, index, unit.path.clone()));
-        }
+            sources
+        });
+        let selected = sources.get(class).map(Vec::as_slice).unwrap_or_default();
+        ensure!(
+            selected
+                .iter()
+                .all(|&(unit, _)| units[unit].scope != Scope::Launcher),
+            "{class} requires Spring Boot launcher class loading"
+        );
         let mut declarations: Vec<ClassFile> = Vec::new();
-        for (unit, index, path) in selected {
+        for &(unit, index) in selected {
             let bytes = self.archive.read_entry(unit, index)?;
             let parsed = if self.remap_servlet {
                 ClassFile::read_with_servlet_namespace(&bytes, self.target, self.preview, true)
             } else {
                 ClassFile::read(&bytes, self.target, self.preview)
             }
-            .with_context(|| format!("{path}/{name}"))?;
+            .with_context(|| format!("{}/{class}.class", self.archive.units()[unit].path))?;
             ensure!(
                 parsed.name == class,
-                "{name} declares class {}",
+                "{class}.class declares class {}",
                 parsed.name
             );
             if parsed.runtime_binding {
@@ -798,7 +1164,14 @@ impl<R: Read + Seek> Classes<R> {
                     .all(|declaration| declaration.matches_declaration(&parsed)),
                 "JavaWC implementation does not match the virtual class declaration for {class}"
             );
-            self.origins.insert(class.to_owned(), unit);
+            if self.origins.get(class) != Some(&(unit, index)) {
+                self.origins.insert(class.to_owned(), (unit, index));
+                if let Some(id) = self.loaded(class)
+                    && let Some(info) = self.reflected_types.get_mut(id as usize)
+                {
+                    *info = None;
+                }
+            }
             return Ok(parsed);
         }
         if declarations.is_empty() {
@@ -810,15 +1183,79 @@ impl<R: Read + Seek> Classes<R> {
     }
 
     pub fn nest_host(&mut self, class: u32) -> u32 {
-        if let Some(name) = self.file(class).and_then(|file| file.nest_host.clone())
-            && package(&name) == package(self.name(class))
-        {
-            let _ = self.load(&name);
-        }
-        self.loaded_nest_host(class)
+        self.resolve_nest_host(class).unwrap_or(class)
     }
 
-    fn loaded_nest_host(&self, class: u32) -> u32 {
+    pub fn resolve_nest_host(&mut self, class: u32) -> Result<u32, NestHostFailure> {
+        if let Some(&host) = self.nest_hosts.get(&class) {
+            return Ok(host);
+        }
+        let Some(member) = self.file(class) else {
+            return Ok(class);
+        };
+        if let Some(name) = member.nest_host.as_deref()
+            && package(name) == package(&member.name)
+            && self.loaded(name).is_none()
+        {
+            if let Some(missing) = self
+                .missing_nest_dependencies
+                .get(name)
+                .filter(|missing| self.loaded(missing).is_none())
+            {
+                return self.missing_nest_host(class, &member.name, name, missing);
+            }
+            self.missing_nest_dependencies.remove(name);
+            if let Err(error) = self.load(name)
+                && self.loaded(name).is_none()
+            {
+                // A known missing dependency can only become available if a later link step
+                // defines it. Other failures can come from an archive read, so retry those.
+                let missing = error
+                    .downcast_ref::<MissingRuntimeClass>()
+                    .map(|failure| failure.0.as_str())
+                    .or_else(|| {
+                        error
+                            .downcast_ref::<LinkageFailure>()
+                            .filter(|failure| failure.class == Builtin::NoClassDefFoundError)
+                            .and_then(|failure| failure.message.as_deref())
+                    });
+                if let Some(missing) = missing
+                    && self.loaded(missing).is_none()
+                    // A manifest classpath may contain mutable exploded classes.
+                    && self.archive.manifest_class_path().is_empty()
+                {
+                    self.missing_nest_dependencies
+                        .insert(name.to_owned(), missing.to_owned());
+                }
+                return match missing {
+                    Some(missing) => self.missing_nest_host(class, &member.name, name, missing),
+                    None => Ok(class),
+                };
+            }
+        }
+        let host = self.loaded_nest_host(class);
+        self.nest_hosts.insert(class, host);
+        Ok(host)
+    }
+
+    fn missing_nest_host(
+        &self,
+        class: u32,
+        member: &str,
+        host: &str,
+        missing: &str,
+    ) -> Result<u32, NestHostFailure> {
+        if self.target == JavaVersion::Java11 {
+            return Err(NestHostFailure {
+                member: member.to_owned(),
+                host: host.to_owned(),
+                missing: missing.to_owned(),
+            });
+        }
+        Ok(class)
+    }
+
+    pub(super) fn loaded_nest_host(&self, class: u32) -> u32 {
         let Some(member) = self.file(class) else {
             return class;
         };
@@ -912,15 +1349,25 @@ impl<R> Classes<R> {
         let mut fields = self.layouts[parent as usize].fields.clone();
         let extra: &[_] = match builtin {
             Builtin::Throwable => THROWABLE_FIELDS,
+            Builtin::UnsupportedCharsetException | Builtin::IllegalCharsetNameException => {
+                &[PAYLOAD]
+            }
             Builtin::LoggingLevel => super::logging::FIELDS,
+            Builtin::Logging(class) => class.fields(),
+            Builtin::SystemLogging(class) => class.fields(),
             Builtin::Reference(class) => class.fields(),
             Builtin::Text(class) => class.fields(),
             Builtin::MissingResourceException => &[PAYLOAD, PAYLOAD],
             Builtin::StackTraceElement => super::stack_trace::ELEMENT_FIELDS,
             Builtin::TracePrintVisit => &[PAYLOAD, PAYLOAD],
             Builtin::MonitorEntry => super::monitor::FIELDS,
+            Builtin::MonitorAcquisition => super::monitor::ACQUISITION_FIELDS,
             Builtin::String => &[PAYLOAD],
             Builtin::Thread => super::threads::FIELDS,
+            Builtin::ThreadGroup => super::threads::group::FIELDS,
+            Builtin::ThreadBuilder(class) => class.fields(),
+            Builtin::Proxy => super::proxy::FIELDS,
+            Builtin::ThreadLocal(class) => class.fields(),
             Builtin::File => &[PAYLOAD, PAYLOAD],
             Builtin::NioPath(class) => class.fields(),
             Builtin::CommandLine(class) => class.fields(),
@@ -945,10 +1392,28 @@ impl<R> Classes<R> {
                 PAYLOAD,
                 PAYLOAD,
                 PAYLOAD,
+                ValType::I32,
+                PAYLOAD,
             ],
             Builtin::RecordComponent => super::reflection::RECORD_COMPONENT_FIELDS,
             Builtin::Date => &[ValType::I64],
+            Builtin::Instant => super::instant::FIELDS,
+            Builtin::Period => super::period::FIELDS,
+            Builtin::DateTimeParseException => super::temporal::PARSE_FIELDS,
             Builtin::Calendar(class) => class.fields(),
+            Builtin::ClassFileApi(class) => class.fields(),
+            Builtin::LegacyTimeZone(class) => class.fields(),
+            Builtin::LocalDate(class) => class.fields(),
+            Builtin::LocalTime => super::local_time::FIELDS,
+            Builtin::ChronoField => super::chrono::FIELD_FIELDS,
+            Builtin::ChronoUnit => super::chrono::UNIT_FIELDS,
+            Builtin::ValueRange => super::chrono::RANGE_FIELDS,
+            Builtin::WeekFields => super::chrono::week_fields::FIELDS,
+            Builtin::ComputedWeekField => super::chrono::week_field::FIELDS,
+            Builtin::IsoDateUnit => super::chrono::week_unit::FIELDS,
+            Builtin::TemporalAdjusterValue => super::chrono::adjusters::FIELDS,
+            Builtin::LocalDateTime => super::local_date_time::FIELDS,
+            Builtin::ZonedDateTime(class) => class.fields(),
             Builtin::Annotation(class) => class.fields(),
             Builtin::Generic(class) => class.fields(),
             Builtin::Compiler(class) => class.fields(),
@@ -968,6 +1433,13 @@ impl<R> Classes<R> {
             ],
             Builtin::Enum => &[PAYLOAD, ValType::I32],
             Builtin::Language(super::language::Class::Package) => &super::language::package::FIELDS,
+            Builtin::Language(super::language::Class::Management(class)) => class.fields(),
+            super::language::lookup::BUILTIN => &super::language::lookup::FIELDS,
+            super::language::method_type::BUILTIN => &super::language::method_type::FIELDS,
+            Builtin::Language(super::language::Class::VarHandle) => &[ValType::I32; 3],
+            Builtin::Language(super::language::Class::FieldVarHandle) => {
+                super::language::var_handle::fields::FIELDS
+            }
             Builtin::Language(Module) => &[PAYLOAD, PAYLOAD, ValType::I32],
             Builtin::Language(ModuleLayer | super::language::Class::Configuration) => {
                 &[ValType::I32, PAYLOAD, PAYLOAD]
@@ -989,22 +1461,65 @@ impl<R> Classes<R> {
             Builtin::Language(super::language::Class::KeyComparator) => {
                 &[ValType::I32, PAYLOAD, PAYLOAD]
             }
+            Builtin::Language(super::language::Class::ChainedComparator) => &[PAYLOAD, PAYLOAD],
+            Builtin::Language(super::language::Class::NullComparator) => &[ValType::I32, PAYLOAD],
+            Builtin::Language(super::language::Class::PredicateAdapter(_)) => {
+                super::language::predicate::FIELDS
+            }
+            Builtin::Language(super::language::Class::OrderComparator(
+                super::language::comparator::order::Kind::Wrapper,
+            )) => &[PAYLOAD],
             Builtin::ClassLoader => super::resource::LOADER_FIELDS,
-            Builtin::FilterOutputStream => &[super::exceptions::PAYLOAD],
+            Builtin::SecureClassLoader => super::resource::url_loader::SECURE_FIELDS,
+            Builtin::UrlClassLoader => super::resource::url_loader::FIELDS,
+            Builtin::UrlLoaderResources => super::resource::url_loader::RESOURCE_CURSOR_FIELDS,
+            Builtin::FilterOutputStream => super::resource::output::FILTER_FIELDS,
+            Builtin::BufferedOutputStream => super::resource::output::BUFFER_FIELDS,
             Builtin::PrintStream => super::print_stream::FIELDS,
             Builtin::Formatter(class) => class.fields(),
-            Builtin::Url => &[ValType::I32, PAYLOAD, PAYLOAD, PAYLOAD],
+            Builtin::Url => &[ValType::I32, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD],
             Builtin::SecurityDomain(class) => class.fields(),
-            Builtin::UrlConnection => &[PAYLOAD],
+            Builtin::UrlConnection => super::resource::URL_CONNECTION_FIELDS,
+            Builtin::HttpUrlConnection => super::resource::HTTP_URL_CONNECTION_FIELDS,
+            Builtin::HttpRetryException => super::resource::HTTP_RETRY_FIELDS,
+            Builtin::JarUrlConnection => &[PAYLOAD, PAYLOAD],
+            Builtin::ArchiveJarUrlConnection => &[PAYLOAD],
+            Builtin::LiveHttpUrlConnection => &[
+                ValType::Ref(wasm_encoder::RefType::EXTERNREF),
+                PAYLOAD,
+                PAYLOAD,
+                PAYLOAD,
+                PAYLOAD,
+            ],
+            Builtin::HttpUrlRequestOutputStream => {
+                &[ValType::Ref(wasm_encoder::RefType::EXTERNREF)]
+            }
+            Builtin::FileUrlConnection => &[PAYLOAD],
             Builtin::ArchiveInputStream => &[ValType::I32; 4],
             Builtin::ByteArrayInputStream => &[PAYLOAD, ValType::I32, ValType::I32, ValType::I32],
             Builtin::FilterInputStream => &[PAYLOAD],
+            Builtin::SequenceInputStream => super::resource::sequence::FIELDS,
+            Builtin::DataInputStream => super::resource::data_input::FIELDS,
+            Builtin::DataOutputStream => super::resource::data_output::FIELDS,
+            Builtin::ObjectInputStream => super::resource::object_input::FIELDS,
+            Builtin::ObjectOutputStream => super::resource::object_output::FIELDS,
+            Builtin::Process(class) => class.fields(),
+            Builtin::ObjectBlockOutputStream => super::resource::object_output::block::FIELDS,
+            Builtin::Serialization(class) => class.fields(),
+            Builtin::ObjectBlockInputStream => super::resource::object_input::block::FIELDS,
+            Builtin::PushbackInputStream => super::resource::data_input::pushback::FIELDS,
             Builtin::BufferedInputStream => super::resource::buffered::FIELDS,
             Builtin::WasiInputStream => &[ValType::I32],
             Builtin::DecodedInput => super::resource::decoded_input::FIELDS,
             Builtin::DigestInputStream => &[PAYLOAD, ValType::I32],
             Builtin::Collections(class) => class.fields(),
             Builtin::Streams(class) => class.fields(),
+            Builtin::Base64(class) => class.fields(),
+            Builtin::Naming(class) => class.fields(),
+            Builtin::Beans(class) => class.fields(),
+            Builtin::Sql(class) => class.fields(),
+            Builtin::Desktop(class) => class.fields(),
+            Builtin::ZipReader(class) => class.fields(),
             Builtin::Services(class) => class.fields(),
             Builtin::Http(class) => class.fields(),
             Builtin::Concurrent(class) => class.fields(),
@@ -1032,6 +1547,7 @@ impl<R> Classes<R> {
             file: None,
             builtin: Some(builtin),
             hidden: None,
+            verification_type: None,
             parent: Some(parent),
             interfaces,
             superinterfaces,
@@ -1066,6 +1582,9 @@ impl<R> Classes<R> {
 
     pub fn name(&self, class: u32) -> &str {
         let layout = &self.layouts[class as usize];
+        if let Some(kind) = &layout.verification_type {
+            return &kind.name;
+        }
         if let Some((_, name)) = &layout.hidden {
             return name;
         }
@@ -1087,10 +1606,14 @@ impl<R> Classes<R> {
 
     pub fn binary_name(&self, class: u32) -> String {
         let mut name = self.name(class).replace('/', ".");
-        if self.defining_class(class) != class {
+        if self.defining_class(class) != class && !self.is_linked_proxy(class) {
             name.push_str(&format!("/0x{class:x}"));
         }
         name
+    }
+
+    pub fn is_linked_proxy(&self, class: u32) -> bool {
+        self.proxy_access.contains_key(&class)
     }
 
     pub fn simple_name(&self, class: u32) -> String {
@@ -1127,6 +1650,9 @@ impl<R> Classes<R> {
         if let Some(builtin) = self.builtin(class) {
             return super::declarations::access(builtin, self.target.release());
         }
+        if let Some(&access) = self.proxy_access.get(&class) {
+            return access;
+        }
         if self.layouts[class as usize].hidden.is_some() {
             return FINAL | 0x1000;
         }
@@ -1141,6 +1667,29 @@ impl<R> Classes<R> {
             .file
             .as_ref()
             .map_or(PUBLIC, |file| file.access)
+    }
+
+    pub fn reflected_modifiers(&self, class: u32) -> u16 {
+        use super::resource::class_type::{
+            ARRAY_ACCESS_MODIFIERS, ARRAY_MODIFIERS, PRIMITIVE_MODIFIERS,
+        };
+
+        if let Some(component) = self.component(class) {
+            let flags = match component {
+                Component::Reference(component) => self.reflected_modifiers(component),
+                Component::Primitive(_) => PRIMITIVE_MODIFIERS,
+            };
+            return flags & ARRAY_ACCESS_MODIFIERS | ARRAY_MODIFIERS;
+        }
+        if let Some(file) = self.file(class) {
+            return file.reflected_class_modifiers();
+        }
+        self.builtin(class).map_or_else(
+            || self.access(class),
+            |builtin| {
+                super::declarations::reflected_class_modifiers(builtin, self.target.release())
+            },
+        )
     }
 
     pub fn parent(&self, class: u32) -> Option<u32> {
@@ -1166,10 +1715,24 @@ impl<R> Classes<R> {
         self.reference_array
     }
 
+    pub(super) fn linked_class_count(&self) -> i64 {
+        self.layouts
+            .iter()
+            .filter(|layout| {
+                layout.array.is_none()
+                    && layout.verification_type.is_none()
+                    && (layout.file.is_some()
+                        || layout.builtin.is_some()
+                        || layout.hidden.is_some())
+            })
+            .count() as i64
+    }
+
     pub fn java_types(&self) -> impl Iterator<Item = u32> {
         (0..self.count()).filter(move |&class| {
             Some(class) != self.reference_array
                 && Some(class) != self.dynamic_array
+                && self.layouts[class as usize].verification_type.is_none()
                 && !self.is_interface(class)
         })
     }
@@ -1334,7 +1897,7 @@ pub(super) fn package(class: &str) -> &str {
 
 #[cfg(test)]
 mod tests {
-    use std::io::Cursor;
+    use std::io::{Cursor, Write};
 
     use wasm_encoder::{
         CodeSection, ExportKind, ExportSection, Function, FunctionSection, HeapType,
@@ -1342,6 +1905,64 @@ mod tests {
     };
 
     use super::*;
+
+    #[test]
+    fn retries_nest_host_after_its_missing_dependency_is_linked() {
+        fn class(name: &str, parent: &str, peer: &str, host: bool) -> Vec<u8> {
+            let attribute = if host { "NestMembers" } else { "NestHost" };
+            let mut bytes = vec![0xca, 0xfe, 0xba, 0xbe, 0, 0, 0, 55, 0, 8];
+            for text in [name, parent, peer, attribute] {
+                bytes.push(1);
+                bytes.extend_from_slice(&(text.len() as u16).to_be_bytes());
+                bytes.extend_from_slice(text.as_bytes());
+            }
+            bytes.extend([7, 0, 1, 7, 0, 2, 7, 0, 3]);
+            for value in [PUBLIC, 5, 6, 0, 0, 0, 1, 4] {
+                bytes.extend_from_slice(&value.to_be_bytes());
+            }
+            if host {
+                bytes.extend([0, 0, 0, 4, 0, 1, 0, 7]);
+            } else {
+                bytes.extend([0, 0, 0, 2, 0, 7]);
+            }
+            bytes
+        }
+
+        let host = "example/Outer";
+        let member = "example/Outer$Member";
+        let missing = "java/example/Missing";
+        let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        for (name, bytes) in [
+            (host, class(host, missing, member, true)),
+            (member, class(member, OBJECT_NAME, host, false)),
+        ] {
+            zip.start_file(
+                format!("{name}.class"),
+                zip::write::SimpleFileOptions::default(),
+            )
+            .unwrap();
+            zip.write_all(&bytes).unwrap();
+        }
+        let archive =
+            BinaryArchive::open(zip.finish().unwrap(), JavaVersion::Java11, false).unwrap();
+        let mut classes = Classes::new(archive, JavaVersion::Java11, false);
+        let member = classes.load(member).unwrap();
+        let failure = classes.resolve_nest_host(member).unwrap_err();
+        assert_eq!(failure.member, "example/Outer$Member");
+        assert_eq!(failure.host, host);
+        assert_eq!(failure.missing, missing);
+        assert_eq!(classes.nest_host(member), member);
+        assert_eq!(classes.missing_nest_dependencies[host], missing);
+        assert_eq!(
+            classes.load(host).unwrap_err().to_string(),
+            "java/example/Missing requires the Java standard library runtime"
+        );
+
+        classes.indices.insert(missing.into(), OBJECT);
+        let resolved = classes.nest_host(member);
+        assert_eq!(classes.loaded(host), Some(resolved));
+        assert_eq!(classes.nest_host(member), resolved);
+    }
 
     #[test]
     fn distinguishes_gc_classes_with_identical_fields() {
@@ -1355,6 +1976,7 @@ mod tests {
                 file: None,
                 builtin: None,
                 hidden: None,
+                verification_type: None,
                 parent: Some(OBJECT),
                 interfaces: Vec::new(),
                 superinterfaces: BTreeSet::new(),

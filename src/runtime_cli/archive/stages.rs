@@ -22,7 +22,7 @@ use wasmtime_wasi::runtime;
 
 use super::{
     Runtime,
-    http::{asynchronous, handshake, response, upload},
+    http::{asynchronous, cookies, handshake, response, upload, websocket},
 };
 
 type Object = Rooted<StructRef>;
@@ -32,15 +32,10 @@ type Access<T> = fn(&mut T) -> &mut Runtime;
 #[derive(Default)]
 pub(super) struct Stages {
     pub(super) ready: Arc<Notify>,
+    pub(super) websockets: websocket::frames::Subscriptions,
     watched: HashMap<usize, Watch>,
     completed: Vec<Watch>,
     work: Vec<OwnedRooted<StructRef>>,
-}
-
-impl Stages {
-    pub(super) fn active(&self) -> bool {
-        !self.watched.is_empty() || !self.completed.is_empty() || !self.work.is_empty()
-    }
 }
 
 pub(in crate::runtime_cli) struct IoEvents {
@@ -48,7 +43,9 @@ pub(in crate::runtime_cli) struct IoEvents {
     flags: Vec<Arc<AtomicBool>>,
     uploads: Option<Arc<upload::Queue>>,
     handshakes: Option<Arc<handshake::Queue>>,
+    cookies: Option<Arc<cookies::Queue>>,
     responses: Vec<Arc<response::Publisher>>,
+    websockets: Vec<Arc<websocket::frames::Socket>>,
 }
 
 struct Watch {
@@ -58,6 +55,7 @@ struct Watch {
 
 struct Exports {
     poll: Option<TypedFunc<(Ref, i64), ()>>,
+    executor: Option<TypedFunc<Ref, Ref>>,
     watch: Option<TypedFunc<(Ref, i32), i32>>,
     action: Option<TypedFunc<(i32, Ref, Ref, Ref), Ref>>,
     wrap: Option<TypedFunc<Ref, Ref>>,
@@ -76,7 +74,9 @@ impl IoEvents {
                 .collect(),
             uploads: runtime.uploads.queue(),
             handshakes: runtime.handshakes.queue(),
+            cookies: runtime.cookies.queue(),
             responses: runtime.responses.watched(),
+            websockets: runtime.stages.websockets.watched(),
         }
     }
 
@@ -92,6 +92,8 @@ impl IoEvents {
                     .as_ref()
                     .is_some_and(|queue| queue.pending())
                 || self.responses.iter().any(|publisher| publisher.ready())
+                || self.websockets.iter().any(|socket| socket.ready())
+                || self.cookies.as_ref().is_some_and(|queue| queue.pending())
             {
                 return;
             }
@@ -123,6 +125,7 @@ impl Exports {
         }
         Ok(Self {
             poll: function!(abi::FUTURE_POLL),
+            executor: function!(abi::FUTURE_HTTP_EXECUTOR),
             watch: function!(abi::FUTURE_WATCH),
             action: function!(abi::FUTURE_ACTION),
             wrap: function!(abi::FUTURE_WRAP),
@@ -190,6 +193,25 @@ pub(super) fn pump_until<T: 'static>(
 pub(super) fn link<T: 'static>(linker: &mut Linker<T>, runtime: Access<T>) -> Result<()> {
     linker.func_wrap(
         abi::MODULE,
+        Import::FutureHttpExecutor.name(),
+        move |mut caller: Caller<'_, T>, target: Object| {
+            let exports = Exports::new(&mut caller)?;
+            if exports.executor.is_none() {
+                return Ok(None);
+            }
+            let mut machine = Machine {
+                store: caller.as_context_mut(),
+                exports: &exports,
+                runtime,
+            };
+            match machine.producer(target)? {
+                Some(source) => machine.http_executor(source),
+                None => Ok(None),
+            }
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
         Import::FutureDrive.name(),
         move |mut caller: Caller<'_, T>, target: Object, wait: i64| {
             let exports = Exports::new(&mut caller)?;
@@ -242,7 +264,18 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>, runtime: Access<T>) -> Re
               add: i32|
               -> Result<()> {
             if let Some(task) = task {
-                let completed = asynchronous::completion(&caller, &task)?;
+                let data = task.data(&caller)?;
+                let completed = if let Some(opening) =
+                    data.and_then(|value| value.downcast_ref::<websocket::Task>())
+                {
+                    opening.completed()
+                } else if let Some(write) =
+                    data.and_then(|value| value.downcast_ref::<Arc<websocket::frames::SendTask>>())
+                {
+                    write.completed()
+                } else {
+                    asynchronous::completion(&caller, &task)?
+                };
                 let key = Arc::as_ptr(&completed) as usize;
                 if add != 0 {
                     let source = source.to_owned_rooted(&mut caller)?;
@@ -356,6 +389,13 @@ impl<T: 'static> Machine<'_, '_, T> {
             .call(&mut self.store, (Some(future.to_eqref()), wait))
     }
 
+    fn http_executor(&mut self, future: Object) -> Result<Option<Rooted<EqRef>>> {
+        match &self.exports.executor {
+            Some(executor) => executor.call(&mut self.store, Some(future.to_eqref())),
+            None => Ok(None),
+        }
+    }
+
     fn watch(&mut self, future: Object, add: bool) -> Result<bool> {
         let Some(watch) = &self.exports.watch else {
             return Ok(false);
@@ -390,6 +430,13 @@ impl<T: 'static> Machine<'_, '_, T> {
         }
         if wait == 0 {
             self.poll(target, 0)?;
+            if self.exports.executor.is_some()
+                && self.object(target, PRODUCER)?.is_some()
+                && let Some(root) = self.producer(target)?
+                && self.http_executor(root)?.is_some()
+            {
+                self.poll(root, 0)?;
+            }
             self.events(0)?;
             return Ok(());
         }
@@ -436,7 +483,9 @@ impl<T: 'static> Machine<'_, '_, T> {
         self.drain()?;
         let mut delivered = upload::pump(&mut self.store, self.runtime)?;
         delivered |= handshake::pump(&mut self.store, self.runtime)?;
+        delivered |= cookies::pump(&mut self.store, self.runtime)?;
         delivered |= response::pump(&mut self.store, self.runtime)?;
+        delivered |= websocket::frames::pump(&mut self.store, self.runtime)?;
         if !delivered
             && wait != 0
             && self.stages().completed.is_empty()
@@ -453,7 +502,9 @@ impl<T: 'static> Machine<'_, '_, T> {
             });
             delivered = upload::pump(&mut self.store, self.runtime)?;
             delivered |= handshake::pump(&mut self.store, self.runtime)?;
+            delivered |= cookies::pump(&mut self.store, self.runtime)?;
             delivered |= response::pump(&mut self.store, self.runtime)?;
+            delivered |= websocket::frames::pump(&mut self.store, self.runtime)?;
         }
         loop {
             let stages = self.stages();
@@ -647,9 +698,14 @@ impl<T: 'static> Machine<'_, '_, T> {
             .to_anyref()
             .as_struct(&self.store)?
             .context("invalid HTTP exchange response")?;
-        let publisher = self
-            .reference(raw, http_layout::RESPONSE_BODY)?
-            .context("missing response publisher")?;
+        let Some(publisher) = self.reference(raw, http_layout::RESPONSE_BODY)? else {
+            // A failed HTTPS CONNECT returns a synthetic 407 without a body.
+            wasmtime::ensure!(
+                raw.payload_field(&mut self.store, 0)?.unwrap_i32() == 407,
+                "missing response publisher"
+            );
+            return self.finish(target, Some(response), None);
+        };
         self.put(target, http_layout::HANDLED_PUBLISHER, Some(publisher))?;
         let handler = self.reference(node, ACTION)?;
         let subscriber = match self.invoke(HTTP_HANDLER, handler, Some(response), None)? {

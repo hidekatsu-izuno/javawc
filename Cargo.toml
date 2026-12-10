@@ -11,6 +11,19 @@ exclude = ["/third_party/openjdk", "/third_party/tomcat"]
 name = "javawc-cli"
 path = "src/main.rs"
 
+# A development CLI also compiles application Wasm at startup.
+[profile.dev.package.cranelift-codegen]
+opt-level = 2
+
+[profile.dev.package.cranelift-frontend]
+opt-level = 2
+
+[profile.dev.package.regalloc2]
+opt-level = 2
+
+[profile.dev.package.wasmtime-internal-cranelift]
+opt-level = 2
+
 [dependencies]
 anyhow = "1"
 bitflags = "2"
@@ -42,6 +55,7 @@ tempfile = "3"
 tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
 tokio-openssl = "0.6"
 unicode-general-category = "1"
+url = "2.5"
 wasm-encoder = "0.264"
 wasmparser = { version = "0.264", default-features = false, features = ["std", "validate", "features", "component-model"] }
 wasm-compose = "0.264"

@@ -1,5 +1,11 @@
 use std::io::{Read, Seek};
 
+mod address;
+mod endpoint;
+mod generic;
+
+use generic::{GET as GET_OPTION, SET as SET_OPTION, SUPPORTED as SUPPORTED_OPTIONS};
+
 use anyhow::Result;
 use wasm_encoder::{AbstractHeapType, BlockType, HeapType, Instruction as W, RefType, ValType};
 
@@ -11,8 +17,11 @@ use super::{
     engine, fail_if, field, instance, literal, native, nonnull, set_field, throw,
 };
 use crate::{
-    java::classfile::{ABSTRACT, MethodRef, PUBLIC, STATIC},
-    wasm::archive_runtime::{Import, crypto as jca, socket as op},
+    java::classfile::{ABSTRACT, FINAL, MethodRef, PUBLIC, STATIC},
+    wasm::{
+        archive_runtime::{Import, crypto as jca, socket as op},
+        bytecode::exceptions,
+    },
 };
 
 const ARRAY: HeapType = HeapType::Abstract {
@@ -24,6 +33,7 @@ const NULL_CHARS: W<'static> = W::RefNull(ARRAY);
 const NULL_HANDLE: W<'static> = W::RefNull(RefType::EXTERNREF.heap_type);
 const SOCKET: &str = "()Ljava/net/Socket;";
 const LISTENER: &str = "()Ljava/net/ServerSocket;";
+const LISTENER_ADDRESS: &str = "(IILjava/net/InetAddress;)Ljava/net/ServerSocket;";
 const PARAMETERS: &str = "()Ljavax/net/ssl/SSLParameters;";
 const CLIENT_LAYER: &str = "(Ljava/net/Socket;Ljava/lang/String;IZ)Ljava/net/Socket;";
 const SERVER_LAYER: &str = "(Ljava/net/Socket;Ljava/io/InputStream;Z)Ljava/net/Socket;";
@@ -31,9 +41,15 @@ const SERVER_LAYER: &str = "(Ljava/net/Socket;Ljava/io/InputStream;Z)Ljava/net/S
 #[derive(Clone, Copy)]
 pub(super) enum Op {
     Abstract,
-    Address(u8),
+    InitAddress,
+    Channel,
+    Address(address::Source),
     AddressField(u32),
-    Init(bool, bool),
+    AddressName,
+    AddressUnresolved,
+    UnresolvedAddress,
+    Init(bool, u8),
+    InitInet(bool),
     Create(bool, u8),
     Layer(bool),
     DefaultFactory(bool),
@@ -41,7 +57,12 @@ pub(super) enum Op {
     FactoryCiphers(bool),
     Connect(bool, bool),
     Accept,
+    Endpoint { peer: bool, wrapped: bool },
     Control(i32, bool, bool),
+    Linger,
+    GenericOption(bool),
+    SupportedOptions,
+    PerformancePreferences,
     Stream(bool),
     Read(bool),
     Write(bool),
@@ -59,14 +80,25 @@ pub(super) enum Op {
 impl Op {
     runtime_methods! {
         class, name, descriptor => Self;
-        (InetSocketAddress, "<init>", "(Ljava/lang/String;I)V") => Self::Address(2),
-        (InetSocketAddress, "<init>", "(I)V") => Self::Address(1),
-        (InetSocketAddress, "getHostName" | "getHostString", STRING) => Self::AddressField(0),
+        (SocketAddress, "<init>", "()V") => Self::InitAddress,
+        (Socket, "getChannel", "()Ljava/nio/channels/SocketChannel;") => Self::Channel,
+        (ServerSocket, "getChannel", "()Ljava/nio/channels/ServerSocketChannel;") => Self::Channel,
+        (InetSocketAddress, "<init>", "(Ljava/lang/String;I)V") => Self::Address(address::Source::Host),
+        (InetSocketAddress, "<init>", "(Ljava/net/InetAddress;I)V") => Self::Address(address::Source::Inet),
+        (InetSocketAddress, "<init>", "(I)V") => Self::Address(address::Source::Wildcard),
+        (InetSocketAddress, "getHostName" | "getHostString", STRING) => Self::AddressName,
         (InetSocketAddress, "getPort", "()I") => Self::AddressField(1),
-        (Socket, "<init>", "()V") => Self::Init(false, false),
-        (Socket, "<init>", "(Ljava/lang/String;I)V") => Self::Init(false, true),
-        (ServerSocket, "<init>", "()V") => Self::Init(true, false),
-        (ServerSocket, "<init>", "(I)V") => Self::Init(true, true),
+        (InetSocketAddress, "getAddress", "()Ljava/net/InetAddress;") => Self::AddressField(address::INET_ADDRESS),
+        (InetSocketAddress, "isUnresolved", "()Z") => Self::AddressUnresolved,
+        (InetSocketAddress, "createUnresolved", "(Ljava/lang/String;I)Ljava/net/InetSocketAddress;") => Self::UnresolvedAddress,
+        (Socket, "<init>", "()V") => Self::Init(false, 0),
+        (Socket, "<init>", "(Ljava/lang/String;I)V") => Self::Init(false, 2),
+        (Socket, "<init>", "(Ljava/net/InetAddress;I)V") => Self::InitInet(false),
+        (Socket, "<init>", "(Ljava/net/InetAddress;ILjava/net/InetAddress;I)V") => Self::InitInet(true),
+        (ServerSocket, "<init>", "()V") => Self::Init(true, 0),
+        (ServerSocket, "<init>", "(I)V") => Self::Init(true, 1),
+        (ServerSocket, "<init>", "(II)V") => Self::Init(true, 2),
+        (ServerSocket, "<init>", "(IILjava/net/InetAddress;)V") => Self::Init(true, 3),
         (Socket, "connect", "(Ljava/net/SocketAddress;)V") => Self::Connect(false, false),
         (Socket, "connect", "(Ljava/net/SocketAddress;I)V") => Self::Connect(false, true),
         (ServerSocket, "bind", "(Ljava/net/SocketAddress;)V") => Self::Connect(true, false),
@@ -80,9 +112,32 @@ impl Op {
         (Socket, "isInputShutdown", "()Z") => Self::Control(op::IS_INPUT_SHUTDOWN, false, true),
         (Socket, "isOutputShutdown", "()Z") => Self::Control(op::IS_OUTPUT_SHUTDOWN, false, true),
         (Socket, "getPort", "()I") => Self::Control(op::PEER_PORT, false, true),
+        (Socket, "getInetAddress", "()Ljava/net/InetAddress;") => Self::Endpoint { peer: true, wrapped: false },
+        (Socket, "getRemoteSocketAddress", "()Ljava/net/SocketAddress;") => Self::Endpoint { peer: true, wrapped: true },
+        (Socket, "getLocalAddress", "()Ljava/net/InetAddress;") => Self::Endpoint { peer: false, wrapped: false },
+        (ServerSocket, "getInetAddress", "()Ljava/net/InetAddress;") => Self::Endpoint { peer: false, wrapped: false },
+        (Socket | ServerSocket, "getLocalSocketAddress", "()Ljava/net/SocketAddress;") => Self::Endpoint { peer: false, wrapped: true },
         (Socket | ServerSocket, "getLocalPort", "()I") => Self::Control(op::LOCAL_PORT, false, true),
         (Socket | ServerSocket, "getSoTimeout", "()I") => Self::Control(op::GET_TIMEOUT, false, true),
         (Socket | ServerSocket, "setSoTimeout", "(I)V") => Self::Control(op::SET_TIMEOUT, true, false),
+        (Socket | ServerSocket, "getReceiveBufferSize", "()I") => Self::Control(op::option_control(op::RECEIVE_BUFFER, false), false, true),
+        (Socket | ServerSocket, "setReceiveBufferSize", "(I)V") => Self::Control(op::option_control(op::RECEIVE_BUFFER, true), true, false),
+        (Socket, "getSendBufferSize", "()I") => Self::Control(op::option_control(op::SEND_BUFFER, false), false, true),
+        (Socket, "setSendBufferSize", "(I)V") => Self::Control(op::option_control(op::SEND_BUFFER, true), true, false),
+        (Socket, "getKeepAlive", "()Z") => Self::Control(op::option_control(op::KEEP_ALIVE, false), false, true),
+        (Socket, "setKeepAlive", "(Z)V") => Self::Control(op::option_control(op::KEEP_ALIVE, true), true, false),
+        (Socket | ServerSocket, "getReuseAddress", "()Z") => Self::Control(op::option_control(op::REUSE_ADDRESS, false), false, true),
+        (Socket | ServerSocket, "setReuseAddress", "(Z)V") => Self::Control(op::option_control(op::REUSE_ADDRESS, true), true, false),
+        (Socket, "getTcpNoDelay", "()Z") => Self::Control(op::option_control(op::NO_DELAY, false), false, true),
+        (Socket, "setTcpNoDelay", "(Z)V") => Self::Control(op::option_control(op::NO_DELAY, true), true, false),
+        (Socket, "getOOBInline", "()Z") => Self::Control(op::option_control(op::OOB_INLINE, false), false, true),
+        (Socket, "setOOBInline", "(Z)V") => Self::Control(op::option_control(op::OOB_INLINE, true), true, false),
+        (Socket, "getSoLinger", "()I") => Self::Control(op::option_control(op::LINGER, false), false, true),
+        (Socket, "setSoLinger", "(ZI)V") => Self::Linger,
+        (Socket, "setOption", SET_OPTION) => Self::GenericOption(true),
+        (Socket, "getOption", GET_OPTION) => Self::GenericOption(false),
+        (Socket, "supportedOptions", SUPPORTED_OPTIONS) => Self::SupportedOptions,
+        (Socket | ServerSocket, "setPerformancePreferences", "(III)V") => Self::PerformancePreferences,
         (Socket, "getInputStream", "()Ljava/io/InputStream;") => Self::Stream(false),
         (Socket, "getOutputStream", "()Ljava/io/OutputStream;") => Self::Stream(true),
         (SocketInput, "read", "()I") => Self::Read(false),
@@ -102,10 +157,11 @@ impl Op {
         (SslSocketFactory, "createSocket", CLIENT_LAYER | SERVER_LAYER) => Self::Abstract,
         (SslSocketFactoryImpl, "createSocket", CLIENT_LAYER) => Self::Layer(false),
         (SslSocketFactoryImpl, "createSocket", SERVER_LAYER) => Self::Layer(true),
-        (ServerSocketFactory | SslServerSocketFactory, "createServerSocket", LISTENER | "(I)Ljava/net/ServerSocket;" | "(II)Ljava/net/ServerSocket;") => Self::Abstract,
+        (ServerSocketFactory | SslServerSocketFactory, "createServerSocket", LISTENER | "(I)Ljava/net/ServerSocket;" | "(II)Ljava/net/ServerSocket;" | LISTENER_ADDRESS) => Self::Abstract,
         (SslServerSocketFactoryImpl, "createServerSocket", LISTENER) => Self::Create(true, 0),
         (SslServerSocketFactoryImpl, "createServerSocket", "(I)Ljava/net/ServerSocket;") => Self::Create(true, 1),
         (SslServerSocketFactoryImpl, "createServerSocket", "(II)Ljava/net/ServerSocket;") => Self::Create(true, 2),
+        (SslServerSocketFactoryImpl, "createServerSocket", LISTENER_ADDRESS) => Self::Create(true, 3),
         (SslSocketFactory | SslServerSocketFactory, "getDefaultCipherSuites" | "getSupportedCipherSuites", PROTOCOLS) => Self::Abstract,
         (SslSocketFactoryImpl | SslServerSocketFactoryImpl, "getDefaultCipherSuites", PROTOCOLS) => Self::FactoryCiphers(false),
         (SslSocketFactoryImpl | SslServerSocketFactoryImpl, "getSupportedCipherSuites", PROTOCOLS) => Self::FactoryCiphers(true),
@@ -140,7 +196,8 @@ impl Op {
         PUBLIC
             | match self {
                 Self::Abstract => ABSTRACT,
-                Self::DefaultFactory(_) => STATIC,
+                Self::DefaultFactory(_) | Self::UnresolvedAddress => STATIC,
+                Self::AddressField(_) | Self::AddressName | Self::AddressUnresolved => FINAL,
                 _ => 0,
             }
     }
@@ -155,64 +212,63 @@ impl Op {
         let mut locals = Vec::new();
         match self {
             Self::Abstract => code.push(W::Unreachable),
-            Self::Address(args) => {
-                port(u32::from(args), linker, code);
-                if args == 2 {
-                    nonnull(1, linker, code);
-                    set_field(class, 0, [W::LocalGet(1)], code);
-                }
-                set_field(class, 1, [W::LocalGet(u32::from(args))], code);
-            }
+            Self::Address(source) => locals = address::construct(source, class, linker, code)?,
             Self::AddressField(index) => field(class, index, 0, code),
-            Self::Init(server, connect) => {
-                let args = if !connect {
-                    0
-                } else if server {
-                    1
-                } else {
-                    2
-                };
-                let status = args + 1;
+            Self::AddressName => locals = address::host(class, linker, code)?,
+            Self::AddressUnresolved => {
+                field(class, address::INET_ADDRESS, 0, code);
+                code.push(W::RefIsNull);
+            }
+            Self::UnresolvedAddress => address::unresolved(linker, code)?,
+            Self::InitInet(bind) => {
+                let status = if bind { 5 } else { 3 };
                 let handle = status + 1;
                 locals.extend([ValType::I32, EXTERN]);
-                code.push(NULL_HANDLE.clone());
-                open(server, handle, status, linker, code);
-                if connect {
-                    port(args, linker, code);
-                    code.extend([W::LocalGet(handle), W::RefAsNonNull]);
-                    if server {
-                        code.push(NULL_CHARS.clone());
-                    } else {
-                        engine::optional_text(1, linker, code)?;
-                    }
-                    code.extend([
-                        W::LocalGet(args),
-                        W::I32Const(0),
-                        W::Call(linker.import(Import::SocketConnect)),
-                    ]);
-                    check_status(status, 0, linker, code);
+                nonnull(1, linker, code);
+                address::check_port(2, linker, code)?;
+                if bind {
+                    address::check_port(4, linker, code)?;
                 }
+                code.push(NULL_HANDLE);
+                open(false, handle, status, linker, code);
+                code.extend([W::LocalGet(handle), W::RefAsNonNull]);
+                typed_connect(1, 2, bind.then_some((3, 4)), None, linker, code);
+                check_status(status, 0, linker, code);
                 set_field(class, 0, [W::LocalGet(handle)], code);
             }
-            Self::Create(server, args) => {
+            Self::Init(server, args) | Self::Create(server, args) => {
                 let args = u32::from(args);
                 let status = args + 1;
                 let handle = status + 1;
+                let factory = matches!(self, Self::Create(..));
                 locals.extend([ValType::I32, EXTERN]);
-                load_factory_context(class, linker, code);
+                if server && args == 3 {
+                    locals.push(PAYLOAD);
+                }
+                if factory {
+                    load_factory_context(class, linker, code);
+                } else {
+                    code.push(NULL_HANDLE.clone());
+                }
                 open(server, handle, status, linker, code);
                 if args != 0 {
                     let port_local = if server { 1 } else { 2 };
-                    port(port_local, linker, code);
-                    code.extend([W::LocalGet(handle), W::RefAsNonNull]);
                     if server {
+                        listener_port(class, port_local, linker, code)?;
+                    } else {
+                        port(port_local, linker, code);
+                    }
+                    code.extend([W::LocalGet(handle), W::RefAsNonNull]);
+                    if server && args == 3 {
+                        listener_address(handle + 1, linker, code)?;
+                    } else if server {
                         code.push(NULL_CHARS.clone());
                     } else {
                         engine::optional_text(1, linker, code)?;
                     }
                     code.extend([
                         W::LocalGet(port_local),
-                        if server && args == 2 {
+                        if server && args >= 2 {
                             W::LocalGet(2)
                         } else {
                             W::I32Const(0)
@@ -221,7 +277,11 @@ impl Op {
                     ]);
                     check_status(status, 0, linker, code);
                 }
-                construct(handle, server, Some(class), linker, code);
+                if factory {
+                    construct(handle, server, Some(class), linker, code);
+                } else {
+                    set_field(class, 0, [W::LocalGet(handle)], code);
+                }
             }
             Self::Layer(server) => {
                 // Arguments are receiver, transport, host/prefix, [port], autoClose.
@@ -291,6 +351,20 @@ impl Op {
                 code.push(W::LocalSet(port));
                 if server {
                     code.push(W::End);
+                } else {
+                    let inet = port + 1;
+                    locals.push(PAYLOAD);
+                    field(address, address::INET_ADDRESS, 1, code);
+                    code.extend([
+                        W::LocalTee(inet),
+                        W::RefIsNull,
+                        W::I32Eqz,
+                        W::If(BlockType::Empty),
+                    ]);
+                    native(class, code);
+                    typed_connect(inet, port, None, limit.then_some(2), linker, code);
+                    check_status(status, 0, linker, code);
+                    code.extend([W::Return, W::End]);
                 }
                 native(class, code);
                 engine::optional_text(host, linker, code)?;
@@ -325,6 +399,9 @@ impl Op {
                 } else {
                     construct(2, false, None, linker, code);
                 }
+            }
+            Self::Endpoint { peer, wrapped } => {
+                locals = endpoint::address(class, peer, wrapped, linker, code)?;
             }
             Self::ContextFactory(server) | Self::DefaultFactory(server) => {
                 if matches!(self, Self::DefaultFactory(_)) {
@@ -367,16 +444,17 @@ impl Op {
             }
             Self::Control(operation, value, returned) => {
                 let status = if value { 2 } else { 1 };
-                let can_fail = matches!(
-                    operation,
-                    op::CLOSE
-                        | op::GET_TIMEOUT
-                        | op::SET_TIMEOUT
-                        | op::HANDSHAKE_START
-                        | op::SET_CLIENT_MODE
-                        | op::SHUTDOWN_INPUT
-                        | op::SHUTDOWN_OUTPUT
-                );
+                let can_fail = op::is_tcp_option(operation)
+                    || matches!(
+                        operation,
+                        op::CLOSE
+                            | op::GET_TIMEOUT
+                            | op::SET_TIMEOUT
+                            | op::HANDSHAKE_START
+                            | op::SET_CLIENT_MODE
+                            | op::SHUTDOWN_INPUT
+                            | op::SHUTDOWN_OUTPUT
+                    );
                 let call = code.len();
                 native(class, code);
                 control(
@@ -395,12 +473,48 @@ impl Op {
                         locals.extend([EXTERN, PAYLOAD, PAYLOAD, PAYLOAD, ValType::I32]);
                         retry_handshake(call, status, 0, true, linker, code)?;
                     }
-                    check_status(status, 0, linker, code);
+                    let floor = if operation == op::option_control(op::LINGER, false) {
+                        -1
+                    } else {
+                        0
+                    };
+                    check_status(status, floor, linker, code);
                     if returned {
                         code.push(W::LocalGet(status));
                     }
                 }
             }
+            Self::GenericOption(set) => locals = generic::option(class, set, linker, code)?,
+            Self::SupportedOptions => locals = generic::supported(linker, code)?,
+            Self::Linger => {
+                code.extend([
+                    W::LocalGet(1),
+                    W::LocalGet(2),
+                    W::I32Const(0),
+                    W::I32LtS,
+                    W::I32And,
+                ]);
+                fail_if(Builtin::IllegalArgumentException, linker, code);
+                native(class, code);
+                code.extend([
+                    W::I32Const(op::option_control(op::LINGER, true)),
+                    W::LocalGet(1),
+                    W::If(BlockType::Result(ValType::I32)),
+                    W::LocalGet(2),
+                    W::I32Const(65_535),
+                    W::LocalGet(2),
+                    W::I32Const(65_535),
+                    W::I32LtS,
+                    W::Select,
+                    W::Else,
+                    W::I32Const(-1),
+                    W::End,
+                    W::Call(linker.import(Import::SocketControl)),
+                ]);
+                check_status(3, 0, linker, code);
+                locals.push(ValType::I32);
+            }
+            Self::PerformancePreferences => {}
             Self::Stream(output) => {
                 locals.extend([ValType::I32, PAYLOAD]);
                 native(class, code);
@@ -466,7 +580,8 @@ impl Op {
                     code.push(W::LocalGet(status));
                 }
             }
-            Self::Flush => {}
+            Self::Flush | Self::InitAddress => {}
+            Self::Channel => code.push(NULL),
             Self::Protocols(supported, parameters) => {
                 locals.push(ValType::I32);
                 if supported {
@@ -496,6 +611,8 @@ impl Op {
                         code,
                     )?;
                     field(class, matchers_field(owner), 0, code);
+                    native(class, code);
+                    control(op::GET_CIPHER_ORDER, W::I32Const(0), linker, code);
                     code.push(W::StructNew(instance(SslParameters, linker)));
                 }
             }
@@ -733,6 +850,33 @@ fn open<R: Read + Seek>(
     check_status(status, 0, linker, code);
 }
 
+fn typed_connect<R: Read + Seek>(
+    peer: u32,
+    port: u32,
+    binding: Option<(u32, u32)>,
+    timeout: Option<u32>,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) {
+    let inet = linker.classes.load_builtin(Builtin::Http(
+        crate::wasm::bytecode::http::Class::InetAddress,
+    ));
+    code.extend([W::LocalGet(peer), cast(inet), W::LocalGet(port)]);
+    if let Some((address, port)) = binding {
+        code.extend([
+            W::LocalGet(address),
+            W::RefCastNullable(HeapType::Concrete(inet)),
+            W::LocalGet(port),
+        ]);
+    } else {
+        code.extend([W::RefNull(HeapType::Concrete(inet)), W::I32Const(-1)]);
+    }
+    code.extend([
+        timeout.map_or(W::I32Const(0), W::LocalGet),
+        W::Call(linker.import(Import::SocketConnectAddress)),
+    ]);
+}
+
 fn construct<R: Read + Seek>(
     handle: u32,
     server: bool,
@@ -799,6 +943,60 @@ fn load_factory_context<R: Read + Seek>(
 fn port<R: Read + Seek>(local: u32, linker: &mut Linker<R>, code: &mut Vec<W<'static>>) {
     code.extend([W::LocalGet(local), W::I32Const(65535), W::I32GtU]);
     fail_if(Builtin::IllegalArgumentException, linker, code);
+}
+
+fn listener_port<R: Read + Seek>(
+    class: u32,
+    local: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    use crate::wasm::bytecode::{concat::word, instant::static_call};
+    let decimal = static_call(
+        class,
+        Builtin::String,
+        "valueOf",
+        "(I)Ljava/lang/String;",
+        linker,
+    )?;
+    code.extend([
+        W::LocalGet(local),
+        W::I32Const(65535),
+        W::I32GtU,
+        W::If(BlockType::Empty),
+        W::Call(word("Port value out of range: ", linker)),
+        W::LocalGet(local),
+        W::Call(decimal),
+    ]);
+    let concat = linker.concatenate_strings(2);
+    exceptions::throw_new_with_message(
+        linker.exception(Builtin::IllegalArgumentException),
+        W::Call(concat),
+        code,
+    );
+    code.push(W::End);
+    Ok(())
+}
+
+fn listener_address<R: Read + Seek>(
+    local: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let inet = Builtin::Http(crate::wasm::bytecode::http::Class::InetAddress);
+    let address =
+        crate::wasm::bytecode::documents::virtual_call(inet, "getHostAddress", STRING, linker)?;
+    code.extend([
+        W::LocalGet(3),
+        W::RefIsNull,
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+        W::LocalGet(3),
+        W::Call(address),
+        W::LocalSet(local),
+        W::End,
+    ]);
+    engine::optional_text(local, linker, code)
 }
 
 fn control<R: Read + Seek>(

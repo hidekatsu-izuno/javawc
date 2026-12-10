@@ -1,0 +1,483 @@
+//! Pattern formatter values and formatting of Java temporal objects.
+
+use super::*;
+use crate::wasm::archive_runtime::zoned_date_time::pattern;
+use wasm_encoder::{AbstractHeapType, RefType};
+
+pub(super) const PROGRAM: u32 = 1;
+const LOCALE: u32 = 2;
+const ZONE_OVERRIDE: u32 = 3;
+const EXTERN_HEAP: HeapType = HeapType::Abstract {
+    shared: false,
+    ty: AbstractHeapType::Extern,
+};
+const EXTERN: ValType = ValType::Ref(RefType::EXTERNREF);
+pub(super) const FIELDS: &[ValType] = &[ValType::I32, EXTERN, PAYLOAD, PAYLOAD];
+
+pub(super) fn constant(value: i32, class: u32, code: &mut Vec<W<'static>>) {
+    code.extend([
+        W::I32Const(value),
+        W::RefNull(EXTERN_HEAP),
+        W::RefNull(NULL_REF),
+        W::RefNull(NULL_REF),
+        W::StructNew(class),
+    ]);
+}
+
+pub(super) fn of_pattern<R: Read + Seek>(
+    with_locale: bool,
+    linker: &mut Linker<R>,
+    locals: &mut Vec<ValType>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    require_nonnull(0, "pattern", linker, code);
+    let locale = if with_locale { 1 } else { 2 };
+    let program = if with_locale { 2 } else { 1 };
+    let error = 3;
+    locals.push(EXTERN);
+    if with_locale {
+        require_nonnull(1, "locale", linker, code);
+    } else {
+        locals.push(PAYLOAD);
+        code.extend([W::Call(linker.format_locale()), W::LocalSet(locale)]);
+    }
+    locals.push(PAYLOAD);
+    let string = linker.runtime_string();
+    let chars = linker.classes.load("[C")?;
+    code.extend(super::super::standard::text(0, string, chars));
+    code.extend([
+        W::LocalGet(locale),
+        W::RefCastNonNull(HeapType::Abstract {
+            shared: false,
+            ty: AbstractHeapType::Struct,
+        }),
+        W::I32Const(i32::from(linker.classes.target_release())),
+        W::Call(linker.import(Import::ZonedPatternCompile)),
+        W::LocalSet(error),
+        W::LocalTee(program),
+        W::RefIsNull,
+        W::If(BlockType::Empty),
+        W::LocalGet(error),
+        W::StructNew(string),
+        W::LocalSet(error),
+    ]);
+    code.extend(exceptions::new_throwable(
+        linker.exception(Builtin::IllegalArgumentException),
+        W::RefNull(NULL_REF),
+        W::LocalGet(error),
+        false,
+    ));
+    code.extend([
+        W::Throw(TAG),
+        W::End,
+        W::I32Const(abi::ISO_LOCAL),
+        W::LocalGet(program),
+        W::LocalGet(locale),
+        W::RefNull(NULL_REF),
+        W::StructNew(linker.builtin_instance(Formatter.builtin())),
+    ]);
+    Ok(())
+}
+
+pub(super) fn zone<R: Read + Seek>(
+    set: bool,
+    class: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    field(class, ZONE_OVERRIDE, 0, code);
+    if !set {
+        return Ok(());
+    }
+    code.extend([
+        W::LocalGet(1),
+        W::RefEq,
+        W::If(BlockType::Empty),
+        W::LocalGet(0),
+        W::Return,
+        W::End,
+    ]);
+    field(class, ZONE_OVERRIDE, 0, code);
+    code.extend([W::RefIsNull, W::I32Eqz, W::If(BlockType::Empty)]);
+    field(class, ZONE_OVERRIDE, 0, code);
+    code.extend([
+        W::LocalGet(1),
+        W::Call(virtual_call(
+            ZoneId.builtin(),
+            "equals",
+            "(Ljava/lang/Object;)Z",
+            linker,
+        )?),
+        W::If(BlockType::Empty),
+        W::LocalGet(0),
+        W::Return,
+        W::End,
+        W::End,
+    ]);
+    field(class, STYLE, 0, code);
+    field(class, PROGRAM, 0, code);
+    field(class, LOCALE, 0, code);
+    code.extend([W::LocalGet(1), W::StructNew(class)]);
+    Ok(())
+}
+
+pub(super) fn locale<R: Read + Seek>(
+    class: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) {
+    field(class, LOCALE, 0, code);
+    code.extend([
+        W::RefIsNull,
+        W::If(BlockType::Result(PAYLOAD)),
+        W::Call(linker.format_locale()),
+        W::Else,
+    ]);
+    field(class, LOCALE, 0, code);
+    code.push(W::End);
+}
+
+pub(super) fn parse_input<R: Read + Seek>(
+    format: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let class = linker.classes.load_builtin(Formatter.builtin());
+    field(class, STYLE, format, code);
+    field(class, PROGRAM, format, code);
+    zone_text(
+        |code| field(class, ZONE_OVERRIDE, format, code),
+        linker,
+        code,
+    )
+}
+
+fn zone_text<R: Read + Seek>(
+    receiver: impl Fn(&mut Vec<W<'static>>),
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let string = linker.runtime_string();
+    receiver(code);
+    code.extend([
+        W::RefIsNull,
+        W::If(BlockType::Result(PAYLOAD)),
+        W::RefNull(NULL_REF),
+        W::Else,
+    ]);
+    receiver(code);
+    code.extend([
+        W::Call(zone_id_call(linker)?),
+        cast(string),
+        W::StructGet {
+            struct_type_index: string,
+            field_index: 0,
+        },
+        W::End,
+        W::RefCastNullable(ARRAY_HEAP),
+    ]);
+    Ok(())
+}
+
+const TEXT: u32 = 3;
+const STATUS: u32 = 4;
+const AVAILABLE: u32 = 5;
+const SECONDS_LOCAL: u32 = 6;
+const NANOS_LOCAL: u32 = 7;
+const OFFSET_LOCAL: u32 = 8;
+const ZONE_LOCAL: u32 = 9;
+const TIME_LOCAL: u32 = 10;
+
+pub(super) fn render<R: Read + Seek>(
+    class: u32,
+    linker: &mut Linker<R>,
+    locals: &mut Vec<ValType>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    locals.extend([
+        ValType::I32,
+        ValType::I64,
+        ValType::I32,
+        ValType::I32,
+        PAYLOAD,
+        ValType::I64,
+    ]);
+    field(class, PROGRAM, 0, code);
+    code.push(W::RefIsNull);
+    field(class, ZONE_OVERRIDE, 0, code);
+    code.extend([W::LocalTee(ZONE_LOCAL), W::RefIsNull, W::I32And, W::I32Eqz]);
+    for value in [OffsetDateTime.builtin(), OffsetTime.builtin()] {
+        let value = linker.classes.load_builtin(value);
+        code.extend([
+            W::LocalGet(1),
+            W::RefTestNonNull(HeapType::Concrete(value)),
+            W::I32Or,
+        ]);
+    }
+    code.push(W::If(BlockType::Empty));
+    adjust_temporal(class, linker, code)?;
+    source(linker, code);
+    empty_chars(linker, code)?;
+    field(class, STYLE, 0, code);
+    field(class, PROGRAM, 0, code);
+    code.extend([
+        W::LocalGet(SECONDS_LOCAL),
+        W::LocalGet(NANOS_LOCAL),
+        W::LocalGet(OFFSET_LOCAL),
+    ]);
+    zone_text(|code| code.push(W::LocalGet(ZONE_LOCAL)), linker, code)?;
+    code.extend([
+        W::LocalGet(AVAILABLE),
+        W::Call(linker.import(Import::ZonedPatternFormat)),
+        W::LocalSet(STATUS),
+        W::StructNew(linker.runtime_string()),
+        W::LocalSet(TEXT),
+    ]);
+    for (status, class) in [
+        (1, Builtin::DateTimeException),
+        (2, UnsupportedField.builtin()),
+    ] {
+        code.extend([
+            W::LocalGet(STATUS),
+            W::I32Const(status),
+            W::I32Eq,
+            W::If(BlockType::Empty),
+        ]);
+        code.extend(exceptions::new_throwable(
+            linker.exception(class),
+            W::RefNull(NULL_REF),
+            W::LocalGet(TEXT),
+            false,
+        ));
+        code.extend([W::Throw(TAG), W::End]);
+    }
+    code.extend([W::LocalGet(TEXT), W::Return, W::End]);
+    Ok(())
+}
+
+fn adjust_temporal<R: Read + Seek>(
+    class: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let instant = linker.classes.load_builtin(Builtin::Instant);
+    let zoned = linker.classes.load_builtin(Zoned.builtin());
+    let offset_date = linker.classes.load_builtin(OffsetDateTime.builtin());
+    code.extend([
+        W::LocalGet(ZONE_LOCAL),
+        W::RefIsNull,
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+    ]);
+    code.extend([
+        W::LocalGet(1),
+        W::RefTestNonNull(HeapType::Concrete(instant)),
+        W::If(BlockType::Empty),
+    ]);
+    let at = instant::static_call(
+        class,
+        Zoned.builtin(),
+        "ofInstant",
+        "(Ljava/time/Instant;Ljava/time/ZoneId;)Ljava/time/ZonedDateTime;",
+        linker,
+    )?;
+    code.extend([
+        W::LocalGet(1),
+        W::LocalGet(ZONE_LOCAL),
+        W::Call(at),
+        W::LocalSet(1),
+        W::Else,
+    ]);
+    code.extend([
+        W::LocalGet(1),
+        W::RefTestNonNull(HeapType::Concrete(zoned)),
+        W::If(BlockType::Empty),
+    ]);
+    let with_zone = virtual_call(
+        Zoned.builtin(),
+        "withZoneSameInstant",
+        "(Ljava/time/ZoneId;)Ljava/time/ZonedDateTime;",
+        linker,
+    )?;
+    let offset_with_zone = virtual_call(
+        OffsetDateTime.builtin(),
+        "atZoneSameInstant",
+        "(Ljava/time/ZoneId;)Ljava/time/ZonedDateTime;",
+        linker,
+    )?;
+    code.extend([
+        W::LocalGet(1),
+        W::LocalGet(ZONE_LOCAL),
+        W::Call(with_zone),
+        W::LocalSet(1),
+        W::Else,
+        W::LocalGet(1),
+        W::RefTestNonNull(HeapType::Concrete(offset_date)),
+        W::If(BlockType::Empty),
+        W::LocalGet(1),
+        W::LocalGet(ZONE_LOCAL),
+        W::Call(offset_with_zone),
+        W::LocalSet(1),
+        W::End,
+        W::End,
+        W::End,
+        W::End,
+    ]);
+    Ok(())
+}
+
+fn source<R: Read + Seek>(linker: &mut Linker<R>, code: &mut Vec<W<'static>>) {
+    let zoned = linker.classes.load_builtin(Zoned.builtin());
+    let offset_date = linker.classes.load_builtin(OffsetDateTime.builtin());
+    let offset_time = linker.classes.load_builtin(OffsetTime.builtin());
+    let offset = linker.classes.load_builtin(ZoneOffset.builtin());
+    let date = linker
+        .classes
+        .load_builtin(Builtin::LocalDate(local_date::Class::Date));
+    let time = linker.classes.load_builtin(Builtin::LocalTime);
+    let date_time = linker.classes.load_builtin(Builtin::LocalDateTime);
+    code.extend([
+        W::LocalGet(1),
+        W::RefTestNonNull(HeapType::Concrete(zoned)),
+        W::If(BlockType::Empty),
+    ]);
+    field(zoned, SECONDS, 1, code);
+    code.push(W::LocalSet(SECONDS_LOCAL));
+    field(zoned, NANOS, 1, code);
+    code.push(W::LocalSet(NANOS_LOCAL));
+    offset_value(zoned, 1, linker, code);
+    code.push(W::LocalSet(OFFSET_LOCAL));
+    field(zoned, ZONE, 1, code);
+    code.extend([
+        W::LocalSet(ZONE_LOCAL),
+        W::I32Const(pattern::DATE | pattern::TIME | pattern::ZONE | pattern::OFFSET),
+        W::LocalSet(AVAILABLE),
+        W::Else,
+    ]);
+    code.extend([
+        W::LocalGet(1),
+        W::RefTestNonNull(HeapType::Concrete(date_time)),
+        W::If(BlockType::Empty),
+    ]);
+    field(date_time, 0, 1, code);
+    read_date(date, code);
+    field(date_time, 1, 1, code);
+    read_time(time, code);
+    code.push(W::Else);
+    code.extend([
+        W::LocalGet(1),
+        W::RefTestNonNull(HeapType::Concrete(date)),
+        W::If(BlockType::Empty),
+        W::LocalGet(1),
+    ]);
+    read_date(date, code);
+    code.extend([
+        W::Else,
+        W::LocalGet(1),
+        W::RefTestNonNull(HeapType::Concrete(time)),
+        W::If(BlockType::Empty),
+        W::LocalGet(1),
+    ]);
+    read_time(time, code);
+    code.extend([W::End, W::End, W::End, W::End]);
+    code.extend([
+        W::LocalGet(1),
+        W::RefTestNonNull(HeapType::Concrete(offset_date)),
+        W::If(BlockType::Empty),
+    ]);
+    field(offset_date, SECONDS, 1, code);
+    code.push(W::LocalSet(SECONDS_LOCAL));
+    field(offset_date, NANOS, 1, code);
+    code.push(W::LocalSet(NANOS_LOCAL));
+    offset_value(offset_date, 1, linker, code);
+    code.push(W::LocalSet(OFFSET_LOCAL));
+    enable(pattern::DATE | pattern::TIME | pattern::OFFSET, code);
+    code.extend([
+        W::Else,
+        W::LocalGet(1),
+        W::RefTestNonNull(HeapType::Concrete(offset_time)),
+        W::If(BlockType::Empty),
+    ]);
+    field(offset_time, offset_values::CLOCK_TIME, 1, code);
+    read_time(time, code);
+    field(offset_time, offset_values::CLOCK_OFFSET, 1, code);
+    code.extend([
+        cast(offset),
+        W::StructGet {
+            struct_type_index: offset,
+            field_index: TOTAL_SECONDS,
+        },
+        W::LocalSet(OFFSET_LOCAL),
+        W::LocalGet(SECONDS_LOCAL),
+        W::LocalGet(OFFSET_LOCAL),
+        W::I64ExtendI32S,
+        W::I64Sub,
+        W::LocalSet(SECONDS_LOCAL),
+    ]);
+    enable(pattern::OFFSET, code);
+    code.extend([
+        W::End,
+        W::End,
+        W::LocalGet(1),
+        W::RefTestNonNull(HeapType::Concrete(offset)),
+        W::If(BlockType::Empty),
+    ]);
+    field(offset, TOTAL_SECONDS, 1, code);
+    code.push(W::LocalSet(OFFSET_LOCAL));
+    enable(pattern::OFFSET, code);
+    code.extend([
+        W::End,
+        W::LocalGet(ZONE_LOCAL),
+        W::RefIsNull,
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+    ]);
+    enable(pattern::ZONE, code);
+    code.push(W::End);
+}
+
+fn read_date(class: u32, code: &mut Vec<W<'static>>) {
+    code.extend([
+        cast(class),
+        W::StructGet {
+            struct_type_index: class,
+            field_index: 0,
+        },
+        W::I64Const(abi::DAY_SECONDS),
+        W::I64Mul,
+        W::LocalSet(SECONDS_LOCAL),
+    ]);
+    enable(pattern::DATE, code);
+}
+
+fn read_time(class: u32, code: &mut Vec<W<'static>>) {
+    const NANO: i64 = 1_000_000_000;
+    code.extend([
+        cast(class),
+        W::StructGet {
+            struct_type_index: class,
+            field_index: 0,
+        },
+        W::LocalTee(TIME_LOCAL),
+        W::I64Const(NANO),
+        W::I64RemU,
+        W::I32WrapI64,
+        W::LocalSet(NANOS_LOCAL),
+        W::LocalGet(TIME_LOCAL),
+        W::I64Const(NANO),
+        W::I64DivU,
+        W::LocalGet(SECONDS_LOCAL),
+        W::I64Add,
+        W::LocalSet(SECONDS_LOCAL),
+    ]);
+    enable(pattern::TIME, code);
+}
+
+fn enable(fields: i32, code: &mut Vec<W<'static>>) {
+    code.extend([
+        W::LocalGet(AVAILABLE),
+        W::I32Const(fields),
+        W::I32Or,
+        W::LocalSet(AVAILABLE),
+    ]);
+}

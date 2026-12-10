@@ -1,15 +1,35 @@
 //! Java cryptography APIs whose state lives in the platform OpenSSL runtime.
 
+mod anchor;
+mod big_decimal;
 mod big_integer;
+mod alternate_names;
+mod cert_details;
+pub(super) mod cert_path;
+mod cert_selector;
+mod cert_store;
+mod cert_verify;
 mod cipher;
+mod digest;
 pub(super) mod engine;
+mod factory;
+mod factory_native;
 mod key_selection;
 mod matcher;
+pub(super) mod math_context;
+mod path_builder;
+mod pkcs12_attribute;
+pub(super) mod pkix_error;
+mod pkix_parameters;
+mod policy_qualifier;
+mod random;
+pub(super) mod revoked;
 pub(super) mod session;
 mod signature;
 mod sni;
 mod socket;
 mod trust;
+mod validator;
 mod verification;
 mod xml_signature;
 
@@ -18,7 +38,7 @@ use std::io::{Read, Seek};
 use anyhow::Result;
 use wasm_encoder::{AbstractHeapType, BlockType, HeapType, Instruction as W, RefType, ValType};
 
-use crate::java::classfile::{ABSTRACT, FINAL, INTERFACE, PUBLIC, STATIC};
+use crate::java::classfile::{ABSTRACT, ENUM, FINAL, INTERFACE, PUBLIC, STATIC};
 use crate::wasm::archive_runtime::{Import, crypto as jca};
 
 use super::{
@@ -55,9 +75,13 @@ pub(super) enum Class {
     PssParameterSpec,
     MgfParameterSpec,
     InvalidKeySpec,
+    BigDecimal,
+    MathContext,
+    RoundingMode,
     BigInteger,
     Comparable,
     MessageDigest,
+    MessageDigestSpi,
     MessageDigestImpl,
     Mac,
     Cipher,
@@ -175,7 +199,17 @@ pub(super) enum Class {
     TrustManagerImpl,
     TrustFactory,
     KeyStore,
+    KeyStoreEntry,
+    KeyStoreEntryAttribute,
+    TrustedCertificateEntry,
+    PrivateKeyEntry,
+    Pkcs12Attribute,
     LoadStoreParameter,
+    ProtectionParameter,
+    DomainLoadStoreParameter,
+    PasswordProtection,
+    Destroyable,
+    DestroyFailed,
     KeyStoreException,
     Crl,
     X509Crl,
@@ -189,13 +223,62 @@ pub(super) enum Class {
     XmlIssuerSerialImpl,
     XmlDomStructure,
     CertificateFactory,
+    CertificateFactorySpi,
+    X509Factory,
     Certificate,
     X509Certificate,
+    X509Extension,
     CertificateImpl,
+    CertificateState,
     CertificateException,
+    CertificateEncodingException,
+    CertificateParsingException,
+    CertificateExpired,
+    CertificateNotYetValid,
+    CertPath,
+    CertStore,
+    CertStoreSpi,
+    CertStoreParameters,
+    CollectionCertStoreParameters,
+    CollectionCertStore,
+    CertStoreError,
+    CertSelector,
+    X509CertSelector,
+    CrlSelector,
+    CrlReason,
+    CertificateRevoked,
+    CertExtension,
+    CrlReasonExtension,
+    TrustAnchor,
+    CertPathParameters,
+    PkixParameters,
+    PkixBuilderParameters,
+    CertPathBuilder,
+    CertPathBuilderSpi,
+    PkixBuilderSpi,
+    CertPathBuilderResult,
+    PkixBuilderResult,
+    CertPathBuilderError,
+    SunCertPathBuilderError,
+    CertPathValidatorError,
+    CertPathValidationReason,
+    CertPathBasicReason,
+    PkixReason,
+    CertPathValidator,
+    CertPathValidatorSpi,
+    PkixValidatorSpi,
+    CertPathValidatorResult,
+    PkixValidatorResult,
+    PolicyNode,
+    PolicyQualifierInfo,
+    PkixPolicyRoot,
+    PkixNamedAnchor,
+    X509CertPath,
     Principal,
     X500Principal,
     SecureRandom,
+    SecureRandomSpi,
+    SecureRandomParameters,
     Socket,
     SslSocket,
     SslSocketImpl,
@@ -245,9 +328,13 @@ impl Class {
         PssParameterSpec,
         MgfParameterSpec,
         InvalidKeySpec,
+        BigDecimal,
+        MathContext,
+        RoundingMode,
         BigInteger,
         Comparable,
         MessageDigest,
+        MessageDigestSpi,
         MessageDigestImpl,
         Mac,
         Cipher,
@@ -365,7 +452,17 @@ impl Class {
         TrustManagerImpl,
         TrustFactory,
         KeyStore,
+        KeyStoreEntry,
+        KeyStoreEntryAttribute,
+        TrustedCertificateEntry,
+        PrivateKeyEntry,
+        Pkcs12Attribute,
         LoadStoreParameter,
+        ProtectionParameter,
+        DomainLoadStoreParameter,
+        PasswordProtection,
+        Destroyable,
+        DestroyFailed,
         KeyStoreException,
         Crl,
         X509Crl,
@@ -379,13 +476,62 @@ impl Class {
         XmlIssuerSerialImpl,
         XmlDomStructure,
         CertificateFactory,
+        CertificateFactorySpi,
+        X509Factory,
         Certificate,
         X509Certificate,
+        X509Extension,
         CertificateImpl,
+        CertificateState,
         CertificateException,
+        CertificateEncodingException,
+        CertificateParsingException,
+        CertificateExpired,
+        CertificateNotYetValid,
+        CertPath,
+        CertStore,
+        CertStoreSpi,
+        CertStoreParameters,
+        CollectionCertStoreParameters,
+        CollectionCertStore,
+        CertStoreError,
+        CertSelector,
+        X509CertSelector,
+        CrlSelector,
+        CrlReason,
+        CertificateRevoked,
+        CertExtension,
+        CrlReasonExtension,
+        TrustAnchor,
+        CertPathParameters,
+        PkixParameters,
+        PkixBuilderParameters,
+        CertPathBuilder,
+        CertPathBuilderSpi,
+        PkixBuilderSpi,
+        CertPathBuilderResult,
+        PkixBuilderResult,
+        CertPathBuilderError,
+        SunCertPathBuilderError,
+        CertPathValidatorError,
+        CertPathValidationReason,
+        CertPathBasicReason,
+        PkixReason,
+        CertPathValidator,
+        CertPathValidatorSpi,
+        PkixValidatorSpi,
+        CertPathValidatorResult,
+        PkixValidatorResult,
+        PolicyNode,
+        PolicyQualifierInfo,
+        PkixPolicyRoot,
+        PkixNamedAnchor,
+        X509CertPath,
         Principal,
         X500Principal,
         SecureRandom,
+        SecureRandomSpi,
+        SecureRandomParameters,
         Socket,
         SslSocket,
         SslSocketImpl,
@@ -431,9 +577,13 @@ impl Class {
             PssParameterSpec => "java/security/spec/PSSParameterSpec",
             MgfParameterSpec => "java/security/spec/MGF1ParameterSpec",
             InvalidKeySpec => "java/security/spec/InvalidKeySpecException",
+            BigDecimal => "java/math/BigDecimal",
+            MathContext => "java/math/MathContext",
+            RoundingMode => "java/math/RoundingMode",
             BigInteger => "java/math/BigInteger",
             Comparable => "java/lang/Comparable",
             MessageDigest => "java/security/MessageDigest",
+            MessageDigestSpi => "java/security/MessageDigestSpi",
             MessageDigestImpl => "javawc/internal/OpenSslMessageDigest",
             Mac => "javax/crypto/Mac",
             Cipher => "javax/crypto/Cipher",
@@ -551,7 +701,17 @@ impl Class {
             TrustManagerImpl => "javawc/internal/OpenSslTrustManager",
             TrustFactory => "javax/net/ssl/TrustManagerFactory",
             KeyStore => "java/security/KeyStore",
+            KeyStoreEntry => "java/security/KeyStore$Entry",
+            KeyStoreEntryAttribute => "java/security/KeyStore$Entry$Attribute",
+            TrustedCertificateEntry => "java/security/KeyStore$TrustedCertificateEntry",
+            PrivateKeyEntry => "java/security/KeyStore$PrivateKeyEntry",
+            Pkcs12Attribute => "java/security/PKCS12Attribute",
             LoadStoreParameter => "java/security/KeyStore$LoadStoreParameter",
+            ProtectionParameter => "java/security/KeyStore$ProtectionParameter",
+            DomainLoadStoreParameter => "java/security/DomainLoadStoreParameter",
+            PasswordProtection => "java/security/KeyStore$PasswordProtection",
+            Destroyable => "javax/security/auth/Destroyable",
+            DestroyFailed => "javax/security/auth/DestroyFailedException",
             KeyStoreException => "java/security/KeyStoreException",
             Crl => "java/security/cert/CRL",
             X509Crl => "java/security/cert/X509CRL",
@@ -565,13 +725,62 @@ impl Class {
             XmlIssuerSerialImpl => "javawc/internal/XmlX509IssuerSerial",
             XmlDomStructure => "javax/xml/crypto/dom/DOMStructure",
             CertificateFactory => "java/security/cert/CertificateFactory",
+            CertificateFactorySpi => "java/security/cert/CertificateFactorySpi",
+            X509Factory => "sun/security/provider/X509Factory",
             Certificate => "java/security/cert/Certificate",
             X509Certificate => "java/security/cert/X509Certificate",
+            X509Extension => "java/security/cert/X509Extension",
             CertificateImpl => "javawc/internal/OpenSslCertificate",
+            CertificateState => "javawc/internal/CertificateState",
             CertificateException => "java/security/cert/CertificateException",
+            CertificateEncodingException => "java/security/cert/CertificateEncodingException",
+            CertificateParsingException => "java/security/cert/CertificateParsingException",
+            CertificateExpired => "java/security/cert/CertificateExpiredException",
+            CertificateNotYetValid => "java/security/cert/CertificateNotYetValidException",
+            CertPath => "java/security/cert/CertPath",
+            CertStore => "java/security/cert/CertStore",
+            CertStoreSpi => "java/security/cert/CertStoreSpi",
+            CertStoreParameters => "java/security/cert/CertStoreParameters",
+            CollectionCertStoreParameters => "java/security/cert/CollectionCertStoreParameters",
+            CollectionCertStore => "sun/security/provider/certpath/CollectionCertStore",
+            CertStoreError => "java/security/cert/CertStoreException",
+            CertSelector => "java/security/cert/CertSelector",
+            X509CertSelector => "java/security/cert/X509CertSelector",
+            CrlSelector => "java/security/cert/CRLSelector",
+            CrlReason => "java/security/cert/CRLReason",
+            CertificateRevoked => "java/security/cert/CertificateRevokedException",
+            CertExtension => "java/security/cert/Extension",
+            CrlReasonExtension => "javawc/internal/CrlReasonExtension",
+            TrustAnchor => "java/security/cert/TrustAnchor",
+            CertPathParameters => "java/security/cert/CertPathParameters",
+            PkixParameters => "java/security/cert/PKIXParameters",
+            PkixBuilderParameters => "java/security/cert/PKIXBuilderParameters",
+            CertPathBuilder => "java/security/cert/CertPathBuilder",
+            CertPathBuilderSpi => "java/security/cert/CertPathBuilderSpi",
+            PkixBuilderSpi => "sun/security/provider/certpath/SunCertPathBuilder",
+            CertPathBuilderResult => "java/security/cert/CertPathBuilderResult",
+            PkixBuilderResult => "java/security/cert/PKIXCertPathBuilderResult",
+            CertPathBuilderError => "java/security/cert/CertPathBuilderException",
+            SunCertPathBuilderError => "sun/security/provider/certpath/SunCertPathBuilderException",
+            CertPathValidatorError => "java/security/cert/CertPathValidatorException",
+            CertPathValidationReason => "java/security/cert/CertPathValidatorException$Reason",
+            CertPathBasicReason => "java/security/cert/CertPathValidatorException$BasicReason",
+            PkixReason => "java/security/cert/PKIXReason",
+            CertPathValidator => "java/security/cert/CertPathValidator",
+            CertPathValidatorSpi => "java/security/cert/CertPathValidatorSpi",
+            PkixValidatorSpi => "sun/security/provider/certpath/PKIXCertPathValidator",
+            CertPathValidatorResult => "java/security/cert/CertPathValidatorResult",
+            PkixValidatorResult => "java/security/cert/PKIXCertPathValidatorResult",
+            PolicyNode => "java/security/cert/PolicyNode",
+            PolicyQualifierInfo => "java/security/cert/PolicyQualifierInfo",
+            PkixPolicyRoot => "sun/security/provider/certpath/PolicyNodeImpl",
+            PkixNamedAnchor => "javawc/internal/PkixNamedAnchor",
+            X509CertPath => "sun/security/provider/certpath/X509CertPath",
             Principal => "java/security/Principal",
             X500Principal => "javax/security/auth/x500/X500Principal",
             SecureRandom => "java/security/SecureRandom",
+            SecureRandomSpi => "java/security/SecureRandomSpi",
+            SecureRandomParameters => "java/security/SecureRandomParameters",
             Socket => "java/net/Socket",
             SslSocket => "javax/net/ssl/SSLSocket",
             SslSocketImpl => "javawc/internal/OpenSslSocket",
@@ -601,13 +810,16 @@ impl Class {
         use Builtin::Crypto as Api;
         match self {
             SecurityException => Builtin::Exception,
-            BigInteger => Builtin::Number,
+            DestroyFailed => Builtin::Exception,
+            BigDecimal | BigInteger => Builtin::Number,
+            SecureRandom => super::collections::random::OWNER,
             SignatureImpl => Api(Signature),
             Signature => Api(SignatureSpi),
             KeyPairGeneratorImpl => Api(KeyPairGenerator),
             KeyPairGenerator => Api(KeyPairGeneratorSpi),
             Pkcs8KeySpec | X509KeySpec => Api(EncodedKeySpec),
             MessageDigestImpl => Api(MessageDigest),
+            MessageDigest => Api(MessageDigestSpi),
             XmlFactoryImpl => Api(XmlFactory),
             XmlKeyFactoryImpl => Api(XmlKeyFactory),
             XmlSingletonSelector => Api(XmlKeySelector),
@@ -623,11 +835,27 @@ impl Class {
             TrustManagerImpl => Api(X509ExtendedTrustManager),
             InvalidParameter => Builtin::IllegalArgumentException,
             SslSessionBindingEvent => Builtin::Servlet(super::servlet::Class::EventObject),
-            EngineStatus | HandshakeStatus => Builtin::Enum,
+            EngineStatus | HandshakeStatus | RoundingMode | CertPathBasicReason | PkixReason
+            | CrlReason => Builtin::Enum,
             SslException => Builtin::IOException,
             HandshakeException | PeerUnverifiedException | SslKeyException => Api(SslException),
             InvalidKey | KeyManagement => Api(KeyException),
             KeyStoreException | CertificateException | UnrecoverableEntry => Api(SecurityException),
+            CertPathValidatorError | CertStoreError => Api(SecurityException),
+            CollectionCertStore => Api(CertStoreSpi),
+            PkixValidatorSpi => Api(CertPathValidatorSpi),
+            PkixBuilderParameters => Api(PkixParameters),
+            PkixBuilderSpi => Api(CertPathBuilderSpi),
+            PkixBuilderResult => Api(PkixValidatorResult),
+            CertPathBuilderError => Api(SecurityException),
+            SunCertPathBuilderError => Api(CertPathBuilderError),
+            CertificateEncodingException
+            | CertificateParsingException
+            | CertificateExpired
+            | CertificateNotYetValid
+            | CertificateRevoked => Api(CertificateException),
+            X509CertPath => Api(CertPath),
+            X509Factory => Api(CertificateFactorySpi),
             UnrecoverableKey => Api(UnrecoverableEntry),
             X509Certificate => Api(Certificate),
             X509Crl => Api(Crl),
@@ -659,6 +887,16 @@ impl Class {
 
     pub fn access(self) -> u16 {
         match self {
+            CertPathParameters
+            | CertPathValidationReason
+            | CertPathValidatorResult
+            | CertPathBuilderResult
+            | PolicyNode
+            | SecureRandomParameters
+            | CertStoreParameters
+            | CertSelector
+            | CrlSelector
+            | CertExtension | X509Extension => PUBLIC | INTERFACE | ABSTRACT,
             Key
             | Comparable
             | PublicKey
@@ -695,6 +933,10 @@ impl Class {
             | TrustManager
             | X509TrustManager
             | LoadStoreParameter
+            | ProtectionParameter
+            | Destroyable
+            | KeyStoreEntry
+            | KeyStoreEntryAttribute
             | Principal
             | SslSession
             | SslSessionBindingListener
@@ -717,6 +959,11 @@ impl Class {
             | SniMatcher
             | Certificate
             | X509Certificate
+            | CertPath
+            | CertificateFactorySpi
+            | CertPathValidatorSpi
+            | CertPathBuilderSpi
+            | CertStoreSpi
             | Crl
             | X509Crl
             | SocketFactory
@@ -725,10 +972,21 @@ impl Class {
             | SslServerSocketFactory
             | SslSocket
             | SslServerSocket
-            | SocketAddress => PUBLIC | ABSTRACT,
-            EngineStatus | HandshakeStatus | X500Principal | SniHostName | KeyPair => {
-                PUBLIC | FINAL
-            }
+            | SocketAddress
+            | MessageDigestSpi
+            | SecureRandomSpi => PUBLIC | ABSTRACT,
+            RoundingMode | CertPathBasicReason | PkixReason | CrlReason => PUBLIC | FINAL | ENUM,
+            EngineStatus
+            | HandshakeStatus
+            | X500Principal
+            | SniHostName
+            | KeyPair
+            | MathContext
+            | X509CertPath
+            | DomainLoadStoreParameter
+            | TrustedCertificateEntry
+            | PrivateKeyEntry
+            | Pkcs12Attribute => PUBLIC | FINAL,
             SignatureImpl | PublicKeyImpl | KeyPairGeneratorImpl | MessageDigestImpl
             | XmlFactoryImpl | SslEngineImpl | HttpSessionImpl | SessionContextImpl | XmlDigest
             | CertificateImpl | TrustManagerImpl | PrivateKeyImpl | KeyManagerImpl
@@ -752,8 +1010,28 @@ impl Class {
         match self {
             Key => &[Builtin::Serializable],
             KeyPair => &[Builtin::Serializable],
+            CertPath => &[Builtin::Serializable],
+            SecureRandomSpi => &[Builtin::Serializable],
+            CertPathParameters | CertStoreParameters | CertSelector | CrlSelector => {
+                &[Builtin::Cloneable]
+            }
+            CollectionCertStoreParameters => &[Api(CertStoreParameters)],
+            X509CertSelector => &[Api(CertSelector)],
+            CrlReasonExtension => &[Api(CertExtension)],
+            CertPathValidatorResult | CertPathBuilderResult => &[Builtin::Cloneable],
+            PkixBuilderResult => &[Api(CertPathBuilderResult)],
+            PkixValidatorResult => &[Api(CertPathValidatorResult)],
+            PkixPolicyRoot => &[Api(PolicyNode)],
+            CertPathValidationReason => &[Builtin::Serializable],
+            CertPathBasicReason | PkixReason => &[Api(CertPathValidationReason)],
+            PkixParameters => &[Api(CertPathParameters)],
+            DomainLoadStoreParameter => &[Api(LoadStoreParameter)],
+            PasswordProtection => &[Api(ProtectionParameter), Api(Destroyable)],
+            TrustedCertificateEntry | PrivateKeyEntry => &[Api(KeyStoreEntry)],
+            Pkcs12Attribute => &[Api(KeyStoreEntryAttribute)],
             PublicKey => &[Api(Key)],
-            BigInteger => &[Api(Comparable)],
+            BigDecimal | BigInteger => &[Api(Comparable)],
+            MathContext => &[Builtin::Serializable],
             PublicKeyImpl => &[Api(PublicKey)],
             EncodedKeySpec => &[Api(KeySpec)],
             EcGenParameterSpec | NamedParameterSpec | PssParameterSpec | MgfParameterSpec => {
@@ -801,6 +1079,7 @@ impl Class {
             PrivateKey => &[Api(Key)],
             PrivateKeyImpl => &[Api(PrivateKey)],
             Certificate | SocketAddress => &[Builtin::Serializable],
+            X509Certificate => &[Api(X509Extension)],
             X500Principal => &[Api(Principal), Builtin::Serializable],
             Socket | ServerSocket => &[Builtin::Closeable],
             _ => &[],
@@ -818,9 +1097,11 @@ impl Class {
                 &[PAYLOAD]
             }
             PssParameterSpec => &[PAYLOAD, PAYLOAD, PAYLOAD, ValType::I32, ValType::I32],
-            BigInteger | X509CrlImpl | XmlKeyNameImpl | XmlX509DataImpl | XmlIssuerSerialImpl => {
-                &[EXTERN]
-            }
+            BigDecimal => &[EXTERN, ValType::I32],
+            MathContext => math_context::FIELDS,
+            SecureRandom => random::FIELDS,
+            BigInteger | Certificate | Crl | XmlKeyNameImpl | XmlX509DataImpl
+            | XmlIssuerSerialImpl => &[EXTERN],
             XmlDomStructure => &[PAYLOAD],
             MessageDigest => &[EXTERN, PAYLOAD, ValType::I32],
             Mac => &[EXTERN, PAYLOAD, ValType::I32, ValType::I32],
@@ -838,11 +1119,33 @@ impl Class {
             XmlDomVerify => &[PAYLOAD],
             SslContext => &[EXTERN, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD],
             SessionContextImpl => &[EXTERN],
-            KeyStore => &[EXTERN, PAYLOAD],
-            CertificateFactory => &[PAYLOAD],
+            KeyStore => &[EXTERN, PAYLOAD, PAYLOAD],
+            TrustedCertificateEntry => &[PAYLOAD; 2],
+            PrivateKeyEntry | Pkcs12Attribute => &[PAYLOAD; 3],
+            DomainLoadStoreParameter => &[PAYLOAD; 2],
+            PasswordProtection => &[PAYLOAD, PAYLOAD, PAYLOAD, ValType::I32],
+            CertificateFactory => &[PAYLOAD; 3],
+            CertificateState => &[PAYLOAD, ValType::I32],
+            CertPath => cert_path::BASE_FIELDS,
+            CertStore => cert_store::FIELDS,
+            X509CertSelector => cert_selector::FIELDS,
+            CertificateRevoked => revoked::FIELDS,
+            CrlReasonExtension => &[ValType::I32; 2],
+            CollectionCertStore | CollectionCertStoreParameters => &[PAYLOAD],
+            TrustAnchor => anchor::FIELDS,
+            PkixParameters => pkix_parameters::FIELDS,
+            PkixBuilderParameters => &[ValType::I32],
+            CertPathBuilder => &[PAYLOAD; 3],
+            PkixBuilderResult => &[PAYLOAD],
+            CertPathValidator => validator::FACTORY_FIELDS,
+            PkixValidatorResult => validator::RESULT_FIELDS,
+            PkixPolicyRoot => validator::policy_tree::FIELDS,
+            PolicyQualifierInfo => policy_qualifier::FIELDS,
+            PkixNamedAnchor => validator::named::FIELDS,
+            CertPathValidatorError => pkix_error::FIELDS,
+            X509CertPath => cert_path::X509_FIELDS,
             TrustFactory | KeyFactory => &[PAYLOAD, PAYLOAD],
-            CertificateImpl | TrustManagerImpl | KeyManagerImpl | PrivateKeyImpl
-            | X500Principal => &[EXTERN],
+            TrustManagerImpl | KeyManagerImpl | PrivateKeyImpl | X500Principal => &[EXTERN],
             SecretKeySpec => &[PAYLOAD, PAYLOAD],
             SslParameters => &[
                 PAYLOAD,
@@ -852,6 +1155,7 @@ impl Class {
                 ValType::I32,
                 PAYLOAD,
                 PAYLOAD,
+                ValType::I32,
             ],
             SslEngine => &[
                 EXTERN,
@@ -871,7 +1175,7 @@ impl Class {
                 PAYLOAD,
                 PAYLOAD,
             ],
-            EngineResult => &[ValType::I32; 4],
+            EngineResult => engine::result::FIELDS,
             SessionImpl => &[PAYLOAD, PAYLOAD, PAYLOAD, ValType::I32, EXTERN, PAYLOAD],
             SslSessionValues | SslSessionBindingEvent => &[PAYLOAD],
             SslSessionValueEntry => &[PAYLOAD, PAYLOAD, PAYLOAD],
@@ -888,7 +1192,7 @@ impl Class {
             SocketInput | SocketOutput => &[EXTERN, PAYLOAD],
             SslServerSocket => &[PAYLOAD; 6],
             SslSocketFactoryImpl | SslServerSocketFactoryImpl => &[PAYLOAD],
-            InetSocketAddress => &[PAYLOAD, ValType::I32],
+            InetSocketAddress => &[PAYLOAD, ValType::I32, PAYLOAD],
             _ => &[],
         }
     }
@@ -896,6 +1200,7 @@ impl Class {
 
 #[derive(Clone, Copy)]
 enum Op {
+    DigestSpi(digest::Op),
     DigestOpen(i32),
     Algorithm,
     Length,
@@ -924,6 +1229,7 @@ enum Op {
     ParameterArray(usize),
     SetParameterArray(usize),
     ParameterClientAuth(i32, bool),
+    ParameterCipherOrder(bool),
     Endpoint,
     SetEndpoint,
     Engine(engine::Op),
@@ -931,8 +1237,27 @@ enum Op {
     Sni(sni::Op),
     Matcher(matcher::Op),
     Trust(trust::Op),
+    KeyEntry(trust::key_entry::Method),
+    Pkcs12Attribute(pkcs12_attribute::Method),
+    PasswordProtection(trust::password_protection::Operation),
+    CertPath(cert_path::Method),
+    CertStore(cert_store::Method),
+    CertSelector(cert_selector::Method),
+    Revoked(revoked::Method),
+    CertDetails(cert_details::Method),
+    AlternateNames(alternate_names::Method),
+    TrustAnchor(anchor::Method),
+    PkixParameters(pkix_parameters::Method),
+    PkixError(pkix_error::Method),
+    Validator(validator::Method),
+    PathBuilder(path_builder::Method),
+    PolicyQualifier(policy_qualifier::Method),
+    CertificateFactory(factory::Method),
     Socket(socket::Op),
     Cipher(cipher::Op),
+    Random(random::Method),
+    BigDecimal(big_decimal::Op),
+    MathContext(math_context::Op),
     BigInteger(big_integer::Op),
     Signature(signature::Op),
     XmlSignature(xml_signature::Op),
@@ -1001,16 +1326,36 @@ impl Method {
         (SslParameters, "getWantClientAuth", "()Z") => Op::ParameterClientAuth(jca::CLIENT_AUTH_WANT, false),
         (SslParameters, "setNeedClientAuth", "(Z)V") => Op::ParameterClientAuth(jca::CLIENT_AUTH_NEED, true),
         (SslParameters, "setWantClientAuth", "(Z)V") => Op::ParameterClientAuth(jca::CLIENT_AUTH_WANT, true),
+        (SslParameters, "getUseCipherSuitesOrder", "()Z") => Op::ParameterCipherOrder(false),
+        (SslParameters, "setUseCipherSuitesOrder", "(Z)V") => Op::ParameterCipherOrder(true),
         (SslParameters, "getEndpointIdentificationAlgorithm", STRING) => Op::Endpoint,
         (SslParameters, "setEndpointIdentificationAlgorithm", "(Ljava/lang/String;)V") => Op::SetEndpoint,
     }
 
     pub fn find(class: Class, name: &str, descriptor: &str) -> Option<Self> {
         let Some(op) = Self::operation(class, name, descriptor) else {
+            if let Some(digest) = digest::Op::operation(class, name, descriptor) {
+                return Some(Self {
+                    op: Op::DigestSpi(digest),
+                    flags: digest.access(),
+                });
+            }
+            if let Some(decimal) = big_decimal::Op::find(class, name, descriptor) {
+                return Some(Self {
+                    op: Op::BigDecimal(decimal),
+                    flags: decimal.flags(),
+                });
+            }
             if let Some(integer) = big_integer::Op::find(class, name, descriptor) {
                 return Some(Self {
                     op: Op::BigInteger(integer),
                     flags: integer.flags(class),
+                });
+            }
+            if let Some(context) = math_context::Op::operation(class, name, descriptor) {
+                return Some(Self {
+                    op: Op::MathContext(context),
+                    flags: PUBLIC,
                 });
             }
             if let Some(operation) = xml_signature::Op::find(class, name, descriptor) {
@@ -1029,6 +1374,12 @@ impl Method {
                 return Some(Self {
                     op: Op::Cipher(cipher),
                     flags: cipher.flags(),
+                });
+            }
+            if let Some(random) = random::Method::operation(class, name, descriptor) {
+                return Some(Self {
+                    op: Op::Random(random),
+                    flags: random.flags(),
                 });
             }
             if let Some(engine) = engine::Op::find(class, name, descriptor) {
@@ -1055,10 +1406,108 @@ impl Method {
                     flags: matcher.flags(),
                 });
             }
+            if let Some(entry) = trust::key_entry::Method::operation(class, name, descriptor) {
+                return Some(Self {
+                    op: Op::KeyEntry(entry),
+                    flags: entry.access(),
+                });
+            }
+            if let Some(attribute) = pkcs12_attribute::Method::operation(class, name, descriptor) {
+                return Some(Self {
+                    op: Op::Pkcs12Attribute(attribute),
+                    flags: PUBLIC,
+                });
+            }
             if let Some(trust) = trust::Op::find(class, name, descriptor) {
                 return Some(Self {
                     op: Op::Trust(trust),
                     flags: trust.flags(),
+                });
+            }
+            if let Some(method) =
+                trust::password_protection::Operation::operation(class, name, descriptor)
+            {
+                return Some(Self {
+                    op: Op::PasswordProtection(method),
+                    flags: method.flags(),
+                });
+            }
+            if let Some(method) = cert_path::Method::operation(class, name, descriptor) {
+                return Some(Self {
+                    op: Op::CertPath(method),
+                    flags: method.access(),
+                });
+            }
+            if let Some(method) = cert_store::Method::operation(class, name, descriptor) {
+                return Some(Self {
+                    op: Op::CertStore(method),
+                    flags: method.access(),
+                });
+            }
+            if let Some(method) = cert_selector::Method::operation(class, name, descriptor) {
+                return Some(Self {
+                    op: Op::CertSelector(method),
+                    flags: method.access(),
+                });
+            }
+            if let Some(method) = revoked::Method::operation(class, name, descriptor) {
+                return Some(Self {
+                    op: Op::Revoked(method),
+                    flags: method.access(),
+                });
+            }
+            if let Some(method) = cert_details::Method::operation(class, name, descriptor) {
+                return Some(Self {
+                    op: Op::CertDetails(method),
+                    flags: method.access(),
+                });
+            }
+            if let Some(method) = alternate_names::Method::operation(class, name, descriptor) {
+                return Some(Self {
+                    op: Op::AlternateNames(method),
+                    flags: method.access(),
+                });
+            }
+            if let Some(method) = anchor::Method::operation(class, name, descriptor) {
+                return Some(Self {
+                    op: Op::TrustAnchor(method),
+                    flags: method.access(),
+                });
+            }
+            if let Some(method) = pkix_parameters::Method::operation(class, name, descriptor) {
+                return Some(Self {
+                    op: Op::PkixParameters(method),
+                    flags: method.access(),
+                });
+            }
+            if let Some(method) = pkix_error::Method::operation(class, name, descriptor) {
+                return Some(Self {
+                    op: Op::PkixError(method),
+                    flags: method.access(),
+                });
+            }
+            if let Some(method) = path_builder::Method::operation(class, name, descriptor) {
+                return Some(Self {
+                    op: Op::PathBuilder(method),
+                    flags: method.access(class),
+                });
+            }
+            if let Some(method) = validator::Method::operation(class, name, descriptor) {
+                return Some(Self {
+                    op: Op::Validator(method),
+                    flags: method.access(class),
+                });
+            }
+            if let Some(method) = policy_qualifier::Method::operation(class, name, descriptor) {
+                return Some(Self {
+                    op: Op::PolicyQualifier(method),
+                    flags: method.access(),
+                });
+            }
+            if let Some(method) = factory::Method::operation(class, name, descriptor) {
+                return Some(Self {
+                    op: Op::CertificateFactory(method),
+                    flags: method.access(),
                 });
             }
             let socket = socket::Op::find(class, name, descriptor)?;
@@ -1075,6 +1524,7 @@ impl Method {
                 | Op::TlsDefault
                 | Op::TlsSetDefault => STATIC,
                 Op::Abstract => ABSTRACT,
+                Op::Length | Op::UpdateBuffer if class == MessageDigest => FINAL,
                 _ => 0,
             };
         Some(Self { op, flags })
@@ -1082,8 +1532,12 @@ impl Method {
 
     pub fn signatures(class: Class) -> impl Iterator<Item = (&'static str, &'static str)> {
         Self::operation_signatures(class)
+            .chain(big_decimal::Op::operation_signatures(class))
+            .chain(digest::Op::operation_signatures(class))
+            .chain(math_context::Op::operation_signatures(class))
             .chain(big_integer::Op::operation_signatures(class))
             .chain(cipher::Op::signatures(class))
+            .chain(random::Method::operation_signatures(class))
             .chain(signature::Op::signatures(class))
             .chain(xml_signature::Op::operation_signatures(class))
             .chain(engine::Op::operation_signatures(class))
@@ -1091,16 +1545,47 @@ impl Method {
             .chain(sni::Op::operation_signatures(class))
             .chain(matcher::Op::operation_signatures(class))
             .chain(trust::Op::operation_signatures(class))
+            .chain(trust::entry_signatures(class))
+            .chain(pkcs12_attribute::Method::operation_signatures(class))
+            .chain(trust::password_signatures(class))
+            .chain(cert_path::Method::operation_signatures(class))
+            .chain(cert_store::Method::operation_signatures(class))
+            .chain(cert_selector::Method::operation_signatures(class))
+            .chain(revoked::Method::operation_signatures(class))
+            .chain(cert_details::Method::operation_signatures(class))
+            .chain(alternate_names::Method::operation_signatures(class))
+            .chain(anchor::Method::operation_signatures(class))
+            .chain(pkix_parameters::Method::operation_signatures(class))
+            .chain(pkix_error::Method::operation_signatures(class))
+            .chain(validator::Method::operation_signatures(class))
+            .chain(path_builder::Method::operation_signatures(class))
+            .chain(policy_qualifier::Method::operation_signatures(class))
+            .chain(factory::Method::operation_signatures(class))
             .chain(socket::Op::operation_signatures(class))
     }
 
     pub fn since(self) -> u16 {
         match self.op {
+            Op::KeyEntry(trust::key_entry::Method::StoreAttributes) => 18,
             Op::Session(operation) => operation.since(),
             Op::BigInteger(operation) => operation.since(),
-            Op::Engine(engine::Op::Selector(_)) | Op::Socket(socket::Op::Selector(_)) => 9,
+            Op::Engine(
+                engine::Op::Selector(_) | engine::Op::ResultInit(true) | engine::Op::ResultSequence,
+            )
+            | Op::Socket(
+                socket::Op::Selector(_)
+                | socket::Op::GenericOption(_)
+                | socket::Op::SupportedOptions,
+            ) => 9,
             _ => 8,
         }
+    }
+
+    pub fn access(self, release: u16) -> u16 {
+        if release == 8 && matches!(self.op, Op::Random(random::Method::SeedBytes)) {
+            return self.flags | crate::java::classfile::SYNCHRONIZED;
+        }
+        self.flags
     }
 
     pub fn emit<R: Read + Seek>(
@@ -1112,9 +1597,16 @@ impl Method {
     ) -> Result<Body> {
         let mut locals = Vec::new();
         let mac = owner == Mac;
+        if owner == MessageDigest {
+            digest::dispatch(self.op, class, linker, &mut code)?;
+        }
         match self.op {
+            Op::DigestSpi(op) => locals.extend(op.emit(class, linker, &mut code)?),
+            Op::BigDecimal(op) => locals.extend(op.emit(class, linker, &mut code)?),
+            Op::MathContext(op) => locals.extend(op.emit(class, linker, &mut code)?),
             Op::BigInteger(op) => locals.extend(op.emit(class, owner, linker, &mut code)?),
             Op::Cipher(op) => locals.extend(op.emit(class, owner, linker, &mut code)?),
+            Op::Random(op) => locals.extend(op.emit(class, linker, &mut code)?),
             Op::Signature(op) => locals.extend(op.emit(class, owner, linker, &mut code)?),
             Op::XmlSignature(op) => locals.extend(op.emit(class, owner, linker, &mut code)?),
             Op::Engine(op) => locals.extend(op.emit(class, owner, linker, &mut code)?),
@@ -1122,6 +1614,22 @@ impl Method {
             Op::Sni(op) => locals.extend(op.emit(class, linker, &mut code)?),
             Op::Matcher(op) => locals.extend(op.emit(class, linker, &mut code)?),
             Op::Trust(op) => locals.extend(op.emit(class, linker, &mut code)?),
+            Op::KeyEntry(op) => locals.extend(op.emit(class, linker, &mut code)?),
+            Op::Pkcs12Attribute(op) => locals.extend(op.emit(class, linker, &mut code)?),
+            Op::PasswordProtection(op) => op.emit(class, linker, &mut code)?,
+            Op::CertPath(method) => locals.extend(method.emit(class, linker, &mut code)?),
+            Op::CertStore(method) => locals.extend(method.emit(class, linker, &mut code)?),
+            Op::CertSelector(method) => locals.extend(method.emit(class, linker, &mut code)?),
+            Op::Revoked(method) => locals.extend(method.emit(class, linker, &mut code)?),
+            Op::CertDetails(method) => locals.extend(method.emit(class, linker, &mut code)?),
+            Op::AlternateNames(method) => locals.extend(method.emit(class, linker, &mut code)?),
+            Op::TrustAnchor(method) => locals.extend(method.emit(class, linker, &mut code)?),
+            Op::PkixParameters(method) => locals.extend(method.emit(class, linker, &mut code)?),
+            Op::PkixError(method) => locals.extend(method.emit(class, linker, &mut code)?),
+            Op::Validator(method) => locals.extend(method.emit(class, linker, &mut code)?),
+            Op::PathBuilder(method) => locals.extend(method.emit(class, linker, &mut code)?),
+            Op::PolicyQualifier(method) => locals.extend(method.emit(class, linker, &mut code)?),
+            Op::CertificateFactory(method) => locals.extend(method.emit(class, linker, &mut code)?),
             Op::Socket(op) => locals.extend(op.emit(class, owner, linker, &mut code)?),
             Op::DigestOpen(family) => {
                 locals.extend([ValType::I32, EXTERN]);
@@ -1430,6 +1938,7 @@ impl Method {
                     W::I32Const(jca::CLIENT_AUTH_NONE),
                     W::RefNull(RefType::EQREF.heap_type),
                     W::RefNull(RefType::EQREF.heap_type),
+                    W::I32Const(i32::from(default_cipher_order(linker))),
                     W::StructNew(instance(SslParameters, linker)),
                 ]);
             }
@@ -1460,6 +1969,14 @@ impl Method {
             }
             Op::Endpoint => field(class, 1, 0, &mut code),
             Op::SetEndpoint => set_field(class, 1, [W::LocalGet(1)], &mut code),
+            Op::ParameterCipherOrder(set) => {
+                let index = jca::PARAMETERS_CIPHER_ORDER as u32;
+                if set {
+                    set_field(class, index, [W::LocalGet(1)], &mut code);
+                } else {
+                    field(class, index, 0, &mut code);
+                }
+            }
             Op::SetParameterArray(index) => {
                 locals.extend([PAYLOAD, ValType::I32]);
                 let array = linker.classes.load("[Ljava/lang/String;")?;
@@ -1575,7 +2092,8 @@ fn open_digest<R: Read + Seek>(
 fn open_tls<R: Read + Seek>(linker: &mut Linker<R>, code: &mut Vec<W<'static>>) -> Result<()> {
     text(0, linker, code)?;
     code.extend([
-        W::Call(linker.import(Import::TlsOpen)),
+        W::I32Const(i32::from(default_cipher_order(linker))),
+        W::Call(linker.import(Import::TlsOpenWithCipherOrder)),
         W::LocalSet(2),
         W::LocalSet(1),
         W::LocalGet(1),
@@ -1591,6 +2109,10 @@ fn open_tls<R: Read + Seek>(linker: &mut Linker<R>, code: &mut Vec<W<'static>>) 
         W::StructNew(instance(SslContext, linker)),
     ]);
     Ok(())
+}
+
+fn default_cipher_order<R: Read + Seek>(linker: &Linker<R>) -> bool {
+    linker.classes.target_release() >= 11
 }
 
 fn require_mac<R: Read + Seek>(
@@ -1711,7 +2233,7 @@ fn copy(array: u32) -> W<'static> {
     }
 }
 
-fn clone_array(
+pub(super) fn clone_array(
     array: u32,
     source: u32,
     target: u32,

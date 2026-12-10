@@ -41,9 +41,14 @@ macro_rules! runtime_methods {
 
 mod annotation;
 mod arrays;
+mod base64;
+mod beans;
+mod body;
 mod boxing;
 mod builder;
 mod calendar;
+mod chrono;
+mod class_file;
 mod classes;
 mod collections;
 mod command;
@@ -51,27 +56,41 @@ mod command_line;
 mod compiler;
 mod concat;
 mod concurrent;
+mod constant_dynamic;
 mod crypto;
+mod data;
 mod date;
 pub(super) mod declarations;
 mod decode;
+mod desktop;
 mod documents;
 mod enums;
 mod exceptions;
 mod filesystem;
+mod finalization;
+mod form_url;
 mod formatter;
 mod http;
 mod identity;
+mod instant;
 mod joiner;
 mod lambda;
 mod language;
+mod legacy_time_zone;
 pub(super) mod link;
+mod local_date;
+mod local_date_time;
+mod local_time;
 mod logging;
 mod lower;
 mod monitor;
+mod naming;
 mod nio;
+mod period;
 mod platform;
 mod print_stream;
+mod process;
+mod proxy;
 mod record;
 mod references;
 mod reflection;
@@ -80,104 +99,32 @@ mod sam;
 mod security_domain;
 mod services;
 mod servlet;
+mod sql;
 mod stack_trace;
 mod standard;
 mod standard_io;
 mod streams;
 mod switch;
+mod system_properties;
+mod temporal;
 mod text;
 mod threads;
 mod writers;
+mod zip_reader;
+mod zoned_date_time;
 
 use anyhow::{Context, Result, bail, ensure};
-use wasm_encoder::{Function, Instruction as W, RefType, ValType};
+use wasm_encoder::{Instruction as W, RefType, ValType};
 
-use crate::{java::classfile::Number, wasm::archive_runtime::stack_trace::Frame as TraceFrame};
+use crate::java::classfile::Number;
+
+use body::Body;
 
 pub use link::{
     compile_binary_archive, compile_binary_archive_with_namespace, compile_binary_command,
     compile_binary_command_with_namespace, compile_binary_entry, compile_binary_servlet,
     compile_binary_web_archive,
 };
-
-struct Body {
-    locals: Vec<ValType>,
-    code: Vec<W<'static>>,
-    loop_entries: Vec<usize>,
-    trace: Option<TraceFrame>,
-}
-
-impl Body {
-    fn new(locals: impl IntoIterator<Item = ValType>, code: Vec<W<'static>>) -> Self {
-        Self {
-            locals: locals.into_iter().collect(),
-            code,
-            loop_entries: Vec::new(),
-            trace: None,
-        }
-    }
-
-    fn emit(
-        mut self,
-        indices: &[u32],
-        future_tick: Option<u32>,
-        thread_tick: Option<u32>,
-        thread_types: Option<u32>,
-        trace_on_throw: Option<u32>,
-        identity: &mut identity::Layout,
-    ) -> (Function, Option<TraceFrame>) {
-        let mut function = Function::new_with_locals_types(self.locals.into_iter().map(|local| {
-            thread_types.map_or(local, |base| {
-                threads::scheduler::relocate_local(local, base)
-            })
-        }));
-        let mut loop_entries = self.loop_entries.into_iter().peekable();
-        let mut trace = trace_on_throw.and(self.trace.take());
-        let first_java = trace.as_ref().map(|frame| frame.entry);
-        let mut entry = 0;
-        let mut lines = trace
-            .as_ref()
-            .map(|frame| frame.lines.iter())
-            .into_iter()
-            .flatten()
-            .peekable();
-        let mut mapped_lines = Vec::new();
-        for (offset, instruction) in self.code.into_iter().enumerate() {
-            if first_java == Some(offset) {
-                entry = function.byte_len();
-            }
-            if let Some((_, line)) = lines.next_if(|&&(instruction, _)| instruction == offset) {
-                mapped_lines.push((function.byte_len(), *line));
-            }
-            if loop_entries.next_if_eq(&offset).is_some() {
-                for tick in [future_tick, thread_tick].into_iter().flatten() {
-                    function.instruction(&W::Call(indices[tick as usize]));
-                }
-            }
-            if let Some(capture) = trace_on_throw
-                && matches!(instruction, W::Throw(exceptions::TAG))
-            {
-                function.instruction(&W::Call(indices[capture as usize]));
-            }
-            let instruction = match instruction {
-                W::Call(logical) => W::Call(indices[logical as usize]),
-                W::RefFunc(logical) => W::RefFunc(indices[logical as usize]),
-                instruction => identity.instruction(instruction),
-            };
-            let instruction = if let Some(base) = thread_types {
-                threads::scheduler::relocate(instruction, base)
-            } else {
-                instruction
-            };
-            function.instruction(&instruction);
-        }
-        if let Some(trace) = &mut trace {
-            trace.entry = entry;
-            trace.lines = mapped_lines;
-        }
-        (function, trace)
-    }
-}
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 enum Value {
@@ -236,6 +183,7 @@ impl Value {
     }
 }
 
+#[derive(Clone)]
 struct Signature {
     params: Vec<Value>,
     result: Option<Value>,

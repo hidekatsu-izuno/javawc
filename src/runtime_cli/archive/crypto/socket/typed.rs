@@ -1,0 +1,119 @@
+//! Connections made with a Java InetAddress and an optional local binding.
+
+use super::*;
+use crate::runtime_cli::archive::{http::inet_address::from_octets, object::Payload};
+use javawc::wasm::archive_runtime::http_layout;
+
+pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
+    linker.func_wrap(
+        abi::MODULE,
+        Import::SocketConnectAddress.name(),
+        |mut caller: Caller<'_, T>,
+         handle: Handle,
+         address: Rooted<StructRef>,
+         port: i32,
+         local: Option<Rooted<StructRef>>,
+         local_port: i32,
+         timeout: i32| {
+            let Ok(port) = u16::try_from(port) else {
+                return Ok(op::ARGUMENT);
+            };
+            if timeout < 0 {
+                return Ok(op::ARGUMENT);
+            }
+            let mut peer = socket_address(&mut caller, &address)?;
+            peer.set_port(port);
+            let binding = if local_port == -1 {
+                None
+            } else {
+                let Ok(local_port) = u16::try_from(local_port) else {
+                    return Ok(op::ARGUMENT);
+                };
+                let mut binding = match local {
+                    Some(local) => socket_address(&mut caller, &local)?,
+                    None if peer.is_ipv4() => SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0)),
+                    None => SocketAddr::from((Ipv6Addr::UNSPECIFIED, 0)),
+                };
+                binding.set_port(local_port);
+                Some(binding)
+            };
+            let name = address
+                .payload_field(&mut caller, http_layout::INET_ADDRESS_NAME as usize)?
+                .anyref()
+                .flatten()
+                .map(|value| -> Result<String> {
+                    let text = value.as_struct(&caller)?.context("invalid address name")?;
+                    let units = text
+                        .payload_field(&mut caller, 0)?
+                        .anyref()
+                        .flatten()
+                        .context("missing address name characters")?
+                        .as_array(&caller)?
+                        .context("invalid address name characters")?;
+                    string(&mut caller, &units)
+                })
+                .transpose()?
+                .unwrap_or_else(|| peer.ip().to_string());
+            let object = address.to_owned_rooted(&mut caller)?;
+            let socket = endpoint(&caller, &handle)?.socket()?;
+            let result = in_tokio(socket.common.waiting(timeout, async {
+                let mut phase = socket.phase.lock().await;
+                if !matches!(*phase, Phase::Fresh) {
+                    return Err(op::CONNECT);
+                }
+                socket
+                    .connect_candidates(
+                        &mut phase,
+                        std::iter::once(peer),
+                        binding,
+                        &name,
+                        Some(object),
+                    )
+                    .await
+            }));
+            Ok(result.err().unwrap_or_default())
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::SocketPeerAddress.name(),
+        |mut caller: Caller<'_, T>, handle: Handle| {
+            let peer = match endpoint(&caller, &handle)? {
+                Endpoint::Listener(_) => None,
+                Endpoint::Socket(socket) => socket
+                    .endpoints
+                    .lock()
+                    .expect("socket addresses")
+                    .as_ref()
+                    .and_then(|endpoint| endpoint.peer_object.clone()),
+            };
+            Ok(peer.map(|peer| peer.to_rooted(&mut caller)))
+        },
+    )?;
+    Ok(())
+}
+
+fn socket_address<T>(
+    caller: &mut Caller<'_, T>,
+    address: &Rooted<StructRef>,
+) -> Result<SocketAddr> {
+    let scope = address
+        .payload_field(&mut *caller, http_layout::INET_ADDRESS_SCOPE as usize)?
+        .i32()
+        .context("invalid address scope")? as u32;
+    let bytes = address
+        .payload_field(&mut *caller, http_layout::INET_ADDRESS_BYTES as usize)?
+        .anyref()
+        .flatten()
+        .context("missing address bytes")?
+        .as_array(&*caller)?
+        .context("invalid address bytes")?;
+    let length = bytes.len(&*caller)? as i32;
+    let range = GuestBytes::new(&*caller, &bytes, 0, length)?;
+    let mut octets = [0u8; 16];
+    let output = octets
+        .get_mut(..range.len())
+        .context("invalid address length")?;
+    range.copy_to(&mut *caller, 0, output)?;
+    from_octets(output, scope).context("invalid address bytes")
+}

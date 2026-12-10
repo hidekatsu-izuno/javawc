@@ -1,12 +1,26 @@
+mod parse;
+
 use super::*;
 use wasm_encoder::AbstractHeapType;
 
-const PROGRAM: u32 = 0;
-const PATTERN: u32 = 1;
-pub(super) const FIELDS: &[ValType] = &[EXTERN, PAYLOAD];
+pub(in crate::wasm::bytecode) const CALENDAR: u32 = 0;
+pub(super) const DATE_FIELDS: &[ValType] = &[PAYLOAD];
+const PROGRAM: u32 = 1;
+const PATTERN: u32 = 2;
+const CENTURY_START: u32 = 3;
+const CENTURY_YEAR: u32 = 4;
+pub(super) const FIELDS: &[ValType] = &[EXTERN, PAYLOAD, ValType::I64, ValType::I32];
 const BUFFER: &str =
     "(Ljava/util/Date;Ljava/lang/StringBuffer;Ljava/text/FieldPosition;)Ljava/lang/StringBuffer;";
 const STRING_ARG: &str = "(Ljava/lang/String;)V";
+const CALENDAR_TYPE: Builtin = Builtin::Calendar(super::super::calendar::Class::Calendar);
+const CALENDAR_GET: &str = "()Ljava/util/Calendar;";
+const CALENDAR_LOCALE: &str = "(Ljava/util/Locale;)Ljava/util/Calendar;";
+const CALENDAR_SET: &str = "(Ljava/util/Calendar;)V";
+const ZONE_GET: &str = "()Ljava/util/TimeZone;";
+const ZONE_SET: &str = "(Ljava/util/TimeZone;)V";
+const WITH_POSITION: &str = "(Ljava/lang/String;Ljava/text/ParsePosition;)Ljava/util/Date;";
+pub(in crate::wasm::bytecode) const ONE_PARSE: &str = "(Ljava/lang/String;)Ljava/util/Date;";
 
 #[derive(Clone, Copy)]
 pub(in crate::wasm::bytecode) enum Method {
@@ -18,6 +32,14 @@ pub(in crate::wasm::bytecode) enum Method {
     DateOne,
     FormatObject,
     Render,
+    CalendarGet,
+    CalendarSet,
+    TimeZone(bool),
+    Lenient(bool),
+    ParseOne,
+    ParsePosition,
+    ParseObject,
+    Century(bool),
 }
 
 impl Method {
@@ -27,12 +49,24 @@ impl Method {
         (DateFormat, "format", "(Ljava/util/Date;)Ljava/lang/String;") => Self::DateOne,
         (DateFormat, "format", FORMAT_BUFFER) => Self::FormatObject,
         (DateFormat, "format", BUFFER) => Self::Abstract,
+        (DateFormat, "getCalendar", CALENDAR_GET) => Self::CalendarGet,
+        (DateFormat, "setCalendar", CALENDAR_SET) => Self::CalendarSet,
+        (DateFormat, "getTimeZone", ZONE_GET) => Self::TimeZone(false),
+        (DateFormat, "setTimeZone", ZONE_SET) => Self::TimeZone(true),
+        (DateFormat, "isLenient", "()Z") => Self::Lenient(false),
+        (DateFormat, "setLenient", "(Z)V") => Self::Lenient(true),
+        (DateFormat, "parse", ONE_PARSE) => Self::ParseOne,
+        (DateFormat, "parse", WITH_POSITION) => Self::Abstract,
+        (DateFormat, "parseObject", PARSE_OBJECT) => Self::ParseObject,
         (SimpleDateFormat, "<init>", "()V") => Self::Init(0),
         (SimpleDateFormat, "<init>", STRING_ARG) => Self::Init(1),
         (SimpleDateFormat, "<init>", "(Ljava/lang/String;Ljava/util/Locale;)V") => Self::Init(2),
         (SimpleDateFormat, "applyPattern", STRING_ARG) => Self::Apply,
         (SimpleDateFormat, "toPattern", STRING) => Self::Pattern,
         (SimpleDateFormat, "format", BUFFER) => Self::Render,
+        (SimpleDateFormat, "parse", WITH_POSITION) => Self::ParsePosition,
+        (SimpleDateFormat, "get2DigitYearStart", "()Ljava/util/Date;") => Self::Century(false),
+        (SimpleDateFormat, "set2DigitYearStart", "(Ljava/util/Date;)V") => Self::Century(true),
     }
 
     pub(super) fn access(self) -> u16 {
@@ -65,8 +99,70 @@ impl Method {
             Self::DateOne => render_one(class, linker, code)?,
             Self::FormatObject => render_object(linker, code)?,
             Self::Render => render(class, linker, code)?,
+            Self::ParseOne => parse::one(class, linker, code)?,
+            Self::ParsePosition => parse::position(class, linker, code)?,
+            Self::ParseObject => parse::object(linker, code)?,
+            Self::Century(set) => parse::century(class, set, linker, code)?,
+            Self::CalendarGet => {
+                read(
+                    linker.classes.load_builtin(DateFormat.builtin()),
+                    0,
+                    CALENDAR,
+                    code,
+                );
+                vec![]
+            }
+            Self::CalendarSet => {
+                put(
+                    linker.classes.load_builtin(DateFormat.builtin()),
+                    0,
+                    CALENDAR,
+                    W::LocalGet(1),
+                    code,
+                );
+                vec![]
+            }
+            Self::TimeZone(set) => delegate_calendar(
+                if set { "setTimeZone" } else { "getTimeZone" },
+                if set { ZONE_SET } else { ZONE_GET },
+                set,
+                linker,
+                code,
+            )?,
+            Self::Lenient(set) => delegate_calendar(
+                if set { "setLenient" } else { "isLenient" },
+                if set { "(Z)V" } else { "()Z" },
+                set,
+                linker,
+                code,
+            )?,
         })
     }
+}
+
+fn delegate_calendar<R: Read + Seek>(
+    name: &str,
+    descriptor: &str,
+    set: bool,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    let base = linker.classes.load_builtin(DateFormat.builtin());
+    let calendar = 1 + u32::from(set);
+    read(base, 0, CALENDAR, code);
+    code.push(W::LocalSet(calendar));
+    nonnull(calendar, linker, code);
+    code.push(W::LocalGet(calendar));
+    if set {
+        code.push(W::LocalGet(1));
+    }
+    code.push(W::Call(virtual_call(
+        CALENDAR_TYPE,
+        name,
+        descriptor,
+        linker,
+    )?));
+    Ok(vec![PAYLOAD])
 }
 
 fn compile<R: Read + Seek>(
@@ -140,6 +236,28 @@ fn compile<R: Read + Seek>(
         W::StructNew(string),
         write(class, PATTERN),
     ]);
+    if !apply {
+        let base = linker.classes.load_builtin(DateFormat.builtin());
+        let factory = MethodRef {
+            class: CALENDAR_TYPE.name().into(),
+            name: "getInstance".into(),
+            descriptor: if params == 2 {
+                CALENDAR_LOCALE
+            } else {
+                CALENDAR_GET
+            }
+            .into(),
+        };
+        code.extend([W::LocalGet(0), cast(base)]);
+        if params == 2 {
+            code.push(W::LocalGet(2));
+        }
+        code.extend([
+            W::Call(linker.call(class, &factory, false)?),
+            write(base, CALENDAR),
+        ]);
+        put(class, 0, CENTURY_YEAR, W::I32Const(i32::MIN), code);
+    }
     Ok(vec![EXTERN, PAYLOAD, PAYLOAD])
 }
 
@@ -218,6 +336,8 @@ fn render<R: Read + Seek>(
     const BEGIN: u32 = 5;
     const END: u32 = 6;
     const TEXT: u32 = 7;
+    const CALENDAR_REF: u32 = 8;
+    const ZONE_REF: u32 = 9;
     let position = linker.builtin_instance(FieldPosition.builtin());
     let chars = linker.classes.load("[C")?;
     let string = linker.runtime_string();
@@ -231,14 +351,38 @@ fn render<R: Read + Seek>(
     for parameter in [1, 3, 2] {
         nonnull(parameter, linker, code);
     }
+    let base = linker.classes.load_builtin(DateFormat.builtin());
+    read(base, 0, CALENDAR, code);
+    code.push(W::LocalSet(CALENDAR_REF));
+    nonnull(CALENDAR_REF, linker, code);
+    code.extend([
+        W::LocalGet(CALENDAR_REF),
+        W::LocalGet(1),
+        W::Call(virtual_call(
+            CALENDAR_TYPE,
+            "setTime",
+            "(Ljava/util/Date;)V",
+            linker,
+        )?),
+        W::LocalGet(CALENDAR_REF),
+        W::Call(virtual_call(
+            CALENDAR_TYPE,
+            "getTimeZone",
+            ZONE_GET,
+            linker,
+        )?),
+        W::LocalSet(ZONE_REF),
+    ]);
+    nonnull(ZONE_REF, linker, code);
     code.extend([W::LocalGet(2), W::Call(length), W::LocalSet(ORIGINAL)]);
     read(class, 0, PROGRAM, code);
     code.extend([W::RefAsNonNull, W::I32Const(0), W::ArrayNewDefault(chars)]);
     let get_time = virtual_call(Builtin::Date, "getTime", "()J", linker)?;
     code.extend([W::LocalGet(1), W::Call(get_time)]);
     read(position, 3, 0, code);
+    super::super::legacy_time_zone::handle(ZONE_REF, linker, code);
     code.extend([
-        W::Call(linker.import(Import::DateRender)),
+        W::Call(linker.import(Import::DateRenderZone)),
         W::LocalSet(END),
         W::LocalSet(BEGIN),
         W::LocalSet(TEXT),
@@ -263,5 +407,12 @@ fn render<R: Read + Seek>(
         W::StructNew(string),
         W::Call(append),
     ]);
-    Ok(vec![ValType::I32, ValType::I32, ValType::I32, PAYLOAD])
+    Ok(vec![
+        ValType::I32,
+        ValType::I32,
+        ValType::I32,
+        PAYLOAD,
+        PAYLOAD,
+        PAYLOAD,
+    ])
 }

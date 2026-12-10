@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<web-app xmlns="https://jakarta.ee/xml/ns/jakartaee" version="6.1">
+  <error-page><error-code>400</error-code><location>/problem</location></error-page>
+  <error-page><error-code>405</error-code><location>/problem</location></error-page>
+  <error-page><error-code>501</error-code><location>/problem</location></error-page>
+</web-app>

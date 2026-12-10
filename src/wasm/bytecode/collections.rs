@@ -1,23 +1,47 @@
 //! Runtime implementations for standard collections and traversal.
 
-mod bit_set;
-mod deque;
+pub(super) mod bit_set;
+mod checked_type;
+pub(super) mod concurrent_queue;
+mod concurrent_sorted_map;
+mod concurrent_sorted_set;
+mod copy_on_write;
+mod copy_on_write_set;
+mod currency;
+pub(super) mod deque;
 pub(super) mod empty;
-mod enum_map;
-mod enum_set;
+pub(super) mod enum_map;
+pub(super) mod enum_set;
 pub(super) use enum_set::from_ordinal_bits;
 mod list;
+pub(super) use list::{ELEMENTS as ARRAY_LIST_ELEMENTS, SIZE as ARRAY_LIST_SIZE};
 pub(super) mod locale;
 pub(super) use list::MOD_COUNT as LIST_MOD_COUNT;
+pub(super) use list::linked::{
+    FIRST as LINKED_LIST_FIRST, ITEM as LINKED_LIST_ITEM, NEXT as LINKED_LIST_NEXT,
+    SIZE as LINKED_LIST_SIZE,
+};
 pub(super) use list::vector;
 pub(super) mod map;
+pub(super) mod priority_queue;
+pub(super) use priority_queue::remove_identity as priority_queue_remove_identity;
 mod queue;
+pub(super) mod random;
+mod removal_marks;
+mod scanner;
 pub(super) mod resource_bundle;
-mod set;
+pub(super) mod set;
 mod singleton;
 mod singleton_set;
+mod sorted_set;
 mod spliterators;
+mod string_tokenizer;
+mod tree_map;
+mod tree_set;
+pub(super) mod trees_wire;
 mod unmodifiable;
+mod utility;
+pub(super) mod uuid;
 
 pub(super) use set::from_array as set_from_array;
 
@@ -25,14 +49,15 @@ pub(super) use bit_set::Helper as BitSetHelper;
 pub(super) use deque::Helper as DequeHelper;
 pub(super) use list::Helper as ListHelper;
 pub(super) use resource_bundle::BUNDLE_PARENT;
-pub(super) use singleton::{array_list, singleton_list, snapshot_list};
+pub(super) use singleton::{array_list, singleton_list, snapshot_list, stream_list};
+pub(super) use tree_set::Helper as TreeSetHelper;
 
 use std::io::{Read, Seek};
 
 use anyhow::Result;
 use wasm_encoder::{BlockType, HeapType, Instruction as W, ValType};
 
-use crate::java::classfile::{ABSTRACT, FINAL, INTERFACE, MethodRef, PUBLIC};
+use crate::java::classfile::{ABSTRACT, ENUM, FINAL, INTERFACE, MethodRef, PUBLIC};
 
 use super::{
     Body,
@@ -46,7 +71,7 @@ pub(super) const ENUMERATION: &str = "()Ljava/util/Enumeration;";
 const ITERATOR: &str = "()Ljava/util/Iterator;";
 const CONSUMER: &str = "java/util/function/Consumer";
 
-fn constructor<R: Read + Seek>(
+pub(super) fn constructor<R: Read + Seek>(
     caller: u32,
     builtin: Builtin,
     descriptor: &str,
@@ -68,15 +93,46 @@ fn constructor<R: Read + Seek>(
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(super) enum Class {
     Enumeration,
+    StringTokenizer,
+    Scanner,
+    Uuid,
+    Random,
     ArrayEnumeration,
     CompoundEnumeration,
     ResourceIterator,
     Iterator,
     EnumerationIterator,
+    IteratorEnumeration,
     Iterable,
     Collection,
     SequencedCollection,
     SequencedSet,
+    SortedSet,
+    NavigableSet,
+    SortedMap,
+    NavigableMap,
+    TreeMap,
+    TreeMapRange,
+    TreeMapAscendingRange,
+    TreeMapDescendingRange,
+    TreeMapKeys,
+    TreeMapValues,
+    TreeMapEntries,
+    TreeMapEntry,
+    TreeMapKeyIterator,
+    TreeMapDescendingIterator,
+    TreeMapValueIterator,
+    TreeMapEntryIterator,
+    TreeSet,
+    TreeSetState,
+    TreeSetBounds,
+    TreeSetNode,
+    TreeSetIterator,
+    TreeSetDescendingIterator,
+    TreeSetRangeIterator,
+    TreeSetDescendingRangeIterator,
+    TreeSetSpliterator,
+    TreeSetDescendingSpliterator,
     List,
     Set,
     ArraySet,
@@ -89,11 +145,22 @@ pub(super) enum Class {
     JumboEnumSet,
     EnumSetIterator,
     UnmodifiableSet,
+    UnmodifiableSortedSet,
+    UnmodifiableNavigableSet,
     UnmodifiableIterator,
     UnmodifiableCollection,
     UnmodifiableList,
     UnmodifiableRandomAccessList,
     UnmodifiableListIterator,
+    CheckedCollection,
+    CheckedSet,
+    CheckedSortedSet,
+    CheckedNavigableSet,
+    CheckedList,
+    CheckedRandomAccessList,
+    CheckedIterator,
+    CheckedListIterator,
+    CheckedListOperator,
     SynchronizedCollection,
     SynchronizedSet,
     ImmutableSet,
@@ -104,9 +171,19 @@ pub(super) enum Class {
     AbstractSequentialList,
     AbstractListIterator,
     AbstractListListIterator,
+    AbstractSubList,
+    AbstractRandomAccessSubList,
+    AbstractSubListIterator,
     Queue,
     Deque,
     AbstractQueue,
+    ConcurrentLinkedQueue,
+    ConcurrentLinkedQueueNode,
+    ConcurrentLinkedQueueIterator,
+    ConcurrentLinkedQueueSpliterator,
+    PriorityQueue,
+    PriorityQueueIterator,
+    PriorityQueueSpliterator,
     ArrayDeque,
     ArrayDequeIterator,
     ArrayDequeDescendingIterator,
@@ -114,21 +191,61 @@ pub(super) enum Class {
     ReversedDeque,
     Spliterator,
     Spliterators,
+    SpliteratorIterator,
+    LongSpliteratorIterator,
+    EmptySpliterator,
+    EmptyReferenceSpliterator,
     IteratorSpliterator,
+    SortedSetSpliterator,
+    ReverseSortedSet,
+    ReverseSortedRange,
+    ReverseSortedIterator,
+    ReverseSortedRangeIterator,
+    ReverseSortedMap,
+    ReverseSortedMapRange,
+    ReverseSortedMapKeys,
+    ReverseSortedMapValues,
+    ReverseSortedMapEntries,
+    ReverseSortedMapRangeKeys,
+    ReverseSortedMapRangeValues,
+    ReverseSortedMapRangeEntries,
+    ReverseSortedMapKeyIterator,
+    ReverseSortedMapValueIterator,
+    ReverseSortedMapEntryIterator,
+    ReverseSortedMapRangeKeyIterator,
+    ReverseSortedMapRangeValueIterator,
+    ReverseSortedMapRangeIterator,
+    ReverseSortedMapEntry,
     ArraySpliterator,
     ArrayDequeSpliterator,
     ResourceBundle,
     ListResourceBundle,
     PropertyResourceBundle,
     Locale,
+    LocaleCategory,
+    Currency,
     ResourceBundleEnumeration,
     BundleCacheEntry,
     BundleSearchFailure,
     ArrayList,
+    CopyOnWriteArrayList,
+    CopyOnWriteArraySet,
+    CopyOnWriteIterator,
+    ArrayListSubList,
+    ArrayListSubListIterator,
+    ArrayListSpliterator,
+    ArrayListSubListSpliterator,
+    ReversedList,
+    ReversedRandomAccessList,
+    ReversedListIterator,
+    ReversedListListIterator,
+    ReversedListOrdering,
     LinkedList,
+    ReversedLinkedList,
     LinkedListNode,
     LinkedListIterator,
     LinkedListDescendingIterator,
+    LinkedListSpliterator,
     ArrayListIterator,
     ArrayListListIterator,
     Vector,
@@ -159,17 +276,37 @@ pub(super) enum Class {
     SingletonSetIterator,
     SingletonSetSpliterator,
     ImmutableList,
+    ImmutableCollections,
+    List12,
+    ListN,
     ArraysList,
     SingletonListIterator,
     Map,
     SequencedMap,
     MapEntry,
+    EntryComparator,
     UnmodifiableMap,
     UnmodifiableEntrySet,
     UnmodifiableEntryIterator,
     UnmodifiableEntry,
+    CheckedMap,
+    CheckedSortedMap,
+    CheckedNavigableMap,
+    CheckedEntrySet,
+    CheckedEntryIterator,
+    CheckedEntry,
+    CheckedMapFunction,
+    CheckedMapBiFunction,
     AbstractMap,
     ConcurrentMap,
+    ConcurrentNavigableMap,
+    ConcurrentSkipListMap,
+    ConcurrentSkipListSet,
+    SkipListKeys,
+    SkipListValues,
+    SkipListEntries,
+    SkipListIterator,
+    ConcurrentReplaceAllAction,
     ConcurrentHashMap,
     ConcurrentCollectionView,
     ConcurrentKeySet,
@@ -220,6 +357,10 @@ pub(super) enum Class {
     WeakValues,
     WeakEntries,
     WeakIterator,
+    WeakSpliterator,
+    WeakKeySpliterator,
+    WeakValueSpliterator,
+    WeakEntrySpliterator,
     LinkedHashMap,
     LinkedHashEntry,
     ReversedLinkedMap,
@@ -241,15 +382,46 @@ pub(super) enum Class {
 impl Class {
     pub const ALL: &'static [Self] = &[
         Self::Enumeration,
+        Self::StringTokenizer,
+        Self::Scanner,
+        Self::Uuid,
+        Self::Random,
         Self::ArrayEnumeration,
         Self::CompoundEnumeration,
         Self::ResourceIterator,
         Self::Iterator,
         Self::EnumerationIterator,
+        Self::IteratorEnumeration,
         Self::Iterable,
         Self::Collection,
         Self::SequencedCollection,
         Self::SequencedSet,
+        Self::SortedSet,
+        Self::NavigableSet,
+        Self::SortedMap,
+        Self::NavigableMap,
+        Self::TreeMap,
+        Self::TreeMapRange,
+        Self::TreeMapAscendingRange,
+        Self::TreeMapDescendingRange,
+        Self::TreeMapKeys,
+        Self::TreeMapValues,
+        Self::TreeMapEntries,
+        Self::TreeMapEntry,
+        Self::TreeMapKeyIterator,
+        Self::TreeMapDescendingIterator,
+        Self::TreeMapValueIterator,
+        Self::TreeMapEntryIterator,
+        Self::TreeSet,
+        Self::TreeSetState,
+        Self::TreeSetBounds,
+        Self::TreeSetNode,
+        Self::TreeSetIterator,
+        Self::TreeSetDescendingIterator,
+        Self::TreeSetRangeIterator,
+        Self::TreeSetDescendingRangeIterator,
+        Self::TreeSetSpliterator,
+        Self::TreeSetDescendingSpliterator,
         Self::List,
         Self::Set,
         Self::ArraySet,
@@ -262,11 +434,22 @@ impl Class {
         Self::JumboEnumSet,
         Self::EnumSetIterator,
         Self::UnmodifiableSet,
+        Self::UnmodifiableSortedSet,
+        Self::UnmodifiableNavigableSet,
         Self::UnmodifiableIterator,
         Self::UnmodifiableCollection,
         Self::UnmodifiableList,
         Self::UnmodifiableRandomAccessList,
         Self::UnmodifiableListIterator,
+        Self::CheckedCollection,
+        Self::CheckedSet,
+        Self::CheckedSortedSet,
+        Self::CheckedNavigableSet,
+        Self::CheckedList,
+        Self::CheckedRandomAccessList,
+        Self::CheckedIterator,
+        Self::CheckedListIterator,
+        Self::CheckedListOperator,
         Self::SynchronizedCollection,
         Self::SynchronizedSet,
         Self::ImmutableSet,
@@ -277,9 +460,19 @@ impl Class {
         Self::AbstractSequentialList,
         Self::AbstractListIterator,
         Self::AbstractListListIterator,
+        Self::AbstractSubList,
+        Self::AbstractRandomAccessSubList,
+        Self::AbstractSubListIterator,
         Self::Queue,
         Self::Deque,
         Self::AbstractQueue,
+        Self::ConcurrentLinkedQueue,
+        Self::ConcurrentLinkedQueueNode,
+        Self::ConcurrentLinkedQueueIterator,
+        Self::ConcurrentLinkedQueueSpliterator,
+        Self::PriorityQueue,
+        Self::PriorityQueueIterator,
+        Self::PriorityQueueSpliterator,
         Self::ArrayDeque,
         Self::ArrayDequeIterator,
         Self::ArrayDequeDescendingIterator,
@@ -287,21 +480,61 @@ impl Class {
         Self::ReversedDeque,
         Self::Spliterator,
         Self::Spliterators,
+        Self::SpliteratorIterator,
+        Self::LongSpliteratorIterator,
+        Self::EmptySpliterator,
+        Self::EmptyReferenceSpliterator,
         Self::IteratorSpliterator,
+        Self::SortedSetSpliterator,
+        Self::ReverseSortedSet,
+        Self::ReverseSortedRange,
+        Self::ReverseSortedIterator,
+        Self::ReverseSortedRangeIterator,
+        Self::ReverseSortedMap,
+        Self::ReverseSortedMapRange,
+        Self::ReverseSortedMapKeys,
+        Self::ReverseSortedMapValues,
+        Self::ReverseSortedMapEntries,
+        Self::ReverseSortedMapRangeKeys,
+        Self::ReverseSortedMapRangeValues,
+        Self::ReverseSortedMapRangeEntries,
+        Self::ReverseSortedMapKeyIterator,
+        Self::ReverseSortedMapValueIterator,
+        Self::ReverseSortedMapEntryIterator,
+        Self::ReverseSortedMapRangeKeyIterator,
+        Self::ReverseSortedMapRangeValueIterator,
+        Self::ReverseSortedMapRangeIterator,
+        Self::ReverseSortedMapEntry,
         Self::ArraySpliterator,
         Self::ArrayDequeSpliterator,
         Self::ResourceBundle,
         Self::ListResourceBundle,
         Self::PropertyResourceBundle,
         Self::Locale,
+        Self::LocaleCategory,
+        Self::Currency,
         Self::ResourceBundleEnumeration,
         Self::BundleCacheEntry,
         Self::BundleSearchFailure,
         Self::ArrayList,
+        Self::CopyOnWriteArrayList,
+        Self::CopyOnWriteArraySet,
+        Self::CopyOnWriteIterator,
+        Self::ArrayListSubList,
+        Self::ArrayListSubListIterator,
+        Self::ArrayListSpliterator,
+        Self::ArrayListSubListSpliterator,
+        Self::ReversedList,
+        Self::ReversedRandomAccessList,
+        Self::ReversedListIterator,
+        Self::ReversedListListIterator,
+        Self::ReversedListOrdering,
         Self::LinkedList,
+        Self::ReversedLinkedList,
         Self::LinkedListNode,
         Self::LinkedListIterator,
         Self::LinkedListDescendingIterator,
+        Self::LinkedListSpliterator,
         Self::ArrayListIterator,
         Self::ArrayListListIterator,
         Self::Vector,
@@ -332,17 +565,37 @@ impl Class {
         Self::SingletonSetIterator,
         Self::SingletonSetSpliterator,
         Self::ImmutableList,
+        Self::ImmutableCollections,
+        Self::List12,
+        Self::ListN,
         Self::ArraysList,
         Self::SingletonListIterator,
         Self::Map,
         Self::SequencedMap,
         Self::MapEntry,
+        Self::EntryComparator,
         Self::UnmodifiableMap,
         Self::UnmodifiableEntrySet,
         Self::UnmodifiableEntryIterator,
         Self::UnmodifiableEntry,
+        Self::CheckedMap,
+        Self::CheckedSortedMap,
+        Self::CheckedNavigableMap,
+        Self::CheckedEntrySet,
+        Self::CheckedEntryIterator,
+        Self::CheckedEntry,
+        Self::CheckedMapFunction,
+        Self::CheckedMapBiFunction,
         Self::AbstractMap,
         Self::ConcurrentMap,
+        Self::ConcurrentNavigableMap,
+        Self::ConcurrentSkipListMap,
+        Self::ConcurrentSkipListSet,
+        Self::SkipListKeys,
+        Self::SkipListValues,
+        Self::SkipListEntries,
+        Self::SkipListIterator,
+        Self::ConcurrentReplaceAllAction,
         Self::ConcurrentHashMap,
         Self::ConcurrentCollectionView,
         Self::ConcurrentKeySet,
@@ -393,6 +646,10 @@ impl Class {
         Self::WeakValues,
         Self::WeakEntries,
         Self::WeakIterator,
+        Self::WeakSpliterator,
+        Self::WeakKeySpliterator,
+        Self::WeakValueSpliterator,
+        Self::WeakEntrySpliterator,
         Self::LinkedHashMap,
         Self::LinkedHashEntry,
         Self::ReversedLinkedMap,
@@ -414,15 +671,48 @@ impl Class {
     pub fn name(self) -> &'static str {
         match self {
             Self::Enumeration => "java/util/Enumeration",
+            Self::StringTokenizer => "java/util/StringTokenizer",
+            Self::Scanner => "java/util/Scanner",
+            Self::Uuid => "java/util/UUID",
+            Self::Random => "java/util/Random",
             Self::ArrayEnumeration => "javawc/internal/ArrayEnumeration",
             Self::CompoundEnumeration => "javawc/internal/CompoundEnumeration",
             Self::ResourceIterator => "javawc/internal/ResourceIterator",
             Self::Iterator => "java/util/Iterator",
             Self::EnumerationIterator => "javawc/internal/EnumerationIterator",
+            Self::IteratorEnumeration => "java/util/Collections$3",
             Self::Iterable => "java/lang/Iterable",
             Self::Collection => "java/util/Collection",
             Self::SequencedCollection => "java/util/SequencedCollection",
             Self::SequencedSet => "java/util/SequencedSet",
+            Self::SortedSet => "java/util/SortedSet",
+            Self::NavigableSet => "java/util/NavigableSet",
+            Self::SortedMap => "java/util/SortedMap",
+            Self::NavigableMap => "java/util/NavigableMap",
+            Self::TreeMap => "java/util/TreeMap",
+            Self::TreeMapRange => "java/util/TreeMap$NavigableSubMap",
+            Self::TreeMapAscendingRange => "java/util/TreeMap$AscendingSubMap",
+            Self::TreeMapDescendingRange => "java/util/TreeMap$DescendingSubMap",
+            Self::TreeMapKeys => "java/util/TreeMap$KeySet",
+            Self::TreeMapValues => "java/util/TreeMap$Values",
+            Self::TreeMapEntries => "java/util/TreeMap$EntrySet",
+            Self::TreeMapEntry => "java/util/TreeMap$Entry",
+            Self::TreeMapKeyIterator => "javawc/internal/TreeMapKeyIterator",
+            Self::TreeMapDescendingIterator => "javawc/internal/TreeMapDescendingKeyIterator",
+            Self::TreeMapValueIterator => "java/util/TreeMap$ValueIterator",
+            Self::TreeMapEntryIterator => "java/util/TreeMap$EntryIterator",
+            Self::TreeSet => "java/util/TreeSet",
+            Self::TreeSetState => "javawc/internal/TreeSetState",
+            Self::TreeSetBounds => "javawc/internal/TreeSetBounds",
+            Self::TreeSetNode => "javawc/internal/TreeNode",
+            Self::TreeSetIterator => "java/util/TreeMap$KeyIterator",
+            Self::TreeSetDescendingIterator => "java/util/TreeMap$DescendingKeyIterator",
+            Self::TreeSetRangeIterator => "java/util/TreeMap$NavigableSubMap$SubMapKeyIterator",
+            Self::TreeSetDescendingRangeIterator => {
+                "java/util/TreeMap$NavigableSubMap$DescendingSubMapKeyIterator"
+            }
+            Self::TreeSetSpliterator => "java/util/TreeMap$KeySpliterator",
+            Self::TreeSetDescendingSpliterator => "java/util/TreeMap$DescendingKeySpliterator",
             Self::List => "java/util/List",
             Self::Set => "java/util/Set",
             Self::ArraySet => "javawc/internal/ArraySet",
@@ -434,7 +724,9 @@ impl Class {
             Self::RegularEnumSet => "java/util/RegularEnumSet",
             Self::JumboEnumSet => "java/util/JumboEnumSet",
             Self::EnumSetIterator => "javawc/internal/EnumSetIterator",
-            Self::UnmodifiableSet => "javawc/internal/UnmodifiableSet",
+            Self::UnmodifiableSet => "java/util/Collections$UnmodifiableSet",
+            Self::UnmodifiableSortedSet => "java/util/Collections$UnmodifiableSortedSet",
+            Self::UnmodifiableNavigableSet => "java/util/Collections$UnmodifiableNavigableSet",
             Self::UnmodifiableIterator => "javawc/internal/UnmodifiableIterator",
             Self::UnmodifiableCollection => "java/util/Collections$UnmodifiableCollection",
             Self::UnmodifiableList => "java/util/Collections$UnmodifiableList",
@@ -442,6 +734,15 @@ impl Class {
                 "java/util/Collections$UnmodifiableRandomAccessList"
             }
             Self::UnmodifiableListIterator => "java/util/Collections$UnmodifiableList$1",
+            Self::CheckedCollection => "java/util/Collections$CheckedCollection",
+            Self::CheckedSet => "java/util/Collections$CheckedSet",
+            Self::CheckedSortedSet => "java/util/Collections$CheckedSortedSet",
+            Self::CheckedNavigableSet => "java/util/Collections$CheckedNavigableSet",
+            Self::CheckedList => "java/util/Collections$CheckedList",
+            Self::CheckedRandomAccessList => "java/util/Collections$CheckedRandomAccessList",
+            Self::CheckedIterator => "java/util/Collections$CheckedCollection$1",
+            Self::CheckedListIterator => "java/util/Collections$CheckedList$1",
+            Self::CheckedListOperator => "javawc/internal/CheckedListOperator",
             Self::SynchronizedCollection => "java/util/Collections$SynchronizedCollection",
             Self::SynchronizedSet => "java/util/Collections$SynchronizedSet",
             Self::ImmutableSet => "javawc/internal/ImmutableSet",
@@ -452,9 +753,21 @@ impl Class {
             Self::AbstractSequentialList => "java/util/AbstractSequentialList",
             Self::AbstractListIterator => "java/util/AbstractList$Itr",
             Self::AbstractListListIterator => "java/util/AbstractList$ListItr",
+            Self::AbstractSubList => "java/util/AbstractList$SubList",
+            Self::AbstractRandomAccessSubList => "java/util/AbstractList$RandomAccessSubList",
+            Self::AbstractSubListIterator => "java/util/AbstractList$SubList$1",
             Self::Queue => "java/util/Queue",
             Self::Deque => "java/util/Deque",
             Self::AbstractQueue => "java/util/AbstractQueue",
+            Self::ConcurrentLinkedQueue => "java/util/concurrent/ConcurrentLinkedQueue",
+            Self::ConcurrentLinkedQueueNode => "java/util/concurrent/ConcurrentLinkedQueue$Node",
+            Self::ConcurrentLinkedQueueIterator => "java/util/concurrent/ConcurrentLinkedQueue$Itr",
+            Self::ConcurrentLinkedQueueSpliterator => {
+                "java/util/concurrent/ConcurrentLinkedQueue$CLQSpliterator"
+            }
+            Self::PriorityQueue => "java/util/PriorityQueue",
+            Self::PriorityQueueIterator => "java/util/PriorityQueue$Itr",
+            Self::PriorityQueueSpliterator => "java/util/PriorityQueue$PriorityQueueSpliterator",
             Self::ArrayDeque => "java/util/ArrayDeque",
             Self::ArrayDequeIterator => "java/util/ArrayDeque$DeqIterator",
             Self::ArrayDequeDescendingIterator => "java/util/ArrayDeque$DescendingIterator",
@@ -462,21 +775,63 @@ impl Class {
             Self::ReversedDeque => "java/util/ReverseOrderDequeView",
             Self::Spliterator => "java/util/Spliterator",
             Self::Spliterators => "java/util/Spliterators",
+            Self::SpliteratorIterator => "java/util/Spliterators$1Adapter",
+            Self::LongSpliteratorIterator => "java/util/Spliterators$3Adapter",
+            Self::EmptySpliterator => "java/util/Spliterators$EmptySpliterator",
+            Self::EmptyReferenceSpliterator => "java/util/Spliterators$EmptySpliterator$OfRef",
             Self::IteratorSpliterator => "java/util/Spliterators$IteratorSpliterator",
+            Self::SortedSetSpliterator => "java/util/SortedSet$1",
+            Self::ReverseSortedSet => "java/util/ReverseOrderSortedSetView",
+            Self::ReverseSortedRange => "java/util/ReverseOrderSortedSetView$Subset",
+            Self::ReverseSortedIterator => "java/util/ReverseOrderSortedSetView$1",
+            Self::ReverseSortedRangeIterator => "java/util/ReverseOrderSortedSetView$Subset$1",
+            Self::ReverseSortedMap => "java/util/ReverseOrderSortedMapView",
+            Self::ReverseSortedMapRange => "java/util/ReverseOrderSortedMapView$Submap",
+            Self::ReverseSortedMapKeys => "java/util/ReverseOrderSortedMapView$1",
+            Self::ReverseSortedMapValues => "java/util/ReverseOrderSortedMapView$2",
+            Self::ReverseSortedMapEntries => "java/util/ReverseOrderSortedMapView$3",
+            Self::ReverseSortedMapRangeKeys => "java/util/AbstractMap$1",
+            Self::ReverseSortedMapRangeValues => "java/util/AbstractMap$2",
+            Self::ReverseSortedMapRangeEntries => "java/util/ReverseOrderSortedMapView$Submap$2",
+            Self::ReverseSortedMapKeyIterator => "java/util/ReverseOrderSortedMapView$4",
+            Self::ReverseSortedMapValueIterator => "java/util/ReverseOrderSortedMapView$5",
+            Self::ReverseSortedMapEntryIterator => "java/util/ReverseOrderSortedMapView$6",
+            Self::ReverseSortedMapRangeKeyIterator => "java/util/AbstractMap$1$1",
+            Self::ReverseSortedMapRangeValueIterator => "java/util/AbstractMap$2$1",
+            Self::ReverseSortedMapRangeIterator => "java/util/ReverseOrderSortedMapView$Submap$1",
+            Self::ReverseSortedMapEntry => "java/util/ReverseOrderSortedMapView$ViewEntry",
             Self::ArraySpliterator => "java/util/Spliterators$ArraySpliterator",
             Self::ArrayDequeSpliterator => "java/util/ArrayDeque$DeqSpliterator",
             Self::ResourceBundle => "java/util/ResourceBundle",
             Self::ListResourceBundle => "java/util/ListResourceBundle",
             Self::PropertyResourceBundle => "java/util/PropertyResourceBundle",
             Self::Locale => "java/util/Locale",
+            Self::LocaleCategory => "java/util/Locale$Category",
+            Self::Currency => "java/util/Currency",
             Self::ResourceBundleEnumeration => "sun/util/ResourceBundleEnumeration",
             Self::BundleCacheEntry => "javawc/internal/ResourceBundleCacheEntry",
             Self::BundleSearchFailure => "javawc/internal/ResourceBundleSearchFailure",
             Self::ArrayList => "java/util/ArrayList",
+            Self::CopyOnWriteArrayList => "java/util/concurrent/CopyOnWriteArrayList",
+            Self::CopyOnWriteArraySet => "java/util/concurrent/CopyOnWriteArraySet",
+            Self::CopyOnWriteIterator => "java/util/concurrent/CopyOnWriteArrayList$COWIterator",
+            Self::ArrayListSubList => "java/util/ArrayList$SubList",
+            Self::ArrayListSubListIterator => "java/util/ArrayList$SubList$1",
+            Self::ArrayListSpliterator => "java/util/ArrayList$ArrayListSpliterator",
+            Self::ArrayListSubListSpliterator => "java/util/ArrayList$SubList$2",
+            Self::ReversedList => "java/util/ReverseOrderListView",
+            Self::ReversedRandomAccessList => "java/util/ReverseOrderListView$Rand",
+            Self::ReversedListIterator => "java/util/ReverseOrderListView$DescendingIterator",
+            Self::ReversedListListIterator => {
+                "java/util/ReverseOrderListView$DescendingListIterator"
+            }
+            Self::ReversedListOrdering => "javawc/internal/ReverseListComparator",
             Self::LinkedList => "java/util/LinkedList",
+            Self::ReversedLinkedList => "java/util/LinkedList$ReverseOrderLinkedListView",
             Self::LinkedListNode => "java/util/LinkedList$Node",
             Self::LinkedListIterator => "java/util/LinkedList$ListItr",
             Self::LinkedListDescendingIterator => "java/util/LinkedList$DescendingIterator",
+            Self::LinkedListSpliterator => "java/util/LinkedList$LLSpliterator",
             Self::ArrayListIterator => "java/util/ArrayList$Itr",
             Self::ArrayListListIterator => "java/util/ArrayList$ListItr",
             Self::Vector => "java/util/Vector",
@@ -507,11 +862,15 @@ impl Class {
             Self::SingletonSetIterator => "java/util/Collections$1",
             Self::SingletonSetSpliterator => "java/util/Collections$2",
             Self::ImmutableList => "javawc/internal/ImmutableList",
+            Self::ImmutableCollections => "java/util/ImmutableCollections",
+            Self::List12 => "java/util/ImmutableCollections$List12",
+            Self::ListN => "java/util/ImmutableCollections$ListN",
             Self::ArraysList => "java/util/Arrays$ArrayList",
             Self::SingletonListIterator => "javawc/internal/SingletonListIterator",
             Self::Map => "java/util/Map",
             Self::SequencedMap => "java/util/SequencedMap",
             Self::MapEntry => "java/util/Map$Entry",
+            Self::EntryComparator => "javawc/internal/MapEntryComparator",
             Self::UnmodifiableMap => "java/util/Collections$UnmodifiableMap",
             Self::UnmodifiableEntrySet => {
                 "java/util/Collections$UnmodifiableMap$UnmodifiableEntrySet"
@@ -522,8 +881,24 @@ impl Class {
             Self::UnmodifiableEntry => {
                 "java/util/Collections$UnmodifiableMap$UnmodifiableEntrySet$UnmodifiableEntry"
             }
+            Self::CheckedMap => "java/util/Collections$CheckedMap",
+            Self::CheckedSortedMap => "java/util/Collections$CheckedSortedMap",
+            Self::CheckedNavigableMap => "java/util/Collections$CheckedNavigableMap",
+            Self::CheckedEntrySet => "java/util/Collections$CheckedMap$CheckedEntrySet",
+            Self::CheckedEntryIterator => "java/util/Collections$CheckedMap$CheckedEntrySet$1",
+            Self::CheckedEntry => "java/util/Collections$CheckedMap$CheckedEntrySet$CheckedEntry",
+            Self::CheckedMapFunction => "javawc/internal/CheckedMapFunction",
+            Self::CheckedMapBiFunction => "javawc/internal/CheckedMapBiFunction",
             Self::AbstractMap => "java/util/AbstractMap",
             Self::ConcurrentMap => "java/util/concurrent/ConcurrentMap",
+            Self::ConcurrentNavigableMap => "java/util/concurrent/ConcurrentNavigableMap",
+            Self::ConcurrentSkipListMap => "java/util/concurrent/ConcurrentSkipListMap",
+            Self::ConcurrentSkipListSet => "java/util/concurrent/ConcurrentSkipListSet",
+            Self::SkipListKeys => "java/util/concurrent/ConcurrentSkipListMap$KeySet",
+            Self::SkipListValues => "java/util/concurrent/ConcurrentSkipListMap$Values",
+            Self::SkipListEntries => "java/util/concurrent/ConcurrentSkipListMap$EntrySet",
+            Self::SkipListIterator => "javawc/internal/ConcurrentSortedMapIterator",
+            Self::ConcurrentReplaceAllAction => "javawc/internal/ConcurrentReplaceAllAction",
             Self::ConcurrentHashMap => "java/util/concurrent/ConcurrentHashMap",
             Self::ConcurrentCollectionView => {
                 "java/util/concurrent/ConcurrentHashMap$CollectionView"
@@ -576,6 +951,10 @@ impl Class {
             Self::WeakValues => "java/util/WeakHashMap$Values",
             Self::WeakEntries => "java/util/WeakHashMap$EntrySet",
             Self::WeakIterator => "javawc/internal/WeakHashMapIterator",
+            Self::WeakSpliterator => "java/util/WeakHashMap$WeakHashMapSpliterator",
+            Self::WeakKeySpliterator => "java/util/WeakHashMap$KeySpliterator",
+            Self::WeakValueSpliterator => "java/util/WeakHashMap$ValueSpliterator",
+            Self::WeakEntrySpliterator => "java/util/WeakHashMap$EntrySpliterator",
             Self::LinkedHashMap => "java/util/LinkedHashMap",
             Self::LinkedHashEntry => "java/util/LinkedHashMap$Entry",
             Self::ReversedLinkedMap => "java/util/LinkedHashMap$ReversedLinkedHashMapView",
@@ -608,16 +987,46 @@ impl Class {
                 | Self::SequencedValues
                 | Self::SequencedEntries
                 | Self::ReversedDeque
+                | Self::ReversedLinkedList
+                | Self::ReversedList
+                | Self::ReversedRandomAccessList
+                | Self::ReversedListIterator
+                | Self::ReversedListListIterator
+                | Self::ReversedListOrdering
+                | Self::ReverseSortedSet
+                | Self::ReverseSortedRange
+                | Self::ReverseSortedIterator
+                | Self::ReverseSortedRangeIterator
+                | Self::ReverseSortedMap
+                | Self::ReverseSortedMapRange
+                | Self::ReverseSortedMapKeys
+                | Self::ReverseSortedMapValues
+                | Self::ReverseSortedMapEntries
+                | Self::ReverseSortedMapRangeKeys
+                | Self::ReverseSortedMapRangeValues
+                | Self::ReverseSortedMapRangeEntries
+                | Self::ReverseSortedMapKeyIterator
+                | Self::ReverseSortedMapValueIterator
+                | Self::ReverseSortedMapEntryIterator
+                | Self::ReverseSortedMapRangeKeyIterator
+                | Self::ReverseSortedMapRangeValueIterator
+                | Self::ReverseSortedMapRangeIterator
+                | Self::ReverseSortedMapEntry
         ) {
             21
         } else if matches!(
             self,
-            Self::ArrayDequeAppendConsumer | Self::PropertiesEntries
+            Self::ArrayDequeAppendConsumer
+                | Self::ArrayListSubListSpliterator
+                | Self::PropertiesEntries
         ) {
             11
         } else if matches!(
             self,
             Self::ResourceIterator
+                | Self::ImmutableCollections
+                | Self::List12
+                | Self::ListN
                 | Self::ImmutableMap1
                 | Self::ImmutableMapN
                 | Self::ImmutableMapKeys
@@ -644,6 +1053,10 @@ impl Class {
                 | Self::SequencedSet
                 | Self::List
                 | Self::Set
+                | Self::SortedSet
+                | Self::SortedMap
+                | Self::NavigableMap
+                | Self::NavigableSet
                 | Self::Queue
                 | Self::Deque
                 | Self::Spliterator
@@ -651,6 +1064,7 @@ impl Class {
                 | Self::RandomAccess
                 | Self::Map
                 | Self::ConcurrentMap
+                | Self::ConcurrentNavigableMap
                 | Self::SequencedMap
                 | Self::MapEntry
         )
@@ -659,6 +1073,8 @@ impl Class {
     pub fn access(self) -> u16 {
         match self {
             class if class.is_interface() => PUBLIC | ABSTRACT | INTERFACE,
+            Self::LocaleCategory => PUBLIC | FINAL | ENUM,
+            Self::Scanner => PUBLIC | FINAL,
             Self::AbstractCollection
             | Self::AbstractList
             | Self::AbstractSequentialList
@@ -669,9 +1085,17 @@ impl Class {
             | Self::Dictionary
             | Self::EnumSet
             | Self::AbstractMap => PUBLIC | ABSTRACT,
-            Self::ArrayList
+            Self::StringTokenizer
+            | Self::Random
+            | Self::ArrayList
+            | Self::CopyOnWriteArrayList
+            | Self::CopyOnWriteArraySet
             | Self::LinkedList
             | Self::ArrayDeque
+            | Self::ConcurrentLinkedQueue
+            | Self::PriorityQueue
+            | Self::TreeMap
+            | Self::TreeSet
             | Self::Vector
             | Self::Stack
             | Self::HashSet
@@ -683,12 +1107,16 @@ impl Class {
             | Self::IdentityHashMap
             | Self::WeakHashMap
             | Self::ConcurrentHashMap
+            | Self::ConcurrentSkipListMap
+            | Self::ConcurrentSkipListSet
             | Self::EnumMap
             | Self::PropertyResourceBundle
             | Self::ResourceBundleEnumeration
             | Self::LinkedHashMap => PUBLIC,
             Self::ArraysList => FINAL,
-            Self::Spliterators => PUBLIC | FINAL,
+            Self::Spliterators | Self::Uuid => PUBLIC | FINAL,
+            Self::EmptySpliterator => ABSTRACT,
+            Self::EmptyReferenceSpliterator => FINAL,
             Self::EmptyList
             | Self::EmptySet
             | Self::SingletonSet
@@ -696,13 +1124,51 @@ impl Class {
             | Self::SingletonMap
             | Self::EmptyIterator
             | Self::EmptyListIterator
-            | Self::EmptyEnumeration => 0,
+            | Self::EmptyEnumeration
+            | Self::UnmodifiableSet
+            | Self::UnmodifiableSortedSet
+            | Self::UnmodifiableNavigableSet
+            | Self::SpliteratorIterator
+            | Self::LongSpliteratorIterator
+            | Self::IteratorSpliterator
+            | Self::SortedSetSpliterator
+            | Self::ReverseSortedSet
+            | Self::ReverseSortedRange
+            | Self::ReverseSortedIterator
+            | Self::ReverseSortedRangeIterator
+            | Self::ReverseSortedMap
+            | Self::ReverseSortedMapRange
+            | Self::ReverseSortedMapKeys
+            | Self::ReverseSortedMapValues
+            | Self::ReverseSortedMapEntries
+            | Self::ReverseSortedMapRangeKeys
+            | Self::ReverseSortedMapRangeValues
+            | Self::ReverseSortedMapRangeEntries
+            | Self::ReverseSortedMapKeyIterator
+            | Self::ReverseSortedMapValueIterator
+            | Self::ReverseSortedMapEntryIterator
+            | Self::ReverseSortedMapRangeKeyIterator
+            | Self::ReverseSortedMapRangeValueIterator
+            | Self::ReverseSortedMapRangeIterator
+            | Self::ReverseSortedMapEntry
+            | Self::IteratorEnumeration => 0,
             Self::AbstractListIterator
             | Self::AbstractListListIterator
+            | Self::AbstractSubList
+            | Self::AbstractRandomAccessSubList
+            | Self::AbstractSubListIterator
+            | Self::ArrayListSubList
+            | Self::ArrayListSubListIterator
+            | Self::ArrayListSubListSpliterator
+            | Self::ReversedList
+            | Self::ReversedRandomAccessList
+            | Self::ReversedListIterator
+            | Self::ReversedListListIterator
             | Self::ArrayListIterator
             | Self::ArrayListListIterator
             | Self::LinkedListIterator
             | Self::LinkedListDescendingIterator
+            | Self::ReversedLinkedList
             | Self::VectorIterator
             | Self::VectorListIterator
             | Self::VectorEnumeration
@@ -745,6 +1211,14 @@ impl Class {
             | Self::ConcurrentEntryIterator => FINAL,
             Self::UnmodifiableCollection
             | Self::UnmodifiableList
+            | Self::CheckedCollection
+            | Self::CheckedSet
+            | Self::CheckedSortedSet
+            | Self::CheckedNavigableSet
+            | Self::CheckedList
+            | Self::CheckedRandomAccessList
+            | Self::CheckedIterator
+            | Self::CheckedListIterator
             | Self::UnmodifiableRandomAccessList => 0,
             Self::UnmodifiableListIterator => FINAL,
             Self::HashKeys | Self::HashValues | Self::HashEntries | Self::HashIterator => FINAL,
@@ -752,8 +1226,11 @@ impl Class {
             | Self::WeakKeys
             | Self::WeakValues
             | Self::WeakEntries
-            | Self::WeakIterator => 0,
+            | Self::WeakIterator
+            | Self::WeakSpliterator => 0,
+            Self::WeakKeySpliterator | Self::WeakValueSpliterator | Self::WeakEntrySpliterator => FINAL,
             Self::EntrySnapshot => PUBLIC | FINAL,
+            Self::EntryComparator => FINAL,
             Self::SimpleEntry | Self::SimpleImmutableEntry => PUBLIC,
             Self::ImmutableMap1 | Self::ImmutableMapN | Self::KeyValueHolder => FINAL,
             Self::ImmutableMapKeys
@@ -773,45 +1250,105 @@ impl Class {
             Self::ArrayDequeIterator | Self::ArrayDequeDescendingIterator | Self::ReversedDeque => {
                 0
             }
-            Self::ArrayDequeSpliterator => FINAL,
-            Self::ArrayDequeAppendConsumer => FINAL | crate::java::classfile::SYNTHETIC,
+            Self::ArrayDequeSpliterator
+            | Self::ArrayListSpliterator
+            | Self::CopyOnWriteIterator => FINAL,
+            Self::TreeMapEntry | Self::TreeMapAscendingRange | Self::TreeMapDescendingRange => FINAL,
+            Self::TreeMapRange => ABSTRACT,
+            Self::CheckedMap | Self::CheckedSortedMap | Self::CheckedNavigableMap => 0,
+            Self::TreeMapKeys
+            | Self::TreeMapValues
+            | Self::TreeMapEntries
+            | Self::TreeMapKeyIterator
+            | Self::TreeMapDescendingIterator
+            | Self::TreeMapValueIterator
+            | Self::TreeMapEntryIterator => 0,
+            Self::SkipListKeys
+            | Self::SkipListValues
+            | Self::SkipListEntries
+            | Self::SkipListIterator => 0,
+            Self::PriorityQueueIterator
+            | Self::ConcurrentLinkedQueueNode
+            | Self::ConcurrentLinkedQueueIterator
+            | Self::ConcurrentLinkedQueueSpliterator
+            | Self::PriorityQueueSpliterator
+            | Self::TreeSetRangeIterator
+            | Self::TreeSetDescendingRangeIterator
+            | Self::TreeSetSpliterator
+            | Self::TreeSetDescendingSpliterator
+            | Self::LinkedListSpliterator
+            | Self::ImmutableCollections
+            | Self::List12
+            | Self::ListN => FINAL,
+            Self::ArrayDequeAppendConsumer | Self::ConcurrentReplaceAllAction => {
+                FINAL | crate::java::classfile::SYNTHETIC
+            }
             _ => PUBLIC | FINAL,
         }
     }
 
     pub fn parent(self) -> Builtin {
         Builtin::Collections(match self {
+            Self::LocaleCategory => return Builtin::Enum,
             Self::ArrayList
+            | Self::ArrayListSubList
+            | Self::AbstractSubList
             | Self::Vector
             | Self::SingletonList
             | Self::ImmutableList
+            | Self::List12
+            | Self::ListN
             | Self::ArraysList
             | Self::EmptyList => Self::AbstractList,
             Self::Stack => Self::Vector,
+            Self::PriorityQueue | Self::ConcurrentLinkedQueue => Self::AbstractQueue,
             Self::AbstractSequentialList => Self::AbstractList,
             Self::LinkedList => Self::AbstractSequentialList,
+            Self::ReversedLinkedList => Self::LinkedList,
+            Self::AbstractRandomAccessSubList => Self::AbstractSubList,
             Self::AbstractList | Self::AbstractQueue | Self::AbstractSet | Self::ArrayDeque => {
                 Self::AbstractCollection
             }
             Self::AbstractListListIterator => Self::AbstractListIterator,
             Self::ListResourceBundle | Self::PropertyResourceBundle => Self::ResourceBundle,
-            Self::HashSet | Self::EnumSet => Self::AbstractSet,
+            Self::HashSet | Self::EnumSet | Self::TreeSet => Self::AbstractSet,
+            Self::ReverseSortedRange => Self::AbstractSet,
+            Self::ReverseSortedMap | Self::ReverseSortedMapRange => Self::AbstractMap,
+            Self::ReverseSortedMapKeys | Self::ReverseSortedMapEntries
+            | Self::ReverseSortedMapRangeKeys | Self::ReverseSortedMapRangeEntries => Self::AbstractSet,
+            Self::ReverseSortedMapValues | Self::ReverseSortedMapRangeValues => Self::AbstractCollection,
             Self::UnmodifiableEntrySet => Self::AbstractSet,
             Self::LinkedHashSet => Self::HashSet,
-            Self::UnmodifiableList => Self::UnmodifiableCollection,
+            Self::UnmodifiableList | Self::UnmodifiableSet => Self::UnmodifiableCollection,
+            Self::UnmodifiableSortedSet => Self::UnmodifiableSet,
+            Self::UnmodifiableNavigableSet => Self::UnmodifiableSortedSet,
+            Self::SortedSetSpliterator => Self::IteratorSpliterator,
+            Self::EmptyReferenceSpliterator => Self::EmptySpliterator,
             Self::UnmodifiableRandomAccessList => Self::UnmodifiableList,
+            Self::CheckedList | Self::CheckedSet => Self::CheckedCollection,
+            Self::CheckedSortedSet => Self::CheckedSet,
+            Self::CheckedNavigableSet => Self::CheckedSortedSet,
+            Self::CheckedRandomAccessList => Self::CheckedList,
+            Self::ReversedRandomAccessList => Self::ReversedList,
             Self::SynchronizedSet => Self::SynchronizedCollection,
             Self::Hashtable => Self::Dictionary,
             Self::Properties => Self::Hashtable,
             Self::SetFromMap => Self::AbstractSet,
             Self::SequencedSetFromMap => Self::SetFromMap,
             Self::RegularEnumSet | Self::JumboEnumSet => Self::EnumSet,
-            Self::ImmutableSet | Self::EmptySet | Self::SingletonSet => Self::AbstractSet,
+            Self::ImmutableSet
+            | Self::EmptySet
+            | Self::SingletonSet
+            | Self::CopyOnWriteArraySet
+            | Self::ConcurrentSkipListSet => Self::AbstractSet,
             Self::HashMap
             | Self::IdentityHashMap
             | Self::WeakHashMap
             | Self::ConcurrentHashMap
+            | Self::ConcurrentSkipListMap
             | Self::EnumMap
+            | Self::TreeMap
+            | Self::TreeMapRange
             | Self::ReversedLinkedMap
             | Self::EmptyMap
             | Self::SingletonMap
@@ -820,11 +1357,21 @@ impl Class {
             Self::ImmutableMapKeys | Self::ImmutableMapEntries | Self::ImmutableMapSingleEntry => {
                 Self::AbstractSet
             }
+            Self::TreeMapKeys | Self::TreeMapEntries => Self::AbstractSet,
+            Self::TreeMapValues => Self::AbstractCollection,
+            Self::TreeMapAscendingRange | Self::TreeMapDescendingRange => Self::TreeMapRange,
+            Self::CheckedSortedMap => Self::CheckedMap,
+            Self::CheckedNavigableMap => Self::CheckedSortedMap,
+            Self::SkipListKeys | Self::SkipListEntries => Self::AbstractSet,
+            Self::SkipListValues => Self::AbstractCollection,
             Self::ImmutableMapValues => Self::AbstractCollection,
             Self::EmptyListIterator => Self::EmptyIterator,
             Self::LinkedHashMap => Self::HashMap,
             Self::LinkedHashEntry => Self::HashNode,
             Self::WeakEntry => return Builtin::Reference(super::references::Class::Weak),
+            Self::WeakKeySpliterator | Self::WeakValueSpliterator | Self::WeakEntrySpliterator => {
+                Self::WeakSpliterator
+            }
             Self::HashKeys
             | Self::HashtableKeys
             | Self::HashtableEntries
@@ -871,17 +1418,30 @@ impl Class {
     pub fn interfaces(self, release: u16) -> &'static [Builtin] {
         use Builtin::Collections;
         match self {
-            Self::ArrayEnumeration
+            Self::Random => &[Builtin::Serializable],
+            Self::Scanner => &[Collections(Self::Iterator), Builtin::Closeable],
+            Self::Uuid => &[
+                Builtin::Serializable,
+                Builtin::Crypto(super::crypto::Class::Comparable),
+            ],
+            Self::StringTokenizer
+            | Self::ArrayEnumeration
             | Self::CompoundEnumeration
             | Self::EmptyEnumeration
+            | Self::IteratorEnumeration
             | Self::ResourceBundleEnumeration
             | Self::VectorEnumeration => &[Collections(Self::Enumeration)],
             Self::EnumerationIterator
             | Self::ResourceIterator
             | Self::AbstractListIterator
             | Self::ArrayListIterator
+            | Self::ReversedListIterator
             | Self::LinkedListDescendingIterator
             | Self::ArrayDequeIterator
+            | Self::ConcurrentLinkedQueueIterator
+            | Self::PriorityQueueIterator
+            | Self::TreeSetIterator
+            | Self::TreeSetDescendingIterator
             | Self::ArrayDequeDescendingIterator
             | Self::VectorIterator
             | Self::EnumSetIterator
@@ -890,13 +1450,38 @@ impl Class {
             | Self::SingletonSetIterator
             | Self::ListIterator
             | Self::UnmodifiableEntryIterator
+            | Self::CheckedIterator
+            | Self::CheckedEntryIterator
+            | Self::ReverseSortedIterator
+            | Self::ReverseSortedRangeIterator
+            | Self::ReverseSortedMapKeyIterator
+            | Self::ReverseSortedMapValueIterator
+            | Self::ReverseSortedMapEntryIterator
+            | Self::ReverseSortedMapRangeKeyIterator
+            | Self::ReverseSortedMapRangeValueIterator
+            | Self::ReverseSortedMapRangeIterator
             | Self::UnmodifiableIterator => &[Collections(Self::Iterator)],
+            Self::TreeSetRangeIterator | Self::TreeSetDescendingRangeIterator => {
+                &[Collections(Self::Iterator), Collections(Self::Spliterator)]
+            }
+            Self::SpliteratorIterator => &[
+                Collections(Self::Iterator),
+                Builtin::Sam(super::sam::CONSUMER),
+            ],
+            Self::LongSpliteratorIterator => &[
+                Builtin::Streams(super::streams::Class::LongIterator),
+                Builtin::Sam(super::sam::LONG_CONSUMER),
+            ],
             Self::AbstractListListIterator
+            | Self::AbstractSubListIterator
+            | Self::ArrayListSubListIterator
             | Self::ArrayListListIterator
+            | Self::ReversedListListIterator
             | Self::LinkedListIterator
             | Self::VectorListIterator => &[Collections(Self::ListIterator)],
             Self::SingletonListIterator
             | Self::UnmodifiableListIterator
+            | Self::CheckedListIterator
             | Self::EmptyListIterator => &[Collections(Self::ListIterator)],
             Self::Collection => &[Collections(Self::Iterable)],
             Self::AbstractCollection | Self::SequencedCollection => {
@@ -906,6 +1491,34 @@ impl Class {
             Self::SequencedSet => &[
                 Collections(Self::SequencedCollection),
                 Collections(Self::Set),
+            ],
+            Self::SortedSet if release >= 21 => {
+                &[Collections(Self::Set), Collections(Self::SequencedSet)]
+            }
+            Self::SortedSet => &[Collections(Self::Set)],
+            Self::ReverseSortedSet | Self::ReverseSortedRange => &[Collections(Self::SortedSet)],
+            Self::ReverseSortedMap | Self::ReverseSortedMapRange => &[Collections(Self::SortedMap)],
+            Self::ReverseSortedMapEntry => &[Collections(Self::MapEntry)],
+            Self::NavigableSet => &[Collections(Self::SortedSet)],
+            Self::SortedMap if release >= 21 => &[Collections(Self::SequencedMap)],
+            Self::SortedMap => &[Collections(Self::Map)],
+            Self::NavigableMap => &[Collections(Self::SortedMap)],
+            Self::TreeMap => &[
+                Collections(Self::NavigableMap),
+                Builtin::Cloneable,
+                Builtin::Serializable,
+            ],
+            Self::TreeMapRange => &[Collections(Self::NavigableMap), Builtin::Serializable],
+            Self::TreeMapKeys => &[Collections(Self::NavigableSet)],
+            Self::TreeMapEntry => &[Collections(Self::MapEntry)],
+            Self::TreeMapKeyIterator
+            | Self::TreeMapDescendingIterator
+            | Self::TreeMapValueIterator
+            | Self::TreeMapEntryIterator => &[Collections(Self::Iterator)],
+            Self::TreeSet => &[
+                Collections(Self::NavigableSet),
+                Builtin::Cloneable,
+                Builtin::Serializable,
             ],
             Self::List | Self::Queue | Self::Set => &[Collections(Self::Collection)],
             Self::Deque if release >= 21 => &[
@@ -919,24 +1532,51 @@ impl Class {
                 Builtin::Serializable,
             ],
             Self::ReversedDeque => &[Collections(Self::Deque)],
+            Self::ReversedList => &[Collections(Self::List)],
+            Self::ReversedRandomAccessList => &[Collections(Self::RandomAccess)],
+            Self::ReversedListOrdering => &[Builtin::Sam(super::sam::COMPARATOR)],
             Self::ArrayDequeSpliterator
+            | Self::ConcurrentLinkedQueueSpliterator
+            | Self::PriorityQueueSpliterator
+            | Self::TreeSetSpliterator
+            | Self::TreeSetDescendingSpliterator
+            | Self::LinkedListSpliterator
+            | Self::ArrayListSpliterator
+            | Self::ArrayListSubListSpliterator
             | Self::SingletonSetSpliterator
             | Self::IdentityKeySpliterator
             | Self::IdentityValueSpliterator
             | Self::IdentityEntrySpliterator
+            | Self::WeakKeySpliterator
+            | Self::WeakValueSpliterator
+            | Self::WeakEntrySpliterator
+            | Self::EmptyReferenceSpliterator
             | Self::IteratorSpliterator
             | Self::ArraySpliterator => &[Collections(Self::Spliterator)],
             Self::ArrayDequeAppendConsumer => &[Builtin::Sam(super::sam::CONSUMER)],
             Self::AbstractQueue => &[Collections(Self::Queue)],
+            Self::ConcurrentLinkedQueue => &[Collections(Self::Queue), Builtin::Serializable],
+            Self::PriorityQueue => &[Builtin::Serializable],
             Self::ArraySet | Self::AbstractSet => &[Collections(Self::Set)],
             Self::SetFromMap => &[Collections(Self::Set), Builtin::Serializable],
             Self::SequencedSetFromMap => &[Collections(Self::SequencedSet)],
             Self::UnmodifiableSet => &[Collections(Self::Set), Builtin::Serializable],
+            Self::UnmodifiableSortedSet => &[Collections(Self::SortedSet), Builtin::Serializable],
+            Self::UnmodifiableNavigableSet => {
+                &[Collections(Self::NavigableSet), Builtin::Serializable]
+            }
             Self::UnmodifiableCollection => &[Collections(Self::Collection), Builtin::Serializable],
             Self::SynchronizedCollection => &[Collections(Self::Collection), Builtin::Serializable],
             Self::SynchronizedSet | Self::PropertiesEntries => &[Collections(Self::Set)],
             Self::UnmodifiableList => &[Collections(Self::List)],
             Self::UnmodifiableRandomAccessList => &[Collections(Self::RandomAccess)],
+            Self::CheckedCollection => &[Collections(Self::Collection), Builtin::Serializable],
+            Self::CheckedSet => &[Collections(Self::Set), Builtin::Serializable],
+            Self::CheckedSortedSet => &[Collections(Self::SortedSet), Builtin::Serializable],
+            Self::CheckedNavigableSet => &[Collections(Self::NavigableSet), Builtin::Serializable],
+            Self::CheckedList => &[Collections(Self::List)],
+            Self::CheckedRandomAccessList => &[Collections(Self::RandomAccess)],
+            Self::CheckedListOperator => &[Builtin::Sam(super::sam::UNARY_OPERATOR)],
             Self::ImmutableSet
             | Self::EmptySet
             | Self::EmptyMap
@@ -953,15 +1593,42 @@ impl Class {
                 Builtin::Cloneable,
                 Builtin::Serializable,
             ],
-            Self::SingletonList | Self::ImmutableList | Self::ArraysList | Self::EmptyList => {
-                &[Collections(Self::RandomAccess), Builtin::Serializable]
-            }
+            Self::SingletonList
+            | Self::ImmutableList
+            | Self::List12
+            | Self::ListN
+            | Self::ArraysList
+            | Self::EmptyList => &[Collections(Self::RandomAccess), Builtin::Serializable],
             Self::AbstractList => &[Collections(Self::List)],
             Self::AbstractMap | Self::SequencedMap => &[Collections(Self::Map)],
-            Self::UnmodifiableMap => &[Collections(Self::Map), Builtin::Serializable],
+            Self::UnmodifiableMap | Self::CheckedMap => {
+                &[Collections(Self::Map), Builtin::Serializable]
+            }
+            Self::CheckedSortedMap => &[Collections(Self::SortedMap), Builtin::Serializable],
+            Self::CheckedNavigableMap => &[Collections(Self::NavigableMap), Builtin::Serializable],
             Self::UnmodifiableEntrySet => &[Builtin::Serializable],
-            Self::UnmodifiableEntry => &[Collections(Self::MapEntry)],
+            Self::UnmodifiableEntry | Self::CheckedEntry => &[Collections(Self::MapEntry)],
+            Self::CheckedEntrySet => &[Collections(Self::Set)],
+            Self::CheckedMapFunction => &[Builtin::Sam(super::sam::FUNCTION)],
+            Self::CheckedMapBiFunction => &[Builtin::Sam(super::sam::BI_FUNCTION)],
             Self::ConcurrentMap => &[Collections(Self::Map)],
+            Self::ConcurrentNavigableMap => &[
+                Collections(Self::ConcurrentMap),
+                Collections(Self::NavigableMap),
+            ],
+            Self::ConcurrentSkipListMap => &[
+                Collections(Self::ConcurrentNavigableMap),
+                Builtin::Cloneable,
+                Builtin::Serializable,
+            ],
+            Self::ConcurrentSkipListSet => &[
+                Collections(Self::NavigableSet),
+                Builtin::Cloneable,
+                Builtin::Serializable,
+            ],
+            Self::SkipListKeys => &[Collections(Self::NavigableSet)],
+            Self::SkipListIterator => &[Collections(Self::Iterator)],
+            Self::ConcurrentReplaceAllAction => &[Builtin::Sam(super::sam::BI_CONSUMER)],
             Self::ConcurrentHashMap => &[Collections(Self::ConcurrentMap), Builtin::Serializable],
             Self::ConcurrentCollectionView => {
                 &[Collections(Self::Collection), Builtin::Serializable]
@@ -996,6 +1663,8 @@ impl Class {
             Self::SimpleEntry | Self::SimpleImmutableEntry => {
                 &[Collections(Self::MapEntry), Builtin::Serializable]
             }
+            Self::EntryComparator => &[Builtin::Sam(super::sam::COMPARATOR), Builtin::Serializable],
+            Self::Currency => &[Builtin::Serializable],
             Self::HashIterator | Self::IdentityIterator | Self::WeakIterator => {
                 &[Collections(Self::Iterator)]
             }
@@ -1003,12 +1672,16 @@ impl Class {
             Self::HashtableEnumerator => {
                 &[Collections(Self::Iterator), Collections(Self::Enumeration)]
             }
-            Self::ArrayList | Self::Vector => &[
+            Self::ArrayList | Self::Vector | Self::CopyOnWriteArrayList => &[
                 Collections(Self::List),
                 Collections(Self::RandomAccess),
                 Builtin::Cloneable,
                 Builtin::Serializable,
             ],
+            Self::CopyOnWriteArraySet => &[Builtin::Serializable],
+            Self::ArrayListSubList => &[Collections(Self::RandomAccess)],
+            Self::CopyOnWriteIterator => &[Collections(Self::ListIterator)],
+            Self::AbstractRandomAccessSubList => &[Collections(Self::RandomAccess)],
             Self::LinkedList => &[
                 Collections(Self::List),
                 Collections(Self::Deque),
@@ -1021,21 +1694,55 @@ impl Class {
 
     pub fn fields(self) -> &'static [ValType] {
         match self {
+            Self::TreeSet => tree_set::FIELDS,
+            Self::TreeMap => tree_map::FIELDS,
+            Self::TreeMapRange => tree_map::RANGE_FIELDS,
+            Self::TreeMapKeys | Self::TreeMapValues | Self::TreeMapEntries => tree_map::VIEW_FIELDS,
+            Self::TreeMapEntry => tree_map::ENTRY_FIELDS,
+            Self::EntryComparator => &[ValType::I32, PAYLOAD],
+            Self::TreeMapKeyIterator
+            | Self::TreeMapDescendingIterator
+            | Self::TreeMapValueIterator
+            | Self::TreeMapEntryIterator => tree_map::ITERATOR_FIELDS,
+            Self::TreeSetState => tree_set::STATE_FIELDS,
+            Self::TreeSetBounds => tree_set::BOUNDS_FIELDS,
+            Self::TreeSetNode => tree_set::NODE_FIELDS,
+            Self::TreeSetIterator | Self::TreeSetDescendingIterator => tree_set::ITERATOR_FIELDS,
+            Self::TreeSetRangeIterator | Self::TreeSetDescendingRangeIterator => {
+                tree_set::RANGE_ITERATOR_FIELDS
+            }
+            Self::TreeSetSpliterator | Self::TreeSetDescendingSpliterator => {
+                tree_set::SPLITERATOR_FIELDS
+            }
             Self::ArrayEnumeration => &[PAYLOAD, ValType::I32, ValType::I32],
-            Self::CompoundEnumeration => &[PAYLOAD; 2],
+            Self::StringTokenizer => string_tokenizer::FIELDS,
+            Self::Scanner => scanner::FIELDS,
+            Self::Uuid => &[ValType::I64, ValType::I64],
+            Self::Random => random::FIELDS,
+            Self::CompoundEnumeration | Self::IteratorEnumeration => &[PAYLOAD; 2],
             Self::ResourceIterator => &[PAYLOAD; 3],
             Self::EnumerationIterator
             | Self::ArraySet
             | Self::HashSet
             | Self::ImmutableSet
-            | Self::UnmodifiableSet
             | Self::UnmodifiableCollection
             | Self::UnmodifiableListIterator
             | Self::UnmodifiableEntrySet
             | Self::UnmodifiableEntryIterator
             | Self::UnmodifiableEntry
-            | Self::UnmodifiableIterator => &[PAYLOAD],
+            | Self::CheckedIterator => &[PAYLOAD],
+            Self::UnmodifiableIterator => &[PAYLOAD, ValType::I32],
+            Self::CheckedCollection => list::checked::VIEW_FIELDS,
+            Self::CheckedListIterator | Self::CheckedListOperator => {
+                list::checked::FIELDS
+            }
             Self::UnmodifiableMap => &[PAYLOAD; 4],
+            Self::CheckedMap => map::checked::FIELDS,
+            Self::CheckedEntrySet | Self::CheckedEntryIterator | Self::CheckedEntry => {
+                map::checked::ENTRY_FIELDS
+            }
+            Self::CheckedMapFunction => map::checked::FUNCTION_FIELDS,
+            Self::CheckedMapBiFunction => map::checked::BI_FUNCTION_FIELDS,
             Self::SingletonMap => &[PAYLOAD; 5],
             Self::ImmutableMap1 => &[PAYLOAD; 4],
             Self::ImmutableMapN => &[PAYLOAD, ValType::I32, PAYLOAD, PAYLOAD],
@@ -1050,9 +1757,10 @@ impl Class {
             Self::AbstractList => &[ValType::I32],
             Self::ResourceBundle => &[PAYLOAD; 4],
             Self::ListResourceBundle | Self::PropertyResourceBundle => &[PAYLOAD],
-            Self::Locale => &[PAYLOAD; 4],
+            Self::Locale => &[PAYLOAD; 5],
+            Self::Currency => currency::FIELDS,
             Self::ResourceBundleEnumeration => &[PAYLOAD; 4],
-            Self::BundleCacheEntry => &[PAYLOAD; 4],
+            Self::BundleCacheEntry => &[PAYLOAD; 5],
             Self::BundleSearchFailure => &[PAYLOAD],
             Self::BitSet => bit_set::FIELDS,
             Self::EnumSet => enum_set::FIELDS,
@@ -1063,28 +1771,78 @@ impl Class {
             Self::EnumMapEntryIterator => &[PAYLOAD],
             Self::EnumMapEntry => &[PAYLOAD, ValType::I32],
             Self::ArrayList => &[PAYLOAD, ValType::I32],
+            Self::CopyOnWriteArrayList => copy_on_write::FIELDS,
+            Self::CopyOnWriteArraySet => copy_on_write_set::FIELDS,
+            Self::CopyOnWriteIterator => copy_on_write::ITERATOR_FIELDS,
+            Self::ArrayListSubList => &[PAYLOAD, PAYLOAD, ValType::I32, ValType::I32],
+            Self::AbstractSubList => list::abstract_sublist::FIELDS,
+            Self::AbstractSubListIterator => list::abstract_sublist::CURSOR_FIELDS,
+            Self::ReversedList => list::reverse::FIELDS,
+            Self::ReverseSortedSet => sorted_set::reverse::VIEW_FIELDS,
+            Self::ReverseSortedRange => sorted_set::reverse::RANGE_FIELDS,
+            Self::ReverseSortedIterator => sorted_set::reverse::CURSOR_FIELDS,
+            Self::ReverseSortedRangeIterator => sorted_set::reverse::FILTER_FIELDS,
+            Self::ReverseSortedMap => map::reverse_sorted::FIELDS,
+            Self::ReverseSortedMapRange => map::reverse_sorted::RANGE_FIELDS,
+            Self::ReverseSortedMapKeys | Self::ReverseSortedMapValues | Self::ReverseSortedMapEntries
+            | Self::ReverseSortedMapRangeKeys | Self::ReverseSortedMapRangeValues
+            | Self::ReverseSortedMapRangeEntries | Self::ReverseSortedMapRangeKeyIterator
+            | Self::ReverseSortedMapRangeValueIterator => map::reverse_sorted::VIEW_FIELDS,
+            Self::ReverseSortedMapKeyIterator => map::reverse_sorted::KEY_FIELDS,
+            Self::ReverseSortedMapValueIterator | Self::ReverseSortedMapEntryIterator => map::reverse_sorted::PROJECTED_FIELDS,
+            Self::ReverseSortedMapRangeIterator => map::reverse_sorted::FILTER_FIELDS,
+            Self::ReverseSortedMapEntry => map::reverse_sorted::ENTRY_FIELDS,
+            Self::ReversedListIterator | Self::ReversedListListIterator => {
+                list::reverse::CURSOR_FIELDS
+            }
+            Self::ReversedListOrdering => &[PAYLOAD],
             Self::LinkedList => &[ValType::I32, PAYLOAD, PAYLOAD],
+            Self::ReversedLinkedList => list::linked::REVERSED_FIELDS,
             Self::ArrayDeque => deque::FIELDS,
+            Self::ConcurrentLinkedQueue => concurrent_queue::FIELDS,
+            Self::ConcurrentLinkedQueueNode => concurrent_queue::NODE_FIELDS,
+            Self::ConcurrentLinkedQueueIterator => concurrent_queue::ITERATOR_FIELDS,
+            Self::ConcurrentLinkedQueueSpliterator => concurrent_queue::SPLITERATOR_FIELDS,
+            Self::PriorityQueue => priority_queue::FIELDS,
+            Self::PriorityQueueIterator => priority_queue::ITERATOR_FIELDS,
+            Self::PriorityQueueSpliterator => priority_queue::SPLITERATOR_FIELDS,
             Self::ArrayDequeIterator | Self::ArrayDequeDescendingIterator => deque::ITERATOR_FIELDS,
             Self::ArrayDequeSpliterator => deque::SPLITERATOR_FIELDS,
+            Self::ArrayListSpliterator | Self::ArrayListSubListSpliterator => {
+                list::SPLITERATOR_FIELDS
+            }
+            Self::SpliteratorIterator => spliterators::ADAPTER_FIELDS,
+            Self::LongSpliteratorIterator => spliterators::LONG_ADAPTER_FIELDS,
             Self::IteratorSpliterator => spliterators::ITERATOR_FIELDS,
             Self::ArraySpliterator => spliterators::ARRAY_FIELDS,
             Self::ReversedDeque | Self::ArrayDequeAppendConsumer => &[PAYLOAD],
             Self::LinkedListNode => &[PAYLOAD; 3],
             Self::LinkedListIterator => &[PAYLOAD, PAYLOAD, PAYLOAD, ValType::I32, ValType::I32],
             Self::LinkedListDescendingIterator => &[PAYLOAD],
+            Self::LinkedListSpliterator => list::linked::SPLITERATOR_FIELDS,
             Self::Vector => &[PAYLOAD, ValType::I32, ValType::I32],
             Self::VectorEnumeration => &[PAYLOAD, ValType::I32],
-            Self::SingletonList | Self::ImmutableList | Self::ArraysList => &[PAYLOAD],
+            Self::SingletonList | Self::ImmutableList | Self::List12 | Self::ArraysList => {
+                &[PAYLOAD]
+            }
+            Self::ListN => &[PAYLOAD, ValType::I32],
             Self::SingletonSet => &[PAYLOAD],
             Self::SingletonSetIterator | Self::SingletonSetSpliterator => &[PAYLOAD, ValType::I32],
             Self::SingletonListIterator => &[PAYLOAD, ValType::I32, ValType::I32],
-            Self::AbstractListIterator | Self::ArrayListIterator | Self::VectorIterator => {
-                &[PAYLOAD, ValType::I32, ValType::I32, ValType::I32]
-            }
+            Self::AbstractListIterator
+            | Self::ArrayListIterator
+            | Self::ArrayListSubListIterator
+            | Self::VectorIterator => &[PAYLOAD, ValType::I32, ValType::I32, ValType::I32],
             Self::HashMap | Self::IdentityHashMap | Self::Hashtable => map::FIELDS,
             Self::WeakHashMap => map::WEAK_FIELDS,
             Self::ConcurrentHashMap => map::CONCURRENT_FIELDS,
+            Self::ConcurrentSkipListMap => concurrent_sorted_map::FIELDS,
+            Self::ConcurrentSkipListSet => concurrent_sorted_set::FIELDS,
+            Self::SkipListKeys | Self::SkipListValues | Self::SkipListEntries => {
+                concurrent_sorted_map::VIEW_FIELDS
+            }
+            Self::SkipListIterator => concurrent_sorted_map::ITERATOR_FIELDS,
+            Self::ConcurrentReplaceAllAction => &[PAYLOAD; 2],
             Self::ConcurrentCollectionView | Self::ConcurrentKeySet => &[PAYLOAD],
             Self::ConcurrentTraverser => map::CONCURRENT_TRAVERSER_FIELDS,
             Self::ConcurrentIterator => &[PAYLOAD; 2],
@@ -1119,6 +1877,7 @@ impl Class {
             }
             Self::IdentitySpliterator => map::IDENTITY_SPLITERATOR_FIELDS,
             Self::WeakIterator => map::WEAK_ITERATOR_FIELDS,
+            Self::WeakSpliterator => map::WEAK_SPLITERATOR_FIELDS,
             _ => &[],
         }
     }
@@ -1129,6 +1888,9 @@ use Class::*;
 #[derive(Clone, Copy)]
 pub(super) enum Method {
     Abstract,
+    StringTokenizer(string_tokenizer::Method),
+    Scanner(scanner::Method),
+    Uuid(uuid::Method),
     HasMore,
     NextElement,
     AsIterator,
@@ -1141,9 +1903,14 @@ pub(super) enum Method {
     AddAll,
     Stream(bool),
     List(list::Method),
+    CopyOnWrite(copy_on_write::Method),
+    CopyOnWriteSet(copy_on_write_set::Method),
     Queue(queue::Method),
+    ConcurrentQueue(concurrent_queue::Method),
+    PriorityQueue(priority_queue::Method),
     Deque(deque::Method),
     Locale(locale::Method),
+    Currency(currency::Method),
     ResourceBundle(resource_bundle::Method),
     Set(set::Method),
     BitSet(bit_set::Method),
@@ -1153,8 +1920,15 @@ pub(super) enum Method {
     Map(map::Method),
     Singleton(singleton::Method),
     SingletonSet(singleton_set::Method),
+    SortedSet(sorted_set::Method),
+    TreeMap(tree_map::Method),
+    ConcurrentSortedMap(concurrent_sorted_map::Method),
+    ConcurrentSortedSet(concurrent_sorted_set::Method),
+    TreeSet(tree_set::Method),
     Spliterators(spliterators::Method),
     Unmodifiable(unmodifiable::Method),
+    Utility(utility::Method),
+    Random(random::Method),
 }
 
 impl Method {
@@ -1182,14 +1956,46 @@ impl Method {
 
     pub fn find(class: Class, name: &str, descriptor: &str) -> Option<Self> {
         Self::operation(class, name, descriptor)
+            .or_else(|| uuid::Method::operation(class, name, descriptor).map(Self::Uuid))
+            .or_else(|| random::Method::operation(class, name, descriptor).map(Self::Random))
+            .or_else(|| {
+                string_tokenizer::Method::operation(class, name, descriptor)
+                    .map(Self::StringTokenizer)
+            })
+            .or_else(|| scanner::Method::operation(class, name, descriptor).map(Self::Scanner))
             .or_else(|| list::Method::find(class, name, descriptor).map(Self::List))
+            .or_else(|| {
+                copy_on_write::Method::operation(class, name, descriptor).map(Self::CopyOnWrite)
+            })
+            .or_else(|| {
+                copy_on_write_set::Method::operation(class, name, descriptor)
+                    .map(Self::CopyOnWriteSet)
+            })
             .or_else(|| queue::Method::find(class, name, descriptor).map(Self::Queue))
+            .or_else(|| {
+                concurrent_queue::Method::find(class, name, descriptor).map(Self::ConcurrentQueue)
+            })
+            .or_else(|| {
+                priority_queue::Method::find(class, name, descriptor).map(Self::PriorityQueue)
+            })
             .or_else(|| deque::Method::find(class, name, descriptor).map(Self::Deque))
             .or_else(|| locale::Method::find(class, name, descriptor).map(Self::Locale))
+            .or_else(|| currency::Method::operation(class, name, descriptor).map(Self::Currency))
             .or_else(|| {
                 resource_bundle::Method::find(class, name, descriptor).map(Self::ResourceBundle)
             })
             .or_else(|| set::Method::find(class, name, descriptor).map(Self::Set))
+            .or_else(|| sorted_set::Method::find(class, name, descriptor).map(Self::SortedSet))
+            .or_else(|| tree_map::Method::operation(class, name, descriptor).map(Self::TreeMap))
+            .or_else(|| {
+                concurrent_sorted_map::Method::operation(class, name, descriptor)
+                    .map(Self::ConcurrentSortedMap)
+            })
+            .or_else(|| {
+                concurrent_sorted_set::Method::operation(class, name, descriptor)
+                    .map(Self::ConcurrentSortedSet)
+            })
+            .or_else(|| tree_set::Method::lookup(class, name, descriptor).map(Self::TreeSet))
             .or_else(|| bit_set::Method::operation(class, name, descriptor).map(Self::BitSet))
             .or_else(|| enum_set::Method::find(class, name, descriptor).map(Self::EnumSet))
             .or_else(|| enum_map::Method::find(class, name, descriptor).map(Self::EnumMap))
@@ -1199,22 +2005,34 @@ impl Method {
             .or_else(|| {
                 singleton_set::Method::operation(class, name, descriptor).map(Self::SingletonSet)
             })
-            .or_else(|| {
-                spliterators::Method::operation(class, name, descriptor).map(Self::Spliterators)
-            })
+            .or_else(|| spliterators::Method::find(class, name, descriptor).map(Self::Spliterators))
             .or_else(|| unmodifiable::Method::find(class, name, descriptor).map(Self::Unmodifiable))
+            .or_else(|| utility::Method::operation(class, name, descriptor).map(Self::Utility))
     }
 
     pub fn signatures(
         class: Class,
     ) -> impl std::iter::Iterator<Item = (&'static str, &'static str)> {
         Self::operation_signatures(class)
+            .chain(uuid::Method::operation_signatures(class))
+            .chain(string_tokenizer::Method::operation_signatures(class))
+            .chain(scanner::Method::operation_signatures(class))
             .chain(list::Method::signatures(class))
+            .chain(copy_on_write::Method::operation_signatures(class))
+            .chain(copy_on_write_set::Method::operation_signatures(class))
             .chain(queue::Method::operation_signatures(class))
+            .chain(concurrent_queue::Method::signatures(class))
+            .chain(priority_queue::Method::signatures(class))
             .chain(deque::Method::signatures(class))
             .chain(locale::Method::operation_signatures(class))
+            .chain(currency::Method::operation_signatures(class))
             .chain(resource_bundle::Method::operation_signatures(class))
             .chain(set::Method::signatures(class))
+            .chain(sorted_set::Method::signatures(class))
+            .chain(tree_map::Method::operation_signatures(class))
+            .chain(concurrent_sorted_map::Method::operation_signatures(class))
+            .chain(concurrent_sorted_set::Method::operation_signatures(class))
+            .chain(tree_set::Method::signatures(class))
             .chain(bit_set::Method::operation_signatures(class))
             .chain(enum_set::Method::operation_signatures(class))
             .chain(enum_map::Method::operation_signatures(class))
@@ -1222,23 +2040,39 @@ impl Method {
             .chain(map::Method::signatures(class))
             .chain(singleton::Method::operation_signatures(class))
             .chain(singleton_set::Method::operation_signatures(class))
-            .chain(spliterators::Method::operation_signatures(class))
+            .chain(spliterators::Method::signatures(class))
             .chain(unmodifiable::Method::operation_signatures(class))
+            .chain(utility::Method::operation_signatures(class))
+            .chain(random::Method::operation_signatures(class))
     }
 
     pub fn backing_monitor(self) -> Option<u32> {
         match self {
             Self::List(list::Method::Vector(method)) if method.locks_backing() => Some(0),
+            Self::CopyOnWrite(method) if method.locks() => Some(copy_on_write::LOCK),
             Self::Map(method) => method.backing_monitor(),
+            Self::ConcurrentSortedMap(method) => method.backing_monitor(),
             _ => None,
         }
     }
 
     pub fn access(self, release: u16) -> u16 {
+        if let Self::Scanner(method) = self {
+            return method.flags();
+        }
+        if let Self::Uuid(method) = self {
+            return method.flags();
+        }
+        if let Self::Random(method) = self {
+            return method.access();
+        }
         if let Self::List(method) = self {
             return method.access(release);
         }
         if let Self::Queue(method) = self {
+            return method.access();
+        }
+        if let Self::PriorityQueue(method) = self {
             return method.access();
         }
         if let Self::Deque(method) = self {
@@ -1247,10 +2081,25 @@ impl Method {
         if let Self::Locale(method) = self {
             return method.access();
         }
+        if let Self::Currency(method) = self {
+            return method.access();
+        }
         if let Self::ResourceBundle(method) = self {
             return method.access();
         }
         if let Self::Set(method) = self {
+            return method.access();
+        }
+        if let Self::TreeMap(method) = self {
+            return method.access();
+        }
+        if let Self::ConcurrentSortedMap(method) = self {
+            return method.access();
+        }
+        if let Self::ConcurrentSortedSet(method) = self {
+            return method.access();
+        }
+        if let Self::SortedSet(method) = self {
             return method.access();
         }
         if let Self::BitSet(method) = self {
@@ -1271,7 +2120,16 @@ impl Method {
         if let Self::Unmodifiable(method) = self {
             return method.access();
         }
-        if matches!(self, Self::Singleton(singleton::Method::Factory { .. })) {
+        if let Self::Utility(method) = self {
+            return method.access();
+        }
+        if matches!(self, Self::Singleton(singleton::Method::FromArray(false))) {
+            return PUBLIC | crate::java::classfile::STATIC | crate::java::classfile::VARARGS;
+        }
+        if matches!(
+            self,
+            Self::Singleton(singleton::Method::Factory { .. } | singleton::Method::FromArray(true))
+        ) {
             return PUBLIC | crate::java::classfile::STATIC;
         }
         if let Self::SingletonSet(method) = self {
@@ -1295,7 +2153,13 @@ impl Method {
         if let Self::Deque(method) = self {
             return method.since();
         }
+        if let Self::PriorityQueue(method) = self {
+            return method.since();
+        }
         if let Self::Locale(method) = self {
+            return method.since();
+        }
+        if let Self::Currency(method) = self {
             return method.since();
         }
         if let Self::List(method) = self {
@@ -1304,17 +2168,33 @@ impl Method {
         if let Self::Set(method) = self {
             return method.since();
         }
+        if let Self::SortedSet(method) = self {
+            return method.since();
+        }
+        if let Self::TreeMap(method) = self {
+            return method.since();
+        }
         if let Self::Map(method) = self {
             return method.since();
         }
         if let Self::Empty(method) = self {
             return method.since();
         }
+        if let Self::Unmodifiable(method) = self {
+            return method.since();
+        }
+        if let Self::Spliterators(method) = self {
+            return method.since();
+        }
+        if matches!(self, Self::Singleton(singleton::Method::FromArray(true))) {
+            return 10;
+        }
         if matches!(
             self,
             Self::AsIterator
                 | Self::ResourceIterator(_)
                 | Self::Singleton(singleton::Method::Factory { legacy: false, .. })
+                | Self::Singleton(singleton::Method::FromArray(false))
         ) {
             9
         } else {
@@ -1343,6 +2223,9 @@ impl Method {
             ]
         };
         match self {
+            Self::StringTokenizer(method) => return method.emit(class, linker, code),
+            Self::Scanner(method) => return method.emit(class, linker, code),
+            Self::Uuid(method) => return method.emit(class, linker, code),
             Self::CompoundEnumeration(next) => {
                 return super::resource::loader::enumeration(class, next, linker, code);
             }
@@ -1350,11 +2233,21 @@ impl Method {
                 return super::resource::loader::iterator(class, next, linker, code);
             }
             Self::List(method) => return method.emit(class, linker, code),
+            Self::CopyOnWrite(method) => return method.emit(class, linker, code),
+            Self::CopyOnWriteSet(method) => return method.emit(class, linker, code),
             Self::Queue(method) => return method.emit(linker, code),
+            Self::ConcurrentQueue(method) => return method.emit(class, linker, code),
+            Self::PriorityQueue(method) => return method.emit(class, linker, code),
             Self::Deque(method) => return method.emit(class, linker, code),
             Self::Locale(method) => return method.emit(class, linker, code),
+            Self::Currency(method) => return method.emit(class, linker, code),
             Self::ResourceBundle(method) => return method.emit(class, linker, code),
             Self::Set(method) => return method.emit(class, linker, code),
+            Self::SortedSet(method) => return method.emit(class, linker, code),
+            Self::TreeMap(method) => return method.emit(class, linker, code),
+            Self::ConcurrentSortedMap(method) => return method.emit(class, linker, code),
+            Self::ConcurrentSortedSet(method) => return method.emit(class, linker, code),
+            Self::TreeSet(method) => return method.emit(class, linker, code),
             Self::BitSet(method) => return method.emit(linker, code),
             Self::EnumSet(method) => return method.emit(class, linker, code),
             Self::EnumMap(method) => return method.emit(class, linker, code),
@@ -1364,8 +2257,10 @@ impl Method {
             Self::SingletonSet(method) => return method.emit(class, linker, code),
             Self::Spliterators(method) => return method.emit(class, linker, code),
             Self::Unmodifiable(method) => return method.emit(class, linker, code),
+            Self::Utility(method) => return method.emit(class, linker, code),
+            Self::Random(method) => return method.emit(class, linker, code),
             Self::Stream(parallel) => {
-                return Ok(super::streams::collection_stream(parallel, linker, code));
+                return super::streams::collection_stream(parallel, linker, code);
             }
             Self::AddAll => return add_all(class, linker, code),
             Self::Abstract => code.push(W::Unreachable),
@@ -1416,9 +2311,14 @@ impl Method {
                     linker,
                 )?));
             }
-            Self::Remove => code.extend(exceptions::throw_new(
-                linker.exception(Builtin::UnsupportedOperationException),
-            )),
+            Self::Remove => {
+                let message = super::concat::word("remove", linker);
+                exceptions::throw_new_with_message(
+                    linker.exception(Builtin::UnsupportedOperationException),
+                    W::Call(message),
+                    &mut code,
+                );
+            }
             Self::ForEachRemaining => {
                 let has_next = interface_call(class, Iterator.name(), "hasNext", HAS_NEXT, linker)?;
                 let next = interface_call(class, Iterator.name(), "next", NEXT, linker)?;

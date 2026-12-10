@@ -14,6 +14,8 @@ use crate::wasm::bytecode::{
     Body, Signature, Value,
     boxing::Primitive,
     concat::{self, Argument},
+    filesystem::path::{Class as NioPathClass, channel::Kind as ChannelKind},
+    language::{Class as LanguageClass, management::Class as ManagementClass},
     link::{Linker, NULL_REF},
     stack_trace, threads,
 };
@@ -22,6 +24,7 @@ const EMPTY: &str = "()V";
 const MESSAGE: &str = "(Ljava/lang/String;)V";
 const OBJECT_MESSAGE: &str = "(Ljava/lang/Object;)V";
 const CAUSE: &str = "(Ljava/lang/Throwable;)V";
+const EXCEPTION_CAUSE: &str = "(Ljava/lang/Exception;)V";
 const MESSAGE_CAUSE: &str = "(Ljava/lang/String;Ljava/lang/Throwable;)V";
 const CAUSE_MESSAGE: &str = "(Ljava/lang/Throwable;Ljava/lang/String;)V";
 const OPTIONS: &str = "(Ljava/lang/String;Ljava/lang/Throwable;ZZ)V";
@@ -38,6 +41,10 @@ const RESOURCE_CAUSE: &str =
     "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/Throwable;)V";
 pub(in crate::wasm::bytecode) const RESOURCE_CLASS: u32 = super::THROWABLE_FIELDS.len() as u32;
 pub(in crate::wasm::bytecode) const RESOURCE_KEY: u32 = RESOURCE_CLASS + 1;
+const CHARSET_NAME: u32 = super::THROWABLE_FIELDS.len() as u32;
+const TYPE_NAME: u32 = super::THROWABLE_FIELDS.len() as u32;
+const TYPE_NOT_PRESENT: Builtin =
+    Builtin::Generic(super::super::reflection::generic::types::Class::MissingType);
 
 #[derive(Clone, Copy)]
 enum Message {
@@ -46,6 +53,7 @@ enum Message {
     FromCause,
     AssertionDetail(Argument),
     Index { prefix: &'static str, wide: bool },
+    MissingType,
 }
 
 #[derive(Clone, Copy)]
@@ -62,6 +70,50 @@ impl Constructor {
     fn find(class: Builtin, descriptor: &str) -> Option<Self> {
         use Builtin::*;
 
+        if class == Desktop(super::super::desktop::Class::AwtError) && descriptor != MESSAGE {
+            return None;
+        }
+
+        if class == IoException(super::io::Class::CoderMalfunction) {
+            return (descriptor == EXCEPTION_CAUSE).then_some(Self {
+                message: Message::FromCause,
+                cause: Some(1),
+                locks_cause: true,
+                options: false,
+                requires_cause: false,
+                access: PUBLIC,
+            });
+        }
+
+        if matches!(class, Language(LanguageClass::Management(ManagementClass::Jmx(class)))
+            if class.exception_constructors().next().is_some())
+        {
+            return None;
+        }
+
+        if class == TYPE_NOT_PRESENT {
+            return (descriptor == MESSAGE_CAUSE).then_some(Self {
+                message: Message::MissingType,
+                cause: Some(2),
+                locks_cause: true,
+                options: false,
+                requires_cause: false,
+                access: PUBLIC,
+            });
+        }
+        if matches!(
+            class,
+            UnsupportedCharsetException | IllegalCharsetNameException
+        ) {
+            return (descriptor == MESSAGE).then_some(Self {
+                message: Message::Explicit(2),
+                cause: None,
+                locks_cause: false,
+                options: false,
+                requires_cause: false,
+                access: PUBLIC,
+            });
+        }
         if class == MatchException {
             return (descriptor == MESSAGE_CAUSE).then_some(Self {
                 message: Message::Explicit(1),
@@ -95,8 +147,25 @@ impl Constructor {
                 super::super::filesystem::path::Class::InvalidPath
                     | super::super::filesystem::path::Class::PatternSyntax
             ) | Http(super::super::http::Class::UriSyntax)
-        ) || !std::iter::successors(Some(class), |class| class.parent())
-            .any(|class| class == Throwable)
+        ) || matches!(
+            class,
+            DateTimeParseException
+                | Crypto(super::super::crypto::Class::CertPathValidatorError)
+                | Crypto(super::super::crypto::Class::CertificateRevoked)
+                | Document(
+                    super::super::documents::Class::SaxParsingError
+                        | super::super::documents::Class::JsonParsingError
+                )
+        ) || matches!(
+            class,
+            DateTimeException
+                | Document(
+                    super::super::documents::Class::JsonError
+                        | super::super::documents::Class::JsonGenerationError
+                )
+        ) && !matches!(descriptor, MESSAGE | MESSAGE_CAUSE)
+            || !std::iter::successors(Some(class), |class| class.parent())
+                .any(|class| class == Throwable)
         {
             return None;
         }
@@ -110,6 +179,7 @@ impl Constructor {
             Throwable
                 | Exception
                 | RuntimeException
+                | DateTimeException
                 | Error
                 | ReflectiveOperationException
                 | IOException
@@ -118,10 +188,17 @@ impl Constructor {
                 | UnsupportedOperationException
                 | ExecutionException
                 | CompletionException
+                | RejectedExecutionException
                 | VirtualMachineError
                 | InternalError
                 | Crypto(
                     super::super::crypto::Class::CertificateException
+                        | super::super::crypto::Class::CertificateParsingException
+                        | super::super::crypto::Class::CertStoreError
+                        | super::super::crypto::Class::InvalidParameters
+                        | super::super::crypto::Class::KeyManagement
+                        | super::super::crypto::Class::NoAlgorithm
+                        | super::super::crypto::Class::SecurityException
                         | super::super::crypto::Class::SslException
                         | super::super::crypto::Class::XmlMarshalError
                         | super::super::crypto::Class::XmlSignatureError
@@ -130,6 +207,8 @@ impl Constructor {
                 | Document(
                     super::super::documents::Class::TransformError
                         | super::super::documents::Class::TransformConfigurationError
+                        | super::super::documents::Class::JsonError
+                        | super::super::documents::Class::JsonGenerationError
                 )
         ) || servlet_exception;
         let legacy = matches!(
@@ -137,8 +216,14 @@ impl Constructor {
             ClassNotFoundException | ExceptionInInitializerError | InvocationTargetException
         );
         let (message, cause) = match descriptor {
-            _ if matches!(class, EmptyStackException | ReadOnlyFileSystemException)
-                && descriptor != EMPTY =>
+            _ if descriptor != EMPTY
+                && matches!(
+                    class,
+                    EmptyStackException
+                        | ReadOnlyFileSystemException
+                        | ThreadDeath
+                        | NioPath(NioPathClass::Channel(ChannelKind::Socket(_)))
+                ) =>
             {
                 return None;
             }
@@ -153,6 +238,11 @@ impl Constructor {
             ),
             CAUSE if class == IOError => (Message::FromCause, Some(1)),
             _ if class == IOError => return None,
+            _ if class == UndeclaredThrowableException
+                && !matches!(descriptor, CAUSE | CAUSE_MESSAGE) =>
+            {
+                return None;
+            }
             IO_CAUSE if class == UncheckedIOException => (Message::FromCause, Some(1)),
             MESSAGE_IO_CAUSE if class == UncheckedIOException => (Message::Explicit(1), Some(2)),
             _ if class == UncheckedIOException => return None,
@@ -162,7 +252,9 @@ impl Constructor {
             CAUSE
                 if matches!(
                     class,
-                    ExceptionInInitializerError | InvocationTargetException
+                    ExceptionInInitializerError
+                        | InvocationTargetException
+                        | UndeclaredThrowableException
                 ) =>
             {
                 (Message::Absent, Some(1))
@@ -176,7 +268,14 @@ impl Constructor {
             {
                 (Message::Explicit(1), Some(2))
             }
-            CAUSE_MESSAGE if class == InvocationTargetException => (Message::Explicit(2), Some(1)),
+            CAUSE_MESSAGE
+                if matches!(
+                    class,
+                    InvocationTargetException | UndeclaredThrowableException
+                ) =>
+            {
+                (Message::Explicit(2), Some(1))
+            }
             OPTIONS if matches!(class, Throwable | Exception | RuntimeException | Error) => {
                 (Message::Explicit(1), Some(2))
             }
@@ -296,6 +395,18 @@ impl Constructor {
                         W::Call(linker.concatenate_strings(2)),
                     ]);
                 }
+                Message::MissingType => code.extend([
+                    W::Call(concat::word("Type ", linker)),
+                    W::LocalGet(1),
+                    W::RefIsNull,
+                    W::If(BlockType::Result(PAYLOAD)),
+                    W::Call(concat::word("null", linker)),
+                    W::Else,
+                    W::LocalGet(1),
+                    W::End,
+                    W::Call(concat::word(" not present", linker)),
+                    W::Call(linker.concatenate_strings(3)),
+                ]),
                 Message::Absent => unreachable!(),
             }
             code.push(set_detail(throwable));
@@ -340,6 +451,9 @@ pub(in crate::wasm::bytecode) struct ThrowableMethod(Operation);
 
 enum Operation {
     Constructor(Constructor),
+    MissingTypeConstructor(Constructor),
+    CharsetConstructor(Builtin, Constructor),
+    CharsetName(Builtin),
     ResourceConstructor(Constructor),
     ResourceField(u32),
     Message,
@@ -363,6 +477,7 @@ impl ThrowableMethod {
             MESSAGE,
             MESSAGE_CAUSE,
             CAUSE,
+            EXCEPTION_CAUSE,
             CAUSE_MESSAGE,
             IO_CAUSE,
             MESSAGE_IO_CAUSE,
@@ -393,6 +508,7 @@ impl ThrowableMethod {
             ("addSuppressed", CAUSE),
             ("getException", GET_CAUSE),
             ("getTargetException", GET_CAUSE),
+            ("getUndeclaredThrowable", GET_CAUSE),
             ("fillInStackTrace", GET_CAUSE),
             ("printStackTrace", EMPTY),
             (
@@ -408,6 +524,7 @@ impl ThrowableMethod {
             ("getRootCause", GET_CAUSE),
             ("getClassName", GET_MESSAGE),
             ("getKey", GET_MESSAGE),
+            ("getCharsetName", GET_MESSAGE),
         ]
         .into_iter()
         .filter(move |&(name, descriptor)| Self::find(class, name, descriptor).is_some())
@@ -416,9 +533,20 @@ impl ThrowableMethod {
     pub fn find(class: Builtin, name: &str, descriptor: &str) -> Option<Self> {
         use Builtin::*;
         Some(Self(match (class, name, descriptor) {
+            (TYPE_NOT_PRESENT, "<init>", descriptor) => {
+                Operation::MissingTypeConstructor(Constructor::find(class, descriptor)?)
+            }
             (MissingResourceException, "<init>", descriptor) => {
                 Operation::ResourceConstructor(Constructor::find(class, descriptor)?)
             }
+            (UnsupportedCharsetException | IllegalCharsetNameException, "<init>", descriptor) => {
+                Operation::CharsetConstructor(class, Constructor::find(class, descriptor)?)
+            }
+            (
+                UnsupportedCharsetException | IllegalCharsetNameException,
+                "getCharsetName",
+                GET_MESSAGE,
+            ) => Operation::CharsetName(class),
             (_, "<init>", descriptor) => {
                 Operation::Constructor(Constructor::find(class, descriptor)?)
             }
@@ -448,6 +576,7 @@ impl ThrowableMethod {
             | (UncheckedIOException, "getCause", GET_CAUSE | GET_IO_CAUSE)
             | (ClassNotFoundException | ExceptionInInitializerError, "getException", GET_CAUSE)
             | (InvocationTargetException, "getTargetException", GET_CAUSE) => Operation::Cause,
+            (UndeclaredThrowableException, "getUndeclaredThrowable", GET_CAUSE) => Operation::Cause,
             (Servlet(super::super::servlet::Class::Exception), "getRootCause", GET_CAUSE) => {
                 Operation::RootCause
             }
@@ -461,7 +590,10 @@ impl ThrowableMethod {
 
     pub fn access(&self) -> u16 {
         match self.0 {
-            Operation::Constructor(ctor) | Operation::ResourceConstructor(ctor) => ctor.access,
+            Operation::Constructor(ctor)
+            | Operation::MissingTypeConstructor(ctor)
+            | Operation::CharsetConstructor(_, ctor)
+            | Operation::ResourceConstructor(ctor) => ctor.access,
             Operation::FillTrace | Operation::InitCause => PUBLIC | SYNCHRONIZED,
             Operation::AddSuppressed | Operation::GetSuppressed => PUBLIC | FINAL,
             _ => PUBLIC,
@@ -481,6 +613,34 @@ impl ThrowableMethod {
                 if matches!(ctor.message, Message::AssertionDetail(Argument::Object)) {
                     locals.push(PAYLOAD);
                 }
+            }
+            Operation::MissingTypeConstructor(ctor) => {
+                ctor.emit(throwable, linker, &mut code)?;
+                let class = linker.classes.load_builtin(TYPE_NOT_PRESENT);
+                receiver(class, &mut code);
+                code.extend([W::LocalGet(1), set_field(class, TYPE_NAME)]);
+            }
+            Operation::CharsetConstructor(class, ctor) => {
+                code.extend([
+                    W::LocalGet(1),
+                    W::RefIsNull,
+                    W::If(BlockType::Result(PAYLOAD)),
+                    W::Call(concat::word("null", linker)),
+                    W::Else,
+                    W::LocalGet(1),
+                    W::End,
+                    W::LocalSet(2),
+                ]);
+                ctor.emit(throwable, linker, &mut code)?;
+                let class = linker.classes.load_builtin(class);
+                receiver(class, &mut code);
+                code.extend([W::LocalGet(1), set_field(class, CHARSET_NAME)]);
+                locals.push(PAYLOAD);
+            }
+            Operation::CharsetName(class) => {
+                let class = linker.classes.load_builtin(class);
+                receiver(class, &mut code);
+                code.push(field(class, CHARSET_NAME));
             }
             Operation::ResourceConstructor(ctor) => {
                 ctor.emit(throwable, linker, &mut code)?;

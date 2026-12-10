@@ -40,6 +40,7 @@ impl UrlTracking {
         request_path: &str,
         request_query: Option<&str>,
         authority: Option<&Authority>,
+        scheme: &str,
         id: &str,
     ) -> Option<String> {
         if reference.starts_with('#') || !valid_reference(reference) {
@@ -47,7 +48,7 @@ impl UrlTracking {
         }
         let (location, suffix) =
             reference.split_at(reference.find(['?', '#']).unwrap_or(reference.len()));
-        let (prefix, mut path) = local_path(location, authority)?;
+        let (prefix, mut path) = local_path(location, authority, scheme)?;
         if path.is_empty() {
             path = if prefix.is_empty() && request_path.starts_with('/') {
                 request_path
@@ -102,7 +103,11 @@ fn parameters(path: &str) -> impl Iterator<Item = (Range<usize>, &str, &str)> {
     })
 }
 
-fn local_path<'a>(location: &'a str, origin: Option<&Authority>) -> Option<(&'a str, &'a str)> {
+fn local_path<'a>(
+    location: &'a str,
+    origin: Option<&Authority>,
+    scheme: &str,
+) -> Option<(&'a str, &'a str)> {
     let authority = if let Some(authority) = location.strip_prefix("//") {
         authority
     } else if location
@@ -110,8 +115,8 @@ fn local_path<'a>(location: &'a str, origin: Option<&Authority>) -> Option<(&'a 
         .next()
         .is_some_and(|segment| segment.contains(':'))
     {
-        let (scheme, authority) = location.split_once("://")?;
-        if !scheme.eq_ignore_ascii_case("http") {
+        let (protocol, authority) = location.split_once("://")?;
+        if !protocol.eq_ignore_ascii_case(scheme) {
             return None;
         }
         authority
@@ -121,17 +126,18 @@ fn local_path<'a>(location: &'a str, origin: Option<&Authority>) -> Option<(&'a 
     let host = authority.split('/').next()?;
     let origin = origin?;
     let target: Authority = host.parse().ok()?;
-    let origin_port = port(origin)?;
-    if !target.host().eq_ignore_ascii_case(origin.host()) || port(&target)? != origin_port {
+    let default = if scheme == "https" { 443 } else { 80 };
+    let origin_port = port(origin, default)?;
+    if !target.host().eq_ignore_ascii_case(origin.host()) || port(&target, default)? != origin_port {
         return None;
     }
     Some(location.split_at(location.len() - authority.len() + host.len()))
 }
 
-fn port(authority: &Authority) -> Option<u16> {
+fn port(authority: &Authority, default: u16) -> Option<u16> {
     let suffix = authority.as_str().strip_prefix(authority.host())?;
     if suffix.is_empty() {
-        return Some(80);
+        return Some(default);
     }
     let port = suffix.strip_prefix(':')?;
     port.bytes()
@@ -181,7 +187,7 @@ mod tests {
     #[test]
     fn replaces_the_session_parameter_without_changing_query_or_fragment() {
         let tracking = UrlTracking::new("Session#Id").unwrap();
-        let encode = |url| tracking.encode(url, "/app/start", Some("x=2"), None, "new");
+        let encode = |url| tracking.encode(url, "/app/start", Some("x=2"), None, "http", "new");
         let rewritten = encode("item;Session%23Id=old;x=1/file?q=a#top").unwrap();
         assert_eq!(rewritten, "item;x=1/file;Session%23Id=new?q=a#top");
         assert_eq!(
@@ -209,7 +215,7 @@ mod tests {
     fn rewrites_only_local_urls_and_preserves_valid_relative_paths() {
         let tracking = UrlTracking::new("jsessionid").unwrap();
         let origin = "example.test:8080".parse().unwrap();
-        let encode = |url| tracking.encode(url, "/app/start", None, Some(&origin), "new");
+        let encode = |url| tracking.encode(url, "/app/start", None, Some(&origin), "http", "new");
         for (url, expected) in [
             ("../item", "../item;jsessionid=new"),
             ("..", "../;jsessionid=new"),

@@ -1,0 +1,580 @@
+//! Zone rules and resolution of a local wall time in a zone.
+
+use super::*;
+use crate::wasm::bytecode::legacy_time_zone;
+use crate::wasm::bytecode::{collections, documents::nonnull};
+
+const RULES_CLASS: Builtin = Builtin::ZonedDateTime(ZoneRules);
+const OFFSET_CLASS: Builtin = Builtin::ZonedDateTime(ZoneOffset);
+const LIST: Builtin = Builtin::Collections(collections::Class::List);
+const COLLECTIONS: Builtin = Builtin::Collections(collections::Class::Collections);
+pub(super) const RULES_SLOT: u32 = 1;
+pub(super) const RULE_ZONE: u32 = 0;
+const LOCAL_DATE_TIME: &str = "Ljava/time/LocalDateTime;";
+const AT_LOCAL: &str = "(Ljava/time/LocalDateTime;Ljava/time/ZoneId;)Ljava/time/ZonedDateTime;";
+pub(super) const OF_LOCAL: &str =
+    "(Ljava/time/LocalDateTime;Ljava/time/ZoneId;Ljava/time/ZoneOffset;)Ljava/time/ZonedDateTime;";
+const VALID_OFFSETS: &str = "(Ljava/time/LocalDateTime;)Ljava/util/List;";
+
+#[derive(Clone, Copy)]
+pub(in crate::wasm::bytecode) enum Method {
+    Rules(bool),
+    FixedRules,
+    Fixed,
+    SystemDefault,
+    Offset(bool),
+    ValidOffsets,
+    IsValidOffset,
+    AtLocal(bool),
+    AdjustLocal(bool),
+    ToOffset,
+    Text,
+}
+
+impl Method {
+    runtime_methods! {
+        [pub(super) fn] class, name, descriptor => Self;
+        (ZoneRegion | ZoneOffset, "getRules", GET_RULES) => Self::Rules(class == ZoneRegion),
+        (ZoneRules, "of", "(Ljava/time/ZoneOffset;)Ljava/time/zone/ZoneRules;") => Self::FixedRules,
+        (ZoneRules, "isFixedOffset", "()Z") => Self::Fixed,
+        (ZoneId, "systemDefault", GET_ZONE) => Self::SystemDefault,
+        (ZoneRules, "getOffset", "(Ljava/time/Instant;)Ljava/time/ZoneOffset;" | "(Ljava/time/LocalDateTime;)Ljava/time/ZoneOffset;") =>
+            Self::Offset(descriptor.contains(LOCAL_DATE_TIME)),
+        (ZoneRules, "getValidOffsets", VALID_OFFSETS) => Self::ValidOffsets,
+        (ZoneRules, "isValidOffset", "(Ljava/time/LocalDateTime;Ljava/time/ZoneOffset;)Z") => Self::IsValidOffset,
+        (Zoned, "of", AT_LOCAL) => Self::AtLocal(false),
+        (Zoned, "ofLocal", OF_LOCAL) => Self::AtLocal(true),
+        (Zoned, "with", "(Ljava/time/temporal/TemporalAdjuster;)Ljava/time/ZonedDateTime;" |
+            "(Ljava/time/temporal/TemporalAdjuster;)Ljava/time/temporal/Temporal;") =>
+            Self::AdjustLocal(descriptor.ends_with("/Temporal;")),
+        (Zoned, "toOffsetDateTime", "()Ljava/time/OffsetDateTime;") => Self::ToOffset,
+        (OffsetDateTime, "toString", GET_ID) => Self::Text,
+    }
+
+    pub(super) fn access(self) -> u16 {
+        PUBLIC
+            | match self {
+                Self::FixedRules | Self::AtLocal(_) | Self::SystemDefault => STATIC,
+                Self::AdjustLocal(true) => BRIDGE | SYNTHETIC,
+                _ => 0,
+            }
+    }
+
+    pub(super) fn emit<R: Read + Seek>(
+        self,
+        class: u32,
+        linker: &mut Linker<R>,
+        code: &mut Vec<W<'static>>,
+    ) -> Result<Vec<ValType>> {
+        match self {
+            Self::Rules(true) => {
+                let rules = linker.builtin_instance(RULES_CLASS);
+                field(class, RULES_SLOT, 0, code);
+                code.extend([
+                    W::LocalTee(1),
+                    W::RefIsNull,
+                    W::If(BlockType::Empty),
+                    W::LocalGet(0),
+                    cast(class),
+                    W::LocalGet(0),
+                    W::StructNew(rules),
+                    W::LocalTee(1),
+                    W::StructSet {
+                        struct_type_index: class,
+                        field_index: RULES_SLOT,
+                    },
+                    W::End,
+                    W::LocalGet(1),
+                ]);
+                Ok(vec![PAYLOAD])
+            }
+            Self::Rules(false) | Self::FixedRules => {
+                if matches!(self, Self::FixedRules) {
+                    require_nonnull(0, "offset", linker, code);
+                }
+                code.extend([
+                    W::LocalGet(0),
+                    W::StructNew(linker.builtin_instance(RULES_CLASS)),
+                ]);
+                Ok(Vec::new())
+            }
+            Self::Fixed => {
+                field(class, RULE_ZONE, 0, code);
+                zone_text(linker, code)?;
+                code.push(W::Call(linker.import(Import::ZonedRulesFixed)));
+                Ok(Vec::new())
+            }
+            Self::SystemDefault => {
+                let default = legacy_time_zone::default_zone(class, linker)?;
+                let convert = virtual_call(
+                    legacy_time_zone::Class::Zone.builtin(),
+                    "toZoneId",
+                    GET_ZONE,
+                    linker,
+                )?;
+                code.extend([W::Call(default), W::Call(convert)]);
+                Ok(Vec::new())
+            }
+            Self::Offset(local) => offset_at(class, local, linker, code),
+            Self::ValidOffsets => valid_offsets(class, linker, code),
+            Self::IsValidOffset => {
+                let offsets = virtual_call(RULES_CLASS, "getValidOffsets", VALID_OFFSETS, linker)?;
+                let contains = virtual_call(LIST, "contains", "(Ljava/lang/Object;)Z", linker)?;
+                code.extend([
+                    W::LocalGet(0),
+                    W::LocalGet(1),
+                    W::Call(offsets),
+                    W::LocalGet(2),
+                    W::Call(contains),
+                ]);
+                Ok(Vec::new())
+            }
+            Self::AtLocal(true) => {
+                linker.builtin_instance(Zoned.builtin());
+                at_local(class, linker, code)
+            }
+            Self::AtLocal(false) => {
+                let resolve =
+                    instant::static_call(class, Zoned.builtin(), "ofLocal", OF_LOCAL, linker)?;
+                code.extend([
+                    W::LocalGet(0),
+                    W::LocalGet(1),
+                    W::RefNull(NULL_REF),
+                    W::Call(resolve),
+                ]);
+                Ok(Vec::new())
+            }
+            Self::AdjustLocal(_) => adjust_local(class, linker, code),
+            Self::ToOffset => {
+                for slot in [SECONDS, NANOS, OFFSET] {
+                    field(class, slot, 0, code);
+                }
+                code.push(W::StructNew(
+                    linker.builtin_instance(OffsetDateTime.builtin()),
+                ));
+                Ok(Vec::new())
+            }
+            Self::Text => {
+                empty_chars(linker, code)?;
+                code.push(W::I32Const(abi::TO_STRING));
+                field(class, SECONDS, 0, code);
+                field(class, NANOS, 0, code);
+                offset_value(class, 0, linker, code);
+                code.push(W::RefNull(ARRAY_HEAP));
+                let mut locals = Vec::new();
+                render(1, 2, linker, &mut locals, code);
+                Ok(locals)
+            }
+        }
+    }
+}
+
+pub(super) fn zone_text<R: Read + Seek>(
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let string = linker.runtime_string();
+    code.extend([
+        W::Call(zone_id_call(linker)?),
+        cast(string),
+        W::StructGet {
+            struct_type_index: string,
+            field_index: 0,
+        },
+        W::RefCastNonNull(ARRAY_HEAP),
+    ]);
+    Ok(())
+}
+
+pub(super) fn local_epoch<R: Read + Seek>(
+    local: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let utc = linker.object_constant(OFFSET_CLASS, "UTC");
+    let call = virtual_call(
+        Builtin::LocalDateTime,
+        "toEpochSecond",
+        "(Ljava/time/ZoneOffset;)J",
+        linker,
+    )?;
+    code.extend([
+        W::LocalGet(local),
+        W::Call(linker.initialize(utc.owner)),
+        W::GlobalGet(utc.index),
+        W::Call(call),
+    ]);
+    Ok(())
+}
+
+fn offset_at<R: Read + Seek>(
+    class: u32,
+    local: bool,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    return_if_fixed(class, None, linker, code)?;
+    code.push(W::LocalGet(2));
+    zone_text(linker, code)?;
+    if local {
+        local_epoch(1, linker, code)?;
+        code.extend([
+            W::Call(linker.import(Import::ZonedLocalOffsets)),
+            W::Drop,
+            W::LocalSet(3),
+            W::Drop,
+        ]);
+    } else {
+        nonnull(1, linker, code);
+        let instant = linker.classes.load_builtin(Builtin::Instant);
+        field(instant, instant::SECONDS, 1, code);
+        code.extend([
+            W::Call(linker.import(Import::ZonedOffsetAt)),
+            W::LocalSet(3),
+        ]);
+    }
+    new_offset(3, linker, code)?;
+    Ok(vec![PAYLOAD, ValType::I32])
+}
+
+fn return_if_fixed<R: Read + Seek>(
+    class: u32,
+    convert: Option<u32>,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let offset = linker.classes.load_builtin(OFFSET_CLASS);
+    field(class, RULE_ZONE, 0, code);
+    code.extend([
+        W::LocalTee(2),
+        W::RefTestNonNull(HeapType::Concrete(offset)),
+        W::If(BlockType::Empty),
+        W::LocalGet(2),
+    ]);
+    code.extend(convert.map(W::Call));
+    code.extend([
+        W::Return,
+        W::End,
+        W::LocalGet(1),
+        W::RefIsNull,
+        W::If(BlockType::Empty),
+        W::LocalGet(2),
+    ]);
+    zone_text(linker, code)?;
+    code.extend([
+        W::Call(linker.import(Import::ZonedRulesFixed)),
+        W::If(BlockType::Empty),
+        W::LocalGet(2),
+    ]);
+    zone_text(linker, code)?;
+    code.extend([
+        W::I64Const(0),
+        W::Call(linker.import(Import::ZonedOffsetAt)),
+        W::LocalSet(3),
+    ]);
+    new_offset(3, linker, code)?;
+    code.extend(convert.map(W::Call));
+    code.extend([W::Return, W::End, W::End]);
+    Ok(())
+}
+
+fn valid_offsets<R: Read + Seek>(
+    class: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    let legacy = linker.classes.target_release() == 8;
+    let singleton = instant::static_call(
+        class,
+        COLLECTIONS,
+        "singletonList",
+        "(Ljava/lang/Object;)Ljava/util/List;",
+        linker,
+    )?;
+    let empty = instant::static_call(
+        class,
+        if legacy { COLLECTIONS } else { LIST },
+        if legacy { "emptyList" } else { "of" },
+        "()Ljava/util/List;",
+        linker,
+    )?;
+    return_if_fixed(class, Some(singleton), linker, code)?;
+    code.push(W::LocalGet(2));
+    zone_text(linker, code)?;
+    local_epoch(1, linker, code)?;
+    code.extend([
+        W::Call(linker.import(Import::ZonedLocalOffsets)),
+        W::LocalSet(5),
+        W::LocalSet(4),
+        W::LocalTee(3),
+        W::I32Const(abi::LOCAL_GAP),
+        W::I32Eq,
+        W::If(BlockType::Empty),
+        W::Call(empty),
+        W::Return,
+        W::End,
+        W::LocalGet(3),
+        W::I32Const(abi::LOCAL_NORMAL),
+        W::I32Eq,
+        W::If(BlockType::Empty),
+    ]);
+    new_offset(4, linker, code)?;
+    code.extend([W::Call(singleton), W::Return, W::End]);
+    if legacy {
+        let array_list = Builtin::Collections(collections::Class::ArrayList);
+        let list = linker.builtin_instance(array_list);
+        let ctor = crate::java::classfile::MethodRef {
+            class: array_list.name().into(),
+            name: "<init>".into(),
+            descriptor: "()V".into(),
+        };
+        let init = linker
+            .construct(class, &ctor, list, list)?
+            .expect("ArrayList constructor");
+        let add = virtual_call(array_list, "add", "(Ljava/lang/Object;)Z", linker)?;
+        code.extend([W::StructNewDefault(list), W::LocalTee(2), W::Call(init)]);
+        for local in [4, 5] {
+            code.push(W::LocalGet(2));
+            new_offset(local, linker, code)?;
+            code.extend([W::Call(add), W::Drop]);
+        }
+        code.push(W::LocalGet(2));
+    } else {
+        new_offset(4, linker, code)?;
+        new_offset(5, linker, code)?;
+        code.push(W::Call(instant::static_call(
+            class,
+            LIST,
+            "of",
+            "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/util/List;",
+            linker,
+        )?));
+    }
+    Ok(vec![PAYLOAD, ValType::I32, ValType::I32, ValType::I32])
+}
+
+fn at_local<R: Read + Seek>(
+    class: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    const LOCAL: u32 = 3;
+    const KIND: u32 = 4;
+    const BEFORE: u32 = 5;
+    const AFTER: u32 = 6;
+    require_nonnull(0, "localDateTime", linker, code);
+    require_nonnull(1, "zone", linker, code);
+    let nano = virtual_call(Builtin::LocalDateTime, "getNano", "()I", linker)?;
+    let offset_type = linker.classes.load_builtin(OFFSET_CLASS);
+    local_epoch(0, linker, code)?;
+    code.extend([
+        W::LocalSet(LOCAL),
+        W::LocalGet(1),
+        W::RefTestNonNull(HeapType::Concrete(offset_type)),
+        W::If(BlockType::Empty),
+        W::LocalGet(LOCAL),
+    ]);
+    field(offset_type, TOTAL_SECONDS, 1, code);
+    code.extend([
+        W::I64ExtendI32S,
+        W::I64Sub,
+        W::LocalGet(0),
+        W::Call(nano),
+        W::LocalGet(1),
+        W::LocalGet(1),
+        W::StructNew(class),
+        W::Return,
+        W::End,
+        W::LocalGet(1),
+    ]);
+    zone_text(linker, code)?;
+    code.extend([
+        W::LocalGet(LOCAL),
+        W::Call(linker.import(Import::ZonedLocalOffsets)),
+        W::LocalSet(AFTER),
+        W::LocalSet(BEFORE),
+        W::LocalTee(KIND),
+        W::I32Const(abi::LOCAL_FOLD),
+        W::I32Eq,
+        W::LocalGet(2),
+        W::RefIsNull,
+        W::I32Eqz,
+        W::I32And,
+        W::If(BlockType::Empty),
+    ]);
+    field(offset_type, TOTAL_SECONDS, 2, code);
+    code.extend([
+        W::LocalGet(AFTER),
+        W::I32Eq,
+        W::If(BlockType::Empty),
+        W::LocalGet(AFTER),
+        W::LocalSet(BEFORE),
+        W::End,
+        W::End,
+        W::LocalGet(LOCAL),
+        W::LocalGet(BEFORE),
+        W::I64ExtendI32S,
+        W::I64Sub,
+        W::LocalGet(0),
+        W::Call(nano),
+        W::LocalGet(AFTER),
+        W::LocalGet(BEFORE),
+        W::LocalGet(KIND),
+        W::I32Const(abi::LOCAL_GAP),
+        W::I32Eq,
+        W::Select,
+        W::LocalSet(AFTER),
+    ]);
+    code.extend([
+        W::LocalGet(KIND),
+        W::I32Const(abi::LOCAL_FOLD),
+        W::I32Eq,
+        W::LocalGet(2),
+        W::RefIsNull,
+        W::I32Eqz,
+        W::I32And,
+        W::If(BlockType::Result(PAYLOAD)),
+    ]);
+    field(offset_type, TOTAL_SECONDS, 2, code);
+    code.extend([
+        W::LocalGet(AFTER),
+        W::I32Eq,
+        W::If(BlockType::Result(PAYLOAD)),
+        W::LocalGet(2),
+        W::Else,
+    ]);
+    new_offset(AFTER, linker, code)?;
+    code.extend([W::End, W::Else]);
+    new_offset(AFTER, linker, code)?;
+    code.push(W::End);
+    code.extend([W::LocalGet(1), W::StructNew(class)]);
+    Ok(vec![ValType::I64, ValType::I32, ValType::I32, ValType::I32])
+}
+
+fn adjust_local<R: Read + Seek>(
+    class: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    let zoned = Zoned.builtin();
+    let offset_date = OffsetDateTime.builtin();
+    let date = Builtin::LocalDate(local_date::Class::Date);
+    let resolve = instant::static_call(class, zoned, "ofLocal", OF_LOCAL, linker)?;
+    let to_local = virtual_call(
+        zoned,
+        "toLocalDateTime",
+        "()Ljava/time/LocalDateTime;",
+        linker,
+    )?;
+    for part in [
+        date,
+        Builtin::LocalTime,
+        Builtin::LocalDateTime,
+        offset_date,
+    ] {
+        let part_class = linker.classes.load_builtin(part);
+        code.extend([
+            W::LocalGet(1),
+            W::RefTestNonNull(HeapType::Concrete(part_class)),
+            W::If(BlockType::Empty),
+        ]);
+        if part == date || part == Builtin::LocalTime {
+            let (name, descriptor) = if part == date {
+                code.push(W::LocalGet(1));
+                ("toLocalTime", "()Ljava/time/LocalTime;")
+            } else {
+                ("toLocalDate", "()Ljava/time/LocalDate;")
+            };
+            let other = virtual_call(zoned, name, descriptor, linker)?;
+            code.extend([W::LocalGet(0), W::Call(other)]);
+            if part == Builtin::LocalTime {
+                code.push(W::LocalGet(1));
+            }
+            code.push(W::Call(local_date_time::compose(linker)?));
+        } else {
+            code.push(W::LocalGet(1));
+            if part == offset_date {
+                let local = virtual_call(
+                    part,
+                    "toLocalDateTime",
+                    "()Ljava/time/LocalDateTime;",
+                    linker,
+                )?;
+                code.push(W::Call(local));
+            }
+        }
+        field(class, ZONE, 0, code);
+        if part == offset_date {
+            let offset = virtual_call(part, "getOffset", GET_OFFSET, linker)?;
+            code.extend([W::LocalGet(1), W::Call(offset)]);
+        } else {
+            field(class, OFFSET, 0, code);
+        }
+        code.extend([W::Call(resolve), W::Return, W::End]);
+    }
+    let instant_class = linker.classes.load_builtin(Builtin::Instant);
+    let at_instant = instant::static_call(class, zoned, "ofInstant", AT_INSTANT, linker)?;
+    code.extend([
+        W::LocalGet(1),
+        W::RefTestNonNull(HeapType::Concrete(instant_class)),
+        W::If(BlockType::Empty),
+        W::LocalGet(1),
+    ]);
+    field(class, ZONE, 0, code);
+    code.extend([W::Call(at_instant), W::Return, W::End]);
+
+    let offset_type = linker.classes.load_builtin(OFFSET_CLASS);
+    let get_rules = virtual_call(ZoneId.builtin(), "getRules", GET_RULES, linker)?;
+    let valid = virtual_call(
+        RULES_CLASS,
+        "isValidOffset",
+        "(Ljava/time/LocalDateTime;Ljava/time/ZoneOffset;)Z",
+        linker,
+    )?;
+    code.extend([
+        W::LocalGet(1),
+        W::RefTestNonNull(HeapType::Concrete(offset_type)),
+        W::If(BlockType::Empty),
+    ]);
+    field(class, OFFSET, 0, code);
+    let equals = virtual_call(OFFSET_CLASS, "equals", "(Ljava/lang/Object;)Z", linker)?;
+    code.extend([
+        W::LocalGet(1),
+        W::Call(equals),
+        W::If(BlockType::Empty),
+        W::LocalGet(0),
+        W::Return,
+        W::End,
+    ]);
+    field(class, ZONE, 0, code);
+    code.extend([
+        W::Call(get_rules),
+        W::LocalGet(0),
+        W::Call(to_local),
+        W::LocalTee(2),
+        W::LocalGet(1),
+        W::Call(valid),
+        W::If(BlockType::Empty),
+        W::LocalGet(2),
+    ]);
+    field(class, ZONE, 0, code);
+    code.extend([
+        W::LocalGet(1),
+        W::Call(resolve),
+        W::Return,
+        W::End,
+        W::LocalGet(0),
+        W::Return,
+        W::End,
+    ]);
+
+    let adjust = virtual_call(
+        Builtin::Temporal(temporal::Class::Adjuster),
+        "adjustInto",
+        "(Ljava/time/temporal/Temporal;)Ljava/time/temporal/Temporal;",
+        linker,
+    )?;
+    code.extend([W::LocalGet(1), W::LocalGet(0), W::Call(adjust)]);
+    linker.checked_cast(class, 2, code);
+    Ok(vec![PAYLOAD])
+}

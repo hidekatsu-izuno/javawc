@@ -8,28 +8,35 @@ use wasm_encoder::{BlockType, HeapType, Instruction as W, RefType, ValType};
 use crate::wasm::{
     archive_runtime::{Import, text_decoder::NEED_BYTES},
     bytecode::{
-        documents::virtual_call,
+        documents::{READER_FIELDS, virtual_call},
         exceptions::{self, Builtin, PAYLOAD},
         link::Linker,
     },
 };
 
-const INPUT: u32 = 0;
-const BUFFER: u32 = 1;
-const DECODER: u32 = 2;
+const INPUT: u32 = READER_FIELDS;
+const BUFFER: u32 = INPUT + 1;
+const DECODER: u32 = INPUT + 2;
 const CAPACITY: i32 = 8192;
 
 pub(in crate::wasm::bytecode) const FIELDS: &[ValType] =
     &[PAYLOAD, PAYLOAD, ValType::Ref(RefType::EXTERNREF)];
 
 pub(in crate::wasm::bytecode) fn new<R: Read + Seek>(
+    input: u32,
     decoder: impl IntoIterator<Item = W<'static>>,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<()> {
     let bytes = linker.classes.load("[B")?;
     let reader = linker.builtin_instance(Builtin::DecodedInput);
-    code.extend([W::I32Const(CAPACITY), W::ArrayNewDefault(bytes)]);
+    code.extend([
+        W::LocalGet(input),
+        W::RefNull(crate::wasm::bytecode::link::NULL_REF),
+        W::LocalGet(input),
+        W::I32Const(CAPACITY),
+        W::ArrayNewDefault(bytes),
+    ]);
     code.extend(decoder);
     code.push(W::StructNew(reader));
     Ok(())

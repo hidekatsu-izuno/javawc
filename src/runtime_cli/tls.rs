@@ -17,6 +17,13 @@ use openssl::{
 };
 use openssl_sys as ffi;
 
+type OptionBits = <SslOptions as bitflags::Flags>::Bits;
+
+unsafe extern "C" {
+    fn SSL_set_options(ssl: *mut ffi::SSL, options: OptionBits) -> OptionBits;
+    fn SSL_clear_options(ssl: *mut ffi::SSL, options: OptionBits) -> OptionBits;
+}
+
 pub(super) mod alpn;
 mod exporter;
 pub(super) mod identity;
@@ -144,6 +151,17 @@ pub(super) fn protocols(ssl: &mut SslRef, protocols: i32) -> Result<(), ErrorSta
     let (min, max) = versions(protocols);
     ssl.set_max_proto_version(Some(max))?;
     ssl.set_min_proto_version(Some(min))
+}
+
+pub(super) fn set_option(ssl: &mut SslRef, option: SslOptions, enabled: bool) {
+    // The connection owns its option mask independently of its context.
+    unsafe {
+        if enabled {
+            SSL_set_options(ssl.as_ptr(), option.bits());
+        } else {
+            SSL_clear_options(ssl.as_ptr(), option.bits());
+        }
+    }
 }
 
 fn versions(protocols: i32) -> (SslVersion, SslVersion) {

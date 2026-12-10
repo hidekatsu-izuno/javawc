@@ -43,6 +43,11 @@ pub(in crate::runtime_cli::archive::crypto) fn from_der<T>(
     ExternRef::new(caller, Name::new(&name)?)
 }
 
+pub(super) fn rfc2253_der(encoded: &[u8]) -> Result<String> {
+    let name = X509Name::from_der(encoded)?;
+    Ok(Name::new(&name)?.text(Format::Rfc2253))
+}
+
 pub(super) fn from_handle<T>(caller: &Caller<'_, T>, handle: &Handle) -> Result<Option<X509Name>> {
     let name = handle
         .data(caller)?
@@ -281,7 +286,7 @@ fn tlv<'a>(input: &mut &'a [u8]) -> Option<(u8, &'a [u8])> {
     Some((tag, data))
 }
 
-fn numeric_oid(oid: &Asn1ObjectRef) -> Result<String> {
+pub(super) fn numeric_oid(oid: &Asn1ObjectRef) -> Result<String> {
     // First ask OpenSSL for the full length of the dotted representation.
     let length = unsafe { openssl_sys::OBJ_obj2txt(std::ptr::null_mut(), 0, oid.as_ptr(), 1) };
     wasmtime::ensure!(length > 0, "invalid X.500 attribute OID");

@@ -15,7 +15,7 @@ use crate::{
     },
 };
 
-use super::{Class, Class::*, HAS_NEXT, ITERATOR, NEXT, list};
+use super::{Class, Class::*, HAS_NEXT, ITERATOR, NEXT, empty::GENERATED_ARRAY, list};
 
 const ELEMENT: &str = "(Ljava/lang/Object;)Z";
 const BULK: &str = "(Ljava/util/Collection;)Z";
@@ -25,6 +25,7 @@ const TO_STRING: &str = "()Ljava/lang/String;";
 const LIST_ITERATOR: &str = "()Ljava/util/ListIterator;";
 const LIST_ITERATOR_AT: &str = "(I)Ljava/util/ListIterator;";
 const EACH: &str = "(Ljava/util/function/Consumer;)V";
+const SPLIT: &str = "()Ljava/util/Spliterator;";
 
 #[derive(Clone, Copy)]
 pub(in crate::wasm::bytecode) enum Method {
@@ -45,8 +46,11 @@ impl Method {
         (UnmodifiableCollection, "containsAll", BULK) => Self::Delegate(Builtin::Collections(Collection), "containsAll", BULK),
         (UnmodifiableCollection, "toArray", "()[Ljava/lang/Object;") => Self::Delegate(Builtin::Collections(Collection), "toArray", "()[Ljava/lang/Object;"),
         (UnmodifiableCollection | UnmodifiableSet, "toArray", TYPED_ARRAY) => Self::Delegate(Builtin::Collections(Collection), "toArray", TYPED_ARRAY),
+        (UnmodifiableCollection, "toArray", GENERATED_ARRAY) => Self::Delegate(Builtin::Collections(Collection), "toArray", GENERATED_ARRAY),
         (UnmodifiableCollection, "toString", TO_STRING) => Self::Delegate(Builtin::Object, "toString", TO_STRING),
         (UnmodifiableCollection, "forEach", EACH) => Self::Delegate(Builtin::Collections(Iterable), "forEach", EACH),
+        (UnmodifiableCollection, "spliterator", SPLIT) => Self::Delegate(Builtin::Collections(Collection), "spliterator", SPLIT),
+        (UnmodifiableIterator | UnmodifiableListIterator, "forEachRemaining", EACH) => Self::Delegate(Builtin::Collections(Iterator), "forEachRemaining", EACH),
         (UnmodifiableCollection, "iterator", ITERATOR) => Self::Iterator(None),
         (UnmodifiableCollection, "add" | "remove", ELEMENT) => Self::Reject,
         (UnmodifiableCollection, "addAll" | "removeAll" | "retainAll", BULK) => Self::Reject,
@@ -87,6 +91,14 @@ impl Method {
             } else {
                 0
             }
+    }
+
+    pub(super) fn since(self) -> u16 {
+        if matches!(self, Self::Delegate(_, _, GENERATED_ARRAY)) {
+            11
+        } else {
+            8
+        }
     }
 
     pub(super) fn emit<R: Read + Seek>(
@@ -134,15 +146,18 @@ impl Method {
                     }
                     None => (Collection, "iterator", ITERATOR, UnmodifiableIterator),
                 };
-                code.extend([
-                    W::Call(virtual_call(
-                        Builtin::Collections(owner),
-                        name,
-                        sig,
-                        linker,
-                    )?),
-                    W::StructNew(linker.builtin_instance(Builtin::Collections(iterator))),
-                ]);
+                code.push(W::Call(virtual_call(
+                    Builtin::Collections(owner),
+                    name,
+                    sig,
+                    linker,
+                )?));
+                if iterator == UnmodifiableIterator {
+                    code.push(W::I32Const(0));
+                }
+                code.push(W::StructNew(
+                    linker.builtin_instance(Builtin::Collections(iterator)),
+                ));
             }
             Self::Reject => code.extend(exceptions::throw_new(
                 linker.exception(Builtin::UnsupportedOperationException),
@@ -197,6 +212,31 @@ fn factory<R: Read + Seek>(
             W::If(BlockType::Empty),
             W::LocalGet(0),
             W::StructNew(view),
+            W::Return,
+            W::End,
+        ]);
+    }
+    code.extend([W::LocalGet(0), W::StructNew(class)]);
+    Ok(())
+}
+
+pub(super) fn wrap_exact<R: Read + Seek>(
+    wrapper: Class,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    nonnull(0, linker, code);
+    let class = linker.builtin_instance(Builtin::Collections(wrapper));
+    if linker.classes.target_release() >= 17 {
+        let get_class = virtual_call(Builtin::Object, "getClass", "()Ljava/lang/Class;", linker)?;
+        let mirror = linker.class_mirror(class).1;
+        code.extend([
+            W::LocalGet(0),
+            W::Call(get_class),
+            W::Call(mirror),
+            W::RefEq,
+            W::If(BlockType::Empty),
+            W::LocalGet(0),
             W::Return,
             W::End,
         ]);

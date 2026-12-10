@@ -42,7 +42,8 @@ const NULL_ARRAY: ValType = ValType::Ref(RefType {
     nullable: true,
     heap_type: ARRAY_HEAP,
 });
-const SET_ATTRIBUTE: &str = "(Ljava/lang/String;Ljava/lang/Object;)V";
+pub(super) const SET_ATTRIBUTE: &str = "(Ljava/lang/String;Ljava/lang/Object;)V";
+pub(super) const EXCEPTION_ATTRIBUTE: &str = "jakarta.servlet.error.exception";
 const ATTR: [&str; 8] = abi::SERVLET_ERROR_ATTRIBUTES;
 
 pub(super) struct Plan {
@@ -55,6 +56,7 @@ pub(super) struct Plan {
     get_class: u32,
     get_message: u32,
     begin: u32,
+    is_committed: u32,
     end: u32,
     guest_text: u32,
     chars: u32,
@@ -133,6 +135,7 @@ impl Plan {
             get_class,
             get_message,
             begin: linker.import(Import::ServletErrorBegin),
+            is_committed: linker.import(Import::ServletIsCommitted),
             end: linker.import(Import::ServletErrorEnd),
             guest_text: linker.import(Import::ServletText),
             chars: linker.classes.load("[C")?,
@@ -191,6 +194,8 @@ impl Plan {
             W::LocalGet(FAILURE),
             W::RefIsNull,
             W::I32Eqz,
+            W::I32Const(abi::SERVLET_ERROR_EXCEPTION_ALLOW_COMMITTED),
+            W::I32Mul,
             W::Call(self.begin),
             W::LocalSet(STATUS),
             W::LocalTee(SLOT),
@@ -203,12 +208,18 @@ impl Plan {
             W::Block(BlockType::Empty),
         ]);
         exceptions::open_catch(&mut code);
-        // The error handler gets a fresh writer on the cleared response buffer.
+        // A forward error page gets a fresh writer; an included page retains
+        // the enclosing response writer and its encoding state.
         code.extend([
+            W::LocalGet(TOKEN),
+            W::Call(self.is_committed),
+            W::I32Eqz,
+            W::If(BlockType::Empty),
             W::LocalGet(RESPONSE),
             cast(self.response),
             W::RefNull(NULL_REF),
             set(self.response, 1),
+            W::End,
         ]);
         self.attributes(&mut code);
         code.extend([
@@ -386,7 +397,12 @@ pub(super) fn canonical_attribute<R: Read + Seek>(
 ) {
     let equals = linker.string_equals();
     code.push(W::Block(BlockType::Empty));
-    for field in ATTR {
+    let fields: &[&str] = if linker.has_servlet_error_pages() {
+        &ATTR
+    } else {
+        &["exception"]
+    };
+    for field in fields {
         let legacy = concat::word(&format!("javax.servlet.error.{field}"), linker);
         let current = concat::word(&format!("jakarta.servlet.error.{field}"), linker);
         code.extend([

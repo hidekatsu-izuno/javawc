@@ -1,17 +1,23 @@
 //! Java class definitions whose bytes arrive after the archive has been linked.
 
-use std::{collections::HashMap, sync::Arc};
+mod overrides;
+
+use std::{
+    collections::HashMap,
+    io::{Cursor, Read},
+    sync::Arc,
+};
 
 use javawc::{
     java::JavaVersion,
     wasm::{
-        archive_runtime::{Import, MODULE},
+        archive_runtime::{CLASS_BINDINGS_SECTION, Import, MODULE, management as metrics},
         dynamic_class::{self, Class},
     },
 };
 use wasmtime::{
-    AsContext, AsContextMut, Caller, EqRef, ExternRef, Instance, Linker, Module, Result, Rooted,
-    StructRef, ThrownException, TypedFunc, Val, WeakGcRef, error::Context,
+    AsContext, AsContextMut, Caller, EqRef, ExternRef, Instance, Linker, OwnedRooted,
+    Result, Rooted, StructRef, ThrownException, TypedFunc, Val, WeakGcRef, error::Context,
 };
 
 use super::{
@@ -27,6 +33,13 @@ struct Prepared {
     class: Arc<Class>,
 }
 
+struct ActiveDefinition {
+    id: i32,
+    class: Arc<Class>,
+    loader: OwnedRooted<StructRef>,
+    thread: i64,
+}
+
 struct Definition {
     class: Arc<Class>,
     mirror: WeakGcRef,
@@ -37,12 +50,46 @@ struct Definition {
 #[derive(Default)]
 pub(super) struct DefinedClasses {
     issued_classes: i32,
+    active: Vec<ActiveDefinition>,
+    final_methods: Vec<overrides::Metadata>,
     classes: HashMap<i32, Definition>,
+    total_loaded: i64,
+    verbose: bool,
     methods: Vec<Option<(i32, usize)>>,
     epoch: u64,
+    bindings: Vec<zip::ZipArchive<Cursor<Vec<u8>>>>,
 }
 
 impl DefinedClasses {
+    pub(super) fn register_bindings(&mut self, bytes: &[u8]) -> anyhow::Result<()> {
+        use wasmparser::{Parser, Payload};
+
+        for payload in Parser::new(0).parse_all(bytes) {
+            if let Payload::CustomSection(section) = payload?
+                && section.name() == CLASS_BINDINGS_SECTION
+            {
+                let archive = zip::ZipArchive::new(Cursor::new(section.data().to_vec()))?;
+                self.bindings.push(archive);
+            }
+        }
+        Ok(())
+    }
+
+    fn binding(&mut self, digest: &[u8; 32]) -> anyhow::Result<Option<Vec<u8>>> {
+        let member = dynamic_class::binding_member(digest);
+        for archive in &mut self.bindings {
+            let mut entry = match archive.by_name(&member) {
+                Ok(entry) => entry,
+                Err(zip::result::ZipError::FileNotFound) => continue,
+                Err(error) => return Err(error.into()),
+            };
+            let mut body = Vec::new();
+            entry.read_to_end(&mut body)?;
+            return Ok(Some(body));
+        }
+        Ok(None)
+    }
+
     fn prune(&mut self, epoch: u64) {
         if self.epoch == epoch {
             return;
@@ -65,11 +112,60 @@ fn method_slot(id: i32) -> usize {
     (!id) as usize
 }
 
+fn active_definition<T: 'static>(
+    caller: &mut Caller<'_, T>,
+    state: fn(&mut T) -> &mut super::Runtime,
+    loader: &Object,
+    thread: i64,
+    name: &str,
+) -> Result<bool> {
+    let active = std::mem::take(&mut state(caller.data_mut()).defined_classes.active);
+    let result = (|| {
+        for definition in &active {
+            if definition.thread == thread
+                && definition.class.name() == name
+                && Rooted::ref_eq(&*caller, &definition.loader, loader)?
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    })();
+    state(caller.data_mut()).defined_classes.active = active;
+    result
+}
+
 pub(super) fn link<T: 'static>(
     linker: &mut Linker<T>,
     state: fn(&mut T) -> &mut super::Runtime,
     wasi: super::WasiAccess<T>,
 ) -> Result<()> {
+    overrides::link(linker, state)?;
+    linker.func_wrap(
+        MODULE,
+        Import::ClassLoadingMetric.name(),
+        move |mut caller: Caller<'_, T>, metric: i32, value: i32| {
+            let epoch = caller.as_context().gc_weak_collection_epoch();
+            let classes = &mut state(caller.data_mut()).defined_classes;
+            match metric {
+                metrics::CLASS_LOADING_ACTIVE => {
+                    classes.prune(epoch);
+                    classes.classes.len() as i64
+                }
+                metrics::CLASS_LOADING_TOTAL => classes.total_loaded,
+                metrics::CLASS_LOADING_UNLOADED => {
+                    classes.prune(epoch);
+                    classes.total_loaded - classes.classes.len() as i64
+                }
+                metrics::CLASS_LOADING_VERBOSE => i64::from(classes.verbose),
+                metrics::CLASS_LOADING_SET_VERBOSE => {
+                    classes.verbose = value != 0;
+                    0
+                }
+                _ => -1,
+            }
+        },
+    )?;
     linker.func_wrap(
         MODULE,
         Import::PrepareDefinedClass.name(),
@@ -102,6 +198,7 @@ pub(super) fn link<T: 'static>(
                 target,
                 preview != 0,
                 remap != 0,
+                &mut state(caller.data_mut()).defined_classes,
             ) {
                 Ok(class) => class,
                 Err((kind, message)) => {
@@ -141,6 +238,83 @@ pub(super) fn link<T: 'static>(
     )?;
     linker.func_wrap(
         MODULE,
+        Import::BeginDefinedClass.name(),
+        move |mut caller: Caller<'_, T>,
+              token: Token,
+              loader: Object,
+              thread: i64,
+              chars: GuestArray| {
+            let prepared = token
+                .data(&caller)?
+                .and_then(|value| value.downcast_ref::<Prepared>())
+                .context("invalid class definition")?;
+            let (id, class) = (prepared.id, Arc::clone(&prepared.class));
+            if active_definition(&mut caller, state, &loader, thread, class.name())? {
+                return Ok(Some(char_array(
+                    &mut caller,
+                    &chars,
+                    class.name().encode_utf16(),
+                )?));
+            }
+            let loader = loader.to_owned_rooted(&mut caller)?;
+            state(caller.data_mut())
+                .defined_classes
+                .active
+                .push(ActiveDefinition {
+                    id,
+                    class,
+                    loader,
+                    thread,
+                });
+            Ok(None)
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
+        Import::CheckDefinedSupertype.name(),
+        move |mut caller: Caller<'_, T>,
+              token: Token,
+              index: i32,
+              loader: Object,
+              thread: i64,
+              chars: GuestArray| {
+            let prepared = token
+                .data(&caller)?
+                .and_then(|value| value.downcast_ref::<Prepared>())
+                .context("invalid class definition")?;
+            let class = Arc::clone(&prepared.class);
+            let name = if index < 0 {
+                class.superclass()
+            } else {
+                class.interface(index as usize)
+            }
+            .context("invalid class definition supertype")?;
+            if active_definition(&mut caller, state, &loader, thread, name)? {
+                return Ok(Some(char_array(&mut caller, &chars, name.encode_utf16())?));
+            }
+            Ok(None)
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
+        Import::EndDefinedClass.name(),
+        move |mut caller: Caller<'_, T>, token: Token| {
+            let id = token
+                .data(&caller)?
+                .and_then(|value| value.downcast_ref::<Prepared>())
+                .context("invalid class definition")?
+                .id;
+            let active = &mut state(caller.data_mut()).defined_classes.active;
+            let index = active
+                .iter()
+                .rposition(|definition| definition.id == id)
+                .context("no active class definition")?;
+            active.swap_remove(index);
+            Ok(())
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
         Import::PreparedClassKind.name(),
         move |caller: Caller<'_, T>, token: Token| {
             let prepared = token
@@ -148,6 +322,17 @@ pub(super) fn link<T: 'static>(
                 .and_then(|value| value.downcast_ref::<Prepared>())
                 .context("invalid class definition")?;
             Ok(prepared.class.kind_flags())
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
+        Import::PreparedClassModifiers.name(),
+        |caller: Caller<'_, T>, token: Token| {
+            let prepared = token
+                .data(&caller)?
+                .and_then(|value| value.downcast_ref::<Prepared>())
+                .context("invalid class definition")?;
+            Ok(i32::from(prepared.class.modifiers()))
         },
     )?;
     linker.func_wrap(
@@ -201,6 +386,10 @@ pub(super) fn link<T: 'static>(
                 method_ids.push(!slot);
                 classes.methods.push(Some((id, index)));
             }
+            if classes.verbose {
+                eprintln!("[class,load] {} (runtime definition)", class.name().replace('/', "."));
+            }
+            classes.total_loaded += 1;
             classes.classes.insert(
                 id,
                 Definition {
@@ -289,14 +478,9 @@ pub(super) fn link<T: 'static>(
                 let exists = definition.class.declares_executable(&name, &descriptor);
                 return Ok((i32::from(exists), 0, 0, None));
             };
-            let public_class = if definition.class.is_public() {
-                dynamic_class::PUBLIC_DECLARING_CLASS
-            } else {
-                0
-            };
             let id = definition.method_ids[index];
             let result = i32::from(method.result);
-            let access = i32::from(method.access) | public_class;
+            let access = definition.class.reflected_method_flags(method.access);
             let parameters: Vec<_> = method
                 .parameters
                 .iter()
@@ -402,15 +586,10 @@ pub(super) fn link<T: 'static>(
                     && (public_only == 0 || method.is_public())
             });
             Ok(matching.map_or((0, 0, 0), |(index, method)| {
-                let public_class = if definition.class.is_public() {
-                    dynamic_class::PUBLIC_DECLARING_CLASS
-                } else {
-                    0
-                };
                 (
                     definition.method_ids[index],
                     i32::from(method.result),
-                    i32::from(method.access) | public_class,
+                    definition.class.reflected_method_flags(method.access),
                 )
             }))
         },
@@ -601,13 +780,16 @@ fn instantiate<T: 'static>(
     class: &Class,
 ) -> anyhow::Result<Instance> {
     let wasm = class.compile()?;
-    let module =
-        Module::new(caller.engine(), wasm).map_err(|error| anyhow::anyhow!("{error:#}"))?;
+    let (module, compilation) = super::compile_module(caller.engine(), wasm);
+    state(caller.data_mut()).record_compilation(compilation);
+    let module = module.map_err(|error| anyhow::anyhow!("{error:#}"))?;
     let mut linker = Linker::new(caller.engine());
     super::link(&mut linker, state, wasi).map_err(|error| anyhow::anyhow!("{error:#}"))?;
-    linker
-        .instantiate(caller, &module)
-        .map_err(|error| anyhow::anyhow!("{error:#}"))
+    let instance = linker
+        .instantiate(&mut *caller, &module)
+        .map_err(|error| anyhow::anyhow!("{error:#}"))?;
+    state(caller.data_mut()).record_native_image(&module);
+    Ok(instance)
 }
 
 fn unlinked<T>(
@@ -758,6 +940,7 @@ fn prepare(
     target: JavaVersion,
     preview: bool,
     remap: bool,
+    classes: &mut DefinedClasses,
 ) -> std::result::Result<Class, (i32, String)> {
     if let Some(name) = requested {
         if name.starts_with("java.") {
@@ -795,8 +978,10 @@ fn prepare(
             ));
         }
     }
-    let class = Class::read(bytes, target, preview, remap)
-        .map_err(|error| (dynamic_class::FORMAT, error.to_string()))?;
+    let class = Class::read_with_binding(bytes, target, preview, remap, |digest| {
+        classes.binding(digest)
+    })
+    .map_err(|error| (dynamic_class::FORMAT, error.to_string()))?;
     if class.name().starts_with("java/") {
         let package = class
             .name()

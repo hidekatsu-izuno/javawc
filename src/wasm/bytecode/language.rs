@@ -1,37 +1,52 @@
 use std::io::{Read, Seek};
 
 pub(super) mod access_flags;
-mod comparator;
+mod char_sequence;
+pub(super) mod character;
+pub(super) mod comparator;
 pub(super) mod configuration;
+pub(super) mod environment;
+mod hex_format;
 pub(super) mod layer;
+pub(super) mod lookup;
+pub(super) mod management;
+mod math;
+pub(super) mod method_type;
+mod modifier;
 pub(super) mod module;
 pub(super) mod module_metadata;
 pub(super) mod module_reader;
+mod native_library;
 mod objects;
 pub(super) mod package;
+pub(super) mod predicate;
+pub(super) mod var_handle;
 
 use anyhow::Result;
 use wasm_encoder::{BlockType, HeapType, Instruction as W, ValType};
 
-use crate::java::classfile::{MethodRef, PUBLIC, STATIC};
+use crate::java::classfile::{ABSTRACT, MethodRef, NATIVE, PUBLIC, STATIC};
 use crate::java::module_descriptor::DirectiveKind;
 use crate::wasm::archive_runtime::{Import, string_case as case};
 
 use super::{
-    Body,
-    boxing::Primitive,
+    Body, Value,
+    boxing::{Primitive, exact, min_max},
     classes::OBJECT,
     exceptions::{self, Builtin, PAYLOAD},
     link::Linker,
     standard,
+    threads::shutdown,
 };
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(super) enum Class {
     AccessController,
     CharSequence,
+    ClassFileTransformer,
     Math,
     StrictMath,
+    ExactConversionsSupport,
     Package,
     Module,
     ModuleLayer,
@@ -46,17 +61,34 @@ pub(super) enum Class {
     ModuleModifier(module_metadata::ModifierClass),
     ModuleVersion,
     Access(access_flags::Class),
+    ReflectModifier,
     Runtime,
     RuntimeVersion,
+    MethodHandlesLookup,
+    MethodHandles,
+    VarHandle,
+    ByteArrayVarHandle,
+    FieldVarHandle,
+    MethodType,
     KeyComparator,
+    ChainedComparator,
+    NullComparator,
+    PredicateAdapter(predicate::Kind),
+    HexFormat,
+    OrderComparator(comparator::order::Kind),
+    Management(management::Class),
+    EnvironmentMap,
 }
 
 impl Class {
-    pub const ALL: [Self; 29] = [
+    pub const ALL: [Self; 117] = [
         Self::AccessController,
+        Self::EnvironmentMap,
         Self::CharSequence,
+        Self::ClassFileTransformer,
         Self::Math,
         Self::StrictMath,
+        Self::ExactConversionsSupport,
         Self::Package,
         Self::Module,
         Self::ModuleLayer,
@@ -79,17 +111,154 @@ impl Class {
         Self::Access(access_flags::Class::Flag),
         Self::Access(access_flags::Class::Location),
         Self::Access(access_flags::Class::Format),
+        Self::ReflectModifier,
         Self::Runtime,
         Self::RuntimeVersion,
+        Self::MethodHandlesLookup,
+        Self::MethodHandles,
+        Self::VarHandle,
+        Self::ByteArrayVarHandle,
+        Self::FieldVarHandle,
+        Self::MethodType,
         Self::KeyComparator,
+        Self::ChainedComparator,
+        Self::NullComparator,
+        Self::PredicateAdapter(predicate::Kind::Reference),
+        Self::PredicateAdapter(predicate::Kind::Pair),
+        Self::PredicateAdapter(predicate::Kind::Int),
+        Self::PredicateAdapter(predicate::Kind::Long),
+        Self::PredicateAdapter(predicate::Kind::Double),
+        Self::HexFormat,
+        Self::OrderComparator(comparator::order::Kind::Natural),
+        Self::OrderComparator(comparator::order::Kind::ReverseNatural),
+        Self::OrderComparator(comparator::order::Kind::Wrapper),
+        Self::OrderComparator(comparator::order::Kind::CaseInsensitive),
+        Self::Management(management::Class::Factory),
+        Self::Management(management::Class::Platform),
+        Self::Management(management::Class::Standard),
+        Self::Management(management::Class::Extended),
+        Self::Management(management::Class::Bean),
+        Self::Management(management::Class::ObjectName),
+        Self::Management(management::Class::Jmx(
+            management::jmx::Class::ServerConnection,
+        )),
+        Self::Management(management::Class::Jmx(management::jmx::Class::Server)),
+        Self::Management(management::Class::Jmx(management::jmx::Class::ServerImpl)),
+        Self::Management(management::Class::Jmx(management::jmx::Class::Query)),
+        Self::Management(management::Class::Jmx(management::jmx::Class::Dynamic)),
+        Self::Management(management::Class::Jmx(management::jmx::Class::Registration)),
+        Self::Management(management::Class::Jmx(management::jmx::Class::Instance)),
+        Self::Management(management::Class::Jmx(management::jmx::Class::Record)),
+        Self::Management(management::Class::Jmx(management::jmx::Class::Feature)),
+        Self::Management(management::Class::Jmx(management::jmx::Class::Info)),
+        Self::Management(management::Class::Jmx(management::jmx::Class::Attribute)),
+        Self::Management(management::Class::Jmx(
+            management::jmx::Class::AttributeList,
+        )),
+        Self::Management(management::Class::Jmx(
+            management::jmx::Class::AttributeInfo,
+        )),
+        Self::Management(management::Class::Jmx(
+            management::jmx::Class::ConstructorInfo,
+        )),
+        Self::Management(management::Class::Jmx(
+            management::jmx::Class::OperationInfo,
+        )),
+        Self::Management(management::Class::Jmx(
+            management::jmx::Class::ParameterInfo,
+        )),
+        Self::Management(management::Class::Jmx(
+            management::jmx::Class::NotificationInfo,
+        )),
+        Self::Management(management::Class::Jmx(management::jmx::Class::Exception)),
+        Self::Management(management::Class::Jmx(
+            management::jmx::Class::OperationsException,
+        )),
+        Self::Management(management::Class::Jmx(
+            management::jmx::Class::MalformedName,
+        )),
+        Self::Management(management::Class::Jmx(
+            management::jmx::Class::InstanceNotFound,
+        )),
+        Self::Management(management::Class::Jmx(
+            management::jmx::Class::AlreadyExists,
+        )),
+        Self::Management(management::Class::Jmx(management::jmx::Class::NotCompliant)),
+        Self::Management(management::Class::Jmx(
+            management::jmx::Class::AttributeNotFound,
+        )),
+        Self::Management(management::Class::Jmx(
+            management::jmx::Class::InvalidAttribute,
+        )),
+        Self::Management(management::Class::Jmx(
+            management::jmx::Class::Introspection,
+        )),
+        Self::Management(management::Class::Jmx(
+            management::jmx::Class::ServiceNotFound,
+        )),
+        Self::Management(management::Class::Jmx(
+            management::jmx::Class::MBeanException,
+        )),
+        Self::Management(management::Class::Jmx(
+            management::jmx::Class::RegistrationException,
+        )),
+        Self::Management(management::Class::Jmx(
+            management::jmx::Class::ReflectionException,
+        )),
+        Self::Management(management::Class::Jmx(management::jmx::Class::RuntimeBase)),
+        Self::Management(management::Class::Jmx(
+            management::jmx::Class::RuntimeOperationsException,
+        )),
+        Self::Management(management::Class::Jmx(
+            management::jmx::Class::RuntimeMBeanException,
+        )),
+        Self::Management(management::Class::Jmx(
+            management::jmx::Class::RuntimeErrorException,
+        )),
+        Self::Management(management::Class::Jmx(
+            management::jmx::Class::BadStringOperation,
+        )),
+        Self::Management(management::Class::Jmx(
+            management::jmx::Class::BadBinaryOperation,
+        )),
+        Self::Management(management::Class::Jmx(
+            management::jmx::Class::BadAttributeValue,
+        )),
+        Self::Management(management::Class::Jmx(
+            management::jmx::Class::InvalidApplication,
+        )),
+        Self::Management(management::Class::LockInfo),
+        Self::Management(management::Class::MonitorInfo),
+        Self::Management(management::Class::ThreadContract),
+        Self::Management(management::Class::ThreadBean),
+        Self::Management(management::Class::ThreadInfo),
+        Self::Management(management::Class::RuntimeContract),
+        Self::Management(management::Class::RuntimeBean),
+        Self::Management(management::Class::ClassLoadingContract),
+        Self::Management(management::Class::ClassLoadingBean),
+        Self::Management(management::Class::CompilationContract),
+        Self::Management(management::Class::CompilationBean),
+        Self::Management(management::Class::PlatformLoggingContract),
+        Self::Management(management::Class::PlatformLoggingBean),
+        Self::Management(management::Class::MemoryContract),
+        Self::Management(management::Class::MemoryBean),
+        Self::Management(management::Class::MemoryUsage),
+        Self::Management(management::Class::MemoryPoolContract),
+        Self::Management(management::Class::MemoryPoolBean),
+        Self::Management(management::Class::MemoryType),
+        Self::Management(management::Class::MemoryManager),
+        Self::Management(management::Class::Collector),
+        Self::Management(management::Class::CollectorBean),
     ];
 
     pub fn name(self) -> &'static str {
         match self {
             Self::AccessController => "java/security/AccessController",
             Self::CharSequence => "java/lang/CharSequence",
+            Self::ClassFileTransformer => "java/lang/instrument/ClassFileTransformer",
             Self::Math => "java/lang/Math",
             Self::StrictMath => "java/lang/StrictMath",
+            Self::ExactConversionsSupport => "java/lang/runtime/ExactConversionsSupport",
             Self::Package => "java/lang/Package",
             Self::Module => "java/lang/Module",
             Self::ModuleLayer => "java/lang/ModuleLayer",
@@ -104,9 +273,23 @@ impl Class {
             Self::ModuleModifier(kind) => kind.name(),
             Self::ModuleVersion => "java/lang/module/ModuleDescriptor$Version",
             Self::Access(class) => class.name(),
+            Self::ReflectModifier => "java/lang/reflect/Modifier",
             Self::Runtime => "java/lang/Runtime",
             Self::RuntimeVersion => "java/lang/Runtime$Version",
+            Self::MethodHandlesLookup => "java/lang/invoke/MethodHandles$Lookup",
+            Self::MethodHandles => "java/lang/invoke/MethodHandles",
+            Self::VarHandle => "java/lang/invoke/VarHandle",
+            Self::ByteArrayVarHandle => "javawc/internal/ByteArrayViewVarHandle",
+            Self::FieldVarHandle => "javawc/internal/FieldVarHandle",
+            Self::MethodType => "java/lang/invoke/MethodType",
             Self::KeyComparator => "javawc/internal/KeyComparator",
+            Self::ChainedComparator => "javawc/internal/ChainedComparator",
+            Self::NullComparator => "java/util/Comparators$NullComparator",
+            Self::PredicateAdapter(kind) => kind.name(),
+            Self::HexFormat => "java/util/HexFormat",
+            Self::OrderComparator(kind) => kind.name(),
+            Self::Management(class) => class.name(),
+            Self::EnvironmentMap => "java/lang/ProcessEnvironment$StringEnvironment",
         }
     }
 }
@@ -116,19 +299,61 @@ pub(super) const CHAR_SEQUENCE_METHODS: &[(&str, &str)] = &[
     ("charAt", "(I)C"),
     ("subSequence", "(II)Ljava/lang/CharSequence;"),
     ("toString", "()Ljava/lang/String;"),
+    ("isEmpty", "()Z"),
 ];
 
 #[derive(Clone, Copy)]
 pub(super) enum Method {
-    DoPrivileged,
+    DoPrivileged(super::security_domain::privileged::ControllerMethod),
+    AccessContext,
+    AccessCheck,
+    SystemSecurityManager(bool),
+    NativeLibrary {
+        operation: native_library::Operation,
+        system: bool,
+    },
+    SequenceIsEmpty,
+    SequenceGetChars,
     CharCount,
+    CodePointRange { first: i32, last: i32 },
+    SurrogatePair,
+    ToCodePoint,
+    SurrogateUnit { high: bool },
+    ToChars { write_destination: bool },
+    CodePointAt { limited: bool },
+    CodePointCount,
     CharacterCase(i32),
     Identifier(i32),
     CharacterQuery(crate::java::identifier::CharacterProperty),
     ForDigit,
     Min(Primitive),
     Max(Primitive),
+    IntegerAbs { long: bool },
+    FloatingAbs { double: bool },
+    Sqrt,
+    Floor,
+    Ceil,
+    Rint,
+    Round { double: bool },
+    FloatingNeighbor { double: bool, upward: bool },
+    FloatingAfter { double: bool },
+    Exponent { double: bool },
+    Ulp { double: bool },
+    CopySign { double: bool },
+    Signum { double: bool },
+    TransformClass { module: bool },
+    MultiplyHigh { signed: bool },
+    FusedMultiplyAdd { double: bool },
+    Trigonometric(Import),
+    FloatingBinary(Import),
+    FloatingUnary(crate::wasm::archive_runtime::math::Unary),
+    Angles(bool),
+    ExactConversion(exact::Conversion),
+    IntegerExact(math::integer::Method),
     Package(package::Method),
+    Lookup(lookup::Method),
+    MethodType(method_type::Method),
+    VarHandle(var_handle::Method),
     ModuleName,
     ModuleIsNamed,
     ModuleLoader,
@@ -141,16 +366,32 @@ pub(super) enum Method {
     ModuleDirective(module_metadata::DirectiveMethod),
     ModuleVersion(module_metadata::VersionMethod),
     Access(access_flags::Method),
+    ReflectModifier(modifier::Method),
     ModuleReader(module_reader::Method),
     ObjectsEqual,
     Objects(objects::Method),
     Comparator(comparator::Method),
+    Predicate(predicate::Method),
+    HexFormat(hex_format::Method),
     Version,
+    AvailableProcessors,
+    RuntimeMemory(Import),
+    RuntimeGc,
+    RunFinalization { system: bool },
+    Management(management::Method),
+    Shutdown(shutdown::Method),
     VersionComponent(u32),
     VersionParse,
     VersionToString,
     GetProperty { default: bool },
+    SetProperty { clear: bool },
+    GetProperties,
+    LineSeparator,
+    SetProperties,
     GetEnvironment,
+    InheritedChannel,
+    EnvironmentSnapshot,
+    EnvironmentLookup(environment::Method),
     CollectGarbage,
 }
 
@@ -164,7 +405,26 @@ runtime_methods! {
     (Class::Math, "max", "(JJ)J") => Method::Max(Primitive::Long),
     (Class::Math, "max", "(FF)F") => Method::Max(Primitive::Float),
     (Class::Math, "max", "(DD)D") => Method::Max(Primitive::Double),
+    (Class::Math, "abs", "(I)I" | "(J)J") => Method::IntegerAbs { long: descriptor == "(J)J" },
+    (Class::Math, "abs", "(F)F" | "(D)D") => Method::FloatingAbs { double: descriptor == "(D)D" },
+    (Class::Math, "sqrt", "(D)D") => Method::Sqrt,
+    (Class::Math, "floor", "(D)D") => Method::Floor,
+    (Class::Math, "ceil", "(D)D") => Method::Ceil,
+    (Class::Math, "rint", "(D)D") => Method::Rint,
+    (Class::Math, "round", "(F)I" | "(D)J") => Method::Round { double: descriptor == "(D)J" },
+    (Class::Math, "nextUp" | "nextDown", "(F)F" | "(D)D") =>
+        Method::FloatingNeighbor { double: descriptor == "(D)D", upward: name == "nextUp" },
+    (Class::Math, "nextAfter", "(FD)F" | "(DD)D") => Method::FloatingAfter { double: descriptor == "(DD)D" },
+    (Class::Math, "getExponent", "(F)I" | "(D)I") => Method::Exponent { double: descriptor == "(D)I" },
+    (Class::Math, "ulp", "(F)F" | "(D)D") => Method::Ulp { double: descriptor == "(D)D" },
+    (Class::Math, "copySign", "(FF)F" | "(DD)D") => Method::CopySign { double: descriptor == "(DD)D" },
+    (Class::Math, "signum", "(F)F" | "(D)D") => Method::Signum { double: descriptor == "(D)D" },
+    (Class::Math, "multiplyHigh" | "unsignedMultiplyHigh", "(JJ)J") => Method::MultiplyHigh { signed: name == "multiplyHigh" },
+    (Class::Math, "fma", "(FFF)F" | "(DDD)D") => Method::FusedMultiplyAdd { double: descriptor == "(DDD)D" },
 }
+
+pub(super) const TRANSFORM_CLASS: &str = "(Ljava/lang/ClassLoader;Ljava/lang/String;Ljava/lang/Class;Ljava/security/ProtectionDomain;[B)[B";
+pub(super) const TRANSFORM_MODULE_CLASS: &str = "(Ljava/lang/Module;Ljava/lang/ClassLoader;Ljava/lang/String;Ljava/lang/Class;Ljava/security/ProtectionDomain;[B)[B";
 
 impl Method {
     const CHARACTER_QUERIES: &[(&str, &[&str], crate::java::identifier::CharacterProperty)] = {
@@ -203,6 +463,60 @@ impl Method {
     };
     const METHODS: &[(Builtin, &str, &str, Self)] = &[
         (
+            Builtin::Language(Class::ClassFileTransformer),
+            "transform",
+            TRANSFORM_CLASS,
+            Self::TransformClass { module: false },
+        ),
+        (
+            Builtin::Language(Class::ClassFileTransformer),
+            "transform",
+            TRANSFORM_MODULE_CLASS,
+            Self::TransformClass { module: true },
+        ),
+        (
+            Builtin::Language(Class::Math),
+            "sin",
+            "(D)D",
+            Self::Trigonometric(Import::MathSin),
+        ),
+        (
+            Builtin::Language(Class::Math),
+            "cos",
+            "(D)D",
+            Self::Trigonometric(Import::MathCos),
+        ),
+        (
+            Builtin::Language(Class::Math),
+            "pow",
+            "(DD)D",
+            Self::FloatingBinary(Import::MathPow),
+        ),
+        (
+            Builtin::Language(Class::Math),
+            "atan2",
+            "(DD)D",
+            Self::FloatingBinary(Import::MathAtan2),
+        ),
+        (
+            Builtin::Language(Class::Math),
+            "hypot",
+            "(DD)D",
+            Self::FloatingBinary(Import::MathHypot),
+        ),
+        (
+            Builtin::Language(Class::Math),
+            "toDegrees",
+            "(D)D",
+            Self::Angles(true),
+        ),
+        (
+            Builtin::Language(Class::Math),
+            "toRadians",
+            "(D)D",
+            Self::Angles(false),
+        ),
+        (
             Builtin::Wrapper(Primitive::Char),
             "forDigit",
             "(II)C",
@@ -210,10 +524,34 @@ impl Method {
         ),
         (Builtin::System, "gc", "()V", Self::CollectGarbage),
         (
+            Builtin::System,
+            "getSecurityManager",
+            "()Ljava/lang/SecurityManager;",
+            Self::SystemSecurityManager(false),
+        ),
+        (
+            Builtin::System,
+            "setSecurityManager",
+            "(Ljava/lang/SecurityManager;)V",
+            Self::SystemSecurityManager(true),
+        ),
+        (
+            Builtin::System,
+            "runFinalization",
+            "()V",
+            Self::RunFinalization { system: true },
+        ),
+        (
             Builtin::Language(Class::AccessController),
-            "doPrivileged",
-            "(Ljava/security/PrivilegedAction;)Ljava/lang/Object;",
-            Self::DoPrivileged,
+            "getContext",
+            "()Ljava/security/AccessControlContext;",
+            Self::AccessContext,
+        ),
+        (
+            Builtin::Language(Class::AccessController),
+            "checkPermission",
+            "(Ljava/security/Permission;)V",
+            Self::AccessCheck,
         ),
         (
             Builtin::Language(Class::Module),
@@ -697,15 +1035,208 @@ impl Method {
         ),
         (
             Builtin::System,
+            "setProperty",
+            "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;",
+            Self::SetProperty { clear: false },
+        ),
+        (
+            Builtin::System,
+            "clearProperty",
+            "(Ljava/lang/String;)Ljava/lang/String;",
+            Self::SetProperty { clear: true },
+        ),
+        (
+            Builtin::System,
+            "getProperties",
+            "()Ljava/util/Properties;",
+            Self::GetProperties,
+        ),
+        (
+            Builtin::System,
+            "lineSeparator",
+            "()Ljava/lang/String;",
+            Self::LineSeparator,
+        ),
+        (
+            Builtin::System,
+            "setProperties",
+            "(Ljava/util/Properties;)V",
+            Self::SetProperties,
+        ),
+        (
+            Builtin::System,
+            "load",
+            native_library::NAME,
+            Self::NativeLibrary {
+                operation: native_library::Operation::LoadPath,
+                system: true,
+            },
+        ),
+        (
+            Builtin::System,
+            "loadLibrary",
+            native_library::NAME,
+            Self::NativeLibrary {
+                operation: native_library::Operation::LoadName,
+                system: true,
+            },
+        ),
+        (
+            Builtin::System,
+            "mapLibraryName",
+            native_library::MAPPED_NAME,
+            Self::NativeLibrary {
+                operation: native_library::Operation::MapName,
+                system: true,
+            },
+        ),
+        (
+            Builtin::System,
             "getenv",
             "(Ljava/lang/String;)Ljava/lang/String;",
             Self::GetEnvironment,
+        ),
+        (
+            Builtin::System,
+            "getenv",
+            "()Ljava/util/Map;",
+            Self::EnvironmentSnapshot,
+        ),
+        (
+            Builtin::System,
+            "inheritedChannel",
+            "()Ljava/nio/channels/Channel;",
+            Self::InheritedChannel,
+        ),
+        (
+            Builtin::Language(Class::CharSequence),
+            "isEmpty",
+            "()Z",
+            Self::SequenceIsEmpty,
+        ),
+        (
+            Builtin::Language(Class::CharSequence),
+            "getChars",
+            "(II[CI)V",
+            Self::SequenceGetChars,
         ),
         (
             Builtin::Wrapper(Primitive::Char),
             "charCount",
             "(I)I",
             Self::CharCount,
+        ),
+        (
+            Builtin::Wrapper(Primitive::Char),
+            "isValidCodePoint",
+            "(I)Z",
+            Self::CodePointRange {
+                first: 0,
+                last: 0x10ffff,
+            },
+        ),
+        (
+            Builtin::Wrapper(Primitive::Char),
+            "isBmpCodePoint",
+            "(I)Z",
+            Self::CodePointRange {
+                first: 0,
+                last: 0xffff,
+            },
+        ),
+        (
+            Builtin::Wrapper(Primitive::Char),
+            "isSupplementaryCodePoint",
+            "(I)Z",
+            Self::CodePointRange {
+                first: 0x10000,
+                last: 0x10ffff,
+            },
+        ),
+        (
+            Builtin::Wrapper(Primitive::Char),
+            "isHighSurrogate",
+            "(C)Z",
+            Self::CodePointRange {
+                first: 0xd800,
+                last: 0xdbff,
+            },
+        ),
+        (
+            Builtin::Wrapper(Primitive::Char),
+            "isLowSurrogate",
+            "(C)Z",
+            Self::CodePointRange {
+                first: 0xdc00,
+                last: 0xdfff,
+            },
+        ),
+        (
+            Builtin::Wrapper(Primitive::Char),
+            "isSurrogate",
+            "(C)Z",
+            Self::CodePointRange {
+                first: 0xd800,
+                last: 0xdfff,
+            },
+        ),
+        (
+            Builtin::Wrapper(Primitive::Char),
+            "isSurrogatePair",
+            "(CC)Z",
+            Self::SurrogatePair,
+        ),
+        (
+            Builtin::Wrapper(Primitive::Char),
+            "toCodePoint",
+            "(CC)I",
+            Self::ToCodePoint,
+        ),
+        (
+            Builtin::Wrapper(Primitive::Char),
+            "toChars",
+            "(I)[C",
+            Self::ToChars {
+                write_destination: false,
+            },
+        ),
+        (
+            Builtin::Wrapper(Primitive::Char),
+            "toChars",
+            "(I[CI)I",
+            Self::ToChars {
+                write_destination: true,
+            },
+        ),
+        (
+            Builtin::Wrapper(Primitive::Char),
+            "codePointAt",
+            "([CI)I",
+            Self::CodePointAt { limited: false },
+        ),
+        (
+            Builtin::Wrapper(Primitive::Char),
+            "codePointAt",
+            "([CII)I",
+            Self::CodePointAt { limited: true },
+        ),
+        (
+            Builtin::Wrapper(Primitive::Char),
+            "codePointCount",
+            "([CII)I",
+            Self::CodePointCount,
+        ),
+        (
+            Builtin::Wrapper(Primitive::Char),
+            "highSurrogate",
+            "(I)C",
+            Self::SurrogateUnit { high: true },
+        ),
+        (
+            Builtin::Wrapper(Primitive::Char),
+            "lowSurrogate",
+            "(I)C",
+            Self::SurrogateUnit { high: false },
         ),
         (
             Builtin::Wrapper(Primitive::Char),
@@ -810,6 +1341,60 @@ impl Method {
             Self::Version,
         ),
         (
+            Builtin::Language(Class::Runtime),
+            "availableProcessors",
+            "()I",
+            Self::AvailableProcessors,
+        ),
+        (
+            Builtin::Language(Class::Runtime),
+            "totalMemory",
+            "()J",
+            Self::RuntimeMemory(Import::HeapTotalMemory),
+        ),
+        (
+            Builtin::Language(Class::Runtime),
+            "freeMemory",
+            "()J",
+            Self::RuntimeMemory(Import::HeapFreeMemory),
+        ),
+        (
+            Builtin::Language(Class::Runtime),
+            "maxMemory",
+            "()J",
+            Self::RuntimeMemory(Import::HeapMaxMemory),
+        ),
+        (
+            Builtin::Language(Class::Runtime),
+            "gc",
+            "()V",
+            Self::RuntimeGc,
+        ),
+        (
+            Builtin::Language(Class::Runtime),
+            "load",
+            native_library::NAME,
+            Self::NativeLibrary {
+                operation: native_library::Operation::LoadPath,
+                system: false,
+            },
+        ),
+        (
+            Builtin::Language(Class::Runtime),
+            "loadLibrary",
+            native_library::NAME,
+            Self::NativeLibrary {
+                operation: native_library::Operation::LoadName,
+                system: false,
+            },
+        ),
+        (
+            Builtin::Language(Class::Runtime),
+            "runFinalization",
+            "()V",
+            Self::RunFinalization { system: false },
+        ),
+        (
             Builtin::Language(Class::RuntimeVersion),
             "feature",
             "()I",
@@ -866,22 +1451,103 @@ impl Method {
     ];
 
     pub fn find(builtin: Builtin, name: &str, descriptor: &str) -> Option<Self> {
+        if builtin == environment::MAP {
+            return environment::Method::operation(Class::EnvironmentMap, name, descriptor)
+                .map(Self::EnvironmentLookup);
+        }
+        if let Some(method) =
+            super::security_domain::privileged::ControllerMethod::find(builtin, name, descriptor)
+        {
+            return Some(Self::DoPrivileged(method));
+        }
+        if let Some(method) = var_handle::Method::find(builtin, name, descriptor) {
+            return Some(Self::VarHandle(method));
+        }
+        if builtin == shutdown::RUNTIME
+            && let Some(method) =
+                shutdown::Method::METHODS
+                    .iter()
+                    .find_map(|&(method, signature, operation)| {
+                        ((method, signature) == (name, descriptor)).then_some(operation)
+                    })
+        {
+            return Some(Self::Shutdown(method));
+        }
+        if builtin == method_type::BUILTIN {
+            return method_type::Method::METHODS.iter().find_map(
+                |&(method, signature, operation)| {
+                    ((method, signature) == (name, descriptor))
+                        .then_some(Self::MethodType(operation))
+                },
+            );
+        }
+        if builtin == lookup::BUILTIN {
+            return lookup::Method::METHODS
+                .iter()
+                .find_map(|&(method, signature, operation)| {
+                    ((method, signature) == (name, descriptor)).then_some(Self::Lookup(operation))
+                });
+        }
+        if builtin == lookup::FACTORY {
+            return lookup::Method::FACTORIES
+                .iter()
+                .find_map(|&(method, signature, operation)| {
+                    ((method, signature) == (name, descriptor)).then_some(Self::Lookup(operation))
+                });
+        }
         if builtin == Builtin::Language(Class::Package) {
             return package::Method::operation(Class::Package, name, descriptor).map(Self::Package);
         }
         if let Builtin::Language(Class::Access(class)) = builtin {
             return access_flags::Method::operation(class, name, descriptor).map(Self::Access);
         }
+        if let Builtin::Language(Class::Management(class)) = builtin {
+            return management::Method::find(class, name, descriptor).map(Self::Management);
+        }
+        if builtin == Builtin::Language(Class::ReflectModifier) {
+            return modifier::Method::METHODS
+                .iter()
+                .find_map(|&(method, signature, operation)| {
+                    ((method, signature) == (name, descriptor))
+                        .then_some(Self::ReflectModifier(operation))
+                });
+        }
         if let Builtin::Language(class) = builtin
             && let Some(method) = module_metadata::directive_method(class, name, descriptor)
         {
             return Some(Self::ModuleDirective(method));
         }
-        if let Some(method) = comparator::Method::operation(builtin, name, descriptor) {
+        if let Some(method) = comparator::Method::find(builtin, name, descriptor) {
             return Some(Self::Comparator(method));
         }
-        if let Builtin::Language(Class::Math | Class::StrictMath) = builtin {
-            return operation(Class::Math, name, descriptor);
+        if let Some(method) = predicate::Method::find(builtin, name, descriptor) {
+            return Some(Self::Predicate(method));
+        }
+        if let Some(method) = hex_format::Method::operation(builtin, name, descriptor) {
+            return Some(Self::HexFormat(method));
+        }
+        if matches!(builtin, Builtin::Language(Class::Math | Class::StrictMath))
+            && let Some(method) = operation(Class::Math, name, descriptor).or_else(|| {
+                math::integer::Method::find(
+                    name,
+                    descriptor,
+                    builtin == Builtin::Language(Class::StrictMath),
+                )
+                .map(Self::IntegerExact)
+            })
+        {
+            return Some(method);
+        }
+        if builtin == Builtin::Language(Class::ExactConversionsSupport) {
+            return exact::Conversion::find(name, descriptor).map(Self::ExactConversion);
+        }
+        if builtin == Builtin::Language(Class::Math)
+            && descriptor == "(D)D"
+            && let Some(&(_, operation)) = crate::wasm::archive_runtime::math::Unary::METHODS
+                .iter()
+                .find(|&&(method, _)| method == name)
+        {
+            return Some(Self::FloatingUnary(operation));
         }
         if builtin == Builtin::Objects
             && let Some(method) = objects::Method::find(name, descriptor)
@@ -916,6 +1582,12 @@ impl Method {
             .filter_map(move |&(class, name, descriptor, _)| {
                 (class == builtin).then_some((name, descriptor))
             })
+            .chain(
+                (builtin == environment::MAP)
+                    .then(|| environment::Method::operation_signatures(Class::EnvironmentMap))
+                    .into_iter()
+                    .flatten(),
+            )
             .chain(queries.iter().flat_map(|&(name, descriptors, _)| {
                 descriptors
                     .iter()
@@ -927,7 +1599,62 @@ impl Method {
                     .into_iter()
                     .flatten(),
             )
-            .chain(comparator::Method::operation_signatures(builtin))
+            .chain(comparator::Method::signatures(builtin))
+            .chain(predicate::Method::signatures(builtin))
+            .chain(hex_format::Method::operation_signatures(builtin))
+            .chain(var_handle::Method::signatures(builtin))
+            .chain(super::security_domain::privileged::ControllerMethod::signatures(builtin))
+            .chain(
+                match builtin {
+                    Builtin::Language(Class::Management(class)) => {
+                        Some(management::Method::signatures(class))
+                    }
+                    _ => None,
+                }
+                .into_iter()
+                .flatten(),
+            )
+            .chain(
+                (builtin == Builtin::Language(Class::ReflectModifier))
+                    .then_some(modifier::Method::METHODS)
+                    .into_iter()
+                    .flatten()
+                    .map(|&(name, descriptor, _)| (name, descriptor)),
+            )
+            .chain(
+                (builtin == shutdown::RUNTIME)
+                    .then_some(&shutdown::Method::METHODS)
+                    .into_iter()
+                    .flatten()
+                    .map(|&(name, descriptor, _)| (name, descriptor)),
+            )
+            .chain(
+                (builtin == method_type::BUILTIN)
+                    .then_some(&method_type::Method::METHODS)
+                    .into_iter()
+                    .flatten()
+                    .map(|&(name, descriptor, _)| (name, descriptor)),
+            )
+            .chain(
+                (builtin == lookup::BUILTIN)
+                    .then_some(&lookup::Method::METHODS)
+                    .into_iter()
+                    .flatten()
+                    .map(|&(name, descriptor, _)| (name, descriptor)),
+            )
+            .chain(
+                (builtin == lookup::FACTORY)
+                    .then_some(&lookup::Method::FACTORIES)
+                    .into_iter()
+                    .flatten()
+                    .map(|&(name, descriptor, _)| (name, descriptor)),
+            )
+            .chain(
+                (builtin == Builtin::Language(Class::ExactConversionsSupport))
+                    .then(exact::Conversion::signatures)
+                    .into_iter()
+                    .flatten(),
+            )
             .chain(
                 (builtin == Builtin::Language(Class::Package))
                     .then(|| package::Method::operation_signatures(Class::Package))
@@ -953,8 +1680,20 @@ impl Method {
                 .flatten(),
             )
             .chain(
+                (builtin == Builtin::Language(Class::Math))
+                    .then(|| {
+                        crate::wasm::archive_runtime::math::Unary::METHODS
+                            .into_iter()
+                            .map(|(name, _)| (name, "(D)D"))
+                    })
+                    .into_iter()
+                    .flatten(),
+            )
+            .chain(
                 matches!(builtin, Builtin::Language(Class::Math | Class::StrictMath))
-                    .then(|| operation_signatures(Class::Math))
+                    .then(|| {
+                        operation_signatures(Class::Math).chain(math::integer::Method::signatures())
+                    })
                     .into_iter()
                     .flatten(),
             )
@@ -962,10 +1701,23 @@ impl Method {
 
     pub fn since(self) -> u16 {
         match self {
+            Self::TransformClass { module: true } => 9,
+            Self::ExactConversion(_) => 23,
+            Self::HexFormat(_) => 17,
+            Self::IntegerExact(method) => method.since(),
+            Self::MultiplyHigh { signed: true } | Self::FusedMultiplyAdd { .. } => 9,
+            Self::MultiplyHigh { signed: false } => 18,
+            Self::SequenceIsEmpty => 15,
+            Self::SequenceGetChars => 24,
+            Self::Lookup(method) => method.since(),
+            Self::MethodType(method) => method.since(),
+            Self::VarHandle(method) => method.since(),
             Self::Access(method) => method.since(),
+            Self::Management(method) => method.since(),
             Self::ModuleMetadata(module_metadata::Method::AccessFlags)
             | Self::ModuleDirective(module_metadata::DirectiveMethod::AccessFlags(_)) => 20,
             Self::Objects(method) => method.since(),
+            Self::Predicate(method) => method.since(),
             Self::Version
             | Self::VersionParse
             | Self::VersionComponent(_)
@@ -986,13 +1738,25 @@ impl Method {
         }
     }
 
-    pub fn access(self) -> u16 {
+    pub fn access(self, release: u16) -> u16 {
         if let Self::ModuleReader(method) = self {
+            return method.access();
+        }
+        if let Self::ReflectModifier(method) = self {
+            return method.access(release);
+        }
+        if let Self::Management(method) = self {
+            return method.flags(release);
+        }
+        if let Self::Comparator(method) = self {
             return method.access();
         }
         PUBLIC
             | match self {
-                Self::Comparator(method) => method.flags(),
+                Self::TransformClass { module: false } if release < 9 => ABSTRACT,
+                Self::TransformClass { .. } => 0,
+                Self::Predicate(method) => method.flags(),
+                Self::HexFormat(_) => STATIC,
                 Self::ModuleLayer(layer::Method::Instance(_)) => STATIC,
                 Self::ModuleLayer(_) => 0,
                 Self::ResolvedModule(_) => 0,
@@ -1000,8 +1764,35 @@ impl Method {
                 Self::ModuleDirective(method) => method.flags(),
                 Self::ModuleVersion(method) => method.flags(),
                 Self::Access(method) => method.flags(),
+                Self::DoPrivileged(method) => method.flags(release),
+                Self::MethodType(method) => method.flags(),
+                Self::VarHandle(method) => method.flags(),
+                Self::Lookup(method) => method.flags(),
+                Self::EnvironmentLookup(_) => 0,
+                Self::Shutdown(method) => method.flags(),
+                Self::AvailableProcessors | Self::RuntimeMemory(_) | Self::RuntimeGc => NATIVE,
+                Self::NativeLibrary {
+                    operation: native_library::Operation::MapName,
+                    ..
+                } => STATIC | NATIVE,
+                Self::NativeLibrary { system, .. } => {
+                    if system {
+                        STATIC
+                    } else {
+                        0
+                    }
+                }
+                Self::RunFinalization { system } => {
+                    if system {
+                        STATIC
+                    } else {
+                        0
+                    }
+                }
                 Self::Package(package::Method::Caller(_)) => STATIC,
-                Self::VersionComponent(_)
+                Self::SequenceIsEmpty
+                | Self::SequenceGetChars
+                | Self::VersionComponent(_)
                 | Self::VersionToString
                 | Self::Package(_)
                 | Self::ModuleName
@@ -1022,7 +1813,104 @@ impl Method {
     ) -> Result<Body> {
         let mut locals = Vec::new();
         match self {
+            Self::FloatingAbs { double } => {
+                math::floating_abs(double, linker.classes.target_release(), &mut code);
+            }
+            Self::Sqrt => code.extend([W::LocalGet(0), W::F64Sqrt]),
+            Self::Floor => code.extend([W::LocalGet(0), W::F64Floor]),
+            Self::Ceil => code.extend([W::LocalGet(0), W::F64Ceil]),
+            Self::Rint => code.extend([W::LocalGet(0), W::F64Nearest]),
+            Self::Round { double } => locals.extend(math::round(double, &mut code)),
+            Self::FloatingNeighbor { double, upward } => {
+                math::floating_neighbor(double, upward, &mut code)
+            }
+            Self::FloatingAfter { double } => math::next_after(double, &mut code),
+            Self::Exponent { double } => math::exponent(double, &mut code),
+            Self::Ulp { double } => locals.extend(math::ulp(
+                double,
+                linker.classes.target_release(),
+                &mut code,
+            )),
+            Self::CopySign { double } => math::copy_sign(
+                double,
+                linker.classes.builtin(class) == Some(Builtin::Language(Class::StrictMath)),
+                &mut code,
+            ),
+            Self::Signum { double } => math::signum(double, &mut code),
+            Self::TransformClass { module } => {
+                if module {
+                    let transform = super::documents::virtual_call(
+                        Builtin::Language(Class::ClassFileTransformer),
+                        "transform",
+                        TRANSFORM_CLASS,
+                        linker,
+                    )?;
+                    code.extend(std::iter::once(0).chain(2..=6).map(W::LocalGet));
+                    code.push(W::Call(transform));
+                } else if linker.classes.target_release() >= 9 {
+                    code.push(W::RefNull(super::link::NULL_REF));
+                } else {
+                    code.extend(exceptions::throw_new(
+                        linker.exception(Builtin::AbstractMethodError),
+                    ));
+                }
+            }
+            Self::MultiplyHigh { signed } => locals.extend(math::multiply_high(signed, &mut code)),
+            Self::FusedMultiplyAdd { double } => {
+                let operation = if double {
+                    Import::MathFmaDouble
+                } else {
+                    Import::MathFmaFloat
+                };
+                code.extend([
+                    W::LocalGet(0),
+                    W::LocalGet(1),
+                    W::LocalGet(2),
+                    W::Call(linker.import(operation)),
+                ]);
+            }
+            Self::Trigonometric(import) => {
+                code.extend([W::LocalGet(0), W::Call(linker.import(import))])
+            }
+            Self::FloatingBinary(operation) => {
+                code.extend([
+                    W::LocalGet(0),
+                    W::LocalGet(1),
+                    W::Call(linker.import(operation)),
+                ]);
+            }
+            Self::FloatingUnary(operation) => {
+                code.extend([
+                    W::LocalGet(0),
+                    W::I32Const(operation as i32),
+                    W::Call(linker.import(Import::MathUnary)),
+                ]);
+            }
+            Self::Angles(degrees) => {
+                code.push(W::LocalGet(0));
+                if linker.classes.target_release() == 8 {
+                    let half_turn = W::F64Const(180.0.into());
+                    let pi = W::F64Const(std::f64::consts::PI.into());
+                    code.extend(if degrees {
+                        [half_turn, W::F64Mul, pi, W::F64Div]
+                    } else {
+                        [half_turn, W::F64Div, pi, W::F64Mul]
+                    });
+                } else {
+                    let scale = if degrees {
+                        180.0 / std::f64::consts::PI
+                    } else {
+                        std::f64::consts::PI / 180.0
+                    };
+                    code.extend([W::F64Const(scale.into()), W::F64Mul]);
+                }
+            }
+            Self::ExactConversion(conversion) => conversion.emit(0, &mut code),
+            Self::IntegerExact(method) => locals.extend(method.emit(class, linker, &mut code)?),
             Self::Package(method) => locals = method.emit(class, linker, &mut code)?,
+            Self::Lookup(method) => locals = method.emit(class, linker, &mut code)?,
+            Self::MethodType(method) => locals = method.emit(class, linker, &mut code)?,
+            Self::VarHandle(method) => locals = method.emit(class, linker, &mut code)?,
             Self::Objects(method) => locals = method.emit(class, linker, &mut code)?,
             Self::ModuleQuery(query) => locals = query.emit(class, linker, &mut code),
             Self::ModuleLayer(method) => locals = method.emit(class, linker, &mut code)?,
@@ -1031,21 +1919,35 @@ impl Method {
             Self::ModuleDirective(method) => locals = method.emit(class, linker, &mut code)?,
             Self::ModuleVersion(method) => locals = method.emit(class, linker, &mut code)?,
             Self::Access(method) => locals = method.emit(class, linker, &mut code)?,
+            Self::ReflectModifier(method) => locals = method.emit(linker, &mut code),
             Self::ModuleReader(method) => locals = method.emit(class, linker, &mut code)?,
             Self::ModuleToString => module::to_string(class, linker, &mut code)?,
             Self::ModuleResource => {
                 return super::resource::module::Access::Module.emit(-1, linker, code);
             }
             Self::Comparator(method) => locals = method.emit(linker, &mut code)?,
-            Self::DoPrivileged => {
-                let action = MethodRef {
-                    class: "java/security/PrivilegedAction".into(),
-                    name: "run".into(),
-                    descriptor: "()Ljava/lang/Object;".into(),
-                };
-                let (invoke, _) = linker.virtual_call(class, &action, true)?;
-                code.extend([W::LocalGet(0), W::Call(invoke)]);
+            Self::Predicate(method) => locals = method.emit(linker, &mut code)?,
+            Self::HexFormat(method) => locals = method.emit(class, linker, &mut code)?,
+            Self::DoPrivileged(method) => locals = method.emit(class, linker, &mut code)?,
+            Self::AccessContext => {
+                locals = super::security_domain::context::controller_get(class, linker, &mut code)?;
             }
+            Self::AccessCheck => {
+                super::security_domain::context::controller_check(class, linker, &mut code)?;
+            }
+            Self::SystemSecurityManager(set) => {
+                super::security_domain::manager::system_manager(set, linker, &mut code);
+            }
+            Self::SequenceIsEmpty => {
+                let length = super::documents::virtual_call(
+                    Builtin::Language(Class::CharSequence),
+                    "length",
+                    "()I",
+                    linker,
+                )?;
+                code.extend([W::LocalGet(0), W::Call(length), W::I32Eqz]);
+            }
+            Self::SequenceGetChars => char_sequence::get_chars(class, linker, &mut code)?,
             Self::CharCount => code.extend([
                 W::LocalGet(0),
                 W::I32Const(0x10000),
@@ -1053,6 +1955,32 @@ impl Method {
                 W::I32Const(1),
                 W::I32Add,
             ]),
+            Self::CodePointRange { first, last } => {
+                code_point_range(0, first, last, &mut code);
+            }
+            Self::SurrogatePair => {
+                code_point_range(0, 0xd800, 0xdbff, &mut code);
+                code_point_range(1, 0xdc00, 0xdfff, &mut code);
+                code.push(W::I32And);
+            }
+            Self::ToCodePoint => character::combine_surrogates(0, 1, &mut code),
+            Self::SurrogateUnit { high } => {
+                character::surrogate(0, high, &mut code);
+            }
+            Self::ToChars { write_destination } => {
+                locals.extend_from_slice(character::to_chars(
+                    class,
+                    write_destination,
+                    linker,
+                    &mut code,
+                )?);
+            }
+            Self::CodePointAt { limited } => {
+                locals.extend(character::array::code_point_at(limited, linker, &mut code)?);
+            }
+            Self::CodePointCount => {
+                locals.extend(character::array::code_point_count(linker, &mut code)?);
+            }
             Self::CharacterCase(operation) => code.extend([
                 W::LocalGet(0),
                 W::I32Const(operation),
@@ -1123,25 +2051,25 @@ impl Method {
                 W::I32Const(0),
                 W::End,
             ]),
+            Self::IntegerAbs { long } => {
+                let (zero, subtract, nonnegative) = if long {
+                    (W::I64Const(0), W::I64Sub, W::I64GeS)
+                } else {
+                    (W::I32Const(0), W::I32Sub, W::I32GeS)
+                };
+                code.extend([
+                    W::LocalGet(0),
+                    zero.clone(),
+                    W::LocalGet(0),
+                    subtract,
+                    W::LocalGet(0),
+                    zero,
+                    nonnegative,
+                    W::Select,
+                ]);
+            }
             Self::Min(primitive) | Self::Max(primitive) => {
-                let min = matches!(self, Self::Min(_));
-                code.extend([W::LocalGet(0), W::LocalGet(1)]);
-                match primitive {
-                    Primitive::Int | Primitive::Long => code.extend([
-                        W::LocalGet(0),
-                        W::LocalGet(1),
-                        match (primitive, min) {
-                            (Primitive::Int, true) => W::I32LtS,
-                            (Primitive::Int, false) => W::I32GtS,
-                            (Primitive::Long, true) => W::I64LtS,
-                            _ => W::I64GtS,
-                        },
-                        W::Select,
-                    ]),
-                    Primitive::Float => code.push(if min { W::F32Min } else { W::F32Max }),
-                    Primitive::Double => code.push(if min { W::F64Min } else { W::F64Max }),
-                    _ => unreachable!("Math.min/max only accept int, long, float, and double"),
-                }
+                min_max(primitive, matches!(self, Self::Min(_)), &mut code)
             }
             Self::ModuleName | Self::ModuleIsNamed | Self::ModuleLoader => {
                 code.extend([
@@ -1187,6 +2115,16 @@ impl Method {
                 ]);
             }
             Self::Version => code.push(W::Call(linker.runtime_version())),
+            Self::AvailableProcessors => {
+                code.push(W::Call(linker.import(Import::AvailableProcessors)));
+            }
+            Self::RuntimeMemory(import) => code.push(W::Call(linker.import(import))),
+            Self::RuntimeGc => code.push(W::Call(linker.import(Import::CollectGarbage))),
+            Self::RunFinalization { system } => {
+                locals = super::finalization::drain(u32::from(!system), linker, &mut code)?;
+            }
+            Self::Management(method) => locals = method.emit(class, linker, &mut code)?,
+            Self::Shutdown(method) => locals = method.emit(linker, &mut code)?,
             Self::VersionComponent(index) => {
                 let array = linker.classes.load("[I")?;
                 code.extend([
@@ -1256,41 +2194,53 @@ impl Method {
                 ]);
                 locals.push(PAYLOAD);
             }
-            Self::GetProperty { default } => {
+            Self::GetProperty { .. } | Self::SetProperty { .. } => {
+                let default = matches!(self, Self::GetProperty { default: true });
+                let setter = if let Self::SetProperty { clear } = self {
+                    Some(clear)
+                } else {
+                    None
+                };
+                locals.extend(super::system_properties::named(
+                    setter, default, linker, &mut code,
+                )?);
+            }
+            Self::GetProperties => {
+                locals.extend(super::system_properties::get_all(class, linker, &mut code)?);
+            }
+            Self::LineSeparator => {
                 let string = linker.runtime_string();
                 let chars = linker.classes.load("[C")?;
-                let result = if default { 2 } else { 1 };
-                code.push(W::LocalGet(0));
-                exceptions::check_nonnull(
-                    &mut code,
-                    0,
-                    linker.exception(Builtin::NullPointerException),
-                );
-                code.push(W::Drop);
-                code.extend(standard::text(0, string, chars));
-                code.extend([W::ArrayLen, W::I32Eqz, W::If(BlockType::Empty)]);
-                code.extend(exceptions::throw_new(
-                    linker.exception(Builtin::IllegalArgumentException),
-                ));
-                code.push(W::End);
-                code.extend(standard::text(0, string, chars));
+                let value = linker.global(Value::Ref(string));
                 code.extend([
-                    W::I32Const(i32::from(linker.classes.target_release())),
-                    W::Call(linker.import(Import::SystemProperty)),
-                    W::LocalTee(result),
+                    W::GlobalGet(value),
                     W::RefIsNull,
                     W::If(BlockType::Empty),
-                    if default {
-                        W::LocalGet(1)
-                    } else {
-                        W::RefNull(HeapType::Concrete(string))
+                    W::ArrayNewFixed {
+                        array_type_index: chars,
+                        array_size: 0,
                     },
-                    W::Return,
-                    W::End,
-                    W::LocalGet(result),
+                    W::Call(linker.import(Import::SystemLineSeparator)),
                     W::StructNew(string),
+                    W::GlobalSet(value),
+                    W::End,
+                    W::GlobalGet(value),
                 ]);
-                locals.push(PAYLOAD);
+            }
+            Self::SetProperties => super::system_properties::replace(linker, &mut code),
+            Self::InheritedChannel => locals.extend(
+                super::filesystem::path::channel::socket::inherited::emit(linker, &mut code)?,
+            ),
+            Self::NativeLibrary { operation, system } => {
+                locals.push(operation.emit(system, linker, &mut code)?);
+            }
+            Self::EnvironmentSnapshot => {
+                locals.extend(super::system_properties::environment(
+                    class, linker, &mut code,
+                )?);
+            }
+            Self::EnvironmentLookup(method) => {
+                locals.extend(method.emit(class, linker, &mut code)?)
             }
             Self::CollectGarbage => code.push(W::Call(linker.import(Import::CollectGarbage))),
             Self::GetEnvironment => {
@@ -1315,4 +2265,12 @@ impl Method {
         code.push(W::End);
         Ok(Body::new(locals, code))
     }
+}
+
+fn code_point_range(local: u32, first: i32, last: i32, code: &mut Vec<W<'static>>) {
+    code.push(W::LocalGet(local));
+    if first != 0 {
+        code.extend([W::I32Const(first), W::I32Sub]);
+    }
+    code.extend([W::I32Const(last - first), W::I32LeU]);
 }

@@ -13,10 +13,10 @@ use javawc::wasm::archive_runtime::{
 use wasmtime::{Caller, ExternRef, Linker, Rooted, error::Context};
 
 use super::{
-    Encoding, Exchange, GuestArray, Host, RedirectBody, char_array, error,
+    Exchange, GuestArray, Host, RedirectBody, char_array, error,
     response_output::{COPY_SIZE, Mode, flush_pending},
 };
-use crate::runtime_cli::http_io::bytes_array;
+use crate::runtime_cli::{archive::TextEncoding, http_io::bytes_array};
 pub(super) use semantics::Validators;
 use semantics::{Part, Plan};
 
@@ -181,7 +181,7 @@ fn apply_plan(
     for (name, value) in &plan.headers {
         exchange
             .headers
-            .insert(*name, HeaderValue::from_str(value)?);
+            .set(name.parse()?, HeaderValue::from_str(value)?, name);
     }
     if let Some(status) = plan.status {
         if status.is_client_error() {
@@ -318,7 +318,7 @@ fn response_flags(file: &File, exchange: &Exchange, head: bool, length: bool) ->
         flags |= abi::SERVLET_STATIC_TEXT;
         if flags & abi::SERVLET_STATIC_LENGTH != 0
             && exchange.output == Mode::Writer
-            && writer_preserves_length(&file.bytes, exchange.encoding)
+            && writer_preserves_length(&file.bytes, exchange.encoding.writer())
         {
             flags |= abi::SERVLET_STATIC_WRITER_LENGTH;
         }
@@ -326,11 +326,12 @@ fn response_flags(file: &File, exchange: &Exchange, head: bool, length: bool) ->
     flags
 }
 
-fn writer_preserves_length(bytes: &[u8], encoding: Encoding) -> bool {
+fn writer_preserves_length(bytes: &[u8], encoding: Option<TextEncoding>) -> bool {
     !bytes.starts_with(&UTF8_BOM)
         && match encoding {
-            Encoding::Utf8 => std::str::from_utf8(bytes).is_ok(),
-            Encoding::Latin1 | Encoding::Ascii => bytes.is_ascii(),
+            Some(TextEncoding::Utf8) => std::str::from_utf8(bytes).is_ok(),
+            Some(TextEncoding::Latin1 | TextEncoding::Ascii) => bytes.is_ascii(),
+            _ => false,
         }
 }
 

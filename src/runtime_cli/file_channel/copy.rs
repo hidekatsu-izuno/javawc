@@ -130,14 +130,20 @@ fn buffered_copy(
 }
 
 #[cfg(unix)]
-fn file_key(_: &File, meta: &Metadata) -> io::Result<Option<(u64, u64)>> {
+pub(in crate::runtime_cli) fn file_key(
+    _: &File,
+    meta: &Metadata,
+) -> io::Result<Option<(u64, u64)>> {
     use std::os::unix::fs::MetadataExt;
 
     Ok(Some((meta.dev(), meta.ino())))
 }
 
 #[cfg(windows)]
-fn file_key(file: &File, _: &Metadata) -> io::Result<Option<(u64, u64)>> {
+pub(in crate::runtime_cli) fn file_key(
+    file: &File,
+    _: &Metadata,
+) -> io::Result<Option<(u64, u64)>> {
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Storage::FileSystem::{
         BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
@@ -153,7 +159,7 @@ fn file_key(file: &File, _: &Metadata) -> io::Result<Option<(u64, u64)>> {
 }
 
 #[cfg(not(any(unix, windows)))]
-fn file_key(_: &File, _: &Metadata) -> io::Result<Option<(u64, u64)>> {
+pub(in crate::runtime_cli) fn file_key(_: &File, _: &Metadata) -> io::Result<Option<(u64, u64)>> {
     Ok(None)
 }
 

@@ -80,6 +80,27 @@ impl Realm {
         Ok(())
     }
 
+    pub(super) fn authenticate_basic(&self, header: &[u8]) -> Option<&str> {
+        if !(1..=65_536).contains(&header.len()) {
+            return None;
+        }
+        let credentials = Zeroizing::new(decode_basic(header)?);
+        let split = credentials.iter().position(|&byte| byte == b':')?;
+        self.verified_fields(&credentials[..split], &credentials[split + 1..])
+    }
+
+    pub(super) fn verify_credentials(&self, name: &str, password: &str) -> Option<&str> {
+        self.verified_fields(name.as_bytes(), password.as_bytes())
+    }
+
+    fn verified_fields(&self, name: &[u8], password: &[u8]) -> Option<&str> {
+        let fields = verified_identity(&self.users, name, password);
+        if fields.is_empty() {
+            return None;
+        }
+        std::str::from_utf8(fields).ok()
+    }
+
     fn begin(&mut self, len: i32) -> bool {
         self.input.fill(0);
         self.input.clear();
@@ -223,18 +244,22 @@ fn decode_basic(header: &[u8]) -> Option<Vec<u8>> {
     }
     let token = token.trim_start_matches(' ').as_bytes();
     let (chunks, remainder) = token.as_chunks::<4>();
-    if chunks.is_empty() || !remainder.is_empty() {
+    if token.is_empty() || remainder.len() == 1 || remainder.contains(&b'=') {
         return None;
     }
-    let mut decoded = Vec::with_capacity(chunks.len() * 3);
+    let mut decoded = Zeroizing::new(Vec::with_capacity(token.len() / 4 * 3 + 2));
     for (index, chunk) in chunks.iter().enumerate() {
-        let Some((bytes, len)) = decode_block(*chunk, index + 1 == chunks.len()) else {
-            decoded.fill(0);
-            return None;
-        };
+        let last = remainder.is_empty() && index + 1 == chunks.len();
+        let (bytes, len) = decode_block(*chunk, last)?;
         decoded.extend_from_slice(&bytes[..len]);
     }
-    Some(decoded)
+    if !remainder.is_empty() {
+        let mut chunk = [b'='; 4];
+        chunk[..remainder.len()].copy_from_slice(remainder);
+        let (bytes, len) = decode_block(chunk, true)?;
+        decoded.extend_from_slice(&bytes[..len]);
+    }
+    Some(std::mem::take(&mut *decoded))
 }
 
 fn decode_block([a, b, c, d]: [u8; 4], last: bool) -> Option<([u8; 3], usize)> {

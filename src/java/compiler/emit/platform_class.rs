@@ -91,6 +91,7 @@ pub(crate) fn write_platform_class(class: PlatformClass, release: u16) -> Result
                     class.name,
                     &reference.name,
                     &reference.descriptor,
+                    release,
                 )
                 .iter()
                 .map(|name| (*name).to_owned())
@@ -115,7 +116,7 @@ pub(crate) fn write_platform_class(class: PlatformClass, release: u16) -> Result
             name: class.name,
             superclass,
             interfaces: &interfaces,
-            signature: None,
+            signature: crate::wasm::platform_class_signature(class.name),
             record: None,
             permits: None,
             inner_classes: inner_class.as_slice(),

@@ -1,6 +1,6 @@
 //! Lookups and value semantics for java.net.http.HttpHeaders.
 
-mod factory;
+pub(super) mod factory;
 mod map;
 
 use std::io::{Read, Seek};

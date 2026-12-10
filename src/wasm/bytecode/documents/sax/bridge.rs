@@ -25,7 +25,7 @@ pub(super) fn parse<R: Read + Seek>(
     field(class, PARSING, 0, code);
     code.push(W::If(BlockType::Empty));
     let sax_error = linker.exception(Builtin::Document(SaxError));
-    exceptions::throw_new_with_message(
+    parse_error::throw_message(
         sax_error,
         W::Call(crate::wasm::bytecode::concat::word(
             "The XML reader is already parsing",
@@ -56,7 +56,7 @@ pub(super) fn parse<R: Read + Seek>(
         W::RefIsNull,
         W::If(BlockType::Empty),
     ]);
-    exceptions::throw_new_with_message(
+    parse_error::throw_message(
         sax_error,
         W::Call(crate::wasm::bytecode::concat::word(
             "The SAX input has no byte or character stream",
@@ -302,32 +302,46 @@ pub(super) fn event<R: Read + Seek>(
     );
     code.push(W::End);
 
-    code.extend(case(abi::FATAL));
-    code.extend(item(0));
-    code.push(W::LocalSet(ERROR_VALUE));
     let exception = linker.exception(Builtin::Document(SaxParsingError));
-    let throwable = exceptions::new_throwable(exception, NO_REF, W::LocalGet(ERROR_VALUE), true);
-    code.extend(throwable[..5].iter().cloned());
-    for slot in 0..4 {
-        field(locator, slot, LOCATOR, code);
+    for (kind, method) in [(abi::FATAL, "fatalError"), (abi::VALIDITY_ERROR, "error")] {
+        code.extend(case(kind));
+        code.extend(item(0));
+        code.push(W::LocalSet(ERROR_VALUE));
+        let throwable = exceptions::new_throwable(
+            exception,
+            NO_REF,
+            W::LocalGet(ERROR_VALUE),
+            linker.classes.target_release() > 8,
+        );
+        code.extend(throwable[..5].iter().cloned());
+        code.push(NO_REF);
+        for slot in 0..4 {
+            field(locator, slot, LOCATOR, code);
+            if slot >= 2 {
+                code.extend([W::I32Const(1), W::I32Add]);
+            }
+        }
+        code.extend([W::StructNew(exception), W::LocalSet(ERROR_VALUE)]);
+        field(context, READER_SLOT, 0, code);
+        code.extend([
+            cast(reader),
+            get(reader, ERRORS),
+            W::LocalTee(HANDLER),
+            W::RefIsNull,
+            W::I32Eqz,
+            W::If(BlockType::Empty),
+            W::LocalGet(HANDLER),
+            W::LocalGet(ERROR_VALUE),
+            W::Call(call(SaxErrorHandler, method, ERROR, linker)?),
+            W::End,
+        ]);
+        if kind == abi::FATAL {
+            code.extend([W::LocalGet(ERROR_VALUE), W::Throw(TAG)]);
+        } else {
+            code.extend([NO_REF, W::Return]);
+        }
+        code.push(W::End);
     }
-    code.extend([W::StructNew(exception), W::LocalSet(ERROR_VALUE)]);
-    field(context, READER_SLOT, 0, code);
-    code.extend([
-        cast(reader),
-        get(reader, ERRORS),
-        W::LocalTee(HANDLER),
-        W::RefIsNull,
-        W::I32Eqz,
-        W::If(BlockType::Empty),
-        W::LocalGet(HANDLER),
-        W::LocalGet(ERROR_VALUE),
-        W::Call(call(SaxErrorHandler, "fatalError", ERROR, linker)?),
-        W::End,
-        W::LocalGet(ERROR_VALUE),
-        W::Throw(TAG),
-        W::End,
-    ]);
 
     code.extend([
         W::LocalGet(KIND),
@@ -371,6 +385,7 @@ pub(super) fn event<R: Read + Seek>(
             1,
         ),
         (abi::TEXT, "characters", TEXT, 0),
+        (abi::IGNORABLE_WHITESPACE, "ignorableWhitespace", TEXT, 0),
         (abi::COMMENT, "comment", TEXT, 0),
         (abi::START_CDATA, "startCDATA", "()V", 0),
         (abi::END_CDATA, "endCDATA", "()V", 0),
@@ -397,7 +412,7 @@ pub(super) fn event<R: Read + Seek>(
                 W::LocalGet(ITEMS),
                 W::StructNew(instance(SaxAttributesImpl, linker)),
             ]);
-        } else if matches!(kind, abi::TEXT | abi::COMMENT) {
+        } else if matches!(kind, abi::TEXT | abi::IGNORABLE_WHITESPACE | abi::COMMENT) {
             code.extend(item(0));
             code.push(W::LocalSet(CHARS));
             code.extend(standard::text(CHARS, text, chars));

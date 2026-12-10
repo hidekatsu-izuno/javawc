@@ -1,8 +1,12 @@
 //! Mutable reduction contracts for reference streams.
 
+use super::super::sam::FUNCTION_CHAIN;
 use super::*;
 mod grouping;
 mod joining;
+mod to_map;
+
+use to_map::{CUSTOM_MAP, MERGING, UNIQUE};
 
 pub(in crate::wasm::bytecode) const CHARACTERISTICS: &[&str] =
     &["CONCURRENT", "UNORDERED", "IDENTITY_FINISH"];
@@ -19,6 +23,8 @@ const GROUP_DEFAULT: &str = "(Ljava/util/function/Function;)Ljava/util/stream/Co
 const GROUP_DOWNSTREAM: &str =
     "(Ljava/util/function/Function;Ljava/util/stream/Collector;)Ljava/util/stream/Collector;";
 const GROUP_FACTORY: &str = "(Ljava/util/function/Function;Ljava/util/function/Supplier;Ljava/util/stream/Collector;)Ljava/util/stream/Collector;";
+const COLLECTING_AND_THEN: &str =
+    "(Ljava/util/stream/Collector;Ljava/util/function/Function;)Ljava/util/stream/Collector;";
 const APPLY: &str = "(Ljava/lang/Object;)Ljava/lang/Object;";
 const APPLY_TWO: &str = "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;";
 const ACCEPT_TWO: &str = "(Ljava/lang/Object;Ljava/lang/Object;)V";
@@ -30,6 +36,8 @@ pub(in crate::wasm::bytecode) enum Method {
     Field(u32),
     Collection(bool),
     ToCollection,
+    CollectingAndThen,
+    ApplyChain,
     Of(bool),
     SupplyCollection,
     Add,
@@ -41,6 +49,8 @@ pub(in crate::wasm::bytecode) enum Method {
     JoinCallback(joining::Callback),
     Group(u8),
     GroupCallback(grouping::Callback),
+    ToMap(u32),
+    MapCallback(to_map::Callback),
     Adapt(bool),
     AdaptedAccumulate,
 }
@@ -60,6 +70,8 @@ impl Method {
         (CollectorImpl, "finisher", FINISH) => Self::Field(3),
         (CollectorImpl, "characteristics", CHAR_SET) => Self::Field(4),
         (Collectors, "toCollection", "(Ljava/util/function/Supplier;)Ljava/util/stream/Collector;") => Self::ToCollection,
+        (Collectors, "collectingAndThen", COLLECTING_AND_THEN) => Self::CollectingAndThen,
+        (ChainedFunction, "apply", APPLY) => Self::ApplyChain,
         (Collectors, "toList" | "toSet", COLLECTOR) => Self::Collection(name == "toSet"),
         (CollectionSupplier, "get", OBJECT) => Self::SupplyCollection,
         (CollectionAccumulator, "accept", "(Ljava/lang/Object;Ljava/lang/Object;)V") => Self::Add,
@@ -83,6 +95,12 @@ impl Method {
         (GroupCombiner, "apply", APPLY_TWO) => Self::GroupCallback(grouping::Callback::Combine),
         (GroupFinisher, "apply", APPLY) => Self::GroupCallback(grouping::Callback::Finish),
         (GroupValueFinisher, "apply", APPLY_TWO) => Self::GroupCallback(grouping::Callback::FinishValue),
+        (Collectors, "toMap", UNIQUE) => Self::ToMap(2),
+        (Collectors, "toMap", MERGING) => Self::ToMap(3),
+        (Collectors, "toMap", CUSTOM_MAP) => Self::ToMap(4),
+        (UniqueMapAccumulator | MergingMapAccumulator, "accept", ACCEPT_TWO) => Self::MapCallback(to_map::Callback::Accumulate { unique: class == UniqueMapAccumulator }),
+        (UniqueMapCombiner, "apply", APPLY_TWO) => Self::MapCallback(to_map::Callback::CombineUnique),
+        (DuplicateMapValueMerger, "apply", APPLY_TWO) => Self::MapCallback(to_map::Callback::RejectDuplicate),
         (Collectors, "mapping", GROUP_DOWNSTREAM) => Self::Adapt(false),
         (Collectors, "filtering", "(Ljava/util/function/Predicate;Ljava/util/stream/Collector;)Ljava/util/stream/Collector;") => Self::Adapt(true),
         (AdaptedAccumulator, "accept", ACCEPT_TWO) => Self::AdaptedAccumulate,
@@ -97,9 +115,11 @@ impl Method {
             Self::Abstract => ABSTRACT,
             Self::Collection(_)
             | Self::ToCollection
+            | Self::CollectingAndThen
             | Self::Of(_)
             | Self::Join(_)
             | Self::Group(_)
+            | Self::ToMap(_)
             | Self::Adapt(_)
             | Self::Values
             | Self::ValueOf => STATIC,
@@ -138,6 +158,8 @@ impl Method {
                 emit_collection(false, 1, linker, &mut code)?;
                 locals.push(PAYLOAD);
             }
+            Self::CollectingAndThen => locals = collecting_and_then(linker, &mut code)?,
+            Self::ApplyChain => apply_chain(linker, &mut code)?,
             Self::Of(finisher) => locals = emit_of(finisher, linker, &mut code)?,
             Self::SupplyCollection => {
                 code.extend(field(instance(CollectionSupplier, linker), 0, 0));
@@ -178,12 +200,100 @@ impl Method {
             Self::JoinCallback(callback) => locals = callback.emit(linker, &mut code)?,
             Self::Group(params) => locals = grouping::factory(params, linker, &mut code)?,
             Self::GroupCallback(callback) => locals = callback.emit(linker, &mut code)?,
+            Self::ToMap(params) => to_map::factory(params, linker, &mut code)?,
+            Self::MapCallback(callback) => locals = callback.emit(linker, &mut code)?,
             Self::Adapt(filter) => locals = adapt(filter, linker, &mut code)?,
             Self::AdaptedAccumulate => adapted_accumulate(linker, &mut code)?,
         }
         code.push(W::End);
         Ok(Body::new(locals, code))
     }
+}
+
+pub(in crate::wasm::bytecode) fn function_chain<R: Read + Seek>(
+    compose: bool,
+    linker: &mut Linker<R>,
+    mut code: Vec<W<'static>>,
+) -> Body {
+    nonnull(1, linker, &mut code);
+    let (first, second) = if compose { (1, 0) } else { (0, 1) };
+    code.extend([
+        W::LocalGet(first),
+        W::LocalGet(second),
+        W::StructNew(instance(ChainedFunction, linker)),
+        W::End,
+    ]);
+    Body::new([], code)
+}
+
+fn apply_chain<R: Read + Seek>(linker: &mut Linker<R>, code: &mut Vec<W<'static>>) -> Result<()> {
+    let chain = instance(ChainedFunction, linker);
+    let apply = call(FUNCTION, "apply", APPLY, linker)?;
+    code.extend(field(chain, 0, 1));
+    code.extend(field(chain, 0, 0));
+    code.extend([W::LocalGet(1), W::Call(apply), W::Call(apply)]);
+    Ok(())
+}
+
+fn collecting_and_then<R: Read + Seek>(
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    const FLAGS: u32 = 2;
+    const SET: &str = "java/util/Set";
+    const ELEMENT: &str = "(Ljava/lang/Object;)Z";
+    nonnull(0, linker, code);
+    code.extend([
+        W::LocalGet(0),
+        W::Call(call(Collector.name(), "characteristics", CHAR_SET, linker)?),
+        W::LocalTee(FLAGS),
+    ]);
+    characteristic(IDENTITY_FINISH, linker, code);
+    code.extend([
+        W::Call(call(SET, "contains", ELEMENT, linker)?),
+        W::If(BlockType::Empty),
+        W::LocalGet(FLAGS),
+        W::Call(call(SET, "size", "()I", linker)?),
+        W::I32Const(1),
+        W::I32Eq,
+        W::If(BlockType::Result(PAYLOAD)),
+        W::Call(empty_set(linker)?),
+        W::Else,
+        W::LocalGet(FLAGS),
+        W::Call(static_method(
+            "java/util/EnumSet",
+            "copyOf",
+            "(Ljava/util/Collection;)Ljava/util/EnumSet;",
+            linker,
+        )?),
+        W::LocalTee(FLAGS),
+    ]);
+    characteristic(IDENTITY_FINISH, linker, code);
+    code.extend([
+        W::Call(call(SET, "remove", ELEMENT, linker)?),
+        W::Drop,
+        W::LocalGet(FLAGS),
+    ]);
+    unmodifiable_set(linker, code)?;
+    code.extend([W::End, W::LocalSet(FLAGS), W::End]);
+    for (method, descriptor) in [
+        ("supplier", SUPPLY),
+        ("accumulator", ACCUMULATE),
+        ("combiner", COMBINE),
+        ("finisher", FINISH),
+    ] {
+        code.extend([
+            W::LocalGet(0),
+            W::Call(call(Collector.name(), method, descriptor, linker)?),
+        ]);
+    }
+    code.extend([
+        W::LocalGet(1),
+        W::Call(call(FUNCTION, "andThen", FUNCTION_CHAIN, linker)?),
+        W::LocalGet(FLAGS),
+        W::StructNew(instance(CollectorImpl, linker)),
+    ]);
+    Ok(vec![PAYLOAD])
 }
 
 fn adapt<R: Read + Seek>(

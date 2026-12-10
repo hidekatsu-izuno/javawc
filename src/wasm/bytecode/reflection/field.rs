@@ -13,7 +13,7 @@ use super::super::{
 };
 use super::{
     Call, Member, Type,
-    invoke::{Adapter, argument, check_receiver},
+    invoke::{Adapter, Helper, argument},
 };
 
 pub(super) fn read_only<R>(member: &Member, classes: &Classes<R>) -> bool {
@@ -25,24 +25,44 @@ pub(super) fn read_only<R>(member: &Member, classes: &Classes<R>) -> bool {
         })
 }
 
+#[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
+pub(super) enum Failure {
+    ReadOnly,
+    IncompatibleType,
+}
+
+pub(super) fn failure<R>(member: &Member, call: Call, classes: &Classes<R>) -> Option<Failure> {
+    let compatible = match (call, member.result) {
+        (Call::Get(Some(target)), Type::Primitive(source)) => source.widens_to(target),
+        (Call::Set(Some(source)), Type::Primitive(target)) => source.widens_to(target),
+        (Call::Get(None) | Call::Set(None), _) => true,
+        _ => false,
+    };
+    // A typed setter rejects an incompatible field before checking whether
+    // that field can be written.
+    if !compatible {
+        Some(Failure::IncompatibleType)
+    } else if call.writes() && member.access & FINAL != 0 && read_only(member, classes) {
+        Some(Failure::ReadOnly)
+    } else {
+        None
+    }
+}
+
 pub(super) fn adapter<R: Read + Seek>(
     member: &Member,
     call: Call,
     signature: Signature,
     linker: &mut Linker<R>,
 ) -> Result<Adapter> {
-    let unsupported = match (call, member.result) {
-        (Call::Set(_), _) if member.access & FINAL != 0 && read_only(member, &linker.classes) => {
-            Some(Builtin::IllegalAccessException)
-        }
-        (Call::Get(Some(target)), Type::Primitive(source)) if source.widens_to(target) => None,
-        (Call::Set(Some(source)), Type::Primitive(target)) if source.widens_to(target) => None,
-        (Call::Get(None) | Call::Set(None), _) => None,
-        _ => Some(Builtin::IllegalArgumentException),
-    };
+    let unsupported = failure(member, call, &linker.classes);
     let initializer = linker.initialize(member.owner);
     let mut code = vec![W::Call(initializer)];
-    if let Some(exception) = unsupported {
+    if let Some(failure) = unsupported {
+        let exception = match failure {
+            Failure::ReadOnly => Builtin::IllegalAccessException,
+            Failure::IncompatibleType => Builtin::IllegalArgumentException,
+        };
         code.extend(exceptions::throw_new(linker.exception(exception)));
     } else if call == Call::Get(None)
         && let Some((_, mirror)) = linker.primitive_type_field(&member.reference, true, false)?
@@ -52,10 +72,9 @@ pub(super) fn adapter<R: Read + Seek>(
         let slot = linker.reflected_field_storage(member)?;
         let is_static = member.access & STATIC != 0;
         if !is_static {
-            let null = linker.exception(Builtin::NullPointerException);
-            let illegal = linker.exception(Builtin::IllegalArgumentException);
-            check_receiver(slot.owner, 0, null, illegal, &mut code);
             code.extend([
+                W::LocalGet(0),
+                W::Call(linker.reflect_helper(Helper::Receiver(slot.owner))),
                 W::LocalGet(0),
                 W::RefCastNonNull(HeapType::Concrete(slot.owner)),
             ]);
@@ -85,8 +104,8 @@ pub(super) fn adapter<R: Read + Seek>(
                     code.push(W::LocalGet(1));
                     source.convert(target, &mut code);
                 } else {
-                    let illegal = linker.exception(Builtin::IllegalArgumentException);
-                    argument(member.result, 1, illegal, linker, &mut code);
+                    code.push(W::LocalGet(1));
+                    argument(member.result, linker, &mut code);
                 }
                 code.extend(narrow(&member.reference.descriptor));
                 if is_static {

@@ -1,10 +1,30 @@
 //! Guest file paths and operations on WASI preopened directories.
 
+mod access;
+mod attributes;
+mod basic;
+mod channel;
+mod delete_on_exit;
 mod directory;
+mod file_permission;
+mod file_time;
 mod http_input;
+mod links;
 mod matcher;
+mod move_file;
 mod output;
 mod path;
+mod real_path;
+mod store;
+mod temp_entries;
+mod temporary;
+mod zip_file;
+mod zip_output;
+
+pub(super) use channel::locking::Shared as ChannelLocks;
+pub(super) use delete_on_exit::PendingDeletions;
+pub(in crate::runtime_cli) use channel::{BufferBacking, BufferEndpoint, buffer_offset};
+pub(in crate::runtime_cli) use temporary::TemporaryDirectory;
 
 use std::time::Duration;
 
@@ -37,9 +57,23 @@ pub(super) fn link<T: 'static>(
     runtime: fn(&mut T) -> &mut Runtime,
 ) -> Result<()> {
     path::link(linker, runtime)?;
+    access::link(linker, runtime)?;
     matcher::link(linker)?;
     output::link(linker, runtime)?;
+    channel::link(linker)?;
+    delete_on_exit::link(linker, runtime)?;
+    zip_file::link(linker, runtime)?;
+    zip_output::link(linker, runtime)?;
     directory::link(linker, runtime)?;
+    links::link(linker, runtime)?;
+    move_file::link(linker, runtime)?;
+    temp_entries::link(linker, runtime)?;
+    file_time::link(linker)?;
+    real_path::link(linker, runtime)?;
+    file_permission::link(linker, runtime)?;
+    attributes::link(linker, runtime)?;
+    basic::link(linker, runtime)?;
+    store::link(linker, runtime)?;
     http_input::link(linker, runtime)?;
     linker.func_wrap(
         abi::MODULE,
@@ -73,6 +107,9 @@ pub(super) fn link<T: 'static>(
                 ),
                 text::PARENT => parent_units(&child).map(<[u16]>::to_vec),
                 text::ABSOLUTE => Some(absolute(&child, cwd(runtime(caller.data_mut())))),
+                text::URI_PATH | text::URI_DIRECTORY_PATH => {
+                    Some(uri_path(child, op == text::URI_DIRECTORY_PATH))
+                }
                 _ => wasmtime::bail!("unknown file path operation {op}"),
             };
             value
@@ -208,7 +245,7 @@ fn cwd(runtime: &Runtime) -> &str {
         .map_or(ROOT, String::as_str)
 }
 
-fn normalize(path: &[u16]) -> Vec<u16> {
+pub(super) fn normalize(path: &[u16]) -> Vec<u16> {
     let mut normalized = Vec::with_capacity(path.len());
     for &unit in path {
         if unit != SEPARATOR || normalized.last() != Some(&SEPARATOR) {
@@ -253,10 +290,49 @@ fn absolute(path: &[u16], cwd: &str) -> Vec<u16> {
     }
 }
 
+fn uri_path(mut path: Vec<u16>, directory: bool) -> Vec<u16> {
+    const SLASH: u16 = b'/' as u16;
+    for unit in &mut path {
+        if *unit == SEPARATOR {
+            *unit = SLASH;
+        }
+    }
+    if path.starts_with(&[SLASH, SLASH]) {
+        // Keep a leading UNC-like name in the path, leaving the URI authority empty.
+        path.splice(..0, [SLASH, SLASH]);
+    } else if !path.starts_with(&[SLASH]) {
+        path.insert(0, SLASH);
+    }
+    if directory && path.last() != Some(&SLASH) {
+        path.push(SLASH);
+    }
+    path
+}
+
 #[derive(Clone)]
 struct Location {
     dir: Dir,
     path: String,
+}
+
+pub(super) fn url_metadata(runtime: &Runtime, path: Option<&[u16]>, operation: i32) -> i64 {
+    use javawc::wasm::archive_runtime::url_connection as op;
+    let stat = path
+        .and_then(|path| Location::resolve(runtime, path, 25))
+        .and_then(|location| location.stat(true).ok());
+    match operation {
+        op::CONTENT_LENGTH => stat
+            .and_then(|stat| i64::try_from(stat.size).ok())
+            .unwrap_or(-1),
+        op::LAST_MODIFIED => stat
+            .and_then(|stat| stat.data_modification_timestamp)
+            .map_or(0, |time| {
+                (time.seconds as i64)
+                    .wrapping_mul(1000)
+                    .wrapping_add(i64::from(time.nanoseconds / 1_000_000))
+            }),
+        _ => 0,
+    }
 }
 
 pub(super) fn download_directory_error(runtime: &Runtime, path: &[u16]) -> Option<&'static str> {
@@ -496,7 +572,7 @@ impl Location {
                         || view.remove_directory_at(dir, path).await.is_ok()
                 }
                 mutation::MKDIR => view.create_directory_at(dir, path).await.is_ok(),
-                mutation::MKDIRS => mkdirs(&mut view, dir, &path).await,
+                mutation::MKDIRS => mkdirs(&mut view, dir, &path, false).await.is_ok(),
                 mutation::RENAME => {
                     let Some((new_dir, new_path)) =
                         target.and_then(|target| fs.location(target).ok())
@@ -600,7 +676,8 @@ async fn mkdirs(
     view: &mut WasiFilesystemCtxView<'_>,
     dir: Resource<Descriptor>,
     path: &str,
-) -> bool {
+    accept_existing_leaf: bool,
+) -> std::result::Result<bool, ErrorCode> {
     let mut pending = Vec::new();
     let mut text = path;
     loop {
@@ -612,40 +689,57 @@ async fn mkdirs(
                     .rsplit_once('/')
                     .filter(|(parent, _)| !parent.is_empty())
                 else {
-                    return false;
+                    return Err(ErrorCode::NoEntry);
                 };
                 text = parent;
             }
-            Err(error)
-                if !pending.is_empty() && error.downcast_ref() == Some(&ErrorCode::Exist) =>
-            {
-                let directory = view
-                    .stat_at(copy(&dir), PathFlags::SYMLINK_FOLLOW, text.to_owned())
-                    .await;
-                if directory.is_ok_and(|stat| stat.type_ == DescriptorType::Directory) {
+            Err(error) if error.downcast_ref() == Some(&ErrorCode::Exist) => {
+                let flags = if pending.is_empty() {
+                    if !accept_existing_leaf {
+                        return Err(ErrorCode::Exist);
+                    }
+                    PathFlags::empty()
+                } else {
+                    PathFlags::SYMLINK_FOLLOW
+                };
+                if view
+                    .stat_at(copy(&dir), flags, text.to_owned())
+                    .await
+                    .is_ok_and(|stat| stat.type_ == DescriptorType::Directory)
+                {
                     break;
                 }
-                return false;
+                return Err(if pending.is_empty() {
+                    ErrorCode::Exist
+                } else {
+                    ErrorCode::NotDirectory
+                });
             }
-            Err(_) => return false,
+            Err(error) => return Err(error.downcast_ref().copied().unwrap_or(ErrorCode::Io)),
         }
     }
+    let created_parents = !pending.is_empty();
     while let Some(target) = pending.pop() {
         if let Err(error) = view
             .create_directory_at(copy(&dir), target.to_owned())
             .await
         {
             // A concurrent mkdir of an intermediate parent can be used when it is a directory.
-            if pending.is_empty()
+            let flags = if pending.is_empty() {
+                PathFlags::empty()
+            } else {
+                PathFlags::SYMLINK_FOLLOW
+            };
+            if (pending.is_empty() && !accept_existing_leaf)
                 || error.downcast_ref() != Some(&ErrorCode::Exist)
                 || !view
-                    .stat_at(copy(&dir), PathFlags::SYMLINK_FOLLOW, target.to_owned())
+                    .stat_at(copy(&dir), flags, target.to_owned())
                     .await
                     .is_ok_and(|stat| stat.type_ == DescriptorType::Directory)
             {
-                return false;
+                return Err(error.downcast_ref().copied().unwrap_or(ErrorCode::Io));
             }
         }
     }
-    true
+    Ok(created_parents)
 }

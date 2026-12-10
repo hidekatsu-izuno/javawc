@@ -9,7 +9,7 @@ use std::borrow::Cow;
 use std::sync::OnceLock;
 
 pub(super) use servlet::{
-    BinaryContext, BinaryDeployment, BinaryRegistration, binary_registrations,
+    BinaryContext, BinaryDeployment, BinaryInitializer, BinaryRegistration, binary_registrations,
 };
 
 use wasm_compose::graph::{Component, CompositionGraph, InstanceId};

@@ -1,6 +1,6 @@
 //! Checked native memory addresses belonging to a Java Wasmtime store.
 
-mod mapping;
+pub(super) mod mapping;
 mod perf_data;
 
 use std::{alloc, cell::RefCell, collections::BTreeMap, ops::Range};
@@ -426,7 +426,7 @@ fn scalar_width(width: i32) -> Result<usize> {
     Ok(width as usize)
 }
 
-fn read_load_average(sample: &mut [f64; 3], requested: i32) -> i32 {
+pub(super) fn read_load_average(sample: &mut [f64; 3], requested: i32) -> i32 {
     #[cfg(any(
         target_os = "linux",
         target_os = "macos",

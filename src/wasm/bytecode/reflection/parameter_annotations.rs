@@ -1,18 +1,25 @@
 //! Declaration annotations stored on JVM executable parameters.
 
-use std::io::{Read, Seek};
+use std::{
+    io::{Read, Seek},
+    ops::Range,
+};
 
 use anyhow::{Result, bail};
 use wasm_encoder::{BlockType, Instruction as W, ValType};
 
 use crate::java::classfile::{ClassNesting, ENUM, RuntimeAnnotation, STATIC};
 use crate::wasm::bytecode::{
+    Body, Signature, Value,
     annotation::{self, instances::Instances},
     exceptions::{Builtin, throw_new, throw_new_with_message},
     link::Linker,
 };
 
-use super::{Kind, Layout, Member};
+use super::{
+    Kind, Layout, Member,
+    executable_pages::{self, Page},
+};
 
 type Row = Option<Vec<Vec<W<'static>>>>;
 
@@ -23,6 +30,7 @@ pub(in crate::wasm::bytecode) struct ParameterAnnotations {
     dynamic: u32,
     parsed_empty: u32,
     tables: Vec<std::result::Result<Vec<Row>, u32>>,
+    pages: Vec<Page>,
 }
 
 impl ParameterAnnotations {
@@ -34,6 +42,7 @@ impl ParameterAnnotations {
             dynamic: linker.exception(Builtin::UnsupportedOperationException),
             parsed_empty: linker.empty_annotations(),
             tables: Vec::new(),
+            pages: Vec::new(),
         })
     }
 
@@ -124,18 +133,68 @@ impl ParameterAnnotations {
         Ok(Some(row))
     }
 
+    pub(in crate::wasm::bytecode) fn finalize_pages(
+        &mut self,
+        mut register: impl FnMut(u32, Signature, Body) -> u32,
+    ) {
+        let ranges = executable_pages::ranges(self.tables.iter().map(|table| {
+            12 + table.as_ref().map_or(5, |rows| {
+                rows.len() + rows.iter().flatten().flatten().map(Vec::len).sum::<usize>()
+            })
+        }));
+        if ranges.is_empty() {
+            return;
+        }
+        let signature = Signature {
+            params: vec![Value::Int],
+            result: Some(Value::Ref(self.table_array)),
+        };
+        for range in ranges {
+            let first = range.start as u32;
+            let last_member = (range.end - 1) as u32;
+            let mut code = Vec::new();
+            self.emit_rows(range, 0, &mut code);
+            code.extend(throw_new(self.dynamic));
+            code.push(W::End);
+            let function = register(first, signature.clone(), Body::new([], code));
+            self.pages.push(Page {
+                last_member,
+                function,
+            });
+        }
+        self.tables.clear();
+    }
+
     pub(super) fn emit(&self, layout: Layout, code: &mut Vec<W<'static>>) -> Vec<ValType> {
         const MEMBER: u32 = 1;
         layout.member_id(code);
         code.push(W::LocalSet(MEMBER));
-        for (id, table) in self.tables.iter().enumerate() {
+        if self.pages.is_empty() {
+            self.emit_rows(0..self.tables.len(), MEMBER, code);
+        } else {
+            for page in &self.pages {
+                page.branch(MEMBER, code);
+                code.extend([
+                    W::LocalGet(MEMBER),
+                    W::Call(page.function),
+                    W::Return,
+                    W::End,
+                ]);
+            }
+        }
+        code.extend(throw_new(self.dynamic));
+        vec![ValType::I32]
+    }
+
+    fn emit_rows(&self, range: Range<usize>, member: u32, code: &mut Vec<W<'static>>) {
+        for id in range {
             code.extend([
-                W::LocalGet(MEMBER),
+                W::LocalGet(member),
                 W::I32Const(id as i32),
                 W::I32Eq,
                 W::If(BlockType::Empty),
             ]);
-            match table {
+            match &self.tables[id] {
                 Ok(rows) => {
                     for row in rows {
                         // Parsed empty lists share an array in OpenJDK. Absent
@@ -166,7 +225,5 @@ impl ParameterAnnotations {
             }
             code.push(W::End);
         }
-        code.extend(throw_new(self.dynamic));
-        vec![ValType::I32]
     }
 }

@@ -1,0 +1,336 @@
+//! Formatter parse results and temporal queries.
+
+use super::*;
+use crate::wasm::archive_runtime::chrono::Field;
+use wasm_encoder::RefType;
+
+mod queries;
+
+const ACCESSOR: Builtin = Builtin::Temporal(temporal::Class::Accessor);
+const TEMPORAL_FIELD: Builtin = Builtin::Temporal(temporal::Class::Field);
+const TEMPORAL_QUERY: Builtin = Builtin::Temporal(temporal::Class::Query);
+const LONG: &str = "(Ljava/time/temporal/TemporalField;)J";
+const SUPPORTS: &str = "(Ljava/time/temporal/TemporalField;)Z";
+const RANGE: &str = "(Ljava/time/temporal/TemporalField;)Ljava/time/temporal/ValueRange;";
+const QUERY: &str = "(Ljava/time/temporal/TemporalQuery;)Ljava/lang/Object;";
+const QUERY_FROM: &str = "(Ljava/time/temporal/TemporalAccessor;)Ljava/lang/Object;";
+const FACTORY: &str = "()Ljava/time/temporal/TemporalQuery;";
+const EXTERN: ValType = ValType::Ref(RefType::EXTERNREF);
+const ZONE_ID: u32 = 1;
+pub(super) const FIELDS: &[ValType] = &[EXTERN, PAYLOAD];
+
+#[derive(Clone, Copy)]
+pub(in crate::wasm::bytecode) enum Access {
+    Supports,
+    Int,
+    Long,
+    Range,
+}
+
+#[derive(Clone, Copy)]
+pub(in crate::wasm::bytecode) enum Method {
+    Parse(bool),
+    Access(Access),
+    Query,
+    Factory(queries::Kind),
+    QueryFrom,
+    OffsetFrom,
+}
+
+impl Method {
+    runtime_methods! {
+        [pub(super) fn] class, name, descriptor => Self;
+        (Formatter, "parse", "(Ljava/lang/CharSequence;)Ljava/time/temporal/TemporalAccessor;") =>
+            Self::Parse(false),
+        (Formatter, "parse", "(Ljava/lang/CharSequence;Ljava/time/temporal/TemporalQuery;)Ljava/lang/Object;") =>
+            Self::Parse(true),
+        (Parsed, "isSupported", SUPPORTS) => Self::Access(Access::Supports),
+        (Parsed, "get", "(Ljava/time/temporal/TemporalField;)I") => Self::Access(Access::Int),
+        (Parsed, "getLong", LONG) => Self::Access(Access::Long),
+        (Parsed, "range", RANGE) => Self::Access(Access::Range),
+        (Parsed, "query", QUERY) => Self::Query,
+        (Queries, "zoneId", FACTORY) => Self::Factory(queries::Kind::ZoneId),
+        (Queries, "zone", FACTORY) => Self::Factory(queries::Kind::Zone),
+        (Queries, "offset", FACTORY) => Self::Factory(queries::Kind::Offset),
+        (Queries, "localDate", FACTORY) => Self::Factory(queries::Kind::LocalDate),
+        (Queries, "localTime", FACTORY) => Self::Factory(queries::Kind::LocalTime),
+        (QueryValue, "queryFrom", QUERY_FROM) => Self::QueryFrom,
+        (OffsetDateTime, "from", "(Ljava/time/temporal/TemporalAccessor;)Ljava/time/OffsetDateTime;") => Self::OffsetFrom,
+    }
+
+    pub(super) fn access(self) -> u16 {
+        PUBLIC
+            | if matches!(self, Self::Factory(_) | Self::OffsetFrom) {
+                STATIC
+            } else {
+                0
+            }
+    }
+
+    pub(super) fn emit<R: Read + Seek>(
+        self,
+        class: u32,
+        linker: &mut Linker<R>,
+        code: &mut Vec<W<'static>>,
+    ) -> Result<Vec<ValType>> {
+        match self {
+            Self::Parse(query) => parse(query, class, linker, code),
+            Self::Access(access) => get(access, class, linker, code),
+            Self::Query => {
+                require_nonnull(1, "query", linker, code);
+                let query = virtual_call(TEMPORAL_QUERY, "queryFrom", QUERY_FROM, linker)?;
+                code.extend([W::LocalGet(1), W::LocalGet(0), W::Call(query)]);
+                Ok(Vec::new())
+            }
+            Self::Factory(kind) => {
+                queries::factory(kind, linker, code);
+                Ok(Vec::new())
+            }
+            Self::QueryFrom => queries::from(class, linker, code),
+            Self::OffsetFrom => queries::offset_date_time(class, linker, code),
+        }
+    }
+}
+
+fn parse<R: Read + Seek>(
+    query: bool,
+    class: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    let text = 2 + u32::from(query);
+    let (handle, zone, index, message, cause) = (text + 1, text + 2, text + 3, text + 4, text + 5);
+    let string = linker.runtime_string();
+    require_nonnull(1, "text", linker, code);
+    if query {
+        require_nonnull(2, "query", linker, code);
+    }
+    temporal::string_from_sequence(1, linker, code)?;
+    code.push(W::LocalSet(text));
+    field(string, 0, text, code);
+    code.push(W::RefCastNonNull(ARRAY_HEAP));
+    formatters::parse_input(0, linker, code)?;
+    code.extend([
+        W::I32Const(i32::from(linker.classes.target_release())),
+        W::Call(linker.import(Import::ZonedTemporalParse)),
+        W::LocalSet(cause),
+        W::LocalSet(message),
+        W::LocalSet(index),
+        W::LocalSet(zone),
+        W::LocalSet(handle),
+        W::LocalGet(index),
+        W::I32Const(0),
+        W::I32GeS,
+        W::If(BlockType::Empty),
+        W::LocalGet(message),
+        W::StructNew(string),
+        W::LocalSet(message),
+        W::LocalGet(cause),
+        W::RefIsNull,
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+        W::LocalGet(cause),
+        W::StructNew(string),
+        W::LocalSet(cause),
+    ]);
+    code.extend(exceptions::new_throwable(
+        linker.exception(Builtin::DateTimeException),
+        W::RefNull(NULL_REF),
+        W::LocalGet(cause),
+        false,
+    ));
+    code.extend([W::LocalSet(cause), W::End]);
+    temporal::throw_parse_error(
+        linker.exception(Builtin::DateTimeParseException),
+        W::LocalGet(message),
+        W::LocalGet(text),
+        W::LocalGet(index),
+        W::LocalGet(cause),
+        code,
+    );
+    code.push(W::End);
+    let parsed = linker.builtin_instance(Parsed.builtin());
+    let zone_of = instant::static_call(
+        class,
+        ZoneId.builtin(),
+        "of",
+        "(Ljava/lang/String;)Ljava/time/ZoneId;",
+        linker,
+    )?;
+    if query {
+        code.push(W::LocalGet(2));
+    }
+    code.extend([
+        W::LocalGet(handle),
+        W::LocalGet(zone),
+        W::RefIsNull,
+        W::If(BlockType::Result(PAYLOAD)),
+        W::RefNull(NULL_REF),
+        W::Else,
+        W::LocalGet(zone),
+        W::StructNew(string),
+        W::Call(zone_of),
+        W::End,
+        W::StructNew(parsed),
+    ]);
+    if query {
+        let query_from = virtual_call(TEMPORAL_QUERY, "queryFrom", QUERY_FROM, linker)?;
+        code.push(W::Call(query_from));
+    }
+    Ok(vec![
+        PAYLOAD,
+        EXTERN,
+        PAYLOAD,
+        ValType::I32,
+        PAYLOAD,
+        PAYLOAD,
+    ])
+}
+
+fn get<R: Read + Seek>(
+    access: Access,
+    class: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    let chrono = linker.classes.load_builtin(Builtin::ChronoField);
+    if matches!(access, Access::Supports) {
+        code.extend([
+            W::LocalGet(1),
+            W::RefIsNull,
+            W::If(BlockType::Empty),
+            W::I32Const(0),
+            W::Return,
+            W::End,
+        ]);
+    } else {
+        super::super::documents::nonnull(1, linker, code);
+    }
+    let (method, descriptor) = match access {
+        Access::Supports => ("isSupportedBy", "(Ljava/time/temporal/TemporalAccessor;)Z"),
+        Access::Range => (
+            "rangeRefinedBy",
+            "(Ljava/time/temporal/TemporalAccessor;)Ljava/time/temporal/ValueRange;",
+        ),
+        Access::Int | Access::Long => ("getFrom", "(Ljava/time/temporal/TemporalAccessor;)J"),
+    };
+    let fallback = virtual_call(TEMPORAL_FIELD, method, descriptor, linker)?;
+    code.extend([
+        W::LocalGet(1),
+        W::RefTestNonNull(HeapType::Concrete(chrono)),
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+        W::LocalGet(1),
+        W::LocalGet(0),
+        W::Call(fallback),
+    ]);
+    if matches!(access, Access::Int) {
+        code.push(W::I32WrapI64);
+    }
+    code.extend([W::Return, W::End]);
+    field(class, 0, 0, code);
+    code.push(W::RefAsNonNull);
+    field(chrono, 1, 1, code);
+    code.extend([
+        W::I32Const(i32::from(linker.classes.target_release())),
+        W::Call(linker.import(Import::ZonedTemporalFieldValue)),
+    ]);
+    if matches!(access, Access::Supports) {
+        code.extend([W::LocalSet(2), W::Drop, W::LocalGet(2)]);
+        return Ok(vec![ValType::I32]);
+    }
+    code.extend([W::I32Eqz, W::If(BlockType::Empty)]);
+    let show = virtual_call(Builtin::ChronoField, "toString", GET_ID, linker)?;
+    code.extend([
+        W::Call(concat::word("Unsupported field: ", linker)),
+        W::LocalGet(1),
+        W::Call(show),
+        W::Call(linker.concatenate_strings(2)),
+        W::LocalSet(3),
+    ]);
+    exceptions::throw_new_with_message(
+        linker.exception(UnsupportedField.builtin()),
+        W::LocalGet(3),
+        code,
+    );
+    code.extend([W::End, W::LocalSet(2)]);
+    match access {
+        Access::Int => {
+            let check = virtual_call(Builtin::ChronoField, "checkValidIntValue", "(J)I", linker)?;
+            code.extend([W::LocalGet(1), W::LocalGet(2), W::Call(check)]);
+        }
+        Access::Long => code.push(W::LocalGet(2)),
+        Access::Range => {
+            let range = virtual_call(
+                Builtin::ChronoField,
+                "range",
+                "()Ljava/time/temporal/ValueRange;",
+                linker,
+            )?;
+            code.extend([W::LocalGet(1), W::Call(range)]);
+        }
+        Access::Supports => unreachable!(),
+    }
+    Ok(vec![ValType::I64, PAYLOAD])
+}
+
+fn chrono_field<R: Read + Seek>(field: Field, linker: &mut Linker<R>, code: &mut Vec<W<'static>>) {
+    let chrono = linker.classes.load_builtin(Builtin::ChronoField);
+    code.extend([
+        W::Call(linker.initialize(chrono)),
+        W::GlobalGet(
+            linker
+                .object_constant(Builtin::ChronoField, field.name())
+                .index,
+        ),
+    ]);
+}
+
+pub(in crate::wasm::bytecode) fn instant_from<R: Read + Seek>(
+    class: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    require_nonnull(0, "temporal", linker, code);
+    code.extend([
+        W::LocalGet(0),
+        W::RefTestNonNull(HeapType::Concrete(class)),
+        W::If(BlockType::Empty),
+        W::LocalGet(0),
+        W::Return,
+        W::End,
+    ]);
+    for source in [Zoned.builtin(), OffsetDateTime.builtin()] {
+        let source_type = linker.classes.load_builtin(source);
+        let to_instant = virtual_call(source, "toInstant", TO_INSTANT, linker)?;
+        code.extend([
+            W::LocalGet(0),
+            W::RefTestNonNull(HeapType::Concrete(source_type)),
+            W::If(BlockType::Empty),
+            W::LocalGet(0),
+            W::Call(to_instant),
+            W::Return,
+            W::End,
+        ]);
+    }
+    let get_long = virtual_call(ACCESSOR, "getLong", LONG, linker)?;
+    let get = virtual_call(
+        ACCESSOR,
+        "get",
+        "(Ljava/time/temporal/TemporalField;)I",
+        linker,
+    )?;
+    let factory = instant::static_call(
+        class,
+        Builtin::Instant,
+        "ofEpochSecond",
+        "(JJ)Ljava/time/Instant;",
+        linker,
+    )?;
+    code.push(W::LocalGet(0));
+    chrono_field(Field::InstantSeconds, linker, code);
+    code.extend([W::Call(get_long), W::LocalGet(0)]);
+    chrono_field(Field::NanoOfSecond, linker, code);
+    code.extend([W::Call(get), W::I64ExtendI32S, W::Call(factory)]);
+    Ok(())
+}

@@ -1,0 +1,326 @@
+//! Archive imports for immutable date-time patterns and locale names.
+
+use std::sync::Mutex;
+
+use javawc::wasm::archive_runtime::zoned_date_time::pattern::{self, Pattern};
+use wasmtime::{ExternRef, Rooted, StructRef, error::Context};
+
+use super::*;
+use crate::runtime_cli::archive::locale;
+use javawc::wasm::archive_runtime::chrono::{ABSENT, Field};
+
+type Handle = Rooted<ExternRef>;
+type Object = Rooted<StructRef>;
+
+struct Program {
+    pattern: Pattern,
+    names: pattern::Names<'static>,
+    release: i32,
+}
+
+pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
+    linker.func_wrap(
+        MODULE,
+        Import::ZonedBuilderNew.name(),
+        |mut caller: Caller<'_, T>| ExternRef::new(&mut caller, Mutex::new(Pattern::default())),
+    )?;
+    linker.func_wrap(
+        MODULE,
+        Import::ZonedBuilderCase.name(),
+        |caller: Caller<'_, T>, handle: Handle, insensitive: i32| -> Result<()> {
+            builder(&caller, &handle)?
+                .lock()
+                .unwrap()
+                .case_insensitive(insensitive != 0);
+            Ok(())
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
+        Import::ZonedBuilderAppend.name(),
+        |mut caller: Caller<'_, T>, handle: Handle, text: GuestArray, pattern: i32| {
+            let input = units(&mut caller, &text)?;
+            let result = {
+                let mut builder = builder(&caller, &handle)?.lock().unwrap();
+                if pattern != 0 {
+                    builder.append_pattern(&input)
+                } else {
+                    builder.append_literal(input);
+                    Ok(())
+                }
+            };
+            match result {
+                Ok(()) => Ok(None),
+                Err(message) => Ok(Some(char_array(
+                    &mut caller,
+                    &text,
+                    message.encode_utf16(),
+                )?)),
+            }
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
+        Import::ZonedBuilderCompose.name(),
+        |caller: Caller<'_, T>, handle: Handle, child: Option<Handle>, style: i32| -> Result<()> {
+            let child = child
+                .as_ref()
+                .map(|handle| get(&caller, handle))
+                .transpose()?;
+            builder(&caller, &handle)?
+                .lock()
+                .unwrap()
+                .append_formatter(child.map(|child| &child.pattern), style);
+            Ok(())
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
+        Import::ZonedBuilderNumber.name(),
+        |mut caller: Caller<'_, T>,
+         handle: Handle,
+         field: i32,
+         operation: i32,
+         min: i32,
+         max: i32,
+         release: i32,
+         template: GuestArray| {
+            let field = Field::at(field).context("invalid ChronoField index")?;
+            let result = {
+                let mut builder = builder(&caller, &handle)?.lock().unwrap();
+                match operation {
+                    0 => builder.append_value(field, None),
+                    1 => builder.append_value(field, Some(min)),
+                    2 | 3 => builder.append_fraction(field, min, max, operation == 3, release),
+                    _ => unreachable!("invalid date-time formatter numeric operation"),
+                }
+            };
+            match result {
+                Ok(()) => Ok(None),
+                Err(message) => Ok(Some(char_array(
+                    &mut caller,
+                    &template,
+                    message.encode_utf16(),
+                )?)),
+            }
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
+        Import::ZonedBuilderOffset.name(),
+        |caller: Caller<'_, T>, handle: Handle| -> Result<()> {
+            builder(&caller, &handle)?
+                .lock()
+                .unwrap()
+                .append_offset_id();
+            Ok(())
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
+        Import::ZonedBuilderFinish.name(),
+        |mut caller: Caller<'_, T>, handle: Handle, locale: Object, release: i32| {
+            let locale = locale::decimal_locale(&mut caller, &locale)?;
+            let names = date_format::symbols(release, &locale).time_names();
+            let pattern = builder(&caller, &handle)?.lock().unwrap().clone();
+            ExternRef::new(
+                &mut caller,
+                Program {
+                    pattern,
+                    names,
+                    release,
+                },
+            )
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
+        Import::ZonedPatternCompile.name(),
+        |mut caller: Caller<'_, T>, template: GuestArray, locale: Object, release: i32| {
+            let input = units(&mut caller, &template)?;
+            match Pattern::compile(&input) {
+                Ok(pattern) => {
+                    let locale = locale::decimal_locale(&mut caller, &locale)?;
+                    let names = date_format::symbols(release, &locale).time_names();
+                    Ok((
+                        Some(ExternRef::new(
+                            &mut caller,
+                            Program {
+                                pattern,
+                                names,
+                                release,
+                            },
+                        )?),
+                        None,
+                    ))
+                }
+                Err(message) => Ok((
+                    None,
+                    Some(char_array(&mut caller, &template, message.encode_utf16())?),
+                )),
+            }
+        },
+    )?;
+    linker.func_wrap(MODULE, Import::ZonedPatternFormat.name(), render::<T>)?;
+    linker.func_wrap(MODULE, Import::ZonedPatternParse.name(), parse::<T>)?;
+    linker.func_wrap(MODULE, Import::ZonedTemporalParse.name(), temporal::<T>)?;
+    linker.func_wrap(
+        MODULE,
+        Import::ZonedTemporalField.name(),
+        |caller: Caller<'_, T>, value: Handle, field: i32, release: i32| {
+            Ok(parsed_field(&caller, &value, field, release)?.unwrap_or(ABSENT))
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
+        Import::ZonedTemporalFieldValue.name(),
+        |caller: Caller<'_, T>, value: Handle, field: i32, release: i32| {
+            let value = parsed_field(&caller, &value, field, release)?;
+            Ok((value.unwrap_or_default(), i32::from(value.is_some())))
+        },
+    )?;
+    Ok(())
+}
+
+fn parsed_field<T>(
+    caller: &Caller<'_, T>,
+    value: &Handle,
+    field: i32,
+    release: i32,
+) -> Result<Option<i64>> {
+    let value = value
+        .data(caller)?
+        .and_then(|data| data.downcast_ref::<pattern::Resolved>())
+        .context("invalid date-time parse result")?;
+    let field = Field::at(field).context("invalid ChronoField index")?;
+    Ok(value.get(field, release))
+}
+
+fn builder<'a, T>(caller: &'a Caller<'_, T>, handle: &Handle) -> Result<&'a Mutex<Pattern>> {
+    handle
+        .data(caller)?
+        .and_then(|value| value.downcast_ref())
+        .context("invalid date-time formatter builder")
+}
+
+fn get<'a, T>(caller: &'a Caller<'_, T>, handle: &Handle) -> Result<&'a Program> {
+    handle
+        .data(caller)?
+        .and_then(|value| value.downcast_ref())
+        .context("invalid date-time formatter pattern")
+}
+
+fn text<T>(caller: &mut Caller<'_, T>, array: Option<GuestArray>) -> Result<Option<String>> {
+    array
+        .map(|value| units(caller, &value).map(|units| String::from_utf16_lossy(&units)))
+        .transpose()
+}
+
+fn render<T>(
+    mut caller: Caller<'_, T>,
+    output: GuestArray,
+    style: i32,
+    program: Option<Handle>,
+    seconds: i64,
+    nanos: i32,
+    offset: i32,
+    region: Option<GuestArray>,
+    available: i32,
+) -> Result<(GuestArray, i32)> {
+    let value = abi::DateTime {
+        seconds,
+        nanos,
+        offset,
+    };
+    let region = text(&mut caller, region)?;
+    let result = if let Some(program) = program {
+        let program = get(&caller, &program)?;
+        program.pattern.format(
+            value,
+            available,
+            region.as_deref(),
+            &program.names,
+            program.release,
+        )
+    } else {
+        value
+            .format(style, region.as_deref())
+            .map(|text| text.encode_utf16().collect())
+            .map_err(|message| (message, false))
+    };
+    let (text, status) = match result {
+        Ok(text) => (text, 0),
+        Err((text, unsupported)) => (
+            text.encode_utf16().collect(),
+            if unsupported { 2 } else { 1 },
+        ),
+    };
+    Ok((char_array(&mut caller, &output, text)?, status))
+}
+
+fn parse<T>(
+    mut caller: Caller<'_, T>,
+    input: GuestArray,
+    style: i32,
+    program: Option<Handle>,
+    zone: Option<GuestArray>,
+    release: i32,
+) -> Result<Parsed> {
+    let value = units(&mut caller, &input)?;
+    let zone = text(&mut caller, zone)?;
+    let result = if let Some(program) = program {
+        let program = get(&caller, &program)?;
+        program
+            .pattern
+            .parse(&value, &program.names, zone.as_deref(), release)
+    } else {
+        abi::parse(&value, style, release)
+    };
+    super::parsed(&mut caller, &input, &value, result)
+}
+
+type TemporalResult = (
+    Option<Handle>,
+    Option<GuestArray>,
+    i32,
+    Option<GuestArray>,
+    Option<GuestArray>,
+);
+
+fn temporal<T>(
+    mut caller: Caller<'_, T>,
+    input: GuestArray,
+    style: i32,
+    program: Option<Handle>,
+    zone: Option<GuestArray>,
+    release: i32,
+) -> Result<TemporalResult> {
+    let value = units(&mut caller, &input)?;
+    let zone = text(&mut caller, zone)?;
+    let result = if let Some(program) = program {
+        let program = get(&caller, &program)?;
+        program
+            .pattern
+            .parse_temporal(&value, &program.names, zone.as_deref(), false, release)
+    } else {
+        abi::parse_temporal(&value, style, release, zone.as_deref())
+    };
+    Ok(match result {
+        Ok(value) => {
+            let zone = value
+                .zone_id()
+                .map(|name| char_array(&mut caller, &input, name.encode_utf16()))
+                .transpose()?;
+            let result = ExternRef::new(&mut caller, value)?;
+            (Some(result), zone, -1, None, None)
+        }
+        Err(error) => {
+            let message = char_array(&mut caller, &input, error.message(&value))?;
+            let cause = error
+                .cause
+                .map(|cause| char_array(&mut caller, &input, cause.encode_utf16()))
+                .transpose()?;
+            (None, None, error.index as i32, Some(message), cause)
+        }
+    })
+}

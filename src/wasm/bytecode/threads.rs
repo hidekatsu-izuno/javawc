@@ -1,6 +1,15 @@
-//! Java platform thread objects and calls into the cooperative scheduler.
+//! Java thread objects and calls into the cooperative scheduler.
 
+pub(super) mod builder;
+pub(super) mod contention;
+pub(super) mod counts;
+pub(super) mod group;
+pub(super) mod local;
+pub(super) mod lock_support;
 pub(super) mod scheduler;
+pub(super) mod shutdown;
+mod stop;
+mod trace;
 
 use std::io::{Read, Seek};
 
@@ -27,6 +36,19 @@ pub(super) const INTERRUPTED: u32 = 6;
 pub(super) const WAIT_TARGET: u32 = 7;
 pub(super) const DEADLINE: u32 = 8;
 pub(super) const WAIT_INTERRUPTED: u32 = 9;
+pub(super) const THREAD_LOCALS: u32 = 10;
+pub(super) const INHERITABLE_LOCALS: u32 = 11;
+pub(super) const GROUP: u32 = 12;
+pub(super) const PRIORITY: u32 = 13;
+const STACK_TRACE: u32 = 14;
+const PARK_PERMIT: u32 = 15;
+const PARK_BLOCKER: u32 = 16;
+pub(super) const WAITING_SYNCHRONIZER: u32 = 17;
+pub(super) const START_ORDER: u32 = 18;
+const HANDLER: u32 = 19;
+pub(super) const RANDOM_SEED: u32 = 20;
+pub(super) const RANDOM_INITIALIZED: u32 = 21;
+const STOP_REQUEST: u32 = 22;
 
 pub(super) const NEW: i32 = 0;
 pub(super) const RUNNABLE: i32 = 1;
@@ -35,6 +57,18 @@ pub(super) const JOINING: i32 = 3;
 pub(super) const BLOCKED: i32 = 4;
 pub(super) const WAITING: i32 = 5;
 pub(super) const TERMINATED: i32 = 6;
+pub(super) const PARKED_UNINTERRUPTIBLY: i32 = 7;
+pub(super) const WAITING_REFERENCE: i32 = 8;
+pub(super) const WAITING_FINALIZER: i32 = 9;
+const PARKED: i32 = 10;
+pub(super) const STATES: [&str; 6] = [
+    "NEW",
+    "RUNNABLE",
+    "BLOCKED",
+    "WAITING",
+    "TIMED_WAITING",
+    "TERMINATED",
+];
 
 pub(super) const FIELDS: &[ValType] = &[
     PAYLOAD,
@@ -47,16 +81,45 @@ pub(super) const FIELDS: &[ValType] = &[
     PAYLOAD,
     ValType::I64,
     ValType::I32,
+    PAYLOAD,
+    PAYLOAD,
+    PAYLOAD,
+    ValType::I32,
+    PAYLOAD,
+    ValType::I32,
+    PAYLOAD,
+    PAYLOAD,
+    ValType::I64,
+    PAYLOAD,
+    ValType::I64,
+    ValType::I32,
+    ValType::I32,
+    ValType::I64,
+    ValType::I64,
+    ValType::I64,
+    ValType::I64,
+    ValType::I64,
+    ValType::I64,
+    ValType::I64,
 ];
+const THREAD_FIELD_COUNT: usize = FIELDS.len();
 
 #[derive(Clone, Copy)]
 pub(super) enum Method {
-    Init {
-        name: Option<u32>,
-        target: Option<u32>,
-    },
+    Init(Init),
+    Group,
+    Priority,
+    Builder(bool),
+    StartVirtual,
+    Virtual,
+    Handler(bool),
+    DefaultHandler(bool),
+    Duration(bool),
+    SpinWait,
+
     Run,
     Start,
+    Stop,
     Alive,
     Get(u32),
     Name,
@@ -67,6 +130,9 @@ pub(super) enum Method {
     Join(u8),
     Sleep(bool),
     Yield,
+    StackTrace(bool),
+    State,
+    StateEnum(bool),
 }
 
 impl Method {
@@ -74,37 +140,82 @@ impl Method {
         (
             "<init>",
             "()V",
-            Self::Init {
-                name: None,
-                target: None,
-            },
+            Self::Init(Init::new(false, false, false, false, false)),
         ),
         (
             "<init>",
             "(Ljava/lang/String;)V",
-            Self::Init {
-                name: Some(1),
-                target: None,
-            },
+            Self::Init(Init::new(false, false, true, false, false)),
         ),
         (
             "<init>",
             "(Ljava/lang/Runnable;)V",
-            Self::Init {
-                name: None,
-                target: Some(1),
-            },
+            Self::Init(Init::new(false, true, false, false, false)),
         ),
         (
             "<init>",
             "(Ljava/lang/Runnable;Ljava/lang/String;)V",
-            Self::Init {
-                name: Some(2),
-                target: Some(1),
-            },
+            Self::Init(Init::new(false, true, true, false, false)),
         ),
+        (
+            "<init>",
+            "(Ljava/lang/ThreadGroup;Ljava/lang/String;)V",
+            Self::Init(Init::new(true, false, true, false, false)),
+        ),
+        (
+            "<init>",
+            "(Ljava/lang/ThreadGroup;Ljava/lang/Runnable;)V",
+            Self::Init(Init::new(true, true, false, false, false)),
+        ),
+        (
+            "<init>",
+            "(Ljava/lang/ThreadGroup;Ljava/lang/Runnable;Ljava/lang/String;)V",
+            Self::Init(Init::new(true, true, true, false, false)),
+        ),
+        (
+            "<init>",
+            "(Ljava/lang/ThreadGroup;Ljava/lang/Runnable;Ljava/lang/String;J)V",
+            Self::Init(Init::new(true, true, true, true, false)),
+        ),
+        (
+            "<init>",
+            "(Ljava/lang/ThreadGroup;Ljava/lang/Runnable;Ljava/lang/String;JZ)V",
+            Self::Init(Init::new(true, true, true, true, true)),
+        ),
+        ("getThreadGroup", "()Ljava/lang/ThreadGroup;", Self::Group),
+        ("ofPlatform", builder::OF_PLATFORM, Self::Builder(false)),
+        ("ofVirtual", builder::OF_VIRTUAL, Self::Builder(true)),
+        (
+            "startVirtualThread",
+            builder::THREAD_TASK,
+            Self::StartVirtual,
+        ),
+        ("isVirtual", "()Z", Self::Virtual),
+        (
+            "setUncaughtExceptionHandler",
+            "(Ljava/lang/Thread$UncaughtExceptionHandler;)V",
+            Self::Handler(true),
+        ),
+        (
+            "getUncaughtExceptionHandler",
+            "()Ljava/lang/Thread$UncaughtExceptionHandler;",
+            Self::Handler(false),
+        ),
+        (
+            "setDefaultUncaughtExceptionHandler",
+            "(Ljava/lang/Thread$UncaughtExceptionHandler;)V",
+            Self::DefaultHandler(true),
+        ),
+        (
+            "getDefaultUncaughtExceptionHandler",
+            "()Ljava/lang/Thread$UncaughtExceptionHandler;",
+            Self::DefaultHandler(false),
+        ),
+        ("getPriority", "()I", Self::Get(PRIORITY)),
+        ("setPriority", "(I)V", Self::Priority),
         ("run", "()V", Self::Run),
         ("start", "()V", Self::Start),
+        ("stop", "()V", Self::Stop),
         ("isAlive", "()Z", Self::Alive),
         ("getName", "()Ljava/lang/String;", Self::Get(NAME)),
         ("setName", "(Ljava/lang/String;)V", Self::Name),
@@ -118,9 +229,35 @@ impl Method {
         ("join", "()V", Self::Join(0)),
         ("join", "(J)V", Self::Join(1)),
         ("join", "(JI)V", Self::Join(2)),
+        ("join", "(Ljava/time/Duration;)Z", Self::Duration(true)),
         ("sleep", "(J)V", Self::Sleep(false)),
         ("sleep", "(JI)V", Self::Sleep(true)),
+        ("sleep", "(Ljava/time/Duration;)V", Self::Duration(false)),
         ("yield", "()V", Self::Yield),
+        ("onSpinWait", "()V", Self::SpinWait),
+        (
+            "getStackTrace",
+            "()[Ljava/lang/StackTraceElement;",
+            Self::StackTrace(false),
+        ),
+        (
+            "getAllStackTraces",
+            "()Ljava/util/Map;",
+            Self::StackTrace(true),
+        ),
+        ("getState", "()Ljava/lang/Thread$State;", Self::State),
+    ];
+    const STATE_METHODS: &[(&str, &str, Self)] = &[
+        (
+            "values",
+            "()[Ljava/lang/Thread$State;",
+            Self::StateEnum(false),
+        ),
+        (
+            "valueOf",
+            "(Ljava/lang/String;)Ljava/lang/Thread$State;",
+            Self::StateEnum(true),
+        ),
     ];
 
     pub fn find(name: &str, descriptor: &str) -> Option<Self> {
@@ -135,22 +272,51 @@ impl Method {
             .map(|&(name, descriptor, _)| (name, descriptor))
     }
 
+    pub fn find_state(name: &str, descriptor: &str) -> Option<Self> {
+        Self::STATE_METHODS
+            .iter()
+            .find_map(|&(n, d, method)| ((name, descriptor) == (n, d)).then_some(method))
+    }
+
+    pub fn state_signatures() -> impl Iterator<Item = (&'static str, &'static str)> {
+        Self::STATE_METHODS
+            .iter()
+            .map(|&(name, descriptor, _)| (name, descriptor))
+    }
+
     pub fn since(self) -> u16 {
-        if matches!(self, Self::Id(true)) {
-            19
-        } else {
-            8
+        match self {
+            Self::Builder(_) | Self::StartVirtual | Self::Virtual => 21,
+            Self::Duration(_) => 19,
+            Self::SpinWait => 9,
+            Self::Id(true) => 19,
+            Self::Init(init) if init.explicit_inheritance => 9,
+            _ => 8,
         }
     }
 
     pub fn access(self) -> u16 {
         PUBLIC
             | match self {
-                Self::Sleep(_) | Self::Yield | Self::Interrupted(true) => STATIC,
+                Self::Sleep(_)
+                | Self::Builder(_)
+                | Self::StartVirtual
+                | Self::DefaultHandler(_)
+                | Self::Duration(false)
+                | Self::SpinWait
+                | Self::Yield
+                | Self::Interrupted(true)
+                | Self::StackTrace(true)
+                | Self::StateEnum(_) => STATIC,
                 Self::Alive
+                | Self::Group
+                | Self::Priority
                 | Self::Get(_)
                 | Self::Name
                 | Self::Daemon
+                | Self::Virtual
+                | Self::Stop
+                | Self::Duration(true)
                 | Self::Id(true)
                 | Self::Join(_) => FINAL,
                 _ => 0,
@@ -164,19 +330,73 @@ impl Method {
         mut code: Vec<W<'static>>,
     ) -> Result<Body> {
         let locals = match self {
-            Self::Init { name, target } => init(class, name, target, linker, &mut code)?,
-            Self::Run => {
-                let run = virtual_call(Builtin::Sam(super::sam::RUNNABLE), "run", "()V", linker)?;
-                field(class, TARGET, 0, &mut code);
+            Self::Init(init) => init.emit(class, linker, &mut code)?,
+            Self::Builder(virtual_) => {
+                builder::open(virtual_, linker, &mut code);
+                Vec::new()
+            }
+            Self::StartVirtual => builder::start_virtual(linker, &mut code)?,
+            Self::Virtual => {
+                builder::is_virtual(0, linker, &mut code);
+                Vec::new()
+            }
+            Self::Handler(true) => {
+                store(class, 0, HANDLER, W::LocalGet(1), &mut code);
+                Vec::new()
+            }
+            Self::Handler(false) => {
+                uncaught_handler(class, 0, 1, &mut code);
+                vec![PAYLOAD]
+            }
+            Self::DefaultHandler(set_handler) => {
+                let global = linker.thread_globals().default_handler;
+                if set_handler {
+                    code.extend([W::LocalGet(0), W::GlobalSet(global)]);
+                } else {
+                    code.push(W::GlobalGet(global));
+                }
+                Vec::new()
+            }
+            Self::Duration(join) => scheduler::duration(class, join, linker, &mut code)?,
+            Self::SpinWait => Vec::new(),
+            Self::Group => {
+                field(class, STATE, 0, &mut code);
                 code.extend([
-                    W::LocalTee(1),
+                    W::I32Const(TERMINATED),
+                    W::I32Eq,
+                    W::If(BlockType::Empty),
+                    W::RefNull(NULL_REF),
+                    W::Return,
+                    W::End,
+                ]);
+                field(class, GROUP, 0, &mut code);
+                Vec::new()
+            }
+            Self::Priority => {
+                group::valid_priority(1, &mut code);
+                code.extend([W::I32Eqz, W::If(BlockType::Empty)]);
+                throw(Builtin::IllegalArgumentException, linker, &mut code);
+                code.push(W::End);
+                if linker.classes.target_release() >= 21 {
+                    builder::is_virtual(0, linker, &mut code);
+                    code.extend([W::If(BlockType::Empty), W::Return, W::End]);
+                }
+                field(class, GROUP, 0, &mut code);
+                code.extend([
+                    W::LocalTee(2),
                     W::RefIsNull,
                     W::If(BlockType::Empty),
                     W::Return,
                     W::End,
-                    W::LocalGet(1),
-                    W::Call(run),
                 ]);
+                code.extend([W::LocalGet(0), cast(class)]);
+                let group = linker.classes.load_builtin(Builtin::ThreadGroup);
+                group::clamp(group, 2, 1, 3, &mut code);
+                code.push(set(class, PRIORITY));
+                vec![PAYLOAD, ValType::I32]
+            }
+            Self::Run => {
+                run_task(class, 0, 1, linker, &mut code)?;
                 vec![PAYLOAD]
             }
             Self::Alive => {
@@ -197,6 +417,24 @@ impl Method {
                 Vec::new()
             }
             Self::Daemon => {
+                if linker.classes.target_release() >= 21 {
+                    builder::is_virtual(0, linker, &mut code);
+                    code.extend([
+                        W::LocalGet(1),
+                        W::I32Eqz,
+                        W::I32And,
+                        W::If(BlockType::Empty),
+                    ]);
+                    super::exceptions::throw_new_with_message(
+                        linker.exception(Builtin::IllegalArgumentException),
+                        W::Call(concat::word(
+                            "'false' not legal for virtual threads",
+                            linker,
+                        )),
+                        &mut code,
+                    );
+                    code.push(W::End);
+                }
                 alive(class, 0, &mut code);
                 code.push(W::If(BlockType::Empty));
                 throw(Builtin::IllegalThreadStateException, linker, &mut code);
@@ -221,6 +459,14 @@ impl Method {
                 let worker = linker.thread_op(Operation::Worker);
                 scheduler::spawn(0, worker, linker, &mut code);
                 Vec::new()
+            }
+            Self::Stop => {
+                if stop::legacy(linker) {
+                    stop::request(class, linker, &mut code)
+                } else {
+                    throw(Builtin::UnsupportedOperationException, linker, &mut code);
+                    Vec::new()
+                }
             }
             Self::Interrupt => {
                 alive(class, 0, &mut code);
@@ -256,100 +502,320 @@ impl Method {
                 code.push(W::Call(linker.thread_op(Operation::Tick)));
                 Vec::new()
             }
+            Self::StackTrace(false) => trace::get(class, linker, &mut code)?,
+            Self::StackTrace(true) => trace::all(class, linker, &mut code)?,
+            Self::State => {
+                state(class, linker, &mut code);
+                Vec::new()
+            }
+            Self::StateEnum(value_of) => {
+                if value_of {
+                    super::enums::value_of(Builtin::ThreadState, linker, &mut code);
+                } else {
+                    super::enums::values(Builtin::ThreadState, linker, &mut code)?;
+                }
+                Vec::new()
+            }
         };
         code.push(W::End);
         Ok(Body::new(locals, code))
     }
 }
 
-fn init<R: Read + Seek>(
+fn uncaught_handler(class: u32, thread: u32, chosen: u32, code: &mut Vec<W<'static>>) {
+    field(class, HANDLER, thread, code);
+    code.extend([
+        W::LocalTee(chosen),
+        W::RefIsNull,
+        W::If(BlockType::Result(PAYLOAD)),
+    ]);
+    field(class, STATE, thread, code);
+    code.extend([
+        W::I32Const(TERMINATED),
+        W::I32Eq,
+        W::If(BlockType::Result(PAYLOAD)),
+        W::RefNull(NULL_REF),
+        W::Else,
+    ]);
+    field(class, GROUP, thread, code);
+    code.extend([W::End, W::Else, W::LocalGet(chosen), W::End]);
+}
+
+fn run_task<R: Read + Seek>(
     class: u32,
-    name: Option<u32>,
-    target: Option<u32>,
+    thread: u32,
+    target: u32,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
-) -> Result<Vec<ValType>> {
-    if let Some(name) = name {
-        nonnull(name, linker, code);
-    }
-    let parent = 1 + u32::from(name.is_some()) + u32::from(target.is_some());
-    code.extend([W::Call(linker.current_thread()), W::LocalSet(parent)]);
-    code.extend([W::LocalGet(0), cast(class)]);
-    field(class, LOADER, parent, code);
-    code.push(set(class, LOADER));
-    code.extend([W::LocalGet(0), cast(class)]);
-    field(class, DAEMON, parent, code);
-    code.push(set(class, DAEMON));
-    if let Some(target) = target {
-        store(class, 0, TARGET, W::LocalGet(target), code);
-    }
-    let ids = linker.thread_globals().identifiers;
+) -> Result<()> {
+    field(class, TARGET, thread, code);
     code.extend([
-        W::LocalGet(0),
-        cast(class),
-        W::GlobalGet(ids),
-        W::I64Const(1),
-        W::I64Add,
-        W::LocalTee(parent + 1),
-        W::GlobalSet(ids),
-        W::LocalGet(parent + 1),
-        W::I64Const(1),
-        W::I64Add,
-        set(class, ID),
+        W::LocalTee(target),
+        W::RefIsNull,
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+        W::LocalGet(target),
+        W::Call(virtual_call(
+            Builtin::Sam(super::sam::RUNNABLE),
+            "run",
+            "()V",
+            linker,
+        )?),
+        W::End,
     ]);
-    if let Some(name) = name {
-        store(class, 0, NAME, W::LocalGet(name), code);
-    } else {
-        let names = linker.thread_globals().names;
-        let decimal = linker.call(
-            class,
-            &crate::java::classfile::MethodRef {
-                class: Builtin::String.name().into(),
-                name: "valueOf".into(),
-                descriptor: "(I)Ljava/lang/String;".into(),
-            },
-            false,
-        )?;
+    Ok(())
+}
+
+fn state<R: Read + Seek>(thread: u32, linker: &mut Linker<R>, code: &mut Vec<W<'static>>) {
+    let builtin = Builtin::ThreadState;
+    let class = linker.classes.load_builtin(builtin);
+    code.push(W::Call(linker.initialize(class)));
+    let globals = STATES.map(|name| linker.object_constant(builtin, name).index);
+    for (state, ordinal) in [
+        (NEW, 0),
+        (RUNNABLE, 1),
+        (BLOCKED, 2),
+        (SLEEPING, 4),
+        (TERMINATED, 5),
+    ] {
+        field(thread, STATE, 0, code);
+        code.extend([
+            W::I32Const(state),
+            W::I32Eq,
+            W::If(BlockType::Empty),
+            W::GlobalGet(globals[ordinal]),
+            W::Return,
+            W::End,
+        ]);
+    }
+    field(thread, DEADLINE, 0, code);
+    code.extend([
+        W::I64Eqz,
+        W::If(BlockType::Result(PAYLOAD)),
+        W::GlobalGet(globals[3]),
+        W::Else,
+        W::GlobalGet(globals[4]),
+        W::End,
+    ]);
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Init {
+    group: bool,
+    target: bool,
+    name: bool,
+    stack_size: bool,
+    explicit_inheritance: bool,
+}
+
+impl Init {
+    const fn new(
+        group: bool,
+        target: bool,
+        name: bool,
+        stack_size: bool,
+        explicit_inheritance: bool,
+    ) -> Self {
+        Self {
+            group,
+            target,
+            name,
+            stack_size,
+            explicit_inheritance,
+        }
+    }
+
+    fn emit<R: Read + Seek>(
+        self,
+        class: u32,
+        linker: &mut Linker<R>,
+        code: &mut Vec<W<'static>>,
+    ) -> Result<Vec<ValType>> {
+        let target = 1 + u32::from(self.group);
+        let name = target + u32::from(self.target);
+        if self.name {
+            nonnull(name, linker, code);
+        }
+        let parent = name
+            + u32::from(self.name)
+            + u32::from(self.stack_size)
+            + u32::from(self.explicit_inheritance);
+        let (chosen_group, priority, limit) = (parent + 2, parent + 3, parent + 4);
+        code.extend([W::Call(linker.current_thread()), W::LocalSet(parent)]);
+        code.extend([W::LocalGet(0), cast(class)]);
+        field(class, LOADER, parent, code);
+        code.push(set(class, LOADER));
+        code.extend([W::LocalGet(0), cast(class)]);
+        field(class, DAEMON, parent, code);
+        code.push(set(class, DAEMON));
+        if self.group {
+            code.extend([
+                W::LocalGet(1),
+                W::RefIsNull,
+                W::If(BlockType::Result(PAYLOAD)),
+            ]);
+        }
+        field(class, GROUP, parent, code);
+        if self.group {
+            code.extend([W::Else, W::LocalGet(1), W::End]);
+        }
+        code.push(W::LocalSet(chosen_group));
+        store(class, 0, GROUP, W::LocalGet(chosen_group), code);
+        field(class, PRIORITY, parent, code);
+        code.push(W::LocalSet(priority));
+        code.extend([W::LocalGet(0), cast(class)]);
+        let group = linker.classes.load_builtin(Builtin::ThreadGroup);
+        group::clamp(group, chosen_group, priority, limit, code);
+        code.push(set(class, PRIORITY));
+        if self.target {
+            store(class, 0, TARGET, W::LocalGet(target), code);
+        }
+        let ids = linker.thread_globals().identifiers;
         code.extend([
             W::LocalGet(0),
             cast(class),
-            W::Call(concat::word("Thread-", linker)),
-            W::GlobalGet(names),
-            W::Call(decimal),
-            W::Call(linker.concatenate_strings(2)),
-            set(class, NAME),
-            W::GlobalGet(names),
-            W::I32Const(1),
-            W::I32Add,
-            W::GlobalSet(names),
+            W::GlobalGet(ids),
+            W::I64Const(1),
+            W::I64Add,
+            W::LocalTee(parent + 1),
+            W::GlobalSet(ids),
+            W::LocalGet(parent + 1),
+            W::I64Const(1),
+            W::I64Add,
+            set(class, ID),
         ]);
+        if self.name {
+            store(class, 0, NAME, W::LocalGet(name), code);
+        } else {
+            code.extend([W::LocalGet(0), cast(class)]);
+            next_name(class, linker, code)?;
+            code.push(set(class, NAME));
+        }
+        let mut locals = vec![PAYLOAD, ValType::I64, PAYLOAD, ValType::I32, ValType::I32];
+        if self.explicit_inheritance {
+            code.extend([W::LocalGet(parent - 1), W::If(BlockType::Empty)]);
+        }
+        locals.extend(local::inherit(class, parent, parent + 5, linker, code)?);
+        if self.explicit_inheritance {
+            code.push(W::End);
+        }
+        Ok(locals)
     }
-    Ok(vec![PAYLOAD, ValType::I64])
 }
 
-pub(super) fn main_fields(loader: u32, name: u32) -> [W<'static>; 10] {
-    [
+fn next_name<R: Read + Seek>(
+    class: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let names = linker.thread_globals().names;
+    let decimal = super::instant::static_call(
+        class,
+        Builtin::String,
+        "valueOf",
+        "(I)Ljava/lang/String;",
+        linker,
+    )?;
+    code.extend([
+        W::Call(concat::word("Thread-", linker)),
+        W::GlobalGet(names),
+        W::Call(decimal),
+        W::Call(linker.concatenate_strings(2)),
+        W::GlobalGet(names),
+        W::I32Const(1),
+        W::I32Add,
+        W::GlobalSet(names),
+    ]);
+    Ok(())
+}
+
+pub(super) fn main_fields(loader: u32, name: u32, group: u32) -> [W<'static>; THREAD_FIELD_COUNT] {
+    initial_fields(
         W::Call(loader),
+        name,
+        W::I64Const(1),
+        false,
+        group,
+        group::NORMAL_PRIORITY,
+    )
+}
+
+pub(super) fn daemon_fields(
+    name: u32,
+    identifiers: u32,
+    group: u32,
+    priority: i32,
+) -> [W<'static>; THREAD_FIELD_COUNT] {
+    initial_fields(
+        W::RefNull(NULL_REF),
+        name,
+        W::GlobalGet(identifiers),
+        true,
+        group,
+        priority,
+    )
+}
+
+fn initial_fields(
+    loader: W<'static>,
+    name: u32,
+    id: W<'static>,
+    daemon: bool,
+    group: u32,
+    priority: i32,
+) -> [W<'static>; THREAD_FIELD_COUNT] {
+    [
+        loader,
         W::Call(name),
         W::RefNull(NULL_REF),
-        W::I64Const(1),
-        W::I32Const(0),
+        id,
+        W::I32Const(i32::from(daemon)),
         W::I32Const(RUNNABLE),
         W::I32Const(0),
         W::RefNull(NULL_REF),
         W::I64Const(0),
         W::I32Const(0),
+        W::RefNull(NULL_REF),
+        W::RefNull(NULL_REF),
+        W::Call(group),
+        W::I32Const(priority),
+        W::RefNull(NULL_REF),
+        W::I32Const(0),
+        W::RefNull(NULL_REF),
+        W::RefNull(NULL_REF),
+        W::I64Const(0),
+        W::RefNull(NULL_REF),
+        W::I64Const(0),
+        W::I32Const(0),
+        W::I32Const(0),
+        W::I64Const(0),
+        W::I64Const(0),
+        W::I64Const(0),
+        W::I64Const(0),
+        W::I64Const(0),
+        W::I64Const(0),
+        W::I64Const(0),
     ]
 }
 
 pub(super) fn alive(class: u32, local: u32, code: &mut Vec<W<'static>>) {
     field(class, STATE, local, code);
-    code.extend([
-        W::I32Const(1),
-        W::I32Sub,
-        W::I32Const(TERMINATED - 1),
-        W::I32LtU,
-    ]);
+    code.extend([W::I32Const(NEW), W::I32Ne]);
+    field(class, STATE, local, code);
+    code.extend([W::I32Const(TERMINATED), W::I32Ne, W::I32And]);
+}
+
+pub(super) fn platform_alive<R: Read + Seek>(
+    class: u32,
+    thread: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) {
+    alive(class, thread, code);
+    if linker.classes.target_release() >= 21 {
+        builder::is_virtual(thread, linker, code);
+        code.extend([W::I32Eqz, W::I32And]);
+    }
 }
 
 pub(super) fn store(

@@ -8,18 +8,19 @@ use anyhow::Result;
 use wasm_encoder::{BlockType, HeapType, Instruction as W, ValType};
 
 use crate::{
-    java::classfile::{ANNOTATION, ENUM, INTERFACE},
+    java::classfile::{ABSTRACT, ANNOTATION, ENUM, FINAL, INTERFACE, PRIVATE, PROTECTED, PUBLIC},
     wasm::archive_runtime::Import,
 };
 
 use super::super::{
     Body, Signature, Value,
+    arrays::{ARRAY_HEAP, Helper as ArrayHelper},
     classes::{Classes, OBJECT},
     concat,
     documents::{nonnull, virtual_call},
     exceptions::{self, Builtin, PAYLOAD, TAG},
     link::{Linker, NULL_REF},
-    reflection::{CLASS_ID, Kind},
+    reflection::{CLASS_ID, Kind, class_lookup},
 };
 
 use super::lookup::{COMPONENT, DEFINING_LOADER, SIMPLE_NAME, SUPERCLASS, load_named};
@@ -30,6 +31,11 @@ pub(in crate::wasm::bytecode) use nesting::{linked_canonical_name, linked_enclos
 const NAME: u32 = 2;
 pub(in crate::wasm::bytecode) const FLAGS: u32 = 5;
 pub(in crate::wasm::bytecode) const CLASS_KIND: u32 = 6;
+pub(in crate::wasm::bytecode) const MODIFIERS: u32 = 17;
+const SIGNERS_OVERRIDE: u32 = 18;
+pub(in crate::wasm::bytecode) const ARRAY_ACCESS_MODIFIERS: u16 = PUBLIC | PRIVATE | PROTECTED;
+pub(in crate::wasm::bytecode) const ARRAY_MODIFIERS: u16 = ABSTRACT | FINAL;
+pub(in crate::wasm::bytecode) const PRIMITIVE_MODIFIERS: u16 = PUBLIC | ARRAY_MODIFIERS;
 pub(crate) const RECORD: i32 = 1;
 pub(crate) const SEALED: i32 = crate::wasm::dynamic_class::SEALED_CLASS_KIND;
 
@@ -53,7 +59,9 @@ pub(in crate::wasm::bytecode) enum Method {
     GetPackage,
     PackageName,
     DesiredAssertionStatus,
+    GetModifiers,
     ToString,
+    GenericString,
     TypeName,
     SimpleName,
     CanonicalName,
@@ -65,6 +73,7 @@ pub(in crate::wasm::bytecode) enum Method {
     IsHidden,
     NewInstance,
     ProtectionDomain,
+    GetSigners,
 }
 
 impl Method {
@@ -89,7 +98,9 @@ impl Method {
         (Class::Class, "getPackage", "()Ljava/lang/Package;") => Self::GetPackage,
         (Class::Class, "getPackageName", "()Ljava/lang/String;") => Self::PackageName,
         (Class::Class, "desiredAssertionStatus", "()Z") => Self::DesiredAssertionStatus,
+        (Class::Class, "getModifiers", "()I") => Self::GetModifiers,
         (Class::Class, "toString", "()Ljava/lang/String;") => Self::ToString,
+        (Class::Class, "toGenericString", "()Ljava/lang/String;") => Self::GenericString,
         (Class::Class, "getTypeName", "()Ljava/lang/String;") => Self::TypeName,
         (Class::Class, "getSimpleName", "()Ljava/lang/String;") => Self::SimpleName,
         (Class::Class, "getCanonicalName", "()Ljava/lang/String;") => Self::CanonicalName,
@@ -103,6 +114,7 @@ impl Method {
         (Class::Class, "isHidden", "()Z") => Self::IsHidden,
         (Class::Class, "newInstance", "()Ljava/lang/Object;") => Self::NewInstance,
         (Class::Class, "getProtectionDomain", "()Ljava/security/ProtectionDomain;") => Self::ProtectionDomain,
+        (Class::Class, "getSigners", "()[Ljava/lang/Object;") => Self::GetSigners,
     }
 
     pub(super) fn find(class: Builtin, name: &str, descriptor: &str) -> Option<Self> {
@@ -131,6 +143,10 @@ impl Method {
         mut code: Vec<W<'static>>,
     ) -> Result<Body> {
         let locals = match self {
+            Self::GetModifiers => {
+                code.extend(field(class, 0, MODIFIERS));
+                Vec::new()
+            }
             Self::PackageName => {
                 code.extend(field(class, 0, super::lookup::PACKAGE_NAME));
                 Vec::new()
@@ -248,6 +264,9 @@ impl Method {
                 class_string(class, linker, &mut code);
                 Vec::new()
             }
+            Self::GenericString => {
+                return super::super::reflection::method_text::class_generic(linker, code);
+            }
             Self::TypeName => {
                 type_name(class, linker, &mut code);
                 vec![PAYLOAD, ValType::I32]
@@ -276,11 +295,91 @@ impl Method {
                 ));
                 Vec::new()
             }
+            Self::GetSigners => {
+                use super::super::security_domain::{Class as Security, MIRROR_DOMAIN};
+
+                code.extend(field(class, 0, SIGNERS_OVERRIDE));
+                code.extend([
+                    W::LocalTee(1),
+                    W::RefIsNull,
+                    W::I32Eqz,
+                    W::If(BlockType::Empty),
+                    W::LocalGet(1),
+                    W::RefTestNonNull(ARRAY_HEAP),
+                    W::If(BlockType::Result(PAYLOAD)),
+                    W::LocalGet(1),
+                    W::Call(linker.array_helper(ArrayHelper::Clone)),
+                    W::Else,
+                    W::RefNull(NULL_REF),
+                    W::End,
+                    W::Return,
+                    W::End,
+                ]);
+                let source = virtual_call(
+                    Security::ProtectionDomain.builtin(),
+                    "getCodeSource",
+                    "()Ljava/security/CodeSource;",
+                    linker,
+                )?;
+                let certificates = virtual_call(
+                    Security::CodeSource.builtin(),
+                    "getCertificates",
+                    "()[Ljava/security/cert/Certificate;",
+                    linker,
+                )?;
+                code.extend(field(class, 0, MIRROR_DOMAIN));
+                code.extend([
+                    W::Call(source),
+                    W::LocalTee(1),
+                    W::RefIsNull,
+                    W::If(BlockType::Result(PAYLOAD)),
+                    W::RefNull(NULL_REF),
+                    W::Else,
+                    W::LocalGet(1),
+                    W::Call(certificates),
+                    W::End,
+                ]);
+                vec![PAYLOAD]
+            }
             Self::NewInstance => unreachable!("Class.newInstance requires the Java caller"),
         };
         code.push(W::End);
         Ok(Body::new(locals, code))
     }
+}
+
+/// Distinguish an explicitly cleared signer list from a class's default signers.
+pub(super) fn clear_signers(code: &mut Vec<W<'static>>) {
+    code.extend([W::I32Const(0), W::RefI31]);
+}
+
+pub(super) fn set_signers<R: Read + Seek>(linker: &mut Linker<R>, code: &mut Vec<W<'static>>) {
+    let class = linker.builtin_instance(Builtin::Class);
+    nonnull(1, linker, code);
+    code.extend(field(class, 1, CLASS_ID));
+    code.extend([W::I32Const(0), W::I32GeS]);
+    code.extend(field(class, 1, COMPONENT));
+    code.extend([
+        W::RefIsNull,
+        W::I32And,
+        W::If(BlockType::Empty),
+        W::LocalGet(1),
+        W::RefCastNonNull(HeapType::Concrete(class)),
+        W::LocalGet(2),
+        W::RefIsNull,
+        W::If(BlockType::Result(PAYLOAD)),
+    ]);
+    clear_signers(code);
+    code.extend([
+        W::Else,
+        W::LocalGet(2),
+        W::End,
+        W::StructSet {
+            struct_type_index: class,
+            field_index: SIGNERS_OVERRIDE,
+        },
+        W::End,
+    ]);
 }
 
 fn simple_name<R: Read + Seek>(
@@ -482,23 +581,28 @@ fn cast_exception<R: Read + Seek>(
     code.push(W::Throw(TAG));
 }
 
-/// Emits the type graph after the linker has discovered every reachable class.
+/// Collects the linked hierarchy after the final reachability pass.
+pub(in crate::wasm::bytecode) fn prepare_assignability<R: Read + Seek>(
+    linker: &mut Linker<R>,
+) -> Result<class_lookup::Table> {
+    let classes = &linker.classes;
+    let words = class_lookup::owner_rows(classes.count(), |actual| {
+        classes
+            .ancestors(actual)
+            .skip(1)
+            .filter(|&id| id != OBJECT)
+            .chain(classes.superinterfaces(actual).iter().copied())
+            .collect()
+    });
+    class_lookup::Table::prepare(words, linker)
+}
+
 pub(in crate::wasm::bytecode) fn assignability<R: Read + Seek>(
     classes: &Classes<R>,
     defined: Option<u32>,
+    targets: class_lookup::Table,
 ) -> (Signature, Body) {
     let mirror = classes.loaded(Builtin::Class.name()).expect("class mirror");
-    let rows: Vec<_> = (0..classes.count())
-        .filter_map(|actual| {
-            let targets: Vec<_> = classes
-                .ancestors(actual)
-                .skip(1)
-                .filter(|&id| id != OBJECT)
-                .chain(classes.superinterfaces(actual).iter().copied())
-                .collect();
-            (!targets.is_empty()).then_some((actual, targets))
-        })
-        .collect();
 
     // Compare one component at a time. This also covers arrays whose mirrors
     // were created at runtime, including arrays of primitive arrays.
@@ -603,15 +707,40 @@ pub(in crate::wasm::bytecode) fn assignability<R: Read + Seek>(
         ]);
     }
     code.push(W::End);
-    dispatch(&rows, &mut code);
-    code.push(W::End);
+    let row = class_lookup::Row {
+        table: 4,
+        start: 5,
+        end: 6,
+    };
+    targets.open_row(actual_id, &row, &mut code);
+    row.open_loop(&mut code);
+    targets.word(row.table, [W::LocalGet(row.start)], &mut code);
+    code.extend([
+        W::LocalGet(target_id),
+        W::I32Eq,
+        W::If(BlockType::Empty),
+        W::I32Const(1),
+        W::Return,
+        W::End,
+    ]);
+    row.close_loop(&mut code);
+    code.extend([W::End, W::I32Const(0), W::End]);
     let signature = Signature {
         params: vec![Value::Ref(mirror), Value::Ref(mirror)],
         result: Some(Value::Int),
     };
     (
         signature,
-        Body::new([ValType::I32, ValType::I32, PAYLOAD], code),
+        Body::new(
+            [
+                ValType::I32,
+                ValType::I32,
+                PAYLOAD,
+                ValType::I32,
+                ValType::I32,
+            ],
+            code,
+        ),
     )
 }
 
@@ -700,45 +829,6 @@ pub(in crate::wasm::bytecode) fn defined_assignability<R: Read + Seek>(
             code,
         ),
     ))
-}
-
-fn dispatch(rows: &[(u32, Vec<u32>)], code: &mut Vec<W<'static>>) {
-    let middle = rows.len() / 2;
-    match rows {
-        [] => code.push(W::I32Const(0)),
-        [(actual, targets)] => {
-            code.extend([
-                W::LocalGet(2),
-                W::I32Const(*actual as i32),
-                W::I32Eq,
-                W::If(BlockType::Empty),
-            ]);
-            for &target in targets {
-                code.extend([
-                    W::LocalGet(3),
-                    W::I32Const(target as i32),
-                    W::I32Eq,
-                    W::If(BlockType::Empty),
-                    W::I32Const(1),
-                    W::Return,
-                    W::End,
-                ]);
-            }
-            code.extend([W::End, W::I32Const(0)]);
-        }
-        _ => {
-            code.extend([
-                W::LocalGet(2),
-                W::I32Const(rows[middle].0 as i32),
-                W::I32LtU,
-                W::If(BlockType::Result(wasm_encoder::ValType::I32)),
-            ]);
-            dispatch(&rows[..middle], code);
-            code.push(W::Else);
-            dispatch(&rows[middle..], code);
-            code.push(W::End);
-        }
-    }
 }
 
 fn type_name<R: Read + Seek>(class: u32, linker: &mut Linker<R>, code: &mut Vec<W<'static>>) {

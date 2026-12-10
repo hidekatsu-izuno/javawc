@@ -37,6 +37,37 @@ pub(super) fn compile_time(class: &str, release: u16) -> &'static [Field] {
 }
 
 pub(super) fn runtime(builtin: Builtin) -> &'static [Field] {
+    use super::super::documents::{
+        Class, GENERATOR_PRETTY_PRINTING, JSON_KEY_STRATEGY, JSON_PROVIDER_PROPERTY,
+    };
+
+    static GENERATOR: OnceLock<[Field; 1]> = OnceLock::new();
+    static JSON_CONFIG: OnceLock<[Field; 1]> = OnceLock::new();
+    static JSON_PROVIDER: OnceLock<[Field; 1]> = OnceLock::new();
+    let document_constant = match builtin {
+        Builtin::Document(Class::Generator) => {
+            Some((&GENERATOR, "PRETTY_PRINTING", GENERATOR_PRETTY_PRINTING))
+        }
+        Builtin::Document(Class::JsonConfig) => {
+            Some((&JSON_CONFIG, "KEY_STRATEGY", JSON_KEY_STRATEGY))
+        }
+        Builtin::Document(Class::JsonProvider) => Some((
+            &JSON_PROVIDER,
+            "JSONP_PROVIDER_FACTORY",
+            JSON_PROVIDER_PROPERTY,
+        )),
+        _ => None,
+    };
+    if let Some((field, name, value)) = document_constant {
+        return field.get_or_init(|| {
+            [Field {
+                name,
+                descriptor: "Ljava/lang/String;",
+                access: PUBLIC | STATIC | FINAL,
+                value: Literal::String(value.encode_utf16().collect()),
+            }]
+        });
+    }
     if builtin != Builtin::File {
         return &[];
     }

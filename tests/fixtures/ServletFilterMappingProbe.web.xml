@@ -1,0 +1,25 @@
+<web-app xmlns="https://jakarta.ee/xml/ns/jakartaee" version="6.1">
+  <filter><filter-name>before-a</filter-name><filter-class>ServletFilterMappingProbe$TraceFilter</filter-class></filter>
+  <filter><filter-name>before-b</filter-name><filter-class>ServletFilterMappingProbe$TraceFilter</filter-class></filter>
+  <filter><filter-name>declared</filter-name><filter-class>ServletFilterMappingProbe$TraceFilter</filter-class></filter>
+  <filter><filter-name>after</filter-name><filter-class>ServletFilterMappingProbe$TraceFilter</filter-class></filter>
+  <filter><filter-name>named</filter-name><filter-class>ServletFilterMappingProbe$TraceFilter</filter-class></filter>
+  <filter><filter-name>wild</filter-name><filter-class>ServletFilterMappingProbe$TraceFilter</filter-class></filter>
+  <filter-mapping>
+    <filter-name>named</filter-name><servlet-name>target</servlet-name>
+    <dispatcher>REQUEST</dispatcher><dispatcher>FORWARD</dispatcher>
+  </filter-mapping>
+  <filter-mapping>
+    <filter-name>declared</filter-name><url-pattern>/target/*</url-pattern>
+    <dispatcher>REQUEST</dispatcher><dispatcher>FORWARD</dispatcher>
+  </filter-mapping>
+  <listener><listener-class>ServletFilterMappingProbe$Startup</listener-class></listener>
+  <servlet><servlet-name>entry</servlet-name><servlet-class>ServletFilterMappingProbe$Entry</servlet-class></servlet>
+  <servlet><servlet-name>target</servlet-name><servlet-class>ServletFilterMappingProbe$Target</servlet-class></servlet>
+  <servlet-mapping><servlet-name>entry</servlet-name><url-pattern>/entry/*</url-pattern></servlet-mapping>
+  <servlet-mapping>
+    <servlet-name>target</servlet-name>
+    <url-pattern>/target/*</url-pattern><url-pattern>/café</url-pattern>
+    <url-pattern>*.special</url-pattern><url-pattern>/bad-batch</url-pattern>
+  </servlet-mapping>
+</web-app>

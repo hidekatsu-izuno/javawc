@@ -19,6 +19,38 @@ pub(super) fn is_integral(text: &str) -> bool {
     Decimal::new(text).shift == 0
 }
 
+pub(super) fn equal(left: &str, right: &str, ignore_scale: bool) -> bool {
+    let left = Decimal::new(left);
+    let right = Decimal::new(right);
+    let significant = |decimal: &Decimal<'_>| {
+        let trim = if ignore_scale {
+            decimal
+                .digits()
+                .rev()
+                .take_while(|&digit| digit == 0)
+                .count()
+        } else {
+            0
+        };
+        (
+            decimal.shift.saturating_add(trim as i64),
+            decimal.digits().count() - trim,
+        )
+    };
+    let (left_shift, left_count) = significant(&left);
+    let (right_shift, right_count) = significant(&right);
+    (ignore_scale && left_count == 0 && right_count == 0)
+        || (left_shift == right_shift
+            && left
+                .digits()
+                .take(left_count)
+                .skip_while(|&digit| digit == 0)
+                .eq(right
+                    .digits()
+                    .take(right_count)
+                    .skip_while(|&digit| digit == 0)))
+}
+
 struct Decimal<'a> {
     significand: &'a str,
     shift: i64,
@@ -58,7 +90,7 @@ impl<'a> Decimal<'a> {
         }
     }
 
-    fn digits(&self) -> impl Iterator<Item = i64> + '_ {
+    fn digits(&self) -> impl DoubleEndedIterator<Item = i64> + '_ {
         self.significand
             .bytes()
             .filter(|&byte| byte != b'.')

@@ -492,7 +492,11 @@ fn transfer_to<R: Read + Seek>(linker: &mut Linker<R>, mut code: Vec<W<'static>>
     const BUFFER: u32 = 2;
     const COUNT: u32 = 3;
     const TOTAL: u32 = 4;
-    const SIZE: i32 = 16 * 1024;
+    let buffer_size = if linker.classes.target_release() >= 21 {
+        16 * 1024
+    } else {
+        8 * 1024
+    };
     let bytes = linker.classes.load("[B")?;
     let mut call = |class: Builtin, name: &str, descriptor: &str| {
         let method = MethodRef {
@@ -514,7 +518,7 @@ fn transfer_to<R: Read + Seek>(linker: &mut Linker<R>, mut code: Vec<W<'static>>
     );
     code.extend([
         W::Drop,
-        W::I32Const(SIZE),
+        W::I32Const(buffer_size),
         W::ArrayNewDefault(bytes),
         W::LocalSet(BUFFER),
         W::Block(BlockType::Empty),
@@ -522,7 +526,7 @@ fn transfer_to<R: Read + Seek>(linker: &mut Linker<R>, mut code: Vec<W<'static>>
         W::LocalGet(0),
         W::LocalGet(BUFFER),
         W::I32Const(0),
-        W::I32Const(SIZE),
+        W::I32Const(buffer_size),
         W::Call(read),
         W::LocalTee(COUNT),
         W::I32Const(0),

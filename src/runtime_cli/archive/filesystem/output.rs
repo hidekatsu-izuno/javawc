@@ -3,7 +3,7 @@
 use std::sync::{Arc, Mutex};
 
 use javawc::wasm::archive_runtime::{Import, MODULE, filesystem::output as abi};
-use wasmtime::{Caller, ExternRef, Linker, Result, Rooted, error::Context};
+use wasmtime::{Caller, ExternRef, Linker, Result, Rooted, component::Resource, error::Context};
 use wasmtime_wasi::{
     filesystem::{Descriptor, File},
     p2::{DynOutputStream, FsError, bindings::filesystem::types::HostDescriptor},
@@ -11,7 +11,7 @@ use wasmtime_wasi::{
 
 use super::{
     DescriptorFlags, ErrorCode, Filesystem, Location, OpenFlags, PathFlags, Runtime, absolute,
-    char_array, copy, cwd, in_tokio, units,
+    channel, char_array, copy, cwd, in_tokio, units,
 };
 use crate::runtime_cli::{archive::http::GuestArray, http_io::GuestBytes};
 
@@ -32,22 +32,29 @@ pub(super) fn link<T: 'static>(
                 return Ok((None, abi::INVALID_PATH, None));
             }
             let runtime = runtime(caller.data_mut());
+            let locks = (options & abi::NATIVE_CHANNEL != 0).then(|| runtime.channel_locks.clone());
             let file = if file_output && text.is_empty() {
                 Err(ErrorCode::NoEntry)
             } else {
                 String::from_utf16(&absolute(&text, cwd(runtime)))
                     .map_err(|_| ErrorCode::IllegalByteSequence)
                     .and_then(|name| Location::absolute(runtime, &name).ok_or(ErrorCode::Access))
-                    .and_then(|location| in_tokio(OutputFile::open(location, options)))
+                    .and_then(|location| {
+                        in_tokio(async {
+                            if let Some(locks) = locks {
+                                let file = channel::File::open(location, options, locks).await?;
+                                ExternRef::new(&mut caller, Arc::new(Mutex::new(Some(file))))
+                                    .map_err(|_| ErrorCode::Io)
+                            } else {
+                                let file = OutputFile::open(location, options).await?;
+                                ExternRef::new(&mut caller, Arc::new(Mutex::new(Some(file))))
+                                    .map_err(|_| ErrorCode::Io)
+                            }
+                        })
+                    })
             };
             match file {
-                Ok(file) => {
-                    let stream = Some(ExternRef::new(
-                        &mut caller,
-                        Arc::new(Mutex::new(Some(file))),
-                    )?);
-                    Ok((stream, abi::OK, None))
-                }
+                Ok(file) => Ok((Some(file), abi::OK, None)),
                 Err(error) => {
                     let (status, reason) = open_error(error, options);
                     let reason = reason
@@ -160,71 +167,26 @@ enum OutputFile {
 
 impl OutputFile {
     async fn open(location: Location, options: i32) -> std::result::Result<Self, ErrorCode> {
-        let options = if options == 0 {
-            abi::CREATE | abi::TRUNCATE
-        } else {
-            options
-        };
-        let deleting = options & abi::DELETE_ON_CLOSE != 0;
-        let exclusive = options & abi::EXCLUSIVE != 0;
-        let follow = exclusive || options & (abi::NOFOLLOW | abi::DELETE_ON_CLOSE) == 0;
-        let path_flags = if follow {
-            PathFlags::SYMLINK_FOLLOW
-        } else {
-            PathFlags::empty()
-        };
-        let mut flags = OpenFlags::empty();
-        if options & (abi::CREATE | abi::EXCLUSIVE) != 0 {
-            flags |= OpenFlags::CREATE;
-        }
-        if exclusive {
-            flags |= OpenFlags::EXCLUSIVE;
-        }
-        if options & abi::TRUNCATE != 0 {
-            flags |= OpenFlags::TRUNCATE;
-        }
-        let mut fs = Filesystem::default();
-        let (dir, path) = fs.location(location).map_err(|_| ErrorCode::Io)?;
-        let mut view = fs.view();
-        if options & abi::FILE_CHANNEL != 0 && options & (abi::WRITE | abi::APPEND) == 0 {
-            let file = view
-                .open_at(
-                    dir,
-                    path_flags,
-                    path,
-                    OpenFlags::empty(),
-                    DescriptorFlags::READ,
-                )
-                .await
-                .map_err(error_code)?;
-            let file = view.table.delete(file).map_err(|_| ErrorCode::Io)?;
+        let mut opened = OpenedFile::open(location, options).await?;
+        if !opened.writable {
+            let file = opened.take()?;
             return Ok(Self::ReadOnly { _file: file });
         }
-        let mut mode = DescriptorFlags::WRITE;
-        if options & abi::FILE_CHANNEL != 0 && options & abi::READ != 0 {
-            mode |= DescriptorFlags::READ;
-        }
-        let file = view
-            .open_at(copy(&dir), path_flags, path.clone(), flags, mode)
-            .await
-            .map_err(error_code)?;
-        let file_descriptor = match view.table.get(&file).map_err(|_| ErrorCode::Io)? {
+        let mut view = opened.fs.view();
+        let file_descriptor = match view.table.get(&opened.file).map_err(|_| ErrorCode::Io)? {
             Descriptor::File(file) => file,
             Descriptor::Dir(_) => return Err(ErrorCode::IsDirectory),
         };
         let sync = (options & (abi::SYNC | abi::DSYNC) != 0)
             .then(|| (file_descriptor.clone(), options & abi::SYNC != 0));
         let stream = if options & abi::APPEND != 0 {
-            view.append_via_stream(file)
+            view.append_via_stream(copy(&opened.file))
         } else {
-            view.write_via_stream(file, 0)
+            view.write_via_stream(copy(&opened.file), 0)
         }
         .map_err(error_code)?;
-        if deleting {
-            // The Unix provider unlinks the name as soon as the handle is open.
-            let _ = view.unlink_file_at(dir, path).await;
-        }
         let stream = view.table.delete(stream).map_err(|_| ErrorCode::Io)?;
+        opened.unlink_if_requested().await;
         Ok(Self::Writable { stream, sync })
     }
 
@@ -251,6 +213,92 @@ impl OutputFile {
             }
             true
         })
+    }
+}
+
+pub(super) struct OpenedFile {
+    fs: Filesystem,
+    dir: Resource<Descriptor>,
+    path: String,
+    file: Resource<Descriptor>,
+    deleting: bool,
+    writable: bool,
+}
+
+impl OpenedFile {
+    pub(super) async fn open(
+        location: Location,
+        options: i32,
+    ) -> std::result::Result<Self, ErrorCode> {
+        let options = if options == 0 {
+            abi::CREATE | abi::TRUNCATE
+        } else {
+            options
+        };
+        let deleting = options & abi::DELETE_ON_CLOSE != 0;
+        let exclusive = options & abi::EXCLUSIVE != 0;
+        let follow = exclusive || options & (abi::NOFOLLOW | abi::DELETE_ON_CLOSE) == 0;
+        let path_flags = if follow {
+            PathFlags::SYMLINK_FOLLOW
+        } else {
+            PathFlags::empty()
+        };
+        let mut flags = OpenFlags::empty();
+        if options & (abi::CREATE | abi::EXCLUSIVE) != 0 {
+            flags |= OpenFlags::CREATE;
+        }
+        if exclusive {
+            flags |= OpenFlags::EXCLUSIVE;
+        }
+        if options & abi::TRUNCATE != 0 {
+            flags |= OpenFlags::TRUNCATE;
+        }
+        let mut fs = Filesystem::default();
+        let (dir, path) = fs.location(location).map_err(|_| ErrorCode::Io)?;
+        let channel = options & (abi::FILE_CHANNEL | abi::NATIVE_CHANNEL) != 0;
+        let writable = !channel || options & (abi::WRITE | abi::APPEND) != 0;
+        let mode = if writable {
+            if channel && options & abi::READ != 0 {
+                DescriptorFlags::READ | DescriptorFlags::WRITE
+            } else {
+                DescriptorFlags::WRITE
+            }
+        } else {
+            flags = OpenFlags::empty();
+            DescriptorFlags::READ
+        };
+        let file = fs
+            .view()
+            .open_at(copy(&dir), path_flags, path.clone(), flags, mode)
+            .await
+            .map_err(error_code)?;
+        Ok(Self {
+            fs,
+            dir,
+            path,
+            file,
+            deleting,
+            writable,
+        })
+    }
+
+    pub(super) async fn unlink_if_requested(&mut self) {
+        if self.deleting {
+            self.unlink().await;
+        }
+    }
+
+    pub(super) async fn unlink(&mut self) {
+        // The Unix provider unlinks the name as soon as the handle is open.
+        let _ = self
+            .fs
+            .view()
+            .unlink_file_at(copy(&self.dir), self.path.clone())
+            .await;
+    }
+
+    pub(super) fn take(mut self) -> std::result::Result<Descriptor, ErrorCode> {
+        self.fs.table.delete(self.file).map_err(|_| ErrorCode::Io)
     }
 }
 

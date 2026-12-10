@@ -375,6 +375,7 @@ impl Connection {
 
 impl Deployment {
     fn start_upgrade(&mut self, mut exchange: Exchange, handler: Handler) -> Option<Connection> {
+        let _java = self.store.data().archive.enter_java();
         let token = self.token.checked_add(1)?;
         self.token = token;
         exchange.token = token;
@@ -395,10 +396,11 @@ impl Deployment {
     }
 
     fn resume_upgrade(&mut self, connection: Connection, event: Event) -> Option<Connection> {
+        let _java = self.store.data().archive.enter_java();
         let Connection { exchange, handler } = connection;
         self.store.data_mut().exchange = Some(exchange);
         let result = match event {
-            Event::Read => self.async_read(),
+            Event::Read => self.async_read().map(|_| ()),
             Event::Eof => {
                 self.active_exchange().request_body.closed = true;
                 Ok(())

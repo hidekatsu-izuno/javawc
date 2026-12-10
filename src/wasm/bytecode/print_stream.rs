@@ -28,13 +28,13 @@ use super::{
 };
 
 pub(super) const OUT: u32 = 0;
-const CONSOLE: u32 = 1;
-const ENCODER: u32 = 2;
-const AUTO: u32 = 3;
-const ERROR: u32 = 4;
-const CLOSING: u32 = 5;
-const CHARSET: u32 = 6;
-const FORMATTER: u32 = 7;
+const CONSOLE: u32 = super::resource::output::FILTER_FIELDS.len() as u32;
+const ENCODER: u32 = CONSOLE + 1;
+const AUTO: u32 = ENCODER + 1;
+const ERROR: u32 = AUTO + 1;
+const CLOSING: u32 = ERROR + 1;
+const CHARSET: u32 = CLOSING + 1;
+const FORMATTER: u32 = CHARSET + 1;
 
 const I32: ValType = ValType::I32;
 const EXTERN: ValType = ValType::Ref(RefType::EXTERNREF);
@@ -366,6 +366,7 @@ impl Method {
 pub(super) fn console(class: u32, stream: i32, code: &mut Vec<W<'static>>) {
     code.extend([
         W::RefNull(NULL_REF),
+        W::I32Const(0),
         W::I32Const(stream),
         W::RefNull(RefType::EXTERNREF.heap_type),
         W::I32Const(1),

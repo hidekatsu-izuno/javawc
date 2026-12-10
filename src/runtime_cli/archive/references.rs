@@ -1,4 +1,4 @@
-//! Host handles used by Java weak and soft references and reference queues.
+//! Host handles used by Java references and reference queues.
 
 use std::sync::{
     Arc, Mutex, Weak,
@@ -9,6 +9,8 @@ use javawc::wasm::archive_runtime::{Import, MODULE};
 use wasmtime::{
     AsContext, Caller, EqRef, ExternRef, Linker, Result, Rooted, WeakGcRef, error::Context,
 };
+
+use super::{Runtime, report_gc};
 
 #[derive(Default)]
 struct Queue(Mutex<QueueState>);
@@ -40,14 +42,22 @@ fn data<'a, T: 'static, U: 'static>(
         .context("invalid Java reference handle")
 }
 
-pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
+pub(super) fn link<T: 'static>(
+    linker: &mut Linker<T>,
+    runtime: fn(&mut T) -> &mut Runtime,
+) -> Result<()> {
     linker.func_wrap(
         MODULE,
         Import::WeakQueue.name(),
         |mut caller: Caller<'_, T>| ExternRef::new(&mut caller, Arc::new(Queue::default())),
     )?;
-    for import in [Import::WeakReference, Import::SoftReference] {
+    for import in [
+        Import::WeakReference,
+        Import::SoftReference,
+        Import::PhantomReference,
+    ] {
         let soft = import == Import::SoftReference;
+        let phantom = import == Import::PhantomReference;
         linker.func_wrap(
             MODULE,
             import.name(),
@@ -61,11 +71,17 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                 };
                 let owner = if soft || queue.is_some() {
                     let owner = owner.context("missing Java reference object")?;
-                    Some(WeakGcRef::new(&mut caller, owner.to_anyref())?)
+                    Some(if phantom {
+                        WeakGcRef::new_phantom(&mut caller, owner.to_anyref())?
+                    } else {
+                        WeakGcRef::new(&mut caller, owner.to_anyref())?
+                    })
                 } else {
                     None
                 };
-                let referent = if soft {
+                let referent = if phantom {
+                    WeakGcRef::new_phantom(&mut caller, referent.to_anyref())?
+                } else if soft {
                     WeakGcRef::new_soft(
                         &mut caller,
                         referent.to_anyref(),
@@ -140,7 +156,11 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
     linker.func_wrap(
         MODULE,
         Import::CollectGarbage.name(),
-        |mut caller: Caller<'_, T>| caller.gc(None),
+        move |mut caller: Caller<'_, T>| {
+            caller.gc(None)?;
+            report_gc(&mut caller, runtime);
+            Ok(())
+        },
     )?;
     Ok(())
 }

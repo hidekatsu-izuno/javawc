@@ -25,14 +25,21 @@ use crate::runtime_cli::http_tls::Pool;
 
 use super::super::{Runtime, stages};
 use super::{
-    GuestArray, RequestData, RequestLayout, Transfer, TransferOptions, check_policy,
-    client_version, finish_transfer, handshake,
+    GuestArray, RequestData, RequestLayout, TransferError, TransferOptions, TransferResult,
+    client_release, client_version, cookies, decode_policy, finish_transfer, handshake,
     incoming::{IncomingBody, IncomingTransport},
+    interim,
+    local_address::LocalAddress,
+    redirect, request_headers,
     response::Publisher,
     tls_settings, transfer, upload,
 };
 
-type Outcome = std::result::Result<Transfer, Error>;
+pub(super) enum Completion {
+    Transfer(TransferResult),
+    Closed,
+    Aborted,
+}
 
 #[derive(Default)]
 pub(super) struct ClientTasks {
@@ -40,6 +47,8 @@ pub(super) struct ClientTasks {
     idle: Notify,
     pub(super) https: Pool,
     pub(super) cleartext: super::cleartext::Pool,
+    pub(super) authentication: super::authentication::Cache,
+    pub(super) proxy_authentication: super::authentication::Cache,
 }
 
 #[derive(Default)]
@@ -52,7 +61,7 @@ struct Jobs {
 
 #[derive(Clone)]
 enum Work {
-    Task(AbortHandle),
+    Task(AbortHandle, Option<Weak<Delivery>>),
     Body(Weak<IncomingBody>),
     Publisher(Weak<Publisher>),
 }
@@ -65,17 +74,36 @@ pub(super) struct BodyRegistration {
 struct Active {
     client: Weak<ClientTasks>,
     id: u64,
+}
+
+struct Ready {
     completed: Arc<AtomicBool>,
     wake_stages: Arc<Notify>,
 }
 
+struct Delivery(Mutex<Option<Arc<Active>>>);
+
+impl Delivery {
+    fn release(&self) {
+        self.0.lock().expect("HTTP executor delivery").take();
+    }
+}
+
 pub(super) struct HttpTask {
-    job: Mutex<Option<JoinHandle<Outcome>>>,
+    job: Mutex<Option<Job>>,
     mode: i32,
-    _client: Arc<ClientTasks>,
+    client: Arc<ClientTasks>,
     completed: Arc<AtomicBool>,
+    activation: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
+    delivery: Option<Arc<Delivery>>,
     upload: Option<Arc<upload::Source>>,
     tls_callbacks: Option<Arc<handshake::Source>>,
+    cookies: Option<Arc<cookies::Source>>,
+}
+
+enum Job {
+    Transfer(JoinHandle<TransferResult>),
+    Closed,
 }
 
 impl ClientTasks {
@@ -83,33 +111,50 @@ impl ClientTasks {
         self: &Arc<Self>,
         mode: i32,
         wake_stages: Arc<Notify>,
-        work: impl Future<Output = Outcome> + Send + 'static,
+        executor: bool,
+        work: impl Future<Output = TransferResult> + Send + 'static,
     ) -> Result<HttpTask> {
         let mut jobs = self.jobs.lock().expect("HTTP client tasks");
-        let id = jobs.reserve().context("too many HTTP client tasks")?;
-        let active = Active {
-            client: Arc::downgrade(self),
-            id,
-            completed: Arc::new(AtomicBool::new(false)),
-            wake_stages,
+        let completed = Arc::new(AtomicBool::new(jobs.shutdown));
+        let (job, delivery) = if jobs.shutdown {
+            (Job::Closed, None)
+        } else {
+            let id = jobs.reserve().context("too many HTTP client tasks")?;
+            let active = Arc::new(Active {
+                client: Arc::downgrade(self),
+                id,
+            });
+            let delivery =
+                executor.then(|| Arc::new(Delivery(Mutex::new(Some(Arc::clone(&active))))));
+            let ready = Ready {
+                completed: Arc::clone(&completed),
+                wake_stages,
+            };
+            // Install the record before the worker can remove it, even if the
+            // worker is aborted before it first polls the transfer.
+            let job = runtime::with_ambient_tokio_runtime(|| {
+                tokio::spawn(async move {
+                    let _ready = ready;
+                    let _active = active;
+                    work.await
+                })
+            });
+            jobs.active.insert(
+                id,
+                Work::Task(job.abort_handle(), delivery.as_ref().map(Arc::downgrade)),
+            );
+            (Job::Transfer(job), delivery)
         };
-        let completed = Arc::clone(&active.completed);
-        // The active record is installed before the worker can remove it. Its
-        // guard is moved into the future so aborting before the first poll also removes it.
-        let job = runtime::with_ambient_tokio_runtime(|| {
-            tokio::spawn(async move {
-                let _active = active;
-                work.await
-            })
-        });
-        jobs.active.insert(id, Work::Task(job.abort_handle()));
         Ok(HttpTask {
             job: Mutex::new(Some(job)),
             mode,
-            _client: Arc::clone(self),
+            client: Arc::clone(self),
             completed,
+            activation: Mutex::new(None),
+            delivery,
             upload: None,
             tls_callbacks: None,
+            cookies: None,
         })
     }
 
@@ -159,12 +204,24 @@ impl ClientTasks {
     fn cancel(&self) {
         let active: Vec<_> = {
             let mut jobs = self.jobs.lock().expect("HTTP client tasks");
+            if jobs.cancelled {
+                return;
+            }
+            jobs.shutdown = true;
             jobs.cancelled = true;
+            if jobs.active.is_empty() {
+                self.idle.notify_waiters();
+            }
             jobs.active.values().cloned().collect()
         };
         for work in active {
             match work {
-                Work::Task(job) => job.abort(),
+                Work::Task(job, delivery) => {
+                    job.abort();
+                    if let Some(delivery) = delivery.and_then(|delivery| delivery.upgrade()) {
+                        delivery.release();
+                    }
+                }
                 Work::Body(body) => {
                     if let Some(body) = body.upgrade() {
                         body.close();
@@ -185,6 +242,7 @@ impl ClientTasks {
         jobs.shutdown = true;
         if jobs.active.is_empty() {
             self.clear_connections();
+            self.idle.notify_waiters();
         }
     }
 
@@ -199,17 +257,27 @@ impl ClientTasks {
         }
     }
 
+    fn terminated(&self) -> bool {
+        let jobs = self.jobs.lock().expect("HTTP client tasks");
+        jobs.shutdown && jobs.active.is_empty()
+    }
+
+    fn cancelled(&self) -> bool {
+        self.jobs.lock().expect("HTTP client tasks").cancelled
+    }
+
+    fn clear_connections(&self) {
+        self.https.clear();
+        self.cleartext.clear();
+    }
+
+    #[cfg(test)]
     fn idle(&self) -> bool {
         self.jobs
             .lock()
             .expect("HTTP client tasks")
             .active
             .is_empty()
-    }
-
-    fn clear_connections(&self) {
-        self.https.clear();
-        self.cleartext.clear();
     }
 
     #[cfg(test)]
@@ -245,6 +313,11 @@ impl Drop for Active {
         if let Some(client) = self.client.upgrade() {
             client.finished(self.id);
         }
+    }
+}
+
+impl Drop for Ready {
+    fn drop(&mut self) {
         self.completed.store(true, Ordering::Release);
         self.wake_stages.notify_waiters();
     }
@@ -261,7 +334,7 @@ impl HttpTask {
         &self,
         caller: &mut Caller<'_, T>,
         runtime: fn(&mut T) -> &mut Runtime,
-    ) -> Result<Outcome> {
+    ) -> Result<Completion> {
         let signal = Arc::clone(&runtime(caller.data_mut()).stages.ready);
         stages::pump_until(caller, runtime, -1, &signal, || {
             self.completed.load(Ordering::Acquire)
@@ -277,24 +350,64 @@ impl HttpTask {
         handshake::failure(caller, runtime, self.tls_callbacks.as_deref()?)
     }
 
-    fn poll(&self, wait: i64) -> Result<Option<Outcome>> {
-        let mut task = self.job.lock().expect("HTTP task");
-        let job = task.as_mut().context("HTTP task result already consumed")?;
+    pub(super) fn request_callback_failure<T>(
+        &self,
+        caller: &mut Caller<'_, T>,
+        runtime: fn(&mut T) -> &mut Runtime,
+    ) -> Option<Rooted<StructRef>> {
+        cookies::failure(caller, runtime, self.cookies.as_deref()?)
+    }
+
+    fn poll(&self, wait: i64) -> Result<Option<Completion>> {
+        let mut state = self.job.lock().expect("HTTP task");
+        let Job::Transfer(job) = state
+            .as_mut()
+            .context("HTTP task result already consumed")?
+        else {
+            state.take();
+            return Ok(Some(Completion::Closed));
+        };
         if wait == 0 && !job.is_finished() {
             return Ok(None);
         }
         let result = runtime::in_tokio(wait_for(job, wait));
         Ok(result.map(|result| {
-            task.take();
-            result.unwrap_or(Err(Error::HttpProtocolError))
+            state.take();
+            match result {
+                Err(error) if error.is_cancelled() && self.client.cancelled() => {
+                    Completion::Aborted
+                }
+                Ok(result) => Completion::Transfer(result),
+                Err(_) => Completion::Transfer(Err(Error::HttpProtocolError.into())),
+            }
         }))
     }
 
     fn release(&self, interrupt: bool) {
-        if let Some(job) = self.job.lock().expect("HTTP task").take()
-            && interrupt
+        let queued = self
+            .activation
+            .lock()
+            .expect("HTTP executor admission")
+            .take()
+            .is_some();
+        if let Some(Job::Transfer(job)) = self.job.lock().expect("HTTP task").take()
+            && (interrupt || queued)
         {
             job.abort();
+        }
+        if let Some(delivery) = &self.delivery {
+            delivery.release();
+        }
+    }
+
+    fn activate(&self) {
+        if let Some(admit) = self
+            .activation
+            .lock()
+            .expect("HTTP executor admission")
+            .take()
+        {
+            let _ = admit.send(());
         }
     }
 }
@@ -327,8 +440,41 @@ pub(super) fn link<T: 'static>(
                 request_timeout,
                 connect_timeout,
                 policy,
+                0,
                 runtime,
             )
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::PrepareHttp.name(),
+        move |caller: Caller<'_, T>,
+              client: Rooted<StructRef>,
+              original: Rooted<StructRef>,
+              mode: i32,
+              request_timeout: i64,
+              connect_timeout: i64,
+              policy: i32,
+              scheduling: i32| {
+            start(
+                caller,
+                client,
+                original,
+                mode,
+                request_timeout,
+                connect_timeout,
+                policy,
+                scheduling,
+                runtime,
+            )
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::ActivateHttp.name(),
+        |caller: Caller<'_, T>, task: Rooted<ExternRef>| -> Result<()> {
+            host_data::<HttpTask, T>(&caller, &task)?.activate();
+            Ok(())
         },
     )?;
     linker.func_wrap(
@@ -350,6 +496,18 @@ pub(super) fn link<T: 'static>(
     )?;
     linker.func_wrap(
         abi::MODULE,
+        Import::HttpTaskAborted.name(),
+        |caller: Caller<'_, T>, task: Option<Rooted<ExternRef>>| -> Result<i32> {
+            let Some(task) = task else {
+                return Ok(0);
+            };
+            Ok(i32::from(
+                host_data::<HttpTask, T>(&caller, &task)?.client.cancelled(),
+            ))
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
         Import::HttpClientTasks.name(),
         move |caller: Caller<'_, T>, client, operation, wait| {
             client_tasks(caller, client, operation, wait, runtime)
@@ -366,24 +524,46 @@ fn start<T>(
     request_timeout: i64,
     connect_timeout: i64,
     policy: i32,
+    scheduling: i32,
     runtime: fn(&mut T) -> &mut Runtime,
 ) -> Result<Rooted<ExternRef>> {
     super::check_mode(mode, true)?;
-    check_policy(policy)?;
+    let (policy, features) = decode_policy(policy)?;
     let layout = RequestLayout::read(&mut caller, original)?;
     let request = layout.decode(&mut caller, Some(runtime))?;
     let tasks = get_or_create(&mut caller, &client)?;
     let wake_stages = Arc::clone(&runtime(caller.data_mut()).stages.ready);
+    let release = client_release(&mut caller, Some(&client))?;
     let options = TransferOptions {
         mode,
+        release,
+        legacy: None,
         request_timeout,
         connect_timeout,
         redirect: policy,
+        retry_limit: (features & abi::HTTP_ENFORCE_RETRY_LIMIT != 0)
+            .then(|| redirect::retry_limit(runtime(caller.data_mut()), release)),
+        replay_empty_head: features & abi::HTTP_REPLAY_EMPTY_HEAD != 0,
+        interim_limit: (features & abi::HTTP_ENFORCE_INTERIM_LIMIT != 0)
+            .then(|| interim::limit(runtime(caller.data_mut()), release))
+            .unwrap_or_default(),
         version: client_version(&mut caller, Some(&client))?,
         tls: tls_settings(&mut caller, Some(&client))?,
+        local_address: LocalAddress::read(&mut caller, Some(&client))?,
+        user_agent: Some(request_headers::user_agent(
+            runtime(caller.data_mut()),
+            release,
+        )),
         tls_callbacks: handshake::register(&mut caller, client, &layout.address_chars, runtime)?,
+        cookies: cookies::register(
+            &mut caller,
+            client,
+            &layout.address_chars,
+            &layout.fields,
+            runtime,
+        )?,
     };
-    let job = spawn(tasks, wake_stages, request, options)?;
+    let job = spawn_inner(tasks, wake_stages, request, options, scheduling)?;
     ExternRef::new(&mut caller, job)
 }
 
@@ -393,15 +573,34 @@ pub(super) fn spawn(
     request: Option<RequestData>,
     options: TransferOptions,
 ) -> Result<HttpTask> {
+    spawn_inner(tasks, wake_stages, request, options, 0)
+}
+
+fn spawn_inner(
+    tasks: Arc<ClientTasks>,
+    wake_stages: Arc<Notify>,
+    request: Option<RequestData>,
+    options: TransferOptions,
+    scheduling: i32,
+) -> Result<HttpTask> {
     let upload = request.as_ref().and_then(RequestData::upload);
     let tls_callbacks = options.tls_callbacks.clone();
+    let cookies = options.cookies.clone();
     let owner = Arc::clone(&tasks);
-    let mut job = tasks.schedule(options.mode, wake_stages, async move {
+    let (activate, admitted) = (scheduling == abi::HTTP_EXECUTOR_DEFERRED)
+        .then(tokio::sync::oneshot::channel)
+        .unzip();
+    let mut job = tasks.schedule(options.mode, wake_stages, scheduling != 0, async move {
+        if let Some(admitted) = admitted {
+            admitted.await.map_err(|_| Error::HttpProtocolError)?;
+        }
         let request = request.ok_or(Error::HttpRequestUriInvalid)?;
         transfer(request, options, Some(&owner)).await
     })?;
     job.upload = upload;
     job.tls_callbacks = tls_callbacks;
+    job.cookies = cookies;
+    job.activation = Mutex::new(activate);
     Ok(job)
 }
 
@@ -435,10 +634,16 @@ fn poll<T>(
     let Some(result) = job.poll(wait)? else {
         return Ok((abi::HTTP_PENDING, None));
     };
+    let result = match result {
+        Completion::Transfer(result) => result,
+        Completion::Closed => return Ok((abi::HTTP_CLIENT_CLOSED, None)),
+        Completion::Aborted => return Ok((abi::HTTP_CLIENT_ABORTED, None)),
+    };
     if result.is_err() {
         let callbacks = job.tls_callbacks.clone();
         let upload = job.upload.clone();
-        if matches!(result, Err(Error::Tls(_)))
+        let cookies = job.cookies.clone();
+        if matches!(result, Err(TransferError::Transport(Error::Tls(_))))
             && let Some(callbacks) = callbacks
             && let Some(failure) = handshake::failure(&mut caller, runtime, &callbacks)
         {
@@ -448,6 +653,11 @@ fn poll<T>(
             && let Some(failure) = upload::failure(&mut caller, runtime, &upload)
         {
             return Ok((abi::HTTP_UPLOAD_FAILURE, Some(failure)));
+        }
+        if let Some(cookies) = cookies
+            && let Some(failure) = cookies::failure(&mut caller, runtime, &cookies)
+        {
+            return Ok((abi::HTTP_COOKIE_CALLBACK_FAILURE, Some(failure)));
         }
     }
     let layout = RequestLayout::read(
@@ -472,30 +682,19 @@ fn client_tasks<T: 'static>(
     wait: i64,
     runtime: fn(&mut T) -> &mut Runtime,
 ) -> Result<i32> {
-    if operation == abi::HTTP_TASKS_AWAIT_TERMINATION
-        && client
-            .payload_field(&mut caller, http_layout::CLIENT_SHUTDOWN as usize)?
-            .unwrap_i32()
-            == 0
-    {
-        if wait > 0 {
-            runtime::in_tokio(wait_for(pending::<()>(), wait));
-        }
-        return Ok(0);
-    }
-    let Some(tasks) = tasks(&mut caller, &client)? else {
-        return Ok(1);
-    };
+    let tasks = get_or_create(&mut caller, &client)?;
     match operation {
         abi::HTTP_TASKS_SHUTDOWN => {
             tasks.shutdown();
             Ok(1)
         }
         abi::HTTP_TASKS_WAIT | abi::HTTP_TASKS_AWAIT_TERMINATION if wait == 0 => {
-            Ok(i32::from(tasks.idle()))
+            Ok(i32::from(tasks.terminated()))
         }
         abi::HTTP_TASKS_WAIT | abi::HTTP_TASKS_AWAIT_TERMINATION => Ok(i32::from(
-            stages::pump_until(&mut caller, runtime, wait, &tasks.idle, || tasks.idle())?,
+            stages::pump_until(&mut caller, runtime, wait, &tasks.idle, || {
+                tasks.terminated()
+            })?,
         )),
         abi::HTTP_TASKS_CANCEL => {
             tasks.cancel();
@@ -586,10 +785,15 @@ mod tests {
         let tasks = Arc::new(ClientTasks::default());
         let (send, receive) = tokio::sync::oneshot::channel();
         let response = tasks
-            .schedule(abi::HTTP_DISCARD, Arc::new(Notify::new()), async move {
-                receive.await.expect("complete test response");
-                Err(Error::HttpProtocolError)
-            })
+            .schedule(
+                abi::HTTP_DISCARD,
+                Arc::new(Notify::new()),
+                false,
+                async move {
+                    receive.await.expect("complete test response");
+                    Err(Error::HttpProtocolError.into())
+                },
+            )
             .unwrap();
         assert!(response.poll(1_000_000).unwrap().is_none());
         assert!(!response.completed.load(Ordering::Acquire));
@@ -597,16 +801,59 @@ mod tests {
         send.send(()).unwrap();
         assert!(matches!(
             response.poll(WAIT).unwrap(),
-            Some(Err(Error::HttpProtocolError))
+            Some(Completion::Transfer(Err(TransferError::Transport(
+                Error::HttpProtocolError
+            ))))
         ));
         assert!(tasks.idle());
         assert!(response.completed.load(Ordering::Acquire));
 
         let cancelled = tasks
-            .schedule(abi::HTTP_DISCARD, Arc::new(Notify::new()), pending())
+            .schedule(abi::HTTP_DISCARD, Arc::new(Notify::new()), false, pending())
             .unwrap();
         assert!(!tasks.idle());
         cancelled.release(true);
         assert!(runtime::in_tokio(wait_for(tasks.await_idle(), WAIT)).is_some());
+    }
+
+    #[test]
+    fn shutdown_rejects_late_host_admission_while_accepted_work_drains() {
+        const WAIT: i64 = 2_000_000_000;
+        let tasks = Arc::new(ClientTasks::default());
+        let (send, receive) = tokio::sync::oneshot::channel();
+        let active = tasks
+            .schedule(
+                abi::HTTP_DISCARD,
+                Arc::new(Notify::new()),
+                false,
+                async move {
+                    receive.await.expect("release admitted work");
+                    Err(Error::HttpProtocolError.into())
+                },
+            )
+            .unwrap();
+        tasks.shutdown();
+        tasks.shutdown();
+        assert!(!tasks.terminated());
+
+        let rejected = tasks
+            .schedule(abi::HTTP_DISCARD, Arc::new(Notify::new()), false, async {
+                panic!("work submitted after shutdown must never run");
+            })
+            .unwrap();
+        assert!(rejected.completed.load(Ordering::Acquire));
+        assert!(matches!(
+            rejected.poll(0).unwrap(),
+            Some(Completion::Closed)
+        ));
+
+        send.send(()).unwrap();
+        assert!(matches!(
+            active.poll(WAIT).unwrap(),
+            Some(Completion::Transfer(Err(TransferError::Transport(
+                Error::HttpProtocolError
+            ))))
+        ));
+        assert!(tasks.terminated());
     }
 }

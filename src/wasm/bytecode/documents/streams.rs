@@ -1,12 +1,15 @@
 //! In-memory output streams and charset conversion for the Java runtime.
 
+mod charset_names;
+mod charset_transfer;
+
 use std::io::{Read, Seek};
 
 use anyhow::Result;
 use wasm_encoder::{AbstractHeapType, BlockType, HeapType, Instruction as W, ValType};
 
 use crate::{
-    java::classfile::{PUBLIC, STATIC},
+    java::classfile::{BRIDGE, FINAL, PROTECTED, PUBLIC, STATIC, SYNTHETIC},
     wasm::archive_runtime::Import,
 };
 
@@ -14,6 +17,7 @@ use super::{
     Builtin, Class, Class::*, Linker, PAYLOAD, cast, field, instance, nonnull, standard,
     virtual_call,
 };
+use charset_transfer::{DECODE, ENCODE, ENCODE_STRING};
 
 const NONE: W<'static> = W::RefNull(HeapType::Abstract {
     shared: false,
@@ -45,43 +49,55 @@ pub(super) enum Op {
     WriteUnit,
     WriteArray(bool),
     WriteBytes,
-    WriteString(bool),
     OutputSize,
     Reset,
     Bytes,
     Text(CharsetArg),
     WriteTo,
     CharsetGet,
+    CharsetDefault,
     CharsetName,
+    CharsetInit,
+    CharsetAliases,
     CharsetSupported,
     CharsetEquals,
+    CharsetCompare(bool),
+    CharsetHash,
+    CharsetNewDecoder,
+    CharsetNewEncoder,
+    CharsetTransfer(bool, bool),
     Noop,
 }
 
 impl Op {
     runtime_methods! {
         class, name, descriptor => Self;
-        (ByteArrayOutput | StringWriter, "<init>", "()V") => Self::NewBuffer(false),
-        (ByteArrayOutput | StringWriter, "<init>", "(I)V") => Self::NewBuffer(true),
-        (ByteArrayOutput | StringWriter, "write", "(I)V") => Self::WriteUnit,
+        (ByteArrayOutput, "<init>", "()V") => Self::NewBuffer(false),
+        (ByteArrayOutput, "<init>", "(I)V") => Self::NewBuffer(true),
+        (ByteArrayOutput, "write", "(I)V") => Self::WriteUnit,
         (ByteArrayOutput, "write", "([BII)V") => Self::WriteArray(true),
         (ByteArrayOutput, "writeBytes", "([B)V") => Self::WriteBytes,
         (ByteArrayOutput, "size", "()I") => Self::OutputSize,
         (ByteArrayOutput, "reset", "()V") => Self::Reset,
         (ByteArrayOutput, "toByteArray", "()[B") => Self::Bytes,
         (ByteArrayOutput, "writeTo", "(Ljava/io/OutputStream;)V") => Self::WriteTo,
-        (ByteArrayOutput | StringWriter, "toString", STRING) => Self::Text(CharsetArg::Default),
+        (ByteArrayOutput, "toString", STRING) => Self::Text(CharsetArg::Default),
         (ByteArrayOutput, "toString", "(Ljava/lang/String;)Ljava/lang/String;") => Self::Text(CharsetArg::Name),
         (ByteArrayOutput, "toString", "(Ljava/nio/charset/Charset;)Ljava/lang/String;") => Self::Text(CharsetArg::Object),
-        (StringWriter, "write", "([CII)V") => Self::WriteArray(true),
-        (StringWriter, "write", "([C)V") => Self::WriteArray(false),
-        (StringWriter, "write", "(Ljava/lang/String;)V") => Self::WriteString(false),
-        (StringWriter, "write", "(Ljava/lang/String;II)V") => Self::WriteString(true),
-        (ByteArrayOutput | StringWriter, "flush" | "close", "()V") => Self::Noop,
+        (ByteArrayOutput, "flush" | "close", "()V") => Self::Noop,
         (Charset, "forName", "(Ljava/lang/String;)Ljava/nio/charset/Charset;") => Self::CharsetGet,
+        (Charset, "defaultCharset", "()Ljava/nio/charset/Charset;") => Self::CharsetDefault,
         (Charset, "isSupported", "(Ljava/lang/String;)Z") => Self::CharsetSupported,
         (Charset, "name" | "displayName" | "toString", STRING) => Self::CharsetName,
+        (Charset, "<init>", "(Ljava/lang/String;[Ljava/lang/String;)V") => Self::CharsetInit,
+        (Charset, "aliases", "()Ljava/util/Set;") => Self::CharsetAliases,
         (Charset, "equals", "(Ljava/lang/Object;)Z") => Self::CharsetEquals,
+        (Charset, "compareTo", "(Ljava/nio/charset/Charset;)I" | "(Ljava/lang/Object;)I") => Self::CharsetCompare(descriptor == "(Ljava/lang/Object;)I"),
+        (Charset, "hashCode", "()I") => Self::CharsetHash,
+        (Charset, "newDecoder", "()Ljava/nio/charset/CharsetDecoder;") => Self::CharsetNewDecoder,
+        (Charset, "newEncoder", "()Ljava/nio/charset/CharsetEncoder;") => Self::CharsetNewEncoder,
+        (Charset, "decode", DECODE) => Self::CharsetTransfer(true, false),
+        (Charset, "encode", ENCODE | ENCODE_STRING) => Self::CharsetTransfer(false, descriptor == ENCODE_STRING),
     }
 
     pub(super) fn find(class: Class, name: &str, descriptor: &str) -> Option<Self> {
@@ -89,11 +105,19 @@ impl Op {
     }
 
     pub(super) fn flags(self, _: Class) -> u16 {
+        if matches!(self, Self::CharsetInit) {
+            return PROTECTED;
+        }
         PUBLIC
-            | if matches!(self, Self::CharsetGet | Self::CharsetSupported) {
-                STATIC
-            } else {
-                0
+            | match self {
+                Self::CharsetGet | Self::CharsetDefault | Self::CharsetSupported => STATIC,
+                Self::CharsetCompare(true) => BRIDGE | SYNTHETIC,
+                Self::CharsetCompare(false)
+                | Self::CharsetEquals
+                | Self::CharsetHash
+                | Self::CharsetAliases
+                | Self::CharsetTransfer(_, _) => FINAL,
+                _ => 0,
             }
     }
 
@@ -107,16 +131,24 @@ impl Op {
     pub(super) fn emit<R: Read + Seek>(
         self,
         class: u32,
-        owner: Class,
         linker: &mut Linker<R>,
         code: &mut Vec<W<'static>>,
     ) -> Result<Vec<ValType>> {
         if matches!(self, Self::WriteBytes) {
-            return Self::WriteArray(false).emit(class, owner, linker, code);
+            return Self::WriteArray(false).emit(class, linker, code);
         }
-        let characters = owner == StringWriter;
-        let descriptor = if characters { "[C" } else { "[B" };
         match self {
+            Self::CharsetNewDecoder => {
+                return Ok(super::super::nio::charset_decoder::create(
+                    class, linker, code,
+                ));
+            }
+            Self::CharsetNewEncoder => {
+                return super::super::nio::charset_encoder::create(class, linker, code);
+            }
+            Self::CharsetTransfer(decode, string) => {
+                return charset_transfer::emit(decode, string, class, linker, code);
+            }
             Self::NewBuffer(explicit) => {
                 if explicit {
                     code.extend([W::LocalGet(1), W::I32Const(0), W::I32LtS]);
@@ -125,7 +157,7 @@ impl Op {
                 code.extend([
                     W::LocalGet(0),
                     cast(class),
-                    W::I32Const(i32::from(characters)),
+                    W::I32Const(0),
                     W::Call(linker.import(Import::DocumentBuffer)),
                     store(class, 0),
                 ]);
@@ -139,16 +171,12 @@ impl Op {
                     W::Call(linker.import(Import::StreamBufferWrite)),
                 ]);
             }
-            Self::WriteArray(range) | Self::WriteString(range) => {
+            Self::WriteArray(range) => {
                 let local = if range { 4 } else { 2 };
-                let array = linker.classes.load(descriptor)?;
+                let array = linker.classes.load("[B")?;
                 nonnull(1, linker, code);
-                if matches!(self, Self::WriteString(_)) {
-                    code.extend(standard::text(1, linker.runtime_string(), array));
-                } else {
-                    code.push(W::LocalGet(1));
-                }
                 code.extend([
+                    W::LocalGet(1),
                     W::LocalTee(local),
                     cast(array),
                     W::ArrayLen,
@@ -204,29 +232,38 @@ impl Op {
                 )?));
             }
             Self::CharsetGet | Self::CharsetSupported => {
-                let valid_only = matches!(self, Self::CharsetSupported);
-                super::nonnull_with(0, ARGUMENT, linker, code);
-                code.extend(standard::text(
-                    0,
-                    linker.runtime_string(),
-                    linker.classes.load("[C")?,
-                ));
-                template("[C", linker, code)?;
-                code.push(W::Call(linker.import(Import::TextCharsetName)));
-                if valid_only {
-                    code.extend([W::RefIsNull, W::I32Eqz]);
-                } else {
-                    code.extend([W::LocalTee(1), W::RefIsNull]);
-                    reject(ARGUMENT, linker, code);
-                    code.extend([
-                        W::LocalGet(1),
-                        W::StructNew(linker.runtime_string()),
-                        W::StructNew(instance(Charset, linker)),
-                    ]);
-                    return Ok(vec![PAYLOAD]);
-                }
+                return charset_names::lookup(matches!(self, Self::CharsetSupported), linker, code);
             }
+            Self::CharsetDefault => return charset_names::default_charset(linker, code),
             Self::CharsetName => field(class, 0, 0, code),
+            Self::CharsetInit => return charset_names::construct(class, linker, code),
+            Self::CharsetAliases => return charset_names::aliases(class, linker, code),
+            Self::CharsetCompare(bridge) => {
+                nonnull(1, linker, code);
+                if bridge {
+                    code.push(W::LocalGet(1));
+                    linker.checked_cast(class, 2, code);
+                    code.push(W::Drop);
+                }
+                field(class, 0, 0, code);
+                field(class, 0, 1, code);
+                code.push(W::Call(virtual_call(
+                    Builtin::String,
+                    "compareToIgnoreCase",
+                    "(Ljava/lang/String;)I",
+                    linker,
+                )?));
+                return Ok(if bridge { vec![PAYLOAD] } else { vec![] });
+            }
+            Self::CharsetHash => {
+                field(class, 0, 0, code);
+                code.push(W::Call(virtual_call(
+                    Builtin::String,
+                    "hashCode",
+                    "()I",
+                    linker,
+                )?));
+            }
             Self::CharsetEquals => {
                 code.extend([
                     W::LocalGet(1),
@@ -294,7 +331,7 @@ pub(super) fn reject<R: Read + Seek>(
     code.push(W::End);
 }
 
-fn check_range<R: Read + Seek>(
+pub(super) fn check_range<R: Read + Seek>(
     total: u32,
     offset: u32,
     count: u32,
@@ -359,12 +396,12 @@ fn result_array<R: Read + Seek>(
 pub(in crate::wasm::bytecode) fn charset_constant<R: Read + Seek>(
     name: &str,
     linker: &mut Linker<R>,
-) -> (u32, [W<'static>; 1]) {
+) -> (u32, [W<'static>; 2]) {
     let label = name.replace('_', "-");
     let literal = linker
         .string_literal(&label.encode_utf16().collect::<Vec<_>>())
         .1;
-    (instance(Charset, linker), [W::Call(literal)])
+    (instance(Charset, linker), [W::Call(literal), NONE])
 }
 
 pub(in crate::wasm::bytecode) fn string_decode<R: Read + Seek>(

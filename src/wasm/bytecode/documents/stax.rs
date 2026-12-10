@@ -249,7 +249,12 @@ impl Method {
                     linker,
                 ));
                 let exception = error_fields(NO_REF, message, linker, code);
-                code.extend([NO_REF, W::StructNew(exception), W::Throw(exceptions::TAG), W::End]);
+                code.extend([
+                    NO_REF,
+                    W::StructNew(exception),
+                    W::Throw(exceptions::TAG),
+                    W::End,
+                ]);
             }
             Self::NestedException => {
                 code.push(W::LocalGet(0));
@@ -463,15 +468,21 @@ fn advance<R: Read + Seek>(
     code.extend([W::LocalSet(VALUE), W::Drop]);
     string_value(VALUE, linker, code);
     code.push(W::LocalSet(VALUE));
-    let exception = error_fields(
+    let exception = error_fields(W::LocalGet(CAUSE), W::LocalGet(VALUE), linker, code);
+    code.extend([
         W::LocalGet(CAUSE),
-        W::LocalGet(VALUE),
-        linker,
-        code,
-    );
-    code.extend([W::LocalGet(CAUSE), W::RefIsNull, W::If(BlockType::Result(PAYLOAD))]);
+        W::RefIsNull,
+        W::If(BlockType::Result(PAYLOAD)),
+    ]);
     metadata::location(class, LOCATION, linker, code);
-    code.extend([W::Else, NO_REF, W::End, W::StructNew(exception), W::Throw(exceptions::TAG), W::End]);
+    code.extend([
+        W::Else,
+        NO_REF,
+        W::End,
+        W::StructNew(exception),
+        W::Throw(exceptions::TAG),
+        W::End,
+    ]);
     if operation == abi::ELEMENT_TEXT {
         query_text(class, abi::RESULT_TEXT, Arguments::None, linker, code)?;
         code.extend([W::LocalSet(VALUE), W::Drop]);
@@ -479,7 +490,14 @@ fn advance<R: Read + Seek>(
     } else {
         code.push(W::LocalGet(STATUS));
     }
-    Ok(vec![ValType::I32, PAYLOAD, PAYLOAD, ValType::I32, ValType::I32, ValType::I32])
+    Ok(vec![
+        ValType::I32,
+        PAYLOAD,
+        PAYLOAD,
+        ValType::I32,
+        ValType::I32,
+        ValType::I32,
+    ])
 }
 
 fn error_fields<R: Read + Seek>(
@@ -489,7 +507,11 @@ fn error_fields<R: Read + Seek>(
     code: &mut Vec<W<'static>>,
 ) -> u32 {
     let exception = linker.exception(Builtin::Document(XmlStreamError));
-    code.extend(exceptions::new_throwable(exception, cause, message, true).into_iter().take(exceptions::THROWABLE_FIELDS.len()));
+    code.extend(
+        exceptions::new_throwable(exception, cause, message, true)
+            .into_iter()
+            .take(exceptions::THROWABLE_FIELDS.len()),
+    );
     exception
 }
 

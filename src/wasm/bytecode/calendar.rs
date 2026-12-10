@@ -1,5 +1,7 @@
 //! Java object layouts and calls into the native calendar state.
 
+mod zoned;
+
 use std::io::{Read, Seek};
 
 use anyhow::Result;
@@ -12,8 +14,11 @@ use crate::{
 
 use super::{
     Body,
-    documents::{field, nonnull, throw, virtual_call},
-    exceptions::Builtin,
+    concat::word,
+    documents::{cast, field, nonnull, throw, virtual_call},
+    exceptions::{self, Builtin, PAYLOAD},
+    instant::static_call,
+    legacy_time_zone,
     link::Linker,
 };
 
@@ -49,7 +54,7 @@ impl Class {
 
     pub fn fields(self) -> &'static [ValType] {
         match self {
-            Self::Calendar => &[ValType::Ref(RefType::EXTERNREF)],
+            Self::Calendar => &[ValType::Ref(RefType::EXTERNREF), PAYLOAD],
             Self::Gregorian => &[],
         }
     }
@@ -59,7 +64,8 @@ impl Class {
     }
 }
 
-const STATE: u32 = 0;
+pub(super) const STATE: u32 = 0;
+const ZONE: u32 = 1;
 const STRUCT: HeapType = HeapType::Abstract {
     shared: false,
     ty: wasm_encoder::AbstractHeapType::Struct,
@@ -68,7 +74,9 @@ const STRUCT: HeapType = HeapType::Abstract {
 #[derive(Clone, Copy)]
 pub(super) enum Method {
     Factory(bool),
+    ZoneFactory(bool),
     Init(bool, u32),
+    ZoneInit(bool),
     Abstract,
     FieldGet(i32),
     FieldSet,
@@ -79,6 +87,11 @@ pub(super) enum Method {
     Clear,
     Time,
     SetTime,
+    GetZone,
+    SetZone,
+    ToInstant,
+    FromZoned,
+    ToZoned,
     Date(i32),
     SetDateObject(i32),
     Kind,
@@ -109,6 +122,16 @@ impl Method {
             "(Ljava/util/Locale;)Ljava/util/Calendar;",
             Self::Factory(true),
         ),
+        (
+            "getInstance",
+            "(Ljava/util/TimeZone;)Ljava/util/Calendar;",
+            Self::ZoneFactory(false),
+        ),
+        (
+            "getInstance",
+            "(Ljava/util/TimeZone;Ljava/util/Locale;)Ljava/util/Calendar;",
+            Self::ZoneFactory(true),
+        ),
         ("get", "(I)I", Self::FieldGet(abi::FIELD)),
         ("isSet", "(I)Z", Self::FieldGet(abi::IS_SET)),
         ("set", "(II)V", Self::FieldSet),
@@ -119,6 +142,9 @@ impl Method {
         ("clear", "(I)V", Self::FieldClear),
         ("getTimeInMillis", "()J", Self::Time),
         ("setTimeInMillis", "(J)V", Self::SetTime),
+        ("getTimeZone", "()Ljava/util/TimeZone;", Self::GetZone),
+        ("setTimeZone", "(Ljava/util/TimeZone;)V", Self::SetZone),
+        ("toInstant", "()Ljava/time/Instant;", Self::ToInstant),
         ("getTime", "()Ljava/util/Date;", Self::Date(abi::TIME)),
         (
             "setTime",
@@ -175,8 +201,16 @@ impl Method {
     ];
 
     const GREGORIAN: &[(&str, &str, Self)] = &[
+        ("from", "(Ljava/time/ZonedDateTime;)Ljava/util/GregorianCalendar;", Self::FromZoned),
+        ("toZonedDateTime", "()Ljava/time/ZonedDateTime;", Self::ToZoned),
         ("<init>", "()V", Self::Init(false, 0)),
         ("<init>", "(Ljava/util/Locale;)V", Self::Init(true, 0)),
+        ("<init>", "(Ljava/util/TimeZone;)V", Self::ZoneInit(false)),
+        (
+            "<init>",
+            "(Ljava/util/TimeZone;Ljava/util/Locale;)V",
+            Self::ZoneInit(true),
+        ),
         ("<init>", "(III)V", Self::Init(false, 3)),
         ("<init>", "(IIIII)V", Self::Init(false, 5)),
         ("<init>", "(IIIIII)V", Self::Init(false, 6)),
@@ -250,7 +284,7 @@ impl Method {
 
     pub fn access(self, class: Class) -> u16 {
         match self {
-            Self::Factory(_) => PUBLIC | STATIC,
+            Self::Factory(_) | Self::ZoneFactory(_) | Self::FromZoned => PUBLIC | STATIC,
             Self::Init(..) if class == Class::Calendar => PROTECTED,
             Self::Abstract => PUBLIC | ABSTRACT,
             Self::Compare(true) => PUBLIC | BRIDGE | SYNTHETIC,
@@ -260,6 +294,7 @@ impl Method {
             | Self::FieldGet(abi::IS_SET)
             | Self::Date(abi::TIME)
             | Self::SetDateObject(abi::SET_TIME)
+            | Self::ToInstant
             | Self::WeekSupported(true) => PUBLIC | FINAL,
             _ => PUBLIC,
         }
@@ -273,26 +308,58 @@ impl Method {
     ) -> Result<Body> {
         let mut locals = Vec::new();
         match self {
-            Self::Factory(locale) => {
+            Self::Factory(locale) | Self::ZoneFactory(locale) => {
+                let explicit = matches!(self, Self::ZoneFactory(_));
+                let zone = u32::from(locale) + u32::from(explicit);
+                locals.push(PAYLOAD);
+                select_zone(class, explicit.then_some(0), zone, false, linker, &mut code)?;
                 let target = linker.builtin_instance(Class::Gregorian.builtin());
-                initialize(locale.then_some(0), false, linker, &mut code);
-                code.push(W::StructNew(target));
+                initialize(
+                    locale.then_some(u32::from(explicit)),
+                    zone,
+                    false,
+                    linker,
+                    &mut code,
+                );
+                code.extend([W::LocalGet(zone), W::StructNew(target)]);
             }
-            Self::Init(locale, count) => {
-                code.extend([W::LocalGet(0), W::RefCastNonNull(HeapType::Concrete(class))]);
+            Self::Init(locale, _) | Self::ZoneInit(locale) => {
+                let count = if let Self::Init(_, count) = self {
+                    count
+                } else {
+                    0
+                };
+                let explicit = matches!(self, Self::ZoneInit(_));
+                let zone = 1 + count + u32::from(locale) + u32::from(explicit);
+                locals.push(PAYLOAD);
+                select_zone(class, explicit.then_some(1), zone, true, linker, &mut code)?;
+                code.extend([W::LocalGet(0), cast(class)]);
                 let empty =
                     count != 0 || linker.classes.builtin(class) == Some(Class::Calendar.builtin());
-                initialize(locale.then_some(1), empty, linker, &mut code);
+                initialize(
+                    locale.then_some(1 + u32::from(explicit)),
+                    zone,
+                    empty,
+                    linker,
+                    &mut code,
+                );
                 code.push(W::StructSet {
                     struct_type_index: class,
                     field_index: STATE,
                 });
+                store_zone(class, 0, zone, &mut code);
                 if count != 0 {
                     constructor_date(class, count, linker, &mut code)?;
                 }
             }
             Self::Abstract => code.push(W::Unreachable),
             Self::FieldGet(op @ (abi::FIELD | abi::ACTUAL_MINIMUM | abi::ACTUAL_MAXIMUM)) => {
+                if op == abi::FIELD {
+                    field(class, ZONE, 0, &mut code);
+                    code.extend([W::RefIsNull, W::If(BlockType::Empty)]);
+                    zone_null(linker, &mut code);
+                    code.push(W::End);
+                }
                 locals.push(ValType::I32);
                 call(
                     class,
@@ -315,6 +382,34 @@ impl Method {
                 throw(Builtin::IllegalArgumentException, linker, &mut code);
                 code.extend([W::End, W::I32WrapI64]);
             }
+            Self::GetZone => field(class, ZONE, 0, &mut code),
+            Self::SetZone => {
+                store_zone(class, 0, 1, &mut code);
+                code.extend([
+                    W::LocalGet(1),
+                    W::RefIsNull,
+                    W::I32Eqz,
+                    W::If(BlockType::Empty),
+                ]);
+                field(class, STATE, 0, &mut code);
+                code.push(W::RefAsNonNull);
+                legacy_time_zone::handle(1, linker, &mut code);
+                code.extend([W::Call(linker.import(Import::CalendarSetZone)), W::End]);
+            }
+            Self::ToInstant => {
+                let get =
+                    virtual_call(Class::Calendar.builtin(), "getTimeInMillis", "()J", linker)?;
+                let convert = static_call(
+                    class,
+                    Builtin::Instant,
+                    "ofEpochMilli",
+                    "(J)Ljava/time/Instant;",
+                    linker,
+                )?;
+                code.extend([W::LocalGet(0), W::Call(get), W::Call(convert)]);
+            }
+            Self::FromZoned => locals.extend(zoned::from(linker, &mut code)?),
+            Self::ToZoned => zoned::to(class, linker, &mut code)?,
             Self::FieldGet(op) => {
                 operation(
                     class,
@@ -420,23 +515,46 @@ impl Method {
                     nullable: true,
                     heap_type: HeapType::Concrete(class),
                 });
-                locals.push(calendar);
+                locals.extend([calendar, PAYLOAD]);
                 code.extend([
                     W::LocalGet(0),
                     W::Call(linker.object_clone()),
                     W::RefCastNonNull(HeapType::Concrete(class)),
                     W::LocalTee(1),
                 ]);
+                field(class, ZONE, 0, &mut code);
+                code.extend([
+                    W::LocalTee(2),
+                    W::RefIsNull,
+                    W::If(BlockType::Result(ValType::Ref(RefType::EXTERNREF))),
+                ]);
                 field(class, STATE, 0, &mut code);
                 code.extend([
                     W::RefAsNonNull,
                     W::Call(linker.import(Import::CalendarCopy)),
+                    W::Else,
+                    W::LocalGet(2),
+                    W::Call(virtual_call(
+                        legacy_time_zone::Class::Zone.builtin(),
+                        "clone",
+                        "()Ljava/lang/Object;",
+                        linker,
+                    )?),
+                    W::LocalSet(2),
+                ]);
+                field(class, STATE, 0, &mut code);
+                code.push(W::RefAsNonNull);
+                legacy_time_zone::handle(2, linker, &mut code);
+                code.extend([
+                    W::Call(linker.import(Import::CalendarCopyZone)),
+                    W::End,
                     W::StructSet {
                         struct_type_index: class,
                         field_index: STATE,
                     },
-                    W::LocalGet(1),
                 ]);
+                store_zone(class, 1, 2, &mut code);
+                code.push(W::LocalGet(1));
             }
             Self::Equals | Self::Before | Self::After | Self::Compare(_) => {
                 self.comparison(class, linker, &mut code)?;
@@ -576,6 +694,7 @@ impl Method {
 
 fn initialize<R: Read + Seek>(
     locale: Option<u32>,
+    zone: u32,
     empty: bool,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
@@ -586,6 +705,7 @@ fn initialize<R: Read + Seek>(
     } else {
         code.push(W::RefNull(STRUCT));
     }
+    legacy_time_zone::handle(zone, linker, code);
     let kind = if empty {
         abi::EMPTY_GREGORIAN
     } else {
@@ -600,7 +720,63 @@ fn initialize<R: Read + Seek>(
     } else {
         code.extend([W::I32Const(0), W::Call(linker.import(Import::SystemTime))]);
     }
-    code.push(W::Call(linker.import(Import::CalendarNew)));
+    code.push(W::Call(linker.import(Import::CalendarNewZone)));
+}
+
+fn select_zone<R: Read + Seek>(
+    caller: u32,
+    explicit: Option<u32>,
+    zone: u32,
+    constructor: bool,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    if let Some(local) = explicit {
+        if constructor {
+            code.extend([W::LocalGet(local), W::RefIsNull, W::If(BlockType::Empty)]);
+            zone_null(linker, code);
+            code.push(W::End);
+        } else {
+            nonnull(local, linker, code);
+        }
+        code.push(W::LocalGet(local));
+    } else {
+        code.push(W::Call(legacy_time_zone::default_zone(caller, linker)?));
+    }
+    code.push(W::LocalSet(zone));
+    Ok(())
+}
+
+fn zone_null<R: Read + Seek>(linker: &mut Linker<R>, code: &mut Vec<W<'static>>) {
+    let release = linker.classes.target_release();
+    if release >= 17 {
+        let parameter = if release == 17 { "<local4>" } else { "tz" };
+        let detail = word(
+            &format!(
+                "Cannot invoke \"java.util.TimeZone.getOffset(long)\" because \"{parameter}\" is null"
+            ),
+            linker,
+        );
+        exceptions::throw_new_with_message(
+            linker.exception(Builtin::NullPointerException),
+            W::Call(detail),
+            code,
+        );
+    } else {
+        throw(Builtin::NullPointerException, linker, code);
+    }
+}
+
+fn store_zone(class: u32, target: u32, from: u32, code: &mut Vec<W<'static>>) {
+    code.extend([
+        W::LocalGet(target),
+        cast(class),
+        W::LocalGet(from),
+        W::StructSet {
+            struct_type_index: class,
+            field_index: ZONE,
+        },
+    ]);
 }
 
 fn date_fields<R: Read + Seek>(

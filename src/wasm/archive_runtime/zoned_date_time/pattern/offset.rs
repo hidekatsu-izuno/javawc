@@ -1,0 +1,153 @@
+//! Offset pattern letters for date-time formatters.
+
+use super::*;
+
+struct Layout {
+    colon: bool,
+    minutes: bool,
+    seconds: bool,
+    localized: bool,
+    zero: &'static str,
+}
+
+impl Layout {
+    fn for_field(letter: u8, width: usize) -> Self {
+        if letter == b'Z' {
+            return Self {
+                colon: width >= 4,
+                minutes: true,
+                seconds: width >= 4,
+                localized: width == 4,
+                zero: if width == 5 { "Z" } else { "+0000" },
+            };
+        }
+        Self {
+            colon: matches!(width, 3 | 5),
+            minutes: width >= 2,
+            seconds: width >= 4,
+            localized: false,
+            zero: if letter == b'X' {
+                "Z"
+            } else {
+                match width {
+                    1 => "+00",
+                    2 | 4 => "+0000",
+                    _ => "+00:00",
+                }
+            },
+        }
+    }
+}
+
+pub(super) fn render(seconds: i32, letter: u8, width: usize, prefix: &str) -> String {
+    let layout = Layout::for_field(letter, width);
+    let sign = if seconds < 0 { '-' } else { '+' };
+    let magnitude = seconds.unsigned_abs();
+    let (hour, minute, second) = (
+        magnitude / 3600,
+        magnitude / 60 % 60,
+        if layout.seconds { magnitude % 60 } else { 0 },
+    );
+    if hour | minute | second == 0 {
+        return if layout.localized {
+            prefix
+        } else {
+            layout.zero
+        }
+        .into();
+    }
+
+    let separator = if layout.colon { ":" } else { "" };
+    let mut text = format!(
+        "{}{sign}{hour:02}",
+        if layout.localized { prefix } else { "" }
+    );
+    if layout.minutes || minute != 0 || second != 0 {
+        text.push_str(&format!("{separator}{minute:02}"));
+    }
+    if second != 0 {
+        text.push_str(&format!("{separator}{second:02}"));
+    }
+    text
+}
+
+pub(super) fn parse(
+    parser: &mut Parser<'_>,
+    letter: u8,
+    width: usize,
+    insensitive: bool,
+    release: i32,
+    prefix: &str,
+) -> Result<i32, ParseError> {
+    let start = parser.position;
+    let layout = Layout::for_field(letter, width);
+    let mark = if layout.localized {
+        prefix
+    } else {
+        layout.zero
+    };
+    if consume(parser, mark, insensitive) && !layout.localized {
+        return Ok(0);
+    }
+    if layout.localized && parser.position == start {
+        return Err(ParseError::syntax(start));
+    }
+    let sign = if parser.take(b'+') {
+        1
+    } else if parser.take(b'-') {
+        -1
+    } else if layout.localized {
+        return Ok(0);
+    } else {
+        return Err(ParseError::syntax(start));
+    };
+
+    let hour = parser.number(2, 2).map_err(|_| ParseError::syntax(start))? as i32;
+    if !layout.localized && hour > if release == 8 { 59 } else { 23 } {
+        return Err(ParseError::syntax(start));
+    }
+    let minutes = if layout.localized {
+        Some(localized_part(parser, start)?)
+    } else {
+        parser.offset_part(!layout.colon)
+    };
+    if layout.minutes && minutes.is_none() {
+        return Err(ParseError::syntax(start));
+    }
+    let second = if layout.localized {
+        if parser.current() == Some(u16::from(b':')) {
+            localized_part(parser, start)?
+        } else {
+            0
+        }
+    } else if layout.seconds || release == 8 && letter != b'Z' && width == 3 {
+        parser.offset_part(!layout.colon).unwrap_or(0)
+    } else {
+        0
+    };
+    Ok(sign * (hour * 3600 + minutes.unwrap_or(0) * 60 + second))
+}
+
+fn localized_part(parser: &mut Parser<'_>, start: usize) -> Result<i32, ParseError> {
+    if !parser.take(b':') {
+        return Err(ParseError::syntax(start));
+    }
+    parser
+        .number(2, 2)
+        .map(|value| value as i32)
+        .map_err(|_| ParseError::syntax(start))
+}
+
+fn consume(parser: &mut Parser<'_>, marker: &str, insensitive: bool) -> bool {
+    let marker: Vec<_> = marker.encode_utf16().collect();
+    let tail = &parser.text[parser.position..];
+    if tail
+        .get(..marker.len())
+        .is_some_and(|value| value == marker || insensitive && insensitive_eq(value, &marker))
+    {
+        parser.position += marker.len();
+        true
+    } else {
+        false
+    }
+}

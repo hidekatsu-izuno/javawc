@@ -7,11 +7,12 @@ use std::{
     time::Duration,
 };
 
-use hyper::{StatusCode, body::Bytes};
+use hyper::StatusCode;
 use javawc::wasm::archive_runtime as abi;
 use tokio::time::{self, Instant};
 use wasmtime::{AsContextMut, Caller, EqRef, Linker, OwnedRooted, RootScope, Rooted, TypedFunc};
 
+use super::dispatch::RequestPath;
 use super::response_output::{Delivery, OutputEvent, WriteRegistration};
 use super::{Deployment, Exchange, GuestArray, Host, RequestBody, active, sessions, string};
 
@@ -26,6 +27,7 @@ pub(super) struct Exports {
     finish: TypedFunc<GuestRef, ()>,
     notify: Option<Notify>,
     error: Option<TypedFunc<(GuestRef, GuestRef), ()>>,
+    error_cause: Option<TypedFunc<GuestRef, GuestRef>>,
 }
 
 impl Exports {
@@ -46,6 +48,10 @@ impl Exports {
                 .transpose()?,
             error: instance
                 .get_func(&mut *store, abi::SERVLET_ASYNC_ERROR)
+                .map(|function| function.typed(&*store))
+                .transpose()?,
+            error_cause: instance
+                .get_func(&mut *store, abi::SERVLET_ASYNC_ERROR_CAUSE)
                 .map(|function| function.typed(&*store))
                 .transpose()?,
         }))
@@ -86,6 +92,7 @@ enum Completion {
 enum AsyncFailure {
     Timeout,
     Callback,
+    Read,
     Write,
 }
 
@@ -96,14 +103,21 @@ pub(super) struct Cycle {
     completion: Option<Completion>,
     timeout_ms: i64,
     deadline: Option<Instant>,
-    default_path: String,
+    pub(super) request_path: RequestPath,
+    pub(super) request_servlet: i32,
+    pub(super) request_queries: Vec<String>,
     listeners: Vec<Listener>,
     failure: Option<GuestRoot>,
     error_notified: bool,
 }
 
 impl Cycle {
-    fn new(id: i64, default_path: String) -> Self {
+    fn new(
+        id: i64,
+        request_path: RequestPath,
+        request_servlet: i32,
+        request_queries: Vec<String>,
+    ) -> Self {
         Self {
             id,
             context: None,
@@ -111,7 +125,9 @@ impl Cycle {
             completion: None,
             timeout_ms: DEFAULT_TIMEOUT_MS,
             deadline: None,
-            default_path,
+            request_path,
+            request_servlet,
+            request_queries,
             listeners: Vec::new(),
             failure: None,
             error_notified: false,
@@ -216,6 +232,7 @@ impl Deployment {
         pending: Pending,
         event: Wake,
     ) -> Option<Pending> {
+        let _java = self.store.data().archive.enter_java();
         let Pending(exchange) = pending;
         debug_assert!(self.store.data().exchange.is_none());
         self.store.data_mut().exchange = Some(exchange);
@@ -252,7 +269,12 @@ impl Deployment {
         match event {
             Wake::Ready => {}
             Wake::Read => {
-                self.async_read()?;
+                if let Some(failure) = self.async_read()? {
+                    let body = &mut self.active_exchange().request_body;
+                    body.frames.discard();
+                    body.closed = true;
+                    return Ok(self.fail_cycle(AsyncFailure::Read, Some(failure)));
+                }
                 return Ok(Some(self.park_active()));
             }
             Wake::Output => return self.async_write(),
@@ -271,8 +293,12 @@ impl Deployment {
             .expect("active async request");
         if let Some(failure) = cycle.failure.take() {
             self.active_exchange().send_error(500, None);
+            self.store_async_exception(&failure);
             self.async_error_page(Some(&failure));
-            self.notify_cycle(abi::ASYNC_ON_ERROR, Some(&failure));
+            // The initial dispatch's error page has already run. Take one
+            // snapshot before any onError listener can change the attribute.
+            let reported = self.async_initial_error_cause();
+            self.notify_cycle(abi::ASYNC_ON_ERROR, Some(reported.as_ref().unwrap_or(&failure)));
             if self.has_async_completion() {
                 return Ok(Some(self.park_active()));
             }
@@ -372,7 +398,7 @@ impl Deployment {
         }
     }
 
-    pub(super) fn async_read(&mut self) -> wasmtime::Result<()> {
+    pub(super) fn async_read(&mut self) -> wasmtime::Result<Option<GuestRoot>> {
         let body = &mut self.active_exchange().request_body;
         let state = body.listener.as_mut().expect("read event has a listener");
         let event = if state.failed {
@@ -385,30 +411,46 @@ impl Deployment {
         state.armed = false;
         state.finished = event != abi::ASYNC_READ_DATA;
         let listener = state.listener.clone();
+        let Err(error) = self.call_read_listener(&listener, event, None) else {
+            return Ok(None);
+        };
+        if event == abi::ASYNC_READ_ERROR || !error.is::<wasmtime::ThrownException>() {
+            return Err(error);
+        }
+        let failure = take_throwable(&mut self.store)?;
+        let state = self
+            .active_exchange()
+            .request_body
+            .listener
+            .as_mut()
+            .expect("read event has a listener");
+        state.armed = true;
+        state.finished = true;
+        state.failed = true;
+        if let Err(error) =
+            self.call_read_listener(&listener, abi::ASYNC_READ_ERROR, Some(&failure))
+        {
+            sessions::discard_exception(&mut self.store, &error);
+            eprintln!("error in Servlet ReadListener.onError: {error:#}");
+        }
+        Ok(Some(failure))
+    }
+
+    fn call_read_listener(
+        &mut self,
+        listener: &GuestRoot,
+        event: i32,
+        failure: Option<&GuestRoot>,
+    ) -> wasmtime::Result<()> {
         let read = self
             .stream_callbacks
             .read
             .as_ref()
             .expect("linked Servlet read callback");
         let mut scope = RootScope::new(&mut self.store);
-        let listener = Some(listener.to_rooted(&mut scope));
-        match read.call(&mut scope, (listener, event, None)) {
-            Err(error)
-                if event != abi::ASYNC_READ_ERROR && error.is::<wasmtime::ThrownException>() =>
-            {
-                let throwable = take_throwable(&mut scope)?.to_rooted(&mut scope);
-                read.call(
-                    &mut scope,
-                    (listener, abi::ASYNC_READ_ERROR, Some(throwable)),
-                )?;
-                drop(scope);
-                if let Some(state) = self.active_exchange().request_body.listener.as_mut() {
-                    state.finished = true;
-                }
-                Ok(())
-            }
-            result => result,
-        }
+        let listener = listener.to_rooted(&mut scope);
+        let failure = failure.map(|throwable| throwable.to_rooted(&mut scope));
+        read.call(&mut scope, (Some(listener), event, failure))
     }
 
     fn async_dispatch(&mut self, path: String) -> wasmtime::Result<Option<Pending>> {
@@ -431,7 +473,14 @@ impl Deployment {
             .async_dispatch_cycle
             .as_ref()
             .and_then(|cycle| cycle.context.clone());
-        exchange.begin_dispatch(abi::DISPATCH_ASYNC, target, filters);
+        exchange.begin_dispatch(abi::DISPATCH_ASYNC, slot, target, filters);
+        // Inherited query text should be visible without adding another query parameter layer.
+        if exchange.view.query.is_none() {
+            exchange.view.query = exchange
+                .async_dispatch_cycle
+                .as_ref()
+                .and_then(|cycle| cycle.request_path.query.clone());
+        }
         exchange.async_allowed = allowed;
         exchange.can_start_async = true;
         let dispatch = &self
@@ -476,7 +525,9 @@ impl Deployment {
     fn fail_cycle(&mut self, kind: AsyncFailure, failure: Option<GuestRoot>) -> Option<Pending> {
         let event = match kind {
             AsyncFailure::Timeout => abi::ASYNC_ON_TIMEOUT,
-            AsyncFailure::Callback | AsyncFailure::Write => abi::ASYNC_ON_ERROR,
+            AsyncFailure::Callback | AsyncFailure::Read | AsyncFailure::Write => {
+                abi::ASYNC_ON_ERROR
+            }
         };
         let exchange = self.active_exchange();
         if event == abi::ASYNC_ON_ERROR && !exchange.is_committed() {
@@ -491,15 +542,24 @@ impl Deployment {
             let notify = event != abi::ASYNC_ON_ERROR || !cycle.error_notified;
             cycle.error_notified |= event == abi::ASYNC_ON_ERROR;
             if notify {
+                if let Some(failure) = failure.as_ref() {
+                    self.store_async_exception(failure);
+                }
                 self.notify_cycle(event, failure.as_ref());
             }
-            if self.has_async_completion() {
-                return Some(self.park_active());
-            }
         }
-        self.active_exchange().send_error(500, None);
-        self.async_error_page(failure.as_ref());
-        if self.has_async_completion() {
+        if !self.has_async_completion() {
+            self.active_exchange().send_error(500, None);
+            self.async_error_page(failure.as_ref());
+        }
+        let dispatching = self
+            .active_exchange()
+            .async_cycle
+            .as_ref()
+            .is_some_and(|cycle| matches!(cycle.completion, Some(Completion::Dispatch(_))));
+        if matches!(kind, AsyncFailure::Read) && !dispatching {
+            self.active_exchange().delivery.abort();
+        } else if self.has_async_completion() {
             return Some(self.park_active());
         }
         self.finish_async(false);
@@ -511,6 +571,42 @@ impl Deployment {
             .async_cycle
             .as_ref()
             .is_some_and(|cycle| cycle.completion.is_some())
+    }
+
+    fn store_async_exception(&mut self, failure: &GuestRoot) {
+        let Some(context) = self
+            .active_exchange()
+            .async_cycle
+            .as_ref()
+            .and_then(|cycle| cycle.context.clone())
+        else {
+            return;
+        };
+        if let Some(callback) = self
+            .asynchronous
+            .as_ref()
+            .and_then(|exports| exports.notify.as_ref())
+        {
+            // Publish before callbacks so the application can replace or remove the attribute.
+            let mut scope = RootScope::new(&mut self.store);
+            let context = context.to_rooted(&mut scope);
+            let throwable = failure.to_rooted(&mut scope);
+            if let Err(error) = callback.call(
+                &mut scope,
+                (
+                    None,
+                    Some(context),
+                    None,
+                    None,
+                    Some(throwable),
+                    0,
+                    abi::ASYNC_STORE_ERROR,
+                ),
+            ) {
+                sessions::discard_exception(&mut scope, &error);
+                eprintln!("error setting asynchronous Servlet exception attribute: {error:#}");
+            }
+        }
     }
 
     fn notify_cycle(&mut self, event: i32, failure: Option<&GuestRoot>) {
@@ -565,6 +661,24 @@ impl Deployment {
         }
     }
 
+    fn async_initial_error_cause(&mut self) -> Option<GuestRoot> {
+        let context = self.active_exchange().async_cycle.as_ref()?.context.clone()?;
+        let read = self.asynchronous.as_ref()?.error_cause.as_ref()?;
+        let mut scope = RootScope::new(&mut self.store);
+        let context = context.to_rooted(&mut scope);
+        let cause = read.call(&mut scope, Some(context)).and_then(|cause| {
+            cause.map(|cause| cause.to_owned_rooted(&mut scope)).transpose()
+        });
+        match cause {
+            Ok(cause) => cause,
+            Err(error) => {
+                sessions::discard_exception(&mut scope, &error);
+                eprintln!("error reading asynchronous Servlet exception attribute: {error:#}");
+                None
+            }
+        }
+    }
+
     fn finish_async(&mut self, report_error: bool) {
         if let Err(error) = self.update_output_position() {
             eprintln!("error updating Servlet response ByteBuffer: {error:#}");
@@ -594,6 +708,12 @@ impl Deployment {
                 eprintln!("error finishing asynchronous Servlet request: {error:#}");
             }
         }
+        let token = self.active_exchange().token;
+        let trailers = super::response_trailers::collect(&mut self.store, token);
+        if let Err(error) = &trailers {
+            sessions::discard_exception(&mut self.store, error);
+            eprintln!("error collecting asynchronous Servlet trailers: {error:#}");
+        }
         let mut exchange = self
             .store
             .data_mut()
@@ -601,7 +721,7 @@ impl Deployment {
             .take()
             .expect("active request");
         self.store.data_mut().sessions.finish(&exchange.session);
-        exchange.finish_response(true);
+        exchange.finish_response(trailers.is_ok());
     }
 }
 
@@ -697,14 +817,14 @@ impl RequestBody {
         }
     }
 
-    pub(super) fn nonblocking_read(&mut self, length: usize) -> Option<Result<Bytes, i32>> {
+    pub(super) fn nonblocking_readiness(&self) -> Option<Result<(), i32>> {
         let state = self.listener.as_ref()?;
         Some(if self.closed {
             Err(abi::SERVLET_BODY_ERROR)
         } else if state.armed || self.frames.available() == 0 && !self.frames.at_end() {
             Err(abi::SERVLET_BODY_NOT_READY)
         } else {
-            Ok(self.frames.take(length))
+            Ok(())
         })
     }
 }
@@ -746,7 +866,7 @@ pub(super) fn link(linker: &mut Linker<Host>) -> wasmtime::Result<()> {
                 return Ok(0);
             };
             cycle.completion = Some(Completion::Dispatch(
-                path.unwrap_or_else(|| cycle.default_path.clone()),
+                path.unwrap_or_else(|| cycle.request_path.uri.clone()),
             ));
             Ok(1)
         },
@@ -850,12 +970,31 @@ fn action(
                 return Ok(0);
             };
             exchange.async_generation = id;
-            let mut path = exchange.view.uri.clone();
-            if let Some(query) = &exchange.view.query {
-                path.push('?');
-                path.push_str(query);
-            }
-            exchange.async_cycle = Some(Cycle::new(id, path));
+            let (request_path, request_servlet, request_queries) =
+                if timeout == abi::ASYNC_START_ORIGINAL_REQUEST {
+                    let path = exchange
+                        .async_original
+                        .as_ref()
+                        .or_else(|| exchange.original_path());
+                    (
+                        path.unwrap_or(&exchange.view).clone(),
+                        exchange.original_servlet,
+                        Vec::new(),
+                    )
+                } else {
+                    // The old start selector also used the request at the point of the call.
+                    (
+                        exchange.view.clone(),
+                        exchange.role_servlet(),
+                        exchange.dispatch_queries().map(str::to_owned).collect(),
+                    )
+                };
+            exchange.async_cycle = Some(Cycle::new(
+                id,
+                request_path,
+                request_servlet,
+                request_queries,
+            ));
             return Ok(id);
         }
         abi::ASYNC_READ_LISTENER => {
@@ -897,6 +1036,7 @@ fn action(
     };
     match operation {
         abi::ASYNC_VALID => Ok(1),
+        abi::ASYNC_DISPATCH_READY => Ok(i64::from(cycle.completion.is_none())),
         abi::ASYNC_GET_TIMEOUT => Ok(cycle.timeout_ms),
         _ if cycle.completion.is_some() => Ok(0),
         abi::ASYNC_SET_TIMEOUT if exchange.can_start_async => {

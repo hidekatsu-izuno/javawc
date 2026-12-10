@@ -502,9 +502,8 @@ pub(super) fn load_stream<R: Read + Seek>(
     code.push(W::Block(BlockType::Empty));
     exceptions::open_catch(code);
     code.extend([W::StructNewDefault(tokenizer), W::LocalTee(TOKENIZER)]);
-    code.push(W::LocalGet(0));
     let decoder = linker.import(Import::Utf8DecoderNew);
-    crate::wasm::bytecode::resource::decoded_input::new([W::Call(decoder)], linker, code)?;
+    crate::wasm::bytecode::resource::decoded_input::new(0, [W::Call(decoder)], linker, code)?;
     code.extend([
         W::Call(init),
         W::Block(BlockType::Empty),

@@ -1,6 +1,7 @@
 //! Enum maps with one WasmGC slot per enum ordinal.
 
 mod views;
+pub(in crate::wasm::bytecode) mod wire;
 
 use std::io::{Read, Seek};
 
@@ -147,7 +148,7 @@ impl Method {
         let layout = Layout::new(linker)?;
         let locals = match self {
             Self::ClassInit => {
-                layout.initialize(1, 2, linker, &mut code)?;
+                layout.initialize(0, 1, 2, linker, &mut code)?;
                 vec![PAYLOAD]
             }
             Self::CopyInit(generic) => layout.copy_init(generic, linker, &mut code)?,
@@ -229,6 +230,7 @@ impl Layout {
 
     fn initialize<R: Read + Seek>(
         self,
+        owner: u32,
         key_type: u32,
         universe: u32,
         linker: &mut Linker<R>,
@@ -247,15 +249,15 @@ impl Layout {
         ]);
         nonnull(universe, linker, code);
         code.extend([
-            W::LocalGet(0),
+            W::LocalGet(owner),
             cast(self.map),
             W::LocalGet(key_type),
             set(self.map, KEY_CLASS),
-            W::LocalGet(0),
+            W::LocalGet(owner),
             cast(self.map),
             W::LocalGet(universe),
             set(self.map, UNIVERSE),
-            W::LocalGet(0),
+            W::LocalGet(owner),
             cast(self.map),
             W::LocalGet(universe),
             cast(self.refs),
@@ -347,7 +349,7 @@ impl Layout {
             )?),
             W::LocalSet(2),
         ]);
-        self.initialize(2, 3, linker, code)?;
+        self.initialize(0, 2, 3, linker, code)?;
         code.extend([
             W::LocalGet(0),
             W::LocalGet(1),

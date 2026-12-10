@@ -4,7 +4,7 @@ use std::collections::HashSet;
 use std::io::{Read, Seek};
 
 use super::{CompileError, Result};
-use crate::java::binary_archive::ArchiveMember;
+use crate::java::{binary_archive::ArchiveMember, jar_signing::Plan};
 
 #[derive(Default)]
 pub(super) struct Archive {
@@ -29,9 +29,14 @@ impl Resource {
     }
 }
 
-pub(super) fn web_entries<R: Read + Seek>(input: R) -> Result<Archive> {
+pub(super) fn web_entries<R: Read + Seek>(input: R, release: u16) -> Result<Archive> {
     let mut archive = zip::ZipArchive::new(input)
         .map_err(|error| CompileError::Input(format!("invalid web library JAR: {error}")))?;
+    let signatures = Plan::load(&mut archive, release).map_err(|error| {
+        CompileError::Input(format!(
+            "JAR signature metadata verification failed: {error:?}"
+        ))
+    })?;
     let mut contents = Archive::default();
     let mut names = HashSet::new();
     for index in 0..archive.len() {
@@ -60,6 +65,11 @@ pub(super) fn web_entries<R: Read + Seek>(input: R) -> Result<Archive> {
         let mut bytes = Vec::new();
         entry.read_to_end(&mut bytes).map_err(|error| {
             CompileError::Input(format!("unable to read resource {path}: {error}"))
+        })?;
+        signatures.verify(&path, &bytes).map_err(|error| {
+            CompileError::Input(format!(
+                "JAR signature verification failed for {path}: {error:?}"
+            ))
         })?;
         contents.resources.push(Resource {
             path,

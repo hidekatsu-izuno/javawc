@@ -30,8 +30,8 @@ mod timezone;
 mod zip_stream;
 
 pub(crate) use bytecode::declarations::{
-    PlatformClass, platform_class, platform_class_names, platform_classes,
-    platform_method_exceptions, platform_method_signature,
+    PlatformClass, platform_class, platform_class_names, platform_class_signature,
+    platform_classes, platform_method_exceptions, platform_method_signature,
 };
 pub use bytecode::{
     compile_binary_archive, compile_binary_archive_with_namespace, compile_binary_command,

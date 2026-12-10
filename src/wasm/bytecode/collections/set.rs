@@ -1,6 +1,6 @@
 //! Set implementations, collection views, and immutable set factory methods.
 
-mod hashed;
+pub(in crate::wasm::bytecode) mod hashed;
 
 use std::io::{Read, Seek};
 
@@ -9,9 +9,10 @@ use wasm_encoder::{BlockType, HeapType, Instruction as W, ValType};
 
 use crate::java::classfile::{MethodRef, PUBLIC, STATIC};
 
-use super::{Class, HAS_NEXT, ITERATOR, NEXT, list};
+use super::{Class, HAS_NEXT, ITERATOR, NEXT, empty::TYPED_ARRAY, list};
 use crate::wasm::bytecode::{
     Body,
+    concat::{object_string, word},
     exceptions::{self, Builtin, PAYLOAD},
     link::Linker,
 };
@@ -19,7 +20,6 @@ use crate::wasm::bytecode::{
 const ELEMENT: &str = "(Ljava/lang/Object;)Z";
 const COLLECTION: &str = "(Ljava/util/Collection;)Z";
 const ARRAY: &str = "()[Ljava/lang/Object;";
-const TYPED_ARRAY: &str = "([Ljava/lang/Object;)[Ljava/lang/Object;";
 const FACTORIES: &[&str] = &[
     "()Ljava/util/Set;",
     "(Ljava/lang/Object;)Ljava/util/Set;",
@@ -41,6 +41,7 @@ pub(in crate::wasm::bytecode) enum Method {
     Hashed(hashed::Method),
     Unmodifiable,
     UnmodifiableIterator,
+    IteratorRemove,
     Unsupported,
     Add,
     AddAll,
@@ -52,7 +53,7 @@ pub(in crate::wasm::bytecode) enum Method {
     ImmutableContains,
     AbstractHash,
     AbstractEquals,
-    AbstractToArray(bool),
+    AbstractRemoveAll,
 }
 
 impl Method {
@@ -81,6 +82,7 @@ impl Method {
         (Class::UnmodifiableSet, "clear", "()V") => Self::Unsupported,
         (Class::UnmodifiableIterator, "hasNext", HAS_NEXT) => Self::Delegate(Class::Iterator, "hasNext", HAS_NEXT, false),
         (Class::UnmodifiableIterator, "next", NEXT) => Self::Delegate(Class::Iterator, "next", NEXT, false),
+        (Class::UnmodifiableIterator, "remove", "()V") => Self::IteratorRemove,
         (Class::Set, "copyOf", "(Ljava/util/Collection;)Ljava/util/Set;") => Self::CopyOf,
         (Class::ImmutableSet, "iterator", ITERATOR) => Self::ImmutableIterator,
         (Class::ImmutableSet, "size", "()I") => Self::Delegate(Class::HashMap, "size", "()I", false),
@@ -93,8 +95,7 @@ impl Method {
         (Class::AbstractSet, "hashCode", "()I") => Self::AbstractHash,
         (Class::AbstractSet, "equals", ELEMENT) => Self::AbstractEquals,
         (Class::AbstractSet, "containsAll", COLLECTION) => Self::ContainsAll,
-        (Class::AbstractCollection, "toArray", ARRAY) => Self::AbstractToArray(false),
-        (Class::AbstractCollection, "toArray", TYPED_ARRAY) => Self::AbstractToArray(true),
+        (Class::AbstractSet, "removeAll", COLLECTION) => Self::AbstractRemoveAll,
     }
 
     pub(super) fn find(class: Class, name: &str, descriptor: &str) -> Option<Self> {
@@ -179,8 +180,18 @@ impl Method {
                 code.extend(list::get(class, 0, 0));
                 code.extend([
                     W::Call(call(linker, Class::Set, "iterator", ITERATOR)?),
+                    W::I32Const(0),
                     W::StructNew(iterator),
                 ]);
+            }
+            Self::IteratorRemove => {
+                let unsupported = linker.exception(Builtin::UnsupportedOperationException);
+                let message = word("remove", linker);
+                code.extend(list::get(class, 1, 0));
+                code.push(W::If(BlockType::Empty));
+                exceptions::throw_new_with_message(unsupported, W::Call(message), &mut code);
+                code.push(W::End);
+                code.extend(exceptions::throw_new(unsupported));
             }
             Self::Unsupported => code.extend(exceptions::throw_new(
                 linker.exception(Builtin::UnsupportedOperationException),
@@ -252,6 +263,7 @@ impl Method {
                 code.extend([
                     W::Call(call(linker, Class::HashMap, "keySet", "()Ljava/util/Set;")?),
                     W::Call(call(linker, Class::Set, "iterator", ITERATOR)?),
+                    W::I32Const(1),
                     W::StructNew(wrapper),
                 ]);
             }
@@ -265,56 +277,67 @@ impl Method {
             }
             Self::AbstractHash => locals = abstract_hash(linker, &mut code)?,
             Self::AbstractEquals => locals = abstract_equals(linker, &mut code)?,
-            Self::AbstractToArray(typed) => {
-                let snapshot = if typed { 2 } else { 1 };
-                let cursor = snapshot + 1;
-                if typed {
-                    crate::wasm::bytecode::documents::nonnull(1, linker, &mut code);
-                }
-                let (list, init) = allocate(ArrayList, "()V", linker)?;
-                let iterator = call(linker, Collection, "iterator", ITERATOR)?;
-                let has_next = call(linker, Iterator, "hasNext", HAS_NEXT)?;
-                let next = call(linker, Iterator, "next", NEXT)?;
-                let add = call(linker, ArrayList, "add", ELEMENT)?;
-                let to_array = call(
-                    linker,
-                    ArrayList,
-                    "toArray",
-                    if typed { TYPED_ARRAY } else { ARRAY },
-                )?;
-                code.extend([
-                    W::StructNewDefault(list),
-                    W::LocalTee(snapshot),
-                    W::Call(init),
-                    W::LocalGet(0),
-                    W::Call(iterator),
-                    W::LocalSet(cursor),
-                    W::Block(BlockType::Empty),
-                    W::Loop(BlockType::Empty),
-                    W::LocalGet(cursor),
-                    W::Call(has_next),
-                    W::I32Eqz,
-                    W::BrIf(1),
-                    W::LocalGet(snapshot),
-                    W::LocalGet(cursor),
-                    W::Call(next),
-                    W::Call(add),
-                    W::Drop,
-                    W::Br(0),
-                    W::End,
-                    W::End,
-                    W::LocalGet(snapshot),
-                ]);
-                if typed {
-                    code.push(W::LocalGet(1));
-                }
-                code.push(W::Call(to_array));
-                locals.extend([PAYLOAD, PAYLOAD]);
-            }
+            Self::AbstractRemoveAll => locals = abstract_remove_all(class, linker, &mut code)?,
         }
         code.push(W::End);
         Ok(Body::new(locals, code))
     }
+}
+
+fn abstract_remove_all<R: Read + Seek>(
+    class: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    use Class::{AbstractCollection, Collection, Iterator, Set};
+    const CURSOR: u32 = 2;
+    const CHANGED: u32 = 3;
+    crate::wasm::bytecode::documents::nonnull(1, linker, code);
+    let size = call(linker, Collection, "size", "()I")?;
+    let source_iterator = call(linker, Collection, "iterator", ITERATOR)?;
+    let has_next = call(linker, Iterator, "hasNext", HAS_NEXT)?;
+    let next = call(linker, Iterator, "next", NEXT)?;
+    let remove = call(linker, Set, "remove", ELEMENT)?;
+    let base = MethodRef {
+        class: AbstractCollection.name().into(),
+        name: "removeAll".into(),
+        descriptor: COLLECTION.into(),
+    };
+    let (remove_from_iterator, _) = linker.special_call(class, &base, false)?;
+    code.extend([
+        W::LocalGet(0),
+        W::Call(size),
+        W::LocalGet(1),
+        W::Call(size),
+        W::I32LeS,
+        W::If(BlockType::Empty),
+        W::LocalGet(0),
+        W::LocalGet(1),
+        W::Call(remove_from_iterator),
+        W::Return,
+        W::End,
+        W::LocalGet(1),
+        W::Call(source_iterator),
+        W::LocalSet(CURSOR),
+        W::Block(BlockType::Empty),
+        W::Loop(BlockType::Empty),
+        W::LocalGet(CURSOR),
+        W::Call(has_next),
+        W::I32Eqz,
+        W::BrIf(1),
+        W::LocalGet(0),
+        W::LocalGet(CURSOR),
+        W::Call(next),
+        W::Call(remove),
+        W::LocalGet(CHANGED),
+        W::I32Or,
+        W::LocalSet(CHANGED),
+        W::Br(0),
+        W::End,
+        W::End,
+        W::LocalGet(CHANGED),
+    ]);
+    Ok(vec![PAYLOAD, ValType::I32])
 }
 
 fn disjoint<R: Read + Seek>(
@@ -534,9 +557,14 @@ fn immutable<R: Read + Seek>(
         code.push(W::Drop);
     } else {
         code.extend([W::RefIsNull, W::I32Eqz, W::If(BlockType::Empty)]);
-        code.extend(exceptions::throw_new(
+        code.push(W::Call(word("duplicate element: ", linker)));
+        object_string(element, linker, code)?;
+        code.extend([W::Call(linker.concatenate_strings(2)), W::LocalSet(element)]);
+        exceptions::throw_new_with_message(
             linker.exception(Builtin::IllegalArgumentException),
-        ));
+            W::LocalGet(element),
+            code,
+        );
         code.push(W::End);
     }
     code.extend([

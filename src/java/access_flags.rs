@@ -219,9 +219,17 @@ impl Query {
             _ => {
                 let mut available = 0;
                 let mut selected = 0;
+                let location = 1 << index;
+                // The legacy unversioned method mask accepts STRICT on older
+                // class files even though its current locations are empty.
+                let legacy_method_mask = platform < 25
+                    && location == METHOD
+                    && (operation == Self::Flags as i32 || operation == Self::Unmatched as i32);
                 for (flag, entry) in FLAGS.iter().enumerate() {
                     let mask = i32::from(entry.mask);
-                    if locations_for(flag, platform, format) & (1 << index) != 0 {
+                    if locations_for(flag, platform, format) & location != 0
+                        || legacy_method_mask && entry.name == "STRICT"
+                    {
                         available |= mask;
                         if filter & mask != 0 {
                             selected |= 1 << flag;
