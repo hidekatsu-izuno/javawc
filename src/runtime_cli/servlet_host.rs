@@ -1,5 +1,7 @@
 //! A WASI HTTP host that preserves one Java deployment across requests.
 
+mod binary_component;
+
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
 use super::{
@@ -32,7 +34,7 @@ use tokio::{
 };
 use wasmtime::{
     Store,
-    component::{Component, Instance, Linker, TypedFunc},
+    component::{Instance, Linker, TypedFunc},
 };
 use wasmtime_wasi::{
     FsPerms, WasiCtx, WasiView,
@@ -55,6 +57,7 @@ pub(super) fn serve(
     realm: Realm,
     https_redirect: Option<HttpsRedirect>,
     tls: Option<Tls>,
+    cache: Option<&super::aot_cache::Cache>,
 ) -> Result<()> {
     tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -65,11 +68,16 @@ pub(super) fn serve(
                 .context("binding HTTP listener")?;
             let deployment = if let Some(routes) = binary_servlet::routes(bytes) {
                 let instance = tokio::task::block_in_place(|| {
-                    binary_servlet::Deployment::instantiate(bytes, routes, environment, directories, realm, https_redirect)
+                    binary_servlet::Deployment::instantiate(bytes, routes, environment, directories, realm, https_redirect, cache)
                 })?;
                 Serving::Binary(Arc::new(Mutex::new(instance)))
+            } else if let Some(core) = javawc::wasm::binary_servlet_component_core(bytes) {
+                let instance = binary_component::Deployment::instantiate(
+                    bytes, core, directories, environment, realm, https_redirect, cache,
+                ).await?;
+                Serving::BinaryComponent(Arc::new(Mutex::new(instance)))
             } else {
-                let instance = Deployment::instantiate_with_realm(bytes, directories, environment, realm).await?;
+                let instance = Deployment::instantiate_with_realm(bytes, directories, environment, realm, cache).await?;
                 Serving::Component(Arc::new(Mutex::new(instance)))
             };
             let (shutdown, _) = watch::channel(false);
@@ -134,6 +142,7 @@ pub(super) fn serve(
             }
             let stopped = match deployment {
                 Serving::Component(instance) => instance.lock().await.stop().await,
+                Serving::BinaryComponent(instance) => instance.lock().await.stop().await,
                 Serving::Binary(instance) => {
                     let mut instance = instance.lock().await;
                     tokio::task::block_in_place(|| instance.stop())
@@ -156,8 +165,9 @@ async fn serve_client<S>(
     let (close, mut close_requested) = CloseConnection::channel();
     let result = {
         let deployment = deployment.clone();
-        let connection_object = matches!(deployment, Serving::Binary(_))
-            .then(binary_servlet::ConnectionObject::default);
+        let connection_object =
+            matches!(deployment, Serving::Binary(_) | Serving::BinaryComponent(_))
+                .then(binary_servlet::ConnectionObject::default);
         let service = service_fn(move |mut request: Request<_>| {
             let deployment = deployment.clone();
             let upgrade = upgrade.clone();
@@ -216,12 +226,18 @@ async fn serve_client<S>(
 enum Serving {
     Component(Arc<Mutex<Deployment>>),
     Binary(Arc<Mutex<binary_servlet::Deployment>>),
+    BinaryComponent(Arc<Mutex<binary_component::Deployment>>),
 }
 
 impl Serving {
     async fn expire_sessions(&self) -> anyhow::Result<()> {
         match self {
             Self::Component(instance) => {
+                if let Ok(mut instance) = instance.try_lock() {
+                    instance.expire_sessions().await?;
+                }
+            }
+            Self::BinaryComponent(instance) => {
                 if let Ok(mut instance) = instance.try_lock() {
                     instance.expire_sessions().await?;
                 }
@@ -243,35 +259,52 @@ impl Serving {
     ) -> std::io::Result<Response<WasiBody>> {
         match self {
             Self::Component(instance) => Ok(handle(instance, request).await),
-            Self::Binary(instance) => {
-                let (send, receive) = oneshot::channel();
-                // Hyper must poll the connection while Java reads or writes the body.
-                tokio::spawn(async move {
-                    let work = {
-                        let mut instance = instance.lock().await;
-                        tokio::task::block_in_place(|| instance.handle(request, send))
-                    };
-                    let mut pending = match work {
-                        Some(binary_servlet::Work::Upgrade(handshake)) => {
-                            let _ = upgrade.send(handshake);
-                            return;
-                        }
-                        Some(binary_servlet::Work::Async(exchange)) => Some(exchange),
-                        None => None,
-                    };
-                    drop(upgrade);
-                    while let Some(mut exchange) = pending {
-                        let event = exchange.wait().await;
-                        let mut instance = instance.lock().await;
-                        pending = tokio::task::block_in_place(|| instance.resume(exchange, event));
-                    }
-                });
-                receive
-                    .await
-                    .unwrap_or_else(|_| Ok(empty_response(StatusCode::INTERNAL_SERVER_ERROR)))
-            }
+            Self::BinaryComponent(instance) => Ok(binary_component::Deployment::handle(
+                instance.lock_owned().await,
+                request,
+            )
+            .await),
+            Self::Binary(instance) => serve_binary(instance, request, Some(upgrade)).await,
         }
     }
+}
+
+async fn serve_binary<B>(
+    instance: Arc<Mutex<binary_servlet::Deployment>>,
+    request: Request<B>,
+    upgrade: Option<mpsc::UnboundedSender<binary_servlet::Handshake>>,
+) -> std::io::Result<Response<WasiBody>>
+where
+    B: Body<Data = Bytes> + Send + 'static,
+    B::Error: Into<HttpError>,
+{
+    let (send, receive) = oneshot::channel();
+    // Hyper must poll the connection while Java reads or writes the body.
+    tokio::spawn(async move {
+        let work = {
+            let mut instance = instance.lock().await;
+            tokio::task::block_in_place(|| instance.handle(request, send))
+        };
+        let mut pending = match work {
+            Some(binary_servlet::Work::Upgrade(handshake)) => {
+                if let Some(upgrade) = upgrade {
+                    let _ = upgrade.send(handshake);
+                }
+                return;
+            }
+            Some(binary_servlet::Work::Async(exchange)) => Some(exchange),
+            None => None,
+        };
+        drop(upgrade);
+        while let Some(mut exchange) = pending {
+            let event = exchange.wait().await;
+            let mut instance = instance.lock().await;
+            pending = tokio::task::block_in_place(|| instance.resume(exchange, event));
+        }
+    });
+    receive
+        .await
+        .unwrap_or_else(|_| Ok(empty_response(StatusCode::INTERNAL_SERVER_ERROR)))
 }
 
 async fn shutdown_signal() -> std::io::Result<()> {
@@ -354,10 +387,11 @@ impl Deployment {
         directories: &[(PathBuf, String)],
         environment: &[(String, String)],
         realm: Realm,
+        cache: Option<&super::aot_cache::Cache>,
     ) -> Result<Self> {
         let mut wasi = WasiCtx::builder();
         wasi.inherit_stdio().envs(environment);
-        Self::instantiate_with_wasi(bytes, directories, realm, wasi).await
+        Self::instantiate_with_wasi(bytes, directories, realm, wasi, cache).await
     }
 
     async fn instantiate_with_wasi(
@@ -365,11 +399,12 @@ impl Deployment {
         directories: &[(PathBuf, String)],
         realm: Realm,
         mut wasi: wasmtime_wasi::WasiCtxBuilder,
+        cache: Option<&super::aot_cache::Cache>,
     ) -> Result<Self> {
         let bytes =
             javawc::wasm::link_servlet_runtime(bytes).context("linking the Servlet runtime")?;
         let engine = super::engine(javawc::wasm::uses_thread_scheduler(&bytes))?;
-        let component = Component::new(&engine, &bytes)?;
+        let component = super::aot_cache::component(&engine, &bytes, cache)?;
         let mut linker = Linker::new(&engine);
         HostState::link(&mut linker)?;
         link_session_services(&mut linker)?;

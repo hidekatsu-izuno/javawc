@@ -95,6 +95,7 @@ pub(super) fn run(
     environment: &[(String, String)],
     processes: &super::archive::process::Capabilities,
     preloads: &[(String, PathBuf, OsString)],
+    cache: Option<&super::aot_cache::Cache>,
 ) -> Result<()> {
     let preloads = preloads
         .iter()
@@ -111,7 +112,7 @@ pub(super) fn run(
         .chain(preloads.iter().map(|(_, bytes)| bytes.as_slice()))
         .any(|bytes| super::archive::stack_trace::section(bytes).is_some());
     let engine = super::archive_engine(scheduler, java_traces)?;
-    let (module, compilation) = super::archive::compile_module(&engine, bytes);
+    let (module, compilation) = super::archive::compile_module(&engine, bytes, cache);
     let module = module?;
     let mut linker = Linker::new(&engine);
     super::archive::link(
@@ -372,7 +373,7 @@ pub(super) fn run(
     let dependencies = preloads
         .into_iter()
         .map(|(name, bytes)| {
-            let (module, compilation) = super::archive::compile_module(&engine, &bytes);
+            let (module, compilation) = super::archive::compile_module(&engine, &bytes, cache);
             let module = module?;
             store
                 .data_mut()
@@ -390,7 +391,7 @@ pub(super) fn run(
         })
     {
         let (registry, compilation) =
-            super::archive::compile_module(&engine, foreign_upcalls::registry());
+            super::archive::compile_module(&engine, &foreign_upcalls::registry(), cache);
         let registry = registry?;
         store.data_mut().archive.record_compilation(compilation);
         let instance = linker.instantiate(&mut store, &registry)?;
@@ -399,8 +400,22 @@ pub(super) fn run(
     }
     let _java = store.data().archive.enter_java();
     for (name, dependency) in dependencies {
+        super::archive::bind_class_linkage(
+            &mut store,
+            |host| &mut host.archive,
+            Some(|host| &mut host.wasi),
+            &mut linker,
+            &dependency,
+        )?;
         linker.module(&mut store, name, &dependency)?;
     }
+    super::archive::bind_class_linkage(
+        &mut store,
+        |host| &mut host.archive,
+        Some(|host| &mut host.wasi),
+        &mut linker,
+        &module,
+    )?;
     let instance = linker.instantiate(&mut store, &module)?;
     if invoke.is_some()
         && let Ok(initialize) = instance.get_typed_func::<(), ()>(&mut store, "_initialize")

@@ -9,6 +9,7 @@ use super::{
     classes::OBJECT,
 };
 
+#[derive(Clone)]
 pub(super) enum Op {
     Nop,
     Null,
@@ -26,6 +27,7 @@ pub(super) enum Op {
     Constant(Number),
     String(Vec<u16>),
     ClassLiteral(String),
+    MethodHandleLiteral,
     MethodTypeLiteral(String),
     DynamicConstant(u16),
     Load(Value, u16),
@@ -66,6 +68,15 @@ pub(super) enum Op {
         test: bool,
     },
     Jump(usize),
+    Jsr {
+        target: usize,
+        resume: usize,
+    },
+    Ret(u16),
+    EnterSubroutine {
+        address: usize,
+        target: usize,
+    },
     Branch {
         target: usize,
         comparison: Comparison,
@@ -74,16 +85,19 @@ pub(super) enum Op {
     Return(Option<Value>),
 }
 
+#[derive(Clone)]
 pub(super) struct Switch {
     pub default: usize,
     pub cases: SwitchCases,
 }
 
+#[derive(Clone)]
 pub(super) enum SwitchCases {
     Table { low: i32, targets: Vec<usize> },
     Lookup(Vec<(i32, usize)>),
 }
 
+#[derive(Clone)]
 pub(super) enum CallKind {
     Static,
     Special,
@@ -91,6 +105,7 @@ pub(super) enum CallKind {
     Interface(u8),
 }
 
+#[derive(Clone)]
 pub(super) enum Comparison {
     Int {
         instruction: W<'static>,
@@ -106,13 +121,23 @@ impl Op {
     pub fn ends_block(&self) -> bool {
         matches!(
             self,
-            Self::Jump(_) | Self::Branch { .. } | Self::Switch(_) | Self::Return(_) | Self::Throw
+            Self::Jump(_)
+                | Self::Jsr { .. }
+                | Self::Ret(_)
+                | Self::EnterSubroutine { .. }
+                | Self::Branch { .. }
+                | Self::Switch(_)
+                | Self::Return(_)
+                | Self::Throw
         )
     }
 
     pub fn targets(&self) -> impl Iterator<Item = usize> + '_ {
         let (target, table, pairs) = match self {
-            Self::Jump(target) | Self::Branch { target, .. } => (Some(*target), &[][..], &[][..]),
+            Self::Jump(target)
+            | Self::Jsr { target, .. }
+            | Self::EnterSubroutine { target, .. }
+            | Self::Branch { target, .. } => (Some(*target), &[][..], &[][..]),
             Self::Switch(Switch {
                 default,
                 cases: SwitchCases::Table { targets, .. },
@@ -178,6 +203,12 @@ fn instruction(class: &ClassFile, input: &mut Reader<'_>, offset: usize) -> Resu
                     "invalid dynamic constant width for ldc"
                 );
                 Op::DynamicConstant(index)
+            } else if class.is_method_handle_constant(index)? {
+                ensure!(
+                    class.version.major >= 51 && opcode != 0x14,
+                    "invalid ldc of a method handle"
+                );
+                Op::MethodHandleLiteral
             } else if let Some(descriptor) = class.method_type_constant(index)? {
                 ensure!(
                     class.version.major >= 51,
@@ -334,6 +365,13 @@ fn instruction(class: &ClassFile, input: &mut Reader<'_>, offset: usize) -> Resu
             },
         },
         0xa7 => Op::Jump(target(offset, i32::from(input.u16()? as i16))?),
+        0xa8 => jsr(
+            class,
+            offset,
+            i32::from(input.u16()? as i16),
+            input.offset(),
+        )?,
+        0xa9 => ret(class, u16::from(input.u8()?))?,
         0xaa | 0xab => Op::Switch(read_switch(input, offset, opcode == 0xaa)?),
         0xac..=0xaf => Op::Return(Some(primitive[usize::from(opcode - 0xac)])),
         0xb0 => Op::Return(Some(reference)),
@@ -419,6 +457,7 @@ fn instruction(class: &ClassFile, input: &mut Reader<'_>, offset: usize) -> Resu
                 0x36..=0x39 => Op::Store(primitive[usize::from(wide - 0x36)], slot),
                 0x3a => Op::Store(reference, slot),
                 0x84 => Op::Increment(slot, i32::from(input.u16()? as i16)),
+                0xa9 => ret(class, slot)?,
                 _ => bail!("unsupported wide opcode {wide:#04x}"),
             }
         }
@@ -427,8 +466,28 @@ fn instruction(class: &ClassFile, input: &mut Reader<'_>, offset: usize) -> Resu
             dimensions: input.u8()?,
         },
         0xc8 => Op::Jump(target(offset, input.u32()? as i32)?),
+        0xc9 => jsr(class, offset, input.u32()? as i32, input.offset())?,
         _ => bail!("unsupported JVM opcode {opcode:#04x}"),
     })
+}
+
+fn jsr(class: &ClassFile, offset: usize, delta: i32, resume: usize) -> Result<Op> {
+    ensure!(
+        class.version.major <= 50,
+        "jsr is forbidden in classfile version 51 or later"
+    );
+    Ok(Op::Jsr {
+        target: target(offset, delta)?,
+        resume,
+    })
+}
+
+fn ret(class: &ClassFile, slot: u16) -> Result<Op> {
+    ensure!(
+        class.version.major <= 50,
+        "ret is forbidden in classfile version 51 or later"
+    );
+    Ok(Op::Ret(slot))
 }
 
 fn target(offset: usize, delta: i32) -> Result<usize> {

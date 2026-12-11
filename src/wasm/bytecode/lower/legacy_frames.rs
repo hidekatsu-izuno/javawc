@@ -84,7 +84,7 @@ pub(super) fn infer<R: Read + Seek>(
     Ok(frames)
 }
 
-fn failed_receiver<R: Read + Seek>(
+pub(super) fn failed_receiver<R: Read + Seek>(
     frame: &Frame,
     operation: &Op,
     link: &mut Linker<R>,
@@ -110,7 +110,11 @@ fn failed_receiver<R: Read + Seek>(
     Ok(matches!(receiver, Value::Uninitialized { .. }).then_some(receiver))
 }
 
-fn exception_frame(frame: &Frame, caught: u32, receiver: Option<Value>) -> Result<Frame> {
+pub(super) fn exception_frame(
+    frame: &Frame,
+    caught: u32,
+    receiver: Option<Value>,
+) -> Result<Frame> {
     let mut frame = frame.clone();
     frame.stack.clear();
     frame.hints.clear();
@@ -128,12 +132,12 @@ fn exception_frame(frame: &Frame, caught: u32, receiver: Option<Value>) -> Resul
     Ok(frame)
 }
 
-fn merge<R: Read + Seek>(
-    target: usize,
+pub(super) fn merge<R: Read + Seek, K: Copy + Ord + std::fmt::Debug>(
+    target: K,
     mut incoming: Frame,
-    frames: &mut BTreeMap<usize, Frame>,
-    queue: &mut VecDeque<usize>,
-    queued: &mut BTreeSet<usize>,
+    frames: &mut BTreeMap<K, Frame>,
+    queue: &mut VecDeque<K>,
+    queued: &mut BTreeSet<K>,
     link: &mut Linker<R>,
 ) -> Result<()> {
     let changed = match frames.entry(target) {
@@ -144,7 +148,7 @@ fn merge<R: Read + Seek>(
             true
         }
         Entry::Occupied(mut entry) => join(entry.get_mut(), &incoming, link)
-            .with_context(|| format!("frame merge at bytecode offset {target}"))?,
+            .with_context(|| format!("frame merge at {target:?}"))?,
     };
     if changed && queued.insert(target) {
         queue.push_back(target);

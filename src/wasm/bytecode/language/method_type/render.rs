@@ -210,12 +210,62 @@ pub(in crate::wasm::bytecode) fn class_descriptor<R: Read + Seek>(
         "(CC)Ljava/lang/String;",
         linker,
     )?;
+    code.extend([W::LocalGet(type_local), W::Call(name)]);
+    if linker.classes.target_release() >= 17 {
+        let slash = virtual_method(class, "java/lang/String", "indexOf", "(I)I", linker)?;
+        let prefix = virtual_method(
+            class,
+            "java/lang/String",
+            "substring",
+            "(II)Ljava/lang/String;",
+            linker,
+        )?;
+        let suffix = virtual_method(
+            class,
+            "java/lang/String",
+            "substring",
+            "(I)Ljava/lang/String;",
+            linker,
+        )?;
+        // Only a hidden component contributes a slash to the binary name.
+        // Its descriptor uses a dot between the class name and the suffix.
+        code.extend([
+            W::LocalTee(component),
+            W::I32Const(i32::from(b'/')),
+            W::Call(slash),
+            W::LocalTee(class_key),
+            W::I32Const(0),
+            W::I32GeS,
+            W::If(BlockType::Result(PAYLOAD)),
+            W::LocalGet(component),
+            W::I32Const(0),
+            W::LocalGet(class_key),
+            W::Call(prefix),
+            W::I32Const(i32::from(b'.')),
+            W::I32Const(i32::from(b'/')),
+            W::Call(replace),
+            W::Call(concat::word(".", linker)),
+            W::LocalGet(component),
+            W::LocalGet(class_key),
+            W::I32Const(1),
+            W::I32Add,
+            W::Call(suffix),
+            W::Call(linker.concatenate_strings(3)),
+            W::Else,
+            W::LocalGet(component),
+            W::I32Const(i32::from(b'.')),
+            W::I32Const(i32::from(b'/')),
+            W::Call(replace),
+            W::End,
+        ]);
+    } else {
+        code.extend([
+            W::I32Const(i32::from(b'.')),
+            W::I32Const(i32::from(b'/')),
+            W::Call(replace),
+        ]);
+    }
     code.extend([
-        W::LocalGet(type_local),
-        W::Call(name),
-        W::I32Const(i32::from(b'.')),
-        W::I32Const(i32::from(b'/')),
-        W::Call(replace),
         W::LocalSet(component),
         W::LocalGet(type_local),
         W::Call(is_array),

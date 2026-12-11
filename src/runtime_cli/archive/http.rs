@@ -38,7 +38,7 @@ use hyper::{
     body::Bytes,
     header::{self, HeaderMap, HeaderValue},
 };
-use incoming::{IncomingBody, IncomingTransport};
+use incoming::{BodyReadError, IncomingBody, IncomingTransport};
 use javawc::wasm::archive_runtime::{self as abi, Import, crypto as jca, http_layout as layout};
 use local_address::LocalAddress;
 use wasmtime::{
@@ -225,6 +225,7 @@ fn send<T>(
             redirect: abi::HTTP_REDIRECT_NEVER,
             retry_limit: None,
             replay_empty_head: false,
+            observe_chunk_control: false,
             interim_limit: 0,
             version: abi::HTTP_VERSION_1_1,
             tls: ClientTls::default(),
@@ -289,6 +290,7 @@ fn send_with_policy<T: 'static>(
             })
         }),
         replay_empty_head: features & abi::HTTP_REPLAY_EMPTY_HEAD != 0,
+        observe_chunk_control: features & abi::HTTP_OBSERVE_CHUNK_CONTROL != 0,
         interim_limit: if features & abi::HTTP_ENFORCE_INTERIM_LIMIT != 0 {
             runtime_state.map_or(interim::DEFAULT_LIMIT, |runtime| {
                 interim::limit(runtime(caller.data_mut()), release)
@@ -663,7 +665,8 @@ fn decode_policy(encoded: i32) -> Result<(i32, i32)> {
     let features = encoded
         & (abi::HTTP_ENFORCE_RETRY_LIMIT
             | abi::HTTP_ENFORCE_INTERIM_LIMIT
-            | abi::HTTP_REPLAY_EMPTY_HEAD);
+            | abi::HTTP_REPLAY_EMPTY_HEAD
+            | abi::HTTP_OBSERVE_CHUNK_CONTROL);
     let policy = encoded & !features;
     ensure!(
         matches!(
@@ -844,6 +847,7 @@ struct TransferOptions {
     redirect: i32,
     retry_limit: Option<usize>,
     replay_empty_head: bool,
+    observe_chunk_control: bool,
     interim_limit: u32,
     version: i32,
     tls: ClientTls,
@@ -867,6 +871,7 @@ async fn transfer(
         redirect,
         retry_limit,
         replay_empty_head,
+        observe_chunk_control,
         interim_limit,
         version,
         tls,
@@ -931,6 +936,7 @@ async fn transfer(
         let exchange = async {
             let cookie_headers = if let Some(source) = &cookies
                 && filtered_headers.is_none()
+                && legacy.is_none()
             {
                 Some(
                     source
@@ -941,6 +947,18 @@ async fn transfer(
                 None
             };
             let (mut outgoing, mut upload) = request.outgoing(release, user_agent.as_ref()).await?;
+            let cookie_headers = if let Some(source) = &cookies
+                && filtered_headers.is_none()
+                && legacy.is_some()
+            {
+                Some(
+                    source
+                        .dispatch(&request.address, outgoing.headers(), false, None)
+                        .await?,
+                )
+            } else {
+                cookie_headers
+            };
             let informational = (interim_limit > 0).then(|| interim::Tracker::new(interim_limit));
             if let Some(tracker) = &informational {
                 tracker.install(
@@ -992,6 +1010,11 @@ async fn transfer(
             let head = replay_empty_head.then(expect::Attempt::default);
             if let Some(head) = &head {
                 outgoing.extensions_mut().insert(head.clone());
+            }
+            if observe_chunk_control && request.method != Method::HEAD {
+                outgoing
+                    .extensions_mut()
+                    .insert(http_tls::chunk_control::Recording::default());
             }
             let prefer_http2 = request.prefers_http2(version);
             let mut read_timeout = None;
@@ -1139,7 +1162,13 @@ async fn transfer(
                 }
             }
             let framing = if negotiated_version == abi::HTTP_VERSION_1_1 && legacy.is_none() {
-                body_eof::Framing::headers(&parts.headers)
+                body_eof::Framing::headers(
+                    &parts.headers,
+                    parts
+                        .extensions
+                        .remove::<http_tls::chunk_control::Recording>(),
+                    release,
+                )
             } else {
                 body_eof::Framing::default()
             };
@@ -1186,12 +1215,31 @@ async fn transfer(
         };
         hops.push(hop);
         match next {
-            Some(next) => {
+            Some(mut next) => {
                 replayed = false;
                 cookie_replayed = false;
                 filtered_headers = None;
                 if !retry {
                     redirects += 1;
+                    if legacy.is_some()
+                        && request.method == Method::POST
+                        && next.method == Method::GET
+                        && let Some(source) = &cookies
+                    {
+                        if redirect::same_url_destination(&request.uri, &next.uri) {
+                            for name in [header::COOKIE, header::HeaderName::from_static("cookie2")]
+                            {
+                                if let Some(value) = request.headers.get_all(&name).iter().last() {
+                                    next.headers.insert(name, value.clone());
+                                }
+                            }
+                        }
+                        // The redirected GET has a fresh request header list.
+                        // Java refreshes cookies on redirect and again when writing it.
+                        source
+                            .dispatch(&next.address, &next.headers, false, None)
+                            .await?;
+                    }
                     if let Some(authentication) = &mut authentication {
                         authentication.redirect();
                     }
@@ -1235,11 +1283,8 @@ async fn finish_body(
         let chunk = match transport.next_data().await {
             Ok(Some(chunk)) => chunk,
             Ok(None) => break,
-            Err(error) => {
-                return Err(transport
-                    .failure(&error)
-                    .map_or_else(|| TransferError::Transport(error), TransferError::BodyEof));
-            }
+            Err(BodyReadError::Transport(error)) => return Err(TransferError::Transport(error)),
+            Err(BodyReadError::Java(failure)) => return Err(TransferError::BodyEof(failure)),
         };
         if mode != abi::HTTP_DISCARD {
             if chunk.len() > i32::MAX as usize - body.len()

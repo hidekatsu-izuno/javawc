@@ -49,8 +49,10 @@ impl FunctionTarget {
 #[derive(Clone, Copy)]
 pub(super) struct Emission<'a> {
     pub targets: &'a [FunctionTarget],
+    pub globals: Option<&'a [u32]>,
     pub ticks: [Option<u32>; 2],
     pub thread_types: Option<u32>,
+    pub local_mirror_index: Option<(u32, u32)>,
     pub trace_on_throw: Option<u32>,
     pub trace_on_suspend: Option<u32>,
 }
@@ -246,6 +248,8 @@ fn retains_instruction(instruction: &W<'_>) -> bool {
         // a Java throw that may need a stack trace call.
         W::Call(_)
         | W::RefFunc(_)
+        | W::GlobalGet(_)
+        | W::GlobalSet(_)
         | W::StructNew(_)
         | W::StructNewDefault(_)
         | W::StructGet { .. }
@@ -369,6 +373,17 @@ impl Writer<'_> {
 
     fn instruction(&mut self, position: usize, instruction: W<'static>) {
         self.mark(position);
+        let local_mirror_index = self
+            .emission
+            .local_mirror_index
+            .and_then(|(mirror, lookup)| {
+                matches!(
+                    instruction,
+                    W::StructGet { struct_type_index, field_index: super::reflection::CLASS_ID }
+                        if struct_type_index == mirror
+                )
+                .then_some(lookup)
+            });
         if let Some(capture) = self.emission.trace_on_throw
             && matches!(instruction, W::Throw(exceptions::TAG))
         {
@@ -390,6 +405,16 @@ impl Writer<'_> {
                 W::Call(target.index)
             }
             W::RefFunc(logical) => W::RefFunc(self.emission.targets[logical as usize].direct()),
+            W::GlobalGet(logical) => W::GlobalGet(
+                self.emission
+                    .globals
+                    .map_or(logical, |indices| indices[logical as usize]),
+            ),
+            W::GlobalSet(logical) => W::GlobalSet(
+                self.emission
+                    .globals
+                    .map_or(logical, |indices| indices[logical as usize]),
+            ),
             instruction => self.identity.instruction(instruction),
         };
         let instruction = if let Some(base) = self.emission.thread_types {
@@ -398,6 +423,10 @@ impl Writer<'_> {
             instruction
         };
         self.function.instruction(&instruction);
+        if let Some(lookup) = local_mirror_index {
+            self.function
+                .instruction(&W::Call(self.emission.targets[lookup as usize].direct()));
+        }
     }
 }
 
@@ -472,8 +501,10 @@ mod tests {
             });
             let emission = Emission {
                 targets: &targets,
+                globals: None,
                 ticks: [enabled.then_some(3), enabled.then_some(4)],
                 thread_types: enabled.then_some(1024),
+                local_mirror_index: enabled.then_some((1, 100)),
                 trace_on_throw: enabled.then_some(5),
                 trace_on_suspend: enabled.then_some(5),
             };

@@ -9,7 +9,9 @@ use super::super::{
     body::{Emission, FunctionTarget},
     identity,
 };
-use super::{Body, Call, Definition, DispatchTarget, Linker, Signature, Task, Value};
+use super::{
+    Body, Call, DefinedDispatch, Definition, DispatchTarget, Linker, Signature, Task, Value,
+};
 
 const ARMS_PER_FUNCTION: u8 = 64;
 
@@ -32,6 +34,9 @@ struct Dispatch {
     result: Option<ValType>,
     null_pointer: u32,
     incompatible: Option<u32>,
+    open: Option<DefinedDispatch>,
+    builtin: Option<super::BuiltinDispatch>,
+    synthetic: Option<super::SyntheticDispatch>,
     cases: Vec<(u32, DispatchTarget)>,
 }
 
@@ -48,7 +53,7 @@ impl Batches {
     ) -> (Vec<FunctionTarget>, Self) {
         let imports = definitions
             .iter()
-            .filter(|definition| matches!(definition, Definition::Import(_)))
+            .filter(|definition| definition.is_import())
             .count() as u32;
         let mut next_import = 0;
         let mut next_direct = imports;
@@ -58,12 +63,24 @@ impl Batches {
         let mut emitted = vec![true; definitions.len()];
         let mut dispatches = HashMap::new();
         for (index, (definition, task)) in definitions.iter().zip(&linker.queue).enumerate() {
-            if let Definition::Virtual(signature, call, null_pointer, incompatible) = definition {
+            if let Definition::Virtual(
+                signature,
+                call,
+                null_pointer,
+                incompatible,
+                open,
+                builtin,
+                synthetic,
+            ) = definition
+            {
                 let dispatch = Dispatch {
                     params: signature.params.iter().copied().map(Value::wasm).collect(),
                     result: signature.result.map(Value::wasm),
                     null_pointer: *null_pointer,
                     incompatible: *incompatible,
+                    open: *open,
+                    builtin: *builtin,
+                    synthetic: *synthetic,
                     cases: linker.virtual_cases(call).collect(),
                 };
                 match dispatches.entry(dispatch) {
@@ -110,7 +127,7 @@ impl Batches {
                     arm: Some(arm),
                 });
             } else {
-                let next = if matches!(definition, Definition::Import(_)) {
+                let next = if definition.is_import() {
                     &mut next_import
                 } else {
                     &mut next_direct

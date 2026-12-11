@@ -79,11 +79,21 @@ fn open<R: Read + Seek>(
     const HANDLE: u32 = 1;
     const STATUS: u32 = 2;
     const STREAM: u32 = 3;
+    const FAILURE: u32 = 6;
     let auth = auth::prepare(4, 5, linker, code);
     native(linker, code);
+    cookies::callback_inputs(class, false, linker, code)?;
     code.extend([
-        W::Call(linker.import(Import::OpenHttpUrlOutput)),
+        W::Call(linker.import(Import::OpenHttpUrlCookieOutput)),
+        W::LocalSet(FAILURE),
         W::LocalSet(HANDLE),
+        W::LocalGet(FAILURE),
+        W::RefIsNull,
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+        W::LocalGet(FAILURE),
+        W::Throw(TAG),
+        W::End,
         W::LocalTee(STATUS),
         W::I32Const(0),
         W::I32LtS,
@@ -129,6 +139,7 @@ fn open<R: Read + Seek>(
     code.extend([W::End, W::LocalGet(STREAM)]);
     let mut locals = vec![EXTERN, ValType::I32, PAYLOAD];
     locals.extend(auth);
+    locals.push(PAYLOAD);
     Ok(locals)
 }
 

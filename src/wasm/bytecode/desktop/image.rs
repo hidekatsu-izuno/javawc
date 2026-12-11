@@ -644,98 +644,102 @@ fn region<R: Read + Seek>(
             W::End,
         ]);
     }
-    code.extend([
-        W::I32Const(0),
-        W::LocalSet(ROW),
-        W::Block(BlockType::Empty),
-        W::Loop(BlockType::Empty),
-        W::LocalGet(ROW),
-        W::LocalGet(4),
-        W::I32GeS,
-        W::BrIf(1),
-        W::LocalGet(2),
-        W::LocalGet(ROW),
-        W::I32Add,
-        W::LocalSet(Y),
-        W::I32Const(0),
-        W::LocalSet(COLUMN),
-        W::Block(BlockType::Empty),
-        W::Loop(BlockType::Empty),
-        W::LocalGet(COLUMN),
-        W::LocalGet(3),
-        W::I32GeS,
-        W::BrIf(1),
-        W::LocalGet(1),
-        W::LocalGet(COLUMN),
-        W::I32Add,
-        W::LocalSet(X),
-        W::LocalGet(OFFSET),
-        W::LocalGet(ROW),
-        W::LocalGet(STRIDE),
-        W::I32Mul,
-        W::I32Add,
-        W::LocalGet(COLUMN),
-        W::I32Add,
-        W::LocalSet(INDEX),
-    ]);
-    if set {
-        check_caller_array(ARRAY, INDEX, linker, code);
+    let format = FormatField::image(class);
+    format.read(code);
+    code.extend([W::I32Const(PACKED_RGB), W::I32Eq, W::If(BlockType::Empty)]);
+    for (packed_rgb, end) in [(true, W::Else), (false, W::End)] {
+        let color = |code: &mut Vec<W<'static>>| {
+            if packed_rgb {
+                code.push(W::LocalGet(DATA));
+                code.extend(if set {
+                    [W::I32Const(0x00ff_ffff), W::I32And]
+                } else {
+                    [W::I32Const(0xff00_0000u32 as i32), W::I32Or]
+                });
+            } else {
+                components(format, DATA, ALPHA, set, conversions, code);
+            }
+        };
         code.extend([
-            W::LocalGet(ARRAY),
-            W::RefCastNonNull(HeapType::Concrete(array)),
-            W::LocalGet(INDEX),
-            W::ArrayGet(array),
-            W::LocalSet(DATA),
+            W::I32Const(0),
+            W::LocalSet(ROW),
+            W::Block(BlockType::Empty),
+            W::Loop(BlockType::Empty),
+            W::LocalGet(ROW),
+            W::LocalGet(4),
+            W::I32GeS,
+            W::BrIf(1),
+            W::LocalGet(2),
+            W::LocalGet(ROW),
+            W::I32Add,
+            W::LocalSet(Y),
+            W::I32Const(0),
+            W::LocalSet(COLUMN),
+            W::Block(BlockType::Empty),
+            W::Loop(BlockType::Empty),
+            W::LocalGet(COLUMN),
+            W::LocalGet(3),
+            W::I32GeS,
+            W::BrIf(1),
+            W::LocalGet(1),
+            W::LocalGet(COLUMN),
+            W::I32Add,
+            W::LocalSet(X),
+            W::LocalGet(OFFSET),
+            W::LocalGet(ROW),
+            W::LocalGet(STRIDE),
+            W::I32Mul,
+            W::I32Add,
+            W::LocalGet(COLUMN),
+            W::I32Add,
+            W::LocalSet(INDEX),
         ]);
-        read(class, PIXELS, code);
-        code.push(W::RefCastNonNull(HeapType::Concrete(array)));
-        pixel_offset(class, X, Y, linker, code);
-        components(
-            FormatField::image(class),
-            DATA,
-            ALPHA,
-            true,
-            conversions,
-            code,
-        );
-        code.push(W::ArraySet(array));
-    } else {
-        read(class, PIXELS, code);
-        code.push(W::RefCastNonNull(HeapType::Concrete(array)));
-        pixel_offset(class, X, Y, linker, code);
-        code.extend([W::ArrayGet(array), W::LocalSet(DATA)]);
-        check_caller_array(ARRAY, INDEX, linker, code);
+        if set {
+            check_caller_array(ARRAY, INDEX, linker, code);
+            code.extend([
+                W::LocalGet(ARRAY),
+                W::RefCastNonNull(HeapType::Concrete(array)),
+                W::LocalGet(INDEX),
+                W::ArrayGet(array),
+                W::LocalSet(DATA),
+            ]);
+            read(class, PIXELS, code);
+            code.push(W::RefCastNonNull(HeapType::Concrete(array)));
+            pixel_offset(class, X, Y, linker, code);
+            color(code);
+            code.push(W::ArraySet(array));
+        } else {
+            read(class, PIXELS, code);
+            code.push(W::RefCastNonNull(HeapType::Concrete(array)));
+            pixel_offset(class, X, Y, linker, code);
+            code.extend([W::ArrayGet(array), W::LocalSet(DATA)]);
+            check_caller_array(ARRAY, INDEX, linker, code);
+            code.extend([
+                W::LocalGet(ARRAY),
+                W::RefCastNonNull(HeapType::Concrete(array)),
+                W::LocalGet(INDEX),
+            ]);
+            color(code);
+            code.push(W::ArraySet(array));
+        }
         code.extend([
-            W::LocalGet(ARRAY),
-            W::RefCastNonNull(HeapType::Concrete(array)),
-            W::LocalGet(INDEX),
+            W::LocalGet(COLUMN),
+            W::I32Const(1),
+            W::I32Add,
+            W::LocalSet(COLUMN),
+            W::Br(0),
+            W::End,
+            W::End,
+            W::LocalGet(ROW),
+            W::I32Const(1),
+            W::I32Add,
+            W::LocalSet(ROW),
+            W::Br(0),
+            W::End,
+            W::End,
+            end,
         ]);
-        components(
-            FormatField::image(class),
-            DATA,
-            ALPHA,
-            false,
-            conversions,
-            code,
-        );
-        code.push(W::ArraySet(array));
     }
-    code.extend([
-        W::LocalGet(COLUMN),
-        W::I32Const(1),
-        W::I32Add,
-        W::LocalSet(COLUMN),
-        W::Br(0),
-        W::End,
-        W::End,
-        W::LocalGet(ROW),
-        W::I32Const(1),
-        W::I32Add,
-        W::LocalSet(ROW),
-        W::Br(0),
-        W::End,
-        W::End,
-    ]);
     if !set {
         code.push(W::LocalGet(ARRAY));
     }

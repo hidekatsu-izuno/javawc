@@ -21,6 +21,8 @@ use crate::{
 
 #[path = "body_eof.rs"]
 mod body_eof;
+#[path = "chunk_control.rs"]
+mod chunk_control;
 
 use super::{Class, upload::virtual_call};
 
@@ -107,6 +109,7 @@ pub(in crate::wasm::bytecode) enum Support {
     End,
     Error,
     BodyEof,
+    ChunkControl,
     Fail,
     InvalidRequest,
 }
@@ -182,6 +185,10 @@ impl Support {
                 body_eof::throwable(linker, &mut code)?;
                 vec![Value::Int, Value::Long, Value::Long]
             }
+            Self::ChunkControl => {
+                chunk_control::throwable(linker, &mut code)?;
+                vec![Value::Int, Value::Int]
+            }
             Self::Fail => {
                 code.extend([
                     W::LocalGet(0),
@@ -200,8 +207,11 @@ impl Support {
         Ok((
             Signature {
                 params,
-                result: matches!(self, Self::Error | Self::BodyEof | Self::InvalidRequest)
-                    .then_some(reference),
+                result: matches!(
+                    self,
+                    Self::Error | Self::BodyEof | Self::ChunkControl | Self::InvalidRequest
+                )
+                .then_some(reference),
             },
             Body::new([], code),
         ))

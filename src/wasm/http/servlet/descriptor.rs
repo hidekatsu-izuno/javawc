@@ -550,6 +550,7 @@ impl BinaryDeployment {
 pub(in crate::wasm) struct BinaryContext {
     pub name: Option<String>,
     pub params: Parameters,
+    pub ordered_libraries: Option<Vec<String>>,
     pub effective_version: (u8, u8),
     pub session_timeout: i32,
     pub session_tracking_modes: i32,
@@ -727,6 +728,7 @@ pub(in crate::wasm) fn binary_registrations<R: Read + Seek>(
         context: BinaryContext {
             name: settings.context_name,
             params: settings.context_params,
+            ordered_libraries: libraries.ordered_names(),
             effective_version: settings.effective_version,
             session_timeout,
             session_tracking_modes,

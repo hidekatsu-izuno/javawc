@@ -523,6 +523,13 @@ fn receiver<T>(
     Ok(Some((receiver.to_owned_rooted(caller)?, callback)))
 }
 
+pub(super) fn release<T>(caller: &mut Caller<'_, T>, runtime: Access<T>, source: &Source) {
+    runtime(caller.data_mut())
+        .cookies
+        .requests
+        .remove(&source.id);
+}
+
 pub(super) fn failure<T>(
     caller: &mut Caller<'_, T>,
     runtime: Access<T>,

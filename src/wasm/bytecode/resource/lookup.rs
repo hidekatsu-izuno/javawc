@@ -32,15 +32,15 @@ pub(in crate::wasm::bytecode) const CALLER_DESCRIPTOR: &str =
 pub(in crate::wasm::bytecode) const LOADER_DESCRIPTOR: &str =
     "(Ljava/lang/String;ZLjava/lang/ClassLoader;)Ljava/lang/Class;";
 
-pub(in crate::wasm::bytecode) const COMPONENT: u32 = 8;
-const ARRAY_CACHE: u32 = 9;
+pub(in crate::wasm::bytecode) const COMPONENT: u32 = dynamic_class::MIRROR_COMPONENT;
+pub(in crate::wasm::bytecode) const ARRAY_CACHE: u32 = 9;
 pub(in crate::wasm::bytecode) const RANK: u32 = 10;
-pub(in crate::wasm::bytecode) const SUPERCLASS: u32 = 11;
-pub(in crate::wasm::bytecode) const DEFINING_LOADER: u32 = 12;
+pub(in crate::wasm::bytecode) const SUPERCLASS: u32 = dynamic_class::MIRROR_SUPERCLASS;
+pub(in crate::wasm::bytecode) const DEFINING_LOADER: u32 = dynamic_class::MIRROR_LOADER;
 pub(super) const SIMPLE_NAME: u32 = 13;
 pub(in crate::wasm::bytecode) const PACKAGE_NAME: u32 = 14;
 pub(in crate::wasm::bytecode) const ENCLOSING: u32 = 15;
-pub(super) const CANONICAL_NAME: u32 = 16;
+pub(super) const CANONICAL_NAME: u32 = dynamic_class::MIRROR_CANONICAL_NAME;
 pub(in crate::wasm::bytecode) const NAME: u32 = 2;
 pub(super) const PACKAGE_PREFIX: u32 = 1;
 pub(in crate::wasm::bytecode) const MODULE: u32 = 4;
@@ -512,6 +512,7 @@ fn missing<R: Read + Seek>(name: u32, linker: &mut Linker<R>, code: &mut Vec<W<'
 
 pub(in crate::wasm::bytecode) struct ArrayClass {
     mirror: u32,
+    shared_id: Option<u32>,
     left: u32,
     reference_start: u32,
     reference_end: u32,
@@ -529,6 +530,7 @@ impl ArrayClass {
     pub fn new<R: Read + Seek>(linker: &mut Linker<R>) -> Self {
         Self {
             mirror: linker.builtin_instance(Builtin::Class),
+            shared_id: linker.shared_array_mirror_id(),
             left: concat::word("[", linker),
             reference_start: concat::word("[L", linker),
             reference_end: concat::word(";", linker),
@@ -551,25 +553,25 @@ impl ArrayClass {
         }
     }
 
-    pub fn emit(self, compiled: impl Iterator<Item = (Component, u32)>) -> Body {
+    pub fn emit(self, compiled: impl Iterator<Item = (Component, u32, Option<u32>)>) -> Body {
         let (id, name, array) = (1, 2, 3);
         let mut code = Vec::new();
         field(self.mirror, CLASS_ID, 0, &mut code);
         code.push(W::LocalSet(id));
-        for (component, factory) in compiled {
-            let component = match component {
-                Component::Primitive(ty) => Primitive::of(ty).expect("primitive").mirror_id(),
-                Component::Reference(class) => class as i32,
-            };
-            code.extend([
-                W::LocalGet(id),
-                W::I32Const(component),
-                W::I32Eq,
-                W::If(BlockType::Empty),
-                W::Call(factory),
-                W::Return,
-                W::End,
-            ]);
+        for (component, factory, mirror) in compiled {
+            match component {
+                Component::Primitive(ty) => code.extend([
+                    W::LocalGet(id),
+                    W::I32Const(Primitive::of(ty).expect("primitive").mirror_id()),
+                    W::I32Eq,
+                ]),
+                Component::Reference(_) => code.extend([
+                    W::LocalGet(0),
+                    W::Call(mirror.expect("component mirror")),
+                    W::RefEq,
+                ]),
+            }
+            code.extend([W::If(BlockType::Empty), W::Call(factory), W::Return, W::End]);
         }
         field(self.mirror, ARRAY_CACHE, 0, &mut code);
         code.extend([
@@ -637,7 +639,12 @@ impl ArrayClass {
         ]);
         field(self.mirror, 0, 0, &mut code);
         field(self.mirror, PACKAGE_PREFIX, 0, &mut code);
-        code.extend([W::LocalGet(name), W::I32Const(DYNAMIC_ARRAY)]);
+        code.push(W::LocalGet(name));
+        if let Some(shared_id) = self.shared_id {
+            code.extend([W::LocalGet(0), W::Call(shared_id)]);
+        } else {
+            code.push(W::I32Const(DYNAMIC_ARRAY));
+        }
         field(self.mirror, MODULE, 0, &mut code);
         code.extend([
             W::I32Const(0),

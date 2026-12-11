@@ -5,9 +5,11 @@ use wasm_encoder::{BlockType, HeapType, Instruction as W, ValType};
 
 use crate::java::classfile::{FINAL, STATIC};
 
-use super::super::{Body, classes::Classes, data::PassiveData, exceptions, link::NULL_REF};
+use super::super::{
+    Body, arrays::ARRAY_HEAP, classes::Classes, data::PassiveData, exceptions, link::NULL_REF,
+};
 use super::{
-    Access, Call, Kind, Member, Registry,
+    Access, Call, Kind, Member, PAYLOAD, Registry, defined,
     executable_pages::{self, Page},
     field,
 };
@@ -276,6 +278,7 @@ pub(in crate::wasm::bytecode) fn dispatcher(
     route: u32,
     exceptions: [u32; 2],
     defined_invoke: Option<u32>,
+    cross_image: Option<CrossImageInvocation>,
 ) -> Body {
     let [null, denied] = exceptions;
     let layout = registry.layout.expect("reflection layout");
@@ -287,20 +290,28 @@ pub(in crate::wasm::bytecode) fn dispatcher(
     let override_access = id + 2;
     layout.member_id(&mut code);
     code.push(W::LocalSet(id));
-    if call == Call::Invoke
-        && let Some(defined_invoke) = defined_invoke
-    {
+    if let Some(defined_invoke) = defined_invoke {
         code.extend([
             W::LocalGet(id),
-            W::I32Const(0),
+            W::I32Const(if call == Call::CanAccess {
+                crate::wasm::dynamic_class::FIELD_ID_LIMIT
+            } else {
+                0
+            }),
             W::I32LtS,
             W::If(BlockType::Empty),
-            W::LocalGet(0),
-            W::LocalGet(2),
-            W::Call(defined_invoke),
-            W::Return,
-            W::End,
         ]);
+        if call == Call::Construct {
+            code.extend([W::LocalGet(0), W::RefNull(NULL_REF), W::LocalGet(1)]);
+        } else {
+            code.extend((0..call.dispatch_arity()).map(W::LocalGet));
+        }
+        code.extend([W::Call(defined_invoke), W::Return, W::End]);
+    }
+    let mut locals = vec![ValType::I32; 3];
+    if let Some(cross_image) = cross_image {
+        cross_image.emit(layout, id + locals.len() as u32, &mut code);
+        locals.push(PAYLOAD);
     }
     if call == Call::CanAccess {
         code.extend([W::LocalGet(id), W::LocalGet(1), W::Call(route)]);
@@ -392,7 +403,73 @@ pub(in crate::wasm::bytecode) fn dispatcher(
         code.push(W::Call(route));
     }
     code.push(W::End);
-    Body::new([ValType::I32; 3], code)
+    Body::new(locals, code)
+}
+
+pub(in crate::wasm::bytecode) struct CrossImageInvocation {
+    pub caller: u32,
+    pub check: u32,
+    pub proxy: u32,
+    pub origin: u32,
+    pub resolve: u32,
+    pub invoke: u32,
+    pub unsupported: u32,
+}
+
+impl CrossImageInvocation {
+    fn emit(self, layout: super::Layout, result: u32, code: &mut Vec<W<'static>>) {
+        let method = layout.member_types[Kind::Method as usize].0;
+        code.extend(super::Layout::field(method, 0, defined::OWNER));
+        code.extend([
+            W::RefIsNull,
+            W::I32Eqz,
+            W::If(BlockType::Empty),
+            W::LocalGet(0),
+            W::RefCastNonNull(HeapType::Concrete(method)),
+            W::LocalGet(1),
+            W::LocalGet(2),
+            W::RefCastNullable(ARRAY_HEAP),
+            W::Call(self.caller),
+            W::RefCastNonNull(HeapType::Concrete(layout.class)),
+            W::RefFunc(self.check),
+            W::Call(self.proxy),
+            W::LocalSet(result),
+            W::If(BlockType::Empty),
+            W::LocalGet(result),
+            W::Return,
+            W::End,
+            W::End,
+        ]);
+        code.extend([
+            W::LocalGet(0),
+            W::RefCastNonNull(HeapType::Concrete(method)),
+            W::Call(self.origin),
+            W::RefCastNonNull(HeapType::Concrete(super::super::classes::OBJECT)),
+            W::Call(self.resolve),
+            W::LocalTee(result),
+            W::RefIsNull,
+            W::I32Eqz,
+            W::If(BlockType::Empty),
+            W::LocalGet(result),
+            W::RefTestNonNull(HeapType::Concrete(method)),
+            W::I32Eqz,
+            W::If(BlockType::Empty),
+        ]);
+        code.extend(exceptions::throw_new(self.unsupported));
+        code.extend([
+            W::End,
+            W::LocalGet(result),
+            W::Call(self.caller),
+            W::LocalGet(1),
+            W::Call(self.check),
+            W::LocalGet(result),
+            W::LocalGet(1),
+            W::LocalGet(2),
+            W::Call(self.invoke),
+            W::Return,
+            W::End,
+        ]);
+    }
 }
 
 fn masked(local: u32, mask: i32, code: &mut Vec<W<'static>>) {

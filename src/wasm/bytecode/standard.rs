@@ -7,13 +7,14 @@ use crate::java::classfile::MethodRef;
 use crate::wasm::archive_runtime::Import;
 
 use super::{
-    Body, arrays,
+    Body, Signature, Value, arrays,
     boxing::Primitive,
+    classes::OBJECT,
     concat::{self, Argument},
     data::TextData,
     documents::streams::{self, CharsetArg},
     exceptions::{self, Builtin, PAYLOAD},
-    link::{CONSTRUCTOR, Linker},
+    link::{CONSTRUCTOR, Linker, NULL_REF},
     text::regular::StringOperation,
 };
 
@@ -55,29 +56,56 @@ pub(super) fn literal(
 pub(super) fn system(
     stream: u32,
     globals: [Option<u32>; 2],
-    initialized: Option<u32>,
+    initialized: [Option<u32>; 2],
     input: Option<super::resource::buffered::InputField>,
 ) -> Body {
     let mut code = Vec::new();
     if let Some(input) = input {
         input.initialize(&mut code);
     }
-    if let Some(initialized) = initialized {
-        code.extend([
-            W::GlobalGet(initialized),
-            W::I32Eqz,
-            W::If(BlockType::Empty),
-        ]);
-        for (index, global) in globals.into_iter().enumerate() {
-            if let Some(global) = global {
-                super::print_stream::console(stream, index as i32 + 1, &mut code);
-                code.push(W::GlobalSet(global));
-            }
+    for (index, (global, initialized)) in globals.into_iter().zip(initialized).enumerate() {
+        if let (Some(global), Some(initialized)) = (global, initialized) {
+            code.extend([
+                W::GlobalGet(initialized),
+                W::I32Eqz,
+                W::If(BlockType::Empty),
+            ]);
+            super::print_stream::console(stream, index as i32 + 1, &mut code);
+            code.extend([
+                W::GlobalSet(global),
+                W::I32Const(1),
+                W::GlobalSet(initialized),
+                W::End,
+            ]);
         }
-        code.extend([W::I32Const(1), W::GlobalSet(initialized), W::End]);
     }
     code.push(W::End);
     Body::new([], code)
+}
+
+pub(super) fn stream_delegate<R: Read + Seek>(linker: &mut Linker<R>) -> (Signature, Body) {
+    let mut code = Vec::new();
+    for (base, field) in [
+        (Builtin::FilterOutputStream, super::print_stream::OUT),
+        (Builtin::FilterInputStream, super::resource::filter::IN),
+    ] {
+        let filter = linker.classes.load_builtin(base);
+        code.extend([
+            W::LocalGet(0),
+            W::RefTestNonNull(HeapType::Concrete(filter)),
+            W::If(BlockType::Empty),
+        ]);
+        super::documents::field(filter, field, 0, &mut code);
+        code.extend([W::Return, W::End]);
+    }
+    code.extend([W::RefNull(NULL_REF), W::End]);
+    (
+        Signature {
+            params: vec![Value::Ref(OBJECT)],
+            result: Some(Value::Ref(OBJECT)),
+        },
+        Body::new([], code),
+    )
 }
 
 #[derive(Clone, Copy)]
@@ -296,8 +324,16 @@ impl StringMethod {
         ("codePointAt", "(I)I", Self::CodePointAt),
         ("codePointCount", "(II)I", Self::CodePointCount),
         ("codePointBefore", "(I)I", Self::CodePointBefore),
-        ("chars", "()Ljava/util/stream/IntStream;", Self::CharacterStream(false)),
-        ("codePoints", "()Ljava/util/stream/IntStream;", Self::CharacterStream(true)),
+        (
+            "chars",
+            "()Ljava/util/stream/IntStream;",
+            Self::CharacterStream(false),
+        ),
+        (
+            "codePoints",
+            "()Ljava/util/stream/IntStream;",
+            Self::CharacterStream(true),
+        ),
         ("trim", "()Ljava/lang/String;", Self::Trim),
         (
             "toLowerCase",
@@ -704,7 +740,9 @@ impl StringMethod {
                 locals.extend(string_code_points::before(string, chars, linker, &mut code));
             }
             Self::CharacterStream(points) => {
-                locals.extend(super::streams::string_stream(points, string, chars, linker, &mut code));
+                locals.extend(super::streams::string_stream(
+                    points, string, chars, linker, &mut code,
+                ));
             }
             Self::CharAt | Self::CodePointAt => {
                 code.extend(text(0, string, chars));

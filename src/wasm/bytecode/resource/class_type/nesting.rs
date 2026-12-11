@@ -190,8 +190,32 @@ pub(super) fn enclosing_class<R: Read + Seek>(
         W::If(BlockType::Empty),
     ]);
     malformed_enclosure(linker, code);
+    code.push(W::End);
+    if linker.classes.target_release() >= 17 {
+        code.extend(field(class, 0, CLASS_KIND));
+        code.extend([
+            W::I32Const(HIDDEN_CLASS_KIND | MEMBER_CLASS_KIND),
+            W::I32And,
+            W::I32Const(HIDDEN_CLASS_KIND | MEMBER_CLASS_KIND),
+            W::I32Eq,
+            W::If(BlockType::Empty),
+        ]);
+        code.extend(field(class, RESULT, NAME));
+        code.push(W::Call(concat::word(" and ", linker)));
+        code.extend(field(class, 0, NAME));
+        code.extend([
+            W::Call(concat::word(" disagree on InnerClasses attribute", linker)),
+            W::Call(linker.concatenate_strings(4)),
+            W::LocalSet(NAME_REF),
+        ]);
+        exceptions::throw_new_with_message(
+            linker.exception(Builtin::IncompatibleClassChangeError),
+            W::LocalGet(NAME_REF),
+            code,
+        );
+        code.push(W::End);
+    }
     code.extend([
-        W::End,
         W::LocalGet(0),
         W::RefCastNonNull(HeapType::Concrete(class)),
         W::LocalGet(RESULT),
@@ -273,6 +297,15 @@ pub(super) fn canonical_name<R: Read + Seek>(
     let canonical = virtual_call(Builtin::Class, "getCanonicalName", STRING, linker)?;
     let get_enclosing = virtual_call(Builtin::Class, "getEnclosingClass", CLASS, linker)?;
     let simple_name = virtual_call(Builtin::Class, "getSimpleName", STRING, linker)?;
+    code.extend(field(class, 0, CLASS_KIND));
+    code.extend([
+        W::I32Const(LOCAL_CLASS_KIND | ANONYMOUS_CLASS_KIND | HIDDEN_CLASS_KIND),
+        W::I32And,
+        W::If(BlockType::Empty),
+        W::RefNull(NULL_REF),
+        W::Return,
+        W::End,
+    ]);
     code.extend(field(class, 0, CANONICAL_NAME));
     code.extend([
         W::LocalTee(NAME_REF),
@@ -280,15 +313,6 @@ pub(super) fn canonical_name<R: Read + Seek>(
         W::I32Eqz,
         W::If(BlockType::Empty),
         W::LocalGet(NAME_REF),
-        W::Return,
-        W::End,
-    ]);
-    code.extend(field(class, 0, CLASS_KIND));
-    code.extend([
-        W::I32Const(LOCAL_CLASS_KIND | ANONYMOUS_CLASS_KIND | HIDDEN_CLASS_KIND),
-        W::I32And,
-        W::If(BlockType::Empty),
-        W::RefNull(NULL_REF),
         W::Return,
         W::End,
     ]);

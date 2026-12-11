@@ -100,6 +100,8 @@ pub(super) fn apply<R: Read + Seek>(class: u32, linker: &mut Linker<R>) -> Resul
                 b'L' | b'[' => vec![W::LocalGet(VALUE)],
                 b'Z' => vec![W::LocalGet(PRIMITIVE), W::I64Eqz, W::I32Eqz],
                 b'J' => vec![W::LocalGet(PRIMITIVE)],
+                b'F' => vec![W::LocalGet(PRIMITIVE), W::I32WrapI64, W::F32ReinterpretI32],
+                b'D' => vec![W::LocalGet(PRIMITIVE), W::F64ReinterpretI64],
                 _ => vec![W::LocalGet(PRIMITIVE), W::I32WrapI64],
             };
             put(class, slot, INSTANCE, value, &mut code);

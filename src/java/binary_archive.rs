@@ -436,6 +436,24 @@ impl<R: Read + Seek> BinaryArchive<R> {
         Ok(Some(archive.finish()?.into_inner()))
     }
 
+    pub(crate) fn linkage_namespace(&mut self) -> Result<[u8; 32]> {
+        let mut input = self.root.take().expect("root archive").into_inner();
+        let digest = (|| -> std::io::Result<_> {
+            input.seek(SeekFrom::Start(0))?;
+            let mut digest = openssl::sha::Sha256::new();
+            let mut buffer = [0; 16384];
+            loop {
+                let count = input.read(&mut buffer)?;
+                if count == 0 {
+                    return Ok(digest.finish());
+                }
+                digest.update(&buffer[..count]);
+            }
+        })();
+        self.root = Some(ZipArchive::new(input).context("reopening the application archive")?);
+        Ok(digest.context("hashing the application archive for Wasm class linkage")?)
+    }
+
     pub(crate) fn resource_is_zip(&self, entry: ResourceEntry) -> bool {
         entry
             .library

@@ -180,6 +180,7 @@ pub(super) fn constants(builtin: Builtin, release: u16) -> Option<&'static [&'st
         Builtin::Annotation(class) => class.constants(release),
         Builtin::Compiler(class) => class.constants(release),
         Builtin::Language(super::language::Class::ModuleModifier(class)) => Some(class.names()),
+        super::language::lookup::CLASS_OPTION => Some(&["NESTMATE", "STRONG"]),
         Builtin::Language(super::language::Class::Access(class)) => Some(class.names(release)),
         Builtin::Language(super::language::Class::Management(
             super::language::management::Class::MemoryType,

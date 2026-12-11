@@ -11,7 +11,7 @@ pub(crate) use annotations::{TypeAnnotation, TypeAnnotationTarget, TypePathStep}
 pub(crate) use module::ModuleDescriptor;
 pub(crate) use module::{MANDATED, STATIC_PHASE, TRANSITIVE};
 
-use std::borrow::Cow;
+use std::{borrow::Cow, collections::HashMap, sync::Arc};
 
 use anyhow::{Context, Result, bail, ensure};
 
@@ -249,7 +249,24 @@ impl ClassFile {
         preview: bool,
         remap_servlet: bool,
     ) -> Result<Self> {
-        let (file, consumed) = Self::read_prefix(bytes, target, preview, remap_servlet)?;
+        Self::read_linked(bytes, target, preview, remap_servlet, None, None)
+    }
+
+    pub(crate) fn read_linked(
+        bytes: &[u8],
+        target: JavaVersion,
+        preview: bool,
+        remap_servlet: bool,
+        names: Option<Arc<HashMap<String, String>>>,
+        hidden_name: Option<&str>,
+    ) -> Result<Self> {
+        let (file, consumed) = Self::read_structure(
+            bytes,
+            Some((target, preview)),
+            remap_servlet,
+            names,
+            hidden_name,
+        )?;
         ensure!(
             consumed == bytes.len(),
             "trailing classfile data at offset {consumed}"
@@ -263,17 +280,19 @@ impl ClassFile {
         preview: bool,
         remap_servlet: bool,
     ) -> Result<(Self, usize)> {
-        Self::read_structure(bytes, Some((target, preview)), remap_servlet)
+        Self::read_structure(bytes, Some((target, preview)), remap_servlet, None, None)
     }
 
     pub(crate) fn read_model(bytes: &[u8]) -> Result<Self> {
-        Self::read_structure(bytes, None, false).map(|(model, _)| model)
+        Self::read_structure(bytes, None, false, None, None).map(|(model, _)| model)
     }
 
     fn read_structure(
         bytes: &[u8],
         target: Option<(JavaVersion, bool)>,
         remap_servlet: bool,
+        names: Option<Arc<HashMap<String, String>>>,
+        hidden_name: Option<&str>,
     ) -> Result<(Self, usize)> {
         let mut input = Reader::new(bytes);
         ensure!(input.u32()? == 0xcafebabe, "invalid classfile magic");
@@ -301,13 +320,16 @@ impl ClassFile {
         }
         let mut pool = Pool::read(&mut input)?;
         pool.remap_servlet = remap_servlet;
+        pool.linked_names = names;
         let access = input.u16()?;
         let is_interface = access & INTERFACE != 0;
         ensure!(
             !is_interface || access & (ABSTRACT | FINAL) == ABSTRACT,
             "an interface must be abstract and cannot be final"
         );
-        let name = pool.class(input.u16()?)?;
+        let this_class = input.u16()?;
+        pool.hidden_this = hidden_name.map(|name| (this_class, name.into()));
+        let name = pool.class(this_class)?;
         let parent = input.u16()?;
         let super_class = (parent != 0).then(|| pool.class(parent)).transpose()?;
         let interfaces = (0..input.u16()?)
@@ -467,7 +489,16 @@ impl ClassFile {
         let mut runtime_binding_digest = None;
         let mut record = None;
         let mut permitted_subclasses = None;
-        let mut simple_name = name.rsplit('/').next().unwrap_or(&name).to_owned();
+        let binary_name = if pool.linked_names.is_some() || pool.hidden_this.is_some() {
+            Cow::Owned(pool.unlinked_class(this_class)?)
+        } else {
+            Cow::Borrowed(name.as_str())
+        };
+        let mut simple_name = binary_name
+            .rsplit('/')
+            .next()
+            .unwrap_or(&binary_name)
+            .to_owned();
         let mut nesting = ClassNesting::TopLevel;
         let mut inner_access = None;
         let mut enclosing_method = None;
@@ -932,6 +963,13 @@ impl ClassFile {
             .with_context(|| format!("constant #{index} is not a MethodType"))
     }
 
+    pub(crate) fn is_method_handle_constant(&self, index: u16) -> Result<bool> {
+        Ok(matches!(
+            self.pool.entry(index)?,
+            Constant::MethodHandle(..)
+        ))
+    }
+
     pub fn method_type_constant(&self, index: u16) -> Result<Option<String>> {
         match *self.pool.entry(index)? {
             Constant::MethodType(descriptor) => self.pool.descriptor(descriptor).map(Some),
@@ -1227,6 +1265,8 @@ impl Constant {
 struct Pool {
     entries: Vec<Constant>,
     remap_servlet: bool,
+    linked_names: Option<Arc<HashMap<String, String>>>,
+    hidden_this: Option<(u16, String)>,
 }
 
 impl Pool {
@@ -1274,6 +1314,8 @@ impl Pool {
         Ok(Self {
             entries: pool,
             remap_servlet: false,
+            linked_names: None,
+            hidden_this: None,
         })
     }
 
@@ -1298,7 +1340,7 @@ impl Pool {
         }
     }
 
-    fn class(&self, index: u16) -> Result<String> {
+    fn unlinked_class(&self, index: u16) -> Result<String> {
         let Constant::Class(name) = *self.entry(index)? else {
             bail!("constant #{index} must be Class")
         };
@@ -1314,14 +1356,52 @@ impl Pool {
         Ok(name)
     }
 
+    fn class(&self, index: u16) -> Result<String> {
+        let name = self.unlinked_class(index)?;
+        // Defining a hidden class redirects the Class entry at this_class.
+        // Other Class entries and descriptors can still name the ordinary type.
+        if let Some((this_class, hidden_name)) = &self.hidden_this
+            && index == *this_class
+        {
+            return Ok(hidden_name.clone());
+        }
+        let Some(names) = &self.linked_names else {
+            return Ok(name);
+        };
+        if name.starts_with('[') {
+            return Ok(map_descriptor_names(&name, names));
+        }
+        Ok(names.get(&name).cloned().unwrap_or(name))
+    }
+
     fn descriptor(&self, index: u16) -> Result<String> {
-        let descriptor = self.text(index)?;
-        Ok(if self.remap_servlet {
-            remap_servlet_descriptor(descriptor)
+        let mut descriptor = self.text(index)?;
+        if self.remap_servlet {
+            descriptor = remap_servlet_descriptor(descriptor);
+        }
+        Ok(if let Some(names) = &self.linked_names {
+            map_descriptor_names(&descriptor, names)
         } else {
             descriptor
         })
     }
+}
+
+pub(crate) fn map_descriptor_names(descriptor: &str, names: &HashMap<String, String>) -> String {
+    let mut mapped = String::with_capacity(descriptor.len());
+    for part in descriptor.split_inclusive(';') {
+        if let Some((prefix, name)) = part.strip_suffix(';').and_then(|part| part.split_once('L'))
+            && let Some(replacement) = names.get(name)
+        {
+            mapped.push_str(prefix);
+            mapped.push('L');
+            mapped.push_str(replacement);
+            mapped.push(';');
+        } else {
+            mapped.push_str(part);
+        }
+    }
+    mapped
 }
 
 fn remap_servlet_descriptor(descriptor: String) -> String {
@@ -1402,6 +1482,8 @@ mod method_parameter_tests {
 
 #[cfg(test)]
 mod constant_pool_tests {
+    use std::{collections::HashMap, sync::Arc};
+
     use super::{Constant, Pool, Reader};
 
     #[test]
@@ -1429,6 +1511,8 @@ mod constant_pool_tests {
                 Constant::String(1),
             ],
             remap_servlet: true,
+            linked_names: None,
+            hidden_this: None,
         };
         assert_eq!(
             pool.descriptor(1).unwrap(),
@@ -1437,6 +1521,32 @@ mod constant_pool_tests {
         assert_eq!(pool.text(1).unwrap(), descriptor);
         pool.remap_servlet = false;
         assert_eq!(pool.descriptor(1).unwrap(), descriptor);
+    }
+
+    #[test]
+    fn hidden_class_replaces_only_its_this_class_entry() {
+        let pool = Pool {
+            entries: vec![
+                Constant::Reserved,
+                Constant::AsciiText("test/Body".into()),
+                Constant::Class(1),
+                Constant::Class(1),
+                Constant::AsciiText("([Ltest/Body;)Ltest/Body;".into()),
+            ],
+            remap_servlet: false,
+            linked_names: Some(Arc::new(HashMap::from([(
+                "test/Body".into(),
+                "test/Body.javawc.1".into(),
+            )]))),
+            hidden_this: Some((2, "test/Body.0x40000000".into())),
+        };
+        assert_eq!(pool.class(2).unwrap(), "test/Body.0x40000000");
+        assert_eq!(pool.class(3).unwrap(), "test/Body.javawc.1");
+        assert_eq!(
+            pool.descriptor(4).unwrap(),
+            "([Ltest/Body.javawc.1;)Ltest/Body.javawc.1;",
+        );
+        assert_eq!(pool.text(1).unwrap(), "test/Body");
     }
 }
 

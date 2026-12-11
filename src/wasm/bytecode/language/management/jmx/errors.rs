@@ -40,7 +40,7 @@ impl Method {
         [pub(super) fn] class, name, descriptor => Self;
         (Exception | OperationsException | MalformedName | InstanceNotFound | AlreadyExists
             | NotCompliant | AttributeNotFound | InvalidAttribute | Introspection | ServiceNotFound
-            | RuntimeBase, "<init>", EMPTY | MESSAGE) => Self::Plain(descriptor == MESSAGE),
+            | ListenerNotFound | RuntimeBase, "<init>", EMPTY | MESSAGE) => Self::Plain(descriptor == MESSAGE),
         (RuntimeBase, "<init>", MESSAGE_CAUSE) => Self::MessageCause,
         (MBeanException | RegistrationException | ReflectionException,
             "<init>", EXCEPTION | EXCEPTION_MESSAGE) => Self::Wrap(class, descriptor == EXCEPTION_MESSAGE),

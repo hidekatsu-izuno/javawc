@@ -1,10 +1,11 @@
 //! Classpath lookup and the WasmGC layout of loaded classes.
 
 use std::{
-    collections::{BTreeSet, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     fmt,
-    io::{Read, Seek},
+    io::{Cursor, Read, Seek, Write},
     rc::Rc,
+    sync::LazyLock,
 };
 
 use anyhow::{Context, Result, ensure};
@@ -18,14 +19,19 @@ use crate::java::{
     binary_archive::{BinaryArchive, Kind, ResourceEntry, ResourceNames, Scope},
     classfile::{
         ABSTRACT, ClassFile, ClassNesting, FINAL, INTERFACE, ModuleDescriptor, PRIVATE, PROTECTED,
-        PUBLIC, RuntimeAnnotation, STATIC,
+        PUBLIC, RuntimeAnnotation, STATIC, map_descriptor_names,
     },
     platform::system_modules,
+};
+use crate::wasm::dynamic_class::{
+    BuiltinAbi, CLASS_ID_BASE, LinkedClass, LinkedNames, ResolutionRequests, SHARED_MIRROR_BASE,
+    TypeIdentity, binding_member,
 };
 
 use super::{
     Body, Value,
     arrays::Component,
+    boxing::Primitive,
     exceptions::{Builtin, BuiltinMethod, LinkageFailure, PAYLOAD, THROWABLE_FIELDS},
 };
 
@@ -113,6 +119,18 @@ pub(super) struct Classes<R> {
     indices: HashMap<String, u32>,
     verification_types: HashMap<String, u32>,
     layouts: Vec<Layout>,
+    shared_prefix: usize,
+    throwable_prefix: usize,
+    defined: HashMap<String, TypeIdentity>,
+    linked_names: LinkedNames,
+    archive_namespace: Option<[u8; 32]>,
+    archive_keys: BTreeMap<String, [u8; 32]>,
+    linkage_requester: Option<String>,
+    linkage_requests: Option<Rc<ResolutionRequests>>,
+    defined_types: HashSet<u32>,
+    type_markers: HashSet<u32>,
+    builtin_abi: BuiltinAbi,
+    nominal_groups: HashSet<u32>,
     proxy_access: HashMap<u32, u16>,
     reference_array: Option<u32>,
     dynamic_array: Option<u32>,
@@ -152,7 +170,7 @@ impl<R: Read + Seek> Classes<R> {
                 }
             }
         }
-        Self {
+        let mut classes = Self {
             archive,
             class_sources: None,
             module_names,
@@ -183,9 +201,153 @@ impl<R: Read + Seek> Classes<R> {
                 fields: Vec::new(),
                 array: None,
             }],
+            shared_prefix: 0,
+            throwable_prefix: 0,
+            defined: HashMap::new(),
+            linked_names: LinkedNames::default(),
+            archive_namespace: None,
+            archive_keys: BTreeMap::new(),
+            linkage_requester: None,
+            linkage_requests: None,
+            defined_types: HashSet::new(),
+            type_markers: HashSet::new(),
+            builtin_abi: BuiltinAbi::Legacy,
+            nominal_groups: HashSet::new(),
             reference_array: None,
             dynamic_array: None,
+        };
+        classes.share_bootstrap_types();
+        classes
+    }
+
+    fn share_bootstrap_types(&mut self) {
+        for builtin in [
+            Builtin::String,
+            Builtin::StringBuilder,
+            Builtin::StringBuffer,
+            Builtin::Class,
+            Builtin::ClassLoader,
+            Builtin::RuntimeException,
+            Builtin::Error,
+        ] {
+            self.load_builtin(builtin);
         }
+        for primitive in super::boxing::Primitive::VALUES {
+            self.load_builtin(Builtin::Wrapper(primitive));
+        }
+        for array in [
+            "[Z",
+            "[B",
+            "[C",
+            "[S",
+            "[I",
+            "[J",
+            "[F",
+            "[D",
+            "[Ljava/lang/Object;",
+            "[Ljava/lang/String;",
+            "[Ljava/lang/Class;",
+        ] {
+            self.load(array).expect("supported bootstrap array");
+        }
+        self.shared_prefix = self.layouts.len();
+        let release = self.target.release();
+        for builtin in Builtin::all().filter(|class| class.since() <= release) {
+            if std::iter::successors(Some(builtin), |class| class.parent())
+                .any(|class| class == Builtin::Throwable)
+            {
+                self.load_builtin(builtin);
+            }
+        }
+        self.throwable_prefix = self.layouts.len();
+        // A dedicated recursion group gives all images the same registered
+        // reference array type without merging it with an ordinary array.
+        self.define_type_marker([StorageType::I8, StorageType::I16].into_iter());
+        self.define_dynamic_array()
+            .expect("supported reference array");
+        self.load_builtin(Builtin::Field);
+    }
+
+    pub fn shared_receivers(&self) -> impl Iterator<Item = u32> + '_ {
+        (0..=self.indices[Builtin::Field.name()]).filter(|&class| {
+            self.builtin(class).is_some() && self.access(class) & (ABSTRACT | INTERFACE) == 0
+        })
+    }
+
+    pub fn define_runtime_types(&mut self, hierarchy: &[LinkedClass<'_>], names: &LinkedNames) {
+        self.defined.extend(
+            hierarchy
+                .iter()
+                .map(|entry| (names.class(entry).into(), entry.identity)),
+        );
+        self.linked_names = names.clone();
+    }
+
+    pub fn defined_identity(&self, class: u32) -> Option<TypeIdentity> {
+        self.defined.get(self.name(class)).copied()
+    }
+
+    pub fn has_linked_archive_types(&self) -> bool {
+        self.defined
+            .values()
+            .any(|identity| identity.archive.is_some())
+    }
+
+    pub fn enable_archive_linkage(&mut self) -> Result<()> {
+        self.archive_namespace = Some(self.archive.linkage_namespace()?);
+        Ok(())
+    }
+
+    pub fn archive_linkage_enabled(&self) -> bool {
+        self.archive_namespace.is_some()
+    }
+
+    pub fn set_builtin_abi(&mut self, abi: BuiltinAbi) {
+        self.builtin_abi = abi;
+    }
+
+    pub fn track_linkage_requests(&mut self, requests: Option<Rc<ResolutionRequests>>) {
+        self.linkage_requests = requests;
+    }
+
+    pub fn tracks_linkage_requests(&self) -> bool {
+        self.linkage_requests.is_some()
+    }
+
+    pub fn set_linkage_requester(&mut self, class: Option<String>) {
+        self.linkage_requester = class;
+    }
+
+    pub fn archive_key(&self, class: u32) -> Option<[u8; 32]> {
+        self.archive_keys.get(self.name(class)).copied()
+    }
+
+    pub fn linkage_archive(&mut self) -> Result<Option<Vec<u8>>> {
+        if self.archive_keys.is_empty() {
+            return Ok(None);
+        }
+        let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated);
+        for (name, key) in &self.archive_keys {
+            let &(unit, entry) = self
+                .origins
+                .get(name)
+                .context("archive class source missing")?;
+            let bytes = self.archive.read_entry(unit, entry)?;
+            zip.start_file(binding_member(key), options)?;
+            zip.write_all(&bytes)?;
+        }
+        Ok(Some(zip.finish()?.into_inner()))
+    }
+
+    pub fn has_defined_types(&self) -> bool {
+        !self.defined_types.is_empty()
+    }
+
+    pub fn same_defining_loader(&self, left: &str, right: &str) -> bool {
+        self.defined.get(left).map(|class| class.loader)
+            == self.defined.get(right).map(|class| class.loader)
     }
 
     pub fn separate_application_loader(&self) -> bool {
@@ -382,6 +544,58 @@ impl<R: Read + Seek> Classes<R> {
         }
     }
 
+    pub(super) fn module_access_catalogue(
+        &self,
+    ) -> crate::wasm::archive_runtime::module_access::Catalogue {
+        use crate::wasm::archive_runtime::module_access::{Catalogue, Package, Targets};
+
+        let modules: Vec<_> = self.boot_module_names().collect();
+        let mut result = Catalogue::new();
+        for &owner in &modules {
+            let Some(descriptor) = self.module_descriptor(owner) else {
+                continue;
+            };
+            let mut packages = BTreeMap::new();
+            for package in &descriptor.packages {
+                let targets = |open| {
+                    if self.module_package_access(owner, package, Some(""), open) {
+                        return Targets {
+                            all: true,
+                            ..Targets::default()
+                        };
+                    }
+                    Targets {
+                        all: false,
+                        unnamed: self.module_package_access(owner, package, None, open),
+                        named: modules
+                            .iter()
+                            .copied()
+                            .filter(|&target| {
+                                target != owner
+                                    && self.module_package_access(
+                                        owner,
+                                        package,
+                                        Some(target),
+                                        open,
+                                    )
+                            })
+                            .map(str::to_owned)
+                            .collect(),
+                    }
+                };
+                let exports = targets(false);
+                let opens = targets(true);
+                if !exports.is_empty() || !opens.is_empty() {
+                    packages.insert(package.clone(), Package { exports, opens });
+                }
+            }
+            if !packages.is_empty() {
+                result.insert(owner.to_owned(), packages);
+            }
+        }
+        result
+    }
+
     fn system_module(&self, class: u32) -> Option<super::platform::NamedModule> {
         self.builtin(class)?;
         super::platform::module_of(self.target.release(), package(self.name(class)))
@@ -497,7 +711,8 @@ impl<R: Read + Seek> Classes<R> {
         }
         if self.access(target) & PUBLIC == 0 {
             ensure!(
-                package(from) == package(target_name),
+                package(from) == package(target_name)
+                    && self.same_defining_loader(from, target_name),
                 LinkageFailure::new(
                     Builtin::IllegalAccessError,
                     format_args!("{from} cannot access class {target_name}"),
@@ -736,6 +951,24 @@ impl<R: Read + Seek> Classes<R> {
     }
 
     pub fn load(&mut self, class: &str) -> Result<u32> {
+        if let (Some(requests), Some(requester)) = (&self.linkage_requests, &self.linkage_requester)
+        {
+            let leaf = class.trim_start_matches('[');
+            let name = if leaf.len() != class.len() {
+                leaf.strip_prefix('L')
+                    .and_then(|leaf| leaf.strip_suffix(';'))
+            } else {
+                Some(class)
+            };
+            if let Some(name) = name
+                && name != requester
+                && self.defined.contains_key(name)
+                && !self.linked_names.originals.contains_key(name)
+                && let Some(owner) = self.defined.get(requester)
+            {
+                requests.names.borrow_mut().insert((owner.id, name.into()));
+            }
+        }
         if let Some(&id) = self.indices.get(class) {
             return Ok(id);
         }
@@ -910,6 +1143,41 @@ impl<R: Read + Seek> Classes<R> {
             });
         }
         let superinterfaces = self.collect_superinterfaces(parent, &interfaces);
+        let linked = self.defined.get(&file.name).copied();
+        let archive = self
+            .archive_keys
+            .get(&file.name)
+            .copied()
+            .or_else(|| linked.and_then(|identity| identity.archive));
+        if linked.is_some() || archive.is_some() {
+            let marker = if let Some(key) = archive {
+                self.define_type_marker(key.into_iter().flat_map(|byte| {
+                    (0..4).map(move |i| match (byte >> (i * 2)) & 3 {
+                        0 => StorageType::I8,
+                        1 => StorageType::I16,
+                        2 => StorageType::Val(ValType::I32),
+                        _ => StorageType::Val(ValType::I64),
+                    })
+                }))
+            } else {
+                let identity = linked.expect("runtime-defined class identity").id;
+                self.define_type_marker((0..31).map(|bit| {
+                    StorageType::Val(if identity & (1 << bit) == 0 {
+                        ValType::I32
+                    } else {
+                        ValType::I64
+                    })
+                }))
+            };
+            fields.push(FieldType {
+                element_type: StorageType::Val(ValType::Ref(RefType {
+                    nullable: true,
+                    heap_type: HeapType::Concrete(marker),
+                })),
+                mutable: false,
+            });
+            self.defined_types.insert(self.count());
+        }
         self.indices.insert(file.name.clone(), self.count());
         self.layouts.push(Layout {
             file: Some(Rc::new(file)),
@@ -926,6 +1194,11 @@ impl<R: Read + Seek> Classes<R> {
     }
 
     pub fn define_lambda(&mut self, owner: u32, interfaces: Vec<u32>, captures: &[Value]) -> u32 {
+        if self.shared_builtin_state() {
+            // Capture storage alone cannot distinguish unrelated lambda sites.
+            let identity = format!("{}#lambda#{}", self.name(owner), self.count());
+            self.define_nominal_type_marker(&identity);
+        }
         self.define_hidden(owner, "Lambda", interfaces, captures)
     }
 
@@ -963,10 +1236,12 @@ impl<R: Read + Seek> Classes<R> {
         &mut self,
         owner: u32,
         parent: u32,
-        interface: Option<u32>,
+        interfaces: &[u32],
         ordinal: usize,
     ) -> u32 {
-        let public = interface.is_none_or(|interface| self.access(interface) & PUBLIC != 0);
+        let public = interfaces
+            .iter()
+            .all(|&interface| self.access(interface) & PUBLIC != 0);
         let package = if public {
             if self.target.release() >= 9 {
                 "jdk/proxy1"
@@ -981,17 +1256,26 @@ impl<R: Read + Seek> Classes<R> {
         } else {
             format!("{package}/$Proxy{ordinal}")
         };
+        if self.shared_builtin_state() {
+            let identity = format!("{}#proxy#{name}", self.name(owner));
+            self.define_nominal_type_marker(&identity);
+        }
         let id = self.count();
-        let interfaces: Vec<_> = interface.into_iter().collect();
-        let superinterfaces = self.collect_superinterfaces(parent, &interfaces);
-        let fields = self.layouts[parent as usize].fields.clone();
+        let superinterfaces = self.collect_superinterfaces(parent, interfaces);
+        let mut fields = self.layouts[parent as usize].fields.clone();
+        if self.shared_builtin_state() {
+            fields.push(FieldType {
+                element_type: StorageType::Val(PAYLOAD),
+                mutable: true,
+            });
+        }
         self.layouts.push(Layout {
             file: None,
             builtin: None,
             hidden: Some((owner, name.clone())),
             verification_type: None,
             parent: Some(parent),
-            interfaces,
+            interfaces: interfaces.to_vec(),
             superinterfaces,
             fields,
             array: None,
@@ -1036,14 +1320,14 @@ impl<R: Read + Seek> Classes<R> {
             self.load_builtin(Builtin::Cloneable),
             self.load_builtin(Builtin::Serializable),
         ];
-        let indices = if missing_dependency.is_some() {
-            &mut self.verification_types
-        } else {
-            &mut self.indices
-        };
         for index in (0..rank).rev() {
             let name = &descriptor[index..];
-            let id = if let Some(&id) = indices.get(name) {
+            let existing = if missing_dependency.is_some() {
+                self.verification_types.get(name)
+            } else {
+                self.indices.get(name)
+            };
+            let id = if let Some(&id) = existing {
                 id
             } else {
                 if matches!(component, Component::Reference(_)) && self.reference_array.is_none() {
@@ -1059,6 +1343,20 @@ impl<R: Read + Seek> Classes<R> {
                         fields: Vec::new(),
                         array: None,
                     });
+                }
+                if self.shared_mirrors()
+                    && let Component::Reference(element) = component
+                {
+                    // Reference arrays have uniform element storage. Include
+                    // the nominal component layout in the recursion group to
+                    // keep unrelated Java array classes distinct in WasmGC.
+                    let marker = self.define_type_marker(std::iter::once(StorageType::Val(
+                        ValType::Ref(RefType {
+                            nullable: true,
+                            heap_type: HeapType::Concrete(element),
+                        }),
+                    )));
+                    self.nominal_groups.insert(marker);
                 }
                 let id = self.layouts.len() as u32;
                 self.layouts.push(Layout {
@@ -1077,12 +1375,19 @@ impl<R: Read + Seek> Classes<R> {
                     fields: Vec::new(),
                     array: Some((name.into(), component)),
                 });
-                indices.insert(name.into(), id);
+                if missing_dependency.is_some() {
+                    self.verification_types.insert(name.into(), id);
+                } else {
+                    self.indices.insert(name.into(), id);
+                }
                 id
             };
             component = Component::Reference(id);
         }
-        indices[descriptor]
+        let Component::Reference(class) = component else {
+            unreachable!("at least one array dimension")
+        };
+        class
     }
 
     /// Runtime-defined array classes share this distinct reference-array type.
@@ -1143,11 +1448,19 @@ impl<R: Read + Seek> Classes<R> {
         let mut declarations: Vec<ClassFile> = Vec::new();
         for &(unit, index) in selected {
             let bytes = self.archive.read_entry(unit, index)?;
-            let parsed = if self.remap_servlet {
-                ClassFile::read_with_servlet_namespace(&bytes, self.target, self.preview, true)
-            } else {
-                ClassFile::read(&bytes, self.target, self.preview)
-            }
+            let hidden_name = self
+                .defined
+                .get(class)
+                .filter(|identity| self.linked_names.is_hidden(identity.id))
+                .map(|_| class);
+            let parsed = ClassFile::read_linked(
+                &bytes,
+                self.target,
+                self.preview,
+                self.remap_servlet,
+                self.linked_names.sources.get(class).cloned(),
+                hidden_name,
+            )
             .with_context(|| format!("{}/{class}.class", self.archive.units()[unit].path))?;
             ensure!(
                 parsed.name == class,
@@ -1164,6 +1477,14 @@ impl<R: Read + Seek> Classes<R> {
                     .all(|declaration| declaration.matches_declaration(&parsed)),
                 "JavaWC implementation does not match the virtual class declaration for {class}"
             );
+            if let Some(namespace) = self.archive_namespace {
+                let mut digest = openssl::sha::Sha256::new();
+                digest.update(&namespace);
+                digest.update(&self.target.release().to_le_bytes());
+                digest.update(&[u8::from(self.remap_servlet), u8::from(self.preview)]);
+                digest.update(&bytes);
+                self.archive_keys.insert(class.to_owned(), digest.finish());
+            }
             if self.origins.get(class) != Some(&(unit, index)) {
                 self.origins.insert(class.to_owned(), (unit, index));
                 if let Some(id) = self.loaded(class)
@@ -1175,7 +1496,25 @@ impl<R: Read + Seek> Classes<R> {
             return Ok(parsed);
         }
         if declarations.is_empty() {
-            return Err(LinkageFailure::missing_class(class).into());
+            let mut failure = LinkageFailure::missing_class(class);
+            if let (Some(requests), Some(requester)) =
+                (&self.linkage_requests, &self.linkage_requester)
+                && let Some(owner) = self.defined.get(requester)
+            {
+                if requests
+                    .failures
+                    .get(&owner.id)
+                    .is_some_and(|names| names.contains(class))
+                {
+                    failure.loader_owner = self.indices.get(requester).copied();
+                } else {
+                    requests
+                        .names
+                        .borrow_mut()
+                        .insert((owner.id, class.to_owned()));
+                }
+            }
+            return Err(failure.into());
         }
         anyhow::bail!(
             "{class} is a virtual class declaration and requires its linked JavaWC implementation"
@@ -1187,6 +1526,9 @@ impl<R: Read + Seek> Classes<R> {
     }
 
     pub fn resolve_nest_host(&mut self, class: u32) -> Result<u32, NestHostFailure> {
+        if let Some(host) = self.hidden_nest_host(class) {
+            return Ok(host);
+        }
         if let Some(&host) = self.nest_hosts.get(&class) {
             return Ok(host);
         }
@@ -1195,6 +1537,7 @@ impl<R: Read + Seek> Classes<R> {
         };
         if let Some(name) = member.nest_host.as_deref()
             && package(name) == package(&member.name)
+            && self.same_defining_loader(name, &member.name)
             && self.loaded(name).is_none()
         {
             if let Some(missing) = self
@@ -1256,6 +1599,9 @@ impl<R: Read + Seek> Classes<R> {
     }
 
     pub(super) fn loaded_nest_host(&self, class: u32) -> u32 {
+        if let Some(host) = self.hidden_nest_host(class) {
+            return host;
+        }
         let Some(member) = self.file(class) else {
             return class;
         };
@@ -1263,6 +1609,7 @@ impl<R: Read + Seek> Classes<R> {
             return class;
         };
         if package(name) == package(&member.name)
+            && self.same_defining_loader(name, &member.name)
             && let Some(host) = self.loaded(name)
             && self
                 .file(host)
@@ -1273,9 +1620,38 @@ impl<R: Read + Seek> Classes<R> {
             class
         }
     }
+
+    fn hidden_nest_host(&self, class: u32) -> Option<u32> {
+        let identity = self.defined_identity(class)?;
+        if !self.linked_names.is_hidden(identity.id) {
+            return None;
+        }
+        Some(
+            identity
+                .hidden_nest_host
+                .and_then(|host| {
+                    self.defined
+                        .iter()
+                        .find_map(|(name, identity)| (identity.id == host).then_some(name))
+                })
+                .and_then(|name| self.loaded(name))
+                .unwrap_or(class),
+        )
+    }
 }
 
 impl<R> Classes<R> {
+    pub fn original_descriptor<'a>(&self, descriptor: &'a str) -> std::borrow::Cow<'a, str> {
+        if self.linked_names.originals.is_empty() {
+            std::borrow::Cow::Borrowed(descriptor)
+        } else {
+            std::borrow::Cow::Owned(map_descriptor_names(
+                descriptor,
+                &self.linked_names.originals,
+            ))
+        }
+    }
+
     /// Allocates a shallow copy of the receiver with the same concrete layout.
     pub fn clone_body(
         &self,
@@ -1335,6 +1711,43 @@ impl<R> Classes<R> {
 }
 
 impl<R> Classes<R> {
+    fn define_nominal_type_marker(&mut self, identity: &str) {
+        let digest = openssl::sha::sha256(identity.as_bytes());
+        let marker = self.define_type_marker(digest.into_iter().take(16).flat_map(|byte| {
+            (0..4).map(move |shift| match (byte >> (2 * shift)) & 3 {
+                0 => StorageType::I8,
+                1 => StorageType::I16,
+                2 => StorageType::Val(ValType::I32),
+                _ => StorageType::Val(ValType::I64),
+            })
+        }));
+        self.nominal_groups.insert(marker);
+    }
+
+    fn define_type_marker(&mut self, shape: impl Iterator<Item = StorageType>) -> u32 {
+        // The nullable marker has no instances. Encode the class identity in its
+        // shape so independent modules derive the same nominal WasmGC subtype.
+        let id = self.count();
+        self.type_markers.insert(id);
+        self.layouts.push(Layout {
+            file: None,
+            builtin: None,
+            hidden: None,
+            verification_type: None,
+            parent: None,
+            interfaces: Vec::new(),
+            superinterfaces: BTreeSet::new(),
+            fields: shape
+                .map(|element_type| FieldType {
+                    element_type,
+                    mutable: false,
+                })
+                .collect(),
+            array: None,
+        });
+        id
+    }
+
     pub fn load_builtin(&mut self, builtin: Builtin) -> u32 {
         use super::language::Class::{Module, ModuleLayer, RuntimeVersion};
         if let Some(&id) = self.indices.get(builtin.name()) {
@@ -1421,9 +1834,10 @@ impl<R> Classes<R> {
                 &[ValType::I32, PAYLOAD]
             }
             Builtin::AccessibleObject => &[ValType::I32, ValType::I32],
+            Builtin::Field => &[PAYLOAD, PAYLOAD, PAYLOAD, ValType::I32, ValType::I32],
             Builtin::Executable => &[PAYLOAD],
             Builtin::ReflectParameter => super::reflection::parameters::FIELDS,
-            Builtin::Method => &[
+            Builtin::Method | Builtin::ReflectConstructor => &[
                 PAYLOAD,
                 PAYLOAD,
                 PAYLOAD,
@@ -1542,6 +1956,11 @@ impl<R> Classes<R> {
                 mutable: true,
             });
         }
+        if self.portable_builtins() {
+            // Use a nominal recursion group without changing payload field offsets.
+            // Its identity depends on the binary name and the canonical parent type.
+            self.define_nominal_type_marker(builtin.name());
+        }
         let id = self.layouts.len() as u32;
         self.layouts.push(Layout {
             file: None,
@@ -1560,6 +1979,55 @@ impl<R> Classes<R> {
 
     pub fn builtin(&self, class: u32) -> Option<Builtin> {
         self.layouts[class as usize].builtin
+    }
+
+    pub fn portable_builtins(&self) -> bool {
+        self.builtin_abi != BuiltinAbi::Legacy
+    }
+
+    pub fn shared_mirrors(&self) -> bool {
+        matches!(
+            self.builtin_abi,
+            BuiltinAbi::SharedMirrors | BuiltinAbi::SharedState
+        )
+    }
+
+    pub fn shared_builtin_state(&self) -> bool {
+        self.builtin_abi == BuiltinAbi::SharedState
+    }
+
+    pub fn shared_mirror_id(&self, mut class: u32) -> Option<i32> {
+        if !self.shared_mirrors()
+            || Some(class) == self.dynamic_array
+            || self.layouts[class as usize].verification_type.is_some()
+        {
+            return None;
+        }
+        // The low byte is the array rank. Keep the first nine class slots
+        // for primitive array roots, using the existing primitive mirror IDs.
+        static BUILTIN_IDS: LazyLock<HashMap<&'static str, i32>> = LazyLock::new(|| {
+            let mut ids = HashMap::new();
+            for (ordinal, class) in Builtin::all().enumerate() {
+                let id = SHARED_MIRROR_BASE + ((ordinal as i32 + 10) << 8);
+                assert!(id < CLASS_ID_BASE);
+                ids.entry(class.name()).or_insert(id);
+            }
+            ids
+        });
+        let mut rank = 0;
+        while let Some(component) = self.component(class) {
+            rank += 1;
+            match component {
+                Component::Reference(element) => class = element,
+                Component::Primitive(descriptor) => {
+                    let primitive = Primitive::of(descriptor).expect("primitive array component");
+                    return Some(SHARED_MIRROR_BASE + (-primitive.mirror_id() << 8) + rank);
+                }
+            }
+        }
+        BUILTIN_IDS
+            .get(self.builtin(class)?.name())
+            .map(|id| id + rank)
     }
 
     pub fn builtin_method(
@@ -1605,7 +2073,16 @@ impl<R> Classes<R> {
     }
 
     pub fn binary_name(&self, class: u32) -> String {
-        let mut name = self.name(class).replace('/', ".");
+        let name = self.name(class);
+        let mut name = if name.starts_with('[') {
+            self.original_descriptor(name).replace('/', ".")
+        } else {
+            self.linked_names
+                .originals
+                .get(name)
+                .map_or(name, String::as_str)
+                .replace('/', ".")
+        };
         if self.defining_class(class) != class && !self.is_linked_proxy(class) {
             name.push_str(&format!("/0x{class:x}"));
         }
@@ -1732,6 +2209,7 @@ impl<R> Classes<R> {
         (0..self.count()).filter(move |&class| {
             Some(class) != self.reference_array
                 && Some(class) != self.dynamic_array
+                && !self.type_markers.contains(&class)
                 && self.layouts[class as usize].verification_type.is_none()
                 && !self.is_interface(class)
         })
@@ -1827,57 +2305,104 @@ impl<R> Classes<R> {
     }
 
     pub fn emit(&self, types: &mut TypeSection, identity: bool) {
-        // Distinct positions in the same recursive group preserve Java's
-        // class identity even when sibling structs have identical fields.
+        // Fixed positions in the bootstrap group preserve the identity of
+        // shared JVM types across separately compiled Wasm modules. Classes
+        // whose layout depends on the archive remain in a distinct group.
+        let encode = |(index, layout): (usize, &Layout)| {
+            let class = index as u32;
+            let reference_storage = Some(class) == self.reference_array;
+            let (inner, parent) = if let Some((_, component)) = layout.array.as_ref() {
+                (
+                    CompositeInnerType::Array(ArrayType(FieldType {
+                        element_type: component.storage(),
+                        mutable: true,
+                    })),
+                    matches!(component, Component::Reference(_))
+                        .then_some(self.reference_array)
+                        .flatten(),
+                )
+            } else if reference_storage {
+                (
+                    CompositeInnerType::Array(ArrayType(FieldType {
+                        element_type: StorageType::Val(ValType::Ref(RefType::EQREF)),
+                        mutable: true,
+                    })),
+                    None,
+                )
+            } else {
+                (
+                    CompositeInnerType::Struct(StructType {
+                        fields: identity
+                            .then_some(FieldType {
+                                element_type: StorageType::Val(super::identity::HEADER_TYPE),
+                                mutable: true,
+                            })
+                            .into_iter()
+                            .chain(layout.fields.iter().copied())
+                            .collect(),
+                    }),
+                    layout.parent,
+                )
+            };
+            SubType {
+                is_final: !reference_storage && self.access(class) & FINAL != 0,
+                supertype_idxs: parent.into_iter().collect(),
+                composite_type: CompositeType {
+                    inner,
+                    shared: false,
+                    descriptor: None,
+                    describes: None,
+                },
+            }
+        };
+        let mut layouts = self.layouts.iter().enumerate();
         types
             .ty()
-            .rec(self.layouts.iter().enumerate().map(|(index, layout)| {
-                let class = index as u32;
-                let reference_storage = Some(class) == self.reference_array;
-                let (inner, parent) = if let Some((_, component)) = layout.array.as_ref() {
-                    (
-                        CompositeInnerType::Array(ArrayType(FieldType {
-                            element_type: component.storage(),
-                            mutable: true,
-                        })),
-                        matches!(component, Component::Reference(_))
-                            .then_some(self.reference_array)
-                            .flatten(),
-                    )
-                } else if reference_storage {
-                    (
-                        CompositeInnerType::Array(ArrayType(FieldType {
-                            element_type: StorageType::Val(ValType::Ref(RefType::EQREF)),
-                            mutable: true,
-                        })),
-                        None,
-                    )
+            .rec(layouts.by_ref().take(self.shared_prefix).map(&encode));
+        // Exception handlers in dynamically compiled images must recognize
+        // the specific throwable subtype created by the archive instance.
+        types.ty().rec(
+            layouts
+                .by_ref()
+                .take(self.throwable_prefix - self.shared_prefix)
+                .map(&encode),
+        );
+        types.ty().rec(layouts.by_ref().take(2).map(&encode));
+        // A Field found in the archive can be passed to a dynamically compiled
+        // method. Keep its type and base classes in a stable recursion group.
+        let field_end = self.indices[Builtin::Field.name()] as usize + 1;
+        types.ty().rec(
+            layouts
+                .by_ref()
+                .take(field_end - self.throwable_prefix - 2)
+                .map(&encode),
+        );
+        if self.defined_types.is_empty() && self.nominal_groups.is_empty() && layouts.len() != 0 {
+            types.ty().rec(layouts.map(encode));
+        } else {
+            let mut pending = Vec::new();
+            while let Some((index, layout)) = layouts.next() {
+                if self.type_markers.contains(&(index as u32))
+                    || self.defined_types.contains(&(index as u32))
+                {
+                    if !pending.is_empty() {
+                        types.ty().rec(pending.drain(..));
+                    }
+                    let marker = encode((index, layout));
+                    if self.nominal_groups.contains(&(index as u32)) {
+                        let nominal = layouts.next().expect("nominal type after its marker");
+                        types.ty().rec([marker, encode(nominal)]);
+                    } else {
+                        types.ty().rec([marker]);
+                    }
                 } else {
-                    (
-                        CompositeInnerType::Struct(StructType {
-                            fields: identity
-                                .then_some(FieldType {
-                                    element_type: StorageType::Val(super::identity::HEADER_TYPE),
-                                    mutable: true,
-                                })
-                                .into_iter()
-                                .chain(layout.fields.iter().copied())
-                                .collect(),
-                        }),
-                        layout.parent,
-                    )
-                };
-                SubType {
-                    is_final: !reference_storage && self.access(class) & FINAL != 0,
-                    supertype_idxs: parent.into_iter().collect(),
-                    composite_type: CompositeType {
-                        inner,
-                        shared: false,
-                        descriptor: None,
-                        describes: None,
-                    },
+                    pending.push(encode((index, layout)));
                 }
-            }));
+            }
+            if !pending.is_empty() {
+                types.ty().rec(pending);
+            }
+        }
     }
 }
 
@@ -1971,6 +2496,7 @@ mod tests {
             .unwrap();
         let archive = BinaryArchive::open(zip, JavaVersion::Java8, false).unwrap();
         let mut classes = Classes::new(archive, JavaVersion::Java8, false);
+        let first = classes.count();
         for _ in 0..2 {
             classes.layouts.push(Layout {
                 file: None,
@@ -1990,8 +2516,8 @@ mod tests {
         let mut functions = FunctionSection::new();
         functions.function(classes.count());
         let mut body = Function::new([]);
-        for candidate in [1, 2, OBJECT] {
-            body.instruction(&W::StructNewDefault(1));
+        for candidate in [first, first + 1, OBJECT] {
+            body.instruction(&W::StructNewDefault(first));
             body.instruction(&W::RefTestNonNull(HeapType::Concrete(candidate)));
         }
         body.instruction(&W::End);

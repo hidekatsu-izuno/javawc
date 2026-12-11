@@ -198,6 +198,7 @@ impl Records {
                         Kind::Method,
                         layout.member_types[Kind::Method as usize].0,
                         id,
+                        layout.linked_method,
                         code,
                     );
                 } else {

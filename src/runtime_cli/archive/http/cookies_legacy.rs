@@ -47,9 +47,14 @@ pub(super) fn entries(
                 continue;
             }
             if let Ok(text) = value.to_str() {
-                let spelling = request_names
-                    .get(name)
-                    .map_or(name.as_str(), String::as_str);
+                let generated = match name.as_str() {
+                    "accept" => "Accept",
+                    "content-length" => "Content-Length",
+                    "content-type" => "Content-Type",
+                    "transfer-encoding" => "Transfer-Encoding",
+                    other => other,
+                };
+                let spelling = request_names.get(name).map_or(generated, String::as_str);
                 groups.entry(Some(spelling)).or_default().push(text);
             }
         }

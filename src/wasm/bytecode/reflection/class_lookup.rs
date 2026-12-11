@@ -10,7 +10,7 @@ use wasm_encoder::{BlockType, HeapType, Instruction as W, ValType};
 
 use super::super::{Value, link::Linker, standard};
 use super::{
-    CLASS_ID, Classes, Kind, Layout, Operation, PAYLOAD, Registry, method_object_with_id, preferred,
+    Classes, Kind, Layout, Operation, PAYLOAD, Registry, method_object_with_id, preferred,
 };
 
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
@@ -18,6 +18,7 @@ pub(in crate::wasm::bytecode) struct Query {
     kind: Kind,
     public: bool,
     search: bool,
+    declared: bool,
 }
 
 impl Query {
@@ -27,11 +28,23 @@ impl Query {
                 kind,
                 public,
                 search: true,
+                declared: !public,
             },
             Operation::Enumerate { kind, public } => Self {
                 kind,
                 public,
                 search: false,
+                declared: !public,
+            },
+            Operation::DeclaredPublicMethods | Operation::DeclaredPublicFields => Self {
+                kind: if matches!(operation, Operation::DeclaredPublicFields) {
+                    Kind::Field
+                } else {
+                    Kind::Method
+                },
+                public: true,
+                search: false,
+                declared: true,
             },
             _ => return None,
         })
@@ -214,7 +227,7 @@ impl Table {
                 W::RefIsNull,
                 W::BrIf(2),
             ]);
-            code.extend(Layout::field(layout.class, actual, CLASS_ID));
+            layout.class_index(actual, code);
             self.word(
                 row.table,
                 [
@@ -254,7 +267,13 @@ impl Table {
         }
         self.word(row.table, [W::LocalGet(record)], code);
         code.push(W::LocalSet(record));
-        method_object_with_id(kind, member_class, W::LocalGet(record), code);
+        method_object_with_id(
+            kind,
+            member_class,
+            W::LocalGet(record),
+            layout.linked_method,
+            code,
+        );
         code.extend([W::Return, W::End]);
         row.close_loop(code);
         code.push(W::End);
@@ -268,7 +287,7 @@ impl Table {
             end: 5,
         };
         let (member_class, array) = layout.member_types[kind as usize];
-        code.extend(Layout::field(layout.class, 0, CLASS_ID));
+        layout.class_index(0, code);
         code.push(W::LocalSet(owner));
         self.open_row(owner, &row, code);
         code.extend([
@@ -286,7 +305,13 @@ impl Table {
             W::RefCastNonNull(HeapType::Concrete(array)),
             W::LocalGet(index),
         ]);
-        method_object_with_id(kind, member_class, W::LocalGet(id), code);
+        method_object_with_id(
+            kind,
+            member_class,
+            W::LocalGet(id),
+            layout.linked_method,
+            code,
+        );
         code.push(W::ArraySet(array));
         increment(index, code);
         row.close_loop(code);
@@ -360,7 +385,7 @@ pub(in crate::wasm::bytecode) fn pack<R>(
 ) -> Vec<u32> {
     let owners = classes.count();
     let mut words = owner_rows(owners, |owner| {
-        let ids = registry.ids(owner, query.kind, query.public, classes);
+        let ids = registry.ids(owner, query.kind, query.public, query.declared, classes);
         if query.search && query.kind == Kind::Method {
             preferred(&ids, &registry.members, classes)
         } else {

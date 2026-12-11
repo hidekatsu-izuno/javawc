@@ -65,6 +65,8 @@ pub(super) enum Class {
     AwtError,
     Point,
     Point2D,
+    Point2DFloat,
+    Point2DDouble,
     Rectangle,
     Rectangle2D,
     RectangularShape,
@@ -111,6 +113,8 @@ impl Class {
         Self::AwtError,
         Self::Point,
         Self::Point2D,
+        Self::Point2DFloat,
+        Self::Point2DDouble,
         Self::Rectangle,
         Self::Rectangle2D,
         Self::RectangularShape,
@@ -157,6 +161,8 @@ impl Class {
             Self::AwtError => "java/awt/AWTError",
             Self::Point => "java/awt/Point",
             Self::Point2D => "java/awt/geom/Point2D",
+            Self::Point2DFloat => "java/awt/geom/Point2D$Float",
+            Self::Point2DDouble => "java/awt/geom/Point2D$Double",
             Self::Rectangle => "java/awt/Rectangle",
             Self::Rectangle2D => "java/awt/geom/Rectangle2D",
             Self::RectangularShape => "java/awt/geom/RectangularShape",
@@ -199,7 +205,9 @@ impl Class {
             Self::SunGraphics2D => Builtin::Desktop(Self::Graphics2D),
             Self::HeadlessException => Builtin::UnsupportedOperationException,
             Self::AwtError => Builtin::Error,
-            Self::Point => Builtin::Desktop(Self::Point2D),
+            Self::Point | Self::Point2DFloat | Self::Point2DDouble => {
+                Builtin::Desktop(Self::Point2D)
+            }
             Self::Rectangle => Builtin::Desktop(Self::Rectangle2D),
             Self::Rectangle2D => Builtin::Desktop(Self::RectangularShape),
             Self::BufferedImage => Builtin::Desktop(Self::Image),
@@ -230,6 +238,8 @@ impl Class {
             Self::SunGraphics2D => graphics::FIELDS,
             Self::Rectangle => rectangle::FIELDS,
             Self::Point => point::FIELDS,
+            Self::Point2DFloat => &[ValType::F32; 2],
+            Self::Point2DDouble => &[ValType::F64; 2],
             Self::ColorModel | Self::ColorSpace => &[ValType::I32],
             _ => &[],
         }
@@ -263,7 +273,9 @@ impl Class {
 
     pub fn interfaces(self) -> &'static [Builtin] {
         match self {
-            Self::Point | Self::Rectangle => &[Builtin::Serializable],
+            Self::Point | Self::Point2DFloat | Self::Point2DDouble | Self::Rectangle => {
+                &[Builtin::Serializable]
+            }
             Self::Point2D => &[Builtin::Cloneable],
             Self::RectangularShape => &[Builtin::Desktop(Self::Shape), Builtin::Cloneable],
             Self::WritableRenderedImage => &[Builtin::Desktop(Self::RenderedImage)],
@@ -297,7 +309,7 @@ pub(super) enum Method {
     Graphics(graphics::Method),
     Clip(graphics::clip::Method),
     Rectangle(rectangle::Method),
-    Point(point::Method),
+    Point(Class, point::Method),
     Tile(image::tiles::Method),
     Color(color::Method),
     ColorSpace(color_space::Method),
@@ -328,7 +340,10 @@ impl Method {
             .or_else(|| graphics::Method::operation(class, name, descriptor).map(Self::Graphics))
             .or_else(|| graphics::clip::Method::operation(class, name, descriptor).map(Self::Clip))
             .or_else(|| rectangle::Method::operation(class, name, descriptor).map(Self::Rectangle))
-            .or_else(|| point::Method::operation(class, name, descriptor).map(Self::Point))
+            .or_else(|| {
+                point::Method::operation(class, name, descriptor)
+                    .map(|method| Self::Point(class, method))
+            })
             .or_else(|| image::tiles::Method::operation(class, name, descriptor).map(Self::Tile))
             .or_else(|| color::Method::operation(class, name, descriptor).map(Self::Color))
             .or_else(|| {
@@ -368,7 +383,7 @@ impl Method {
             Self::Graphics(method) => method.access(),
             Self::Clip(method) => method.access(),
             Self::Rectangle(method) => method.access(),
-            Self::Point(method) => method.access(),
+            Self::Point(_, method) => method.access(),
             Self::Tile(method) => method.access(),
             Self::Color(method) => method.access(),
             Self::ColorSpace(method) => method.access(),
@@ -412,7 +427,7 @@ impl Method {
             Self::Graphics(method) => method.emit(class, linker, &mut code)?,
             Self::Clip(method) => method.emit(class, linker, &mut code)?,
             Self::Rectangle(method) => method.emit(class, linker, &mut code)?,
-            Self::Point(method) => method.emit(class, linker, &mut code)?,
+            Self::Point(owner, method) => method.emit(owner, class, linker, &mut code)?,
             Self::Tile(method) => method.emit(class, linker, &mut code)?,
             Self::Color(method) => method.emit(class, linker, &mut code)?,
             Self::ColorSpace(method) => method.emit(class, linker, &mut code)?,

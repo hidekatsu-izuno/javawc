@@ -4,11 +4,14 @@ use std::time::{Duration, Instant};
 
 use wasmtime::{Engine, Module, Result};
 
+use crate::runtime_cli::aot_cache;
+
 pub(in crate::runtime_cli) fn compile_module(
     engine: &Engine,
-    bytes: impl AsRef<[u8]>,
+    bytes: &[u8],
+    cache: Option<&aot_cache::Cache>,
 ) -> (Result<Module>, Duration) {
     let start = Instant::now();
-    let module = Module::new(engine, bytes);
+    let module = aot_cache::module(engine, bytes, cache);
     (module, start.elapsed())
 }

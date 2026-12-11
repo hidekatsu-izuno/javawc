@@ -15,6 +15,7 @@ use wasmtime::{AsContextMut, Caller, EqRef, Linker, OwnedRooted, RootScope, Root
 use super::dispatch::RequestPath;
 use super::response_output::{Delivery, OutputEvent, WriteRegistration};
 use super::{Deployment, Exchange, GuestArray, Host, RequestBody, active, sessions, string};
+use crate::runtime_cli::servlet_path::{self, InvalidTarget};
 
 const DEFAULT_TIMEOUT_MS: i64 = 30_000;
 type GuestRef = Option<Rooted<EqRef>>;
@@ -926,6 +927,9 @@ fn action(
     timeout: i64,
     argument: GuestRef,
 ) -> wasmtime::Result<i64> {
+    if operation == abi::ASYNC_DISPATCH_TARGET {
+        return dispatch_target(&mut caller, token, id, argument);
+    }
     let Some(exchange) = active(&mut caller, token) else {
         return Ok(0);
     };
@@ -1091,4 +1095,43 @@ fn action(
         }
         _ => Ok(0),
     }
+}
+
+fn dispatch_target(
+    caller: &mut Caller<'_, Host>,
+    token: i64,
+    id: i64,
+    argument: GuestRef,
+) -> wasmtime::Result<i64> {
+    let path = argument
+        .map(|argument| {
+            let path = argument.to_anyref().unwrap_array(&*caller)?;
+            string(caller, &path)
+        })
+        .transpose()?;
+    let Some(cycle) = active(caller, token)
+        .and_then(|exchange| exchange.async_cycle.as_mut())
+        .filter(|cycle| cycle.id == id && cycle.completion.is_none())
+    else {
+        return Ok(0);
+    };
+    if path.as_ref().is_some_and(|path| !path.starts_with('/')) {
+        return Ok(abi::ASYNC_DISPATCH_INVALID_PATH);
+    }
+    let path = path.unwrap_or_else(|| cycle.request_path.uri.clone());
+    let mapped = match servlet_path::canonical_checked(&path) {
+        Ok(mapped) => mapped,
+        Err(InvalidTarget::MalformedEscape) => return Ok(abi::ASYNC_DISPATCH_INVALID_PATH),
+        Err(InvalidTarget::Unavailable) => return Ok(abi::ASYNC_DISPATCH_NO_TARGET),
+    };
+    if caller.data().routing.select(&mapped, true).is_none() {
+        return Ok(abi::ASYNC_DISPATCH_NO_TARGET);
+    }
+    active(caller, token)
+        .expect("active async request")
+        .async_cycle
+        .as_mut()
+        .expect("active async cycle")
+        .completion = Some(Completion::Dispatch(path));
+    Ok(1)
 }

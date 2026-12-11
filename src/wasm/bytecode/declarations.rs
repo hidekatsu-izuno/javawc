@@ -396,6 +396,16 @@ pub(crate) fn platform_method_signature(
         ("java/lang/invoke/MethodHandles$Lookup", "defineClass", "([B)Ljava/lang/Class;") => {
             return Some("([B)Ljava/lang/Class<*>;");
         }
+        ("java/lang/invoke/MethodHandles", "classData", super::language::lookup::CLASS_DATA) => {
+            return Some(
+                "<T:Ljava/lang/Object;>(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/Class<TT;>;)TT;",
+            );
+        }
+        ("java/lang/invoke/MethodHandles", "classDataAt", super::language::lookup::CLASS_DATA_AT) => {
+            return Some(
+                "<T:Ljava/lang/Object;>(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/Class<TT;>;I)TT;",
+            );
+        }
         _ => {}
     }
     if (owner, name, descriptor)
@@ -699,6 +709,22 @@ pub(crate) fn platform_method_exceptions(
             "java/lang/invoke/MethodHandles$Lookup",
             "defineClass",
             "([B)Ljava/lang/Class;"
+        ) | (
+            "java/lang/invoke/MethodHandles$Lookup",
+            "defineHiddenClass",
+            super::language::lookup::DEFINE_HIDDEN
+        ) | (
+            "java/lang/invoke/MethodHandles$Lookup",
+            "defineHiddenClassWithClassData",
+            super::language::lookup::DEFINE_HIDDEN_WITH_DATA
+        ) | (
+            "java/lang/invoke/MethodHandles",
+            "classData",
+            super::language::lookup::CLASS_DATA
+        ) | (
+            "java/lang/invoke/MethodHandles",
+            "classDataAt",
+            super::language::lookup::CLASS_DATA_AT
         )
     ) {
         return &["java/lang/IllegalAccessException"];
@@ -844,6 +870,11 @@ pub(crate) fn platform_method_exceptions(
     if let Some(exceptions) = super::naming::checked_exceptions(owner, name, descriptor) {
         return exceptions;
     }
+    if let Some(exceptions) =
+        super::language::management::jmx::notifications::checked_exceptions(owner, name, descriptor)
+    {
+        return exceptions;
+    }
     if let Some(exceptions) = super::zip_reader::checked_exceptions(owner, name, descriptor) {
         return exceptions;
     }
@@ -938,6 +969,11 @@ pub(crate) fn platform_method_exceptions(
             "getInstance",
             "(Ljava/lang/String;)Ljavax/net/ssl/TrustManagerFactory;",
         ) => &["java/security/NoSuchAlgorithmException"],
+        (
+            "javax/net/ssl/TrustManagerFactory",
+            "init",
+            "(Ljavax/net/ssl/ManagerFactoryParameters;)V",
+        ) => &["java/security/InvalidAlgorithmParameterException"],
         (
             "java/security/SecureRandom",
             "getInstance",
@@ -1655,7 +1691,9 @@ pub(super) fn access(builtin: Builtin, release: u16) -> u16 {
         ) => {
             return PUBLIC | STATIC | FINAL;
         }
-        Builtin::Language(super::language::Class::ModuleModifier(_)) => {
+        Builtin::Language(
+            super::language::Class::ModuleModifier(_) | super::language::Class::LookupClassOption,
+        ) => {
             return PUBLIC | STATIC | FINAL | ENUM;
         }
         Builtin::Language(super::language::Class::Access(_)) => return PUBLIC | FINAL | ENUM,
@@ -1987,6 +2025,9 @@ pub(super) fn members(builtin: Builtin, kind: MemberKind, release: u16) -> Vec<(
             Builtin::Naming(class) => class.instance_fields(),
             Builtin::Beans(class) => class.instance_fields(),
             Builtin::Sql(class) => class.instance_fields(),
+            Builtin::Language(super::language::Class::Management(
+                super::language::management::Class::Jmx(class),
+            )) => class.instance_fields(),
             _ => &[],
         };
         let instance_fields = instance_fields
@@ -2122,6 +2163,8 @@ pub(super) fn members(builtin: Builtin, kind: MemberKind, release: u16) -> Vec<(
                 (PRIVATE | FINAL, "leastSigBits", "J"),
             ],
             super::desktop::point::OWNER => &[(PUBLIC, "x", "I"), (PUBLIC, "y", "I")],
+            super::desktop::point::FLOAT => &[(PUBLIC, "x", "F"), (PUBLIC, "y", "F")],
+            super::desktop::point::DOUBLE => &[(PUBLIC, "x", "D"), (PUBLIC, "y", "D")],
             super::desktop::rectangle::OWNER => &[
                 (PUBLIC, "x", "I"),
                 (PUBLIC, "y", "I"),

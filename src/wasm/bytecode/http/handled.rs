@@ -487,11 +487,7 @@ pub(super) fn await_response<R: Read + Seek>(
     code.extend([W::RefIsNull, W::I32Eqz, W::If(BlockType::Empty)]);
     code.extend(get(completion, exchange, exceptions::CAUSE_FIELD));
     code.extend([W::LocalSet(exchange), W::End, W::End]);
-    for exception in [
-        Builtin::Http(Timeout),
-        Builtin::InterruptedException,
-        Builtin::ProtocolException,
-    ] {
+    for exception in [Builtin::Http(Timeout), Builtin::InterruptedException] {
         code.extend([
             W::LocalGet(exchange),
             W::RefTestNonNull(HeapType::Concrete(linker.exception(exception))),

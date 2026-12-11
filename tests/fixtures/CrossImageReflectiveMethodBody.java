@@ -1,0 +1,70 @@
+package reflectmethod;
+
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Method;
+import java.lang.reflect.Executable;
+import java.lang.reflect.Member;
+import java.lang.reflect.AnnotatedElement;
+import java.lang.reflect.TypeVariable;
+
+public final class CrossImageReflectiveMethodBody {
+    public static Object execute(Method method, Object receiver, Object[] arguments) throws Exception {
+        try {
+            return method.invoke(receiver, arguments);
+        } catch (InvocationTargetException error) {
+            return "thrown:" + error.getCause().getMessage();
+        } catch (IllegalAccessException error) {
+            return "denied";
+        } catch (IllegalArgumentException error) {
+            return "argument";
+        } catch (NullPointerException error) {
+            return "receiver";
+        }
+    }
+
+    public static Method find() throws Exception {
+        return CrossImageReflectiveMethodProbe.Target.class.getMethod("stat", long.class);
+    }
+
+    public static String describe(Method method) throws Exception {
+        Member member = method;
+        Executable executable = method;
+        Class<?>[] parameters = executable.getParameterTypes();
+        boolean primitive = parameters[0] == long.class;
+        parameters[0] = void.class;
+        Object erased = method;
+        return member.getName() + ":" + (method.getDeclaringClass() == CrossImageReflectiveMethodProbe.Target.class)
+                + ":" + (method.getReturnType() == long.class) + ":" + primitive
+                + ":" + (method.getParameterTypes()[0] == long.class)
+                + ":" + executable.getParameterCount() + ":" + member.getModifiers()
+                + ":" + executable.getParameters()[0].getName() + ":" + method.getExceptionTypes()[0].getName()
+                + ":" + method.isBridge() + ":" + method.isSynthetic() + ":" + method.isVarArgs()
+                + ":" + erased.hashCode() + ":" + erased.equals(find()) + ":" + method.toString();
+    }
+
+    public static String describeGeneric(Method method, Method element) {
+        AnnotatedElement declaration = method;
+        Executable executable = method;
+        TypeVariable<?> variable = executable.getTypeParameters()[0];
+        CrossImageReflectiveMethodProbe.Note[] notes =
+                declaration.getDeclaredAnnotationsByType(CrossImageReflectiveMethodProbe.Note.class);
+        CrossImageReflectiveMethodProbe.Notes container =
+                declaration.getAnnotation(CrossImageReflectiveMethodProbe.Notes.class);
+        return "generic:" + method.toGenericString()
+                + "\ntypes:" + method.getGenericReturnType().getTypeName()
+                + ":" + executable.getGenericParameterTypes()[0].getTypeName()
+                + ":" + executable.getGenericExceptionTypes()[0].getTypeName()
+                + ":" + variable.getName() + ":" + variable.getGenericDeclaration().equals(method)
+                + ":" + variable.getBounds()[1].getTypeName()
+                + ":" + variable.getAnnotation(CrossImageReflectiveMethodProbe.TypeMark.class).value()
+                + ":" + variable.getAnnotatedBounds()[0].getAnnotation(CrossImageReflectiveMethodProbe.TypeMark.class).value()
+                + "\nannotations:" + declaration.getDeclaredAnnotations().length + ":" + notes[0].value()
+                + ":" + notes[1].value() + ":" + container.value()[1].value()
+                + ":" + declaration.getAnnotationsByType(CrossImageReflectiveMethodProbe.Note.class).length
+                + ":" + declaration.isAnnotationPresent(CrossImageReflectiveMethodProbe.Notes.class)
+                + ":" + ((CrossImageReflectiveMethodProbe.Note) executable.getParameterAnnotations()[0][0]).value()
+                + ":" + method.getAnnotatedReturnType().getAnnotation(CrossImageReflectiveMethodProbe.TypeMark.class).value()
+                + ":" + executable.getAnnotatedParameterTypes()[0].getAnnotation(CrossImageReflectiveMethodProbe.TypeMark.class).value()
+                + ":" + element.getDefaultValue();
+    }
+}

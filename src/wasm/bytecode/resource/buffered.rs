@@ -45,8 +45,8 @@ impl InputField {
     pub fn new<R: Read + Seek>(linker: &mut Linker<R>) -> Result<Self> {
         let input = linker.classes.load_builtin(Builtin::InputStream);
         Ok(Self {
-            index: linker.global(Value::Ref(input)),
-            initialized: linker.global(Value::Int),
+            index: linker.builtin_global("java/lang/System/in", Value::Ref(input)),
+            initialized: linker.builtin_global("java/lang/System/in-initialized", Value::Int),
             stream: linker.builtin_instance(Builtin::BufferedInputStream),
             wasi: linker.builtin_instance(Builtin::WasiInputStream),
             bytes: linker.classes.load("[B")?,

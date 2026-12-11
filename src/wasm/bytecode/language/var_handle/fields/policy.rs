@@ -165,7 +165,7 @@ pub(super) fn member_access<R: Read + Seek>(
     code.extend([
         W::LocalGet(CALLER),
         W::LocalGet(owner),
-        W::Call(linker.var_handle_nestmates()),
+        W::Call(linker.nestmates()),
         W::I32And,
         W::BrIf(1),
     ]);

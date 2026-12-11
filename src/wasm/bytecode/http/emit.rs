@@ -1010,7 +1010,8 @@ fn send<R: Read + Seek>(
         W::I32Const(
             abi::HTTP_ENFORCE_RETRY_LIMIT
                 | abi::HTTP_ENFORCE_INTERIM_LIMIT
-                | abi::HTTP_REPLAY_EMPTY_HEAD,
+                | abi::HTTP_REPLAY_EMPTY_HEAD
+                | abi::HTTP_OBSERVE_CHUNK_CONTROL,
         ),
         W::I32Or,
     ]);

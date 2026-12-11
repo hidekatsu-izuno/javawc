@@ -88,6 +88,17 @@ The selected Java release also applies to multi-release dependencies.
 · [Manifest class path comparison](tests/fixtures/ManifestClassPathProbe.java)
 · [Manifest directory comparison](tests/fixtures/ManifestDirectoryClassPathProbe.java)
 
+On Linux, the embedded Wasmtime runtime caches native code for `run` and
+`serve` in `$XDG_CACHE_HOME/javawc/aot` or `~/.cache/javawc/aot`, with a
+per-user temporary directory as a fallback. The cache key covers the Wasm
+bytes and Wasmtime's compilation settings. Subsequent processes map the same
+`.cwasm` file and can share its executable pages. The application heap and
+other mutable state remain per process. Running an archive directly still
+converts the archive to Wasm before looking up the native code.
+Set `JAVAWC_AOT_CACHE_DIR` to a private, host-only directory to override the
+location. Use `run --no-aot-cache` or `serve --no-aot-cache` to disable
+the cache for that launch.
+
 Non-array reference types in descriptors retain their nominal identity when
 the corresponding optional class is absent. When a compiled class's verified
 use needs such a dependency, initialization can raise the Java linkage error
@@ -95,6 +106,26 @@ while load-only lookup remains available. A missing required superclass
 still produces a link error during archive compilation.
 [Optional descriptor comparison](tests/fixtures/OptionalReferenceLinkageProbe.java)
 · [Optional verification comparison](tests/fixtures/OptionalVerificationProbe.java)
+
+Linking a class defined at run time resolves its typed exception handlers
+through its defining class loader. Missing handler classes raise
+`NoClassDefFoundError` with the loader's `ClassNotFoundException` as the
+cause. Handler classes must extend `Throwable`, and verification does not
+initialize them. [Handler verification comparison](tests/fixtures/handler-verification/build.sh)
+
+For classfiles at version 51 or later, the linker checks stack map frames,
+operand kinds, reference and array assignability, and uninitialized objects
+before method use. References that require a hierarchy check are resolved
+through the defining loader without initializing the referenced classes.
+Classes that fail verification can still be loaded without linking.
+Reflective member lookup and class initialization then throw `VerifyError`.
+[Bytecode verification comparison](tests/fixtures/bytecode-verification/build.sh)
+
+Classfiles up to version 50 can use `jsr`, `jsr_w`, and `ret` for shared
+`finally` code. The compiler tracks return addresses and local values for
+each call site and emits ordinary Wasm branches for nested calls, returns,
+and exception handlers. Version 50 methods without stack map frames also
+use frame inference. [Legacy subroutine comparison](tests/fixtures/legacy-subroutines/build.sh)
 
 Application arguments and string literals retain their UTF-16 code units.
 The binary path implements `String.length`, `isEmpty`, `charAt`, `equals`,
@@ -610,6 +641,11 @@ collector and its heap. The bean reports completed collections and time spent
 doing GC work, including collections triggered by guest allocations.
 [Garbage collector comparison](tests/fixtures/GarbageCollectorProbe.java)
 
+`NotificationBroadcasterSupport` delivers JMX notifications over a snapshot
+of its registrations. It supports filters, listener removal by identity, and
+dispatch through a supplied executor.
+[JMX notification comparison](tests/fixtures/JmxNotificationProbe.java)
+
 `Timer` runs its tasks in order on one Java thread. It supports one-shot,
 fixed-delay, and fixed-rate scheduling, daemon timers, task cancellation,
 and purging cancelled tasks. When its owner is collected, the worker finishes
@@ -872,14 +908,56 @@ lookups for the initiating loader and exposes them through `findLoadedClass`.
 The byte-array and `ByteBuffer` overloads of `ClassLoader.defineClass` read the
 supplied class file and create a class with its defining loader's identity.
 `Class.forName` can retrieve and initialize a class defined this way. Wasmtime
-loads a Wasm image compiled from the class bytes when initialization is
-requested. Runtime method lookup and invocation currently cover static
-methods with primitive parameters and a primitive or void result. Linking
-arbitrary reference types and application dependencies across these images
-remains in progress. `SecureClassLoader.defineClass` also accepts a
+loads a Wasm image on demand using the class bytes and its resolved hierarchy.
+The hierarchy can include classes compiled into the application Wasm and
+classes defined at runtime. Related images share static fields and class
+initialization state per defining loader. Instances cross those images as
+WasmGC references, including arguments typed as their superclass. Virtual
+calls select the receiver's implementation, and Java handlers catch the
+original throwable across images. The dynamic compiler also asks the
+referencing class's defining loader to resolve dependencies outside the
+inheritance hierarchy. Resolved classes retain their mirrors and static
+state. Class initialization follows the resulting bytecode operations. A
+linkage error raised by the loader during compilation can be rethrown at the
+bytecode instruction that references the failed class.
+
+The linker can use two definitions of the same binary name in one dynamic Wasm
+image. It resolves each reference through the defining loader of the class that
+contains it. Java class names and exported JVM descriptors keep their original
+spelling. When a dynamic image creates a reference array for a linked class,
+the runtime carries the array's class mirror into the receiving image.
+
+Method and field resolution in dynamic images looks up members by their JVM
+names and descriptors. When a reference crosses defining loaders, the runtime
+requires the types in its descriptor to agree across those loaders. It retains
+that constraint for future class loads. A conflicting resolution or class
+definition throws `LinkageError` before it can change the affected binding.
+
+Class preparation imposes the same constraints on declared overrides and on
+inherited implementations selected for interface methods. The runtime checks
+these constraints before reflective member lookup or class initialization.
+Successful preparation leaves static initializers pending.
+
+`SecureClassLoader.defineClass` also accepts a
 `CodeSource` and reuses the corresponding protection domain within its
 defining loader.
 [ClassLoader](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/ClassLoader.html)
+· [Runtime-defined hierarchy comparison](tests/fixtures/DefinedHierarchyProbe.java)
+· [Application and runtime-defined hierarchy comparison](tests/fixtures/LinkedHierarchyProbe.java)
+· [Symbolic dependency comparison](tests/fixtures/LinkedDependencyProbe.java)
+· [Same-name class loader comparison](tests/fixtures/LoaderCollisionProbe.java)
+
+For the symbolic dependency fixture, package `LinkedDependencyProbe` and its
+nested classes normally. Store the compiled `LinkedDependencyProvider` and
+`LinkedDependencyPeer` classes as `.bin` resources at the JAR root. Omit
+`LinkedDependencyAbsent.class` and `LinkedDependencyRejected.class` so the
+fixture exercises both missing classes and errors raised by the loader.
+
+For the same-name fixture, package `LoaderCollisionProbe` and its nested
+classes normally. Include `LoaderCollisionValue.class` and
+`LoaderConstraintDefaultBase.class` as both class entries and `.bin` resources.
+Store `LoaderCollisionModule` and all other `LoaderConstraint*` classes as
+`.bin` resources at the JAR root.
 
 The binary runtime indexes `META-INF/services` from the application and its
 libraries in class-loader search order. `ServiceLoader.load` uses the
@@ -1054,11 +1132,26 @@ the original builder.
 The runtime checks caller access during reflective use and through
 `AccessibleObject.canAccess`. It performs primitive boxing and widening and
 wraps exceptions raised by a method or constructor body in
-`InvocationTargetException`. Runtime class definition and general URL
-connections are in progress.
+`InvocationTargetException`. A class defined from bytes at runtime can invoke
+static methods with reference arguments and results from its separately
+compiled Wasm module. The modules share WasmGC references, so a mutable
+bootstrap object or array retains its identity and updates across the call.
+Method lookup resolves reference types in the defining loader. When the body
+throws, the invocation wrapper retains the original throwable as its cause.
+Reflection can enumerate constructors and methods of classes defined at
+runtime, construct instances, and invoke their instance methods. Public method
+lookup follows the superclass and direct interfaces, including covariant
+returns and bridge methods. Interface mirrors and executable signature types
+are resolved through the defining loader. `getClass()` returns that loader's
+class mirror after garbage collection. `Class.isInstance` and reflective
+invocation distinguish instances of same-named classes defined by different
+loaders.
 [Java Method invocation](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/reflect/Method.html#invoke(java.lang.Object,java.lang.Object...))
 · [Java Constructor invocation](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/reflect/Constructor.html#newInstance(java.lang.Object...))
 · [Java Field access](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/reflect/Field.html)
+· [Runtime-defined reference comparison](tests/fixtures/DefinedReferenceMethodProbe.java)
+· [Runtime-defined instance comparison](tests/fixtures/DefinedInstanceProbe.java)
+· [Runtime-defined method comparison](tests/fixtures/DefinedMethodProbe.java)
 
 Linked classes, methods, constructors, fields, and record components expose
 their runtime-visible declaration annotations through `AnnotatedElement`.
@@ -1072,8 +1165,7 @@ annotations on classes defined at runtime remain in progress.
 · [Java Method defaults](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/reflect/Method.html#getDefaultValue())
 
 `Executable.getParameters()` exposes parameter names, erased types, and
-modifiers for linked methods and constructors. It also works for the static
-primitive-signature methods supported by `ClassLoader.defineClass`. It
+modifiers for linked and runtime-defined methods and constructors. It
 supplies `argN` names when classfile names are absent and preserves implicit,
 synthetic, and variable-arity flags. Each call returns a fresh array of the
 executable's cached parameter objects. Java 21 and 25 also support
@@ -1446,6 +1538,21 @@ javawc-cli compile --java-version 21 app.war -o app.wasm
 javawc-cli serve --addr 127.0.0.1:8080 app.wasm
 ```
 
+Use `--wasi-http-component` to package the same Servlet deployment as a
+WASI HTTP 0.2 Component. The Component exports `wasi:http/incoming-handler`
+and imports JavaWC's versioned Servlet runtime handler. `javawc-cli serve`
+provides that runtime import and transfers the request and response resources,
+including streaming bodies and trailers.
+
+```sh
+javawc-cli compile --wasi-http-component app.war -o app.component.wasm
+javawc-cli serve --addr 127.0.0.1:8080 app.component.wasm
+```
+
+Use the core Wasm deployment for Servlets that take ownership of a raw
+connection through `HttpServletRequest.upgrade()`.
+[Servlet Component comparison](tests/fixtures/ServletComponentIngressProbe.java)
+
 The binary path discovers `@WebServlet`, `@WebFilter`, and `@WebListener`
 on classfiles in `WEB-INF/classes` and included `WEB-INF/lib` JARs.
 `web.xml` and web fragments take precedence during registration and can
@@ -1774,8 +1881,8 @@ preserves the request path and query. Run `serve --tls-cert chain.pem
 --tls-key key.pem` for an inbound TLS listener with ALPN for HTTP/1.1 and HTTP/2.
 Servlets see HTTPS connection properties and secure session cookies from the
 negotiated connection. Recompile WARs with this runtime to get these guest API
-properties. Session activation callbacks and standalone WASI HTTP component
-output for binary WARs remain in progress.
+properties. Session activation callbacks and WASI HTTP deployments without a
+JavaWC runtime host remain in progress.
 [Jakarta Servlet lifecycle and URL mapping](https://jakarta.ee/specifications/servlet/6.1/jakarta-servlet-spec-6.1)
 · [Servlet authorization comparison](tests/fixtures/ServletSecurityProbe.java)
 · [BASIC authentication comparison](tests/fixtures/ServletBasicAuthProbe.java)
@@ -1791,7 +1898,11 @@ The runtime invokes them before context listeners and eager filters and
 servlets. The compiler resolves `@HandlesTypes` against the included WAR
 classes, including inherited types and runtime-visible declaration markers.
 The set contains class mirrors without triggering class initialization.
+`ServletContext.ORDERED_LIBS` exposes the included library names in their
+deployment order before initializers and listeners run. Explicit empty ordering
+produces an empty list. Unordered deployments leave the attribute absent.
 [ServletContainerInitializer](https://jakarta.ee/specifications/servlet/6.1/apidocs/jakarta.servlet/jakarta/servlet/servletcontainerinitializer)
+· [Ordered library comparison](tests/fixtures/ServletOrderedLibrariesProbe.java)
 
 Servlets and filters registered with async support can use `startAsync`,
 `AsyncContext.start`, `dispatch`, `complete`, and timeouts. Async redispatch
@@ -1975,10 +2086,16 @@ hops, pass through the handler. The in-memory `CookieStore` retains
 policies and application-supplied policies. Both synchronous and asynchronous
 sends propagate handler failures. `getCookies()` returns an unmodifiable
 live view of the membership. The expiry parser handles common legacy
-two-digit years and numeric GMT offsets. `URLConnection` integration
-remains in progress.
+two-digit years and numeric GMT offsets.
 [HTTP cookie handler comparison](tests/fixtures/HttpCookieHandlerProbe.java)
 · [Cookie manager comparison](tests/fixtures/HttpCookieManagerProbe.java)
+
+`HttpURLConnection` captures the default cookie handler when the connection
+opens. Buffered requests call it for each redirect hop. Fixed-length and
+chunked streaming uploads call it before writing the body and after receiving
+the response, with one response callback per streamed request.
+[Buffered URL cookie comparison](tests/fixtures/UrlCookieProbe.java)
+· [Streaming URL cookie comparison](tests/fixtures/UrlCookieStreamingProbe.java)
 
 Request and response `HttpHeaders` support case-insensitive lookups and an
 unmodifiable map of header names to lists of values. Repeated values keep
@@ -2150,10 +2267,15 @@ cancel through Flow. The publisher observes the selected Java version's input
 stream read-ahead and I/O failure behavior.
 [Java BodyPublisher](https://docs.oracle.com/en/java/javase/25/docs/api/java.net.http/java/net/http/HttpRequest.BodyPublisher.html)
 
-Premature HTTP/1.1 EOF during a fixed-length body or chunk payload reports
-the Java I/O exception chain through buffered, streaming, and Flow handlers.
-Fixed-length failures include the declared and received byte counts.
+Premature HTTP/1.1 EOF reports the Java I/O exception chain through buffered,
+streaming, and Flow handlers. Fixed-length failures include the declared and
+received byte counts. Chunked failures distinguish reading a length from
+reading data or its closing delimiter. Malformed chunk sizes and delimiters
+report the corresponding Java exceptions where the transport exposes them.
+Java 11 and 17 reject response trailers. JavaWC enforces HTTP/1.1 framing
+when later JDKs tolerate malformed delimiters or trailers.
 [HTTP body EOF comparison](tests/fixtures/HttpBodyEofProbe.java)
+· [HTTP chunk framing comparison](tests/fixtures/HttpChunkControlProbe.java)
 
 Use `--dir HOST[::GUEST]` with `javawc-cli run` to grant an application access
 to a host directory under a guest path.
@@ -2543,6 +2665,12 @@ and takes a snapshot of the store's certificates. Pass its managers to
 `HttpClient`. An explicitly empty store rejects peers. Initializing a
 factory with a null store uses the platform trust paths.
 [Java TrustManagerFactory](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/javax/net/ssl/TrustManagerFactory.html)
+
+The `PKIX` factory also accepts `CertPathTrustManagerParameters` and copies
+the supplied builder parameters. JSSE uses the configured validation date,
+trust anchors, intermediate certificate stores, and CRLs. OpenSSL checks
+certificate purpose and the configured endpoint identity.
+[PKIX trust manager comparison](tests/fixtures/PkixTrustManagerProbe.java)
 
 Client and server `SSLEngine` and `SSLSocket` connections accept Java-defined
 `X509TrustManager` and `X509ExtendedTrustManager` instances. OpenSSL pauses

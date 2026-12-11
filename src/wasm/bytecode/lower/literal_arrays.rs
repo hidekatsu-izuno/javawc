@@ -17,6 +17,71 @@ pub(super) struct LiteralArray<'a> {
     pub reads: Vec<usize>,
 }
 
+/// Find the ordered class literals in complete Class[] initializers.
+pub(super) fn proxy_interfaces<'a>(
+    instructions: &'a [(usize, Op)],
+    starts: &[usize],
+) -> Vec<Vec<&'a str>> {
+    let mut lists = Vec::new();
+    for (start, end) in starts.iter().copied().zip(
+        starts
+            .iter()
+            .copied()
+            .skip(1)
+            .chain(iter::once(instructions.len())),
+    ) {
+        let block = &instructions[start..end];
+        for index in 0..block.len() {
+            if let Some(interfaces) = class_initializer(&block[index..]) {
+                lists.push(interfaces);
+            }
+        }
+    }
+    lists
+}
+
+fn class_initializer(instructions: &[(usize, Op)]) -> Option<Vec<&str>> {
+    let [
+        (_, Op::Constant(Number::Int(count))),
+        (_, Op::NewArray(array)),
+        contents @ ..,
+    ] = instructions
+    else {
+        return None;
+    };
+    let count = usize::try_from(*count).ok()?;
+    if array != "[Ljava/lang/Class;" || !(2..=u16::MAX as usize).contains(&count) {
+        return None;
+    }
+    let contents = contents.get(..count * 4)?;
+    let mut interfaces = vec![None; count];
+    for entry in contents.chunks_exact(4) {
+        let [
+            (
+                _,
+                Op::Duplicate {
+                    width: 1,
+                    beneath: 0,
+                },
+            ),
+            (_, Op::Constant(Number::Int(element))),
+            (_, Op::ClassLiteral(interface)),
+            (
+                _,
+                Op::ArrayAccess {
+                    element: Element::Reference,
+                    write: true,
+                },
+            ),
+        ] = entry
+        else {
+            return None;
+        };
+        *interfaces.get_mut(usize::try_from(*element).ok()?)? = Some(interface.as_str());
+    }
+    interfaces.into_iter().collect()
+}
+
 /// Recognize fresh, fully initialized arrays that can never escape a JVM local.
 pub(super) fn analyze<'a>(
     instructions: &'a [(usize, Op)],

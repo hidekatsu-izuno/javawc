@@ -1,6 +1,7 @@
 //! Lazily connected HTTP URL requests and their response metadata.
 
 mod auth;
+mod cookie_stream;
 mod output;
 pub(in crate::runtime_cli::archive) use auth::Cache as UrlAuthCache;
 pub(super) use output::Source;
@@ -16,7 +17,7 @@ use javawc::wasm::archive_runtime::url_output as modes;
 
 enum Receive {
     Request(Fetch),
-    Complete(Received),
+    Streaming(output::Job, String, i32),
 }
 
 struct Fetch {
@@ -77,7 +78,15 @@ impl Connection {
     }
 
     fn output(&mut self) -> std::result::Result<Arc<output::Output>, i32> {
+        self.prepare_output()?;
+        Ok(self.start_output(None))
+    }
+
+    fn prepare_output(&mut self) -> std::result::Result<(), i32> {
         use abi::url_output as status;
+        if self.receiving {
+            return Err(abi::HTTP_IO_ERROR);
+        }
         if !self.do_output {
             return Err(status::DISABLED);
         }
@@ -99,8 +108,15 @@ impl Connection {
         if established != 0 {
             return Err(established);
         }
+        Ok(())
+    }
+
+    fn start_output(
+        &mut self,
+        cookie_headers: Option<(&cookies::Source, &HeaderMap)>,
+    ) -> Arc<output::Output> {
         if let Some(output) = &self.output {
-            return Ok(Arc::clone(output));
+            return Arc::clone(output);
         }
         let output = match self.framing() {
             Some(framing) => {
@@ -110,6 +126,9 @@ impl Connection {
                 let follow = self.follow;
                 let mut headers = self.request_headers.clone();
                 self.auth.apply(&address, &mut headers);
+                if let Some((source, cookie_headers)) = cookie_headers {
+                    source.apply(&mut headers, cookie_headers);
+                }
                 let timeouts = self.timeouts();
                 let prepared = self.prepared.take();
                 output::Output::streaming(framing, |body, gate| {
@@ -136,7 +155,7 @@ impl Connection {
         };
         let output = Arc::new(output);
         self.output = Some(Arc::clone(&output));
-        Ok(output)
+        output
     }
 
     fn timeouts(&self) -> http_tls::legacy::Timeouts {
@@ -165,7 +184,7 @@ impl Connection {
         if self.response.is_none() {
             let received = self.receive_plan().and_then(|plan| match plan {
                 Receive::Request(fetch) => runtime::in_tokio(fetch.run(None)),
-                Receive::Complete(response) => Ok(response),
+                Receive::Streaming(job, _, _) => runtime::in_tokio(job),
             });
             self.save_response(received);
         }
@@ -203,11 +222,7 @@ impl Connection {
 
     fn receive_plan(&mut self) -> std::result::Result<Receive, i32> {
         if self.output.is_none() && self.framing().is_some() {
-            self.output().map_err(|status| match status {
-                modes::DISABLED => modes::RESPONSE_DISABLED,
-                modes::TRACE => modes::RESPONSE_TRACE,
-                status => status,
-            })?;
+            self.output().map_err(output_response_status)?;
         }
         let body = match (self.auth.body.clone(), self.output.as_ref()) {
             (Some(body), _) => Some(body),
@@ -216,7 +231,10 @@ impl Connection {
                     self.output = None;
                     Some(self.auth.save_body(body))
                 }
-                output::Finished::Streaming(response) => return response.map(Receive::Complete),
+                output::Finished::Streaming(response) => {
+                    return response
+                        .map(|job| Receive::Streaming(job, self.address.clone(), self.release));
+                }
             },
             (None, None) => None,
         };
@@ -395,6 +413,14 @@ impl Connection {
     }
 }
 
+fn output_response_status(status: i32) -> i32 {
+    match status {
+        modes::DISABLED => modes::RESPONSE_DISABLED,
+        modes::TRACE => modes::RESPONSE_TRACE,
+        status => status,
+    }
+}
+
 fn status_line(response: &Received) -> String {
     if let Some(head) = &response.response_head {
         return head.status_line.clone();
@@ -432,6 +458,7 @@ pub(super) fn link<T: 'static>(
     runtime: fn(&mut T) -> &mut super::super::Runtime,
 ) -> Result<()> {
     auth::link(linker, runtime)?;
+    cookie_stream::link(linker, runtime)?;
     linker.func_wrap(
         abi::MODULE,
         Import::NewHttpUrlConnection.name(),

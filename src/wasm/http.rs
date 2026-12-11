@@ -1,5 +1,6 @@
 //! The WASI HTTP 0.2 ingress adapter for Java HTTP status handlers.
 
+mod binary;
 mod fields;
 pub(super) mod filesystem;
 mod servlet;
@@ -8,6 +9,7 @@ use super::memory;
 use std::borrow::Cow;
 use std::sync::OnceLock;
 
+pub use binary::{BINARY_SERVLET_RUNTIME, binary_servlet_component, binary_servlet_component_core};
 pub(super) use servlet::{
     BinaryContext, BinaryDeployment, BinaryInitializer, BinaryRegistration, binary_registrations,
 };

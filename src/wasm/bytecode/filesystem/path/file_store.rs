@@ -28,6 +28,8 @@ const QUERY_TYPE: &str = "(Ljava/lang/Class;)Z";
 const QUERY_NAME: &str = "(Ljava/lang/String;)Z";
 const STORE_VIEW: &str = "(Ljava/lang/Class;)Ljava/nio/file/attribute/FileStoreAttributeView;";
 const ATTRIBUTE: &str = "(Ljava/lang/String;)Ljava/lang/Object;";
+const HANDLE_FIELD: u32 = 0;
+const PATH_FIELD: u32 = 1;
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(in crate::wasm::bytecode) enum Kind {
@@ -90,7 +92,11 @@ impl Kind {
     }
 
     pub(super) fn fields(self) -> &'static [ValType] {
-        if self == Linux { &[EXTERN] } else { &[] }
+        if self == Linux {
+            &[EXTERN, PAYLOAD]
+        } else {
+            &[]
+        }
     }
 }
 
@@ -193,18 +199,7 @@ impl Method {
                 emit_text(key, linker, &mut code)?;
                 Vec::new()
             }
-            Self::Space(key) => {
-                value(0, key, linker, &mut code);
-                code.extend([
-                    W::LocalTee(1),
-                    W::I64Const(0),
-                    W::I64LtS,
-                    W::If(BlockType::Empty),
-                ]);
-                throw(Builtin::IOException, linker, &mut code);
-                code.extend([W::End, W::LocalGet(1)]);
-                vec![ValType::I64]
-            }
+            Self::Space(key) => space(key, linker, &mut code)?,
             Self::ReadOnly | Self::Hash => {
                 let key = if matches!(self, Self::Hash) {
                     abi::HASH
@@ -265,7 +260,12 @@ fn open<R: Read + Seek>(
     ]);
     directory::path_errors(&layout, PATH, STATUS, ERROR, linker, code)?;
     let class = linker.builtin_instance(builtin(Linux));
-    code.extend([W::LocalGet(HANDLE), W::RefAsNonNull, W::StructNew(class)]);
+    code.extend([
+        W::LocalGet(HANDLE),
+        W::RefAsNonNull,
+        W::LocalGet(PATH),
+        W::StructNew(class),
+    ]);
     Ok(vec![EXTERN, ValType::I32, PAYLOAD])
 }
 
@@ -277,7 +277,7 @@ fn emit_text<R: Read + Seek>(
     let class = linker.classes.load_builtin(builtin(Linux));
     let chars = linker.classes.load("[C")?;
     let string = linker.runtime_string();
-    field(class, 0, 0, code);
+    field(class, HANDLE_FIELD, 0, code);
     code.extend([
         W::RefAsNonNull,
         W::ArrayNewFixed {
@@ -293,12 +293,38 @@ fn emit_text<R: Read + Seek>(
 
 fn value<R: Read + Seek>(local: u32, key: i32, linker: &mut Linker<R>, code: &mut Vec<W<'static>>) {
     let class = linker.classes.load_builtin(builtin(Linux));
-    field(class, 0, local, code);
+    field(class, HANDLE_FIELD, local, code);
     code.extend([
         W::RefAsNonNull,
         W::I32Const(key),
         W::Call(linker.import(Import::FileStoreValue)),
     ]);
+}
+
+fn space<R: Read + Seek>(
+    key: i32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    const VALUE: u32 = 1;
+    const STATUS: u32 = 2;
+    const PATH: u32 = 3;
+    const ERROR: u32 = 4;
+    let class = linker.classes.load_builtin(builtin(Linux));
+    let layout = Layout::new(linker)?;
+    field(class, PATH_FIELD, 0, code);
+    code.push(W::LocalSet(PATH));
+    field(class, HANDLE_FIELD, 0, code);
+    code.extend([
+        W::RefAsNonNull,
+        W::I32Const(key),
+        W::Call(linker.import(Import::FileStoreSpace)),
+        W::LocalSet(STATUS),
+        W::LocalSet(VALUE),
+    ]);
+    directory::path_errors(&layout, PATH, STATUS, ERROR, linker, code)?;
+    code.push(W::LocalGet(VALUE));
+    Ok(vec![ValType::I64, ValType::I32, PAYLOAD, PAYLOAD])
 }
 
 fn supports<R: Read + Seek>(

@@ -26,6 +26,7 @@ mod crypto;
 mod date_format;
 mod decoder;
 mod dynamic_classes;
+pub(super) use dynamic_classes::bind_module as bind_class_linkage;
 pub(super) mod filesystem;
 mod floating_parse;
 mod form_url;
@@ -73,8 +74,8 @@ type WasiAccess<T> = Option<fn(&mut T) -> &mut wasmtime_wasi::p1::WasiP1Ctx>;
 
 use javawc::wasm::archive_runtime::{self as abi, Import};
 use wasmtime::{
-    ArrayRef, ArrayRefPre, Caller, Linker, Result, Rooted, StorageType, Val, bail, ensure,
-    error::Context,
+    ArrayRef, ArrayRefPre, Caller, Global, GlobalType, Linker, Result, Rooted, StorageType,
+    StoreContextMut, Val, bail, ensure, error::Context,
 };
 use wasmtime_wasi::I32Exit;
 
@@ -98,8 +99,9 @@ pub(super) struct Runtime {
     nio_sockets: super::datagrams::Datagrams,
     pub(super) finalizers: super::finalization::Finalizers,
     high_surrogate: [Option<u16>; 2],
-    array_classes: array_classes::ArrayClasses,
+    class_mirrors: array_classes::ClassMirrors,
     defined_classes: dynamic_classes::DefinedClasses,
+    builtin_globals: HashMap<String, wasmtime::Global>,
     input: stdin::StandardInput,
     interned_strings: string_intern::InternedStrings,
     print_error: [bool; 2],
@@ -121,6 +123,23 @@ pub(super) struct Runtime {
     memory: management::memory::Memory,
     synchronizers: management::Synchronizers,
     thread_cpu: Option<management::thread_cpu::Tracking>,
+}
+
+fn builtin_global<T>(
+    mut store: StoreContextMut<'_, T>,
+    runtime: fn(&mut T) -> &mut Runtime,
+    name: &str,
+    ty: GlobalType,
+) -> Result<Global> {
+    if let Some(&global) = runtime(store.data_mut()).builtin_globals.get(name) {
+        return Ok(global);
+    }
+    let initial = Val::default_for_ty(ty.content()).context("invalid builtin static field type")?;
+    let global = Global::new(&mut store, ty, initial)?;
+    runtime(store.data_mut())
+        .builtin_globals
+        .insert(name.into(), global);
+    Ok(global)
 }
 
 impl Runtime {

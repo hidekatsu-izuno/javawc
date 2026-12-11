@@ -2,6 +2,7 @@
 
 mod attribute_info;
 mod errors;
+pub(in crate::wasm::bytecode) mod notifications;
 mod operation_info;
 mod registry;
 mod values;
@@ -12,7 +13,7 @@ use anyhow::Result;
 use wasm_encoder::{Instruction as W, ValType};
 
 use crate::{
-    java::classfile::{ABSTRACT, FINAL, INTERFACE, PUBLIC, STATIC},
+    java::classfile::{ABSTRACT, FINAL, INTERFACE, PROTECTED, PUBLIC, STATIC},
     wasm::bytecode::{
         collections,
         exceptions::{Builtin, PAYLOAD},
@@ -41,6 +42,16 @@ pub(in crate::wasm::bytecode) enum Class {
     OperationInfo,
     ParameterInfo,
     NotificationInfo,
+    Notification,
+    NotificationListener,
+    NotificationFilter,
+    NotificationBroadcaster,
+    NotificationEmitter,
+    NotificationSupport,
+    NotificationEntry,
+    NotificationMatch,
+    NotificationJob,
+    ListenerNotFound,
     Exception,
     OperationsException,
     MalformedName,
@@ -68,6 +79,8 @@ use Class::*;
 
 const SERVER_PARENT: &[Builtin] = &[builtin(ServerConnection)];
 const SERVER_API: &[Builtin] = &[builtin(Server)];
+const EMITTER_PARENT: &[Builtin] = &[builtin(NotificationBroadcaster)];
+const EMITTER_API: &[Builtin] = &[builtin(NotificationEmitter)];
 
 pub(super) const fn builtin(class: Class) -> Builtin {
     Builtin::Language(LanguageClass::Management(Management::Jmx(class)))
@@ -93,6 +106,16 @@ impl Class {
             OperationInfo => "javax/management/MBeanOperationInfo",
             ParameterInfo => "javax/management/MBeanParameterInfo",
             NotificationInfo => "javax/management/MBeanNotificationInfo",
+            Notification => "javax/management/Notification",
+            NotificationListener => "javax/management/NotificationListener",
+            NotificationFilter => "javax/management/NotificationFilter",
+            NotificationBroadcaster => "javax/management/NotificationBroadcaster",
+            NotificationEmitter => "javax/management/NotificationEmitter",
+            NotificationSupport => "javax/management/NotificationBroadcasterSupport",
+            NotificationEntry => "javawc/internal/JmxNotificationEntry",
+            NotificationMatch => "javawc/internal/JmxNotificationMatch",
+            NotificationJob => "javawc/internal/JmxNotificationJob",
+            ListenerNotFound => "javax/management/ListenerNotFoundException",
             Exception => "javax/management/JMException",
             OperationsException => "javax/management/OperationsException",
             MalformedName => "javax/management/MalformedObjectNameException",
@@ -119,10 +142,16 @@ impl Class {
 
     pub(super) fn flags(self) -> u16 {
         match self {
-            ServerConnection | Server | Query | Dynamic | Registration => {
-                PUBLIC | ABSTRACT | INTERFACE
-            }
-            ServerImpl | Record => FINAL,
+            ServerConnection
+            | Server
+            | Query
+            | Dynamic
+            | Registration
+            | NotificationListener
+            | NotificationFilter
+            | NotificationBroadcaster
+            | NotificationEmitter => PUBLIC | ABSTRACT | INTERFACE,
+            ServerImpl | Record | NotificationEntry | NotificationMatch | NotificationJob => FINAL,
             _ => PUBLIC,
         }
     }
@@ -133,13 +162,16 @@ impl Class {
             | InvalidApplication => Builtin::Exception,
             OperationsException | MBeanException | ReflectionException => builtin(Exception),
             MalformedName | InstanceNotFound | AlreadyExists | NotCompliant | AttributeNotFound
-            | InvalidAttribute | Introspection | ServiceNotFound => builtin(OperationsException),
+            | InvalidAttribute | Introspection | ServiceNotFound | ListenerNotFound => {
+                builtin(OperationsException)
+            }
             RegistrationException => builtin(MBeanException),
             RuntimeBase => Builtin::RuntimeException,
             RuntimeOperationsException | RuntimeMBeanException | RuntimeErrorException => {
                 builtin(RuntimeBase)
             }
             AttributeList => Builtin::Collections(collections::Class::ArrayList),
+            Notification => Builtin::Beans(crate::wasm::bytecode::beans::Class::EventObject),
             AttributeInfo | ConstructorInfo | OperationInfo | ParameterInfo | NotificationInfo => {
                 builtin(Feature)
             }
@@ -151,7 +183,15 @@ impl Class {
         match self {
             Server => SERVER_PARENT,
             ServerImpl => SERVER_API,
-            Query => &[Builtin::Serializable],
+            Query | NotificationFilter => &[Builtin::Serializable],
+            NotificationListener => &[Builtin::Beans(
+                crate::wasm::bytecode::beans::Class::EventListener,
+            )],
+            NotificationEmitter => EMITTER_PARENT,
+            NotificationSupport => EMITTER_API,
+            NotificationJob => &[Builtin::Sam(crate::wasm::bytecode::sam::RUNNABLE)],
+            NotificationMatch => &[Builtin::Sam(crate::wasm::bytecode::sam::PREDICATE)],
+            NotificationInfo => &[Builtin::Cloneable],
             Attribute | Instance => &[Builtin::Serializable],
             Info | Feature => &[Builtin::Serializable, Builtin::Cloneable],
             _ => &[],
@@ -165,6 +205,12 @@ impl Class {
             AttributeInfo => attribute_info::FIELDS,
             OperationInfo => operation_info::FIELDS,
             ParameterInfo => operation_info::PARAMETER_FIELDS,
+            NotificationInfo => &[PAYLOAD],
+            Notification => notifications::VALUE_FIELDS,
+            NotificationSupport => notifications::SUPPORT_FIELDS,
+            NotificationEntry => notifications::ENTRY_FIELDS,
+            NotificationMatch => notifications::MATCH_FIELDS,
+            NotificationJob => notifications::JOB_FIELDS,
             MBeanException
             | ReflectionException
             | RuntimeOperationsException
@@ -174,9 +220,24 @@ impl Class {
         }
     }
 
+    pub(in crate::wasm::bytecode) fn instance_fields(
+        self,
+    ) -> &'static [(u32, u16, &'static str, &'static str)] {
+        match self {
+            Notification => &[(
+                notifications::SERIAL_SOURCE,
+                PROTECTED,
+                "source",
+                "Ljava/lang/Object;",
+            )],
+            _ => &[],
+        }
+    }
+
     pub(in crate::wasm::bytecode) fn constructors(self) -> impl Iterator<Item = &'static str> {
         self.exception_constructors().chain(
             values::Method::operation_signatures(self)
+                .chain(notifications::Method::operation_signatures(self))
                 .filter_map(|(name, descriptor)| (name == "<init>").then_some(descriptor)),
         )
     }
@@ -193,6 +254,7 @@ impl Class {
 pub(in crate::wasm::bytecode) enum Method {
     Abstract,
     Value(values::Method),
+    Notification(notifications::Method),
     Error(errors::Method),
     Server(registry::Method),
     Platform,
@@ -210,6 +272,9 @@ impl Method {
         };
         values::Method::operation(class, name, descriptor)
             .map(Self::Value)
+            .or_else(|| {
+                notifications::Method::operation(class, name, descriptor).map(Self::Notification)
+            })
             .or_else(|| errors::Method::operation(class, name, descriptor).map(Self::Error))
             .or_else(|| {
                 registry::Method::operation(class, name, descriptor).map(|operation| {
@@ -249,11 +314,19 @@ impl Method {
                     .into_iter()
                     .flat_map(registry::Method::operation_signatures),
             )
+            .chain(
+                class
+                    .into_iter()
+                    .flat_map(notifications::Method::operation_signatures),
+            )
             .chain(class.into_iter().flat_map(Interface::operation_signatures))
     }
 
     pub(super) fn flags(self) -> u16 {
         if let Self::Error(operation) = self {
+            return operation.flags();
+        }
+        if let Self::Notification(operation) = self {
             return operation.flags();
         }
         PUBLIC
@@ -274,6 +347,7 @@ impl Method {
             Self::Platform => registry::platform(class, linker, code),
             Self::Server(operation) => operation.emit(class, linker, code),
             Self::Value(operation) => operation.emit(class, linker, code),
+            Self::Notification(operation) => operation.emit(class, linker, code),
             Self::Error(operation) => {
                 operation.emit(class, linker, code)?;
                 Ok(Vec::new())

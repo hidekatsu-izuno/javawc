@@ -1,11 +1,22 @@
 //! Java class definitions whose bytes arrive after the archive has been linked.
 
+mod builtin_dispatch;
+mod constraints;
+mod fields;
+mod linkage;
+mod linked_archive;
+pub(super) use linked_archive::resolve_linked_method;
+mod nests;
+mod preparation;
+pub(in crate::runtime_cli) use linkage::bind_module;
 mod overrides;
+mod public_methods;
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     io::{Cursor, Read},
-    sync::Arc,
+    ops::Range,
+    sync::{Arc, Mutex},
 };
 
 use javawc::{
@@ -16,11 +27,13 @@ use javawc::{
     },
 };
 use wasmtime::{
-    AsContext, AsContextMut, Caller, EqRef, ExternRef, Instance, Linker, OwnedRooted,
-    Result, Rooted, StructRef, ThrownException, TypedFunc, Val, WeakGcRef, error::Context,
+    AnyRef, AsContext, AsContextMut, Caller, EqRef, ExternRef, Func, Global, I31, Instance, Linker,
+    OwnedRooted, Result, Rooted, StructRef, Tag, ThrownException, TypedFunc, Val, WeakGcRef,
+    error::Context,
 };
 
 use super::{
+    array_classes,
     http::{GuestArray, array, char_array, units},
     object::Payload,
 };
@@ -31,6 +44,9 @@ type Object = Rooted<StructRef>;
 struct Prepared {
     id: i32,
     class: Arc<Class>,
+    dependencies: Mutex<Vec<i32>>,
+    supertypes: Mutex<Vec<WeakGcRef>>,
+    resolver: Option<linkage::Resolver>,
 }
 
 struct ActiveDefinition {
@@ -43,8 +59,18 @@ struct ActiveDefinition {
 struct Definition {
     class: Arc<Class>,
     mirror: WeakGcRef,
+    dependencies: Vec<i32>,
+    archive_key: Option<[u8; 32]>,
+    loader: Option<WeakGcRef>,
+    resolver: Option<linkage::Resolver>,
+    globals: HashMap<String, Global>,
+    class_data_element: Option<Func>,
+    class_data_classifier: Option<Func>,
     image: Option<Instance>,
+    virtual_dispatches: HashMap<String, (Instance, Func)>,
     method_ids: Vec<i32>,
+    field_ids: Vec<i32>,
+    preparation: preparation::Preparation,
 }
 
 #[derive(Default)]
@@ -53,14 +79,44 @@ pub(super) struct DefinedClasses {
     active: Vec<ActiveDefinition>,
     final_methods: Vec<overrides::Metadata>,
     classes: HashMap<i32, Definition>,
+    compiling: HashSet<i32>,
     total_loaded: i64,
     verbose: bool,
     methods: Vec<Option<(i32, usize)>>,
+    fields: Vec<Option<(i32, usize)>>,
+    nests: nests::Nests,
     epoch: u64,
+    exception_tag: Option<Tag>,
+    builtin_dispatch_images: builtin_dispatch::Images,
     bindings: Vec<zip::ZipArchive<Cursor<Vec<u8>>>>,
+    archive_classes: linked_archive::ArchiveClasses,
+    constraints: constraints::LoadingConstraints,
 }
 
 impl DefinedClasses {
+    fn method_slots(&self, count: usize) -> Result<Range<usize>> {
+        let first = self.methods.len();
+        let end = first
+            .checked_add(count)
+            .filter(|&end| end <= (-dynamic_class::FIELD_ID_LIMIT) as usize)
+            .context("runtime-defined Java method identifiers exhausted")?;
+        Ok(first..end)
+    }
+
+    fn register_methods(&mut self, class: i32, slots: Range<usize>) -> Vec<i32> {
+        debug_assert_eq!(self.methods.len(), slots.start);
+        self.methods
+            .extend((0..slots.len()).map(|index| Some((class, index))));
+        slots.map(|slot| !(slot as i32)).collect()
+    }
+
+    pub(super) fn mirror(&self, id: i32) -> Result<WeakGcRef> {
+        self.classes
+            .get(&id)
+            .map(|definition| definition.mirror.clone())
+            .context("missing runtime-defined class")
+    }
+
     pub(super) fn register_bindings(&mut self, bytes: &[u8]) -> anyhow::Result<()> {
         use wasmparser::{Parser, Payload};
 
@@ -72,6 +128,7 @@ impl DefinedClasses {
                 self.bindings.push(archive);
             }
         }
+        self.archive_classes.read(bytes)?;
         Ok(())
     }
 
@@ -95,16 +152,28 @@ impl DefinedClasses {
             return;
         }
         self.epoch = epoch;
+        self.constraints.prune();
+        self.nests.prune();
         self.classes.retain(|_, class| {
             if class.mirror.is_cleared() {
                 for &id in &class.method_ids {
                     self.methods[method_slot(id)] = None;
+                }
+                for &id in &class.field_ids {
+                    self.fields[fields::slot(id)] = None;
                 }
                 false
             } else {
                 true
             }
         });
+    }
+
+    fn active_dynamic(&self) -> i64 {
+        self.classes
+            .keys()
+            .filter(|&&id| id >= dynamic_class::CLASS_ID_BASE)
+            .count() as i64
     }
 }
 
@@ -123,6 +192,7 @@ fn active_definition<T: 'static>(
     let result = (|| {
         for definition in &active {
             if definition.thread == thread
+                && !definition.class.is_hidden()
                 && definition.class.name() == name
                 && Rooted::ref_eq(&*caller, &definition.loader, loader)?
             {
@@ -140,7 +210,12 @@ pub(super) fn link<T: 'static>(
     state: fn(&mut T) -> &mut super::Runtime,
     wasi: super::WasiAccess<T>,
 ) -> Result<()> {
+    constraints::link(linker, state)?;
+    preparation::link(linker, state)?;
     overrides::link(linker, state)?;
+    linked_archive::link(linker, state)?;
+    fields::link(linker, state, wasi)?;
+    nests::link(linker, state)?;
     linker.func_wrap(
         MODULE,
         Import::ClassLoadingMetric.name(),
@@ -150,12 +225,12 @@ pub(super) fn link<T: 'static>(
             match metric {
                 metrics::CLASS_LOADING_ACTIVE => {
                     classes.prune(epoch);
-                    classes.classes.len() as i64
+                    classes.active_dynamic()
                 }
                 metrics::CLASS_LOADING_TOTAL => classes.total_loaded,
                 metrics::CLASS_LOADING_UNLOADED => {
                     classes.prune(epoch);
-                    classes.total_loaded - classes.classes.len() as i64
+                    classes.total_loaded - classes.active_dynamic()
                 }
                 metrics::CLASS_LOADING_VERBOSE => i64::from(classes.verbose),
                 metrics::CLASS_LOADING_SET_VERBOSE => {
@@ -177,7 +252,7 @@ pub(super) fn link<T: 'static>(
               chars: GuestArray,
               release: i32,
               preview: i32,
-              remap: i32| {
+              flags: i32| {
             let target = release
                 .to_string()
                 .parse::<JavaVersion>()
@@ -192,15 +267,20 @@ pub(super) fn link<T: 'static>(
                 .take(count as usize)
                 .map(|value| value.unwrap_i32() as u8)
                 .collect::<Vec<_>>();
-            let class = match prepare(
+            let mut class = match prepare(
                 selected,
                 requested.as_deref(),
                 target,
                 preview != 0,
-                remap != 0,
+                flags & dynamic_class::REMAP_SERVLET != 0,
                 &mut state(caller.data_mut()).defined_classes,
             ) {
-                Ok(class) => class,
+                Ok(mut class) => {
+                    if flags & dynamic_class::INSTANCE_MEMBERS != 0 {
+                        class.enable_instance_members();
+                    }
+                    class
+                }
                 Err((kind, message)) => {
                     let detail = char_array(&mut caller, &chars, message.encode_utf16())?;
                     return Ok((None, kind, 0, Some(detail), None, 0));
@@ -214,6 +294,12 @@ pub(super) fn link<T: 'static>(
                 .filter(|&id| id < i32::MAX)
                 .context("runtime-defined Java class identifiers exhausted")?;
             classes.issued_classes += 1;
+            if flags & dynamic_class::HIDDEN != 0
+                && let Err(error) = class.make_hidden(id)
+            {
+                let detail = char_array(&mut caller, &chars, error.to_string().encode_utf16())?;
+                return Ok((None, dynamic_class::FORMAT, 0, Some(detail), None, 0));
+            }
             let name = char_array(
                 &mut caller,
                 &chars,
@@ -226,11 +312,15 @@ pub(super) fn link<T: 'static>(
                 })
                 .transpose()?;
             let flags = i32::from(class.access());
+            let resolver = linkage::guest_resolver(&mut caller, &chars)?;
             let token = ExternRef::new(
                 &mut caller,
                 Prepared {
                     id,
                     class: Arc::new(class),
+                    dependencies: Mutex::new(Vec::new()),
+                    supertypes: Mutex::new(Vec::new()),
+                    resolver,
                 },
             )?;
             Ok((Some(token), 0, id, Some(name), parent, flags))
@@ -249,7 +339,9 @@ pub(super) fn link<T: 'static>(
                 .and_then(|value| value.downcast_ref::<Prepared>())
                 .context("invalid class definition")?;
             let (id, class) = (prepared.id, Arc::clone(&prepared.class));
-            if active_definition(&mut caller, state, &loader, thread, class.name())? {
+            if !class.is_hidden()
+                && active_definition(&mut caller, state, &loader, thread, class.name())?
+            {
                 return Ok(Some(char_array(
                     &mut caller,
                     &chars,
@@ -289,7 +381,14 @@ pub(super) fn link<T: 'static>(
                 class.interface(index as usize)
             }
             .context("invalid class definition supertype")?;
-            if active_definition(&mut caller, state, &loader, thread, name)? {
+            if class.is_hidden() && name == class.verification_name()
+                || active_definition(&mut caller, state, &loader, thread, name)?
+            {
+                let name = if name == class.verification_name() {
+                    class.name()
+                } else {
+                    name
+                };
                 return Ok(Some(char_array(&mut caller, &chars, name.encode_utf16())?));
             }
             Ok(None)
@@ -322,6 +421,18 @@ pub(super) fn link<T: 'static>(
                 .and_then(|value| value.downcast_ref::<Prepared>())
                 .context("invalid class definition")?;
             Ok(prepared.class.kind_flags())
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
+        Import::PreparedHiddenClassName.name(),
+        move |mut caller: Caller<'_, T>, token: Token, chars: GuestArray| {
+            let prepared = token
+                .data(&caller)?
+                .and_then(|value| value.downcast_ref::<Prepared>())
+                .context("invalid class definition")?;
+            let name = prepared.class.hidden_name(prepared.id);
+            char_array(&mut caller, &chars, name.encode_utf16())
         },
     )?;
     linker.func_wrap(
@@ -370,6 +481,64 @@ pub(super) fn link<T: 'static>(
     )?;
     linker.func_wrap(
         MODULE,
+        Import::RecordDefinedSupertype.name(),
+        move |mut caller: Caller<'_, T>, token: Token, mirror: Object| {
+            let id = linkage::linkage_id(&mut caller, state, mirror)?;
+            let mirror = WeakGcRef::new(&mut caller, mirror.to_anyref())?;
+            let prepared = token
+                .data(&caller)?
+                .and_then(|value| value.downcast_ref::<Prepared>())
+                .context("invalid class definition")?;
+            prepared
+                .supertypes
+                .lock()
+                .map_err(|_| wasmtime::format_err!("invalid class supertype state"))?
+                .push(mirror);
+            if let Some(id) = id {
+                prepared
+                    .dependencies
+                    .lock()
+                    .map_err(|_| wasmtime::format_err!("invalid class dependency state"))?
+                    .push(id);
+            }
+            Ok(())
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
+        Import::ReadDefinedClassMirror.name(),
+        move |mut caller: Caller<'_, T>, id: i32| {
+            let mirror = state(caller.data_mut()).defined_classes.mirror(id)?;
+            mirror
+                .upgrade(&mut caller)?
+                .context("missing defining class mirror")?
+                .as_struct(&caller)?
+                .context("invalid defining class mirror")
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
+        Import::DefinedVirtualReceiver.name(),
+        move |mut caller: Caller<'_, T>, object: Object, declaration: i32| {
+            let Some(actual) = linkage::receiver_id(&mut caller, state, object)? else {
+                return Ok(0);
+            };
+            // A runtime-linked image may receive an archive instance of a
+            // subtype that was outside its compilation unit.
+            let open = actual >= dynamic_class::CLASS_ID_BASE
+                || caller.get_export(dynamic_class::INITIALIZER).is_some();
+            let definitions = &state(caller.data_mut()).defined_classes;
+            Ok(
+                if open && linkage::inherits(definitions, actual, declaration) {
+                    actual
+                } else {
+                    0
+                },
+            )
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
         Import::PublishDefinedClass.name(),
         move |mut caller: Caller<'_, T>, token: Token, mirror: Object| -> Result<()> {
             let prepared = token
@@ -377,17 +546,69 @@ pub(super) fn link<T: 'static>(
                 .and_then(|value| value.downcast_ref::<Prepared>())
                 .context("invalid class definition")?;
             let (id, class) = (prepared.id, prepared.class.clone());
+            let resolver = prepared.resolver.clone();
+            let mut dependencies = std::mem::take(
+                &mut *prepared
+                    .dependencies
+                    .lock()
+                    .map_err(|_| wasmtime::format_err!("invalid class dependency state"))?,
+            );
+            let supertypes = std::mem::take(
+                &mut *prepared
+                    .supertypes
+                    .lock()
+                    .map_err(|_| wasmtime::format_err!("invalid class supertype state"))?,
+            );
+            let class_data_element = if class.is_hidden() {
+                caller
+                    .get_export(dynamic_class::CLASS_DATA_ELEMENT)
+                    .and_then(wasmtime::Extern::into_func)
+            } else {
+                None
+            };
+            let class_data_classifier = if class_data_element.is_some() {
+                let classifier = array_classes::object_classifier(&mut caller);
+                if let Some(classify) = classifier {
+                    let metadata = mirror.payload_field(
+                        &mut caller,
+                        dynamic_class::MIRROR_CANONICAL_NAME as usize,
+                    )?;
+                    if let Some(value) = metadata.unwrap_anyref()
+                        && let Some(data) = value.as_array(&caller)?
+                    {
+                        let data = data.get(&mut caller, dynamic_class::HIDDEN_CLASS_DATA)?;
+                        array_classes::record_transfer(&mut caller, state, classify, &data)?;
+                    }
+                }
+                classifier
+            } else {
+                None
+            };
+            if let Some(parent) = mirror
+                .payload_field(&mut caller, dynamic_class::MIRROR_SUPERCLASS as usize)?
+                .unwrap_anyref()
+            {
+                let parent = parent
+                    .as_struct(&caller)?
+                    .context("invalid superclass mirror")?;
+                let parent_id = parent
+                    .payload_field(&mut caller, dynamic_class::MIRROR_ID as usize)?
+                    .unwrap_i32();
+                if parent_id >= dynamic_class::CLASS_ID_BASE && !dependencies.contains(&parent_id) {
+                    dependencies.push(parent_id);
+                }
+            }
+            array_classes::register_hierarchy(&mut caller, state, mirror, supertypes, 0)?;
             let mirror = WeakGcRef::new(&mut caller, mirror.to_anyref())?;
             let classes = &mut state(caller.data_mut()).defined_classes;
-            let mut method_ids = Vec::new();
-            for (index, _) in class.methods().enumerate() {
-                let slot = i32::try_from(classes.methods.len())
-                    .context("runtime-defined Java method identifiers exhausted")?;
-                method_ids.push(!slot);
-                classes.methods.push(Some((id, index)));
-            }
+            let method_slots = classes.method_slots(class.methods().count())?;
+            let field_ids = fields::register(&mut classes.fields, id, class.fields().len())?;
+            let method_ids = classes.register_methods(id, method_slots);
             if classes.verbose {
-                eprintln!("[class,load] {} (runtime definition)", class.name().replace('/', "."));
+                eprintln!(
+                    "[class,load] {} (runtime definition)",
+                    class.name().replace('/', ".")
+                );
             }
             classes.total_loaded += 1;
             classes.classes.insert(
@@ -395,11 +616,52 @@ pub(super) fn link<T: 'static>(
                 Definition {
                     class,
                     mirror,
+                    dependencies,
+                    archive_key: None,
+                    loader: None,
+                    resolver,
+                    globals: HashMap::new(),
+                    class_data_element,
+                    class_data_classifier,
                     image: None,
+                    virtual_dispatches: HashMap::new(),
                     method_ids,
+                    field_ids,
+                    preparation: preparation::Preparation::default(),
                 },
             );
             Ok(())
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
+        Import::ReadHiddenClassDataElement.name(),
+        move |mut caller: Caller<'_, T>,
+              id: i32,
+              data: Option<Rooted<EqRef>>,
+              index: i32|
+              -> Result<Option<Rooted<EqRef>>> {
+            let definition = state(caller.data_mut())
+                .defined_classes
+                .classes
+                .get(&id)
+                .context("missing hidden class definition")?;
+            let read = definition
+                .class_data_element
+                .context("missing hidden class data reader")?;
+            let classify = definition.class_data_classifier;
+            let data = read
+                .typed::<(Option<Rooted<EqRef>>, i32), Option<Rooted<EqRef>>>(&caller)?
+                .call(&mut caller, (data, index))?;
+            if let Some(classify) = classify {
+                array_classes::record_transfer(
+                    &mut caller,
+                    state,
+                    classify,
+                    &Val::AnyRef(data.map(|data| data.to_anyref())),
+                )?;
+            }
+            Ok(data)
         },
     )?;
     linker.func_wrap(
@@ -413,7 +675,13 @@ pub(super) fn link<T: 'static>(
                 .context("runtime-defined class metadata is missing")?
                 .class
                 .clone();
-            char_array(&mut caller, &chars, class.simple_name().encode_utf16())
+            let name = if class.is_hidden() {
+                let name = class.hidden_name(id);
+                name.rsplit('.').next().unwrap_or(&name).to_owned()
+            } else {
+                class.simple_name().to_owned()
+            };
+            char_array(&mut caller, &chars, name.encode_utf16())
         },
     )?;
     linker.func_wrap(
@@ -467,11 +735,13 @@ pub(super) fn link<T: 'static>(
             else {
                 return Ok((0, 0, 0, None));
             };
-            let Some((index, method)) = definition
-                .class
-                .methods()
-                .enumerate()
-                .find(|(_, method)| method.name == name && method.descriptor == descriptor)
+            let Some((index, method)) =
+                definition.class.methods().enumerate().find(|(_, method)| {
+                    method.is_static()
+                        && method.is_scalar()
+                        && method.name == name
+                        && method.descriptor == descriptor
+                })
             else {
                 // A positive ID distinguishes an existing declaration outside
                 // the runtime compiler's callable method set from a missing one.
@@ -479,12 +749,12 @@ pub(super) fn link<T: 'static>(
                 return Ok((i32::from(exists), 0, 0, None));
             };
             let id = definition.method_ids[index];
-            let result = i32::from(method.result);
+            let result = i32::from(method.result.as_bytes()[0]);
             let access = definition.class.reflected_method_flags(method.access);
             let parameters: Vec<_> = method
                 .parameters
                 .iter()
-                .map(|ty| Val::I32(i32::from(*ty)))
+                .map(|ty| Val::I32(i32::from(ty.as_bytes()[0])))
                 .collect();
             Ok((
                 id,
@@ -552,6 +822,24 @@ pub(super) fn link<T: 'static>(
     )?;
     linker.func_wrap(
         MODULE,
+        Import::ReadDefinedInterfaces.name(),
+        move |mut caller: Caller<'_, T>, id: i32, refs: GuestArray, chars: GuestArray| {
+            let class = state(caller.data_mut())
+                .defined_classes
+                .classes
+                .get(&id)
+                .map(|definition| Arc::clone(&definition.class))
+                .context("unknown class for interface query")?;
+            let mut names = Vec::with_capacity(class.interfaces().len());
+            for name in class.interfaces() {
+                let name = char_array(&mut caller, &chars, name.replace('/', ".").encode_utf16())?;
+                names.push(Val::AnyRef(Some(name.into())));
+            }
+            array(&mut caller, &refs, &names)
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
         Import::DefinedClassAllowsSubtype.name(),
         move |mut caller: Caller<'_, T>, id: i32, name: GuestArray| {
             let name = String::from_utf16_lossy(&units(&mut caller, &name)?).replace('.', "/");
@@ -572,28 +860,101 @@ pub(super) fn link<T: 'static>(
               name: GuestArray,
               parameters: Option<GuestArray>,
               public_only: i32| {
-            let name = String::from_utf16_lossy(&units(&mut caller, &name)?);
-            let Some(parameters) = signature_parameters(&mut caller, parameters)? else {
-                return Ok((0, 0, 0));
-            };
-            let classes = &state(caller.data_mut()).defined_classes;
-            let Some(definition) = classes.classes.get(&id) else {
-                return Ok((0, 0, 0));
-            };
-            let matching = definition.class.methods().enumerate().find(|(_, method)| {
-                method.name == name
-                    && method.parameters == parameters
-                    && (public_only == 0 || method.is_public())
-            });
-            Ok(matching.map_or((0, 0, 0), |(index, method)| {
-                (
-                    definition.method_ids[index],
-                    i32::from(method.result),
-                    definition.class.reflected_method_flags(method.access),
-                )
-            }))
+            let (id, kind, flags, _) = lookup_method(
+                &mut caller,
+                state,
+                id,
+                &name,
+                parameters,
+                public_only != 0,
+                MemberLookup::ScalarStatic,
+            )?;
+            Ok((id, kind, flags))
         },
     )?;
+    for (operation, mode) in [
+        (Import::LookupDefinedTypedMethod, MemberLookup::TypedStatic),
+        (Import::LookupDefinedInstanceMember, MemberLookup::All),
+    ] {
+        linker.func_wrap(
+            MODULE,
+            operation.name(),
+            move |mut caller: Caller<'_, T>,
+                  id: i32,
+                  name: GuestArray,
+                  parameters: Option<GuestArray>,
+                  public_only: i32| {
+                let (id, kind, flags, result) = lookup_method(
+                    &mut caller,
+                    state,
+                    id,
+                    &name,
+                    parameters,
+                    public_only != 0,
+                    mode,
+                )?;
+                let result = result
+                    .map(|class_name| char_array(&mut caller, &name, class_name.encode_utf16()))
+                    .transpose()?;
+                Ok((id, kind, flags, result))
+            },
+        )?;
+    }
+    for (operation, constructors) in [
+        (Import::ReadDefinedConstructors, true),
+        (Import::ReadDefinedMethods, false),
+    ] {
+        linker.func_wrap(
+            MODULE,
+            operation.name(),
+            move |mut caller: Caller<'_, T>,
+                  id: i32,
+                  public: i32,
+                  integers: GuestArray,
+                  refs: GuestArray,
+                  chars: GuestArray| {
+                let class;
+                let members: Vec<_> = {
+                    let definitions = &state(caller.data_mut()).defined_classes.classes;
+                    let definition = definitions
+                        .get(&id)
+                        .context("unknown class for reflection")?;
+                    class = Arc::clone(&definition.class);
+                    class
+                        .methods()
+                        .zip(definition.method_ids.iter().copied())
+                        .filter(|(method, _)| {
+                            method.is_constructor() == constructors
+                                && (public == 0 || method.is_public())
+                        })
+                        .collect()
+                };
+                let mut metadata = Vec::with_capacity(members.len() * 2);
+                let mut signatures = Vec::with_capacity(members.len());
+                for (method, id) in members {
+                    metadata.push(Val::I32(id));
+                    metadata.push(Val::I32(class.reflected_method_flags(method.access)));
+                    let mut signature = Vec::with_capacity(
+                        method.parameters.len() + 2 * usize::from(!constructors),
+                    );
+                    if !constructors {
+                        let name = char_array(&mut caller, &chars, method.name.encode_utf16())?;
+                        signature.push(Val::AnyRef(Some(name.into())));
+                        signature.push(encoded_type(&mut caller, &chars, method.result)?);
+                    }
+                    for descriptor in method.parameters {
+                        signature.push(encoded_type(&mut caller, &chars, descriptor)?);
+                    }
+                    let signature = array(&mut caller, &refs, &signature)?;
+                    signatures.push(Val::AnyRef(Some(signature.into())));
+                }
+                Ok((
+                    array(&mut caller, &integers, &metadata)?,
+                    array(&mut caller, &refs, &signatures)?,
+                ))
+            },
+        )?;
+    }
     linker.func_wrap(
         MODULE,
         Import::ReadDefinedParameters.name(),
@@ -645,48 +1006,166 @@ pub(super) fn link<T: 'static>(
         MODULE,
         Import::CallDefinedMethod.name(),
         move |mut caller: Caller<'_, T>, id: i32, args: Option<GuestArray>, chars: GuestArray| {
-            invoke(&mut caller, state, wasi, id, args, chars)
+            let (bits, kind, status, message, _) =
+                invoke(&mut caller, state, wasi, id, None, args, chars, false)?;
+            Ok((bits, kind, status, message))
         },
     )?;
+    linker.func_wrap(
+        MODULE,
+        Import::CallDefinedTypedMethod.name(),
+        move |mut caller: Caller<'_, T>, id: i32, args: Option<GuestArray>, chars: GuestArray| {
+            invoke(&mut caller, state, wasi, id, None, args, chars, true)
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
+        Import::CallDefinedInstance.name(),
+        move |mut caller: Caller<'_, T>,
+              id: i32,
+              receiver: Option<Rooted<EqRef>>,
+              args: Option<GuestArray>,
+              chars: GuestArray| {
+            invoke(&mut caller, state, wasi, id, receiver, args, chars, true)
+        },
+    )?;
+    public_methods::link(linker)?;
     Ok(())
+}
+
+#[derive(Clone, Copy)]
+enum MemberLookup {
+    ScalarStatic,
+    TypedStatic,
+    All,
+}
+
+fn lookup_method<T>(
+    caller: &mut Caller<'_, T>,
+    state: fn(&mut T) -> &mut super::Runtime,
+    id: i32,
+    name: &GuestArray,
+    parameters: Option<GuestArray>,
+    public_only: bool,
+    mode: MemberLookup,
+) -> Result<(i32, i32, i32, Option<String>)> {
+    let name = String::from_utf16_lossy(&units(caller, name)?);
+    let Some(parameters) = signature_parameters(caller, parameters)? else {
+        return Ok((0, 0, 0, None));
+    };
+    let Some(definition) = state(caller.data_mut()).defined_classes.classes.get(&id) else {
+        return Ok((0, 0, 0, None));
+    };
+    let matching = definition.class.methods().enumerate().find(|(_, method)| {
+        method.name == name
+            && method
+                .parameters
+                .iter()
+                .copied()
+                .eq(parameters.iter().map(String::as_str))
+            && (!public_only || method.is_public())
+            && match mode {
+                MemberLookup::ScalarStatic => method.is_static() && method.is_scalar(),
+                MemberLookup::TypedStatic => method.is_static(),
+                MemberLookup::All => true,
+            }
+    });
+    Ok(matching.map_or((0, 0, 0, None), |(index, method)| {
+        let result = method.result;
+        (
+            definition.method_ids[index],
+            i32::from(result.as_bytes()[0]),
+            definition.class.reflected_method_flags(method.access),
+            reference_name(result),
+        )
+    }))
+}
+
+fn reference_name(descriptor: &str) -> Option<String> {
+    if let Some(name) = descriptor.strip_prefix('L') {
+        return name.strip_suffix(';').map(|name| name.replace('/', "."));
+    }
+    descriptor
+        .starts_with('[')
+        .then(|| descriptor.replace('/', "."))
+}
+
+fn encoded_type<T>(
+    caller: &mut Caller<'_, T>,
+    chars: &GuestArray,
+    descriptor: &str,
+) -> Result<Val> {
+    let value = match reference_name(descriptor) {
+        Some(name) => char_array(caller, chars, name.encode_utf16())?.into(),
+        None => AnyRef::from_i31(
+            caller,
+            I31::wrapping_u32(u32::from(descriptor.as_bytes()[0])),
+        ),
+    };
+    Ok(Val::AnyRef(Some(value)))
 }
 
 fn signature_parameters<T>(
     caller: &mut Caller<'_, T>,
     parameters: Option<GuestArray>,
-) -> Result<Option<Vec<u8>>> {
+) -> Result<Option<Vec<String>>> {
     let Some(parameters) = parameters else {
         return Ok(Some(Vec::new()));
     };
     let fields: Vec<_> = parameters.elems(&mut *caller)?.collect();
     let mut result = Vec::with_capacity(fields.len());
     for value in fields {
-        let Some(class) = value.anyref().flatten() else {
+        let Some(descriptor) = signature_descriptor(caller, value)? else {
             return Ok(None);
         };
-        let Some(class) = class.as_struct(&*caller)? else {
-            return Ok(None);
-        };
-        let id = class.payload_field(&mut *caller, 3)?.unwrap_i32();
-        let Some(primitive) = dynamic_class::PRIMITIVE_DESCRIPTORS.get(!id as usize) else {
-            return Ok(None);
-        };
-        result.push(*primitive);
+        result.push(descriptor);
     }
     Ok(Some(result))
 }
 
-type Outcome = (i64, i32, i32, Option<GuestArray>);
+fn signature_descriptor<T>(caller: &mut Caller<'_, T>, value: Val) -> Result<Option<String>> {
+    let Some(class) = value.anyref().flatten() else {
+        return Ok(None);
+    };
+    let Some(class) = class.as_struct(&*caller)? else {
+        return Ok(None);
+    };
+    let id = class
+        .payload_field(&mut *caller, dynamic_class::MIRROR_ID as usize)?
+        .unwrap_i32();
+    let index = !id as usize;
+    let primitives = dynamic_class::PRIMITIVE_DESCRIPTORS;
+    if let Some(primitive) = primitives
+        .get(index)
+        .copied()
+        .or_else(|| (index == primitives.len()).then_some(b'V'))
+    {
+        return Ok(Some(char::from(primitive).to_string()));
+    }
+    let name = class.payload_field(&mut *caller, dynamic_class::MIRROR_NAME as usize)?;
+    Ok(string_units(caller, name)?.map(|name| {
+        let name = String::from_utf16_lossy(&name).replace('.', "/");
+        if name.starts_with('[') {
+            name
+        } else {
+            format!("L{name};")
+        }
+    }))
+}
+
+type Outcome = (i64, i32, i32, Option<GuestArray>, Option<Rooted<EqRef>>);
 
 fn invoke<T: 'static>(
     caller: &mut Caller<'_, T>,
     state: fn(&mut T) -> &mut super::Runtime,
     wasi: super::WasiAccess<T>,
     id: i32,
+    receiver: Option<Rooted<EqRef>>,
     args: Option<GuestArray>,
     chars: GuestArray,
+    transfer_throwable: bool,
 ) -> Result<Outcome> {
-    let (class_id, method, class, image) = {
+    let (class_id, method, class, archive) = {
         let classes = &state(caller.data_mut()).defined_classes;
         let (class_id, method) = if id < 0 {
             let &(class_id, index) = classes
@@ -702,7 +1181,12 @@ fn invoke<T: 'static>(
             .classes
             .get(&class_id)
             .context("unknown runtime-defined Java class")?;
-        (class_id, method, Arc::clone(&entry.class), entry.image)
+        (
+            class_id,
+            method,
+            Arc::clone(&entry.class),
+            entry.archive_key,
+        )
     };
     let method = method
         .map(|index| {
@@ -712,31 +1196,52 @@ fn invoke<T: 'static>(
                 .context("missing runtime-defined method")
         })
         .transpose()?;
+    if let Some(receiver) = receiver
+        && let Some(classify) = array_classes::object_classifier(caller)
+    {
+        array_classes::record_transfer(
+            caller,
+            state,
+            classify,
+            &Val::AnyRef(Some(receiver.to_anyref())),
+        )?;
+    }
+    let image_id = if let Some(method) = &method
+        && !method.is_static()
+        && !method.is_constructor()
+        && !method.is_private()
+        && let Some(receiver) = &receiver
+        && let Some(receiver) = receiver.as_struct(&*caller)?
+        && let Some(actual) = linkage::receiver_id(caller, state, receiver)?
+    {
+        actual
+    } else {
+        class_id
+    };
     let args = if let Some(method) = &method {
-        let Some(args) = arguments(caller, args, method.parameters)? else {
-            return Ok((0, 0, dynamic_class::BAD_ARGUMENT, None));
+        let Some(mut args) = arguments(caller, args, &method.parameters)? else {
+            return Ok((0, 0, dynamic_class::BAD_ARGUMENT, None, None));
         };
+        if method.is_constructor() {
+            if class.is_enum() {
+                return Ok((0, 0, dynamic_class::BAD_ARGUMENT, None, None));
+            }
+            if class.is_abstract() {
+                return Ok((0, 0, dynamic_class::INSTANTIATION, None, None));
+            }
+        } else if !method.is_static() {
+            let Some(receiver) = receiver else {
+                return Ok((0, 0, dynamic_class::BAD_ARGUMENT, None, None));
+            };
+            args.insert(0, Val::AnyRef(Some(receiver.to_anyref())));
+        }
         args
     } else {
         Vec::new()
     };
-    let image = match image {
-        Some(image) => image,
-        None => {
-            let instance = instantiate(caller, state, wasi, &class);
-            match instance {
-                Ok(image) => {
-                    state(caller.data_mut())
-                        .defined_classes
-                        .classes
-                        .get_mut(&class_id)
-                        .expect("pending runtime-defined class")
-                        .image = Some(image);
-                    image
-                }
-                Err(error) => return unlinked(caller, &chars, error),
-            }
-        }
+    let (image, has_instance_members) = match compiled_image(caller, state, wasi, image_id) {
+        Ok(result) => result,
+        Err(error) => return unlinked(caller, &chars, error),
     };
     let initialize = image.get_typed_func::<(), ()>(&mut *caller, dynamic_class::INITIALIZER)?;
     if let Err(error) = initialize.call(&mut *caller, ()) {
@@ -749,28 +1254,92 @@ fn invoke<T: 'static>(
         );
     }
     let Some(method) = method else {
-        return Ok((0, i32::from(b'V'), 0, None));
+        return Ok((0, i32::from(b'V'), 0, None, None));
     };
-    let export = format!("{}{}", method.name, method.descriptor);
+    let export = if let Some(key) = archive {
+        dynamic_class::archive_method_export(&key, method.name, method.descriptor)
+    } else if has_instance_members {
+        dynamic_class::method_export(class_id, method.name, method.descriptor)
+    } else {
+        format!("{}{}", method.name, method.descriptor)
+    };
     let function = image
         .get_func(&mut *caller, &export)
-        .context("missing runtime-defined method")?;
+        .ok_or_else(|| wasmtime::format_err!("invalid generated method export {export}"))?;
     let mut results = [Val::I32(0)];
-    if let Err(error) = function.call(
-        &mut *caller,
+    let kind = if method.is_constructor() {
+        b'L'
+    } else {
+        method.result.as_bytes()[0]
+    };
+    if let Err(error) = array_classes::call(
+        caller,
+        state,
+        image,
+        function,
         &args,
-        &mut results[..usize::from(method.result != b'V')],
+        &mut results[..usize::from(kind != b'V')],
     ) {
+        if transfer_throwable && error.is::<ThrownException>() {
+            let throwable = pending_throwable(caller)?
+                .as_eqref(&mut *caller)?
+                .context("invalid Java throwable reference")?;
+            return Ok((0, 0, dynamic_class::BODY_EXCEPTION, None, Some(throwable)));
+        }
         return invocation_failure(caller, image, &chars, error, dynamic_class::BODY_EXCEPTION);
     }
+    let kind = i32::from(kind);
     let bits = match results[0] {
         Val::I32(value) => i64::from(value),
         Val::I64(value) => value,
         Val::F32(value) => i64::from(value),
         Val::F64(value) => value as i64,
-        _ => unreachable!("runtime-defined methods return primitive values"),
+        Val::AnyRef(reference) => {
+            let reference = reference
+                .map(|value| value.as_eqref(&mut *caller))
+                .transpose()?
+                .flatten();
+            return Ok((0, kind, 0, None, reference));
+        }
+        _ => unreachable!("runtime-defined methods return Java values"),
     };
-    Ok((bits, i32::from(method.result), 0, None))
+    Ok((bits, kind, 0, None, None))
+}
+
+fn compiled_image<T: 'static>(
+    caller: &mut Caller<'_, T>,
+    state: fn(&mut T) -> &mut super::Runtime,
+    wasi: super::WasiAccess<T>,
+    id: i32,
+) -> anyhow::Result<(Instance, bool)> {
+    let definition = state(caller.data_mut())
+        .defined_classes
+        .classes
+        .get(&id)
+        .ok_or_else(|| anyhow::anyhow!("runtime receiver class is missing"))?;
+    let class = Arc::clone(&definition.class);
+    let image = match definition.image {
+        Some(image) => image,
+        None => {
+            let definitions = &mut state(caller.data_mut()).defined_classes;
+            anyhow::ensure!(
+                definitions.compiling.insert(id),
+                "recursive Wasm compilation of {}",
+                class.name()
+            );
+            let image = instantiate(caller, state, wasi, &class, id);
+            let definitions = &mut state(caller.data_mut()).defined_classes;
+            definitions.compiling.remove(&id);
+            let image = image?;
+            definitions
+                .classes
+                .get_mut(&id)
+                .expect("pending runtime-defined class")
+                .image = Some(image);
+            image
+        }
+    };
+    Ok((image, class.has_instance_members()))
 }
 
 fn instantiate<T: 'static>(
@@ -778,13 +1347,28 @@ fn instantiate<T: 'static>(
     state: fn(&mut T) -> &mut super::Runtime,
     wasi: super::WasiAccess<T>,
     class: &Class,
+    id: i32,
 ) -> anyhow::Result<Instance> {
-    let wasm = class.compile()?;
-    let (module, compilation) = super::compile_module(caller.engine(), wasm);
+    let wasm = if class.has_instance_members() {
+        linkage::compile(caller, state, class, id, None)?
+    } else {
+        class.compile_registered(Some(id))?
+    };
+    instantiate_image(caller, state, wasi, &wasm)
+}
+
+fn instantiate_image<T: 'static>(
+    caller: &mut Caller<'_, T>,
+    state: fn(&mut T) -> &mut super::Runtime,
+    wasi: super::WasiAccess<T>,
+    wasm: &[u8],
+) -> anyhow::Result<Instance> {
+    let (module, compilation) = super::compile_module(caller.engine(), wasm, None);
     state(caller.data_mut()).record_compilation(compilation);
     let module = module.map_err(|error| anyhow::anyhow!("{error:#}"))?;
     let mut linker = Linker::new(caller.engine());
     super::link(&mut linker, state, wasi).map_err(|error| anyhow::anyhow!("{error:#}"))?;
+    linkage::bind_module(&mut *caller, state, wasi, &mut linker, &module)?;
     let instance = linker
         .instantiate(&mut *caller, &module)
         .map_err(|error| anyhow::anyhow!("{error:#}"))?;
@@ -797,8 +1381,8 @@ fn unlinked<T>(
     chars: &GuestArray,
     error: impl std::fmt::Display,
 ) -> Result<Outcome> {
-    let detail = char_array(caller, chars, error.to_string().encode_utf16())?;
-    Ok((0, 0, dynamic_class::UNLINKED, Some(detail)))
+    let detail = char_array(caller, chars, format!("{error:#}").encode_utf16())?;
+    Ok((0, 0, dynamic_class::UNLINKED, Some(detail), None))
 }
 
 fn invocation_failure<T>(
@@ -811,15 +1395,7 @@ fn invocation_failure<T>(
     if !error.is::<ThrownException>() {
         return unlinked(caller, chars, error);
     }
-    let thrown = caller
-        .as_context_mut()
-        .take_pending_exception()
-        .context("missing runtime-defined Java exception")?;
-    let value = thrown.field(&mut *caller, 0)?;
-    let value = value
-        .anyref()
-        .flatten()
-        .context("missing runtime-defined Java throwable")?;
+    let value = pending_throwable(caller)?;
     let object = value
         .as_struct(&*caller)?
         .context("invalid Java throwable")?;
@@ -842,10 +1418,23 @@ fn invocation_failure<T>(
         .iter()
         .position(|&candidate| name.as_deref() == Some(candidate))
         .unwrap_or(0);
-    Ok((0, 0, status + kind as i32, detail))
+    Ok((0, 0, status + kind as i32, detail, None))
 }
 
-fn string_units<T>(caller: &mut Caller<'_, T>, value: Val) -> Result<Option<Vec<u16>>> {
+fn pending_throwable<T>(caller: &mut Caller<'_, T>) -> Result<Rooted<AnyRef>> {
+    let thrown = caller
+        .as_context_mut()
+        .take_pending_exception()
+        .context("missing runtime-defined Java exception")?;
+    thrown
+        .field(&mut *caller, 0)?
+        .anyref()
+        .flatten()
+        .copied()
+        .context("missing runtime-defined Java throwable")
+}
+
+pub(super) fn string_units<T>(caller: &mut Caller<'_, T>, value: Val) -> Result<Option<Vec<u16>>> {
     let Some(value) = value.anyref().flatten() else {
         return Ok(None);
     };
@@ -864,7 +1453,7 @@ fn string_units<T>(caller: &mut Caller<'_, T>, value: Val) -> Result<Option<Vec<
 fn arguments<T>(
     caller: &mut Caller<'_, T>,
     args: Option<GuestArray>,
-    parameters: &[u8],
+    parameters: &[&str],
 ) -> Result<Option<Vec<Val>>> {
     let args: Vec<_> = match args {
         Some(args) => args.elems(&mut *caller)?.collect(),
@@ -883,6 +1472,11 @@ fn arguments<T>(
         .typed::<Option<Rooted<EqRef>>, i32>(&*caller)?;
     let mut result = Vec::with_capacity(args.len());
     for (value, &target) in args.into_iter().zip(parameters) {
+        if target.len() != 1 {
+            result.push(value);
+            continue;
+        }
+        let target = target.as_bytes()[0];
         let Some(value) = value.anyref().flatten() else {
             return Ok(None);
         };

@@ -1,7 +1,7 @@
 //! HTTP Basic protection spaces for the legacy URLConnection facade.
 
 #[path = "auth/cookies.rs"]
-mod cookie_drive;
+pub(super) mod cookie_drive;
 
 use std::net::IpAddr;
 
@@ -324,76 +324,81 @@ pub(super) fn link<T: 'static>(
             Ok((1, Some(realm), address))
         },
     )?;
-    linker.func_wrap(
-        abi::MODULE,
-        Import::HttpUrlAuthWithCookies.name(),
-        move |mut caller: Caller<'_, T>,
-              reference: Rooted<ExternRef>,
-              cache: Option<Rooted<ExternRef>>,
-              handler: Option<Rooted<EqRef>>,
-              chars: GuestArray,
-              bytes: GuestArray,
-              objects: GuestArray,
-              string: Rooted<StructRef>,
-              list: Rooted<StructRef>| {
-            let cache = selected_cache(&mut caller, cache, runtime)?;
-            let (release, request_names, use_cookies) = {
-                let mut state = connection(&caller, &reference)?
-                    .lock()
-                    .expect("HTTP URL connection");
-                if state.receiving {
-                    return Ok((0, None, None, None));
-                }
-                prepare(&mut state, &cache);
-                (
-                    state.release,
-                    Arc::new(state.request_header_names.clone()),
-                    state.framing().is_none() && state.response.is_none(),
-                )
-            };
-            let pending = if let Some(handler) = handler.filter(|_| use_cookies) {
-                let witnesses = cookies::LegacyWitnesses {
-                    chars: &chars,
-                    objects: &objects,
-                    string: &string,
-                    list: &list,
-                };
-                let source = cookies::register_legacy(
-                    &mut caller,
-                    handler,
-                    witnesses,
-                    release,
-                    request_names,
-                    runtime,
-                )?;
-                match cookie_drive::drive(&mut caller, &reference, &cache, &source, runtime)? {
-                    cookie_drive::Result::Failure(failure) => {
-                        return Ok((0, None, None, Some(failure.to_eqref())));
-                    }
-                    cookie_drive::Result::Challenge(pending) => pending,
-                }
-            } else {
-                step(
-                    &mut connection(&caller, &reference)?
+    for (import, streaming) in [
+        (Import::HttpUrlAuthWithCookies, false),
+        (Import::HttpUrlAuthWithCookieStreaming, true),
+    ] {
+        linker.func_wrap(
+            abi::MODULE,
+            import.name(),
+            move |mut caller: Caller<'_, T>,
+                  reference: Rooted<ExternRef>,
+                  cache: Option<Rooted<ExternRef>>,
+                  handler: Option<Rooted<EqRef>>,
+                  chars: GuestArray,
+                  bytes: GuestArray,
+                  objects: GuestArray,
+                  string: Rooted<StructRef>,
+                  list: Rooted<StructRef>| {
+                let cache = selected_cache(&mut caller, cache, runtime)?;
+                let (release, request_names, use_cookies) = {
+                    let mut state = connection(&caller, &reference)?
                         .lock()
-                        .expect("HTTP URL connection"),
-                    &cache,
-                    false,
-                )
-            };
-            let Some((realm, address)) = pending else {
-                return Ok((0, None, None, None));
-            };
-            let realm = char_array(&mut caller, &chars, realm.encode_utf16())?;
-            let address = address
-                .map(|address| match address {
-                    IpAddr::V4(address) => bytes_array(&mut caller, &bytes, &address.octets()),
-                    IpAddr::V6(address) => bytes_array(&mut caller, &bytes, &address.octets()),
-                })
-                .transpose()?;
-            Ok((1, Some(realm), address, None))
-        },
-    )?;
+                        .expect("HTTP URL connection");
+                    if state.receiving {
+                        return Ok((0, None, None, None));
+                    }
+                    prepare(&mut state, &cache);
+                    (
+                        state.release,
+                        Arc::new(state.request_header_names.clone()),
+                        (streaming || state.framing().is_none()) && state.response.is_none(),
+                    )
+                };
+                let pending = if let Some(handler) = handler.filter(|_| use_cookies) {
+                    let witnesses = cookies::LegacyWitnesses {
+                        chars: &chars,
+                        objects: &objects,
+                        string: &string,
+                        list: &list,
+                    };
+                    let source = cookies::register_legacy(
+                        &mut caller,
+                        handler,
+                        witnesses,
+                        release,
+                        request_names,
+                        runtime,
+                    )?;
+                    match cookie_drive::drive(&mut caller, &reference, &cache, &source, runtime)? {
+                        cookie_drive::Result::Failure(failure) => {
+                            return Ok((0, None, None, Some(failure.to_eqref())));
+                        }
+                        cookie_drive::Result::Challenge(pending) => pending,
+                    }
+                } else {
+                    step(
+                        &mut connection(&caller, &reference)?
+                            .lock()
+                            .expect("HTTP URL connection"),
+                        &cache,
+                        false,
+                    )
+                };
+                let Some((realm, address)) = pending else {
+                    return Ok((0, None, None, None));
+                };
+                let realm = char_array(&mut caller, &chars, realm.encode_utf16())?;
+                let address = address
+                    .map(|address| match address {
+                        IpAddr::V4(address) => bytes_array(&mut caller, &bytes, &address.octets()),
+                        IpAddr::V6(address) => bytes_array(&mut caller, &bytes, &address.octets()),
+                    })
+                    .transpose()?;
+                Ok((1, Some(realm), address, None))
+            },
+        )?;
+    }
     linker.func_wrap(
         abi::MODULE,
         Import::HttpUrlAuthRetry.name(),

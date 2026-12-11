@@ -9,6 +9,8 @@ pub(super) fn entry_signatures(class: Class) -> impl Iterator<Item = (&'static s
 }
 mod key_store;
 pub(super) mod password_protection;
+mod path_parameters;
+mod pkix_manager;
 
 use std::io::{Read, Seek};
 
@@ -113,10 +115,14 @@ pub(super) enum Op {
     X500Read(bool),
     X500Name(i32),
     TrustInit,
+    TrustPathInit,
+    PathParameters(bool),
     Managers(bool),
     KeyInit,
     Issuers,
     Verify(bool, Option<Connection>),
+    PkixIssuers,
+    PkixVerify(bool, Option<Connection>),
     Abstract,
 }
 
@@ -187,7 +193,10 @@ impl Op {
         (TrustFactory, "getAlgorithm", STRING) => Self::Algorithm(0),
         (TrustFactory, "getProvider", "()Ljava/security/Provider;") => Self::ManagerProvider,
         (TrustFactory, "init", "(Ljava/security/KeyStore;)V") => Self::TrustInit,
+        (TrustFactory, "init", "(Ljavax/net/ssl/ManagerFactoryParameters;)V") => Self::TrustPathInit,
         (TrustFactory, "getTrustManagers", "()[Ljavax/net/ssl/TrustManager;") => Self::Managers(false),
+        (CertPathTrustManagerParameters, "<init>", "(Ljava/security/cert/CertPathParameters;)V") => Self::PathParameters(true),
+        (CertPathTrustManagerParameters, "getParameters", "()Ljava/security/cert/CertPathParameters;") => Self::PathParameters(false),
         (KeyFactory, "getInstance", "(Ljava/lang/String;)Ljavax/net/ssl/KeyManagerFactory;") => Self::Open(jca::X509_KEY_MANAGER),
         (KeyFactory, "getDefaultAlgorithm", STRING) => Self::ManagerDefault(true),
         (KeyFactory, "getAlgorithm", STRING) => Self::Algorithm(0),
@@ -223,6 +232,15 @@ impl Op {
         (TrustManagerImpl, "checkServerTrusted", CHAIN_ENGINE) => Self::Verify(false, Some(Connection::Engine)),
         (TrustManagerImpl, "checkClientTrusted", CHAIN_SOCKET) => Self::Verify(true, Some(Connection::Socket)),
         (TrustManagerImpl, "checkServerTrusted", CHAIN_SOCKET) => Self::Verify(false, Some(Connection::Socket)),
+        (PkixTrustManager, "getAcceptedIssuers", "()[Ljava/security/cert/X509Certificate;") => Self::PkixIssuers,
+        (PkixTrustManager, "checkClientTrusted" | "checkServerTrusted", CHAIN | CHAIN_ENGINE | CHAIN_SOCKET) => Self::PkixVerify(
+            name == "checkClientTrusted",
+            match descriptor {
+                CHAIN_ENGINE => Some(Connection::Engine),
+                CHAIN_SOCKET => Some(Connection::Socket),
+                _ => None,
+            },
+        ),
     }
 
     pub(super) fn find(class: Class, name: &str, descriptor: &str) -> Option<Self> {
@@ -250,6 +268,7 @@ impl Op {
                 | Self::CreationDate
                 | Self::KeyInit
                 | Self::TrustInit
+                | Self::TrustPathInit
                 | Self::Managers(_) => FINAL,
                 Self::Abstract => ABSTRACT,
                 _ => 0,
@@ -769,6 +788,14 @@ impl Op {
                 fail_if(key_store_error, linker, code);
                 let manager = instance(TrustManagerImpl, linker);
                 set_field(class, 1, [W::LocalGet(2), W::StructNew(manager)], code);
+            }
+            Self::PathParameters(initialize) => {
+                return path_parameters::emit(class, initialize, linker, code);
+            }
+            Self::TrustPathInit => return path_parameters::factory_init(class, linker, code),
+            Self::PkixIssuers => return pkix_manager::issuers(class, linker, code),
+            Self::PkixVerify(client, connection) => {
+                return pkix_manager::verify(class, client, connection, linker, code);
             }
             Self::KeyInit => {
                 locals.extend([ValType::I32, EXTERN]);

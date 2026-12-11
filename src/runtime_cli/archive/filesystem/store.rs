@@ -45,6 +45,16 @@ pub(super) fn link<T: 'static>(
         Import::FileStoreValue.name(),
         |caller: Caller<'_, T>, handle: Handle, key: i32| Ok(store(&caller, &handle)?.value(key)),
     )?;
+    linker.func_wrap(
+        MODULE,
+        Import::FileStoreSpace.name(),
+        |caller: Caller<'_, T>, handle: Handle, key: i32| {
+            Ok(match store(&caller, &handle)?.space(key) {
+                Ok(value) => (value, path_io::OK),
+                Err(status) => (0, status),
+            })
+        },
+    )?;
     Ok(())
 }
 
@@ -57,8 +67,7 @@ fn store<'a, T>(caller: &'a Caller<'_, T>, handle: &Handle) -> Result<&'a platfo
 
 #[cfg(target_os = "linux")]
 mod platform {
-    use std::{collections::HashMap, os::fd::OwnedFd};
-
+    use indexmap::IndexMap;
     use rustix::{
         fs::{
             AtFlags, Mode, OFlags, ResolveFlags, StatxFlags, fgetxattr, fstat, fstatvfs, openat2,
@@ -68,9 +77,11 @@ mod platform {
     };
 
     use super::{Location, abi, path_io};
+    use crate::runtime_cli::unix_filesystem::open::pin_path;
 
     pub(super) struct Store {
-        descriptor: OwnedFd,
+        location: Location,
+        release: i32,
         mount_id: u64,
         display: String,
         name: String,
@@ -85,18 +96,13 @@ mod platform {
     impl Store {
         pub(super) fn open(location: Location, release: i32) -> Result<Self, i32> {
             let allow = ResolveFlags::BENEATH | ResolveFlags::NO_MAGICLINKS;
-            let descriptor = openat2(
-                &location.dir.dir,
-                location.path.as_str(),
-                OFlags::PATH | OFlags::CLOEXEC,
-                Mode::empty(),
-                allow,
-            )
-            .map_err(status)?;
+            let descriptor = pin(&location, release)?;
             let mount_id = statx(&descriptor, "", AtFlags::EMPTY_PATH, StatxFlags::MNT_ID)
-                .map_err(status)?
+                .map_err(|error| status(error, release))?
                 .stx_mnt_id;
-            let device = fstat(&descriptor).map_err(status)?.st_dev;
+            let device = fstat(&descriptor)
+                .map_err(|error| status(error, release))?
+                .st_dev;
             let mount = mount_info(mount_id).ok_or(path_io::FAILED)?;
             let readonly = mount.readonly || location.dir.perms.write_not_permitted();
             let owner = !matches!(mount.kind.as_str(), "msdos" | "vfat" | "fuseblk");
@@ -136,7 +142,8 @@ mod platform {
             }) ^ (device ^ (device >> 32)) as i32;
             let display = format!("{} ({})", mount.point, mount.name);
             Ok(Self {
-                descriptor,
+                location,
+                release,
                 mount_id: mount.id,
                 display,
                 name: mount.name,
@@ -165,21 +172,27 @@ mod platform {
                 abi::XATTR => i64::from(self.xattrs),
                 abi::IDENTITY => self.mount_id as i64,
                 abi::HASH => i64::from(self.hash),
-                _ => {
-                    let Ok(stat) = fstatvfs(&self.descriptor) else {
-                        return -1;
-                    };
-                    let blocks = match key {
-                        abi::TOTAL => stat.f_blocks,
-                        abi::FREE => stat.f_bfree,
-                        abi::USABLE => stat.f_bavail,
-                        abi::BLOCK => 1,
-                        _ => return -1,
-                    };
-                    i64::try_from(stat.f_frsize.saturating_mul(blocks)).unwrap_or(i64::MAX)
-                }
+                _ => self.space(key).unwrap_or(-1),
             }
         }
+
+        pub(super) fn space(&self, key: i32) -> Result<i64, i32> {
+            let descriptor = pin(&self.location, self.release)?;
+            let stat = fstatvfs(&descriptor).map_err(|error| status(error, self.release))?;
+            let blocks = match key {
+                abi::TOTAL => stat.f_blocks,
+                abi::FREE => stat.f_bfree,
+                abi::USABLE => stat.f_bavail,
+                abi::BLOCK => 1,
+                _ => return Err(path_io::FAILED),
+            };
+            Ok(i64::try_from(stat.f_frsize.saturating_mul(blocks)).unwrap_or(i64::MAX))
+        }
+    }
+
+    fn pin(location: &Location, release: i32) -> Result<rustix::fd::OwnedFd, i32> {
+        pin_path(&location.dir.dir, location.path.as_bytes(), true)
+            .map_err(|error| status(error, release))
     }
 
     #[derive(Clone)]
@@ -197,7 +210,7 @@ mod platform {
     fn mount_info(id: u64) -> Option<Mount> {
         let info = std::fs::read("/proc/self/mountinfo").ok()?;
         let info = String::from_utf8_lossy(&info);
-        let entries: HashMap<_, _> = info
+        let entries: IndexMap<_, _> = info
             .lines()
             .filter_map(|line| {
                 let (before, after) = line.split_once(" - ")?;
@@ -234,7 +247,17 @@ mod platform {
         {
             mount = parent;
         }
-        Some(mount.clone())
+        // OpenJDK reads the first entry for this mount point, even when covered by
+        // another mount. Retain the visible mount identity for capability lookups.
+        let metadata = entries
+            .values()
+            .find(|entry| entry.point == mount.point)
+            .unwrap_or(mount);
+        Some(Mount {
+            id: mount.id,
+            readonly: mount.readonly || metadata.readonly,
+            ..metadata.clone()
+        })
     }
 
     fn mount_text(text: &str) -> String {
@@ -244,11 +267,14 @@ mod platform {
             .replace("\\134", "\\")
     }
 
-    fn status(error: Errno) -> i32 {
+    fn status(error: Errno, release: i32) -> i32 {
         match error {
             Errno::NOENT => path_io::MISSING,
             Errno::NOTDIR => path_io::NOT_DIRECTORY_COMPONENT,
             Errno::ACCESS | Errno::PERM | Errno::XDEV => path_io::DENIED,
+            Errno::LOOP if release == 8 => path_io::SYMLINK_LOOP,
+            Errno::LOOP => path_io::UNSAFE_LINK,
+            Errno::NAMETOOLONG => path_io::NAME_TOO_LONG,
             _ => path_io::FAILED,
         }
     }
@@ -271,6 +297,10 @@ mod platform {
 
         pub(super) fn value(&self, _: i32) -> i64 {
             -1
+        }
+
+        pub(super) fn space(&self, _: i32) -> Result<i64, i32> {
+            Err(path_io::FAILED)
         }
     }
 }

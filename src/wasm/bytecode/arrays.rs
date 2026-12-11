@@ -52,7 +52,7 @@ impl DynamicArrays {
         ]);
     }
 
-    fn allocate(self, mirror: u32, length: u32, result: u32, code: &mut Vec<W<'static>>) {
+    pub fn allocate(self, mirror: u32, length: u32, result: u32, code: &mut Vec<W<'static>>) {
         code.extend([
             W::LocalGet(length),
             W::ArrayNewDefault(self.heap),
@@ -69,6 +69,8 @@ impl DynamicArrays {
 pub(super) struct RuntimeArrayTypes<'a> {
     pub layout: DynamicArrays,
     pub mirror: &'a dyn Fn(u32) -> u32,
+    pub allocator: &'a dyn Fn(u32) -> Option<u32>,
+    pub transferred_type: Option<u32>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -341,8 +343,27 @@ impl Helper {
         let mut code = Vec::new();
         let locals = match self {
             Self::Test(target) => {
+                let mut locals = Vec::new();
+                if let Some(runtime) = runtime
+                    && let Some(test) = runtime.transferred_type
+                {
+                    code.extend([
+                        W::LocalGet(0),
+                        W::Call((runtime.mirror)(target)),
+                        W::RefCastNonNull(HeapType::Concrete(runtime.layout.mirror)),
+                        W::Call(test),
+                        W::LocalTee(1),
+                        W::I32Const(0),
+                        W::I32GeS,
+                        W::If(BlockType::Empty),
+                        W::LocalGet(1),
+                        W::Return,
+                        W::End,
+                    ]);
+                    locals.push(ValType::I32);
+                }
                 tests.emit(classes, 0, target, runtime, &mut code);
-                Vec::new()
+                locals
             }
             Self::Store | Self::StoreFits => {
                 store_check(classes, exception, runtime, tests, &mut code);
@@ -363,7 +384,7 @@ impl Helper {
                 for dimension in 0..u32::from(dimensions) {
                     check_negative(dimension, exception.unwrap(), &mut code);
                 }
-                allocate(&layers, 0, u32::from(dimensions), &mut code);
+                allocate(&layers, 0, u32::from(dimensions), runtime, &mut code);
                 (1..dimensions)
                     .flat_map(|_| [PAYLOAD, ValType::I32])
                     .collect()
@@ -388,7 +409,7 @@ fn new_by_class<R>(classes: &Classes<R>, runtime: DynamicArrays, code: &mut Vec<
     code.push(W::LocalSet(2));
     for class in classes
         .java_types()
-        .filter(|&class| classes.component(class).is_some())
+        .filter(|&class| matches!(classes.component(class), Some(Component::Primitive(_))))
     {
         code.extend([
             W::LocalGet(2),
@@ -585,9 +606,24 @@ fn multi_layers<R>(classes: &Classes<R>, mut array: u32, dimensions: u8) -> Resu
     Ok(layers)
 }
 
-fn allocate(layers: &[u32], level: u32, dimensions: u32, code: &mut Vec<W<'static>>) {
+fn allocate(
+    layers: &[u32],
+    level: u32,
+    dimensions: u32,
+    runtime: Option<RuntimeArrayTypes<'_>>,
+    code: &mut Vec<W<'static>>,
+) {
     let (&array, inner) = layers.split_first().expect("nonempty array layout");
-    code.extend([W::LocalGet(level), W::ArrayNewDefault(array)]);
+    code.push(W::LocalGet(level));
+    let heap = if let Some((runtime, allocator)) =
+        runtime.and_then(|runtime| (runtime.allocator)(array).map(|allocator| (runtime, allocator)))
+    {
+        code.push(W::Call(allocator));
+        runtime.layout.heap
+    } else {
+        code.push(W::ArrayNewDefault(array));
+        array
+    };
     if inner.is_empty() {
         return;
     }
@@ -604,12 +640,12 @@ fn allocate(layers: &[u32], level: u32, dimensions: u32, code: &mut Vec<W<'stati
         W::I32GeU,
         W::BrIf(1),
         W::LocalGet(local),
-        W::RefCastNonNull(HeapType::Concrete(array)),
+        W::RefCastNonNull(HeapType::Concrete(heap)),
         W::LocalGet(index),
     ]);
-    allocate(inner, level + 1, dimensions, code);
+    allocate(inner, level + 1, dimensions, runtime, code);
     code.extend([
-        W::ArraySet(array),
+        W::ArraySet(heap),
         W::LocalGet(index),
         W::I32Const(1),
         W::I32Add,

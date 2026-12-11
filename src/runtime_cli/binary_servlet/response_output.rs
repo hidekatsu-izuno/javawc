@@ -783,6 +783,7 @@ mod tests {
             let (head, mut response) = oneshot::channel();
             let mut exchange = Exchange::new(
                 1,
+                0,
                 request,
                 path,
                 Vec::new(),

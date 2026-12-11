@@ -3,25 +3,40 @@
 use std::{error::Error as _, io};
 
 use hyper::{HeaderMap, header};
-use javawc::wasm::archive_runtime::{self as abi, http_body_eof as code};
+use javawc::wasm::archive_runtime::{
+    self as abi, http_body_eof as code, http_chunk_control as control,
+};
 use wasmtime::{AsContextMut, Caller, EqRef, Extern, Result, Rooted, TypedFunc};
 use wasmtime_wasi_http::Error;
 
-pub(super) type Factory = TypedFunc<(i32, i64, i64), Option<Rooted<EqRef>>>;
+use crate::runtime_cli::http_tls::chunk_control::{Diagnostic, Recording};
+
+#[derive(Clone)]
+pub(super) struct Factory {
+    eof: Option<TypedFunc<(i32, i64, i64), Option<Rooted<EqRef>>>>,
+    control: Option<TypedFunc<(i32, i32), Option<Rooted<EqRef>>>>,
+}
 
 #[derive(Clone, Copy)]
 pub(super) enum Failure {
     Fixed { length: i64, received: i64 },
     ChunkData,
+    Control(Diagnostic),
 }
 
 impl Failure {
     pub(super) fn factory<T>(caller: &mut Caller<'_, T>) -> Result<Option<Factory>> {
-        caller
+        let eof = caller
             .get_export(abi::HTTP_RESPONSE_BODY_EOF)
             .and_then(Extern::into_func)
             .map(|factory| factory.typed(&*caller))
-            .transpose()
+            .transpose()?;
+        let control = caller
+            .get_export(abi::HTTP_RESPONSE_CHUNK_CONTROL)
+            .and_then(Extern::into_func)
+            .map(|factory| factory.typed(&*caller))
+            .transpose()?;
+        Ok((eof.is_some() || control.is_some()).then_some(Factory { eof, control }))
     }
 
     pub(super) fn java(
@@ -31,9 +46,26 @@ impl Failure {
     ) -> Result<Option<Rooted<EqRef>>> {
         let arguments = match self {
             Self::Fixed { length, received } => (code::FIXED, length, received),
-            Self::ChunkData => (code::CHUNK_DATA, 0, 0),
+            Self::ChunkData | Self::Control(Diagnostic::DataEof) => (code::CHUNK_DATA, 0, 0),
+            Self::Control(diagnostic) => {
+                let Some(factory) = &factory.control else {
+                    return Ok(None);
+                };
+                let (kind, detail) = match diagnostic {
+                    Diagnostic::LengthEof => (control::LENGTH_EOF, 0),
+                    Diagnostic::InvalidSize(byte) => (control::INVALID_SIZE, i32::from(byte)),
+                    Diagnostic::InvalidHeader => (control::INVALID_HEADER, 0),
+                    Diagnostic::ExpectedCr => (control::EXPECTED_CR, 0),
+                    Diagnostic::ExpectedLf => (control::EXPECTED_LF, 0),
+                    Diagnostic::DataEof => unreachable!("data EOF uses the original factory"),
+                };
+                return factory.call(store, (kind, detail));
+            }
         };
-        factory.call(store, arguments)
+        match &factory.eof {
+            Some(factory) => factory.call(store, arguments),
+            None => Ok(None),
+        }
     }
 }
 
@@ -45,11 +77,14 @@ pub(super) enum Framing {
         length: i64,
         received: i64,
     },
-    Chunked,
+    Chunked {
+        recording: Option<Recording>,
+        release: i32,
+    },
 }
 
 impl Framing {
-    pub(super) fn headers(headers: &HeaderMap) -> Self {
+    pub(super) fn headers(headers: &HeaderMap, recording: Option<Recording>, release: i32) -> Self {
         if let Some(encoding) = headers.get_all(header::TRANSFER_ENCODING).iter().last() {
             return if encoding
                 .to_str()
@@ -57,7 +92,7 @@ impl Framing {
                 .and_then(|value| value.rsplit(',').next())
                 .is_some_and(|value| value.trim().eq_ignore_ascii_case("chunked"))
             {
-                Self::Chunked
+                Self::Chunked { recording, release }
             } else {
                 Self::Other
             };
@@ -79,27 +114,58 @@ impl Framing {
         }
     }
 
+    pub(super) fn terminal(&self) -> Option<Failure> {
+        if let Self::Chunked {
+            recording: Some(recording),
+            release,
+        } = self
+            && recording.trailers_rejected(*release)
+        {
+            return Some(Failure::Control(Diagnostic::ExpectedCr));
+        }
+        None
+    }
+
     pub(super) fn failure(&self, error: &Error) -> Option<Failure> {
         let Error::Hyper(error) = error else {
             return None;
         };
         let mut cause = error.source();
-        let eof = loop {
-            let error = cause?;
-            if let Some(io) = error.downcast_ref::<io::Error>()
-                && io.kind() == io::ErrorKind::UnexpectedEof
-            {
-                break io;
+        let mut io_error = None;
+        while let Some(error) = cause {
+            if let Some(io) = error.downcast_ref::<io::Error>() {
+                io_error = Some(io);
+                break;
             }
             cause = error.source();
-        };
+        }
+        let io = io_error?;
+        let eof = io.kind() == io::ErrorKind::UnexpectedEof;
+        if matches!(
+            io.kind(),
+            io::ErrorKind::UnexpectedEof | io::ErrorKind::InvalidInput | io::ErrorKind::InvalidData
+        ) && let Self::Chunked {
+            recording: Some(recording),
+            release,
+        } = self
+            && let Some(diagnostic) = recording
+                .malformed(*release)
+                .or_else(|| eof.then(|| recording.eof(*release)).flatten())
+        {
+            return Some(Failure::Control(diagnostic));
+        }
+        if !eof {
+            return None;
+        }
         match *self {
             Self::Fixed { length, received } if received < length => {
                 Some(Failure::Fixed { length, received })
             }
             // Hyper distinguishes incomplete chunk data from its shared error
             // for EOF in size lines, trailing CRLF, and trailers.
-            Self::Chunked if eof.to_string() == "end of file before message length reached" => {
+            Self::Chunked { .. }
+                if io.to_string() == "end of file before message length reached" =>
+            {
                 Some(Failure::ChunkData)
             }
             _ => None,

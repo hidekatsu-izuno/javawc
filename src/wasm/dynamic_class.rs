@@ -1,8 +1,11 @@
 //! Class file input for runtime definition through a Java class loader.
 
 use std::{
+    cell::RefCell,
+    collections::{BTreeSet, HashMap, HashSet},
     io::{Cursor, Write},
-    sync::OnceLock,
+    rc::Rc,
+    sync::{Arc, OnceLock},
 };
 
 use anyhow::{Context, Result, ensure};
@@ -18,6 +21,38 @@ use crate::java::{
 };
 
 pub type LinkedFinalMethods = std::collections::BTreeMap<i32, FinalMethodClass>;
+
+#[derive(Clone, Copy, Default, Eq, Hash, PartialEq)]
+pub enum BuiltinAbi {
+    #[default]
+    Legacy,
+    Portable,
+    SharedMirrors,
+    SharedState,
+}
+
+pub fn compile_builtin_dispatch(
+    target: JavaVersion,
+    actual: &str,
+    owner: &str,
+    name: &str,
+    descriptor: &str,
+    interface: bool,
+    builtin_abi: BuiltinAbi,
+) -> Result<Vec<u8>> {
+    let jar = ZipWriter::new(Cursor::new(Vec::new())).finish()?;
+    let archive = BinaryArchive::open(jar, target, false)?;
+    super::bytecode::link::compile_builtin_dispatch(
+        archive,
+        target,
+        actual,
+        owner,
+        name,
+        descriptor,
+        interface,
+        builtin_abi,
+    )
+}
 
 #[derive(serde::Deserialize, serde::Serialize)]
 pub struct FinalMethodClass {
@@ -35,24 +70,74 @@ fn can_override(access: u16, name: &str) -> bool {
 }
 
 pub const CLASS_ID_BASE: i32 = 1 << 30;
+pub const SHARED_MIRROR_BASE: i32 = 1 << 29;
+pub const PROXY_MIRROR_BASE: i32 = 1 << 28;
+pub const PROXY_NAMESPACE: &str = "javawc.proxy-namespace";
+pub const PROXY_ORIGIN: u32 = 1;
+pub const FIELD_ID_LIMIT: i32 = -(1 << 30);
+pub const MIRROR_ID: u32 = 3;
+pub const MIRROR_NAME: u32 = 2;
+pub const MIRROR_FLAGS: u32 = 5;
+pub const MIRROR_KIND: u32 = 6;
+pub const MIRROR_COMPONENT: u32 = 8;
+pub const MIRROR_SUPERCLASS: u32 = 11;
+pub const MIRROR_LOADER: u32 = 12;
+pub const INTERFACE_ACCESS: u16 = crate::java::classfile::INTERFACE;
+pub const PUBLIC_ACCESS: u16 = PUBLIC;
+pub const STATIC_ACCESS: u16 = STATIC;
 pub const PUBLIC_DECLARING_CLASS: i32 = 1 << 16;
 pub const DECLARING_CLASS_MAJOR_SHIFT: i32 = 17;
 pub const PARAMETER_NAME_PRESENT: i32 = 1 << 16;
 pub const PRIMITIVE_DESCRIPTORS: &[u8] = b"ZBSCIJFD";
 pub const INITIALIZER: &str = "javawc.initialize-defined-class";
+pub const RESOLVE_LINKAGE_CLASS: &str = "javawc.resolve-linkage-class";
+pub const VERIFY_HANDLER_TYPE: &str = "javawc.verify-handler-type";
+pub const LOAD_VERIFICATION_CLASS: &str = "javawc.load-verification-class";
+pub const THROW_VERIFY_ERROR: &str = "javawc.throw-verify-error";
+pub const CLASS_DATA_ELEMENT: &str = "javawc.class-data-element";
+pub const STATE_MODULE: &str = "javawc.defined-class-state";
+pub const BUILTIN_STATE_MODULE: &str = "javawc.builtin-state";
+pub const SYNTHETIC_TRANSFERS: &str = "synthetic-transfers";
+pub const SYNTHETIC_PROBE_MODULE: &str = "javawc.synthetic-receiver";
+pub const SYNTHETIC_INVOKE_MODULE: &str = "javawc.synthetic-dispatch";
+pub const EXCEPTION_TAG: &str = "exception";
+pub const ARCHIVE_CLASSES_SECTION: &str = "javawc.archive-classes";
+pub const DISPATCH_MODULE: &str = "javawc.defined-class-dispatch";
 pub const THROWABLE_NAME: &str = "javawc.defined-throwable-name";
+pub const OBJECT_CLASS: &str = "javawc.object-class";
+pub const PORTABLE_BUILTINS: &str = "javawc.portable-builtins";
+pub const SHARED_CLASS_MIRRORS: &str = "javawc.shared-class-mirrors-v1";
+pub const SHARED_BUILTIN_STATE: &str = "javawc.shared-builtin-state-v1";
+pub const STANDARD_STREAM_DELEGATE: &str = "javawc.standard-stream-delegate";
+pub const BUILTIN_RECEIVER_MODULE: &str = "javawc.builtin-receiver";
+pub const VIRTUAL_RECEIVER_MODULE: &str = "javawc.virtual-builtin-receiver";
+pub const BUILTIN_RECEIVER_ID: i32 = -1;
+pub const BUILTIN_DISPATCH_MODULE: &str = "javawc.builtin-dispatch";
+pub const APPLICATION_BUILTIN_DISPATCH_MODULE: &str = "javawc.application-builtin-dispatch";
+pub const BUILTIN_DISPATCH_ENTRY: &str = "javawc.invoke-builtin";
 pub const UNBOX_ARGUMENT: &str = "javawc.unbox-defined-argument";
+pub const REMAP_SERVLET: i32 = 1;
+pub const INSTANCE_MEMBERS: i32 = 2;
+pub const HIDDEN: i32 = 4;
+// Hidden classes have no canonical name. This slot holds a nest host, or a
+// two-element array when the hidden class also has class data.
+pub const MIRROR_CANONICAL_NAME: u32 = 16;
+pub const HIDDEN_NEST_HOST: u32 = 0;
+pub const HIDDEN_CLASS_DATA: u32 = 1;
 pub const FORMAT: i32 = 1;
 pub const VERSION: i32 = 2;
 pub const WRONG_NAME: i32 = 3;
 pub const PROHIBITED: i32 = 4;
 pub const BAD_ARGUMENT: i32 = 1;
+pub(crate) const RECORD_CLASS_KIND: i32 = 1;
 pub const SEALED_CLASS_KIND: i32 = 2;
 pub(crate) const MEMBER_CLASS_KIND: i32 = 4;
 pub(crate) const LOCAL_CLASS_KIND: i32 = 8;
 pub(crate) const ANONYMOUS_CLASS_KIND: i32 = 16;
 pub(crate) const HIDDEN_CLASS_KIND: i32 = 32;
+pub const PROXY_CLASS_KIND: i32 = 64;
 pub const UNLINKED: i32 = 2;
+pub const INSTANTIATION: i32 = 3;
 pub const BODY_EXCEPTION: i32 = 32;
 pub const INITIALIZATION_EXCEPTION: i32 = 64;
 pub(crate) const ANNOTATION_DECLARED: i32 = 1;
@@ -75,6 +160,8 @@ pub const EXCEPTION_CLASSES: &[&str] = &[
     "java.lang.ArrayStoreException",
     "java.lang.NegativeArraySizeException",
     "java.lang.Throwable",
+    "java.lang.LinkageError",
+    "java.lang.VerifyError",
 ];
 
 pub(crate) fn nesting_flags(file: &ClassFile) -> i32 {
@@ -108,6 +195,160 @@ pub struct Class {
     target: JavaVersion,
     preview: bool,
     remap: bool,
+    instance_members: bool,
+    nominal_name: Option<String>,
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub struct TypeIdentity {
+    pub id: i32,
+    pub loader: usize,
+    pub archive: Option<[u8; 32]>,
+    pub hidden_nest_host: Option<i32>,
+}
+
+#[derive(Clone, Copy)]
+pub struct LinkedClass<'a> {
+    pub class: &'a Class,
+    pub identity: TypeIdentity,
+    pub dispatch: bool,
+    pub supertypes: &'a [i32],
+}
+
+pub struct BuiltinVirtualCall {
+    pub owner: String,
+    pub name: String,
+    pub descriptor: String,
+    pub interface: bool,
+}
+
+pub type ClassBindings = HashMap<i32, HashMap<String, Option<i32>>>;
+
+#[derive(Default)]
+pub(crate) struct ResolutionRequests {
+    pub names: RefCell<BTreeSet<(i32, String)>>,
+    pub failures: HashMap<i32, HashSet<String>>,
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct LinkedNames {
+    qualified: HashMap<i32, String>,
+    hidden: HashSet<i32>,
+    pub originals: HashMap<String, String>,
+    pub sources: HashMap<String, Arc<HashMap<String, String>>>,
+}
+
+impl LinkedNames {
+    fn new(classes: &[LinkedClass<'_>], bindings: &ClassBindings) -> Self {
+        let mut names = Self::default();
+        let mut seen = HashSet::new();
+        let mut collisions = HashSet::new();
+        let classes_by_id: HashMap<_, _> = classes
+            .iter()
+            .map(|entry| (entry.identity.id, entry.class.name()))
+            .collect();
+        names.hidden = classes
+            .iter()
+            .filter(|entry| entry.class.is_hidden())
+            .map(|entry| entry.identity.id)
+            .collect();
+        for (&id, &name) in &classes_by_id {
+            if names.hidden.contains(&id) {
+                continue;
+            }
+            if !seen.insert(name) {
+                collisions.insert(name);
+            }
+        }
+        for (name, target) in bindings.values().flatten() {
+            if target.is_none() && seen.contains(name.as_str()) {
+                collisions.insert(name);
+            }
+        }
+        for entry in classes {
+            let id = entry.identity.id;
+            let name = entry.class.name();
+            if entry.class.is_hidden() {
+                let qualified = entry.class.verification_name().to_owned();
+                names.originals.insert(qualified.clone(), name.into());
+                names.qualified.insert(id, qualified);
+            } else if collisions.contains(name) {
+                // A dot is forbidden inside a JVM internal class name. The
+                // compiler's aliases stay private and retain the JVM package.
+                let qualified = format!("{name}.javawc.{id}");
+                names.originals.insert(qualified.clone(), name.into());
+                names.qualified.insert(id, qualified);
+            }
+        }
+        for entry in classes {
+            let id = entry.identity.id;
+            let mut mapping = HashMap::new();
+            let local = std::iter::once(id).chain(entry.supertypes.iter().copied());
+            for target in local {
+                if !names.hidden.contains(&target)
+                    && let Some(qualified) = names.qualified.get(&target)
+                {
+                    mapping.insert(classes_by_id[&target].into(), qualified.clone());
+                }
+            }
+            for (name, target) in bindings.get(&id).into_iter().flatten() {
+                if let Some(qualified) = target
+                    .filter(|target| !names.hidden.contains(target))
+                    .and_then(|target| names.qualified.get(&target))
+                {
+                    mapping.insert(name.clone(), qualified.clone());
+                }
+            }
+            if !mapping.is_empty() {
+                names
+                    .sources
+                    .insert(names.class(entry).into(), Arc::new(mapping));
+            }
+        }
+        names
+    }
+
+    pub fn class<'a>(&'a self, entry: &'a LinkedClass<'_>) -> &'a str {
+        self.qualified
+            .get(&entry.identity.id)
+            .map_or_else(|| entry.class.name(), String::as_str)
+    }
+
+    pub fn is_hidden(&self, id: i32) -> bool {
+        self.hidden.contains(&id)
+    }
+}
+
+pub fn method_export(id: i32, name: &str, descriptor: &str) -> String {
+    format!("{id}/{name}{descriptor}")
+}
+
+pub fn field_export(id: i32, index: usize, write: bool) -> String {
+    format!(
+        "javawc.field/{id}/{index}/{}",
+        if write { "set" } else { "get" }
+    )
+}
+
+pub fn archive_method_export(key: &[u8; 32], name: &str, descriptor: &str) -> String {
+    format!("{}/{name}{descriptor}", binding_member(key))
+}
+
+pub fn archive_global_export(key: &[u8; 32], field: &str) -> String {
+    format!("javawc.class-state/{}/{field}", binding_member(key))
+}
+
+pub fn resolution_error_key(name: &str) -> String {
+    format!("resolution-error/{name}")
+}
+
+/// Reference types in a valid JVM descriptor, with array dimensions removed.
+pub fn descriptor_classes(descriptor: &str) -> impl Iterator<Item = &str> {
+    descriptor.split_inclusive(';').filter_map(|part| {
+        part.strip_suffix(';')?
+            .split_once('L')
+            .map(|(_, name)| name)
+    })
 }
 
 impl Class {
@@ -163,11 +404,56 @@ impl Class {
             target,
             preview,
             remap,
+            instance_members: false,
+            nominal_name: None,
         })
     }
 
     pub fn name(&self) -> &str {
+        self.nominal_name.as_deref().unwrap_or(&self.file.name)
+    }
+
+    pub fn verification_name(&self) -> &str {
         &self.file.name
+    }
+
+    pub fn enable_instance_members(&mut self) {
+        self.instance_members = true;
+    }
+
+    pub fn has_instance_members(&self) -> bool {
+        self.instance_members
+    }
+
+    pub fn make_hidden(&mut self, id: i32) -> Result<()> {
+        let nominal_name = self.file.name.clone();
+        let hidden_name = format!("{nominal_name}.0x{id:x}");
+        self.file = ClassFile::read_linked(
+            &self.bytes,
+            self.target,
+            self.preview,
+            self.remap,
+            None,
+            Some(&hidden_name),
+        )?;
+        self.nominal_name = Some(nominal_name);
+        Ok(())
+    }
+
+    pub fn is_hidden(&self) -> bool {
+        self.nominal_name.is_some()
+    }
+
+    pub fn hidden_name(&self, id: i32) -> String {
+        format!("{}/0x{id:x}", self.name().replace('/', "."))
+    }
+
+    pub fn is_enum(&self) -> bool {
+        self.file.access & crate::java::classfile::ENUM != 0
+    }
+
+    pub fn is_abstract(&self) -> bool {
+        self.file.access & crate::java::classfile::ABSTRACT != 0
     }
 
     pub fn simple_name(&self) -> &str {
@@ -192,8 +478,10 @@ impl Class {
     }
 
     pub fn kind_flags(&self) -> i32 {
+        let record = i32::from(self.file.record_components().is_some()) * RECORD_CLASS_KIND;
         let sealed = i32::from(self.file.permitted_subclasses.is_some()) * SEALED_CLASS_KIND;
-        sealed | nesting_flags(&self.file)
+        let hidden = i32::from(self.is_hidden()) * HIDDEN_CLASS_KIND;
+        record | sealed | hidden | nesting_flags(&self.file)
     }
 
     pub fn superclass(&self) -> Option<&str> {
@@ -201,11 +489,36 @@ impl Class {
     }
 
     pub fn interface(&self, index: usize) -> Option<&str> {
-        self.file.interfaces.get(index).map(String::as_str)
+        self.interfaces().get(index).map(String::as_str)
+    }
+
+    pub fn interfaces(&self) -> &[String] {
+        &self.file.interfaces
+    }
+
+    pub fn static_fields(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.file.fields.iter().filter_map(|field| {
+            (field.access & STATIC != 0).then_some((field.name.as_str(), field.descriptor.as_str()))
+        })
+    }
+
+    pub fn fields(&self) -> impl Iterator<Item = (&str, &str, u16)> + ExactSizeIterator {
+        self.file
+            .fields
+            .iter()
+            .map(|field| (field.name.as_str(), field.descriptor.as_str(), field.access))
     }
 
     pub fn permitted_subclasses(&self) -> Option<&[String]> {
         self.file.permitted_subclasses.as_deref()
+    }
+
+    pub fn nest_host(&self) -> Option<&str> {
+        self.file.nest_host.as_deref()
+    }
+
+    pub fn nest_members(&self) -> &[String] {
+        &self.file.nest_members
     }
 
     pub fn access(&self) -> u16 {
@@ -217,10 +530,34 @@ impl Class {
     }
 
     pub fn override_signatures(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.virtual_methods()
+            .map(|method| (method.name, method.descriptor))
+    }
+
+    pub fn virtual_methods(&self) -> impl Iterator<Item = VirtualMethod<'_>> {
         self.file.methods.iter().filter_map(|method| {
-            can_override(method.access, &method.name)
-                .then_some((method.name.as_str(), method.descriptor.as_str()))
+            can_override(method.access, &method.name).then_some(VirtualMethod {
+                name: &method.name,
+                descriptor: &method.descriptor,
+                access: method.access,
+            })
         })
+    }
+
+    pub fn handler_types(&self) -> impl Iterator<Item = &str> {
+        self.file
+            .methods
+            .iter()
+            .filter_map(|method| method.code.as_ref())
+            .flat_map(|code| &code.handlers)
+            .filter_map(|handler| handler.class.as_deref())
+    }
+
+    pub fn verify_code(
+        &self,
+        check_reference: impl FnMut(&str, &str) -> Result<bool>,
+    ) -> Result<()> {
+        super::bytecode::verify_class(&self.file, check_reference)
     }
 
     pub fn final_method_requires_package(&self, name: &str, descriptor: &str) -> Option<bool> {
@@ -272,10 +609,10 @@ impl Class {
 
     pub fn methods(&self) -> impl Iterator<Item = Method<'_>> {
         self.file.methods.iter().filter_map(|method| {
-            if method.access & STATIC == 0 || method.name.starts_with('<') {
+            if method.name == "<clinit>" || !self.instance_members && method.access & STATIC == 0 {
                 return None;
             }
-            let (parameters, result) = primitive_signature(&method.descriptor)?;
+            let (parameters, result) = method_signature(&method.descriptor)?;
             Some(Method {
                 name: &method.name,
                 descriptor: &method.descriptor,
@@ -311,36 +648,173 @@ impl Class {
     /// Compile the callable entry points together so all invocations share the
     /// class initializer and static fields.
     pub fn compile(&self) -> Result<Vec<u8>> {
+        self.compile_registered(None)
+    }
+
+    /// Associate allocations in the compiled code with a loaded class mirror.
+    pub fn compile_registered(&self, id: Option<i32>) -> Result<Vec<u8>> {
+        self.compile_image(
+            id,
+            &[],
+            &LinkedNames::default(),
+            None,
+            BuiltinAbi::Legacy,
+            None,
+        )
+    }
+
+    /// Compile a class using types resolved by their defining loaders. Return
+    /// the unresolved owner/name pairs even when lowering needs another pass.
+    pub fn compile_linked(
+        &self,
+        id: i32,
+        classes: &[LinkedClass<'_>],
+        bindings: &ClassBindings,
+        failures: &HashMap<i32, HashSet<String>>,
+    ) -> (Result<Vec<u8>>, BTreeSet<(i32, String)>) {
+        self.compile_linked_with_abi(id, classes, bindings, failures, BuiltinAbi::Legacy)
+    }
+
+    pub fn compile_linked_with_abi(
+        &self,
+        id: i32,
+        classes: &[LinkedClass<'_>],
+        bindings: &ClassBindings,
+        failures: &HashMap<i32, HashSet<String>>,
+        builtin_abi: BuiltinAbi,
+    ) -> (Result<Vec<u8>>, BTreeSet<(i32, String)>) {
+        self.compile_linked_image(id, classes, bindings, failures, builtin_abi, None)
+    }
+
+    pub fn compile_builtin_virtual(
+        &self,
+        id: i32,
+        classes: &[LinkedClass<'_>],
+        bindings: &ClassBindings,
+        failures: &HashMap<i32, HashSet<String>>,
+        builtin_abi: BuiltinAbi,
+        call: &BuiltinVirtualCall,
+    ) -> (Result<Vec<u8>>, BTreeSet<(i32, String)>) {
+        self.compile_linked_image(id, classes, bindings, failures, builtin_abi, Some(call))
+    }
+
+    fn compile_linked_image(
+        &self,
+        id: i32,
+        classes: &[LinkedClass<'_>],
+        bindings: &ClassBindings,
+        failures: &HashMap<i32, HashSet<String>>,
+        builtin_abi: BuiltinAbi,
+        call: Option<&BuiltinVirtualCall>,
+    ) -> (Result<Vec<u8>>, BTreeSet<(i32, String)>) {
+        let requests = Rc::new(ResolutionRequests {
+            names: RefCell::default(),
+            failures: failures.clone(),
+        });
+        let names = LinkedNames::new(classes, bindings);
+        let wasm = self.compile_image(
+            Some(id),
+            classes,
+            &names,
+            Some(requests.clone()),
+            builtin_abi,
+            call,
+        );
+        (wasm, requests.names.take())
+    }
+
+    fn compile_image(
+        &self,
+        id: Option<i32>,
+        hierarchy: &[LinkedClass<'_>],
+        names: &LinkedNames,
+        requests: Option<Rc<ResolutionRequests>>,
+        builtin_abi: BuiltinAbi,
+        call: Option<&BuiltinVirtualCall>,
+    ) -> Result<Vec<u8>> {
         let mut jar = ZipWriter::new(Cursor::new(Vec::new()));
-        jar.start_file(
-            format!("{}.class", self.name()),
-            SimpleFileOptions::default(),
-        )?;
-        jar.write_all(&self.bytes)?;
+        if hierarchy.is_empty() {
+            jar.start_file(
+                format!("{}.class", self.name()),
+                SimpleFileOptions::default(),
+            )?;
+            jar.write_all(&self.bytes)?;
+        } else {
+            for entry in hierarchy {
+                jar.start_file(
+                    format!("{}.class", names.class(entry)),
+                    SimpleFileOptions::default(),
+                )?;
+                jar.write_all(&entry.class.bytes)?;
+            }
+        }
+        let root = hierarchy
+            .first()
+            .map_or(self.name(), |entry| names.class(entry));
         let archive = BinaryArchive::open(jar.finish()?, self.target, false)?;
         super::bytecode::link::compile_defined_class(
             archive,
             self.target,
             self.preview,
             self.remap,
-            self.name(),
+            root,
+            id.filter(|_| self.instance_members || call.is_some()),
             self.methods()
+                .filter(|method| method.access & crate::java::classfile::ABSTRACT == 0)
                 .map(|method| (method.name, method.descriptor)),
+            hierarchy,
+            names,
+            requests,
+            builtin_abi,
+            call,
         )
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct VirtualMethod<'a> {
+    pub name: &'a str,
+    pub descriptor: &'a str,
+    access: u16,
+}
+
+impl VirtualMethod<'_> {
+    pub fn is_abstract(self) -> bool {
+        self.access & crate::java::classfile::ABSTRACT != 0
+    }
+
+    pub fn visible_across_packages(self) -> bool {
+        self.access & (PUBLIC | PROTECTED) != 0
     }
 }
 
 pub struct Method<'a> {
     pub name: &'a str,
     pub descriptor: &'a str,
-    pub parameters: &'a [u8],
-    pub result: u8,
+    pub parameters: Vec<&'a str>,
+    pub result: &'a str,
     pub access: u16,
 }
 
 impl Method<'_> {
+    pub fn is_private(&self) -> bool {
+        self.access & PRIVATE != 0
+    }
+
     pub fn is_public(&self) -> bool {
         self.access & PUBLIC != 0
+    }
+
+    pub fn is_scalar(&self) -> bool {
+        self.result.len() == 1 && self.parameters.iter().all(|parameter| parameter.len() == 1)
+    }
+
+    pub fn is_static(&self) -> bool {
+        self.access & STATIC != 0
+    }
+
+    pub fn is_constructor(&self) -> bool {
+        self.name == "<init>"
     }
 }
 
@@ -350,14 +824,27 @@ pub struct Parameter {
     pub name: Vec<u16>,
 }
 
-fn primitive_signature(descriptor: &str) -> Option<(&[u8], u8)> {
-    let (parameters, result) = descriptor.strip_prefix('(')?.split_once(')')?;
-    let &[result] = result.as_bytes() else {
-        return None;
+fn method_signature(descriptor: &str) -> Option<(Vec<&str>, &str)> {
+    let (mut parameters, mut result) = descriptor.strip_prefix('(')?.split_once(')')?;
+    let mut fields = Vec::new();
+    while !parameters.is_empty() {
+        fields.push(field_descriptor(&mut parameters)?);
+    }
+    if result == "V" {
+        return Some((fields, result));
+    }
+    let field = field_descriptor(&mut result)?;
+    result.is_empty().then_some((fields, field))
+}
+
+fn field_descriptor<'a>(remaining: &mut &'a str) -> Option<&'a str> {
+    let component = remaining.trim_start_matches('[');
+    let width = match *component.as_bytes().first()? {
+        b'L' => component.find(';')? + 1,
+        primitive if PRIMITIVE_DESCRIPTORS.contains(&primitive) => 1,
+        _ => return None,
     };
-    (parameters
-        .bytes()
-        .all(|value| PRIMITIVE_DESCRIPTORS.contains(&value))
-        && (result == b'V' || PRIMITIVE_DESCRIPTORS.contains(&result)))
-    .then_some((parameters.as_bytes(), result))
+    let (field, rest) = remaining.split_at(remaining.len() - component.len() + width);
+    *remaining = rest;
+    Some(field)
 }

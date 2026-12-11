@@ -112,14 +112,7 @@ fn platform_access(dir: &File, path: &str, access: i32) -> std::io::Result<()> {
 
 #[cfg(target_os = "linux")]
 fn open_target(dir: &File, path: &str) -> rustix::io::Result<std::os::fd::OwnedFd> {
-    use rustix::fs::{Mode, OFlags, ResolveFlags, openat2};
-    openat2(
-        dir,
-        path,
-        OFlags::PATH | OFlags::CLOEXEC,
-        Mode::empty(),
-        ResolveFlags::BENEATH | ResolveFlags::NO_MAGICLINKS,
-    )
+    open::pin_path(dir, path.as_bytes(), true)
 }
 
 #[cfg(target_os = "linux")]

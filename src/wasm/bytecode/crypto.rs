@@ -197,7 +197,10 @@ pub(super) enum Class {
     X509TrustManager,
     X509ExtendedTrustManager,
     TrustManagerImpl,
+    PkixTrustManager,
     TrustFactory,
+    ManagerFactoryParameters,
+    CertPathTrustManagerParameters,
     KeyStore,
     KeyStoreEntry,
     KeyStoreEntryAttribute,
@@ -450,7 +453,10 @@ impl Class {
         X509TrustManager,
         X509ExtendedTrustManager,
         TrustManagerImpl,
+        PkixTrustManager,
         TrustFactory,
+        ManagerFactoryParameters,
+        CertPathTrustManagerParameters,
         KeyStore,
         KeyStoreEntry,
         KeyStoreEntryAttribute,
@@ -699,7 +705,10 @@ impl Class {
             X509TrustManager => "javax/net/ssl/X509TrustManager",
             X509ExtendedTrustManager => "javax/net/ssl/X509ExtendedTrustManager",
             TrustManagerImpl => "javawc/internal/OpenSslTrustManager",
+            PkixTrustManager => "javawc/internal/PkixTrustManager",
             TrustFactory => "javax/net/ssl/TrustManagerFactory",
+            ManagerFactoryParameters => "javax/net/ssl/ManagerFactoryParameters",
+            CertPathTrustManagerParameters => "javax/net/ssl/CertPathTrustManagerParameters",
             KeyStore => "java/security/KeyStore",
             KeyStoreEntry => "java/security/KeyStore$Entry",
             KeyStoreEntryAttribute => "java/security/KeyStore$Entry$Attribute",
@@ -832,7 +841,7 @@ impl Class {
             SniHostNameMatcher => Api(SniMatcher),
             ClientHelloTask | KeySelectionTask | TrustCheckTask => Api(TlsTask),
             KeyManagerImpl => Api(X509ExtendedKeyManager),
-            TrustManagerImpl => Api(X509ExtendedTrustManager),
+            TrustManagerImpl | PkixTrustManager => Api(X509ExtendedTrustManager),
             InvalidParameter => Builtin::IllegalArgumentException,
             SslSessionBindingEvent => Builtin::Servlet(super::servlet::Class::EventObject),
             EngineStatus | HandshakeStatus | RoundingMode | CertPathBasicReason | PkixReason
@@ -887,7 +896,8 @@ impl Class {
 
     pub fn access(self) -> u16 {
         match self {
-            CertPathParameters
+            ManagerFactoryParameters
+            | CertPathParameters
             | CertPathValidationReason
             | CertPathValidatorResult
             | CertPathBuilderResult
@@ -896,7 +906,8 @@ impl Class {
             | CertStoreParameters
             | CertSelector
             | CrlSelector
-            | CertExtension | X509Extension => PUBLIC | INTERFACE | ABSTRACT,
+            | CertExtension
+            | X509Extension => PUBLIC | INTERFACE | ABSTRACT,
             Key
             | Comparable
             | PublicKey
@@ -989,9 +1000,9 @@ impl Class {
             | Pkcs12Attribute => PUBLIC | FINAL,
             SignatureImpl | PublicKeyImpl | KeyPairGeneratorImpl | MessageDigestImpl
             | XmlFactoryImpl | SslEngineImpl | HttpSessionImpl | SessionContextImpl | XmlDigest
-            | CertificateImpl | TrustManagerImpl | PrivateKeyImpl | KeyManagerImpl
-            | SslSessionValues | SslSessionValueEntry | RawSniServerName | SniHostNameMatcher
-            | ClientHelloTask | KeySelectionTask | TrustCheckTask => FINAL,
+            | CertificateImpl | TrustManagerImpl | PkixTrustManager | PrivateKeyImpl
+            | KeyManagerImpl | SslSessionValues | SslSessionValueEntry | RawSniServerName
+            | SniHostNameMatcher | ClientHelloTask | KeySelectionTask | TrustCheckTask => FINAL,
             TlsTask => ABSTRACT,
             SessionImpl => 0,
             SocketInput
@@ -1025,6 +1036,7 @@ impl Class {
             CertPathValidationReason => &[Builtin::Serializable],
             CertPathBasicReason | PkixReason => &[Api(CertPathValidationReason)],
             PkixParameters => &[Api(CertPathParameters)],
+            CertPathTrustManagerParameters => &[Api(ManagerFactoryParameters)],
             DomainLoadStoreParameter => &[Api(LoadStoreParameter)],
             PasswordProtection => &[Api(ProtectionParameter), Api(Destroyable)],
             TrustedCertificateEntry | PrivateKeyEntry => &[Api(KeyStoreEntry)],
@@ -1145,6 +1157,8 @@ impl Class {
             CertPathValidatorError => pkix_error::FIELDS,
             X509CertPath => cert_path::X509_FIELDS,
             TrustFactory | KeyFactory => &[PAYLOAD, PAYLOAD],
+            CertPathTrustManagerParameters => &[PAYLOAD],
+            PkixTrustManager => &[PAYLOAD, PAYLOAD],
             TrustManagerImpl | KeyManagerImpl | PrivateKeyImpl | X500Principal => &[EXTERN],
             SecretKeySpec => &[PAYLOAD, PAYLOAD],
             SslParameters => &[

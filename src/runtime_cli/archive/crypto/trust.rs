@@ -14,6 +14,7 @@ mod path_builder;
 mod pkcs12;
 mod pkcs12_attribute;
 pub(super) mod principal;
+mod purpose;
 mod validator;
 
 pub(super) use keys::manager_identities;
@@ -220,6 +221,7 @@ pub(super) fn link<T: 'static>(
 ) -> Result<()> {
     domain_store::link(linker, runtime)?;
     pkcs12_attribute::link(linker, runtime)?;
+    purpose::link(linker)?;
     linker.func_wrap(
         abi::MODULE,
         Import::TlsSessionChain.name(),
@@ -248,7 +250,12 @@ pub(super) fn link<T: 'static>(
             let supported = match kind {
                 jca::PKCS12_KEYSTORE => name == "PKCS12",
                 jca::X509_CERTIFICATES => matches!(name.as_str(), "X.509" | "X509"),
-                jca::X509_TRUST_MANAGER => matches!(name.as_str(), "PKIX" | "SUNX509"),
+                jca::X509_TRUST_MANAGER => {
+                    matches!(
+                        name.as_str(),
+                        "PKIX" | "SUNX509" | "SUNPKIX" | "X509" | "X.509"
+                    )
+                }
                 jca::X509_KEY_MANAGER => matches!(name.as_str(), "NEWSUNX509" | "SUNX509" | "PKIX"),
                 _ => false,
             };

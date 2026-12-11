@@ -118,6 +118,7 @@ impl Deployment {
         directories: &[(PathBuf, String)],
         realm: super::servlet_realm::Realm,
         https_redirect: Option<super::servlet_transport::HttpsRedirect>,
+        cache: Option<&super::aot_cache::Cache>,
     ) -> Result<Self> {
         let mut mappings =
             ServletMappings::decode(metadata).context("reading binary Servlet mappings")?;
@@ -146,7 +147,7 @@ impl Deployment {
             javawc::wasm::uses_thread_scheduler(bytes),
             archive::stack_trace::section(bytes).is_some(),
         )?;
-        let (module, compilation) = archive::compile_module(&engine, bytes);
+        let (module, compilation) = archive::compile_module(&engine, bytes, cache);
         let module = module?;
         let mut linker = Linker::new(&engine);
         archive::link(&mut linker, |host: &mut Host| &mut host.archive, None)?;
@@ -188,6 +189,13 @@ impl Deployment {
             .archive
             .register_module_metadata(&module, bytes, compilation)?;
         let _java = store.data().archive.enter_java();
+        archive::bind_class_linkage(
+            &mut store,
+            |host| &mut host.archive,
+            None,
+            &mut linker,
+            &module,
+        )?;
         let instance = linker.instantiate(&mut store, &module)?;
         let asynchronous = asynchronous::Exports::from_instance(&mut store, &instance)?;
         let stream_callbacks = asynchronous::StreamCallbacks::from_instance(&mut store, &instance)?;
@@ -286,12 +294,13 @@ impl Deployment {
         let cached = host.sessions.authentication(&session);
         let basic = routing.security.basic.as_ref();
         let check_security = servlet >= 0 || secures_missing;
-        let pending_security = (check_security && basic.is_some_and(|basic| basic.session_authentication))
-            .then(|| security::Pending {
-                path: path.clone(),
-                mapped: mapped.to_string(),
-                missing_resource: servlet < 0,
-            });
+        let pending_security = (check_security
+            && basic.is_some_and(|basic| basic.session_authentication))
+        .then(|| security::Pending {
+            path: path.clone(),
+            mapped: mapped.to_string(),
+            missing_resource: servlet < 0,
+        });
         let mut admission = if check_security && pending_security.is_none() {
             routing.security.admit(
                 security::Incoming {
@@ -309,7 +318,10 @@ impl Deployment {
                 cached,
             )
         } else {
-            security::Admission { identity: cached.cloned(), ..security::Admission::default() }
+            security::Admission {
+                identity: cached.cloned(),
+                ..security::Admission::default()
+            }
         };
         let denied = admission.status.is_some();
         let name = if servlet < 0 {
@@ -353,9 +365,8 @@ impl Deployment {
         exchange.upgrade = upgrade;
         exchange.async_allowed = async_allowed;
         exchange.can_start_async = true;
-        exchange.authentication = security::basic::RequestAuthentication::new(
-            admission.identity.take(), basic.is_none(),
-        );
+        exchange.authentication =
+            security::basic::RequestAuthentication::new(admission.identity.take(), basic.is_none());
         exchange.pending_security = pending_security;
         if !denied && servlet < 0 && exchange.pending_security.is_none() {
             exchange.send_missing_resource();
@@ -370,8 +381,7 @@ impl Deployment {
             .is_err_and(|error| error.is::<wasmtime::ThrownException>());
         let result = result.and_then(|()| {
             let exchange = self.active_exchange();
-            if exchange.async_cycle.is_none() && exchange.committed_error_close.is_none()
-            {
+            if exchange.async_cycle.is_none() && exchange.committed_error_close.is_none() {
                 response_trailers::collect(&mut self.store, token)?;
             }
             Ok(())
@@ -494,11 +504,18 @@ impl Exchange {
 
     fn apply_admission(&mut self, admission: security::Admission) {
         if admission.private {
-            self.headers.insert(header::CACHE_CONTROL, header::HeaderValue::from_static("private"));
+            self.headers.insert(
+                header::CACHE_CONTROL,
+                header::HeaderValue::from_static("private"),
+            );
         }
         if let Some(status) = admission.status {
             if let Some(location) = admission.redirect.as_deref()
-                && self.redirect(Some(location), i32::from(StatusCode::FOUND.as_u16()), RedirectBody::Empty) == 1
+                && self.redirect(
+                    Some(location),
+                    i32::from(StatusCode::FOUND.as_u16()),
+                    RedirectBody::Empty,
+                ) == 1
             {
                 return;
             }
@@ -614,9 +631,16 @@ impl Exchange {
         if let Some(text) = request_identity::text(self, kind) {
             return Some(text);
         }
-        if matches!(kind, abi::servlet_authentication::AUTH_TYPE | abi::servlet_authentication::REMOTE_USER) {
+        if matches!(
+            kind,
+            abi::servlet_authentication::AUTH_TYPE | abi::servlet_authentication::REMOTE_USER
+        ) {
             let identity = self.authentication.identity()?;
-            let value = if kind == abi::servlet_authentication::AUTH_TYPE { identity.scheme() } else { identity.name() };
+            let value = if kind == abi::servlet_authentication::AUTH_TYPE {
+                identity.scheme()
+            } else {
+                identity.name()
+            };
             return Some(value.encode_utf16().collect());
         }
         if matches!(
@@ -969,7 +993,11 @@ fn link(linker: &mut Linker<Host>) -> wasmtime::Result<()> {
                         .encode_utf16()
                         .collect(),
                 ),
-                _ if challenge => caller.data().routing.security.basic
+                _ if challenge => caller
+                    .data()
+                    .routing
+                    .security
+                    .basic
                     .as_ref()
                     .and_then(|basic| std::str::from_utf8(basic.challenge.as_bytes()).ok())
                     .map(|text| text.encode_utf16().collect()),

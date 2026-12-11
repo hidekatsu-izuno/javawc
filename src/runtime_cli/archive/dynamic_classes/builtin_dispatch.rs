@@ -1,0 +1,236 @@
+//! Resolve calls to builtin declarations for receivers crossing Wasm images.
+
+use std::{collections::HashMap, sync::Arc};
+
+use javawc::{
+    java::JavaVersion,
+    wasm::{
+        archive_runtime::method_metadata::Query,
+        dynamic_class::{self, BuiltinAbi, BuiltinVirtualCall},
+    },
+};
+use wasmtime::{
+    Caller, ExternType, Func, Instance, Linker, Module, Result, StoreContextMut, Val,
+    error::Context,
+};
+
+use super::{
+    super::{Runtime, WasiAccess, array_classes},
+    instantiate_image, linkage,
+};
+
+type Dispatches = HashMap<String, HashMap<String, (Instance, Func)>>;
+pub(super) type Images = HashMap<BuiltinAbi, Dispatches>;
+
+struct Call {
+    release: JavaVersion,
+    dispatch: BuiltinVirtualCall,
+}
+
+impl Call {
+    fn parse(key: &str) -> Option<Self> {
+        let (release, suffix) = key.split_once('/')?;
+        let (interface, suffix) = suffix.split_once('/')?;
+        let (owner, signature) = suffix.split_once('.')?;
+        let descriptor = signature.find('(')?;
+        let (name, descriptor) = signature.split_at(descriptor);
+        Some(Self {
+            release: release.parse().ok()?,
+            dispatch: BuiltinVirtualCall {
+                interface: match interface {
+                    "0" => false,
+                    "1" => true,
+                    _ => return None,
+                },
+                owner: owner.into(),
+                name: name.into(),
+                descriptor: descriptor.into(),
+            },
+        })
+    }
+
+    fn compile<T: 'static>(
+        &self,
+        caller: &mut Caller<'_, T>,
+        state: fn(&mut T) -> &mut Runtime,
+        wasi: WasiAccess<T>,
+        actual: &str,
+        abi: BuiltinAbi,
+    ) -> Result<(Instance, Func)> {
+        let wasm = dynamic_class::compile_builtin_dispatch(
+            self.release,
+            actual,
+            &self.dispatch.owner,
+            &self.dispatch.name,
+            &self.dispatch.descriptor,
+            self.dispatch.interface,
+            abi,
+        )
+        .map_err(|error| wasmtime::format_err!("{error:#}"))?;
+        instantiate_entry(caller, state, wasi, &wasm)
+    }
+
+    fn application<T: 'static>(
+        &self,
+        caller: &mut Caller<'_, T>,
+        state: fn(&mut T) -> &mut Runtime,
+        wasi: WasiAccess<T>,
+        id: i32,
+        key: &str,
+    ) -> Result<(Instance, Func)> {
+        let classes = &mut state(caller.data_mut()).defined_classes;
+        let definition = classes
+            .classes
+            .get(&id)
+            .context("missing virtual receiver class")?;
+        if let Some(&entry) = definition.virtual_dispatches.get(key) {
+            return Ok(entry);
+        }
+        let class = Arc::clone(&definition.class);
+        if !classes.compiling.insert(id) {
+            return Err(wasmtime::format_err!(
+                "recursive Wasm compilation of {}",
+                class.name()
+            ));
+        }
+        let result = linkage::compile(caller, state, &class, id, Some(&self.dispatch))
+            .map_err(|error| wasmtime::format_err!("{error:#}"))
+            .and_then(|wasm| instantiate_entry(caller, state, wasi, &wasm));
+        let classes = &mut state(caller.data_mut()).defined_classes;
+        classes.compiling.remove(&id);
+        let entry = result?;
+        classes
+            .classes
+            .get_mut(&id)
+            .context("missing linked virtual receiver class")?
+            .virtual_dispatches
+            .insert(key.into(), entry);
+        Ok(entry)
+    }
+}
+
+fn instantiate_entry<T: 'static>(
+    caller: &mut Caller<'_, T>,
+    state: fn(&mut T) -> &mut Runtime,
+    wasi: WasiAccess<T>,
+    wasm: &[u8],
+) -> Result<(Instance, Func)> {
+    let image = instantiate_image(caller, state, wasi, wasm)
+        .map_err(|error| wasmtime::format_err!("{error:#}"))?;
+    let entry = image
+        .get_func(&mut *caller, dynamic_class::BUILTIN_DISPATCH_ENTRY)
+        .context("missing builtin dispatch entry")?;
+    Ok((image, entry))
+}
+
+pub(super) fn bind<T: 'static>(
+    mut store: StoreContextMut<'_, T>,
+    state: fn(&mut T) -> &mut Runtime,
+    wasi: WasiAccess<T>,
+    linker: &mut Linker<T>,
+    module: &Module,
+) -> Result<()> {
+    for import in module.imports().filter(|import| {
+        matches!(
+            import.module(),
+            dynamic_class::BUILTIN_RECEIVER_MODULE
+                | dynamic_class::VIRTUAL_RECEIVER_MODULE
+                | dynamic_class::BUILTIN_DISPATCH_MODULE
+                | dynamic_class::APPLICATION_BUILTIN_DISPATCH_MODULE
+        )
+    }) {
+        if linker.try_get_by_import(&mut store, &import)?.is_some() {
+            continue;
+        }
+        let ExternType::Func(ty) = import.ty() else {
+            return Err(wasmtime::format_err!("invalid builtin dispatch import"));
+        };
+        let key = import.name().to_owned();
+        let open = import.module() == dynamic_class::VIRTUAL_RECEIVER_MODULE;
+        if open || import.module() == dynamic_class::BUILTIN_RECEIVER_MODULE {
+            let guard = Func::new(&mut store, ty, move |mut caller, args, results| {
+                let mut receiver = 0;
+                if let Some(&object) = args[0].unwrap_anyref() {
+                    receiver = if open {
+                        match array_classes::virtual_receiver(&mut caller, state, object, &key)? {
+                            array_classes::VirtualReceiver::Unknown => 0,
+                            array_classes::VirtualReceiver::Builtin => {
+                                dynamic_class::BUILTIN_RECEIVER_ID
+                            }
+                            array_classes::VirtualReceiver::Application(mirror) => {
+                                linkage::linkage_id(&mut caller, state, mirror)?.unwrap_or(0)
+                            }
+                        }
+                    } else {
+                        i32::from(array_classes::portable_builtin_receiver(
+                            &mut caller,
+                            state,
+                            object,
+                            &key,
+                        )?)
+                    };
+                }
+                results[0] = Val::I32(receiver);
+                Ok(())
+            });
+            linker.define(&store, import.module(), import.name(), guard)?;
+            continue;
+        }
+        let call = Call::parse(&key).context("invalid builtin dispatch name")?;
+        let application = import.module() == dynamic_class::APPLICATION_BUILTIN_DISPATCH_MODULE;
+        let func = Func::new(&mut store, ty, move |mut caller, args, results| {
+            let object = *args[0]
+                .unwrap_anyref()
+                .context("missing builtin receiver")?;
+            if application {
+                let receiver = object
+                    .as_struct(&caller)?
+                    .context("invalid application receiver")?;
+                let id = linkage::receiver_id(&mut caller, state, receiver)?
+                    .context("missing application receiver class")?;
+                let (image, entry) = call.application(&mut caller, state, wasi, id, &key)?;
+                return array_classes::call(&mut caller, state, image, entry, args, results);
+            }
+            let class = array_classes::portable_builtin(&mut caller, state, object)?
+                .context("unknown builtin receiver class")?;
+            if class == "java/lang/reflect/Method"
+                && let Some(query) = Query::find(&call.dispatch.name, &call.dispatch.descriptor)
+                && array_classes::dispatch_metadata(
+                    &mut caller,
+                    state,
+                    object,
+                    query,
+                    args,
+                    results,
+                )?
+            {
+                return Ok(());
+            }
+            let abi = linkage::builtin_abi(&mut caller);
+            let cached = state(caller.data_mut())
+                .defined_classes
+                .builtin_dispatch_images
+                .get(&abi)
+                .and_then(|dispatches| dispatches.get(&key))
+                .and_then(|images| images.get(&class))
+                .copied();
+            let (image, entry) = if let Some(cached) = cached {
+                cached
+            } else {
+                let linked = call.compile(&mut caller, state, wasi, &class, abi)?;
+                state(caller.data_mut())
+                    .defined_classes
+                    .builtin_dispatch_images
+                    .entry(abi)
+                    .or_default()
+                    .entry(key.clone())
+                    .or_default()
+                    .insert(class, linked);
+                linked
+            };
+            array_classes::call(&mut caller, state, image, entry, args, results)
+        });
+        linker.define(&store, import.module(), import.name(), func)?;
+    }
+    Ok(())
+}

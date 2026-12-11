@@ -1,0 +1,248 @@
+//! In-process JMX notification values and listener delivery.
+
+mod broadcast;
+mod value;
+
+use std::io::{Read, Seek};
+
+use anyhow::Result;
+use wasm_encoder::{BlockType, Instruction as W, ValType};
+
+use crate::{
+    java::classfile::{ABSTRACT, PROTECTED, PUBLIC, VARARGS},
+    wasm::bytecode::{
+        Value,
+        documents::{cast, field},
+        exceptions::PAYLOAD,
+        link::Linker,
+    },
+};
+
+use super::{Class, Class::*, builtin};
+
+const OBJECT: &str = "()Ljava/lang/Object;";
+const STRING: &str = "()Ljava/lang/String;";
+const INFO_ARRAY: &str = "[Ljavax/management/MBeanNotificationInfo;";
+const GET_INFO: &str = "()[Ljavax/management/MBeanNotificationInfo;";
+const INIT_INFO: &str = "([Ljavax/management/MBeanNotificationInfo;)V";
+const INIT_EXEC_INFO: &str =
+    "(Ljava/util/concurrent/Executor;[Ljavax/management/MBeanNotificationInfo;)V";
+const INIT_EXEC: &str = "(Ljava/util/concurrent/Executor;)V";
+const ENTRY: &str = "(Ljavax/management/NotificationListener;Ljavax/management/NotificationFilter;Ljava/lang/Object;)V";
+const LISTENER: &str = "(Ljavax/management/NotificationListener;)V";
+const SEND: &str = "(Ljavax/management/Notification;)V";
+const HANDLE: &str =
+    "(Ljavax/management/NotificationListener;Ljavax/management/Notification;Ljava/lang/Object;)V";
+const CALLBACK: &str = "(Ljavax/management/Notification;Ljava/lang/Object;)V";
+const FILTER: &str = "(Ljavax/management/Notification;)Z";
+const INIT: &str = "(Ljava/lang/String;Ljava/lang/Object;J)V";
+const INIT_TEXT: &str = "(Ljava/lang/String;Ljava/lang/Object;JLjava/lang/String;)V";
+const INIT_TIME: &str = "(Ljava/lang/String;Ljava/lang/Object;JJ)V";
+const INIT_FULL: &str = "(Ljava/lang/String;Ljava/lang/Object;JJLjava/lang/String;)V";
+const INFO: &str = "([Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V";
+const SOURCE: u32 = 0;
+const TYPE: u32 = 1;
+const SEQUENCE: u32 = 2;
+const TIME: u32 = 3;
+const USER_DATA: u32 = 4;
+const MESSAGE: u32 = 5;
+pub(super) const SERIAL_SOURCE: u32 = 6;
+const TYPES: u32 = 2;
+
+pub(super) const VALUE_FIELDS: &[ValType] = &[
+    PAYLOAD,
+    ValType::I64,
+    ValType::I64,
+    PAYLOAD,
+    PAYLOAD,
+    PAYLOAD,
+];
+pub(super) const SUPPORT_FIELDS: &[ValType] = &[PAYLOAD; 3];
+pub(super) const ENTRY_FIELDS: &[ValType] = &[PAYLOAD; 3];
+pub(super) const MATCH_FIELDS: &[ValType] = &[PAYLOAD, ValType::I32];
+pub(super) const JOB_FIELDS: &[ValType] = &[PAYLOAD; 3];
+
+#[derive(Clone, Copy)]
+pub(in crate::wasm::bytecode) enum Method {
+    Abstract,
+    ValueInit { time: bool, text: bool },
+    SetSource,
+    Get(u32),
+    Set(u32),
+    ValueText,
+    InfoInit,
+    Types,
+    InfoClone,
+    SupportInit { executor: bool, info: bool },
+    SupportInfo,
+    Add,
+    Remove(bool),
+    Match,
+    Send,
+    Handle,
+    Deliver,
+}
+
+impl Method {
+    runtime_methods! {
+        [pub(super) fn] class, name, descriptor => Self;
+        (Notification, "<init>", INIT | INIT_TEXT | INIT_TIME | INIT_FULL) => Self::ValueInit {
+            time: matches!(descriptor, INIT_TIME | INIT_FULL), text: matches!(descriptor, INIT_TEXT | INIT_FULL)
+        },
+        (Notification, "getType", STRING) => Self::Get(TYPE),
+        (Notification, "getMessage", STRING) => Self::Get(MESSAGE),
+        (Notification, "getSequenceNumber", "()J") => Self::Get(SEQUENCE),
+        (Notification, "getTimeStamp", "()J") => Self::Get(TIME),
+        (Notification, "getUserData", OBJECT) => Self::Get(USER_DATA),
+        (Notification, "setSequenceNumber", "(J)V") => Self::Set(SEQUENCE),
+        (Notification, "setTimeStamp", "(J)V") => Self::Set(TIME),
+        (Notification, "setUserData", "(Ljava/lang/Object;)V") => Self::Set(USER_DATA),
+        (Notification, "setSource", "(Ljava/lang/Object;)V") => Self::SetSource,
+        (Notification, "toString", STRING) => Self::ValueText,
+        (NotificationInfo, "<init>", INFO) => Self::InfoInit,
+        (NotificationInfo, "getNotifTypes", "()[Ljava/lang/String;") => Self::Types,
+        (NotificationInfo, "clone", OBJECT) => Self::InfoClone,
+        (NotificationBroadcaster, "addNotificationListener", ENTRY) => Self::Abstract,
+        (NotificationBroadcaster, "removeNotificationListener", LISTENER) => Self::Abstract,
+        (NotificationEmitter, "removeNotificationListener", ENTRY) => Self::Abstract,
+        (NotificationBroadcaster, "getNotificationInfo", GET_INFO) => Self::Abstract,
+        (NotificationListener, "handleNotification", CALLBACK) => Self::Abstract,
+        (NotificationFilter, "isNotificationEnabled", FILTER) => Self::Abstract,
+        (NotificationSupport, "<init>", "()V" | INIT_INFO | INIT_EXEC | INIT_EXEC_INFO) => Self::SupportInit {
+            executor: matches!(descriptor, INIT_EXEC | INIT_EXEC_INFO), info: matches!(descriptor, INIT_INFO | INIT_EXEC_INFO)
+        },
+        (NotificationSupport, "getNotificationInfo", GET_INFO) => Self::SupportInfo,
+        (NotificationSupport, "addNotificationListener", ENTRY) => Self::Add,
+        (NotificationSupport, "removeNotificationListener", ENTRY | LISTENER) => Self::Remove(descriptor == ENTRY),
+        (NotificationMatch, "test", "(Ljava/lang/Object;)Z") => Self::Match,
+        (NotificationSupport, "sendNotification", SEND) => Self::Send,
+        (NotificationSupport, "handleNotification", HANDLE) => Self::Handle,
+        (NotificationJob, "run", "()V") => Self::Deliver,
+    }
+
+    pub(super) fn flags(self) -> u16 {
+        match self {
+            Self::Abstract => PUBLIC | ABSTRACT,
+            Self::Handle => PROTECTED,
+            Self::SupportInit { info: true, .. } => PUBLIC | VARARGS,
+            _ => PUBLIC,
+        }
+    }
+
+    pub(super) fn emit<R: Read + Seek>(
+        self,
+        class: u32,
+        linker: &mut Linker<R>,
+        code: &mut Vec<W<'static>>,
+    ) -> Result<Vec<ValType>> {
+        match self {
+            Self::Abstract => code.push(W::Unreachable),
+            Self::ValueInit { time, text } => value::initialize(class, time, text, linker, code)?,
+            Self::Get(slot) => field(class, slot, 0, code),
+            Self::Set(slot) => set(0, class, slot, W::LocalGet(1), code),
+            Self::SetSource => {
+                set(0, class, SOURCE, W::LocalGet(1), code);
+                set(0, class, SERIAL_SOURCE, W::LocalGet(1), code);
+            }
+            Self::ValueText => return value::text(class, linker, code),
+            Self::InfoInit => return value::info(class, linker, code),
+            Self::Types => return copied_array(class, TYPES, "[Ljava/lang/String;", linker, code),
+            Self::InfoClone => code.extend([W::LocalGet(0), W::Call(linker.object_clone())]),
+            other => return broadcast::emit(other, class, linker, code),
+        }
+        Ok(Vec::new())
+    }
+}
+
+fn set(receiver: u32, class: u32, slot: u32, value: W<'static>, code: &mut Vec<W<'static>>) {
+    code.extend([
+        W::LocalGet(receiver),
+        cast(class),
+        value,
+        W::StructSet {
+            struct_type_index: class,
+            field_index: slot,
+        },
+    ]);
+}
+
+fn array_or_empty<R: Read + Seek>(
+    argument: u32,
+    ty: u32,
+    shared_empty: bool,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) {
+    let empty = linker.global(Value::Ref(ty));
+    code.extend([W::LocalGet(argument), W::RefIsNull]);
+    if shared_empty {
+        code.extend([
+            W::If(BlockType::Result(ValType::I32)),
+            W::I32Const(1),
+            W::Else,
+            W::LocalGet(argument),
+            cast(ty),
+            W::ArrayLen,
+            W::I32Eqz,
+            W::End,
+        ]);
+    }
+    code.extend([
+        W::If(BlockType::Result(PAYLOAD)),
+        W::GlobalGet(empty),
+        W::RefIsNull,
+        W::If(BlockType::Empty),
+        W::ArrayNewFixed {
+            array_type_index: ty,
+            array_size: 0,
+        },
+        W::GlobalSet(empty),
+        W::End,
+        W::GlobalGet(empty),
+        W::Else,
+        W::LocalGet(argument),
+        W::Call(linker.object_clone()),
+        W::End,
+    ]);
+}
+
+fn copied_array<R: Read + Seek>(
+    class: u32,
+    slot: u32,
+    descriptor: &str,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    let ty = linker.classes.load(descriptor)?;
+    field(class, slot, 0, code);
+    code.extend([
+        W::LocalTee(1),
+        cast(ty),
+        W::ArrayLen,
+        W::If(BlockType::Result(PAYLOAD)),
+        W::LocalGet(1),
+        W::Call(linker.object_clone()),
+        W::Else,
+        W::LocalGet(1),
+        W::End,
+    ]);
+    Ok(vec![PAYLOAD])
+}
+
+pub(in crate::wasm::bytecode) fn checked_exceptions(
+    owner: &str,
+    name: &str,
+    descriptor: &str,
+) -> Option<&'static [&'static str]> {
+    matches!(
+        (owner, name, descriptor),
+        (
+            "javax/management/NotificationBroadcaster"
+                | "javax/management/NotificationBroadcasterSupport"
+                | "javax/management/NotificationEmitter",
+            "removeNotificationListener",
+            ENTRY | LISTENER
+        )
+    )
+    .then_some(&["javax/management/ListenerNotFoundException"])
+}

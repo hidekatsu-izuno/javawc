@@ -84,6 +84,10 @@ impl Support {
             abi::HTTP_RESPONSE_BODY_EOF,
         ),
         (
+            Self::Response(response::Support::ChunkControl),
+            abi::HTTP_RESPONSE_CHUNK_CONTROL,
+        ),
+        (
             Self::Response(response::Support::Fail),
             abi::HTTP_RESPONSE_FAIL,
         ),
@@ -332,14 +336,19 @@ pub(super) fn sync_failure<R: Read + Seek>(
         "()Ljava/lang/String;",
         false,
     )?;
-    code.extend([
-        W::LocalGet(cause),
-        W::RefTestNonNull(HeapType::Concrete(
-            linker.exception(Builtin::IllegalArgumentException),
-        )),
-        W::If(BlockType::Result(PAYLOAD)),
-    ]);
-    for exception in [Builtin::IllegalArgumentException, Builtin::IOException] {
+    for exception in [
+        Builtin::IllegalArgumentException,
+        Builtin::ProtocolException,
+        Builtin::IOException,
+    ] {
+        let specialized = exception != Builtin::IOException;
+        if specialized {
+            code.extend([
+                W::LocalGet(cause),
+                W::RefTestNonNull(HeapType::Concrete(linker.exception(exception))),
+                W::If(BlockType::Result(PAYLOAD)),
+            ]);
+        }
         let [cause, suppressed, detail, flags, trace, create] = exceptions::new_throwable(
             linker.exception(exception),
             W::LocalGet(cause),
@@ -355,10 +364,10 @@ pub(super) fn sync_failure<R: Read + Seek>(
             trace,
             create,
         ]);
-        if exception == Builtin::IllegalArgumentException {
+        if specialized {
             code.push(W::Else);
         }
     }
-    code.push(W::End);
+    code.extend([W::End, W::End]);
     Ok(())
 }

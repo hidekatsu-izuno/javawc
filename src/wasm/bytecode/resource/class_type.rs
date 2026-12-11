@@ -1,6 +1,10 @@
 //! Type queries on Java class mirrors.
 
+mod interfaces;
+pub(in crate::wasm::bytecode) mod nest;
 mod nesting;
+
+pub(in crate::wasm::bytecode) use interfaces::emit as interfaces;
 
 use std::io::{Read, Seek};
 
@@ -29,14 +33,14 @@ use Builtin as Class;
 pub(in crate::wasm::bytecode) use nesting::{linked_canonical_name, linked_enclosure};
 
 const NAME: u32 = 2;
-pub(in crate::wasm::bytecode) const FLAGS: u32 = 5;
-pub(in crate::wasm::bytecode) const CLASS_KIND: u32 = 6;
+pub(in crate::wasm::bytecode) const FLAGS: u32 = crate::wasm::dynamic_class::MIRROR_FLAGS;
+pub(in crate::wasm::bytecode) const CLASS_KIND: u32 = crate::wasm::dynamic_class::MIRROR_KIND;
 pub(in crate::wasm::bytecode) const MODIFIERS: u32 = 17;
 const SIGNERS_OVERRIDE: u32 = 18;
 pub(in crate::wasm::bytecode) const ARRAY_ACCESS_MODIFIERS: u16 = PUBLIC | PRIVATE | PROTECTED;
 pub(in crate::wasm::bytecode) const ARRAY_MODIFIERS: u16 = ABSTRACT | FINAL;
 pub(in crate::wasm::bytecode) const PRIMITIVE_MODIFIERS: u16 = PUBLIC | ARRAY_MODIFIERS;
-pub(crate) const RECORD: i32 = 1;
+pub(crate) const RECORD: i32 = crate::wasm::dynamic_class::RECORD_CLASS_KIND;
 pub(crate) const SEALED: i32 = crate::wasm::dynamic_class::SEALED_CLASS_KIND;
 
 #[derive(Clone, Copy)]
@@ -63,6 +67,7 @@ pub(in crate::wasm::bytecode) enum Method {
     ToString,
     GenericString,
     TypeName,
+    DescriptorString,
     SimpleName,
     CanonicalName,
     EnclosingClass(bool),
@@ -71,6 +76,9 @@ pub(in crate::wasm::bytecode) enum Method {
     IsLocalClass,
     IsAnonymousClass,
     IsHidden,
+    GetNestHost,
+    GetNestMembers,
+    IsNestmateOf,
     NewInstance,
     ProtectionDomain,
     GetSigners,
@@ -102,6 +110,7 @@ impl Method {
         (Class::Class, "toString", "()Ljava/lang/String;") => Self::ToString,
         (Class::Class, "toGenericString", "()Ljava/lang/String;") => Self::GenericString,
         (Class::Class, "getTypeName", "()Ljava/lang/String;") => Self::TypeName,
+        (Class::Class, "descriptorString", "()Ljava/lang/String;") => Self::DescriptorString,
         (Class::Class, "getSimpleName", "()Ljava/lang/String;") => Self::SimpleName,
         (Class::Class, "getCanonicalName", "()Ljava/lang/String;") => Self::CanonicalName,
         (Class::Class, "getEnclosingClass", "()Ljava/lang/Class;") => Self::EnclosingClass(false),
@@ -112,6 +121,9 @@ impl Method {
         (Class::Class, "isLocalClass", "()Z") => Self::IsLocalClass,
         (Class::Class, "isAnonymousClass", "()Z") => Self::IsAnonymousClass,
         (Class::Class, "isHidden", "()Z") => Self::IsHidden,
+        (Class::Class, "getNestHost", "()Ljava/lang/Class;") => Self::GetNestHost,
+        (Class::Class, "getNestMembers", "()[Ljava/lang/Class;") => Self::GetNestMembers,
+        (Class::Class, "isNestmateOf", "(Ljava/lang/Class;)Z") => Self::IsNestmateOf,
         (Class::Class, "newInstance", "()Ljava/lang/Object;") => Self::NewInstance,
         (Class::Class, "getProtectionDomain", "()Ljava/security/ProtectionDomain;") => Self::ProtectionDomain,
         (Class::Class, "getSigners", "()[Ljava/lang/Object;") => Self::GetSigners,
@@ -130,8 +142,9 @@ impl Method {
             Self::PackageName => 9,
             Self::IsRecord => 16,
             Self::IsHidden => 15,
+            Self::GetNestHost | Self::GetNestMembers | Self::IsNestmateOf => 11,
             Self::IsSealed => 17,
-            Self::ComponentType(true) | Self::ArrayType => 12,
+            Self::ComponentType(true) | Self::ArrayType | Self::DescriptorString => 12,
             _ => 8,
         }
     }
@@ -153,6 +166,15 @@ impl Method {
             }
             Self::GetPackage => {
                 code.extend([W::LocalGet(0), W::Call(linker.class_package())]);
+                Vec::new()
+            }
+            Self::GetNestHost => {
+                code.extend([W::LocalGet(0), W::Call(linker.nest_host())]);
+                Vec::new()
+            }
+            Self::GetNestMembers => nest::members(class, linker, &mut code)?,
+            Self::IsNestmateOf => {
+                code.extend([W::LocalGet(0), W::LocalGet(1), W::Call(linker.nestmates())]);
                 Vec::new()
             }
             Self::AssignableFrom | Self::AsSubclass => {
@@ -180,6 +202,15 @@ impl Method {
                     W::RefIsNull,
                     W::If(BlockType::Empty),
                     if cast { W::LocalGet(1) } else { W::I32Const(0) },
+                    W::Return,
+                    W::End,
+                ]);
+                code.extend(field(class, 0, CLASS_ID));
+                code.extend([
+                    W::I32Const(OBJECT as i32),
+                    W::I32Eq,
+                    W::If(BlockType::Empty),
+                    if cast { W::LocalGet(1) } else { W::I32Const(1) },
                     W::Return,
                     W::End,
                     W::LocalGet(1),
@@ -282,6 +313,12 @@ impl Method {
             Self::EnclosingExecutable(kind) => {
                 code.extend([W::LocalGet(0), W::Call(linker.enclosing_executable(kind))]);
                 Vec::new()
+            }
+            Self::DescriptorString => {
+                super::super::language::method_type::render::class_descriptor(
+                    class, 0, 1, 2, linker, &mut code,
+                )?;
+                vec![ValType::I32, PAYLOAD]
             }
             Self::IsMemberClass | Self::IsLocalClass | Self::IsAnonymousClass | Self::IsHidden => {
                 nesting::test(self, class, linker, &mut code)?;
@@ -400,6 +437,27 @@ fn simple_name<R: Read + Seek>(
     )?;
     let suffix = concat::word("[]", linker);
     let concat = linker.concatenate_strings(2);
+    if linker.classes.target_release() >= 17 {
+        use crate::wasm::dynamic_class::{HIDDEN_CLASS_KIND, MEMBER_CLASS_KIND};
+        let declaring = virtual_call(
+            Builtin::Class,
+            "getDeclaringClass",
+            "()Ljava/lang/Class;",
+            linker,
+        )?;
+        code.extend(field(class, 0, CLASS_KIND));
+        code.extend([
+            W::I32Const(HIDDEN_CLASS_KIND | MEMBER_CLASS_KIND),
+            W::I32And,
+            W::I32Const(HIDDEN_CLASS_KIND | MEMBER_CLASS_KIND),
+            W::I32Eq,
+            W::If(BlockType::Empty),
+            W::LocalGet(0),
+            W::Call(declaring),
+            W::Drop,
+            W::End,
+        ]);
+    }
     code.extend(field(class, 0, SIMPLE_NAME));
     code.extend([
         W::LocalTee(1),
@@ -600,6 +658,7 @@ pub(in crate::wasm::bytecode) fn prepare_assignability<R: Read + Seek>(
 pub(in crate::wasm::bytecode) fn assignability<R: Read + Seek>(
     classes: &Classes<R>,
     defined: Option<u32>,
+    registered: Option<u32>,
     targets: class_lookup::Table,
 ) -> (Signature, Body) {
     let mirror = classes.loaded(Builtin::Class.name()).expect("class mirror");
@@ -607,7 +666,25 @@ pub(in crate::wasm::bytecode) fn assignability<R: Read + Seek>(
     // Compare one component at a time. This also covers arrays whose mirrors
     // were created at runtime, including arrays of primitive arrays.
     let (actual_id, target_id) = (2, 3);
-    let mut code = vec![
+    let mut code = Vec::new();
+    if let Some(registered) = registered {
+        let heap = HeapType::Concrete(mirror);
+        code.extend([
+            W::LocalGet(0),
+            W::RefCastNonNull(heap),
+            W::LocalGet(1),
+            W::RefCastNonNull(heap),
+            W::Call(registered),
+            W::LocalTee(actual_id),
+            W::I32Const(0),
+            W::I32GeS,
+            W::If(BlockType::Empty),
+            W::LocalGet(actual_id),
+            W::Return,
+            W::End,
+        ]);
+    }
+    code.extend([
         W::Block(BlockType::Empty),
         W::Loop(BlockType::Empty),
         W::LocalGet(0),
@@ -617,7 +694,7 @@ pub(in crate::wasm::bytecode) fn assignability<R: Read + Seek>(
         W::I32Const(1),
         W::Return,
         W::End,
-    ];
+    ]);
     code.extend(field(mirror, 1, COMPONENT));
     code.extend([W::LocalTee(4), W::RefIsNull, W::BrIf(1)]);
     code.extend(field(mirror, 0, COMPONENT));

@@ -15,6 +15,8 @@ pub mod legacy_time_zone;
 pub mod local_date;
 pub mod management;
 pub mod math;
+pub mod method_metadata;
+pub mod module_access;
 pub mod nio_socket;
 pub mod stream_tokenizer;
 pub mod native_library {
@@ -232,6 +234,7 @@ pub const HTTP_RESPONSE_NEXT: &str = "javawc-http-response-next";
 pub const HTTP_RESPONSE_END: &str = "javawc-http-response-end";
 pub const HTTP_RESPONSE_ERROR: &str = "javawc-http-response-error";
 pub const HTTP_RESPONSE_BODY_EOF: &str = "javawc-http-response-body-eof";
+pub const HTTP_RESPONSE_CHUNK_CONTROL: &str = "javawc-http-response-chunk-control";
 pub const HTTP_RESPONSE_FAIL: &str = "javawc-http-response-fail";
 pub const HTTP_RESPONSE_INVALID_REQUEST: &str = "javawc-http-response-invalid-request";
 
@@ -1313,10 +1316,20 @@ pub enum Import {
     EndDefinedClass,
     VerifyDefinedOverrides,
     PreparedClassKind,
+    PreparedHiddenClassName,
     PreparedClassModifiers,
     PreparedClassInterface,
     PreparedClassSamePackage,
     PublishDefinedClass,
+    ReadHiddenClassDataElement,
+    RecordDefinedSupertype,
+    ReadDefinedClassMirror,
+    RegisterArchiveClass,
+    RecordLoaderInitiation,
+    ImposeLoadingConstraint,
+    EnsureClassPrepared,
+    ReadArchiveClassId,
+    DefinedVirtualReceiver,
     DefinedClassSimpleName,
     DefinedClassEnclosingName,
     DefinedEnclosingExecutable,
@@ -1324,12 +1337,46 @@ pub enum Import {
     DefinedClassAnnotations,
     DefinedClassInterface,
     DefinedClassPermits,
+    RegisterNest,
+    GetNestHost,
+    GetNestMembers,
     DefinedClassAllowsSubtype,
     LookupDefinedMethod,
+    LookupDefinedTypedMethod,
+    LookupDefinedInstanceMember,
+    ReadDefinedConstructors,
+    ReadDefinedMethods,
+    QueryDefinedMethods,
+    ReadDefinedFields,
+    QueryDefinedFields,
+    AccessDefinedField,
+    CheckModulePackageAccess,
+    ReadDefinedInterfaces,
     ReadDefinedParameters,
     CallDefinedMethod,
+    CallDefinedTypedMethod,
+    CallDefinedInstance,
     RegisterArrayClass,
     ReadArrayClass,
+    RegisterDefinedObjectClass,
+    ReadDefinedObjectClass,
+    ReadTransferredObjectClass,
+    PublishStandardStream,
+    RegisterClassHierarchy,
+    InternProxyClass,
+    ReadLocalProxyIndex,
+    ReadProxyInterfaces,
+    RegisterSyntheticMethod,
+    RegisterProxyMethod,
+    CallProxyMethod,
+    RegisterLinkedMethod,
+    RegisterLinkedMethodMetadata,
+    ResolveLinkedMethod,
+    ReadLinkedMethodMetadata,
+    RegisteredClassAssignable,
+    TransferredObjectAssignable,
+    InternPrimitiveClass,
+    InternBuiltinClass,
     CalendarNew,
     CalendarNewZone,
     CalendarCopyZone,
@@ -1508,6 +1555,7 @@ pub enum Import {
     FileStoreOpen,
     FileStoreText,
     FileStoreValue,
+    FileStoreSpace,
     FileAttributeValue,
     NioOutputOpen,
     NioChannelTransfer,
@@ -1875,6 +1923,7 @@ pub enum Import {
     TlsTrustManager,
     TlsTrustIssuers,
     TlsTrustCheck,
+    TlsTrustPurpose,
     TlsTrustEndpoint,
     TlsInitTrust,
     TrustAlgorithm,
@@ -1954,8 +2003,10 @@ pub enum Import {
     PrepareHttpUrlAuth,
     HttpUrlAuthChallenge,
     HttpUrlAuthWithCookies,
+    HttpUrlAuthWithCookieStreaming,
     HttpUrlAuthRetry,
     OpenHttpUrlOutput,
+    OpenHttpUrlCookieOutput,
     WriteHttpUrlOutput,
     HttpUrlOutputControl,
     ConfigureHttpUrlOutput,
@@ -2238,10 +2289,20 @@ impl Import {
             Self::EndDefinedClass => "end-defined-class",
             Self::VerifyDefinedOverrides => "verify-defined-overrides",
             Self::PreparedClassKind => "prepared-class-kind",
+            Self::PreparedHiddenClassName => "prepared-hidden-class-name",
             Self::PreparedClassModifiers => "prepared-class-modifiers",
             Self::PreparedClassInterface => "prepared-class-interface",
             Self::PreparedClassSamePackage => "prepared-class-same-package",
             Self::PublishDefinedClass => "publish-defined-class",
+            Self::ReadHiddenClassDataElement => "read-hidden-class-data-element",
+            Self::RecordDefinedSupertype => "record-defined-supertype",
+            Self::ReadDefinedClassMirror => "read-defined-class-mirror",
+            Self::RegisterArchiveClass => "register-archive-class",
+            Self::RecordLoaderInitiation => "record-loader-initiation",
+            Self::ImposeLoadingConstraint => "impose-loading-constraint",
+            Self::EnsureClassPrepared => "ensure-class-prepared",
+            Self::ReadArchiveClassId => "read-archive-class-id",
+            Self::DefinedVirtualReceiver => "defined-virtual-receiver",
             Self::DefinedClassSimpleName => "defined-class-simple-name",
             Self::DefinedClassEnclosingName => "defined-class-enclosing-name",
             Self::DefinedEnclosingExecutable => "defined-enclosing-executable",
@@ -2249,12 +2310,46 @@ impl Import {
             Self::DefinedClassAnnotations => "defined-class-annotations",
             Self::DefinedClassInterface => "defined-class-interface",
             Self::DefinedClassPermits => "defined-class-permits",
+            Self::RegisterNest => "register-nest",
+            Self::GetNestHost => "get-nest-host",
+            Self::GetNestMembers => "get-nest-members",
             Self::DefinedClassAllowsSubtype => "defined-class-allows-subtype",
             Self::LookupDefinedMethod => "lookup-defined-method",
+            Self::LookupDefinedTypedMethod => "lookup-defined-typed-method",
+            Self::LookupDefinedInstanceMember => "lookup-defined-instance-member",
+            Self::ReadDefinedConstructors => "read-defined-constructors",
+            Self::ReadDefinedMethods => "read-defined-methods",
+            Self::QueryDefinedMethods => "query-defined-methods",
+            Self::ReadDefinedFields => "read-defined-fields",
+            Self::QueryDefinedFields => "query-defined-fields",
+            Self::AccessDefinedField => "access-defined-field",
+            Self::CheckModulePackageAccess => "check-module-package-access",
+            Self::ReadDefinedInterfaces => "read-defined-interfaces",
             Self::ReadDefinedParameters => "read-defined-parameters",
             Self::CallDefinedMethod => "call-defined-method",
+            Self::CallDefinedTypedMethod => "call-defined-typed-method",
+            Self::CallDefinedInstance => "call-defined-instance",
             Self::RegisterArrayClass => "register-array-class",
             Self::ReadArrayClass => "read-array-class",
+            Self::RegisterDefinedObjectClass => "register-defined-object-class",
+            Self::ReadDefinedObjectClass => "read-defined-object-class",
+            Self::ReadTransferredObjectClass => "read-transferred-object-class",
+            Self::PublishStandardStream => "publish-standard-stream",
+            Self::RegisterClassHierarchy => "register-class-hierarchy",
+            Self::InternProxyClass => "intern-proxy-class",
+            Self::ReadLocalProxyIndex => "read-local-proxy-index",
+            Self::ReadProxyInterfaces => "read-proxy-interfaces",
+            Self::RegisterSyntheticMethod => "register-synthetic-method",
+            Self::RegisterProxyMethod => "register-proxy-method",
+            Self::CallProxyMethod => "call-proxy-method",
+            Self::RegisterLinkedMethod => "register-linked-method",
+            Self::RegisterLinkedMethodMetadata => "register-linked-method-metadata",
+            Self::ResolveLinkedMethod => "resolve-linked-method",
+            Self::ReadLinkedMethodMetadata => "read-linked-method-metadata",
+            Self::RegisteredClassAssignable => "registered-class-assignable",
+            Self::TransferredObjectAssignable => "transferred-object-assignable",
+            Self::InternPrimitiveClass => "intern-primitive-class",
+            Self::InternBuiltinClass => "intern-builtin-class",
             Self::CalendarNew => "calendar-new",
             Self::CalendarNewZone => "calendar-new-zone",
             Self::CalendarCopyZone => "calendar-copy-zone",
@@ -2444,6 +2539,7 @@ impl Import {
             Self::FileStoreOpen => "file-store-open",
             Self::FileStoreText => "file-store-text",
             Self::FileStoreValue => "file-store-value",
+            Self::FileStoreSpace => "file-store-space",
             Self::FileAttributeValue => "file-attribute-value",
             Self::NioOutputOpen => "nio-output-open",
             Self::NioChannelTransfer => "nio-channel-transfer",
@@ -2814,6 +2910,7 @@ impl Import {
             Self::TlsTrustManager => "tls-trust-manager",
             Self::TlsTrustIssuers => "tls-trust-issuers",
             Self::TlsTrustCheck => "tls-trust-check",
+            Self::TlsTrustPurpose => "tls-trust-purpose",
             Self::TlsTrustEndpoint => "tls-trust-endpoint",
             Self::TlsInitTrust => "tls-init-trust",
             Self::TrustAlgorithm => "trust-algorithm",
@@ -2893,8 +2990,10 @@ impl Import {
             Self::PrepareHttpUrlAuth => "prepare-http-url-auth",
             Self::HttpUrlAuthChallenge => "http-url-auth-challenge",
             Self::HttpUrlAuthWithCookies => "http-url-auth-with-cookies",
+            Self::HttpUrlAuthWithCookieStreaming => "http-url-auth-with-cookie-streaming",
             Self::HttpUrlAuthRetry => "http-url-auth-retry",
             Self::OpenHttpUrlOutput => "open-http-url-output",
+            Self::OpenHttpUrlCookieOutput => "open-http-url-cookie-output",
             Self::WriteHttpUrlOutput => "write-http-url-output",
             Self::HttpUrlOutputControl => "http-url-output-control",
             Self::ConfigureHttpUrlOutput => "configure-http-url-output",
@@ -3288,9 +3387,22 @@ impl Import {
                 &[NULLABLE_ARRAY],
             ),
             Self::PreparedClassKind | Self::PreparedClassModifiers => (&[EXTERN_REF], &[I32]),
+            Self::PreparedHiddenClassName => (&[EXTERN_REF, ARRAY_REF], &[ARRAY_REF]),
             Self::PreparedClassInterface => (&[EXTERN_REF, I32, ARRAY_REF], &[NULLABLE_ARRAY]),
             Self::PreparedClassSamePackage => (&[EXTERN_REF, ARRAY_REF], &[I32]),
             Self::PublishDefinedClass => (&[EXTERN_REF, STRUCT_REF], &[]),
+            Self::ReadHiddenClassDataElement => (&[I32, EQ, I32], &[EQ]),
+            Self::RecordDefinedSupertype => (&[EXTERN_REF, STRUCT_REF], &[]),
+            Self::ReadDefinedClassMirror => (&[I32], &[STRUCT_REF]),
+            Self::RegisterArchiveClass => (
+                &[STRUCT_REF, STRUCT_REF, ARRAY_REF, ARRAY_REF, I32, I32, I32],
+                &[],
+            ),
+            Self::ReadArchiveClassId => (&[STRUCT_REF], &[I32]),
+            Self::RecordLoaderInitiation => (&[STRUCT_REF, STRUCT_REF, ARRAY_REF], &[I32]),
+            Self::ImposeLoadingConstraint => (&[I32, I32, ARRAY_REF], &[I32]),
+            Self::EnsureClassPrepared => (&[I32, ARRAY_REF], &[NULLABLE_ARRAY]),
+            Self::DefinedVirtualReceiver => (&[STRUCT_REF, I32], &[I32]),
             Self::DefinedClassSimpleName => (&[I32, ARRAY_REF], &[ARRAY_REF]),
             Self::DefinedClassEnclosingName => (&[I32, ARRAY_REF], &[NULLABLE_ARRAY]),
             Self::DefinedEnclosingExecutable => {
@@ -3303,8 +3415,62 @@ impl Import {
             Self::DefinedClassAnnotations => (&[I32, NULLABLE_ARRAY], &[I32]),
             Self::DefinedClassInterface => (&[I32, I32, ARRAY_REF], &[NULLABLE_ARRAY]),
             Self::DefinedClassPermits => (&[I32, I32, ARRAY_REF], &[I32, NULLABLE_ARRAY]),
+            Self::RegisterNest => (
+                &[STRUCT_REF, NULLABLE_STRUCT, NULLABLE_ARRAY, ARRAY_REF],
+                &[],
+            ),
+            Self::GetNestHost => (
+                &[STRUCT_REF, Ref(RefType::FUNCREF), ARRAY_REF],
+                &[STRUCT_REF],
+            ),
+            Self::GetNestMembers => (
+                &[STRUCT_REF, Ref(RefType::FUNCREF), ARRAY_REF, ARRAY_REF, I32],
+                &[NULLABLE_ARRAY],
+            ),
             Self::DefinedClassAllowsSubtype => (&[I32, ARRAY_REF], &[I32]),
             Self::LookupDefinedMethod => (&[I32, ARRAY_REF, NULLABLE_ARRAY, I32], &[I32, I32, I32]),
+            Self::LookupDefinedTypedMethod | Self::LookupDefinedInstanceMember => (
+                &[I32, ARRAY_REF, NULLABLE_ARRAY, I32],
+                &[I32, I32, I32, NULLABLE_ARRAY],
+            ),
+            Self::ReadDefinedConstructors | Self::ReadDefinedMethods | Self::ReadDefinedFields => (
+                &[I32, I32, ARRAY_REF, ARRAY_REF, ARRAY_REF],
+                &[ARRAY_REF, ARRAY_REF],
+            ),
+            Self::ReadDefinedInterfaces => (&[I32, ARRAY_REF, ARRAY_REF], &[ARRAY_REF]),
+            Self::QueryDefinedFields => (
+                &[
+                    STRUCT_REF,
+                    NULLABLE_ARRAY,
+                    I32,
+                    ARRAY_REF,
+                    Ref(RefType::FUNCREF),
+                    Ref(RefType::FUNCREF),
+                    Ref(RefType::FUNCREF),
+                    Ref(RefType::FUNCREF),
+                ],
+                &[NULLABLE_ARRAY, NULLABLE_STRUCT],
+            ),
+            Self::AccessDefinedField => (
+                &[I32, Ref(RefType::EQREF), I32, I64, Ref(RefType::EQREF)],
+                &[I64, Ref(RefType::EQREF)],
+            ),
+            Self::CheckModulePackageAccess => (&[STRUCT_REF, STRUCT_REF, STRUCT_REF, I32], &[I32]),
+            Self::QueryDefinedMethods => (
+                &[
+                    STRUCT_REF,
+                    NULLABLE_ARRAY,
+                    NULLABLE_ARRAY,
+                    I32,
+                    ARRAY_REF,
+                    Ref(RefType::FUNCREF),
+                    Ref(RefType::FUNCREF),
+                    Ref(RefType::FUNCREF),
+                    Ref(RefType::FUNCREF),
+                    Ref(RefType::FUNCREF),
+                ],
+                &[NULLABLE_ARRAY, NULLABLE_STRUCT],
+            ),
             Self::ReadDefinedParameters => (
                 &[I32, ARRAY_REF, ARRAY_REF, ARRAY_REF],
                 &[NULLABLE_ARRAY, NULLABLE_ARRAY, NULLABLE_ARRAY],
@@ -3313,8 +3479,45 @@ impl Import {
                 &[I32, NULLABLE_ARRAY, ARRAY_REF],
                 &[I64, I32, I32, NULLABLE_ARRAY],
             ),
+            Self::CallDefinedTypedMethod => (
+                &[I32, NULLABLE_ARRAY, ARRAY_REF],
+                &[I64, I32, I32, NULLABLE_ARRAY, Ref(RefType::EQREF)],
+            ),
+            Self::CallDefinedInstance => (
+                &[I32, Ref(RefType::EQREF), NULLABLE_ARRAY, ARRAY_REF],
+                &[I64, I32, I32, NULLABLE_ARRAY, Ref(RefType::EQREF)],
+            ),
             Self::RegisterArrayClass => (&[ARRAY_REF, STRUCT_REF], &[]),
             Self::ReadArrayClass => (&[ARRAY_REF], &[STRUCT_REF]),
+            Self::RegisterDefinedObjectClass => (&[STRUCT_REF, I32], &[]),
+            Self::ReadDefinedObjectClass => (&[STRUCT_REF], &[NULLABLE_STRUCT]),
+            Self::ReadTransferredObjectClass => (&[EQ], &[NULLABLE_STRUCT]),
+            Self::PublishStandardStream => (&[EQ], &[]),
+            Self::RegisterClassHierarchy => (&[STRUCT_REF, ARRAY_REF, I32], &[]),
+            Self::InternProxyClass => (&[STRUCT_REF, EQ, I32], &[STRUCT_REF]),
+            Self::ReadLocalProxyIndex => (&[I32], &[I32]),
+            Self::ReadProxyInterfaces => (&[STRUCT_REF, ARRAY_REF], &[ARRAY_REF]),
+            Self::RegisterSyntheticMethod => (&[STRUCT_REF, EQ, Ref(RefType::FUNCREF)], &[]),
+            Self::RegisterProxyMethod => (&[STRUCT_REF, Ref(RefType::FUNCREF)], &[]),
+            Self::RegisterLinkedMethod | Self::RegisterLinkedMethodMetadata => {
+                (&[STRUCT_REF, STRUCT_REF, Ref(RefType::FUNCREF)], &[])
+            }
+            Self::ResolveLinkedMethod => (&[STRUCT_REF, STRUCT_REF], &[EQ]),
+            Self::ReadLinkedMethodMetadata => (&[STRUCT_REF, STRUCT_REF, I32, EQ], &[I32, I32, EQ]),
+            Self::CallProxyMethod => (
+                &[
+                    STRUCT_REF,
+                    EQ,
+                    NULLABLE_ARRAY,
+                    STRUCT_REF,
+                    Ref(RefType::FUNCREF),
+                ],
+                &[I32, EQ],
+            ),
+            Self::RegisteredClassAssignable => (&[STRUCT_REF, STRUCT_REF], &[I32]),
+            Self::TransferredObjectAssignable => (&[EQ, STRUCT_REF], &[I32]),
+            Self::InternPrimitiveClass => (&[STRUCT_REF], &[STRUCT_REF]),
+            Self::InternBuiltinClass => (&[STRUCT_REF], &[STRUCT_REF]),
             Self::CalendarNew => (&[NULLABLE_STRUCT, I32, I32, I64], &[EXTERN_REF]),
             Self::CalendarNewZone => (&[NULLABLE_STRUCT, EXTERN_REF, I32, I32, I64], &[EXTERN_REF]),
             Self::CalendarCopyZone => (&[EXTERN_REF, EXTERN_REF], &[EXTERN_REF]),
@@ -3742,6 +3945,7 @@ impl Import {
             Self::FileStoreOpen => (&[ARRAY_REF, I32], &[EXTERN, I32]),
             Self::FileStoreText => (&[EXTERN_REF, ARRAY_REF, I32], &[ARRAY_REF]),
             Self::FileStoreValue => (&[EXTERN_REF, I32], &[I64]),
+            Self::FileStoreSpace => (&[EXTERN_REF, I32], &[I64, I32]),
             Self::FileAttributeValue => (&[ARRAY_REF, I32, I32, I32], &[I32]),
             Self::NioOutputOpen => (&[ARRAY_REF, I32], &[EXTERN, I32, NULLABLE_ARRAY]),
             Self::NioChannelTransfer => (&[EXTERN_REF, ARRAY_REF, I32, I32, I64, I32], &[I32]),
@@ -4484,6 +4688,7 @@ impl Import {
             Self::TlsTrustManager => (&[EXTERN], &[EXTERN]),
             Self::TlsTrustIssuers => (&[EXTERN_REF, ARRAY_REF, STRUCT_REF], &[ARRAY_REF]),
             Self::TlsTrustCheck => (&[EXTERN_REF, ARRAY_REF, I32], &[I32]),
+            Self::TlsTrustPurpose => (&[ARRAY_REF, ARRAY_REF, I32], &[I32]),
             Self::TlsTrustEndpoint => (
                 &[ARRAY_REF, ARRAY_REF, NULLABLE_ARRAY, NULLABLE_ARRAY],
                 &[I32],
@@ -4694,12 +4899,18 @@ impl Import {
                 &[EXTERN_REF, EXTERN, ARRAY_REF, ARRAY_REF],
                 &[I32, NULLABLE_ARRAY, NULLABLE_ARRAY],
             ),
-            Self::HttpUrlAuthWithCookies => (
-                &[EXTERN_REF, EXTERN, EQ, ARRAY_REF, ARRAY_REF, ARRAY_REF, STRUCT_REF, STRUCT_REF],
+            Self::HttpUrlAuthWithCookies | Self::HttpUrlAuthWithCookieStreaming => (
+                &[
+                    EXTERN_REF, EXTERN, EQ, ARRAY_REF, ARRAY_REF, ARRAY_REF, STRUCT_REF, STRUCT_REF,
+                ],
                 &[I32, NULLABLE_ARRAY, NULLABLE_ARRAY, EQ],
             ),
             Self::HttpUrlAuthRetry => (&[EXTERN_REF, EQ], &[I32]),
             Self::OpenHttpUrlOutput => (&[EXTERN_REF], &[I32, EXTERN]),
+            Self::OpenHttpUrlCookieOutput => (
+                &[EXTERN_REF, EQ, ARRAY_REF, ARRAY_REF, STRUCT_REF, STRUCT_REF],
+                &[I32, EXTERN, EQ],
+            ),
             Self::WriteHttpUrlOutput => (&[EXTERN_REF, NULLABLE_ARRAY, I32, I32], &[I32]),
             Self::HttpUrlOutputControl => (&[EXTERN_REF, I32], &[I32]),
             Self::ConfigureHttpUrlOutput => (&[EXTERN_REF, I32, I64], &[]),
@@ -5245,6 +5456,14 @@ pub mod http_body_eof {
     pub const CHUNK_DATA: i32 = 1;
 }
 
+pub mod http_chunk_control {
+    pub const LENGTH_EOF: i32 = 0;
+    pub const INVALID_SIZE: i32 = 1;
+    pub const INVALID_HEADER: i32 = 2;
+    pub const EXPECTED_CR: i32 = 3;
+    pub const EXPECTED_LF: i32 = 4;
+}
+
 pub const HTTP_BODY_IO_ERROR: i32 = -2;
 pub const HTTP_BODY_CAPACITY: i32 = -3;
 pub const HTTP_BODY_TIMEOUT: i32 = -4;
@@ -5359,6 +5578,7 @@ pub const HTTP_REDIRECT_URL: i32 = 3;
 pub const HTTP_ENFORCE_RETRY_LIMIT: i32 = 4;
 pub const HTTP_ENFORCE_INTERIM_LIMIT: i32 = 8;
 pub const HTTP_REPLAY_EMPTY_HEAD: i32 = 16;
+pub const HTTP_OBSERVE_CHUNK_CONTROL: i32 = 32;
 pub const HTTP_PENDING: i32 = 1;
 pub const HTTP_EXECUTOR_DEFERRED: i32 = 1;
 pub const HTTP_EXECUTOR_IMMEDIATE: i32 = 2;
@@ -5671,6 +5891,9 @@ pub const ASYNC_FAILURE: i32 = 12;
 pub const ASYNC_WRITE_LISTENER: i32 = 13;
 pub const ASYNC_WRITE_READY: i32 = 14;
 pub const ASYNC_DISPATCH_READY: i32 = 15;
+pub const ASYNC_DISPATCH_TARGET: i32 = 16;
+pub const ASYNC_DISPATCH_INVALID_PATH: i64 = -1;
+pub const ASYNC_DISPATCH_NO_TARGET: i64 = -2;
 pub const ASYNC_START_ORIGINAL_REQUEST: i64 = 1;
 pub const ASYNC_START_SUPPLIED_REQUEST: i64 = 2;
 pub const UPGRADE_CHECK: i32 = 0;

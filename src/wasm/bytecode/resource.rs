@@ -985,6 +985,14 @@ pub(in crate::wasm::bytecode) fn record_class_initiation<R: Read + Seek>(
     linker: &mut Linker<R>,
 ) -> Result<Body> {
     let mut code = Vec::new();
+    enforce_class_initiation(
+        W::LocalGet(0),
+        W::LocalGet(2),
+        W::LocalGet(1),
+        None,
+        linker,
+        &mut code,
+    )?;
     ensure_class_map(LOADER_INITIATED, 3, linker, &mut code)?;
     let put = class_map_call(
         linker,
@@ -1000,6 +1008,65 @@ pub(in crate::wasm::bytecode) fn record_class_initiation<R: Read + Seek>(
         W::End,
     ]);
     Ok(Body::new([PAYLOAD], code))
+}
+
+fn pin_hidden_class<R: Read + Seek>(
+    loader: u32,
+    mirror: u32,
+    map: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    ensure_class_map_for(loader, LOADER_INITIATED, map, linker, code)?;
+    let put = class_map_call(
+        linker,
+        "putIfAbsent",
+        "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;",
+    )?;
+    // String lookups cannot address a Class key. The entry follows the loader's lifetime.
+    code.extend([
+        W::LocalGet(map),
+        W::LocalGet(mirror),
+        W::LocalGet(mirror),
+        W::Call(put),
+        W::Drop,
+    ]);
+    Ok(())
+}
+
+pub(in crate::wasm::bytecode) fn enforce_class_initiation<R: Read + Seek>(
+    loader: W<'static>,
+    mirror: W<'static>,
+    name: W<'static>,
+    rollback: Option<u32>,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let loader_type = linker.builtin_instance(Builtin::ClassLoader);
+    let class_type = linker.builtin_instance(Builtin::Class);
+    let string = linker.runtime_string();
+    let chars = linker.classes.load("[C")?;
+    code.extend([
+        loader,
+        W::RefCastNonNull(HeapType::Concrete(loader_type)),
+        mirror,
+        W::RefCastNonNull(HeapType::Concrete(class_type)),
+        name.clone(),
+        W::RefCastNonNull(HeapType::Concrete(string)),
+        W::StructGet {
+            struct_type_index: string,
+            field_index: 0,
+        },
+        W::RefCastNonNull(HeapType::Concrete(chars)),
+        W::Call(linker.import(Import::RecordLoaderInitiation)),
+        W::If(BlockType::Empty),
+    ]);
+    if let Some(global) = rollback {
+        code.extend([W::RefNull(NULL_REF), W::GlobalSet(global)]);
+    }
+    exceptions::throw_new_with_message(linker.exception(Builtin::LinkageError), name, code);
+    code.push(W::End);
+    Ok(())
 }
 
 const CLASS_MAP: Builtin = Builtin::Collections(super::collections::Class::HashMap);
@@ -1018,9 +1085,19 @@ fn ensure_class_map<R: Read + Seek>(
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<()> {
+    ensure_class_map_for(0, field, local, linker, code)
+}
+
+fn ensure_class_map_for<R: Read + Seek>(
+    receiver: u32,
+    field: u32,
+    local: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
     let loader = linker.classes.load_builtin(Builtin::ClassLoader);
     let (map, constructor) = class_map_constructor(linker)?;
-    super::documents::field(loader, field, 0, code);
+    super::documents::field(loader, field, receiver, code);
     code.extend([
         W::LocalTee(local),
         W::RefIsNull,
@@ -1028,7 +1105,7 @@ fn ensure_class_map<R: Read + Seek>(
         W::StructNewDefault(map),
         W::LocalTee(local),
         W::Call(constructor),
-        W::LocalGet(0),
+        W::LocalGet(receiver),
         W::RefCastNonNull(HeapType::Concrete(loader)),
         W::LocalGet(local),
         W::StructSet {
@@ -1077,15 +1154,20 @@ pub(super) fn singleton(
     global: u32,
     fields: impl IntoIterator<Item = W<'static>>,
 ) -> Body {
+    registered_singleton(class, global, fields, [])
+}
+
+pub(super) fn registered_singleton(
+    class: u32,
+    global: u32,
+    fields: impl IntoIterator<Item = W<'static>>,
+    registration: impl IntoIterator<Item = W<'static>>,
+) -> Body {
     let mut code = vec![W::GlobalGet(global), W::RefIsNull, W::If(BlockType::Empty)];
     code.extend(fields);
-    code.extend([
-        W::StructNew(class),
-        W::GlobalSet(global),
-        W::End,
-        W::GlobalGet(global),
-        W::End,
-    ]);
+    code.extend([W::StructNew(class), W::GlobalSet(global)]);
+    code.extend(registration);
+    code.extend([W::End, W::GlobalGet(global), W::End]);
     Body::new([], code)
 }
 

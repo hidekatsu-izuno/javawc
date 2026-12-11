@@ -1,5 +1,6 @@
 //! Asynchronous HTTP transport for the WASI host and binary archives.
 
+pub(in crate::runtime_cli) mod chunk_control;
 pub(in crate::runtime_cli) mod expect;
 pub(in crate::runtime_cli) mod legacy;
 mod native_h2;

@@ -27,14 +27,26 @@ impl RoutePath {
 // Keep the result in step with ServletPath.canonical for requests handled by
 // an external WASI host and for dispatches within the Java application.
 pub(super) fn canonical(target: &str) -> Option<Cow<'_, str>> {
+    canonical_checked(target).ok()
+}
+
+#[derive(Debug)]
+pub(super) enum InvalidTarget {
+    MalformedEscape,
+    Unavailable,
+}
+
+pub(super) fn canonical_checked(target: &str) -> Result<Cow<'_, str>, InvalidTarget> {
+    use InvalidTarget::Unavailable;
+
     if target == "*" {
-        return Some(Cow::Borrowed(target));
+        return Ok(Cow::Borrowed(target));
     }
     if target.contains('#') {
-        return None;
+        return Err(Unavailable);
     }
     let path = target.split_once('?').map_or(target, |(path, _)| path);
-    let relative = path.strip_prefix('/')?;
+    let relative = path.strip_prefix('/').ok_or(Unavailable)?;
     if path
         .bytes()
         .all(|byte| matches!(byte, b' '..=b'~') && !matches!(byte, b'\\' | b'%' | b';'))
@@ -43,7 +55,7 @@ pub(super) fn canonical(target: &str) -> Option<Cow<'_, str>> {
             .split('/')
             .any(|segment| matches!(segment, "." | ".."))
     {
-        return Some(Cow::Borrowed(path));
+        return Ok(Cow::Borrowed(path));
     }
 
     let mut mapped = String::with_capacity(path.len());
@@ -53,15 +65,15 @@ pub(super) fn canonical(target: &str) -> Option<Cow<'_, str>> {
         match segment.as_ref() {
             "." | ".." => {
                 if segment != raw {
-                    return None;
+                    return Err(Unavailable);
                 }
                 if segment == ".." {
-                    mapped.truncate(mapped.rfind('/')?);
+                    mapped.truncate(mapped.rfind('/').ok_or(Unavailable)?);
                 }
             }
             "" if segments.peek().is_some() => {
                 if !raw.is_empty() {
-                    return None;
+                    return Err(Unavailable);
                 }
             }
             _ => {
@@ -73,12 +85,16 @@ pub(super) fn canonical(target: &str) -> Option<Cow<'_, str>> {
     if mapped.is_empty() {
         mapped.push('/');
     }
-    Some(Cow::Owned(mapped))
+    Ok(Cow::Owned(mapped))
 }
 
-fn decode_segment(raw: &str) -> Option<Cow<'_, str>> {
+fn decode_segment(raw: &str) -> Result<Cow<'_, str>, InvalidTarget> {
+    use InvalidTarget::{MalformedEscape, Unavailable};
+
     if !raw.contains(['%', ';']) {
-        return valid_segment(raw).then_some(Cow::Borrowed(raw));
+        return valid_segment(raw)
+            .then_some(Cow::Borrowed(raw))
+            .ok_or(Unavailable);
     }
     let mut decoded = Vec::with_capacity(raw.len());
     let mut parameters = None;
@@ -86,8 +102,14 @@ fn decode_segment(raw: &str) -> Option<Cow<'_, str>> {
     while let Some(byte) = input.next() {
         let value = match byte {
             b'%' => {
-                let high = char::from(input.next()?).to_digit(16)? as u8;
-                let low = char::from(input.next()?).to_digit(16)? as u8;
+                let mut digit = || {
+                    input
+                        .next()
+                        .and_then(|byte| char::from(byte).to_digit(16))
+                        .ok_or(MalformedEscape)
+                };
+                let high = digit()? as u8;
+                let low = digit()? as u8;
                 (high << 4) | low
             }
             b';' => {
@@ -98,15 +120,15 @@ fn decode_segment(raw: &str) -> Option<Cow<'_, str>> {
         };
         decoded.push(value);
     }
-    let mut decoded = String::from_utf8(decoded).ok()?;
+    let mut decoded = String::from_utf8(decoded).map_err(|_| MalformedEscape)?;
     // Validate parameters too. An encoded semicolon is part of the path.
     if !valid_segment(&decoded) {
-        return None;
+        return Err(Unavailable);
     }
     if let Some(start) = parameters {
         decoded.truncate(start);
     }
-    Some(Cow::Owned(decoded))
+    Ok(Cow::Owned(decoded))
 }
 
 fn valid_segment(segment: &str) -> bool {

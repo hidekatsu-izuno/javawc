@@ -999,7 +999,13 @@ impl Plan {
         let mut code = vec![W::Call(word(&name, linker))];
         if let Some((member, kind)) = scope.executable {
             let class = linker.builtin_instance(kind.builtin());
-            method_object(kind, class, member, &mut code);
+            method_object(
+                kind,
+                class,
+                member,
+                linker.linked_method_factory(),
+                &mut code,
+            );
         } else {
             code.push(W::Call(linker.class_mirror(scope.class).1));
         }

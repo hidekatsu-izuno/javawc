@@ -90,6 +90,7 @@ pub(super) const COMPARATOR: Sam = Sam {
 };
 
 pub(super) const CONSUMER: Sam = function!("Consumer", "accept", "(Ljava/lang/Object;)V");
+pub(super) const PREDICATE: Sam = function!("Predicate", "test", "(Ljava/lang/Object;)Z");
 pub(super) const LONG_CONSUMER: Sam = function!("LongConsumer", "accept", "(J)V");
 pub(super) const FUNCTION: Sam = function!(
     "Function",
@@ -174,7 +175,7 @@ const INTERFACES: &[Sam] = &[
     function!("ObjDoubleConsumer", "accept", "(Ljava/lang/Object;D)V"),
     function!("ObjIntConsumer", "accept", "(Ljava/lang/Object;I)V"),
     function!("ObjLongConsumer", "accept", "(Ljava/lang/Object;J)V"),
-    function!("Predicate", "test", "(Ljava/lang/Object;)Z"),
+    PREDICATE,
     function!("Supplier", "get", "()Ljava/lang/Object;"),
     function!(
         "ToDoubleBiFunction",

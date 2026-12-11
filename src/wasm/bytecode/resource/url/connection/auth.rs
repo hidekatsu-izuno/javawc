@@ -112,48 +112,16 @@ pub(super) fn response<R: Read + Seek>(
     let failure = scratch + 6;
     let class = linker.classes.load_builtin(CONNECTION);
     let chars = linker.classes.load("[C")?;
-    let bytes = linker.classes.load("[B")?;
-    let objects = linker.classes.load("[Ljava/lang/Object;")?;
-    let list = linker.builtin_instance(Builtin::Collections(collections::Class::ImmutableList));
     let string = linker.runtime_string();
     let release = linker.classes.target_release();
     load_cache(delegate, cache, linker, code);
-    linker.http_upload(http::upload::Support::UrlCookies);
-    linker.http_upload(http::upload::Support::UrlCookieIoError);
 
     code.extend([W::Block(BlockType::Empty), W::Loop(BlockType::Empty)]);
     native(linker, code);
     code.push(W::LocalGet(cache));
-    field(class, COOKIE_HANDLER, 0, code);
+    cookies::callback_inputs(class, true, linker, code)?;
     code.extend([
-        W::ArrayNewFixed {
-            array_type_index: chars,
-            array_size: 0,
-        },
-        W::ArrayNewFixed {
-            array_type_index: bytes,
-            array_size: 0,
-        },
-        W::ArrayNewFixed {
-            array_type_index: objects,
-            array_size: 0,
-        },
-        W::ArrayNewFixed {
-            array_type_index: chars,
-            array_size: 0,
-        },
-        W::StructNew(string),
-    ]);
-    collections::snapshot_list(linker, code, |_, code| {
-        code.push(W::ArrayNewFixed {
-            array_type_index: objects,
-            array_size: 0,
-        });
-        Ok(())
-    })?;
-    code.extend([
-        cast(list),
-        W::Call(linker.import(Import::HttpUrlAuthWithCookies)),
+        W::Call(linker.import(Import::HttpUrlAuthWithCookieStreaming)),
         W::LocalSet(failure),
         W::LocalSet(address),
         W::LocalSet(realm),

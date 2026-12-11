@@ -17,7 +17,10 @@ use wasmtime::{
 use wasmtime_wasi::runtime::{self, AbortOnDropJoinHandle};
 
 use super::{
-    GuestArray, asynchronous::BodyRegistration, body_eof, bytes_array, incoming::IncomingTransport,
+    GuestArray,
+    asynchronous::BodyRegistration,
+    body_eof, bytes_array,
+    incoming::{BodyReadError, IncomingTransport},
 };
 use crate::runtime_cli::archive::Runtime;
 
@@ -325,7 +328,8 @@ async fn receive(
         let mut bytes = match first {
             Ok(Some(bytes)) => bytes,
             Ok(None) => return shared.finish(End::Complete),
-            Err(error) => return shared.finish(End::Failure(transport.failure(&error))),
+            Err(BodyReadError::Java(failure)) => return shared.finish(End::Failure(Some(failure))),
+            Err(BodyReadError::Transport(_)) => return shared.finish(End::Failure(None)),
         };
         while !bytes.is_empty() {
             let chunk = bytes.split_to(bytes.len().min(BATCH));

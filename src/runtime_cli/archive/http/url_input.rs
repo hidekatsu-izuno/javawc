@@ -79,6 +79,34 @@ pub(super) fn fetch(
     ))
 }
 
+pub(super) fn cookie_address(source: &str, release: i32) -> Option<String> {
+    let mut address = super::super::url::network_address(source, release)?;
+    if let Some((_, fragment)) = source.split_once('#') {
+        address.push('#');
+        address.push_str(fragment);
+    }
+    Some(address)
+}
+
+pub(super) fn prepare_headers(headers: &mut HeaderMap, method: &Method, has_body: bool) {
+    headers
+        .entry(header::ACCEPT)
+        .or_insert(HeaderValue::from_static(
+            "text/html, image/gif, image/jpeg, */*; q=0.2",
+        ));
+    if has_body {
+        headers.remove(header::TRANSFER_ENCODING);
+        headers.remove(header::CONTENT_LENGTH);
+        if method != Method::PUT {
+            headers
+                .entry(header::CONTENT_TYPE)
+                .or_insert(HeaderValue::from_static(
+                    "application/x-www-form-urlencoded",
+                ));
+        }
+    }
+}
+
 pub(super) async fn fetch_async(
     source: &str,
     release: i32,
@@ -88,34 +116,17 @@ pub(super) async fn fetch_async(
     mut legacy: Option<Legacy>,
     cookie_source: Option<Arc<cookies::Source>>,
 ) -> std::result::Result<Received, i32> {
-    let mut address =
-        super::super::url::network_address(source, release).ok_or(abi::HTTP_IO_ERROR)?;
-    if cookie_source.is_some()
-        && let Some((_, fragment)) = source.split_once('#')
-    {
-        address.push('#');
-        address.push_str(fragment);
+    let address = if cookie_source.is_some() {
+        cookie_address(source, release)
+    } else {
+        super::super::url::network_address(source, release)
     }
-    headers
-        .entry(header::ACCEPT)
-        .or_insert(HeaderValue::from_static(
-            "text/html, image/gif, image/jpeg, */*; q=0.2",
-        ));
+    .ok_or(abi::HTTP_IO_ERROR)?;
     let body = legacy.as_mut().and_then(|legacy| legacy.body.take());
     let streaming = legacy
         .as_ref()
         .is_some_and(|legacy| legacy.read_gate.is_some());
-    if body.is_some() {
-        headers.remove(header::TRANSFER_ENCODING);
-        headers.remove(header::CONTENT_LENGTH);
-    }
-    if body.is_some() && method != Method::PUT {
-        headers
-            .entry(header::CONTENT_TYPE)
-            .or_insert(HeaderValue::from_static(
-                "application/x-www-form-urlencoded",
-            ));
-    }
+    prepare_headers(&mut headers, method, body.is_some());
     let request =
         RequestData::new(address, method.as_str(), headers, body).ok_or(abi::HTTP_IO_ERROR)?;
     let client = Arc::new(ClientTasks::default());
@@ -134,6 +145,7 @@ pub(super) async fn fetch_async(
             version: abi::HTTP_VERSION_1_1,
             retry_limit: None,
             replay_empty_head: false,
+            observe_chunk_control: false,
             interim_limit: 0,
             tls: ClientTls::default(),
             local_address: None,

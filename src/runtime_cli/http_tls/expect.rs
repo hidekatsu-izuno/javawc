@@ -14,6 +14,7 @@ use hyper::{Request, Response, StatusCode};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use wasmtime_wasi_http::WasiBody;
 
+use super::chunk_control::Recording;
 use crate::runtime_cli::archive::http::continue_upload::{Expectation, Permit};
 
 #[derive(Clone, Default)]
@@ -64,6 +65,7 @@ impl Attempt {
 pub(in crate::runtime_cli) struct Settings {
     head: Option<Head>,
     attempt: Option<Attempt>,
+    chunks: Option<Recording>,
 }
 
 impl Settings {
@@ -71,12 +73,16 @@ impl Settings {
         Self {
             head: Head::for_request(request),
             attempt: request.extensions().get::<Attempt>().cloned(),
+            chunks: request.extensions().get::<Recording>().cloned(),
         }
     }
 
     pub(in crate::runtime_cli) fn restore<B>(&self, response: &mut Response<B>) {
         if let Some(head) = &self.head {
             head.restore(response);
+        }
+        if let Some(chunks) = &self.chunks {
+            response.extensions_mut().insert(chunks.clone());
         }
     }
 }
@@ -107,6 +113,7 @@ pub(in crate::runtime_cli) struct Io<T> {
     inner: T,
     rewrite: Option<Rewrite>,
     attempt: Option<Attempt>,
+    chunks: Option<Recording>,
 }
 
 impl<T> Io<T> {
@@ -115,6 +122,7 @@ impl<T> Io<T> {
             inner,
             rewrite: settings.head.map(Rewrite::new),
             attempt: settings.attempt,
+            chunks: settings.chunks,
         }
     }
 }
@@ -128,10 +136,19 @@ impl<T: AsyncRead + Unpin> AsyncRead for Io<T> {
         let this = self.get_mut();
         let io = Pin::new(&mut this.inner);
         let attempt = this.attempt.as_ref();
-        match &mut this.rewrite {
+        let start = output.filled().len();
+        let result = match &mut this.rewrite {
             Some(rewrite) => rewrite.poll_read(io, cx, output, attempt),
             None => observe_read(io, cx, output, attempt),
+        };
+        let observed = &output.filled()[start..];
+        if !observed.is_empty()
+            && let Some(chunks) = &this.chunks
+            && chunks.record(observed)
+        {
+            this.chunks = None;
         }
+        result
     }
 }
 

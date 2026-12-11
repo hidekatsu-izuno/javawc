@@ -76,25 +76,18 @@ impl Method {
                 code.push(W::I64ExtendI32U);
             }
             Self::Reset => code.extend([W::LocalGet(0), cast(class), W::I32Const(0), store(class)]),
-            Self::Byte | Self::Range => {
-                if matches!(self, Self::Range) {
-                    range(array, Builtin::ArrayIndexOutOfBoundsException, linker, code);
-                }
+            Self::Byte => {
                 code.extend([W::LocalGet(0), cast(class)]);
                 field(class, 0, 0, code);
-                if matches!(self, Self::Byte) {
-                    code.extend([
-                        W::LocalGet(1),
-                        W::ArrayNewFixed {
-                            array_type_index: array,
-                            array_size: 1,
-                        },
-                        W::I32Const(0),
-                        W::I32Const(1),
-                    ]);
-                } else {
-                    code.extend([W::LocalGet(1), cast(array), W::LocalGet(2), W::LocalGet(3)]);
-                }
+                update_byte(1, 2, code);
+                code.push(store(class));
+                return Ok(vec![ValType::I32]);
+            }
+            Self::Range => {
+                range(array, Builtin::ArrayIndexOutOfBoundsException, linker, code);
+                code.extend([W::LocalGet(0), cast(class)]);
+                field(class, 0, 0, code);
+                code.extend([W::LocalGet(1), cast(array), W::LocalGet(2), W::LocalGet(3)]);
                 code.extend([W::Call(linker.import(Import::ZipEntryCrc)), store(class)]);
             }
             Self::Array(interface) => {
@@ -116,6 +109,38 @@ impl Method {
         }
         Ok(vec![])
     }
+}
+
+fn update_byte(byte: u32, index: u32, code: &mut Vec<W<'static>>) {
+    // zlib stores the complemented remainder. Advancing it by a byte is the
+    // high 24 bits XOR the eight contributions from the byte's low bits.
+    code.extend([
+        W::I32Const(-1),
+        W::I32Xor,
+        W::LocalTee(index),
+        W::I32Const(8),
+        W::I32ShrU,
+        W::LocalGet(index),
+        W::LocalGet(byte),
+        W::I32Xor,
+        W::LocalSet(index),
+    ]);
+    for bit in 0..8 {
+        let mut remainder = 1_u32 << bit;
+        for _ in 0..8 {
+            remainder = (remainder >> 1) ^ (0xedb8_8320 & 0_u32.wrapping_sub(remainder & 1));
+        }
+        code.extend([
+            W::I32Const(remainder as i32),
+            W::I32Const(0),
+            W::LocalGet(index),
+            W::I32Const(1 << bit),
+            W::I32And,
+            W::Select,
+            W::I32Xor,
+        ]);
+    }
+    code.extend([W::I32Const(-1), W::I32Xor]);
 }
 
 fn store(class: u32) -> W<'static> {

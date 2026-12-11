@@ -8,6 +8,7 @@ pub(super) mod executable_pages;
 mod field;
 pub(super) mod generic;
 mod invoke;
+pub(super) mod linked_methods;
 pub(super) mod member;
 pub(super) mod metadata;
 pub(super) mod method_text;
@@ -40,7 +41,8 @@ use super::{
 };
 
 pub(super) use dispatch::{
-    Permissions, dispatcher, member_flags as dispatch_flags, route, updater_policy,
+    CrossImageInvocation, Permissions, dispatcher, member_flags as dispatch_flags, route,
+    updater_policy,
 };
 pub(super) use invoke::Adapter;
 pub(super) use invoke::Helper as InvokeHelper;
@@ -48,7 +50,7 @@ pub(super) use records::{
     RECORD_COMPONENT_FIELDS, RECORD_COMPONENT_INDEX, RECORD_COMPONENT_OWNER, Records,
 };
 
-pub(super) const CLASS_ID: u32 = 3;
+pub(super) const CLASS_ID: u32 = crate::wasm::dynamic_class::MIRROR_ID;
 
 #[derive(Clone, Copy)]
 pub(super) enum Hint {
@@ -200,6 +202,8 @@ pub(super) enum Operation {
         kind: Kind,
         public: bool,
     },
+    DeclaredPublicMethods,
+    DeclaredPublicFields,
     Call(Call),
     Name,
     Owner,
@@ -360,7 +364,9 @@ impl Operation {
             (Builtin::ReflectParameter, name, descriptor) => {
                 Self::Parameter(parameters::Method::find(name, descriptor)?)
             }
-            (Builtin::Method | Builtin::ReflectConstructor, "hashCode", "()I") => Self::Hash,
+            (Builtin::Method | Builtin::ReflectConstructor | Builtin::Field, "hashCode", "()I") => {
+                Self::Hash
+            }
             (
                 Builtin::Method | Builtin::ReflectConstructor | Builtin::Executable,
                 "getParameterCount",
@@ -397,7 +403,7 @@ impl Operation {
             (Builtin::Field, "accessFlags", "()Ljava/util/Set;") => {
                 Self::MemberAccessFlags(Some(member::Location::Field))
             }
-            (Builtin::Executable, "accessFlags", "()Ljava/util/Set;") => {
+            (Builtin::Executable | Builtin::Method, "accessFlags", "()Ljava/util/Set;") => {
                 Self::MemberAccessFlags(Some(member::Location::Method))
             }
             (
@@ -596,6 +602,8 @@ pub(super) struct Layout {
     pub class: u32,
     pub classes: u32,
     member_types: [(u32, u32); 3],
+    linked_method: Option<u32>,
+    linked_class_index: Option<u32>,
     reference_array: u32,
     null: u32,
     no_field: u32,
@@ -623,6 +631,8 @@ impl Layout {
             class,
             classes,
             member_types,
+            linked_method: linker.linked_method_factory(),
+            linked_class_index: linker.reflection_class_index(),
             reference_array,
             null,
             no_field,
@@ -638,6 +648,14 @@ impl Layout {
                 field_index,
             },
         ]
+    }
+
+    fn class_index(self, local: u32, code: &mut Vec<W<'static>>) {
+        if let Some(index) = self.linked_class_index {
+            code.extend([W::LocalGet(local), W::Call(index)]);
+        } else {
+            code.extend(Self::field(self.class, local, CLASS_ID));
+        }
     }
 
     pub fn member_id(self, code: &mut Vec<W<'static>>) {
@@ -826,6 +844,7 @@ impl Registry {
         null: u32,
         inaccessible: u32,
         message: u32,
+        defined_field: Option<(u32, u32)>,
     ) -> Body {
         let layout = self.layout.expect("reflection layout");
         let mut code = vec![W::LocalGet(0), W::RefIsNull, W::If(BlockType::Empty)];
@@ -850,6 +869,26 @@ impl Registry {
                 W::Return,
                 W::End,
             ]);
+        }
+        let deny = |code: &mut Vec<W<'static>>| {
+            if trying {
+                code.extend([W::I32Const(0), W::Return]);
+            } else {
+                exceptions::throw_new_with_message(inaccessible, W::Call(message), code);
+            }
+        };
+        if let Some((caller_mirror, check)) = defined_field {
+            layout.member_id(&mut code);
+            code.extend([
+                W::I32Const(crate::wasm::dynamic_class::FIELD_ID_LIMIT),
+                W::I32LtS,
+                W::If(BlockType::Empty),
+            ]);
+            let field = layout.member_types[Kind::Field as usize].0;
+            defined::fields::can_override(field, caller_mirror, check, &mut code);
+            code.extend([W::I32Eqz, W::If(BlockType::Empty)]);
+            deny(&mut code);
+            code.extend([W::End, W::End]);
         }
         let mut denied = vec![0u32; self.members.len().div_ceil(32)];
         for (id, member) in self.members.iter().enumerate() {
@@ -895,11 +934,7 @@ impl Registry {
                 ]);
             }
             code.extend([W::I32Const(0), W::End, W::If(BlockType::Empty)]);
-            if trying {
-                code.extend([W::I32Const(0), W::Return]);
-            } else {
-                exceptions::throw_new_with_message(inaccessible, W::Call(message), &mut code);
-            }
+            deny(&mut code);
             code.push(W::End);
         }
         code.extend([
@@ -1089,10 +1124,34 @@ impl Registry {
                 );
                 class_lookup::SEARCH_LOCALS.to_vec()
             }
-            Operation::Enumerate { kind, .. } => {
+            Operation::Enumerate { .. }
+            | Operation::DeclaredPublicMethods
+            | Operation::DeclaredPublicFields => {
+                let kind = match operation {
+                    Operation::Enumerate { kind, .. } => kind,
+                    Operation::DeclaredPublicFields => Kind::Field,
+                    _ => Kind::Method,
+                };
                 if let Some(verify) = verify_class {
-                    code.extend(Layout::field(layout.class, 0, CLASS_ID));
+                    layout.class_index(0, &mut code);
                     code.push(W::Call(verify));
+                }
+                if let Some(enumerate) = defined_helper {
+                    layout.class_index(0, &mut code);
+                    code.extend([
+                        W::LocalTee(1),
+                        W::I32Const(crate::wasm::dynamic_class::CLASS_ID_BASE),
+                        W::I32GeS,
+                        W::LocalGet(1),
+                        W::I32Const(i32::MAX),
+                        W::I32Ne,
+                        W::I32And,
+                        W::If(BlockType::Empty),
+                        W::LocalGet(0),
+                        W::Call(enumerate),
+                        W::Return,
+                        W::End,
+                    ]);
                 }
                 class_lookup_table
                     .expect("linked reflection enumeration table")
@@ -1173,8 +1232,15 @@ impl Registry {
         Body::new(locals, code)
     }
 
-    fn ids<R>(&self, owner: u32, kind: Kind, public: bool, classes: &Classes<R>) -> Vec<u32> {
-        if !public || kind == Kind::Constructor {
+    fn ids<R>(
+        &self,
+        owner: u32,
+        kind: Kind,
+        public: bool,
+        declared: bool,
+        classes: &Classes<R>,
+    ) -> Vec<u32> {
+        if !public || declared || kind == Kind::Constructor {
             return declared_ids(&self.by_owner, owner, kind)
                 .filter(|&id| !public || self.members[id as usize].access & PUBLIC != 0)
                 .collect();
@@ -1237,7 +1303,7 @@ impl Registry {
         let parameters = if kind == Kind::Constructor { 1 } else { 2 };
         let verify_first = classes.target_release() == 8;
         if verify_first && let Some(verify) = verify_class {
-            code.extend(Layout::field(layout.class, 0, CLASS_ID));
+            layout.class_index(0, code);
             code.push(W::Call(verify));
         }
         if kind != Kind::Constructor {
@@ -1245,14 +1311,12 @@ impl Registry {
             exceptions::check_nonnull(code, 1, layout.null);
             code.push(W::Drop);
         }
-        code.extend(Layout::field(layout.class, 0, CLASS_ID));
+        layout.class_index(0, code);
         code.push(W::LocalSet(requested));
         if !verify_first && let Some(verify) = verify_class {
             code.extend([W::LocalGet(requested), W::Call(verify)]);
         }
-        if kind == Kind::Method
-            && let Some(defined_lookup) = defined_lookup
-        {
+        if let Some(defined_lookup) = defined_lookup {
             code.extend([
                 W::LocalGet(requested),
                 W::I32Const(crate::wasm::dynamic_class::CLASS_ID_BASE),
@@ -1264,11 +1328,11 @@ impl Registry {
                 W::If(BlockType::Empty),
                 W::LocalGet(0),
                 W::LocalGet(1),
-                W::LocalGet(2),
-                W::Call(defined_lookup),
-                W::Return,
-                W::End,
             ]);
+            if kind == Kind::Method {
+                code.push(W::LocalGet(2));
+            }
+            code.extend([W::Call(defined_lookup), W::Return, W::End]);
         }
         if kind != Kind::Field {
             code.extend([
@@ -1311,12 +1375,16 @@ impl Registry {
     ) -> Vec<ValType> {
         layout.member_id(code);
         code.push(W::LocalSet(1));
+        let field = layout.member_types[Kind::Field as usize].0;
+        defined::fields::metadata(field, operation, self.member_flags, code);
         if clone_defined_parameters.is_some() {
-            let method = layout.member_types[Kind::Method as usize].0;
-            if let Operation::MemberAccessFlags(Some(location)) = operation {
-                defined::access_flags(method, location, self.member_flags.unwrap(), code);
-            } else {
-                defined::metadata(method, operation, clone_defined_parameters, code);
+            for kind in [Kind::Method, Kind::Constructor] {
+                let executable = layout.member_types[kind as usize].0;
+                if let Operation::MemberAccessFlags(Some(location)) = operation {
+                    defined::access_flags(executable, location, self.member_flags.unwrap(), code);
+                } else {
+                    defined::metadata(executable, operation, clone_defined_parameters, code);
+                }
             }
         }
         if let Some(table) = table {
@@ -1360,19 +1428,33 @@ fn declared_ids(
         .copied()
 }
 
-fn method_object(kind: Kind, class: u32, id: u32, code: &mut Vec<W<'static>>) {
-    method_object_with_id(kind, class, W::I32Const(id as i32), code);
+fn method_object(
+    kind: Kind,
+    class: u32,
+    id: u32,
+    linked_method: Option<u32>,
+    code: &mut Vec<W<'static>>,
+) {
+    method_object_with_id(kind, class, W::I32Const(id as i32), linked_method, code);
 }
 
-fn method_object_with_id(kind: Kind, class: u32, id: W<'static>, code: &mut Vec<W<'static>>) {
+fn method_object_with_id(
+    kind: Kind,
+    class: u32,
+    id: W<'static>,
+    linked_method: Option<u32>,
+    code: &mut Vec<W<'static>>,
+) {
+    if kind == Kind::Method
+        && let Some(factory) = linked_method
+    {
+        code.extend([id, W::Call(factory)]);
+        return;
+    }
     code.extend([W::I32Const(0), id]);
-    if kind != Kind::Field {
-        code.push(W::RefNull(super::link::NULL_REF));
-    }
-    if kind == Kind::Method {
-        code.extend(std::iter::repeat_n(W::RefNull(super::link::NULL_REF), 4));
-        code.extend([W::I32Const(0), W::I32Const(0)]);
-    }
+    let refs = if kind == Kind::Field { 3 } else { 5 };
+    code.extend(std::iter::repeat_n(W::RefNull(super::link::NULL_REF), refs));
+    code.extend([W::I32Const(0), W::I32Const(0)]);
     code.push(W::StructNew(class));
 }
 
@@ -1412,6 +1494,8 @@ pub(super) fn builtin_signatures(builtin: Builtin) -> Vec<(String, String)> {
                 [
                     (sam.method, sam.descriptor),
                     ("identity", super::sam::FUNCTION_FACTORY),
+                    ("compose", super::sam::FUNCTION_CHAIN),
+                    ("andThen", super::sam::FUNCTION_CHAIN),
                 ]
                 .into_iter(),
             );
@@ -1713,6 +1797,7 @@ pub(super) fn builtin_signatures(builtin: Builtin) -> Vec<(String, String)> {
                     ("get", "(Ljava/lang/Object;)Ljava/lang/Object;"),
                     ("set", "(Ljava/lang/Object;Ljava/lang/Object;)V"),
                     ("getType", "()Ljava/lang/Class;"),
+                    ("hashCode", "()I"),
                     ("isEnumConstant", "()Z"),
                     member::ACCESS_FLAGS,
                 ]

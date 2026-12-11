@@ -9,7 +9,7 @@ pub(super) const MEASURE_COORDINATES: &str = "(DD)D";
 pub(super) const MEASURE_PAIR: &str = "(DDDD)D";
 
 #[derive(Clone, Copy)]
-pub(super) enum Target {
+pub(in crate::wasm::bytecode) enum Target {
     Point,
     Coordinates,
     Pair,
@@ -26,6 +26,14 @@ pub(super) fn distance<R: Read + Seek>(
         Target::Point => 2,
         Target::Coordinates => 3,
     };
+    if matches!(target, Target::Point) {
+        require_point(
+            r#"invoke "java.awt.geom.Point2D.getX()""#,
+            "pt",
+            linker,
+            code,
+        );
+    }
     for (axis, name) in ["getX", "getY"].into_iter().enumerate() {
         let axis = axis as u32;
         match target {
@@ -53,6 +61,12 @@ pub(super) fn copy_location<R: Read + Seek>(
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<()> {
+    require_point(
+        r#"invoke "java.awt.geom.Point2D.getX()""#,
+        "p",
+        linker,
+        code,
+    );
     let setter = virtual_call(POINT, "setLocation", "(DD)V", linker)?;
     code.push(W::LocalGet(0));
     for name in ["getX", "getY"] {

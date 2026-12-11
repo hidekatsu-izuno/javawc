@@ -20,8 +20,7 @@ pub(in crate::wasm::bytecode) fn slot(builtin: Builtin, name: &str) -> Option<u3
         (Builtin::Collections(Collection::ArraysList), "a") => LIST_ELEMENTS,
         (Builtin::Collections(Collection::Uuid), "leastSigBits") => uuid::LEAST,
         (Builtin::Collections(Collection::Uuid), "mostSigBits") => uuid::MOST,
-        (point::OWNER, "x") => 0,
-        (point::OWNER, "y") => 1,
+        (point::OWNER | point::FLOAT | point::DOUBLE, name) => return point::slot(name),
         (Builtin::Collections(Collection::UnmodifiableCollection), "c")
         | (Builtin::Collections(Collection::UnmodifiableList), "list") => 0,
         (order::WRAPPER, "cmp") => 0,
@@ -112,6 +111,8 @@ pub(in crate::wasm::bytecode) fn descriptor(builtin: Builtin, release: u16) -> O
         ),
         Collections(Collection::EmptyList) => (8842843931221139166, &[], false),
         point::OWNER => (-5276940640259749850, &[("x", "I"), ("y", "I")], false),
+        point::FLOAT => (-2870572449815403710, &[("x", "F"), ("y", "F")], false),
+        point::DOUBLE => (6150783262733311327, &[("x", "D"), ("y", "D")], false),
         Collections(Collection::Uuid) => (
             -4856846361193249489,
             &[("leastSigBits", "J"), ("mostSigBits", "J")],

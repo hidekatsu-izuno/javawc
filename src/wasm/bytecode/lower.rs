@@ -1,5 +1,9 @@
 mod legacy_frames;
 mod literal_arrays;
+mod subroutines;
+mod verification;
+
+pub(in crate::wasm) use verification::verify_class;
 
 use std::{
     borrow::Cow,
@@ -55,9 +59,9 @@ pub(super) fn compile<R: Read + Seek>(
     link: &mut Linker<R>,
     entry: MethodEntry,
 ) -> Result<Body> {
-    let instructions = decode::instructions(class, &method.bytes)?;
+    let decoded = decode::instructions(class, &method.bytes)?;
     let mut allocations = BTreeMap::new();
-    for (offset, operation) in &instructions {
+    for (offset, operation) in &decoded {
         if let Op::New(class) = operation {
             let class = link
                 .classes
@@ -71,6 +75,19 @@ pub(super) fn compile<R: Read + Seek>(
         Vec::new(),
         method,
     )?;
+    let mut expanded = decoded
+        .iter()
+        .any(|(_, operation)| matches!(operation, Op::Jsr { .. } | Op::Ret(_)))
+        .then(|| {
+            subroutines::expand(
+                &decoded,
+                method,
+                &initial,
+                (owner, current, signature, link),
+                &allocations,
+            )
+        })
+        .transpose()?;
     let mut next_frame = Some(initial.clone());
     let uninitialized_this = (current.name == CONSTRUCTOR).then_some(Value::Uninitialized {
         class: owner,
@@ -97,13 +114,25 @@ pub(super) fn compile<R: Read + Seek>(
             _ => bail!("invalid StackMapTable verification type {tag}"),
         })
     };
-    let mut frames = read_stack_maps(method, signature, &mut stack_map_type)?;
-    let legacy = class.version.major < 50 && method.stack_map.is_none();
+    let mut frames = match &mut expanded {
+        Some(expanded) => std::mem::take(&mut expanded.frames),
+        None => read_stack_maps(method, signature, &mut stack_map_type)?,
+    };
+    let instructions = expanded
+        .as_ref()
+        .map_or(decoded.as_slice(), |expanded| &expanded.instructions);
+    let exception_handlers = expanded
+        .as_ref()
+        .map_or(method.handlers.as_slice(), |expanded| &expanded.handlers);
+    let code_end = expanded
+        .as_ref()
+        .map_or(method.bytes.len(), |expanded| expanded.instructions.len());
+    let legacy = expanded.is_some() || class.version.major <= 50 && method.stack_map.is_none();
     let mut leaders = BTreeSet::from([0]);
     leaders.extend(frames.keys().copied());
-    for handler in &method.handlers {
+    for handler in exception_handlers {
         leaders.extend([handler.start, handler.target]);
-        if handler.end < method.bytes.len() {
+        if handler.end < code_end {
             leaders.insert(handler.end);
         }
     }
@@ -137,10 +166,10 @@ pub(super) fn compile<R: Read + Seek>(
                 })
         })
         .collect::<Result<Vec<_>>>()?;
-    let inferred = legacy && (leaders.len() > 1 || !loop_headers.is_empty());
-    if inferred {
+    let inferred = expanded.is_some() || legacy && (leaders.len() > 1 || !loop_headers.is_empty());
+    if inferred && expanded.is_none() {
         frames = legacy_frames::infer(
-            &instructions,
+            instructions,
             &leaders,
             &starts,
             method,
@@ -150,7 +179,7 @@ pub(super) fn compile<R: Read + Seek>(
         )?;
     }
     let mut handlers = Vec::new();
-    for handler in &method.handlers {
+    for handler in exception_handlers {
         let frame = match frames.get(&handler.target) {
             Some(frame) => frame,
             None if inferred => continue,
@@ -171,10 +200,13 @@ pub(super) fn compile<R: Read + Seek>(
         });
     }
     let labels: BTreeMap<_, _> = leaders.iter().copied().zip(0_u32..).collect();
+    for interfaces in literal_arrays::proxy_interfaces(instructions, &starts) {
+        link.register_proxy_interfaces(interfaces.into_iter());
+    }
     let mut literal_reads = BTreeMap::new();
     if !legacy {
         let parameter_slots = signature.params.iter().map(|value| value.slots()).sum();
-        for array in literal_arrays::analyze(&instructions, &starts, parameter_slots) {
+        for array in literal_arrays::analyze(instructions, &starts, parameter_slots) {
             let hint = link.literal_names(&array.names);
             literal_reads.extend(array.reads.into_iter().map(|offset| (offset, hint)));
         }
@@ -257,27 +289,41 @@ pub(super) fn compile<R: Read + Seek>(
         let end = starts.get(block + 1).copied().unwrap_or(instructions.len());
         let mut flow = Flow::Next;
         for (offset, operation) in &instructions[start..end] {
-            while let Some((_, next_line)) = line_entries.next_if(|&&(start, _)| start <= *offset) {
-                line = i32::from(*next_line);
-            }
+            let origin = if let Some(expanded) = &expanded {
+                let origin = expanded.origins[*offset];
+                let index = method.lines.partition_point(|&(start, _)| start <= origin);
+                line = index
+                    .checked_sub(1)
+                    .map_or(-1, |index| i32::from(method.lines[index].1));
+                origin
+            } else {
+                while let Some((_, next_line)) =
+                    line_entries.next_if(|&&(start, _)| start <= *offset)
+                {
+                    line = i32::from(*next_line);
+                }
+                *offset
+            };
             if line != mapped_line {
                 lines.push((code.len(), line));
                 mapped_line = line;
             }
-            for handler in &active {
-                check_exception_edge(&frame, handler.frame, operation, link).with_context(
-                    || format!("exception edge from offset {offset} to {}", handler.target),
-                )?;
+            if expanded.is_none() {
+                for handler in &active {
+                    check_exception_edge(&frame, handler.frame, operation, link).with_context(
+                        || format!("exception edge from offset {origin} to {}", handler.target),
+                    )?;
+                }
             }
             flow = emit(
-                (*offset, operation),
+                (origin, operation),
                 &mut frame,
                 &mut locals,
                 (owner, current, signature, link),
                 &allocations,
                 &mut code,
             )
-            .with_context(|| format!("bytecode offset {offset}"))?;
+            .with_context(|| format!("bytecode offset {origin}"))?;
             if let Some(&hint) = literal_reads.get(offset) {
                 frame.set_top_hint(hint);
             }
@@ -293,19 +339,21 @@ pub(super) fn compile<R: Read + Seek>(
         let fallthrough = if matches!(flow, Flow::Jump(_) | Flow::Switch(_)) {
             None
         } else {
-            Some(
-                *leaders
-                    .get(block + 1)
-                    .context("method falls through end of Code")?,
-            )
+            let target = match &expanded {
+                Some(expanded) => expanded.fallthrough.get(&offset),
+                None => leaders.get(block + 1),
+            };
+            Some(*target.context("method falls through end of Code")?)
         };
         let branch = |target| {
-            frame
-                .check_assignable(
-                    frames.get(&target).unwrap_or(&initial),
-                    |actual, expected| verify_operand_type(link, actual, expected),
-                )
-                .with_context(|| format!("branch to bytecode offset {target}"))?;
+            if expanded.is_none() {
+                frame
+                    .check_assignable(
+                        frames.get(&target).unwrap_or(&initial),
+                        |actual, expected| verify_operand_type(link, actual, expected),
+                    )
+                    .with_context(|| format!("branch to bytecode offset {target}"))?;
+            }
             Ok::<_, anyhow::Error>(labels[&target] as i32)
         };
         let selector = matches!(flow, Flow::Conditional(_) | Flow::Switch(_)).then(|| {
@@ -333,7 +381,7 @@ pub(super) fn compile<R: Read + Seek>(
             W::LocalSet(pc),
             W::Br(depth + if protected { 2 } else { 0 }),
         ]);
-        if fallthrough.is_some() {
+        if fallthrough.is_some() && expanded.is_none() {
             next_frame = Some(frame);
         }
         if protected {
@@ -505,6 +553,18 @@ fn emit_linkage_throw<R: Read + Seek>(
     code.push(W::Block(result.map_or(BlockType::Empty, |value| {
         BlockType::Result(value.wasm())
     })));
+    if let Some(owner) = failure.loader_owner {
+        let name = failure
+            .message
+            .as_deref()
+            .expect("failed symbolic class name");
+        code.extend([
+            W::GlobalGet(link.class_resolution_error(owner, name)),
+            W::Throw(TAG),
+            W::End,
+        ]);
+        return Ok(());
+    }
     if let Some(failure) = error.downcast_ref::<NestHostFailure>() {
         code.extend([
             W::Call(link.nest_host_failure(failure.clone())),
@@ -582,9 +642,7 @@ fn emit<'a, R: Read + Seek>(
             }
             frame.push(value)?;
             match link.allocate(owner, name) {
-                Ok(class) => {
-                    code.extend([W::Call(link.initialize(class)), W::StructNewDefault(class)])
-                }
+                Ok(class) => code.extend([W::Call(link.initialize(class)), link.new_object(class)]),
                 Err(error) => {
                     emit_linkage_throw(link, error, Some((owner, name)), 0, Some(value), code)?
                 }
@@ -611,7 +669,7 @@ fn emit<'a, R: Read + Seek>(
                 link.exception(Builtin::NegativeArraySizeException),
                 code,
             );
-            code.extend([W::LocalGet(length), W::ArrayNewDefault(class)]);
+            code.extend([W::LocalGet(length), link.new_array(class)]);
         }
         Op::MultiArray { class, dimensions } => {
             let rank = class.bytes().take_while(|&byte| byte == b'[').count();
@@ -678,6 +736,7 @@ fn emit<'a, R: Read + Seek>(
             frame.push(kind)?;
             code.push(W::Call(function));
         }
+        Op::MethodHandleLiteral => bail!("ldc of a method handle is not implemented"),
         Op::MethodTypeLiteral(descriptor) => {
             let kind = Value::Ref(
                 link.classes
@@ -718,7 +777,9 @@ fn emit<'a, R: Read + Seek>(
             let hint = frame.hint_from_top(1);
             let found = frame.pop_top()?;
             ensure!(
-                found == *kind || kind.is_reference() && found.is_reference(),
+                found == *kind
+                    || kind.is_reference()
+                        && (found.is_reference() || matches!(found, Value::ReturnAddress(_))),
                 "operand stack expected {kind:?}, found {found:?}"
             );
             frame.store(*slot, found, hint)?;
@@ -965,6 +1026,9 @@ fn emit<'a, R: Read + Seek>(
                 return Ok(Flow::Next);
             }
             let slot = slot.unwrap();
+            if let Some(check) = slot.constraint {
+                code.push(W::Call(check));
+            }
             if *is_static {
                 code.push(W::Call(link.initialize(slot.owner)));
                 if *write {
@@ -1034,6 +1098,13 @@ fn emit<'a, R: Read + Seek>(
             }
         }
         Op::Jump(target) => return Ok(Flow::Jump(*target)),
+        Op::EnterSubroutine { address, target } => {
+            frame.push(Value::ReturnAddress(*address))?;
+            // The destination was bound by the verifier for this call site.
+            code.push(W::I32Const(0));
+            return Ok(Flow::Jump(*target));
+        }
+        Op::Jsr { .. } | Op::Ret(_) => unreachable!("legacy subroutines must be expanded"),
         Op::Branch { target, comparison } => {
             match comparison {
                 Comparison::Int { instruction, unary } => {
@@ -1406,6 +1477,19 @@ struct Frame {
 }
 
 impl Frame {
+    fn expire_subroutines(&mut self, expired: &[usize]) {
+        for slot in &mut self.locals {
+            if matches!(slot, Some(Value::ReturnAddress(address)) if expired.contains(address)) {
+                *slot = None;
+            }
+        }
+        for operand in &mut self.stack {
+            if matches!(operand, Value::ReturnAddress(address) if expired.contains(address)) {
+                *operand = Value::ReturnAddress(0);
+            }
+        }
+    }
+
     fn new(
         locals: impl IntoIterator<Item = Option<Value>>,
         stack: Vec<Value>,
@@ -1447,7 +1531,7 @@ impl Frame {
     fn check_assignable(
         &self,
         expected: &Self,
-        assignable: impl Fn(Value, Value) -> Result<bool>,
+        mut assignable: impl FnMut(Value, Value) -> Result<bool>,
     ) -> Result<()> {
         ensure!(
             self.stack.len() == expected.stack.len(),
@@ -1465,7 +1549,7 @@ impl Frame {
     fn check_locals(
         &self,
         expected: &Self,
-        assignable: impl Fn(Value, Value) -> Result<bool>,
+        mut assignable: impl FnMut(Value, Value) -> Result<bool>,
     ) -> Result<()> {
         ensure!(
             self.uninitialized_this == expected.uninitialized_this,
@@ -1557,7 +1641,7 @@ impl Frame {
     fn pop_assignable(
         &mut self,
         expected: Value,
-        assignable: impl Fn(Value, Value) -> Result<bool>,
+        mut assignable: impl FnMut(Value, Value) -> Result<bool>,
     ) -> Result<()> {
         let kind = self.pop_top()?;
         ensure!(
@@ -1732,9 +1816,9 @@ impl Locals {
 }
 
 fn physical_local(kind: Value) -> Value {
-    if kind.is_reference() {
-        Value::Ref(OBJECT)
-    } else {
-        kind
+    match kind {
+        Value::ReturnAddress(_) => Value::Int,
+        kind if kind.is_reference() => Value::Ref(OBJECT),
+        kind => kind,
     }
 }

@@ -16,7 +16,258 @@ use super::{
     exceptions, loader_method,
     lookup::{MODULE, load_named},
 };
+use crate::wasm::bytecode::{Signature, Value};
 use crate::wasm::bytecode::{documents, exceptions::TAG, threads};
+
+pub(in crate::wasm::bytecode) fn check_preparation<R: Read + Seek>(
+    linker: &mut Linker<R>,
+) -> Result<Body> {
+    let chars = linker.classes.load("[C")?;
+    let string = linker.runtime_string();
+    let mut code = vec![
+        W::LocalGet(0),
+        W::ArrayNewFixed {
+            array_type_index: chars,
+            array_size: 0,
+        },
+        W::Call(linker.import(Import::EnsureClassPrepared)),
+        W::LocalTee(1),
+        W::RefIsNull,
+        W::If(BlockType::Empty),
+        W::Return,
+        W::End,
+        W::LocalGet(1),
+        cast(chars),
+        W::StructNew(string),
+        W::LocalSet(1),
+    ];
+    exceptions::throw_new_with_message(
+        linker.exception(Builtin::LinkageError),
+        W::LocalGet(1),
+        &mut code,
+    );
+    code.push(W::End);
+    Ok(Body::new([PAYLOAD], code))
+}
+
+pub(in crate::wasm::bytecode) fn throw_verify_error<R: Read + Seek>(
+    linker: &mut Linker<R>,
+) -> Result<(Signature, Body)> {
+    let chars = linker.classes.load("[C")?;
+    let string = linker.runtime_string();
+    let mut code = vec![
+        W::LocalGet(0),
+        cast(chars),
+        W::StructNew(string),
+        W::LocalSet(1),
+    ];
+    code.extend(exceptions::new_throwable(
+        linker.exception(Builtin::VerifyError),
+        W::RefNull(NULL_REF),
+        W::LocalGet(1),
+        false,
+    ));
+    code.extend([W::Throw(TAG), W::End]);
+    Ok((
+        Signature {
+            params: vec![Value::Ref(chars)],
+            result: None,
+        },
+        Body::new([PAYLOAD], code),
+    ))
+}
+
+pub(in crate::wasm::bytecode) fn resolve_linkage_class<R: Read + Seek>(
+    linker: &mut Linker<R>,
+) -> Result<(Signature, Body)> {
+    const LOADER: u32 = 0;
+    const CHARS: u32 = 1;
+    const NAME: u32 = 2;
+    const RESULT: u32 = 3;
+    let loader = linker.builtin_instance(Builtin::ClassLoader);
+    let class = linker.builtin_instance(Builtin::Class);
+    let string = linker.runtime_string();
+    let chars = linker.classes.load("[C")?;
+    let mut code = vec![
+        W::LocalGet(CHARS),
+        cast(chars),
+        W::StructNew(string),
+        W::LocalSet(NAME),
+    ];
+    exceptions::open_catch(&mut code);
+    load_named(NAME, LOADER, RESULT, linker, &mut code)?;
+    code.extend([W::LocalGet(RESULT), cast(class), W::Return]);
+    exceptions::close_catch(&mut code);
+    let missing = linker.exception(Builtin::ClassNotFoundException);
+    code.extend([
+        W::LocalTee(RESULT),
+        W::RefTestNonNull(HeapType::Concrete(missing)),
+        W::If(BlockType::Empty),
+        W::RefNull(HeapType::Concrete(class)),
+        W::Return,
+        W::End,
+        W::LocalGet(RESULT),
+        W::Throw(TAG),
+        W::End,
+    ]);
+    Ok((
+        Signature {
+            params: vec![Value::Ref(loader), Value::Ref(chars)],
+            result: Some(Value::Ref(class)),
+        },
+        Body::new([PAYLOAD, PAYLOAD], code),
+    ))
+}
+
+pub(in crate::wasm::bytecode) fn verify_handler_type<R: Read + Seek>(
+    linker: &mut Linker<R>,
+) -> Result<(Signature, Body)> {
+    const LOADER: u32 = 0;
+    const BINARY: u32 = 1;
+    const INTERNAL: u32 = 2;
+    const NAMED_CLASS: u32 = 3;
+    const MESSAGE: u32 = 4;
+    const CATCH: u32 = 5;
+
+    let loader = linker.builtin_instance(Builtin::ClassLoader);
+    let class = linker.builtin_instance(Builtin::Class);
+    let chars = linker.classes.load("[C")?;
+    let string = linker.runtime_string();
+    let mut code = vec![
+        W::LocalGet(INTERNAL),
+        cast(chars),
+        W::StructNew(string),
+        W::LocalSet(MESSAGE),
+        W::Block(BlockType::Empty),
+        W::LocalGet(INTERNAL),
+        cast(chars),
+        W::ArrayLen,
+        W::I32Eqz,
+        W::BrIf(0),
+        W::LocalGet(INTERNAL),
+        cast(chars),
+        W::I32Const(0),
+        W::ArrayGetU(chars),
+        W::I32Const(i32::from(b'[')),
+        W::I32Eq,
+        W::BrIf(0),
+        W::LocalGet(BINARY),
+        cast(chars),
+        W::StructNew(string),
+        W::LocalSet(NAMED_CLASS),
+    ];
+    load_verification_mirror(NAMED_CLASS, MESSAGE, LOADER, CATCH, linker, &mut code)?;
+    code.push(W::Loop(BlockType::Empty));
+    documents::field(class, super::lookup::NAME, CATCH, &mut code);
+    code.extend([
+        W::Call(super::super::concat::word("java.lang.Throwable", linker)),
+        W::Call(linker.string_equals()),
+        W::If(BlockType::Empty),
+        W::Return,
+        W::End,
+    ]);
+    documents::field(class, dynamic_class::MIRROR_SUPERCLASS, CATCH, &mut code);
+    code.extend([
+        W::LocalTee(CATCH),
+        W::RefIsNull,
+        W::BrIf(1),
+        W::Br(0),
+        W::End,
+        W::End,
+    ]);
+    let detail = super::super::concat::word(" is not a subclass of java.lang.Throwable", linker);
+    code.extend([
+        W::LocalGet(MESSAGE),
+        W::Call(detail),
+        W::Call(linker.concatenate_strings(2)),
+        W::LocalSet(MESSAGE),
+    ]);
+    code.extend(exceptions::new_throwable(
+        linker.exception(Builtin::VerifyError),
+        W::RefNull(NULL_REF),
+        W::LocalGet(MESSAGE),
+        true,
+    ));
+    code.extend([W::Throw(TAG), W::End]);
+    Ok((
+        Signature {
+            params: vec![Value::Ref(loader), Value::Ref(chars), Value::Ref(chars)],
+            result: None,
+        },
+        Body::new([PAYLOAD, PAYLOAD, PAYLOAD], code),
+    ))
+}
+
+pub(in crate::wasm::bytecode) fn load_verification_class<R: Read + Seek>(
+    linker: &mut Linker<R>,
+) -> Result<(Signature, Body)> {
+    const LOADER: u32 = 0;
+    const CHARS: u32 = 1;
+    const INTERNAL: u32 = 2;
+    const BINARY: u32 = 3;
+    const RESULT: u32 = 4;
+
+    let loader = linker.builtin_instance(Builtin::ClassLoader);
+    let class = linker.builtin_instance(Builtin::Class);
+    let chars = linker.classes.load("[C")?;
+    let string = linker.runtime_string();
+    let replace =
+        documents::virtual_call(Builtin::String, "replace", "(CC)Ljava/lang/String;", linker)?;
+    let mut code = vec![
+        W::LocalGet(CHARS),
+        cast(chars),
+        W::StructNew(string),
+        W::LocalTee(INTERNAL),
+        W::I32Const(i32::from(b'/')),
+        W::I32Const(i32::from(b'.')),
+        W::Call(replace),
+        W::LocalSet(BINARY),
+    ];
+    load_verification_mirror(BINARY, INTERNAL, LOADER, RESULT, linker, &mut code)?;
+    code.extend([W::LocalGet(RESULT), cast(class), W::End]);
+    Ok((
+        Signature {
+            params: vec![Value::Ref(loader), Value::Ref(chars)],
+            result: Some(Value::Ref(class)),
+        },
+        Body::new([PAYLOAD, PAYLOAD, PAYLOAD], code),
+    ))
+}
+
+fn load_verification_mirror<R: Read + Seek>(
+    binary: u32,
+    internal: u32,
+    loader: u32,
+    result: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    code.push(W::Block(BlockType::Empty));
+    exceptions::open_catch(code);
+    load_named(binary, loader, result, linker, code)?;
+    code.push(W::Br(2));
+    exceptions::close_catch(code);
+    let missing = linker.exception(Builtin::ClassNotFoundException);
+    code.extend([
+        W::LocalTee(result),
+        W::RefTestNonNull(HeapType::Concrete(missing)),
+        W::If(BlockType::Empty),
+    ]);
+    code.extend(exceptions::new_throwable(
+        linker.exception(Builtin::NoClassDefFoundError),
+        W::LocalGet(result),
+        W::LocalGet(internal),
+        true,
+    ));
+    code.extend([
+        W::Throw(TAG),
+        W::End,
+        W::LocalGet(result),
+        W::Throw(TAG),
+        W::End,
+    ]);
+    Ok(())
+}
 
 #[derive(Clone, Copy)]
 pub(in crate::wasm::bytecode) enum Overload {
@@ -42,9 +293,11 @@ impl Overload {
         let locals = DefinitionInput {
             loader: 0,
             bytes,
+            offset: bytes + 1,
             name,
             domain,
             anchor: None,
+            hidden: None,
             first,
         }
         .emit(linker, &mut code)?;
@@ -53,15 +306,22 @@ impl Overload {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(in crate::wasm::bytecode) struct HiddenDefinition {
+    pub options: u32,
+    pub initialize: u32,
+    pub data: Option<u32>,
+}
+
 // The anchor Class is on the operand stack. The byte array is argument 1.
 pub(in crate::wasm::bytecode) fn lookup<R: Read + Seek>(
+    first: u32,
+    hidden: Option<HiddenDefinition>,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
-    const LENGTH: u32 = 3;
-    const LOADER: u32 = 4;
-    const ANCHOR: u32 = 5;
-    const DOMAIN: u32 = 6;
+    let (offset, length, loader, anchor, domain) =
+        (first, first + 1, first + 2, first + 3, first + 4);
     let bytes = linker.classes.load("[B")?;
     let get_loader = documents::virtual_call(
         Builtin::Class,
@@ -75,22 +335,31 @@ pub(in crate::wasm::bytecode) fn lookup<R: Read + Seek>(
         "()Ljava/security/ProtectionDomain;",
         linker,
     )?;
-    code.push(W::LocalSet(ANCHOR));
+    code.push(W::LocalSet(anchor));
     documents::nonnull(1, linker, code);
     code.extend([
         W::LocalGet(1),
         cast(bytes),
         W::ArrayLen,
-        W::LocalSet(LENGTH),
+        W::LocalSet(length),
     ]);
     code.extend([
-        W::LocalGet(ANCHOR),
+        W::LocalGet(anchor),
         W::Call(get_loader),
-        W::LocalTee(LOADER),
+        W::LocalTee(loader),
         W::RefIsNull,
         W::If(BlockType::Empty),
     ]);
-    let message = super::super::concat::word("Lookup.defineClass for the bootstrap loader", linker);
+    let message = super::super::concat::word(
+        match hidden {
+            Some(HiddenDefinition { data: Some(_), .. }) => {
+                "Lookup.defineHiddenClassWithClassData for the bootstrap loader"
+            }
+            Some(_) => "Lookup.defineHiddenClass for the bootstrap loader",
+            None => "Lookup.defineClass for the bootstrap loader",
+        },
+        linker,
+    );
     exceptions::throw_new_with_message(
         linker.exception(Builtin::UnsupportedOperationException),
         W::Call(message),
@@ -98,19 +367,21 @@ pub(in crate::wasm::bytecode) fn lookup<R: Read + Seek>(
     );
     code.extend([
         W::End,
-        W::LocalGet(ANCHOR),
+        W::LocalGet(anchor),
         W::Call(get_domain),
-        W::LocalSet(DOMAIN),
+        W::LocalSet(domain),
     ]);
     let mut locals = vec![ValType::I32, ValType::I32, PAYLOAD, PAYLOAD, PAYLOAD];
     locals.extend(
         DefinitionInput {
-            loader: LOADER,
+            loader,
             bytes: 1,
+            offset,
             name: None,
-            domain: Some(DOMAIN),
-            anchor: Some(ANCHOR),
-            first: 7,
+            domain: Some(domain),
+            anchor: Some(anchor),
+            hidden,
+            first: first + 5,
         }
         .emit(linker, code)?,
     );
@@ -120,9 +391,11 @@ pub(in crate::wasm::bytecode) fn lookup<R: Read + Seek>(
 struct DefinitionInput {
     loader: u32,
     bytes: u32,
+    offset: u32,
     name: Option<u32>,
     domain: Option<u32>,
     anchor: Option<u32>,
+    hidden: Option<HiddenDefinition>,
     first: u32,
 }
 
@@ -169,13 +442,15 @@ impl DefinitionInput {
         linker: &mut Linker<R>,
         code: &mut Vec<W<'static>>,
     ) -> Result<Vec<ValType>> {
-        linker.enable_runtime_class_definition();
+        linker.enable_runtime_class_definition()?;
         let Self {
             loader: receiver,
             bytes,
+            offset,
             name,
             domain,
             anchor,
+            hidden,
             first,
         } = self;
         let (
@@ -220,11 +495,11 @@ impl DefinitionInput {
             cast(byte_array),
             W::ArrayLen,
             W::LocalTee(size),
-            W::LocalGet(bytes + 1),
+            W::LocalGet(offset),
             W::I32LtU,
-            W::LocalGet(bytes + 2),
+            W::LocalGet(offset + 1),
             W::LocalGet(size),
-            W::LocalGet(bytes + 1),
+            W::LocalGet(offset),
             W::I32Sub,
             W::I32GtU,
             W::I32Or,
@@ -242,13 +517,22 @@ impl DefinitionInput {
         code.extend([
             W::LocalGet(bytes),
             cast(byte_array),
-            W::LocalGet(bytes + 1),
-            W::LocalGet(bytes + 2),
+            W::LocalGet(offset),
+            W::LocalGet(offset + 1),
             W::I32Const(0),
             W::ArrayNewDefault(chars),
             W::I32Const(i32::from(linker.classes.target_release())),
             W::I32Const(i32::from(linker.classes.preview_enabled())),
-            W::I32Const(i32::from(linker.classes.servlet_namespace_remapped())),
+            W::I32Const(
+                i32::from(linker.classes.servlet_namespace_remapped())
+                    * dynamic_class::REMAP_SERVLET
+                    | dynamic_class::INSTANCE_MEMBERS
+                    | if hidden.is_some() {
+                        dynamic_class::HIDDEN
+                    } else {
+                        0
+                    },
+            ),
             W::Call(linker.import(Import::PrepareDefinedClass)),
             W::LocalSet(flags),
             W::LocalSet(parent),
@@ -290,9 +574,11 @@ impl DefinitionInput {
             W::LocalSet(binary),
         ]);
         if let Some(anchor) = anchor {
-            validate_lookup_package(anchor, token, binary, linker, code)?;
+            validate_lookup_package(anchor, token, binary, hidden.is_some(), linker, code)?;
         }
-        reject_duplicate(receiver, binary, linker, code);
+        if hidden.is_none() {
+            reject_duplicate(receiver, binary, linker, code);
+        }
 
         if linker.classes.target_release() >= 9 {
             if let Some(anchor) = anchor {
@@ -395,7 +681,9 @@ impl DefinitionInput {
         code.extend(finish);
         // Resolving a supertype invokes Java loader code, which can initiate
         // another definition of the same class before this one is published.
-        reject_duplicate(receiver, binary, linker, code);
+        if hidden.is_none() {
+            reject_duplicate(receiver, binary, linker, code);
+        }
         code.extend([
             W::LocalGet(token),
             W::RefAsNonNull,
@@ -422,7 +710,20 @@ impl DefinitionInput {
         );
         code.push(W::I32Const(0));
         super::loader::package_prefix(binary, next, linker, code)?;
-        code.extend([W::LocalGet(binary), W::LocalGet(id), W::LocalGet(module)]);
+        if hidden.is_some() {
+            code.extend([
+                W::LocalGet(token),
+                W::RefAsNonNull,
+                W::LocalGet(parent),
+                cast(chars),
+                W::Call(linker.import(Import::PreparedHiddenClassName)),
+                cast(chars),
+                W::StructNew(string),
+            ]);
+        } else {
+            code.push(W::LocalGet(binary));
+        }
+        code.extend([W::LocalGet(id), W::LocalGet(module)]);
         code.push(W::LocalGet(flags));
         code.extend([
             W::LocalGet(token),
@@ -456,9 +757,34 @@ impl DefinitionInput {
             W::RefNull(NULL_REF),
         ]);
         super::loader::package_name(binary, next, linker, code)?;
+        code.push(W::RefNull(NULL_REF));
+        if let Some(hidden) = hidden {
+            code.extend([
+                W::LocalGet(hidden.options),
+                W::I32Const(1),
+                W::I32And,
+                W::If(BlockType::Result(PAYLOAD)),
+                W::LocalGet(anchor.expect("hidden class lookup anchor")),
+                W::Call(linker.nest_host()),
+                W::Else,
+                W::RefNull(NULL_REF),
+                W::End,
+            ]);
+            if let Some(data) = hidden.data {
+                linker.enable_class_data_element_reader();
+                let array = linker.classes.load("[Ljava/lang/Object;")?;
+                code.extend([
+                    W::LocalGet(data),
+                    W::ArrayNewFixed {
+                        array_type_index: array,
+                        array_size: 2,
+                    },
+                ]);
+            }
+        } else {
+            code.push(W::RefNull(NULL_REF));
+        }
         code.extend([
-            W::RefNull(NULL_REF),
-            W::RefNull(NULL_REF),
             W::LocalGet(token),
             W::RefAsNonNull,
             W::Call(linker.import(Import::PreparedClassModifiers)),
@@ -468,24 +794,46 @@ impl DefinitionInput {
         } else {
             code.push(W::RefNull(NULL_REF));
         }
+        code.extend([W::StructNew(class), W::LocalSet(mirror)]);
+        if hidden.is_none() {
+            code.extend([
+                W::LocalGet(receiver),
+                W::LocalGet(binary),
+                W::LocalGet(mirror),
+                W::Call(linker.record_class_initiation()),
+            ]);
+        }
         code.extend([
-            W::StructNew(class),
-            W::LocalSet(mirror),
             W::LocalGet(token),
             W::RefAsNonNull,
             W::LocalGet(mirror),
             cast(class),
             W::Call(linker.import(Import::PublishDefinedClass)),
-            W::LocalGet(receiver),
-            W::LocalGet(binary),
-            W::LocalGet(mirror),
-            W::Call(linker.record_class_initiation()),
         ]);
         if linker.classes.target_release() >= 9 {
             code.extend([
                 W::LocalGet(mirror),
                 W::Call(linker.defined_class_package()),
                 W::Drop,
+            ]);
+        }
+        if let Some(hidden) = hidden {
+            code.extend([
+                W::LocalGet(id),
+                W::Call(linker.check_class_preparation()),
+                W::LocalGet(hidden.options),
+                W::I32Const(2),
+                W::I32And,
+                W::If(BlockType::Empty),
+            ]);
+            super::pin_hidden_class(receiver, mirror, text, linker, code)?;
+            code.extend([
+                W::End,
+                W::LocalGet(hidden.initialize),
+                W::If(BlockType::Empty),
+                W::LocalGet(id),
+                W::Call(linker.initialize_defined_class()),
+                W::End,
             ]);
         }
         code.push(W::LocalGet(mirror));
@@ -512,6 +860,7 @@ fn validate_lookup_package<R: Read + Seek>(
     anchor: u32,
     token: u32,
     binary: u32,
+    hidden: bool,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<()> {
@@ -562,6 +911,9 @@ fn validate_lookup_package<R: Read + Seek>(
         code,
     );
     code.push(W::End);
+    if hidden {
+        return Ok(());
+    }
     documents::field(class, super::lookup::NAME, anchor, code);
     code.extend([
         W::LocalGet(binary),
@@ -779,6 +1131,13 @@ impl DefinitionHierarchy {
             );
             code.push(W::End);
         }
+        code.extend([
+            W::LocalGet(self.token),
+            W::RefAsNonNull,
+            W::LocalGet(result),
+            cast(self.class),
+            W::Call(linker.import(Import::RecordDefinedSupertype)),
+        ]);
         Ok(())
     }
 

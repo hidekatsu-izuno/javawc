@@ -1,5 +1,7 @@
 # javawc のアーカイブコンパイラと標準ランタイムの計画
 
+**✅ 完了** は、実装と動作確認を終えた項目の目印とする。
+
 ## 現行方針
 
 javawc のコンパイラは JAR・WAR 内のクラスファイルを入力とする。旧ソースコンパイラで得た実験結果は設計資料として残している。以下のソースコンパイルやソース版の実装への記述は、その時点での試作を指す。
@@ -77,6 +79,64 @@ PKCS#12 の秘密鍵はエントリー単位で保持し、`KeyStore.getKey()` �
 2. クラスファイルのデコード・検証と、基本命令から WasmGC へのコンパイルを通す。現時点では `compile --entry` が `tableswitch` と `lookupswitch` を含む分岐の型をスタックマップで検証し、WAR や Spring Boot の依存 JAR も含めて到達可能な呼び出しをリンクする。一つのゲストスレッドで `ConstantValue`、スーパークラスと対象インターフェースの初期化順序、`<clinit>` の再入と失敗を扱う。WasmGC 上でコンストラクター、インスタンスフィールド、継承、クラスとインターフェースへのキャスト、仮想呼び出しを実行する。インターフェースの既定メソッド、`Interface.super`、静的・非公開メソッド、ジェネリクスのブリッジをリンクする。例外テーブルに従って例外オブジェクトを受け渡す。プリミティブ配列と参照配列の読み書き、多次元配列、配列の共変性、`clone`、`System.arraycopy` を実装した。アーカイブ内の依存先が欠落または変更された場合に、フィールドアクセス、メソッド呼び出し、クラスリテラルから捕捉可能なリンク例外を送出する。その他のシンボル解決箇所、ランタイム生成メッセージの残り、Rust ランタイム内のフレーム、クラス初期化を待つ複数スレッドの処理は実装途上。[バイトコードコンパイラ](../src/wasm/bytecode.rs)
 3. Rust 標準ライブラリのブートストラップと動的なクラス定義・リンクを接続する。バイナリ経路に UTF-16 の `String` とその基本コンストラクター、引数配列、標準出力・標準エラー、`System.exit` を接続した。リンク済みの型に対してメソッド・コンストラクター・フィールドの検索と列挙を実装した。リフレクションは通常の呼び出しと同じ実装とフィールドを使い、アクセス制御、ボックス化、拡大変換を行う。互換性と性能の基準を個別に記録する。[バイナリ経路のリフレクション](../src/wasm/bytecode/reflection.rs)
 4. 通常 WAR と Spring Boot の起動経路を接続し、Servlet、HTTP クライアント、クラスパスリソース、サービスプロバイダーの統合を確認する。通常 JAR の `Main-Class` と Spring Boot の `Start-Class` を起点にアプリをコンパイルし、`javawc-cli run` の埋め込み Wasmtime で起動できる。`ClassLoader` と `Class` のストリーム API は、入れ子のライブラリ、親ローダーの優先、マルチリリースを反映したリソースを Wasm から読み取る。`.class` は仮想クラスとして提供する。`ClassLoader.loadClass` が配備物を名前で検索し、直接呼び出しと `Method.invoke` は対応する Rust ランタイムまたは WasmGC の本体を実行する。Servlet コンテナ、Spring Boot フレームワークの起動、動的クラス定義は実装途上。
+
+**✅ 完了** `ClassLoader.defineClass` で定義したクラスのフィールドの検索・列挙と基本的な読み書きを実装した。`Field` は定義ローダーを含めて宣言元と型を識別し、通常のバイトコードが使う WasmGC のインスタンスフィールドと静的フィールドにアクセスする。公開フィールドとアクセス制限を解除したフィールドについて、継承、プリミティブの拡大変換、参照型の検査、静的フィールドの初期化と失敗を Java 8・11・17・21・25 の OpenJDK と照合した。[コード生成](../src/wasm/bytecode/reflection/defined/fields.rs) · [比較用フィクスチャ](../tests/fixtures/DefinedFieldProbe.java)
+
+**✅ 完了** 実行時に定義した record は `Class.isRecord()` が真になり、`setAccessible(true)` の後もコンポーネントの `final` フィールドへの書き込みに `IllegalAccessException` を返す。Java 17・21・25 で確認した。[record の比較用フィクスチャ](../tests/fixtures/DefinedRecordFieldProbe.java)
+
+**✅ 完了** `Lookup.defineClass` で名前付きモジュールに追加したクラスのフィールドに、コンパイル時に解決した公開・開放規則を適用する。Wasm に格納した設定をランタイムが読み取り、`Field.canAccess` とアクセス検査、`trySetAccessible`／`setAccessible` の可否を判定する。閉じたパッケージ、開放されたパッケージ、同一モジュール内からのアクセスを、Java 25 の OpenJDK と生成 Wasm の単独実行で照合した。[比較用フィクスチャ](../tests/fixtures/dynamic-field-module/DefinedFieldModuleAccessProbe.java)
+
+**✅ 完了** 動的フィールドの `canAccess` と読み書きは、パッケージ名と定義ローダーで実行時パッケージを比較する。別パッケージのサブクラスから `protected` のインスタンスフィールドへアクセスするときは、レシーバーの型も確認する。Wasm イメージ間で `Field` とプリミティブ型の `Class` を共有する。Java 11・17・21・25 で、別ローダー、親子間の `Field` の受け渡し、`int.class` の参照同一性とアクセス検査を OpenJDK と照合した。[比較用フィクスチャ](../tests/fixtures/DefinedFieldAccessProbe.java)
+
+**✅ 完了** `Class.getNestHost`、`getNestMembers`、`isNestmateOf` は、アーカイブ内と実行時定義のクラスのネスト属性を定義ローダーに従って解決する。ホストとメンバーの両方の宣言を照合し、ネスト照会はクラスを初期化しない。非公開フィールドのリフレクションと VarHandle のアクセス判定で同じ解決結果を使う。メンバーが欠けたときの Java 11 と Java 17 以降の違いを含め、Java 11・17・21・25 の OpenJDK と照合した。[比較用フィクスチャ](../tests/fixtures/DynamicNestProbe.java) · [Java 11 の Class](https://docs.oracle.com/en/java/javase/11/docs/api/java.base/java/lang/Class.html#getNestMembers()) · [Java 25 の Class](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/Class.html#getNestMembers())
+
+比較用 JAR では `DefinedFieldParent.class` と `DefinedFieldModule.class` を同名の `.bin` に、`DefinedFieldRecord.class` を `record.bin` に改名し、JAR のルートへ格納する。各フィクスチャの `Probe` クラスとその内部クラスは通常どおり格納する。
+
+アクセス判定の比較用 JAR では `DynamicFieldAccessTarget.class`、`DynamicFieldAccessPeer.class`、`DynamicFieldAccessChild.class` を同名の `.bin` に改名し、JAR のルートへ格納する。
+
+名前付きモジュールの比較では `dynamic-field-module` の `module-info.java` とパッケージ内の型を別の JAR にまとめる。`ClosedMember.class` と `OpenMember.class` は `closed-member.bin` と `open-member.bin` としてその JAR のルートへ格納する。`Probe` の JAR を起動するときは、名前付きモジュールの JAR を `--module-path` に渡し、`--add-modules fieldaccess.fixture` を指定する。
+
+ネストの比較用 JAR では `DynamicNestFixture` とその内部クラスの `.class` を同名の `.bin` に改名し、JAR のルートへ格納する。
+
+**✅ 完了** `MethodHandles.Lookup.defineHiddenClass` は定義ごとに固有の型を作り、クラスローダーの名前検索から隠す。`NESTMATE` は Lookup のネストを使い、`STRONG` は定義ローダーの生存中にクラスを保持する。Java 17・21・25 の OpenJDK と Wasmtime で、初期化のタイミング、同じバイト列から作った型の同一性、名前検索、ネストの非公開メンバーへのアクセス、自己参照と配列を照合した。比較用 JAR は `hiddencheck/HiddenClassProbe$Body.class` を通常どおり収録し、同じバイト列をルートの `hidden-body.bin` にも格納する。[比較用フィクスチャ](../tests/fixtures/HiddenClassProbe.java) · [Lookup の仕様](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/invoke/MethodHandles.Lookup.html#defineHiddenClass(byte%5B%5D,boolean,java.lang.invoke.MethodHandles.Lookup.ClassOption...))
+
+**✅ 完了** `Lookup.defineHiddenClassWithClassData` は渡されたオブジェクトをクラスの生存期間中保持する。`MethodHandles.classData` と `classDataAt` の `ORIGINAL` 検査、取得時の初期化、プリミティブ型の拡張変換を実装した。`classDataAt` の `List.get` は、データを渡した Wasm インスタンスで実行する。Java 17・21・25 の OpenJDK と Wasmtime で、参照同一性、直接呼び出しと `CONSTANT_Dynamic` からの呼び出し、定数のキャッシュを照合した。[比較用フィクスチャ](../tests/fixtures/HiddenClassDataProbe.java) · [MethodHandles の仕様](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/invoke/MethodHandles.html#classData(java.lang.invoke.MethodHandles.Lookup,java.lang.String,java.lang.Class))
+
+比較用 JAR のルートには、`hiddencheck/HiddenClassDataProbe$Body.class` と同じバイト列を `hidden-data-body.bin` として格納する。`GenerateHiddenClassDataConstants.java` を Java 25 で実行してクラスファイルを生成し、`hidden-data-constants.bin` として同梱する。
+
+**✅ 完了** 隠しクラスの `this_class` が指す定数は隠しクラス自身を表し、メソッド・コンストラクター・フィールドの署名に現れる元の名前は定義ローダーで通常クラスとして解決する。Java 17・21・25 の OpenJDK と Wasmtime で、リフレクションによる型取得と呼び出し、通常クラスが見つからないときの例外、互換性のない戻り値を拒否する検証、隠しクラス自身を使うクラス定数・配列生成・例外捕捉を照合した。[比較用フィクスチャ](../tests/fixtures/HiddenClassSignatureProbe.java) · [隠しクラスの定義規則](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/invoke/MethodHandles.Lookup.html#defineHiddenClass(byte%5B%5D,boolean,java.lang.invoke.MethodHandles.Lookup.ClassOption...))
+
+署名の比較用 JAR では `HiddenClassSignatureProbe$Body.class`、`HiddenClassSignatureProbe$InvalidReturn.class`、`HiddenClassSignatureProbe$HiddenException.class` をそれぞれ `body.bin`、`invalid.bin`、`throwable.bin` としてルートにも格納する。`HiddenClassSignatureProbe$MissingNominal.class` は `missing.bin` としてルートにだけ格納する。
+
+**✅ 完了** `Class.descriptorString` を実装し、`MethodType` のディスクリプタ生成と共有する。隠しクラスとその配列の型では、パッケージ区切りを `/` に、隠しクラス固有の接尾辞の区切りを `.` にする。通常の参照型、プリミティブ型、配列を含めて Java 17・21・25 の OpenJDK と Wasmtime で照合した。[比較用フィクスチャ](../tests/fixtures/HiddenClassSignatureProbe.java) · [Class.descriptorString の仕様](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/Class.html#descriptorString())
+
+**✅ 完了** 同一の Wasmtime ストア内で、配備物と実行時定義クラスの間をリフレクション、フィールドアクセス、クラスデータ経由で渡る参照に、作成元の Java クラスを保持する。`getClass`、`instanceof`、`checkcast`、`Class.cast`、`Class.isAssignableFrom` は、そのクラスのスーパークラス・インターフェース・配列要素型を使う。同名でも定義ローダーが異なるクラスを区別する。Java 17・21・25 の OpenJDK と Wasmtime で照合した。比較用 JAR には `CrossImageTypeProbe$Body.class` と `CrossImageTypeProbe$Payload.class` を通常どおり収録し、同じバイト列をルートの `image-types.bin` と `image-payload.bin` にも格納する。[比較用フィクスチャ](../tests/fixtures/CrossImageTypeProbe.java) · [JVM のクラス同一性](https://docs.oracle.com/javase/specs/jvms/se25/html/jvms-5.html#jvms-5.3)
+
+**✅ 完了** 同一の Wasmtime ストア内で、配備物と実行時定義クラスが共有する組み込みオブジェクトに、組み込みクラスごとの共通 WasmGC 型を使う。受け取り側で仮想呼び出しを行うときは、登録済みの実クラスに対応するメソッドを遅延コンパイルし、元の参照をそのまま渡す。隠しクラスと配備物の双方向で、`ArrayList` と `LinkedList` の操作、`Object.toString()` のオーバーライド選択、Java 例外の捕捉を Java 17・21・25 の OpenJDK と照合した。比較用 JAR には `CrossImageVirtualProbe$Body.class` を通常どおり収録し、同じバイト列をルートの `image-virtual.bin` にも格納する。[比較用フィクスチャ](../tests/fixtures/CrossImageVirtualProbe.java) · [JVM のメソッド選択](https://docs.oracle.com/javase/specs/jvms/se25/html/jvms-5.html#jvms-5.4.6)
+
+**✅ 完了** 同一の Wasmtime ストア内で、組み込みクラスとインターフェース、およびその配列の `Class` ミラーを Wasm インスタンス間で共有する。共有識別子はメタデータの参照時に、そのインスタンスの型番号に変換する。参照配列の WasmGC 型は要素クラスの同一性も使って区別する。Java 17・21・25 の OpenJDK と、JAR 本体と隠しクラスの双方向の参照同一性、配列の要素型、リフレクションによるインターフェースとメソッドの検索を照合した。比較用 JAR には `CrossImageClassIdentityProbe$Body.class` を通常どおり収録し、同じバイト列をルートの `image-class.bin` にも格納する。[比較用フィクスチャ](../tests/fixtures/CrossImageClassIdentityProbe.java) · [JVM のクラス同一性](https://docs.oracle.com/javase/specs/jvms/se25/html/jvms-5.html#jvms-5.3)
+
+**✅ 完了** 同一の Wasmtime ストア内で、別インスタンスから渡されたアプリ定義オブジェクトに対する組み込み型の仮想メソッドを、実際のレシーバ型で選択する。オーバーライドやインターフェースの既定メソッドへの呼び出しを遅延コンパイルし、受け取った参照と既存のクラス状態を使う。Java 17・21・25 の OpenJDK と、`List`・`AbstractList`・`Object` 経由の呼び出し、既定メソッド、アプリの静的フィールド、Java 例外、JAR 本体への逆方向の呼び出しを照合した。Java 8・11 では `ClassLoader.defineClass` で定義した `IntSupplier` を比較した。比較用 JAR には `DefinedBuiltinDispatchProbe$Body.class` を通常どおり収録し、同じバイト列をルートの `dispatch-body.bin` にも格納する。[比較用フィクスチャ](../tests/fixtures/DefinedBuiltinDispatchProbe.java) · [JVM のメソッド選択](https://docs.oracle.com/javase/specs/jvms/se25/html/jvms-5.html#jvms-5.4.6)
+
+**✅ 完了** 同一の Wasmtime ストアにリンクした Wasm インスタンス間で、`System.in`・`System.out`・`System.err`、`Locale` の既定値とカテゴリ別既定値、`Charset.defaultCharset()` を共有する。標準入出力はそれぞれ初期化済みかを保持し、`null` への差し替えも共有する。差し替えたストリームと標準フィルターの接続先には、作成元の Java クラスを保持する。`Locale` と `StandardCharsets` の定数も共有する。Java 8・11・17・21・25 の OpenJDK と双方向の差し替え、読み書き、定数の参照同一性を照合し、共有状態を使う Servlet コンポーネントも HTTP で確認した。比較用 JAR では `SharedBuiltinStateProbe$Body.class` をルートの `state-body.bin` にも格納する。Java 8・11 の比較では `ClassLoader.defineClass` で準備する。[比較用フィクスチャ](../tests/fixtures/SharedBuiltinStateProbe.java) · [Java の System](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/System.html)
+
+**✅ 完了** 同一の Wasmtime ストア内で、配備物と実行時定義クラスがラムダを双方向に受け渡し、標準およびアプリ定義の関数型インターフェースから呼び出せる。レシーバーの Java の型を確認して作成元の Wasm 関数を呼び、捕捉した値、作成元クラスの静的状態、戻り値、Java 例外を保持する。Java 25 では隠しクラスと戻り値型が異なるブリッジを照合した。Java 8・11・17・21 では `ClassLoader.defineClass` で定義したクラスとの双方向の呼び出しを OpenJDK と照合した。比較用 JAR には `CrossImageLambdaProbe$Body.class` をルートの `lambda-body.bin` として格納する。[比較用フィクスチャ](../tests/fixtures/CrossImageLambdaProbe.java) · [LambdaMetafactory](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/invoke/LambdaMetafactory.html)
+
+**✅ 完了** Wasm インスタンス間で受け渡したラムダが継承する既定メソッドを、実クラスのインターフェース階層から選び、作成元で実行する。サブインターフェースのオーバーライド、`Interface.super`、交差型に含まれる追加インターフェース、標準の `Function.andThen` を Java 8・11・17・21・25 の OpenJDK と照合した。Java 25 では隠しクラスとの受け渡し、インターフェースを更新した場合の `AbstractMethodError` と `IncompatibleClassChangeError`、未呼び出しの既定メソッドだけが使う依存クラスの欠落も照合した。比較用 JAR では `CrossImageLambdaDefaultProbe$Body.class` をルートの `lambda-default.bin` として格納する。[比較用フィクスチャ](../tests/fixtures/CrossImageLambdaDefaultProbe.java) · [JVM のメソッド選択](https://docs.oracle.com/javase/specs/jvms/se25/html/jvms-5.html#jvms-5.4.6)
+
+**✅ 完了** 同一の Wasmtime ストアで、単一または空のインターフェース列から生成した動的プロキシを Wasm インスタンス間で受け渡せる。インターフェースのメソッドと `equals`・`hashCode`・`toString` を作成元の `InvocationHandler` に転送する。ハンドラーを取得して直接呼び出すときも作成元で実行する。ハンドラーに渡す `Method` は宣言元とシグネチャを保持し、プロキシの `Class` から直接実装するインターフェースを取得できる。システムとプラットフォームのクラスローダーはストア内で共有する。Java 8・11・17・21・25 の OpenJDK と双方向の転送、ハンドラーの参照同一性、検査例外のラップを照合した。Java 25 では隠しクラスも使った。比較用 JAR では `CrossImageProxyProbe$Body.class` をルートの `proxy-body.bin` として格納する。[比較用フィクスチャ](../tests/fixtures/CrossImageProxyProbe.java) · [Java Proxy](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/reflect/Proxy.html)
+
+**✅ 完了** コンパイル時に判明した順序付きのインターフェース列から複数インターフェースのプロキシを生成する。同じ Wasm インスタンスと定義ローダーでは同じ列の `Class` を再利用し、逆順の列には別のクラスを使う。重複するメソッドは先に指定されたインターフェースから `Method` を選ぶ。共変の戻り値ごとに呼び出し口を生成し、同じ呼び出し口の検査例外は各宣言が許可する型に絞る。Java 8・11・17・21・25 の OpenJDK と、宣言元、検査例外、クラスの同一性、非公開インターフェースのパッケージ、および無効な列の扱いを照合した。Java 25 ではブートストラップ・プラットフォーム・システムローダーの区別と、別の Wasm インスタンスに渡したプロキシでインターフェースの順序とハンドラーが保持されることも確認した。[比較用フィクスチャ](../tests/fixtures/MultiProxyProbe.java) · [Java Proxy の重複メソッド](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/reflect/Proxy.html#methods-duplicated-in-multiple-proxy-interfaces)
+
+**✅ 完了** 同一の Wasmtime ストアで、同じ定義ローダーと同じ順序のインターフェース列から別々の Wasm インスタンスが生成したプロキシの `Class` を共有する。プロキシの呼び出しは作成元のハンドラーに届き、リフレクションで各インスタンスにリンクされたプロキシのメソッドを検索できる。Java 8・11・17・21・25 の OpenJDK と、`Class` の参照同一性、メソッド検索、インスタンス間の受け渡し、順序や定義ローダーが異なる場合を照合した。Java 25 では生成順を入れ替えた場合と隠しクラスも確認した。比較用 JAR では `CrossImageProxyClassProbe$Body.class` をルートの `proxy-class.bin` として格納する。[比較用フィクスチャ](../tests/fixtures/CrossImageProxyClassProbe.java) · [Java Proxy](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/reflect/Proxy.html)
+
+**✅ 完了** プロキシが `InvocationHandler` に渡す `Method` は、同一の Wasmtime ストアにある別の Wasm インスタンスでも `invoke` できる。呼び出し元のクラスでアクセス権を判定し、実際のレシーバー型から呼び先を選ぶ。実行時にリンクしたコードが JAR 側のクラスを呼ぶ場合は、そのクラスとインターフェースを遅延リンクする。Java 8・11・17・21・25 の OpenJDK と、双方向の呼び出し、オーバーロード、引数の拡大変換、例外のラップ、アクセス制御を照合した。Java 25 では隠しクラスでも確認した。比較用 JAR では `CrossImageProxyMethodProbe$Body.class` をルートの `proxy-method.bin` として格納する。[比較用フィクスチャ](../tests/fixtures/CrossImageProxyMethodProbe.java) · [Java Method.invoke](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/reflect/Method.html#invoke(java.lang.Object,java.lang.Object...))
+
+**✅ 完了** JAR 内で宣言されたメソッドをリフレクションで取得し、その `Method` を同一の Wasmtime ストアにある別の Wasm インスタンスから `invoke` できる。作成元から宣言クラスと戻り値型まで含むシグネチャを取得し、実際の呼び出し元のアクセス権を確認する。実行時定義クラスがリンク済みの JAR 内クラスを検索するときは、そのクラスの型番号を現在の Wasm インスタンスに合わせて変換する。Java 8・11・17・21・25 の OpenJDK と、双方向の呼び出し、静的状態の共有、継承とブリッジ、引数変換、例外、アクセス制御を照合した。Java 25 では隠しクラスでも確認した。比較用 JAR では `CrossImageReflectiveMethodBody.class` をルートの `reflect-method.bin` として格納する。[比較用フィクスチャ](../tests/fixtures/CrossImageReflectiveMethodProbe.java) · [動的定義側](../tests/fixtures/CrossImageReflectiveMethodBody.java) · [Java Method.invoke](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/reflect/Method.html#invoke(java.lang.Object,java.lang.Object...))
+
+**✅ 完了** 同一の Wasmtime ストア内で、別の Wasm インスタンスに渡した `Method` から、宣言クラス、名前、戻り値型、引数型、引数名、宣言された例外、修飾子、文字列表現を取得できる。作成元がメタデータを読み出し、`Member`・`Executable`・`Object` 経由でも同じ結果を返す。`Method.equals` は宣言クラス、名前、引数型、戻り値型を比較し、戻り値型が異なるブリッジメソッドを区別する。Java 8・11・17・21・25 の OpenJDK と、引数型の配列を変更した場合や、`hashCode` を含む比較の結果を照合した。Java 25 では隠しクラスとの受け渡しと、静的メソッドの `accessFlags` および `isDefault` も確認した。比較用のクラスは `javac -parameters` でコンパイルする。[比較用フィクスチャ](../tests/fixtures/CrossImageReflectiveMethodProbe.java) · [Java Method](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/reflect/Method.html)
+
+コンパイル時に列を特定できずメタデータにも登録されていないプロキシの実行時生成と、ランタイム組み込みクラスで宣言された `Method` の Wasm インスタンス間での呼び出しは引き続き対応する。ほかにも、組み込みクラスの静的状態の共有、転送した `Method` のジェネリック型と注釈、動的フィールドのジェネリック型と注釈が残っている。
 
 バイナリ経路では `ClassLoader.getResource`、`getResources`、システムローダー向けの静的メソッド、および `Class.getResource` が同梱リソースの URL を返す。列挙には同名のリソースをクラスパスの検索順で含め、各 URL の `openStream()` は対応する埋め込みバイト列を独立に読み取る。URL は成果物内の `jar:javawc:` アドレスを使う。カスタムクラスローダーは親ローダーを先に検索し、`findResource` と `findResources` を仮想呼び出しする。動的に定義したクラスはパッケージから相対名を解決し、定義ローダーに委譲する。`ClassLoader.resources` はストリーム評価時に検索し、`IOException` を `UncheckedIOException` で包む。汎用 URL 接続は実装途上。[リソース委譲の実装](../src/wasm/bytecode/resource/loader.rs) · [ClassLoader の仕様](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/ClassLoader.html#getResources(java.lang.String))
 
@@ -623,6 +683,28 @@ public static int objects(int n) {
 
 この変換は、残りの Java プログラムが WasmGC を使う状態で導入できる。将来、数値計算だけの core モジュールを GC 非対応のエンジンにも配布する場合は、初期化・例外・トレース・import を含む依存先まで調べ、未使用の GC 型と命令を取り除いた成果物を Wasm GC 機能無効の validator で検証する。
 
+### ビルド時に回収位置を決め、実行時に作業領域を返す
+
+長さが入力で決まる `byte[]` でも、すべての参照の最後の利用をコンパイラが特定できれば、その直後から同じ領域を再利用できる。WasmGC の配列を個別に `free` する命令はない。そこで、対象の `new` を最初からランタイム所有の一時領域への確保に変え、アプリには確保・返却の呼び出しを生成する。GC 配列のローカル参照を `null` にする方法では、最後の強参照が消えても実際の回収時期は GC が決める。[WebAssembly の命令仕様](https://webassembly.github.io/spec/core/syntax/instructions.html)
+
+**作業配列を使い回した AOT 実験。** 入力の長さで作った配列の偶数または奇数の位置だけに書き、末尾から全要素を読んで整数を返す Java メソッドを使った。呼び出すたびに書く側の偶奇が入れ替わるため、前回の値が残れば結果が変わる。現行の `javawc-cli compile` が生成した Wasm のこの配列だけを手作業で置き換えた。別に AOT コンパイルしたランタイムが一時領域を貸し出し、その範囲をゼロ初期化する。アプリが正常に戻る直前と、Java 例外を捕捉して同じ例外を再送出する直前に、ランタイムへ開始位置を返す。[現行の配列生成](../src/wasm/bytecode/lower.rs) · [Java 配列生成の評価順と初期値](https://docs.oracle.com/javase/specs/jls/se25/html/jls-15.html#jls-15.10.2)
+
+| 8 KiB の配列を順に4,096回使う1回の実行 | 現行の GC 配列 | 明示的に返す一時領域 |
+| --- | ---: | ---: |
+| 対象の GC 配列の生成数 | 4,096個（要素の累計32 MiB） | 0個 |
+| ランタイムの一時領域の使用 | なし | 確保・返却各4,096回、同時使用の最大8 KiB |
+| GC 完了回数（初期 GC ヒープ 1 MiB） | 65回 | 0回 |
+| GC 完了回数（初期 GC ヒープ 16 MiB） | 4回 | 0回 |
+
+Wasmtime 51.0.1 の copying collector を使い、各条件を新しい Store で実行し、呼び出し中のコレクターの完了ログを数えた。結果は両版とも OpenJDK 25.0.2 と同じ `-268435456`。別の13条件には、長さゼロ、負の長さ、確保後の範囲外アクセス、一時領域に収まらず元の GC 経路を使う長さを含めた。各呼び出し後に領域の使用位置が開始値に戻り、例外直後の再利用でも結果が一致した。試作ランタイムのリニアメモリは64 KiBの固定1ページで、表の8 KiBは実際に同時使用した配列部分を示す。RSS、GC 停止時間、Java アプリ全体の処理時間は未測定である。[計数に使ったコレクター](../third_party/wasmtime/src/runtime/vm/gc/enabled/copying.rs)
+
+**自動変換では、生成箇所ごとに次の順で回収位置を決める。**
+
+1. **全別名の最後の利用を経路ごとに求める。** ローカル代入、引数、返り値、分岐の合流、ループの戻り辺、例外ハンドラー、`finally` 内の読み出しまで追う。例えば `b = a` の後に `a` の使用が終わっても、`b` を読む経路では領域を保つ。確保に成功したすべての出口で最後の利用後にちょうど1回返し、確保前の失敗では返さないことを制御フロー上で検証する。
+2. **寿命に合う回収方法を選ぶ。** 呼び出しやループ反復の中に寿命が入れ子で収まる配列は、開始位置まで巻き戻す。先に確保した A が後の B より早く不要になる場合、B も使い終わるまでは A の位置へ巻き戻せない。A が大きく早期再利用に価値があれば、ランタイムが個別に貸し出すブロックに置き、A の最後の利用でそのブロックだけ返す。複数のノードが相互参照しても、外部参照が残らず寿命が揃う場合は第15節の領域一括返却を使える。個別返却と一括返却は今後の比較対象である。
+3. **初版は同期・非公開のプリミティブ配列から始める。** 未解析の呼び出し、static フィールド、Servlet の非同期処理などに参照が渡る箇所は GC 表現を使う。弱参照、Cleaner、finalization、`reachabilityFence`、参照同一性を観測する経路も対象から外す。再帰や再入では呼び出しごとに開始位置を保存し、並行に動く実行単位には独立した領域を用意する。サイズと容量を検査し、一時領域が足りなければ元の Java 配列の確保・失敗経路を通す。[Reference.reachabilityFence](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/ref/Reference.html#reachabilityFence(java.lang.Object))
+4. **実アプリでの採用条件を測る。** まず既知の作業配列1箇所で自動変換し、通常完了・早期 return・例外・再入・容量不足で元の結果と照合する。配列サイズと同時実行数を変え、GC の回数・停止時間、要求の p95、ピーク RSS、リニアメモリの高水位、AOT サイズを比較する。高水位には返却後も保持するページを含め、短い配列ではゼロ初期化とモジュール間の貸し出し・返却にかかる時間も数える。
+
 ## 14. データの使われ方から GC 割り当てを減らす
 
 寿命に加えて「値がいつ最後に読まれるか」「書き込み先が既にあるか」「新しい参照を区別できるか」も解析する。特に効果を見込みやすいのは、長さが実行時に決まる配列でも、同時に必要な要素数はビルド時に決まるケース。
@@ -1160,7 +1242,7 @@ Java 25 のプレビューを有効にすると、プリミティブセレクタ
 
 プロキシ型、`Method` のメタデータ、呼び出しをハンドラへ渡すメソッドは、javawc がインターフェースの宣言から直接生成する。JDK 未導入の受け入れ試験では、登録したインターフェースを通した呼び出しがハンドラに届き、その戻り値が呼び出し元に返ることを確認する。
 
-1. **必要なプロキシ型を決める。** ビルド時に解決できる `new Class<?>[] { A.class, B.class }` は呼び出し箇所から収集する。設定やフレームワークが組み立てる列には明示登録を用意する。生成ソースも収集対象に含め、型レイアウトの確定前に、定義ローダーと順序付きインターフェース列ごとに `Proxy` の具象サブクラスとファクトリを一つ生成する。同じ列は同じプロキシクラスを共有し、逆順の列は別クラスになる。[JDK Proxy 仕様](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/reflect/Proxy.html) · [javawc の型収集と Wasm 生成](../src/wasm/mod.rs)
+1. **✅ 完了** 到達したクラスファイルの `new Class<?>[] { A.class, B.class }` に相当する初期化から、インターフェースの順序を収集する。実行時に組み立てる列は、`META-INF/native-image/` 配下の `proxy-config.json` または `reachability-metadata.json` の `reflection[].type.proxy` で登録できる。条件付きの登録も事前生成の候補に含める。Java 25 の OpenJDK と、リテラルで列を作る場合と、別メソッドで配列を組み立てて両形式のメタデータから列を登録する場合を照合した。[型生成](../src/wasm/bytecode/proxy.rs) · [GraalVM のメタデータ](https://www.graalvm.org/latest/reference-manual/native-image/metadata/#reflection)
 2. **ハンドラを実行時に渡す。** `Proxy.newProxyInstance(loader, interfaces, handler)` はファクトリを引き、呼び出すたびに渡されたハンドラを持つインスタンスを返す。各メソッドは `handler.invoke(proxy, method, args)` に転送する。`Method` と対象実装を呼ぶ `Method.invoke` のアダプターは §26 の方針で生成する。登録にない有効な列が実行時に届いた場合は、必要な登録が分かるようインターフェース名を順に報告する。[InvocationHandler](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/reflect/InvocationHandler.html) · 既存の仮想呼び出し
 3. **プロキシの動作を検証して Spring につなぐ。** 同じ列に異なるハンドラを渡した場合のクラス同一性と呼び先、同一シグネチャを持つインターフェースの順序と `Method` の宣言元、引数なしの `args == null`、プリミティブの boxing・unboxing、宣言外の検査例外のラップを試験する。`equals`・`hashCode`・`toString` の転送、`Proxy.isProxyClass` と `Proxy.getInvocationHandler` の結果も照合する。次の結合試験は Spring の JDK プロキシ経路で、外部からの呼び出しで advice が一度動き、委譲先の `this` 経由の自己呼び出しでは再実行されない例とする。手書きプロキシではこの回数を確認済みで、Spring 本体との接続は実装後に検証する。[Spring AOP のプロキシ仕様](https://docs.spring.io/spring-framework/reference/core/aop/proxying.html)
 
@@ -1532,3 +1614,95 @@ sonic-rs 0.5.12／sonic-simd 0.1.4 を Rust 1.99.1 の `wasm32-wasip1` に対し
 | record の `equals/hashCode/toString` | 成分の型列が同じ record 間で比較・ハッシュ・整形の手順を共有する。 | クラス同一性、成分名、型付きフィールド読み出し、独自実装。成分ごとにモジュールを往復する費用も測る。[record の命令生成](../src/wasm/bytecode/record.rs) |
 | ラムダ、メソッド参照、ジェネリクスのブリッジ | 同一の引数変換・boxing・戻り値変換の並びを1関数にまとめる。 | 実際のターゲット、捕捉フィールド、アクセス権、キャスト例外の発生位置。転送だけの短いブリッジは直接呼び出しと比較する。[ラムダのリンク](../src/wasm/bytecode/lambda.rs) |
 | `try-with-resources` の例外時の後始末 | リソースと元の例外を受け取り、`close()` が投げた例外を `addSuppressed` する関数をランタイムに置く。 | 対象のリソース、逆順に閉じる順序、元の再送出位置。仮想呼び出し、例外タグ、スタックトレースの ABI が揃った段階で、外部ランタイムへの移動によるサイズ差を測る。[JLS の変換規則](https://docs.oracle.com/javase/specs/jls/se25/html/jls-14.html#jls-14.20.3) |
+
+## 39. アプリ全体を1個の Wasm にする際の NULL 解析とメソッド間最適化
+
+最終リンク時には、別々にコンパイルした Java クラスについても「この呼び出し箇所にどの値が届き、呼び先が何を読み書きするか」を突き合わせられる。アプリのエントリー、Servlet のコールバック、export、反射で呼べるメンバーを起点に解析する。SDK・外部 Wasm の import には、その版の ABI が保証する性質だけを使う。追加のクラスローダー、プロキシ、native binding 等で実装が変わり得る呼び出しには汎用入口を残す。同じメソッドでも、アプリ内で `new` した値だけが届く経路は個別に最適化できる。
+
+### NULL 検査、getter／setter、書いた値の再利用を順に試す
+
+`c.setValue(rhs(x)); return c.getValue() + c.getValue();` を例に、データクラスを別の JAR としてコンパイルし、それを参照してコンパイルしたアプリと合わせて1個の core Wasm にした。通常の `Cell` は単純な `int` フィールドの読み書きだけを行う。サブクラスは setter で7を加え、getter を呼ぶたびにフィールドを1増やす。呼び出し元は処理後のフィールドも読むため、最後の書き込みは観測される。
+
+| `new Cell()` が届く経路にだけ適用した比較版 | 対象の処理 | `wasm-opt -O2` 後 | x86-64 の AOT ファイル |
+| --- | --- | ---: | ---: |
+| 現行の出力 | setter を1回、getter を2回呼ぶ | 10,809 B | 86,456 B |
+| アクセサーを展開 | フィールドに1回書き、2回読む。最適化前の専用メソッドには明示的な null 検査が3か所 | 10,798 B | 82,336 B |
+| 書き込んだ値を再利用 | `v = rhs(x); c.value = v; return v + v;`。再読み出しは0回、明示的な null 検査は1か所 | 10,798 B | 82,336 B |
+| レシーバーの非 null を伝播 | 上の専用メソッドの明示的な null 検査を除去。値と引数の評価は維持 | 10,798 B | 82,336 B |
+
+既知の `Cell`、同じ型を汎用入口へ渡す場合、override、null の4経路に、ゼロ・負数・整数の上下限を含む7入力を渡した。フィールドの最終値、例外の種類、副作用の回数を返り値に反映し、4版 × 28入力すべてで OpenJDK 25.0.2 と一致した。`rhs(x)` はカウンターを増やしてから割り算をする。null レシーバーでも、引数の計算が失敗すれば `ArithmeticException` が先に届き、成功すれば `NullPointerException` が届いた。[JLS のメソッド呼び出し評価順](https://docs.oracle.com/javase/specs/jls/se25/html/jls-15.html#jls-15.12.4)
+
+比較版は手書きで、最後の1検査は生成 Wasm から取り除いた。Binaryen 130 の `-O2` 後、最後の2版はバイト単位でも同一だった。この例で最終成果物に差が出たのは、既知のレシーバーに対してアクセサーを展開した段階だった。Wasmtime 51 の Cranelift `Speed` による AOT サイズは配置・メタデータ込みで、実行時間は未測定である。
+
+実装では次の3点を先に扱う。
+
+1. **参照の値ごとに `null`、非 null、不明を区別する。** `new` の正常終了、`x != null` の成立側、同じ `x` の参照外しが成功した後が証拠になる。合流時には全到達経路で成り立つ事実だけを使い、呼び先が正常に戻ったときの戻り値・引数の性質を呼び元へ伝える。catch に入る辺には正常終了の事実を持ち込まない。`p.field` の再読み出しに同じ事実を使うには、別名やコールバックからの書き換えも調べる。コンストラクターからの `this` の公開や初期化途中に見える既定値も考慮する。残る null 経路は Java の例外を生成する。[現行のメソッド入口とフィールド操作の生成](../src/wasm/bytecode/lower.rs)
+2. **アクセス先と実装本体でアクセサーを判定する。** 解決済みのメソッド本体、フィールド、修飾子を確認し、単純な読み書きだけを展開する。検証・通知・遅延初期化・override があればその効果を実行し、`synchronized`・`volatile` の同期効果を保つ。反射から使うメソッドの入口と可視性、例外時に観測される Java フレームを維持する。メソッド名や `@NonNull` 注釈だけでは省略を決めない。[JLS のメモリモデル](https://docs.oracle.com/javase/specs/jls/se25/html/jls-17.html#jls-17.4.5)
+3. **同じ値を再利用できる範囲をメソッド越しに求める。** `a.set(v); f(b); return a.get();` なら、`a` と `b` が同じ可能性、`f` がそのフィールドを変更する経路、他スレッドへの公開を調べる。未公開のローカルオブジェクトなどで値が一定と証明できるときだけ `v` を返す。逆に、連続する2回の setter の間の状態を catch・コールバック・他スレッドからも観測できなければ、最初の書き込みだけを消せる。各引数の副作用は元の位置に残す。
+
+### 呼び先が複数ある場合も、返す値が同じなら呼び出しを省ける
+
+符号付き・符号なしの2種類の8ビット形式が、それぞれ独自の `read(x)` と `width()` を実装する例を作った。どちらの `width()` も副作用・例外なく8を返す。この2型のどちらかを生成する経路では、型を判定せずに8を使い、読み取りだけを元の `read(x)` に任せられる。アプリの別経路からも使う16ビット形式、呼ぶたびにカウンターを増やす形式、null に対しては元の呼び出しを通した。
+
+5経路 × 5入力で、元の版と手書きの専用版はいずれも OpenJDK と一致した。モジュール全体は `-O2` 後で **5,543 → 5,530 B**、同じ条件の AOT ファイルは **33,184 → 29,088 B**。実装では、各呼び先の「戻り値」「副作用」「例外」を別々に要約する。戻り値だけが一致し、カウンター更新などが残るメソッドは実行する。
+
+### 同じリンク時解析で次に試す候補
+
+| 候補 | 取り除ける処理と適用条件 |
+| --- | --- |
+| **呼び出し先まで添字の範囲を伝える** | `for (i = 0; i < a.length; i++) consume(a, i)` から、内部の `consume` が同じ配列の同じ添字を読む場合、その読み出しの null・上下限検査を省く。反復0回で呼び出しや例外を新たに発生させず、`i+1` は整数の桁あふれを含めて別途証明する。公開入口には元の検査を保つ。 |
+| **参照配列へのストアの型検査を絞る** | `Object[]` としてヘルパーに渡された配列でも、生成元が `new Item[n]` で、全経路の格納値が `Item` のサブタイプまたは null と分かれば、要素ごとの型判定を省ける。実体が `SubItem[]` の場合は別に判定する。添字検査、例外順、WasmGC への参照書き込みは維持する。[現行の配列ストア検査](../src/wasm/bytecode/arrays.rs) |
+| **呼び出し元で保証した除数の範囲を使う** | 内部の集計関数に全経路で `n > 0` を保証して渡せるなら、`sum / n` のゼロ除算と `MIN_VALUE / -1` の分岐を省ける。集計関数を直接呼べる公開入口は検査付きで残す。負数・ゼロ・上下限も渡る汎用経路と照合する。[現行の整数除算の生成](../src/wasm/bytecode/lower.rs) |
+| **使われない内部引数・戻り値を Wasm の関数型から外す** | 内部メソッドで使われない引数を省く。戻り値をすべての呼び出し元が捨てる場合は、内部用の関数を戻り値なしにできる。`f(used(), unused())` の `unused()` が投げる例外や更新は同じ順で実行する。反射、メソッド参照、ホストから必要な Java シグネチャには入口を残す。 |
+| **内部メソッドの例外集合で catch を簡略化する** | 保護区間内の全命令と全呼び先が、ある catch 型の例外を送出し得ないと証明できれば、その型判定とハンドラーへの分岐を省く。暗黙例外、クラス初期化、リンク失敗、再送出、ホストからの例外も含める。`finally` は通るべき各終了経路に残す。 |
+| **ループ中に繰り返す設定値の読み出しをまとめる** | `for (...) apply(config.limit, row)` で、実際の全 `apply` とそのコールバックが `config.limit` を変えず、外部からの変更も観測しないと証明できれば、最初の反復で1回だけ読む。0反復時の null 例外、`volatile`、途中で設定を更新する実装を対照にする。 |
+
+優先順位は、まず既知レシーバーのアクセサーと非 null 情報をつなぎ、次に同じ要約を配列ヘルパーや複数実装の定数戻り値へ広げる。最終リンクが閉じている範囲と、汎用入口が必要な理由を生成箇所ごとに記録する。実アプリでは変換の有無を同じ Wasm 最適化・AOT 条件で比較し、実際に通った呼び出し・検査の数、処理時間、AOT ファイルの大きさを測って既定の適用範囲を決める。
+
+## 40. unkernel の最適化から javawc に取り込む候補
+
+2026-12-11 に `pithings/unkernel` で著者が `mizchi` の PR を公開・終了の両方から調べた。19件のうち16件がマージ済み、#290 は公開中、#190 と #282 は未マージで終了していた。**最初に試すのは CRC32 の1バイト更新、次がヘッドレス画像の行変換**。どちらも javawc の現行 Wasm に対象の処理があり、同じ Java プログラムを OpenJDK で実行して結果を照合できる。標準 SDK の実装・表はランタイムが1個持ち、アプリの最終リンクでは、入力の表現と呼び出し単位に合う入口を選ぶ。[対象 PR の一覧](https://github.com/pithings/unkernel/pulls?q=is%3Apr+author%3Amizchi)
+
+### 1. CRC は、1バイト・GC 配列・直接バッファで経路を変える
+
+unkernel の #277 は CRC32 と CRC32C を8バイトずつ処理する *slicing-by-8* にした。1バイトごとに直前の計算結果を待つ依存を短くし、8本の表で引いた値を XOR で合成する。通常の整数命令で動き、SIMD は必須ではない。上流の Apple M5・Node 24・非整列の 4 MiB バッファでの **CRC32C** は 449 → 2,139 MB/s。両多項式の表は計16 KiBで、短い入力には従来経路を使っている。この倍率は Wasmtime や javawc の測定値ではない。[unkernel #277](https://github.com/pithings/unkernel/pull/277)
+
+| javawc の入口 | 確認できた現状 | 試す変更 |
+| --- | --- | --- |
+| **✅ 完了** `CRC32.update(int)` | 下位8ビットから計算した寄与を Wasm 側で XOR し、CRC の状態を更新する。 | 1要素の配列を確保してホストに渡す従来版と、スカラーをホストに渡す試作を比較し、共有のゲスト関数を採用した。生成された更新関数では配列の確保、ホスト呼び出し、CRC 表のいずれも不要になる。[公開 API のコード生成](../src/wasm/bytecode/zip_reader/checksum.rs) · [OpenJDK との比較用フィクスチャ](../tests/fixtures/Crc32ByteUpdateProbe.java) |
+| `update(byte[], off, len)`、ZIP エントリ | 現行の `zip-entry-crc` は GC 配列から最大16 KiBずつホストの作業配列へコピーし、`zlib-rs` を呼ぶ。 | 現行のホスト経路、ゲストの配列をその場で読む1表版、同じ配列を読む8表版を比較する。WasmGC の `byte[]` とリニアメモリでは使えるロード命令が違うため、8バイト一括ロードを前提にせず、コピーと表アクセスを含めて採否を決める。[ZIP のホスト実装](../src/runtime_cli/archive/zip_input.rs) |
+| 直接バッファ・CRC32C | 既存の native binding には直接メモリのチャンクを `zlib-rs` に渡す CRC32 経路がある。通常の最小 JAR で `java.util.zip.CRC32C` を使うと標準ランタイム実装を要求してコンパイルが止まった。 | 直接バッファは現在のホスト経路を基準にする。CRC32C は対象 Java リリースで API をリンクできるようにしてから Castagnoli 多項式で比較する。ZIP の CRC32 には従来の IEEE 多項式を使う。[直接バッファの実装](../src/runtime_cli/checksum.rs) |
+
+現行の小例で `"123456789"` を一括・1バイトずつの両方で処理し、CRC32 は OpenJDK 25.0.2 と javawc でともに `CBF43926`、CRC32C の OpenJDK 参照値は `E3069283` だった。試作は長さ 0・1・7・8・15・16、非整列・分割更新・reset、配列境界、ヒープ／直接 `ByteBuffer` の position と limit を照合する。その後、短い反復と大きな ZIP で対象配列の確保数、ホスト呼び出し数、コピー量、表の常駐量、チェックサムを含む処理全体の時間を測る。
+
+CRC32 の1バイト更新を、AMD Ryzen AI 9 465 上の開発ビルドの CLI に組み込んだ Wasmtime 51.0.1 で比較した。各版で30万回のウォームアップ後に、`(i * 33) ^ (i >>> 5)` を渡す200万回の更新を7回測った。中央値は配列経由が6,403 ms、スカラーのホスト経由が569 ms、Wasm の整数演算が13.4 ms。7回とも CRC 値は `680311677` だった。Wasm の整数演算版はこの JAR の生成 Wasm を79バイト増やした。計測対象は更新ループで、CLI の起動・コンパイル時間と大きな ZIP の処理時間は含まない。
+
+### 2. ヘッドレス画像は、画素形式を行の外で決める
+
+#188 は XRGB8888 → RGBA の固定変換を128ビット SIMD で4画素ずつ処理した。Apple M5・Node 24 の 960×540、出力再利用、境界のコピー込みで 0.285 → 0.149 ms/frame。[unkernel #188](https://github.com/pithings/unkernel/pull/188)
+
+**✅ 完了** `TYPE_INT_RGB` の矩形 `BufferedImage.getRGB`／`setRGB` は、画素形式をループの外で一度判定する。読み取りは不透明アルファを補い、書き込みは RGB の下位24ビットを格納する。Java 8・11・17・21・25 の OpenJDK と、部分画像、正負の走査幅、短い配列で例外が発生するまでの書き込みを照合した。[javawc の矩形処理](../src/wasm/bytecode/desktop/image.rs) · [比較用フィクスチャ](../tests/fixtures/HeadlessRgbRegionProbe.java)
+
+CRC32 と同じ開発環境で、160×160の画像と入出力配列を再利用し、3組のウォームアップ後に矩形の書き込みと読み取りを20組ずつ7回測った。中央値は9.24 msから5.21 msになった。各回のチェックサムは OpenJDK と一致し、この JAR の生成 Wasm は496バイト増えた。
+
+次に、リニアメモリ上に既にある画像・エンコーダー入力で SIMD シャッフルを試す。GC 配列を SIMD 用に転送する版は往復コピー込みで比較する。
+
+現行版で透明・半透明を含む幅5の1行をオフセット付きの出力配列へ返すと、整数 RGB・ARGB・ARGB_PRE とバイト BGR・ABGR・ABGR_PRE の6形式で結果のハッシュが OpenJDK と一致した。試作では4画素未満と端数、負の走査幅、部分画像、重なる入出力、乗算済みアルファの丸め、範囲外で例外が出るまでに書いた画素も照合する。第20節の Pixman 合成とは測定範囲を分け、画素変換だけの時間と、帳票を描画して画像を出力するまでの時間を取る。
+
+### 3. 起動・ビルド・I/O への適用条件
+
+| 上流の変更 | javawc で試す場所と判断基準 |
+| --- | --- |
+| **#185 と #314。中間コピーと不要な依存を減らす** | WAR の静的リソースは個別のバイト列を最後に1個の payload に連結している。まず合計長を検査して一度だけ予約し、大きな WAR で再確保・コピー量・ビルド時ピーク RSS を比較する。#314 の入口分離は、第38節の方針に沿い CLI・Servlet の最小アプリで必須 import を記録し、起動コード経由で使わないアダプターが各アプリに戻る退行を検出する。標準 SDK は引き続きランタイムに置く。[unkernel #185](https://github.com/pithings/unkernel/pull/185) · [#314](https://github.com/pithings/unkernel/pull/314) · [WAR のリソース出力](../src/wasm/archive_runtime/web.rs) |
+| **#186・#222・#223。待ち時間を重ね、必要な初期化を先に済ませる** | #186 はメモリ入力で起動時間がほぼ同じだったが、両入力に各80 msの遅延を入れると 180.0 → 96.9 ms。javawc ではアプリ AOT とランタイム AOT が別成果物の場合に、独立な読み込み・検証だけを並行化する。クラス登録、リンク、Java の初期化と失敗の順序は保つ。現行 core の preload 処理を起点に、キャッシュ命中・不命中、初回応答、RSS を測る。#222・#223 の worker 先行準備・遅延起動は実際に複数 worker が必要な配備でだけ比べる。[unkernel #186](https://github.com/pithings/unkernel/pull/186) · [#222](https://github.com/pithings/unkernel/pull/222) · [#223](https://github.com/pithings/unkernel/pull/223) · [core のロード順](../src/runtime_cli/core_host.rs) |
+| **#311・#312。準備完了を通知する** | 既存の NIO selector は WASI の readiness とタイムアウトを待てる。待機・起動を計測し、I/O が準備済みなのに次の定期再試行まで待つ箇所が見つかれば、登録時の再確認と通知で起こす。タイムアウト、割り込み、close、登録直前の通知を試し、アイドル時 wakeup 数と最初の応答までの時間で評価する。[unkernel #311](https://github.com/pithings/unkernel/pull/311) · [#312](https://github.com/pithings/unkernel/pull/312) · [既存の selector](../src/runtime_cli/datagrams/selector.rs) |
+| **#313。独立した I/O の同時実行数を制限する** | 候補はアプリが既に非同期に開始した独立な HTTP 読み取り。ホスト側の直列待ちが見つかった場合に限り、並行数・未消費バイトを制限して重ねる。順序を要求する送信先では順序を保ち、キャンセル・切断・遅い先頭応答でのメモリを試す。同期 Java 呼び出しや副作用を持つ Servlet ハンドラーの実行順は保つ。[unkernel #313](https://github.com/pithings/unkernel/pull/313) |
+| **#280・#281・#282。並列度と配置を実負荷で比較する** | #280 の測定法を先に採る。1・2・4並列で短い要求と長い要求を混ぜ、スループット、p95、CPU 時間、RSS を同じ仕事量でも測る。#281 の条件付き配置は将来 worker 間の受け渡しが支配的な場合の候補。#282 の移動延期は未マージで、4 CPU の一部負荷は悪化した。Java スケジューラーへの既定導入を支持する結果は得られていない。[unkernel #280](https://github.com/pithings/unkernel/pull/280) · [#281](https://github.com/pithings/unkernel/pull/281) · [#282](https://github.com/pithings/unkernel/pull/282) |
+
+### AOT 配備で優先度が低い変更
+
+- **kwemu の JIT キャッシュ。** #290 は Mayuki Sawatari 氏の Nunkernel 由来の2変更を mizchi 氏がまとめた公開中の PR。デコード済みブロックのキャッシュ拡大と JIT しきい値変更を合わせて Chromium の Speedometer は 13.8% 上昇したが、ゲスト RAM は vCPU あたり 9 → 32 MiB。#193 は JIT が既存領域を置き換える回数を減らす。Java バイトコードをビルド時に1個の Wasm にして AOT 配布する通常経路では、実行時に命令ブロックをデコードしてキャッシュしたり、JIT 領域を作り直したりする費用は発生しない。動的クラス定義が支配的な配備でだけ、別途そのコンパイル回数を測る。[unkernel #290](https://github.com/pithings/unkernel/pull/290) · [#193](https://github.com/pithings/unkernel/pull/193) · [動的クラスのコンパイル](../src/runtime_cli/archive/dynamic_classes.rs)
+- **ゼロ走査・パケット・音声の SIMD。** #187 のゼロブロック判定は、疎な初期メモリ像を扱い、ゼロと分かると転送や書き込みを実際に省ける場合に有効。通常の WAR リソースはゼロバイトも内容に含む。#189 の Internet checksum は OS や WASI が TCP/IP を担当する構成では対象のループがアプリに現れない。#190 の PCM 変換と無音判定の融合は未マージで、Java Sound に同じ2走査があると確認できた段階で再検討する。[unkernel #187](https://github.com/pithings/unkernel/pull/187) · [#189](https://github.com/pithings/unkernel/pull/189) · [#190](https://github.com/pithings/unkernel/pull/190)
+- **ツールチェーンの更新漏れ。** #230 はパッチ変更時のビルド無効化。javawc の Linux AOT キャッシュは既に Wasm 本体、成果物の種類、パッケージ版、Wasmtime の互換性ハッシュをキーに含める。同一入力 Wasm のネイティブ出力が変わるバックエンドパッチを適用した場合にもキャッシュが無効になるかをテストし、足りない入力が確認された場合にその識別子を加える。[unkernel #230](https://github.com/pithings/unkernel/pull/230) · [現在の AOT キャッシュキー](../src/runtime_cli/aot_cache/linux.rs)
+
+採用判断では同じ入力・同じ AOT 設定で現行版と候補を交互に実行する。CRC は ZIP 読み取り、画像は出力完了、起動は最初の正常応答までを含める。今回 javawc で確認したのは現行のコード経路と結果の一致であり、候補の実装・速度測定は次段階とする。

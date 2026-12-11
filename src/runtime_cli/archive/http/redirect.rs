@@ -72,7 +72,12 @@ pub(super) fn next(
     }
     let target = uri(&address).ok_or(Error::HttpRequestUriInvalid)?;
     let mut headers = request.headers.clone();
-    if !same_origin(&request.uri, &target) {
+    let same_destination = if url_connection {
+        same_url_destination(&request.uri, &target)
+    } else {
+        same_origin(&request.uri, &target)
+    };
+    if !same_destination {
         if url_connection {
             headers.remove("cookie2");
         }
@@ -109,6 +114,23 @@ pub(super) fn next(
         version: request.version,
         expect_continue: request.expect_continue,
     }))
+}
+
+pub(super) fn same_url_destination(left: &Uri, right: &Uri) -> bool {
+    let effective_port = |uri: &Uri| {
+        uri.port_u16()
+            .unwrap_or(if uri.scheme_str() == Some("https") {
+                443
+            } else {
+                80
+            })
+    };
+    left.scheme() == right.scheme()
+        && effective_port(left) == effective_port(right)
+        && left
+            .host()
+            .zip(right.host())
+            .is_some_and(|(left, right)| left.eq_ignore_ascii_case(right))
 }
 
 fn same_origin(left: &Uri, right: &Uri) -> bool {

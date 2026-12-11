@@ -65,6 +65,7 @@ pub(super) enum Class {
     Runtime,
     RuntimeVersion,
     MethodHandlesLookup,
+    LookupClassOption,
     MethodHandles,
     VarHandle,
     ByteArrayVarHandle,
@@ -81,7 +82,7 @@ pub(super) enum Class {
 }
 
 impl Class {
-    pub const ALL: [Self; 117] = [
+    pub const ALL: [Self; 128] = [
         Self::AccessController,
         Self::EnvironmentMap,
         Self::CharSequence,
@@ -115,6 +116,7 @@ impl Class {
         Self::Runtime,
         Self::RuntimeVersion,
         Self::MethodHandlesLookup,
+        Self::LookupClassOption,
         Self::MethodHandles,
         Self::VarHandle,
         Self::ByteArrayVarHandle,
@@ -169,6 +171,34 @@ impl Class {
         )),
         Self::Management(management::Class::Jmx(
             management::jmx::Class::NotificationInfo,
+        )),
+        Self::Management(management::Class::Jmx(management::jmx::Class::Notification)),
+        Self::Management(management::Class::Jmx(
+            management::jmx::Class::NotificationListener,
+        )),
+        Self::Management(management::Class::Jmx(
+            management::jmx::Class::NotificationFilter,
+        )),
+        Self::Management(management::Class::Jmx(
+            management::jmx::Class::NotificationBroadcaster,
+        )),
+        Self::Management(management::Class::Jmx(
+            management::jmx::Class::NotificationEmitter,
+        )),
+        Self::Management(management::Class::Jmx(
+            management::jmx::Class::NotificationSupport,
+        )),
+        Self::Management(management::Class::Jmx(
+            management::jmx::Class::NotificationEntry,
+        )),
+        Self::Management(management::Class::Jmx(
+            management::jmx::Class::NotificationMatch,
+        )),
+        Self::Management(management::Class::Jmx(
+            management::jmx::Class::NotificationJob,
+        )),
+        Self::Management(management::Class::Jmx(
+            management::jmx::Class::ListenerNotFound,
         )),
         Self::Management(management::Class::Jmx(management::jmx::Class::Exception)),
         Self::Management(management::Class::Jmx(
@@ -277,6 +307,7 @@ impl Class {
             Self::Runtime => "java/lang/Runtime",
             Self::RuntimeVersion => "java/lang/Runtime$Version",
             Self::MethodHandlesLookup => "java/lang/invoke/MethodHandles$Lookup",
+            Self::LookupClassOption => "java/lang/invoke/MethodHandles$Lookup$ClassOption",
             Self::MethodHandles => "java/lang/invoke/MethodHandles",
             Self::VarHandle => "java/lang/invoke/VarHandle",
             Self::ByteArrayVarHandle => "javawc/internal/ByteArrayViewVarHandle",
@@ -315,12 +346,21 @@ pub(super) enum Method {
     SequenceIsEmpty,
     SequenceGetChars,
     CharCount,
-    CodePointRange { first: i32, last: i32 },
+    CodePointRange {
+        first: i32,
+        last: i32,
+    },
     SurrogatePair,
     ToCodePoint,
-    SurrogateUnit { high: bool },
-    ToChars { write_destination: bool },
-    CodePointAt { limited: bool },
+    SurrogateUnit {
+        high: bool,
+    },
+    ToChars {
+        write_destination: bool,
+    },
+    CodePointAt {
+        limited: bool,
+    },
     CodePointCount,
     CharacterCase(i32),
     Identifier(i32),
@@ -328,22 +368,47 @@ pub(super) enum Method {
     ForDigit,
     Min(Primitive),
     Max(Primitive),
-    IntegerAbs { long: bool },
-    FloatingAbs { double: bool },
+    IntegerAbs {
+        long: bool,
+    },
+    FloatingAbs {
+        double: bool,
+    },
     Sqrt,
     Floor,
     Ceil,
     Rint,
-    Round { double: bool },
-    FloatingNeighbor { double: bool, upward: bool },
-    FloatingAfter { double: bool },
-    Exponent { double: bool },
-    Ulp { double: bool },
-    CopySign { double: bool },
-    Signum { double: bool },
-    TransformClass { module: bool },
-    MultiplyHigh { signed: bool },
-    FusedMultiplyAdd { double: bool },
+    Round {
+        double: bool,
+    },
+    FloatingNeighbor {
+        double: bool,
+        upward: bool,
+    },
+    FloatingAfter {
+        double: bool,
+    },
+    Exponent {
+        double: bool,
+    },
+    Ulp {
+        double: bool,
+    },
+    CopySign {
+        double: bool,
+    },
+    Signum {
+        double: bool,
+    },
+    TransformClass {
+        module: bool,
+    },
+    MultiplyHigh {
+        signed: bool,
+    },
+    FusedMultiplyAdd {
+        double: bool,
+    },
     Trigonometric(Import),
     FloatingBinary(Import),
     FloatingUnary(crate::wasm::archive_runtime::math::Unary),
@@ -377,14 +442,20 @@ pub(super) enum Method {
     AvailableProcessors,
     RuntimeMemory(Import),
     RuntimeGc,
-    RunFinalization { system: bool },
+    RunFinalization {
+        system: bool,
+    },
     Management(management::Method),
     Shutdown(shutdown::Method),
     VersionComponent(u32),
     VersionParse,
     VersionToString,
-    GetProperty { default: bool },
-    SetProperty { clear: bool },
+    GetProperty {
+        default: bool,
+    },
+    SetProperty {
+        clear: bool,
+    },
     GetProperties,
     LineSeparator,
     SetProperties,
@@ -1495,6 +1566,13 @@ impl Method {
                     ((method, signature) == (name, descriptor)).then_some(Self::Lookup(operation))
                 });
         }
+        if builtin == lookup::CLASS_OPTION {
+            return lookup::Method::OPTION_METHODS
+                .iter()
+                .find_map(|&(method, signature, operation)| {
+                    ((method, signature) == (name, descriptor)).then_some(Self::Lookup(operation))
+                });
+        }
         if builtin == Builtin::Language(Class::Package) {
             return package::Method::operation(Class::Package, name, descriptor).map(Self::Package);
         }
@@ -1645,6 +1723,13 @@ impl Method {
             .chain(
                 (builtin == lookup::FACTORY)
                     .then_some(&lookup::Method::FACTORIES)
+                    .into_iter()
+                    .flatten()
+                    .map(|&(name, descriptor, _)| (name, descriptor)),
+            )
+            .chain(
+                (builtin == lookup::CLASS_OPTION)
+                    .then_some(&lookup::Method::OPTION_METHODS)
                     .into_iter()
                     .flatten()
                     .map(|&(name, descriptor, _)| (name, descriptor)),

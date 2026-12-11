@@ -828,6 +828,9 @@ impl Builtin {
         if let Self::Sql(sql::Class::Contract(contract)) = self {
             return contract.since();
         }
+        if self == language::lookup::CLASS_OPTION {
+            return 15;
+        }
         if matches!(
             self,
             Self::CommandLine(_)
@@ -896,6 +899,7 @@ impl Builtin {
                 Some(Self::Language(language::Class::ModuleReference))
             }
             Self::Language(language::Class::ModuleModifier(_)) => Some(Self::Enum),
+            language::lookup::CLASS_OPTION => Some(Self::Enum),
             Self::Language(
                 language::Class::ByteArrayVarHandle | language::Class::FieldVarHandle,
             ) => Some(Self::Language(language::Class::VarHandle)),
@@ -1764,6 +1768,7 @@ impl Builtin {
 pub(super) struct LinkageFailure {
     pub class: Builtin,
     pub message: Option<String>,
+    pub loader_owner: Option<u32>,
     detail: String,
 }
 
@@ -1772,6 +1777,7 @@ impl LinkageFailure {
         Self {
             class,
             message: None,
+            loader_owner: None,
             detail: detail.to_string(),
         }
     }
@@ -1786,6 +1792,7 @@ impl LinkageFailure {
         Self {
             class: Builtin::NoClassDefFoundError,
             message: Some(name.to_owned()),
+            loader_owner: None,
             detail: format!("class {name} is absent from this archive's classpath"),
         }
     }

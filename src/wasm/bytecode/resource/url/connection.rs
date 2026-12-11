@@ -2,6 +2,7 @@
 
 mod auth;
 mod cache_defaults;
+mod cookies;
 mod output;
 
 use super::*;

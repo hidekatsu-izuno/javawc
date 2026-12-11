@@ -1,53 +1,449 @@
-//! Class mirrors for instances that use the runtime-defined WasmGC array type.
+//! Class mirrors for runtime-defined Java objects and arrays.
+
+mod hierarchy;
+mod proxies;
+mod reflective_methods;
+pub(super) use reflective_methods::dispatch_metadata;
 
 use std::{collections::HashMap, hash::DefaultHasher, hash::Hasher, mem};
 
-use javawc::wasm::archive_runtime::{Import, MODULE};
+use javawc::wasm::{
+    archive_runtime::{Import, MODULE},
+    dynamic_class::{
+        CLASS_ID_BASE, MIRROR_ID, MIRROR_KIND, OBJECT_CLASS, PROXY_CLASS_KIND, PROXY_MIRROR_BASE,
+        PROXY_ORIGIN, SHARED_MIRROR_BASE, STANDARD_STREAM_DELEGATE, SYNTHETIC_INVOKE_MODULE,
+        SYNTHETIC_PROBE_MODULE, SYNTHETIC_TRANSFERS,
+    },
+};
 use wasmtime::{
-    AnyRef, ArrayRef, AsContext, Caller, Linker, OwnedRooted, Result, RootScope, Rooted, StructRef,
-    WeakGcRef, error::Context,
+    AnyRef, ArrayRef, ArrayRefPre, AsContext, AsContextMut, Caller, EqRef, Extern, ExternType,
+    Func, GlobalType, Instance, Linker, Module, Mutability, OwnedRooted, Result, RootScope, Rooted,
+    StoreContextMut, StructRef, Val, ValType, WeakGcRef, error::Context,
 };
 
+use super::object::Payload;
+
 struct Entry {
-    array: WeakGcRef,
+    object: WeakGcRef,
     mirror: OwnedRooted<StructRef>,
+    origin: Option<OwnedRooted<StructRef>>,
 }
 
 #[derive(Default)]
-pub(super) struct ArrayClasses {
+pub(super) struct ClassMirrors {
     entries: HashMap<u64, Vec<Entry>>,
+    interned: HashMap<i32, OwnedRooted<StructRef>>,
+    proxies: proxies::ProxyClasses,
+    reflective_methods: reflective_methods::Methods,
+    hierarchies: hierarchy::Hierarchies,
     epoch: u64,
 }
 
-impl ArrayClasses {
+impl ClassMirrors {
     fn refresh<T>(&mut self, caller: &mut Caller<'_, T>) -> Result<()> {
         let epoch = caller.as_context().gc_weak_collection_epoch();
         if epoch == self.epoch {
             return Ok(());
         }
         self.epoch = epoch;
+        self.hierarchies.refresh(caller)?;
+        self.proxies.refresh(caller)?;
+        self.reflective_methods.refresh(caller)?;
         let old = mem::take(&mut self.entries);
         for entry in old.into_values().flatten() {
             let mut scope = RootScope::new(&mut *caller);
-            if let Some(array) = entry.array.upgrade(&mut scope)? {
-                let key = key(&scope, &array)?;
+            if let Some(object) = entry.object.upgrade(&mut scope)? {
+                let key = key(&scope, &object)?;
                 self.entries.entry(key).or_default().push(entry);
             }
         }
         Ok(())
     }
+
+    fn register<T>(
+        &mut self,
+        caller: &mut Caller<'_, T>,
+        object: Rooted<AnyRef>,
+        mirror: Rooted<StructRef>,
+        origin: Option<Rooted<StructRef>>,
+    ) -> Result<()> {
+        if self.lookup(caller, object)?.is_some() {
+            return Ok(());
+        }
+        let hash = key(&*caller, &object)?;
+        let object = WeakGcRef::new(&mut *caller, object)?;
+        let mirror = mirror.to_owned_rooted(&mut *caller)?;
+        let origin = origin
+            .map(|origin| origin.to_owned_rooted(&mut *caller))
+            .transpose()?;
+        self.entries.entry(hash).or_default().push(Entry {
+            object,
+            mirror,
+            origin,
+        });
+        Ok(())
+    }
+
+    fn lookup<T>(
+        &self,
+        caller: &mut Caller<'_, T>,
+        object: Rooted<AnyRef>,
+    ) -> Result<Option<Rooted<StructRef>>> {
+        Ok(self
+            .entry(caller, object)?
+            .map(|entry| entry.mirror.to_rooted(caller)))
+    }
+
+    fn entry<T>(
+        &self,
+        caller: &mut Caller<'_, T>,
+        object: Rooted<AnyRef>,
+    ) -> Result<Option<&Entry>> {
+        let hash = key(&*caller, &object)?;
+        for entry in self.entries.get(&hash).into_iter().flatten() {
+            if let Some(candidate) = entry.object.upgrade(&mut *caller)?
+                && Rooted::ref_eq(&*caller, &object, &candidate)?
+            {
+                return Ok(Some(entry));
+            }
+        }
+        Ok(None)
+    }
 }
 
-fn key(store: impl AsContext, array: &Rooted<AnyRef>) -> Result<u64> {
+fn key(store: impl AsContext, object: &Rooted<AnyRef>) -> Result<u64> {
     let mut hasher = DefaultHasher::new();
-    array.ref_hash(store, &mut hasher)?;
+    object.ref_hash(store, &mut hasher)?;
     Ok(hasher.finish())
+}
+
+pub(super) fn defined_object_class<T>(
+    caller: &mut Caller<'_, T>,
+    runtime: fn(&mut T) -> &mut super::Runtime,
+    object: Rooted<StructRef>,
+) -> Result<Option<Rooted<StructRef>>> {
+    with_classes(caller, runtime, |classes, caller| {
+        classes.lookup(caller, object.to_anyref())
+    })
+}
+
+type Runtime<T> = fn(&mut T) -> &mut super::Runtime;
+
+pub(super) fn register_hierarchy<T>(
+    caller: &mut Caller<'_, T>,
+    runtime: Runtime<T>,
+    mirror: Rooted<StructRef>,
+    parents: Vec<WeakGcRef>,
+    flags: i32,
+) -> Result<()> {
+    with_classes(caller, runtime, |classes, caller| {
+        classes
+            .hierarchies
+            .register(caller, mirror, parents, flags & 1 != 0, flags & 2 != 0)
+    })
+}
+
+pub(super) fn portable_builtin<T>(
+    caller: &mut Caller<'_, T>,
+    runtime: Runtime<T>,
+    object: Rooted<AnyRef>,
+) -> Result<Option<String>> {
+    with_classes(caller, runtime, |classes, caller| {
+        let Some(mirror) = classes.lookup(caller, object)? else {
+            return Ok(None);
+        };
+        Ok(classes
+            .hierarchies
+            .portable_builtin(caller, mirror)?
+            .map(|name| name.replace('.', "/")))
+    })
+}
+
+pub(super) fn portable_builtin_receiver<T>(
+    caller: &mut Caller<'_, T>,
+    runtime: Runtime<T>,
+    object: Rooted<AnyRef>,
+    target: &str,
+) -> Result<bool> {
+    with_classes(caller, runtime, |classes, caller| {
+        let Some(actual) = classes.lookup(caller, object)? else {
+            return Ok(false);
+        };
+        classes
+            .hierarchies
+            .portable_builtin_assignable(caller, actual, target)
+    })
+}
+
+pub(super) enum VirtualReceiver {
+    Unknown,
+    Builtin,
+    Application(Rooted<StructRef>),
+}
+
+pub(super) fn virtual_receiver<T>(
+    caller: &mut Caller<'_, T>,
+    runtime: Runtime<T>,
+    object: Rooted<AnyRef>,
+    target: &str,
+) -> Result<VirtualReceiver> {
+    with_classes(caller, runtime, |classes, caller| {
+        let Some(actual) = classes.lookup(caller, object)? else {
+            return Ok(VirtualReceiver::Unknown);
+        };
+        if !classes
+            .hierarchies
+            .builtin_assignable(caller, actual, target)?
+        {
+            return Ok(VirtualReceiver::Unknown);
+        }
+        if classes
+            .hierarchies
+            .portable_builtin(caller, actual)?
+            .is_some()
+        {
+            Ok(VirtualReceiver::Builtin)
+        } else {
+            Ok(VirtualReceiver::Application(actual))
+        }
+    })
+}
+
+pub(super) fn record_transfer<T>(
+    caller: &mut Caller<'_, T>,
+    runtime: Runtime<T>,
+    classify: Func,
+    value: &Val,
+) -> Result<()> {
+    let mut reference = value.anyref().flatten().copied();
+    while let Some(value) = reference {
+        if with_classes(caller, runtime, |classes, caller| {
+            classes.lookup(caller, value)
+        })?
+        .is_some()
+        {
+            break;
+        }
+        let mut result = [Val::AnyRef(None)];
+        classify
+            .call(&mut *caller, &[Val::AnyRef(Some(value))], &mut result)
+            .context("resolving a transferred object's Java class")?;
+        let mirror = result[0]
+            .unwrap_anyref()
+            .context("missing transferred object's class mirror")?
+            .as_struct(&*caller)?
+            .context("invalid transferred object's class mirror")?;
+        let id = mirror
+            .payload_field(&mut *caller, MIRROR_ID as usize)?
+            .unwrap_i32();
+        let origin = if (PROXY_MIRROR_BASE..SHARED_MIRROR_BASE).contains(&id) {
+            let proxy = value
+                .as_struct(&*caller)?
+                .context("invalid transferred proxy")?;
+            let origin = proxy.payload_field(&mut *caller, PROXY_ORIGIN as usize)?;
+            Some(
+                origin
+                    .anyref()
+                    .flatten()
+                    .context("missing proxy dispatch origin")?
+                    .as_struct(&*caller)?
+                    .context("invalid proxy dispatch origin")?,
+            )
+        } else {
+            None
+        };
+        let synthetic = with_classes(caller, runtime, |classes, caller| {
+            classes.register(caller, value, mirror, origin)?;
+            classes
+                .hierarchies
+                .has_synthetic_methods(caller, origin.unwrap_or(mirror))
+        })?;
+        if !synthetic {
+            break;
+        }
+        let global = super::builtin_global(
+            caller.as_context_mut(),
+            runtime,
+            SYNTHETIC_TRANSFERS,
+            GlobalType::new(ValType::I32, Mutability::Var),
+        )?;
+        global.set(&mut *caller, Val::I32(1))?;
+        let kind = mirror
+            .payload_field(&mut *caller, MIRROR_KIND as usize)?
+            .unwrap_i32();
+        if kind & PROXY_CLASS_KIND == 0 {
+            break;
+        }
+        // The receiving image can retrieve the handler through the Proxy API.
+        // Record its origin while the source image can still classify it.
+        let proxy = value
+            .as_struct(&*caller)?
+            .context("invalid transferred proxy")?;
+        let handler = proxy.payload_field(&mut *caller, 0)?;
+        reference = handler.anyref().flatten().copied();
+    }
+    Ok(())
+}
+
+pub(super) fn object_classifier<T>(caller: &mut Caller<'_, T>) -> Option<Func> {
+    caller.get_export(OBJECT_CLASS).and_then(Extern::into_func)
+}
+
+pub(super) fn call<T>(
+    caller: &mut Caller<'_, T>,
+    runtime: Runtime<T>,
+    destination: Instance,
+    function: Func,
+    arguments: &[Val],
+    results: &mut [Val],
+) -> Result<()> {
+    let classify = destination.get_func(&mut *caller, OBJECT_CLASS);
+    call_classified(caller, runtime, classify, function, arguments, results)
+}
+
+fn call_classified<T>(
+    caller: &mut Caller<'_, T>,
+    runtime: Runtime<T>,
+    destination: Option<Func>,
+    function: Func,
+    arguments: &[Val],
+    results: &mut [Val],
+) -> Result<()> {
+    // Older Wasm commands have no classifier. Their arguments may be passed
+    // back as results, so the destination cannot assume it owns those values.
+    let Some(classify) = object_classifier(caller) else {
+        return function.call(&mut *caller, arguments, results);
+    };
+    for value in arguments {
+        record_transfer(caller, runtime, classify, value)?;
+    }
+    function.call(&mut *caller, arguments, results)?;
+    if let Some(classify) = destination {
+        for value in results {
+            record_transfer(caller, runtime, classify, value)?;
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn bind_synthetic_calls<T: 'static>(
+    mut store: StoreContextMut<'_, T>,
+    runtime: Runtime<T>,
+    linker: &mut Linker<T>,
+    module: &Module,
+) -> Result<()> {
+    for import in module.imports().filter(|import| {
+        matches!(
+            import.module(),
+            SYNTHETIC_PROBE_MODULE | SYNTHETIC_INVOKE_MODULE
+        )
+    }) {
+        if linker.try_get_by_import(&mut store, &import)?.is_some() {
+            continue;
+        }
+        let ExternType::Func(ty) = import.ty() else {
+            return Err(wasmtime::format_err!("invalid synthetic dispatch import"));
+        };
+        let key = import.name().to_owned();
+        let probe = import.module() == SYNTHETIC_PROBE_MODULE;
+        let function = Func::new(&mut store, ty, move |mut caller, args, results| {
+            let method = if let Some(&object) = args[0].unwrap_anyref() {
+                with_classes(&mut caller, runtime, |classes, caller| {
+                    let Some(entry) = classes.entry(caller, object)? else {
+                        return Ok(None);
+                    };
+                    let mirror = entry
+                        .origin
+                        .as_ref()
+                        .unwrap_or(&entry.mirror)
+                        .to_rooted(&mut *caller);
+                    classes.hierarchies.synthetic_method(caller, mirror, &key)
+                })?
+            } else {
+                None
+            };
+            if probe {
+                results[0] = Val::I32(i32::from(method.is_some()));
+                Ok(())
+            } else {
+                let method = method.context("missing synthetic dispatch target")?;
+                call_classified(
+                    &mut caller,
+                    runtime,
+                    Some(method.classifier),
+                    method.function,
+                    args,
+                    results,
+                )
+            }
+        });
+        linker.define(&store, import.module(), import.name(), function)?;
+    }
+    Ok(())
 }
 
 pub(super) fn link<T: 'static>(
     linker: &mut Linker<T>,
     runtime: fn(&mut T) -> &mut super::Runtime,
 ) -> Result<()> {
+    reflective_methods::link(linker, runtime)?;
+    linker.func_wrap(
+        MODULE,
+        Import::RegisterSyntheticMethod.name(),
+        move |mut caller: Caller<'_, T>,
+              mirror: Rooted<StructRef>,
+              label: Option<Rooted<EqRef>>,
+              function: Option<Func>| {
+            let label = super::dynamic_classes::string_units(
+                &mut caller,
+                Val::AnyRef(label.map(|value| value.to_anyref())),
+            )?
+            .context("missing synthetic method name")?;
+            let label = String::from_utf16(&label).context("invalid synthetic method name")?;
+            let method = hierarchy::SyntheticMethod {
+                function: function.context("missing synthetic method body")?,
+                classifier: object_classifier(&mut caller)
+                    .context("missing synthetic receiver classifier")?,
+            };
+            with_classes(&mut caller, runtime, |classes, caller| {
+                classes
+                    .hierarchies
+                    .register_synthetic_method(caller, mirror, label, method)
+            })
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
+        Import::PublishStandardStream.name(),
+        move |mut caller: Caller<'_, T>, mut stream: Option<Rooted<EqRef>>| {
+            if stream.is_none() {
+                return Ok(());
+            }
+            let classify = object_classifier(&mut caller).context("missing stream classifier")?;
+            let delegate = caller
+                .get_export(STANDARD_STREAM_DELEGATE)
+                .and_then(Extern::into_func)
+                .context("missing standard stream delegate lookup")?
+                .typed::<Option<Rooted<EqRef>>, Option<Rooted<EqRef>>>(&caller)?;
+            let mut seen = Vec::new();
+            while let Some(current) = stream {
+                for parent in &seen {
+                    if Rooted::ref_eq(&caller, &current, parent)? {
+                        return Ok(());
+                    }
+                }
+                record_transfer(
+                    &mut caller,
+                    runtime,
+                    classify,
+                    &Val::AnyRef(Some(current.to_anyref())),
+                )?;
+                seen.push(current);
+                stream = delegate.call(&mut caller, Some(current))?;
+            }
+            Ok(())
+        },
+    )?;
     linker.func_wrap(
         MODULE,
         Import::RegisterArrayClass.name(),
@@ -56,16 +452,7 @@ pub(super) fn link<T: 'static>(
               mirror: Rooted<StructRef>|
               -> Result<()> {
             with_classes(&mut caller, runtime, |classes, caller| {
-                let array = array.to_anyref();
-                let hash = key(&*caller, &array)?;
-                let array = WeakGcRef::new(&mut *caller, array)?;
-                let mirror = mirror.to_owned_rooted(&mut *caller)?;
-                classes
-                    .entries
-                    .entry(hash)
-                    .or_default()
-                    .push(Entry { array, mirror });
-                Ok(())
+                classes.register(caller, array.to_anyref(), mirror, None)
             })
         },
     )?;
@@ -74,31 +461,178 @@ pub(super) fn link<T: 'static>(
         Import::ReadArrayClass.name(),
         move |mut caller: Caller<'_, T>, array: Rooted<ArrayRef>| {
             with_classes(&mut caller, runtime, |classes, caller| {
-                let array = array.to_anyref();
-                let hash = key(&*caller, &array)?;
-                for entry in classes.entries.get(&hash).into_iter().flatten() {
-                    if let Some(candidate) = entry.array.upgrade(&mut *caller)?
-                        && Rooted::ref_eq(&*caller, &array, &candidate)?
-                    {
-                        return Ok(entry.mirror.to_rooted(&mut *caller));
-                    }
-                }
-                None.context("missing runtime-defined array class")
+                classes
+                    .lookup(caller, array.to_anyref())?
+                    .context("missing runtime-defined array class")
             })
         },
     )?;
+    linker.func_wrap(
+        MODULE,
+        Import::RegisterDefinedObjectClass.name(),
+        move |mut caller: Caller<'_, T>, object: Rooted<StructRef>, id: i32| {
+            let mirror = runtime(caller.data_mut()).defined_classes.mirror(id)?;
+            let mirror = mirror
+                .upgrade(&mut caller)?
+                .context("missing defining class mirror")?;
+            let mirror = mirror
+                .as_struct(&caller)?
+                .context("invalid defining class mirror")?;
+            with_classes(&mut caller, runtime, |classes, caller| {
+                classes.register(caller, object.to_anyref(), mirror, None)
+            })
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
+        Import::ReadDefinedObjectClass.name(),
+        move |mut caller: Caller<'_, T>, object: Rooted<StructRef>| {
+            defined_object_class(&mut caller, runtime, object)
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
+        Import::ReadTransferredObjectClass.name(),
+        move |mut caller: Caller<'_, T>, object: Option<Rooted<EqRef>>| {
+            let Some(object) = object else {
+                return Ok(None);
+            };
+            with_classes(&mut caller, runtime, |classes, caller| {
+                classes.lookup(caller, object.to_anyref())
+            })
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
+        Import::RegisterClassHierarchy.name(),
+        move |mut caller: Caller<'_, T>,
+              class: Rooted<StructRef>,
+              interfaces: Rooted<ArrayRef>,
+              flags: i32| {
+            let interfaces: Vec<_> = interfaces.elems(&mut caller)?.collect();
+            let mut parents = Vec::with_capacity(interfaces.len());
+            for interface in interfaces {
+                let interface = interface
+                    .unwrap_anyref()
+                    .context("missing class interface")?;
+                parents.push(WeakGcRef::new(&mut caller, *interface)?);
+            }
+            register_hierarchy(&mut caller, runtime, class, parents, flags)
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
+        Import::InternProxyClass.name(),
+        move |mut caller: Caller<'_, T>,
+              class: Rooted<StructRef>,
+              loader: Option<Rooted<EqRef>>,
+              local: i32| {
+            with_classes(&mut caller, runtime, |classes, caller| {
+                let values = classes.hierarchies.proxy_interfaces(caller, class)?;
+                let interfaces = values
+                    .iter()
+                    .map(|value| {
+                        value
+                            .unwrap_anyref()
+                            .copied()
+                            .context("missing proxy interface")
+                    })
+                    .collect::<Result<Vec<_>>>()?;
+                classes.proxies.intern(
+                    caller,
+                    class,
+                    loader.map(|loader| loader.to_anyref()),
+                    &interfaces,
+                    local,
+                )
+            })
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
+        Import::ReadLocalProxyIndex.name(),
+        move |mut caller: Caller<'_, T>, id: i32| {
+            with_classes(&mut caller, runtime, |classes, caller| {
+                Ok(classes.proxies.local_index(caller, id))
+            })
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
+        Import::ReadProxyInterfaces.name(),
+        move |mut caller: Caller<'_, T>, class: Rooted<StructRef>, template: Rooted<ArrayRef>| {
+            let values = with_classes(&mut caller, runtime, |classes, caller| {
+                classes.hierarchies.proxy_interfaces(caller, class)
+            })?;
+            let ty = template.ty(&caller)?;
+            let array = ArrayRefPre::new(&mut caller, ty);
+            ArrayRef::new_fixed(&mut caller, &array, &values)
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
+        Import::RegisteredClassAssignable.name(),
+        move |mut caller: Caller<'_, T>, actual: Rooted<StructRef>, target: Rooted<StructRef>| {
+            with_classes(&mut caller, runtime, |classes, caller| {
+                classes.hierarchies.assignable(caller, actual, target)
+            })
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
+        Import::TransferredObjectAssignable.name(),
+        move |mut caller: Caller<'_, T>,
+              object: Option<Rooted<EqRef>>,
+              target: Rooted<StructRef>| {
+            let Some(object) = object else {
+                return Ok(0);
+            };
+            with_classes(&mut caller, runtime, |classes, caller| {
+                let Some(actual) = classes.lookup(caller, object.to_anyref())? else {
+                    return Ok(-1);
+                };
+                classes.hierarchies.assignable(caller, actual, target)
+            })
+        },
+    )?;
+    for (import, bounds) in [
+        (Import::InternPrimitiveClass, -9..0),
+        (
+            Import::InternBuiltinClass,
+            SHARED_MIRROR_BASE..CLASS_ID_BASE,
+        ),
+    ] {
+        linker.func_wrap(
+            MODULE,
+            import.name(),
+            move |mut caller: Caller<'_, T>, mirror: Rooted<StructRef>| {
+                let id = mirror
+                    .payload_field(&mut caller, MIRROR_ID as usize)?
+                    .i32()
+                    .filter(|id| bounds.contains(id))
+                    .context("invalid shared class mirror identifier")?;
+                with_classes(&mut caller, runtime, |classes, caller| {
+                    if let Some(existing) = classes.interned.get(&id) {
+                        return Ok(existing.to_rooted(caller));
+                    }
+                    classes.interned.insert(id, mirror.to_owned_rooted(caller)?);
+                    Ok(mirror)
+                })
+            },
+        )?;
+    }
     Ok(())
 }
 
 fn with_classes<T, R>(
     caller: &mut Caller<'_, T>,
     runtime: fn(&mut T) -> &mut super::Runtime,
-    operation: impl FnOnce(&mut ArrayClasses, &mut Caller<'_, T>) -> Result<R>,
+    operation: impl FnOnce(&mut ClassMirrors, &mut Caller<'_, T>) -> Result<R>,
 ) -> Result<R> {
-    let mut classes = mem::take(&mut runtime(caller.data_mut()).array_classes);
+    let mut classes = mem::take(&mut runtime(caller.data_mut()).class_mirrors);
     let result = classes
         .refresh(caller)
         .and_then(|()| operation(&mut classes, caller));
-    runtime(caller.data_mut()).array_classes = classes;
+    runtime(caller.data_mut()).class_mirrors = classes;
     result
 }

@@ -119,6 +119,7 @@ use wasm_encoder::{Instruction as W, RefType, ValType};
 use crate::java::classfile::Number;
 
 use body::Body;
+pub(super) use lower::verify_class;
 
 pub use link::{
     compile_binary_archive, compile_binary_archive_with_namespace, compile_binary_command,
@@ -134,6 +135,7 @@ enum Value {
     Double,
     Ref(u32),
     Null,
+    ReturnAddress(usize),
     Uninitialized {
         class: u32,
         allocation: Option<usize>,
@@ -162,7 +164,7 @@ impl Value {
 
     fn wasm(self) -> ValType {
         match self {
-            Self::Int => ValType::I32,
+            Self::Int | Self::ReturnAddress(_) => ValType::I32,
             Self::Long => ValType::I64,
             Self::Float => ValType::F32,
             Self::Double => ValType::F64,

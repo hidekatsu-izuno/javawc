@@ -1,4 +1,12 @@
-//! Reflection adapters for methods of classes defined after archive linkage.
+//! Reflection adapters for members of classes defined after archive linkage.
+
+pub(in crate::wasm::bytecode) mod access;
+mod executables;
+pub(in crate::wasm::bytecode) mod fields;
+pub(in crate::wasm::bytecode) mod methods;
+mod references;
+
+pub(in crate::wasm::bytecode) use executables::enumerate;
 
 use std::io::{Read, Seek};
 
@@ -12,124 +20,157 @@ use super::{
         Body, Signature, Value, arrays::ARRAY_HEAP, classes::OBJECT, documents, link::NULL_REF,
         standard,
     },
-    Builtin, CLASS_ID, Linker, Operation, PAYLOAD, Primitive, exceptions,
+    Builtin, CLASS_ID, Kind, Linker, Operation, PAYLOAD, Primitive, exceptions,
     parameters::{NAME_PRESENT, VARIABLE_ARITY},
 };
 use crate::wasm::bytecode::arrays::Helper as ArrayHelper;
 
-const OWNER: u32 = 3;
+pub(super) const OWNER: u32 = 3;
 const NAME: u32 = 4;
 const PARAMETERS: u32 = 5;
 const RETURN: u32 = 6;
-const MODIFIERS: u32 = 7;
+pub(super) const MODIFIERS: u32 = 7;
 const HASH: u32 = 8;
 
-pub(in crate::wasm::bytecode) fn lookup<R: Read + Seek>(
+pub(in crate::wasm::bytecode) fn lookup_constructor<R: Read + Seek>(
     public: bool,
     linker: &mut Linker<R>,
 ) -> Result<(Signature, Body)> {
-    const FLAGS: u32 = 3;
-    const RESULT: u32 = 4;
-    const MEMBER: u32 = 5;
+    const PARAMETERS: u32 = 1;
+    const FLAGS: u32 = 2;
+    const MEMBER: u32 = 3;
+    const INDEX: u32 = 4;
+    const PARAMETER: u32 = 5;
+    const LOOKUP_NAME: u32 = 6;
     let class = linker.builtin_instance(Builtin::Class);
     let string = linker.runtime_string();
     let chars = linker.classes.load("[C")?;
     let parameters = linker.classes.load("[Ljava/lang/Class;")?;
-    let method = linker.builtin_instance(Builtin::Method);
-    let mut code = Vec::new();
-    documents::nonnull(1, linker, &mut code);
+    let constructor = linker.builtin_instance(Builtin::ReflectConstructor);
+    let mut code = vec![
+        W::Call(super::super::concat::word("<init>", linker)),
+        W::LocalSet(LOOKUP_NAME),
+    ];
     documents::field(class, CLASS_ID, 0, &mut code);
-    code.extend(standard::text(1, string, chars));
+    code.extend(standard::text(LOOKUP_NAME, string, chars));
     code.extend([
-        W::LocalGet(2),
+        W::LocalGet(PARAMETERS),
         W::RefCastNullable(ARRAY_HEAP),
         W::I32Const(i32::from(public)),
-        W::Call(linker.import(Import::LookupDefinedMethod)),
+        W::Call(linker.import(Import::LookupDefinedInstanceMember)),
+        W::Drop,
         W::LocalSet(FLAGS),
-        W::LocalSet(RESULT),
-        W::LocalTee(MEMBER),
-        W::I32Eqz,
-        W::If(BlockType::Empty),
+        W::Drop,
+        W::LocalSet(MEMBER),
     ]);
+    references::verify_parameters(PARAMETERS, MEMBER, INDEX, PARAMETER, linker, &mut code)?;
+    code.extend([W::LocalGet(MEMBER), W::I32Eqz, W::If(BlockType::Empty)]);
     code.extend([
         W::LocalGet(0),
-        W::LocalGet(1),
-        W::LocalGet(2),
+        W::RefNull(NULL_REF),
+        W::LocalGet(PARAMETERS),
         W::Call(linker.reflect_missing_executable()),
         W::Unreachable,
     ]);
     code.extend([
         W::End,
-        W::LocalGet(2),
+        W::LocalGet(PARAMETERS),
         W::RefIsNull,
         W::If(BlockType::Result(PAYLOAD)),
         W::I32Const(0),
         W::ArrayNewDefault(parameters),
         W::Else,
-        W::LocalGet(2),
+        W::LocalGet(PARAMETERS),
         W::Call(linker.array_helper(ArrayHelper::Clone)),
         W::End,
-        W::LocalSet(2),
+        W::LocalSet(PARAMETERS),
     ]);
-    ResolvedMethod {
+    ResolvedExecutable {
         owner: 0,
-        name: 1,
-        parameters: 2,
-        result: RESULT,
+        parameters: PARAMETERS,
         member: MEMBER,
         flags: FLAGS,
     }
-    .emit(linker, &mut code)?;
+    .emit(None, linker, &mut code)?;
     code.push(W::End);
     let signature = Signature {
-        params: vec![
-            Value::Ref(class),
-            Value::Ref(string),
-            Value::Ref(parameters),
-        ],
-        result: Some(Value::Ref(method)),
+        params: vec![Value::Ref(class), Value::Ref(parameters)],
+        result: Some(Value::Ref(constructor)),
     };
-    Ok((signature, Body::new([ValType::I32; 3], code)))
+    Ok((
+        signature,
+        Body::new(
+            [ValType::I32, ValType::I32, ValType::I32, PAYLOAD, PAYLOAD],
+            code,
+        ),
+    ))
 }
 
-struct ResolvedMethod {
+struct ResolvedExecutable {
     owner: u32,
-    name: u32,
     parameters: u32,
-    result: u32,
     member: u32,
     flags: u32,
 }
 
-impl ResolvedMethod {
+#[derive(Clone, Copy)]
+struct ResolvedMethod {
+    name: u32,
+    result: ResolvedReturn,
+}
+
+#[derive(Clone, Copy)]
+enum ResolvedReturn {
+    Primitive(u32),
+    Mirror(u32),
+}
+
+impl ResolvedExecutable {
     fn emit<R: Read + Seek>(
         &self,
+        details: Option<ResolvedMethod>,
         linker: &mut Linker<R>,
         code: &mut Vec<W<'static>>,
     ) -> Result<()> {
+        let kind = if details.is_some() {
+            Kind::Method
+        } else {
+            Kind::Constructor
+        };
         let class_name =
             documents::virtual_call(Builtin::Class, "getName", "()Ljava/lang/String;", linker)?;
         let hash = documents::virtual_call(Builtin::String, "hashCode", "()I", linker)?;
-        let method = linker.builtin_instance(Builtin::Method);
+        let method = linker.builtin_instance(kind.builtin());
         code.extend([
             W::I32Const(0),
             W::LocalGet(self.member),
             W::RefNull(NULL_REF),
             W::LocalGet(self.owner),
-            W::LocalGet(self.name),
-            W::LocalGet(self.parameters),
         ]);
-        primitive_mirror(self.result, linker, code);
+        if let Some(details) = details {
+            code.push(W::LocalGet(details.name));
+        } else {
+            code.extend([W::LocalGet(self.owner), W::Call(class_name)]);
+        }
+        code.push(W::LocalGet(self.parameters));
+        if let Some(details) = details {
+            match details.result {
+                ResolvedReturn::Primitive(result) => primitive_mirror(result, linker, code),
+                ResolvedReturn::Mirror(mirror) => code.push(W::LocalGet(mirror)),
+            }
+        } else {
+            code.push(W::Call(linker.primitive_mirror(Primitive::Void).1));
+        }
         code.extend([
             W::LocalGet(self.flags),
             W::LocalGet(self.owner),
             W::Call(class_name),
             W::Call(hash),
-            W::LocalGet(self.name),
-            W::Call(hash),
-            W::I32Xor,
-            W::StructNew(method),
         ]);
+        if let Some(details) = details {
+            code.extend([W::LocalGet(details.name), W::Call(hash), W::I32Xor]);
+        }
+        code.push(W::StructNew(method));
         Ok(())
     }
 }
@@ -245,15 +286,20 @@ pub(super) fn enclosing<R: Read + Seek>(
         W::End,
         W::End,
     ]);
-    ResolvedMethod {
+    ResolvedExecutable {
         owner,
-        name,
         parameters,
-        result,
         member,
         flags,
     }
-    .emit(linker, code)?;
+    .emit(
+        Some(ResolvedMethod {
+            name,
+            result: ResolvedReturn::Primitive(result),
+        }),
+        linker,
+        code,
+    )?;
     code.push(W::Return);
     Ok(vec![
         PAYLOAD,
@@ -282,12 +328,7 @@ pub(super) fn metadata(
         Operation::Hash => HASH,
         _ => return,
     };
-    code.extend([
-        W::LocalGet(1),
-        W::I32Const(0),
-        W::I32LtS,
-        W::If(BlockType::Empty),
-    ]);
+    if_inline_metadata(method, code);
     documents::field(method, field, 0, code);
     match operation {
         Operation::ParameterTypes => code.push(W::Call(clone_array.expect("parameter copy"))),
@@ -301,7 +342,7 @@ pub(super) fn metadata(
         ]),
         _ => {}
     }
-    code.extend([W::Return, W::End]);
+    code.extend([W::Return, W::End, W::End]);
 }
 
 pub(super) fn access_flags(
@@ -310,12 +351,7 @@ pub(super) fn access_flags(
     flags: super::member::Flags,
     code: &mut Vec<W<'static>>,
 ) {
-    code.extend([
-        W::LocalGet(1),
-        W::I32Const(0),
-        W::I32LtS,
-        W::If(BlockType::Empty),
-    ]);
+    if_inline_metadata(method, code);
     documents::field(method, MODIFIERS, 0, code);
     code.extend([W::LocalTee(1), W::I32Const(0xffff), W::I32And]);
     flags.select(
@@ -331,7 +367,17 @@ pub(super) fn access_flags(
         ],
         code,
     );
-    code.extend([W::Return, W::End]);
+    code.extend([W::Return, W::End, W::End]);
+}
+
+fn if_inline_metadata(method: u32, code: &mut Vec<W<'static>>) {
+    code.extend([
+        W::LocalGet(0),
+        W::RefTestNonNull(HeapType::Concrete(method)),
+        W::If(BlockType::Empty),
+    ]);
+    documents::field(method, OWNER, 0, code);
+    code.extend([W::RefIsNull, W::I32Eqz, W::If(BlockType::Empty)]);
 }
 
 pub(in crate::wasm::bytecode) fn parameters<R: Read + Seek>(
@@ -344,8 +390,13 @@ pub(in crate::wasm::bytecode) fn parameters<R: Read + Seek>(
     const LENGTH: u32 = 5;
     const INDEX: u32 = 6;
     const PARAMETER_FLAGS: u32 = 7;
+    const PARAMETER_TYPES: u32 = 8;
+    const MODIFIER_BITS: u32 = 9;
+    const EXECUTABLE_HASH: u32 = 10;
 
+    let executable = linker.builtin_instance(Builtin::Executable);
     let method = linker.builtin_instance(Builtin::Method);
+    let constructor = linker.builtin_instance(Builtin::ReflectConstructor);
     let entry = linker.builtin_instance(Builtin::ReflectParameter);
     let output = linker.classes.load("[Ljava/lang/reflect/Parameter;")?;
     let refs = linker
@@ -356,7 +407,23 @@ pub(in crate::wasm::bytecode) fn parameters<R: Read + Seek>(
     let chars = linker.classes.load("[C")?;
     let string = linker.runtime_string();
     let mut code = Vec::new();
-    documents::field(method, super::MEMBER_ID, 0, &mut code);
+    code.extend([
+        W::LocalGet(0),
+        W::RefTestNonNull(HeapType::Concrete(method)),
+        W::If(BlockType::Empty),
+    ]);
+    for (ty, end) in [(method, W::Else), (constructor, W::End)] {
+        for (field, local) in [
+            (PARAMETERS, PARAMETER_TYPES),
+            (MODIFIERS, MODIFIER_BITS),
+            (HASH, EXECUTABLE_HASH),
+        ] {
+            documents::field(ty, field, 0, &mut code);
+            code.push(W::LocalSet(local));
+        }
+        code.push(end);
+    }
+    documents::field(executable, super::MEMBER_ID, 0, &mut code);
     code.extend([
         W::I32Const(0),
         W::ArrayNewDefault(refs),
@@ -405,9 +472,7 @@ pub(in crate::wasm::bytecode) fn parameters<R: Read + Seek>(
         W::RefCastNonNull(HeapType::Concrete(output)),
         W::LocalGet(INDEX),
         W::LocalGet(0),
-    ]);
-    documents::field(method, PARAMETERS, 0, &mut code);
-    code.extend([
+        W::LocalGet(PARAMETER_TYPES),
         W::RefCastNonNull(HeapType::Concrete(refs)),
         W::LocalGet(INDEX),
         W::ArrayGet(refs),
@@ -428,9 +493,7 @@ pub(in crate::wasm::bytecode) fn parameters<R: Read + Seek>(
         W::I32Eqz,
         W::I32Const(NAME_PRESENT),
         W::I32Mul,
-    ]);
-    documents::field(method, MODIFIERS, 0, &mut code);
-    code.extend([
+        W::LocalGet(MODIFIER_BITS),
         W::I32Const(i32::from(crate::java::classfile::VARARGS)),
         W::I32And,
         W::I32Eqz,
@@ -444,9 +507,7 @@ pub(in crate::wasm::bytecode) fn parameters<R: Read + Seek>(
         W::I32Const(VARIABLE_ARITY),
         W::I32Mul,
         W::I32Or,
-    ]);
-    documents::field(method, HASH, 0, &mut code);
-    code.extend([
+        W::LocalGet(EXECUTABLE_HASH),
         W::LocalGet(INDEX),
         W::I32Xor,
         W::RefNull(NULL_REF),
@@ -464,7 +525,7 @@ pub(in crate::wasm::bytecode) fn parameters<R: Read + Seek>(
     ]);
     Ok((
         Signature {
-            params: vec![Value::Ref(method)],
+            params: vec![Value::Ref(executable)],
             result: Some(Value::Ref(output)),
         },
         Body::new(
@@ -474,6 +535,9 @@ pub(in crate::wasm::bytecode) fn parameters<R: Read + Seek>(
                 PAYLOAD,
                 PAYLOAD,
                 ValType::I32,
+                ValType::I32,
+                ValType::I32,
+                PAYLOAD,
                 ValType::I32,
                 ValType::I32,
             ],
@@ -508,38 +572,89 @@ pub(in crate::wasm::bytecode) fn unbox<R: Read + Seek>(
 }
 
 pub(in crate::wasm::bytecode) fn invoke<R: Read + Seek>(
+    kind: Kind,
+    check_access: bool,
     linker: &mut Linker<R>,
 ) -> Result<(Signature, Body)> {
-    let method = linker.builtin_instance(Builtin::Method);
+    let method = linker.builtin_instance(kind.builtin());
     let mut code = Vec::new();
-    documents::field(method, MODIFIERS, 0, &mut code);
-    let public = dynamic_class::PUBLIC_DECLARING_CLASS | i32::from(crate::java::classfile::PUBLIC);
-    code.extend([
-        W::I32Const(public),
-        W::I32And,
-        W::I32Const(public),
-        W::I32Eq,
-    ]);
-    documents::field(method, super::ACCESSIBLE, 0, &mut code);
-    code.extend([W::I32Or, W::I32Eqz, W::If(BlockType::Empty)]);
-    code.extend(exceptions::throw_new(
-        linker.exception(Builtin::IllegalAccessException),
-    ));
-    code.push(W::End);
+    if check_access {
+        documents::field(method, MODIFIERS, 0, &mut code);
+        let public =
+            dynamic_class::PUBLIC_DECLARING_CLASS | i32::from(crate::java::classfile::PUBLIC);
+        code.extend([
+            W::I32Const(public),
+            W::I32And,
+            W::I32Const(public),
+            W::I32Eq,
+        ]);
+        documents::field(method, super::ACCESSIBLE, 0, &mut code);
+        code.extend([W::I32Or, W::I32Eqz, W::If(BlockType::Empty)]);
+        code.extend(exceptions::throw_new(
+            linker.exception(Builtin::IllegalAccessException),
+        ));
+        code.push(W::End);
+    }
+    if kind == Kind::Method {
+        check_receiver(method, linker, &mut code)?;
+    }
+    let mut locals = references::check_arguments(method, linker, &mut code)?;
     documents::field(method, super::MEMBER_ID, 0, &mut code);
-    code.extend([W::LocalGet(1), W::RefCastNullable(ARRAY_HEAP)]);
-    let locals = execute(2, false, linker, &mut code)?;
+    code.extend([
+        W::LocalGet(1),
+        W::LocalGet(2),
+        W::RefCastNullable(ARRAY_HEAP),
+    ]);
+    locals.extend(execute(3 + locals.len() as u32, false, linker, &mut code)?);
     let signature = Signature {
-        params: vec![Value::Ref(method), Value::Ref(OBJECT)],
+        params: vec![Value::Ref(method), Value::Ref(OBJECT), Value::Ref(OBJECT)],
         result: Some(Value::Ref(OBJECT)),
     };
     Ok((signature, Body::new(locals, code)))
 }
 
+fn check_receiver<R: Read + Seek>(
+    method: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let instance = documents::virtual_call(
+        Builtin::Class,
+        "isInstance",
+        "(Ljava/lang/Object;)Z",
+        linker,
+    )?;
+    documents::field(method, MODIFIERS, 0, code);
+    code.extend([
+        W::I32Const(i32::from(crate::java::classfile::STATIC)),
+        W::I32And,
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+    ]);
+    documents::nonnull(1, linker, code);
+    documents::field(method, OWNER, 0, code);
+    code.extend([
+        W::LocalGet(1),
+        W::Call(instance),
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+    ]);
+    code.extend(exceptions::throw_new(
+        linker.exception(Builtin::IllegalArgumentException),
+    ));
+    code.extend([W::End, W::End]);
+    Ok(())
+}
+
 pub(in crate::wasm::bytecode) fn initialize<R: Read + Seek>(
     linker: &mut Linker<R>,
 ) -> Result<(Signature, Body)> {
-    let mut code = vec![W::LocalGet(0), W::RefNull(ARRAY_HEAP)];
+    let mut code = vec![
+        W::LocalGet(0),
+        W::Call(linker.check_class_preparation()),
+        W::LocalGet(0),
+        W::RefNull(ARRAY_HEAP),
+    ];
     let locals = execute(1, true, linker, &mut code)?;
     Ok((
         Signature {
@@ -557,16 +672,48 @@ fn execute<R: Read + Seek>(
     code: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
     let (bits, result, status, detail) = (first, first + 1, first + 2, first + 3);
+    let reference = first + 4;
     let string = linker.runtime_string();
     let chars = linker.classes.load("[C")?;
+    let import = if initialize {
+        Import::CallDefinedMethod
+    } else {
+        Import::CallDefinedInstance
+    };
     code.extend([
         W::I32Const(0),
         W::ArrayNewDefault(chars),
-        W::Call(linker.import(Import::CallDefinedMethod)),
+        W::Call(linker.import(import)),
+    ]);
+    if !initialize {
+        code.push(W::LocalSet(reference));
+    }
+    code.extend([
         W::LocalSet(detail),
         W::LocalSet(status),
         W::LocalSet(result),
         W::LocalSet(bits),
+    ]);
+    if !initialize {
+        code.extend([
+            W::LocalGet(status),
+            W::I32Const(dynamic_class::BODY_EXCEPTION),
+            W::I32Eq,
+            W::LocalGet(reference),
+            W::RefIsNull,
+            W::I32Eqz,
+            W::I32And,
+            W::If(BlockType::Empty),
+        ]);
+        code.extend(exceptions::new_throwable(
+            linker.exception(Builtin::InvocationTargetException),
+            W::LocalGet(reference),
+            W::RefNull(NULL_REF),
+            true,
+        ));
+        code.extend([W::Throw(exceptions::TAG), W::End]);
+    }
+    code.extend([
         W::LocalGet(status),
         W::If(BlockType::Empty),
         W::LocalGet(detail),
@@ -621,13 +768,38 @@ fn execute<R: Read + Seek>(
         code,
     );
     code.push(W::End);
+    code.extend([
+        W::LocalGet(status),
+        W::I32Const(dynamic_class::INSTANTIATION),
+        W::I32Eq,
+        W::If(BlockType::Empty),
+    ]);
+    code.extend(exceptions::throw_new(
+        linker.exception(Builtin::InstantiationException),
+    ));
+    code.push(W::End);
     exceptions::throw_new_with_message(
         linker.exception(Builtin::UnsupportedOperationException),
         W::LocalGet(detail),
         code,
     );
     code.push(W::End);
+    let mut locals = vec![ValType::I64, ValType::I32, ValType::I32, PAYLOAD];
     if !initialize {
+        locals.push(PAYLOAD);
+        code.extend([
+            W::LocalGet(result),
+            W::I32Const(i32::from(b'L')),
+            W::I32Eq,
+            W::LocalGet(result),
+            W::I32Const(i32::from(b'[')),
+            W::I32Eq,
+            W::I32Or,
+            W::If(BlockType::Empty),
+            W::LocalGet(reference),
+            W::Return,
+            W::End,
+        ]);
         for primitive in Primitive::VALUES {
             code.extend([
                 W::LocalGet(result),
@@ -651,5 +823,5 @@ fn execute<R: Read + Seek>(
         code.push(W::RefNull(NULL_REF));
     }
     code.push(W::End);
-    Ok(vec![ValType::I64, ValType::I32, ValType::I32, PAYLOAD])
+    Ok(locals)
 }

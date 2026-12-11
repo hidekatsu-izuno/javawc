@@ -3,7 +3,7 @@
 use std::{
     future::poll_fn,
     sync::{Arc, Mutex},
-    task::Poll,
+    task::{Context as TaskContext, Poll},
     time::Duration,
 };
 
@@ -61,8 +61,27 @@ impl IncomingTransport {
         self
     }
 
-    pub(super) fn failure(&self, error: &Error) -> Option<body_eof::Failure> {
-        self.framing.failure(error)
+    fn failure(&self, error: Error) -> BodyReadError {
+        self.framing
+            .failure(&error)
+            .map_or(BodyReadError::Transport(error), BodyReadError::Java)
+    }
+
+    fn terminal(&self) -> Result<(), BodyReadError> {
+        if self.body.at_end()
+            && let Some(failure) = self.framing.terminal()
+        {
+            return Err(BodyReadError::Java(failure));
+        }
+        Ok(())
+    }
+
+    fn poll_fill(&mut self, cx: &mut TaskContext<'_>) -> Poll<Result<(), BodyReadError>> {
+        match self.body.poll_fill(cx) {
+            Poll::Ready(Ok(())) => Poll::Ready(self.terminal()),
+            Poll::Ready(Err(error)) => Poll::Ready(Err(self.failure(error))),
+            Poll::Pending => Poll::Pending,
+        }
     }
 
     fn take(&mut self, limit: usize) -> Bytes {
@@ -72,11 +91,18 @@ impl IncomingTransport {
     }
 
     pub(super) fn at_end(&self) -> bool {
-        self.body.at_end()
+        self.body.at_end() && self.framing.terminal().is_none()
     }
 
-    pub(super) async fn next_data(&mut self) -> std::result::Result<Option<Bytes>, Error> {
-        let bytes = self.body.read(usize::MAX).await?;
+    pub(super) async fn next_data(&mut self) -> Result<Option<Bytes>, BodyReadError> {
+        let bytes = self
+            .body
+            .read(usize::MAX)
+            .await
+            .map_err(|error| self.failure(error))?;
+        if bytes.is_empty() {
+            self.terminal()?;
+        }
         self.framing.record(bytes.len());
         Ok((!bytes.is_empty()).then_some(bytes))
     }
@@ -96,6 +122,11 @@ enum State {
     End,
     Failed(body_eof::Failure),
     Closed,
+}
+
+pub(super) enum BodyReadError {
+    Transport(Error),
+    Java(body_eof::Failure),
 }
 
 enum ReadError {
@@ -186,20 +217,23 @@ impl State {
             return;
         };
         let result = if *cancelled.borrow() {
-            Err(Error::ConnectionTerminated)
+            Err(BodyReadError::Transport(Error::ConnectionTerminated))
         } else if block {
             tokio::select! {
                 biased;
-                _ = cancelled.wait_for(|closed| *closed) => Err(Error::ConnectionTerminated),
-                result = poll_fn(|cx| transport.body.poll_fill(cx)) => result,
+                _ = cancelled.wait_for(|closed| *closed) => Err(BodyReadError::Transport(Error::ConnectionTerminated)),
+                result = poll_fn(|cx| transport.poll_fill(cx)) => result,
             }
         } else {
-            let poll = poll_fn(|cx| Poll::Ready(transport.body.poll_fill(cx))).await;
+            let poll = poll_fn(|cx| Poll::Ready(transport.poll_fill(cx))).await;
             let Poll::Ready(result) = poll else { return };
             result
         };
         if let Err(error) = result {
-            *self = transport.failure(&error).map_or(Self::Closed, Self::Failed);
+            *self = match error {
+                BodyReadError::Java(failure) => Self::Failed(failure),
+                BodyReadError::Transport(_) => Self::Closed,
+            };
         } else if transport.at_end() {
             *self = Self::End;
         }

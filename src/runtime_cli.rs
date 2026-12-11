@@ -1,5 +1,6 @@
 //! Wasmtime CLI and embedded runtime entry points.
 
+mod aot_cache;
 mod archive;
 mod binary_servlet;
 mod checksum;
@@ -52,9 +53,9 @@ fn current_time_millis() -> i64 {
 }
 
 const RUNTIME_HELP: &str = "\
-Usage: javawc-cli run [-Dkey=value] [--env NAME=VALUE] [--dir HOST[::GUEST]] [--module NAME=PATH] [--invoke EXPORT] <file.wasm> [-- args...]
-       javawc-cli run [--java-version 8|11|17|21|25] [--enable-preview] [--no-javax-to-jakarta] [--module-path PATHS] <app.jar|app.war> [-- args...]
-       javawc-cli serve [-Dkey=value] [--env NAME=VALUE] [--dir HOST[::GUEST]] [--addr ADDRESS] [--handler EXPORT] [--realm PATH] [--https-redirect-origin https://HOST[:PORT]] [--tls-cert PEM_CHAIN --tls-key PEM_KEY] <deployment.wasm>
+Usage: javawc-cli run [--no-aot-cache] [-Dkey=value] [--env NAME=VALUE] [--dir HOST[::GUEST]] [--module NAME=PATH] [--invoke EXPORT] <file.wasm> [-- args...]
+       javawc-cli run [--no-aot-cache] [--java-version 8|11|17|21|25] [--enable-preview] [--no-javax-to-jakarta] [--module-path PATHS] <app.jar|app.war> [-- args...]
+       javawc-cli serve [--no-aot-cache] [-Dkey=value] [--env NAME=VALUE] [--dir HOST[::GUEST]] [--addr ADDRESS] [--handler EXPORT] [--realm PATH] [--https-redirect-origin https://HOST[:PORT]] [--tls-cert PEM_CHAIN --tls-key PEM_KEY] <deployment.wasm>
 
 Assertion switches are -ea[:SELECTOR], -da[:SELECTOR], -esa, and -dsa.
 Module launch options are --add-modules, --add-reads, --add-exports, and --add-opens.
@@ -91,6 +92,7 @@ pub fn run(action: &str, mut args: impl Iterator<Item = OsString>) -> Result<Exi
     let mut assertion_arguments = Vec::new();
     let mut trailing = Vec::new();
     let mut embedded_invoke = None;
+    let mut aot_enabled = true;
     while let Some(arg) = args.next() {
         match arg.to_str() {
             Some("-h" | "--help") => {
@@ -101,6 +103,7 @@ pub fn run(action: &str, mut args: impl Iterator<Item = OsString>) -> Result<Exi
                 trailing.extend(args);
                 break;
             }
+            Some("--no-aot-cache") => aot_enabled = false,
             Some("--module") if action == "run" => {
                 let spec = args.next().ok_or("--module requires NAME=PATH")?;
                 let (name, path) = spec
@@ -252,6 +255,13 @@ pub fn run(action: &str, mut args: impl Iterator<Item = OsString>) -> Result<Exi
         environment.retain(|(name, _)| name != ASSERTION_OPTIONS_ENV);
         environment.push((ASSERTION_OPTIONS_ENV.to_owned(), options));
     }
+    let open_cache = || {
+        if aot_enabled && processes.programs.is_empty() {
+            aot_cache::Cache::open(&directories)
+        } else {
+            None
+        }
+    };
     let archive = action == "run"
         && module
             .extension()
@@ -293,6 +303,7 @@ pub fn run(action: &str, mut args: impl Iterator<Item = OsString>) -> Result<Exi
             &environment,
             &processes,
             &preloads,
+            open_cache().as_ref(),
         ));
     }
     if java_version.is_some() || preview {
@@ -345,7 +356,7 @@ pub fn run(action: &str, mut args: impl Iterator<Item = OsString>) -> Result<Exi
             &mut environment,
         );
         if imports_embedded_runtime(&bytes) {
-            return serve_embedded(&bytes, addr.as_deref(), &directories, &environment, None, None, None)
+            return serve_embedded(&bytes, addr.as_deref(), &directories, &environment, None, None, None, open_cache().as_ref())
                 .map(|()| ExitCode::SUCCESS);
         }
         linked = Some(
@@ -354,11 +365,12 @@ pub fn run(action: &str, mut args: impl Iterator<Item = OsString>) -> Result<Exi
         );
     } else if action == "serve" {
         let bytes = read(&module)?;
+        let core = javawc::wasm::binary_servlet_component_core(&bytes);
         launch_properties(
-            javawc::wasm::uses_vm_launch_properties(&bytes),
+            javawc::wasm::uses_vm_launch_properties(core.unwrap_or(&bytes)),
             &mut environment,
         );
-        let binary = binary_servlet::routes(&bytes).is_some();
+        let binary = core.is_some() || binary_servlet::routes(&bytes).is_some();
         if !binary && tls_paths.is_some() {
             return Err("--tls-cert and --tls-key require a binary Servlet deployment".into());
         }
@@ -374,6 +386,7 @@ pub fn run(action: &str, mut args: impl Iterator<Item = OsString>) -> Result<Exi
                 realm.as_deref(),
                 https_redirect,
                 tls_paths,
+                open_cache().as_ref(),
             )
             .map(|()| ExitCode::SUCCESS);
         }
@@ -381,7 +394,7 @@ pub fn run(action: &str, mut args: impl Iterator<Item = OsString>) -> Result<Exi
             return Err("--realm requires a Servlet deployment".into());
         }
         if imports_embedded_runtime(&bytes) {
-            return serve_embedded(&bytes, addr.as_deref(), &directories, &environment, None, None, None)
+            return serve_embedded(&bytes, addr.as_deref(), &directories, &environment, None, None, None, open_cache().as_ref())
                 .map(|()| ExitCode::SUCCESS);
         }
     } else if is_component(&module)? {
@@ -416,6 +429,7 @@ pub fn run(action: &str, mut args: impl Iterator<Item = OsString>) -> Result<Exi
                 &trailing,
                 &directories,
                 &environment,
+                open_cache().as_ref(),
             ));
         }
         if imports_interface(&app, "wasi:http/outgoing-handler@") {
@@ -448,6 +462,7 @@ pub fn run(action: &str, mut args: impl Iterator<Item = OsString>) -> Result<Exi
                 &environment,
                 &processes,
                 &preloads,
+                open_cache().as_ref(),
             ));
         }
         if invoke.is_some() && external.is_none() {
@@ -492,6 +507,7 @@ pub fn run(action: &str, mut args: impl Iterator<Item = OsString>) -> Result<Exi
                     &environment,
                     &processes,
                     &preloads,
+                    open_cache().as_ref(),
                 ));
             }
             return Err(format!(
@@ -547,6 +563,7 @@ fn serve_embedded(
     realm: Option<&Path>,
     https_redirect: Option<servlet_transport::HttpsRedirect>,
     tls_paths: Option<(&Path, &Path)>,
+    cache: Option<&aot_cache::Cache>,
 ) -> Result<(), String> {
     let addr = addr.unwrap_or_else(|| OsStr::new("0.0.0.0:8080"));
     let addr = addr.to_str().ok_or("serve address must be UTF-8")?;
@@ -559,7 +576,7 @@ fn serve_embedded(
         .map(|(certificate, key)| servlet_tls::Tls::load(certificate, key))
         .transpose()
         .map_err(|error| format!("{error:#}"))?;
-    servlet_host::serve(bytes, addr, directories, environment, realm, https_redirect, tls)
+    servlet_host::serve(bytes, addr, directories, environment, realm, https_redirect, tls, cache)
         .map_err(|error| format!("Wasmtime serve failed: {error:#}"))
 }
 

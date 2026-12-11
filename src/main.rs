@@ -5,7 +5,8 @@ use javawc::java::{
 mod runtime_cli;
 
 use javawc::wasm::{
-    compile_binary_command_with_namespace, compile_binary_entry, compile_binary_web_archive,
+    binary_servlet_component, compile_binary_command_with_namespace, compile_binary_entry,
+    compile_binary_web_archive,
 };
 use std::env;
 use std::ffi::{OsStr, OsString};
@@ -15,14 +16,15 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 const USAGE: &str = "\
-Usage: javawc-cli compile [--java-version 8|11|17|21|25] [--enable-preview] [--no-javax-to-jakarta] [--module-path PATHS | --entry 'Class.method(I)I' | --servlet CLASS] <app.jar|app.war> [-o <file.wasm>]
+Usage: javawc-cli compile [--java-version 8|11|17|21|25] [--enable-preview] [--no-javax-to-jakarta] [--module-path PATHS | --entry 'Class.method(I)I' | --servlet CLASS] [--wasi-http-component] <app.jar|app.war> [-o <file.wasm>]
        javawc-cli inspect [--java-version 8|11|17|21|25] <file.jar|file.war>
-       javawc-cli run [-Dkey=value] [--env NAME=VALUE] [--dir HOST[::GUEST]] [--invoke EXPORT] [--module NAME=PATH] <file.wasm> [-- args...]
-       javawc-cli run [--java-version 8|11|17|21|25] [--enable-preview] [--no-javax-to-jakarta] [--module-path PATHS] <app.jar|app.war> [-- args...]
-       javawc-cli serve [-Dkey=value] [--env NAME=VALUE] [--dir HOST[::GUEST]] [--addr ADDRESS] [--handler EXPORT] [--realm PATH] <deployment.wasm>
+       javawc-cli run [--no-aot-cache] [-Dkey=value] [--env NAME=VALUE] [--dir HOST[::GUEST]] [--invoke EXPORT] [--module NAME=PATH] <file.wasm> [-- args...]
+       javawc-cli run [--no-aot-cache] [--java-version 8|11|17|21|25] [--enable-preview] [--no-javax-to-jakarta] [--module-path PATHS] <app.jar|app.war> [-- args...]
+       javawc-cli serve [--no-aot-cache] [-Dkey=value] [--env NAME=VALUE] [--dir HOST[::GUEST]] [--addr ADDRESS] [--handler EXPORT] [--realm PATH] <deployment.wasm>
 
 Runtime assertion switches are -ea[:SELECTOR], -da[:SELECTOR], -esa, and -dsa.
 Module launch options are --add-modules, --add-reads, --add-exports, and --add-opens.
+Servlet components produced by --wasi-http-component require the JavaWC Servlet runtime.
 Package JVM class files in a JAR or WAR before running archive commands.";
 
 fn run(args: impl Iterator<Item = OsString>) -> Result<ExitCode, String> {
@@ -49,6 +51,7 @@ fn run(args: impl Iterator<Item = OsString>) -> Result<ExitCode, String> {
     let mut module_options = ModuleOptions::default();
     let mut path = None;
     let mut servlet = None;
+    let mut wasi_http_component = false;
     let mut read_options = true;
 
     while let Some(arg) = args.next() {
@@ -101,6 +104,7 @@ fn run(args: impl Iterator<Item = OsString>) -> Result<ExitCode, String> {
                 read_module_option(option, &mut module_options, &mut args)?;
             }
             (true, Some("--enable-preview")) => preview = true,
+            (true, Some("--wasi-http-component")) => wasi_http_component = true,
             (true, Some("--javax-to-jakarta")) => remap_javax = true,
             (true, Some("--no-javax-to-jakarta")) => remap_javax = false,
             (true, Some(option)) if option.starts_with('-') => {
@@ -145,19 +149,24 @@ fn run(args: impl Iterator<Item = OsString>) -> Result<ExitCode, String> {
         module_options,
     )
     .map_err(context)?;
+    let web_archive = archive.kind() == Kind::War
+        && archive.main_class().is_none()
+        && archive.start_class().is_none();
+    let binary_servlet = binary_entry.is_none() && (servlet.is_some() || web_archive);
+    if wasi_http_component && !binary_servlet {
+        return Err("--wasi-http-component requires a binary Servlet deployment".into());
+    }
     let compiled = if let Some(entry) = binary_entry.as_deref() {
         compile_binary_entry(archive, version, preview, entry, remap_javax)
+    } else if binary_servlet {
+        compile_binary_web_archive(archive, version, preview, servlet.as_deref(), remap_javax)
     } else {
-        let web_archive = archive.kind() == Kind::War
-            && archive.main_class().is_none()
-            && archive.start_class().is_none();
-        if servlet.is_some() || web_archive {
-            compile_binary_web_archive(archive, version, preview, servlet.as_deref(), remap_javax)
-        } else {
-            compile_binary_command_with_namespace(archive, version, preview, remap_javax)
-        }
+        compile_binary_command_with_namespace(archive, version, preview, remap_javax)
     };
-    let wasm = compiled.map_err(context)?;
+    let mut wasm = compiled.map_err(context)?;
+    if wasi_http_component {
+        wasm = binary_servlet_component(&wasm).map_err(|error| context(error.into()))?;
+    }
     write_wasm(&output, &wasm).map_err(|error| format!("{}: {error}", output.display()))?;
     Ok(ExitCode::SUCCESS)
 }

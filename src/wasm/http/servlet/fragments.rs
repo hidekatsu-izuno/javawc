@@ -28,6 +28,7 @@ pub(super) fn web_resource_path(path: &str) -> bool {
 pub(super) struct Libraries {
     jars: Vec<Library>,
     included: Vec<usize>,
+    ordered: bool,
 }
 
 pub(super) struct Library {
@@ -66,11 +67,14 @@ impl Libraries {
 
         let web = web_document(resources)?;
         let web = web.root_element();
-        let complete = metadata_complete(web)?;
         let absolute = single_element(web, "absolute-ordering")?;
-        if complete && absolute.is_none() {
-            let included = (0..jars.len()).collect();
-            return Ok(Self { jars, included });
+        if absolute.is_some_and(|order| !order.children().any(|node| node.is_element())) {
+            // No library can contribute pluggability metadata in this deployment.
+            return Ok(Self {
+                jars,
+                included: Vec::new(),
+                ordered: true,
+            });
         }
 
         let mut names = Vec::new();
@@ -103,11 +107,30 @@ impl Libraries {
         } else {
             relative_order(&jars, &names, &relative)?
         };
-        Ok(Self { jars, included })
+        let ordered = absolute.is_some() || relative.iter().any(Option::is_some);
+        Ok(Self {
+            jars,
+            included,
+            ordered,
+        })
     }
 
     pub(super) fn included(&self) -> impl Iterator<Item = &Library> {
         self.included.iter().map(|&index| &self.jars[index])
+    }
+
+    pub(super) fn ordered_names(&self) -> Option<Vec<String>> {
+        self.ordered.then(|| {
+            self.included()
+                .map(|library| {
+                    library
+                        .path
+                        .strip_prefix(LIB)
+                        .expect("WEB-INF/lib archive")
+                        .to_owned()
+                })
+                .collect()
+        })
     }
 
     pub(super) fn annotation_libraries(&self) -> impl Iterator<Item = &str> {
@@ -156,7 +179,8 @@ fn ordering(fragment: Node<'_, '_>) -> Result<Option<RelativeOrdering>> {
             }
         }
     }
-    Ok(Some(order))
+    let has_dependencies = order.group != 0 || !order.before.is_empty() || !order.after.is_empty();
+    Ok(has_dependencies.then_some(order))
 }
 
 fn absolute_order(element: Node<'_, '_>, names: &[Option<String>]) -> Result<Vec<usize>> {

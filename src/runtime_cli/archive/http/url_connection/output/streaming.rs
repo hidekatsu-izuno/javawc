@@ -108,7 +108,8 @@ impl Body for NativeBody {
     }
 }
 
-type Job = AbortOnDropJoinHandle<std::result::Result<Received, i32>>;
+pub(in crate::runtime_cli::archive::http::url_connection) type Job =
+    AbortOnDropJoinHandle<std::result::Result<Received, i32>>;
 
 pub(super) struct Stream {
     frames: Option<mpsc::Sender<Bytes>>,
@@ -224,7 +225,7 @@ impl Stream {
         result
     }
 
-    pub(super) fn response(&mut self) -> std::result::Result<Received, i32> {
+    pub(super) fn response(&mut self) -> std::result::Result<Job, i32> {
         self.close().map_err(|status| {
             if status == output::INSUFFICIENT_BYTES {
                 output::INSUFFICIENT_STREAM
@@ -237,7 +238,7 @@ impl Stream {
         }
         let task = self.response.take().ok_or(abi::HTTP_IO_ERROR)?;
         self.ready.enable();
-        runtime::in_tokio(task)
+        Ok(task)
     }
 
     pub(super) fn abort(&mut self) {

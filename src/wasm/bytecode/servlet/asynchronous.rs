@@ -177,51 +177,8 @@ impl Operation {
                 }
             }
             Self::Dispatch(path) => {
-                if path == 2 {
-                    let request = linker
-                        .classes
-                        .load_builtin(Builtin::Servlet(Class::RequestImpl));
-                    code.extend(get(class, ORIGINAL_REQUEST, 0));
-                    code.extend([
-                        cast(request),
-                        W::StructGet {
-                            struct_type_index: request,
-                            field_index: super::REQUEST_CONTEXT_FIELD,
-                        },
-                        W::LocalGet(1),
-                        W::RefEq,
-                        W::I32Eqz,
-                        W::If(BlockType::Empty),
-                    ]);
-                    code.extend(exceptions::throw_new(
-                        linker.exception(Builtin::IllegalArgumentException),
-                    ));
-                    code.push(W::End);
-                }
-                if path == 0 {
-                    context_state(
-                        class,
-                        abi::ASYNC_DISPATCH_READY,
-                        false,
-                        false,
-                        linker,
-                        &mut code,
-                    );
-                    require(linker, &mut code);
-                }
-                code.extend(get(class, 0, 0));
-                code.extend(get(class, 1, 0));
-                if path == 0 {
-                    default_dispatch_path(class, linker, &mut code)?;
-                    locals.push(PAYLOAD);
-                } else {
-                    super::super::nio::nonnull(path, linker, &mut code);
-                    code.extend(get(linker.runtime_string(), 0, path));
-                    code.push(W::RefCastNonNull(ARRAY_HEAP));
-                }
-                code.push(W::Call(linker.import(Import::ServletAsyncDispatch)));
-                code.push(W::I64ExtendI32U);
-                require(linker, &mut code);
+                dispatch(class, path, linker, &mut code)?;
+                locals.extend([PAYLOAD, ValType::I64]);
             }
             Self::Listen(supplied) => {
                 super::super::nio::nonnull(1, linker, &mut code);
@@ -551,6 +508,93 @@ fn start_request<R: Read + Seek>(
         W::RefNull(NULL_REF),
         W::Call(linker.import(Import::ServletAsync)),
     ]);
+}
+
+fn dispatch<R: Read + Seek>(
+    class: u32,
+    path: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let target = path + 1;
+    let result = path + 2;
+    context_state(class, abi::ASYNC_DISPATCH_READY, false, false, linker, code);
+    require(linker, code);
+    if path == 2 {
+        super::super::nio::nonnull(1, linker, code);
+        let request = linker
+            .classes
+            .load_builtin(Builtin::Servlet(Class::RequestImpl));
+        code.extend(get(class, ORIGINAL_REQUEST, 0));
+        code.extend([
+            cast(request),
+            W::StructGet {
+                struct_type_index: request,
+                field_index: super::REQUEST_CONTEXT_FIELD,
+            },
+            W::LocalGet(1),
+            W::RefEq,
+            W::I32Eqz,
+            W::If(BlockType::Empty),
+        ]);
+        code.extend(exceptions::throw_new(
+            linker.exception(Builtin::IllegalArgumentException),
+        ));
+        code.push(W::End);
+    }
+    if path == 0 {
+        default_dispatch_path(class, linker, code)?;
+    } else {
+        code.extend([W::LocalGet(path), W::RefIsNull, W::If(BlockType::Empty)]);
+        code.extend(exceptions::throw_new(
+            linker.exception(Builtin::UnsupportedOperationException),
+        ));
+        code.push(W::End);
+        code.extend(get(linker.runtime_string(), 0, path));
+    }
+    code.push(W::LocalSet(target));
+    code.extend(get(class, 0, 0));
+    code.extend(get(class, 1, 0));
+    code.extend([
+        W::I32Const(abi::ASYNC_DISPATCH_TARGET),
+        W::I64Const(0),
+        W::LocalGet(target),
+        W::Call(linker.import(Import::ServletAsync)),
+        W::LocalTee(result),
+        W::I64Eqz,
+        W::If(BlockType::Empty),
+    ]);
+    // Older hosts ignore the checked dispatch operation.
+    code.extend(get(class, 0, 0));
+    code.extend(get(class, 1, 0));
+    code.extend([
+        W::LocalGet(target),
+        W::RefCastNullable(ARRAY_HEAP),
+        W::Call(linker.import(Import::ServletAsyncDispatch)),
+        W::I64ExtendI32U,
+    ]);
+    require(linker, code);
+    code.push(W::End);
+    for (status, exception) in [
+        (
+            abi::ASYNC_DISPATCH_INVALID_PATH,
+            Builtin::IllegalArgumentException,
+        ),
+        (
+            abi::ASYNC_DISPATCH_NO_TARGET,
+            Builtin::UnsupportedOperationException,
+        ),
+    ] {
+        code.extend([
+            W::LocalGet(result),
+            W::I64Const(status),
+            W::I64Eq,
+            W::If(BlockType::Empty),
+        ]);
+        code.extend(exceptions::throw_new(linker.exception(exception)));
+        code.push(W::End);
+    }
+    Ok(())
 }
 
 fn default_dispatch_path<R: Read + Seek>(

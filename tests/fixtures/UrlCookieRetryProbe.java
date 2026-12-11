@@ -2,6 +2,8 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.CookieHandler;
+import java.net.CookieManager;
+import java.net.CookiePolicy;
 import java.net.HttpURLConnection;
 import java.net.URI;
 import java.net.URL;
@@ -50,10 +52,14 @@ public class UrlCookieRetryProbe {
             String method = pair[0];
             String mode = pair[1];
             Handler handler = new Handler(mode);
-            CookieHandler.setDefault(handler);
+            boolean standard = mode.equals("manager") || mode.equals("managerCross");
+            CookieHandler.setDefault(standard ? new CookieManager(null, CookiePolicy.ACCEPT_ALL) : handler);
             HttpURLConnection c = (HttpURLConnection) new URL(args[0] + "/" + instruction).openConnection();
             c.setRequestMethod(method);
             c.setRequestProperty("Cookie", "user=stable");
+            if (standard || mode.equals("redirect") || mode.equals("cross")) {
+                c.setRequestProperty("Cookie2", "user-v2");
+            }
             if ("POST".equals(method) || "PUT".equals(method)) {
                 c.setDoOutput(true);
                 try (java.io.OutputStream out = c.getOutputStream()) {

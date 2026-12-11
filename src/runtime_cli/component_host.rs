@@ -9,7 +9,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use serde_json::{Value, from_value, json};
 use wasmtime::{
     Store,
-    component::{Component, Linker, Type, Val},
+    component::{Linker, Type, Val},
 };
 use wasmtime_wasi::{FsPerms, WasiCtx, p2::bindings::Command};
 
@@ -22,13 +22,14 @@ pub(super) fn run(
     arguments: &[OsString],
     directories: &[(PathBuf, String)],
     environment: &[(String, String)],
+    cache: Option<&super::aot_cache::Cache>,
 ) -> Result<()> {
     tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?
         .block_on(async {
             let engine = super::engine(javawc::wasm::uses_thread_scheduler(bytes))?;
-            let component = Component::new(&engine, bytes)?;
+            let component = super::aot_cache::component(&engine, bytes, cache)?;
             let mut linker = Linker::new(&engine);
             HostState::link(&mut linker)?;
             let mut wasi = WasiCtx::builder();

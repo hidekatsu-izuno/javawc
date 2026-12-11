@@ -28,6 +28,7 @@ use super::{
 use crate::wasm::bytecode::{
     Body, Signature, Value,
     classes::OBJECT,
+    collections,
     exceptions::{self, Builtin, PAYLOAD, TAG},
     link::{CONSTRUCTOR, Linker, NULL_REF},
 };
@@ -192,12 +193,21 @@ struct Context {
     name: Option<u32>,
     params: Vec<u32>,
     version: (u8, u8),
+    ordered_libraries: Option<OrderedLibraries>,
     session_timeout: i32,
     session_tracking_modes: i32,
     session_cookie: u32,
     session_cookie_name: Option<u32>,
     session_cookie_attributes: Vec<u32>,
     registrations: registration::Plan,
+}
+
+struct OrderedLibraries {
+    name: u32,
+    entries: Vec<u32>,
+    objects: u32,
+    list: u32,
+    attribute: u32,
 }
 
 struct Filters {
@@ -972,6 +982,10 @@ impl Context {
             name: context.name.as_deref().map(|name| text(name, linker)),
             params: parameters(context.params, linker),
             version: context.effective_version,
+            ordered_libraries: context
+                .ordered_libraries
+                .map(|libraries| OrderedLibraries::new(libraries, linker))
+                .transpose()?,
             session_timeout: context.session_timeout,
             session_tracking_modes: context.session_tracking_modes,
             session_cookie: linker
@@ -992,22 +1006,49 @@ impl Context {
             W::If(BlockType::Empty),
         ]);
         code.push(self.name.map_or(W::RefNull(NULL_REF), W::Call));
-        emit_parameters(&self.params, self.strings, code);
+        emit_text_array(&self.params, self.strings, code);
         code.extend([
             W::I32Const(i32::from(self.version.0)),
             W::I32Const(i32::from(self.version.1)),
-            W::RefNull(NULL_REF),
-            W::I32Const(self.session_timeout),
         ]);
+        if let Some(libraries) = &self.ordered_libraries {
+            libraries.emit(code);
+        } else {
+            code.push(W::RefNull(NULL_REF));
+        }
+        code.push(W::I32Const(self.session_timeout));
         self.registrations.emit(code);
         code.push(
             self.session_cookie_name
                 .map_or(W::RefNull(NULL_REF), W::Call),
         );
-        emit_parameters(&self.session_cookie_attributes, self.strings, code);
+        emit_text_array(&self.session_cookie_attributes, self.strings, code);
         code.extend([W::RefNull(NULL_REF), W::StructNew(self.session_cookie)]);
         code.push(W::I32Const(self.session_tracking_modes));
         code.extend([W::StructNew(self.class), W::GlobalSet(self.global), W::End]);
+    }
+}
+
+impl OrderedLibraries {
+    fn new<R: Read + Seek>(libraries: Vec<String>, linker: &mut Linker<R>) -> Result<Self> {
+        Ok(Self {
+            name: text("jakarta.servlet.context.orderedLibs", linker),
+            entries: libraries.iter().map(|name| text(name, linker)).collect(),
+            objects: linker.classes.load("[Ljava/lang/Object;")?,
+            list: linker.builtin_instance(Builtin::Collections(collections::Class::ArrayList)),
+            attribute: linker.builtin_instance(Builtin::Servlet(Class::AttributeEntry)),
+        })
+    }
+
+    fn emit(&self, code: &mut Vec<W<'static>>) {
+        code.extend([W::Call(self.name), W::I32Const(0)]);
+        emit_text_array(&self.entries, self.objects, code);
+        code.extend([
+            W::I32Const(self.entries.len() as i32),
+            W::StructNew(self.list),
+            W::RefNull(NULL_REF),
+            W::StructNew(self.attribute),
+        ]);
     }
 }
 
@@ -1234,11 +1275,11 @@ fn parameters<R: Read + Seek>(params: Vec<(String, String)>, linker: &mut Linker
         .collect()
 }
 
-fn emit_parameters(params: &[u32], strings: u32, code: &mut Vec<W<'static>>) {
-    code.extend(params.iter().copied().map(W::Call));
+fn emit_text_array(entries: &[u32], array: u32, code: &mut Vec<W<'static>>) {
+    code.extend(entries.iter().copied().map(W::Call));
     code.push(W::ArrayNewFixed {
-        array_type_index: strings,
-        array_size: params.len() as u32,
+        array_type_index: array,
+        array_size: entries.len() as u32,
     });
 }
 

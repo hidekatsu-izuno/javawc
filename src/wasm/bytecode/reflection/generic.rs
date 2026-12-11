@@ -142,10 +142,13 @@ impl Query {
         code: &mut Vec<W<'static>>,
     ) -> Result<()> {
         use wasm_encoder::HeapType;
+        if self == Self::RawInterfaces {
+            code.extend([W::LocalGet(0), W::Call(linker.raw_class_interfaces())]);
+            return Ok(());
+        }
         match self {
             Self::Superclass
             | Self::Interfaces
-            | Self::RawInterfaces
             | Self::ClassVariables
             | Self::Annotated(Annotated::Superclass | Annotated::Interfaces) => {
                 field(receiver, CLASS_ID, 0, code)

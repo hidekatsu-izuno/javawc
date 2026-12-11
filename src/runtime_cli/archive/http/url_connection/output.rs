@@ -5,10 +5,9 @@ mod streaming;
 use super::*;
 use crate::runtime_cli::http_tls::legacy::ReadGate;
 use javawc::wasm::archive_runtime::url_output as output;
-use wasmtime_wasi::runtime::AbortOnDropJoinHandle;
 
-pub(super) use streaming::Framing;
 pub(in crate::runtime_cli::archive::http) use streaming::Source;
+pub(super) use streaming::{Framing, Job};
 
 pub(super) struct Output(Mutex<State>);
 
@@ -25,7 +24,7 @@ struct Buffer {
 
 pub(super) enum Finished {
     Buffered(RequestBody),
-    Streaming(std::result::Result<Received, i32>),
+    Streaming(std::result::Result<Job, i32>),
 }
 
 impl Default for Output {
@@ -37,10 +36,7 @@ impl Default for Output {
 impl Output {
     pub(super) fn streaming(
         framing: Framing,
-        launch: impl FnOnce(
-            RequestBody,
-            ReadGate,
-        ) -> AbortOnDropJoinHandle<std::result::Result<Received, i32>>,
+        launch: impl FnOnce(RequestBody, ReadGate) -> Job,
     ) -> Self {
         Self(Mutex::new(State::Streaming(Box::new(
             streaming::Stream::start(framing, launch),
