@@ -444,6 +444,36 @@ pub(super) fn construct<R: Read + Seek>(
         W::I32Eq,
         W::If(BlockType::Empty),
     ]);
+    // A built-in jar handler resolves against the entry, not the outer URL.
+    code.extend([
+        W::LocalGet(handler),
+        W::RefIsNull,
+        W::Call(concat::word("jar", linker)),
+        W::LocalGet(protocol),
+        W::Call(virtual_call(
+            Builtin::String,
+            "equals",
+            "(Ljava/lang/Object;)Z",
+            linker,
+        )?),
+        W::I32And,
+        W::If(BlockType::Empty),
+    ]);
+    getter("getFile", STRING, 1, linker, &mut code)?;
+    code.push(W::LocalSet(path));
+    code.push(W::LocalGet(0));
+    for local in [path, 2] {
+        code.extend(standard::text(local, string, chars));
+    }
+    code.extend([
+        W::LocalGet(start),
+        W::Call(linker.import(Import::JarUrlResolve)),
+        cast(chars),
+        W::StructNew(string),
+        W::Call(ordinary),
+        W::Return,
+        W::End,
+    ]);
     for (name, local) in [
         (GET[0], host),
         (GET[1], authority),

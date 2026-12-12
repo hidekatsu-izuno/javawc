@@ -88,6 +88,7 @@ impl Batches {
                         targets.push(FunctionTarget {
                             index: *shared.get(),
                             arm: None,
+                            empty_initializer: false,
                         });
                         emitted[index] = false;
                         continue;
@@ -125,6 +126,7 @@ impl Batches {
                 targets.push(FunctionTarget {
                     index: batch as u32,
                     arm: Some(arm),
+                    empty_initializer: false,
                 });
             } else {
                 let next = if definition.is_import() {
@@ -135,6 +137,7 @@ impl Batches {
                 targets.push(FunctionTarget {
                     index: *next,
                     arm: None,
+                    empty_initializer: linker.empty_initializer(definition),
                 });
                 *next += 1;
             }

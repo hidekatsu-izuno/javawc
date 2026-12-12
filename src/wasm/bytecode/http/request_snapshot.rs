@@ -68,7 +68,7 @@ pub(super) fn emit<R: Read + Seek>(
     optional_value(BODY, Builtin::Http(Class::Publisher), linker, code);
     accessor("version", OPTIONAL, linker, code)?;
     code.push(W::LocalSet(TEMP));
-    code.extend(is_method("CONNECT", false, linker)?);
+    code.extend(is_connect(linker)?);
     code.push(W::If(BlockType::Empty));
     throw(
         Builtin::IllegalArgumentException,
@@ -113,6 +113,7 @@ pub(super) fn emit<R: Read + Seek>(
         W::I32Const(abi::HTTP_EXPECT_DISABLED),
         W::LocalGet(EXPECT),
         W::Select,
+        W::RefNull(NULL_REF),
         W::StructNew(request),
     ]);
     Ok([
@@ -163,20 +164,17 @@ fn throw<R: Read + Seek>(
     exceptions::throw_new_with_message(linker.exception(exception), W::Call(message), code);
 }
 
-fn is_method<R: Read + Seek>(
-    name: &str,
-    ignore_case: bool,
-    linker: &mut Linker<R>,
-) -> Result<[W<'static>; 3]> {
-    let (method, descriptor) = if ignore_case {
-        ("equalsIgnoreCase", "(Ljava/lang/String;)Z")
-    } else {
-        ("equals", "(Ljava/lang/Object;)Z")
-    };
-    let equals = virtual_call(linker, Builtin::String.name(), method, descriptor, false)?;
+fn is_connect<R: Read + Seek>(linker: &mut Linker<R>) -> Result<[W<'static>; 3]> {
+    let equals = virtual_call(
+        linker,
+        Builtin::String.name(),
+        "equals",
+        "(Ljava/lang/Object;)Z",
+        false,
+    )?;
     Ok([
         W::LocalGet(METHOD),
-        W::Call(concat::word(name, linker)),
+        W::Call(concat::word("CONNECT", linker)),
         W::Call(equals),
     ])
 }
@@ -193,41 +191,37 @@ fn validate_method<R: Read + Seek>(
         W::LocalSet(METHOD),
         W::Else,
     ]);
-    string_chars(METHOD, linker, code)?;
-    code.push(W::Call(linker.import(Import::ValidateHttpMethod)));
-    // The generic builder rejects CONNECT during construction. Sending a
-    // foreign request must validate all its properties before rejecting it.
-    code.extend(is_method("CONNECT", true, linker)?);
-    code.extend([W::I32Or, W::I32Eqz, W::If(BlockType::Empty)]);
-    let replace = virtual_call(
-        linker,
-        Builtin::String.name(),
-        "replace",
-        "(Ljava/lang/CharSequence;Ljava/lang/CharSequence;)Ljava/lang/String;",
-        false,
-    )?;
+    check_method(METHOD, TEMP, false, linker, code)?;
+    code.push(W::End);
+    Ok(())
+}
+
+pub(super) fn check_method<R: Read + Seek>(
+    method: u32,
+    scratch: u32,
+    builder: bool,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    string_chars(method, linker, code)?;
     code.extend([
-        W::Call(concat::word("illegal method \"", linker)),
-        W::LocalGet(METHOD),
-    ]);
-    for (control, escaped) in [("\n", "\\n"), ("\r", "\\r"), ("\t", "\\t")] {
-        code.extend([
-            W::Call(concat::word(control, linker)),
-            W::Call(concat::word(escaped, linker)),
-            W::Call(replace),
-        ]);
-    }
-    code.extend([
-        W::Call(concat::word("\"", linker)),
-        W::Call(linker.concatenate_strings(3)),
-        W::LocalSet(TEMP),
+        W::I32Const(i32::from(builder)),
+        W::Call(linker.import(Import::HttpMethodError)),
+        W::LocalTee(scratch),
+        W::RefIsNull,
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+        W::LocalGet(scratch),
+        cast(linker.classes.load("[C")?),
+        W::StructNew(linker.runtime_string()),
+        W::LocalSet(scratch),
     ]);
     exceptions::throw_new_with_message(
         linker.exception(Builtin::IllegalArgumentException),
-        W::LocalGet(TEMP),
+        W::LocalGet(scratch),
         code,
     );
-    code.extend([W::End, W::End]);
+    code.push(W::End);
     Ok(())
 }
 

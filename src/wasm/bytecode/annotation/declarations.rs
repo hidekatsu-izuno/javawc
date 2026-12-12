@@ -5,16 +5,17 @@ use std::{
     io::{Read, Seek},
 };
 
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use wasm_encoder::{BlockType, HeapType, Instruction as W, ValType};
 
 use super::{Class, instances::Instances, presence};
 use crate::{
     java::classfile::RuntimeAnnotation,
     wasm::{
+        archive_runtime::{Import, method_metadata::Query as ReflectionQuery},
         bytecode::{
-            Body, Value,
-            classes::Classes,
+            Body, Signature, Value,
+            classes::{Classes, OBJECT},
             exceptions::{Builtin, PAYLOAD, throw_new, throw_new_with_message},
             link::{Linker, PackageLocation},
             reflection::{Kind, Member},
@@ -26,6 +27,7 @@ use crate::{
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
 pub(in crate::wasm::bytecode) enum Source {
     Class,
+    DefinedClass(u32),
     InheritedClass,
     Member,
     RecordComponent,
@@ -40,6 +42,7 @@ pub(in crate::wasm::bytecode) struct Declarations {
     malformed: u32,
     dynamic: u32,
     class_enabled: bool,
+    defined_class: Option<u32>,
     member_enabled: bool,
     component_enabled: bool,
     package_enabled: bool,
@@ -84,6 +87,7 @@ impl Declarations {
             malformed: linker.exception(Builtin::Annotation(Class::FormatError)),
             dynamic: linker.exception(Builtin::UnsupportedOperationException),
             class_enabled: false,
+            defined_class: None,
             member_enabled: false,
             component_enabled: false,
             package_enabled: false,
@@ -107,6 +111,10 @@ impl Declarations {
     pub(in crate::wasm::bytecode) fn enable(&mut self, source: Source) {
         match source {
             Source::Class | Source::InheritedClass => self.class_enabled = true,
+            Source::DefinedClass(class) => {
+                self.class_enabled = true;
+                self.defined_class = Some(class);
+            }
             Source::Member => self.member_enabled = true,
             Source::RecordComponent => self.component_enabled = true,
             Source::Package => self.package_enabled = true,
@@ -122,7 +130,11 @@ impl Declarations {
     ) {
         let mut instances = std::mem::take(&mut linker.annotation_instances);
         if self.class_enabled {
-            for owner in linker.reflected_classes() {
+            let owners = self.defined_class.map_or_else(
+                || linker.reflected_classes(),
+                |class| BTreeSet::from([class]),
+            );
+            for owner in owners {
                 if !self.classes.insert(owner) {
                     continue;
                 }
@@ -319,7 +331,8 @@ impl Declarations {
                 Source::Module => &self.module_rows,
                 _ => &self.class_rows,
             };
-            if source == Source::Class {
+            let class_annotations = matches!(source, Source::Class | Source::DefinedClass(_));
+            if class_annotations {
                 for &class in &self.classes {
                     if let Some(error) = self.class_error(class, classes) {
                         begin_row(class, &mut code);
@@ -329,7 +342,7 @@ impl Declarations {
                 }
             }
             for (&id, row) in rows {
-                if source != Source::Class || matches!(row, Row::Cached { .. }) {
+                if !class_annotations || matches!(row, Row::Cached { .. }) {
                     begin_row(id, &mut code);
                     self.emit_row(row, &mut code);
                     code.push(W::End);
@@ -511,6 +524,87 @@ fn begin_row(id: u32, code: &mut Vec<W<'static>>) {
     ]);
 }
 
+pub(in crate::wasm::bytecode) fn archive_class_annotations<R: Read + Seek>(
+    linker: &mut Linker<R>,
+) -> Result<(Signature, Body)> {
+    use crate::wasm::bytecode::documents::virtual_call;
+    let mirror = linker.builtin_instance(Builtin::Class);
+    let mut code = Vec::new();
+    for query in ReflectionQuery::DECLARED_ANNOTATIONS {
+        let (name, descriptor) = query.signature();
+        let reader = virtual_call(Builtin::Class, name, descriptor, linker)?;
+        code.extend([
+            W::LocalGet(1),
+            W::I32Const(query as i32),
+            W::I32Eq,
+            W::If(BlockType::Empty),
+            W::LocalGet(0),
+        ]);
+        if query.has_operand() {
+            code.push(W::LocalGet(2));
+        }
+        code.extend([W::Call(reader), W::Return, W::End]);
+    }
+    code.extend([W::Unreachable, W::End]);
+    Ok((
+        Signature {
+            params: vec![Value::Ref(mirror), Value::Int, Value::Ref(mirror)],
+            result: Some(Value::Ref(OBJECT)),
+        },
+        Body::new([], code),
+    ))
+}
+
+pub(in crate::wasm::bytecode) fn inheritable_annotation<R: Read + Seek>(
+    linker: &mut Linker<R>,
+) -> Result<(Signature, Body)> {
+    use crate::wasm::bytecode::{arrays::ARRAY_HEAP, link::NULL_REF};
+    use crate::wasm::dynamic_class::ANNOTATION_INHERITED;
+    let class = linker.builtin_instance(Builtin::Class);
+    let foreign = linker.classes.tracks_linkage_requests();
+    let mut code = Vec::new();
+    if foreign {
+        code.extend([
+            W::LocalGet(0),
+            W::RefCastNonNull(HeapType::Concrete(class)),
+            W::Call(linker.import(Import::ReadArchiveClassId)),
+            W::LocalTee(1),
+            W::If(BlockType::Result(ValType::I32)),
+            W::LocalGet(1),
+            W::RefNull(ARRAY_HEAP),
+            W::Call(linker.import(Import::DefinedClassAnnotations)),
+            W::Else,
+        ]);
+    }
+    code.extend([
+        W::LocalGet(0),
+        W::RefNull(NULL_REF),
+        W::Call(linker.annotation_metadata()),
+    ]);
+    if foreign {
+        code.push(W::End);
+    }
+    code.extend([
+        W::LocalTee(1),
+        W::I32Const(0),
+        W::I32GeS,
+        W::LocalGet(1),
+        W::I32Const(ANNOTATION_INHERITED),
+        W::I32And,
+        W::I32Const(0),
+        W::I32Ne,
+        W::I32And,
+        W::End,
+    ]);
+    Ok((
+        Signature {
+            params: vec![Value::Ref(class)],
+            result: Some(Value::Int),
+        },
+        Body::new([ValType::I32], code),
+    ))
+}
+
 #[derive(Clone, Copy)]
 pub(in crate::wasm::bytecode) enum Method {
     All { inherited: bool },
@@ -554,6 +648,56 @@ pub(in crate::wasm::bytecode) const ACCESSORS: &[(&str, &str, Method)] = &[
 ];
 
 impl Method {
+    fn annotation_query(self) -> ReflectionQuery {
+        match self {
+            Self::All { inherited: true } => ReflectionQuery::Annotations,
+            Self::All { inherited: false } => ReflectionQuery::DeclaredAnnotations,
+            Self::Find { inherited: true } => ReflectionQuery::Annotation,
+            Self::Find { inherited: false } => ReflectionQuery::DeclaredAnnotation,
+            Self::ByType { inherited: true } => ReflectionQuery::AnnotationsByType,
+            Self::ByType { inherited: false } => ReflectionQuery::DeclaredAnnotationsByType,
+            Self::Present => ReflectionQuery::AnnotationPresent,
+            Self::DefaultValue => unreachable!("annotation method default"),
+        }
+    }
+
+    pub(in crate::wasm::bytecode) fn defined_annotation_entry<R: Read + Seek>(
+        class: u32,
+        component: bool,
+        query: ReflectionQuery,
+        linker: &mut Linker<R>,
+    ) -> Result<(Signature, Body)> {
+        let source = if component {
+            Source::RecordComponent
+        } else {
+            Source::DefinedClass(class)
+        };
+        let declaration = linker.declaration_annotations(source);
+        let (name, descriptor) = query.signature();
+        let method = if query == ReflectionQuery::AnnotationPresent {
+            Self::Present
+        } else {
+            Self::accessor(name, descriptor).context("unknown declaration annotation getter")?
+        };
+        let mut code = vec![W::I32Const(class as i32)];
+        if component {
+            code.push(W::LocalGet(0));
+        }
+        code.push(W::Call(declaration));
+        method.query_row(linker, &mut code)?;
+        if query.scalar() {
+            code.push(W::RefI31);
+        }
+        code.push(W::End);
+        Ok((
+            Signature {
+                params: vec![Value::Int, Value::Ref(OBJECT)],
+                result: Some(Value::Ref(OBJECT)),
+            },
+            Body::new([], code),
+        ))
+    }
+
     pub(in crate::wasm::bytecode) fn find(
         builtin: Builtin,
         name: &str,
@@ -596,7 +740,7 @@ impl Method {
 
     pub(in crate::wasm::bytecode) fn emit<R: Read + Seek>(
         self,
-        mut source: Source,
+        source: Source,
         owner: u32,
         linker: &mut Linker<R>,
         code: &mut Vec<W<'static>>,
@@ -614,20 +758,7 @@ impl Method {
             nonnull(1, linker, code);
         }
         match source {
-            Source::Class => {
-                let mirror = linker.classes.load_builtin(Builtin::Class);
-                if matches!(
-                    self,
-                    Self::All { inherited: true } | Self::Find { inherited: true }
-                ) {
-                    source = Source::InheritedClass;
-                }
-                if matches!(self, Self::ByType { inherited: true }) {
-                    let read = linker.declaration_annotations(source);
-                    return inherited_by_type(mirror, read, linker, code);
-                }
-                field(mirror, CLASS_ID, 0, code);
-            }
+            Source::Class => return self.emit_class(owner, linker, code),
             Source::Member | Source::DefaultValue => {
                 let accessible = linker.classes.load_builtin(Builtin::AccessibleObject);
                 field(accessible, MEMBER_ID, 0, code);
@@ -637,19 +768,144 @@ impl Method {
             Source::RecordComponent => {
                 let class = linker.classes.load_builtin(Builtin::RecordComponent);
                 let mirror = linker.classes.load_builtin(Builtin::Class);
-                field(class, RECORD_COMPONENT_OWNER, 0, code);
-                code.extend([
+                let mut owner = Vec::new();
+                field(class, RECORD_COMPONENT_OWNER, 0, &mut owner);
+                owner.extend([
                     W::RefCastNonNull(HeapType::Concrete(mirror)),
                     W::StructGet {
                         struct_type_index: mirror,
                         field_index: CLASS_ID,
                     },
                 ]);
+                code.extend_from_slice(&owner);
+                code.extend([
+                    W::I32Const(CLASS_ID_BASE),
+                    W::I32GeS,
+                    W::If(BlockType::Empty),
+                ]);
+                code.extend_from_slice(&owner);
+                field(class, RECORD_COMPONENT_INDEX, 0, code);
+                let query = self.annotation_query();
+                code.extend([
+                    W::I32Const(query as i32),
+                    if query.has_operand() {
+                        W::LocalGet(1)
+                    } else {
+                        W::RefNull(crate::wasm::bytecode::link::NULL_REF)
+                    },
+                    W::Call(linker.import(Import::ReadDefinedRecordComponentAnnotations)),
+                ]);
+                if query.scalar() {
+                    code.extend([W::RefCastNonNull(HeapType::I31), W::I31GetU]);
+                }
+                code.extend([W::Return, W::End]);
+                code.extend(owner);
                 field(class, RECORD_COMPONENT_INDEX, 0, code);
             }
-            Source::InheritedClass => unreachable!("source assigned by annotation operation"),
+            Source::InheritedClass | Source::DefinedClass(_) => {
+                unreachable!("source assigned by annotation operation")
+            }
         }
         code.push(W::Call(linker.declaration_annotations(source)));
+        self.query_row(linker, code)
+    }
+
+    fn emit_class<R: Read + Seek>(
+        self,
+        mirror: u32,
+        linker: &mut Linker<R>,
+        code: &mut Vec<W<'static>>,
+    ) -> Result<Vec<ValType>> {
+        use crate::wasm::bytecode::{documents::field, link::NULL_REF, reflection::CLASS_ID};
+        if matches!(self, Self::ByType { inherited: true }) {
+            return inherited_by_type(mirror, linker, code);
+        }
+        let inherited = matches!(
+            self,
+            Self::All { inherited: true } | Self::Find { inherited: true }
+        );
+        let source = if inherited {
+            Source::InheritedClass
+        } else {
+            Source::Class
+        };
+        let mut owner = Vec::new();
+        field(mirror, CLASS_ID, 0, &mut owner);
+        owner.extend([W::I32Const(CLASS_ID_BASE), W::I32GeS]);
+        field(mirror, CLASS_ID, 0, &mut owner);
+        owner.extend([
+            W::I32Const(i32::MAX),
+            W::I32Ne,
+            W::I32And,
+            W::If(BlockType::Result(ValType::I32)),
+        ]);
+        field(mirror, CLASS_ID, 0, &mut owner);
+        owner.push(W::Else);
+        if linker.classes.tracks_linkage_requests() {
+            owner.extend([
+                W::LocalGet(0),
+                W::RefCastNonNull(HeapType::Concrete(mirror)),
+                W::Call(linker.import(Import::ReadArchiveClassId)),
+            ]);
+        } else {
+            owner.push(W::I32Const(0));
+        }
+        owner.push(W::End);
+        code.extend_from_slice(&owner);
+        if inherited {
+            use crate::wasm::bytecode::documents::virtual_call;
+            let declared = virtual_call(
+                Builtin::Class,
+                "getDeclaredAnnotations",
+                "()[Ljava/lang/annotation/Annotation;",
+                linker,
+            )?;
+            let annotation = virtual_call(
+                Builtin::Annotation(Class::Annotation),
+                "annotationType",
+                "()Ljava/lang/Class;",
+                linker,
+            )?;
+            let array = linker.classes.load("[Ljava/lang/annotation/Annotation;")?;
+            code.push(W::If(BlockType::Result(PAYLOAD)));
+            code.extend([
+                W::LocalGet(0),
+                W::RefCastNonNull(HeapType::Concrete(mirror)),
+                W::ArrayNewFixed {
+                    array_type_index: array,
+                    array_size: 0,
+                },
+                W::RefFunc(declared),
+                W::RefFunc(annotation),
+                W::RefFunc(linker.inheritable_annotation()),
+                W::Call(linker.import(Import::MergeDefinedClassAnnotations)),
+                W::Else,
+            ]);
+        } else {
+            code.push(W::If(BlockType::Empty));
+            code.extend(owner);
+            let query = self.annotation_query();
+            code.extend([
+                W::I32Const(query as i32),
+                if query.has_operand() {
+                    W::LocalGet(1)
+                } else {
+                    W::RefNull(NULL_REF)
+                },
+                W::Call(linker.import(Import::ReadDefinedClassAnnotation)),
+                W::Return,
+                W::End,
+            ]);
+        }
+        if let Some(index) = linker.reflection_class_index() {
+            code.extend([W::LocalGet(0), W::Call(index)]);
+        } else {
+            field(mirror, CLASS_ID, 0, code);
+        }
+        code.push(W::Call(linker.declaration_annotations(source)));
+        if inherited {
+            code.push(W::End);
+        }
         self.query_row(linker, code)
     }
 
@@ -743,28 +999,30 @@ impl Method {
 
 fn inherited_by_type<R: Read + Seek>(
     receiver: u32,
-    read: u32,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
     use crate::wasm::bytecode::{
-        arrays::ARRAY_HEAP, documents::field, link::NULL_REF, reflection::CLASS_ID,
+        arrays::ARRAY_HEAP,
+        documents::{field, virtual_call},
         resource::lookup::SUPERCLASS,
     };
-    use crate::wasm::dynamic_class::ANNOTATION_INHERITED;
     const POLICY: u32 = 2;
     const RESULT: u32 = 3;
-    let find = linker.query_annotation(super::queries::Query::ByType);
+    let find = virtual_call(
+        Builtin::Class,
+        "getDeclaredAnnotationsByType",
+        "(Ljava/lang/Class;)[Ljava/lang/annotation/Annotation;",
+        linker,
+    )?;
     code.extend([
         W::LocalGet(1),
-        W::RefNull(NULL_REF),
-        W::Call(linker.annotation_metadata()),
+        W::Call(linker.inheritable_annotation()),
         W::LocalSet(POLICY),
         W::Loop(BlockType::Empty),
     ]);
-    field(receiver, CLASS_ID, 0, code);
     code.extend([
-        W::Call(read),
+        W::LocalGet(0),
         W::LocalGet(1),
         W::Call(find),
         W::LocalTee(RESULT),
@@ -775,18 +1033,6 @@ fn inherited_by_type<R: Read + Seek>(
         W::Return,
         W::End,
         W::LocalGet(POLICY),
-        W::I32Const(0),
-        W::I32LtS,
-        W::If(BlockType::Empty),
-    ]);
-    code.extend(throw_new(
-        linker.exception(Builtin::Annotation(Class::FormatError)),
-    ));
-    code.extend([
-        W::End,
-        W::LocalGet(POLICY),
-        W::I32Const(ANNOTATION_INHERITED),
-        W::I32And,
         W::I32Eqz,
         W::If(BlockType::Empty),
         W::LocalGet(RESULT),

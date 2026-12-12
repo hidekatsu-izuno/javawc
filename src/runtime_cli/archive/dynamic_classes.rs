@@ -1,19 +1,28 @@
 //! Java class definitions whose bytes arrive after the archive has been linked.
 
 mod builtin_dispatch;
+mod builtin_reflection;
+mod class_resolution;
 mod constraints;
+mod construction;
 mod fields;
+mod invocation;
 mod linkage;
 mod linked_archive;
-pub(super) use linked_archive::resolve_linked_method;
+mod member_classes;
+mod resolution_errors;
+pub(super) use linked_archive::{resolve_linked_field, resolve_linked_method};
 mod nests;
 mod preparation;
+mod proxy;
+mod proxy_default;
+mod proxy_modules;
 pub(in crate::runtime_cli) use linkage::bind_module;
 mod overrides;
 mod public_methods;
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, hash_map::Entry},
     io::{Cursor, Read},
     ops::Range,
     sync::{Arc, Mutex},
@@ -22,8 +31,11 @@ use std::{
 use javawc::{
     java::JavaVersion,
     wasm::{
-        archive_runtime::{CLASS_BINDINGS_SECTION, Import, MODULE, management as metrics},
-        dynamic_class::{self, Class},
+        archive_runtime::{
+            CLASS_BINDINGS_SECTION, Import, MODULE, management as metrics,
+            method_metadata::{Owner as ReflectionOwner, Query as ReflectionQuery},
+        },
+        dynamic_class::{self, Class, ClassMetadata, ReflectionMetadata},
     },
 };
 use wasmtime::{
@@ -56,6 +68,11 @@ struct ActiveDefinition {
     thread: i64,
 }
 
+struct ReflectionImage {
+    instance: Instance,
+    missing: Vec<(i32, String)>,
+}
+
 struct Definition {
     class: Arc<Class>,
     mirror: WeakGcRef,
@@ -64,10 +81,17 @@ struct Definition {
     loader: Option<WeakGcRef>,
     resolver: Option<linkage::Resolver>,
     globals: HashMap<String, Global>,
+    class_resolutions: HashMap<u16, class_resolution::Binding>,
+    constructor_resolutions: HashMap<u16, construction::Resolution>,
+    field_resolutions: HashMap<u16, fields::bytecode::Binding>,
+    static_field_images: HashMap<usize, Option<Instance>>,
     class_data_element: Option<Func>,
     class_data_classifier: Option<Func>,
     image: Option<Instance>,
     virtual_dispatches: HashMap<String, (Instance, Func)>,
+    invocations: HashMap<invocation::Key, Option<(Instance, Func)>>,
+    proxy_defaults: HashMap<proxy_default::Signature, (Instance, Func)>,
+    reflection_metadata: HashMap<ReflectionMetadata, Option<ReflectionImage>>,
     method_ids: Vec<i32>,
     field_ids: Vec<i32>,
     preparation: preparation::Preparation,
@@ -88,8 +112,12 @@ pub(super) struct DefinedClasses {
     epoch: u64,
     exception_tag: Option<Tag>,
     builtin_dispatch_images: builtin_dispatch::Images,
+    builtin_reflection_images: builtin_reflection::Images,
+    builtin_proxy_defaults: proxy_default::BuiltinImages,
+    resolution_constructors: resolution_errors::Constructors,
     bindings: Vec<zip::ZipArchive<Cursor<Vec<u8>>>>,
     archive_classes: linked_archive::ArchiveClasses,
+    proxy_modules: proxy_modules::ProxyModules,
     constraints: constraints::LoadingConstraints,
 }
 
@@ -167,6 +195,11 @@ impl DefinedClasses {
                 true
             }
         });
+        self.builtin_reflection_images.retain(|invocation, _| {
+            invocation
+                .caller_id()
+                .is_none_or(|id| self.classes.contains_key(&id))
+        });
     }
 
     fn active_dynamic(&self) -> i64 {
@@ -214,8 +247,15 @@ pub(super) fn link<T: 'static>(
     preparation::link(linker, state)?;
     overrides::link(linker, state)?;
     linked_archive::link(linker, state)?;
+    builtin_reflection::link(linker, state, wasi)?;
     fields::link(linker, state, wasi)?;
     nests::link(linker, state)?;
+    class_resolution::link(linker, state, wasi)?;
+    construction::link(linker, state, wasi)?;
+    proxy::link(linker, state, wasi)?;
+    proxy_default::link(linker, state, wasi)?;
+    proxy_modules::link(linker, state)?;
+    member_classes::link(linker, state, wasi)?;
     linker.func_wrap(
         MODULE,
         Import::ClassLoadingMetric.name(),
@@ -347,6 +387,21 @@ pub(super) fn link<T: 'static>(
                     &chars,
                     class.name().encode_utf16(),
                 )?));
+            }
+            // A later reflection image may see this loader only through a Class mirror.
+            // Capture its actual subtype in the image that initiates the definition.
+            let scope = loader
+                .payload_field(&mut caller, dynamic_class::CLASS_LOADER_SCOPE as usize)?
+                .unwrap_i32();
+            if scope == 0
+                && let Some(classify) = array_classes::object_classifier(&mut caller)
+            {
+                array_classes::record_transfer(
+                    &mut caller,
+                    state,
+                    classify,
+                    &Val::AnyRef(Some(loader.to_anyref())),
+                )?;
             }
             let loader = loader.to_owned_rooted(&mut caller)?;
             state(caller.data_mut())
@@ -621,10 +676,17 @@ pub(super) fn link<T: 'static>(
                     loader: None,
                     resolver,
                     globals: HashMap::new(),
+                    class_resolutions: HashMap::new(),
+                    constructor_resolutions: HashMap::new(),
+                    field_resolutions: HashMap::new(),
+                    static_field_images: HashMap::new(),
                     class_data_element,
                     class_data_classifier,
                     image: None,
                     virtual_dispatches: HashMap::new(),
+                    invocations: HashMap::new(),
+                    proxy_defaults: HashMap::new(),
+                    reflection_metadata: HashMap::new(),
                     method_ids,
                     field_ids,
                     preparation: preparation::Preparation::default(),
@@ -955,6 +1017,194 @@ pub(super) fn link<T: 'static>(
             },
         )?;
     }
+    linker.func_wrap(
+        MODULE,
+        Import::ReadDefinedExecutableMetadata.name(),
+        move |mut caller: Caller<'_, T>,
+              id: i32,
+              parameter: i32,
+              query: i32,
+              declaration: Option<Rooted<EqRef>>,
+              operand: Option<Rooted<EqRef>>| {
+            let query =
+                ReflectionQuery::from_id(query).context("unknown executable reflection query")?;
+            let definitions = &state(caller.data_mut()).defined_classes;
+            let (owner, position) = definitions
+                .methods
+                .get(method_slot(id))
+                .and_then(|entry| *entry)
+                .context("unknown runtime-defined executable")?;
+            let method = definitions
+                .classes
+                .get(&owner)
+                .context("missing declaring class")?
+                .class
+                .methods()
+                .nth(position)
+                .context("missing executable declaration")?;
+            let receiver = match parameter {
+                -1 if method.is_constructor() => ReflectionOwner::Constructor,
+                -1 => ReflectionOwner::Method,
+                index if (index as usize) < method.parameters.len() => ReflectionOwner::Parameter,
+                _ => return Err(wasmtime::format_err!("invalid executable parameter index")),
+            };
+            let metadata = query
+                .executable_metadata(receiver)
+                .context("invalid executable reflection query")?;
+            let key = ReflectionMetadata::Executable { position, metadata };
+            let image = reflection_image(&mut caller, state, wasi, owner, key)?;
+            let function = image.get_typed_func::<
+                (Option<Rooted<EqRef>>, i32, Option<Rooted<EqRef>>),
+                Option<Rooted<EqRef>>,
+            >(&mut caller, &dynamic_class::reflection_export(receiver, query))?;
+            function.call(&mut caller, (declaration, parameter, operand))
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
+        Import::ReadDefinedClassMetadata.name(),
+        move |mut caller: Caller<'_, T>, id: i32, query: i32| {
+            let query = ClassMetadata::from_id(query)
+                .filter(|query| !query.indexed())
+                .context("unknown class reflection query")?;
+            if query == ClassMetadata::RecordComponents {
+                let definition = state(caller.data_mut())
+                    .defined_classes
+                    .classes
+                    .get(&id)
+                    .context("missing record reflection owner")?;
+                if definition.class.record_component_count().is_none() {
+                    return Ok(None);
+                }
+            }
+            let image = reflection_image(
+                &mut caller,
+                state,
+                wasi,
+                id,
+                ReflectionMetadata::Class(query),
+            )?;
+            let function = image
+                .get_typed_func::<(), Option<Rooted<EqRef>>>(&mut caller, ClassMetadata::EXPORT)?;
+            function.call(&mut caller, ())
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
+        Import::ReadDefinedClassAnnotation.name(),
+        move |mut caller: Caller<'_, T>, id: i32, query: i32, operand: Option<Rooted<EqRef>>| {
+            let query = ReflectionQuery::from_id(query)
+                .filter(|query| ReflectionQuery::DECLARED_ANNOTATIONS.contains(query))
+                .context("unknown class declaration annotation query")?;
+            let definition = state(caller.data_mut()).defined_classes.classes.get(&id)
+                .context("missing class annotation owner")?;
+            if let Some(read) = definition.archive_key.and_then(|_| definition.resolver.as_ref()?.class_annotations) {
+                let mirror = definition.mirror.clone();
+                let mirror = mirror.upgrade(&mut caller)?.context("missing archive class mirror")?;
+                let mirror = mirror.as_eqref(&mut caller)?;
+                let function = read.typed::<(Option<Rooted<EqRef>>, i32, Option<Rooted<EqRef>>), Option<Rooted<EqRef>>>(&caller)?;
+                return function.call(&mut caller, (mirror, query as i32, operand));
+            }
+            let image = reflection_image(
+                &mut caller,
+                state,
+                wasi,
+                id,
+                ReflectionMetadata::ClassAnnotations,
+            )?;
+            let function = image
+                .get_typed_func::<(i32, Option<Rooted<EqRef>>), Option<Rooted<EqRef>>>(
+                    &mut caller,
+                    &dynamic_class::class_annotation_export(query),
+                )?;
+            function.call(&mut caller, (0, operand))
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
+        Import::MergeDefinedClassAnnotations.name(),
+        merge_class_annotations::<T>,
+    )?;
+    linker.func_wrap(
+        MODULE,
+        Import::ReadDefinedRecordComponentMetadata.name(),
+        move |mut caller: Caller<'_, T>, id: i32, component: i32, query: i32| {
+            let query = ClassMetadata::from_id(query)
+                .filter(|query| query.indexed())
+                .context("unknown record component reflection query")?;
+            let definition = state(caller.data_mut())
+                .defined_classes
+                .classes
+                .get(&id)
+                .context("missing record reflection owner")?;
+            wasmtime::ensure!(
+                (component as usize) < definition.class.record_component_count().unwrap_or(0),
+                "invalid record component index"
+            );
+            let image = reflection_image(
+                &mut caller,
+                state,
+                wasi,
+                id,
+                ReflectionMetadata::Class(query),
+            )?;
+            let function = image
+                .get_typed_func::<i32, Option<Rooted<EqRef>>>(&mut caller, ClassMetadata::EXPORT)?;
+            function.call(&mut caller, component)
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
+        Import::ReadDefinedRecordComponentAnnotations.name(),
+        move |mut caller: Caller<'_, T>,
+              id: i32,
+              component: i32,
+              query: i32,
+              operand: Option<Rooted<EqRef>>| {
+            let query = ReflectionQuery::from_id(query)
+                .filter(|query| query.annotation())
+                .context("unknown record component annotation query")?;
+            let definition = state(caller.data_mut())
+                .defined_classes
+                .classes
+                .get(&id)
+                .context("missing record reflection owner")?;
+            wasmtime::ensure!(
+                (component as usize) < definition.class.record_component_count().unwrap_or(0),
+                "invalid record component index"
+            );
+            let image = reflection_image(
+                &mut caller,
+                state,
+                wasi,
+                id,
+                ReflectionMetadata::RecordComponentAnnotations,
+            )?;
+            let function = image
+                .get_typed_func::<(i32, Option<Rooted<EqRef>>), Option<Rooted<EqRef>>>(
+                    &mut caller,
+                    &dynamic_class::component_annotation_export(query),
+                )?;
+            function.call(&mut caller, (component, operand))
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
+        Import::ReadDefinedRecordAccessor.name(),
+        move |mut caller: Caller<'_, T>, id: i32, component: i32| {
+            let definition = state(caller.data_mut())
+                .defined_classes
+                .classes
+                .get(&id)
+                .context("missing record accessor owner")?;
+            Ok(definition
+                .class
+                .record_accessor(component as usize)
+                .map_or((0, 0), |(position, flags)| {
+                    (definition.method_ids[position], flags)
+                }))
+        },
+    )?;
     linker.func_wrap(
         MODULE,
         Import::ReadDefinedParameters.name(),
@@ -1342,6 +1592,149 @@ fn compiled_image<T: 'static>(
     Ok((image, class.has_instance_members()))
 }
 
+fn merge_class_annotations<T>(
+    mut caller: Caller<'_, T>,
+    class: Object,
+    template: GuestArray,
+    declared: Option<Func>,
+    annotation_type: Option<Func>,
+    policy: Option<Func>,
+) -> Result<GuestArray> {
+    type Reference = Option<Rooted<EqRef>>;
+    let declared = declared
+        .context("missing declaration annotation reader")?
+        .typed::<Reference, Reference>(&caller)?;
+    let annotation_type = annotation_type
+        .context("missing annotation type reader")?
+        .typed::<Reference, Reference>(&caller)?;
+    let policy = policy
+        .context("missing annotation policy reader")?
+        .typed::<Reference, i32>(&caller)?;
+
+    let mut lineage = vec![class];
+    let mut current = class;
+    loop {
+        let parent =
+            current.payload_field(&mut caller, dynamic_class::MIRROR_SUPERCLASS as usize)?;
+        let Some(parent) = parent.unwrap_anyref() else {
+            break;
+        };
+        current = parent
+            .as_struct(&caller)?
+            .context("invalid superclass mirror")?;
+        lineage.push(current);
+    }
+
+    // OpenJDK inserts inherited entries first and retains their position when
+    // the annotation type is redeclared. Mirrors distinguish defining loaders.
+    let mut merged: Vec<(Rooted<EqRef>, Val)> = Vec::new();
+    for owner in lineage.into_iter().rev() {
+        let row = declared
+            .call(&mut caller, Some(owner.to_eqref()))?
+            .context("missing class declaration annotations")?;
+        let row = row
+            .as_array(&caller)?
+            .context("invalid class declaration annotations")?;
+        let items = row.elems(&mut caller)?.collect::<Vec<_>>();
+        for item in items {
+            let value = item
+                .unwrap_anyref()
+                .context("missing declaration annotation")?;
+            let value = value
+                .as_eqref(&mut caller)?
+                .context("invalid declaration annotation")?;
+            let ty = annotation_type
+                .call(&mut caller, Some(value))?
+                .context("missing declaration annotation type")?;
+            if !Rooted::ref_eq(&caller, &owner, &class)? && policy.call(&mut caller, Some(ty))? == 0
+            {
+                continue;
+            }
+            let mut existing = None;
+            for (previous_type, previous) in &mut merged {
+                if Rooted::ref_eq(&caller, previous_type, &ty)? {
+                    existing = Some(previous);
+                    break;
+                }
+            }
+            if let Some(existing) = existing {
+                *existing = item;
+            } else {
+                merged.push((ty, item));
+            }
+        }
+    }
+    let values = merged.into_iter().map(|(_, item)| item).collect::<Vec<_>>();
+    array(&mut caller, &template, &values)
+}
+
+fn reflection_image<T: 'static>(
+    caller: &mut Caller<'_, T>,
+    state: fn(&mut T) -> &mut super::Runtime,
+    wasi: super::WasiAccess<T>,
+    owner: i32,
+    metadata: ReflectionMetadata,
+) -> Result<Instance> {
+    let definition = state(caller.data_mut())
+        .defined_classes
+        .classes
+        .get_mut(&owner)
+        .context("missing reflection metadata owner")?;
+    let cached = match definition.reflection_metadata.entry(metadata) {
+        Entry::Occupied(mut entry) => {
+            let image = entry
+                .get_mut()
+                .as_mut()
+                .context("recursive runtime-defined reflection linkage")?;
+            if image.missing.is_empty() {
+                return Ok(image.instance);
+            }
+            entry.get_mut().take()
+        }
+        Entry::Vacant(entry) => {
+            entry.insert(None);
+            None
+        }
+    };
+    let class = Arc::clone(&definition.class);
+    let entry = dynamic_class::CompileEntry::Metadata(metadata);
+    let result: Result<_> = (|| {
+        // A previously absent type can become available in the defining loader.
+        // Keep the current image while the loader still reports the same misses.
+        let attempts = if let Some(image) = cached {
+            let Some(attempts) = linkage::retry_missing(caller, state, &image.missing)? else {
+                return Ok(image);
+            };
+            attempts
+        } else {
+            linkage::ResolutionAttempts::new()
+        };
+        let (wasm, missing) =
+            linkage::compile_reflection(caller, state, &class, owner, entry, attempts)
+                .map_err(|error| wasmtime::format_err!("{error:#}"))?;
+        let instance = instantiate_image(caller, state, wasi, &wasm)
+            .map_err(|error| wasmtime::format_err!("{error:#}"))?;
+        Ok(ReflectionImage { instance, missing })
+    })();
+    let cache = &mut state(caller.data_mut())
+        .defined_classes
+        .classes
+        .get_mut(&owner)
+        .context("missing reflection metadata owner after linking")?
+        .reflection_metadata;
+    match result {
+        Ok(image) => {
+            let instance = image.instance;
+            cache.insert(metadata, Some(image));
+            Ok(instance)
+        }
+        Err(error) => {
+            cache.remove(&metadata);
+            Err(error)
+        }
+    }
+}
+
 fn instantiate<T: 'static>(
     caller: &mut Caller<'_, T>,
     state: fn(&mut T) -> &mut super::Runtime,
@@ -1350,7 +1743,7 @@ fn instantiate<T: 'static>(
     id: i32,
 ) -> anyhow::Result<Instance> {
     let wasm = if class.has_instance_members() {
-        linkage::compile(caller, state, class, id, None)?
+        linkage::compile(caller, state, class, id, dynamic_class::CompileEntry::Class)?
     } else {
         class.compile_registered(Some(id))?
     };

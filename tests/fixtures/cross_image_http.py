@@ -1,0 +1,125 @@
+"""Run a Java HTTP probe against a temporary loopback HTTP server."""
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import subprocess
+import sys
+from threading import Event, Thread
+
+
+class Handler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        if self.headers.get("X-Target") == "echo":
+            host = f"127.0.0.1:{self.server.server_port}"
+            if self.path in ("/target-relative", "/target-other"):
+                self.send_response(302)
+                prefix = "" if self.path == "/target-relative" else f"http://second@{host}"
+                self.send_header("Location", prefix + "/next?#fragment")
+                body = b""
+            else:
+                self.send_response(200)
+                body = (f"{self.path}|{self.headers.get('Host') == host}|"
+                        f"{'Authorization' in self.headers}|{'Cookie' in self.headers}").encode()
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        if self.path == "/charset":
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain; " + self.headers["X-Parameters"])
+            self.send_header("Content-Length", "4")
+            self.end_headers()
+            self.wfile.write(b"\x80\xc3\xa9\n")
+            return
+        if self.path == "/conditional":
+            self.send_response(200)
+            self.send_header("X-Conditional", self.headers.get("If-Modified-Since", "missing"))
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        if self.path == "/either/release":
+            self.server.release_slow.set()
+        if self.path == "/either/slow" and not self.server.release_slow.wait(10):
+            self.send_error(504)
+            return
+        if self.path == "/both/left" and not self.server.right_sent.wait(5):
+            self.send_error(504)
+            return
+        if self.path.startswith("/redirect-test/"):
+            key = self.path.split("/")[-1]
+            if key.isdigit():
+                self.send_response(int(key))
+            else:
+                self.send_response(302)
+                if key == "extended":
+                    self.send_header("X-Bytes", "\x80\x9f\xa0\xe9\xff")
+                self.send_header("Location", {
+                    "escape": "/broken%Q0",
+                    "space": "bad path",
+                    "scheme": "1bad:scheme",
+                    "fragment": "/a#b#c",
+                    "bracket": "/a[b",
+                    "query": "/a?x=bad value",
+                    "extended": "/café",
+                    "latin": "/café%ZZ",
+                    "valid": "../done?x=%2F#fragment",
+                    "no-authority": "http:/path",
+                    "no-host": "https:/path",
+                    "empty-host": "http://:80/path",
+                    "bad-port": "//127.0.0.1:abc/path",
+                    "large-port": "//127.0.0.1:99999/path",
+                    "other-scheme": "file:///path",
+                }[key])
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        if self.path == "/history":
+            self.rfile.read(int(self.headers.get("Content-Length", "0")))
+            self.send_response(307)
+            self.send_header("Location", "/start")
+            body = b""
+        elif self.path == "/start":
+            self.rfile.read(int(self.headers.get("Content-Length", "0")))
+            self.send_response(302)
+            self.send_header("Location", "/done")
+            self.send_header("Set-Cookie", "stage=next")
+            body = b""
+        else:
+            self.send_response(200)
+            content = self.rfile.read(int(self.headers.get("Content-Length", "0")))
+            body = f"{self.path}/{self.headers.get('Cookie')}/".encode() + content
+        if self.path in ("/history", "/start", "/done"):
+            self.send_header("Connection", "close")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+        if self.path == "/both/right":
+            self.server.right_sent.set()
+
+    do_POST = do_GET
+
+    def do_HEAD(self):
+        self.send_response(200)
+        self.send_header("Content-Length", "123")
+        self.send_header("X-Method", self.command)
+        self.end_headers()
+
+    def do_PATCH(self):
+        content = self.rfile.read(int(self.headers.get("Content-Length", "0")))
+        body = f"{self.command}/{self.headers.get('Content-Length')}/".encode() + content
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    do_connect = do_Connect = do_pAtCh = do_PATCH
+
+
+if __name__ == "__main__":
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        server.right_sent = Event()
+        server.release_slow = Event()
+        Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            result = subprocess.run([*sys.argv[1:], str(server.server_port)])
+        finally:
+            server.shutdown()
+    sys.exit(result.returncode)

@@ -65,7 +65,7 @@ fn verify_method(
             8 => {
                 let site = usize::from(input.u16()?);
                 ensure!(
-                    matches!(instruction_at(site), Some(Op::New(_))),
+                    matches!(instruction_at(site), Some(Op::New { .. })),
                     "invalid allocation site {site}"
                 );
                 uninitialized(site)
@@ -213,7 +213,7 @@ fn verify_instruction<'a>(
             unreachable!("the stack map verifier cannot receive legacy subroutines")
         }
         Op::Null => frame.push(Null)?,
-        Op::New(name) => {
+        Op::New { name, .. } => {
             ensure!(!name.starts_with('['), "new requires a class type");
             let value = uninitialized(offset);
             ensure!(
@@ -231,7 +231,15 @@ fn verify_instruction<'a>(
             frame.pop(Int)?;
             frame.push(Ref(types.reference(descriptor)?))?;
         }
-        Op::MultiArray { class, dimensions } => {
+        Op::NewReferenceArray { component, .. } => {
+            frame.pop(Int)?;
+            frame.push(Ref(
+                types.reference(&arrays::reference_descriptor(component))?
+            ))?;
+        }
+        Op::MultiArray {
+            class, dimensions, ..
+        } => {
             let rank = class.bytes().take_while(|&byte| byte == b'[').count();
             ensure!(
                 *dimensions > 0 && usize::from(*dimensions) <= rank,
@@ -278,11 +286,11 @@ fn verify_instruction<'a>(
         Op::MethodTypeLiteral(_) => {
             frame.push(Ref(types.reference("java/lang/invoke/MethodType")?))?
         }
-        Op::MethodHandleLiteral => {
+        Op::MethodHandleLiteral(_) => {
             frame.push(Ref(types.reference("java/lang/invoke/MethodHandle")?))?
         }
-        Op::ClassLiteral(class) => {
-            types.reference(class)?;
+        Op::ClassLiteral { name, .. } => {
+            types.reference(name)?;
             frame.push(Ref(types.reference("java/lang/Class")?))?;
         }
         Op::DynamicConstant(index) => {
@@ -380,7 +388,7 @@ fn verify_instruction<'a>(
                 ensure!(call.result.is_none(), "constructor must return void");
                 if let Some(site) = allocation {
                     ensure!(
-                        matches!(instruction_at(site), Some(Op::New(name)) if name == &method.class),
+                        matches!(instruction_at(site), Some(Op::New { name, .. }) if name == &method.class),
                         "constructor must initialize the allocated class"
                     );
                 } else {
@@ -397,10 +405,10 @@ fn verify_instruction<'a>(
                 };
                 frame.initialize(receiver, types.reference(initialized)?);
             } else if !matches!(kind, CallKind::Static) {
-                let receiver = if matches!(kind, CallKind::Special) {
-                    &class.name
-                } else {
-                    &method.class
+                let receiver = match kind {
+                    CallKind::Special => &class.name,
+                    CallKind::Interface(_) => "java/lang/Object",
+                    _ => &method.class,
                 };
                 let receiver = types.reference(receiver)?;
                 types.pop(frame, Ref(receiver))?;
@@ -413,6 +421,7 @@ fn verify_instruction<'a>(
             field,
             write,
             is_static,
+            ..
         } => {
             let kind = types.field(&field.descriptor)?;
             if *write {
@@ -441,7 +450,7 @@ fn verify_instruction<'a>(
                 frame.push(kind)?;
             }
         }
-        Op::Cast { class, test } => {
+        Op::Cast { class, test, .. } => {
             types.pop(frame, REFERENCE)?;
             let target = types.reference(class)?;
             frame.push(if *test { Int } else { Ref(target) })?;

@@ -93,6 +93,9 @@ pub enum ServletAccess {
 pub struct ServletRoleConstraint {
     pub roles: Vec<String>,
     pub any_authenticated: bool,
+    // Older artifacts contain only the roles expanded from web.xml.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub all_declared: bool,
 }
 
 impl Default for ServletAccess {

@@ -6,19 +6,20 @@ use std::{
     sync::OnceLock,
 };
 
-use wasmtime::{Result, error::Context};
+use crate::java::JavaVersion;
+use anyhow::{Context, Result};
 use zip::ZipArchive;
 
 pub(super) const UNMAPPED: u32 = u32::MAX;
 pub(super) const EXPANSION: u32 = 0x7e00_0000;
 pub(super) const CONTRACTION: u32 = 0x7f00_0000;
 
-pub(super) struct Candidate {
+pub struct Candidate {
     pub text: Vec<u16>,
     pub weight: u32,
 }
 
-pub(super) struct Table {
+pub struct Table {
     pub rules: Vec<u16>,
     pub french: bool,
     pub reorder: bool,
@@ -41,14 +42,14 @@ impl Table {
 }
 
 #[derive(Clone, Copy)]
-pub(super) struct Profile {
+pub struct Profile {
     pub table: i32,
     pub strength: i32,
     pub decomposition: i32,
     pub available: bool,
 }
 
-pub(super) struct Data {
+pub struct Data {
     pub tables: Vec<Table>,
     pub profiles: BTreeMap<String, Profile>,
 }
@@ -76,17 +77,23 @@ impl Data {
     }
 }
 
-pub(super) fn for_release(release: i32) -> Result<&'static Data> {
+pub fn for_release(release: JavaVersion) -> &'static Data {
     const ARCHIVES: [&[u8]; 5] = [
-        include_bytes!("../../../runtime_data/collator-8.zip"),
-        include_bytes!("../../../runtime_data/collator-11.zip"),
-        include_bytes!("../../../runtime_data/collator-17.zip"),
-        include_bytes!("../../../runtime_data/collator-21.zip"),
-        include_bytes!("../../../runtime_data/collator-25.zip"),
+        include_bytes!("../../runtime_data/collator-8.zip"),
+        include_bytes!("../../runtime_data/collator-11.zip"),
+        include_bytes!("../../runtime_data/collator-17.zip"),
+        include_bytes!("../../runtime_data/collator-21.zip"),
+        include_bytes!("../../runtime_data/collator-25.zip"),
     ];
     static DATA: [OnceLock<Data>; 5] = [const { OnceLock::new() }; 5];
-    let index = super::super::string_case::release_index(release)?;
-    Ok(DATA[index].get_or_init(|| {
+    let index = match release {
+        JavaVersion::Java8 => 0,
+        JavaVersion::Java11 => 1,
+        JavaVersion::Java17 => 2,
+        JavaVersion::Java21 => 3,
+        JavaVersion::Java25 => 4,
+    };
+    DATA[index].get_or_init(|| {
         let mut zip = ZipArchive::new(Cursor::new(ARCHIVES[index]))
             .expect("embedded OpenJDK collation archive");
         let mut file = zip
@@ -96,7 +103,7 @@ pub(super) fn for_release(release: i32) -> Result<&'static Data> {
         file.read_to_end(&mut bytes)
             .expect("reading OpenJDK collation data");
         read(&mut Reader(Cursor::new(&bytes))).expect("decoding OpenJDK collation data")
-    }))
+    })
 }
 
 struct Reader<'a>(Cursor<&'a [u8]>);

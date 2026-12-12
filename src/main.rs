@@ -17,7 +17,7 @@ use std::process::ExitCode;
 
 const USAGE: &str = "\
 Usage: javawc-cli compile [--java-version 8|11|17|21|25] [--enable-preview] [--no-javax-to-jakarta] [--module-path PATHS | --entry 'Class.method(I)I' | --servlet CLASS] [--wasi-http-component] <app.jar|app.war> [-o <file.wasm>]
-       javawc-cli inspect [--java-version 8|11|17|21|25] <file.jar|file.war>
+       javawc-cli inspect [--resolve-class-path] [--java-version 8|11|17|21|25] <file.jar|file.war>
        javawc-cli run [--no-aot-cache] [-Dkey=value] [--env NAME=VALUE] [--dir HOST[::GUEST]] [--invoke EXPORT] [--module NAME=PATH] <file.wasm> [-- args...]
        javawc-cli run [--no-aot-cache] [--java-version 8|11|17|21|25] [--enable-preview] [--no-javax-to-jakarta] [--module-path PATHS] <app.jar|app.war> [-- args...]
        javawc-cli serve [--no-aot-cache] [-Dkey=value] [--env NAME=VALUE] [--dir HOST[::GUEST]] [--addr ADDRESS] [--handler EXPORT] [--realm PATH] <deployment.wasm>
@@ -137,8 +137,14 @@ fn run(args: impl Iterator<Item = OsString>) -> Result<ExitCode, String> {
     }
     let context = |error: anyhow::Error| format!("{}: {error:#}", path.display());
     let input = fs::File::open(&path).map_err(|error| context(error.into()))?;
-    let mut archive =
-        BinaryArchive::open(input, version, war && binary_entry.is_none()).map_err(context)?;
+    let mut archive = BinaryArchive::open_with_launcher(
+        input,
+        version,
+        war,
+        Default::default(),
+        &Default::default(),
+    )
+    .map_err(context)?;
     configure_modules(
         &mut archive,
         &path,
@@ -290,6 +296,7 @@ fn archive_kind(path: &Path) -> Option<bool> {
 fn inspect_archive(mut args: impl Iterator<Item = OsString>) -> Result<ExitCode, String> {
     let mut version = JavaVersion::default();
     let mut path = None;
+    let mut resolve = false;
     let mut read_options = true;
     while let Some(arg) = args.next() {
         match (read_options, arg.to_str()) {
@@ -298,6 +305,7 @@ fn inspect_archive(mut args: impl Iterator<Item = OsString>) -> Result<ExitCode,
                 return Ok(ExitCode::SUCCESS);
             }
             (true, Some("--")) => read_options = false,
+            (true, Some("--resolve-class-path")) => resolve = true,
             (true, Some("--java-version")) => {
                 version = args
                     .next()
@@ -317,7 +325,23 @@ fn inspect_archive(mut args: impl Iterator<Item = OsString>) -> Result<ExitCode,
     let war = archive_kind(&path).ok_or("inspect expects a JAR or WAR file")?;
     let context = |error: &dyn std::fmt::Display| format!("{}: {error:#}", path.display());
     let file = fs::File::open(&path).map_err(|error| context(&error))?;
-    let mut archive = BinaryArchive::open(file, version, war).map_err(|error| context(&error))?;
+    let mut archive = if resolve {
+        BinaryArchive::open_with_launcher(
+            file,
+            version,
+            war,
+            Default::default(),
+            &Default::default(),
+        )
+    } else {
+        BinaryArchive::open(file, version, war)
+    }
+    .map_err(|error| context(&error))?;
+    if resolve {
+        archive
+            .resolve_manifest_class_path(&path, version)
+            .map_err(|error| context(&error))?;
+    }
     let mut report = format!("{}\n", archive.kind());
     use std::fmt::Write as _;
     for (name, value) in [
@@ -336,7 +360,12 @@ fn inspect_archive(mut args: impl Iterator<Item = OsString>) -> Result<ExitCode,
         )
         .unwrap();
     }
-    for unit_id in 0..archive.units().len() {
+    let order: Vec<_> = if resolve {
+        archive.class_unit_order().collect()
+    } else {
+        archive.unit_order().collect()
+    };
+    for unit_id in order {
         let unit = &archive.units()[unit_id];
         let classes: Vec<_> = unit
             .entries
@@ -350,7 +379,10 @@ fn inspect_archive(mut args: impl Iterator<Item = OsString>) -> Result<ExitCode,
             unit.scope,
             unit.path,
             classes.len(),
-            unit.entries.len() - classes.len()
+            unit.entries
+                .iter()
+                .filter(|entry| !entry.is_class() && !entry.name.ends_with('/'))
+                .count()
         )
         .unwrap();
         let versions = classes
@@ -369,6 +401,26 @@ fn inspect_archive(mut args: impl Iterator<Item = OsString>) -> Result<ExitCode,
             write!(report, " (classfile {})", versions.join(", ")).unwrap();
         }
         writeln!(report).unwrap();
+    }
+    if resolve {
+        let index = archive.class_index();
+        for (name, candidates) in index.duplicates() {
+            writeln!(
+                report,
+                "Class path candidates for {}",
+                name.replace('/', ".")
+            )
+            .unwrap();
+            for &(unit, entry) in candidates {
+                let unit = &archive.units()[unit];
+                writeln!(
+                    report,
+                    "  {:?} {} ({})",
+                    unit.scope, unit.path, unit.entries[entry].archive_name
+                )
+                .unwrap();
+            }
+        }
     }
     print!("{report}");
     Ok(ExitCode::SUCCESS)

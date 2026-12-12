@@ -67,26 +67,9 @@ pub(in crate::wasm::bytecode) fn default_print<R: Read + Seek>(
     Ok(Body::new([], code))
 }
 
-pub(in crate::wasm::bytecode) fn uncaught<R: Read + Seek>(
-    exception: u32,
-    linker: &mut Linker<R>,
-    code: &mut Vec<W<'static>>,
-) -> Result<()> {
-    print_uncaught(exception, None, linker, code)
-}
-
 pub(in crate::wasm::bytecode) fn uncaught_thread<R: Read + Seek>(
     exception: u32,
     thread: u32,
-    linker: &mut Linker<R>,
-    code: &mut Vec<W<'static>>,
-) -> Result<()> {
-    print_uncaught(exception, Some(thread), linker, code)
-}
-
-fn print_uncaught<R: Read + Seek>(
-    exception: u32,
-    thread: Option<u32>,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<()> {
@@ -107,19 +90,12 @@ fn print_uncaught<R: Read + Seek>(
         linker,
     )?;
     code.extend([W::Call(initialize), W::GlobalGet(stream)]);
-    if let Some(thread) = thread {
-        code.extend([
-            W::Call(concat::word("Exception in thread \"", linker)),
-            W::LocalGet(thread),
-            W::Call(concat::word("\" ", linker)),
-            W::Call(linker.concatenate_strings(3)),
-        ]);
-    } else {
-        code.push(W::Call(concat::word(
-            "Exception in thread \"main\" ",
-            linker,
-        )));
-    }
+    code.extend([
+        W::Call(concat::word("Exception in thread \"", linker)),
+        W::LocalGet(thread),
+        W::Call(concat::word("\" ", linker)),
+        W::Call(linker.concatenate_strings(3)),
+    ]);
     code.extend([
         W::Call(print),
         W::LocalGet(exception),

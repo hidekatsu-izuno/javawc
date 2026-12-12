@@ -218,13 +218,8 @@ pub(super) fn repeat<R: Read + Seek>(
     ])
 }
 
-pub(super) fn is_blank<R: Read + Seek>(
-    string: u32,
-    chars: u32,
-    linker: &mut Linker<R>,
-    code: &mut Vec<W<'static>>,
-) -> Result<[ValType; 3]> {
-    let whitespace = linker.call(
+pub(super) fn whitespace<R: Read + Seek>(string: u32, linker: &mut Linker<R>) -> Result<u32> {
+    linker.call(
         string,
         &MethodRef {
             class: "java/lang/Character".into(),
@@ -232,7 +227,16 @@ pub(super) fn is_blank<R: Read + Seek>(
             descriptor: "(C)Z".into(),
         },
         false,
-    )?;
+    )
+}
+
+pub(super) fn is_blank<R: Read + Seek>(
+    string: u32,
+    chars: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<[ValType; 3]> {
+    let whitespace = whitespace(string, linker)?;
     let (source, length, index) = (1, 2, 3);
     let array = HeapType::Concrete(chars);
     code.extend(super::text(0, string, chars));

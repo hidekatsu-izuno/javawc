@@ -172,7 +172,8 @@ fn type_signature<R: Read + Seek>(
         W::End,
         W::LocalGet(0),
         W::I32Const(0),
-        W::Call(linker.object_graph(Helper::Read)),
+        // A field signature is metadata and does not start a new object read.
+        W::Call(linker.object_graph(Helper::ReadBody)),
         W::LocalTee(scratch),
         W::RefTestNonNull(HeapType::Concrete(string)),
         W::I32Eqz,

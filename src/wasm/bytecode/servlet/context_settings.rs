@@ -26,6 +26,7 @@ pub(super) enum Method {
     GetParameter,
     SetParameter,
     SetSessionTimeout,
+    DeclareRoles,
 }
 
 impl Method {
@@ -36,6 +37,11 @@ impl Method {
         code: &mut Vec<W<'static>>,
     ) -> Result<Vec<ValType>> {
         match self {
+            Self::DeclareRoles => {
+                check_starting(linker, code);
+                declare_roles(linker, code)?;
+                Ok(vec![ValType::I32, PAYLOAD])
+            }
             Self::GetParameter => {
                 nonnull(1, linker, code);
                 super::emit::parameter(class, linker, code)?;
@@ -74,6 +80,57 @@ impl Method {
 
 pub(super) fn check_starting<R: Read + Seek>(linker: &mut Linker<R>, code: &mut Vec<W<'static>>) {
     configure(abi::CHECK_STARTING, W::I32Const(0), linker, code);
+}
+
+fn declare_roles<R: Read + Seek>(linker: &mut Linker<R>, code: &mut Vec<W<'static>>) -> Result<()> {
+    const ROLES: u32 = 1;
+    const INDEX: u32 = 2;
+    const ROLE: u32 = 3;
+    let strings = linker.classes.load("[Ljava/lang/String;")?;
+    let chars = linker.classes.load("[C")?;
+    let invalid = linker.exception(Builtin::IllegalArgumentException);
+    let declare = linker.import(Import::ServletDeclareRole);
+    // Declaration is incremental. A later invalid element does not undo
+    // successful declarations earlier in the same varargs array.
+    code.extend([W::LocalGet(ROLES), W::RefIsNull, W::If(BlockType::Empty)]);
+    code.extend(exceptions::throw_new(invalid));
+    code.extend([
+        W::End,
+        W::Block(BlockType::Empty),
+        W::Loop(BlockType::Empty),
+        W::LocalGet(INDEX),
+        W::LocalGet(ROLES),
+        cast(strings),
+        W::ArrayLen,
+        W::I32GeU,
+        W::BrIf(1),
+        W::LocalGet(ROLES),
+        cast(strings),
+        W::LocalGet(INDEX),
+        W::ArrayGet(strings),
+        W::LocalTee(ROLE),
+        W::RefIsNull,
+        W::If(BlockType::Empty),
+    ]);
+    code.extend(exceptions::throw_new(invalid));
+    code.push(W::End);
+    let text = crate::wasm::bytecode::standard::text(ROLE, linker.runtime_string(), chars);
+    code.extend(text.clone());
+    code.extend([W::ArrayLen, W::I32Eqz, W::If(BlockType::Empty)]);
+    code.extend(exceptions::throw_new(invalid));
+    code.push(W::End);
+    code.extend(text);
+    code.extend([
+        W::Call(declare),
+        W::LocalGet(INDEX),
+        W::I32Const(1),
+        W::I32Add,
+        W::LocalSet(INDEX),
+        W::Br(0),
+        W::End,
+        W::End,
+    ]);
+    Ok(())
 }
 
 fn set_parameter<R: Read + Seek>(

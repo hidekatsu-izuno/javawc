@@ -71,6 +71,7 @@ pub(in crate::wasm::bytecode) enum Stage {
     LongArray,
     LongOne,
     LongRange,
+    SizedGenerate,
     LongGenerate,
     LongIterate,
     LongSpliterator,
@@ -113,6 +114,7 @@ pub(in crate::wasm::bytecode) enum Stage {
 
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
 pub(in crate::wasm::bytecode) enum Helper {
+    RandomRange(collections::random::stream::Kind),
     CheckOpen,
     Claim,
     HasNext,
@@ -129,6 +131,7 @@ pub(in crate::wasm::bytecode) enum Helper {
     SplitReference,
     ReleaseLongSplit,
     ResolveLongSplit,
+    ResolveReferenceSplit,
     PrepareEmptyLimit,
     DoubleSorted,
 }
@@ -145,7 +148,10 @@ impl Helper {
             return super::long_split::release(linker);
         }
         if self == Self::ResolveLongSplit {
-            return super::long_split::resolve(linker);
+            return super::long_split::resolve(DeferredLongSplit, linker);
+        }
+        if self == Self::ResolveReferenceSplit {
+            return super::long_split::resolve(DeferredReferenceSplit, linker);
         }
         let stream = instance(Pipeline, linker);
         let (result, mut code, locals) = match self {
@@ -205,11 +211,13 @@ impl Helper {
                 let (code, locals) = super::spliterator::split_pipeline(stream, linker)?;
                 (Some(Value::Ref(stream)), code, locals)
             }
+            Self::RandomRange(kind) => return kind.range(linker),
             Self::Sort
             | Self::CollectLong
             | Self::CollectDouble
             | Self::ReleaseLongSplit
-            | Self::ResolveLongSplit => {
+            | Self::ResolveLongSplit
+            | Self::ResolveReferenceSplit => {
                 unreachable!("helper with a separate signature")
             }
         };
@@ -951,7 +959,7 @@ fn apply(stream: u32, value: u32, function: u32, code: &mut Vec<W<'static>>) {
     code.extend([W::LocalGet(value), W::Call(function)]);
 }
 
-fn decrement(stream: u32, code: &mut Vec<W<'static>>) {
+pub(super) fn decrement(stream: u32, code: &mut Vec<W<'static>>) {
     code.extend([W::LocalGet(0), cast(stream)]);
     code.extend(field(stream, 0, REMAINING));
     code.extend([
@@ -966,6 +974,19 @@ fn decrement(stream: u32, code: &mut Vec<W<'static>>) {
 
 fn prepare_empty_limit<R: Read + Seek>(stream: u32, linker: &mut Linker<R>) -> Vec<W<'static>> {
     let mut code = vec![W::Loop(BlockType::Empty)];
+    code.extend(field(stream, 0, KIND));
+    code.extend([
+        W::I32Const(Stage::ReferenceSpliterator as i32),
+        W::I32Eq,
+        W::If(BlockType::Empty),
+    ]);
+    super::spliterator::reference_source(stream, 0, linker, &mut code);
+    code.extend([
+        W::Call(linker.stream_helper(Helper::ResolveReferenceSplit)),
+        W::Drop,
+        W::Return,
+        W::End,
+    ]);
     code.extend(field(stream, 0, KIND));
     code.extend([
         W::I32Const(Stage::DoubleSort as i32),
@@ -1044,6 +1065,9 @@ fn exact_size<R: Read + Seek>(stream: u32, linker: &mut Linker<R>) -> Result<Vec
     code.extend([W::I32Sub, W::I64ExtendI32U, W::Return, W::End]);
     any_stage(STAGE, &[Stage::ReferenceSpliterator], &mut code);
     super::spliterator::exact_size(stream, linker, &mut code)?;
+    code.extend([W::Return, W::End]);
+    any_stage(STAGE, &[Stage::SizedGenerate], &mut code);
+    code.extend(field(stream, 0, REMAINING));
     code.extend([W::Return, W::End]);
     any_stage(STAGE, &[Stage::LongRange], &mut code);
     code.extend(field(stream, 0, LONG_FENCE));

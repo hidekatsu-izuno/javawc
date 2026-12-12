@@ -1,3 +1,5 @@
+pub(super) mod boot;
+
 use std::io::{Read, Seek};
 
 use anyhow::Result;
@@ -6,20 +8,93 @@ use wasm_encoder::{BlockType, HeapType, Instruction as W, ValType};
 use crate::wasm::archive_runtime::Import;
 
 use super::{
-    Body, Signature,
-    exceptions::{self, PAYLOAD},
+    Body, Signature, concat,
+    documents::{field, virtual_call},
+    exceptions::{self, Builtin, PAYLOAD},
     link::Linker,
-    stack_trace,
+    stack_trace, threads,
 };
 
 pub(super) const MAIN_DESCRIPTOR: &str = "([Ljava/lang/String;)V";
 
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
-pub(super) struct Launch {
+pub(super) enum Launch {
+    Run(Entry),
+    Diagnostic(u32),
+    AbstractInstance {
+        initialize: u32,
+        name: u32,
+    },
+    Unresolved {
+        binary_name: u32,
+        dependency: Option<u32>,
+    },
+    Missing {
+        class: u32,
+        args: bool,
+    },
+    Instance {
+        initialize: u32,
+        args: bool,
+    },
+}
+
+#[derive(Clone, Copy, Eq, Hash, PartialEq)]
+pub(super) struct Entry {
+    pub boot: bool,
     pub args: bool,
+    pub discard_result: bool,
     pub main: u32,
     pub initialize: u32,
     pub receiver: Option<(u32, u32)>,
+}
+
+// LauncherHelper rejects invalid entry points before the VM enters main.
+// Keep these diagnostics separate from Java uncaught-exception dispatch.
+pub(super) enum Failure<'a> {
+    Load(&'a str),
+    Missing,
+    NotStatic,
+    ReturnType,
+    Constructor,
+    Abstract,
+}
+
+impl Failure<'_> {
+    pub(super) fn launch<R: Read + Seek>(self, class: &str, linker: &mut Linker<R>) -> Launch {
+        let name = class.replace('/', ".");
+        let signature = "define the main method as:\n   public static void main(String[] args)";
+        let text = match self {
+            Self::Load(missing) => {
+                let mut text = format!("Could not find or load main class {name}");
+                if linker.classes.target_release() > 8 {
+                    let cause = if missing == class {
+                        format!("ClassNotFoundException: {name}")
+                    } else {
+                        format!("NoClassDefFoundError: {missing}")
+                    };
+                    text.push_str(&format!("\nCaused by: java.lang.{cause}"));
+                }
+                text
+            }
+            Self::Missing => format!(
+                "Main method not found in class {name}, please {signature}\nor a JavaFX application class must extend javafx.application.Application"
+            ),
+            Self::NotStatic => {
+                format!("Main method is not static in class {name}, please {signature}")
+            }
+            Self::ReturnType => format!(
+                "Main method must return a value of type void in class {name}, please \n{signature}"
+            ),
+            Self::Constructor => format!(
+                "no non-private zero argument constructor found in class {name}\nremove private from existing constructor or define as:\n   public {name}()"
+            ),
+            Self::Abstract => format!(
+                "abstract class {name} can not be instantiated\nplease use a concrete class"
+            ),
+        };
+        Launch::Diagnostic(concat::word(&format!("Error: {text}\n"), linker))
+    }
 }
 
 pub(super) fn signature() -> Signature {
@@ -34,32 +109,145 @@ pub(super) fn emit<R: Read + Seek>(
     status: u32,
     linker: &mut Linker<R>,
 ) -> Result<Body> {
-    linker.catch_type(None)?;
     let mut code = Vec::new();
-    exceptions::open_catch(&mut code);
-    code.push(W::Call(launch.initialize));
-    if let Some((class, constructor)) = launch.receiver {
+    if let Launch::Diagnostic(text) = launch {
+        code.extend([W::I32Const(2), W::Call(text), W::LocalSet(0)]);
+        field(linker.runtime_string(), 0, 0, &mut code);
         code.extend([
-            W::StructNewDefault(class),
-            W::LocalTee(0),
-            W::Call(constructor),
-            W::LocalGet(0),
+            W::RefCastNullable(super::arrays::ARRAY_HEAP),
+            W::I32Const(0),
+            W::Call(linker.import(Import::PrintText)),
+            W::I32Const(1),
+            W::GlobalSet(status),
+            W::End,
         ]);
+        return Ok(Body::new([PAYLOAD], code));
     }
-    let mut locals = if launch.args {
-        command_arguments(linker, &mut code)?;
-        vec![PAYLOAD, PAYLOAD, PAYLOAD, ValType::I32, ValType::I32]
+    linker.catch_type(None)?;
+    exceptions::open_catch(&mut code);
+    let mut locals = Vec::new();
+    let mut invoke = None;
+    if let Launch::Run(entry) = launch {
+        let (initialize, main) = if entry.boot {
+            (
+                linker.boot_phase(launch, boot::Phase::Initialize),
+                linker.boot_phase(launch, boot::Phase::Invoke),
+            )
+        } else {
+            (entry.initialize, entry.main)
+        };
+        code.push(W::Call(initialize));
+        if let Some((class, constructor)) = entry.receiver {
+            code.extend([
+                W::StructNewDefault(class),
+                W::LocalTee(0),
+                W::Call(constructor),
+                W::LocalGet(0),
+            ]);
+        }
+        locals = if entry.args {
+            command_arguments(linker, &mut code)?;
+            vec![PAYLOAD, PAYLOAD, PAYLOAD, ValType::I32, ValType::I32]
+        } else {
+            entry.receiver.iter().map(|_| PAYLOAD).collect()
+        };
+        let entered = locals.len() as u32;
+        locals.push(ValType::I32);
+        code.extend([W::I32Const(1), W::LocalSet(entered), W::Call(main)]);
+        if !entry.boot && entry.discard_result {
+            code.push(W::Drop);
+        }
+        invoke = Some((entry.boot, entered));
+    } else if let Launch::AbstractInstance { initialize, name } = launch {
+        // Java 21 preview checks instantiability only after initialization.
+        code.push(W::Call(initialize));
+        exceptions::throw_new_with_message(
+            linker.exception(Builtin::InstantiationException),
+            W::Call(name),
+            &mut code,
+        );
+        locals.push(ValType::I32);
+        invoke = Some((false, 0));
     } else {
-        launch.receiver.iter().map(|_| PAYLOAD).collect()
-    };
-    code.extend([W::Call(launch.main), W::Return]);
+        // Reflection checks the receiver after class initialization. Lookup
+        // failures and receiver checks both happen outside the invoked body.
+        if let Launch::Instance { .. } = launch {
+            code.push(W::Call(linker.boot_phase(launch, boot::Phase::Initialize)));
+        }
+        code.push(W::Call(linker.boot_phase(launch, boot::Phase::Reject)));
+    }
+    code.push(W::Return);
     exceptions::close_catch(&mut code);
     let exception = locals.len() as u32;
     locals.push(PAYLOAD);
     code.push(W::LocalSet(exception));
-    stack_trace::uncaught(exception, linker, &mut code)?;
+    let current = exception + 1;
+    locals.extend([PAYLOAD; 2]);
+    code.extend([W::Call(linker.current_thread()), W::LocalSet(current)]);
+    let scratch = current + 1;
+    if let Some((boot, entered)) = invoke {
+        if boot {
+            // The Boot launcher is already executing when Start-Class initializes.
+            // Method.invoke wraps only exceptions from the invoked method itself.
+            code.extend([W::LocalGet(entered), W::If(BlockType::Empty)]);
+            code.extend([
+                W::LocalGet(exception),
+                W::Call(linker.boot_phase(launch, boot::Phase::Wrap)),
+                W::LocalSet(exception),
+                W::End,
+            ]);
+        } else {
+            code.extend([W::LocalGet(entered), W::I32Eqz, W::If(BlockType::Empty)]);
+            describe_launch_error(exception, current, scratch, linker, &mut code)?;
+            code.extend([W::I32Const(1), W::GlobalSet(status), W::Return, W::End]);
+        }
+    }
+    threads::dispatch_uncaught(exception, current, scratch, linker, &mut code)?;
     code.extend([W::I32Const(1), W::GlobalSet(status), W::End]);
     Ok(Body::new(locals, code))
+}
+
+fn describe_launch_error<R: Read + Seek>(
+    exception: u32,
+    current: u32,
+    scratch: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    // Before main, the launcher describes a pending exception directly.
+    // An initializer or constructor may already have installed a handler.
+    let thread = linker.classes.load_builtin(Builtin::Thread);
+    code.extend([
+        W::I32Const(2),
+        W::Call(concat::word("Exception in thread \"", linker)),
+    ]);
+    field(thread, threads::NAME, current, code);
+    code.extend([
+        W::Call(concat::word("\" ", linker)),
+        W::Call(linker.concatenate_strings(3)),
+        W::LocalSet(scratch),
+    ]);
+    field(linker.runtime_string(), 0, scratch, code);
+    code.extend([
+        W::RefCastNullable(super::arrays::ARRAY_HEAP),
+        W::I32Const(0),
+        W::Call(linker.import(Import::PrintText)),
+        W::Block(BlockType::Empty),
+    ]);
+    exceptions::open_catch(code);
+    code.extend([
+        W::LocalGet(exception),
+        W::Call(virtual_call(
+            Builtin::Throwable,
+            "printStackTrace",
+            "()V",
+            linker,
+        )?),
+        W::Br(2),
+    ]);
+    exceptions::close_catch(code);
+    code.extend([W::Drop, W::End]);
+    Ok(())
 }
 
 fn command_arguments<R: Read + Seek>(

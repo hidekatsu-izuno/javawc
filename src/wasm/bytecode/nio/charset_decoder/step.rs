@@ -53,6 +53,7 @@ pub(super) fn decode<R: Read + Seek>(
     code.push(W::End);
     set_slot(class, PHASE, W::LocalGet(NEXT), code);
 
+    custom_coder::step(class, true, linker, code)?;
     for local in [INPUT, OUTPUT] {
         code.extend([W::LocalGet(local), W::RefIsNull, W::If(BlockType::Empty)]);
         malfunction(
@@ -190,7 +191,7 @@ pub(super) fn flush<R: Read + Seek>(
     class: u32,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
-) -> Vec<ValType> {
+) -> Result<Vec<ValType>> {
     field(class, PHASE, 0, code);
     code.extend([
         W::I32Const(coder::END),
@@ -201,9 +202,10 @@ pub(super) fn flush<R: Read + Seek>(
     ]);
     charset_encoder::state_error(class, PHASE, 2, 3, linker, code);
     code.push(W::End);
+    custom_coder::flush(class, PHASE, linker, code)?;
     set_slot(class, PHASE, W::I32Const(coder::FLUSHED), code);
     coder_result::common(coder::UNDERFLOW as usize, linker, code);
-    vec![ValType::I32, PAYLOAD]
+    Ok(vec![ValType::I32, PAYLOAD])
 }
 
 fn malfunction<R: Read + Seek>(

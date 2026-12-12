@@ -25,7 +25,8 @@ use wasmtime_wasi_http::{
 };
 
 use super::{
-    http_tls, network, servlet_connection::RequestConnection, servlet_realm::Realm, servlet_routing,
+    archive::http::cleartext, http_tls, network, servlet_connection::RequestConnection,
+    servlet_realm::Realm, servlet_routing,
 };
 
 pub(super) const ROUTING: &str = "javawc:http-routing/proxy";
@@ -125,6 +126,9 @@ impl WasiHttpView for HostState {
 #[derive(Default)]
 struct Routing {
     next: Option<ProxyRoute>,
+    tls: http_tls::ClientTls,
+    secure_pool: Arc<http_tls::Pool>,
+    clear_pool: Arc<cleartext::Pool>,
 }
 
 struct ProxyRoute {
@@ -182,51 +186,64 @@ impl WasiHttpHooks for Routing {
     ) -> Outgoing {
         request.headers_mut().remove(header::PROXY_AUTHENTICATE);
         request.headers_mut().remove(header::PROXY_AUTHORIZATION);
-        if let Some(route) = self.next.take() {
-            Box::new(
-                async move { send_via_proxy(request, options.unwrap_or_default(), route).await },
-            )
-        } else if request.uri().scheme() == Some(&Scheme::HTTPS) {
-            Box::new(async move {
-                let (response, driver, _) = http_tls::send(
-                    request,
-                    options.unwrap_or_default(),
-                    &http_tls::ClientTls::default(),
-                    false,
-                    None,
-                    None,
-                )
-                .await?;
-                let driver = async move {
-                    if let Some(driver) = driver {
-                        driver.await?;
-                    }
-                    Ok(())
-                };
-                Ok((response, Box::new(driver) as Io))
-            })
-        } else {
-            Box::new(async move {
-                let (response, driver) =
-                    http_tls::send_cleartext(request, options.unwrap_or_default()).await?;
-                Ok((response, Box::new(driver) as Io))
-            })
-        }
+        let route = self.next.take();
+        let tls = self.tls.clone();
+        let secure_pool = self.secure_pool.clone();
+        let clear_pool = self.clear_pool.clone();
+        Box::new(async move {
+            let options = options.unwrap_or_default();
+            let authority = request
+                .uri()
+                .authority()
+                .ok_or(Error::HttpRequestUriInvalid)?;
+            if authority.host().is_empty() || authority.as_str().contains('@') {
+                return Err(Error::HttpRequestUriInvalid);
+            }
+            // WASI HTTP 0.2 has no version selector. Leave explicit upgrades
+            // and CONNECT alone, and never offer h2c to a forward proxy.
+            let prefer_h2 = request.method() != Method::CONNECT
+                && !request.headers().contains_key(header::UPGRADE)
+                && !request.headers().contains_key(header::CONNECTION)
+                && !request.headers().contains_key("http2-settings");
+            if let Some(route) = route {
+                return send_via_proxy(request, options, route, &tls, prefer_h2).await;
+            }
+            let (response, driver) = if request.uri().scheme() == Some(&Scheme::HTTPS) {
+                let (response, driver, _) =
+                    http_tls::send(request, options, &tls, prefer_h2, Some(&secure_pool), None)
+                        .await?;
+                (response, driver)
+            } else if prefer_h2 {
+                cleartext::send(request, options, Some(&clear_pool)).await?
+            } else {
+                let (response, driver) = http_tls::send_cleartext(request, options).await?;
+                (response, Some(driver))
+            };
+            Ok((response, component_io(driver)))
+        })
     }
+}
+
+fn component_io(driver: Option<http_tls::Driver>) -> Io {
+    Box::new(async move {
+        if let Some(driver) = driver {
+            driver.await?;
+        }
+        Ok(())
+    })
 }
 
 async fn send_via_proxy(
     mut request: Request<WasiBody>,
     options: RequestOptions,
     route: ProxyRoute,
+    tls: &http_tls::ClientTls,
+    prefer_h2: bool,
 ) -> Result<(Response<WasiBody>, Io), Error> {
     let destination = request
         .uri()
         .authority()
         .ok_or(Error::HttpRequestUriInvalid)?;
-    if destination.as_str().contains('@') {
-        return Err(Error::HttpRequestUriInvalid);
-    }
     let connect_timeout = options.connect_timeout.unwrap_or(DEFAULT_TIMEOUT);
     if request.uri().scheme() != Some(&Scheme::HTTPS) {
         request.headers_mut().remove(header::PROXY_AUTHORIZATION);
@@ -252,35 +269,25 @@ async fn send_via_proxy(
     let target = target
         .parse::<Authority>()
         .map_err(|_| Error::HttpRequestUriInvalid)?;
-    let connect = async {
-        match tunnel(route, target).await? {
-            Tunnel::Established(stream) => {
-                let stream = http_tls::ClientTls::default()
-                    .connect(TokioIo::new(stream), host, port, false)
-                    .await?;
-                let (sender, io) = open(stream).await?;
-                Ok::<_, Error>(Ok((sender, io)))
-            }
-            Tunnel::Refused(response, io) => Ok(Err((response, io))),
-        }
-    };
-    let (sender, io) = match time::timeout(connect_timeout, connect)
+    let deadline = time::Instant::now() + connect_timeout;
+    let stream = match time::timeout_at(deadline, tunnel(route, target))
         .await
         .map_err(|_| Error::ConnectionTimeout)??
     {
-        Ok(connection) => connection,
-        Err(response) => return Ok(response),
+        Tunnel::Established(stream) => stream,
+        Tunnel::Refused(response, io) => return Ok((response, io)),
     };
-    *request.uri_mut() = Uri::builder()
-        .path_and_query(
-            request
-                .uri()
-                .path_and_query()
-                .map_or("/", |path| path.as_str()),
-        )
-        .build()
-        .map_err(|_| Error::HttpRequestUriInvalid)?;
-    let (mut response, io) = send(sender, io, request, options).await?;
+    let (mut response, driver, _) = http_tls::send_tunneled(
+        request,
+        options,
+        TokioIo::new(stream),
+        deadline,
+        tls,
+        prefer_h2,
+        None,
+    )
+    .await?;
+    let io = component_io(driver);
     // The response came from the TLS origin, so it cannot challenge the proxy.
     response.headers_mut().remove(header::PROXY_AUTHENTICATE);
     Ok((response, io))
@@ -357,3 +364,6 @@ async fn send(
         io,
     ))
 }
+
+#[cfg(test)]
+mod tests;

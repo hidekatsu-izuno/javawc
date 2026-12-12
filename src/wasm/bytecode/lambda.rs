@@ -161,10 +161,30 @@ pub(super) struct Lambda {
     captures: Vec<Type>,
     instantiated: MethodType,
     target: Target,
+    serialized: Option<Serialized>,
+}
+
+#[derive(Clone)]
+struct Serialized {
+    owner: u32,
+    interface: u32,
+    kind: u8,
+    implementation: MethodRef,
+    instantiated: String,
 }
 
 impl Lambda {
+    pub fn replacement(&self) -> Option<usize> {
+        self.serialized.as_ref().map(|_| self.descriptors.len())
+    }
+
     pub fn method(&self, method: &MethodRef) -> Option<usize> {
+        if method.name == "writeReplace"
+            && method.descriptor == "()Ljava/lang/Object;"
+            && self.serialized.is_some()
+        {
+            return self.replacement();
+        }
         if method.name == self.name {
             return self
                 .descriptors
@@ -188,6 +208,16 @@ impl Lambda {
                     },
                 )
             })
+            .chain(self.serialized.as_ref().map(|_| {
+                (
+                    crate::java::classfile::PRIVATE,
+                    MethodRef {
+                        class: class.into(),
+                        name: "writeReplace".into(),
+                        descriptor: "()Ljava/lang/Object;".into(),
+                    },
+                )
+            }))
             .collect()
     }
 
@@ -197,6 +227,49 @@ impl Lambda {
         index: usize,
         linker: &mut Linker<R>,
     ) -> Result<(Signature, Body)> {
+        if let Some(metadata) = &self.serialized
+            && index == self.descriptors.len()
+        {
+            let proxy = linker.builtin_instance(Builtin::Serialization(
+                super::resource::serialization::Class::Lambda,
+            ));
+            let array = linker.classes.load("[Ljava/lang/Object;")?;
+            let mut code = vec![W::I32Const(metadata.kind.into())];
+            for (index, capture) in self.captures.iter().enumerate() {
+                super::documents::field(class, index as u32, 0, &mut code);
+                if let Type::Primitive(primitive) = capture {
+                    code.push(W::Call(linker.wrapper_factory(*primitive)));
+                }
+            }
+            code.extend([
+                W::ArrayNewFixed {
+                    array_type_index: array,
+                    array_size: self.captures.len() as u32,
+                },
+                W::Call(linker.class_mirror(metadata.owner).1),
+            ]);
+            let interface = linker.classes.name(metadata.interface).to_owned();
+            let target = &metadata.implementation;
+            for value in [
+                &interface,
+                &self.name,
+                &self.descriptors[0],
+                &target.class,
+                &target.name,
+                &target.descriptor,
+                &metadata.instantiated,
+            ] {
+                code.push(W::Call(super::concat::word(value, linker)));
+            }
+            code.extend([W::StructNew(proxy), W::End]);
+            return Ok((
+                Signature {
+                    params: vec![Value::Ref(class)],
+                    result: Some(Value::Ref(OBJECT)),
+                },
+                Body::new([], code),
+            ));
+        }
         let method_type = MethodType::read(&self.descriptors[index], linker)?;
         let mut signature = method_type.signature();
         signature.params.insert(0, Value::Ref(class));
@@ -285,6 +358,7 @@ pub(super) fn identity<R: Read + Seek>(interface: u32, linker: &mut Linker<R>) -
     linker.register_lambda(
         class,
         Lambda {
+            serialized: None,
             name: sam.method.into(),
             descriptors: vec![sam.descriptor.into()],
             captures: Vec::new(),
@@ -387,7 +461,7 @@ fn compile_resolved<R: Read + Seek>(
     linker.check_lambda_interface(owner, interface, Some((&site.name, &sam)))?;
     let mut descriptors = vec![sam];
     let mut interfaces = vec![interface];
-    if site.bootstrap.name == "altMetafactory" {
+    let serializable = if site.bootstrap.name == "altMetafactory" {
         alternate(
             owner,
             class,
@@ -395,12 +469,22 @@ fn compile_resolved<R: Read + Seek>(
             &mut interfaces,
             &mut descriptors,
             linker,
-        )?;
+        )?
     } else {
         ensure!(extra.is_empty(), "unexpected LambdaMetafactory arguments");
-    }
-    let instantiated = MethodType::read(&class.method_type(*instantiated)?, linker)?;
-    let target = Target::link(owner, class.method_handle(*target)?, linker)?;
+        false
+    };
+    let instantiated_descriptor = class.method_type(*instantiated)?;
+    let instantiated = MethodType::read(&instantiated_descriptor, linker)?;
+    let handle = class.method_handle(*target)?;
+    let serialized = serializable.then(|| Serialized {
+        owner,
+        interface,
+        kind: handle.kind,
+        implementation: handle.target.clone(),
+        instantiated: instantiated_descriptor,
+    });
+    let target = Target::link(owner, handle, linker)?;
     for descriptor in &descriptors {
         let shape = MethodType::read(descriptor, linker)?;
         ensure!(
@@ -477,6 +561,7 @@ fn compile_resolved<R: Read + Seek>(
     linker.register_lambda(
         implementation,
         Lambda {
+            serialized,
             name: site.name.clone(),
             descriptors,
             captures: factory.params,
@@ -514,7 +599,7 @@ fn alternate<R: Read + Seek>(
     interfaces: &mut Vec<u32>,
     descriptors: &mut Vec<String>,
     linker: &mut Linker<R>,
-) -> Result<()> {
+) -> Result<bool> {
     let mut indices = arguments.iter().copied();
     let flags = integer(class, &mut indices)?;
     ensure!(
@@ -555,7 +640,7 @@ fn alternate<R: Read + Seek>(
         indices.next().is_none(),
         "unexpected altMetafactory arguments"
     );
-    Ok(())
+    Ok(flags & SERIALIZABLE != 0)
 }
 
 fn integer(class: &ClassFile, indices: &mut impl Iterator<Item = u16>) -> Result<i32> {

@@ -1,6 +1,7 @@
 //! JavaBeans descriptors for reflection over guest classes.
 
 mod change_support;
+mod editor;
 mod events;
 mod feature;
 mod info;
@@ -36,11 +37,18 @@ const LOCALE: Builtin = Builtin::Collections(super::collections::Class::Locale);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Class {
+    PropertyEditor,
+    PropertyEditorSupport,
+    BeanDescriptor,
     FeatureDescriptor,
     PropertyDescriptor,
     IntrospectionException,
     Introspector,
     BeanInfo,
+    SimpleBeanInfo,
+    MethodDescriptor,
+    ParameterDescriptor,
+    EventSetDescriptor,
     GenericBeanInfo,
     EventListener,
     EventListenerProxy,
@@ -57,11 +65,18 @@ use Class::*;
 
 impl Class {
     pub const ALL: &[Self] = &[
+        PropertyEditor,
+        PropertyEditorSupport,
+        BeanDescriptor,
         FeatureDescriptor,
         PropertyDescriptor,
         IntrospectionException,
         Introspector,
         BeanInfo,
+        SimpleBeanInfo,
+        MethodDescriptor,
+        ParameterDescriptor,
+        EventSetDescriptor,
         GenericBeanInfo,
         EventListener,
         EventListenerProxy,
@@ -76,10 +91,17 @@ impl Class {
 
     pub fn name(self) -> &'static str {
         match self {
+            PropertyEditor => "java/beans/PropertyEditor",
+            PropertyEditorSupport => "java/beans/PropertyEditorSupport",
+            BeanDescriptor => "java/beans/BeanDescriptor",
             FeatureDescriptor => "java/beans/FeatureDescriptor",
             PropertyDescriptor => "java/beans/PropertyDescriptor",
             IntrospectionException => "java/beans/IntrospectionException",
             Introspector => "java/beans/Introspector",
+            SimpleBeanInfo => "java/beans/SimpleBeanInfo",
+            MethodDescriptor => "java/beans/MethodDescriptor",
+            ParameterDescriptor => "java/beans/ParameterDescriptor",
+            EventSetDescriptor => "java/beans/EventSetDescriptor",
             BeanInfo => "java/beans/BeanInfo",
             GenericBeanInfo => "java/beans/GenericBeanInfo",
             EventListener => "java/util/EventListener",
@@ -96,7 +118,9 @@ impl Class {
 
     pub fn access(self) -> u16 {
         match self {
-            BeanInfo | EventListener | PropertyChangeListener => PUBLIC | ABSTRACT | INTERFACE,
+            PropertyEditor | BeanInfo | EventListener | PropertyChangeListener => {
+                PUBLIC | ABSTRACT | INTERFACE
+            }
             EventListenerProxy => PUBLIC | ABSTRACT,
             GenericBeanInfo => 0,
             _ => PUBLIC,
@@ -105,7 +129,9 @@ impl Class {
 
     pub fn parent(self) -> Builtin {
         match self {
-            PropertyDescriptor => Builtin::Beans(FeatureDescriptor),
+            BeanDescriptor | PropertyDescriptor | MethodDescriptor | ParameterDescriptor
+            | EventSetDescriptor => Builtin::Beans(FeatureDescriptor),
+            GenericBeanInfo => Builtin::Beans(SimpleBeanInfo),
             PropertyChangeEvent => Builtin::Beans(EventObject),
             IndexedPropertyChangeEvent => Builtin::Beans(PropertyChangeEvent),
             PropertyChangeListenerProxy => Builtin::Beans(EventListenerProxy),
@@ -116,24 +142,26 @@ impl Class {
 
     pub fn interfaces(self) -> &'static [Builtin] {
         match self {
+            PropertyEditorSupport => &[Builtin::Beans(PropertyEditor)],
             EventObject | PropertyChangeSupport => &[Builtin::Serializable],
             EventListenerProxy => &[Builtin::Beans(EventListener)],
             PropertyChangeListener => &[Builtin::Beans(EventListener)],
             PropertyChangeListenerProxy => &[Builtin::Beans(PropertyChangeListener)],
-            GenericBeanInfo => &[Builtin::Beans(BeanInfo)],
+            SimpleBeanInfo => &[Builtin::Beans(BeanInfo)],
             _ => &[],
         }
     }
 
     pub fn fields(self) -> &'static [ValType] {
         match self {
+            PropertyEditorSupport => &[PAYLOAD; 3],
             FeatureDescriptor => feature::FIELDS,
             PropertyDescriptor => property::FIELDS,
             EventObject => &[PAYLOAD],
             PropertyChangeEvent => &[PAYLOAD; 4],
             IndexedPropertyChangeEvent => &[ValType::I32],
-            GenericBeanInfo | PropertyVetoException | EventListenerProxy
-            | PropertyChangeListenerProxy => &[PAYLOAD],
+            MethodDescriptor | BeanDescriptor | GenericBeanInfo => &[PAYLOAD; 2],
+            PropertyVetoException | EventListenerProxy | PropertyChangeListenerProxy => &[PAYLOAD],
             PropertyChangeSupport => &[PAYLOAD; 2],
             _ => &[],
         }
@@ -154,6 +182,7 @@ impl Class {
 
 #[derive(Clone, Copy)]
 pub(super) enum Method {
+    Editor(editor::Method),
     Feature(feature::Method),
     Property(property::Method),
     Event(events::Method),
@@ -173,16 +202,28 @@ impl Method {
 
     pub fn find(class: Class, name: &str, descriptor: &str) -> Option<Self> {
         Self::operation(class, name, descriptor)
+            .or_else(|| {
+                editor::Method::operation(class, name, descriptor).map(|method| {
+                    if class == PropertyEditor {
+                        Self::Abstract
+                    } else {
+                        Self::Editor(method)
+                    }
+                })
+            })
             .or_else(|| feature::Method::operation(class, name, descriptor).map(Self::Feature))
             .or_else(|| property::Method::operation(class, name, descriptor).map(Self::Property))
             .or_else(|| events::Method::operation(class, name, descriptor).map(Self::Event))
-            .or_else(|| change_support::Method::operation(class, name, descriptor).map(Self::ChangeSupport))
+            .or_else(|| {
+                change_support::Method::operation(class, name, descriptor).map(Self::ChangeSupport)
+            })
             .or_else(|| lookup::Method::operation(class, name, descriptor).map(Self::Introspector))
             .or_else(|| info::Method::operation(class, name, descriptor).map(Self::Info))
     }
 
     pub fn signatures(class: Class) -> impl Iterator<Item = (&'static str, &'static str)> {
         Self::operation_signatures(class)
+            .chain(editor::Method::operation_signatures(class))
             .chain(feature::Method::operation_signatures(class))
             .chain(property::Method::operation_signatures(class))
             .chain(events::Method::operation_signatures(class))
@@ -196,11 +237,12 @@ impl Method {
             Self::Feature(feature::Method::Table) | Self::Property(property::Method::Type) => {
                 PRIVATE
             }
+            Self::Editor(editor::Method::Listener(_)) => PUBLIC | SYNCHRONIZED,
             Self::Property(method) if method.synchronized() => PUBLIC | SYNCHRONIZED,
             Self::Introspector(lookup::Method::Find) => STATIC,
             Self::Introspector(lookup::Method::Decapitalize) => PUBLIC | STATIC,
             Self::Info(info::Method::Discover { .. } | info::Method::Flush(_)) => PUBLIC | STATIC,
-            Self::Abstract | Self::Info(info::Method::AbstractProperties) => PUBLIC | ABSTRACT,
+            Self::Abstract | Self::Info(info::Method::Abstract) => PUBLIC | ABSTRACT,
             _ => PUBLIC,
         }
     }
@@ -212,6 +254,7 @@ impl Method {
         mut code: Vec<W<'static>>,
     ) -> Result<Body> {
         let locals = match self {
+            Self::Editor(method) => method.emit(class, linker, &mut code)?,
             Self::Feature(method) => method.emit(class, linker, &mut code)?,
             Self::Property(method) => method.emit(class, linker, &mut code)?,
             Self::Event(method) => method.emit(class, linker, &mut code)?,
@@ -257,6 +300,13 @@ pub(super) fn checked_exceptions(
 
 pub(super) fn signature(owner: &str, name: &str, descriptor: &str) -> Option<&'static str> {
     match (owner, name, descriptor) {
+        ("java/beans/BeanDescriptor", "<init>", info::BEAN_INIT) => Some("(Ljava/lang/Class<*>;)V"),
+        ("java/beans/BeanDescriptor", "<init>", info::CUSTOM_INIT) => {
+            Some("(Ljava/lang/Class<*>;Ljava/lang/Class<*>;)V")
+        }
+        ("java/beans/BeanDescriptor", "getBeanClass" | "getCustomizerClass", GET_CLASS) => {
+            Some("()Ljava/lang/Class<*>;")
+        }
         ("java/beans/FeatureDescriptor", "attributeNames", GET_ENUMERATION) => {
             Some("()Ljava/util/Enumeration<Ljava/lang/String;>;")
         }

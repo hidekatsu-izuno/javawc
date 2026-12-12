@@ -5,13 +5,14 @@ use std::io::{Read, Seek};
 use anyhow::Result;
 use wasm_encoder::{BlockType, HeapType, Instruction as W, RefType, ValType};
 
+use crate::wasm::archive_runtime::Import;
 use crate::{
     java::{
-        classfile::{BRIDGE, FINAL, STATIC, SYNTHETIC},
+        classfile::{BRIDGE, FINAL, MethodRef, STATIC, SYNTHETIC},
         module_descriptor::DirectiveKind,
     },
     wasm::bytecode::{
-        Body, Signature, Value, concat,
+        Body, Signature, Value, collections, concat,
         documents::{field, nonnull, virtual_call},
         exceptions::{self, Builtin, PAYLOAD},
         http,
@@ -149,6 +150,7 @@ impl Kind {
 #[derive(Clone, Copy)]
 pub(in crate::wasm::bytecode) enum Method {
     OfModule,
+    ModulePackages,
     Descriptor,
     Location,
     Name,
@@ -189,8 +191,45 @@ impl Method {
                 return parsed::read(buffer, supplier, linker, code);
             }
             Self::OfModule => {
+                if linker.classes.shared_builtin_state() {
+                    let descriptor = linker.builtin_instance(Kind::Descriptor.implementation());
+                    let template = linker.module_metadata_for(Kind::Descriptor, "java.base");
+                    field(class, super::module::ID, 0, code);
+                    code.extend([
+                        W::I32Const(0),
+                        W::I32LtS,
+                        W::If(BlockType::Empty),
+                        W::LocalGet(0),
+                        W::RefCastNonNull(HeapType::Concrete(class)),
+                        W::Call(template),
+                        W::RefCastNonNull(HeapType::Concrete(descriptor)),
+                        W::Call(linker.import(Import::ReadProxyModuleDescriptor)),
+                        W::Return,
+                        W::End,
+                    ]);
+                    code.extend([
+                        W::LocalGet(0),
+                        W::RefCastNonNull(HeapType::Concrete(class)),
+                        W::Call(linker.import(Import::ReadOriginModuleDescriptor)),
+                        W::LocalTee(1),
+                        W::RefIsNull,
+                        W::I32Eqz,
+                        W::If(BlockType::Empty),
+                        W::LocalGet(1),
+                        W::Return,
+                        W::End,
+                    ]);
+                }
                 field(class, super::module::ID, 0, code);
                 code.push(W::Call(linker.module_metadata(Kind::Descriptor)));
+                return Ok(vec![
+                    PAYLOAD;
+                    usize::from(linker.classes.shared_builtin_state())
+                ]);
+            }
+            Self::ModulePackages => {
+                packages(class, linker, code)?;
+                return Ok(vec![PAYLOAD]);
             }
             Self::Descriptor | Self::Name => field(class, 0, 0, code),
             Self::Location | Self::RawVersion | Self::MainClass => {
@@ -271,17 +310,115 @@ impl Method {
     }
 }
 
+fn packages<R: Read + Seek>(
+    class: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let descriptor = Kind::Descriptor.implementation();
+    field(class, super::module::ID, 0, code);
+    code.extend([
+        W::If(BlockType::Empty),
+        W::LocalGet(0),
+        W::Call(virtual_call(
+            Builtin::Language(Class::Module),
+            "getDescriptor",
+            "()Ljava/lang/module/ModuleDescriptor;",
+            linker,
+        )?),
+        W::Call(virtual_call(
+            descriptor,
+            "packages",
+            "()Ljava/util/Set;",
+            linker,
+        )?),
+        W::Return,
+        W::End,
+    ]);
+    let array = linker.classes.load("[Ljava/lang/Object;")?;
+    let set = linker.builtin_instance(Builtin::Collections(collections::Class::HashSet));
+    let constructor = linker
+        .construct(
+            super::super::classes::OBJECT,
+            &MethodRef {
+                class: collections::Class::HashSet.name().into(),
+                name: "<init>".into(),
+                descriptor: "(Ljava/util/Collection;)V".into(),
+            },
+            set,
+            set,
+        )?
+        .expect("HashSet collection constructor");
+    let list = factory(
+        Builtin::Streams(super::super::streams::Class::Arrays),
+        "asList",
+        "([Ljava/lang/Object;)Ljava/util/List;",
+        linker,
+    )?;
+    code.extend([W::StructNewDefault(set), W::LocalTee(1)]);
+    field(class, super::module::LOADER, 0, code);
+    code.extend([
+        W::I32Const(i32::from(linker.classes.target_release() >= 17)),
+        W::I32Const(0),
+        W::ArrayNewDefault(array),
+        W::Call(linker.import(Import::ReadLoaderPackageNames)),
+        W::Call(list),
+        W::Call(constructor),
+        W::LocalGet(1),
+    ]);
+    Ok(())
+}
+
+pub(in crate::wasm::bytecode) fn descriptor_with_packages<R: Read + Seek>(
+    name: &str,
+    linker: &mut Linker<R>,
+) -> Result<(Signature, Body)> {
+    let class = linker.builtin_instance(Kind::Descriptor.implementation());
+    let descriptor = linker.module_metadata_for(Kind::Descriptor, name);
+    let names = linker
+        .classes
+        .module_descriptor(name)
+        .expect("resolved module")
+        .packages
+        .clone();
+    let mut code = vec![W::Call(descriptor), W::LocalSet(0)];
+    field(class, PACKAGES, 0, &mut code);
+    code.extend([
+        W::RefIsNull,
+        W::If(BlockType::Empty),
+        W::LocalGet(0),
+        W::RefCastNonNull(HeapType::Concrete(class)),
+    ]);
+    let values: Vec<_> = names
+        .iter()
+        .map(|entry| W::Call(concat::word(entry, linker)))
+        .collect();
+    set_of(values.into_iter(), linker, &mut code)?;
+    code.extend([
+        W::StructSet {
+            struct_type_index: class,
+            field_index: PACKAGES,
+        },
+        W::End,
+        W::LocalGet(0),
+        W::End,
+    ]);
+    Ok((
+        Signature {
+            params: Vec::new(),
+            result: Some(Value::Ref(class)),
+        },
+        Body::new([PAYLOAD], code),
+    ))
+}
+
 fn strings<R: Read + Seek>(
     class: u32,
     slot: u32,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<()> {
-    let names: Vec<_> = linker
-        .classes
-        .boot_module_names()
-        .map(str::to_owned)
-        .collect();
+    let names: Vec<_> = linker.classes.module_names().map(str::to_owned).collect();
     code.push(W::Block(BlockType::Result(PAYLOAD)));
     field(class, PARSED, 0, code);
     code.extend([W::RefIsNull, W::I32Eqz, W::If(BlockType::Empty)]);

@@ -4,7 +4,9 @@ pub mod access_flags;
 pub mod binary_archive;
 pub(crate) mod classfile;
 #[doc(hidden)]
-pub use classfile::modified_utf8;
+pub use classfile::{bound_declaration_stub, modified_utf8};
+#[doc(hidden)]
+pub mod collation;
 pub mod compiler;
 #[doc(hidden)]
 pub mod floating;
@@ -14,13 +16,15 @@ pub mod jar_signing;
 pub(crate) mod manifest;
 pub mod module_descriptor;
 pub(crate) mod platform;
+#[doc(hidden)]
+pub mod properties;
 pub(crate) mod services;
 pub mod source_version;
 
 use std::str::FromStr;
 
 /// The Java release targeted by the archive compiler.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 pub enum JavaVersion {
     Java8,
     Java11,

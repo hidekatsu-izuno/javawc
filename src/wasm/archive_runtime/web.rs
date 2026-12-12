@@ -3,11 +3,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 use std::str;
+use std::sync::Arc;
 
 use anyhow::{Context, Result, ensure};
 
 pub const LEGACY_SECTION: &str = "javawc-archive-web";
 pub const SECTION: &str = "javawc-archive-web-data";
+pub const WEB_RESOURCES: &str = "META-INF/resources/";
 pub const DEFAULT_SERVLET: i32 = i32::MAX;
 pub const INVALID_PATH: i32 = -1;
 pub const NO_RESOURCE: i32 = 0;
@@ -19,6 +21,18 @@ pub fn resource_address(archive: Option<&str>, member: &str) -> String {
     let mut address = String::from("jar:");
     address.push_str(&deployment_address(archive));
     address.push_str("!/");
+    encode_path(&mut address, member);
+    address
+}
+
+pub fn nested_address(archive: &str) -> String {
+    let mut address = String::from("nested:/deployment/!");
+    encode_path(&mut address, archive);
+    address
+}
+
+pub fn nested_resource_address(archive: &str, member: &str) -> String {
+    let mut address = format!("jar:{}!/", nested_address(archive));
     encode_path(&mut address, member);
     address
 }
@@ -60,6 +74,12 @@ pub struct File {
 pub struct Resources {
     pub files: BTreeMap<String, File>,
     pub directories: BTreeSet<String>,
+    /// A file and directory from distinct web resource roots share this path.
+    /// The normal tables hold the first match for a lookup without a slash.
+    pub collisions: BTreeSet<String>,
+    /// Winning library for a context path. Directory keys end with a slash.
+    /// All paths absent from this map belong to the outer WAR.
+    pub origins: BTreeMap<String, Arc<str>>,
     pub welcome: Vec<String>,
     pub mime_types: Vec<(String, String)>,
 }
@@ -92,6 +112,28 @@ impl Resources {
                 output.extend(modified.to_le_bytes());
             }
             payload.extend(file.bytes);
+        }
+        // Older deployments end immediately after the file table.
+        if !self.collisions.is_empty() || !self.origins.is_empty() {
+            write_length(&mut output, self.collisions.len())?;
+            for path in self.collisions {
+                write_field(&mut output, path.as_bytes())?;
+            }
+        }
+        if !self.origins.is_empty() {
+            // Store each archive name once, even for large asset libraries.
+            let mut groups = BTreeMap::<Arc<str>, Vec<String>>::new();
+            for (path, archive) in self.origins {
+                groups.entry(archive).or_default().push(path);
+            }
+            write_length(&mut output, groups.len())?;
+            for (archive, paths) in groups {
+                write_field(&mut output, archive.as_bytes())?;
+                write_length(&mut output, paths.len())?;
+                for path in paths {
+                    write_field(&mut output, path.as_bytes())?;
+                }
+            }
         }
         i32::try_from(payload.len()).context("web resources exceed Java array limits")?;
         Ok((output, payload))
@@ -182,6 +224,45 @@ impl Resources {
                 },
             );
             ensure!(previous.is_none(), "duplicate web resource");
+        }
+        if data.is_some() && !input.is_empty() {
+            for _ in 0..read_length(&mut input)? {
+                let path = read_text(&mut input)?;
+                ensure!(
+                    path != "/"
+                        && (resources.files.contains_key(path)
+                            || resources.directories.contains(path))
+                        && resources.collisions.insert(path.to_owned()),
+                    "invalid web resource collision"
+                );
+            }
+        }
+        if data.is_some() && !input.is_empty() {
+            for _ in 0..read_length(&mut input)? {
+                let archive = Arc::<str>::from(read_text(&mut input)?);
+                ensure!(
+                    crate::java::binary_archive::war_library_name(&archive).is_some(),
+                    "invalid web resource archive"
+                );
+                for _ in 0..read_length(&mut input)? {
+                    let path = read_text(&mut input)?;
+                    let known = match path.strip_suffix('/') {
+                        Some(dir) => {
+                            resources.directories.contains(dir)
+                                || resources.collisions.contains(dir)
+                        }
+                        None => resources.files.contains_key(path),
+                    };
+                    ensure!(
+                        known
+                            && resources
+                                .origins
+                                .insert(path.to_owned(), archive.clone())
+                                .is_none(),
+                        "invalid web resource origin"
+                    );
+                }
+            }
         }
         ensure!(
             input.is_empty(),

@@ -295,13 +295,12 @@ fn construct<R: Read + Seek>(
         W::Call(concat::word("javawc", linker)),
     ]);
     ordinary::optional_text(PROTOCOL, chars, string, code);
+    let equals = virtual_call(Builtin::String, "equals", "(Ljava/lang/Object;)Z", linker)?;
+    code.extend([W::Call(equals), W::Call(concat::word("nested", linker))]);
+    ordinary::optional_text(PROTOCOL, chars, string, code);
     code.extend([
-        W::Call(virtual_call(
-            Builtin::String,
-            "equals",
-            "(Ljava/lang/Object;)Z",
-            linker,
-        )?),
+        W::Call(equals),
+        W::I32Or,
         W::If(BlockType::Result(PAYLOAD)),
         W::I32Const(-1),
     ]);
@@ -472,8 +471,19 @@ fn open_file<R: Read + Seek>(
             W::LocalGet(ADDRESS),
             W::Call(concat::word(&address, linker)),
             W::Call(equal),
-            W::If(BlockType::Empty),
         ]);
+        if linker.classes.separate_application_loader()
+            && let Some(path) = source.as_deref()
+            && (path.starts_with("BOOT-INF/") || path.starts_with("WEB-INF/"))
+        {
+            code.extend([
+                W::LocalGet(ADDRESS),
+                W::Call(concat::word(&web::nested_address(path), linker)),
+                W::Call(equal),
+                W::I32Or,
+            ]);
+        }
+        code.push(W::If(BlockType::Empty));
         let cached = linker.global(Value::Ref(jar));
         field(class, USE_CACHES, 0, code);
         code.extend([
@@ -493,6 +503,9 @@ fn open_file<R: Read + Seek>(
             W::I32Eqz,
             W::If(BlockType::Empty),
         ]);
+        // A cache hit validates the archive handle, not the requested entry.
+        check_entry(class, true, linker, code)?;
+        set(class, connection::CONNECTED, W::I32Const(1), code);
         set(class, FILE, W::LocalGet(OPENED), code);
         code.extend([W::LocalGet(OPENED), W::Return, W::End, W::End, W::End]);
         let length = i32::try_from(data.len())?;
@@ -525,7 +538,8 @@ fn open_file<R: Read + Seek>(
             W::StructNew(jar),
             W::LocalSet(OPENED),
         ]);
-        check_entry(class, linker, code)?;
+        check_entry(class, false, linker, code)?;
+        set(class, connection::CONNECTED, W::I32Const(1), code);
         set(class, FILE, W::LocalGet(OPENED), code);
         field(class, USE_CACHES, 0, code);
         code.extend([
@@ -579,7 +593,8 @@ fn open_file<R: Read + Seek>(
     code.extend([W::StructNewDefault(jar), W::LocalTee(OPENED)]);
     ordinary::optional_text(ADDRESS, chars, string, code);
     code.push(W::Call(constructor));
-    check_entry(class, linker, code)?;
+    check_entry(class, false, linker, code)?;
+    set(class, connection::CONNECTED, W::I32Const(1), code);
     set(class, FILE, W::LocalGet(OPENED), code);
     code.push(W::LocalGet(OPENED));
     Ok(vec![
@@ -592,6 +607,7 @@ fn open_file<R: Read + Seek>(
 
 fn check_entry<R: Read + Seek>(
     class: u32,
+    shared: bool,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<()> {
@@ -607,9 +623,13 @@ fn check_entry<R: Read + Seek>(
         W::Call(virtual_call(JAR, "getJarEntry", FIND_ENTRY, linker)?),
         W::RefIsNull,
         W::If(BlockType::Empty),
-        W::LocalGet(2),
-        W::Call(virtual_call(ZIP, "close", "()V", linker)?),
     ]);
+    if !shared {
+        code.extend([
+            W::LocalGet(2),
+            W::Call(virtual_call(ZIP, "close", "()V", linker)?),
+        ]);
+    }
     throw(Builtin::FileNotFoundException, linker, code);
     code.extend([W::End, W::End]);
     Ok(())

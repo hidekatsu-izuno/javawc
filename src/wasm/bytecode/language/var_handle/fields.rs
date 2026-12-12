@@ -1,7 +1,7 @@
 //! Field-backed VarHandles use the same live guest storage as Java reflection.
 
 pub(super) mod access;
-mod policy;
+pub(in crate::wasm::bytecode::language) mod policy;
 
 use super::*;
 use crate::java::classfile::{FINAL, STATIC};
@@ -14,15 +14,25 @@ pub(in crate::wasm::bytecode) const FIND: &str =
     "(Ljava/lang/Class;Ljava/lang/String;Ljava/lang/Class;)Ljava/lang/invoke/VarHandle;";
 pub(super) const FIELD_HANDLE: Builtin = Builtin::Language(Class::FieldVarHandle);
 pub(in crate::wasm::bytecode) const FIELDS: &[ValType] = &[PAYLOAD, PAYLOAD, PAYLOAD, ValType::I32];
+const ARRAY_COORDINATE: u32 = 3;
+const ARRAY_VARIABLE: u32 = 4;
 const MEMBER: u32 = 3;
 const COORDINATE: u32 = 4;
 const VARIABLE: u32 = 5;
-const MODIFIERS: u32 = 6;
+pub(super) const MODIFIERS: u32 = 6;
 const CLASS: &str = "()Ljava/lang/Class;";
 const STRING: &str = "()Ljava/lang/String;";
 const HANDLE_LIST: Builtin = Builtin::Collections(collections::Class::List);
 
+#[derive(Clone, Copy, Eq, Hash, PartialEq)]
+pub(in crate::wasm::bytecode) enum Access {
+    Variable,
+    Getter,
+    Setter,
+}
+
 pub(in crate::wasm::bytecode) fn create<R: Read + Seek>(
+    access: Access,
     static_field: bool,
     lookup: u32,
     search: u32,
@@ -48,7 +58,7 @@ pub(in crate::wasm::bytecode) fn create<R: Read + Seek>(
         Builtin::NoSuchFieldException,
         "no such field: ",
         1,
-        static_field,
+        (static_field, access),
         temp,
         linker,
         code,
@@ -78,7 +88,7 @@ pub(in crate::wasm::bytecode) fn create<R: Read + Seek>(
             "expected a non-static field: "
         },
         owner,
-        !static_field,
+        (!static_field, access),
         temp,
         linker,
         code,
@@ -92,7 +102,13 @@ pub(in crate::wasm::bytecode) fn create<R: Read + Seek>(
         },
         W::LocalSet(coordinate),
     ]);
-    policy::member_access([flags, owner, coordinate, temp], static_field, linker, code)?;
+    policy::member_access(
+        [flags, owner, coordinate, temp],
+        static_field,
+        Some(access),
+        linker,
+        code,
+    )?;
     let accessible = linker.classes.load_builtin(Builtin::AccessibleObject);
     code.extend([
         W::LocalGet(member),
@@ -102,6 +118,55 @@ pub(in crate::wasm::bytecode) fn create<R: Read + Seek>(
             struct_type_index: accessible,
             field_index: ACCESSIBLE,
         },
+    ]);
+    // Before Java 25 the lookup initializes the requested class, including
+    // a subclass used to look up an inherited static field.
+    if access == Access::Variable && static_field && linker.classes.target_release() < 25 {
+        code.extend([W::LocalGet(1), W::Call(linker.initialize_mirror())]);
+    }
+    match access {
+        Access::Variable => variable(member, coordinate, flags, linker, code),
+        Access::Getter | Access::Setter => {
+            if access == Access::Setter {
+                code.extend([
+                    W::LocalGet(flags),
+                    W::I32Const(i32::from(FINAL)),
+                    W::I32And,
+                    W::If(BlockType::Empty),
+                ]);
+                member_error(
+                    Builtin::IllegalAccessException,
+                    "unexpected set of a final field: ",
+                    owner,
+                    (static_field, access),
+                    temp,
+                    linker,
+                    code,
+                )?;
+                code.push(W::End);
+            }
+            super::super::method_handle::fields::create(
+                static_field,
+                access == Access::Setter,
+                lookup,
+                member,
+                coordinate,
+                linker,
+                code,
+            )?;
+        }
+    }
+    Ok(locals)
+}
+
+pub(in crate::wasm::bytecode::language) fn variable<R: Read + Seek>(
+    member: u32,
+    coordinate: u32,
+    flags: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) {
+    code.extend([
         W::I32Const(-1),
         W::I32Const(0),
         W::I32Const(0),
@@ -111,23 +176,23 @@ pub(in crate::wasm::bytecode) fn create<R: Read + Seek>(
         W::LocalGet(flags),
         W::StructNew(linker.builtin_instance(FIELD_HANDLE)),
     ]);
-    Ok(locals)
 }
 
 fn member_error<R: Read + Seek>(
     error: Builtin,
     prefix: &str,
     owner: u32,
-    static_field: bool,
+    (static_field, access): (bool, Access),
     temp: u32,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<()> {
     let name = virtual_call(Builtin::Class, "getName", STRING, linker)?;
-    let kind = if static_field {
-        "/getStatic"
-    } else {
-        "/getField"
+    let kind = match (static_field, access) {
+        (true, Access::Setter) => "/putStatic",
+        (false, Access::Setter) => "/putField",
+        (true, _) => "/getStatic",
+        (false, _) => "/getField",
     };
     code.extend([
         W::Call(concat::word(prefix, linker)),
@@ -275,41 +340,57 @@ pub(super) fn field_metadata<R: Read + Seek>(
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<()> {
-    let implementation = linker.classes.load_builtin(FIELD_HANDLE);
-    code.extend([
-        W::LocalGet(0),
-        W::RefTestNonNull(HeapType::Concrete(implementation)),
-        W::If(BlockType::Empty),
-    ]);
-    match operation {
-        Method::VariableType => field(implementation, VARIABLE, 0, code),
-        Method::CoordinateTypes => coordinates(class, implementation, linker, code)?,
-        Method::Description => {
-            code.push(W::Call(concat::word("VarHandle[varType=", linker)));
-            field(implementation, VARIABLE, 0, code);
-            code.extend([
-                W::Call(virtual_call(Builtin::Class, "getTypeName", STRING, linker)?),
-                W::Call(concat::word(", coord=", linker)),
-            ]);
-            coordinates(class, implementation, linker, code)?;
-            code.extend([
-                W::Call(virtual_call(Builtin::Object, "toString", STRING, linker)?),
-                W::Call(concat::word("]", linker)),
-                W::Call(linker.concatenate_strings(5)),
-            ]);
+    for (kind, variable) in [(ARRAY, ARRAY_VARIABLE), (FIELD_HANDLE, VARIABLE)] {
+        let implementation = linker.classes.load_builtin(kind);
+        code.extend([
+            W::LocalGet(0),
+            W::RefTestNonNull(HeapType::Concrete(implementation)),
+            W::If(BlockType::Empty),
+        ]);
+        match operation {
+            Method::VariableType => field(implementation, variable, 0, code),
+            Method::CoordinateTypes => coordinates(class, kind, implementation, linker, code)?,
+            Method::Description => {
+                code.push(W::Call(concat::word("VarHandle[varType=", linker)));
+                field(implementation, variable, 0, code);
+                code.extend([
+                    W::Call(virtual_call(Builtin::Class, "getTypeName", STRING, linker)?),
+                    W::Call(concat::word(", coord=", linker)),
+                ]);
+                coordinates(class, kind, implementation, linker, code)?;
+                code.extend([
+                    W::Call(virtual_call(Builtin::Object, "toString", STRING, linker)?),
+                    W::Call(concat::word("]", linker)),
+                    W::Call(linker.concatenate_strings(5)),
+                ]);
+            }
+            _ => unreachable!("VarHandle field metadata"),
         }
-        _ => unreachable!("VarHandle field metadata"),
+        code.extend([W::Return, W::End]);
     }
-    code.extend([W::Return, W::End]);
     Ok(())
 }
 
 fn coordinates<R: Read + Seek>(
     class: u32,
+    kind: Builtin,
     implementation: u32,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<()> {
+    if kind == ARRAY {
+        let pair = MethodRef {
+            class: HANDLE_LIST.name().into(),
+            name: "of".into(),
+            descriptor: "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/util/List;".into(),
+        };
+        field(implementation, ARRAY_COORDINATE, 0, code);
+        code.extend([
+            W::Call(linker.primitive_mirror(Primitive::Int).1),
+            W::Call(linker.call(class, &pair, true)?),
+        ]);
+        return Ok(());
+    }
     let empty = MethodRef {
         class: HANDLE_LIST.name().into(),
         name: "of".into(),

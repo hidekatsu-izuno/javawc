@@ -218,6 +218,10 @@ fn register<R: Read + Seek>(
     let length = old + 2;
     let index = old + 3;
     nonnull(0, linker, code);
+    linker.publish_shared_object(0, code);
+    if action {
+        linker.publish_shared_object(1, code);
+    }
     snapshot(settings, array, old, length, code);
     find(array, old, length, index, code);
     code.extend([

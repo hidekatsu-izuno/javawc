@@ -33,6 +33,15 @@ public class ServletRequestLocaleProbe extends HttpServlet {
 
         response.setContentType("text/plain; charset=UTF-8");
         PrintWriter out = response.getWriter();
+        try {
+            if ("enumeration".equals(original.getQueryString())) {
+                request.getLocales();
+            } else {
+                request.getLocale();
+            }
+        } catch (IllegalArgumentException failure) {
+            out.println(failure);
+        }
         Locale preferred = request.getLocale();
         Enumeration<Locale> all = request.getLocales();
         Enumeration<Locale> copy = request.getLocales();

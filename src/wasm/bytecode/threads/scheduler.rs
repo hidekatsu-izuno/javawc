@@ -613,6 +613,14 @@ fn drive<R: Read + Seek>(thread: u32, globals: Globals, linker: &mut Linker<R>) 
         W::RefNull(NULL_REF),
         &mut code,
     );
+    store(
+        thread,
+        running,
+        SCOPED_BINDINGS,
+        W::RefNull(NULL_REF),
+        &mut code,
+    );
+    store(thread, running, SCOPES, W::RefNull(NULL_REF), &mut code);
     store(thread, running, HANDLER, W::RefNull(NULL_REF), &mut code);
     code.extend([
         W::LocalGet(running),
@@ -689,6 +697,7 @@ fn drive<R: Read + Seek>(thread: u32, globals: Globals, linker: &mut Linker<R>) 
 fn worker<R: Read + Seek>(thread: u32, globals: Globals, linker: &mut Linker<R>) -> Result<Body> {
     let mut code = Vec::new();
     let target = virtual_call(Builtin::Thread, "run", "()V", linker)?;
+    code.push(W::Block(BlockType::Empty));
     exceptions::open_catch(&mut code);
     code.extend([W::GlobalGet(globals.current), W::LocalSet(1)]);
     stop::worker_entry(thread, 1, linker, &mut code);
@@ -696,26 +705,31 @@ fn worker<R: Read + Seek>(thread: u32, globals: Globals, linker: &mut Linker<R>)
         builder::is_virtual(1, linker, &mut code);
         code.push(W::If(BlockType::Empty));
         run_task(thread, 1, 2, linker, &mut code)?;
-        code.extend([W::Return, W::End]);
+        code.extend([W::Br(3), W::End]);
     }
-    code.extend([W::LocalGet(1), W::Call(target), W::Return]);
+    code.extend([W::LocalGet(1), W::Call(target), W::Br(2)]);
     exceptions::close_catch(&mut code);
     code.extend([
         W::LocalSet(0),
         W::GlobalGet(globals.current),
         W::LocalSet(1),
     ]);
-    let handler = virtual_call(
-        Builtin::Sam(crate::wasm::bytecode::sam::UNCAUGHT_EXCEPTION_HANDLER),
-        "uncaughtException",
-        "(Ljava/lang/Thread;Ljava/lang/Throwable;)V",
-        linker,
-    )?;
-    exceptions::open_catch(&mut code);
-    uncaught_handler(thread, 1, 2, &mut code);
-    code.extend([W::LocalGet(1), W::LocalGet(0), W::Call(handler), W::Return]);
-    exceptions::close_catch(&mut code);
-    code.extend([W::Drop, W::End]);
+    dispatch_uncaught(0, 1, 2, linker, &mut code)?;
+    code.push(W::End);
+    // Join leaked children on the owner's continuation before publishing termination.
+    if linker.classes.target_release() >= 25 {
+        field(thread, SCOPES, 1, &mut code);
+        code.extend([
+            W::RefIsNull,
+            W::I32Eqz,
+            W::If(BlockType::Empty),
+            W::RefNull(NULL_REF),
+            W::Call(linker.drain_task_scopes()),
+            W::Drop,
+            W::End,
+        ]);
+    }
+    code.push(W::End);
     Ok(Body::new([PAYLOAD; 3], code))
 }
 

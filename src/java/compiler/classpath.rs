@@ -33,57 +33,24 @@ pub enum Location {
 }
 
 fn platform_class_signature(
+    release: u16,
     name: &str,
     parent: Option<&str>,
     interfaces: &[&str],
 ) -> Option<ClassSignature> {
-    if let Some(signature) = crate::wasm::platform_class_signature(name) {
+    if let Some(signature) = crate::wasm::platform_class_signature(name, release) {
         return signature::class(signature);
     }
     fn single_type_parameter(name: &str) -> bool {
         matches!(
             name,
-            "java/lang/Iterable"
-                | "java/lang/Comparable"
-                | "java/lang/Enum"
-                | "java/lang/Class"
-                | "java/util/Optional"
-                | "java/util/Comparator"
-        ) || matches!(
-            name.strip_prefix("java/util/"),
-            Some(
-                "Iterator"
-                    | "Enumeration"
-                    | "ListIterator"
-                    | "Collection"
-                    | "List"
-                    | "Set"
-                    | "SortedSet"
-                    | "NavigableSet"
-                    | "SequencedSet"
-                    | "SequencedCollection"
-                    | "Queue"
-                    | "Deque"
-                    | "AbstractCollection"
-                    | "AbstractList"
-                    | "AbstractSet"
-                    | "AbstractSequentialList"
-                    | "AbstractQueue"
-                    | "ArrayList"
-                    | "LinkedList"
-                    | "ArrayDeque"
-                    | "HashSet"
-                    | "LinkedHashSet"
-                    | "Vector"
-                    | "Stack"
-            )
+            "java/lang/Comparable" | "java/lang/Enum" | "java/lang/Class"
         )
     }
 
     let (parameters, bound): (&[&str], Option<&str>) = match name {
         "java/lang/reflect/Constructor" => (&["T"], None),
         "java/lang/reflect/TypeVariable" => (&["D"], Some("java/lang/reflect/GenericDeclaration")),
-        "java/util/Map" | "java/util/Map$Entry" => (&["K", "V"], None),
         _ if single_type_parameter(name) => (&["E"], None),
         _ => (functional_parameters(name), None),
     };
@@ -255,7 +222,8 @@ impl ClassPath {
             ..Self::default()
         };
         for class in crate::wasm::platform_classes(release) {
-            let signature = platform_class_signature(class.name, class.parent, &class.interfaces);
+            let signature =
+                platform_class_signature(release, class.name, class.parent, &class.interfaces);
             let annotation = (class.access & ANNOTATION != 0).then(|| BinaryAnnotation {
                 meta: class.annotations,
                 defaulted_elements: class.annotation_defaults.into_keys().collect(),
@@ -311,60 +279,6 @@ impl ClassPath {
                                 ("java/lang/Comparable", "compareTo", "(Ljava/lang/Object;)I") => {
                                     Some("(TE;)I")
                                 }
-                                ("java/lang/Iterable", "iterator", "()Ljava/util/Iterator;") => {
-                                    Some("()Ljava/util/Iterator<TE;>;")
-                                }
-                                ("java/util/Iterator", "next", "()Ljava/lang/Object;") => {
-                                    Some("()TE;")
-                                }
-                                (
-                                    "java/util/Enumeration",
-                                    "nextElement",
-                                    "()Ljava/lang/Object;",
-                                ) => Some("()TE;"),
-                                (
-                                    "java/util/Enumeration",
-                                    "asIterator",
-                                    "()Ljava/util/Iterator;",
-                                ) => Some("()Ljava/util/Iterator<TE;>;"),
-                                (
-                                    "java/util/Map",
-                                    "get" | "remove",
-                                    "(Ljava/lang/Object;)Ljava/lang/Object;",
-                                ) => Some("(Ljava/lang/Object;)TV;"),
-                                (
-                                    "java/util/Map",
-                                    "put",
-                                    "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;",
-                                ) => Some("(TK;TV;)TV;"),
-                                ("java/util/Map", "keySet", "()Ljava/util/Set;") => {
-                                    Some("()Ljava/util/Set<TK;>;")
-                                }
-                                ("java/util/Map", "values", "()Ljava/util/Collection;") => {
-                                    Some("()Ljava/util/Collection<TV;>;")
-                                }
-                                ("java/util/Map", "entrySet", "()Ljava/util/Set;") => {
-                                    Some("()Ljava/util/Set<Ljava/util/Map$Entry<TK;TV;>;>;")
-                                }
-                                ("java/util/Map$Entry", "getKey", "()Ljava/lang/Object;") => {
-                                    Some("()TK;")
-                                }
-                                ("java/util/Map$Entry", "getValue", "()Ljava/lang/Object;") => {
-                                    Some("()TV;")
-                                }
-                                (
-                                    "java/util/Map$Entry",
-                                    "setValue",
-                                    "(Ljava/lang/Object;)Ljava/lang/Object;",
-                                ) => Some("(TV;)TV;"),
-                                ("java/util/List", "get", "(I)Ljava/lang/Object;") => {
-                                    Some("(I)TE;")
-                                }
-                                (
-                                    "java/util/Comparator",
-                                    "compare",
-                                    "(Ljava/lang/Object;Ljava/lang/Object;)I",
-                                ) => Some("(TE;TE;)I"),
                                 ("java/util/function/Supplier", "get", "()Ljava/lang/Object;") => {
                                     Some("()TE;")
                                 }
@@ -378,54 +292,6 @@ impl ClassPath {
                                     "test",
                                     "(Ljava/lang/Object;)Z",
                                 ) => Some("(TE;)Z"),
-                                (
-                                    "java/util/Collections",
-                                    "singletonList",
-                                    "(Ljava/lang/Object;)Ljava/util/List;",
-                                )
-                                | (
-                                    "java/util/List",
-                                    "of",
-                                    "(Ljava/lang/Object;)Ljava/util/List;",
-                                ) => Some("<E:Ljava/lang/Object;>(TE;)Ljava/util/List<TE;>;"),
-                                ("java/util/Collections", "emptyList", "()Ljava/util/List;")
-                                | ("java/util/List", "of", "()Ljava/util/List;") => {
-                                    Some("<E:Ljava/lang/Object;>()Ljava/util/List<TE;>;")
-                                }
-                                (
-                                    "java/util/Arrays",
-                                    "asList",
-                                    "([Ljava/lang/Object;)Ljava/util/List;",
-                                ) => Some("<E:Ljava/lang/Object;>([TE;)Ljava/util/List<TE;>;"),
-                                (
-                                    "java/util/List",
-                                    "of",
-                                    "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/util/List;",
-                                ) => Some("<E:Ljava/lang/Object;>(TE;TE;)Ljava/util/List<TE;>;"),
-                                (
-                                    "java/util/Collections",
-                                    "singleton",
-                                    "(Ljava/lang/Object;)Ljava/util/Set;",
-                                ) => Some("<E:Ljava/lang/Object;>(TE;)Ljava/util/Set<TE;>;"),
-                                ("java/util/Collections", "emptySet", "()Ljava/util/Set;") => {
-                                    Some("<E:Ljava/lang/Object;>()Ljava/util/Set<TE;>;")
-                                }
-                                ("java/util/Optional", "empty", "()Ljava/util/Optional;") => {
-                                    Some("<E:Ljava/lang/Object;>()Ljava/util/Optional<TE;>;")
-                                }
-                                (
-                                    "java/util/Optional",
-                                    "of" | "ofNullable",
-                                    "(Ljava/lang/Object;)Ljava/util/Optional;",
-                                ) => Some("<E:Ljava/lang/Object;>(TE;)Ljava/util/Optional<TE;>;"),
-                                ("java/util/Optional", "get", "()Ljava/lang/Object;") => {
-                                    Some("()TE;")
-                                }
-                                (
-                                    "java/util/Optional",
-                                    "orElse",
-                                    "(Ljava/lang/Object;)Ljava/lang/Object;",
-                                ) => Some("(TE;)TE;"),
                                 _ => functional_signature(
                                     class.name,
                                     &method.name,
@@ -437,6 +303,7 @@ impl ClassPath {
                                     class.name,
                                     &method.name,
                                     &method.descriptor,
+                                    release,
                                 )
                             })
                             .and_then(signature::method);
@@ -584,7 +451,7 @@ impl ClassPath {
             "duplicate module {module}"
         );
         let mut pending = Vec::new();
-        for unit in 0..archive.units().len() {
+        for unit in archive.unit_order() {
             if !matches!(
                 archive.units()[unit].scope,
                 Scope::Application | Scope::Dependency | Scope::Provided

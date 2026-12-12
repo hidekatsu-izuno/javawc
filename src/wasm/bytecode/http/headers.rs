@@ -22,6 +22,40 @@ use super::{
     emit::{cast, empty_array, get, instance, nonnull, string_chars},
 };
 
+/// Wrap immutable name/value pairs, sharing the empty headers instance
+/// between HttpHeaders.of and request snapshots.
+pub(super) fn wrap_pairs<R: Read + Seek>(
+    scratch: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    use crate::wasm::bytecode::{exceptions::PAYLOAD, link::NULL_REF};
+    let headers = instance(Headers, linker);
+    let pairs = linker.classes.load("[[C")?;
+    let empty = linker.empty_http_headers();
+    code.extend([
+        W::LocalTee(scratch),
+        cast(pairs),
+        W::ArrayLen,
+        W::If(BlockType::Result(PAYLOAD)),
+        W::LocalGet(scratch),
+        W::RefNull(NULL_REF),
+        W::StructNew(headers),
+        W::Else,
+        W::GlobalGet(empty),
+        W::RefIsNull,
+        W::If(BlockType::Empty),
+        W::LocalGet(scratch),
+        W::RefNull(NULL_REF),
+        W::StructNew(headers),
+        W::LocalTee(scratch),
+        W::GlobalSet(empty),
+    ]);
+    linker.publish_shared_object(scratch, code);
+    code.extend([W::End, W::GlobalGet(empty), W::End]);
+    Ok(())
+}
+
 #[derive(Clone, Copy)]
 pub(in crate::wasm::bytecode) enum Method {
     First,

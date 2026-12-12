@@ -15,7 +15,7 @@ use super::super::{
 use crate::java::classfile::PUBLIC;
 
 #[derive(Clone, Copy)]
-pub(super) struct MissingType {
+pub(in crate::wasm::bytecode) struct MissingType {
     no_class: u32,
     type_name: u32,
     cause: Cause,
@@ -28,7 +28,7 @@ enum Cause {
 }
 
 impl MissingType {
-    pub(super) fn emit(self, local: u32, code: &mut Vec<W<'static>>) {
+    pub(in crate::wasm::bytecode) fn emit(self, local: u32, code: &mut Vec<W<'static>>) {
         match self.cause {
             Cause::Fresh { class, name } => code.extend(exceptions::new_throwable(
                 class,

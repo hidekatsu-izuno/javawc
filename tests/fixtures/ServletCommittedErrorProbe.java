@@ -16,7 +16,7 @@ import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 
 public final class ServletCommittedErrorProbe {
-    @WebServlet(name = "start", urlPatterns = {"/servlet/*", "/filter/*", "/ok"})
+    @WebServlet(name = "start", urlPatterns = {"/servlet/*", "/filter/*", "/status/*", "/ok"})
     public static final class Start extends HttpServlet {
         @Override
         protected void service(HttpServletRequest request, HttpServletResponse response)
@@ -26,6 +26,15 @@ public final class ServletCommittedErrorProbe {
                 response.getWriter().write("ok\n");
                 return;
             }
+            if (uri.endsWith("/empty") || uri.endsWith("/explicit-zero")) {
+                if (uri.endsWith("/explicit-zero")) response.setContentLength(0);
+                return;
+            }
+            if (uri.startsWith("/status/")) {
+                response.setStatus(Integer.parseInt(request.getPathInfo().substring(1)));
+                response.getWriter().write("status");
+                return;
+            }
             int status = uri.endsWith("/already-error") ? 500
                     : uri.endsWith("/precommit-error") ? 409 : 202;
             response.setStatus(status);
@@ -33,6 +42,10 @@ public final class ServletCommittedErrorProbe {
             response.setContentType("text/plain;charset=UTF-8");
             if (uri.endsWith("/precommit-empty")) {
                 throw new IllegalStateException("empty");
+            }
+            if (uri.endsWith("/precommit/status/page-throw")) {
+                response.sendError(409, "code");
+                return;
             }
             if (uri.endsWith("/precommit-sent-error") || uri.endsWith("/precommit-send-only")) {
                 append(response, uri, "discard\n");
@@ -94,6 +107,10 @@ public final class ServletCommittedErrorProbe {
             String uri = (String) request.getAttribute(RequestDispatcher.ERROR_REQUEST_URI);
             response.setHeader("X-Page", "yes");
             response.setStatus(418);
+            if (uri.endsWith("/page-throw-empty")) {
+                response.resetBuffer();
+                throw new IllegalArgumentException("empty");
+            }
             boolean committed = response.isCommitted();
             Object output = usesStream(uri) ? response.getOutputStream() : response.getWriter();
             append(response, uri, "page:" + request.getDispatcherType() + ":"

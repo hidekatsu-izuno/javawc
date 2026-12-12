@@ -16,7 +16,7 @@ use wasm_encoder::{
 
 use crate::java::{
     JavaVersion,
-    binary_archive::{BinaryArchive, Kind, ResourceEntry, ResourceNames, Scope},
+    binary_archive::{BinaryArchive, ClassIndex, Kind, ResourceEntry, ResourceNames, Scope},
     classfile::{
         ABSTRACT, ClassFile, ClassNesting, FINAL, INTERFACE, ModuleDescriptor, PRIVATE, PROTECTED,
         PUBLIC, RuntimeAnnotation, STATIC, map_descriptor_names,
@@ -39,7 +39,7 @@ pub(super) const OBJECT: u32 = 0;
 const OBJECT_NAME: &str = "java/lang/Object";
 
 #[derive(Debug)]
-struct MissingRuntimeClass(String);
+pub(super) struct MissingRuntimeClass(pub(super) String);
 
 impl fmt::Display for MissingRuntimeClass {
     fn fmt(&self, output: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -94,6 +94,7 @@ pub(super) struct ReflectedType {
     module: i32,
     caller_module: i32,
     in_archive: bool,
+    launcher: bool,
     public: bool,
     available: bool,
     exported_to_unnamed: bool,
@@ -101,7 +102,7 @@ pub(super) struct ReflectedType {
 
 pub(super) struct Classes<R> {
     archive: BinaryArchive<R>,
-    class_sources: Option<HashMap<String, Vec<(usize, usize)>>>,
+    class_sources: Option<ClassIndex>,
     module_names: Vec<String>,
     origins: HashMap<String, (usize, usize)>,
     split_packages: HashSet<String>,
@@ -156,7 +157,7 @@ impl<R: Read + Seek> Classes<R> {
             for (index, unit) in archive.units().iter().enumerate() {
                 if !matches!(
                     unit.scope,
-                    Scope::Application | Scope::Dependency | Scope::Provided
+                    Scope::Application | Scope::Dependency | Scope::Provided | Scope::Launcher
                 ) || archive.named_modules().contains_key(&index)
                 {
                     continue;
@@ -252,7 +253,7 @@ impl<R: Read + Seek> Classes<R> {
         }
         self.shared_prefix = self.layouts.len();
         let release = self.target.release();
-        for builtin in Builtin::all().filter(|class| class.since() <= release) {
+        for builtin in Builtin::all().filter(|class| class.available(release)) {
             if std::iter::successors(Some(builtin), |class| class.parent())
                 .any(|class| class == Builtin::Throwable)
             {
@@ -345,9 +346,53 @@ impl<R: Read + Seek> Classes<R> {
         !self.defined_types.is_empty()
     }
 
+    pub fn launcher_class(&self, name: &str) -> bool {
+        self.separate_application_loader()
+            && self
+                .origins
+                .get(name)
+                .is_some_and(|&(unit, _)| self.archive.units()[unit].scope == Scope::Launcher)
+    }
+
     pub fn same_defining_loader(&self, left: &str, right: &str) -> bool {
         self.defined.get(left).map(|class| class.loader)
             == self.defined.get(right).map(|class| class.loader)
+            && self.launcher_class(left) == self.launcher_class(right)
+    }
+
+    pub(super) fn has_external_boot_paths(&self) -> bool {
+        self.archive.has_external_boot_paths()
+    }
+
+    pub(super) fn boot_launcher(&self) -> Option<String> {
+        self.archive
+            .main_class()
+            .filter(|s| s.starts_with("org.springframework.boot.loader."))
+            .map(|s| s.replace('.', "/"))
+    }
+
+    pub(super) fn launcher_file(&mut self, name: &str) -> Option<ClassFile> {
+        let &(unit, index) = self
+            .class_sources
+            .get_or_insert_with(|| self.archive.class_index())
+            .candidates(name)
+            .first()?;
+        if self.archive.units()[unit].scope != Scope::Launcher {
+            return None;
+        }
+        let bytes = self.archive.read_entry(unit, index).ok()?;
+        ClassFile::read(&bytes, self.target, self.preview)
+            .ok()
+            .filter(|file| file.name == name)
+    }
+
+    pub fn boot_classes_path(&self) -> Option<&str> {
+        self.separate_application_loader()
+            .then(|| self.archive.units()[0].path.as_str())
+    }
+
+    pub fn boot_paths(&self) -> Result<Vec<String>> {
+        self.archive.boot_paths()
     }
 
     pub fn separate_application_loader(&self) -> bool {
@@ -430,11 +475,11 @@ impl<R: Read + Seek> Classes<R> {
     }
 
     pub fn classpath_annotations(&mut self, class: &str) -> Result<Vec<RuntimeAnnotation>> {
-        for unit in 0..self.archive.units().len() {
+        for unit in self.archive.class_unit_order() {
             let scope = self.archive.units()[unit].scope;
             if matches!(
                 scope,
-                Scope::Application | Scope::Dependency | Scope::Provided
+                Scope::Application | Scope::Dependency | Scope::Provided | Scope::Launcher
             ) && !self.archive.named_modules().contains_key(&unit)
                 && let Some(annotations) = self.archive_annotations(unit, class)?
             {
@@ -449,6 +494,17 @@ impl<R: Read + Seek> Classes<R> {
             .module_names
             .binary_search_by(|key| key.as_str().cmp(name))
             .expect("known module name") as i32
+    }
+
+    pub fn module_names(&self) -> impl Iterator<Item = &str> {
+        self.module_names.iter().map(String::as_str)
+    }
+
+    pub fn system_module_names(&self) -> impl Iterator<Item = &str> {
+        let system = system_modules(self.target.release());
+        self.module_names().filter(move |name| {
+            system.is_some_and(|modules| modules.descriptors.contains_key(name))
+        })
     }
 
     pub fn boot_module_names(&self) -> impl Iterator<Item = &str> {
@@ -486,6 +542,9 @@ impl<R: Read + Seek> Classes<R> {
     }
 
     pub fn module_can_read(&self, from: &str, to: Option<&str>) -> bool {
+        if to == Some(from) {
+            return true;
+        }
         if to.is_none()
             && self
                 .module_descriptor(from)
@@ -596,6 +655,30 @@ impl<R: Read + Seek> Classes<R> {
         result
     }
 
+    pub(super) fn module_readability(
+        &self,
+    ) -> crate::wasm::archive_runtime::module_access::Readability {
+        use crate::wasm::archive_runtime::module_access::Targets;
+
+        let modules: Vec<_> = self.boot_module_names().collect();
+        modules
+            .iter()
+            .map(|&owner| {
+                let targets = Targets {
+                    all: false,
+                    unnamed: self.module_can_read(owner, None),
+                    named: modules
+                        .iter()
+                        .copied()
+                        .filter(|&target| self.module_can_read(owner, Some(target)))
+                        .map(str::to_owned)
+                        .collect(),
+                };
+                (owner.to_owned(), targets)
+            })
+            .collect()
+    }
+
     fn system_module(&self, class: u32) -> Option<super::platform::NamedModule> {
         self.builtin(class)?;
         super::platform::module_of(self.target.release(), package(self.name(class)))
@@ -648,6 +731,7 @@ impl<R: Read + Seek> Classes<R> {
             module,
             caller_module,
             in_archive: archive_unit.is_some(),
+            launcher: self.launcher_class(self.name(class)),
             public,
             available: self.system_type_available(class),
             exported_to_unnamed: module == 0
@@ -669,7 +753,7 @@ impl<R: Read + Seek> Classes<R> {
     // member table and from bytecode's additional module readability check.
     pub fn reflect_type_access(&mut self, source: ReflectedType, target: u32) -> (bool, bool) {
         let target = self.reflected_type(target);
-        let same_package = source.package == target.package;
+        let same_package = source.package == target.package && source.launcher == target.launcher;
         let allowed = if source.in_archive && !target.available {
             false
         } else if !target.public {
@@ -706,6 +790,14 @@ impl<R: Read + Seek> Classes<R> {
     ) -> Result<()> {
         let target_name = self.name(target);
         let from_unit = self.origins.get(from).map(|&(unit, _)| unit);
+        // A class defined by the outer archive cannot link against a class
+        // that exists only in the child application loader.
+        if self.launcher_class(from)
+            && self.archive_unit(target).is_some()
+            && !self.launcher_class(target_name)
+        {
+            return Err(LinkageFailure::missing_class(target_name).into());
+        }
         if from_unit.is_some() && !self.system_type_available(target) {
             return Err(LinkageFailure::missing_class(target_name).into());
         }
@@ -828,6 +920,17 @@ impl<R: Read + Seek> Classes<R> {
         self.remap_servlet
     }
 
+    pub(super) fn declares_charset_provider(&self) -> bool {
+        self.archive
+            .has_classpath_resource("META-INF/services/java.nio.charset.spi.CharsetProvider")
+            || self.archive.named_modules().values().any(|module| {
+                module
+                    .provides
+                    .iter()
+                    .any(|(name, _)| name == "java/nio/charset/spi/CharsetProvider")
+            })
+    }
+
     pub(super) fn declares_json_provider(&mut self) -> bool {
         *self.json_provider_declared.get_or_insert_with(|| {
             self.archive.named_modules().values().any(|module| {
@@ -876,8 +979,10 @@ impl<R: Read + Seek> Classes<R> {
         possible
     }
 
-    pub fn classpath_class_names(&self) -> Vec<String> {
-        self.archive.classpath_class_names()
+    pub fn classpath_class_names(&mut self) -> Vec<String> {
+        self.class_sources
+            .get_or_insert_with(|| self.archive.class_index())
+            .names()
     }
 
     pub fn bundle_class_names(&mut self) -> Vec<String> {
@@ -910,7 +1015,7 @@ impl<R: Read + Seek> Classes<R> {
 
     pub fn load_runtime_classes(&mut self) {
         for builtin in Builtin::all() {
-            if builtin.since() <= self.target.release()
+            if builtin.available(self.target.release())
                 && !builtin.name().starts_with("javawc/internal/")
             {
                 self.load_builtin(builtin);
@@ -951,6 +1056,19 @@ impl<R: Read + Seek> Classes<R> {
     }
 
     pub fn load(&mut self, class: &str) -> Result<u32> {
+        let mapped = self.linkage_requester.as_ref().and_then(|requester| {
+            let names = self.linked_names.sources.get(requester)?;
+            if class.starts_with('[') {
+                let leaf = class.trim_start_matches('[');
+                let name = leaf.strip_prefix('L')?.strip_suffix(';')?;
+                names
+                    .get(name)
+                    .map(|alias| format!("{}L{alias};", &class[..class.len() - leaf.len()]))
+            } else {
+                names.get(class).cloned()
+            }
+        });
+        let class = mapped.as_deref().unwrap_or(class);
         if let (Some(requests), Some(requester)) = (&self.linkage_requests, &self.linkage_requester)
         {
             let leaf = class.trim_start_matches('[');
@@ -993,6 +1111,11 @@ impl<R: Read + Seek> Classes<R> {
                             since <= self.target.release(),
                             "class {name} requires Java {since} or later"
                         );
+                        ensure!(
+                            builtin.available(self.target.release()),
+                            "class {name} is unavailable on Java {}",
+                            self.target.release()
+                        );
                         self.load_builtin(builtin);
                         continue;
                     }
@@ -1022,6 +1145,13 @@ impl<R: Read + Seek> Classes<R> {
 
     pub fn verification_type(&mut self, name: &str) -> Result<u32> {
         self.verification_operand(name).map(|(class, _)| class)
+    }
+
+    pub(super) fn nominal_verification_type(&mut self, name: &str) -> Result<u32> {
+        let requests = self.linkage_requests.take();
+        let result = self.verification_type(name);
+        self.linkage_requests = requests;
+        result
     }
 
     pub fn verification_operand(&mut self, name: &str) -> Result<(u32, Option<anyhow::Error>)> {
@@ -1241,7 +1371,7 @@ impl<R: Read + Seek> Classes<R> {
     ) -> u32 {
         let public = interfaces
             .iter()
-            .all(|&interface| self.access(interface) & PUBLIC != 0);
+            .all(|&interface| self.reflected_modifiers(interface) & PUBLIC != 0);
         let package = if public {
             if self.target.release() >= 9 {
                 "jdk/proxy1"
@@ -1420,31 +1550,10 @@ impl<R: Read + Seek> Classes<R> {
             !class.starts_with("java/"),
             MissingRuntimeClass(class.to_owned())
         );
-        let units = self.archive.units();
-        let sources = self.class_sources.get_or_insert_with(|| {
-            let mut sources = HashMap::<String, Vec<(usize, usize)>>::new();
-            for (unit_index, unit) in units.iter().enumerate() {
-                if unit.scope == Scope::WebRoot {
-                    continue;
-                }
-                for (index, entry) in unit.entries.iter().enumerate() {
-                    if let Some(name) = entry.name.strip_suffix(".class") {
-                        sources
-                            .entry(name.to_owned())
-                            .or_default()
-                            .push((unit_index, index));
-                    }
-                }
-            }
-            sources
-        });
-        let selected = sources.get(class).map(Vec::as_slice).unwrap_or_default();
-        ensure!(
-            selected
-                .iter()
-                .all(|&(unit, _)| units[unit].scope != Scope::Launcher),
-            "{class} requires Spring Boot launcher class loading"
-        );
+        let selected = self
+            .class_sources
+            .get_or_insert_with(|| self.archive.class_index())
+            .candidates(class);
         let mut declarations: Vec<ClassFile> = Vec::new();
         for &(unit, index) in selected {
             let bytes = self.archive.read_entry(unit, index)?;
@@ -1846,11 +1955,29 @@ impl<R> Classes<R> {
                 ValType::I32,
             ],
             Builtin::Enum => &[PAYLOAD, ValType::I32],
+            Builtin::Language(super::language::Class::HexFormat) => {
+                &[PAYLOAD, PAYLOAD, PAYLOAD, ValType::I32]
+            }
             Builtin::Language(super::language::Class::Package) => &super::language::package::FIELDS,
             Builtin::Language(super::language::Class::Management(class)) => class.fields(),
             super::language::lookup::BUILTIN => &super::language::lookup::FIELDS,
+            Builtin::Language(
+                super::language::Class::TemplateImpl | super::language::Class::SimpleTemplate,
+            ) => &[PAYLOAD; 2],
+            Builtin::Language(super::language::Class::FormatProcessor) => &[PAYLOAD],
+            Builtin::Language(super::language::Class::TemplateProcessorImpl) => {
+                &[ValType::I32, PAYLOAD]
+            }
+            Builtin::Language(super::language::Class::ScopedCarrier) => &[PAYLOAD; 3],
+            Builtin::Language(super::language::Class::ClassValue) => &[PAYLOAD],
+            Builtin::Language(super::language::Class::ClassDefinition) => &[PAYLOAD; 2],
+            super::language::call_site::SWITCH_POINT => &[ValType::I32],
+            super::language::call_site::BASE => &[PAYLOAD],
+            Builtin::Language(super::language::Class::ConstantCallSite) => &[ValType::I32],
+            super::language::method_handle::HANDLE => super::language::method_handle::FIELDS,
             super::language::method_type::BUILTIN => &super::language::method_type::FIELDS,
             Builtin::Language(super::language::Class::VarHandle) => &[ValType::I32; 3],
+            Builtin::Language(super::language::Class::ArrayVarHandle) => &[PAYLOAD; 2],
             Builtin::Language(super::language::Class::FieldVarHandle) => {
                 super::language::var_handle::fields::FIELDS
             }
@@ -1870,6 +1997,7 @@ impl<R> Classes<R> {
             Builtin::Language(super::language::Class::ModuleVersion) => &[PAYLOAD],
             Builtin::Language(super::language::Class::ModuleReference) => &[PAYLOAD, PAYLOAD],
             Builtin::Language(super::language::Class::ModuleReferenceImpl) => &[ValType::I32],
+            Builtin::Language(super::language::Class::SystemModuleFinder) => &[PAYLOAD],
             Builtin::Language(super::language::Class::ArchiveModuleReader) => &[ValType::I32; 2],
             Builtin::Language(RuntimeVersion) => &[PAYLOAD, PAYLOAD],
             Builtin::Language(super::language::Class::KeyComparator) => {
@@ -1877,6 +2005,7 @@ impl<R> Classes<R> {
             }
             Builtin::Language(super::language::Class::ChainedComparator) => &[PAYLOAD, PAYLOAD],
             Builtin::Language(super::language::Class::NullComparator) => &[ValType::I32, PAYLOAD],
+            Builtin::Language(super::language::Class::FunctionAdapter(kind)) => kind.fields(),
             Builtin::Language(super::language::Class::PredicateAdapter(_)) => {
                 super::language::predicate::FIELDS
             }
@@ -1923,7 +2052,7 @@ impl<R> Classes<R> {
             Builtin::ObjectBlockInputStream => super::resource::object_input::block::FIELDS,
             Builtin::PushbackInputStream => super::resource::data_input::pushback::FIELDS,
             Builtin::BufferedInputStream => super::resource::buffered::FIELDS,
-            Builtin::WasiInputStream => &[ValType::I32],
+            Builtin::NullInputStream | Builtin::WasiInputStream => &[ValType::I32],
             Builtin::DecodedInput => super::resource::decoded_input::FIELDS,
             Builtin::DigestInputStream => &[PAYLOAD, ValType::I32],
             Builtin::Collections(class) => class.fields(),
@@ -2037,7 +2166,7 @@ impl<R> Classes<R> {
         descriptor: &str,
     ) -> Option<BuiltinMethod> {
         let method = self.builtin(class)?.method(name, descriptor)?;
-        (method.since() <= self.target.release()).then_some(method)
+        method.available(self.target.release()).then_some(method)
     }
 
     pub fn count(&self) -> u32 {

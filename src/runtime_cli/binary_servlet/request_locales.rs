@@ -1,6 +1,7 @@
 //! Preferred Servlet request locales, ordered by HTTP Accept-Language quality.
 
 use hyper::header;
+use javawc::wasm::archive_runtime::SERVLET_MAX_LOCALES;
 use wasmtime::{Caller, Result, Rooted, StructRef};
 
 use crate::runtime_cli::archive::locale::{locale_array, old_language_codes};
@@ -21,7 +22,11 @@ pub(super) fn locales(
         .into_iter()
         .flat_map(|exchange| exchange.request_headers.get_all(header::ACCEPT_LANGUAGE))
         .flat_map(|value| value.as_bytes().split(|&byte| byte == b','))
-        .filter_map(|member| preference(std::str::from_utf8(member).ok()?))
+        .filter_map(|member| std::str::from_utf8(member).ok())
+        .flat_map(preferences)
+        // Tomcat reads one extra positive-weight entry before sorting.
+        // The guest caches the first ten and reports overflow on first access.
+        .take(SERVLET_MAX_LOCALES as usize + 1)
         .map(|(quality, tag)| (quality, locale_parts(tag, old_codes)))
         .collect();
     preferences.sort_by_key(|(quality, _)| std::cmp::Reverse(*quality));
@@ -37,20 +42,25 @@ pub(super) fn locales(
     )
 }
 
-fn preference(member: &str) -> Option<(u16, &str)> {
-    let member = member.trim_matches([' ', '\t']);
-    let end = member.bytes().take_while(|&byte| is_token(byte)).count();
-    if end == 0 {
-        return None;
-    }
-    let (tag, remainder) = member.split_at(end);
-    let quality =
-        if let Some(parameter) = remainder.trim_start_matches([' ', '\t']).strip_prefix(';') {
+fn preferences(mut member: &str) -> impl Iterator<Item = (u16, &str)> {
+    // Tomcat reads another token after whitespace when a comma is missing.
+    // A weight consumes the rest of the member, even if it is malformed.
+    std::iter::from_fn(move || {
+        member = member.trim_start_matches([' ', '\t']);
+        let end = member.bytes().take_while(|&byte| is_token(byte)).count();
+        if end == 0 {
+            return None;
+        }
+        let (tag, remainder) = member.split_at(end);
+        member = remainder.trim_start_matches([' ', '\t']);
+        let weight = if let Some(parameter) = member.strip_prefix(';') {
+            member = "";
             quality(parameter.trim_matches([' ', '\t']))?
         } else {
             1000
         };
-    (quality != 0).then_some((quality, tag))
+        (weight != 0).then_some((weight, tag))
+    })
 }
 
 fn is_token(byte: u8) -> bool {

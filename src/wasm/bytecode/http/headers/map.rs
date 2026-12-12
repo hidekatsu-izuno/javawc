@@ -269,13 +269,15 @@ pub(super) fn view<R: Read + Seek>(
         W::Br(0),
         W::End,
         W::End,
-        W::LocalGet(0),
-        cast(class),
-        W::LocalGet(BACKING),
     ]);
+    // CookieHandler may use the unmodifiable view from another Wasm image.
+    // Its two delegates are accessed directly, bypassing call boundaries.
+    linker.publish_shared_object(BACKING, code);
+    code.extend([W::LocalGet(0), cast(class), W::LocalGet(BACKING)]);
     code.extend(get(class, 0, 0));
+    code.extend([W::StructNew(map_view), W::LocalTee(RESULT)]);
+    linker.publish_shared_object(RESULT, code);
     code.extend([
-        W::StructNew(map_view),
         W::Call(wrapper),
         W::LocalTee(RESULT),
         W::StructSet {

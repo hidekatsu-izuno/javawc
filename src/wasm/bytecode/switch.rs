@@ -55,6 +55,18 @@ enum Label {
     Enum(u32, Vec<u16>),
 }
 
+impl Label {
+    // A failed type test rules out the entire run. Do not merge constant
+    // comparisons, which may invoke application code such as Number.intValue.
+    fn same_test(&self, next: &Self) -> bool {
+        match (self, next) {
+            (Self::Type(a), Self::Type(b)) => a == b,
+            (Self::Primitive(a), Self::Primitive(b)) => a == b,
+            _ => false,
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 enum Selector {
     Primitive(Primitive),
@@ -164,42 +176,56 @@ pub(super) fn compile<R: Read + Seek>(
         Vec::new()
     };
 
-    // Bound block nesting even for switches with thousands of labels. Each
-    // table jumps directly to the restart point within its group of labels.
+    // javac repeats a type label for consecutive guarded arms. Keep a
+    // branch-table slot for every restart index, but only one block per test.
+    // Bound nesting by the number of blocks, even for large switches.
     const GROUP: usize = 128;
-    for (group, labels) in labels.chunks(GROUP).enumerate() {
-        let first = group * GROUP;
+    let runs: Vec<_> = labels.chunk_by(Label::same_test).collect();
+    let mut first = 0;
+    for group in runs.chunks(GROUP) {
         code.push(W::Block(BlockType::Empty));
-        for _ in labels {
+        let mut targets = Vec::new();
+        for (depth, run) in group.iter().enumerate() {
             code.push(W::Block(BlockType::Empty));
+            targets.extend(std::iter::repeat_n(depth as u32, run.len()));
         }
         if first == 0 {
             code.push(W::LocalGet(1));
         } else {
             code.extend([
                 W::LocalGet(1),
-                W::I32Const(first as i32),
+                W::I32Const(first),
                 W::I32Sub,
                 W::I32Const(0),
                 W::LocalGet(1),
-                W::I32Const(first as i32),
+                W::I32Const(first),
                 W::I32GeU,
                 W::Select,
             ]);
         }
-        code.push(W::BrTable(
-            Cow::Owned((0..labels.len() as u32).collect()),
-            labels.len() as u32,
-        ));
-        for (index, label) in labels.iter().enumerate() {
+        code.push(W::BrTable(Cow::Owned(targets), group.len() as u32));
+        for run in group {
             code.push(W::End);
-            test(label, selector, linker, &mut code)?;
-            code.extend([
-                W::If(BlockType::Empty),
-                W::I32Const((first + index) as i32),
-                W::Return,
-                W::End,
-            ]);
+            test(&run[0], selector, linker, &mut code)?;
+            code.push(W::If(BlockType::Empty));
+            if run.len() == 1 {
+                code.push(W::I32Const(first));
+            } else if first == 0 {
+                code.push(W::LocalGet(1));
+            } else {
+                // On fall-through select the first arm. A failed guard
+                // resumes inside this run at the original restart index.
+                code.extend([
+                    W::LocalGet(1),
+                    W::I32Const(first),
+                    W::LocalGet(1),
+                    W::I32Const(first),
+                    W::I32GtU,
+                    W::Select,
+                ]);
+            }
+            code.extend([W::Return, W::End]);
+            first += run.len() as i32;
         }
         code.push(W::End);
     }

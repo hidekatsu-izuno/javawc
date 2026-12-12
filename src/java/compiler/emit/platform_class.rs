@@ -100,6 +100,7 @@ pub(crate) fn write_platform_class(class: PlatformClass, release: u16) -> Result
                     class.name,
                     &reference.name,
                     &reference.descriptor,
+                    release,
                 )
                 .map(str::to_owned),
                 access,
@@ -116,7 +117,7 @@ pub(crate) fn write_platform_class(class: PlatformClass, release: u16) -> Result
             name: class.name,
             superclass,
             interfaces: &interfaces,
-            signature: crate::wasm::platform_class_signature(class.name),
+            signature: crate::wasm::platform_class_signature(class.name, release),
             record: None,
             permits: None,
             inner_classes: inner_class.as_slice(),
@@ -148,6 +149,14 @@ mod tests {
         wasm::platform_classes,
     };
 
+    fn assert_runtime_binding(class: &ClassFile) {
+        assert!(class.runtime_binding);
+        assert!(class.methods.iter().all(|method| match &method.code {
+            Some(code) => code.bytes == [0x01, 0xbf],
+            None => method.access & (ABSTRACT | NATIVE) != 0,
+        }));
+    }
+
     #[test]
     fn emits_runtime_binding_declarations_for_registered_types() {
         for release in [JavaVersion::Java8, JavaVersion::Java25] {
@@ -158,12 +167,8 @@ mod tests {
                 let class = ClassFile::read(&bytes, release, false)
                     .unwrap_or_else(|error| panic!("{name}: {error:#}"));
                 assert_eq!(class.name, name);
-                assert!(class.runtime_binding);
+                assert_runtime_binding(&class);
                 assert_eq!(class.version.major, 44 + release.release());
-                assert!(class.methods.iter().all(|method| match &method.code {
-                    Some(code) => code.bytes == [0x01, 0xbf],
-                    None => method.access & (ABSTRACT | NATIVE) != 0,
-                }));
                 if name == "java/lang/String" {
                     assert!(class.methods.iter().any(|method| {
                         method.name == "substring" && method.descriptor == "(I)Ljava/lang/String;"
@@ -263,6 +268,46 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    #[test]
+    fn virtual_http_classes_preserve_generic_signatures() {
+        use crate::java::classfile::signatures;
+        use crate::wasm::{platform_class, platform_class_names};
+
+        for (version, expected) in [
+            (JavaVersion::Java11, 79),
+            (JavaVersion::Java17, 80),
+            (JavaVersion::Java21, 80),
+            (JavaVersion::Java25, 83),
+        ] {
+            let release = version.release();
+            let mut count = 0;
+            for name in platform_class_names(release, "java.net.http") {
+                if !name.starts_with("java/net/http/") {
+                    continue;
+                }
+                let declaration = platform_class(release, "java.net.http", name).unwrap();
+                let bytes = write_platform_class(declaration, release).unwrap();
+                let class = ClassFile::read(&bytes, version, false).unwrap();
+                assert_runtime_binding(&class);
+                if let Some(signature) = class.signature {
+                    assert!(signatures::class(&signature).is_some(), "{name}");
+                    count += 1;
+                }
+                for method in class.methods {
+                    if let Some(signature) = method.signature {
+                        assert!(
+                            signatures::method(&signature).is_some(),
+                            "{name}.{}",
+                            method.name
+                        );
+                        count += 1;
+                    }
+                }
+            }
+            assert_eq!(count, expected, "Java {release}");
         }
     }
 

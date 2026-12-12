@@ -37,6 +37,7 @@ type Class = Builtin;
 
 #[derive(Clone, Copy)]
 pub(super) enum Method {
+    Parse,
     Of,
     Unit(u32),
     Weeks,
@@ -59,6 +60,7 @@ pub(super) enum Method {
 impl Method {
     runtime_methods! {
         [pub(super) fn] class, name, descriptor => Self;
+        (Builtin::Period, "parse", "(Ljava/lang/CharSequence;)Ljava/time/Period;") => Self::Parse,
         (Builtin::Period, "of", OF) => Self::Of,
         (Builtin::Period, "ofYears", SCALAR) => Self::Unit(YEARS),
         (Builtin::Period, "ofMonths", SCALAR) => Self::Unit(MONTHS),
@@ -89,7 +91,10 @@ impl Method {
 
     pub(super) fn access(self) -> u16 {
         PUBLIC
-            | if matches!(self, Self::Of | Self::Unit(_) | Self::Weeks | Self::Between) {
+            | if matches!(
+                self,
+                Self::Parse | Self::Of | Self::Unit(_) | Self::Weeks | Self::Between
+            ) {
                 STATIC
             } else {
                 0
@@ -104,6 +109,11 @@ impl Method {
     ) -> Result<Body> {
         let mut locals = Vec::new();
         match self {
+            Self::Parse => {
+                locals.extend([ValType::I32; 5]);
+                locals.push(PAYLOAD);
+                parse(class, linker, &mut code)?;
+            }
             Self::Of => {
                 let zero = linker.object_constant(Builtin::Period, "ZERO");
                 code.extend([
@@ -282,6 +292,61 @@ impl Method {
         code.push(W::End);
         Ok(Body::new(locals, code))
     }
+}
+
+fn parse<R: Read + Seek>(
+    class: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    use super::{link::NULL_REF, standard, temporal};
+    temporal::string_from_sequence(0, linker, code)?;
+    code.push(W::LocalSet(0));
+    code.extend(standard::text(
+        0,
+        linker.runtime_string(),
+        linker.classes.load("[C")?,
+    ));
+    code.push(W::Call(linker.import(Import::PeriodParse)));
+    code.extend((1..=5).rev().map(W::LocalSet));
+    code.extend([W::LocalGet(5), W::If(BlockType::Empty)]);
+    for (status, kind) in [
+        (2, Builtin::NumberFormatException),
+        (3, Builtin::ArithmeticException),
+    ] {
+        code.extend([
+            W::LocalGet(5),
+            W::I32Const(status),
+            W::I32Eq,
+            W::If(BlockType::Empty),
+        ]);
+        code.extend(exceptions::new_throwable(
+            linker.exception(kind),
+            W::RefNull(NULL_REF),
+            W::RefNull(NULL_REF),
+            false,
+        ));
+        code.extend([W::LocalSet(6), W::End]);
+    }
+    temporal::throw_parse_error(
+        linker.exception(Builtin::DateTimeParseException),
+        W::Call(word("Text cannot be parsed to a Period", linker)),
+        W::LocalGet(0),
+        W::I32Const(0),
+        W::LocalGet(6),
+        code,
+    );
+    code.extend([
+        W::End,
+        W::LocalGet(1),
+        W::LocalGet(2),
+        W::LocalGet(4),
+        W::LocalGet(3),
+        W::I32Const(7),
+        W::Call(static_call(class, MATH, "multiplyExact", "(II)I", linker)?),
+        W::Call(static_call(class, MATH, "addExact", "(II)I", linker)?),
+    ]);
+    create(class, linker, code)
 }
 
 fn create<R: Read + Seek>(

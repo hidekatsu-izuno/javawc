@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 type Attributes = BTreeMap<String, Vec<u8>>;
 
 /// JAR main attributes and attributes for case-sensitive package paths.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct Manifest {
     main: Attributes,
     packages: BTreeMap<Vec<u8>, Attributes>,

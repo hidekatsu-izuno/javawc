@@ -4,7 +4,6 @@ pub(in crate::wasm::bytecode) mod access;
 pub(in crate::wasm::bytecode) mod attributes;
 mod basic;
 pub(in crate::wasm::bytecode) mod channel;
-mod posix_permissions;
 mod contents;
 mod descriptor;
 mod directory;
@@ -17,6 +16,7 @@ mod input;
 mod links;
 mod move_file;
 mod output;
+mod posix_permissions;
 mod random_access;
 mod stream_copy;
 pub(in crate::wasm::bytecode) mod system;
@@ -64,6 +64,13 @@ pub(in crate::wasm::bytecode) enum Class {
     Provider,
     WasiFileSystem,
     WasiProvider,
+    UserPrincipal,
+    GroupPrincipal,
+    PrincipalLookup,
+    PrincipalMissing,
+    WasiUser,
+    WasiGroup,
+    WasiLookup,
     PathMatcher,
     WasiMatcher,
     FileSystemNotFound,
@@ -85,12 +92,17 @@ pub(in crate::wasm::bytecode) enum Class {
     OpenOption,
     CopyOption,
     DirectoryStream,
+    FileVisitor,
+    SimpleFileVisitor,
+    FileVisitResult,
     DirectoryFilter,
     FileAttribute,
     WasiDirectoryStream,
     DirectoryIterator,
+    WalkIterator,
+    WalkFrame,
     DirectoryListIterator,
-    DirectoryListClose,
+    FileStreamClose,
     AcceptAllDirectoryFilter,
     GlobDirectoryFilter,
     Channel(channel::Kind),
@@ -114,6 +126,13 @@ impl Class {
         Self::Provider,
         Self::WasiFileSystem,
         Self::WasiProvider,
+        Self::UserPrincipal,
+        Self::GroupPrincipal,
+        Self::PrincipalLookup,
+        Self::PrincipalMissing,
+        Self::WasiUser,
+        Self::WasiGroup,
+        Self::WasiLookup,
         Self::PathMatcher,
         Self::WasiMatcher,
         Self::FileSystemNotFound,
@@ -131,8 +150,12 @@ impl Class {
         Self::PosixPermissionAttribute,
         Self::FileTime,
         Self::BasicFile(basic::Kind::Attributes),
+        Self::BasicFile(basic::Kind::PosixAttributes),
+        Self::BasicFile(basic::Kind::UnixPosix),
+        Self::BasicFile(basic::Kind::PosixView),
         Self::BasicFile(basic::Kind::UnixAttributes),
         Self::BasicFile(basic::Kind::UnixView),
+        Self::BasicFile(basic::Kind::OwnerView),
         Self::BasicFile(basic::Kind::Key),
         Self::WasiOutput,
         Self::FileOutput,
@@ -140,12 +163,17 @@ impl Class {
         Self::OpenOption,
         Self::CopyOption,
         Self::DirectoryStream,
+        Self::FileVisitor,
+        Self::SimpleFileVisitor,
+        Self::FileVisitResult,
         Self::DirectoryFilter,
         Self::FileAttribute,
         Self::WasiDirectoryStream,
         Self::DirectoryIterator,
+        Self::WalkIterator,
+        Self::WalkFrame,
         Self::DirectoryListIterator,
-        Self::DirectoryListClose,
+        Self::FileStreamClose,
         Self::AcceptAllDirectoryFilter,
         Self::GlobDirectoryFilter,
         Self::FileStore(file_store::Kind::Store),
@@ -255,14 +283,20 @@ impl Class {
         )),
         Self::Channel(channel::Kind::Socket(channel::socket::Kind::AcceptPending)),
         Self::Channel(channel::Kind::Socket(channel::socket::Kind::AsyncGroup)),
-        Self::Channel(channel::Kind::Socket(channel::socket::Kind::NativeAsyncGroup)),
-        Self::Channel(channel::Kind::Socket(channel::socket::Kind::ShutdownAsyncGroup)),
+        Self::Channel(channel::Kind::Socket(
+            channel::socket::Kind::NativeAsyncGroup,
+        )),
+        Self::Channel(channel::Kind::Socket(
+            channel::socket::Kind::ShutdownAsyncGroup,
+        )),
         Self::Channel(channel::Kind::Socket(channel::socket::Kind::SocketOption)),
         Self::Channel(channel::Kind::Socket(
             channel::socket::Kind::StandardOptions,
         )),
         Self::Channel(channel::Kind::Socket(channel::socket::Kind::StandardOption)),
-        Self::Channel(channel::Kind::Socket(channel::socket::Kind::ExtendedOptions)),
+        Self::Channel(channel::Kind::Socket(
+            channel::socket::Kind::ExtendedOptions,
+        )),
         Self::Channel(channel::Kind::Socket(channel::socket::Kind::ExtendedOption)),
         Self::Random(random_access::Kind::RandomFile),
         Self::Random(random_access::Kind::FileDescriptor),
@@ -288,6 +322,13 @@ impl Class {
             Self::Provider => "java/nio/file/spi/FileSystemProvider",
             Self::WasiFileSystem => "javawc/internal/WasiFileSystem",
             Self::WasiProvider => "javawc/internal/WasiFileSystemProvider",
+            Self::UserPrincipal => "java/nio/file/attribute/UserPrincipal",
+            Self::GroupPrincipal => "java/nio/file/attribute/GroupPrincipal",
+            Self::PrincipalLookup => "java/nio/file/attribute/UserPrincipalLookupService",
+            Self::PrincipalMissing => "java/nio/file/attribute/UserPrincipalNotFoundException",
+            Self::WasiUser => "javawc/internal/WasiUser",
+            Self::WasiGroup => "javawc/internal/WasiGroup",
+            Self::WasiLookup => "javawc/internal/WasiPrincipalLookup",
             Self::PathMatcher => "java/nio/file/PathMatcher",
             Self::WasiMatcher => "javawc/internal/WasiPathMatcher",
             Self::FileSystemNotFound => "java/nio/file/FileSystemNotFoundException",
@@ -309,12 +350,17 @@ impl Class {
             Self::OpenOption => "java/nio/file/OpenOption",
             Self::CopyOption => "java/nio/file/CopyOption",
             Self::DirectoryStream => "java/nio/file/DirectoryStream",
+            Self::FileVisitor => "java/nio/file/FileVisitor",
+            Self::SimpleFileVisitor => "java/nio/file/SimpleFileVisitor",
+            Self::FileVisitResult => "java/nio/file/FileVisitResult",
             Self::DirectoryFilter => "java/nio/file/DirectoryStream$Filter",
             Self::FileAttribute => "java/nio/file/attribute/FileAttribute",
             Self::WasiDirectoryStream => "javawc/internal/WasiDirectoryStream",
             Self::DirectoryIterator => "javawc/internal/DirectoryIterator",
+            Self::WalkIterator => "javawc/internal/WalkIterator",
+            Self::WalkFrame => "javawc/internal/WalkFrame",
             Self::DirectoryListIterator => "javawc/internal/DirectoryListIterator",
-            Self::DirectoryListClose => "javawc/internal/DirectoryListClose",
+            Self::FileStreamClose => "javawc/internal/FileStreamClose",
             Self::AcceptAllDirectoryFilter => "javawc/internal/AcceptAllDirectoryFilter",
             Self::GlobDirectoryFilter => "javawc/internal/GlobDirectoryFilter",
         }
@@ -328,14 +374,18 @@ impl Class {
             Self::Random(class) => class.access(),
             Self::Path
             | Self::Watchable
+            | Self::UserPrincipal
+            | Self::GroupPrincipal
             | Self::PathMatcher
             | Self::OpenOption
             | Self::CopyOption
             | Self::DirectoryStream
             | Self::FileAttribute
+            | Self::FileVisitor
             | Self::DirectoryFilter => PUBLIC | INTERFACE | ABSTRACT,
             Self::LinkOption
             | Self::AccessMode
+            | Self::FileVisitResult
             | Self::StandardOpenOption
             | Self::StandardCopyOption
             | Self::PosixPermission => PUBLIC | FINAL | ENUM,
@@ -344,16 +394,27 @@ impl Class {
             Self::Iterator
             | Self::WasiFileSystem
             | Self::WasiProvider
+            | Self::WasiLookup
+            | Self::WasiUser
+            | Self::WasiGroup
             | Self::WasiMatcher
             | Self::WasiDirectoryStream
             | Self::DirectoryIterator
+            | Self::WalkIterator
+            | Self::WalkFrame
             | Self::DirectoryListIterator
-            | Self::DirectoryListClose
+            | Self::FileStreamClose
             | Self::AcceptAllDirectoryFilter
             | Self::GlobDirectoryFilter => FINAL,
-            Self::Paths | Self::FileSystems | Self::Files | Self::FileTime | Self::PosixPermissions => PUBLIC | FINAL,
-            Self::FileSystem | Self::Provider => PUBLIC | ABSTRACT,
-            Self::InvalidPath
+            Self::Paths
+            | Self::FileSystems
+            | Self::Files
+            | Self::FileTime
+            | Self::PosixPermissions => PUBLIC | FINAL,
+            Self::FileSystem | Self::PrincipalLookup | Self::Provider => PUBLIC | ABSTRACT,
+            Self::SimpleFileVisitor
+            | Self::PrincipalMissing
+            | Self::InvalidPath
             | Self::FileInput
             | Self::FileOutput
             | Self::ProviderMismatch
@@ -372,6 +433,7 @@ impl Class {
             Self::Random(class) => class.parent(),
             Self::LinkOption
             | Self::AccessMode
+            | Self::FileVisitResult
             | Self::StandardOpenOption
             | Self::StandardCopyOption
             | Self::PosixPermission => Builtin::Enum,
@@ -384,6 +446,11 @@ impl Class {
                 Builtin::RuntimeException
             }
             Self::ClosedFileSystem => Builtin::IllegalStateException,
+            Self::BasicFile(basic::Kind::PosixView) => {
+                Builtin::NioPath(Self::BasicFile(basic::Kind::UnixView))
+            }
+            Self::WasiLookup => Builtin::NioPath(Self::PrincipalLookup),
+            Self::PrincipalMissing => Builtin::IOException,
             Self::WasiFileSystem => Builtin::NioPath(Self::FileSystem),
             Self::WasiProvider => Builtin::NioPath(Self::Provider),
             _ => Builtin::Object,
@@ -406,12 +473,17 @@ impl Class {
             Self::Iterator | Self::DirectoryIterator | Self::DirectoryListIterator => {
                 &[Builtin::Collections(collections::Class::Iterator)]
             }
-            Self::DirectoryListClose => &[Builtin::Sam(sam::RUNNABLE)],
+            Self::WalkIterator => &[
+                Builtin::Collections(collections::Class::Iterator),
+                Builtin::Sam(sam::RUNNABLE),
+            ],
+            Self::FileStreamClose => &[Builtin::Sam(sam::RUNNABLE)],
             Self::DirectoryStream => &[
                 Builtin::Closeable,
                 Builtin::Collections(collections::Class::Iterable),
             ],
             Self::WasiDirectoryStream => &[Builtin::NioPath(Self::DirectoryStream)],
+            Self::SimpleFileVisitor => &[Builtin::NioPath(Self::FileVisitor)],
             Self::AcceptAllDirectoryFilter | Self::GlobDirectoryFilter => {
                 &[Builtin::NioPath(Self::DirectoryFilter)]
             }
@@ -420,6 +492,11 @@ impl Class {
                 Builtin::NioPath(Self::OpenOption),
                 Builtin::NioPath(Self::CopyOption),
             ],
+            Self::UserPrincipal => &[Builtin::Crypto(
+                crate::wasm::bytecode::crypto::Class::Principal,
+            )],
+            Self::GroupPrincipal | Self::WasiUser => &[Builtin::NioPath(Self::UserPrincipal)],
+            Self::WasiGroup => &[Builtin::NioPath(Self::GroupPrincipal)],
             Self::WasiMatcher => &[Builtin::NioPath(Self::PathMatcher)],
             Self::StandardOpenOption => &[Builtin::NioPath(Self::OpenOption)],
             Self::StandardCopyOption => &[Builtin::NioPath(Self::CopyOption)],
@@ -435,7 +512,8 @@ impl Class {
             Self::FileTime => file_time::FIELDS,
             Self::BasicFile(class) => class.fields(),
             Self::Random(class) => class.fields(),
-            Self::UnixPath => &[PAYLOAD],
+            Self::WasiUser | Self::WasiGroup => &[PAYLOAD, ValType::I32],
+            Self::UnixPath | Self::PrincipalMissing => &[PAYLOAD],
             Self::Iterator | Self::InvalidPath => &[PAYLOAD, ValType::I32],
             Self::PatternSyntax => &[PAYLOAD, PAYLOAD, ValType::I32],
             Self::WasiMatcher | Self::WasiOutput => &[system::EXTERN],
@@ -443,7 +521,17 @@ impl Class {
             Self::FileInput => file_input::FIELDS,
             Self::WasiDirectoryStream => directory::STREAM_FIELDS,
             Self::DirectoryIterator => &[PAYLOAD, PAYLOAD, ValType::I32],
-            Self::DirectoryListIterator | Self::DirectoryListClose => &[PAYLOAD],
+            Self::WalkIterator => &[
+                PAYLOAD,
+                PAYLOAD,
+                ValType::I32,
+                ValType::I32,
+                ValType::I32,
+                PAYLOAD,
+                PAYLOAD,
+            ],
+            Self::WalkFrame => &[PAYLOAD; 4],
+            Self::DirectoryListIterator | Self::FileStreamClose => &[PAYLOAD],
             Self::GlobDirectoryFilter => &[PAYLOAD],
             Self::PosixPermissionAttribute => &[PAYLOAD],
             _ => &[],
@@ -478,7 +566,7 @@ pub(in crate::wasm::bytecode) enum Method {
     Contents(contents::Method),
     Store(file_store::Method),
     Time(file_time::Method),
-    Basic(basic::Method),
+    Basic(Class, basic::Method),
     Input(input::Method),
     Output(output::Method),
     StreamCopy(stream_copy::Method),
@@ -636,6 +724,19 @@ impl Method {
         ),
     ];
 
+    const VISIT_RESULTS: &[(&str, &str, Self)] = &[
+        (
+            "values",
+            "()[Ljava/nio/file/FileVisitResult;",
+            Self::Options(Class::FileVisitResult, false),
+        ),
+        (
+            "valueOf",
+            "(Ljava/lang/String;)Ljava/nio/file/FileVisitResult;",
+            Self::Options(Class::FileVisitResult, true),
+        ),
+    ];
+
     const OPEN_OPTIONS: &[(&str, &str, Self)] = &[
         (
             "values",
@@ -706,7 +807,7 @@ impl Method {
             return Some(Self::Time(method));
         }
         if let Some(method) = basic::Method::operation(class, name, descriptor) {
-            return Some(Self::Basic(method));
+            return Some(Self::Basic(class, method));
         }
         if let Some(method) = output::Method::operation(class, name, descriptor) {
             return Some(Self::Output(method));
@@ -742,6 +843,7 @@ impl Method {
             Class::InvalidPath => Self::INVALID_METHODS,
             Class::Files => Self::FILE_TESTS,
             Class::LinkOption => Self::LINK_OPTIONS,
+            Class::FileVisitResult => Self::VISIT_RESULTS,
             Class::StandardOpenOption => Self::OPEN_OPTIONS,
             Class::StandardCopyOption => Self::COPY_OPTIONS,
             _ => &[],
@@ -832,7 +934,7 @@ impl Method {
         if let Self::Time(method) = self {
             return method.access();
         }
-        if let Self::Basic(method) = self {
+        if let Self::Basic(_, method) = self {
             return method.access();
         }
         if let Self::System(method) = self {
@@ -905,8 +1007,8 @@ impl Method {
         if let Self::Time(method) = self {
             return method.emit(linker, code);
         }
-        if let Self::Basic(method) = self {
-            return method.emit(linker, code);
+        if let Self::Basic(class, method) = self {
+            return method.emit(class, linker, code);
         }
         if let Self::Directory(method) = self {
             return method.emit(linker, code);
@@ -940,7 +1042,7 @@ impl Method {
             | Self::Contents(_)
             | Self::Store(_)
             | Self::Time(_)
-            | Self::Basic(_)
+            | Self::Basic(..)
             | Self::Output(_)
             | Self::FileInput(_)
             | Self::FileOutput(_)

@@ -81,6 +81,7 @@ pub(in crate::wasm::bytecode) enum Init {
     Comparator,
     Copy,
     Sorted,
+    Clone,
 }
 
 #[derive(Clone, Copy)]
@@ -141,6 +142,7 @@ impl Method {
         (TreeMap, "<init>", COMPARATOR_INIT) => Self::Init(Init::Comparator),
         (TreeMap, "<init>", COPY) => Self::Init(Init::Copy),
         (TreeMap, "<init>", SORTED) => Self::Init(Init::Sorted),
+        (TreeMap, "clone", NEXT) => Self::Init(Init::Clone),
         (TreeMap | TreeMapRange, "headMap", SORTED_BOUND | NAV_BOUND) =>
             Self::Range(range::Kind::Head, descriptor == NAV_BOUND),
         (TreeMap | TreeMapRange, "tailMap", SORTED_BOUND | NAV_BOUND) =>
@@ -549,6 +551,23 @@ fn initialize<R: Read + Seek>(
     let comparator = match init {
         Init::Natural | Init::Copy => vec![W::RefNull(NULL_REF)],
         Init::Comparator => vec![W::LocalGet(1)],
+        Init::Clone => {
+            // Keep subclass fields, but detach every cached view. Local 1 is
+            // the sorted source and local 0 is the new map, as in Init::Sorted.
+            code.extend([
+                W::LocalGet(0),
+                W::LocalTee(1),
+                W::Call(linker.object_clone()),
+                W::LocalSet(0),
+            ]);
+            for field in 1..FIELDS.len() as u32 {
+                write(layout.map, field, 0, W::RefNull(NULL_REF), code);
+            }
+            let mut comparator = Vec::new();
+            layout.state_from(1, &mut comparator);
+            layout.state_field(ORDERING, &mut comparator);
+            comparator
+        }
         Init::Sorted => vec![
             W::LocalGet(1),
             W::Call(map::virtual_method(
@@ -574,6 +593,14 @@ fn initialize<R: Read + Seek>(
             let put = map::virtual_method(layout.map, Map, "putAll", COPY, linker)?;
             code.extend([W::LocalGet(0), W::LocalGet(1), W::Call(put)]);
             Vec::new()
+        }
+        Init::Clone => {
+            layout.state_from(1, code);
+            layout.state_field(SIZE, code);
+            code.push(W::LocalSet(2));
+            build_sorted(layout, 2, linker, code)?;
+            code.push(W::LocalGet(0));
+            vec![PAYLOAD, ValType::I32, PAYLOAD]
         }
         Init::Sorted => {
             let size = map::virtual_method(layout.map, Map, "size", "()I", linker)?;

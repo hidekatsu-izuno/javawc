@@ -23,6 +23,7 @@ pub(in crate::wasm::bytecode) enum Kind {
     ReverseNatural,
     Wrapper,
     CaseInsensitive,
+    AsciiInsensitive,
 }
 
 impl Kind {
@@ -31,6 +32,7 @@ impl Kind {
             Self::Natural => "java/util/Comparators$NaturalOrderComparator",
             Self::ReverseNatural => "java/util/Collections$ReverseComparator",
             Self::Wrapper => "java/util/Collections$ReverseComparator2",
+            Self::AsciiInsensitive => "sun/misc/ASCIICaseInsensitiveComparator",
             Self::CaseInsensitive => "java/lang/String$CaseInsensitiveComparator",
         }
     }
@@ -42,6 +44,7 @@ impl Kind {
 
 pub(in crate::wasm::bytecode) const NATURAL: Builtin = Kind::Natural.builtin();
 pub(in crate::wasm::bytecode) const REVERSE_NATURAL: Builtin = Kind::ReverseNatural.builtin();
+pub(in crate::wasm::bytecode) const ASCII_INSENSITIVE: Builtin = Kind::AsciiInsensitive.builtin();
 pub(in crate::wasm::bytecode) const CASE_INSENSITIVE: Builtin = Kind::CaseInsensitive.builtin();
 pub(in crate::wasm::bytecode) const WRAPPER: Builtin = Kind::Wrapper.builtin();
 const COMPARATOR_TYPE: Builtin = Builtin::Sam(COMPARATOR);
@@ -80,7 +83,7 @@ impl Method {
         (NATURAL | REVERSE_NATURAL, "compare", ERASED_COMPARE | NATURAL_COMPARE) =>
             Self::CompareNatural { reverse: class == REVERSE_NATURAL, bridge: descriptor == ERASED_COMPARE },
         (WRAPPER, "compare", ERASED_COMPARE) => Self::CompareWrapped,
-        (CASE_INSENSITIVE, "compare", ERASED_COMPARE | STRING_COMPARE) => Self::CompareStrings(descriptor == ERASED_COMPARE),
+        (CASE_INSENSITIVE | ASCII_INSENSITIVE, "compare", ERASED_COMPARE | STRING_COMPARE) => Self::CompareStrings(descriptor == ERASED_COMPARE),
         (WRAPPER, "equals", "(Ljava/lang/Object;)Z") => Self::Equal,
         (WRAPPER, "hashCode", "()I") => Self::Hash,
         (NATURAL, "values", "()[Ljava/util/Comparators$NaturalOrderComparator;") => Self::EnumValues,
@@ -151,6 +154,9 @@ impl Method {
                         linker.checked_cast(string, 3, code);
                         code.push(W::Drop);
                     }
+                }
+                if builtin == ASCII_INSENSITIVE {
+                    return ascii_compare(linker, code);
                 }
                 let compare = virtual_call(
                     Builtin::String,
@@ -258,4 +264,73 @@ pub(in crate::wasm::bytecode) fn reverse<R: Read + Seek>(
         W::LocalGet(comparator),
         W::StructNew(wrapper),
     ]);
+}
+
+// Java 8's charset registry folds only ASCII uppercase letters.
+fn ascii_compare<R: Read + Seek>(
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    use crate::wasm::bytecode::{documents::nonnull, standard};
+    const INDEX: u32 = 4;
+    const UNIT: u32 = 5;
+    let string = linker.runtime_string();
+    let chars = linker.classes.load("[C")?;
+    for local in [1, 2] {
+        nonnull(local, linker, code);
+        code.extend(standard::text(local, string, chars));
+        code.push(W::LocalSet(local));
+    }
+    code.extend([W::Block(BlockType::Empty), W::Loop(BlockType::Empty)]);
+    for local in [1, 2] {
+        code.extend([
+            W::LocalGet(INDEX),
+            W::LocalGet(local),
+            W::RefCastNonNull(HeapType::Concrete(chars)),
+            W::ArrayLen,
+            W::I32GeU,
+            W::BrIf(1),
+        ]);
+    }
+    for local in [1, 2] {
+        code.extend([
+            W::LocalGet(local),
+            W::RefCastNonNull(HeapType::Concrete(chars)),
+            W::LocalGet(INDEX),
+            W::ArrayGetU(chars),
+            W::LocalTee(UNIT),
+            W::I32Const(65),
+            W::I32Sub,
+            W::I32Const(25),
+            W::I32LeU,
+            W::I32Const(5),
+            W::I32Shl,
+            W::LocalGet(UNIT),
+            W::I32Or,
+        ]);
+    }
+    code.extend([
+        W::I32Sub,
+        W::LocalTee(UNIT),
+        W::If(BlockType::Empty),
+        W::LocalGet(UNIT),
+        W::Return,
+        W::End,
+        W::LocalGet(INDEX),
+        W::I32Const(1),
+        W::I32Add,
+        W::LocalSet(INDEX),
+        W::Br(0),
+        W::End,
+        W::End,
+    ]);
+    for local in [1, 2] {
+        code.extend([
+            W::LocalGet(local),
+            W::RefCastNonNull(HeapType::Concrete(chars)),
+            W::ArrayLen,
+        ]);
+    }
+    code.push(W::I32Sub);
+    Ok(vec![PAYLOAD, ValType::I32, ValType::I32])
 }

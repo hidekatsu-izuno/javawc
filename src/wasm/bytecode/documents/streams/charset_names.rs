@@ -1,6 +1,9 @@
 //! Charset lookup outcomes and Java charset-name validation.
 
+mod providers;
+
 use super::*;
+use crate::wasm::archive_runtime::charsets::registry;
 use crate::wasm::bytecode::{
     collections::{self, Class as Collection},
     concat::word,
@@ -13,10 +16,8 @@ const NAME: u32 = 1;
 const LENGTH: u32 = 2;
 const INDEX: u32 = 3;
 const UNIT: u32 = 4;
-const CHARSET: &str = "()Ljava/nio/charset/Charset;";
 const ALIASES: u32 = 1;
 const HASH_SET: Builtin = Builtin::Collections(Collection::HashSet);
-const ALIAS_DATA: &str = include_str!("../../../../runtime_data/charset-aliases.tsv");
 
 pub(super) fn construct<R: Read + Seek>(
     class: u32,
@@ -25,17 +26,16 @@ pub(super) fn construct<R: Read + Seek>(
 ) -> Result<Vec<ValType>> {
     let array = linker.classes.load("[Ljava/lang/String;")?;
     nonnull(1, linker, code);
-    let supported = static_call(
+    let check = static_call(
         class,
         Builtin::Document(Charset),
-        "isSupported",
-        "(Ljava/lang/String;)Z",
+        "checkName",
+        "(Ljava/lang/String;)V",
         linker,
     )?;
     code.extend([
         W::LocalGet(1),
-        W::Call(supported),
-        W::Drop,
+        W::Call(check),
         W::LocalGet(2),
         W::RefIsNull,
         W::If(BlockType::Empty),
@@ -46,7 +46,7 @@ pub(super) fn construct<R: Read + Seek>(
     ]);
     for_alias(array, 2, 3, code, |code| {
         nonnull(5, linker, code);
-        code.extend([W::LocalGet(5), W::Call(supported), W::Drop]);
+        code.extend([W::LocalGet(5), W::Call(check)]);
     });
     if linker.classes.target_release() >= 17 {
         let copy = static_call(
@@ -123,32 +123,15 @@ pub(super) fn aliases<R: Read + Seek>(
     ]);
     field(class, 0, 0, code);
     code.push(W::LocalSet(NAME));
-    let release = linker.classes.target_release().to_string();
     let equals = linker.string_equals();
-    for line in ALIAS_DATA.lines().filter(|line| !line.starts_with('#')) {
-        let mut fields = line.split('\t');
-        let Some(releases) = fields.next() else {
-            continue;
-        };
-        if !releases.split(',').any(|candidate| candidate == release) {
-            continue;
-        }
-        let name = fields
-            .next()
-            .expect("charset alias data contains the canonical name");
-        let label = match name {
-            "x-MacRoman" => "macintosh",
-            "x-MacCyrillic" => "x-mac-cyrillic",
-            "x-windows-874" => "windows-874",
-            _ => name,
-        };
+    for entry in &registry(linker.classes.target_release()).entries {
         code.extend([
             W::LocalGet(NAME),
-            W::Call(word(label, linker)),
+            W::Call(word(entry.name, linker)),
             W::Call(equals),
             W::If(BlockType::Empty),
         ]);
-        for alias in fields {
+        for alias in &entry.aliases {
             code.extend([
                 W::LocalGet(SET),
                 W::Call(word(alias, linker)),
@@ -237,21 +220,15 @@ fn store(class: u32, slot: u32, local: u32, code: &mut Vec<W<'static>>) {
     ]);
 }
 
-pub(super) fn lookup<R: Read + Seek>(
-    supported: bool,
+const LOOKUP: &str = "(Ljava/lang/String;)Ljava/nio/charset/Charset;";
+
+pub(super) fn check_name<R: Read + Seek>(
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
-    let string = linker.runtime_string();
+    nonnull(0, linker, code);
     let chars = linker.classes.load("[C")?;
-    code.extend([W::LocalGet(0), W::RefIsNull, W::If(BlockType::Empty)]);
-    throw_new_with_message(
-        linker.exception(Builtin::IllegalArgumentException),
-        W::Call(word("Null charset name", linker)),
-        code,
-    );
-    code.push(W::End);
-    code.extend(standard::text(0, string, chars));
+    code.extend(standard::text(0, linker.runtime_string(), chars));
     code.extend([
         W::LocalTee(NAME),
         cast(chars),
@@ -259,28 +236,172 @@ pub(super) fn lookup<R: Read + Seek>(
         W::LocalSet(LENGTH),
     ]);
     validate_name(chars, linker, code);
+    Ok(vec![PAYLOAD, ValType::I32, ValType::I32, ValType::I32])
+}
 
-    code.extend([W::LocalGet(NAME), cast(chars)]);
-    template("[C", linker, code)?;
-    code.push(W::Call(linker.import(Import::TextCharsetName)));
-    if supported {
-        code.extend([W::RefIsNull, W::I32Eqz]);
-    } else {
-        code.extend([W::LocalTee(NAME), W::RefIsNull, W::If(BlockType::Empty)]);
-        reject_name(Builtin::UnsupportedCharsetException, linker, code);
+pub(super) fn public_lookup<R: Read + Seek>(
+    operation: Op,
+    class: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    let lookup = static_call(class, Builtin::Document(Charset), "lookup", LOOKUP, linker)?;
+    if matches!(operation, Op::CharsetFallback) {
+        exceptions::open_catch(code);
         code.extend([
+            W::LocalGet(0),
+            W::Call(lookup),
+            W::LocalTee(2),
+            W::RefIsNull,
+            W::If(BlockType::Empty),
+            W::LocalGet(1),
+            W::Return,
             W::End,
-            W::LocalGet(NAME),
-            W::StructNew(string),
-            W::LocalSet(NAME),
+            W::LocalGet(2),
+            W::Return,
         ]);
-        resolved(NAME, Some(5), linker, code)?;
+        exceptions::close_catch(code);
+        code.extend([
+            W::LocalTee(2),
+            W::RefTestNonNull(HeapType::Concrete(
+                linker.exception(Builtin::IllegalCharsetNameException),
+            )),
+            W::If(BlockType::Empty),
+            W::LocalGet(1),
+            W::Return,
+            W::End,
+            W::LocalGet(2),
+            W::Throw(TAG),
+        ]);
+        return Ok(vec![PAYLOAD]);
     }
-    let mut locals = vec![PAYLOAD, ValType::I32, ValType::I32, ValType::I32];
-    if !supported {
-        locals.push(PAYLOAD);
+    code.extend([W::LocalGet(0), W::Call(lookup)]);
+    if matches!(operation, Op::CharsetSupported) {
+        code.extend([W::RefIsNull, W::I32Eqz]);
+        return Ok(vec![]);
     }
-    Ok(locals)
+    code.extend([W::LocalTee(1), W::RefIsNull, W::If(BlockType::Empty)]);
+    reject_name(Builtin::UnsupportedCharsetException, linker, code);
+    code.extend([W::End, W::LocalGet(1)]);
+    Ok(vec![PAYLOAD])
+}
+
+pub(super) fn lookup<R: Read + Seek>(
+    class: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    code.extend([W::LocalGet(0), W::RefIsNull, W::If(BlockType::Empty)]);
+    throw_new_with_message(
+        linker.exception(Builtin::IllegalArgumentException),
+        W::Call(word("Null charset name", linker)),
+        code,
+    );
+    code.push(W::End);
+    let cache = linker
+        .classes
+        .declares_charset_provider()
+        .then(|| providers::Cache::new(linker, code));
+    let string = linker.runtime_string();
+    let chars = linker.classes.load("[C")?;
+    code.extend(standard::text(0, string, chars));
+    code.extend([
+        W::I32Const(i32::from(linker.classes.target_release())),
+        W::Call(linker.import(Import::JavaCharsetName)),
+        W::LocalTee(NAME),
+        W::RefIsNull,
+        W::If(BlockType::Empty),
+    ]);
+    if cache.is_some() {
+        providers::lookup(class, linker, code)?;
+    }
+    // Providers get the original spelling before name validation.
+    code.extend([
+        W::LocalGet(NAME),
+        W::RefIsNull,
+        W::If(BlockType::Empty),
+        W::LocalGet(0),
+        W::Call(static_call(
+            class,
+            Builtin::Document(Charset),
+            "checkName",
+            "(Ljava/lang/String;)V",
+            linker,
+        )?),
+        W::RefNull(NULL_REF),
+        W::Return,
+        W::End,
+        W::Else,
+        W::LocalGet(NAME),
+        W::StructNew(string),
+        W::LocalSet(NAME),
+    ]);
+    resolved(NAME, linker, code);
+    code.extend([W::LocalSet(NAME), W::End]);
+    if let Some(cache) = cache {
+        cache.insert(code);
+    }
+    code.push(W::LocalGet(NAME));
+    Ok(vec![PAYLOAD; if cache.is_some() { 3 } else { 1 }])
+}
+
+pub(super) fn available<R: Read + Seek>(
+    class: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    let tree = Builtin::Collections(Collection::TreeMap);
+    let (map, init) = collections::constructor(class, tree, "(Ljava/util/Comparator;)V", linker)?;
+    let put = virtual_call(
+        tree,
+        "put",
+        "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;",
+        linker,
+    )?;
+    let wrap = static_call(
+        class,
+        Builtin::Collections(Collection::Collections),
+        "unmodifiableSortedMap",
+        "(Ljava/util/SortedMap;)Ljava/util/SortedMap;",
+        linker,
+    )?;
+    code.extend([W::StructNewDefault(map), W::LocalTee(0)]);
+    if linker.classes.target_release() == 8 {
+        use crate::wasm::bytecode::{Value, language::comparator::order::ASCII_INSENSITIVE};
+        let kind = linker.builtin_instance(ASCII_INSENSITIVE);
+        let slot = linker.builtin_global(
+            "sun/misc/ASCIICaseInsensitiveComparator/CASE_INSENSITIVE_ORDER",
+            Value::Ref(kind),
+        );
+        code.extend([
+            W::GlobalGet(slot),
+            W::RefIsNull,
+            W::If(BlockType::Empty),
+            W::StructNewDefault(kind),
+            W::GlobalSet(slot),
+            W::End,
+            W::GlobalGet(slot),
+        ]);
+    } else {
+        let order = linker.object_constant(Builtin::String, "CASE_INSENSITIVE_ORDER");
+        code.extend([
+            W::Call(linker.initialize(order.owner)),
+            W::GlobalGet(order.index),
+        ]);
+    }
+    code.push(W::Call(init));
+    for entry in &registry(linker.classes.target_release()).entries {
+        let name = word(entry.name, linker);
+        code.extend([W::LocalGet(0), W::Call(name), W::Call(name), W::LocalSet(1)]);
+        registered(entry.name, 1, linker, code);
+        code.extend([W::Call(put), W::Drop]);
+    }
+    let providers = linker.classes.declares_charset_provider();
+    if providers {
+        providers::enumerate(class, linker, code)?;
+    }
+    code.extend([W::LocalGet(0), W::Call(wrap)]);
+    Ok(vec![PAYLOAD; if providers { 4 } else { 2 }])
 }
 
 pub(super) fn default_charset<R: Read + Seek>(
@@ -296,61 +417,61 @@ pub(super) fn default_charset<R: Read + Seek>(
         W::StructNew(string),
         W::LocalSet(0),
     ]);
-    resolved(0, None, linker, code)?;
+    resolved(0, linker, code);
     code.extend([W::GlobalSet(slot), W::End, W::GlobalGet(slot)]);
     Ok(vec![PAYLOAD])
 }
 
-fn resolved<R: Read + Seek>(
+fn registered<R: Read + Seek>(
+    canonical: &'static str,
     name: u32,
-    default: Option<u32>,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
-) -> Result<()> {
+) {
+    let charset = instance(Charset, linker);
+    if let Some(standard) = CHARSETS.iter().find(|s| s.replace('_', "-") == canonical) {
+        let constant = linker.object_constant(Builtin::Document(StandardCharsets), standard);
+        code.extend([
+            W::Call(linker.initialize(constant.owner)),
+            W::GlobalGet(constant.index),
+        ]);
+    } else {
+        let slot = linker.charset_instance(canonical);
+        code.extend([
+            W::GlobalGet(slot),
+            W::RefIsNull,
+            W::If(BlockType::Empty),
+            W::LocalGet(name),
+            W::RefNull(NULL_REF),
+            W::StructNew(charset),
+            W::GlobalSet(slot),
+            W::End,
+            W::GlobalGet(slot),
+        ]);
+    }
+}
+
+fn resolved<R: Read + Seek>(name: u32, linker: &mut Linker<R>, code: &mut Vec<W<'static>>) {
     let equals = linker.string_equals();
     let charset = instance(Charset, linker);
     code.push(W::Block(BlockType::Result(PAYLOAD)));
-    for standard in CHARSETS {
-        let constant = linker.object_constant(Builtin::Document(StandardCharsets), standard);
+    for entry in &registry(linker.classes.target_release()).entries {
         code.extend([
             W::LocalGet(name),
-            W::Call(word(&standard.replace('_', "-"), linker)),
+            W::Call(word(entry.name, linker)),
             W::Call(equals),
             W::If(BlockType::Empty),
-            W::Call(linker.initialize(constant.owner)),
-            W::GlobalGet(constant.index),
-            W::Br(1),
-            W::End,
         ]);
+        registered(entry.name, name, linker, code);
+        code.extend([W::Br(1), W::End]);
     }
-    if let Some(default) = default {
-        let method = linker.call(
-            charset,
-            &crate::java::classfile::MethodRef {
-                class: Charset.name().into(),
-                name: "defaultCharset".into(),
-                descriptor: CHARSET.into(),
-            },
-            false,
-        )?;
-        code.extend([W::Call(method), W::LocalSet(default)]);
-        field(charset, 0, default, code);
-        code.extend([
-            W::LocalGet(name),
-            W::Call(equals),
-            W::If(BlockType::Empty),
-            W::LocalGet(default),
-            W::Br(1),
-            W::End,
-        ]);
-    }
+    // Startup encoding can come from a host setting outside this release's registry.
     code.extend([
         W::LocalGet(name),
         W::RefNull(NULL_REF),
         W::StructNew(charset),
         W::End,
     ]);
-    Ok(())
 }
 
 fn validate_name<R: Read + Seek>(chars: u32, linker: &mut Linker<R>, code: &mut Vec<W<'static>>) {

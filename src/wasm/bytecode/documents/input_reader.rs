@@ -1,5 +1,6 @@
 //! InputStreamReader dispatch, including calls to guest InputStream implementations.
 
+mod guest;
 use super::*;
 use crate::java::classfile::MethodRef;
 use crate::wasm::{
@@ -140,9 +141,19 @@ fn initialize<R: Read + Seek>(
         throw_message(Builtin::NullPointerException, error, linker, code);
         code.push(W::End);
         match source {
-            Source::Name => code.push(W::LocalGet(2)),
-            Source::Charset => field(charset, 0, 2, code),
+            Source::Name | Source::Charset => {
+                let arg = if matches!(source, Source::Name) {
+                    streams::CharsetArg::Name
+                } else {
+                    streams::CharsetArg::Object
+                };
+                if let Some(cs) = streams::custom_charset(arg, 2, 5, linker, code)? {
+                    guest::factory(class, cs, linker, code)?;
+                }
+                streams::codec_label(arg, 2, 5, linker, code)?;
+            }
             Source::Decoder => {
+                guest::initialize(class, linker, code)?;
                 charset_decoder::reader_charset(2, linker, code);
                 code.extend([
                     cast(charset),
@@ -150,18 +161,16 @@ fn initialize<R: Read + Seek>(
                         struct_type_index: charset,
                         field_index: 0,
                     },
+                    cast(string),
+                    W::StructGet {
+                        struct_type_index: string,
+                        field_index: 0,
+                    },
+                    W::RefCastNonNull(ARRAY_HEAP),
                 ]);
             }
             Source::Default => unreachable!(),
         }
-        code.extend([
-            cast(string),
-            W::StructGet {
-                struct_type_index: string,
-                field_index: 0,
-            },
-            W::RefCastNonNull(ARRAY_HEAP),
-        ]);
     }
     streams::template("[C", linker, code)?;
     code.extend([
@@ -195,7 +204,7 @@ fn initialize<R: Read + Seek>(
         code,
     );
     store(class, LEFTOVER, [W::I32Const(-1)], code);
-    Ok(vec![EXTERN, ARRAY])
+    Ok(vec![EXTERN, ARRAY, PAYLOAD])
 }
 
 fn read_one<R: Read + Seek>(
@@ -237,24 +246,28 @@ fn read_one<R: Read + Seek>(
     Ok(vec![PAYLOAD])
 }
 
+const DEST: u32 = 4;
+const START: u32 = 5;
+const WANTED: u32 = 6;
+const LEFT: u32 = 7;
+const WRITTEN: u32 = 8;
+const COPIED: u32 = 9;
+const STATUS: u32 = 10;
+const PENDING: u32 = 11;
+const BYTES: u32 = 12;
+const CONFIG: u32 = 13;
+const SINGLE: u32 = 14;
+const ERROR: u32 = 15;
+const UNIT: u32 = 16;
+const INPUT: u32 = 17;
+const OUTPUT: u32 = 18;
+const OUTCOME: u32 = 19;
+const EOF: u32 = STATUS;
 fn read_range<R: Read + Seek>(
     class: u32,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
-    const DEST: u32 = 4;
-    const START: u32 = 5;
-    const WANTED: u32 = 6;
-    const LEFT: u32 = 7;
-    const WRITTEN: u32 = 8;
-    const COPIED: u32 = 9;
-    const STATUS: u32 = 10;
-    const PENDING: u32 = 11;
-    const BYTES: u32 = 12;
-    const CONFIG: u32 = 13;
-    const SINGLE: u32 = 14;
-    const ERROR: u32 = 15;
-    const UNIT: u32 = 16;
     let chars = linker.classes.load("[C")?;
     let read_bytes = virtual_call(Builtin::InputStream, "read", "([BII)I", linker)?;
     open(class, linker, code);
@@ -263,7 +276,7 @@ fn read_range<R: Read + Seek>(
     code.extend([W::LocalGet(1), W::RefIsNull, W::If(BlockType::Empty)]);
     let release = linker.classes.target_release();
     if release >= 17 {
-        let name = if release == 17 {
+        let name = if release <= 21 {
             "<parameter1>"
         } else {
             "cbuf"
@@ -368,6 +381,10 @@ fn read_range<R: Read + Seek>(
     ]);
     field(class, DECODER, 0, code);
     code.push(W::LocalSet(CONFIG));
+    field(class, STATE, 0, code);
+    code.extend([W::RefIsNull, W::If(BlockType::Empty)]);
+    guest::read(class, read_bytes, linker, code)?;
+    code.push(W::Else);
     code.extend([W::Block(BlockType::Empty), W::Loop(BlockType::Empty)]);
     handle(class, code);
     code.extend([
@@ -454,7 +471,7 @@ fn read_range<R: Read + Seek>(
     );
     code.push(W::End);
     exceptions::io::coding_error(class, STATUS, ERROR, linker, code)?;
-    code.extend([W::End, W::End]);
+    code.extend([W::End, W::End, W::End]);
     code.extend([
         W::LocalGet(SINGLE),
         W::LocalGet(WRITTEN),
@@ -517,6 +534,9 @@ fn read_range<R: Read + Seek>(
         ValType::I32,
         PAYLOAD,
         ValType::I32,
+        PAYLOAD,
+        PAYLOAD,
+        PAYLOAD,
     ])
 }
 
@@ -526,9 +546,8 @@ fn ready<R: Read + Seek>(
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<()> {
-    handle(class, code);
+    guest::buffered(class, linker, code)?;
     code.extend([
-        W::Call(linker.import(Import::InputReaderBuffered)),
         W::If(BlockType::Result(ValType::I32)),
         W::I32Const(1),
         W::Else,

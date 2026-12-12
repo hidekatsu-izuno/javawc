@@ -24,7 +24,9 @@ pub(in crate::wasm::bytecode) const FIELDS: &[ValType] = &[
     ValType::I32,
     ValType::I32,
     ValType::I32,
+    ValType::I64,
 ];
+pub(super) const BYTES: u32 = 9;
 
 #[derive(Clone, Copy)]
 pub(in crate::wasm::bytecode) enum Method {
@@ -107,6 +109,7 @@ pub(super) fn allocate(block: u32, bytes: u32, code: &mut Vec<W<'static>>) {
         W::I32Const(0),
         W::I32Const(-1),
         W::I32Const(0),
+        W::I64Const(0),
         W::StructNew(block),
     ]);
 }
@@ -146,6 +149,31 @@ pub(super) fn buffered(class: u32, receiver: u32, code: &mut Vec<W<'static>>) {
     code.push(W::I32Sub);
 }
 
+// Count only reads from the underlying source. A buffered peek is charged once.
+fn count(class: u32, result: u32, single: bool, code: &mut Vec<W<'static>>) {
+    code.extend([
+        W::LocalGet(result),
+        W::I32Const(0),
+        if single { W::I32GeS } else { W::I32GtS },
+        W::If(BlockType::Empty),
+        W::LocalGet(0),
+        cast(class),
+    ]);
+    field(class, BYTES, 0, code);
+    if single {
+        code.push(W::I64Const(1));
+    } else {
+        code.extend([W::LocalGet(result), W::I64ExtendI32U]);
+    }
+    code.extend([
+        W::I64Add,
+        W::StructSet {
+            struct_type_index: class,
+            field_index: BYTES,
+        },
+        W::End,
+    ]);
+}
 fn peek_raw<R: Read + Seek>(
     class: u32,
     linker: &mut Linker<R>,
@@ -165,6 +193,7 @@ fn peek_raw<R: Read + Seek>(
         W::LocalTee(1),
     ]);
     put(class, PEEK, 0, requested, code);
+    count(class, 1, true, code);
     code.extend([W::End, W::LocalGet(1)]);
     Ok(vec![ValType::I32])
 }
@@ -189,9 +218,10 @@ fn raw_range<R: Read + Seek>(
         W::LocalGet(2),
         W::LocalGet(3),
         W::Call(read),
-        W::Return,
-        W::End,
+        W::LocalTee(write),
     ]);
+    count(class, write, false, code);
+    code.extend([W::Return, W::End]);
     let bytes = linker.classes.load("[B")?;
     code.extend([
         W::LocalGet(1),
@@ -212,6 +242,9 @@ fn raw_range<R: Read + Seek>(
         W::I32Sub,
         W::Call(read),
         W::LocalTee(write),
+    ]);
+    count(class, write, false, code);
+    code.extend([
         W::I32Const(0),
         W::I32LtS,
         W::If(BlockType::Result(ValType::I32)),
@@ -329,9 +362,10 @@ fn read<R: Read + Seek>(
     field(class, SOURCE, 0, code);
     code.extend([
         W::Call(virtual_call(INPUT, "read", SINGLE, linker)?),
-        W::Return,
-        W::End,
+        W::LocalTee(1),
     ]);
+    count(class, 1, true, code);
+    code.extend([W::Return, W::End]);
     ensure_ready(class, linker, code)?;
     field(class, BUFFER, 0, code);
     code.push(cast(bytes));

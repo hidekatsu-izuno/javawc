@@ -61,6 +61,18 @@ pub(super) const CALLABLE: Sam = Sam {
     descriptor: "()Ljava/lang/Object;",
 };
 
+pub(super) const SUPPLIER: Sam = Sam {
+    name: "java/util/function/Supplier",
+    parent: None,
+    method: "get",
+    descriptor: "()Ljava/lang/Object;",
+};
+
+pub(super) const SCOPED_CALLABLE: Sam = Sam {
+    name: "java/lang/ScopedValue$CallableOp",
+    ..CALLABLE
+};
+
 pub(super) const EXECUTOR: Sam = Sam {
     name: "java/util/concurrent/Executor",
     parent: None,
@@ -91,7 +103,9 @@ pub(super) const COMPARATOR: Sam = Sam {
 
 pub(super) const CONSUMER: Sam = function!("Consumer", "accept", "(Ljava/lang/Object;)V");
 pub(super) const PREDICATE: Sam = function!("Predicate", "test", "(Ljava/lang/Object;)Z");
+pub(super) const LONG_SUPPLIER: Sam = function!("LongSupplier", "getAsLong", "()J");
 pub(super) const LONG_CONSUMER: Sam = function!("LongConsumer", "accept", "(J)V");
+pub(super) const INT_FUNCTION: Sam = function!("IntFunction", "apply", "(I)Ljava/lang/Object;");
 pub(super) const FUNCTION: Sam = function!(
     "Function",
     "apply",
@@ -128,6 +142,7 @@ const INTERFACES: &[Sam] = &[
         descriptor: "()Ljava/lang/Object;",
     },
     CALLABLE,
+    SCOPED_CALLABLE,
     EXECUTOR,
     THREAD_FACTORY,
     INVOCATION_HANDLER,
@@ -158,7 +173,7 @@ const INTERFACES: &[Sam] = &[
     FUNCTION,
     function!("IntBinaryOperator", "applyAsInt", "(II)I"),
     function!("IntConsumer", "accept", "(I)V"),
-    function!("IntFunction", "apply", "(I)Ljava/lang/Object;"),
+    INT_FUNCTION,
     function!("IntPredicate", "test", "(I)Z"),
     function!("IntSupplier", "getAsInt", "()I"),
     function!("IntToDoubleFunction", "applyAsDouble", "(I)D"),
@@ -168,7 +183,7 @@ const INTERFACES: &[Sam] = &[
     LONG_CONSUMER,
     function!("LongFunction", "apply", "(J)Ljava/lang/Object;"),
     function!("LongPredicate", "test", "(J)Z"),
-    function!("LongSupplier", "getAsLong", "()J"),
+    LONG_SUPPLIER,
     function!("LongToDoubleFunction", "applyAsDouble", "(J)D"),
     function!("LongToIntFunction", "applyAsInt", "(J)I"),
     function!("LongUnaryOperator", "applyAsLong", "(J)J"),
@@ -176,7 +191,7 @@ const INTERFACES: &[Sam] = &[
     function!("ObjIntConsumer", "accept", "(Ljava/lang/Object;I)V"),
     function!("ObjLongConsumer", "accept", "(Ljava/lang/Object;J)V"),
     PREDICATE,
-    function!("Supplier", "get", "()Ljava/lang/Object;"),
+    SUPPLIER,
     function!(
         "ToDoubleBiFunction",
         "applyAsDouble",

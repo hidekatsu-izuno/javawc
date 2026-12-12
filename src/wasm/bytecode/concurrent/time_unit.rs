@@ -36,6 +36,8 @@ const SCALE: u32 = 2;
 pub(super) enum Method {
     To(i64),
     FromUnit,
+    ToChrono,
+    FromChrono,
     FromDuration,
     Wait,
     Join,
@@ -45,6 +47,7 @@ pub(super) enum Method {
 impl Method {
     pub(super) fn since(self) -> u16 {
         match self {
+            Self::ToChrono | Self::FromChrono => 9,
             Self::FromDuration => 11,
             _ => 8,
         }
@@ -66,6 +69,10 @@ impl Method {
                 code.push(W::LocalSet(2));
                 convert(1, W::LocalGet(2), W::I64Const(target), 2, code);
                 vec![ValType::I64]
+            }
+            Self::ToChrono | Self::FromChrono => {
+                chrono(matches!(self, Self::FromChrono), linker, code);
+                vec![]
             }
             Self::FromUnit => {
                 nonnull(2, linker, code);
@@ -140,6 +147,66 @@ impl Method {
         ]);
         Ok(vec![ValType::I64; 2])
     }
+}
+
+fn chrono<R: Read + Seek>(reverse: bool, linker: &mut Linker<R>, code: &mut Vec<W<'static>>) {
+    use super::super::{concat, exceptions};
+    use crate::wasm::archive_runtime::chrono::Unit;
+    let time = Builtin::Concurrent(super::Class::TimeUnit);
+    if reverse {
+        code.extend([W::LocalGet(0), W::RefIsNull, W::If(BlockType::Empty)]);
+        exceptions::throw_new_with_message(
+            linker.exception(Builtin::NullPointerException),
+            W::Call(concat::word("chronoUnit", linker)),
+            code,
+        );
+        code.push(W::End);
+    }
+    let result_type = if reverse { time } else { Builtin::ChronoUnit };
+    let result_class = linker.classes.load_builtin(result_type);
+    code.push(W::Call(linker.initialize(result_class)));
+    // ChronoUnit places HALF_DAYS between HOURS and DAYS.
+    for (index, name) in Unit::NAMES.iter().enumerate() {
+        let unit = Unit::at(index as i32).unwrap();
+        let target = match unit {
+            Unit::Nanos => Some(0),
+            Unit::Micros => Some(1),
+            Unit::Millis => Some(2),
+            Unit::Seconds => Some(3),
+            Unit::Minutes => Some(4),
+            Unit::Hours => Some(5),
+            Unit::Days => Some(6),
+            _ => None,
+        };
+        if !reverse && target.is_none() {
+            continue;
+        }
+        let chrono = linker.object_constant(Builtin::ChronoUnit, name).index;
+        let value = target.map(|i| linker.object_constant(time, NAMES[i]).index);
+        let (source, result) = if reverse {
+            (chrono, value)
+        } else {
+            (value.unwrap(), Some(chrono))
+        };
+        code.extend([
+            W::LocalGet(0),
+            W::GlobalGet(source),
+            W::RefEq,
+            W::If(BlockType::Empty),
+        ]);
+        if let Some(result) = result {
+            code.extend([W::GlobalGet(result), W::Return]);
+        } else {
+            let message = format!("No TimeUnit equivalent for {}", unit.label());
+            exceptions::throw_new_with_message(
+                linker.exception(Builtin::IllegalArgumentException),
+                W::Call(concat::word(&message, linker)),
+                code,
+            );
+        }
+        code.push(W::End);
+    }
+    code.push(W::Unreachable);
 }
 
 pub(super) fn to_nanos(

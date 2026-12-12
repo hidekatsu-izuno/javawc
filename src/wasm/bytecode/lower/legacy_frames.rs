@@ -11,7 +11,7 @@ pub(super) fn infer<R: Read + Seek>(
     method: &Code,
     initial: &Frame,
     (owner, current, signature, link): (u32, &MethodRef, &Signature, &mut Linker<R>),
-    allocations: &BTreeMap<usize, u32>,
+    allocations: &BTreeMap<usize, Allocation>,
 ) -> Result<BTreeMap<usize, Frame>> {
     let handlers = method
         .handlers

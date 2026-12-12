@@ -25,6 +25,26 @@ const REQUEST_HEADERS: u32 = 2;
 const CONNECT_TIMEOUT: u32 = 3;
 const READ_TIMEOUT: u32 = 4;
 const DO_OUTPUT: u32 = 5;
+pub(super) const CONNECTED: u32 = 6;
+const DO_INPUT: u32 = 7;
+const INTERACTION: u32 = 8;
+const MODIFIED_SINCE: u32 = 9;
+
+pub(in crate::wasm::bytecode) fn connection_field(
+    name: &str,
+    descriptor: &str,
+) -> Option<(u32, Value)> {
+    Some(match (name, descriptor) {
+        ("useCaches", "Z") => (USE_CACHES, Value::Int),
+        ("doOutput", "Z") => (DO_OUTPUT, Value::Int),
+        ("connected", "Z") => (CONNECTED, Value::Int),
+        ("doInput", "Z") => (DO_INPUT, Value::Int),
+        ("allowUserInteraction", "Z") => (INTERACTION, Value::Int),
+        ("ifModifiedSince", "J") => (MODIFIED_SINCE, Value::Long),
+        _ => return None,
+    })
+}
+
 pub(in crate::wasm::bytecode) const FIELDS: &[ValType] = &[
     PAYLOAD,
     ValType::I32,
@@ -32,6 +52,10 @@ pub(in crate::wasm::bytecode) const FIELDS: &[ValType] = &[
     ValType::I32,
     ValType::I32,
     ValType::I32,
+    ValType::I32,
+    ValType::I32,
+    ValType::I32,
+    ValType::I64,
 ];
 const FIXED_INT: u32 = FIELDS.len() as u32;
 const FIXED_LONG: u32 = FIXED_INT + 1;
@@ -55,7 +79,8 @@ const OUTPUT: &str = "()Ljava/io/OutputStream;";
 pub(in crate::wasm::bytecode) enum Method {
     Constructor,
     Abstract,
-    Caches(bool),
+    Property(u32, bool),
+    DefaultInteraction(bool),
     DefaultCaches {
         set: bool,
         protocol: bool,
@@ -94,8 +119,40 @@ pub(in crate::wasm::bytecode) enum Method {
 impl Method {
     const BASE: &[(&str, &str, Self)] = &[
         ("<init>", "(Ljava/net/URL;)V", Self::Constructor),
-        ("getUseCaches", "()Z", Self::Caches(false)),
-        ("setUseCaches", "(Z)V", Self::Caches(true)),
+        ("getUseCaches", "()Z", Self::Property(USE_CACHES, false)),
+        ("setUseCaches", "(Z)V", Self::Property(USE_CACHES, true)),
+        ("getDoInput", "()Z", Self::Property(DO_INPUT, false)),
+        ("setDoInput", "(Z)V", Self::Property(DO_INPUT, true)),
+        (
+            "getAllowUserInteraction",
+            "()Z",
+            Self::Property(INTERACTION, false),
+        ),
+        (
+            "setAllowUserInteraction",
+            "(Z)V",
+            Self::Property(INTERACTION, true),
+        ),
+        (
+            "getIfModifiedSince",
+            "()J",
+            Self::Property(MODIFIED_SINCE, false),
+        ),
+        (
+            "setIfModifiedSince",
+            "(J)V",
+            Self::Property(MODIFIED_SINCE, true),
+        ),
+        (
+            "getDefaultAllowUserInteraction",
+            "()Z",
+            Self::DefaultInteraction(false),
+        ),
+        (
+            "setDefaultAllowUserInteraction",
+            "(Z)V",
+            Self::DefaultInteraction(true),
+        ),
         (
             "getDefaultUseCaches",
             "()Z",
@@ -431,7 +488,9 @@ impl Method {
         match self {
             Self::Constructor => PROTECTED,
             Self::Abstract => PUBLIC | ABSTRACT,
-            Self::DefaultCaches { protocol: true, .. } => PUBLIC | STATIC,
+            Self::DefaultInteraction(_) | Self::DefaultCaches { protocol: true, .. } => {
+                PUBLIC | STATIC
+            }
             _ => PUBLIC,
         }
     }
@@ -466,13 +525,36 @@ impl Method {
                 }
                 Vec::new()
             }
-            Self::Caches(false) => {
-                field(base, USE_CACHES, 0, &mut code);
+            Self::Property(slot, false) => {
+                field(base, slot, 0, &mut code);
                 Vec::new()
             }
-            Self::Caches(true) => {
-                disconnected(linker, &mut code);
-                store(base, USE_CACHES, W::LocalGet(1), &mut code);
+            Self::DefaultInteraction(set) => {
+                let global = linker.url_connection_default_interaction();
+                if set {
+                    code.extend([W::LocalGet(0), W::GlobalSet(global)]);
+                } else {
+                    code.push(W::GlobalGet(global));
+                }
+                Vec::new()
+            }
+            Self::Property(slot, true) => {
+                disconnected(slot != DO_INPUT, linker, &mut code);
+                store(base, slot, W::LocalGet(1), &mut code);
+                if slot == MODIFIED_SINCE {
+                    let live = linker.classes.load_builtin(Builtin::LiveHttpUrlConnection);
+                    code.extend([
+                        W::LocalGet(0),
+                        W::RefTestNonNull(HeapType::Concrete(live)),
+                        W::If(BlockType::Empty),
+                    ]);
+                    native(linker, &mut code);
+                    code.extend([
+                        W::LocalGet(1),
+                        W::Call(linker.import(Import::HttpUrlIfModifiedSince)),
+                        W::End,
+                    ]);
+                }
                 Vec::new()
             }
             Self::DefaultCaches { set, protocol } => {
@@ -662,35 +744,44 @@ fn timeout<R: Read + Seek>(
     code.extend([W::Drop, W::End]);
 }
 
-fn disconnected<R: Read + Seek>(linker: &mut Linker<R>, code: &mut Vec<W<'static>>) {
-    let implementation = linker.classes.load_builtin(Builtin::LiveHttpUrlConnection);
+fn disconnected<R: Read + Seek>(
+    jar_delegates: bool,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) {
+    // Live HTTP keeps transport state on the host. Other implementations
+    // (including user-defined Java subclasses) own the protected flag.
+    let live = linker.classes.load_builtin(Builtin::LiveHttpUrlConnection);
+    let base = linker.classes.load_builtin(Builtin::UrlConnection);
     code.extend([
         W::LocalGet(0),
-        W::RefTestNonNull(HeapType::Concrete(implementation)),
-        W::If(BlockType::Empty),
+        W::RefTestNonNull(HeapType::Concrete(live)),
+        W::If(BlockType::Result(ValType::I32)),
     ]);
     number(op::CONNECTED, W::I32Const(0), linker, code);
-    code.extend([W::I64Const(0), W::I64Ne, W::If(BlockType::Empty)]);
+    code.extend([W::I64Const(0), W::I64Ne, W::Else]);
+    field(base, CONNECTED, 0, code);
+    if jar_delegates {
+        // The JDK JAR handler forwards cache, interaction, timestamp and
+        // header settings to the underlying connection. Reading the embedded
+        // JAR does not connect that delegate. Input/output flags stay local.
+        let embedded = linker
+            .classes
+            .load_builtin(Builtin::ArchiveJarUrlConnection);
+        code.extend([
+            W::LocalGet(0),
+            W::RefTestNonNull(HeapType::Concrete(embedded)),
+            W::I32Eqz,
+            W::I32And,
+        ]);
+    }
+    code.extend([W::End, W::If(BlockType::Empty)]);
     exceptions::throw_new_with_message(
         linker.exception(Builtin::IllegalStateException),
         W::Call(concat::word("Already connected", linker)),
         code,
     );
-    code.extend([W::End, W::End]);
-    let file = linker.classes.load_builtin(Builtin::FileUrlConnection);
-    code.extend([
-        W::LocalGet(0),
-        W::RefTestNonNull(HeapType::Concrete(file)),
-        W::If(BlockType::Empty),
-    ]);
-    field(file, FILE_STREAM, 0, code);
-    code.extend([W::RefIsNull, W::I32Eqz, W::If(BlockType::Empty)]);
-    exceptions::throw_new_with_message(
-        linker.exception(Builtin::IllegalStateException),
-        W::Call(concat::word("Already connected", linker)),
-        code,
-    );
-    code.extend([W::End, W::End]);
+    code.push(W::End);
 }
 
 fn base_header<R: Read + Seek>(
@@ -700,7 +791,7 @@ fn base_header<R: Read + Seek>(
     code: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
     let map = Builtin::Collections(collections::Class::LinkedHashMap);
-    disconnected(linker, code);
+    disconnected(true, linker, code);
     if set {
         nonnull(1, linker, code);
         field(base, REQUEST_HEADERS, 0, code);
@@ -778,6 +869,13 @@ pub(super) fn initialize<R: Read + Seek>(
     code: &mut Vec<W<'static>>,
 ) -> Result<()> {
     store(base, 0, W::LocalGet(1), code);
+    store(base, DO_INPUT, W::I32Const(1), code);
+    store(
+        base,
+        INTERACTION,
+        W::GlobalGet(linker.url_connection_default_interaction()),
+        code,
+    );
     code.extend([W::LocalGet(0), cast(base)]);
     cache_defaults::initial(1, nullable_url, linker, code)?;
     code.push(W::StructSet {
@@ -841,6 +939,24 @@ fn number<R: Read + Seek>(
     ]);
 }
 
+fn initial_fields<R: Read + Seek>(
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    cache_defaults::initial(0, false, linker, code)?;
+    code.extend([
+        W::RefNull(NULL_REF),
+        W::I32Const(0),
+        W::I32Const(0),
+        W::I32Const(0),
+        W::I32Const(0),
+        W::I32Const(1),
+        W::GlobalGet(linker.url_connection_default_interaction()),
+        W::I64Const(0),
+    ]);
+    Ok(())
+}
+
 pub(super) fn open<R: Read + Seek>(
     url: u32,
     linker: &mut Linker<R>,
@@ -855,13 +971,7 @@ pub(super) fn open<R: Read + Seek>(
     ordinary::protocol(url, "http", linker, code)?;
     ordinary::protocol(url, "https", linker, code)?;
     code.extend([W::I32Or, W::If(BlockType::Empty), W::LocalGet(0)]);
-    cache_defaults::initial(0, false, linker, code)?;
-    code.extend([
-        W::RefNull(NULL_REF),
-        W::I32Const(0),
-        W::I32Const(0),
-        W::I32Const(0),
-    ]);
+    initial_fields(linker, code)?;
     code.extend([W::I32Const(-1), W::I64Const(-1), W::I32Const(-1)]);
     ordinary::source_chars(url, 0, linker, code)?;
     code.extend([
@@ -885,12 +995,8 @@ pub(super) fn open<R: Read + Seek>(
     ]);
     ordinary::protocol(url, "file", linker, code)?;
     code.extend([W::If(BlockType::Empty), W::LocalGet(0)]);
-    cache_defaults::initial(0, false, linker, code)?;
+    initial_fields(linker, code)?;
     code.extend([
-        W::RefNull(NULL_REF),
-        W::I32Const(0),
-        W::I32Const(0),
-        W::I32Const(0),
         W::RefNull(NULL_REF),
         W::StructNew(linker.builtin_instance(Builtin::FileUrlConnection)),
         W::Return,
@@ -925,14 +1031,10 @@ pub(super) fn open<R: Read + Seek>(
     code.push(W::End);
     jar::open(linker, code)?;
     code.push(W::LocalGet(0));
-    cache_defaults::initial(0, false, linker, code)?;
-    code.extend([
-        W::RefNull(NULL_REF),
-        W::I32Const(0),
-        W::I32Const(0),
-        W::I32Const(0),
-        W::StructNew(linker.builtin_instance(Builtin::ArchiveUrlConnection)),
-    ]);
+    initial_fields(linker, code)?;
+    code.extend([W::StructNew(
+        linker.builtin_instance(Builtin::ArchiveUrlConnection),
+    )]);
     Ok(())
 }
 
@@ -951,6 +1053,7 @@ fn file_stream<R: Read + Seek>(
         W::LocalSet(1),
     ]);
     store(class, FILE_STREAM, W::LocalGet(1), code);
+    store(base, CONNECTED, W::I32Const(1), code);
     code.push(W::End);
     if returned {
         code.push(W::LocalGet(1));
@@ -1003,6 +1106,19 @@ fn http_stream<R: Read + Seek>(
     code: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
     let class = linker.classes.load_builtin(Builtin::LiveHttpUrlConnection);
+    if !error {
+        field(class, DO_INPUT, 0, code);
+        code.extend([W::I32Eqz, W::If(BlockType::Empty)]);
+        exceptions::throw_new_with_message(
+            linker.exception(Builtin::ProtocolException),
+            W::Call(concat::word(
+                "Cannot read from URLConnection if doInput=false (call setDoInput(true))",
+                linker,
+            )),
+            code,
+        );
+        code.push(W::End);
+    }
     native(linker, code);
     code.extend([
         W::I32Const(i32::from(error)),

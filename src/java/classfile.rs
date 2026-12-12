@@ -36,12 +36,80 @@ pub(crate) const ANNOTATION: u16 = 0x2000;
 pub(crate) const ENUM: u16 = 0x4000;
 pub(super) const RUNTIME_BINDING: &str = "JavawcRuntimeBinding";
 
+/// Ordered top-level attribute names for java.lang.classfile readers only.
+#[derive(Default)]
+pub(crate) struct ModelAttributes {
+    pub class: Vec<String>,
+    pub fields: Vec<Vec<String>>,
+    pub methods: Vec<Vec<String>>,
+    pub inner_classes: Vec<InnerClassInfo>,
+    pub annotations: Vec<(ModelOwner, ModelAnnotation)>,
+}
+
+pub(crate) enum ModelAnnotation {
+    Declaration(bool, Vec<RuntimeAnnotation>),
+    Parameters(bool, Vec<Vec<RuntimeAnnotation>>),
+    Default(AnnotationValue),
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum ModelOwner {
+    Class,
+    Field(usize),
+    Method(usize),
+}
+
+impl ModelAttributes {
+    fn record(
+        &mut self,
+        owner: ModelOwner,
+        pool: &Pool,
+        attribute: &str,
+        bytes: &[u8],
+    ) -> Result<()> {
+        let order = match owner {
+            ModelOwner::Class => &mut self.class,
+            ModelOwner::Field(i) => &mut self.fields[i],
+            ModelOwner::Method(i) => &mut self.methods[i],
+        };
+        order.push(attribute.to_owned());
+        let annotation = match attribute {
+            "RuntimeVisibleAnnotations" | "RuntimeInvisibleAnnotations" => {
+                ModelAnnotation::Declaration(
+                    attribute == "RuntimeVisibleAnnotations",
+                    annotations::read_attribute(pool, bytes, |_| true)?,
+                )
+            }
+            "RuntimeVisibleParameterAnnotations" | "RuntimeInvisibleParameterAnnotations" => {
+                ModelAnnotation::Parameters(
+                    attribute == "RuntimeVisibleParameterAnnotations",
+                    annotations::read_parameters(pool, bytes)?,
+                )
+            }
+            "AnnotationDefault" => {
+                ModelAnnotation::Default(annotations::read_default(pool, bytes)?)
+            }
+            _ => return Ok(()),
+        };
+        self.annotations.push((owner, annotation));
+        Ok(())
+    }
+}
+
+pub(crate) struct InnerClassInfo {
+    pub inner: String,
+    pub outer: Option<String>,
+    pub simple: Option<String>,
+    pub access: u16,
+}
+
 pub(crate) struct ClassFile {
     pub version: ClassVersion,
     pub access: u16,
     pub name: String,
     pub simple_name: String,
     pub nesting: ClassNesting,
+    pub declared_member_classes: Vec<(u16, String)>,
     inner_access: Option<u16>,
     pub enclosing_method: Option<EnclosingMethod>,
     pub module: Option<ModuleDescriptor>,
@@ -166,6 +234,7 @@ pub(crate) struct Code {
     pub handlers: Vec<ExceptionHandler>,
     pub stack_map: Option<Vec<u8>>,
     pub lines: Vec<(usize, u16)>,
+    pub local_names: Vec<(u16, std::ops::Range<usize>, String)>,
 }
 
 pub(crate) struct ExceptionHandler {
@@ -266,6 +335,7 @@ impl ClassFile {
             remap_servlet,
             names,
             hidden_name,
+            None,
         )?;
         ensure!(
             consumed == bytes.len(),
@@ -280,11 +350,21 @@ impl ClassFile {
         preview: bool,
         remap_servlet: bool,
     ) -> Result<(Self, usize)> {
-        Self::read_structure(bytes, Some((target, preview)), remap_servlet, None, None)
+        Self::read_structure(
+            bytes,
+            Some((target, preview)),
+            remap_servlet,
+            None,
+            None,
+            None,
+        )
     }
 
-    pub(crate) fn read_model(bytes: &[u8]) -> Result<Self> {
-        Self::read_structure(bytes, None, false, None, None).map(|(model, _)| model)
+    pub(crate) fn read_model(bytes: &[u8]) -> Result<(Self, ModelAttributes)> {
+        let mut attributes = ModelAttributes::default();
+        let (model, _) =
+            Self::read_structure(bytes, None, false, None, None, Some(&mut attributes))?;
+        Ok((model, attributes))
     }
 
     fn read_structure(
@@ -293,6 +373,7 @@ impl ClassFile {
         remap_servlet: bool,
         names: Option<Arc<HashMap<String, String>>>,
         hidden_name: Option<&str>,
+        mut model: Option<&mut ModelAttributes>,
     ) -> Result<(Self, usize)> {
         let mut input = Reader::new(bytes);
         ensure!(input.u32()? == 0xcafebabe, "invalid classfile magic");
@@ -351,7 +432,13 @@ impl ClassFile {
             let mut signature = None;
             let mut visible_annotations = None;
             let mut visible_type_annotations = None;
+            if let Some(model) = model.as_mut() {
+                model.fields.push(Vec::new());
+            }
             attributes(&pool, &mut input, |attribute, bytes| {
+                if let Some(model) = model.as_mut() {
+                    model.record(ModelOwner::Field(fields.len()), &pool, attribute, bytes)?;
+                }
                 if attribute == "ConstantValue" {
                     ensure!(constant.is_none(), "duplicate ConstantValue attribute");
                     let mut value = Reader::new(bytes);
@@ -413,7 +500,13 @@ impl ClassFile {
             let mut annotation_default = None;
             let mut visible_annotations = None;
             let mut visible_type_annotations = None;
+            if let Some(model) = model.as_mut() {
+                model.methods.push(Vec::new());
+            }
             attributes(&pool, &mut input, |attribute, bytes| {
+                if let Some(model) = model.as_mut() {
+                    model.record(ModelOwner::Method(methods.len()), &pool, attribute, bytes)?;
+                }
                 if attribute == "Code" {
                     ensure!(code.is_none(), "duplicate Code attribute");
                     code = Some(
@@ -503,6 +596,7 @@ impl ClassFile {
         let mut inner_access = None;
         let mut enclosing_method = None;
         let mut inner_classes = false;
+        let mut declared_member_classes = Vec::new();
         let mut bootstraps = None;
         let mut source_file = None;
         let mut visible_annotations = None;
@@ -512,6 +606,9 @@ impl ClassFile {
         let mut module_packages = None;
         let mut module_main_class = None;
         attributes(&pool, &mut input, |attribute, bytes| {
+            if let Some(model) = model.as_mut() {
+                model.record(ModelOwner::Class, &pool, attribute, bytes)?;
+            }
             let mut value = Reader::new(bytes);
             match attribute {
                 "Signature" => return read_signature(&pool, &mut signature, bytes),
@@ -544,10 +641,23 @@ impl ClassFile {
                     inner_classes = true;
                     let mut declared = false;
                     for _ in 0..value.u16()? {
-                        let member = pool.class(value.u16()?)?;
+                        let member_index = value.u16()?;
+                        let member = pool.class(member_index)?;
                         let owner = value.u16()?;
                         let simple = value.u16()?;
                         let access = value.u16()?;
+                        if let Some(model) = model.as_mut() {
+                            model.inner_classes.push(InnerClassInfo {
+                                inner: member.clone(),
+                                outer: (owner != 0).then(|| pool.class(owner)).transpose()?,
+                                simple: (simple != 0).then(|| pool.text(simple)).transpose()?,
+                                access,
+                            });
+                        }
+                        if owner != 0 && pool.class(owner)? == name {
+                            declared_member_classes
+                                .push((member_index, pool.unlinked_class(member_index)?));
+                        }
                         if member == name {
                             ensure!(!declared, "duplicate InnerClasses entry for {name}");
                             declared = true;
@@ -687,6 +797,7 @@ impl ClassFile {
                 name,
                 simple_name,
                 nesting,
+                declared_member_classes,
                 inner_access,
                 enclosing_method,
                 module,
@@ -841,6 +952,13 @@ impl ClassFile {
         Ok(Some(parameters))
     }
 
+    pub(crate) fn is_inline_literal(&self, index: u16) -> Result<bool> {
+        Ok(matches!(
+            self.pool.entry(index)?,
+            Constant::String(_) | Constant::Number(_)
+        ))
+    }
+
     pub fn literal(&self, index: u16) -> Result<Literal> {
         match self.pool.entry(index)? {
             Constant::Number(number) => Ok(Literal::Number(*number)),
@@ -853,6 +971,10 @@ impl ClassFile {
                 .with_context(|| format!("string constant #{index} requires a Utf8 entry")),
             _ => bail!("constant #{index} has an unsupported kind for ldc"),
         }
+    }
+
+    pub(crate) fn class_symbol(&self, index: u16) -> Result<String> {
+        self.pool.unlinked_class(index)
     }
 
     /// Runtime class definition can be reached directly, through method
@@ -896,12 +1018,17 @@ impl ClassFile {
     }
 
     pub fn method_ref(&self, index: u16) -> Result<(MethodRef, bool)> {
+        self.method_ref_with_class(index)
+            .map(|(method, interface, _)| (method, interface))
+    }
+
+    pub(crate) fn method_ref_with_class(&self, index: u16) -> Result<(MethodRef, bool, u16)> {
         let (class, member, interface) = match *self.pool.entry(index)? {
             Constant::MethodRef(class, member) => (class, member, false),
             Constant::InterfaceMethodRef(class, member) => (class, member, true),
             _ => bail!("constant #{index} is not a method reference"),
         };
-        Ok((self.member_ref(class, member)?, interface))
+        Ok((self.member_ref(class, member)?, interface, class))
     }
 
     pub fn dynamic_call(&self, index: u16) -> Result<DynamicCall<'_>> {
@@ -982,10 +1109,14 @@ impl ClassFile {
     }
 
     pub fn field_ref(&self, index: u16) -> Result<FieldRef> {
+        self.field_ref_with_class(index).map(|(field, _)| field)
+    }
+
+    pub(crate) fn field_ref_with_class(&self, index: u16) -> Result<(FieldRef, u16)> {
         let Constant::FieldRef(class, member) = *self.pool.entry(index)? else {
             bail!("constant #{index} is not a field reference");
         };
-        self.member_ref(class, member)
+        Ok((self.member_ref(class, member)?, class))
     }
 
     fn member_ref(&self, class: u16, member: u16) -> Result<MethodRef> {
@@ -1064,11 +1195,12 @@ fn member(pool: &Pool, input: &mut Reader<'_>) -> Result<(u16, String, String)> 
 
 /// Returns classfile declarations for the class identity in `this_class`.
 /// Concrete declarations need a Code attribute to be valid on a JVM.
+#[cfg(test)]
 pub(crate) fn declaration_stub(bytes: &[u8]) -> Result<Vec<u8>> {
     declaration_stub_impl(bytes, &[])
 }
 
-pub(crate) fn bound_declaration_stub(bytes: &[u8]) -> Result<Vec<u8>> {
+pub fn bound_declaration_stub(bytes: &[u8]) -> Result<Vec<u8>> {
     declaration_stub_impl(bytes, &openssl::sha::sha256(bytes))
 }
 
@@ -1203,12 +1335,25 @@ fn read_code(pool: &Pool, bytes: &[u8]) -> Result<Code> {
         .collect::<Result<_>>()?;
     let mut stack_map = None;
     let mut lines = Vec::new();
+    let mut local_names = Vec::new();
     attributes(pool, &mut input, |name, bytes| {
         if name == "StackMapTable" {
             ensure!(
                 stack_map.replace(bytes.to_vec()).is_none(),
                 "duplicate StackMapTable attribute"
             );
+        }
+        if name == "LocalVariableTable" {
+            let mut table = Reader::new(bytes);
+            for _ in 0..table.u16()? {
+                let start = usize::from(table.u16()?);
+                let end = start + usize::from(table.u16()?);
+                let name = pool.text(table.u16()?)?;
+                let _descriptor = table.u16()?;
+                let slot = table.u16()?;
+                local_names.push((slot, start..end, name));
+            }
+            table.finish()?;
         }
         if name == "LineNumberTable" {
             let mut table = Reader::new(bytes);
@@ -1230,6 +1375,7 @@ fn read_code(pool: &Pool, bytes: &[u8]) -> Result<Code> {
         handlers,
         stack_map,
         lines,
+        local_names,
     })
 }
 
@@ -1405,7 +1551,10 @@ pub(crate) fn map_descriptor_names(descriptor: &str, names: &HashMap<String, Str
 }
 
 fn remap_servlet_descriptor(descriptor: String) -> String {
-    if !descriptor.contains("Ljavax/servlet/") && !descriptor.contains("Ljavax/json/") {
+    if !descriptor.contains("Ljavax/servlet/")
+        && !descriptor.contains("Ljavax/json/")
+        && !descriptor.contains("Ljavax/annotation/security/")
+    {
         return descriptor;
     }
     let mut mapped = String::with_capacity(descriptor.len());
@@ -1425,8 +1574,14 @@ fn remap_servlet_descriptor(descriptor: String) -> String {
 
 pub(crate) fn jakarta_suffix(name: &str, separator: char) -> Option<&str> {
     let suffix = name.strip_prefix("javax")?.strip_prefix(separator)?;
-    let (package, _) = suffix.split_once(separator)?;
-    matches!(package, "servlet" | "json").then_some(suffix)
+    let (package, rest) = suffix.split_once(separator)?;
+    // javax.annotation.processing belongs to java.compiler and must stay intact.
+    (matches!(package, "servlet" | "json")
+        || package == "annotation"
+            && rest
+                .split_once(separator)
+                .is_some_and(|(part, _)| part == "security"))
+    .then_some(suffix)
 }
 
 #[cfg(test)]

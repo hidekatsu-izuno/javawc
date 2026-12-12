@@ -28,8 +28,8 @@ pub(super) use priority_queue::remove_identity as priority_queue_remove_identity
 mod queue;
 pub(super) mod random;
 mod removal_marks;
-mod scanner;
 pub(super) mod resource_bundle;
+mod scanner;
 pub(super) mod set;
 mod singleton;
 mod singleton_set;
@@ -97,9 +97,11 @@ pub(super) enum Class {
     Scanner,
     Uuid,
     Random,
+    RandomGenerator,
+    RandomSupplier,
     ArrayEnumeration,
     CompoundEnumeration,
-    ResourceIterator,
+    ResourceSupplier,
     Iterator,
     EnumerationIterator,
     IteratorEnumeration,
@@ -138,6 +140,7 @@ pub(super) enum Class {
     ArraySet,
     HashSet,
     LinkedHashSet,
+    ReversedLinkedSet,
     AbstractSet,
     BitSet,
     EnumSet,
@@ -161,8 +164,15 @@ pub(super) enum Class {
     CheckedIterator,
     CheckedListIterator,
     CheckedListOperator,
+    SynchronizedMap,
+    SynchronizedSortedMap,
+    SynchronizedNavigableMap,
+    SynchronizedSortedSet,
+    SynchronizedNavigableSet,
     SynchronizedCollection,
     SynchronizedSet,
+    SynchronizedList,
+    SynchronizedRandomAccessList,
     ImmutableSet,
     ListIterator,
     RandomAccess,
@@ -177,6 +187,8 @@ pub(super) enum Class {
     Queue,
     Deque,
     AbstractQueue,
+    AsLifoQueue,
+    CheckedQueue,
     ConcurrentLinkedQueue,
     ConcurrentLinkedQueueNode,
     ConcurrentLinkedQueueIterator,
@@ -271,6 +283,8 @@ pub(super) enum Class {
     EmptyIterator,
     EmptyListIterator,
     EmptyEnumeration,
+    CopiesList,
+    CopiesFunction,
     SingletonList,
     SingletonSet,
     SingletonSetIterator,
@@ -286,6 +300,7 @@ pub(super) enum Class {
     MapEntry,
     EntryComparator,
     UnmodifiableMap,
+    UnmodifiableSortedMap,
     UnmodifiableEntrySet,
     UnmodifiableEntryIterator,
     UnmodifiableEntry,
@@ -386,9 +401,11 @@ impl Class {
         Self::Scanner,
         Self::Uuid,
         Self::Random,
+        Self::RandomGenerator,
+        Self::RandomSupplier,
         Self::ArrayEnumeration,
         Self::CompoundEnumeration,
-        Self::ResourceIterator,
+        Self::ResourceSupplier,
         Self::Iterator,
         Self::EnumerationIterator,
         Self::IteratorEnumeration,
@@ -427,6 +444,7 @@ impl Class {
         Self::ArraySet,
         Self::HashSet,
         Self::LinkedHashSet,
+        Self::ReversedLinkedSet,
         Self::AbstractSet,
         Self::BitSet,
         Self::EnumSet,
@@ -450,8 +468,15 @@ impl Class {
         Self::CheckedIterator,
         Self::CheckedListIterator,
         Self::CheckedListOperator,
+        Self::SynchronizedMap,
+        Self::SynchronizedSortedMap,
+        Self::SynchronizedNavigableMap,
+        Self::SynchronizedSortedSet,
+        Self::SynchronizedNavigableSet,
         Self::SynchronizedCollection,
         Self::SynchronizedSet,
+        Self::SynchronizedList,
+        Self::SynchronizedRandomAccessList,
         Self::ImmutableSet,
         Self::ListIterator,
         Self::RandomAccess,
@@ -466,6 +491,8 @@ impl Class {
         Self::Queue,
         Self::Deque,
         Self::AbstractQueue,
+        Self::AsLifoQueue,
+        Self::CheckedQueue,
         Self::ConcurrentLinkedQueue,
         Self::ConcurrentLinkedQueueNode,
         Self::ConcurrentLinkedQueueIterator,
@@ -560,6 +587,8 @@ impl Class {
         Self::EmptyIterator,
         Self::EmptyListIterator,
         Self::EmptyEnumeration,
+        Self::CopiesList,
+        Self::CopiesFunction,
         Self::SingletonList,
         Self::SingletonSet,
         Self::SingletonSetIterator,
@@ -575,6 +604,7 @@ impl Class {
         Self::MapEntry,
         Self::EntryComparator,
         Self::UnmodifiableMap,
+        Self::UnmodifiableSortedMap,
         Self::UnmodifiableEntrySet,
         Self::UnmodifiableEntryIterator,
         Self::UnmodifiableEntry,
@@ -675,9 +705,11 @@ impl Class {
             Self::Scanner => "java/util/Scanner",
             Self::Uuid => "java/util/UUID",
             Self::Random => "java/util/Random",
+            Self::RandomGenerator => "java/util/random/RandomGenerator",
+            Self::RandomSupplier => "javawc/internal/RandomSupplier",
             Self::ArrayEnumeration => "javawc/internal/ArrayEnumeration",
             Self::CompoundEnumeration => "javawc/internal/CompoundEnumeration",
-            Self::ResourceIterator => "javawc/internal/ResourceIterator",
+            Self::ResourceSupplier => "javawc/internal/ResourceSupplier",
             Self::Iterator => "java/util/Iterator",
             Self::EnumerationIterator => "javawc/internal/EnumerationIterator",
             Self::IteratorEnumeration => "java/util/Collections$3",
@@ -718,6 +750,7 @@ impl Class {
             Self::ArraySet => "javawc/internal/ArraySet",
             Self::HashSet => "java/util/HashSet",
             Self::LinkedHashSet => "java/util/LinkedHashSet",
+            Self::ReversedLinkedSet => "java/util/LinkedHashSet$1ReverseLinkedHashSetView",
             Self::AbstractSet => "java/util/AbstractSet",
             Self::BitSet => "java/util/BitSet",
             Self::EnumSet => "java/util/EnumSet",
@@ -743,8 +776,17 @@ impl Class {
             Self::CheckedIterator => "java/util/Collections$CheckedCollection$1",
             Self::CheckedListIterator => "java/util/Collections$CheckedList$1",
             Self::CheckedListOperator => "javawc/internal/CheckedListOperator",
+            Self::SynchronizedMap => "java/util/Collections$SynchronizedMap",
+            Self::SynchronizedSortedMap => "java/util/Collections$SynchronizedSortedMap",
+            Self::SynchronizedNavigableMap => "java/util/Collections$SynchronizedNavigableMap",
+            Self::SynchronizedSortedSet => "java/util/Collections$SynchronizedSortedSet",
+            Self::SynchronizedNavigableSet => "java/util/Collections$SynchronizedNavigableSet",
             Self::SynchronizedCollection => "java/util/Collections$SynchronizedCollection",
             Self::SynchronizedSet => "java/util/Collections$SynchronizedSet",
+            Self::SynchronizedList => "java/util/Collections$SynchronizedList",
+            Self::SynchronizedRandomAccessList => {
+                "java/util/Collections$SynchronizedRandomAccessList"
+            }
             Self::ImmutableSet => "javawc/internal/ImmutableSet",
             Self::ListIterator => "java/util/ListIterator",
             Self::RandomAccess => "java/util/RandomAccess",
@@ -759,6 +801,8 @@ impl Class {
             Self::Queue => "java/util/Queue",
             Self::Deque => "java/util/Deque",
             Self::AbstractQueue => "java/util/AbstractQueue",
+            Self::AsLifoQueue => "java/util/Collections$AsLIFOQueue",
+            Self::CheckedQueue => "java/util/Collections$CheckedQueue",
             Self::ConcurrentLinkedQueue => "java/util/concurrent/ConcurrentLinkedQueue",
             Self::ConcurrentLinkedQueueNode => "java/util/concurrent/ConcurrentLinkedQueue$Node",
             Self::ConcurrentLinkedQueueIterator => "java/util/concurrent/ConcurrentLinkedQueue$Itr",
@@ -857,6 +901,8 @@ impl Class {
             Self::EmptyIterator => "java/util/Collections$EmptyIterator",
             Self::EmptyListIterator => "java/util/Collections$EmptyListIterator",
             Self::EmptyEnumeration => "java/util/Collections$EmptyEnumeration",
+            Self::CopiesList => "java/util/Collections$CopiesList",
+            Self::CopiesFunction => "javawc/internal/CopiesFunction",
             Self::SingletonList => "java/util/Collections$SingletonList",
             Self::SingletonSet => "java/util/Collections$SingletonSet",
             Self::SingletonSetIterator => "java/util/Collections$1",
@@ -872,6 +918,7 @@ impl Class {
             Self::MapEntry => "java/util/Map$Entry",
             Self::EntryComparator => "javawc/internal/MapEntryComparator",
             Self::UnmodifiableMap => "java/util/Collections$UnmodifiableMap",
+            Self::UnmodifiableSortedMap => "java/util/Collections$UnmodifiableSortedMap",
             Self::UnmodifiableEntrySet => {
                 "java/util/Collections$UnmodifiableMap$UnmodifiableEntrySet"
             }
@@ -975,12 +1022,16 @@ impl Class {
     }
 
     pub fn since(self) -> u16 {
+        if self == Self::RandomGenerator {
+            return 17;
+        }
         if matches!(
             self,
             Self::SequencedCollection
                 | Self::SequencedSet
                 | Self::SequencedMap
                 | Self::SequencedSetFromMap
+                | Self::ReversedLinkedSet
                 | Self::ReversedLinkedMap
                 | Self::EntrySnapshot
                 | Self::SequencedKeys
@@ -1023,7 +1074,7 @@ impl Class {
             11
         } else if matches!(
             self,
-            Self::ResourceIterator
+            Self::ResourceSupplier
                 | Self::ImmutableCollections
                 | Self::List12
                 | Self::ListN
@@ -1046,6 +1097,7 @@ impl Class {
         matches!(
             self,
             Self::Enumeration
+                | Self::RandomGenerator
                 | Self::Iterator
                 | Self::Iterable
                 | Self::Collection
@@ -1192,14 +1244,21 @@ impl Class {
             Self::IdentityKeySpliterator
             | Self::IdentityValueSpliterator
             | Self::IdentityEntrySpliterator => FINAL,
-            Self::SetFromMap | Self::SequencedSetFromMap => 0,
+            Self::SetFromMap | Self::SequencedSetFromMap | Self::ReversedLinkedSet => 0,
             Self::HashtableKeys
             | Self::HashtableValues
             | Self::HashtableEntries
             | Self::HashtableEnumerator
             | Self::HashtableEntry
             | Self::PropertiesEntries
+            | Self::SynchronizedMap
+            | Self::SynchronizedSortedMap
+            | Self::SynchronizedNavigableMap
+            | Self::SynchronizedSortedSet
+            | Self::SynchronizedNavigableSet
             | Self::SynchronizedCollection
+            | Self::SynchronizedList
+            | Self::SynchronizedRandomAccessList
             | Self::SynchronizedSet => 0,
             Self::ConcurrentCollectionView => ABSTRACT,
             Self::ConcurrentTraverser | Self::ConcurrentIterator => 0,
@@ -1211,6 +1270,9 @@ impl Class {
             | Self::ConcurrentEntryIterator => FINAL,
             Self::UnmodifiableCollection
             | Self::UnmodifiableList
+            | Self::CopiesList
+            | Self::CheckedQueue
+            | Self::AsLifoQueue
             | Self::CheckedCollection
             | Self::CheckedSet
             | Self::CheckedSortedSet
@@ -1228,7 +1290,9 @@ impl Class {
             | Self::WeakEntries
             | Self::WeakIterator
             | Self::WeakSpliterator => 0,
-            Self::WeakKeySpliterator | Self::WeakValueSpliterator | Self::WeakEntrySpliterator => FINAL,
+            Self::WeakKeySpliterator | Self::WeakValueSpliterator | Self::WeakEntrySpliterator => {
+                FINAL
+            }
             Self::EntrySnapshot => PUBLIC | FINAL,
             Self::EntryComparator => FINAL,
             Self::SimpleEntry | Self::SimpleImmutableEntry => PUBLIC,
@@ -1253,8 +1317,11 @@ impl Class {
             Self::ArrayDequeSpliterator
             | Self::ArrayListSpliterator
             | Self::CopyOnWriteIterator => FINAL,
-            Self::TreeMapEntry | Self::TreeMapAscendingRange | Self::TreeMapDescendingRange => FINAL,
+            Self::TreeMapEntry | Self::TreeMapAscendingRange | Self::TreeMapDescendingRange => {
+                FINAL
+            }
             Self::TreeMapRange => ABSTRACT,
+            Self::UnmodifiableMap | Self::UnmodifiableSortedMap => 0,
             Self::CheckedMap | Self::CheckedSortedMap | Self::CheckedNavigableMap => 0,
             Self::TreeMapKeys
             | Self::TreeMapValues
@@ -1294,6 +1361,7 @@ impl Class {
             | Self::ArrayListSubList
             | Self::AbstractSubList
             | Self::Vector
+            | Self::CopiesList
             | Self::SingletonList
             | Self::ImmutableList
             | Self::List12
@@ -1301,7 +1369,9 @@ impl Class {
             | Self::ArraysList
             | Self::EmptyList => Self::AbstractList,
             Self::Stack => Self::Vector,
-            Self::PriorityQueue | Self::ConcurrentLinkedQueue => Self::AbstractQueue,
+            Self::PriorityQueue | Self::ConcurrentLinkedQueue | Self::AsLifoQueue => {
+                Self::AbstractQueue
+            }
             Self::AbstractSequentialList => Self::AbstractList,
             Self::LinkedList => Self::AbstractSequentialList,
             Self::ReversedLinkedList => Self::LinkedList,
@@ -1314,9 +1384,13 @@ impl Class {
             Self::HashSet | Self::EnumSet | Self::TreeSet => Self::AbstractSet,
             Self::ReverseSortedRange => Self::AbstractSet,
             Self::ReverseSortedMap | Self::ReverseSortedMapRange => Self::AbstractMap,
-            Self::ReverseSortedMapKeys | Self::ReverseSortedMapEntries
-            | Self::ReverseSortedMapRangeKeys | Self::ReverseSortedMapRangeEntries => Self::AbstractSet,
-            Self::ReverseSortedMapValues | Self::ReverseSortedMapRangeValues => Self::AbstractCollection,
+            Self::ReverseSortedMapKeys
+            | Self::ReverseSortedMapEntries
+            | Self::ReverseSortedMapRangeKeys
+            | Self::ReverseSortedMapRangeEntries => Self::AbstractSet,
+            Self::ReverseSortedMapValues | Self::ReverseSortedMapRangeValues => {
+                Self::AbstractCollection
+            }
             Self::UnmodifiableEntrySet => Self::AbstractSet,
             Self::LinkedHashSet => Self::HashSet,
             Self::UnmodifiableList | Self::UnmodifiableSet => Self::UnmodifiableCollection,
@@ -1325,15 +1399,20 @@ impl Class {
             Self::SortedSetSpliterator => Self::IteratorSpliterator,
             Self::EmptyReferenceSpliterator => Self::EmptySpliterator,
             Self::UnmodifiableRandomAccessList => Self::UnmodifiableList,
-            Self::CheckedList | Self::CheckedSet => Self::CheckedCollection,
+            Self::CheckedList | Self::CheckedSet | Self::CheckedQueue => Self::CheckedCollection,
             Self::CheckedSortedSet => Self::CheckedSet,
             Self::CheckedNavigableSet => Self::CheckedSortedSet,
             Self::CheckedRandomAccessList => Self::CheckedList,
             Self::ReversedRandomAccessList => Self::ReversedList,
-            Self::SynchronizedSet => Self::SynchronizedCollection,
+            Self::SynchronizedSet | Self::SynchronizedList => Self::SynchronizedCollection,
+            Self::SynchronizedRandomAccessList => Self::SynchronizedList,
+            Self::SynchronizedSortedSet => Self::SynchronizedSet,
+            Self::SynchronizedNavigableSet => Self::SynchronizedSortedSet,
+            Self::SynchronizedSortedMap => Self::SynchronizedMap,
+            Self::SynchronizedNavigableMap => Self::SynchronizedSortedMap,
             Self::Hashtable => Self::Dictionary,
             Self::Properties => Self::Hashtable,
-            Self::SetFromMap => Self::AbstractSet,
+            Self::SetFromMap | Self::ReversedLinkedSet => Self::AbstractSet,
             Self::SequencedSetFromMap => Self::SetFromMap,
             Self::RegularEnumSet | Self::JumboEnumSet => Self::EnumSet,
             Self::ImmutableSet
@@ -1360,6 +1439,7 @@ impl Class {
             Self::TreeMapKeys | Self::TreeMapEntries => Self::AbstractSet,
             Self::TreeMapValues => Self::AbstractCollection,
             Self::TreeMapAscendingRange | Self::TreeMapDescendingRange => Self::TreeMapRange,
+            Self::UnmodifiableSortedMap => Self::UnmodifiableMap,
             Self::CheckedSortedMap => Self::CheckedMap,
             Self::CheckedNavigableMap => Self::CheckedSortedMap,
             Self::SkipListKeys | Self::SkipListEntries => Self::AbstractSet,
@@ -1418,7 +1498,11 @@ impl Class {
     pub fn interfaces(self, release: u16) -> &'static [Builtin] {
         use Builtin::Collections;
         match self {
+            Self::Random if release >= 17 => {
+                &[Collections(Self::RandomGenerator), Builtin::Serializable]
+            }
             Self::Random => &[Builtin::Serializable],
+            Self::RandomSupplier => &[Builtin::Sam(super::sam::LONG_SUPPLIER)],
             Self::Scanner => &[Collections(Self::Iterator), Builtin::Closeable],
             Self::Uuid => &[
                 Builtin::Serializable,
@@ -1431,8 +1515,8 @@ impl Class {
             | Self::IteratorEnumeration
             | Self::ResourceBundleEnumeration
             | Self::VectorEnumeration => &[Collections(Self::Enumeration)],
+            Self::ResourceSupplier => &[Builtin::Sam(super::sam::SUPPLIER)],
             Self::EnumerationIterator
-            | Self::ResourceIterator
             | Self::AbstractListIterator
             | Self::ArrayListIterator
             | Self::ReversedListIterator
@@ -1555,17 +1639,26 @@ impl Class {
             | Self::ArraySpliterator => &[Collections(Self::Spliterator)],
             Self::ArrayDequeAppendConsumer => &[Builtin::Sam(super::sam::CONSUMER)],
             Self::AbstractQueue => &[Collections(Self::Queue)],
+            Self::AsLifoQueue | Self::CheckedQueue => {
+                &[Collections(Self::Queue), Builtin::Serializable]
+            }
             Self::ConcurrentLinkedQueue => &[Collections(Self::Queue), Builtin::Serializable],
             Self::PriorityQueue => &[Builtin::Serializable],
             Self::ArraySet | Self::AbstractSet => &[Collections(Self::Set)],
             Self::SetFromMap => &[Collections(Self::Set), Builtin::Serializable],
-            Self::SequencedSetFromMap => &[Collections(Self::SequencedSet)],
+            Self::SequencedSetFromMap | Self::ReversedLinkedSet => {
+                &[Collections(Self::SequencedSet)]
+            }
             Self::UnmodifiableSet => &[Collections(Self::Set), Builtin::Serializable],
             Self::UnmodifiableSortedSet => &[Collections(Self::SortedSet), Builtin::Serializable],
             Self::UnmodifiableNavigableSet => {
                 &[Collections(Self::NavigableSet), Builtin::Serializable]
             }
             Self::UnmodifiableCollection => &[Collections(Self::Collection), Builtin::Serializable],
+            Self::SynchronizedSortedMap => &[Collections(Self::SortedMap)],
+            Self::SynchronizedNavigableMap => &[Collections(Self::NavigableMap)],
+            Self::SynchronizedSortedSet => &[Collections(Self::SortedSet)],
+            Self::SynchronizedNavigableSet => &[Collections(Self::NavigableSet)],
             Self::SynchronizedCollection => &[Collections(Self::Collection), Builtin::Serializable],
             Self::SynchronizedSet | Self::PropertiesEntries => &[Collections(Self::Set)],
             Self::UnmodifiableList => &[Collections(Self::List)],
@@ -1574,8 +1667,11 @@ impl Class {
             Self::CheckedSet => &[Collections(Self::Set), Builtin::Serializable],
             Self::CheckedSortedSet => &[Collections(Self::SortedSet), Builtin::Serializable],
             Self::CheckedNavigableSet => &[Collections(Self::NavigableSet), Builtin::Serializable],
-            Self::CheckedList => &[Collections(Self::List)],
-            Self::CheckedRandomAccessList => &[Collections(Self::RandomAccess)],
+            Self::CheckedList | Self::SynchronizedList => &[Collections(Self::List)],
+            Self::CheckedRandomAccessList | Self::SynchronizedRandomAccessList => {
+                &[Collections(Self::RandomAccess)]
+            }
+            Self::CopiesFunction => &[Builtin::Sam(super::sam::INT_FUNCTION)],
             Self::CheckedListOperator => &[Builtin::Sam(super::sam::UNARY_OPERATOR)],
             Self::ImmutableSet
             | Self::EmptySet
@@ -1584,16 +1680,21 @@ impl Class {
             | Self::SingletonMap
             | Self::ImmutableMap1
             | Self::ImmutableMapN => &[Builtin::Serializable],
-            Self::BitSet | Self::EnumSet | Self::EnumMap => {
-                &[Builtin::Cloneable, Builtin::Serializable]
-            }
+            Self::BitSet | Self::EnumSet => &[Builtin::Cloneable, Builtin::Serializable],
             Self::Locale => &[Builtin::Cloneable, Builtin::Serializable],
-            Self::HashSet => &[
+            Self::EnumMap => &[Builtin::Serializable, Builtin::Cloneable],
+            Self::LinkedHashSet if release >= 21 => &[
+                Collections(Self::SequencedSet),
+                Builtin::Cloneable,
+                Builtin::Serializable,
+            ],
+            Self::HashSet | Self::LinkedHashSet => &[
                 Collections(Self::Set),
                 Builtin::Cloneable,
                 Builtin::Serializable,
             ],
-            Self::SingletonList
+            Self::CopiesList
+            | Self::SingletonList
             | Self::ImmutableList
             | Self::List12
             | Self::ListN
@@ -1601,9 +1702,10 @@ impl Class {
             | Self::EmptyList => &[Collections(Self::RandomAccess), Builtin::Serializable],
             Self::AbstractList => &[Collections(Self::List)],
             Self::AbstractMap | Self::SequencedMap => &[Collections(Self::Map)],
-            Self::UnmodifiableMap | Self::CheckedMap => {
+            Self::UnmodifiableMap | Self::CheckedMap | Self::SynchronizedMap => {
                 &[Collections(Self::Map), Builtin::Serializable]
             }
+            Self::UnmodifiableSortedMap => &[Collections(Self::SortedMap)],
             Self::CheckedSortedMap => &[Collections(Self::SortedMap), Builtin::Serializable],
             Self::CheckedNavigableMap => &[Collections(Self::NavigableMap), Builtin::Serializable],
             Self::UnmodifiableEntrySet => &[Builtin::Serializable],
@@ -1640,6 +1742,7 @@ impl Class {
             Self::ConcurrentEntryIterator => &[Collections(Self::Iterator)],
             Self::ConcurrentEntry => &[Collections(Self::MapEntry)],
             Self::LinkedHashMap if release >= 21 => &[Collections(Self::SequencedMap)],
+            Self::LinkedHashMap => &[Collections(Self::Map)],
             Self::ReversedLinkedMap => &[Collections(Self::SequencedMap)],
             Self::LinkedKeys | Self::LinkedEntries if release >= 21 => {
                 &[Collections(Self::SequencedSet)]
@@ -1647,7 +1750,12 @@ impl Class {
             Self::LinkedValues if release >= 21 => &[Collections(Self::SequencedCollection)],
             Self::SequencedKeys | Self::SequencedEntries => &[Collections(Self::SequencedSet)],
             Self::SequencedValues => &[Collections(Self::SequencedCollection)],
-            Self::HashMap | Self::IdentityHashMap | Self::Hashtable => &[
+            Self::IdentityHashMap => &[
+                Collections(Self::Map),
+                Builtin::Serializable,
+                Builtin::Cloneable,
+            ],
+            Self::HashMap | Self::Hashtable => &[
                 Collections(Self::Map),
                 Builtin::Cloneable,
                 Builtin::Serializable,
@@ -1719,8 +1827,9 @@ impl Class {
             Self::Scanner => scanner::FIELDS,
             Self::Uuid => &[ValType::I64, ValType::I64],
             Self::Random => random::FIELDS,
+            Self::RandomSupplier => &[PAYLOAD, ValType::I32, ValType::I64, ValType::I64],
             Self::CompoundEnumeration | Self::IteratorEnumeration => &[PAYLOAD; 2],
-            Self::ResourceIterator => &[PAYLOAD; 3],
+            Self::ResourceSupplier => &[PAYLOAD; 2],
             Self::EnumerationIterator
             | Self::ArraySet
             | Self::HashSet
@@ -1732,10 +1841,9 @@ impl Class {
             | Self::UnmodifiableEntry
             | Self::CheckedIterator => &[PAYLOAD],
             Self::UnmodifiableIterator => &[PAYLOAD, ValType::I32],
+            Self::AsLifoQueue | Self::CopiesFunction => &[PAYLOAD],
             Self::CheckedCollection => list::checked::VIEW_FIELDS,
-            Self::CheckedListIterator | Self::CheckedListOperator => {
-                list::checked::FIELDS
-            }
+            Self::CheckedListIterator | Self::CheckedListOperator => list::checked::FIELDS,
             Self::UnmodifiableMap => &[PAYLOAD; 4],
             Self::CheckedMap => map::checked::FIELDS,
             Self::CheckedEntrySet | Self::CheckedEntryIterator | Self::CheckedEntry => {
@@ -1753,7 +1861,9 @@ impl Class {
             Self::ImmutableMapIterator => &[PAYLOAD, ValType::I32, ValType::I32, ValType::I32],
             Self::KeyValueHolder => &[PAYLOAD; 2],
             Self::SynchronizedCollection | Self::Properties => &[PAYLOAD; 2],
-            Self::SetFromMap => &[PAYLOAD; 2],
+            Self::SynchronizedList => &[PAYLOAD],
+            Self::SynchronizedMap => &[PAYLOAD; 5],
+            Self::SetFromMap | Self::ReversedLinkedSet => &[PAYLOAD; 2],
             Self::AbstractList => &[ValType::I32],
             Self::ResourceBundle => &[PAYLOAD; 4],
             Self::ListResourceBundle | Self::PropertyResourceBundle => &[PAYLOAD],
@@ -1784,12 +1894,18 @@ impl Class {
             Self::ReverseSortedRangeIterator => sorted_set::reverse::FILTER_FIELDS,
             Self::ReverseSortedMap => map::reverse_sorted::FIELDS,
             Self::ReverseSortedMapRange => map::reverse_sorted::RANGE_FIELDS,
-            Self::ReverseSortedMapKeys | Self::ReverseSortedMapValues | Self::ReverseSortedMapEntries
-            | Self::ReverseSortedMapRangeKeys | Self::ReverseSortedMapRangeValues
-            | Self::ReverseSortedMapRangeEntries | Self::ReverseSortedMapRangeKeyIterator
+            Self::ReverseSortedMapKeys
+            | Self::ReverseSortedMapValues
+            | Self::ReverseSortedMapEntries
+            | Self::ReverseSortedMapRangeKeys
+            | Self::ReverseSortedMapRangeValues
+            | Self::ReverseSortedMapRangeEntries
+            | Self::ReverseSortedMapRangeKeyIterator
             | Self::ReverseSortedMapRangeValueIterator => map::reverse_sorted::VIEW_FIELDS,
             Self::ReverseSortedMapKeyIterator => map::reverse_sorted::KEY_FIELDS,
-            Self::ReverseSortedMapValueIterator | Self::ReverseSortedMapEntryIterator => map::reverse_sorted::PROJECTED_FIELDS,
+            Self::ReverseSortedMapValueIterator | Self::ReverseSortedMapEntryIterator => {
+                map::reverse_sorted::PROJECTED_FIELDS
+            }
             Self::ReverseSortedMapRangeIterator => map::reverse_sorted::FILTER_FIELDS,
             Self::ReverseSortedMapEntry => map::reverse_sorted::ENTRY_FIELDS,
             Self::ReversedListIterator | Self::ReversedListListIterator => {
@@ -1822,6 +1938,7 @@ impl Class {
             Self::LinkedListSpliterator => list::linked::SPLITERATOR_FIELDS,
             Self::Vector => &[PAYLOAD, ValType::I32, ValType::I32],
             Self::VectorEnumeration => &[PAYLOAD, ValType::I32],
+            Self::CopiesList => &[ValType::I32, PAYLOAD],
             Self::SingletonList | Self::ImmutableList | Self::List12 | Self::ArraysList => {
                 &[PAYLOAD]
             }
@@ -1897,7 +2014,7 @@ pub(super) enum Method {
     DelegateHasMore,
     DelegateNext,
     CompoundEnumeration(bool),
-    ResourceIterator(bool),
+    ResourceSupplier,
     Remove,
     ForEachRemaining,
     AddAll,
@@ -1934,6 +2051,7 @@ pub(super) enum Method {
 impl Method {
     runtime_methods! {
         class, name, descriptor => Self;
+        (RandomGenerator, "nextLong", "()J") => Self::Abstract,
         (Enumeration, "hasMoreElements", HAS_NEXT) => Self::Abstract,
         (Enumeration, "nextElement", NEXT) => Self::Abstract,
         (Enumeration, "asIterator", ITERATOR) => Self::AsIterator,
@@ -1950,8 +2068,7 @@ impl Method {
         (EnumerationIterator, "next", NEXT) => Self::DelegateNext,
         (CompoundEnumeration, "hasMoreElements", HAS_NEXT) => Self::CompoundEnumeration(false),
         (CompoundEnumeration, "nextElement", NEXT) => Self::CompoundEnumeration(true),
-        (ResourceIterator, "hasNext", HAS_NEXT) => Self::ResourceIterator(false),
-        (ResourceIterator, "next", NEXT) => Self::ResourceIterator(true),
+        (ResourceSupplier, "get", NEXT) => Self::ResourceSupplier,
     }
 
     pub fn find(class: Class, name: &str, descriptor: &str) -> Option<Self> {
@@ -2150,7 +2267,13 @@ impl Method {
     }
 
     pub fn since(self) -> u16 {
+        if let Self::Utility(utility::Method::ShuffleGenerator) = self {
+            return 21;
+        }
         if let Self::Deque(method) = self {
+            return method.since();
+        }
+        if let Self::Queue(method) = self {
             return method.since();
         }
         if let Self::PriorityQueue(method) = self {
@@ -2192,7 +2315,7 @@ impl Method {
         if matches!(
             self,
             Self::AsIterator
-                | Self::ResourceIterator(_)
+                | Self::ResourceSupplier
                 | Self::Singleton(singleton::Method::Factory { legacy: false, .. })
                 | Self::Singleton(singleton::Method::FromArray(false))
         ) {
@@ -2229,13 +2352,13 @@ impl Method {
             Self::CompoundEnumeration(next) => {
                 return super::resource::loader::enumeration(class, next, linker, code);
             }
-            Self::ResourceIterator(next) => {
-                return super::resource::loader::iterator(class, next, linker, code);
+            Self::ResourceSupplier => {
+                return super::resource::loader::supply(class, linker, code);
             }
             Self::List(method) => return method.emit(class, linker, code),
             Self::CopyOnWrite(method) => return method.emit(class, linker, code),
             Self::CopyOnWriteSet(method) => return method.emit(class, linker, code),
-            Self::Queue(method) => return method.emit(linker, code),
+            Self::Queue(method) => return method.emit(class, linker, code),
             Self::ConcurrentQueue(method) => return method.emit(class, linker, code),
             Self::PriorityQueue(method) => return method.emit(class, linker, code),
             Self::Deque(method) => return method.emit(class, linker, code),

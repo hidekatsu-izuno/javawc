@@ -13,10 +13,18 @@ use super::{
 pub(super) enum Op {
     Nop,
     Null,
-    New(String),
+    New {
+        name: String,
+        index: u16,
+    },
     NewArray(String),
+    NewReferenceArray {
+        component: String,
+        index: u16,
+    },
     MultiArray {
         class: String,
+        index: u16,
         dimensions: u8,
     },
     ArrayLength,
@@ -26,8 +34,11 @@ pub(super) enum Op {
     },
     Constant(Number),
     String(Vec<u16>),
-    ClassLiteral(String),
-    MethodHandleLiteral,
+    ClassLiteral {
+        name: String,
+        index: u16,
+    },
+    MethodHandleLiteral(u16),
     MethodTypeLiteral(String),
     DynamicConstant(u16),
     Load(Value, u16),
@@ -56,15 +67,20 @@ pub(super) enum Op {
         kind: CallKind,
         method: MethodRef,
         interface: bool,
+        index: u16,
+        class_index: u16,
     },
     InvokeDynamic(u16),
     Field {
         field: FieldRef,
+        index: u16,
+        class_index: u16,
         write: bool,
         is_static: bool,
     },
     Cast {
         class: String,
+        index: u16,
         test: bool,
     },
     Jump(usize),
@@ -208,7 +224,7 @@ fn instruction(class: &ClassFile, input: &mut Reader<'_>, offset: usize) -> Resu
                     class.version.major >= 51 && opcode != 0x14,
                     "invalid ldc of a method handle"
                 );
-                Op::MethodHandleLiteral
+                Op::MethodHandleLiteral(index)
             } else if let Some(descriptor) = class.method_type_constant(index)? {
                 ensure!(
                     class.version.major >= 51,
@@ -232,7 +248,7 @@ fn instruction(class: &ClassFile, input: &mut Reader<'_>, offset: usize) -> Resu
                     }
                     Literal::Class(class) => {
                         ensure!(opcode != 0x14, "ldc2_w cannot load a class mirror");
-                        Op::ClassLiteral(class)
+                        Op::ClassLiteral { name: class, index }
                     }
                 }
             }
@@ -376,11 +392,17 @@ fn instruction(class: &ClassFile, input: &mut Reader<'_>, offset: usize) -> Resu
         0xac..=0xaf => Op::Return(Some(primitive[usize::from(opcode - 0xac)])),
         0xb0 => Op::Return(Some(reference)),
         0xb1 => Op::Return(None),
-        0xb2..=0xb5 => Op::Field {
-            field: class.field_ref(input.u16()?)?,
-            write: opcode % 2 == 1,
-            is_static: opcode <= 0xb3,
-        },
+        0xb2..=0xb5 => {
+            let index = input.u16()?;
+            let (field, class_index) = class.field_ref_with_class(index)?;
+            Op::Field {
+                field,
+                index,
+                class_index,
+                write: opcode % 2 == 1,
+                is_static: opcode <= 0xb3,
+            }
+        }
         0xba => {
             let index = input.u16()?;
             ensure!(
@@ -390,7 +412,8 @@ fn instruction(class: &ClassFile, input: &mut Reader<'_>, offset: usize) -> Resu
             Op::InvokeDynamic(index)
         }
         0xb6..=0xb9 => {
-            let (method, interface) = class.method_ref(input.u16()?)?;
+            let index = input.u16()?;
+            let (method, interface, class_index) = class.method_ref_with_class(index)?;
             let kind = match opcode {
                 0xb6 => {
                     ensure!(
@@ -431,19 +454,35 @@ fn instruction(class: &ClassFile, input: &mut Reader<'_>, offset: usize) -> Resu
                 kind,
                 method,
                 interface,
+                index,
+                class_index,
             }
         }
-        0xbb => Op::New(class.class_ref(input.u16()?)?),
+        0xbb => {
+            let index = input.u16()?;
+            Op::New {
+                name: class.class_ref(index)?,
+                index,
+            }
+        }
         0xbc => Op::NewArray(arrays::primitive_descriptor(input.u8()?)?.into()),
-        0xbd => Op::NewArray(arrays::reference_descriptor(
-            &class.class_ref(input.u16()?)?,
-        )),
+        0xbd => {
+            let index = input.u16()?;
+            Op::NewReferenceArray {
+                component: class.class_ref(index)?,
+                index,
+            }
+        }
         0xbe => Op::ArrayLength,
         0xbf => Op::Throw,
-        0xc0 | 0xc1 => Op::Cast {
-            class: class.class_ref(input.u16()?)?,
-            test: opcode == 0xc1,
-        },
+        0xc0 | 0xc1 => {
+            let index = input.u16()?;
+            Op::Cast {
+                class: class.class_ref(index)?,
+                index,
+                test: opcode == 0xc1,
+            }
+        }
         0xc2 => Op::Monitor(super::monitor::Operation::Tracking(
             super::monitor::TraceAction::Enter(false),
         )),
@@ -461,10 +500,14 @@ fn instruction(class: &ClassFile, input: &mut Reader<'_>, offset: usize) -> Resu
                 _ => bail!("unsupported wide opcode {wide:#04x}"),
             }
         }
-        0xc5 => Op::MultiArray {
-            class: class.class_ref(input.u16()?)?,
-            dimensions: input.u8()?,
-        },
+        0xc5 => {
+            let index = input.u16()?;
+            Op::MultiArray {
+                class: class.class_ref(index)?,
+                index,
+                dimensions: input.u8()?,
+            }
+        }
         0xc8 => Op::Jump(target(offset, input.u32()? as i32)?),
         0xc9 => jsr(class, offset, input.u32()? as i32, input.offset())?,
         _ => bail!("unsupported JVM opcode {opcode:#04x}"),

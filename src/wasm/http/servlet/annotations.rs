@@ -11,6 +11,8 @@ pub(super) struct DeploymentAnnotations {
     pub servlets: Vec<AnnotatedServlet>,
     pub filters: Vec<AnnotatedFilter>,
     pub listeners: Vec<String>,
+    pub roles: HashMap<String, Vec<String>>,
+    pub run_as: HashMap<String, String>,
     pub multipart: HashMap<String, MultipartConfig>,
 }
 

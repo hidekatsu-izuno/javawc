@@ -1,0 +1,22 @@
+//! Symbolic descriptors are independent of the availability of named classes.
+pub const CLASS: i32 = 0;
+pub const METHOD: i32 = 1;
+pub const BINARY: i32 = 2;
+pub const INTERNAL: i32 = 3;
+pub const ARRAY: i32 = 4;
+pub const COMPONENT: i32 = 5;
+pub const PRIMITIVE: i32 = 6;
+pub const IS_ARRAY: i32 = 7;
+pub const REFERENCE: i32 = 8;
+pub const PACKAGE: i32 = 9;
+pub const DISPLAY: i32 = 10;
+pub const COUNT: i32 = 11;
+pub const PARAMETER: i32 = 12;
+pub const RETURN: i32 = 13;
+pub const METHOD_DISPLAY: i32 = 14;
+pub const CLASS_STRING: i32 = 15;
+pub const METHOD_STRING: i32 = 16;
+pub const INVALID: i32 = -1;
+pub const BOUNDS: i32 = -2;
+pub const ONE_DIMENSION: i32 = 17;
+pub const ENTRY: i32 = 18;

@@ -1,8 +1,11 @@
-//! HexFormat's ASCII hex-digit operations and unsigned CharSequence decoding.
+//! Immutable HexFormat settings, byte encoding, and unsigned CharSequence decoding.
 
 use super::*;
 use crate::wasm::bytecode::{
-    concat::word, documents::virtual_call, exceptions::throw_new_with_message, instant::static_call,
+    concat::word,
+    documents::{field, nonnull, virtual_call},
+    exceptions::throw_new_with_message,
+    instant::static_call,
 };
 
 type Class = Builtin;
@@ -13,6 +16,12 @@ const FROM_LONG: &str = "(Ljava/lang/CharSequence;II)J";
 
 #[derive(Clone, Copy)]
 pub(in crate::wasm::bytecode) enum Method {
+    Factory(bool),
+    With(u32),
+    Case(bool),
+    Get(u32),
+    Format(bool),
+    Nibble(bool),
     IsDigit,
     FromDigit,
     FromDigits { wide: bool, slice: bool },
@@ -21,12 +30,34 @@ pub(in crate::wasm::bytecode) enum Method {
 impl Method {
     runtime_methods! {
         [pub(super) fn] class, name, descriptor => Self;
+        (HEX, "of", "()Ljava/util/HexFormat;") => Self::Factory(false),
+        (HEX, "ofDelimiter", "(Ljava/lang/String;)Ljava/util/HexFormat;") => Self::Factory(true),
+        (HEX, "withDelimiter", "(Ljava/lang/String;)Ljava/util/HexFormat;") => Self::With(0),
+        (HEX, "withPrefix", "(Ljava/lang/String;)Ljava/util/HexFormat;") => Self::With(1),
+        (HEX, "withSuffix", "(Ljava/lang/String;)Ljava/util/HexFormat;") => Self::With(2),
+        (HEX, "withUpperCase", "()Ljava/util/HexFormat;") => Self::Case(true),
+        (HEX, "withLowerCase", "()Ljava/util/HexFormat;") => Self::Case(false),
+        (HEX, "delimiter", "()Ljava/lang/String;") => Self::Get(0),
+        (HEX, "prefix", "()Ljava/lang/String;") => Self::Get(1),
+        (HEX, "suffix", "()Ljava/lang/String;") => Self::Get(2),
+        (HEX, "isUpperCase", "()Z") => Self::Get(3),
+        (HEX, "formatHex", "([B)Ljava/lang/String;") => Self::Format(false),
+        (HEX, "formatHex", "([BII)Ljava/lang/String;") => Self::Format(true),
+        (HEX, "toHighHexDigit", "(I)C") => Self::Nibble(true),
+        (HEX, "toLowHexDigit", "(I)C") => Self::Nibble(false),
         (HEX, "isHexDigit", "(I)Z") => Self::IsDigit,
         (HEX, "fromHexDigit", "(I)I") => Self::FromDigit,
         (HEX, "fromHexDigits", "(Ljava/lang/CharSequence;)I") => Self::FromDigits { wide: false, slice: false },
         (HEX, "fromHexDigits", FROM_INT) => Self::FromDigits { wide: false, slice: true },
         (HEX, "fromHexDigitsToLong", "(Ljava/lang/CharSequence;)J") => Self::FromDigits { wide: true, slice: false },
         (HEX, "fromHexDigitsToLong", FROM_LONG) => Self::FromDigits { wide: true, slice: true },
+    }
+
+    pub(super) fn flags(self) -> u16 {
+        match self {
+            Self::Factory(_) | Self::IsDigit | Self::FromDigit | Self::FromDigits { .. } => STATIC,
+            _ => 0,
+        }
     }
 
     pub(super) fn emit<R: Read + Seek>(
@@ -36,6 +67,47 @@ impl Method {
         code: &mut Vec<W<'static>>,
     ) -> Result<Vec<ValType>> {
         match self {
+            Self::Factory(delimited) => {
+                let empty = W::Call(word("", linker));
+                if delimited {
+                    nonnull(0, linker, code);
+                    code.push(W::LocalGet(0));
+                } else {
+                    code.push(empty.clone());
+                }
+                code.extend([
+                    empty.clone(),
+                    empty,
+                    W::I32Const(0),
+                    W::StructNew(linker.builtin_instance(HEX)),
+                ]);
+                Ok(Vec::new())
+            }
+            Self::Case(_) | Self::With(_) => {
+                if matches!(self, Self::With(_)) {
+                    nonnull(1, linker, code);
+                }
+                for index in 0..4 {
+                    match self {
+                        Self::With(changed) if index == changed => code.push(W::LocalGet(1)),
+                        Self::Case(upper) if index == 3 => code.push(W::I32Const(upper.into())),
+                        _ => field(class, index, 0, code),
+                    }
+                }
+                code.push(W::StructNew(linker.builtin_instance(HEX)));
+                Ok(Vec::new())
+            }
+            Self::Get(index) => {
+                field(class, index, 0, code);
+                Ok(Vec::new())
+            }
+            Self::Nibble(high) => {
+                alphabet(class, linker, code)?;
+                code.push(W::LocalGet(1));
+                nibble(high, linker.classes.load("[C")?, code);
+                Ok(Vec::new())
+            }
+            Self::Format(slice) => format_bytes(class, slice, linker, code),
             Self::IsDigit => digit(false, class, linker, code),
             Self::FromDigit => digit(true, class, linker, code),
             Self::FromDigits { wide, slice: true } => digits(wide, class, linker, code),
@@ -216,4 +288,198 @@ fn digits<R: Read + Seek>(
         code.push(W::I32WrapI64);
     }
     Ok(vec![ValType::I32, ValType::I32, ValType::I64, PAYLOAD])
+}
+
+fn alphabet<R: Read + Seek>(
+    class: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let string = linker.runtime_string();
+    field(class, 3, 0, code);
+    code.extend([
+        W::If(BlockType::Result(PAYLOAD)),
+        W::Call(word("0123456789ABCDEF", linker)),
+        W::Else,
+        W::Call(word("0123456789abcdef", linker)),
+        W::End,
+        W::RefCastNonNull(HeapType::Concrete(string)),
+        W::StructGet {
+            struct_type_index: string,
+            field_index: 0,
+        },
+        W::RefCastNonNull(HeapType::Concrete(linker.classes.load("[C")?)),
+    ]);
+    Ok(())
+}
+
+fn nibble(high: bool, chars: u32, code: &mut Vec<W<'static>>) {
+    if high {
+        code.extend([W::I32Const(4), W::I32ShrU]);
+    }
+    code.extend([W::I32Const(15), W::I32And, W::ArrayGetU(chars)]);
+}
+
+fn format_bytes<R: Read + Seek>(
+    class: u32,
+    slice: bool,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    const FROM: u32 = 2;
+    const END: u32 = 3;
+    const DELIMITER: u32 = 4;
+    const PREFIX: u32 = 5;
+    const SUFFIX: u32 = 6;
+    const DIGITS: u32 = 7;
+    const OUT: u32 = 8;
+    const POS: u32 = 9;
+    const SIZE: u32 = 10;
+    let bytes = linker.classes.load("[B")?;
+    let chars = linker.classes.load("[C")?;
+    let string = linker.runtime_string();
+    let cast = || W::RefCastNonNull(HeapType::Concrete(chars));
+    let mut locals = Vec::new();
+    nonnull(1, linker, code);
+    if slice {
+        code.extend([W::LocalGet(FROM), W::LocalGet(END)]);
+    } else {
+        locals.extend([ValType::I32; 2]);
+    }
+    code.extend([
+        W::LocalGet(1),
+        W::RefCastNonNull(HeapType::Concrete(bytes)),
+        W::ArrayLen,
+    ]);
+    if slice {
+        let check = static_call(
+            class,
+            Builtin::Objects,
+            "checkFromToIndex",
+            "(III)I",
+            linker,
+        )?;
+        code.extend([W::Call(check), W::Drop]);
+    } else {
+        code.push(W::LocalSet(END));
+    }
+    locals.extend([PAYLOAD; 5]);
+    locals.extend([ValType::I32, ValType::I64]);
+    code.extend([
+        W::LocalGet(FROM),
+        W::LocalGet(END),
+        W::I32Eq,
+        W::If(BlockType::Empty),
+        W::Call(word("", linker)),
+        W::Return,
+        W::End,
+    ]);
+    alphabet(class, linker, code)?;
+    code.extend([W::LocalSet(DIGITS), W::I64Const(2)]);
+    // One output buffer, including separators between adjacent bytes only.
+    for local in DELIMITER..=SUFFIX {
+        field(class, local - DELIMITER, 0, code);
+        code.extend([
+            W::RefCastNonNull(HeapType::Concrete(string)),
+            W::StructGet {
+                struct_type_index: string,
+                field_index: 0,
+            },
+            W::LocalTee(local),
+            cast(),
+            W::ArrayLen,
+            W::I64ExtendI32U,
+            W::I64Add,
+        ]);
+    }
+    code.extend([
+        W::LocalGet(END),
+        W::LocalGet(FROM),
+        W::I32Sub,
+        W::I64ExtendI32U,
+        W::I64Mul,
+        W::LocalGet(DELIMITER),
+        cast(),
+        W::ArrayLen,
+        W::I64ExtendI32U,
+        W::I64Sub,
+        W::LocalTee(SIZE),
+        W::I64Const(i32::MAX.into()),
+        W::I64GtU,
+        W::If(BlockType::Empty),
+    ]);
+    code.extend(exceptions::throw_new(
+        linker.exception(Builtin::OutOfMemoryError),
+    ));
+    code.extend([
+        W::End,
+        W::LocalGet(SIZE),
+        W::I32WrapI64,
+        W::ArrayNewDefault(chars),
+        W::LocalSet(OUT),
+        W::Loop(BlockType::Empty),
+    ]);
+    let copy = |source, code: &mut Vec<W<'static>>| {
+        code.extend([
+            W::LocalGet(OUT),
+            cast(),
+            W::LocalGet(POS),
+            W::LocalGet(source),
+            cast(),
+            W::I32Const(0),
+            W::LocalGet(source),
+            cast(),
+            W::ArrayLen,
+            W::ArrayCopy {
+                array_type_index_dst: chars,
+                array_type_index_src: chars,
+            },
+            W::LocalGet(POS),
+            W::LocalGet(source),
+            cast(),
+            W::ArrayLen,
+            W::I32Add,
+            W::LocalSet(POS),
+        ]);
+    };
+    code.extend([W::LocalGet(POS), W::If(BlockType::Empty)]);
+    copy(DELIMITER, code);
+    code.push(W::End);
+    copy(PREFIX, code);
+    for high in [true, false] {
+        code.extend([
+            W::LocalGet(OUT),
+            cast(),
+            W::LocalGet(POS),
+            W::LocalGet(DIGITS),
+            cast(),
+            W::LocalGet(1),
+            W::RefCastNonNull(HeapType::Concrete(bytes)),
+            W::LocalGet(FROM),
+            W::ArrayGetU(bytes),
+        ]);
+        nibble(high, chars, code);
+        code.extend([
+            W::ArraySet(chars),
+            W::LocalGet(POS),
+            W::I32Const(1),
+            W::I32Add,
+            W::LocalSet(POS),
+        ]);
+    }
+    copy(SUFFIX, code);
+    code.extend([
+        W::LocalGet(FROM),
+        W::I32Const(1),
+        W::I32Add,
+        W::LocalTee(FROM),
+        W::LocalGet(END),
+        W::I32LtU,
+        W::BrIf(0),
+        W::End,
+        W::LocalGet(OUT),
+        cast(),
+        W::StructNew(string),
+    ]);
+    Ok(locals)
 }

@@ -8,6 +8,7 @@ import java.lang.annotation.Repeatable;
 import java.lang.annotation.Retention;
 import java.lang.annotation.RetentionPolicy;
 import java.lang.reflect.Method;
+import java.lang.reflect.Parameter;
 import java.util.List;
 import java.util.Map;
 
@@ -27,16 +28,34 @@ public final class CrossImageReflectiveMethodProbe {
 
     @Retention(RetentionPolicy.RUNTIME)
     @java.lang.annotation.Target({ElementType.TYPE_USE, ElementType.TYPE_PARAMETER})
+    @Repeatable(TypeMarks.class)
     public @interface TypeMark {
         String value();
+    }
+
+    @Retention(RetentionPolicy.RUNTIME)
+    @java.lang.annotation.Target({ElementType.TYPE_USE, ElementType.TYPE_PARAMETER})
+    public @interface TypeMarks {
+        TypeMark[] value();
     }
 
     @Note("first")
     @Note("second")
     public static <@TypeMark("variable") T extends @TypeMark("bound") Number & Comparable<T>, E extends Exception>
-            @TypeMark("return") List<? extends T> generic(
-                    @Note("parameter") @TypeMark("formal") Map<String, T[]> input) throws E {
+            @TypeMark("return") List<@TypeMark("left") @TypeMark("right") ? extends T> generic(
+                    @Note("parameter") @TypeMark("formal") Map<String, T[]> input)
+                    throws @TypeMark("throws") E {
         return null;
+    }
+
+    @SafeVarargs
+    public static <T extends Number> void pack(
+            int size, @Note("one") @Note("two") final List<@TypeMark("item") T>... input) {}
+
+    public static final class Packet {
+        public <T> Packet(@Note("ctor-one") @Note("ctor-two") List<@TypeMark("ctor-item") T> data) {}
+
+        public Packet(String data) {}
     }
 
     public static class Base {
@@ -135,5 +154,14 @@ public final class CrossImageReflectiveMethodProbe {
         Method defaultValue = Note.class.getDeclaredMethod("value");
         System.out.println(body.getMethod("describeGeneric", Method.class, Method.class)
                 .invoke(null, generic, defaultValue));
+
+        Method pack = CrossImageReflectiveMethodProbe.class.getMethod("pack", int.class, List[].class);
+        Parameter parameter = pack.getParameters()[1];
+        Parameter constructor = Packet.class.getConstructor(List.class).getParameters()[0];
+        System.out.println(body.getMethod("describeParameters", Parameter.class, Parameter.class)
+                .invoke(null, parameter, constructor));
+        Parameter returnedParameter = (Parameter) body.getMethod("lookupParameter").invoke(null);
+        System.out.println("parameter-return:" + parameter.equals(returnedParameter)
+                + ":" + returnedParameter.equals(parameter) + ":" + returnedParameter.getParameterizedType().getTypeName());
     }
 }

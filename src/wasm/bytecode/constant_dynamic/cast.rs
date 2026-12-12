@@ -6,7 +6,7 @@ use wasm_encoder::{BlockType, HeapType, Instruction as W};
 
 use super::{Builtin, Linker, Primitive, TEMPORARY, Type, boxing, exceptions, zero};
 
-pub(super) fn primitive<R: Read + Seek>(
+pub(in crate::wasm::bytecode) fn primitive<R: Read + Seek>(
     source: Type,
     target: Primitive,
     linker: &mut Linker<R>,

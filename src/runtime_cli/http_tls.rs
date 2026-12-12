@@ -114,6 +114,7 @@ impl ClientTls {
             }
     }
 
+    #[cfg(test)]
     pub(super) async fn connect<S: AsyncRead + AsyncWrite + Unpin>(
         &self,
         stream: S,
@@ -288,13 +289,14 @@ pub(super) async fn send(
     let deadline = time::sleep(options.connect_timeout.unwrap_or(DEFAULT_TIMEOUT)).deadline();
     let local = LocalAddress::for_request(&request);
     let expect = expect::Settings::for_request(&request);
+    let push = h2_exchange::wants_push(&request);
     if prefer_http2 && request.extensions().get::<Permit>().is_some() {
         // Hyper's HTTP/2 API does not expose interim responses. Keep the
         // negotiated protocol and use the native h2 exchange for this request.
         return send_with_continue(request, options, &authority, config, callbacks, deadline).await;
     }
     if prefer_http2 && let Some(pool) = pool {
-        let slot = pool.slot(&authority);
+        let slot = pool.slot(&authority, push);
         for retry in [true, false] {
             let connection = time::timeout_at(deadline, async {
                 let mut cached = Some(slot.lock().await);
@@ -309,8 +311,16 @@ pub(super) async fn send(
                     // A Java callback can send another request through this client.
                     cached.take();
                 }
-                let (sender, driver, session) =
-                    connect(&authority, config, true, callbacks, local, expect.clone()).await?;
+                let (sender, driver, session) = connect(
+                    &authority,
+                    config,
+                    true,
+                    callbacks,
+                    local,
+                    expect.clone(),
+                    push,
+                )
+                .await?;
                 let mut cached = match cached {
                     Some(cached) => cached,
                     None => slot.lock().await,
@@ -356,6 +366,7 @@ pub(super) async fn send(
                                 head,
                                 options,
                                 connection.label,
+                                &session,
                                 connection,
                             )
                             .await?;
@@ -387,7 +398,15 @@ pub(super) async fn send(
 
     let (sender, driver, session) = time::timeout_at(
         deadline,
-        connect(&authority, config, prefer_http2, callbacks, local, expect),
+        connect(
+            &authority,
+            config,
+            prefer_http2,
+            callbacks,
+            local,
+            expect,
+            push,
+        ),
     )
     .await
     .map_err(|_| Error::ConnectionTimeout)??;
@@ -449,6 +468,34 @@ pub(super) async fn send_proxy(
         }
         Tunnel::Rejected(_) => return Err(Error::HttpProtocolError),
     };
+    let (response, driver, session) = send_tunneled(
+        request,
+        options,
+        stream,
+        deadline,
+        config,
+        prefer_http2,
+        callbacks,
+    )
+    .await?;
+    Ok((response, driver, Some(session)))
+}
+
+pub(super) async fn send_tunneled(
+    request: Request<WasiBody>,
+    options: RequestOptions,
+    stream: TokioIo<hyper::upgrade::Upgraded>,
+    deadline: time::Instant,
+    config: &ClientTls,
+    prefer_http2: bool,
+    callbacks: Option<&HandshakeCallbacks>,
+) -> Result<(Response<WasiBody>, Option<Driver>, Session), Error> {
+    let expect = expect::Settings::for_request(&request);
+    let origin = request
+        .uri()
+        .authority()
+        .ok_or(Error::HttpRequestUriInvalid)?;
+    let port = origin.port_u16().unwrap_or(443);
     let host = tls::host_name(origin.host());
     let (stream, session) = time::timeout_at(
         deadline,
@@ -457,15 +504,17 @@ pub(super) async fn send_proxy(
     .await
     .map_err(|_| Error::ConnectionTimeout)??;
     let http2 = stream.ssl().selected_alpn_protocol() == Some(b"h2");
-    let (response, driver, session) = if http2 && request.extensions().get::<Permit>().is_some() {
-        send_h2_continue(request, options, stream, session, deadline).await?
+    if http2 && request.extensions().get::<Permit>().is_some() {
+        send_h2_continue(request, options, stream, session, deadline).await
     } else {
-        let (sender, driver) = time::timeout_at(deadline, protocol(stream, http2, expect))
-            .await
-            .map_err(|_| Error::ConnectionTimeout)??;
-        send_on(sender, driver, session, request, options).await?
-    };
-    Ok((response, driver, Some(session)))
+        let (sender, driver) = time::timeout_at(
+            deadline,
+            protocol(stream, http2, expect, h2_exchange::wants_push(&request)),
+        )
+        .await
+        .map_err(|_| Error::ConnectionTimeout)??;
+        send_on(sender, driver, session, request, options).await
+    }
 }
 
 #[derive(Clone)]
@@ -537,11 +586,12 @@ async fn connect(
     callbacks: Option<&HandshakeCallbacks>,
     local: Option<LocalAddress>,
     expect: expect::Settings,
+    push: bool,
 ) -> Result<(Sender, Driver, Session), Error> {
     let (stream, session) =
         connect_stream(authority, config, prefer_http2, callbacks, local).await?;
     let http2 = stream.ssl().selected_alpn_protocol() == Some(b"h2");
-    let (sender, driver) = protocol(stream, http2, expect).await?;
+    let (sender, driver) = protocol(stream, http2, expect, push).await?;
     Ok((sender, driver, session))
 }
 
@@ -549,12 +599,13 @@ async fn protocol<S>(
     stream: S,
     http2: bool,
     expect: expect::Settings,
+    push: bool,
 ) -> Result<(Sender, Driver), Error>
 where
     S: AsyncRead + AsyncWrite + Send + Unpin + 'static,
 {
     if http2 {
-        let (sender, driver) = native_h2::handshake(stream).await?;
+        let (sender, driver) = native_h2::handshake(stream, push).await?;
         Ok((Sender::Http2(sender), driver))
     } else {
         let (sender, connection) =
@@ -623,7 +674,7 @@ async fn send_with_continue(
     let http2 = stream.ssl().selected_alpn_protocol() == Some(b"h2");
     if !http2 {
         let expect = expect::Settings::for_request(&request);
-        let (sender, driver) = time::timeout_at(deadline, protocol(stream, false, expect))
+        let (sender, driver) = time::timeout_at(deadline, protocol(stream, false, expect, false))
             .await
             .map_err(|_| Error::ConnectionTimeout)??;
         return send_on(sender, driver, session, request, options).await;
@@ -645,21 +696,31 @@ where
     let (sender, connection) = time::timeout_at(
         deadline,
         h2::client::Builder::new()
-            .enable_push(false)
+            .enable_push(h2_exchange::wants_push(&request))
             .handshake(stream),
     )
     .await
     .map_err(|_| Error::ConnectionTimeout)?
     .map_err(h2_exchange::h2_error)?;
-    let worker = wasmtime_wasi::runtime::spawn(connection);
+    let worker = Arc::new(wasmtime_wasi::runtime::spawn(connection));
     let head = time::Instant::now() + options.first_byte_timeout.unwrap_or(DEFAULT_TIMEOUT);
     let sender = time::timeout_at(head, sender.ready())
         .await
         .map_err(|_| Error::ConnectionReadTimeout)?
         .map_err(h2_exchange::h2_error)?;
-    let (response, upload) = h2_exchange::send(request, sender, head).await?;
+    let label = ConnectionLabel::new();
+    let (response, upload) = h2_exchange::send(
+        request,
+        sender,
+        head,
+        options,
+        worker.clone(),
+        label,
+        Some(&session),
+    )
+    .await?;
     Ok((
-        ConnectionLabel::new().attach(h2_exchange::wrap(response, options, worker)),
+        label.attach(h2_exchange::wrap(response, options, worker)),
         upload,
         session,
     ))
@@ -693,7 +754,8 @@ async fn send_on(
                 head,
                 options,
                 ConnectionLabel::new(),
-                worker,
+                &session,
+                Arc::new(worker),
             )
             .await?
         }
@@ -701,7 +763,7 @@ async fn send_on(
     Ok((response, driver, session))
 }
 
-fn prepare_http1(request: &mut Request<WasiBody>, absolute: bool) -> Result<(), Error> {
+pub(super) fn prepare_http1(request: &mut Request<WasiBody>, absolute: bool) -> Result<(), Error> {
     *request.version_mut() = Version::HTTP_11;
     if request.extensions().get::<ArchiveRequest>().is_some() {
         request_headers::prepare_http1(request)?;
@@ -1026,6 +1088,91 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn http2_push_keeps_tls_session_and_connection_label() {
+        time::timeout(Duration::from_secs(5), async {
+            let (client, server) = tls::test_contexts_with(|context| {
+                context.set_alpn_select_callback(|_, offered| {
+                    openssl::ssl::select_next_proto(b"\x02h2", offered)
+                        .ok_or(openssl::ssl::AlpnError::NOACK)
+                });
+            });
+            let (client_io, server_io) = tokio::io::duplex(16 * 1024);
+            let peer = tokio::spawn(async move {
+                let mut stream = SslStream::new(Ssl::new(&server).unwrap(), server_io).unwrap();
+                Pin::new(&mut stream).accept().await.unwrap();
+                let mut connection = h2::server::handshake(stream).await.unwrap();
+                let (_, mut parent) = connection.accept().await.unwrap().unwrap();
+                let request = Request::builder()
+                    .uri("https://test.javawc/style")
+                    .body(())
+                    .unwrap();
+                let mut child = parent.push_request(request).unwrap();
+                parent.send_response(Response::new(()), true).unwrap();
+                child.send_response(Response::new(()), true).unwrap();
+                while connection.accept().await.is_some() {}
+            });
+            let config = ClientTls {
+                context: ClientContext::Java(Some((Arc::new(client), jca::TLS_1_2 | jca::TLS_1_3))),
+                protocols: None,
+                ciphers: None,
+                server_names: None,
+            };
+            let stream = config
+                .connect(client_io, "test.javawc", 443, true)
+                .await
+                .unwrap();
+            assert_eq!(stream.ssl().selected_alpn_protocol(), Some(&b"h2"[..]));
+            let session =
+                tls::Session::capture(stream.ssl(), Some("test.javawc".into()), 443).unwrap();
+            let (sender, driver) = native_h2::handshake(stream, true).await.unwrap();
+            let shared = Arc::new(pool::Connection::new(
+                sender,
+                driver,
+                session.clone(),
+                config,
+            ));
+            let mut request = Request::builder()
+                .uri("https://test.javawc/main")
+                .body(
+                    Empty::<Bytes>::new()
+                        .map_err(|never| match never {})
+                        .boxed_unsync(),
+                )
+                .unwrap();
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+            let handler: h2_exchange::PushHandler = Arc::new(move |_, response| {
+                tx.send(response).unwrap();
+            });
+            request.extensions_mut().insert(handler);
+            let label = shared.label;
+            let (parent, _) = native_h2::response(
+                request,
+                shared.sender.clone().ready().await.unwrap(),
+                time::Instant::now() + Duration::from_secs(3),
+                RequestOptions::default(),
+                label,
+                &session,
+                shared,
+            )
+            .await
+            .unwrap();
+            drop(parent);
+            let child = rx.recv().await.unwrap().await.unwrap();
+            assert_eq!(
+                child.extensions().get::<ConnectionLabel>().unwrap().token(),
+                label.token()
+            );
+            assert!(Arc::ptr_eq(
+                child.extensions().get::<Session>().unwrap(),
+                &session
+            ));
+            peer.abort();
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
     async fn closing_one_http2_body_does_not_close_the_shared_connection() {
         let (client, server) = tls::test_contexts_with(|context| {
             context.set_alpn_select_callback(|_, offered| {
@@ -1061,7 +1208,7 @@ mod tests {
             .unwrap();
         assert_eq!(stream.ssl().selected_alpn_protocol(), Some(&b"h2"[..]));
         let session = tls::Session::capture(stream.ssl(), Some("test.javawc".into()), 443).unwrap();
-        let (sender, driver) = native_h2::handshake(stream).await.unwrap();
+        let (sender, driver) = native_h2::handshake(stream, false).await.unwrap();
         let shared = Arc::new(pool::Connection::new(sender, driver, session, config));
         let request = |path| {
             Request::builder()
@@ -1086,7 +1233,8 @@ mod tests {
                     deadline,
                     RequestOptions::default(),
                     shared.label,
-                    shared,
+                    &shared.session,
+                    shared.clone(),
                 )
                 .await
                 .unwrap();

@@ -14,7 +14,10 @@ pub(super) fn verify_parameters<R: Read + Seek>(
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<()> {
-    let array = linker.classes.load("[Ljava/lang/Class;")?;
+    let array = linker
+        .classes
+        .reference_array()
+        .expect("reference array storage");
     let (primitive, name) = (
         documents::virtual_call(Builtin::Class, "isPrimitive", "()Z", linker)?,
         documents::virtual_call(Builtin::Class, "getName", "()Ljava/lang/String;", linker)?,
@@ -72,8 +75,10 @@ pub(super) fn check_arguments<R: Read + Seek>(
     const INDEX: u32 = 4;
     const PARAMETER: u32 = 5;
     const ARGUMENT: u32 = 6;
-    let class_array = linker.classes.load("[Ljava/lang/Class;")?;
-    let arg_array = linker.classes.load("[Ljava/lang/Object;")?;
+    let storage = linker
+        .classes
+        .reference_array()
+        .expect("reference array storage");
     let primitive = documents::virtual_call(Builtin::Class, "isPrimitive", "()Z", linker)?;
     let instance = documents::virtual_call(
         Builtin::Class,
@@ -90,10 +95,10 @@ pub(super) fn check_arguments<R: Read + Seek>(
     documents::field(method, PARAMETERS, 0, code);
     code.extend([
         W::LocalTee(CLASSES),
-        W::RefCastNonNull(HeapType::Concrete(class_array)),
+        W::RefCastNonNull(HeapType::Concrete(storage)),
         W::ArrayLen,
         W::LocalGet(ARGUMENTS),
-        W::RefCastNonNull(HeapType::Concrete(arg_array)),
+        W::RefCastNonNull(HeapType::Concrete(storage)),
         W::ArrayLen,
         W::I32Eq,
         W::If(BlockType::Empty),
@@ -101,19 +106,19 @@ pub(super) fn check_arguments<R: Read + Seek>(
         W::Loop(BlockType::Empty),
         W::LocalGet(INDEX),
         W::LocalGet(CLASSES),
-        W::RefCastNonNull(HeapType::Concrete(class_array)),
+        W::RefCastNonNull(HeapType::Concrete(storage)),
         W::ArrayLen,
         W::I32GeU,
         W::BrIf(1),
     ]);
-    read_element(CLASSES, INDEX, class_array, code);
+    read_element(CLASSES, INDEX, storage, code);
     code.extend([
         W::LocalTee(PARAMETER),
         W::Call(primitive),
         W::I32Eqz,
         W::If(BlockType::Empty),
     ]);
-    read_element(ARGUMENTS, INDEX, arg_array, code);
+    read_element(ARGUMENTS, INDEX, storage, code);
     code.extend([
         W::LocalTee(ARGUMENT),
         W::RefIsNull,

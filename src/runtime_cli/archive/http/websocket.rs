@@ -79,6 +79,7 @@ enum Outcome {
 }
 
 struct Options {
+    release: i32,
     host: String,
     tunnel_host: String,
     authority: String,
@@ -292,7 +293,7 @@ fn start<T: 'static>(
     let address = string(caller, &input.address)?;
     let headers = strings(caller, &input.headers)?;
     let protocols = strings(caller, &input.protocols)?;
-    let options = Options::parse(&address, &headers, &protocols, input.timeout)
+    let options = Options::parse(&address, &headers, &protocols, input.timeout, input.release)
         .and_then(|options| options.route(&input, runtime(caller.data_mut()), client.is_some()));
     let opening = match options {
         Ok((options, default_proxy)) => {
@@ -500,6 +501,7 @@ impl Options {
         headers: &[Option<String>],
         protocols: &[Option<String>],
         timeout: i64,
+        release: i32,
     ) -> std::result::Result<Self, (i32, String)> {
         let invalid = |message| (status::ARGUMENT, message);
         let uri: Uri = address
@@ -558,6 +560,7 @@ impl Options {
         let secure = scheme.eq_ignore_ascii_case("wss");
         let http_scheme = if secure { "https" } else { "http" };
         Ok(Self {
+            release,
             host: crate::runtime_cli::tls::host_name(authority.host()).to_owned(),
             tunnel_host: authority.host().to_owned(),
             authority: authority.as_str().to_owned(),
@@ -847,7 +850,7 @@ where
     Ok(Outcome::Rejected {
         status: parts.status.as_u16(),
         address: options.address,
-        body: Some(decode(&parts.headers, &bytes)),
+        body: Some(decode(&parts.headers, &bytes, options.release)),
         headers: parts.headers,
         session,
     })

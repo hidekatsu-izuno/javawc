@@ -22,6 +22,24 @@ pub const ISO_TIME: i32 = 7;
 pub const LOCAL_TIME_TEXT: i32 = 8;
 pub const LOCAL_DATE_TIME_TEXT: i32 = 9;
 pub const LOCAL_DATE_TIME_PARSE: i32 = 10;
+pub const ISO_OFFSET_TIME: i32 = 11;
+pub const ISO_OPTIONAL_DATE: i32 = 12;
+pub const ISO_OPTIONAL_TIME: i32 = 13;
+pub const ISO_OPTIONAL_DATE_TIME: i32 = 14;
+pub const ISO_OFFSET_DATE: i32 = 15;
+
+fn date_only(mode: i32) -> bool {
+    matches!(mode, ISO_DATE | ISO_OPTIONAL_DATE | ISO_OFFSET_DATE)
+}
+fn time_only(mode: i32) -> bool {
+    matches!(mode, ISO_TIME | ISO_OPTIONAL_TIME | ISO_OFFSET_TIME)
+}
+fn optional_offset(mode: i32) -> bool {
+    matches!(
+        mode,
+        ISO_OPTIONAL_DATE | ISO_OPTIONAL_TIME | ISO_OPTIONAL_DATE_TIME
+    )
+}
 
 pub const EPOCH_DAY: i32 = 0;
 pub const YEAR: i32 = 1;
@@ -94,6 +112,36 @@ impl DateTime {
         }
     }
 
+    pub fn format_temporal(
+        self,
+        style: i32,
+        region: Option<&str>,
+        available: i32,
+    ) -> Result<String, (String, bool)> {
+        use pattern::{DATE, OFFSET, TIME};
+        let offset = available & OFFSET != 0;
+        if !time_only(style) && available & DATE == 0 {
+            return Err(("Unsupported field: Year".into(), true));
+        }
+        if !date_only(style) && available & TIME == 0 {
+            return Err(("Unsupported field: HourOfDay".into(), true));
+        }
+        let mode = match style {
+            ISO_OPTIONAL_DATE if offset => ISO_OFFSET_DATE,
+            ISO_OPTIONAL_DATE => ISO_DATE,
+            ISO_OPTIONAL_TIME if offset => ISO_OFFSET_TIME,
+            ISO_OPTIONAL_TIME => ISO_TIME,
+            ISO_OPTIONAL_DATE_TIME if offset => ISO_ZONED,
+            ISO_OPTIONAL_DATE_TIME => ISO_LOCAL,
+            ISO_OFFSET_DATE | ISO_OFFSET_TIME | ISO_OFFSET | ISO_ZONED | RFC_1123 if !offset => {
+                return Err(("Unsupported field: OffsetSeconds".into(), true));
+            }
+            _ => style,
+        };
+        let region = region.filter(|id| !id.starts_with(['+', '-']) && *id != "Z");
+        self.format(mode, region).map_err(|msg| (msg, false))
+    }
+
     pub fn format(self, mode: i32, region: Option<&str>) -> Result<String, String> {
         use std::fmt::Write;
         if mode == OFFSET_ID {
@@ -130,11 +178,14 @@ impl DateTime {
                 MONTHS[month as usize - 1],
             ));
         }
+        if mode == ISO_OFFSET_DATE {
+            return Ok(date_text(year, month, day) + &offset_id(self.offset));
+        }
         if mode == ISO_DATE {
             return Ok(date_text(year, month, day));
         }
         let short = matches!(mode, TO_STRING | LOCAL_TIME_TEXT | LOCAL_DATE_TIME_TEXT);
-        let mut text = if matches!(mode, ISO_TIME | LOCAL_TIME_TEXT) {
+        let mut text = if matches!(mode, ISO_TIME | ISO_OFFSET_TIME | LOCAL_TIME_TEXT) {
             format!("{hour:02}:{minute:02}")
         } else {
             format!("{}T{hour:02}:{minute:02}", date_text(year, month, day))
@@ -523,7 +574,25 @@ pub fn parse(
     mode: i32,
     release: i32,
 ) -> Result<(DateTime, Option<String>), ParseError> {
-    let parsed = iso_parts(text, mode, release)?;
+    parse_with_resolver(
+        text,
+        mode,
+        release,
+        if mode == RFC_1123 {
+            Resolver::Smart
+        } else {
+            Resolver::Strict
+        },
+    )
+}
+
+pub fn parse_with_resolver(
+    text: &[u16],
+    mode: i32,
+    release: i32,
+    resolver: Resolver,
+) -> Result<(DateTime, Option<String>), ParseError> {
+    let parsed = iso_parts(text, mode, release, resolver)?;
     let IsoParts {
         local_seconds,
         nanos,
@@ -584,14 +653,88 @@ pub fn parse_temporal(
     mode: i32,
     release: i32,
     override_zone: Option<&str>,
+    resolver: Resolver,
 ) -> Result<pattern::Resolved, ParseError> {
-    let parts = iso_parts(text, mode, release)?;
+    let parts = iso_parts(text, mode, release, resolver)?;
     Ok(pattern::Resolved::from_iso(
         parts,
         mode,
         release,
         override_zone,
     ))
+}
+
+pub const FORMAT_STYLES: &[&str] = &["FULL", "LONG", "MEDIUM", "SHORT"];
+pub const RESOLVERS: &[&str] = &["STRICT", "SMART", "LENIENT"];
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Resolver {
+    Strict,
+    Smart,
+    Lenient,
+}
+
+impl Resolver {
+    pub fn from_ordinal(value: i32) -> Option<Self> {
+        Some(match value {
+            0 => Self::Strict,
+            1 => Self::Smart,
+            2 => Self::Lenient,
+            _ => return None,
+        })
+    }
+
+    fn date(self, year: i64, month: i64, day: i64) -> Result<i64, ParseError> {
+        if self == Self::Lenient {
+            range("Year", year, -MAX_YEAR, MAX_YEAR)?;
+            let month = i128::from(month) - 1;
+            let adjusted = i128::from(year) + month.div_euclid(12);
+            if adjusted.abs() > i128::from(MAX_YEAR) {
+                return Err(ParseError::invalid("Invalid year"));
+            }
+            let start = epoch_day(adjusted as i64, month.rem_euclid(12) as u32 + 1, 1);
+            let epoch = i64::try_from(i128::from(start) + i128::from(day) - 1)
+                .map_err(|_| ParseError::invalid("long overflow"))?;
+            range(
+                "EpochDay",
+                epoch,
+                epoch_day(-MAX_YEAR, 1, 1),
+                epoch_day(MAX_YEAR, 12, 31),
+            )?;
+            return Ok(epoch);
+        }
+        range("Year", year, -MAX_YEAR, MAX_YEAR)?;
+        range("MonthOfYear", month, 1, 12)?;
+        let month = month as u32;
+        range("DayOfMonth", day, 1, 31)?;
+        let limit = month_length(year, month);
+        let mut day = day as u32;
+        if day > limit && self == Self::Strict {
+            if month == 2 && day == 29 {
+                return Err(ParseError::invalid(format!(
+                    "Invalid date 'February 29' as '{year}' is not a leap year"
+                )));
+            }
+            return Err(ParseError::invalid(format!(
+                "Invalid date '{} {day}'",
+                month_name(month)
+            )));
+        }
+        day = day.min(limit);
+
+        Ok(epoch_day(year, month, day))
+    }
+
+    fn seconds(self, hour: i64, minute: i64, second: i64, nanos: i32) -> Result<i64, ParseError> {
+        if self != Self::Lenient {
+            if !(self == Self::Smart && hour == 24 && minute == 0 && second == 0 && nanos == 0) {
+                range("HourOfDay", hour, 0, 23)?;
+            }
+            range("MinuteOfHour", minute, 0, 59)?;
+            range("SecondOfMinute", second, 0, 59)?;
+        }
+        i64::try_from(i128::from(hour) * 3600 + i128::from(minute) * 60 + i128::from(second))
+            .map_err(|_| ParseError::invalid("long overflow"))
+    }
 }
 
 struct IsoParts {
@@ -601,7 +744,12 @@ struct IsoParts {
     zone: Option<Zone>,
 }
 
-fn iso_parts(text: &[u16], mode: i32, release: i32) -> Result<IsoParts, ParseError> {
+fn iso_parts(
+    text: &[u16],
+    mode: i32,
+    release: i32,
+    resolver: Resolver,
+) -> Result<IsoParts, ParseError> {
     let mut p = Parser { text, position: 0 };
     let rfc = mode == RFC_1123;
     let (year, month, day, weekday) = if rfc {
@@ -625,7 +773,7 @@ fn iso_parts(text: &[u16], mode: i32, release: i32) -> Result<IsoParts, ParseErr
         let year = p.number(1, 9)?;
         p.expect(b' ')?;
         (year, i64::from(month), day, weekday)
-    } else if mode == ISO_TIME {
+    } else if time_only(mode) {
         (1970, 1, 1, None)
     } else {
         let year = p.year()?;
@@ -633,12 +781,12 @@ fn iso_parts(text: &[u16], mode: i32, release: i32) -> Result<IsoParts, ParseErr
         let month = p.number(2, 2)?;
         p.expect(b'-')?;
         let day = p.number(2, 2)?;
-        if mode != ISO_DATE {
+        if !date_only(mode) {
             p.expect(b'T')?;
         }
         (year, month, day, None)
     };
-    let (hour, minute, second, nanos) = if mode == ISO_DATE {
+    let (hour, minute, second, nanos) = if date_only(mode) {
         (0, 0, 0, 0)
     } else {
         p.time(rfc)?
@@ -647,12 +795,20 @@ fn iso_parts(text: &[u16], mode: i32, release: i32) -> Result<IsoParts, ParseErr
         p.expect(b' ')?;
     }
     let local_only = matches!(mode, ISO_TIME | LOCAL_DATE_TIME_PARSE);
-    let offset = if local_only || mode == ISO_LOCAL || mode == ISO_DATE {
+    let offset = if optional_offset(mode) {
+        p.optional_offset()
+    } else if local_only || mode == ISO_LOCAL || mode == ISO_DATE {
         None
     } else {
-        Some(p.offset(rfc, release)?)
+        Some(p.offset(
+            rfc,
+            matches!(mode, ISO_OFFSET_TIME | ISO_OFFSET_DATE) || release == 8,
+        )?)
     };
-    let zone = if mode == ISO_ZONED && p.current() == Some(u16::from(b'[')) {
+    let zone = if matches!(mode, ISO_ZONED | ISO_OPTIONAL_DATE_TIME)
+        && offset.is_some()
+        && p.current() == Some(u16::from(b'['))
+    {
         let start = p.position;
         let parsed = p.text[start + 1..]
             .iter()
@@ -673,31 +829,9 @@ fn iso_parts(text: &[u16], mode: i32, release: i32) -> Result<IsoParts, ParseErr
     if p.position != text.len() {
         return Err(ParseError::trailing(p.position));
     }
-    range("Year", year, -MAX_YEAR, MAX_YEAR)?;
-    range("MonthOfYear", month, 1, 12)?;
-    let month = month as u32;
-    range("DayOfMonth", day, 1, 31)?;
-    let limit = month_length(year, month);
-    let mut day = day as u32;
-    if day > limit && !rfc {
-        if month == 2 && day == 29 {
-            return Err(ParseError::invalid(format!(
-                "Invalid date 'February 29' as '{year}' is not a leap year"
-            )));
-        }
-        return Err(ParseError::invalid(format!(
-            "Invalid date '{} {day}'",
-            month_name(month)
-        )));
-    }
-    day = day.min(limit);
-    let epoch = epoch_day(year, month, day);
-    let end_of_day = rfc && hour == 24 && minute == 0 && second == 0;
-    if !end_of_day {
-        range("HourOfDay", hour, 0, 23)?;
-    }
-    range("MinuteOfHour", minute, 0, 59)?;
-    range("SecondOfMinute", second, 0, 59)?;
+    let epoch = resolver.date(year, month, day)?;
+    let (year, month, day) = civil_date(epoch);
+    let seconds = resolver.seconds(hour, minute, second, nanos)?;
     if let Some(weekday) = weekday {
         let actual = (epoch + 3).rem_euclid(7) + 1;
         if actual != i64::from(weekday) {
@@ -707,7 +841,7 @@ fn iso_parts(text: &[u16], mode: i32, release: i32) -> Result<IsoParts, ParseErr
             )));
         }
     }
-    let local_seconds = epoch * DAY_SECONDS + hour * 3_600 + minute * 60 + second;
+    let local_seconds = epoch * DAY_SECONDS + seconds;
     if offset.is_some_and(|offset| offset.abs() > MAX_OFFSET) {
         return Err(ParseError::invalid(
             "Zone offset not in valid range: -18:00 to +18:00",
@@ -866,7 +1000,14 @@ impl Parser<'_> {
         None
     }
 
-    fn offset(&mut self, rfc: bool, release: i32) -> Result<i32, ParseError> {
+    fn optional_offset(&mut self) -> Option<i32> {
+        let start = self.position;
+        self.offset(false, true)
+            .map_err(|_| self.position = start)
+            .ok()
+    }
+
+    fn offset(&mut self, rfc: bool, require_minutes: bool) -> Result<i32, ParseError> {
         let start = self.position;
         if self
             .text_value(if rfc { &["GMT"] } else { &["Z"] })
@@ -883,7 +1024,7 @@ impl Parser<'_> {
         };
         let hour = self.number(2, 2).map_err(|_| ParseError::syntax(start))?;
         let minute = self.offset_part(rfc);
-        if release == 8 && minute.is_none() {
+        if require_minutes && minute.is_none() {
             return Err(ParseError::syntax(start));
         }
         let second = minute.and_then(|_| self.offset_part(rfc));

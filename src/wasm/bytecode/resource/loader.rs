@@ -11,6 +11,7 @@ use crate::{
         Body, collections, concat,
         documents::{field, nonnull, virtual_call},
         exceptions::{self, Builtin, PAYLOAD, TAG},
+        instant::static_call,
         link::{Linker, NULL_REF},
         streams,
     },
@@ -23,7 +24,7 @@ use super::{
 
 const LOADER: Builtin = Builtin::ClassLoader;
 const ENUMERATION: Builtin = Builtin::Collections(collections::Class::Enumeration);
-const ITERATOR: Builtin = Builtin::Collections(collections::Class::Iterator);
+const RESOURCE_FLAGS: i32 = 0x100 | 0x400; // NONNULL | IMMUTABLE
 const URL_RESULT: &str = "(Ljava/lang/String;)Ljava/net/URL;";
 const URLS_RESULT: &str = "(Ljava/lang/String;)Ljava/util/Enumeration;";
 const GET: &str = "()Ljava/lang/Object;";
@@ -228,22 +229,30 @@ pub(super) fn find_in_module<R: Read + Seek>(
 }
 
 pub(super) fn stream<R: Read + Seek>(
+    class: u32,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
-) -> Vec<ValType> {
+) -> Result<Vec<ValType>> {
     nonnull(0, linker, code);
     nonnull(1, linker, code);
-    let iterator =
-        linker.builtin_instance(Builtin::Collections(collections::Class::ResourceIterator));
+    let supplier =
+        linker.builtin_instance(Builtin::Collections(collections::Class::ResourceSupplier));
+    let stream = static_call(
+        class,
+        Builtin::Streams(streams::Class::StreamSupport),
+        "stream",
+        streams::SUPPLIED_STREAM,
+        linker,
+    )?;
     code.extend([
         W::LocalGet(0),
         W::LocalGet(1),
-        W::RefNull(NULL_REF),
-        W::StructNew(iterator),
-        W::LocalSet(2),
+        W::StructNew(supplier),
+        W::I32Const(RESOURCE_FLAGS),
+        W::I32Const(0),
+        W::Call(stream),
     ]);
-    streams::iterator_stream(2, linker, code);
-    vec![PAYLOAD]
+    Ok(Vec::new())
 }
 
 fn archive_lookup<R: Read + Seek>(
@@ -293,10 +302,13 @@ pub(super) fn class_resource<R: Read + Seek>(
         W::LocalGet(1),
     ]);
     field(class, lookup::PACKAGE_PREFIX, 0, code);
+    field(class, 0, 0, code);
     if linker.classes.target_release() == 8 {
+        // Only bootstrap classes fall back to getSystemResource on Java 8.
+        // Archive mirrors carry their loader scope even without a loader object.
         code.push(W::I32Const(i32::from(SYSTEM)));
-    } else {
         field(class, 0, 0, code);
+        code.push(W::Select);
     }
     code.extend([W::I32Const(1), W::Call(linker.resources(lookup))]);
     Ok(())
@@ -531,36 +543,33 @@ pub(in crate::wasm::bytecode) fn enumeration<R: Read + Seek>(
     Ok(Body::new([PAYLOAD], code))
 }
 
-pub(in crate::wasm::bytecode) fn iterator<R: Read + Seek>(
+pub(in crate::wasm::bytecode) fn supply<R: Read + Seek>(
     class: u32,
-    next: bool,
     linker: &mut Linker<R>,
     mut code: Vec<W<'static>>,
 ) -> Result<Body> {
     const VALUE: u32 = 1;
     let get = virtual_call(LOADER, "getResources", URLS_RESULT, linker)?;
     let iterator = virtual_call(ENUMERATION, "asIterator", "()Ljava/util/Iterator;", linker)?;
-    let operation = if next {
-        virtual_call(ITERATOR, "next", GET, linker)?
-    } else {
-        virtual_call(ITERATOR, "hasNext", TEST, linker)?
-    };
-    field(class, 2, 0, &mut code);
-    code.extend([
-        W::LocalTee(VALUE),
-        W::RefIsNull,
-        W::I32Eqz,
-        W::If(BlockType::Empty),
-        W::LocalGet(VALUE),
-        W::Call(operation),
-        W::Return,
-        W::End,
-    ]);
+    let split = static_call(
+        class,
+        Builtin::Collections(collections::Class::Spliterators),
+        "spliteratorUnknownSize",
+        "(Ljava/util/Iterator;I)Ljava/util/Spliterator;",
+        linker,
+    )?;
     code.push(W::Block(BlockType::Empty));
     exceptions::open_catch(&mut code);
     field(class, 0, 0, &mut code);
     field(class, 1, 0, &mut code);
-    code.extend([W::Call(get), W::LocalSet(VALUE), W::Br(2)]);
+    code.extend([
+        W::Call(get),
+        W::Call(iterator),
+        W::I32Const(RESOURCE_FLAGS),
+        W::Call(split),
+        W::LocalSet(VALUE),
+        W::Br(2),
+    ]);
     exceptions::close_catch(&mut code);
     code.push(W::LocalTee(VALUE));
     let io = linker.classes.load_builtin(Builtin::IOException);
@@ -575,9 +584,7 @@ pub(in crate::wasm::bytecode) fn iterator<R: Read + Seek>(
         W::Throw(TAG),
         W::End,
     ]);
-    code.extend([W::LocalGet(VALUE), W::Call(iterator), W::LocalSet(VALUE)]);
-    code.extend(write_field(class, 2, W::LocalGet(VALUE)));
-    code.extend([W::LocalGet(VALUE), W::Call(operation), W::End]);
+    code.extend([W::LocalGet(VALUE), W::End]);
     Ok(Body::new([PAYLOAD], code))
 }
 

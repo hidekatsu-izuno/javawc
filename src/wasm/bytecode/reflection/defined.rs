@@ -3,6 +3,7 @@
 pub(in crate::wasm::bytecode) mod access;
 mod executables;
 pub(in crate::wasm::bytecode) mod fields;
+pub(in crate::wasm::bytecode) mod metadata;
 pub(in crate::wasm::bytecode) mod methods;
 mod references;
 
@@ -25,10 +26,10 @@ use super::{
 };
 use crate::wasm::bytecode::arrays::Helper as ArrayHelper;
 
-pub(super) const OWNER: u32 = 3;
-const NAME: u32 = 4;
-const PARAMETERS: u32 = 5;
-const RETURN: u32 = 6;
+pub(super) const OWNER: u32 = dynamic_class::METHOD_OWNER;
+const NAME: u32 = dynamic_class::METHOD_NAME;
+const PARAMETERS: u32 = dynamic_class::METHOD_PARAMETERS;
+const RETURN: u32 = dynamic_class::METHOD_RETURN;
 pub(super) const MODIFIERS: u32 = 7;
 const HASH: u32 = 8;
 
@@ -46,11 +47,53 @@ pub(in crate::wasm::bytecode) fn lookup_constructor<R: Read + Seek>(
     let string = linker.runtime_string();
     let chars = linker.classes.load("[C")?;
     let parameters = linker.classes.load("[Ljava/lang/Class;")?;
+    let storage = linker
+        .classes
+        .reference_array()
+        .expect("reference array storage");
     let constructor = linker.builtin_instance(Builtin::ReflectConstructor);
-    let mut code = vec![
+    let constructors = linker.classes.load("[Ljava/lang/reflect/Constructor;")?;
+    let handler = linker.classes.load_builtin(super::super::proxy::HANDLER);
+    let mut code = Vec::new();
+    read_proxy_executables(class, Kind::Constructor, public, linker, &mut code);
+    code.extend([
+        W::LocalTee(LOOKUP_NAME),
+        W::RefIsNull,
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+        W::Block(BlockType::Empty),
+        W::LocalGet(PARAMETERS),
+        W::RefIsNull,
+        W::BrIf(0),
+        W::LocalGet(PARAMETERS),
+        W::RefCastNonNull(HeapType::Concrete(storage)),
+        W::ArrayLen,
+        W::I32Const(1),
+        W::I32Ne,
+        W::BrIf(0),
+        W::LocalGet(PARAMETERS),
+        W::RefCastNonNull(HeapType::Concrete(storage)),
+        W::I32Const(0),
+        W::ArrayGet(storage),
+        W::Call(linker.class_mirror(handler).1),
+        W::RefEq,
+        W::I32Eqz,
+        W::BrIf(0),
+        W::LocalGet(LOOKUP_NAME),
+        W::RefCastNonNull(HeapType::Concrete(constructors)),
+        W::I32Const(0),
+        W::ArrayGet(constructors),
+        W::Return,
+        W::End,
+        W::LocalGet(0),
+        W::RefNull(NULL_REF),
+        W::LocalGet(PARAMETERS),
+        W::Call(linker.reflect_missing_executable()),
+        W::Unreachable,
+        W::End,
         W::Call(super::super::concat::word("<init>", linker)),
         W::LocalSet(LOOKUP_NAME),
-    ];
+    ]);
     documents::field(class, CLASS_ID, 0, &mut code);
     code.extend(standard::text(LOOKUP_NAME, string, chars));
     code.extend([
@@ -104,6 +147,22 @@ pub(in crate::wasm::bytecode) fn lookup_constructor<R: Read + Seek>(
             code,
         ),
     ))
+}
+
+fn read_proxy_executables<R: Read + Seek>(
+    class: u32,
+    kind: Kind,
+    public: bool,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) {
+    code.extend([
+        W::LocalGet(0),
+        W::RefCastNonNull(HeapType::Concrete(class)),
+        W::I32Const(i32::from(kind == Kind::Constructor)),
+        W::I32Const(i32::from(public)),
+        W::Call(linker.import(Import::ReadProxyExecutables)),
+    ]);
 }
 
 struct ResolvedExecutable {
@@ -173,6 +232,67 @@ impl ResolvedExecutable {
         code.push(W::StructNew(method));
         Ok(())
     }
+}
+
+pub(in crate::wasm::bytecode) fn record_accessor<R: Read + Seek>(
+    linker: &mut Linker<R>,
+) -> Result<(Signature, Body)> {
+    const OWNER: u32 = 0;
+    const NAME: u32 = 1;
+    const RESULT: u32 = 2;
+    const INDEX: u32 = 3;
+    const MEMBER: u32 = 4;
+    const FLAGS: u32 = 5;
+    const PARAMETERS: u32 = 6;
+    let owner = linker.builtin_instance(Builtin::Class);
+    let method = linker.builtin_instance(Builtin::Method);
+    let string = linker.runtime_string();
+    let class_array = linker.classes.load("[Ljava/lang/Class;")?;
+    let mut code = Vec::new();
+    documents::field(owner, CLASS_ID, OWNER, &mut code);
+    code.extend([
+        W::LocalGet(INDEX),
+        W::Call(linker.import(Import::ReadDefinedRecordAccessor)),
+        W::LocalSet(FLAGS),
+        W::LocalTee(MEMBER),
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+        W::RefNull(NULL_REF),
+        W::Return,
+        W::End,
+        W::ArrayNewFixed {
+            array_type_index: class_array,
+            array_size: 0,
+        },
+        W::LocalSet(PARAMETERS),
+    ]);
+    ResolvedExecutable {
+        owner: OWNER,
+        parameters: PARAMETERS,
+        member: MEMBER,
+        flags: FLAGS,
+    }
+    .emit(
+        Some(ResolvedMethod {
+            name: NAME,
+            result: ResolvedReturn::Mirror(RESULT),
+        }),
+        linker,
+        &mut code,
+    )?;
+    code.push(W::End);
+    Ok((
+        Signature {
+            params: vec![
+                Value::Ref(owner),
+                Value::Ref(string),
+                Value::Ref(owner),
+                Value::Int,
+            ],
+            result: Some(Value::Ref(method)),
+        },
+        Body::new([ValType::I32, ValType::I32, PAYLOAD], code),
+    ))
 }
 
 fn primitive_mirror<R: Read + Seek>(
@@ -573,28 +693,10 @@ pub(in crate::wasm::bytecode) fn unbox<R: Read + Seek>(
 
 pub(in crate::wasm::bytecode) fn invoke<R: Read + Seek>(
     kind: Kind,
-    check_access: bool,
     linker: &mut Linker<R>,
 ) -> Result<(Signature, Body)> {
     let method = linker.builtin_instance(kind.builtin());
     let mut code = Vec::new();
-    if check_access {
-        documents::field(method, MODIFIERS, 0, &mut code);
-        let public =
-            dynamic_class::PUBLIC_DECLARING_CLASS | i32::from(crate::java::classfile::PUBLIC);
-        code.extend([
-            W::I32Const(public),
-            W::I32And,
-            W::I32Const(public),
-            W::I32Eq,
-        ]);
-        documents::field(method, super::ACCESSIBLE, 0, &mut code);
-        code.extend([W::I32Or, W::I32Eqz, W::If(BlockType::Empty)]);
-        code.extend(exceptions::throw_new(
-            linker.exception(Builtin::IllegalAccessException),
-        ));
-        code.push(W::End);
-    }
     if kind == Kind::Method {
         check_receiver(method, linker, &mut code)?;
     }

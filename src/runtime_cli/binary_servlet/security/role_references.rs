@@ -24,6 +24,10 @@ impl RoleReferences {
         }
     }
 
+    pub(super) fn declare_role(&mut self, role: &str) {
+        self.declared_double_star |= role == "**";
+    }
+
     pub(super) fn configured(&self) -> bool {
         !self.by_servlet.is_empty() || self.declared_double_star
     }

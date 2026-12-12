@@ -5,6 +5,7 @@ pub(super) mod abstract_methods;
 pub(super) mod abstract_sublist;
 mod bulk;
 pub(super) mod checked;
+mod copies;
 mod defaults;
 mod iterator;
 pub(super) mod linked;
@@ -79,6 +80,7 @@ pub(in crate::wasm::bytecode) enum Method {
     Constructor,
     WithCapacity,
     FromCollection,
+    Clone,
     Size,
     Empty,
     Get,
@@ -107,6 +109,7 @@ pub(in crate::wasm::bytecode) enum Method {
     Spliterator(spliterator::Method),
     SubList(sublist::Method),
     AbstractSubList(abstract_sublist::Method),
+    Copies(copies::Method),
     Checked(checked::Method),
 }
 
@@ -185,6 +188,7 @@ impl Method {
         (ArrayList, "<init>", "()V") => Self::Constructor,
         (ArrayList, "<init>", "(I)V") => Self::WithCapacity,
         (ArrayList, "<init>", CONSTRUCTOR_COLLECTION) => Self::FromCollection,
+        (ArrayList, "clone", ELEMENT) => Self::Clone,
         (ArrayList, "size", "()I") => Self::Size,
         (ArrayList, "isEmpty", "()Z") => Self::Empty,
         (ArrayList, "get", GET) => Self::Get,
@@ -245,6 +249,7 @@ impl Method {
             .or_else(|| {
                 abstract_sublist::Method::find(class, name, descriptor).map(Self::AbstractSubList)
             })
+            .or_else(|| copies::Method::operation(class, name, descriptor).map(Self::Copies))
             .or_else(|| checked::Method::find(class, name, descriptor).map(Self::Checked))
     }
 
@@ -258,6 +263,7 @@ impl Method {
             .chain(spliterator::Method::operation_signatures(class))
             .chain(sublist::Method::operation_signatures(class))
             .chain(abstract_sublist::Method::signatures(class))
+            .chain(copies::Method::operation_signatures(class))
             .chain(checked::Method::signatures(class))
     }
 
@@ -269,6 +275,7 @@ impl Method {
             Self::Linked(method) => method.access(),
             Self::Reverse(method) => method.access(),
             Self::AbstractSubList(method) => method.access(),
+            Self::Copies(copies::Method::Factory) => PUBLIC | crate::java::classfile::STATIC,
             Self::Checked(method) => method.access(),
             Self::Spliterator(method) => method.access(),
             _ => PUBLIC,
@@ -302,6 +309,7 @@ impl Method {
             Self::AbstractMethod(method) => return method.emit(class, linker, code),
             Self::Linked(method) => return method.emit(class, linker, code),
             Self::Reverse(method) => return method.emit(class, linker, code),
+            Self::Copies(method) => return method.emit(class, linker, code),
             Self::Checked(method) => return method.emit(class, linker, code),
             Self::Spliterator(method) => return method.emit(class, linker, code),
             Self::BaseAdd => {
@@ -585,14 +593,32 @@ impl Method {
                 ]);
                 vec![ValType::I32]
             }
-            Self::ToArray => {
+            Self::ToArray | Self::Clone => {
                 let object_array = linker.classes.load("[Ljava/lang/Object;")?;
                 code.extend(get(class, ELEMENTS, 0));
                 code.push(W::LocalSet(1));
                 code.extend(get(class, SIZE, 0));
                 code.push(W::LocalSet(2));
                 copy_array(array, object_array, 1, 2, 3, &mut code);
-                code.push(W::LocalGet(3));
+                if matches!(self, Self::Clone) {
+                    // Only the active slots belong to the copy. Reuse the source
+                    // array local for the new list after copying its elements.
+                    code.extend([
+                        W::LocalGet(0),
+                        W::Call(linker.object_clone()),
+                        W::LocalTee(1),
+                        cast(class),
+                        W::LocalGet(3),
+                        set(class, ELEMENTS),
+                        W::LocalGet(1),
+                        cast(class),
+                        W::I32Const(0),
+                        set(class, MOD_COUNT),
+                        W::LocalGet(1),
+                    ]);
+                } else {
+                    code.push(W::LocalGet(3));
+                }
                 vec![PAYLOAD, ValType::I32, PAYLOAD]
             }
             Self::TypedArray => typed_array(class, array, linker, &mut code)?,

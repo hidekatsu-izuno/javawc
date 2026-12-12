@@ -8,6 +8,36 @@ public class PrimitiveSwitchProbe {
         };
     }
 
+    static int narrowMismatches() {
+        int errors = 0;
+        for (int i = 0; i <= Character.MAX_VALUE; i++) {
+            char c = (char) i;
+            short s = (short) i;
+            byte b = (byte) i;
+            int fromByte = switch (b) {
+                case char value -> value;
+                default -> Integer.MIN_VALUE;
+            };
+            int fromShort = switch (s) {
+                case char value -> value;
+                default -> Integer.MIN_VALUE;
+            };
+            int toByte = switch (c) {
+                case byte value -> value;
+                default -> Integer.MIN_VALUE;
+            };
+            int toShort = switch (c) {
+                case short value -> value;
+                default -> Integer.MIN_VALUE;
+            };
+            if (fromByte != (b >= 0 ? b : Integer.MIN_VALUE)) errors++;
+            if (fromShort != (s >= 0 ? s : Integer.MIN_VALUE)) errors++;
+            if (toByte != (i <= Byte.MAX_VALUE ? i : Integer.MIN_VALUE)) errors++;
+            if (toShort != (i <= Short.MAX_VALUE ? i : Integer.MIN_VALUE)) errors++;
+        }
+        return errors;
+    }
+
     static int longToFloat(long value) {
         return switch (value) {
             case float f -> 1;
@@ -108,6 +138,7 @@ public class PrimitiveSwitchProbe {
     }
 
     public static void main(String[] args) {
+        show("narrow-mismatches", narrowMismatches());
         show("long", integral(1), integral(127), integral(-128), integral(-129), integral(1L << 32));
         show("long-to-float", longToFloat(1L << 24), longToFloat((1L << 24) + 1),
                 longToFloat(Long.MIN_VALUE), longToFloat(Long.MAX_VALUE));

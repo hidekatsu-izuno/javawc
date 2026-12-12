@@ -34,6 +34,8 @@ pub(super) use collector::{CHARACTERISTICS, function_chain};
 pub(super) use int::string_stream;
 pub(super) use pipeline::{Helper, collection_stream, iterator_stream};
 
+pub(super) const SUPPLIED_STREAM: &str =
+    "(Ljava/util/function/Supplier;IZ)Ljava/util/stream/Stream;";
 const STREAM: &str = "()Ljava/util/stream/Stream;";
 const BASE: &str = "()Ljava/util/stream/BaseStream;";
 const ITERATOR: &str = "()Ljava/util/Iterator;";
@@ -72,6 +74,7 @@ pub(super) enum Class {
     LongSpliterator,
     LongSplit,
     LongConcatSplit,
+    DeferredReferenceSplit,
     DeferredLongSplit,
     LongSplitCapture,
     LongBoxedConsumer,
@@ -140,6 +143,7 @@ impl Class {
         Self::LongSpliterator,
         Self::LongSplit,
         Self::LongConcatSplit,
+        Self::DeferredReferenceSplit,
         Self::DeferredLongSplit,
         Self::LongSplitCapture,
         Self::LongBoxedConsumer,
@@ -208,7 +212,12 @@ impl Class {
             Self::LongSpliterator => "java/util/Spliterator$OfLong",
             Self::LongSplit => "javawc/internal/LongStreamSpliterator",
             Self::LongConcatSplit => "java/util/stream/Streams$ConcatSpliterator$OfLong",
-            Self::DeferredLongSplit => "javawc/internal/DeferredLongSpliterator",
+            Self::DeferredReferenceSplit => {
+                "java/util/stream/StreamSpliterators$DelegatingSpliterator"
+            }
+            Self::DeferredLongSplit => {
+                "java/util/stream/StreamSpliterators$DelegatingSpliterator$OfLong"
+            }
             Self::LongSplitCapture => "javawc/internal/LongSpliteratorCapture",
             Self::LongBoxedConsumer => "javawc/internal/LongBoxedConsumer",
             Self::LongInputClose => "javawc/internal/LongStreamCloseHandler",
@@ -320,7 +329,7 @@ impl Class {
             Self::LongIterator => Builtin::Streams(Self::PrimitiveIterator),
             Self::LongCursor => Builtin::Streams(Self::LongIterator),
             Self::PrimitiveSpliterator => Builtin::Collections(collections::Class::Spliterator),
-            Self::ReferenceSplit | Self::ReferenceConcatSplit => {
+            Self::ReferenceSplit | Self::ReferenceConcatSplit | Self::DeferredReferenceSplit => {
                 Builtin::Collections(collections::Class::Spliterator)
             }
             Self::LongSpliterator => Builtin::Streams(Self::PrimitiveSpliterator),
@@ -406,7 +415,7 @@ impl Class {
             Self::LongBuilderImpl | Self::LongOutputBuffer => &[PAYLOAD, ValType::I32],
             Self::LongMultiFlatMapper => &[PAYLOAD],
             Self::LongMultiTerminal => &[PAYLOAD, ValType::I32, ValType::I32, ValType::I64],
-            Self::DeferredLongSplit => &[PAYLOAD; 2],
+            Self::DeferredLongSplit | Self::DeferredReferenceSplit => &[PAYLOAD; 2],
             Self::LongSplitCapture => &[ValType::I64],
             Self::OptionalInt => &[ValType::I32, ValType::I32],
             Self::OptionalLong => &[ValType::I32, ValType::I64],
@@ -436,6 +445,7 @@ pub(super) enum Method {
     Abstract(u16),
     ArrayList,
     ArraySource(bool),
+    DeepArrayText,
     ArrayToString(Option<Primitive>),
     ArrayCopy(arrays::resize::Method),
     ArrayContent(arrays::content::Method),
@@ -474,6 +484,7 @@ impl Method {
         (Arrays, "asList", "([Ljava/lang/Object;)Ljava/util/List;") => Self::ArrayList,
         (Arrays, "stream", "([Ljava/lang/Object;)Ljava/util/stream/Stream;") => Self::ArraySource(false),
         (Arrays, "stream", "([Ljava/lang/Object;II)Ljava/util/stream/Stream;") => Self::ArraySource(true),
+        (Arrays, "deepToString", "([Ljava/lang/Object;)Ljava/lang/String;") => Self::DeepArrayText,
         (Arrays, "toString", "([Ljava/lang/Object;)Ljava/lang/String;") => Self::ArrayToString(None),
         (Arrays, "toString", "([Z)Ljava/lang/String;") => Self::ArrayToString(Some(Primitive::Boolean)),
         (Arrays, "toString", "([B)Ljava/lang/String;") => Self::ArrayToString(Some(Primitive::Byte)),
@@ -489,6 +500,15 @@ impl Method {
         (Stream, "ofNullable", "(Ljava/lang/Object;)Ljava/util/stream/Stream;") => Self::One(true),
         (Stream, "generate", "(Ljava/util/function/Supplier;)Ljava/util/stream/Stream;") => Self::Generate,
         (Stream, "concat", "(Ljava/util/stream/Stream;Ljava/util/stream/Stream;)Ljava/util/stream/Stream;") => Self::Spliterator(spliterator::Method::Concat),
+        (StreamSupport, "stream", SUPPLIED_STREAM) => Self::Spliterator(spliterator::Method::Supplied),
+        (DeferredReferenceSplit, "tryAdvance", "(Ljava/util/function/Consumer;)Z") => Self::Spliterator(spliterator::Method::Delegate("tryAdvance", "(Ljava/util/function/Consumer;)Z")),
+        (DeferredReferenceSplit, "forEachRemaining", "(Ljava/util/function/Consumer;)V") => Self::Spliterator(spliterator::Method::Delegate("forEachRemaining", "(Ljava/util/function/Consumer;)V")),
+        (DeferredReferenceSplit, "trySplit", "()Ljava/util/Spliterator;") => Self::Spliterator(spliterator::Method::Delegate("trySplit", "()Ljava/util/Spliterator;")),
+        (DeferredReferenceSplit, "getExactSizeIfKnown", "()J") => Self::Spliterator(spliterator::Method::Delegate("getExactSizeIfKnown", "()J")),
+        (DeferredReferenceSplit | DeferredLongSplit, "toString", "()Ljava/lang/String;") => Self::Spliterator(spliterator::Method::DelegateText(class)),
+        (DeferredReferenceSplit, "estimateSize", "()J") => Self::Spliterator(spliterator::Method::Delegate("estimateSize", "()J")),
+        (DeferredReferenceSplit, "characteristics", "()I") => Self::Spliterator(spliterator::Method::Delegate("characteristics", "()I")),
+        (DeferredReferenceSplit, "getComparator", "()Ljava/util/Comparator;") => Self::Spliterator(spliterator::Method::Delegate("getComparator", "()Ljava/util/Comparator;")),
         (StreamSupport, "stream", "(Ljava/util/Spliterator;Z)Ljava/util/stream/Stream;") => Self::Spliterator(spliterator::Method::Stream),
         (Base, "iterator", ITERATOR) => Self::Abstract(8),
         (Base, "spliterator", "()Ljava/util/Spliterator;") => Self::Abstract(8),
@@ -616,12 +636,17 @@ impl Method {
                 Self::Abstract(_) => ABSTRACT,
                 Self::ArrayList => STATIC | VARARGS,
                 Self::ArraySource(_)
+                | Self::DeepArrayText
                 | Self::ArrayToString(_)
                 | Self::ArrayCopy(_)
                 | Self::ArrayContent(_)
                 | Self::Empty
                 | Self::One(_)
-                | Self::Spliterator(spliterator::Method::Stream | spliterator::Method::Concat)
+                | Self::Spliterator(
+                    spliterator::Method::Stream
+                    | spliterator::Method::Supplied
+                    | spliterator::Method::Concat,
+                )
                 | Self::Generate => STATIC,
                 Self::Collector(method) => method.flags(),
                 Self::Long(method) => method.flags(),
@@ -666,6 +691,14 @@ impl Method {
                 Vec::new()
             }
             Self::ArraySource(range) => pipeline::array_source(range, linker, &mut code)?,
+            Self::DeepArrayText => {
+                code.extend([
+                    W::LocalGet(0),
+                    W::RefNull(super::link::NULL_REF),
+                    W::Call(linker.deep_array_text()),
+                ]);
+                vec![]
+            }
             Self::ArrayToString(primitive) => arrays::to_string(primitive, linker, &mut code)?,
             Self::ArrayCopy(operation) => operation.emit(linker, &mut code)?,
             Self::ArrayContent(operation) => operation.emit(linker, &mut code)?,
@@ -813,4 +846,31 @@ fn references<R: Read + Seek>(linker: &mut Linker<R>) -> Result<u32> {
         .classes
         .reference_array()
         .expect("reference array storage"))
+}
+
+pub(super) fn random_source<R: Read + Seek>(
+    kind: collections::random::stream::Kind,
+    supplier: u32,
+    size: Option<W<'static>>,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) {
+    use collections::random::stream::Kind;
+    pipeline::source_with_longs(
+        if size.is_some() {
+            Stage::SizedGenerate
+        } else {
+            Stage::LongGenerate
+        },
+        W::LocalGet(supplier),
+        (W::I32Const(0), W::I32Const(0)),
+        (size.unwrap_or(W::I64Const(0)), W::I64Const(0)),
+        linker,
+        code,
+    );
+    match kind {
+        Kind::Int => int::wrap(linker, code),
+        Kind::Long => long::wrap(linker, code),
+        Kind::Double => double::wrap(linker, code),
+    }
 }

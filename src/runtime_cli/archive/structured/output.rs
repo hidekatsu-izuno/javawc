@@ -33,6 +33,9 @@ impl Encoding {
             "utf-16le" | "utf_16le" | "unicodelittleunmarked" => Self::Utf16Le,
             "us-ascii" | "ascii" | "iso646-us" | "ansi_x3.4-1968" => Self::Ascii,
             "iso-8859-1" | "iso8859_1" | "iso8859-1" | "latin1" | "l1" => Self::Latin1,
+            "x-macroman" => Self::Other(encoding_rs::MACINTOSH),
+            "x-maccyrillic" => Self::Other(encoding_rs::X_MAC_CYRILLIC),
+            "x-windows-874" => Self::Other(encoding_rs::WINDOWS_874),
             "gb18030-2022" => Self::Other(encoding_rs::GB18030),
             label => Self::Other(encoding_rs::Encoding::for_label_no_replacement(
                 label.as_bytes(),
@@ -49,6 +52,9 @@ impl Encoding {
             Self::Ascii => "US-ASCII",
             Self::Latin1 => "ISO-8859-1",
             Self::Other(encoding) if encoding == encoding_rs::GB18030 => "GB18030",
+            Self::Other(encoding) if encoding == encoding_rs::MACINTOSH => "x-MacRoman",
+            Self::Other(encoding) if encoding == encoding_rs::X_MAC_CYRILLIC => "x-MacCyrillic",
+            Self::Other(encoding) if encoding == encoding_rs::WINDOWS_874 => "x-windows-874",
             Self::Other(encoding) => encoding.name(),
         }
     }
@@ -62,6 +68,24 @@ impl Encoding {
                 !encoding.encode(ch.encode_utf8(&mut storage)).2
             }
             _ => true,
+        }
+    }
+
+    pub(in crate::runtime_cli) fn encode_strict(self, text: &str) -> Option<Cow<'_, [u8]>> {
+        match self {
+            Self::Utf8 => Some(Cow::Borrowed(text.as_bytes())),
+            Self::Ascii | Self::Latin1 if text.is_ascii() => Some(Cow::Borrowed(text.as_bytes())),
+            Self::Ascii => None,
+            Self::Latin1 => text
+                .chars()
+                .map(|ch| u8::try_from(ch).ok())
+                .collect::<Option<Vec<_>>>()
+                .map(Cow::Owned),
+            Self::Other(encoding) => {
+                let (bytes, _, errors) = encoding.encode(text);
+                (!errors).then_some(bytes)
+            }
+            Self::Utf16 | Self::Utf16Be | Self::Utf16Le => Some(Cow::Owned(self.encode(text))),
         }
     }
 
@@ -409,6 +433,22 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                 &bytes,
                 &batch,
             )
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::JavaCharsetName.name(),
+        |mut caller: Caller<'_, T>, name: GuestArray, release: i32| {
+            let label = string(&mut caller, &name)?;
+            ensure!(
+                matches!(release, 8 | 11 | 17 | 21 | 25),
+                "invalid Java charset release"
+            );
+            let registry = abi::charsets::registry(release as u16);
+            registry
+                .canonical(&label)
+                .map(|canonical| char_array(&mut caller, &name, canonical.encode_utf16()))
+                .transpose()
         },
     )?;
     linker.func_wrap(

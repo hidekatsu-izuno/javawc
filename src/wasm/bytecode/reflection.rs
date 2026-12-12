@@ -26,7 +26,7 @@ use std::{
 use anyhow::{Context, Result, ensure};
 use wasm_encoder::{BlockType, HeapType, Instruction as W, ValType};
 
-use crate::java::classfile::{MethodRef, PUBLIC, STATIC};
+use crate::java::classfile::{MethodRef, PUBLIC};
 
 use super::{
     Body, Signature, Value,
@@ -41,8 +41,8 @@ use super::{
 };
 
 pub(super) use dispatch::{
-    CrossImageInvocation, Permissions, dispatcher, member_flags as dispatch_flags, route,
-    updater_policy,
+    CrossImageField, CrossImageInvocation, DefinedMemberCall, Permissions, ProxyInvocation,
+    can_access, dispatcher, member_flags as dispatch_flags, route, updater_policy,
 };
 pub(super) use invoke::Adapter;
 pub(super) use invoke::Helper as InvokeHelper;
@@ -52,7 +52,7 @@ pub(super) use records::{
 
 pub(super) const CLASS_ID: u32 = crate::wasm::dynamic_class::MIRROR_ID;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Eq, PartialEq)]
 pub(super) enum Hint {
     IntZero,
     StringLiteral(u32),
@@ -84,7 +84,7 @@ pub(super) enum Kind {
 }
 
 impl Kind {
-    const ALL: [Self; 3] = [Self::Method, Self::Constructor, Self::Field];
+    pub(super) const ALL: [Self; 3] = [Self::Method, Self::Constructor, Self::Field];
 
     pub fn builtin(self) -> Builtin {
         match self {
@@ -178,7 +178,7 @@ impl Call {
                 );
                 None
             }
-            Self::CanAccess => dispatch.then_some(Value::Int),
+            Self::CanAccess => Some(Value::Int),
         };
         Ok(Signature { params, result })
     }
@@ -508,26 +508,21 @@ impl Member {
     }
 
     fn uses_caller(&self) -> bool {
-        self.reference.class == Builtin::Class.name()
-            && (self.reference.name == "newInstance"
-                && self.reference.descriptor == "()Ljava/lang/Object;"
-                || super::resource::lookup::is_caller_for_name(&self.reference))
-            || self.reference.class == Builtin::ClassLoader.name()
-                && super::resource::parallel::is_registration(&self.reference)
-            || super::language::package::caller_query(&self.reference).is_some()
-            || super::language::lookup::is_original(&self.reference)
-            || concurrent::field_updater::Kind::factory(&self.reference).is_some()
-            || self.access_override().is_some()
-            || self.scoped_resource.is_some()
+        method_uses_caller(&self.reference) || self.scoped_resource.is_some()
     }
 
     pub fn access_override(&self) -> Option<bool> {
-        let builtin = Builtin::by_name(&self.reference.class)?;
-        Operation::find(builtin, &self.reference.name, &self.reference.descriptor)?
-            .access_override()
+        builtin_operation(&self.reference)?.access_override()
     }
 
-    fn new<R: Read + Seek>(
+    pub fn reflective_call(&self) -> Option<Call> {
+        match builtin_operation(&self.reference)? {
+            Operation::Call(call) => Some(call),
+            _ => None,
+        }
+    }
+
+    pub(super) fn new<R: Read + Seek>(
         kind: Kind,
         owner: u32,
         access: u16,
@@ -596,13 +591,38 @@ impl Member {
     }
 }
 
+pub(super) fn builtin_method_uses_caller(reference: &MethodRef, release: u16) -> bool {
+    method_uses_caller(reference)
+        || release >= 9 && super::resource::module::Access::method(reference).is_some()
+}
+
+fn method_uses_caller(reference: &MethodRef) -> bool {
+    reference.class == Builtin::Class.name()
+        && (reference.name == "newInstance" && reference.descriptor == "()Ljava/lang/Object;"
+            || super::resource::lookup::is_caller_for_name(reference))
+        || reference.class == Builtin::ClassLoader.name()
+            && super::resource::parallel::is_registration(reference)
+        || super::language::package::caller_query(reference).is_some()
+        || super::language::lookup::is_original(reference)
+        || super::proxy::defaults::is_call(reference)
+        || concurrent::field_updater::Kind::factory(reference).is_some()
+        || builtin_operation(reference).is_some_and(|operation| {
+            matches!(operation, Operation::Call(_)) || operation.access_override().is_some()
+        })
+}
+
+fn builtin_operation(reference: &MethodRef) -> Option<Operation> {
+    let builtin = Builtin::by_name(&reference.class)?;
+    Operation::find(builtin, &reference.name, &reference.descriptor)
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct Layout {
     pub accessible_object: u32,
     pub class: u32,
     pub classes: u32,
     member_types: [(u32, u32); 3],
-    linked_method: Option<u32>,
+    member_factories: [Option<u32>; 3],
     linked_class_index: Option<u32>,
     reference_array: u32,
     null: u32,
@@ -631,7 +651,7 @@ impl Layout {
             class,
             classes,
             member_types,
-            linked_method: linker.linked_method_factory(),
+            member_factories: Kind::ALL.map(|kind| linker.linked_member_factory(kind)),
             linked_class_index: linker.reflection_class_index(),
             reference_array,
             null,
@@ -655,6 +675,24 @@ impl Layout {
             code.extend([W::LocalGet(local), W::Call(index)]);
         } else {
             code.extend(Self::field(self.class, local, CLASS_ID));
+        }
+    }
+
+    fn dynamic_lookup(self, index: u32, kind: Kind, code: &mut Vec<W<'static>>) {
+        use crate::wasm::dynamic_class::{CLASS_ID_BASE, MIRROR_KIND, PROXY_CLASS_KIND};
+        code.extend([
+            W::LocalGet(index),
+            W::I32Const(CLASS_ID_BASE),
+            W::I32GeS,
+            W::LocalGet(index),
+            W::I32Const(i32::MAX),
+            W::I32Ne,
+            W::I32And,
+        ]);
+        if kind != Kind::Field {
+            // The class index is local to this image. The kind survives a transfer.
+            code.extend(Self::field(self.class, 0, MIRROR_KIND));
+            code.extend([W::I32Const(PROXY_CLASS_KIND), W::I32And, W::I32Or]);
         }
     }
 
@@ -697,20 +735,15 @@ pub(super) struct Registry {
 
 #[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
 enum SharedAdapter {
-    CanAccess(Option<u32>),
     InvalidFieldAccess(u32, Call, field::Failure),
 }
 
 impl SharedAdapter {
     fn for_member<R>(member: &Member, call: Call, classes: &Classes<R>) -> Option<Self> {
         match call {
-            Call::CanAccess => Some(Self::CanAccess(
-                (member.kind != Kind::Constructor && member.access & STATIC == 0)
-                    .then_some(member.owner),
-            )),
             Call::Get(_) | Call::Set(_) => field::failure(member, call, classes)
                 .map(|failure| Self::InvalidFieldAccess(member.owner, call, failure)),
-            Call::Invoke | Call::Construct => None,
+            _ => None,
         }
     }
 }
@@ -725,7 +758,7 @@ struct AdapterScan {
 #[derive(PartialEq)]
 struct Query {
     owners: Option<BTreeSet<u32>>,
-    name: Option<String>,
+    names: Option<BTreeSet<String>>,
 }
 
 #[derive(Eq, Ord, PartialEq, PartialOrd)]
@@ -733,7 +766,7 @@ struct BoundedQuery {
     kind: Kind,
     base: u32,
     inherited: bool,
-    name: Option<String>,
+    names: Option<BTreeSet<String>>,
 }
 
 impl Query {
@@ -744,11 +777,31 @@ impl Query {
     }
 
     fn includes(&self, owner: u32, name: &str) -> bool {
-        self.includes_owner(owner) && self.name.as_deref().is_none_or(|wanted| wanted == name)
+        self.includes_owner(owner) && self.names.as_ref().is_none_or(|names| names.contains(name))
     }
 }
 
 impl Registry {
+    pub(super) fn proxy_executables<R: Read + Seek>(
+        &mut self,
+        owner: u32,
+        kind: Kind,
+        linker: &mut Linker<R>,
+    ) -> Result<Vec<(u32, Member)>> {
+        linker
+            .reflected_declarations(owner, kind)
+            .into_iter()
+            .enumerate()
+            .filter_map(|(index, (access, declaration))| {
+                match self.insert_member(owner, kind, index, access, declaration, linker) {
+                    Ok(id) => Some(Ok((id, self.members[id as usize].clone()))),
+                    Err(error) if error.is::<super::classes::MissingRuntimeClass>() => None,
+                    Err(error) => Some(Err(error)),
+                }
+            })
+            .collect()
+    }
+
     pub(super) fn force_method<R: Read + Seek>(
         &mut self,
         owner: u32,
@@ -766,24 +819,80 @@ impl Registry {
                     reference.class, reference.name
                 )
             })?;
-        let ids = self.by_owner.entry((owner, Kind::Method)).or_default();
+        self.insert_member(owner, Kind::Method, position, access, declaration, linker)
+    }
+
+    pub(super) fn force_field<R: Read + Seek>(
+        &mut self,
+        owner: u32,
+        position: usize,
+        linker: &mut Linker<R>,
+    ) -> Result<u32> {
+        let (access, declaration) = linker
+            .reflected_declarations(owner, Kind::Field)
+            .into_iter()
+            .nth(position)
+            .context("missing runtime-defined field declaration")?;
+        self.insert_member(owner, Kind::Field, position, access, declaration, linker)
+    }
+
+    pub(super) fn force_executable<R: Read + Seek>(
+        &mut self,
+        owner: u32,
+        method: crate::wasm::dynamic_class::Method<'_>,
+        linker: &mut Linker<R>,
+    ) -> Result<(Kind, u32)> {
+        let kind = if method.is_constructor() {
+            Kind::Constructor
+        } else {
+            Kind::Method
+        };
+        let (position, (access, declaration)) = linker
+            .reflected_declarations(owner, kind)
+            .into_iter()
+            .enumerate()
+            .find(|(_, (_, declaration))| {
+                declaration.name == method.name
+                    && linker.classes.original_descriptor(&declaration.descriptor)
+                        == method.descriptor
+            })
+            .context("missing runtime-defined executable declaration")?;
+        let id = self.insert_member(owner, kind, position, access, declaration, linker)?;
+        Ok((kind, id))
+    }
+
+    fn insert_member<R: Read + Seek>(
+        &mut self,
+        owner: u32,
+        kind: Kind,
+        position: usize,
+        access: u16,
+        declaration: MethodRef,
+        linker: &mut Linker<R>,
+    ) -> Result<u32> {
+        let ids = self.by_owner.entry((owner, kind)).or_default();
         if let Some(&id) = ids.get(&position) {
             return Ok(id);
         }
-        let member = Member::new(Kind::Method, owner, access, declaration, linker)?;
+        let member = Member::new(kind, owner, access, declaration, linker)?;
         let id = self.members.len() as u32;
         self.members.push(member);
         ids.insert(position, id);
         Ok(id)
     }
 
-    pub fn query(&mut self, kind: Kind, owners: Option<BTreeSet<u32>>, name: Option<String>) {
+    pub fn query(
+        &mut self,
+        kind: Kind,
+        owners: Option<BTreeSet<u32>>,
+        names: Option<BTreeSet<String>>,
+    ) {
         let broad = Query {
             owners: None,
-            name: None,
+            names: None,
         };
         let queries = self.queries.entry(kind).or_default();
-        let query = Query { owners, name };
+        let query = Query { owners, names };
         if queries.last() != Some(&broad) && !queries.contains(&query) {
             queries.push(query);
         }
@@ -794,14 +903,14 @@ impl Registry {
         kind: Kind,
         base: u32,
         inherited: bool,
-        name: Option<String>,
+        names: Option<BTreeSet<String>>,
     ) {
         self.bounded_queries
             .entry(BoundedQuery {
                 kind,
                 base,
                 inherited,
-                name,
+                names,
             })
             .or_default();
     }
@@ -811,7 +920,7 @@ impl Registry {
         for (query, registered) in &mut queries {
             if self.queries.get(&query.kind).is_some_and(|queries| {
                 queries.iter().any(|other| {
-                    other.owners.is_none() && (other.name.is_none() || other.name == query.name)
+                    other.owners.is_none() && (other.names.is_none() || other.names == query.names)
                 })
             }) {
                 continue;
@@ -830,7 +939,7 @@ impl Registry {
             }
             pending.retain(|&owner| registered.insert(owner));
             if !pending.is_empty() {
-                self.query(query.kind, Some(pending), query.name.clone());
+                self.query(query.kind, Some(pending), query.names.clone());
             }
         }
         self.bounded_queries = queries;
@@ -845,6 +954,7 @@ impl Registry {
         inaccessible: u32,
         message: u32,
         defined_field: Option<(u32, u32)>,
+        linked_members: Option<(u32, [u32; 3])>,
     ) -> Body {
         let layout = self.layout.expect("reflection layout");
         let mut code = vec![W::LocalGet(0), W::RefIsNull, W::If(BlockType::Empty)];
@@ -877,7 +987,28 @@ impl Registry {
                 exceptions::throw_new_with_message(inaccessible, W::Call(message), code);
             }
         };
-        if let Some((caller_mirror, check)) = defined_field {
+        if let Some((caller_mirror, checks)) = linked_members {
+            code.push(W::Block(BlockType::Empty));
+            for (kind, check) in [Kind::Field, Kind::Method, Kind::Constructor]
+                .into_iter()
+                .zip(checks)
+            {
+                let member = layout.member_types[kind as usize].0;
+                code.extend([
+                    W::LocalGet(0),
+                    W::RefTestNonNull(HeapType::Concrete(member)),
+                    W::If(BlockType::Empty),
+                    W::LocalGet(0),
+                    W::Call(caller_mirror),
+                    W::I32Const(i32::from(trying)),
+                    W::Call(check),
+                    W::I32Eqz,
+                    W::If(BlockType::Empty),
+                ]);
+                deny(&mut code);
+                code.extend([W::End, W::Br(1), W::End]);
+            }
+        } else if let Some((caller_mirror, check)) = defined_field {
             layout.member_id(&mut code);
             code.extend([
                 W::I32Const(crate::wasm::dynamic_class::FIELD_ID_LIMIT),
@@ -889,6 +1020,36 @@ impl Registry {
             code.extend([W::I32Eqz, W::If(BlockType::Empty)]);
             deny(&mut code);
             code.extend([W::End, W::End]);
+        }
+        let check_proxy =
+            defined_field.filter(|_| linked_members.is_none() && classes.shared_builtin_state());
+        if let Some((caller_mirror, check)) = check_proxy {
+            code.push(W::Block(BlockType::Empty));
+            let executable = layout.member_types[Kind::Constructor as usize].0;
+            code.extend([
+                W::LocalGet(0),
+                W::RefTestNonNull(HeapType::Concrete(executable)),
+                W::If(BlockType::Empty),
+            ]);
+            code.extend(Layout::field(executable, 0, defined::OWNER));
+            code.extend([W::RefIsNull, W::I32Eqz, W::If(BlockType::Empty)]);
+            code.extend(Layout::field(executable, 0, defined::OWNER));
+            code.extend([
+                W::RefCastNonNull(HeapType::Concrete(layout.class)),
+                W::StructGet {
+                    struct_type_index: layout.class,
+                    field_index: crate::wasm::dynamic_class::MIRROR_KIND,
+                },
+                W::I32Const(crate::wasm::dynamic_class::PROXY_CLASS_KIND),
+                W::I32And,
+                W::If(BlockType::Empty),
+                W::Call(caller_mirror),
+            ]);
+            code.extend(Layout::field(executable, 0, defined::OWNER));
+            code.extend(Layout::field(executable, 0, defined::MODIFIERS));
+            code.extend([W::Call(check), W::I32Eqz, W::If(BlockType::Empty)]);
+            deny(&mut code);
+            code.extend([W::End, W::Br(3), W::End, W::End, W::End]);
         }
         let mut denied = vec![0u32; self.members.len().div_ceil(32)];
         for (id, member) in self.members.iter().enumerate() {
@@ -935,6 +1096,12 @@ impl Registry {
             }
             code.extend([W::I32Const(0), W::End, W::If(BlockType::Empty)]);
             deny(&mut code);
+            code.push(W::End);
+        }
+        if check_proxy.is_some() {
+            code.push(W::End);
+        }
+        if linked_members.is_some() {
             code.push(W::End);
         }
         code.extend([
@@ -1030,7 +1197,8 @@ impl Registry {
                 )?;
             }
         }
-        if !self.invokes.is_empty() {
+        let portable_fields = linker.classes.shared_builtin_state();
+        if !self.invokes.is_empty() || portable_fields {
             let calls: BTreeSet<_> = self.invokes.iter().map(|&(_, call)| call).collect();
             let invoke_callers: Vec<_> = self
                 .invokes
@@ -1047,7 +1215,15 @@ impl Registry {
                 0
             };
             for (id, member) in self.members.iter_mut().enumerate().skip(start) {
-                for &call in &calls {
+                let builtin_fields = portable_fields
+                    && member.kind == Kind::Field
+                    && linker.classes.builtin(member.owner).is_some();
+                let portable_calls = builtin_fields.then_some([Call::Get(None), Call::Set(None)]);
+                for call in calls
+                    .iter()
+                    .copied()
+                    .chain(portable_calls.into_iter().flatten())
+                {
                     if call == Call::Invoke && member.uses_caller() {
                         for &caller in &invoke_callers {
                             self.caller_adapters
@@ -1138,14 +1314,9 @@ impl Registry {
                 }
                 if let Some(enumerate) = defined_helper {
                     layout.class_index(0, &mut code);
+                    code.push(W::LocalSet(1));
+                    layout.dynamic_lookup(1, kind, &mut code);
                     code.extend([
-                        W::LocalTee(1),
-                        W::I32Const(crate::wasm::dynamic_class::CLASS_ID_BASE),
-                        W::I32GeS,
-                        W::LocalGet(1),
-                        W::I32Const(i32::MAX),
-                        W::I32Ne,
-                        W::I32And,
                         W::If(BlockType::Empty),
                         W::LocalGet(0),
                         W::Call(enumerate),
@@ -1159,7 +1330,10 @@ impl Registry {
                 class_lookup::ENUMERATION_LOCALS.to_vec()
             }
             Operation::RecordComponents => {
-                self.records.as_ref().unwrap().emit(layout, &mut code);
+                self.records
+                    .as_ref()
+                    .unwrap()
+                    .emit(layout, defined_helper, &mut code);
                 vec![ValType::I32, PAYLOAD]
             }
             Operation::Parameters => self.parameters.as_ref().unwrap().emit(
@@ -1317,18 +1491,8 @@ impl Registry {
             code.extend([W::LocalGet(requested), W::Call(verify)]);
         }
         if let Some(defined_lookup) = defined_lookup {
-            code.extend([
-                W::LocalGet(requested),
-                W::I32Const(crate::wasm::dynamic_class::CLASS_ID_BASE),
-                W::I32GeS,
-                W::LocalGet(requested),
-                W::I32Const(i32::MAX),
-                W::I32Ne,
-                W::I32And,
-                W::If(BlockType::Empty),
-                W::LocalGet(0),
-                W::LocalGet(1),
-            ]);
+            layout.dynamic_lookup(requested, kind, code);
+            code.extend([W::If(BlockType::Empty), W::LocalGet(0), W::LocalGet(1)]);
             if kind == Kind::Method {
                 code.push(W::LocalGet(2));
             }
@@ -1432,22 +1596,26 @@ fn method_object(
     kind: Kind,
     class: u32,
     id: u32,
-    linked_method: Option<u32>,
+    executable_factory: Option<u32>,
     code: &mut Vec<W<'static>>,
 ) {
-    method_object_with_id(kind, class, W::I32Const(id as i32), linked_method, code);
+    method_object_with_id(
+        kind,
+        class,
+        W::I32Const(id as i32),
+        executable_factory,
+        code,
+    );
 }
 
 fn method_object_with_id(
     kind: Kind,
     class: u32,
     id: W<'static>,
-    linked_method: Option<u32>,
+    executable_factory: Option<u32>,
     code: &mut Vec<W<'static>>,
 ) {
-    if kind == Kind::Method
-        && let Some(factory) = linked_method
-    {
+    if let Some(factory) = executable_factory {
         code.extend([id, W::Call(factory)]);
         return;
     }
@@ -1797,6 +1965,8 @@ pub(super) fn builtin_signatures(builtin: Builtin) -> Vec<(String, String)> {
                     ("get", "(Ljava/lang/Object;)Ljava/lang/Object;"),
                     ("set", "(Ljava/lang/Object;Ljava/lang/Object;)V"),
                     ("getType", "()Ljava/lang/Class;"),
+                    ("toString", "()Ljava/lang/String;"),
+                    ("toGenericString", "()Ljava/lang/String;"),
                     ("hashCode", "()I"),
                     ("isEnumConstant", "()Z"),
                     member::ACCESS_FLAGS,
@@ -1835,7 +2005,10 @@ pub(super) fn builtin_signatures(builtin: Builtin) -> Vec<(String, String)> {
                 super::annotation::declarations::ACCESSORS
                     .iter()
                     .map(|&(name, descriptor, _)| (name, descriptor))
-                    .chain([("isAnnotationPresent", "(Ljava/lang/Class;)Z")]),
+                    .chain([
+                        ("isAnnotationPresent", "(Ljava/lang/Class;)Z"),
+                        ("canAccess", "(Ljava/lang/Object;)Z"),
+                    ]),
             );
         }
         Builtin::ReflectParameter => {
@@ -1881,7 +2054,12 @@ pub(super) fn builtin_signatures(builtin: Builtin) -> Vec<(String, String)> {
                 .is_none()
                 .then_some((sam.method, sam.descriptor))
                 .into_iter()
-                .chain(super::language::predicate::Method::signatures(builtin)),
+                .chain(super::language::functional::Method::signatures(builtin))
+                .chain(super::language::predicate::Method::signatures(builtin))
+                .chain(
+                    (sam == super::sam::INVOCATION_HANDLER)
+                        .then_some(("invokeDefault", super::proxy::defaults::DESCRIPTOR)),
+                ),
         );
     }
     let signatures: &[(&str, &str)] = match builtin {
@@ -1912,12 +2090,18 @@ pub(super) fn builtin_signatures(builtin: Builtin) -> Vec<(String, String)> {
             ("getParameterCount", "()I"),
             ("getParameterTypes", "()[Ljava/lang/Class;"),
             ("hashCode", "()I"),
+            ("toString", "()Ljava/lang/String;"),
             ("toGenericString", "()Ljava/lang/String;"),
             ("isSynthetic", "()Z"),
             ("isVarArgs", "()Z"),
             ("newInstance", "([Ljava/lang/Object;)Ljava/lang/Object;"),
         ],
         Builtin::Object => &[
+            ("notify", "()V"),
+            ("notifyAll", "()V"),
+            ("wait", "()V"),
+            ("wait", "(J)V"),
+            ("wait", "(JI)V"),
             ("clone", "()Ljava/lang/Object;"),
             ("equals", "(Ljava/lang/Object;)Z"),
             ("finalize", "()V"),
@@ -1956,7 +2140,8 @@ pub(super) fn builtin_signatures(builtin: Builtin) -> Vec<(String, String)> {
         ],
         Builtin::Closeable | Builtin::AutoCloseable => &[("close", "()V")],
         Builtin::Flushable => &[("flush", "()V")],
-        Builtin::InputStream | Builtin::ArchiveInputStream => &[
+        Builtin::InputStream | Builtin::NullInputStream | Builtin::ArchiveInputStream => &[
+            ("nullInputStream", "()Ljava/io/InputStream;"),
             ("read", "()I"),
             ("read", "([B)I"),
             ("read", "([BII)I"),

@@ -200,7 +200,8 @@ fn candidate_classes<R: Read + Seek>(
     included: &HashSet<&str>,
 ) -> BTreeMap<String, Candidate> {
     let mut candidates = BTreeMap::new();
-    for (unit, contents) in archive.units().iter().enumerate() {
+    for unit in archive.unit_order() {
+        let contents = &archive.units()[unit];
         let included = match contents.scope {
             Scope::Application => true,
             Scope::Dependency => included.contains(contents.path.as_str()),

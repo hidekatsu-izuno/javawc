@@ -14,6 +14,7 @@ mod matcher;
 mod move_file;
 mod output;
 mod path;
+mod principal;
 mod real_path;
 mod store;
 mod temp_entries;
@@ -22,8 +23,8 @@ mod zip_file;
 mod zip_output;
 
 pub(super) use channel::locking::Shared as ChannelLocks;
-pub(super) use delete_on_exit::PendingDeletions;
 pub(in crate::runtime_cli) use channel::{BufferBacking, BufferEndpoint, buffer_offset};
+pub(super) use delete_on_exit::PendingDeletions;
 pub(in crate::runtime_cli) use temporary::TemporaryDirectory;
 
 use std::time::Duration;
@@ -74,6 +75,7 @@ pub(super) fn link<T: 'static>(
     attributes::link(linker, runtime)?;
     basic::link(linker, runtime)?;
     store::link(linker, runtime)?;
+    principal::link(linker, runtime)?;
     http_input::link(linker, runtime)?;
     linker.func_wrap(
         abi::MODULE,

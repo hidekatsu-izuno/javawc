@@ -3,7 +3,7 @@
 use super::*;
 use crate::wasm::bytecode::filesystem::path;
 
-const FILE_OUTPUT: Builtin = Builtin::NioPath(path::Class::FileOutput);
+pub(super) const FILE_OUTPUT: Builtin = Builtin::NioPath(path::Class::FileOutput);
 const STREAM_WRITER: Builtin = Builtin::Writer(OutputStreamWriter);
 const NAME: &str = "(Ljava/lang/String;)V";
 const FILE: &str = "(Ljava/io/File;)V";
@@ -91,7 +91,7 @@ impl Method {
     }
 }
 
-fn constructor(class: Builtin, descriptor: &str) -> MethodRef {
+pub(super) fn constructor(class: Builtin, descriptor: &str) -> MethodRef {
     MethodRef {
         class: class.name().into(),
         name: "<init>".into(),
@@ -104,6 +104,17 @@ pub(in crate::wasm::bytecode) fn checked_exceptions(
     name: &str,
     descriptor: &str,
 ) -> Option<&'static [&'static str]> {
+    if owner == PrintWriter.name() && name == "<init>" {
+        return match descriptor {
+            NAME | FILE => Some(&["java/io/FileNotFoundException"]),
+            PATH_ENCODING | FILE_ENCODING => Some(&[
+                "java/io/FileNotFoundException",
+                "java/io/UnsupportedEncodingException",
+            ]),
+            NAME_CHARSET | FILE_CHARSET => Some(&["java/io/IOException"]),
+            _ => None,
+        };
+    }
     if owner != FileWriter.name() || name != "<init>" {
         return None;
     }

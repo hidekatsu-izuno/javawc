@@ -30,7 +30,7 @@ impl Method {
         match self {
             Self::Property(set) => {
                 if set {
-                    disconnected(linker, code);
+                    disconnected(false, linker, code);
                     store(base, DO_OUTPUT, W::LocalGet(1), code);
                     let live = linker.classes.load_builtin(Builtin::LiveHttpUrlConnection);
                     code.extend([

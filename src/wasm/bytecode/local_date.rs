@@ -21,17 +21,31 @@ use super::{
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(super) enum Class {
     Date,
+    Year,
+    MonthDay,
+    YearMonth,
     Chrono,
     Month,
     DayOfWeek,
 }
 
 impl Class {
-    pub const ALL: [Self; 4] = [Self::Date, Self::Chrono, Self::Month, Self::DayOfWeek];
+    pub const ALL: [Self; 7] = [
+        Self::Year,
+        Self::MonthDay,
+        Self::Date,
+        Self::YearMonth,
+        Self::Chrono,
+        Self::Month,
+        Self::DayOfWeek,
+    ];
 
     pub fn name(self) -> &'static str {
         match self {
             Self::Date => "java/time/LocalDate",
+            Self::Year => "java/time/Year",
+            Self::MonthDay => "java/time/MonthDay",
+            Self::YearMonth => "java/time/YearMonth",
             Self::Chrono => "java/time/chrono/ChronoLocalDate",
             Self::Month => "java/time/Month",
             Self::DayOfWeek => "java/time/DayOfWeek",
@@ -51,14 +65,17 @@ impl Class {
 
     pub fn access(self) -> u16 {
         match self {
-            Self::Date => PUBLIC | FINAL,
+            Self::Date | Self::Year | Self::MonthDay | Self::YearMonth => PUBLIC | FINAL,
             Self::Chrono => PUBLIC | ABSTRACT | INTERFACE,
             Self::Month | Self::DayOfWeek => PUBLIC | FINAL | ENUM,
         }
     }
 
     pub fn fields(self) -> &'static [ValType] {
-        if self == Self::Date {
+        if matches!(
+            self,
+            Self::Date | Self::YearMonth | Self::Year | Self::MonthDay
+        ) {
             &[ValType::I64]
         } else {
             &[]
@@ -68,6 +85,18 @@ impl Class {
     pub fn interfaces(self) -> Vec<Builtin> {
         use temporal::Class::{Accessor, Adjuster, Temporal};
         match self {
+            Self::MonthDay => vec![
+                Builtin::Temporal(Accessor),
+                Builtin::Temporal(Adjuster),
+                Builtin::Sam(super::sam::COMPARABLE),
+                Builtin::Serializable,
+            ],
+            Self::Year | Self::YearMonth => vec![
+                Builtin::Temporal(Temporal),
+                Builtin::Temporal(Adjuster),
+                Builtin::Sam(super::sam::COMPARABLE),
+                Builtin::Serializable,
+            ],
             Self::Date => vec![
                 Builtin::Temporal(Temporal),
                 Builtin::Temporal(Adjuster),
@@ -103,6 +132,9 @@ impl Class {
 
     fn methods(self) -> &'static [(&'static str, &'static str, Method)] {
         match self {
+            Self::Year => Method::YEAR,
+            Self::MonthDay => Method::MONTH_DAY,
+            Self::YearMonth => Method::YEAR_MONTH,
             Self::Date => Method::DATE,
             Self::Chrono => Method::CHRONO,
             Self::Month => Method::MONTH,
@@ -130,6 +162,7 @@ pub(super) enum Method {
     EpochDay,
     From,
     Parse,
+    ParseFormatted,
     Text,
     Integer(i32),
     GetEnum(Class, i32),
@@ -139,6 +172,12 @@ pub(super) enum Method {
     EnumValueOf,
     Change(i32, i64),
     AtTime(u32),
+    AtDay(bool),
+    ValidDay,
+    ValidYear,
+    Iso(bool),
+    YearLeap,
+    Combine(i32, Class),
     Equal,
     Relation(Relation),
     Abstract,
@@ -154,6 +193,216 @@ pub(super) enum Relation {
 }
 
 impl Method {
+    const YEAR: &[(&str, &str, Self)] = &[
+        (
+            "parse",
+            "(Ljava/lang/CharSequence;Ljava/time/format/DateTimeFormatter;)Ljava/time/Year;",
+            Self::ParseFormatted,
+        ),
+        (
+            "parse",
+            "(Ljava/lang/CharSequence;)Ljava/time/Year;",
+            Self::Parse,
+        ),
+        ("toString", "()Ljava/lang/String;", Self::Text),
+        ("equals", "(Ljava/lang/Object;)Z", Self::Equal),
+        (
+            "isBefore",
+            "(Ljava/time/Year;)Z",
+            Self::Relation(Relation::Before),
+        ),
+        (
+            "isAfter",
+            "(Ljava/time/Year;)Z",
+            Self::Relation(Relation::After),
+        ),
+        (
+            "compareTo",
+            "(Ljava/time/Year;)I",
+            Self::Relation(Relation::Compare),
+        ),
+        (
+            "compareTo",
+            "(Ljava/lang/Object;)I",
+            Self::Relation(Relation::Bridge),
+        ),
+        ("of", "(I)Ljava/time/Year;", Self::Of(false)),
+        ("getValue", "()I", Self::Integer(abi::YEAR)),
+        ("isLeap", "()Z", Self::Integer(abi::LEAP)),
+        ("isLeap", "(J)Z", Self::YearLeap),
+        ("length", "()I", Self::Integer(abi::YEAR_LENGTH)),
+        ("hashCode", "()I", Self::Integer(abi::YEAR)),
+        (
+            "atDay",
+            "(I)Ljava/time/LocalDate;",
+            Self::Combine(abi::WITH_YEAR_DAY, Class::Date),
+        ),
+        (
+            "atMonth",
+            "(I)Ljava/time/YearMonth;",
+            Self::Combine(abi::WITH_MONTH, Class::YearMonth),
+        ),
+        (
+            "plusYears",
+            "(J)Ljava/time/Year;",
+            Self::Change(abi::PLUS, abi::YEARS),
+        ),
+        (
+            "minusYears",
+            "(J)Ljava/time/Year;",
+            Self::Change(abi::MINUS, abi::YEARS),
+        ),
+    ];
+    const MONTH_DAY: &[(&str, &str, Self)] = &[
+        (
+            "parse",
+            "(Ljava/lang/CharSequence;Ljava/time/format/DateTimeFormatter;)Ljava/time/MonthDay;",
+            Self::ParseFormatted,
+        ),
+        (
+            "parse",
+            "(Ljava/lang/CharSequence;)Ljava/time/MonthDay;",
+            Self::Parse,
+        ),
+        ("toString", "()Ljava/lang/String;", Self::Text),
+        ("equals", "(Ljava/lang/Object;)Z", Self::Equal),
+        (
+            "isBefore",
+            "(Ljava/time/MonthDay;)Z",
+            Self::Relation(Relation::Before),
+        ),
+        (
+            "isAfter",
+            "(Ljava/time/MonthDay;)Z",
+            Self::Relation(Relation::After),
+        ),
+        (
+            "compareTo",
+            "(Ljava/time/MonthDay;)I",
+            Self::Relation(Relation::Compare),
+        ),
+        (
+            "compareTo",
+            "(Ljava/lang/Object;)I",
+            Self::Relation(Relation::Bridge),
+        ),
+        ("of", "(II)Ljava/time/MonthDay;", Self::Of(false)),
+        (
+            "of",
+            "(Ljava/time/Month;I)Ljava/time/MonthDay;",
+            Self::Of(true),
+        ),
+        ("getDayOfMonth", "()I", Self::Integer(abi::DAY_OF_MONTH)),
+        ("getMonthValue", "()I", Self::Integer(abi::MONTH)),
+        (
+            "getMonth",
+            "()Ljava/time/Month;",
+            Self::GetEnum(Class::Month, abi::MONTH),
+        ),
+        ("isValidYear", "(I)Z", Self::ValidYear),
+        (
+            "atYear",
+            "(I)Ljava/time/LocalDate;",
+            Self::Combine(abi::WITH_YEAR, Class::Date),
+        ),
+        (
+            "withMonth",
+            "(I)Ljava/time/MonthDay;",
+            Self::Change(abi::WITH_MONTH, 0),
+        ),
+        (
+            "withDayOfMonth",
+            "(I)Ljava/time/MonthDay;",
+            Self::Change(abi::MONTH_DAY_WITH_DAY, 0),
+        ),
+        ("hashCode", "()I", Self::Integer(abi::MONTH_DAY_HASH)),
+    ];
+    // YearMonth stores the epoch day of the first day of its month. This
+    // preserves the LocalDate range and permits shared checked arithmetic.
+    const YEAR_MONTH: &[(&str, &str, Self)] = &[
+        ("of", "(II)Ljava/time/YearMonth;", Self::Of(false)),
+        (
+            "of",
+            "(ILjava/time/Month;)Ljava/time/YearMonth;",
+            Self::Of(true),
+        ),
+        (
+            "parse",
+            "(Ljava/lang/CharSequence;Ljava/time/format/DateTimeFormatter;)Ljava/time/YearMonth;",
+            Self::ParseFormatted,
+        ),
+        (
+            "parse",
+            "(Ljava/lang/CharSequence;)Ljava/time/YearMonth;",
+            Self::Parse,
+        ),
+        ("getYear", "()I", Self::Integer(abi::YEAR)),
+        ("getMonthValue", "()I", Self::Integer(abi::MONTH)),
+        (
+            "getMonth",
+            "()Ljava/time/Month;",
+            Self::GetEnum(Class::Month, abi::MONTH),
+        ),
+        ("isLeapYear", "()Z", Self::Integer(abi::LEAP)),
+        ("lengthOfMonth", "()I", Self::Integer(abi::MONTH_LENGTH)),
+        ("lengthOfYear", "()I", Self::Integer(abi::YEAR_LENGTH)),
+        ("isValidDay", "(I)Z", Self::ValidDay),
+        ("atDay", "(I)Ljava/time/LocalDate;", Self::AtDay(false)),
+        ("atEndOfMonth", "()Ljava/time/LocalDate;", Self::AtDay(true)),
+        (
+            "plusMonths",
+            "(J)Ljava/time/YearMonth;",
+            Self::Change(abi::PLUS, abi::MONTHS),
+        ),
+        (
+            "minusMonths",
+            "(J)Ljava/time/YearMonth;",
+            Self::Change(abi::MINUS, abi::MONTHS),
+        ),
+        (
+            "plusYears",
+            "(J)Ljava/time/YearMonth;",
+            Self::Change(abi::PLUS, abi::YEARS),
+        ),
+        (
+            "minusYears",
+            "(J)Ljava/time/YearMonth;",
+            Self::Change(abi::MINUS, abi::YEARS),
+        ),
+        (
+            "withYear",
+            "(I)Ljava/time/YearMonth;",
+            Self::Change(abi::WITH_YEAR, 0),
+        ),
+        (
+            "withMonth",
+            "(I)Ljava/time/YearMonth;",
+            Self::Change(abi::WITH_MONTH, 0),
+        ),
+        ("hashCode", "()I", Self::Integer(abi::YEAR_MONTH_HASH)),
+        ("equals", "(Ljava/lang/Object;)Z", Self::Equal),
+        (
+            "isBefore",
+            "(Ljava/time/YearMonth;)Z",
+            Self::Relation(Relation::Before),
+        ),
+        (
+            "isAfter",
+            "(Ljava/time/YearMonth;)Z",
+            Self::Relation(Relation::After),
+        ),
+        (
+            "compareTo",
+            "(Ljava/time/YearMonth;)I",
+            Self::Relation(Relation::Compare),
+        ),
+        (
+            "compareTo",
+            "(Ljava/lang/Object;)I",
+            Self::Relation(Relation::Bridge),
+        ),
+        ("toString", "()Ljava/lang/String;", Self::Text),
+    ];
     const DATE: &[(&str, &str, Self)] = &[
         ("now", "()Ljava/time/LocalDate;", Self::Now),
         ("of", "(III)Ljava/time/LocalDate;", Self::Of(false)),
@@ -171,10 +420,25 @@ impl Method {
         ),
         (
             "parse",
+            "(Ljava/lang/CharSequence;Ljava/time/format/DateTimeFormatter;)Ljava/time/LocalDate;",
+            Self::ParseFormatted,
+        ),
+        (
+            "parse",
             "(Ljava/lang/CharSequence;)Ljava/time/LocalDate;",
             Self::Parse,
         ),
         ("toString", "()Ljava/lang/String;", Self::Text),
+        (
+            "getChronology",
+            "()Ljava/time/chrono/IsoChronology;",
+            Self::Iso(false),
+        ),
+        (
+            "getChronology",
+            "()Ljava/time/chrono/Chronology;",
+            Self::Iso(true),
+        ),
         ("toEpochDay", "()J", Self::EpochDay),
         (
             "atStartOfDay",
@@ -295,6 +559,11 @@ impl Method {
         ),
     ];
     const CHRONO: &[(&str, &str, Self)] = &[
+        (
+            "getChronology",
+            "()Ljava/time/chrono/Chronology;",
+            Self::Abstract,
+        ),
         ("toEpochDay", "()J", Self::Abstract),
         ("lengthOfMonth", "()I", Self::Abstract),
         ("lengthOfYear", "()I", Self::Abstract),
@@ -368,10 +637,13 @@ impl Method {
                 | Self::OfYearDay
                 | Self::OfEpochDay
                 | Self::From
+                | Self::ParseFormatted
                 | Self::Parse
                 | Self::EnumOf
                 | Self::EnumValues
+                | Self::YearLeap
                 | Self::EnumValueOf => STATIC,
+                Self::Iso(true) => BRIDGE | SYNTHETIC,
                 Self::Abstract => ABSTRACT,
                 Self::Relation(Relation::Bridge) => BRIDGE | SYNTHETIC,
                 _ => 0,
@@ -395,11 +667,76 @@ impl Method {
                 | Self::Change(_, _)
                 | Self::Parse
         ) {
-            linker.builtin_instance(Class::Date.builtin());
+            linker.builtin_instance(kind.builtin());
         }
         match self {
+            Self::Iso(_) => super::zoned_date_time::iso(linker, &mut code),
             Self::Abstract => code.push(W::Unreachable),
             Self::EpochDay => field(class, 0, 0, &mut code),
+            Self::Combine(op, target) => {
+                let mut date = vec![];
+                field(class, 0, 0, &mut date);
+                let ty = linker.builtin_instance(target.builtin());
+                checked_date(
+                    op,
+                    [date, int(1).to_vec(), zero()],
+                    2,
+                    ty,
+                    false,
+                    linker,
+                    &mut locals,
+                    &mut code,
+                )?;
+            }
+            Self::YearLeap | Self::ValidYear => {
+                if matches!(self, Self::YearLeap) {
+                    operation(abi::YEAR_LEAP, linker, &mut code);
+                    code.extend([W::LocalGet(0), W::I64Const(0)]);
+                } else {
+                    operation(abi::VALID_YEAR, linker, &mut code);
+                    field(class, 0, 0, &mut code);
+                    code.extend(int(1));
+                }
+                code.extend([
+                    W::I64Const(0),
+                    W::Call(linker.import(Import::LocalDateOp)),
+                    W::Drop,
+                    W::I32WrapI64,
+                ]);
+            }
+            Self::AtDay(end) => {
+                let date = linker.builtin_instance(Class::Date.builtin());
+                let mut first = vec![];
+                field(class, 0, 0, &mut first);
+                let (op, arg, params) = if end {
+                    (abi::END_OF_MONTH, zero(), 1)
+                } else {
+                    (abi::WITH_DAY, int(1).to_vec(), 2)
+                };
+                checked_date(
+                    op,
+                    [first, arg, zero()],
+                    params,
+                    date,
+                    false,
+                    linker,
+                    &mut locals,
+                    &mut code,
+                )?;
+            }
+            Self::ValidDay => {
+                code.extend([W::LocalGet(1), W::I32Const(1), W::I32Sub]);
+                operation(abi::MONTH_LENGTH, linker, &mut code);
+                field(class, 0, 0, &mut code);
+                code.extend([
+                    W::I64Const(0),
+                    W::I64Const(0),
+                    W::Call(linker.import(Import::LocalDateOp)),
+                    W::Drop,
+                    W::I32WrapI64,
+                    W::I32LtU,
+                ]);
+            }
             Self::AtTime(count) => {
                 code.push(W::LocalGet(0));
                 match count {
@@ -439,22 +776,30 @@ impl Method {
                 ]);
             }
             Self::Of(month_enum) => {
+                let month_param = u32::from(kind != Class::MonthDay);
                 if month_enum {
-                    require_nonnull(1, "month", linker, &mut code);
+                    require_nonnull(month_param, "month", linker, &mut code);
                 }
                 let month = if month_enum {
                     let month = linker.classes.load_builtin(Class::Month.builtin());
                     let mut code = Vec::new();
-                    field(month, 1, 1, &mut code);
+                    field(month, 1, month_param, &mut code);
                     code.extend([W::I32Const(1), W::I32Add, W::I64ExtendI32S]);
                     code
                 } else {
-                    int(1).to_vec()
+                    int(month_param).to_vec()
+                };
+                let one = || vec![W::I64Const(1)];
+                let (op, args, count) = match kind {
+                    Class::Year => (abi::OF, [int(0).to_vec(), one(), one()], 1),
+                    Class::MonthDay => (abi::MONTH_DAY_OF, [month, int(1).to_vec(), zero()], 2),
+                    Class::YearMonth => (abi::OF, [int(0).to_vec(), month, one()], 2),
+                    _ => (abi::OF, [int(0).to_vec(), month, int(2).to_vec()], 3),
                 };
                 checked_date(
-                    abi::OF,
-                    [int(0).to_vec(), month, int(2).to_vec()],
-                    3,
+                    op,
+                    args,
+                    count,
                     class,
                     false,
                     linker,
@@ -547,11 +892,24 @@ impl Method {
                 field(class, 0, 0, &mut code);
                 empty_chars(linker, &mut code)?;
                 code.extend([
-                    W::Call(linker.import(Import::LocalDateFormat)),
+                    W::Call(linker.import(match kind {
+                        Class::Year => Import::YearFormat,
+                        Class::MonthDay => Import::MonthDayFormat,
+                        Class::YearMonth => Import::YearMonthFormat,
+                        _ => Import::LocalDateFormat,
+                    })),
                     W::StructNew(linker.runtime_string()),
                 ]);
             }
-            Self::Parse => parse(class, linker, &mut locals, &mut code)?,
+            Self::ParseFormatted => {
+                locals = super::zoned_date_time::parse_formatted(
+                    kind.builtin(),
+                    class,
+                    linker,
+                    &mut code,
+                )?
+            }
+            Self::Parse => parse(kind, class, linker, &mut locals, &mut code)?,
         }
         code.push(W::End);
         Ok(Body::new(locals, code))
@@ -695,6 +1053,33 @@ fn compare<R: Read + Seek>(
     code: &mut Vec<W<'static>>,
 ) -> Result<()> {
     nonnull(1, linker, code);
+    if matches!(kind, Class::YearMonth | Class::Year | Class::MonthDay) {
+        if matches!(relation, Relation::Bridge) {
+            code.extend([
+                W::LocalGet(1),
+                W::RefTestNonNull(HeapType::Concrete(class)),
+                W::I32Eqz,
+                W::If(BlockType::Empty),
+            ]);
+            throw(Builtin::ClassCastException, linker, code);
+            code.push(W::End);
+        }
+        operation(abi::COMPARE, linker, code);
+        field(class, 0, 0, code);
+        field(class, 0, 1, code);
+        code.extend([
+            W::I64Const(0),
+            W::Call(linker.import(Import::LocalDateOp)),
+            W::Drop,
+            W::I32WrapI64,
+        ]);
+        match relation {
+            Relation::Before => code.extend([W::I32Const(0), W::I32LtS]),
+            Relation::After => code.extend([W::I32Const(0), W::I32GtS]),
+            _ => {}
+        }
+        return Ok(());
+    }
     if matches!(relation, Relation::Bridge) {
         let chrono = linker.classes.load_builtin(Class::Chrono.builtin());
         code.push(W::LocalGet(1));
@@ -744,6 +1129,7 @@ fn compare<R: Read + Seek>(
 }
 
 fn parse<R: Read + Seek>(
+    kind: Class,
     class: u32,
     linker: &mut Linker<R>,
     locals: &mut Vec<ValType>,
@@ -758,7 +1144,12 @@ fn parse<R: Read + Seek>(
     field(string, 0, text, code);
     code.extend([
         W::RefCastNonNull(super::arrays::ARRAY_HEAP),
-        W::Call(linker.import(Import::LocalDateParse)),
+        W::Call(linker.import(match kind {
+            Class::Year => Import::YearParse,
+            Class::MonthDay => Import::MonthDayParse,
+            Class::YearMonth => Import::YearMonthParse,
+            _ => Import::LocalDateParse,
+        })),
         W::LocalSet(cause),
         W::LocalSet(message),
         W::LocalSet(index),

@@ -9,6 +9,8 @@ use super::{GuestArray, Handle, Object, char_array, locale, number, units};
 
 #[derive(Clone)]
 struct DecimalSymbols {
+    locale: [String; 4],
+    release: i32,
     characters: [u16; 10],
     texts: [Option<Vec<u16>>; 5],
     defaults: &'static number::Symbols,
@@ -22,6 +24,8 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
             let locale = locale::decimal_locale(&mut caller, &locale)?;
             let data = number::symbols(release, &locale);
             let symbols = DecimalSymbols {
+                locale,
+                release,
                 defaults: data,
                 characters: data.characters(),
                 texts: data.texts().map(|text| Some(text.encode_utf16().collect())),
@@ -67,6 +71,19 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
             let value = value.map(|value| units(&mut caller, &value)).transpose()?;
             let previous = {
                 let mut symbols = state(&caller, &reference)?.lock().expect("decimal symbols");
+                if set != 0
+                    && key == javawc::wasm::archive_runtime::decimal_format::INTERNATIONAL_CURRENCY
+                    && let Some(code) = value.as_deref()
+                {
+                    let raw = String::from_utf16_lossy(code);
+                    let symbol = locale::currency::localized_text(
+                        symbols.release,
+                        &raw,
+                        symbols.locale.each_ref().map(String::as_str),
+                        false,
+                    )?;
+                    symbols.texts[2] = Some(symbol.encode_utf16().collect());
+                }
                 let slot = symbols
                     .texts
                     .get_mut(key as usize)
@@ -98,9 +115,13 @@ pub(super) fn format_symbols<T>(
 pub(super) fn number_pattern<T>(
     caller: &Caller<'_, T>,
     reference: &Handle,
+    style: i32,
 ) -> Result<&'static str> {
     let symbols = state(caller, reference)?.lock().expect("decimal symbols");
-    Ok(symbols.defaults.number_pattern())
+    symbols
+        .defaults
+        .number_pattern(style)
+        .context("invalid decimal format style")
 }
 
 fn state<'a, T>(

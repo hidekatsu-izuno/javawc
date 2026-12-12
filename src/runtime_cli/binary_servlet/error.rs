@@ -15,6 +15,7 @@ pub(super) struct Report {
 enum ReportSource {
     SendError,
     Dispatch,
+    FailedPage,
     Exception,
 }
 
@@ -96,7 +97,15 @@ impl Exchange {
             return;
         }
         if !succeeded && self.pending_error.is_none() {
-            self.pending_error = Some(active.report);
+            // An exception mapping owns the report even if the page fails
+            // before writing. A status page can also have produced a body
+            // that must survive the container's final error handling.
+            let mut report = active.report;
+            report.status = self.status;
+            if active.exception_page || !self.body.is_empty() || self.status.as_u16() < 400 {
+                report.source = ReportSource::FailedPage;
+            }
+            self.pending_error = Some(report);
         } else if let Some(pending) = &mut self.pending_error {
             pending.source = ReportSource::Dispatch;
         } else {
@@ -139,16 +148,10 @@ impl Exchange {
         self.status = error.status;
         self.committed = true;
         self.closed = true;
-        if matches!(error.source, ReportSource::Exception) {
-            if self.status == StatusCode::INTERNAL_SERVER_ERROR
-                && matches!(self.version, Version::HTTP_10 | Version::HTTP_11)
-            {
-                self.headers
-                    .insert(header::CONNECTION, header::HeaderValue::from_static("close"));
-            }
-            if !self.body.is_empty() {
-                return;
-            }
+        if matches!(error.source, ReportSource::FailedPage)
+            || (matches!(error.source, ReportSource::Exception) && !self.body.is_empty())
+        {
+            return;
         }
         self.headers.remove(header::CONTENT_LENGTH);
         self.headers.insert(

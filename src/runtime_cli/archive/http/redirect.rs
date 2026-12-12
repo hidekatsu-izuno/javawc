@@ -7,7 +7,7 @@ use hyper::{
 use javawc::wasm::archive_runtime as abi;
 use wasmtime_wasi_http::Error;
 
-use super::{super::Runtime, RequestData, proxy, uri};
+use super::{super::Runtime, HeaderText, RequestData, http_uri, proxy, uri};
 
 pub(super) const DEFAULT_ATTEMPTS: usize = 5;
 
@@ -23,14 +23,30 @@ pub(super) fn retry_limit(runtime: &mut Runtime, release: i32) -> usize {
     })
 }
 
+#[derive(Debug)]
+pub(super) enum Failure {
+    MissingLocation,
+    MissingAuthority,
+    InvalidEndpoint(String),
+    MalformedLocation(String),
+    Invalid(Error),
+}
+
+impl From<Error> for Failure {
+    fn from(error: Error) -> Self {
+        Self::Invalid(error)
+    }
+}
+
 pub(super) fn next(
     request: &RequestData,
     status: u16,
     headers: &HeaderMap,
+    header_text: HeaderText,
     policy: i32,
     attempts: usize,
     limit: usize,
-) -> Result<Option<RequestData>, Error> {
+) -> Result<Option<RequestData>, Failure> {
     let url_connection = policy == abi::HTTP_REDIRECT_URL;
     let follows = if url_connection {
         matches!(status, 300 | 301 | 302 | 303 | 307) && headers.contains_key(header::LOCATION)
@@ -42,11 +58,16 @@ pub(super) fn next(
     }
     let location: String = headers
         .get(header::LOCATION)
-        .ok_or(Error::HttpProtocolError)?
+        .ok_or(Failure::MissingLocation)?
         .as_bytes()
         .iter()
-        .map(|&byte| char::from(byte))
+        .map(|&byte| header_text.decode(byte))
         .collect();
+    // HttpClient parses Location as a URI before checking the redirect
+    // policy against its scheme. URLConnection uses its own URL rules.
+    if !url_connection && !super::super::uri::valid_reference(&location) {
+        return Err(Failure::MalformedLocation(location));
+    }
     let address = resolve(&request.address, &location).ok_or(Error::HttpRequestUriInvalid)?;
     let (scheme, _) = address
         .split_once(':')
@@ -65,17 +86,31 @@ pub(super) fn next(
         return Ok(None);
     }
     if url_connection && attempts >= 20 {
-        return Err(Error::HttpProtocolError);
+        return Err(Error::HttpProtocolError.into());
     }
     if !url_connection && attempts >= limit {
         return Ok(None);
     }
-    let target = uri(&address).ok_or(Error::HttpRequestUriInvalid)?;
+    let (target, target_form) = if url_connection {
+        uri(&address).map(|uri| (uri, super::TargetForm::default()))
+    } else {
+        use super::super::uri::{TargetError, http_target};
+        let (target, form) =
+            http_target(&address, Some(old_scheme)).map_err(|error| match error {
+                TargetError::MissingAuthority => Failure::MissingAuthority,
+                TargetError::MissingHost => {
+                    Failure::InvalidEndpoint("hostname can't be null".into())
+                }
+                TargetError::Invalid => Failure::Invalid(Error::HttpRequestUriInvalid),
+            })?;
+        http_uri(&target).map(|uri| (uri, form))
+    }
+    .ok_or(Error::HttpRequestUriInvalid)?;
     let mut headers = request.headers.clone();
     let same_destination = if url_connection {
         same_url_destination(&request.uri, &target)
     } else {
-        same_origin(&request.uri, &target)
+        same_origin(&request.address, &address)
     };
     if !same_destination {
         if url_connection {
@@ -108,6 +143,7 @@ pub(super) fn next(
     Ok(Some(RequestData {
         address,
         uri: target,
+        target_form,
         method,
         headers,
         body,
@@ -133,10 +169,17 @@ pub(super) fn same_url_destination(left: &Uri, right: &Uri) -> bool {
             .is_some_and(|(left, right)| left.eq_ignore_ascii_case(right))
 }
 
-fn same_origin(left: &Uri, right: &Uri) -> bool {
-    // Match Java's redirect check, which compares the original authority text.
-    left.scheme() == right.scheme()
-        && left.authority().map(|part| part.as_str()) == right.authority().map(|part| part.as_str())
+fn same_origin(left: &str, right: &str) -> bool {
+    // Java compares the raw authorities, including user info and explicit
+    // ports. Those can differ even if both route to the same transport URI.
+    fn origin(text: &str) -> Option<(&str, &str)> {
+        let (scheme, rest) = text.split_once("://")?;
+        Some((scheme, rest.split(['/', '?', '#']).next()?))
+    }
+    match (origin(left), origin(right)) {
+        (Some((a, left)), Some((b, right))) => a.eq_ignore_ascii_case(b) && left == right,
+        _ => false,
+    }
 }
 
 fn resolve(base: &str, location: &str) -> Option<String> {
@@ -248,6 +291,7 @@ mod tests {
                 &request,
                 307,
                 &response,
+                HeaderText::Latin1,
                 abi::HTTP_REDIRECT_NORMAL,
                 1,
                 DEFAULT_ATTEMPTS
@@ -259,6 +303,7 @@ mod tests {
             &request,
             307,
             &response,
+            HeaderText::Latin1,
             abi::HTTP_REDIRECT_ALWAYS,
             1,
             DEFAULT_ATTEMPTS,
@@ -277,6 +322,7 @@ mod tests {
                 &request,
                 307,
                 &response,
+                HeaderText::Latin1,
                 abi::HTTP_REDIRECT_ALWAYS,
                 DEFAULT_ATTEMPTS,
                 DEFAULT_ATTEMPTS,

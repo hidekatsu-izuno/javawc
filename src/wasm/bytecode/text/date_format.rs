@@ -24,6 +24,7 @@ pub(in crate::wasm::bytecode) const ONE_PARSE: &str = "(Ljava/lang/String;)Ljava
 
 #[derive(Clone, Copy)]
 pub(in crate::wasm::bytecode) enum Method {
+    Factory(Style, u32, bool),
     Base,
     Abstract,
     Init(u32),
@@ -45,6 +46,13 @@ pub(in crate::wasm::bytecode) enum Method {
 impl Method {
     runtime_methods! {
         [pub(super) fn] class, name, descriptor => Self;
+        (DateFormat, "getInstance", "()Ljava/text/DateFormat;") => Self::Factory(Style::Short,0,false),
+        (DateFormat, "getDateInstance", "()Ljava/text/DateFormat;") => Self::Factory(Style::Date,0,false),
+        (DateFormat, "getTimeInstance", "()Ljava/text/DateFormat;") => Self::Factory(Style::Time,0,false),
+        (DateFormat, "getDateTimeInstance", "()Ljava/text/DateFormat;") => Self::Factory(Style::Both,0,false),
+        (DateFormat, "getDateInstance", "(I)Ljava/text/DateFormat;" | "(ILjava/util/Locale;)Ljava/text/DateFormat;") => Self::Factory(Style::Date,1,descriptor.starts_with("(IL")),
+        (DateFormat, "getTimeInstance", "(I)Ljava/text/DateFormat;" | "(ILjava/util/Locale;)Ljava/text/DateFormat;") => Self::Factory(Style::Time,1,descriptor.starts_with("(IL")),
+        (DateFormat, "getDateTimeInstance", "(II)Ljava/text/DateFormat;" | "(IILjava/util/Locale;)Ljava/text/DateFormat;") => Self::Factory(Style::Both,2,descriptor.starts_with("(IIL")),
         (DateFormat, "<init>", "()V") => Self::Base,
         (DateFormat, "format", "(Ljava/util/Date;)Ljava/lang/String;") => Self::DateOne,
         (DateFormat, "format", FORMAT_BUFFER) => Self::FormatObject,
@@ -71,6 +79,7 @@ impl Method {
 
     pub(super) fn access(self) -> u16 {
         match self {
+            Self::Factory(..) => PUBLIC | STATIC | FINAL,
             Self::Base => PROTECTED,
             Self::Abstract => PUBLIC | ABSTRACT,
             Self::DateOne | Self::FormatObject => PUBLIC | FINAL,
@@ -85,6 +94,9 @@ impl Method {
         code: &mut Vec<W<'static>>,
     ) -> Result<Vec<ValType>> {
         Ok(match self {
+            Self::Factory(style, args, locale) => {
+                factory(class, style, args, locale, linker, code)?
+            }
             Self::Base => Vec::new(),
             Self::Abstract => {
                 code.push(W::Unreachable);
@@ -415,4 +427,115 @@ fn render<R: Read + Seek>(
         PAYLOAD,
         PAYLOAD,
     ])
+}
+
+#[derive(Clone, Copy)]
+pub(in crate::wasm::bytecode) enum Style {
+    Date,
+    Time,
+    Both,
+    Short,
+}
+
+fn factory<R: Read + Seek>(
+    class: u32,
+    style: Style,
+    args: u32,
+    explicit: bool,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    let locale = args;
+    let result = locale + 1;
+    let concrete = linker.builtin_instance(SimpleDateFormat.builtin());
+    let init = constructor(
+        class,
+        SimpleDateFormat.builtin(),
+        concrete,
+        "(Ljava/lang/String;Ljava/util/Locale;)V",
+        linker,
+    )?;
+    // The JDK checks time before date for the two-style overload.
+    for param in (0..args).rev() {
+        let time = param == 1 || matches!(style, Style::Time);
+        code.extend([
+            W::LocalGet(param),
+            W::I32Const(3),
+            W::I32GtU,
+            W::If(BlockType::Empty),
+            W::Call(concat::word(
+                if time {
+                    "Illegal time style "
+                } else {
+                    "Illegal date style "
+                },
+                linker,
+            )),
+            W::LocalGet(param),
+            W::Call(crate::wasm::bytecode::instant::static_call(
+                class,
+                Builtin::String,
+                "valueOf",
+                "(I)Ljava/lang/String;",
+                linker,
+            )?),
+            W::Call(linker.concatenate_strings(2)),
+            W::LocalSet(result),
+        ]);
+        throw_message(
+            Builtin::IllegalArgumentException,
+            W::LocalGet(result),
+            linker,
+            code,
+        );
+        code.push(W::End);
+    }
+    if explicit {
+        nonnull(locale, linker, code);
+    } else {
+        code.extend([W::Call(linker.format_locale()), W::LocalSet(locale)]);
+    }
+    let chars = linker.classes.load("[C")?;
+    code.extend([
+        W::StructNewDefault(concrete),
+        W::LocalTee(result),
+        W::I32Const(0),
+        W::ArrayNewDefault(chars),
+        W::LocalGet(locale),
+        W::RefCastNonNull(HeapType::Abstract {
+            shared: false,
+            ty: AbstractHeapType::Struct,
+        }),
+        W::I32Const(i32::from(linker.classes.target_release())),
+    ]);
+    // DateStyleData stores date, time, then date/time combinations in row-major order.
+    let argument = |index| {
+        if args == 0 {
+            W::I32Const(2)
+        } else {
+            W::LocalGet(index)
+        }
+    };
+    match style {
+        Style::Date => code.push(argument(0)),
+        Style::Time => code.extend([W::I32Const(4), argument(0), W::I32Add]),
+        Style::Both => code.extend([
+            W::I32Const(8),
+            argument(0),
+            W::I32Const(4),
+            W::I32Mul,
+            W::I32Add,
+            argument(1),
+            W::I32Add,
+        ]),
+        Style::Short => code.push(W::I32Const(23)),
+    }
+    code.extend([
+        W::Call(linker.import(Import::DateStyle)),
+        W::StructNew(linker.runtime_string()),
+        W::LocalGet(locale),
+        W::Call(init),
+        W::LocalGet(result),
+    ]);
+    Ok(vec![PAYLOAD; if explicit { 1 } else { 2 }])
 }

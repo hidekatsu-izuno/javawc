@@ -4,7 +4,7 @@ use std::collections::{BTreeSet, HashSet};
 
 use anyhow::{Context, Result, ensure};
 
-use super::classfile::module::{MANDATED, STATIC_PHASE, TRANSITIVE};
+use super::classfile::module::{MANDATED, RequiresMetadata, STATIC_PHASE, TRANSITIVE};
 
 pub mod version;
 use super::{
@@ -106,6 +106,30 @@ impl ModuleDescriptor {
 pub struct ParsedModule(ModuleDescriptor);
 
 impl ParsedModule {
+    pub fn proxy(name: String, concealed: String, shared: bool) -> Self {
+        let base = "java.base".to_owned();
+        let mut module = ModuleDescriptor {
+            packages: [concealed].into(),
+            requires: vec![(base.clone(), false)],
+            name,
+            ..ModuleDescriptor::default()
+        };
+        if shared {
+            module.packages.insert(module.name.clone());
+            module.exports.push((module.name.clone(), Vec::new()));
+        }
+        module.file.flags = SYNTHETIC;
+        module.file.packages_declared = true;
+        module.file.requires.insert(
+            base,
+            RequiresMetadata {
+                flags: MANDATED,
+                version: None,
+            },
+        );
+        Self(module)
+    }
+
     /// Parse one descriptor, returning the number of bytes it occupies.
     pub fn read(bytes: &[u8], target: JavaVersion, preview: bool) -> Result<(Self, usize)> {
         let (file, consumed) = ClassFile::read_prefix(bytes, target, preview, false)?;

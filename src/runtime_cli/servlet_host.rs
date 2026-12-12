@@ -176,7 +176,21 @@ async fn serve_client<S>(
             if let Some(object) = &connection_object {
                 request.extensions_mut().insert(object.clone());
             }
-            async move { deployment.handle(request, upgrade).await }
+            let http1 = matches!(
+                request.version(),
+                hyper::Version::HTTP_10 | hyper::Version::HTTP_11
+            );
+            let response = http1.then(|| close.clone());
+            async move {
+                if let Some(close) = &response {
+                    close.begin_response();
+                }
+                let result = deployment.handle(request, upgrade).await;
+                if let Some(close) = response {
+                    close.headers_ready();
+                }
+                result
+            }
         });
         macro_rules! drive {
             ($connection:expr) => {{

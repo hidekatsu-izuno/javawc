@@ -53,6 +53,22 @@ pub(super) fn link<T: 'static>(
     runtime: fn(&mut T) -> &mut Runtime,
 ) -> Result<()> {
     date_symbols::link(linker)?;
+    linker.func_wrap(
+        MODULE,
+        Import::DateStyle.name(),
+        |mut caller: Caller<'_, T>,
+         template: GuestArray,
+         location: Rooted<StructRef>,
+         release: i32,
+         style: i32| {
+            let location = locale::decimal_locale(&mut caller, &location)?;
+            let pattern = symbols(release, &location)
+                .styles
+                .get(style as usize)
+                .context("invalid date style")?;
+            char_array(&mut caller, &template, pattern.encode_utf16())
+        },
+    )?;
     parse::link(linker)?;
     linker.func_wrap(
         MODULE,
@@ -502,6 +518,9 @@ pub(super) struct Symbols {
     pub(super) min_days: i64,
     pub(super) calendar: &'static str,
     pattern: &'static str,
+    time_names: Option<Box<[Option<Vec<&'static str>>; 9]>>,
+    pub(super) time_styles: std::sync::Arc<[&'static str; 24]>,
+    styles: std::sync::Arc<[&'static str; 24]>,
     months: Vec<&'static str>,
     short_months: Vec<&'static str>,
     standalone: Vec<&'static str>,
@@ -517,17 +536,25 @@ pub(super) struct Symbols {
 
 impl Symbols {
     pub(super) fn time_names(
-        &self,
-    ) -> javawc::wasm::archive_runtime::zoned_date_time::pattern::Names<'_> {
+        &'static self,
+    ) -> javawc::wasm::archive_runtime::zoned_date_time::pattern::Names<'static> {
+        let names = |index: usize, base: &'static [&'static str]| {
+            self.time_names
+                .as_ref()
+                .and_then(|data| data[index].as_deref())
+                .unwrap_or(base)
+        };
         javawc::wasm::archive_runtime::zoned_date_time::pattern::Names {
-            months: &self.months,
-            short_months: &self.short_months,
-            standalone_months: &self.standalone,
-            short_standalone_months: &self.short_standalone,
-            weekdays: &self.weekdays,
-            short_weekdays: &self.short_weekdays,
+            months: names(0, &self.months),
+            short_months: names(1, &self.short_months),
+            standalone_months: names(2, &self.standalone),
+            short_standalone_months: names(3, &self.short_standalone),
+            weekdays: names(4, &self.weekdays),
+            short_weekdays: names(5, &self.short_weekdays),
+            standalone_weekdays: names(7, &self.weekdays),
+            short_standalone_weekdays: names(8, &self.short_weekdays),
             offset_prefix: self.offset_prefix,
-            am_pm: &self.am_pm,
+            am_pm: names(6, &self.am_pm),
         }
     }
 }
@@ -545,6 +572,55 @@ fn locales(release: i32) -> &'static Locales {
             include_str!("../../runtime_data/date-format-21.tsv"),
             include_str!("../../runtime_data/date-format-25.tsv"),
         ][index];
+        let styles = [
+            include_str!("../../runtime_data/date-styles-8.tsv"),
+            include_str!("../../runtime_data/date-styles-11.tsv"),
+            include_str!("../../runtime_data/date-styles-17.tsv"),
+            include_str!("../../runtime_data/date-styles-21.tsv"),
+            include_str!("../../runtime_data/date-styles-25.tsv"),
+        ][index];
+        let mut by_tag = HashMap::new();
+        for row in styles.lines() {
+            let mut columns = row.split('\t');
+            let tags = columns.next().expect("date style locales");
+            let patterns: [&str; 24] = std::array::from_fn(|_| columns.next().expect("date style"));
+            let patterns = std::sync::Arc::new(patterns);
+            for tag in tags.split(',') {
+                by_tag.insert(tag, patterns.clone());
+            }
+        }
+        let modern = [
+            include_str!("../../runtime_data/time-styles-8.tsv"),
+            include_str!("../../runtime_data/time-styles-11.tsv"),
+            include_str!("../../runtime_data/time-styles-17.tsv"),
+            include_str!("../../runtime_data/time-styles-21.tsv"),
+            include_str!("../../runtime_data/time-styles-25.tsv"),
+        ][index];
+        let mut overrides = HashMap::new();
+        for row in modern.lines() {
+            let mut fields = row.split('\t');
+            let tag = fields.next().unwrap();
+            let style = fields.next().unwrap().parse::<usize>().unwrap();
+            let patterns = overrides.entry(tag).or_insert_with(|| by_tag[tag].clone());
+            std::sync::Arc::make_mut(patterns)[style] = fields.next().unwrap();
+        }
+        let names = [
+            include_str!("../../runtime_data/time-names-8.tsv"),
+            include_str!("../../runtime_data/time-names-11.tsv"),
+            include_str!("../../runtime_data/time-names-17.tsv"),
+            include_str!("../../runtime_data/time-names-21.tsv"),
+            include_str!("../../runtime_data/time-names-25.tsv"),
+        ][index];
+        let mut time_names = HashMap::new();
+        for row in names.lines() {
+            let mut fields = row.split('\t');
+            let tag = fields.next().unwrap();
+            let slot = fields.next().unwrap().parse::<usize>().unwrap();
+            let data = time_names
+                .entry(tag)
+                .or_insert_with(|| Box::new(std::array::from_fn(|_| None)));
+            data[slot] = Some(fields.next().unwrap().split('\u{1f}').collect());
+        }
         let offsets = [
             "",
             "",
@@ -568,6 +644,9 @@ fn locales(release: i32) -> &'static Locales {
                         min_days: next().parse().unwrap(),
                         calendar: next(),
                         pattern: next(),
+                        time_names: time_names.remove(tag),
+                        time_styles: overrides.get(tag).unwrap_or(&by_tag[tag]).clone(),
+                        styles: by_tag[tag].clone(),
                         months: split(next()),
                         short_months: split(next()),
                         standalone: split(next()),

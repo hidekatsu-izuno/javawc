@@ -19,8 +19,8 @@ impl Resolved {
         release: i32,
         override_zone: Option<&str>,
     ) -> Self {
-        let date = (mode != ISO_TIME).then_some(parsed.local_seconds.div_euclid(DAY_SECONDS));
-        let time = (mode != ISO_DATE).then_some(
+        let date = (!time_only(mode)).then_some(parsed.local_seconds.div_euclid(DAY_SECONDS));
+        let time = (!date_only(mode)).then_some(
             parsed.local_seconds.rem_euclid(DAY_SECONDS) * NANOS_PER_SECOND
                 + i64::from(parsed.nanos),
         );
@@ -91,16 +91,23 @@ impl Parsed {
         mut self,
         override_zone: Option<&str>,
         release: i32,
+        resolver: Resolver,
     ) -> Result<Resolved, ParseError> {
-        self.resolve_clock(release)?;
+        self.resolve_clock(release, resolver)?;
         self.resolve_time_fields(release)?;
-        let mut date = self.date()?;
-        let (time, next_day) = self.time()?;
+        let mut date = self.date(resolver)?;
+        let (time, next_day) = self.time(resolver)?;
         if let Some(time) = time {
             self.check_clock(time)?;
         }
-        if next_day && let Some(day) = &mut date {
-            *day += 1;
+        if let Some(day) = &mut date {
+            *day += next_day;
+            range(
+                "EpochDay",
+                *day,
+                epoch_day(-MAX_YEAR, 1, 1),
+                epoch_day(MAX_YEAR, 12, 31),
+            )?;
         }
         let instant = self.unresolved(Field::InstantSeconds);
         let mut remaining = std::mem::take(&mut self.remaining);
@@ -208,7 +215,7 @@ impl Parsed {
         Ok(())
     }
 
-    fn date(&self) -> Result<Option<i64>, ParseError> {
+    fn date(&self, resolver: Resolver) -> Result<Option<i64>, ParseError> {
         if let Some(epoch) = self.unresolved(Field::EpochDay) {
             range(
                 "EpochDay",
@@ -242,17 +249,14 @@ impl Parsed {
         let (Some(year), Some(month), Some(day)) = (self.year, self.month, self.day) else {
             return Ok(None);
         };
-        range(
-            if self.era { "YearOfEra" } else { "Year" },
-            year,
-            if self.era { 1 } else { -MAX_YEAR },
-            MAX_YEAR,
-        )?;
-        range("MonthOfYear", month, 1, 12)?;
-        range("DayOfMonth", day, 1, 31)?;
-        let month = month as u32;
-        let day = (day as u32).min(month_length(year, month));
-        let epoch = epoch_day(year, month, day);
+        if self.era && resolver != Resolver::Lenient {
+            range("YearOfEra", year, 1, MAX_YEAR)?;
+            if resolver == Resolver::Strict {
+                return Ok(None);
+            }
+        }
+        let epoch = resolver.date(year, month, day)?;
+        let (year, month, day) = civil_date(epoch);
         if let Some(weekday) = self.weekday {
             let actual = (epoch + 3).rem_euclid(7) + 1;
             if actual != weekday {
@@ -265,25 +269,31 @@ impl Parsed {
         Ok(Some(epoch))
     }
 
-    fn resolve_clock(&mut self, release: i32) -> Result<(), ParseError> {
+    fn resolve_clock(&mut self, release: i32, resolver: Resolver) -> Result<(), ParseError> {
         if let Some(clock) = self.clock_hour_day.take() {
-            if clock != 0 {
+            if resolver != Resolver::Lenient && (clock != 0 || resolver == Resolver::Strict) {
                 range("ClockHourOfDay", clock, 1, 24)?;
             }
-            set_hour(&mut self.hour, clock % 24, "HourOfDay", "ClockHourOfDay")?;
+            set_hour(
+                &mut self.hour,
+                if clock == 24 { 0 } else { clock },
+                "HourOfDay",
+                "ClockHourOfDay",
+            )?;
         }
         if let Some(clock) = self.clock_hour_half.take() {
-            if clock != 0 {
+            if resolver != Resolver::Lenient && (clock != 0 || resolver == Resolver::Strict) {
                 range("ClockHourOfAmPm", clock, 1, 12)?;
             }
             set_hour(
                 &mut self.hour_half,
-                clock % 12,
+                if clock == 12 { 0 } else { clock },
                 "HourOfAmPm",
                 "ClockHourOfAmPm",
             )?;
         }
         if let Some(hour) = self.hour_half
+            && resolver != Resolver::Lenient
             && (release >= 17 || self.am_pm.is_none())
         {
             range("HourOfAmPm", hour, 0, 11)?;
@@ -336,27 +346,25 @@ impl Parsed {
         Ok(())
     }
 
-    fn time(&self) -> Result<(Option<i64>, bool), ParseError> {
-        let minute = self.minute.unwrap_or(0);
-        let second = self.second.unwrap_or(0);
-        let nanos = i64::from(self.nanos.unwrap_or(0));
-        let last_hour = if minute == 0 && second == 0 && nanos == 0 {
-            24
-        } else {
-            23
-        };
-        if let Some(hour) = self.hour {
-            range("HourOfDay", hour, 0, last_hour)?;
-        }
-        range("MinuteOfHour", minute, 0, 59)?;
-        range("SecondOfMinute", second, 0, 59)?;
+    fn time(&self, resolver: Resolver) -> Result<(Option<i64>, i64), ParseError> {
+        let nanos = self.nanos.unwrap_or(0);
+        let seconds = resolver.seconds(
+            self.hour.unwrap_or(0),
+            self.minute.unwrap_or(0),
+            self.second.unwrap_or(0),
+            nanos,
+        )?;
         let resolved = self.hour.filter(|_| {
             (self.minute.is_some() || self.second.is_none() && self.nanos.is_none())
                 && (self.second.is_some() || self.nanos.is_none())
         });
-        let next_day = resolved == Some(24);
-        let time = resolved
-            .map(|hour| (hour % 24 * 3_600 + minute * 60 + second) * NANOS_PER_SECOND + nanos);
+        let next_day = if resolved.is_some() {
+            seconds.div_euclid(DAY_SECONDS)
+        } else {
+            0
+        };
+        let time =
+            resolved.map(|_| seconds.rem_euclid(DAY_SECONDS) * NANOS_PER_SECOND + i64::from(nanos));
         Ok((time, next_day))
     }
 }

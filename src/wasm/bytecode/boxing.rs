@@ -1240,7 +1240,10 @@ fn factory<R: Read + Seek>(
     let array = linker
         .classes
         .load(&format!("[L{};", primitive.wrapper()))?;
-    let global = linker.global(Value::Ref(array));
+    let global = linker.builtin_global(
+        &format!("{}/valueOf-cache", primitive.wrapper()),
+        Value::Ref(array),
+    );
     let heap = HeapType::Concrete(array);
     code.extend([
         W::GlobalGet(global),

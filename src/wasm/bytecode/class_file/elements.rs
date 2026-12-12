@@ -1,0 +1,586 @@
+//! Ordered class-file elements and attribute views.
+use super::*;
+use crate::java::classfile::MethodRef;
+use crate::wasm::bytecode::streams;
+
+const LIST_TYPE: Builtin = Builtin::Collections(Collection::List);
+const ARRAY_LIST: Builtin = Builtin::Collections(Collection::ArrayList);
+
+pub(super) fn interfaces(kind: Kind) -> Vec<Builtin> {
+    let mut types = vec![Attribute.builtin()];
+    let elements: &[Class] = match kind {
+        Kind::Code
+        | Kind::Exceptions
+        | Kind::MethodParameters
+        | Kind::AnnotationDefault
+        | Kind::RuntimeVisibleParameterAnnotations
+        | Kind::RuntimeInvisibleParameterAnnotations => &[MethodElement],
+        Kind::ConstantValue => &[FieldElement],
+        Kind::BootstrapMethods => &[],
+        Kind::Signature
+        | Kind::Deprecated
+        | Kind::Synthetic
+        | Kind::RuntimeVisibleAnnotations
+        | Kind::RuntimeInvisibleAnnotations
+        | Kind::RuntimeVisibleTypeAnnotations
+        | Kind::RuntimeInvisibleTypeAnnotations
+        | Kind::Unknown => &[ClassElement, MethodElement, FieldElement],
+        _ => &[ClassElement],
+    };
+    types.extend(elements.iter().map(|c| c.builtin()));
+    types
+}
+
+pub(super) fn attributes<R: Read + Seek>(
+    model: Class,
+    class: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    let (slot, index) = if model == ParsedClass {
+        (6, Index::Zero)
+    } else {
+        (5, Index::Member)
+    };
+    let (array, pos, count, kind, name) = (2, 3, 4, 5, 6);
+    let objects = linker.classes.load("[Ljava/lang/Object;")?;
+    let category = model.category();
+    cached(class, slot, code, |code| {
+        collections::snapshot_list(linker, code, |linker, code| {
+            number(class, category, abi::ATTRIBUTE_COUNT, index, linker, code);
+            code.extend([
+                W::LocalTee(count),
+                W::ArrayNewDefault(objects),
+                W::LocalSet(array),
+                W::Block(BlockType::Empty),
+                W::Loop(BlockType::Empty),
+                W::LocalGet(pos),
+                W::LocalGet(count),
+                W::I32GeU,
+                W::BrIf(1),
+            ]);
+            let member = |code: &mut Vec<W<'static>>| {
+                if model == ParsedClass {
+                    code.push(W::I32Const(0))
+                } else {
+                    field(class, MEMBER_INDEX, 0, code)
+                }
+            };
+            let query = |code: &mut Vec<W<'static>>| {
+                field(class, STATE, 0, code);
+                code.extend([
+                    W::RefAsNonNull,
+                    W::I32Const(category),
+                    W::I32Const(abi::ATTRIBUTE_BASE),
+                    W::LocalGet(pos),
+                    W::I32Add,
+                ]);
+                member(code);
+            };
+            query(code);
+            code.extend([
+                W::Call(linker.import(Import::ClassFileNumber)),
+                W::LocalSet(kind),
+            ]);
+            query(code);
+            chars(linker, code)?;
+            code.push(W::Call(linker.import(Import::ClassFileText)));
+            utf8_entry(linker, code);
+            code.extend([
+                W::LocalSet(name),
+                W::LocalGet(array),
+                cast(objects),
+                W::LocalGet(pos),
+                W::Block(BlockType::Result(PAYLOAD)),
+            ]);
+            // New host tags also remain readable by name in an older guest.
+            let construct = |attr: Kind, linker: &mut Linker<R>, code: &mut Vec<W<'static>>| {
+                code.push(W::LocalGet(name));
+                field(class, STATE, 0, code);
+                code.push(W::I32Const(category));
+                member(code);
+                if matches!(attr, Kind::InnerClasses | Kind::Unknown) {
+                    code.push(W::RefNull(NULL_REF));
+                }
+                code.push(W::StructNew(linker.builtin_instance(Bound(attr).builtin())));
+            };
+            for &attr in Kind::ALL {
+                if attr == Kind::Unknown {
+                    continue;
+                }
+                code.extend([
+                    W::LocalGet(kind),
+                    W::I32Const(attr as i32),
+                    W::I32Eq,
+                    W::If(BlockType::Empty),
+                ]);
+                construct(attr, linker, code);
+                code.extend([W::Br(1), W::End]);
+            }
+            construct(Kind::Unknown, linker, code);
+            code.extend([
+                W::End,
+                W::ArraySet(objects),
+                W::LocalGet(pos),
+                W::I32Const(1),
+                W::I32Add,
+                W::LocalSet(pos),
+                W::Br(0),
+                W::End,
+                W::End,
+                W::LocalGet(array),
+                cast(objects),
+            ]);
+            Ok(())
+        })
+    })?;
+    Ok(vec![
+        PAYLOAD,
+        PAYLOAD,
+        ValType::I32,
+        ValType::I32,
+        ValType::I32,
+        PAYLOAD,
+    ])
+}
+
+pub(super) fn list<R: Read + Seek>(
+    model: Class,
+    class: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    if model == CompoundElement {
+        // All supported implementations override elementList.
+        code.push(W::Unreachable);
+        return Ok(Vec::new());
+    }
+    let (list, tmp, pos) = (1, 2, 3);
+    let concrete = linker.builtin_instance(ARRAY_LIST);
+    let init = linker
+        .construct(
+            class,
+            &MethodRef {
+                class: ARRAY_LIST.name().into(),
+                name: "<init>".into(),
+                descriptor: "()V".into(),
+            },
+            concrete,
+            concrete,
+        )?
+        .expect("ArrayList constructor");
+    let add = virtual_call(ARRAY_LIST, "add", "(Ljava/lang/Object;)Z", linker)?;
+    let call = |name, descriptor, linker: &mut Linker<R>| {
+        virtual_call(model.builtin(), name, descriptor, linker)
+    };
+    code.extend([
+        W::StructNewDefault(concrete),
+        W::LocalTee(list),
+        W::Call(init),
+        W::LocalGet(list),
+        W::LocalGet(0),
+        W::Call(call("flags", FLAG, linker)?),
+        W::Call(add),
+        W::Drop,
+    ]);
+    let element = match model {
+        ParsedClass => {
+            let optional = Builtin::Http(http::Class::Optional);
+            code.extend([
+                W::LocalGet(list),
+                W::LocalGet(0),
+                W::Call(call("majorVersion", "()I", linker)?),
+                W::LocalGet(0),
+                W::Call(call("minorVersion", "()I", linker)?),
+                W::StructNew(linker.builtin_instance(ParsedVersion.builtin())),
+                W::Call(add),
+                W::Drop,
+                W::LocalGet(0),
+                W::Call(call("superclass", OPTIONAL, linker)?),
+                W::LocalTee(tmp),
+                W::Call(virtual_call(optional, "isPresent", "()Z", linker)?),
+                W::If(BlockType::Empty),
+                W::LocalGet(list),
+                W::LocalGet(tmp),
+                W::Call(virtual_call(
+                    optional,
+                    "get",
+                    "()Ljava/lang/Object;",
+                    linker,
+                )?),
+                W::StructNew(linker.builtin_instance(ParsedSuperclass.builtin())),
+                W::Call(add),
+                W::Drop,
+                W::End,
+                W::LocalGet(list),
+                W::LocalGet(0),
+                W::Call(call("interfaces", LIST, linker)?),
+                W::StructNew(linker.builtin_instance(ParsedInterfaces.builtin())),
+                W::Call(add),
+                W::Drop,
+            ]);
+            let add_all = virtual_call(ARRAY_LIST, "addAll", "(Ljava/util/Collection;)Z", linker)?;
+            for name in ["fields", "methods"] {
+                code.extend([
+                    W::LocalGet(list),
+                    W::LocalGet(0),
+                    W::Call(call(name, LIST, linker)?),
+                    W::Call(add_all),
+                    W::Drop,
+                ]);
+            }
+            ClassElement
+        }
+        ParsedField => FieldElement,
+        ParsedMethod => MethodElement,
+        _ => unreachable!(),
+    };
+    let element_type = linker.classes.load_builtin(element.builtin());
+    code.extend([
+        W::LocalGet(0),
+        W::Call(call("attributes", LIST, linker)?),
+        W::LocalSet(tmp),
+        W::Block(BlockType::Empty),
+        W::Loop(BlockType::Empty),
+        W::LocalGet(pos),
+        W::LocalGet(tmp),
+        W::Call(virtual_call(LIST_TYPE, "size", "()I", linker)?),
+        W::I32GeU,
+        W::BrIf(1),
+        W::LocalGet(tmp),
+        W::LocalGet(pos),
+        W::Call(virtual_call(
+            LIST_TYPE,
+            "get",
+            "(I)Ljava/lang/Object;",
+            linker,
+        )?),
+        W::LocalTee(4),
+    ]);
+    linker.type_test(element_type, code);
+    code.extend([
+        W::If(BlockType::Empty),
+        W::LocalGet(list),
+        W::LocalGet(4),
+        W::Call(add),
+        W::Drop,
+        W::End,
+        W::LocalGet(pos),
+        W::I32Const(1),
+        W::I32Add,
+        W::LocalSet(pos),
+        W::Br(0),
+        W::End,
+        W::End,
+    ]);
+    collections::snapshot_list(linker, code, |linker, code| {
+        code.extend([
+            W::LocalGet(list),
+            W::Call(virtual_call(
+                ARRAY_LIST,
+                "toArray",
+                "()[Ljava/lang/Object;",
+                linker,
+            )?),
+        ]);
+        Ok(())
+    })?;
+    Ok(vec![PAYLOAD, PAYLOAD, ValType::I32, PAYLOAD])
+}
+
+pub(super) fn traverse<R: Read + Seek>(
+    class: u32,
+    name: &str,
+    descriptor: &str,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    if name == "forEach" {
+        nonnull(1, linker, code);
+    }
+    code.extend([
+        W::LocalGet(0),
+        W::Call(virtual_call(
+            CompoundElement.builtin(),
+            "elementList",
+            LIST,
+            linker,
+        )?),
+    ]);
+    if name == "stream" {
+        code.extend([
+            W::Call(virtual_call(
+                LIST_TYPE,
+                "iterator",
+                "()Ljava/util/Iterator;",
+                linker,
+            )?),
+            W::I32Const(0x510), // ORDERED | IMMUTABLE | NONNULL
+            W::Call(static_call(
+                class,
+                Builtin::Collections(Collection::Spliterators),
+                "spliteratorUnknownSize",
+                "(Ljava/util/Iterator;I)Ljava/util/Spliterator;",
+                linker,
+            )?),
+            W::I32Const(0),
+            W::Call(static_call(
+                class,
+                Builtin::Streams(streams::Class::StreamSupport),
+                "stream",
+                "(Ljava/util/Spliterator;Z)Ljava/util/stream/Stream;",
+                linker,
+            )?),
+        ]);
+    } else {
+        if name == "forEach" {
+            code.push(W::LocalGet(1));
+        }
+        code.push(W::Call(virtual_call(LIST_TYPE, name, descriptor, linker)?));
+    }
+    Ok(Vec::new())
+}
+
+pub(super) fn inner_location<R: Read + Seek>(
+    class: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    code.extend([
+        W::Call(word("INNER_CLASS", linker)),
+        W::Call(static_call(
+            class,
+            access_flag(access_flags::Class::Location),
+            "valueOf",
+            "(Ljava/lang/String;)Ljava/lang/reflect/AccessFlag$Location;",
+            linker,
+        )?),
+    ]);
+    Ok(())
+}
+
+pub(super) fn inner_classes<R: Read + Seek>(
+    class: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    let (items, count, pos, temp) = (2, 3, 4, 5);
+    let objects = linker.classes.load("[Ljava/lang/Object;")?;
+    let query = |property, code: &mut Vec<W<'static>>| {
+        field(class, 1, 0, code);
+        code.extend([
+            W::RefAsNonNull,
+            W::I32Const(abi::INNER_CLASS),
+            W::I32Const(property),
+            W::LocalGet(pos),
+        ]);
+    };
+    cached(class, 4, code, |code| {
+        collections::snapshot_list(linker, code, |linker, code| {
+            query(abi::COUNT, code);
+            code.extend([
+                W::Call(linker.import(Import::ClassFileNumber)),
+                W::LocalTee(count),
+                W::ArrayNewDefault(objects),
+                W::LocalSet(items),
+                W::Block(BlockType::Empty),
+                W::Loop(BlockType::Empty),
+                W::LocalGet(pos),
+                W::LocalGet(count),
+                W::I32GeU,
+                W::BrIf(1),
+                W::LocalGet(items),
+                cast(objects),
+                W::LocalGet(pos),
+            ]);
+            query(abi::FLAGS, code);
+            code.push(W::Call(linker.import(Import::ClassFileNumber)));
+            for property in [abi::NAME, abi::SUPER, abi::DESCRIPTOR] {
+                query(property, code);
+                chars(linker, code)?;
+                code.push(W::Call(linker.import(Import::ClassFileText)));
+                if property == abi::NAME {
+                    class_entry(linker, code);
+                    continue;
+                }
+                code.extend([
+                    W::LocalTee(temp),
+                    W::RefIsNull,
+                    W::If(BlockType::Result(PAYLOAD)),
+                    W::RefNull(NULL_REF),
+                    W::Else,
+                    W::LocalGet(temp),
+                ]);
+                if property == abi::SUPER {
+                    class_entry(linker, code);
+                } else {
+                    utf8_entry(linker, code);
+                }
+                code.push(W::End);
+                optional(class, linker, code)?;
+            }
+            code.extend([
+                W::StructNew(linker.builtin_instance(ParsedInner.builtin())),
+                W::ArraySet(objects),
+                W::LocalGet(pos),
+                W::I32Const(1),
+                W::I32Add,
+                W::LocalSet(pos),
+                W::Br(0),
+                W::End,
+                W::End,
+                W::LocalGet(items),
+                cast(objects),
+            ]);
+            Ok(())
+        })
+    })?;
+    Ok(vec![PAYLOAD, PAYLOAD, ValType::I32, ValType::I32, ARRAY])
+}
+
+// Standard attributes share the mapper returned by the corresponding
+// Attributes factory. Unknown attributes retain their own name and mapper.
+pub(super) fn mapper<R: Read + Seek>(
+    model: Class,
+    class: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    let Bound(kind) = model else { unreachable!() };
+    if kind == Kind::Unknown {
+        cached(class, 4, code, |code| {
+            field(class, 0, 0, code);
+            code.extend([
+                W::Call(virtual_call(
+                    Utf8Entry.builtin(),
+                    "stringValue",
+                    TEXT,
+                    linker,
+                )?),
+                W::I32Const(1),
+                W::StructNew(linker.builtin_instance(StandardMapper.builtin())),
+            ]);
+            Ok(())
+        })?;
+        return Ok(vec![PAYLOAD]);
+    }
+    let (name,desc)=Method::operation_signatures(Attributes).find(|&(name,desc)|
+        matches!(Method::operation(Attributes,name,desc),Some(Method::MapperFactory(k)) if k==kind)
+    ).expect("standard attribute mapper factory");
+    code.push(W::Call(static_call(
+        class,
+        Attributes.builtin(),
+        name,
+        desc,
+        linker,
+    )?));
+    Ok(Vec::new())
+}
+
+pub(super) fn find<R: Read + Seek>(
+    all: bool,
+    class: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    let (attributes, pos, item, result) = (2, 3, 4, 5);
+    nonnull(1, linker, code);
+    if all {
+        let concrete = linker.builtin_instance(ARRAY_LIST);
+        let init = linker
+            .construct(
+                class,
+                &MethodRef {
+                    class: ARRAY_LIST.name().into(),
+                    name: "<init>".into(),
+                    descriptor: "()V".into(),
+                },
+                concrete,
+                concrete,
+            )?
+            .expect("ArrayList constructor");
+        code.extend([
+            W::StructNewDefault(concrete),
+            W::LocalTee(result),
+            W::Call(init),
+        ]);
+    }
+    code.extend([
+        W::LocalGet(0),
+        W::Call(virtual_call(
+            AttributedElement.builtin(),
+            "attributes",
+            LIST,
+            linker,
+        )?),
+        W::LocalSet(attributes),
+        W::Block(BlockType::Empty),
+        W::Loop(BlockType::Empty),
+        W::LocalGet(pos),
+        W::LocalGet(attributes),
+        W::Call(virtual_call(LIST_TYPE, "size", "()I", linker)?),
+        W::I32GeU,
+        W::BrIf(1),
+        W::LocalGet(attributes),
+        W::LocalGet(pos),
+        W::Call(virtual_call(
+            LIST_TYPE,
+            "get",
+            "(I)Ljava/lang/Object;",
+            linker,
+        )?),
+        W::LocalTee(item),
+        W::Call(virtual_call(
+            Attribute.builtin(),
+            "attributeMapper",
+            MAPPER,
+            linker,
+        )?),
+        W::LocalGet(1),
+        W::RefEq,
+        W::If(BlockType::Empty),
+    ]);
+    if all {
+        code.extend([
+            W::LocalGet(result),
+            W::LocalGet(item),
+            W::Call(virtual_call(
+                ARRAY_LIST,
+                "add",
+                "(Ljava/lang/Object;)Z",
+                linker,
+            )?),
+            W::Drop,
+        ]);
+    } else {
+        code.extend([W::LocalGet(item), W::LocalSet(result), W::Br(2)]);
+    }
+    code.extend([
+        W::End,
+        W::LocalGet(pos),
+        W::I32Const(1),
+        W::I32Add,
+        W::LocalSet(pos),
+        W::Br(0),
+        W::End,
+        W::End,
+    ]);
+    if all {
+        collections::snapshot_list(linker, code, |linker, code| {
+            code.extend([
+                W::LocalGet(result),
+                W::Call(virtual_call(
+                    ARRAY_LIST,
+                    "toArray",
+                    "()[Ljava/lang/Object;",
+                    linker,
+                )?),
+            ]);
+            Ok(())
+        })?;
+    } else {
+        code.push(W::LocalGet(result));
+        optional(class, linker, code)?;
+    }
+    Ok(vec![PAYLOAD, ValType::I32, PAYLOAD, PAYLOAD])
+}

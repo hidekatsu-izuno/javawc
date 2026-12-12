@@ -46,6 +46,10 @@ impl View {
 
 #[derive(Clone, Copy)]
 pub(in crate::wasm::bytecode) enum Method {
+    Abstract,
+    SystemFinder,
+    FindSystem,
+    AllSystem,
     Instance(bool),
     GetLayer,
     Configuration,
@@ -73,12 +77,74 @@ impl Method {
             code.push(W::Call(linker.module_graph(view, boot)));
             return Ok(Vec::new());
         }
+        if matches!(self, Self::SystemFinder) {
+            let finder = linker.builtin_instance(Builtin::Language(Class::SystemModuleFinder));
+            let cache = linker.global(Value::Ref(finder));
+            code.extend([
+                W::GlobalGet(cache),
+                W::RefIsNull,
+                W::If(BlockType::Empty),
+                W::StructNewDefault(finder),
+                W::GlobalSet(cache),
+                W::End,
+                W::GlobalGet(cache),
+            ]);
+            return Ok(Vec::new());
+        }
         nonnull(0, linker, code);
         match self {
+            Self::Abstract => code.push(W::Unreachable),
+            Self::SystemFinder => unreachable!(),
+            Self::FindSystem | Self::AllSystem => {
+                // System discovery includes observable modules outside the boot layer
+                // and excludes all modules supplied by application archives.
+                let names = linker
+                    .classes
+                    .system_module_names()
+                    .map(str::to_owned)
+                    .collect::<Vec<_>>();
+                let refs = names
+                    .iter()
+                    .map(|name| {
+                        linker.module_metadata_for(super::module_metadata::Kind::Reference, name)
+                    })
+                    .collect::<Vec<_>>();
+                if matches!(self, Self::AllSystem) {
+                    return cached(class, 0, code, |code| {
+                        set_of(refs.into_iter().map(W::Call), linker, code)
+                    });
+                }
+                nonnull(1, linker, code);
+                let equals = linker.string_equals();
+                code.push(W::Block(BlockType::Result(PAYLOAD)));
+                for (name, reference) in names.iter().zip(refs) {
+                    code.extend([
+                        W::LocalGet(1),
+                        W::Call(concat::word(name, linker)),
+                        W::Call(equals),
+                        W::If(BlockType::Empty),
+                        W::Call(reference),
+                        W::Br(1),
+                        W::End,
+                    ]);
+                }
+                code.extend([
+                    W::RefNull(NULL_REF),
+                    W::End,
+                    W::Call(factory(
+                        Builtin::Http(http::Class::Optional),
+                        "ofNullable",
+                        "(Ljava/lang/Object;)Ljava/util/Optional;",
+                        linker,
+                    )?),
+                ]);
+            }
             Self::Instance(_) => unreachable!("static layer operation"),
             Self::GetLayer => {
                 field(class, super::module::ID, 0, code);
                 code.extend([
+                    W::I32Const(0),
+                    W::I32GtS,
                     W::If(BlockType::Result(PAYLOAD)),
                     W::Call(linker.module_graph(View::Layer, true)),
                     W::Else,

@@ -38,11 +38,11 @@ mod trailers;
 mod upgrade;
 mod wrappers;
 
+use request_identity::CONNECTION;
+use response_trailers::{GET as GET_TRAILER_FIELDS, SET as SET_TRAILER_FIELDS};
 pub(super) use sessions::{
     binding as session_binding, consume as session_consume, expiry as session_expiry,
 };
-use response_trailers::{GET as GET_TRAILER_FIELDS, SET as SET_TRAILER_FIELDS};
-use request_identity::CONNECTION;
 
 use wasm_encoder::ValType;
 
@@ -73,6 +73,12 @@ pub(super) enum Class {
     Config,
     ConfigImpl,
     Context,
+    JspConfig,
+    JspConfigImpl,
+    JspGroup,
+    JspGroupImpl,
+    Taglib,
+    TaglibImpl,
     ContextImpl,
     SessionCookieConfig,
     SessionCookieConfigImpl,
@@ -98,6 +104,8 @@ pub(super) enum Class {
     RequestEvent,
     RequestAttributeEvent,
     Filter,
+    GenericFilter,
+    HttpFilter,
     FilterConfig,
     FilterConfigImpl,
     FilterChain,
@@ -119,6 +127,7 @@ pub(super) enum Class {
     RequestWrapper,
     HttpRequestWrapper,
     RequestImpl,
+    PushBuilder,
     Connection,
     ConnectionImpl,
     PrincipalImpl,
@@ -155,6 +164,7 @@ pub(super) enum Class {
     HttpResponseWrapper,
     ResponseImpl,
     Exception,
+    Unavailable,
 }
 
 impl Class {
@@ -168,6 +178,12 @@ impl Class {
             Self::Config => "jakarta/servlet/ServletConfig",
             Self::ConfigImpl => "javawc/internal/ArchiveServletConfig",
             Self::Context => "jakarta/servlet/ServletContext",
+            Self::JspConfig => "jakarta/servlet/descriptor/JspConfigDescriptor",
+            Self::JspConfigImpl => "javawc/internal/ArchiveJspConfigImpl",
+            Self::JspGroup => "jakarta/servlet/descriptor/JspPropertyGroupDescriptor",
+            Self::JspGroupImpl => "javawc/internal/ArchiveJspGroupImpl",
+            Self::Taglib => "jakarta/servlet/descriptor/TaglibDescriptor",
+            Self::TaglibImpl => "javawc/internal/ArchiveTaglibImpl",
             Self::ContextImpl => "javawc/internal/ArchiveServletContext",
             Self::SessionCookieConfig => "jakarta/servlet/SessionCookieConfig",
             Self::SessionCookieConfigImpl => "javawc/internal/ArchiveSessionCookieConfig",
@@ -193,6 +209,8 @@ impl Class {
             Self::RequestEvent => "jakarta/servlet/ServletRequestEvent",
             Self::RequestAttributeEvent => "jakarta/servlet/ServletRequestAttributeEvent",
             Self::Filter => "jakarta/servlet/Filter",
+            Self::GenericFilter => "jakarta/servlet/GenericFilter",
+            Self::HttpFilter => "jakarta/servlet/http/HttpFilter",
             Self::FilterConfig => "jakarta/servlet/FilterConfig",
             Self::FilterConfigImpl => "javawc/internal/ArchiveFilterConfig",
             Self::FilterChain => "jakarta/servlet/FilterChain",
@@ -214,6 +232,7 @@ impl Class {
             Self::RequestWrapper => "jakarta/servlet/ServletRequestWrapper",
             Self::HttpRequestWrapper => "jakarta/servlet/http/HttpServletRequestWrapper",
             Self::RequestImpl => "javawc/internal/ArchiveServletRequest",
+            Self::PushBuilder => "jakarta/servlet/http/PushBuilder",
             Self::Connection => "jakarta/servlet/ServletConnection",
             Self::ConnectionImpl => "javawc/internal/ArchiveServletConnection",
             Self::PrincipalImpl => "javawc/internal/ArchiveServletPrincipal",
@@ -250,6 +269,7 @@ impl Class {
             Self::HttpResponseWrapper => "jakarta/servlet/http/HttpServletResponseWrapper",
             Self::ResponseImpl => "javawc/internal/ArchiveServletResponse",
             Self::Exception => "jakarta/servlet/ServletException",
+            Self::Unavailable => "jakarta/servlet/UnavailableException",
         }
     }
 
@@ -262,6 +282,12 @@ impl Class {
         Self::Config,
         Self::ConfigImpl,
         Self::Context,
+        Self::JspConfig,
+        Self::JspConfigImpl,
+        Self::JspGroup,
+        Self::JspGroupImpl,
+        Self::Taglib,
+        Self::TaglibImpl,
         Self::ContextImpl,
         Self::SessionCookieConfig,
         Self::SessionCookieConfigImpl,
@@ -287,6 +313,8 @@ impl Class {
         Self::RequestEvent,
         Self::RequestAttributeEvent,
         Self::Filter,
+        Self::GenericFilter,
+        Self::HttpFilter,
         Self::FilterConfig,
         Self::FilterConfigImpl,
         Self::FilterChain,
@@ -308,6 +336,7 @@ impl Class {
         Self::RequestWrapper,
         Self::HttpRequestWrapper,
         Self::RequestImpl,
+        Self::PushBuilder,
         Self::Connection,
         Self::ConnectionImpl,
         Self::PrincipalImpl,
@@ -344,11 +373,13 @@ impl Class {
         Self::HttpResponseWrapper,
         Self::ResponseImpl,
         Self::Exception,
+        Self::Unavailable,
     ];
 
     pub fn parent(self) -> Builtin {
         match self {
             Self::Http => Builtin::Servlet(Self::Generic),
+            Self::HttpFilter => Builtin::Servlet(Self::GenericFilter),
             Self::Input | Self::PartInput => Builtin::InputStream,
             Self::InputImpl => Builtin::Servlet(Self::Input),
             Self::Output => Builtin::OutputStream,
@@ -356,6 +387,7 @@ impl Class {
             Self::HttpRequestWrapper => Builtin::Servlet(Self::RequestWrapper),
             Self::HttpResponseWrapper => Builtin::Servlet(Self::ResponseWrapper),
             Self::Exception => Builtin::Exception,
+            Self::Unavailable => Builtin::Servlet(Self::Exception),
             Self::DispatcherType | Self::MappingMatch | Self::SessionTrackingMode => Builtin::Enum,
             Self::ContextEvent => Builtin::Servlet(Self::EventObject),
             Self::ContextAttributeEvent => Builtin::Servlet(Self::ContextEvent),
@@ -382,6 +414,9 @@ impl Class {
                 Builtin::Serializable,
             ],
             ConfigImpl => &[Builtin::Servlet(Config)],
+            JspConfigImpl => &[Builtin::Servlet(JspConfig)],
+            JspGroupImpl => &[Builtin::Servlet(JspGroup)],
+            TaglibImpl => &[Builtin::Servlet(Taglib)],
             ContextImpl => &[Builtin::Servlet(Context)],
             SessionCookieConfigImpl => &[Builtin::Servlet(SessionCookieConfig)],
             SessionCookieComparator => &[session_cookie::COMPARATOR_INTERFACE],
@@ -408,6 +443,11 @@ impl Class {
             | SessionBindingListener
             | SessionIdListener => &[Builtin::Servlet(EventListener)],
             EventObject => &[Builtin::Serializable],
+            GenericFilter => &[
+                Builtin::Servlet(Filter),
+                Builtin::Servlet(FilterConfig),
+                Builtin::Serializable,
+            ],
             FilterConfigImpl => &[Builtin::Servlet(FilterConfig)],
             FilterChainImpl => &[Builtin::Servlet(FilterChain)],
             DispatcherImpl => &[Builtin::Servlet(Dispatcher)],
@@ -457,6 +497,10 @@ impl Class {
             | Self::Mapping
             | Self::Request
             | Self::HttpRequest
+            | Self::JspConfig
+            | Self::JspGroup
+            | Self::Taglib
+            | Self::PushBuilder
             | Self::Connection
             | Self::UpgradeHandler
             | Self::WebConnection
@@ -473,7 +517,12 @@ impl Class {
             | Self::Response
             | Self::HttpResponse => PUBLIC | ABSTRACT | INTERFACE,
             Self::WriteListener | Self::ReadListener => PUBLIC | ABSTRACT | INTERFACE,
-            Self::Generic | Self::Http | Self::Input | Self::Output => PUBLIC | ABSTRACT,
+            Self::Generic
+            | Self::Http
+            | Self::GenericFilter
+            | Self::HttpFilter
+            | Self::Input
+            | Self::Output => PUBLIC | ABSTRACT,
             Self::DefaultServlet
             | Self::RequestImpl
             | Self::ConnectionImpl
@@ -487,6 +536,9 @@ impl Class {
             | Self::AttributeEntry
             | Self::ResponseImpl
             | Self::ConfigImpl
+            | Self::JspConfigImpl
+            | Self::JspGroupImpl
+            | Self::TaglibImpl
             | Self::ContextImpl
             | Self::SessionCookieConfigImpl
             | Self::SessionCookieComparator
@@ -507,8 +559,12 @@ impl Class {
 
     pub fn fields(self) -> &'static [ValType] {
         match self {
-            Self::Generic | Self::RequestWrapper | Self::ResponseWrapper => &[PAYLOAD],
+            Self::Generic | Self::GenericFilter | Self::RequestWrapper | Self::ResponseWrapper => {
+                &[PAYLOAD]
+            }
             Self::ConfigImpl | Self::FilterConfigImpl => &[PAYLOAD; 3],
+            Self::JspConfigImpl | Self::TaglibImpl => &[PAYLOAD; 2],
+            Self::JspGroupImpl => &[PAYLOAD; 13],
             Self::ContextImpl => &[
                 PAYLOAD,
                 PAYLOAD,
@@ -520,6 +576,7 @@ impl Class {
                 PAYLOAD,
                 PAYLOAD,
                 ValType::I32,
+                PAYLOAD, // JSP configuration
             ],
             Self::SessionCookieConfigImpl => session_cookie::FIELDS,
             Self::ServletRegistrationImpl => &[
@@ -573,6 +630,7 @@ impl Class {
             Self::SessionAccessorImpl => &[ValType::I64, PAYLOAD],
             Self::ResponseImpl => &[ValType::I64, PAYLOAD],
             Self::AttributeEntry => &[PAYLOAD; 3],
+            Self::Unavailable => &[ValType::I32],
             _ => &[],
         }
     }
@@ -589,6 +647,8 @@ impl Class {
 }
 
 pub(super) const INIT: &str = "(Ljakarta/servlet/ServletConfig;)V";
+const FILTER_CONFIG: &str = "()Ljakarta/servlet/FilterConfig;";
+const HTTP_FILTER: &str = "(Ljakarta/servlet/http/HttpServletRequest;Ljakarta/servlet/http/HttpServletResponse;Ljakarta/servlet/FilterChain;)V";
 const FILTER_INIT: &str = "(Ljakarta/servlet/FilterConfig;)V";
 const FILTER: &str = "(Ljakarta/servlet/ServletRequest;Ljakarta/servlet/ServletResponse;Ljakarta/servlet/FilterChain;)V";
 pub(super) const SERVICE: &str =
@@ -622,7 +682,16 @@ enum Op {
     Noop,
     Null,
     EmptyString,
-    Init,
+    DescriptorList(u32),
+    LookupContext,
+    VirtualServerName,
+    SensitiveHeader,
+    Init(Class),
+    TemporaryFailure,
+    Permanent,
+    UnavailableSeconds,
+    HttpFilterDispatch,
+    PassFilter,
     GetConfig,
     ConfigName,
     Field(u32),
@@ -643,7 +712,7 @@ enum Op {
     GetWrapped,
     IsWrapperFor(bool),
     Delegate(Class),
-    ConfigDelegate,
+    ConfigDelegate(Class),
     ConfigParameterNames,
     Cookies(cookies::Operation),
     CookieAttributes(cookie_attributes::Operation),
@@ -717,21 +786,24 @@ use upgrade::{INIT as UPGRADE_INIT, INPUT as WEB_INPUT, OUTPUT as WEB_OUTPUT, UP
 impl Method {
     runtime_methods! {
         class, name, descriptor => Op;
-            (Generic | Http, "<init>", "()V") => Op::Noop,
+            (Unavailable, "<init>", "(Ljava/lang/String;I)V") => Op::TemporaryFailure,
+            (Unavailable, "isPermanent", "()Z") => Op::Permanent,
+            (Unavailable, "getUnavailableSeconds", "()I") => Op::UnavailableSeconds,
+            (Generic | Http | GenericFilter | HttpFilter, "<init>", "()V") => Op::Noop,
             (Initializer, "onStartup", ON_STARTUP) => Op::Abstract,
             (Servlet, "init", INIT) => Op::Abstract,
             (Servlet | Generic, "service", SERVICE) => Op::Abstract,
             (Servlet, "destroy", "()V") => Op::Abstract,
             (Servlet, "getServletConfig", CONFIG) => Op::Abstract,
             (Servlet, "getServletInfo", GET_STRING) => Op::Abstract,
-            (Generic, "init", INIT) => Op::Init,
+            (Generic, "init", INIT) => Op::Init(class),
             (Generic, "init" | "destroy", "()V") => Op::Noop,
             (Generic, "getServletConfig", CONFIG) => Op::GetConfig,
             (Generic, "getServletInfo", GET_STRING) => Op::EmptyString,
-            (Generic, "getServletName", GET_STRING) => Op::ConfigDelegate,
-            (Generic, "getInitParameter", QUERY_STRING) => Op::ConfigDelegate,
-            (Generic, "getInitParameterNames", ENUMERATION) => Op::ConfigDelegate,
-            (Generic, "getServletContext", CONTEXT) => Op::ConfigDelegate,
+            (Generic, "getServletName", GET_STRING) => Op::ConfigDelegate(class),
+            (Generic | GenericFilter, "getInitParameter", QUERY_STRING) => Op::ConfigDelegate(class),
+            (Generic | GenericFilter, "getInitParameterNames", ENUMERATION) => Op::ConfigDelegate(class),
+            (Generic | GenericFilter, "getServletContext", CONTEXT) => Op::ConfigDelegate(class),
             (Generic, "log", SET_STRING | LOG_THROWABLE) => Op::ServletLog(descriptor == LOG_THROWABLE),
             (Config, "getServletName", GET_STRING) => Op::Abstract,
             (Config, "getInitParameter", QUERY_STRING) => Op::Abstract,
@@ -747,6 +819,27 @@ impl Method {
             (ContextImpl, "getServerInfo", GET_STRING) => Op::Text(abi::SERVLET_CONTEXT_SERVER_INFO, false),
             (Context, "log", SET_STRING | LOG_THROWABLE) => Op::Abstract,
             (ContextImpl, "log", SET_STRING | LOG_THROWABLE) => Op::ContextLog(descriptor == LOG_THROWABLE),
+            (Context | ContextImpl, "declareRoles", "([Ljava/lang/String;)V") => Op::ContextSettings(context_settings::Method::DeclareRoles),
+            (Context | ContextImpl, "getJspConfigDescriptor", "()Ljakarta/servlet/descriptor/JspConfigDescriptor;") => Op::Field(10),
+            (JspConfig | JspConfigImpl, "getTaglibs", "()Ljava/util/Collection;") => Op::DescriptorList(0),
+            (JspConfig | JspConfigImpl, "getJspPropertyGroups", "()Ljava/util/Collection;") => Op::DescriptorList(1),
+            (JspGroup | JspGroupImpl, "getUrlPatterns", "()Ljava/util/Collection;") => Op::DescriptorList(0),
+            (JspGroup | JspGroupImpl, "getIncludePreludes", "()Ljava/util/Collection;") => Op::DescriptorList(1),
+            (JspGroup | JspGroupImpl, "getIncludeCodas", "()Ljava/util/Collection;") => Op::DescriptorList(2),
+            (JspGroup | JspGroupImpl, "getElIgnored", GET_STRING) => Op::Field(3),
+            (JspGroup | JspGroupImpl, "getErrorOnELNotFound", GET_STRING) => Op::Field(4),
+            (JspGroup | JspGroupImpl, "getPageEncoding", GET_STRING) => Op::Field(5),
+            (JspGroup | JspGroupImpl, "getScriptingInvalid", GET_STRING) => Op::Field(6),
+            (JspGroup | JspGroupImpl, "getIsXml", GET_STRING) => Op::Field(7),
+            (JspGroup | JspGroupImpl, "getDeferredSyntaxAllowedAsLiteral", GET_STRING) => Op::Field(8),
+            (JspGroup | JspGroupImpl, "getTrimDirectiveWhitespaces", GET_STRING) => Op::Field(9),
+            (JspGroup | JspGroupImpl, "getDefaultContentType", GET_STRING) => Op::Field(10),
+            (JspGroup | JspGroupImpl, "getBuffer", GET_STRING) => Op::Field(11),
+            (JspGroup | JspGroupImpl, "getErrorOnUndeclaredNamespace", GET_STRING) => Op::Field(12),
+            (Taglib | TaglibImpl, "getTaglibURI", GET_STRING) => Op::Field(0),
+            (Taglib | TaglibImpl, "getTaglibLocation", GET_STRING) => Op::Field(1),
+            (Context | ContextImpl, "getContext", "(Ljava/lang/String;)Ljakarta/servlet/ServletContext;") => Op::LookupContext,
+            (Context | ContextImpl, "getVirtualServerName", GET_STRING) => Op::VirtualServerName,
             (Context | ContextImpl, "getContextPath", GET_STRING) => Op::EmptyString,
             (Context | ContextImpl, "getInitParameter", QUERY_STRING) => Op::ContextSettings(context_settings::Method::GetParameter),
             (Context | ContextImpl, "getInitParameterNames", ENUMERATION) => Op::ConfigParameterNames,
@@ -854,6 +947,12 @@ impl Method {
             (SessionAttributeListener, "attributeAdded" | "attributeReplaced" | "attributeRemoved", SESSION_BINDING_EVENT) => Op::Noop,
             (SessionBindingListener, "valueBound" | "valueUnbound", SESSION_BINDING_EVENT) => Op::Noop,
             (SessionIdListener, "sessionIdChanged", SESSION_ID_CHANGED) => Op::Abstract,
+            (GenericFilter, "init", FILTER_INIT) => Op::Init(class),
+            (GenericFilter, "init", "()V") => Op::Noop,
+            (GenericFilter, "getFilterConfig", FILTER_CONFIG) => Op::GetConfig,
+            (GenericFilter, "getFilterName", GET_STRING) => Op::ConfigDelegate(class),
+            (HttpFilter, "doFilter", FILTER) => Op::HttpFilterDispatch,
+            (HttpFilter, "doFilter", HTTP_FILTER) => Op::PassFilter,
             (Filter, "init", FILTER_INIT) => Op::Noop,
             (Filter, "destroy", "()V") => Op::Noop,
             (Filter, "doFilter", FILTER) => Op::Abstract,
@@ -980,6 +1079,14 @@ impl Method {
                 HTTP_SERVICE,
             ) => Op::MethodNotAllowed,
             (Http, "doOptions", HTTP_SERVICE) => Op::Options,
+            (Http, "isSensitiveHeader", "(Ljava/lang/String;)Z") => Op::SensitiveHeader,
+            (HttpRequest | RequestImpl, "newPushBuilder", "()Ljakarta/servlet/http/PushBuilder;") => Op::Null,
+            (PushBuilder, "method" | "queryString" | "sessionId" | "removeHeader" | "path", "(Ljava/lang/String;)Ljakarta/servlet/http/PushBuilder;") => Op::Abstract,
+            (PushBuilder, "setHeader" | "addHeader", "(Ljava/lang/String;Ljava/lang/String;)Ljakarta/servlet/http/PushBuilder;") => Op::Abstract,
+            (PushBuilder, "push", "()V") => Op::Abstract,
+            (PushBuilder, "getMethod" | "getQueryString" | "getSessionId" | "getPath", GET_STRING) => Op::Abstract,
+            (PushBuilder, "getHeaderNames", "()Ljava/util/Set;") => Op::Abstract,
+            (PushBuilder, "getHeader", QUERY_STRING) => Op::Abstract,
             (Http, "doTrace", HTTP_SERVICE) => Op::TraceDisabled,
             (Request | RequestImpl, "getParameter", QUERY_STRING) => Op::Parameters(parameters::Method::Get(abi::servlet_parameters::FIRST)),
             (Request | RequestImpl, "getParameterValues", "(Ljava/lang/String;)[Ljava/lang/String;") => Op::Parameters(parameters::Method::Get(abi::servlet_parameters::VALUES)),
@@ -1206,6 +1313,9 @@ impl Method {
             class,
             Servlet
                 | Config
+                | JspConfig
+                | JspGroup
+                | Taglib
                 | Context
                 | Registration
                 | RegistrationDynamic
@@ -1245,22 +1355,25 @@ impl Method {
         {
             PUBLIC | ABSTRACT
         } else if class == Http
-            && (matches!(operation, Op::LastModified)
+            && (matches!(operation, Op::LastModified | Op::SensitiveHeader)
                 || name.starts_with("do")
                 || name == "service" && descriptor == HTTP_SERVICE)
         {
             PROTECTED
-        } else if matches!(class, Input | Output) && name == "<init>" {
+        } else if matches!(operation, Op::PassFilter)
+            || matches!(class, Input | Output) && name == "<init>"
+        {
             PROTECTED
         } else {
             PUBLIC
         };
         let flags = if matches!(
             operation,
-            Op::Registration(
-                registration::Method::ServletMappings(true)
-                    | registration::Method::AddFilterMappings(_)
-            )
+            Op::ContextSettings(context_settings::Method::DeclareRoles)
+                | Op::Registration(
+                    registration::Method::ServletMappings(true)
+                        | registration::Method::AddFilterMappings(_)
+                )
         ) {
             flags | VARARGS
         } else {

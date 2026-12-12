@@ -1,4 +1,4 @@
-//! Binary search of indexed and sequential lists.
+//! Binary and contiguous sublist searches on indexed and sequential lists.
 
 use super::*;
 use crate::wasm::bytecode::language::comparator::compare_for_search;
@@ -144,6 +144,193 @@ pub(super) fn binary<R: Read + Seek>(
     ]);
     Ok(Body::new(
         [ValType::I32; 6].into_iter().chain([PAYLOAD; 2]),
+        code,
+    ))
+}
+
+pub(super) fn sublist<R: Read + Seek>(
+    class: u32,
+    last: bool,
+    linker: &mut Linker<R>,
+    mut code: Vec<W<'static>>,
+) -> Result<Body> {
+    const SOURCE: u32 = 0;
+    const TARGET: u32 = 1;
+    const LENGTH: u32 = 2;
+    const WIDTH: u32 = 3;
+    const LIMIT: u32 = 4;
+    const BASE: u32 = 5;
+    const OFFSET: u32 = 6;
+    const FROM: u32 = 7;
+    const PATTERN: u32 = 8;
+    const NEEDLE: u32 = 9;
+    const VALUE: u32 = 10;
+
+    let list = Class::List.name();
+    let random = linker.classes.load(Class::RandomAccess.name())?;
+    let size = interface_call(class, list, "size", "()I", linker)?;
+    let get = interface_call(class, list, "get", "(I)Ljava/lang/Object;", linker)?;
+    let start = interface_call(class, list, "listIterator", LIST_ITERATOR, linker)?;
+    let next = interface_call(class, Class::Iterator.name(), "next", NEXT, linker)?;
+    let previous = interface_call(class, Class::ListIterator.name(), "previous", NEXT, linker)?;
+    let equals = linker
+        .virtual_call(
+            class,
+            &MethodRef {
+                class: "java/lang/Object".into(),
+                name: "equals".into(),
+                descriptor: OBJECT_TEST.into(),
+            },
+            false,
+        )?
+        .0;
+
+    code.extend([
+        W::LocalGet(SOURCE),
+        W::Call(size),
+        W::LocalSet(LENGTH),
+        W::LocalGet(TARGET),
+        W::Call(size),
+        W::LocalSet(WIDTH),
+        W::LocalGet(LENGTH),
+        W::LocalGet(WIDTH),
+        W::I32Sub,
+        W::LocalSet(LIMIT),
+    ]);
+    if last {
+        code.extend([W::LocalGet(LIMIT), W::LocalSet(BASE)]);
+    }
+    // OpenJDK uses indexed access for small lists. Reverse search only
+    // checks the source marker, even when the target is sequential.
+    code.extend([
+        W::LocalGet(LENGTH),
+        W::I32Const(35),
+        W::I32LtS,
+        W::LocalGet(SOURCE),
+    ]);
+    linker.type_test(random, &mut code);
+    if !last {
+        code.push(W::LocalGet(TARGET));
+        linker.type_test(random, &mut code);
+        code.push(W::I32And);
+    }
+    code.extend([W::I32Or, W::If(BlockType::Empty)]);
+    for sequential in [false, true] {
+        if sequential {
+            code.push(W::Else);
+            if last {
+                let at = interface_call(class, list, "listIterator", INDEXED_ITERATOR, linker)?;
+                code.extend([
+                    W::LocalGet(LIMIT),
+                    W::I32Const(0),
+                    W::I32LtS,
+                    W::If(BlockType::Empty),
+                    W::I32Const(-1),
+                    W::Return,
+                    W::End,
+                    W::LocalGet(SOURCE),
+                    W::LocalGet(BASE),
+                    W::Call(at),
+                ]);
+            } else {
+                code.extend([W::LocalGet(SOURCE), W::Call(start)]);
+            }
+            code.push(W::LocalSet(FROM));
+        }
+        code.extend([
+            W::Block(BlockType::Empty),
+            W::Loop(BlockType::Empty),
+            W::LocalGet(BASE),
+        ]);
+        if last {
+            code.extend([W::I32Const(0), W::I32LtS]);
+        } else {
+            code.extend([W::LocalGet(LIMIT), W::I32GtS]);
+        }
+        code.push(W::BrIf(1));
+        if sequential {
+            code.extend([W::LocalGet(TARGET), W::Call(start), W::LocalSet(PATTERN)]);
+        }
+        code.extend([
+            W::I32Const(0),
+            W::LocalSet(OFFSET),
+            W::Loop(BlockType::Empty),
+            W::LocalGet(OFFSET),
+            W::LocalGet(WIDTH),
+            W::I32Eq,
+            W::If(BlockType::Empty),
+            W::LocalGet(BASE),
+            W::Return,
+            W::End,
+        ]);
+        if sequential {
+            code.extend([
+                W::LocalGet(PATTERN),
+                W::Call(next),
+                W::LocalSet(NEEDLE),
+                W::LocalGet(FROM),
+                W::Call(next),
+            ]);
+        } else {
+            code.extend([
+                W::LocalGet(TARGET),
+                W::LocalGet(OFFSET),
+                W::Call(get),
+                W::LocalSet(NEEDLE),
+                W::LocalGet(SOURCE),
+                W::LocalGet(BASE),
+                W::LocalGet(OFFSET),
+                W::I32Add,
+                W::Call(get),
+            ]);
+        }
+        code.push(W::LocalSet(VALUE));
+        nullable_equals(NEEDLE, VALUE, equals, &mut code);
+        code.extend([
+            W::LocalGet(OFFSET),
+            W::I32Const(1),
+            W::I32Add,
+            W::LocalSet(OFFSET),
+            W::BrIf(0),
+            W::End,
+        ]);
+        if sequential {
+            // OFFSET includes the mismatching pair. Move the source cursor
+            // back to the start of the next overlapping candidate.
+            if last {
+                code.extend([W::LocalGet(BASE), W::I32Eqz, W::BrIf(1)]);
+            }
+            code.extend([
+                W::Loop(BlockType::Empty),
+                W::LocalGet(OFFSET),
+                W::I32Const(if last { -1 } else { 1 }),
+                W::I32GtS,
+                W::If(BlockType::Empty),
+                W::LocalGet(FROM),
+                W::Call(previous),
+                W::Drop,
+                W::LocalGet(OFFSET),
+                W::I32Const(1),
+                W::I32Sub,
+                W::LocalSet(OFFSET),
+                W::Br(1),
+                W::End,
+                W::End,
+            ]);
+        }
+        code.extend([
+            W::LocalGet(BASE),
+            W::I32Const(if last { -1 } else { 1 }),
+            W::I32Add,
+            W::LocalSet(BASE),
+            W::Br(0),
+            W::End,
+            W::End,
+        ]);
+    }
+    code.extend([W::End, W::I32Const(-1), W::End]);
+    Ok(Body::new(
+        [ValType::I32; 5].into_iter().chain([PAYLOAD; 4]),
         code,
     ))
 }

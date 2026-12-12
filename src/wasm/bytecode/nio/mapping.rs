@@ -166,8 +166,9 @@ fn handle(layout: Layout, object: u32, code: &mut Vec<W<'static>>) {
     ]);
 }
 
-pub(super) fn bits<R: Read + Seek>(
+pub(in crate::wasm::bytecode) fn bits<R: Read + Seek>(
     layout: Layout,
+    object: u32,
     address: impl FnOnce(&mut Vec<W<'static>>),
     width: i32,
     little: W<'static>,
@@ -176,7 +177,7 @@ pub(super) fn bits<R: Read + Seek>(
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) {
-    handle(layout, 0, code);
+    handle(layout, object, code);
     address(code);
     code.extend([W::I32Const(width), little, W::I32Const(i32::from(write))]);
     code.extend(value);

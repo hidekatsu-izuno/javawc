@@ -93,10 +93,12 @@ pub(super) enum Method {
     WithTime(&'static str),
     Epoch(bool),
     Parse,
+    ParseFormatted,
     Text,
     Compare(Relation),
     Equals,
     Hash,
+    DateChronology,
     Abstract,
 }
 
@@ -117,10 +119,12 @@ impl Method {
             Self::AtZone(descriptor.ends_with("/ChronoZonedDateTime;")),
         (ChronoLocalDateTime, "atZone", "(Ljava/time/ZoneId;)Ljava/time/chrono/ChronoZonedDateTime;") => Self::Abstract,
         (LocalDateTime, "from", "(Ljava/time/temporal/TemporalAccessor;)Ljava/time/LocalDateTime;") => Self::From,
+        (LocalDateTime, "parse", "(Ljava/lang/CharSequence;Ljava/time/format/DateTimeFormatter;)Ljava/time/LocalDateTime;") => Self::ParseFormatted,
         (LocalDateTime, "parse", "(Ljava/lang/CharSequence;)Ljava/time/LocalDateTime;") => Self::Parse,
         (LocalDateTime, "toString", "()Ljava/lang/String;") => Self::Text,
         (LocalDateTime, "toLocalDate", LOCAL_DATE | CHRONO_DATE) => Self::Date(descriptor == CHRONO_DATE),
         (LocalDateTime, "toLocalTime", TIME) => Self::Time,
+        (ChronoLocalDateTime, "getChronology", "()Ljava/time/chrono/Chronology;") => Self::DateChronology,
         (ChronoLocalDateTime, "toLocalDate", CHRONO_DATE) => Self::Abstract,
         (ChronoLocalDateTime, "toLocalTime", TIME) => Self::Abstract,
         (LocalDateTime, "getYear", "()I") => Self::ReadDate("getYear", "()I"),
@@ -173,6 +177,7 @@ impl Method {
                 | Self::OfInstant
                 | Self::OfEpoch
                 | Self::From
+                | Self::ParseFormatted
                 | Self::Parse => STATIC,
                 Self::Date(true) | Self::AtZone(true) | Self::Compare(Relation::Bridge) => {
                     BRIDGE | SYNTHETIC
@@ -323,6 +328,14 @@ impl Method {
                 shift_time(class, unit, minus, linker, &mut code)?;
                 locals.push(ValType::I64);
             }
+            Self::ParseFormatted => {
+                locals = super::zoned_date_time::parse_formatted(
+                    Builtin::LocalDateTime,
+                    class,
+                    linker,
+                    &mut code,
+                )?
+            }
             Self::Parse => {
                 clock::parse_parts(abi::LOCAL_DATE_TIME_PARSE, linker, &mut locals, &mut code)?;
                 from_parts(
@@ -388,6 +401,9 @@ impl Method {
                     code.push(W::Call(virtual_call(owner, "hashCode", "()I", linker)?));
                 }
                 code.push(W::I32Xor);
+            }
+            Self::DateChronology => {
+                zoned_date_time::date_chronology(ChronoLocalDateTime, linker, &mut code)?
             }
             Self::Abstract => code.push(W::Unreachable),
         }

@@ -9,7 +9,7 @@ mod parts;
 mod retry;
 pub(in crate::wasm::bytecode) use connection::FIELDS as URL_CONNECTION_FIELDS;
 pub(in crate::wasm::bytecode) use connection::HTTP_FIELDS as HTTP_URL_CONNECTION_FIELDS;
-pub(in crate::wasm::bytecode) use connection::USE_CACHES as URL_CONNECTION_USE_CACHES;
+pub(in crate::wasm::bytecode) use connection::connection_field;
 pub(in crate::wasm::bytecode) use retry::FIELDS as HTTP_RETRY_FIELDS;
 
 use anyhow::Result;
@@ -527,7 +527,7 @@ impl UrlMethod {
                 match self {
                     Self::OpenStream => {
                         locals.extend([ValType::I32; 2]);
-                        table.open_stream(1, 2, &mut code);
+                        table.open_stream(1, 2, true, &mut code);
                     }
                     Self::ContentLength(wide) => {
                         locals.push(ValType::I32);
@@ -644,6 +644,7 @@ impl UrlMethod {
             Self::AbsentString(_) => code.push(W::RefNull(NULL_REF)),
             Self::DefaultPort => http_default_port(url, linker, &mut code)?,
             Self::HashCode => {
+                jar_identity(self, linker, &mut code)?;
                 field(url, 1, 0, &mut code);
                 code.extend([W::RefIsNull, W::I32Eqz, W::If(BlockType::Empty)]);
                 let hash = virtual_call(Builtin::String, "hashCode", "()I", linker)?;
@@ -670,6 +671,7 @@ impl UrlMethod {
                     W::Return,
                     W::End,
                 ]);
+                jar_identity(self, linker, &mut code)?;
                 field(url, 1, 0, &mut code);
                 code.extend([W::RefIsNull, W::I32Eqz, W::If(BlockType::Empty)]);
                 let equals =
@@ -698,6 +700,57 @@ impl UrlMethod {
         code.push(W::End);
         Ok(Body::new(locals, code))
     }
+}
+
+// Indexed resources and URLs reconstructed from a context use different
+// storage. Compare their public components so both directions agree.
+fn jar_identity<R: Read + Seek>(
+    method: UrlMethod,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let getter = |name, linker: &mut Linker<R>| {
+        virtual_call(Builtin::Url, name, "()Ljava/lang/String;", linker)
+    };
+    let equals = virtual_call(Builtin::String, "equals", "(Ljava/lang/Object;)Z", linker)?;
+    let protocol = getter("getProtocol", linker)?;
+    code.extend([
+        W::Call(concat::word("jar", linker)),
+        W::LocalGet(0),
+        W::Call(protocol),
+        W::Call(equals),
+        W::If(BlockType::Empty),
+    ]);
+    let address = getter(
+        if matches!(method, UrlMethod::SameFile) {
+            "getFile"
+        } else {
+            "toExternalForm"
+        },
+        linker,
+    )?;
+    code.extend([W::LocalGet(0), W::Call(address)]);
+    if matches!(method, UrlMethod::HashCode) {
+        code.push(W::Call(virtual_call(
+            Builtin::String,
+            "hashCode",
+            "()I",
+            linker,
+        )?));
+    } else {
+        code.extend([W::LocalGet(1), W::Call(address), W::Call(equals)]);
+        if matches!(method, UrlMethod::SameFile) {
+            code.extend([
+                W::Call(concat::word("jar", linker)),
+                W::LocalGet(1),
+                W::Call(protocol),
+                W::Call(equals),
+                W::I32And,
+            ]);
+        }
+    }
+    code.extend([W::Return, W::End]);
+    Ok(())
 }
 
 pub(in crate::wasm::bytecode) fn indexed_url<R: Read + Seek>(

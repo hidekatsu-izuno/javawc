@@ -8,11 +8,11 @@ use wasm_encoder::{BlockType, Instruction as W, ValType};
 use crate::{
     java::classfile::MethodRef,
     wasm::{
-        archive_runtime::{Import, SERVLET_INVALID_HEADER_DATE},
+        archive_runtime::{Import, SERVLET_INVALID_HEADER_DATE, SERVLET_MAX_LOCALES as LIMIT},
         bytecode::{
             Body,
             arrays::ARRAY_HEAP,
-            collections,
+            collections, concat,
             exceptions::{self, Builtin, PAYLOAD},
             link::Linker,
             standard,
@@ -137,6 +137,13 @@ fn locales<R: Read + Seek>(
 ) -> Result<()> {
     const LOCALES: u32 = 7;
     const VALUES: u32 = 1;
+    let overflow = linker.exception(Builtin::IllegalArgumentException);
+    let message = concat::word(
+        &format!(
+            "More than the maximum allowed number of locales, [{LIMIT}], were detected. Use the maxLocaleCount attribute of the connector to resolve this if the application should accept more locales."
+        ),
+        linker,
+    );
 
     let array = linker.classes.load("[Ljava/lang/Object;")?;
     let locale = linker.builtin_instance(Builtin::Collections(collections::Class::Locale));
@@ -162,6 +169,36 @@ fn locales<R: Read + Seek>(
         empty_array(array),
         W::Call(linker.import(Import::ServletRequestLocales)),
         W::LocalTee(VALUES),
+        cast(array),
+        W::ArrayLen,
+        W::I32Const(LIMIT),
+        W::I32GtU,
+        W::If(BlockType::Empty),
+        // Publish the sorted prefix before throwing. After a servlet catches
+        // the exception, both accessors observe the same cached objects.
+        W::LocalGet(0),
+        cast(class),
+        W::I32Const(LIMIT),
+        W::ArrayNewDefault(array),
+        set(class, LOCALES),
+    ]);
+    code.extend(get(class, LOCALES, 0));
+    code.extend([
+        cast(array),
+        W::I32Const(0),
+        W::LocalGet(VALUES),
+        cast(array),
+        W::I32Const(0),
+        W::I32Const(LIMIT),
+        W::ArrayCopy {
+            array_type_index_dst: array,
+            array_type_index_src: array,
+        },
+    ]);
+    exceptions::throw_new_with_message(overflow, W::Call(message), code);
+    code.extend([
+        W::End,
+        W::LocalGet(VALUES),
         cast(array),
         W::ArrayLen,
         W::I32Eqz,

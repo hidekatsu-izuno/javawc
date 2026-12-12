@@ -240,7 +240,7 @@ impl Catalogue {
             for (service_name, implementations) in declarations {
                 for implementation in implementations {
                     if !Builtin::by_name(&implementation)
-                        .is_some_and(|builtin| builtin.since() <= release)
+                        .is_some_and(|builtin| builtin.available(release))
                     {
                         continue;
                     }

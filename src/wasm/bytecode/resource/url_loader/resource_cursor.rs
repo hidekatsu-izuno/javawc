@@ -240,18 +240,68 @@ fn peek<R: Read + Seek>(
         W::LocalGet(CANDIDATE),
         W::Call(address),
         W::LocalSet(BASE_ADDRESS),
-        W::LocalGet(0),
-        cast(class),
     ]);
-    archive_prefix(BASE_ADDRESS, linker, code);
-    code.push(W::StructSet {
-        struct_type_index: class,
-        field_index: PREFIX,
-    });
-
     field(class, NAME, 0, code);
     code.push(W::LocalSet(NAME_LOCAL));
     nonnull(NAME_LOCAL, linker, code);
+
+    // The resource index uses decoded entry names. Parse only the loader
+    // URL, so a literal percent escape in the requested name stays intact.
+    // Match the archive separately since equivalent URLs can escape the
+    // directory differently from the canonical addresses in the index.
+    let ends_with = virtual_call(Builtin::String, "endsWith", "(Ljava/lang/String;)Z", linker)?;
+    let chars = linker.classes.load("[C")?;
+    let string = linker.runtime_string();
+    code.extend([
+        W::LocalGet(0),
+        cast(class),
+        W::LocalGet(BASE_ADDRESS),
+        W::Call(concat::word("jar:", linker)),
+        W::Call(starts_with),
+        W::LocalGet(BASE_ADDRESS),
+        W::Call(concat::word("/", linker)),
+        W::Call(ends_with),
+        W::I32And,
+        W::If(BlockType::Result(PAYLOAD)),
+        W::LocalGet(BASE_ADDRESS),
+    ]);
+    code.extend(standard::backing(string, chars));
+    code.extend([
+        W::I32Const(i32::from(linker.classes.target_release())),
+        W::Call(linker.import(Import::JarUrlParts)),
+        W::LocalSet(CANDIDATE), // decoded directory, null at the archive root
+        W::Drop,                // archive path
+        W::Drop,                // protocol
+        W::LocalTee(BASE_ADDRESS),
+        W::RefIsNull,
+        W::BrIf(1), // malformed URL, try the next class path entry
+        W::LocalGet(CANDIDATE),
+        W::RefIsNull,
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+        W::LocalGet(CANDIDATE),
+        cast(chars),
+        W::StructNew(string),
+        W::LocalGet(NAME_LOCAL),
+        W::Call(linker.concatenate_strings(2)),
+        W::LocalSet(NAME_LOCAL),
+        W::End,
+        W::Call(concat::word("jar:", linker)),
+        W::LocalGet(BASE_ADDRESS),
+        cast(chars),
+        W::StructNew(string),
+        W::Call(concat::word("!/", linker)),
+        W::Call(linker.concatenate_strings(3)),
+        W::Else,
+    ]);
+    archive_prefix(BASE_ADDRESS, linker, code);
+    code.extend([
+        W::End,
+        W::StructSet {
+            struct_type_index: class,
+            field_index: PREFIX,
+        },
+    ]);
     code.extend([
         W::LocalGet(0),
         cast(class),

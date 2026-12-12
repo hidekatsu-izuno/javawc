@@ -51,6 +51,33 @@ pub(super) fn resolve<R: Read + Seek>(
         W::End,
         W::End,
     ]);
+    if linker.classes.target_release() >= 9 {
+        use crate::wasm::bytecode::arrays::ARRAY_HEAP;
+        // A readResolve replacement has its own type and, for arrays, length.
+        field(stream, FILTER, 0, &mut code);
+        code.extend([
+            W::RefIsNull,
+            W::LocalGet(replacement),
+            W::RefIsNull,
+            W::I32Or,
+            W::I32Eqz,
+            W::If(BlockType::Empty),
+            W::LocalGet(0),
+            W::LocalGet(replacement),
+            W::Call(linker.object_class_function()),
+            W::LocalGet(replacement),
+            W::RefTestNonNull(ARRAY_HEAP),
+            W::If(BlockType::Result(ValType::I32)),
+            W::LocalGet(replacement),
+            W::RefCastNonNull(ARRAY_HEAP),
+            W::ArrayLen,
+            W::Else,
+            W::I32Const(-1),
+            W::End,
+            W::Call(linker.object_graph(Helper::Check)),
+            W::End,
+        ]);
+    }
     replace(stream, index, replacement, linker, &mut code)?;
     code.extend([W::LocalGet(replacement), W::End]);
     Ok((

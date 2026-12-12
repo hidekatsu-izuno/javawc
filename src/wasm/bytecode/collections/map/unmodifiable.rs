@@ -5,12 +5,17 @@ use crate::wasm::bytecode::documents::{nonnull, virtual_call};
 
 const DELEGATE: u32 = 0;
 const MAP_FACTORY: &str = "(Ljava/util/Map;)Ljava/util/Map;";
+const SORTED_FACTORY: &str = "(Ljava/util/SortedMap;)Ljava/util/SortedMap;";
+const SORTED_BOUND: &str = "(Ljava/lang/Object;)Ljava/util/SortedMap;";
+const SORTED_RANGE: &str = "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/util/SortedMap;";
+const COMPARATOR: &str = "()Ljava/util/Comparator;";
 const SET_BULK: &str = "(Ljava/util/Collection;)Z";
 const TEXT: &str = "()Ljava/lang/String;";
 
 #[derive(Clone, Copy)]
 pub(in crate::wasm::bytecode) enum Method {
-    Factory,
+    Factory(Class),
+    Range(&'static str, &'static str),
     Delegate(Builtin, &'static str, &'static str),
     View(Projection),
     ContainsEntry,
@@ -23,7 +28,14 @@ pub(in crate::wasm::bytecode) enum Method {
 impl Method {
     runtime_methods! {
         [pub(super) fn] class, name, descriptor => Self;
-        (Collections, "unmodifiableMap", MAP_FACTORY) => Self::Factory,
+        (Collections, "unmodifiableMap", MAP_FACTORY) => Self::Factory(UnmodifiableMap),
+        (Collections, "unmodifiableSortedMap", SORTED_FACTORY) => Self::Factory(UnmodifiableSortedMap),
+        (UnmodifiableSortedMap, "comparator", COMPARATOR) => Self::Delegate(Builtin::Collections(SortedMap), "comparator", COMPARATOR),
+        (UnmodifiableSortedMap, "firstKey", NEXT) => Self::Delegate(Builtin::Collections(SortedMap), "firstKey", NEXT),
+        (UnmodifiableSortedMap, "lastKey", NEXT) => Self::Delegate(Builtin::Collections(SortedMap), "lastKey", NEXT),
+        (UnmodifiableSortedMap, "headMap", SORTED_BOUND) => Self::Range("headMap", SORTED_BOUND),
+        (UnmodifiableSortedMap, "tailMap", SORTED_BOUND) => Self::Range("tailMap", SORTED_BOUND),
+        (UnmodifiableSortedMap, "subMap", SORTED_RANGE) => Self::Range("subMap", SORTED_RANGE),
         (UnmodifiableMap, "size", "()I") => Self::Delegate(Builtin::Collections(Map), "size", "()I"),
         (UnmodifiableMap, "isEmpty", "()Z") => Self::Delegate(Builtin::Collections(Map), "isEmpty", "()Z"),
         (UnmodifiableMap, "containsKey", HAS) => Self::Delegate(Builtin::Collections(Map), "containsKey", HAS),
@@ -62,7 +74,7 @@ impl Method {
     }
 
     pub(super) fn access(self) -> u16 {
-        if matches!(self, Self::Factory) {
+        if matches!(self, Self::Factory(_)) {
             PUBLIC | STATIC
         } else {
             PUBLIC
@@ -76,12 +88,21 @@ impl Method {
         mut code: Vec<W<'static>>,
     ) -> Result<Body> {
         let locals = match self {
-            Self::Factory => {
+            Self::Factory(wrapper) => {
                 nonnull(0, linker, &mut code);
-                let view = linker.builtin_instance(Builtin::Collections(UnmodifiableMap));
+                let view = linker.builtin_instance(Builtin::Collections(wrapper));
                 if linker.classes.target_release() >= 17 {
                     code.push(W::LocalGet(0));
                     linker.type_test(view, &mut code);
+                    if wrapper == UnmodifiableMap {
+                        // The JDK only reuses a wrapper of the exact same class.
+                        let sorted = linker
+                            .classes
+                            .load_builtin(Builtin::Collections(UnmodifiableSortedMap));
+                        code.push(W::LocalGet(0));
+                        linker.type_test(sorted, &mut code);
+                        code.extend([W::I32Eqz, W::I32And]);
+                    }
                     code.extend([W::If(BlockType::Empty), W::LocalGet(0), W::Return, W::End]);
                 }
                 code.extend([
@@ -90,6 +111,23 @@ impl Method {
                     W::RefNull(NULL_REF),
                     W::RefNull(NULL_REF),
                     W::StructNew(view),
+                ]);
+                vec![]
+            }
+            Self::Range(name, descriptor) => {
+                read(class, DELEGATE, 0, &mut code);
+                code.push(W::LocalGet(1));
+                if descriptor == SORTED_RANGE {
+                    code.push(W::LocalGet(2));
+                }
+                code.extend([
+                    W::Call(virtual_method(class, SortedMap, name, descriptor, linker)?),
+                    W::RefNull(NULL_REF),
+                    W::RefNull(NULL_REF),
+                    W::RefNull(NULL_REF),
+                    W::StructNew(
+                        linker.builtin_instance(Builtin::Collections(UnmodifiableSortedMap)),
+                    ),
                 ]);
                 vec![]
             }

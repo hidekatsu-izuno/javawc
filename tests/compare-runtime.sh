@@ -1,0 +1,1552 @@
+#!/usr/bin/env bash
+# Use javac from PATH and optionally select a separate reference VM.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+cli=${JAVAWC_CLI:-target/debug/javawc-cli}
+reference_java=${JAVAWC_REFERENCE_JAVA:-java}
+version=$("$reference_java" -XshowSettings:properties -version 2>&1 |
+    awk '/java.specification.version =/ { sub(/^1\./, "", $3); print $3 }')
+work=$(mktemp -d)
+release=11
+trap 'rm -rf "$work"' EXIT
+
+if [[ ${1:-} == --compact-launch || ${1:-} == --string-templates ]]; then
+    probe=CompactLaunchProbe
+    if [[ $1 == --string-templates ]]; then
+        [[ $version == 21 ]] || { echo "String templates need JDK 21" >&2; exit 1; }
+        probe=StringTemplateProbe
+    fi
+    flags=()
+    case $version in
+        21) flags=(--enable-preview) ;;
+        25) ;;
+        *) echo "Compact launch needs JDK 21 or 25" >&2; exit 1 ;;
+    esac
+    # Preview classfiles require javac from the corresponding JDK.
+    compiler=${JAVAWC_REFERENCE_JAVAC:-$(dirname "$(command -v "$reference_java")")/javac}
+    "$compiler" --release "$version" "${flags[@]}" -d "$work/classes" "tests/fixtures/$probe.java"
+    jar cfe "$work/app.jar" "$probe" -C "$work/classes" .
+    if (( version == 21 )); then
+        if "$reference_java" -jar "$work/app.jar" first second >"$work/error" 2>&1; then
+            echo "OpenJDK unexpectedly launched preview bytecode" >&2
+            exit 1
+        fi
+        grep -q 'UnsupportedClassVersionError' "$work/error"
+        if "$cli" compile --java-version 21 "$work/app.jar" -o "$work/app.wasm" >"$work/error" 2>&1; then
+            echo "javawc unexpectedly compiled preview bytecode" >&2
+            exit 1
+        fi
+        grep -q '65.65535 requires a matching release with preview enabled' "$work/error"
+    fi
+    "$reference_java" "${flags[@]}" -jar "$work/app.jar" first "two words" >"$work/reference"
+    "$cli" compile --java-version "$version" "${flags[@]}" "$work/app.jar" -o "$work/app.wasm"
+    "$cli" run "$work/app.wasm" -- first "two words" >"$work/actual"
+    diff -u "$work/reference" "$work/actual"
+    "$cli" run --java-version "$version" "${flags[@]}" "$work/app.jar" -- first "two words" >"$work/direct"
+    diff -u "$work/reference" "$work/direct"
+    echo "PASS $probe (Java $version)"
+    exit 0
+fi
+
+if [[ ${1:-} == --uncaught-launch ]]; then
+    javac --release 8 -Xlint:-options -d "$work/classes" tests/fixtures/UncaughtLaunchProbe.java
+    compiled_name=
+    compare_uncaught() {
+        local name="UncaughtLaunchProbe$1" mode=$2 expected=0 actual=0
+        if [[ $name != "$compiled_name" ]]; then
+            jar cfe "$work/app.jar" "$name" -C "$work/classes" .
+            "$cli" compile --java-version "$version" "$work/app.jar" -o "$work/app.wasm"
+            compiled_name=$name
+        fi
+        "$reference_java" -jar "$work/app.jar" "$mode" >"$work/reference" 2>"$work/reference.err" || expected=$?
+        "$cli" run "$work/app.wasm" -- "$mode" >"$work/actual" 2>"$work/actual.err" || actual=$?
+        diff -u "$work/reference" "$work/actual"
+        diff -u "$work/reference.err" "$work/actual.err"
+        [[ $actual == "$expected" ]] || { echo "exit $actual, expected $expected" >&2; exit 1; }
+        echo "PASS $name $mode (Java $version)"
+    }
+    for mode in plain default local secondary worker retry; do
+        compare_uncaught '' "$mode"
+    done
+    compare_uncaught '$Broken' initialization
+    compare_uncaught '$EarlyError' trace
+    if (( version == 25 )); then
+        compare_uncaught '$Instance' constructor
+    fi
+    exit 0
+fi
+
+if [[ ${1:-} == --launch-selection ]]; then
+    javac --release 8 -Xlint:-options -d "$work/classes" tests/fixtures/LaunchSelectionProbe.java
+    javac --release 8 -Xlint:-options -d "$work/linkage" tests/fixtures/LaunchLinkageProbe.java
+    mkdir -p "$work/classes/launch"
+    cp "$work/linkage/launch/"{MissingParent,MissingInterface,Unused}.class "$work/classes/launch/"
+    compare_launch() {
+        local name=$1 expected=$2 jdk_status=0 wasm_status=0
+        if [[ $name != launch.* ]]; then name="LaunchSelectionProbe\$$name"; fi
+        shift 2
+        jar cfe "$work/app.jar" "$name" -C "$work/classes" .
+        "$reference_java" "$@" -jar "$work/app.jar" first "two words" >"$work/reference" 2>"$work/reference.err" || jdk_status=$?
+        if [[ $expected == reject ]]; then
+            [[ $jdk_status == 1 && -s $work/reference.err ]]
+        else
+            [[ $jdk_status == 0 ]]
+        fi
+        "$cli" compile --java-version "$version" "$@" "$work/app.jar" -o "$work/app.wasm"
+        mv "$work/app.jar" "$work/saved.jar"
+        "$cli" run "$work/app.wasm" -- first "two words" >"$work/actual" 2>"$work/actual.err" || wasm_status=$?
+        diff -u "$work/reference" "$work/actual"
+        diff -u "$work/reference.err" "$work/actual.err"
+        [[ $wasm_status == "$jdk_status" ]]
+        echo "PASS $name $expected (Java $version${*:+ $*})"
+    }
+    compare_launch launch.Absent reject
+    compare_launch launch.MissingParent reject
+    compare_launch launch.MissingInterface reject
+    compare_launch launch.Unused run
+    compare_launch AbstractStatic run
+    compare_launch WrongReturn reject
+    compare_launch InheritedStatic run
+    if (( version < 25 )); then
+        compare_launch PublicInstance reject
+        compare_launch Mixed reject
+        compare_launch NonPublic reject
+    fi
+    if (( version == 21 || version == 25 )); then
+        flags=()
+        if (( version == 21 )); then
+            flags=(--enable-preview)
+            compare_launch InheritedStatic reject --enable-preview
+            compare_launch ViaInterface reject --enable-preview
+            compare_launch ReturnType reject --enable-preview
+        else
+            compare_launch ViaInterface run
+            compare_launch ReturnType run
+        fi
+        for name in Inherited Local Mixed Overload NonPublic; do
+            compare_launch "$name" run "${flags[@]}"
+        done
+        compare_launch Hidden reject "${flags[@]}"
+        compare_launch NeedsArgument reject "${flags[@]}"
+        compare_launch AbstractInstance reject "${flags[@]}"
+        compare_launch PublicInstance run "${flags[@]}"
+    fi
+    exit 0
+fi
+
+if [[ ${1:-} == --archive-layout ]]; then
+    mkdir -p "$work/classes" "$work/WEB-INF/classes" "$work/BOOT-INF/classes" "$work/BOOT-INF/lib"
+    javac --release 8 -d "$work/classes" tests/fixtures/ArchiveLayoutProbe.java
+    echo W >"$work/WEB-INF/classes/web.txt"
+    echo B >"$work/BOOT-INF/classes/boot.txt"
+    echo N >"$work/nested.txt"
+    echo E >"$work/external.txt"
+    jar cf "$work/BOOT-INF/lib/internal.jar" -C "$work" nested.txt
+    jar cf "$work/external.jar" -C "$work" external.txt
+    printf 'Main-Class:  ArchiveLayoutProbe  \nClass-Path: external.jar\n' >"$work/manifest"
+    for layout in WEB-INF BOOT-INF both; do
+        paths=("$layout")
+        if [[ $layout == both ]]; then paths=(WEB-INF BOOT-INF); fi
+        (cd "$work" && jar cfm app.jar manifest -C classes . "${paths[@]}")
+        "$reference_java" -jar "$work/app.jar" >"$work/reference"
+        "$cli" inspect --java-version "$version" "$work/app.jar" >"$work/report"
+        diff -u <(echo JAR) <(head -1 "$work/report")
+        "$cli" compile --java-version "$version" "$work/app.jar" -o "$work/app.wasm"
+        "$cli" run "$work/app.wasm" -- >"$work/actual"
+        diff -u "$work/reference" "$work/actual"
+        echo "PASS ArchiveLayoutProbe ($layout, Java $version)"
+    done
+    exit 0
+fi
+
+if [[ ${1:-} == --inspect-multi-release ]]; then
+    # One manifest dependency overrides the same class in the following JAR.
+    mkdir "$work/lib"
+    cat >"$work/App.java" <<'JAVA'
+class App {
+    public static void main(String[] args) { System.out.println(lib.Choice.version()); }
+}
+JAVA
+    profiles=(8 11 17 21 25)
+    entries=()
+    for v in "${profiles[@]}"; do
+        printf 'package lib; public class Choice { public static int version() { return %s; } }\n' "$v" >"$work/lib/Choice.java"
+        javac -Xlint:-options --release "$v" -d "$work/$v" "$work/lib/Choice.java"
+        if (( v > 8 )); then entries+=(--release "$v"); fi
+        entries+=(-C "$work/$v" .)
+    done
+    jar cf "$work/lib.jar" "${entries[@]}"
+    jar cf "$work/second.jar" -C "$work/8" .
+    javac --release 8 -Xlint:-options -cp "$work/lib.jar" -d "$work/app" "$work/App.java"
+    echo 'Class-Path: lib.jar second.jar' >"$work/manifest"
+    jar cefm App "$work/app.jar" "$work/manifest" -C "$work/app" .
+    for v in "${profiles[@]}"; do
+        if (( v > version )); then continue; fi
+        member=lib/Choice.class
+        if (( v > 8 )); then member="META-INF/versions/$v/$member"; fi
+        "$cli" inspect --resolve-class-path --java-version "$v" "$work/app.jar" >"$work/report"
+        printf '%s\n' 'Class path candidates for lib.Choice' "  Dependency lib.jar ($member)" \
+            '  Dependency second.jar (lib/Choice.class)' >"$work/expected"
+        sed -n '/^Class path candidates for /,$p' "$work/report" >"$work/candidates"
+        diff -u "$work/expected" "$work/candidates"
+        "$reference_java" -Djdk.util.jar.version="$v" -jar "$work/app.jar" >"$work/reference"
+        "$cli" run --java-version "$v" "$work/app.jar" -- >"$work/actual"
+        diff -u "$work/reference" "$work/actual"
+        grep -qx "$v" "$work/actual"
+        echo "PASS multi-release class selection (profile $v, OpenJDK $version)"
+    done
+    exit 0
+fi
+
+if [[ ${1:-} == --jar-class-resources ]]; then
+    mkdir -p "$work/classes" "$work/lib"
+    javac --release 8 -Xlint:-options -d "$work/classes" tests/fixtures/JarClassResourceProbe.java
+    mv "$work/classes/JarClassResourceProbe\$Library.class" "$work/lib/"
+    jar cf "$work/lib.jar" -C "$work/lib" .
+    echo 'Class-Path: lib.jar' >"$work/manifest"
+    jar c0efm JarClassResourceProbe "$work/app.jar" "$work/manifest" -C "$work/classes" .
+    flags=()
+    if [[ ${2:-} == --signed ]]; then
+        keytool -genkeypair -alias test -keyalg RSA -dname CN=Probe -keystore "$work/test.p12" \
+            -storepass changeit -validity 1 >/dev/null
+        jarsigner -keystore "$work/test.p12" -storepass changeit "$work/lib.jar" test >/dev/null
+        flags+=(signed)
+    fi
+    "$reference_java" -jar "$work/app.jar" original "${flags[@]}" >"$work/reference"
+    "$cli" compile --java-version "$version" "$work/app.jar" -o "$work/app.wasm"
+    mkdir "$work/removed"
+    mv "$work/"*.jar "$work/removed/"
+    "$cli" run "$work/app.wasm" -- virtual "${flags[@]}" >"$work/actual"
+    diff -u "$work/reference" "$work/actual"
+    echo "PASS JarClassResourceProbe (Java $version ${flags[*]:-unsigned})"
+    exit 0
+fi
+
+if [[ ${1:-} == --jar-relative-resources ]]; then
+    mkdir -p "$work/classes" "$work/lib/pkg"
+    javac --release 8 -d "$work/classes" tests/fixtures/JarRelativeResourceProbe.java
+    for lib in first second; do
+        for file in pkg/a.txt pkg/b.txt 'pkg/a b.txt' root.txt; do
+            printf '%s' "$lib" >"$work/lib/$file"
+        done
+        jar cf "$work/$lib.jar" -C "$work/lib" .
+    done
+    echo 'Class-Path: first.jar second.jar first.jar' >"$work/manifest"
+    jar cefm JarRelativeResourceProbe "$work/app.jar" "$work/manifest" -C "$work/classes" .
+    "$reference_java" -jar "$work/app.jar" >"$work/reference"
+    "$cli" compile --java-version "$version" "$work/app.jar" -o "$work/app.wasm"
+    mkdir "$work/removed"
+    mv "$work/"*.jar "$work/removed/"
+    "$cli" run "$work/app.wasm" -- >"$work/actual"
+    diff -u "$work/reference" "$work/actual"
+    echo "PASS JarRelativeResourceProbe (Java $version)"
+    exit 0
+fi
+
+if [[ ${1:-} == --manifest-fragments ]]; then
+    mkdir -p "$work/"{classes,files}
+    javac --release 8 -Xlint:-options -d "$work/classes" tests/fixtures/ManifestFragmentProbe.java
+    echo L >"$work/classes/library.txt"
+    echo D >"$work/files/directory.txt"
+    echo P >"$work/classes/plain.txt"
+    jar cf "$work/lib.jar" -C "$work/classes" FragmentLibrary.class -C "$work/classes" library.txt
+    jar cf "$work/plain.jar" -C "$work/classes" plain.txt
+    # A duplicate URL without the fragment must not replace the original.
+    echo 'Class-Path: lib.jar#first lib.jar files/#folder plain.jar plain.jar#last' >"$work/manifest"
+    jar cefm ManifestFragmentProbe "$work/app.jar" "$work/manifest" -C "$work/classes" ManifestFragmentProbe.class
+    "$reference_java" -jar "$work/app.jar" >"$work/reference"
+    "$cli" compile --java-version "$version" "$work/app.jar" -o "$work/app.wasm"
+    "$cli" run "$work/app.wasm" -- >"$work/actual"
+    diff -u "$work/reference" "$work/actual"
+    echo "PASS ManifestFragmentProbe (Java $version)"
+    exit 0
+fi
+
+if [[ ${1:-} == --manifest-symlinks ]]; then
+    mkdir -p "$work/"{classes,alias,real,shared}
+    javac --release 8 -Xlint:-options -d "$work/classes" tests/fixtures/ManifestClassPathProbe.java
+    echo 'Class-Path: bridge.jar' >"$work/manifest"
+    jar cefm ManifestClassPathProbe "$work/real/app.jar" "$work/manifest" -C "$work/classes" ManifestClassPathProbe.class
+    ln -s ../real/app.jar "$work/alias/app.jar"
+    # The launch URL resolves to real/app.jar, but the second URL stays real/bridge.jar.
+    echo 'Class-Path: helper.jar app.jar extra.jar' >"$work/manifest"
+    echo B >"$work/classes/manifest-path.txt"
+    jar cfm "$work/shared/library.jar" "$work/manifest" -C "$work/classes" ArchiveLibrary.class \
+        -C "$work/classes" manifest-path.txt
+    ln -s ../shared/library.jar "$work/real/bridge.jar"
+    for dir in real shared alias; do
+        echo "$dir" >"$work/classes/manifest-path.txt"
+        jar cf "$work/$dir/helper.jar" -C "$work/classes" ArchiveHelper.class -C "$work/classes" manifest-path.txt
+    done
+    cp "$work/shared/library.jar" "$work/alias/bridge.jar"
+    cp "$work/alias/helper.jar" "$work/alias/extra.jar"
+    cp "$work/shared/helper.jar" "$work/shared/extra.jar"
+    "$reference_java" -jar "$work/alias/app.jar" >"$work/reference"
+    "$cli" inspect --resolve-class-path --java-version "$version" "$work/alias/app.jar" >"$work/report"
+    sed -n 's/^Dependency \(.*\): [0-9]* classes,.*/\1/p' "$work/report" >"$work/order"
+    diff -u <(printf '%s\n' bridge.jar helper.jar) "$work/order"
+    "$cli" compile --java-version "$version" "$work/alias/app.jar" -o "$work/app.wasm"
+    mv "$work/real" "$work/removed"
+    "$cli" run "$work/app.wasm" -- >"$work/actual"
+    diff -u "$work/reference" "$work/actual"
+    echo "PASS ManifestClassPathProbe (symbolic links, Java $version)"
+    exit 0
+fi
+
+if [[ ${1:-} == --manifest-directory ]]; then
+    mkdir -p "$work/classes" "$work/first dir/settings/"{empty,nested} "$work/second/settings"
+    javac --release 8 -d "$work/classes" tests/fixtures/ManifestDirectoryResourcesProbe.java
+    mv "$work/classes/ManifestDirectoryLibrary.class" "$work/second/"
+    touch "$work/first dir/settings/"{Alpha,alpha,Beta,cat,café,éclair,space\ name,zoo,åland,ä,ö}
+    # A newline in a single file name must survive collation as part of that name.
+    touch "$work/first dir/settings/"$'bravo\nzero'
+    printf 'first' >"$work/first dir/settings/shared.txt"
+    printf 'second' >"$work/second/settings/shared.txt"
+    printf 'test' >"$work/first dir/settings/nested/value.txt"
+    # The dependency contributes a ZIP directory, a transitive directory and a cycle.
+    mkdir -p "$work/lib/settings"
+    printf 'library' >"$work/lib/settings/shared.txt"
+    printf '%s\n' 'Class-Path: second/ app.jar' >"$work/library-manifest"
+    jar cfm "$work/library.jar" "$work/library-manifest" -C "$work/lib" settings
+    printf '%s\n' 'Class-Path: first%20dir/ library.jar second/ first%20dir/' >"$work/manifest"
+    jar cefm ManifestDirectoryResourcesProbe "$work/app.jar" "$work/manifest" -C "$work/classes" .
+    "$cli" inspect --java-version "$version" "$work/app.jar" >"$work/contents"
+    if grep -q '^Dependency ' "$work/contents"; then
+        echo "Plain inspection unexpectedly resolved the manifest" >&2
+        exit 1
+    fi
+    "$cli" inspect --resolve-class-path --java-version "$version" "$work/app.jar" >"$work/resolved"
+    printf '%s\n' 'first dir/' 'library.jar' 'second/' >"$work/expected-order"
+    sed -n 's/^Dependency \(.*\): [0-9]* classes,.*/\1/p' "$work/resolved" >"$work/order"
+    diff -u "$work/expected-order" "$work/order"
+    "$reference_java" -jar "$work/app.jar" >"$work/reference"
+    "$cli" compile --java-version "$version" "$work/app.jar" -o "$work/app.wasm"
+    # The Wasm must still serve the same resources without the class path.
+    mv "$work/first dir" "$work/removed-first"
+    mv "$work/second" "$work/removed-second"
+    mv "$work/library.jar" "$work/removed-library.jar"
+    "$cli" run "$work/app.wasm" -- >"$work/actual"
+    diff -u "$work/reference" "$work/actual"
+    echo "PASS ManifestDirectoryResourcesProbe (Java $version)"
+    exit 0
+fi
+
+compare_probe() {
+    local name=$1
+    local dir="$work/$name"
+    local -a runner=() vm_options=() compiler_options=()
+    mkdir -p "$dir/classes"
+    if [[ $name == CharsetOutputProbe || $name == CustomWriterProbe ]]; then
+        javac --release "$release" -d "$dir/classes" tests/fixtures/CustomCoderProbe.java "tests/fixtures/$name.java"
+    elif [[ $name == NullDetailProbe || $name == NullFlowProbe ]]; then
+        javac --release "$release" -Xlint:-options "$debug" -d "$dir/classes" "tests/fixtures/$name.java"
+    elif [[ $name == GuardRestartProbe ]]; then
+        local compiler=javac
+        if (( release == 17 )); then
+            compiler=${JAVAWC_REFERENCE_JAVAC:-$(dirname "$(command -v "$reference_java")")/javac}
+            vm_options+=(--enable-preview)
+            compiler_options+=(--enable-preview)
+        fi
+        # Exercise both a long run of the same test and more than 128 distinct runs.
+        awk '
+            /GENERATED_GUARDS/ {
+                for (i = 0; i < 140; i++)
+                    printf "            case Integer n when matches(n, %d) -> %d;\n", i, i
+                next
+            }
+            /ALTERNATING_GUARDS/ {
+                for (i = 0; i < 66; i++) {
+                    printf "            case String s when s.length() == %d -> %d;\n", i, i
+                    printf "            case Integer n when matches(n, %d) -> %d;\n", i, i
+                }
+                next
+            }
+            { print }
+        ' "tests/fixtures/$name.java" >"$dir/$name.java"
+        if (( release == 17 )); then
+            # JEP 406 used && for guards before the introduction of when.
+            sed -i 's/ when / \&\& /g' "$dir/$name.java"
+        fi
+        "$compiler" "${compiler_options[@]}" --release "$release" -d "$dir/classes" "$dir/$name.java"
+    elif [[ $name == PatternSwitch17Probe || ( $name == ScopedValue*Probe && $release == 21 ) ]]; then
+        local compiler=${JAVAWC_REFERENCE_JAVAC:-$(dirname "$(command -v "$reference_java")")/javac}
+        vm_options+=(--enable-preview)
+        compiler_options+=(--enable-preview)
+        "$compiler" --enable-preview --release "$release" -d "$dir/classes" "tests/fixtures/$name.java"
+    elif [[ $name == PrimitiveSwitchProbe || $name == StructuredScope*Probe || $name == ScopeNestingProbe ]]; then
+        vm_options+=(--enable-preview)
+        compiler_options+=(--enable-preview)
+        javac --enable-preview --release "$release" -d "$dir/classes" "tests/fixtures/$name.java"
+    elif [[ $name == SpecialPagesProbe ]]; then
+        local i
+        {
+            echo 'class PageBase {'
+            for ((i = 0; i < 600; i++)); do
+                printf '    public int value%d() { return %d; }\n' "$i" "$i"
+            done
+            echo '}'
+        } >"$dir/PageBase.java"
+        javac --release "$release" -d "$dir/classes" "$dir/PageBase.java" "tests/fixtures/$name.java"
+    elif [[ $name == HandleConstantProbe ]]; then
+        java tests/fixtures/GenerateHandleConstants.java "$dir/classes"
+        javac --release "$release" -cp "$dir/classes" -d "$dir/classes" "tests/fixtures/$name.java"
+    else
+        javac --release "$release" -d "$dir/classes" "tests/fixtures/$name.java"
+    fi
+    if [[ $name == ArrayVarHandleProbe ]]; then
+        java tests/fixtures/WriteArrayVariables.java "$dir/classes"
+    fi
+    if [[ $name == DynamicVarHandleProbe ]]; then
+        java tests/fixtures/WriteVariables.java "$dir/classes"
+    fi
+    if [[ $name == ConcatConstantProbe ]]; then
+        java tests/fixtures/WriteConcatSites.java "$dir/classes"
+    fi
+    if [[ $name == InvokeDynamicProbe ]]; then
+        java tests/fixtures/WriteInvokeDynamicSites.java "$dir/classes"
+    fi
+    if [[ $name == DynamicConstantFieldProbe || $name == DynamicConstantSpecialProbe ]]; then
+        local generator=${name#DynamicConstant}
+        java -cp "$dir/classes" "Write${generator%Probe}Values" "$dir/classes"
+    fi
+    shift
+    while (( $# )); do
+        mv "$dir/classes/$1.class" "$dir/classes/$2.bin"
+        shift 2
+    done
+    if [[ $name == VersionedClassResourceProbe ]]; then
+        mkdir -p "$dir/classes/META-INF/versions/26"
+        mv "$dir/classes/VersionedClassResourceProbe\$Payload.class" "$dir/classes/META-INF/versions/26/"
+    fi
+    if [[ $name == CustomCoderProbe || $name == CustomReaderProbe || $name == CustomWriterProbe ]]; then
+        mkdir -p "$dir/classes/META-INF/services"
+        local provider=${name/CustomWriterProbe/CustomCoderProbe}
+        printf '%s\n' "$provider"'$Provider' >"$dir/classes/META-INF/services/java.nio.charset.spi.CharsetProvider"
+    fi
+    if [[ $name == CharsetProviderProbe ]]; then
+        mkdir -p "$dir/classes/META-INF/services"
+        printf '%s\n' 'CharsetProviderProbe$First' 'CharsetProviderProbe$Second' \
+            >"$dir/classes/META-INF/services/java.nio.charset.spi.CharsetProvider"
+    fi
+    if [[ $name == UrlLoaderPathProbe ]]; then
+        for folder in "space + 日本" "space%20" "plus+" "space "; do
+            mkdir -p "$dir/classes/$folder"
+            printf '%s' "$folder" >"$dir/classes/$folder/item #1+.txt"
+        done
+        printf 'A' >"$dir/classes/plus+/literal%20.txt"
+        printf 'B' >"$dir/classes/plus+/literal .txt"
+    fi
+    jar cfe "$dir/app.jar" "$name" -C "$dir/classes" .
+    if [[ $name == DirectoryResourceProbe ]]; then
+        if [[ ${multi_release:-false} == true ]]; then
+            printf 'Multi-Release: true\n' >"$dir/manifest"
+            jar ufm "$dir/app.jar" "$dir/manifest"
+        fi
+        python3 - "$dir/app.jar" <<'PYZIP'
+import sys, zipfile
+with zipfile.ZipFile(sys.argv[1], "a") as jar:
+    for path in ("pkg/", "pkg/sub/", "both/"):
+        jar.writestr(path, b"")
+    jar.writestr("implicit/file", b"x")
+    jar.writestr("both", b"y")
+    jar.writestr("same", b"z")
+    jar.writestr("choice.txt", b"b")
+    jar.writestr("META-INF/versions/9/empty/", b"")
+    jar.writestr("META-INF/versions/16/pkg/", b"")
+    jar.writestr("META-INF/versions/11/choice.txt", b"v")
+    jar.writestr("META-INF/versions/26/choice.txt", b"f")
+    jar.writestr("META-INF/versions/011/choice.txt", b"i")
+    jar.writestr("META-INF/versions/11/META-INF/hidden", b"h")
+    for path in ("only/", "same/", "pkg/", "only/entry"):
+        jar.writestr("META-INF/versions/11/" + path, b"")
+PYZIP
+    fi
+    if [[ $name == HttpTargetProbe || $name == HttpResponseHistoryProbe || $name == HttpContentTypeProbe || $name == UrlConditionalRequestProbe || $name == CrossImageHttpProbe || $name == HttpBothProbe || $name == HttpPushPromiseProbe || $name == HttpMethodWireProbe || $name == HttpRedirectFailureProbe ]]; then
+        runner=(python3 tests/fixtures/cross_image_http.py)
+    elif [[ $name == Http2TargetProbe || $name == Http2PushProbe || $name == Http2LatePushProbe || $name == Http2PublisherPushProbe ]]; then
+        runner=(python3 tests/fixtures/http2_push.py)
+        if [[ ${push_tls:-false} == true ]]; then
+            openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=127.0.0.1 \
+                -addext subjectAltName=IP:127.0.0.1 -keyout "$dir/key.pem" -out "$dir/cert.pem" \
+                2>"$dir/openssl.log" || { cat "$dir/openssl.log" >&2; return 1; }
+            keytool -importcert -noprompt -alias loopback -file "$dir/cert.pem" \
+                -keystore "$dir/loopback.jks" -storetype JKS -storepass changeit
+            vm_options=("-Djavax.net.ssl.trustStore=$dir/loopback.jks"
+                        -Djavax.net.ssl.trustStoreType=JKS -Djavax.net.ssl.trustStorePassword=changeit)
+            if [[ $name == Http2TargetProbe ]]; then
+                runner=(node tests/fixtures/http2_target.mjs "$dir/cert.pem" "$dir/key.pem")
+            else
+                runner+=(--tls "$dir/cert.pem" "$dir/key.pem" "$name")
+            fi
+        fi
+    fi
+    "${runner[@]}" "$reference_java" "${vm_options[@]}" -Dfile.encoding=UTF-8 -jar "$dir/app.jar" >"$dir/reference"
+    "$cli" compile --java-version "$version" "${compiler_options[@]}" "$dir/app.jar" -o "$dir/app.wasm"
+    if [[ ${push_tls:-false} == true ]]; then
+        SSL_CERT_FILE="$dir/cert.pem" "${runner[@]}" "$cli" run "$dir/app.wasm" -- >"$dir/actual"
+        if [[ $name == Http2PushProbe ]]; then
+            # Repeat with the same ephemeral server certificate outside both trust stores.
+            runner=(python3 tests/fixtures/http2_push.py --untrusted "$dir/cert.pem" "$dir/key.pem" "$name")
+            "${runner[@]}" "$reference_java" -jar "$dir/app.jar" >>"$dir/reference"
+            "${runner[@]}" "$cli" run "$dir/app.wasm" -- >>"$dir/actual"
+        fi
+    else
+        "${runner[@]}" "$cli" run "$dir/app.wasm" -- >"$dir/actual"
+    fi
+    diff -u "$dir/reference" "$dir/actual"
+    if [[ ${push_tls:-false} == true ]]; then
+        echo "PASS $name (Java $version, TLS)"
+    elif [[ $name == NullDetailProbe || $name == NullFlowProbe ]]; then
+        echo "PASS $name (Java $version, $debug)"
+    elif [[ $name == DirectoryResourceProbe ]]; then
+        echo "PASS $name (Java $version, multi-release=${multi_release:-false})"
+    else
+        echo "PASS $name (Java $version)"
+    fi
+}
+
+if [[ ${1:-} == --http-content-type ]]; then
+    release=11 compare_probe HttpContentTypeProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --url-conditional ]]; then
+    release=8 compare_probe UrlConditionalRequestProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --url-connection-state ]]; then
+    release=8 compare_probe UrlConnectionStateProbe
+    release=8 compare_probe UrlConnectionCacheDefaultsProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --handle-invoker ]]; then
+    release=8 compare_probe MethodHandleInvokerProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --handle-table-switch ]]; then
+    release=17 compare_probe HandleTableSwitchProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --switch-point ]]; then
+    release=8 compare_probe SwitchPointThreadsProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --call-site ]]; then
+    release=8 compare_probe CallSiteProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --declared-exceptions ]]; then
+    release=8 compare_probe DeclaredExceptionProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --scoped-value-metadata ]]; then
+    release=8 compare_probe ScopedValueMetadataProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --properties-load ]]; then
+    release=8 compare_probe PropertiesProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --structured-scope-metadata ]]; then
+    release=25 compare_probe StructuredScopeMetadataProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --scope-nesting ]]; then
+    release=25 compare_probe ScopeNestingProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --structured-scope ]]; then
+    release=25 compare_probe StructuredScopeProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --scoped-value ]]; then
+    case $version in
+        21) release=21 compare_probe ScopedValuePreviewProbe ;;
+        25) ;;
+        *) echo "ScopedValue needs JDK 21 or 25" >&2; exit 1 ;;
+    esac
+    release=$version compare_probe ScopedValueProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --class-value-metadata ]]; then
+    release=8 compare_probe ClassValueMetadataProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --class-value ]]; then
+    release=8 compare_probe ClassValueProbe ClassValueTarget ClassValueTarget
+    release=8 compare_probe ClassValueThreadsProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --array-identity ]]; then
+    release=8 compare_probe ArrayIdentityProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --identity-text ]]; then
+    release=21 compare_probe IdentityTextProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --concat-constants ]]; then
+    release=11 compare_probe ConcatConstantProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --invoke-dynamic ]]; then
+    release=8 compare_probe InvokeDynamicProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --lambda-metadata ]]; then
+    release=8
+    compare_probe LambdaMetadataProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --serialized-lambda ]]; then
+    javac --release 8 -Xlint:-options -d "$work/classes" tests/fixtures/SerializedLambdaProbe.java
+    jar cfe "$work/app.jar" SerializedLambdaProbe -C "$work/classes" .
+    "$cli" compile --java-version "$version" "$work/app.jar" -o "$work/app.wasm"
+    "$reference_java" -jar "$work/app.jar" >"$work/jdk.stream"
+    "$cli" run "$work/app.wasm" -- >"$work/wasm.stream"
+    "$reference_java" -jar "$work/app.jar" "$(cat "$work/jdk.stream")" >"$work/reference"
+    # Both runtimes must accept each other's stream, including shared handles.
+    "$reference_java" -jar "$work/app.jar" "$(cat "$work/wasm.stream")" >"$work/actual"
+    diff -u "$work/reference" "$work/actual"
+    for producer in jdk wasm; do
+        "$cli" run "$work/app.wasm" -- "$(cat "$work/$producer.stream")" >"$work/actual"
+        diff -u "$work/reference" "$work/actual"
+    done
+    echo "PASS SerializedLambdaProbe (Java $version, both directions)"
+    exit 0
+fi
+
+if [[ ${1:-} == --functional-composition ]]; then
+    release=8
+    compare_probe FunctionalCompositionProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --pattern-switch ]]; then
+    release=$version
+    case $release in
+        17) compare_probe PatternSwitch17Probe ;;
+        21|25) compare_probe PatternSwitchProbe ;;
+        *) echo "Pattern switches need JDK 17, 21 or 25" >&2; exit 1 ;;
+    esac
+    compare_probe GuardRestartProbe
+    if (( version == 25 )); then compare_probe PrimitiveSwitchProbe; fi
+    exit 0
+fi
+
+if [[ ${1:-} == --resource-streams ]]; then
+    release=8 compare_probe SuppliedStreamProbe
+    if (( version >= 11 )); then release=11 compare_probe ResourceStreamProbe; fi
+    exit 0
+fi
+
+if [[ ${1:-} == --random-streams ]]; then
+    release=8 compare_probe RandomStreamProbe
+    if (( version >= 17 )); then release=17 compare_probe GeneratorStreamProbe; fi
+    exit 0
+fi
+
+if [[ ${1:-} == --random-ranges ]]; then
+    if (( version < 17 )); then echo "RandomGenerator needs Java 17 or later" >&2; exit 1; fi
+    release=17 compare_probe RandomRangeProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --copies-list ]]; then
+    release=8 compare_probe CopiesListProbe
+    release=8 compare_probe PrimitiveSplitFlagsProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --queue-views ]]; then
+    release=8 compare_probe QueueViewProbe
+    if (( version >= 11 )); then release=11 compare_probe QueueArrayProbe; fi
+    exit 0
+fi
+
+if [[ ${1:-} == --synchronized-map ]]; then
+    release=8 compare_probe SynchronizedMapProbe
+    release=8 compare_probe SynchronizedSortedProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --synchronized-list ]]; then
+    release=8 compare_probe SynchronizedListProbe
+    if (( version >= 21 )); then release=21 compare_probe SynchronizedReverseProbe; fi
+    exit 0
+fi
+
+if [[ ${1:-} == --shuffle ]]; then
+    release=8 compare_probe ShuffleProbe
+    if (( version >= 17 )); then release=17 compare_probe RandomGeneratorProbe; fi
+    if (( version >= 21 )); then release=21 compare_probe ShuffleGeneratorProbe; fi
+    exit 0
+fi
+
+if [[ ${1:-} == --sublist-search ]]; then
+    release=8 compare_probe SubListSearchProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --http-cross-image ]]; then
+    compare_probe CrossImageHttpProbe RemoteClientFactory factory
+    exit 0
+fi
+
+if [[ ${1:-} == --http2-publisher-push ]]; then
+    compare_probe Http2PublisherPushProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --http2-late-push ]]; then
+    compare_probe Http2LatePushProbe
+    compare_probe Http2PublisherPushProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --http2-target ]]; then
+    push_tls=true compare_probe Http2TargetProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --http2-tls-push ]]; then
+    push_tls=true compare_probe Http2PushProbe
+    push_tls=true compare_probe Http2LatePushProbe
+    push_tls=true compare_probe Http2PublisherPushProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --http2-push ]]; then
+    compare_probe Http2PushProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --http-push ]]; then
+    compare_probe HttpPushPromiseProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --varargs-handle ]]; then
+    release=8
+    compare_probe VarargsHandleProbe
+    compare_probe VarargsAdapterProbe
+    compare_probe VarargsConstructorProbe
+    if (( version >= 11 )); then
+        release=11
+        compare_probe WithVarargsProbe
+    fi
+    exit 0
+fi
+
+if [[ ${1:-} == --constructor-literal ]]; then
+    release=8
+    compare_probe ConstructorHandleLiteralProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --constructor-handle ]]; then
+    release=8
+    compare_probe ConstructorHandleProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --lookup-in ]]; then
+    release="$version"
+    compare_probe LookupInProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --lookup-drop ]]; then
+    compare_probe LookupDropProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --lookup-class ]]; then
+    release=8 compare_probe LookupClassDeclarationProbe
+    if (( version >= 11 )); then
+        compare_probe LookupClassProbe
+    fi
+    if (( version >= 17 )); then
+        release=17
+        compare_probe LookupInitializationProbe
+    fi
+    exit 0
+fi
+
+if [[ ${1:-} == --isolated-class ]]; then
+    release=8 compare_probe Isolated
+    exit 0
+fi
+
+if [[ ${1:-} == --url-loader-factory ]]; then
+    release=8 compare_probe UrlLoaderFactoryProbe
+    release=8 compare_probe UrlLoaderPathProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --member-names ]]; then
+    release=8 compare_probe MemberNameSelectionProbe
+    release=8 compare_probe MemberNameEscapeProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --branch-reflection ]]; then
+    release=8 compare_probe BranchReflectionProbe
+    release=8 compare_probe BranchReflectionFallbackProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --reflect-initialization ]]; then
+    release=8 compare_probe ReflectInitializationProbe
+    release=8 compare_probe MemberLiteralLookupProbe 'MemberLiteralLookupProbe$Missing' missing
+    exit 0
+fi
+
+if [[ ${1:-} == --null-detail || ${1:-} == --null-flow ]]; then
+    release=8
+    probe=NullDetailProbe
+    if [[ $1 == --null-flow ]]; then probe=NullFlowProbe; fi
+    for debug in -g:none -g; do
+        compare_probe "$probe"
+    done
+    exit 0
+fi
+
+if [[ ${1:-} == --loader-delegation ]]; then
+    release=8 compare_probe LoaderDelegationProbe
+    release=8 compare_probe LoaderTraceProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --initialization-traces ]]; then
+    release=8 compare_probe InitializationTraceProbe
+    if (( version >= 11 )); then release=11 compare_probe PlatformFrameProbe; fi
+    exit 0
+fi
+
+if [[ ${1:-} == --initialization-failure ]]; then
+    release=8
+    compare_probe InitializationFailureProbe
+    if (( version >= 11 )); then
+        release=11
+        compare_probe InterfaceInitializationProbe
+    fi
+    exit 0
+fi
+
+if [[ ${1:-} == --versioned-class-resource ]]; then
+    release=8
+    compare_probe VersionedClassResourceProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --directory-resources ]]; then
+    release=8
+    compare_probe DirectoryResourceProbe
+    multi_release=true compare_probe DirectoryResourceProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --meta-annotations ]]; then
+    release=8
+    compare_probe MetaAnnotationProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --constable ]]; then
+    release=8
+    compare_probe ConstableReleaseProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --symbolic-descriptors ]]; then
+    release=17
+    compare_probe SymbolicDescriptorProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --class-elements ]]; then
+    release=25
+    compare_probe ClassElementsProbe 'ClassElementsProbe$Sample' sample
+    compare_probe ClassAnnotationsProbe 'ClassAnnotationsProbe$Sample' annotated 'ClassAnnotationsProbe$Defaults' defaults
+    compare_probe ClassFileApiProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --files-lines ]]; then
+    mkdir -p "$work/classes/META-INF/services" "$work/tree"
+    printf '%s\n' 'CustomReaderProbe$Provider' >"$work/classes/META-INF/services/java.nio.charset.spi.CharsetProvider"
+    printf 'a\r\nb\n\rc\r日本😀\n' >"$work/tree/first.txt"
+    printf '\305\344\nnext' >"$work/tree/latin"
+    printf '\0A\0B\0\r\0\n\0C\0\n' >"$work/tree/pairs"
+    printf '\0X\0' >"$work/tree/broken"
+    touch "$work/tree/empty"
+    javac --release 8 -d "$work/classes" tests/fixtures/{FilesLines,FilesList,CustomReader,FilesLinesClose,FileSystems}Probe.java
+    for main in FilesLinesCloseProbe FilesLinesProbe FilesListProbe; do
+        jar cfe "$work/app.jar" "$main" -C "$work/classes" .
+        "$reference_java" -Dfile.encoding=UTF-8 -jar "$work/app.jar" "$work/tree" >"$work/reference"
+        "$cli" compile --java-version "$version" "$work/app.jar" -o "$work/app.wasm"
+        "$cli" run --dir "$work/tree::/tree" "$work/app.wasm" -- /tree >"$work/actual"
+        diff -u "$work/reference" "$work/actual"
+        echo "PASS $main (Java $version)"
+    done
+    exit 0
+fi
+
+if [[ ${1:-} == --walk-file-tree ]]; then
+    mkdir -p "$work/classes" "$work/data/root/sub" "$work/data/cycle" "$work/data/siblings"
+    touch "$work/data/root/sub/item" "$work/data/siblings/one" "$work/data/siblings/two"
+    ln -s . "$work/data/cycle/loop"
+    javac --release 8 -d "$work/classes" tests/fixtures/WalkFileTreeProbe.java
+    jar cfe "$work/app.jar" WalkFileTreeProbe -C "$work/classes" .
+    "$reference_java" -jar "$work/app.jar" "$work/data/root" >"$work/reference"
+    "$cli" compile --java-version "$version" "$work/app.jar" -o "$work/app.wasm"
+    "$cli" run --dir "$work/data::/data" "$work/app.wasm" -- /data/root >"$work/actual"
+    diff -u "$work/reference" "$work/actual"
+    echo "PASS WalkFileTreeProbe (Java $version)"
+    exit 0
+fi
+
+if [[ ${1:-} == --files-walk ]]; then
+    mkdir -p "$work/classes" "$work/tree/branch/sub" "$work/tree/cycle"
+    touch "$work/tree/plain" "$work/tree/branch/sub/leaf"
+    ln -s branch "$work/tree/alias"
+    ln -s missing "$work/tree/broken"
+    ln -s . "$work/tree/cycle/loop"
+    javac --release 8 -d "$work/classes" tests/fixtures/Files{Walk,Find}Probe.java
+    for main in FilesWalkProbe FilesFindProbe; do
+        jar cfe "$work/app.jar" "$main" -C "$work/classes" .
+        "$reference_java" -jar "$work/app.jar" "$work/tree" >"$work/reference"
+        "$cli" compile --java-version "$version" "$work/app.jar" -o "$work/app.wasm"
+        "$cli" run --dir "$work::/" "$work/app.wasm" -- /tree >"$work/actual"
+        diff -u "$work/reference" "$work/actual"
+        echo "PASS $main (Java $version)"
+    done
+    exit 0
+fi
+
+if [[ ${1:-} == --available-locales ]]; then
+    release=8
+    compare_probe AvailableLocalesProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --instrumentation-proxy ]]; then
+    release=8
+    compare_probe InstrumentationProxyProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --instrumentation ]]; then
+    release=8
+    compare_probe InstrumentationProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --string-strip ]]; then
+    compare_probe StringStripProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --unreflect ]]; then
+    release=8 compare_probe UnreflectProbe
+    if (( version >= 11 )); then
+        release=11 compare_probe UnreflectVarHandleProbe
+    fi
+    exit 0
+fi
+
+if [[ ${1:-} == --array-handle ]]; then
+    release=8 compare_probe ArrayHandleProbe
+    if (( version >= 11 )); then
+        release=11 compare_probe ArrayHandlePositionProbe
+    fi
+    exit 0
+fi
+
+if [[ ${1:-} == --print-writer ]]; then
+    release=8 compare_probe PrintWriterProbe
+    release=8 compare_probe PrintWriterFormatProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --print-files ]]; then
+    main=PrintFileProbe
+    sources=(tests/fixtures/{CustomCoder,PrintFile}Probe.java)
+    release=8
+    if (( version >= 11 )); then
+        main=PrintCharsetProbe
+        sources+=(tests/fixtures/PrintCharsetProbe.java)
+        release=11
+    fi
+    mkdir -p "$work/classes/META-INF/services" "$work/java" "$work/wasm"
+    printf '%s\n' 'CustomCoderProbe$Provider' >"$work/classes/META-INF/services/java.nio.charset.spi.CharsetProvider"
+    javac --release "$release" -d "$work/classes" "${sources[@]}"
+    jar cfe "$work/app.jar" "$main" -C "$work/classes" .
+    "$reference_java" -Dfile.encoding=UTF-8 -jar "$work/app.jar" "$work/java/out" >"$work/reference"
+    "$cli" compile --java-version "$version" "$work/app.jar" -o "$work/app.wasm"
+    "$cli" run --dir "$work/wasm::/" "$work/app.wasm" -- /out >"$work/actual"
+    diff -u "$work/reference" "$work/actual"
+    cmp "$work/java/out" "$work/wasm/out"
+    echo "PASS $main (Java $version, file and stream output)"
+    exit 0
+fi
+
+if [[ ${1:-} == --custom-writer ]]; then
+    release=8 compare_probe CustomWriterProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --input-reader ]]; then
+    release=8 compare_probe CustomReaderProbe
+    release=8 compare_probe InputStreamReaderProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --charset-coders ]]; then
+    release=8 compare_probe CharsetEncoderProbe
+    release=8 compare_probe CharsetDecoderProbe
+    release=8 compare_probe IncrementalCharsetDecoderProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --charset-strings ]]; then
+    release=8 compare_probe CharsetStringProbe
+    if (( version >= 11 )); then
+        release=11 compare_probe CharsetOutputProbe
+    fi
+    exit 0
+fi
+
+if [[ ${1:-} == --custom-coder ]]; then
+    release=8 compare_probe CustomCoderProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --charset-provider ]]; then
+    release=8 compare_probe CharsetProviderProbe
+    dir="$work/CharsetProviderProbe"
+    mkdir "$dir/provider"
+    mv "$dir/classes/META-INF" "$dir/classes/CharsetProviderProbe"{\$First,\$Second}.class "$dir/provider/"
+    jar cf "$dir/provider.jar" -C "$dir/provider" .
+    printf 'Class-Path: provider.jar\n' >"$dir/manifest"
+    jar cefm CharsetProviderProbe "$dir/app.jar" "$dir/manifest" -C "$dir/classes" .
+    "$reference_java" -Dfile.encoding=UTF-8 -jar "$dir/app.jar" >"$dir/reference"
+    "$cli" compile --java-version "$version" "$dir/app.jar" -o "$dir/app.wasm"
+    mv "$dir/provider.jar" "$dir/provider.removed"
+    "$cli" run "$dir/app.wasm" -- >"$dir/actual"
+    diff -u "$dir/reference" "$dir/actual"
+    echo "PASS CharsetProviderProbe (Java $version, manifest dependency)"
+    if (( version >= 11 )); then
+        mkdir "$dir/src"
+        { echo 'package charsetprobe;'; cat tests/fixtures/CharsetProviderProbe.java; } >"$dir/src/CharsetProviderProbe.java"
+        cat >"$dir/src/module-info.java" <<'MODULE'
+module charset.probe {
+    provides java.nio.charset.spi.CharsetProvider with
+        charsetprobe.CharsetProviderProbe.First, charsetprobe.CharsetProviderProbe.Second;
+}
+MODULE
+        javac --release 11 -d "$dir/module" "$dir/src/"*.java
+        jar --create --file "$dir/module.jar" --main-class charsetprobe.CharsetProviderProbe -C "$dir/module" .
+        "$reference_java" -Dfile.encoding=UTF-8 --module-path "$dir/module.jar" -m charset.probe >"$dir/reference"
+        "$cli" compile --java-version "$version" --module-path "" "$dir/module.jar" -o "$dir/module.wasm"
+        "$cli" run "$dir/module.wasm" -- >"$dir/actual"
+        diff -u "$dir/reference" "$dir/actual"
+        echo "PASS CharsetProviderProbe (Java $version, named module)"
+    fi
+    exit 0
+fi
+
+if [[ ${1:-} == --charset-registry ]]; then
+    release=8 compare_probe UnmodifiableSortedMapProbe
+    release=8 compare_probe CharsetRegistryProbe
+    release=8 compare_probe CharsetAliasesProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --standard-io ]]; then
+    release=8 compare_probe CharsetLookupProbe
+    if (( version >= 21 )); then
+        release=18 compare_probe CharsetFallbackProbe
+    fi
+    if (( version >= 25 )); then
+        javac --release 25 -d "$work/classes" tests/fixtures/StandardIoProbe.java
+        jar cfe "$work/app.jar" StandardIoProbe -C "$work/classes" .
+        "$cli" compile --java-version "$version" "$work/app.jar" -o "$work/app.wasm"
+        python3 -c 'import sys; sys.stdout.buffer.write(("一" * 8191 + "\r\n\n🍃\rlast").encode())' >"$work/input"
+        for mode in error latin stdin; do
+            args=()
+            if [[ $mode != error ]]; then args=("$mode"); fi
+            "$reference_java" -jar "$work/app.jar" "${args[@]}" <"$work/input" >"$work/reference"
+            "$cli" run "$work/app.wasm" -- "${args[@]}" <"$work/input" >"$work/actual"
+            diff -u "$work/reference" "$work/actual"
+            echo "PASS StandardIoProbe ($mode, Java $version)"
+        done
+    fi
+    exit 0
+fi
+
+if [[ ${1:-} == --linked-set-sequence ]]; then
+    release=21 compare_probe LinkedHashSetSequenceProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --collection-signatures ]]; then
+    release=8 compare_probe CollectionSignatureProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --http-api ]]; then
+    if (( version < 11 )); then
+        release=8 compare_probe HttpApiAvailabilityProbe
+    else
+        release=11 compare_probe HttpApiProbe
+    fi
+    exit 0
+fi
+
+if [[ ${1:-} == --http-target ]]; then
+    release=11 compare_probe HttpTargetProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --http-response-history ]]; then
+    release=11 compare_probe HttpResponseHistoryProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --http-port ]]; then
+    release=11 compare_probe HttpPortProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --http-redirect-failure ]]; then
+    release=11 compare_probe HttpRedirectFailureProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --http-method-wire ]]; then
+    release=11 compare_probe HttpMethodWireProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --http-method ]]; then
+    release=11 compare_probe HttpRequestMethodProbe
+    if (( version >= 18 )); then release=18 compare_probe HttpHeadProbe; fi
+    release=11 compare_probe HttpRequestSubclassProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --handle-exception ]]; then
+    release=8 compare_probe HandleExceptionProbe
+    if (( version >= 11 )); then
+        release=11 compare_probe HandleFinallyProbe
+        release=11 compare_probe HandleCleanupOnlyProbe
+    fi
+    exit 0
+fi
+
+if [[ ${1:-} == --handle-combination ]]; then
+    release=8 compare_probe HandleCombinationProbe
+    if (( version >= 11 )); then
+        release=11 compare_probe FoldPositionProbe
+    fi
+    exit 0
+fi
+
+if [[ ${1:-} == --handle-routing ]]; then
+    release=8 compare_probe HandleRoutingProbe
+    release=8 compare_probe ReflectiveHandleFactoryProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --drop-arguments ]]; then
+    release=8 compare_probe DropArgumentsProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --explicit-cast ]]; then
+    release=8 compare_probe ExplicitCastHandleProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --as-type ]]; then
+    release=8 compare_probe AsTypeProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --bind-handle ]]; then
+    release=8 compare_probe BindHandleProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --posix-view ]]; then
+    mkdir -p "$work/etc" "$work/data"
+    printf '%s:x:%s:%s::/:/bin/sh\n' "$(id -un)" "$(id -u)" "$(id -g)" >"$work/etc/passwd"
+    printf '%s:x:%s:\n' "$(id -gn)" "$(id -g)" >"$work/etc/group"
+    printf 'test' >"$work/data/file"
+    ln -s file "$work/data/link"
+    javac --release 8 -Xlint:-options -d "$work/classes" tests/fixtures/PosixViewProbe.java
+    jar cfe "$work/app.jar" PosixViewProbe -C "$work/classes" .
+    chmod 750 "$work/data/file"
+    "$reference_java" -jar "$work/app.jar" "$work/data" >"$work/reference"
+    chmod 750 "$work/data/file"
+    touch "$work/data/file"
+    "$cli" compile --java-version "$version" "$work/app.jar" -o "$work/app.wasm"
+    "$cli" run --dir "$work/data::/data" --dir "$work/etc::/etc" "$work/app.wasm" -- /data >"$work/actual"
+    diff -u "$work/reference" "$work/actual"
+    test "$(stat -c %a "$work/data/file")" = 640
+    echo "PASS PosixViewProbe (Java $version)"
+    javac --release 8 -Xlint:-options -d "$work/custom" tests/fixtures/{CustomPosix,FileSystems,FilesLinesClose}Probe.java
+    jar cfe "$work/custom.jar" CustomPosixProbe -C "$work/custom" .
+    "$reference_java" -jar "$work/custom.jar" >"$work/reference"
+    "$cli" run --java-version "$version" "$work/custom.jar" -- >"$work/actual"
+    diff -u "$work/reference" "$work/actual"
+    echo "PASS CustomPosixProbe (Java $version)"
+    exit 0
+fi
+
+if [[ ${1:-} == --file-owner ]]; then
+    mkdir -p "$work/data" "$work/etc"
+    touch "$work/data/file"
+    ln -s missing "$work/data/dangling"
+    printf '%s:x:%s:%s::/:/bin/sh\n' "$(id -un)" "$(id -u)" "$(id -g)" >"$work/etc/passwd"
+    javac --release 8 -Xlint:-options -d "$work/classes" tests/fixtures/FileOwnerProbe.java
+    jar cfe "$work/app.jar" FileOwnerProbe -C "$work/classes" .
+    "$reference_java" -jar "$work/app.jar" "$work/data" >"$work/reference"
+    "$cli" compile --java-version "$version" "$work/app.jar" -o "$work/app.wasm"
+    "$cli" run --dir "$work/data::/data" --dir "$work/etc::/etc" "$work/app.wasm" -- /data >"$work/actual"
+    diff -u "$work/reference" "$work/actual"
+    "$cli" run --dir "$work/data::/data" "$work/app.wasm" -- /data numeric >"$work/actual"
+    printf 'true\n' >"$work/expected"
+    diff -u "$work/expected" "$work/actual"
+    echo "PASS FileOwnerProbe (Java $version)"
+    javac --release 8 -Xlint:-options -d "$work/custom" tests/fixtures/{CustomOwner,FileSystems,FilesLinesClose}Probe.java
+    jar cfe "$work/custom.jar" CustomOwnerProbe -C "$work/custom" .
+    "$reference_java" -jar "$work/custom.jar" >"$work/reference"
+    "$cli" run --java-version "$version" "$work/custom.jar" -- >"$work/actual"
+    diff -u "$work/reference" "$work/actual"
+    echo "PASS CustomOwnerProbe (Java $version)"
+    exit 0
+fi
+
+if [[ ${1:-} == --principal-lookup ]]; then
+    mkdir -p "$work/etc"
+    printf 'root:x:0:0:root:/root:/bin/sh\n' >"$work/etc/passwd"
+    printf 'root:x:0:\n' >"$work/etc/group"
+    javac --release 8 -Xlint:-options -d "$work/classes" tests/fixtures/PrincipalLookupProbe.java
+    jar cfe "$work/app.jar" PrincipalLookupProbe -C "$work/classes" .
+    "$cli" compile --java-version "$version" "$work/app.jar" -o "$work/app.wasm"
+    args=()
+    # Some JDK 8 installations report an NSS I/O error for unknown groups.
+    if (( version == 8 )); then args=(group-io); fi
+    for property in '' userInfo; do
+        opts=()
+        if [[ -n $property ]]; then opts=("-Djdk.includeInExceptions=$property"); fi
+        "$reference_java" "${opts[@]}" -jar "$work/app.jar" "${args[@]}" >"$work/reference"
+        "$cli" run "${opts[@]}" --dir "$work/etc::/etc" "$work/app.wasm" -- "${args[@]}" >"$work/actual"
+        diff -u "$work/reference" "$work/actual"
+    done
+    "$cli" run "$work/app.wasm" -- isolated >"$work/actual"
+    printf 'true\n123\n' >"$work/expected"
+    diff -u "$work/expected" "$work/actual"
+    echo "PASS PrincipalLookupProbe (Java $version)"
+    exit 0
+fi
+
+if [[ ${1:-} == --special-pages ]]; then
+    release=8 compare_probe SpecialPagesProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --find-special ]]; then
+    release=8 compare_probe FindSpecialProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --field-handle ]]; then
+    release=8 compare_probe FieldHandleProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --array-accessors ]]; then
+    release=8 compare_probe ArrayAccessorProbe
+    if (( version >= 11 )); then
+        release=11 compare_probe ArrayConstructionHandleProbe
+    fi
+    exit 0
+fi
+
+if [[ ${1:-} == --buffer-var-handle ]]; then
+    mkdir -p "$work/data"
+    javac --release 11 -d "$work/classes" tests/fixtures/ByteBufferVarHandleProbe.java
+    jar cfe "$work/app.jar" ByteBufferVarHandleProbe -C "$work/classes" .
+    "$reference_java" -jar "$work/app.jar" "$work/reference.bin" >"$work/reference"
+    "$cli" compile --java-version "$version" "$work/app.jar" -o "$work/app.wasm"
+    "$cli" run --dir "$work/data::/data" "$work/app.wasm" -- /data/buffer.bin >"$work/actual"
+    diff -u "$work/reference" "$work/actual"
+    cmp "$work/reference.bin" "$work/data/buffer.bin"
+    echo "PASS ByteBufferVarHandleProbe (Java $version)"
+    exit 0
+fi
+
+if [[ ${1:-} == --var-handle-modes ]]; then
+    release=11 compare_probe VarHandleModeProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --var-handle-update ]]; then
+    release=11 compare_probe VarHandleUpdateProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --var-handle-compare ]]; then
+    release=11 compare_probe VarHandleCompareProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --var-handle ]]; then
+    release=11 compare_probe ByteArrayVarHandleProbe
+    release=11 compare_probe FieldVarHandleProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --array-var-handle ]]; then
+    release=11 compare_probe ArrayVarHandleProbe
+    if (( version >= 17 )); then
+        release=17 compare_probe ArrayVarHandleExactProbe
+    fi
+    exit 0
+fi
+
+if [[ ${1:-} == --dynamic-var-handle ]]; then
+    release=11 compare_probe DynamicVarHandleProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --dynamic-handle ]]; then
+    release=25
+    compare_probe DynamicConstantFieldProbe
+    compare_probe DynamicConstantSpecialProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --handle-constant ]]; then
+    release=8 compare_probe HandleConstantProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --handle-conversion ]]; then
+    release=8 compare_probe HandleConversionProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --method-handle ]]; then
+    if (( version >= 11 )); then
+        compare_probe MethodHandleEmptyProbe
+        compare_probe FieldVarHandleProbe
+    fi
+    release=8
+    compare_probe MethodHandleProbe
+    compare_probe HandleConversionProbe
+    compare_probe MethodHandleLookupProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --decimal-pow ]]; then
+    release=8
+    compare_probe BigDecimalPowProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --time-unit-chrono ]]; then
+    compare_probe TimeUnitChronoProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --http-both ]]; then
+    compare_probe HttpBothProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --future-version ]]; then
+    release=8 compare_probe FutureVersionProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --future-async ]]; then
+    if (( version >= 11 )); then
+        compare_probe FutureAsyncProbe
+        compare_probe FutureDeadlineProbe
+    fi
+    release=8
+    compare_probe FutureFactoryProbe
+    compare_probe FutureAllProbe
+    compare_probe FutureBothProbe
+    compare_probe FutureEitherProbe
+    compare_probe FutureAnyProbe
+    compare_probe FutureStageExecutorProbe
+    if (( version >= 17 )); then
+        release=17 compare_probe FutureRecoveryExecutorProbe
+    fi
+    if (( version >= 21 )); then
+        release=21 compare_probe FutureStateProbe
+    fi
+    exit 0
+fi
+
+if [[ ${1:-} == --collection-clone ]]; then
+    release=8 compare_probe CollectionCloneProbe
+    release=8 compare_probe TreeMapCloneProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --map-clone ]]; then
+    release=8
+    compare_probe HashMapCloneProbe
+    compare_probe HashMapCopyProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --bean-descriptor ]]; then
+    release=8
+    compare_probe BeanDescriptorProbe
+    compare_probe SimpleBeanInfoProbe
+    compare_probe ConstructorPropertiesProbe
+    compare_probe BeanInfoProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --null-input ]]; then
+    compare_probe NullInputProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --module-finder ]]; then
+    compare_probe ModuleFinderProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --date-styles ]]; then
+    release=8
+    compare_probe DateStyleProbe
+    compare_probe DateFormatParseProbe
+    compare_probe FormatterLocaleProbe
+    compare_probe FormatterChronologyProbe
+    compare_probe OffsetParseProbe
+    compare_probe LocalParseProbe
+    compare_probe ResolverStyleProbe
+    compare_probe OptionalOffsetProbe
+    compare_probe LocalizedStyleProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --duration-arithmetic ]]; then
+    release=8
+    compare_probe DurationArithmeticProbe
+    compare_probe PeriodParseProbe
+    compare_probe DurationOfUnitProbe
+    release=17
+    compare_probe DurationUnitsProbe
+    compare_probe DurationBetweenProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --year-month ]]; then
+    release=8
+    compare_probe YearMonthProbe
+    compare_probe PartialDateProbe
+    compare_probe LocalDateProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --number-format ]]; then
+    release=8
+    compare_probe NumberFormatProbe
+    compare_probe DecimalParseProbe
+    compare_probe DecimalSettingsProbe
+    compare_probe DecimalRoundingProbe
+    compare_probe DecimalFormatProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --property-editor ]]; then
+    release=8
+    compare_probe PropertyEditorProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --deep-array ]]; then
+    release=8
+    compare_probe DeepArrayTextProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --object-filter ]]; then
+    compare_probe ObjectInputFilterProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --jmx ]]; then
+    release=17
+    compare_probe JmxServerListenerProbe
+    compare_probe JmxNotificationProbe
+    compare_probe JmxDynamicServerProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --fork-join ]]; then
+    release=8
+    compare_probe ForkJoinPoolProbe
+    if (( version >= 25 )); then
+        release=25
+        compare_probe ForkJoinScheduleProbe
+    fi
+    exit 0
+fi
+
+if [[ ${1:-} == --metadata ]]; then
+    release=8
+    compare_probe SyntheticClassProbe
+    release=17
+    compare_probe OptionalLambdaRegistrationProbe
+    compare_probe RecordLinkageProbe
+    compare_probe HexFormatProbe
+    compare_probe HexDigitsProbe
+    exit 0
+fi
+
+compare_probe DurationUnitsProbe
+compare_probe DurationBetweenProbe
+compare_probe MathRandomProbe
+compare_probe TransferredContainerProbe ContainerFactory container
+if [[ ${1:-} == --http ]]; then
+    compare_probe CrossImageHttpProbe RemoteClientFactory factory
+    compare_probe Http2PushProbe
+    push_tls=true compare_probe Http2PushProbe
+    push_tls=true compare_probe Http2LatePushProbe
+    push_tls=true compare_probe Http2PublisherPushProbe
+    compare_probe Http2LatePushProbe
+    compare_probe Http2PublisherPushProbe
+    compare_probe HttpPushPromiseProbe
+fi

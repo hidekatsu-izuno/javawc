@@ -33,25 +33,6 @@ impl Adapter {
         // The final parameter selects the member within a Wasm function.
         signature.params.push(Value::Int);
         let first_local = signature.params.len() as u32;
-        if call == Call::CanAccess {
-            let mut code = vec![W::LocalGet(0)];
-            if member.kind == Kind::Constructor || member.access & STATIC != 0 {
-                code.push(W::RefIsNull);
-            } else {
-                linker.type_test(member.owner, &mut code);
-            }
-            require_true(
-                linker.exception(Builtin::IllegalArgumentException),
-                &mut code,
-            );
-            code.push(W::End);
-            return Ok(Self {
-                signature,
-                body: Body::new([], code),
-                target: None,
-                initializer: None,
-            });
-        }
         if call.kind() == Some(Kind::Field) {
             return field::adapter(member, call, signature, linker);
         }
@@ -97,7 +78,14 @@ impl Adapter {
                 W::I32Const(index as i32),
                 W::ArrayGet(array),
             ]);
-            argument(param, linker, &mut code);
+            if param != Type::Reference(OBJECT) {
+                let helper = if constructing {
+                    Helper::ConstructorArgument(param)
+                } else {
+                    Helper::MethodArgument(param)
+                };
+                code.push(W::Call(linker.reflect_helper(helper)));
+            }
             locals.push(
                 param
                     .value()
@@ -158,6 +146,10 @@ pub(in crate::wasm::bytecode) enum Helper {
     Receiver(u32),
     Arity,
     Argument(Type),
+    ConstructorArgument(Type),
+    MethodArgument(Type),
+    DefaultArgument(Type),
+    HandleArgument(Type),
     TargetException,
 }
 
@@ -197,9 +189,13 @@ impl Helper {
                     &mut code,
                 );
             }
-            Self::Argument(param) => {
+            Self::Argument(param)
+            | Self::MethodArgument(param)
+            | Self::ConstructorArgument(param)
+            | Self::DefaultArgument(param)
+            | Self::HandleArgument(param) => {
                 signature.result = param.value();
-                convert_argument(param, linker, &mut code);
+                convert_argument(param, self, linker, &mut code);
             }
             Self::TargetException => {
                 code.extend(exceptions::new_throwable(
@@ -228,6 +224,7 @@ pub(super) fn argument<R: Read + Seek>(
 
 fn convert_argument<R: Read + Seek>(
     param: Type,
+    mode: Helper,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) {
@@ -242,7 +239,9 @@ fn convert_argument<R: Read + Seek>(
                 W::LocalGet(0),
             ]);
             linker.type_test(expected, code);
-            require_true(illegal, code);
+            code.extend([W::I32Eqz, W::If(BlockType::Empty)]);
+            invalid_argument(illegal, mode, false, linker, code);
+            code.push(W::End);
             code.extend([W::End, W::LocalGet(0)]);
         }
         Type::Primitive(target) => {
@@ -268,10 +267,71 @@ fn convert_argument<R: Read + Seek>(
                 source.convert(target, code);
                 code.extend([W::Br(1), W::End]);
             }
-            code.extend(exceptions::throw_new(illegal));
+            invalid_argument(illegal, mode, true, linker, code);
             code.push(W::End);
         }
     }
+}
+
+fn invalid_argument<R: Read + Seek>(
+    illegal: u32,
+    mode: Helper,
+    unboxing: bool,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) {
+    if matches!(mode, Helper::HandleArgument(_)) {
+        if unboxing {
+            code.extend([W::LocalGet(0), W::RefIsNull, W::If(BlockType::Empty)]);
+            code.extend(exceptions::throw_new(
+                linker.exception(Builtin::NullPointerException),
+            ));
+            code.push(W::End);
+        }
+        code.extend(exceptions::throw_new(
+            linker.exception(Builtin::ClassCastException),
+        ));
+        return;
+    }
+    let executable = matches!(
+        mode,
+        Helper::ConstructorArgument(_) | Helper::MethodArgument(_)
+    );
+    let modern = linker.classes.target_release() >= 21;
+    if !executable && !matches!(mode, Helper::DefaultArgument(_)) {
+        code.extend(exceptions::throw_new(illegal));
+        return;
+    }
+    if unboxing && !modern && executable {
+        code.extend([W::LocalGet(0), W::RefIsNull, W::If(BlockType::Empty)]);
+        code.extend(exceptions::throw_new(illegal));
+        code.push(W::End);
+    } else if unboxing {
+        code.extend([W::LocalGet(0), W::RefIsNull, W::If(BlockType::Empty)]);
+        code.extend(exceptions::new_throwable(
+            illegal,
+            W::StructNewDefault(linker.exception(Builtin::NullPointerException)),
+            W::RefNull(NULL_REF),
+            true,
+        ));
+        code.extend([W::Throw(TAG), W::End]);
+    }
+    let message = if executable {
+        W::Call(super::super::concat::word("argument type mismatch", linker))
+    } else {
+        W::RefNull(NULL_REF)
+    };
+    if executable && (!modern || matches!(mode, Helper::MethodArgument(_))) {
+        exceptions::throw_new_with_message(illegal, message, code);
+        return;
+    }
+    code.extend(exceptions::new_throwable(
+        illegal,
+        W::StructNewDefault(linker.exception(Builtin::ClassCastException)),
+        message,
+        true,
+    ));
+    code.push(W::Throw(TAG));
 }
 
 fn require_true(illegal: u32, code: &mut Vec<W<'static>>) {

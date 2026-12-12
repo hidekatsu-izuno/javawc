@@ -249,6 +249,14 @@ pub(super) fn checked_null<R: Read + Seek>(
     code: &mut Vec<W<'static>>,
 ) {
     code.extend([W::LocalGet(local), W::RefIsNull, W::If(BlockType::Empty)]);
+    invalid_operation(linker, code);
+    code.push(W::End);
+}
+
+pub(super) fn invalid_operation<R: Read + Seek>(
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) {
     let cause = linker.exception(Builtin::IllegalArgumentException);
     let wrapper = linker.exception(builtin(RuntimeOperationsException));
     code.extend([
@@ -260,6 +268,5 @@ pub(super) fn checked_null<R: Read + Seek>(
         W::StructNewDefault(cause),
         W::StructNew(wrapper),
         W::Throw(exceptions::TAG),
-        W::End,
     ]);
 }

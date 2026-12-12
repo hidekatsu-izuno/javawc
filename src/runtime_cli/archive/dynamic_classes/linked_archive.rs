@@ -27,9 +27,21 @@ pub(super) struct ArchiveClasses {
     mirrors: HashMap<i32, Vec<i32>>,
     issued: i32,
     pub(super) module_access: module_access::Catalogue,
+    pub(super) module_readability: module_access::Readability,
 }
 
 impl ArchiveClasses {
+    fn next_id(&mut self) -> Result<i32> {
+        // The virtual receiver ABI reserves zero for unknown objects and -1
+        // for builtins. Compiled application classes must start below both.
+        self.issued = self
+            .issued
+            .min(dynamic_class::BUILTIN_RECEIVER_ID)
+            .checked_sub(1)
+            .context("archive class identifiers exhausted")?;
+        Ok(self.issued)
+    }
+
     pub(super) fn read(&mut self, wasm: &[u8]) -> anyhow::Result<()> {
         for payload in wasmparser::Parser::new(0).parse_all(wasm) {
             if let wasmparser::Payload::CustomSection(section) = payload? {
@@ -41,6 +53,11 @@ impl ArchiveClasses {
                         self.module_access.extend(
                             serde_json::from_slice::<module_access::Catalogue>(section.data())?,
                         )
+                    }
+                    module_access::READABILITY_SECTION => {
+                        self.module_readability.extend(serde_json::from_slice::<
+                            module_access::Readability,
+                        >(section.data())?)
                     }
                     _ => {}
                 }
@@ -101,23 +118,65 @@ pub(in crate::runtime_cli::archive) fn resolve_linked_method<T>(
     caller: &mut Caller<'_, T>,
     state: fn(&mut T) -> &mut Runtime,
     method: Object,
-    details: GuestArray,
+    details: [Val; 4],
+    builtin_modifiers: impl FnOnce(&mut Caller<'_, T>) -> Result<Option<i32>>,
 ) -> Result<Option<Object>> {
-    let [name, parameters, result, owner] = details
-        .elems(&mut *caller)?
-        .collect::<Vec<_>>()
-        .try_into()
-        .ok()
-        .context("invalid linked method details")?;
+    let [name, parameters, result, owner] = details;
     let owner_mirror = owner
         .anyref()
         .flatten()
         .context("missing method's declaring class")?
         .as_struct(&*caller)?
         .context("invalid method's declaring class")?;
-    let Some(class_id) = linkage::linkage_id(caller, state, owner_mirror)? else {
-        return Ok(None);
+    let (id, flags) = if let Some(class_id) = linkage::linkage_id(caller, state, owner_mirror)? {
+        let Some(member) =
+            resolve_archive_method(caller, state, class_id, name, parameters, result)?
+        else {
+            return Ok(None);
+        };
+        member
+    } else {
+        if !is_builtin_mirror(caller, owner_mirror)? {
+            return Ok(None);
+        }
+        let Some(modifiers) = builtin_modifiers(caller)? else {
+            return Ok(None);
+        };
+        (
+            dynamic_class::BUILTIN_METHOD_ID,
+            modifiers | declaring_class_flags(caller, owner_mirror)?,
+        )
     };
+    let access = method.payload_field(&mut *caller, 0)?;
+    let ty = method.ty(&*caller)?;
+    let allocator = PayloadAllocator::new(&mut *caller, ty);
+    // The original Method keeps the index into its image's reflection table.
+    PayloadAllocator::allocate(
+        &mut *caller,
+        &allocator,
+        &[
+            access,
+            Val::I32(id),
+            Val::AnyRef(None),
+            owner,
+            name,
+            parameters,
+            result,
+            Val::I32(flags),
+            Val::I32(0),
+        ],
+    )
+    .map(Some)
+}
+
+fn resolve_archive_method<T>(
+    caller: &mut Caller<'_, T>,
+    state: fn(&mut T) -> &mut Runtime,
+    class_id: i32,
+    name: Val,
+    parameters: Val,
+    result: Val,
+) -> Result<Option<(i32, i32)>> {
     let class = {
         let classes = &state(caller.data_mut()).defined_classes;
         let Some(definition) = classes
@@ -129,8 +188,14 @@ pub(in crate::runtime_cli::archive) fn resolve_linked_method<T>(
         };
         Arc::clone(&definition.class)
     };
-    let method_name = string_units(caller, name)?.context("missing linked method name")?;
-    let method_name = String::from_utf16(&method_name).context("invalid linked method name")?;
+    let (method_name, result_descriptor) = if let Some(name) = string_units(caller, name)? {
+        (
+            String::from_utf16(&name).context("invalid linked method name")?,
+            signature_descriptor(caller, result)?.context("invalid return descriptor")?,
+        )
+    } else {
+        ("<init>".to_owned(), "V".to_owned())
+    };
     let params = parameters
         .anyref()
         .flatten()
@@ -139,8 +204,6 @@ pub(in crate::runtime_cli::archive) fn resolve_linked_method<T>(
         .context("invalid linked method parameters")?;
     let params =
         signature_parameters(caller, Some(params))?.context("invalid parameter descriptor")?;
-    let result_descriptor =
-        signature_descriptor(caller, result)?.context("invalid return descriptor")?;
     let (index, member) = class
         .methods()
         .enumerate()
@@ -164,28 +227,122 @@ pub(in crate::runtime_cli::archive) fn resolve_linked_method<T>(
             .expect("registered archive class")
             .method_ids = method_ids;
     }
-    let id = classes.classes[&class_id].method_ids[index];
-    let access = method.payload_field(&mut *caller, 0)?;
-    let ty = method.ty(&*caller)?;
-    let allocator = PayloadAllocator::new(&mut *caller, ty);
-    // The source object keeps its local table index. Only the transient view
-    // passed to the runtime invocation adapter uses a store-wide identifier.
+    Ok(Some((
+        classes.classes[&class_id].method_ids[index],
+        class.reflected_method_flags(member.access),
+    )))
+}
+
+pub(in crate::runtime_cli::archive) fn resolve_linked_field<T>(
+    caller: &mut Caller<'_, T>,
+    state: fn(&mut T) -> &mut Runtime,
+    field: Object,
+    details: GuestArray,
+    allow_builtin: bool,
+) -> Result<Option<Object>> {
+    let details: Vec<_> = details.elems(&mut *caller)?.collect();
+    let &[owner, name, ty, ref rest @ ..] = details.as_slice() else {
+        return Err(wasmtime::format_err!("invalid linked field details"));
+    };
+    let mirror = owner
+        .anyref()
+        .flatten()
+        .context("missing field's declaring class")?
+        .as_struct(&*caller)?
+        .context("invalid field's declaring class")?;
+    let (id, flags) = if let Some(class_id) = linkage::linkage_id(caller, state, mirror)? {
+        resolve_archive_field(caller, state, class_id, name, ty)?
+    } else {
+        if !allow_builtin || !is_builtin_mirror(caller, mirror)? {
+            return Ok(None);
+        }
+        let [modifiers] = rest else {
+            return Err(wasmtime::format_err!(
+                "missing linked built-in field modifiers"
+            ));
+        };
+        let modifiers = modifiers
+            .anyref()
+            .flatten()
+            .context("missing built-in field modifiers")?
+            .as_i31(&*caller)?
+            .context("invalid built-in field modifiers")?
+            .get_u32() as i32;
+        (
+            dynamic_class::BUILTIN_FIELD_ID,
+            modifiers | declaring_class_flags(caller, mirror)?,
+        )
+    };
+    let accessible = field.payload_field(&mut *caller, 0)?;
+    let field_type = field.ty(&*caller)?;
+    let allocator = PayloadAllocator::new(&mut *caller, field_type);
+    // Preserve the original Field and its image-local metadata table index.
     PayloadAllocator::allocate(
-        &mut *caller,
+        caller,
         &allocator,
         &[
-            access,
+            accessible,
             Val::I32(id),
-            Val::AnyRef(None),
             owner,
             name,
-            parameters,
-            result,
-            Val::I32(class.reflected_method_flags(member.access)),
+            ty,
+            Val::I32(flags),
             Val::I32(0),
         ],
     )
     .map(Some)
+}
+
+pub(super) fn is_builtin_mirror<T>(caller: &mut Caller<'_, T>, mirror: Object) -> Result<bool> {
+    let local = mirror
+        .payload_field(caller, dynamic_class::MIRROR_ID as usize)?
+        .unwrap_i32();
+    Ok((dynamic_class::SHARED_MIRROR_BASE..dynamic_class::CLASS_ID_BASE).contains(&local))
+}
+
+fn declaring_class_flags<T>(caller: &mut Caller<'_, T>, mirror: Object) -> Result<i32> {
+    let access = mirror
+        .payload_field(caller, dynamic_class::MIRROR_FLAGS as usize)?
+        .unwrap_i32();
+    Ok((access & i32::from(dynamic_class::PUBLIC_ACCESS)) * dynamic_class::PUBLIC_DECLARING_CLASS)
+}
+
+fn resolve_archive_field<T>(
+    caller: &mut Caller<'_, T>,
+    state: fn(&mut T) -> &mut Runtime,
+    class_id: i32,
+    name: Val,
+    ty: Val,
+) -> Result<(i32, i32)> {
+    let class = Arc::clone(
+        &state(caller.data_mut())
+            .defined_classes
+            .classes
+            .get(&class_id)
+            .context("missing linked field declaring class")?
+            .class,
+    );
+    let field_name = string_units(caller, name)?.context("missing linked field name")?;
+    let field_name = String::from_utf16(&field_name).context("invalid linked field name")?;
+    let descriptor = signature_descriptor(caller, ty)?.context("invalid field type")?;
+    let (index, (_, _, flags)) = class
+        .fields()
+        .enumerate()
+        .find(|(_, (name, ty, _))| *name == field_name && *ty == descriptor)
+        .context("linked field missing from its declaring class")?;
+    let classes = &mut state(caller.data_mut()).defined_classes;
+    if classes.classes[&class_id].field_ids.is_empty() {
+        let ids = super::fields::register(&mut classes.fields, class_id, class.fields().count())?;
+        classes
+            .classes
+            .get_mut(&class_id)
+            .expect("registered class")
+            .field_ids = ids;
+    }
+    Ok((
+        classes.classes[&class_id].field_ids[index],
+        class.reflected_method_flags(flags),
+    ))
 }
 
 pub(super) fn link<T: 'static>(
@@ -263,11 +420,7 @@ pub(super) fn link<T: 'static>(
             let loader = WeakGcRef::new(&mut caller, loader.to_anyref())?;
             let classes = &mut state(caller.data_mut()).defined_classes;
             let archive = &mut classes.archive_classes;
-            archive.issued = archive
-                .issued
-                .checked_sub(1)
-                .context("archive class identifiers exhausted")?;
-            let id = archive.issued;
+            let id = archive.next_id()?;
             archive.mirrors.entry(local).or_default().push(id);
             classes.classes.insert(
                 id,
@@ -279,10 +432,17 @@ pub(super) fn link<T: 'static>(
                     loader: Some(loader),
                     resolver,
                     globals,
+                    class_resolutions: HashMap::new(),
+                    constructor_resolutions: HashMap::new(),
+                    field_resolutions: HashMap::new(),
+                    static_field_images: HashMap::new(),
                     class_data_element: None,
                     class_data_classifier: None,
                     image: None,
                     virtual_dispatches: HashMap::new(),
+                    invocations: HashMap::new(),
+                    proxy_defaults: HashMap::new(),
+                    reflection_metadata: HashMap::new(),
                     method_ids: Vec::new(),
                     field_ids: Vec::new(),
                     preparation: super::preparation::Preparation::default(),
@@ -309,4 +469,15 @@ fn parse_key(units: &[u16]) -> Result<[u8; 32]> {
         *byte = ((high << 4) | low) as u8;
     }
     Ok(hash)
+}
+
+#[cfg(test)]
+#[test]
+fn archive_ids_do_not_alias_virtual_receiver_tags() {
+    let mut archive = ArchiveClasses::default();
+    let first = archive.next_id().unwrap();
+    assert!(first < dynamic_class::BUILTIN_RECEIVER_ID);
+    assert_eq!(archive.next_id().unwrap(), first - 1);
+    archive.issued = i32::MIN;
+    assert!(archive.next_id().is_err());
 }

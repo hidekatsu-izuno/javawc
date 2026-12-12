@@ -1,6 +1,7 @@
 //! Type queries on Java class mirrors.
 
 mod interfaces;
+pub(in crate::wasm::bytecode) mod member_classes;
 pub(in crate::wasm::bytecode) mod nest;
 mod nesting;
 
@@ -12,7 +13,9 @@ use anyhow::Result;
 use wasm_encoder::{BlockType, HeapType, Instruction as W, ValType};
 
 use crate::{
-    java::classfile::{ABSTRACT, ANNOTATION, ENUM, FINAL, INTERFACE, PRIVATE, PROTECTED, PUBLIC},
+    java::classfile::{
+        ABSTRACT, ANNOTATION, ENUM, FINAL, INTERFACE, PRIVATE, PROTECTED, PUBLIC, SYNTHETIC,
+    },
     wasm::archive_runtime::Import,
 };
 
@@ -35,7 +38,7 @@ pub(in crate::wasm::bytecode) use nesting::{linked_canonical_name, linked_enclos
 const NAME: u32 = 2;
 pub(in crate::wasm::bytecode) const FLAGS: u32 = crate::wasm::dynamic_class::MIRROR_FLAGS;
 pub(in crate::wasm::bytecode) const CLASS_KIND: u32 = crate::wasm::dynamic_class::MIRROR_KIND;
-pub(in crate::wasm::bytecode) const MODIFIERS: u32 = 17;
+pub(in crate::wasm::bytecode) const MODIFIERS: u32 = crate::wasm::dynamic_class::MIRROR_MODIFIERS;
 const SIGNERS_OVERRIDE: u32 = 18;
 pub(in crate::wasm::bytecode) const ARRAY_ACCESS_MODIFIERS: u16 = PUBLIC | PRIVATE | PROTECTED;
 pub(in crate::wasm::bytecode) const ARRAY_MODIFIERS: u16 = ABSTRACT | FINAL;
@@ -49,6 +52,7 @@ pub(in crate::wasm::bytecode) enum Method {
     AsSubclass,
     IsInstance,
     Cast,
+    IsSynthetic,
     IsInterface,
     IsAnnotation,
     IsAnnotationPresent,
@@ -73,6 +77,7 @@ pub(in crate::wasm::bytecode) enum Method {
     EnclosingClass(bool),
     EnclosingExecutable(Kind),
     IsMemberClass,
+    MemberClasses(bool),
     IsLocalClass,
     IsAnonymousClass,
     IsHidden,
@@ -91,6 +96,7 @@ impl Method {
         (Class::Class, "asSubclass", "(Ljava/lang/Class;)Ljava/lang/Class;") => Self::AsSubclass,
         (Class::Class, "isInstance", "(Ljava/lang/Object;)Z") => Self::IsInstance,
         (Class::Class, "cast", "(Ljava/lang/Object;)Ljava/lang/Object;") => Self::Cast,
+        (Class::Class, "isSynthetic", "()Z") => Self::IsSynthetic,
         (Class::Class, "isInterface", "()Z") => Self::IsInterface,
         (Class::Class, "isAnnotation", "()Z") => Self::IsAnnotation,
         (Class::Class, "isAnnotationPresent", "(Ljava/lang/Class;)Z") => Self::IsAnnotationPresent,
@@ -118,6 +124,8 @@ impl Method {
         (Class::Class, "getEnclosingMethod", "()Ljava/lang/reflect/Method;") => Self::EnclosingExecutable(Kind::Method),
         (Class::Class, "getEnclosingConstructor", "()Ljava/lang/reflect/Constructor;") => Self::EnclosingExecutable(Kind::Constructor),
         (Class::Class, "isMemberClass", "()Z") => Self::IsMemberClass,
+        (Class::Class, "getDeclaredClasses", "()[Ljava/lang/Class;") => Self::MemberClasses(false),
+        (Class::Class, "getClasses", "()[Ljava/lang/Class;") => Self::MemberClasses(true),
         (Class::Class, "isLocalClass", "()Z") => Self::IsLocalClass,
         (Class::Class, "isAnonymousClass", "()Z") => Self::IsAnonymousClass,
         (Class::Class, "isHidden", "()Z") => Self::IsHidden,
@@ -238,6 +246,10 @@ impl Method {
                 }
                 vec![PAYLOAD]
             }
+            Self::IsSynthetic => {
+                test_class_flag(class, SYNTHETIC, &mut code);
+                Vec::new()
+            }
             Self::IsInterface | Self::IsAnnotation => {
                 let flag = if matches!(self, Self::IsInterface) {
                     INTERFACE
@@ -248,7 +260,7 @@ impl Method {
                 Vec::new()
             }
             Self::IsAnnotationPresent => {
-                super::super::annotation::presence::emit(class, linker, &mut code)
+                super::super::annotation::presence::emit(class, linker, &mut code)?
             }
             Self::IsEnum => {
                 let enum_class = linker.classes.load_builtin(Builtin::Enum);
@@ -322,6 +334,10 @@ impl Method {
             }
             Self::IsMemberClass | Self::IsLocalClass | Self::IsAnonymousClass | Self::IsHidden => {
                 nesting::test(self, class, linker, &mut code)?;
+                Vec::new()
+            }
+            Self::MemberClasses(public) => {
+                member_classes::emit(class, public, linker, &mut code)?;
                 Vec::new()
             }
             Self::ProtectionDomain => {

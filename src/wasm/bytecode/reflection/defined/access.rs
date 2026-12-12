@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::java::classfile::{PRIVATE, PROTECTED, PUBLIC, STATIC};
+use crate::wasm::archive_runtime::method_metadata::{Owner, Query};
 use crate::wasm::bytecode::resource::lookup;
 use wasm_encoder::AbstractHeapType;
 
@@ -10,12 +11,24 @@ const OWNER: u32 = 1;
 const FLAGS: u32 = 2;
 const RECEIVER: u32 = 3;
 
-pub(in crate::wasm::bytecode) fn check_method<R: Read + Seek>(
+pub(in crate::wasm::bytecode) fn check_executable<R: Read + Seek>(
+    kind: Kind,
     linker: &mut Linker<R>,
 ) -> (Signature, Body) {
-    let method = linker.builtin_instance(Builtin::Method);
+    let method = linker.builtin_instance(kind.builtin());
     let class = linker.builtin_instance(Builtin::Class);
     let mut code = Vec::new();
+    if kind == Kind::Method {
+        documents::field(method, super::MODIFIERS, 0, &mut code);
+        code.extend([
+            W::I32Const(i32::from(STATIC)),
+            W::I32And,
+            W::I32Eqz,
+            W::If(BlockType::Empty),
+        ]);
+        documents::nonnull(2, linker, &mut code);
+        code.push(W::End);
+    }
     documents::field(
         method,
         crate::wasm::bytecode::reflection::ACCESSIBLE,
@@ -42,6 +55,195 @@ pub(in crate::wasm::bytecode) fn check_method<R: Read + Seek>(
         },
         Body::new([], code),
     )
+}
+
+pub(in crate::wasm::bytecode) fn can_access_member<R: Read + Seek>(
+    kind: Kind,
+    linker: &mut Linker<R>,
+) -> Result<(Signature, Body)> {
+    const MEMBER: u32 = 0;
+    const CALLER: u32 = 1;
+    const RECEIVER: u32 = 2;
+    const OWNER: u32 = 3;
+    const FLAGS: u32 = 4;
+    const MESSAGE: u32 = 5;
+
+    let owner = match kind {
+        Kind::Method => Owner::Method,
+        Kind::Constructor => Owner::Constructor,
+        Kind::Field => Owner::Field,
+    };
+    let executable = linker.builtin_instance(kind.builtin());
+    let class = linker.builtin_instance(Builtin::Class);
+    let mut code = Vec::new();
+    let (owner_slot, flags_slot) = if kind == Kind::Field {
+        (super::fields::OWNER, super::fields::FLAGS)
+    } else {
+        (super::OWNER, super::MODIFIERS)
+    };
+    documents::field(executable, owner_slot, MEMBER, &mut code);
+    code.extend([
+        W::LocalTee(OWNER),
+        W::RefIsNull,
+        W::If(BlockType::Result(ValType::I32)),
+    ]);
+    // Linked members keep their metadata index in the originating Wasm image.
+    for query in [Query::Owner, Query::Modifiers] {
+        let (name, descriptor) = query.signature();
+        let accessor = linker.linked_reflection_accessor(owner, name, descriptor);
+        code.extend([W::LocalGet(MEMBER), W::Call(accessor)]);
+        if query == Query::Owner {
+            code.push(W::LocalSet(OWNER));
+        }
+    }
+    code.push(W::Else);
+    documents::field(executable, flags_slot, MEMBER, &mut code);
+    code.extend([W::I32Const(0xffff), W::I32And, W::End, W::LocalSet(FLAGS)]);
+
+    let illegal = linker.exception(Builtin::IllegalArgumentException);
+    let (name, descriptor) = Query::Text.signature();
+    let describe = linker.linked_reflection_accessor(owner, name, descriptor);
+    let concat = linker.concatenate_strings(2);
+    let throw = |prefix, value, display, linker: &mut Linker<R>, code: &mut Vec<W<'static>>| {
+        code.extend([
+            W::Call(super::super::super::concat::word(prefix, linker)),
+            W::LocalGet(value),
+            W::Call(display),
+            W::Call(concat),
+            W::LocalSet(MESSAGE),
+        ]);
+        exceptions::throw_new_with_message(illegal, W::LocalGet(MESSAGE), code);
+    };
+    if kind != Kind::Constructor {
+        let instance = documents::virtual_call(
+            Builtin::Class,
+            "isInstance",
+            "(Ljava/lang/Object;)Z",
+            linker,
+        )?;
+        code.extend([
+            W::LocalGet(FLAGS),
+            W::I32Const(i32::from(STATIC)),
+            W::I32And,
+            W::I32Eqz,
+            W::If(BlockType::Empty),
+            W::LocalGet(RECEIVER),
+            W::RefIsNull,
+            W::If(BlockType::Empty),
+        ]);
+        throw("null object for ", MEMBER, describe, linker, &mut code);
+        code.extend([
+            W::End,
+            W::LocalGet(OWNER),
+            W::LocalGet(RECEIVER),
+            W::Call(instance),
+            W::I32Eqz,
+            W::If(BlockType::Empty),
+        ]);
+        let name =
+            documents::virtual_call(Builtin::Class, "getName", "()Ljava/lang/String;", linker)?;
+        throw(
+            "object is not an instance of ",
+            OWNER,
+            name,
+            linker,
+            &mut code,
+        );
+        code.extend([W::End, W::Else]);
+    }
+    code.extend([
+        W::LocalGet(RECEIVER),
+        W::RefIsNull,
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+    ]);
+    throw("non-null object for ", MEMBER, describe, linker, &mut code);
+    code.push(W::End);
+    if kind != Kind::Constructor {
+        code.push(W::End);
+    }
+
+    documents::field(executable, super::super::ACCESSIBLE, MEMBER, &mut code);
+    return_if(true, &mut code);
+    code.extend([W::LocalGet(CALLER), W::LocalGet(OWNER), W::LocalGet(FLAGS)]);
+    public_declaring_class(class, OWNER, dynamic_class::MIRROR_FLAGS, &mut code);
+    code.extend([
+        W::I32Or,
+        W::LocalGet(RECEIVER),
+        W::Call(linker.check_defined_member_access()),
+        W::End,
+    ]);
+    Ok((
+        Signature {
+            params: vec![
+                Value::Ref(executable),
+                Value::Ref(class),
+                Value::Ref(OBJECT),
+            ],
+            result: Some(Value::Int),
+        },
+        Body::new([PAYLOAD, ValType::I32, PAYLOAD], code),
+    ))
+}
+
+pub(in crate::wasm::bytecode) fn override_reflective_member<R: Read + Seek>(
+    kind: Kind,
+    linker: &mut Linker<R>,
+    check: u32,
+) -> (Signature, Body) {
+    let builtin = kind.builtin();
+    let owner = Owner::of(builtin.name()).expect("reflective member");
+    let member = linker.builtin_instance(builtin);
+    let class = linker.builtin_instance(Builtin::Class);
+    let (name, descriptor) = Query::Owner.signature();
+    let get_owner = linker.linked_reflection_accessor(owner, name, descriptor);
+    let (name, descriptor) = Query::Modifiers.signature();
+    let get_flags = linker.linked_reflection_accessor(owner, name, descriptor);
+    let mut code = vec![
+        W::LocalGet(1),
+        W::LocalGet(0),
+        W::Call(get_owner),
+        W::LocalTee(3),
+        W::LocalGet(0),
+        W::Call(get_flags),
+    ];
+    public_declaring_class(class, 3, dynamic_class::MIRROR_MODIFIERS, &mut code);
+    code.extend([W::I32Or, W::Call(check)]);
+    if kind == Kind::Constructor {
+        // Even an opened java.lang package cannot enable Class construction.
+        code.push(W::I32Eqz);
+        return_if(false, &mut code);
+        code.extend([
+            W::LocalGet(3),
+            W::Call(linker.class_mirror(class).1),
+            W::RefEq,
+            W::If(BlockType::Empty),
+            W::LocalGet(2),
+        ]);
+        return_if(false, &mut code);
+        code.extend(exceptions::throw_new(
+            linker.exception(Builtin::SecurityException),
+        ));
+        code.extend([W::End, W::I32Const(1)]);
+    }
+    code.push(W::End);
+    (
+        Signature {
+            params: vec![Value::Ref(member), Value::Ref(class), Value::Int],
+            result: Some(Value::Int),
+        },
+        Body::new([PAYLOAD], code),
+    )
+}
+
+fn public_declaring_class(class: u32, owner: u32, slot: u32, code: &mut Vec<W<'static>>) {
+    documents::field(class, slot, owner, code);
+    code.extend([
+        W::I32Const(i32::from(PUBLIC)),
+        W::I32And,
+        W::I32Const(dynamic_class::PUBLIC_DECLARING_CLASS),
+        W::I32Mul,
+    ]);
 }
 
 pub(in crate::wasm::bytecode) fn check<R: Read + Seek>(
@@ -156,6 +358,17 @@ pub(in crate::wasm::bytecode) fn override_member<R: Read + Seek>(
     };
     modules.read(class, &mut code);
     modules.same(&mut code);
+    return_if(true, &mut code);
+    code.extend([
+        W::LocalGet(modules.caller),
+        W::Call(linker.class_mirror(OBJECT).1),
+        W::RefCastNonNull(HeapType::Concrete(class)),
+        W::StructGet {
+            struct_type_index: class,
+            field_index: lookup::MODULE,
+        },
+        W::RefEq,
+    ]);
     return_if(true, &mut code);
     modules.test(class, true, linker, &mut code);
     return_if(true, &mut code);

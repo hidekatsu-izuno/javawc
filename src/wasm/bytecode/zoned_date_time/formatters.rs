@@ -6,22 +6,84 @@ use wasm_encoder::{AbstractHeapType, RefType};
 
 pub(super) const PROGRAM: u32 = 1;
 const LOCALE: u32 = 2;
+const RESOLVER: u32 = 5;
+const CHRONOLOGY: u32 = 4;
 const ZONE_OVERRIDE: u32 = 3;
 const EXTERN_HEAP: HeapType = HeapType::Abstract {
     shared: false,
     ty: AbstractHeapType::Extern,
 };
 const EXTERN: ValType = ValType::Ref(RefType::EXTERNREF);
-pub(super) const FIELDS: &[ValType] = &[ValType::I32, EXTERN, PAYLOAD, PAYLOAD];
+pub(super) const FIELDS: &[ValType] = &[ValType::I32, EXTERN, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD];
 
-pub(super) fn constant(value: i32, class: u32, code: &mut Vec<W<'static>>) {
+pub(super) fn constant<R: Read + Seek>(
+    value: i32,
+    class: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) {
     code.extend([
         W::I32Const(value),
         W::RefNull(EXTERN_HEAP),
         W::RefNull(NULL_REF),
         W::RefNull(NULL_REF),
-        W::StructNew(class),
     ]);
+    if matches!(
+        value,
+        abi::ISO_TIME | abi::ISO_OFFSET_TIME | abi::ISO_OPTIONAL_TIME
+    ) {
+        code.push(W::RefNull(NULL_REF));
+    } else {
+        iso(linker, code);
+    }
+    push_resolver(
+        if value == abi::RFC_1123 {
+            "SMART"
+        } else {
+            "STRICT"
+        },
+        linker,
+        code,
+    );
+    code.push(W::StructNew(class));
+}
+
+pub(super) fn push_resolver<R: Read + Seek>(
+    name: &str,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) {
+    let style = linker.object_constant(ResolverStyle.builtin(), name);
+    code.extend([
+        W::Call(linker.initialize(style.owner)),
+        W::GlobalGet(style.index),
+    ]);
+}
+
+pub(super) fn resolver<R: Read + Seek>(
+    set: bool,
+    class: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) {
+    if set {
+        require_nonnull(1, "resolverStyle", linker, code);
+    }
+    field(class, RESOLVER, 0, code);
+    if set {
+        code.extend([
+            W::LocalGet(1),
+            W::RefEq,
+            W::If(BlockType::Empty),
+            W::LocalGet(0),
+            W::Return,
+            W::End,
+        ]);
+        for slot in 0..RESOLVER {
+            field(class, slot, 0, code);
+        }
+        code.extend([W::LocalGet(1), W::StructNew(class)]);
+    }
 }
 
 pub(super) fn of_pattern<R: Read + Seek>(
@@ -74,18 +136,26 @@ pub(super) fn of_pattern<R: Read + Seek>(
         W::LocalGet(program),
         W::LocalGet(locale),
         W::RefNull(NULL_REF),
-        W::StructNew(linker.builtin_instance(Formatter.builtin())),
+        W::RefNull(NULL_REF),
     ]);
+    push_resolver("SMART", linker, code);
+    code.extend([W::StructNew(linker.builtin_instance(Formatter.builtin()))]);
     Ok(())
 }
 
-pub(super) fn zone<R: Read + Seek>(
+pub(super) fn override_value<R: Read + Seek>(
+    chronology: bool,
     set: bool,
     class: u32,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<()> {
-    field(class, ZONE_OVERRIDE, 0, code);
+    let slot = if chronology {
+        CHRONOLOGY
+    } else {
+        ZONE_OVERRIDE
+    };
+    field(class, slot, 0, code);
     if !set {
         return Ok(());
     }
@@ -97,13 +167,17 @@ pub(super) fn zone<R: Read + Seek>(
         W::Return,
         W::End,
     ]);
-    field(class, ZONE_OVERRIDE, 0, code);
+    field(class, slot, 0, code);
     code.extend([W::RefIsNull, W::I32Eqz, W::If(BlockType::Empty)]);
-    field(class, ZONE_OVERRIDE, 0, code);
+    field(class, slot, 0, code);
     code.extend([
         W::LocalGet(1),
         W::Call(virtual_call(
-            ZoneId.builtin(),
+            if chronology {
+                Builtin::Object
+            } else {
+                ZoneId.builtin()
+            },
             "equals",
             "(Ljava/lang/Object;)Z",
             linker,
@@ -117,7 +191,15 @@ pub(super) fn zone<R: Read + Seek>(
     field(class, STYLE, 0, code);
     field(class, PROGRAM, 0, code);
     field(class, LOCALE, 0, code);
-    code.extend([W::LocalGet(1), W::StructNew(class)]);
+    if chronology {
+        field(class, ZONE_OVERRIDE, 0, code);
+        code.push(W::LocalGet(1));
+    } else {
+        code.push(W::LocalGet(1));
+        field(class, CHRONOLOGY, 0, code);
+    }
+    field(class, RESOLVER, 0, code);
+    code.push(W::StructNew(class));
     Ok(())
 }
 
@@ -137,6 +219,45 @@ pub(super) fn locale<R: Read + Seek>(
     code.push(W::End);
 }
 
+pub(super) fn with_locale<R: Read + Seek>(
+    class: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    require_nonnull(1, "locale", linker, code);
+    locale(class, linker, code);
+    let locale_type = Builtin::Collections(crate::wasm::bytecode::collections::Class::Locale);
+    code.extend([
+        W::LocalGet(1),
+        W::Call(virtual_call(
+            locale_type,
+            "equals",
+            "(Ljava/lang/Object;)Z",
+            linker,
+        )?),
+        W::If(BlockType::Empty),
+        W::LocalGet(0),
+        W::Return,
+        W::End,
+    ]);
+    field(class, STYLE, 0, code);
+    field(class, PROGRAM, 0, code);
+    code.extend([
+        W::LocalGet(1),
+        W::RefCastNonNull(HeapType::Abstract {
+            shared: false,
+            ty: AbstractHeapType::Struct,
+        }),
+        W::Call(linker.import(Import::ZonedPatternLocale)),
+        W::LocalGet(1),
+    ]);
+    field(class, ZONE_OVERRIDE, 0, code);
+    field(class, CHRONOLOGY, 0, code);
+    field(class, RESOLVER, 0, code);
+    code.push(W::StructNew(class));
+    Ok(())
+}
+
 pub(super) fn parse_input<R: Read + Seek>(
     format: u32,
     linker: &mut Linker<R>,
@@ -145,6 +266,13 @@ pub(super) fn parse_input<R: Read + Seek>(
     let class = linker.classes.load_builtin(Formatter.builtin());
     field(class, STYLE, format, code);
     field(class, PROGRAM, format, code);
+    field(class, RESOLVER, format, code);
+    code.push(W::Call(virtual_call(
+        Builtin::Enum,
+        "ordinal",
+        "()I",
+        linker,
+    )?));
     zone_text(
         |code| field(class, ZONE_OVERRIDE, format, code),
         linker,
@@ -206,6 +334,9 @@ pub(super) fn render<R: Read + Seek>(
     code.push(W::RefIsNull);
     field(class, ZONE_OVERRIDE, 0, code);
     code.extend([W::LocalTee(ZONE_LOCAL), W::RefIsNull, W::I32And, W::I32Eqz]);
+    // Optional offsets depend on the fields exposed by the source temporal.
+    field(class, STYLE, 0, code);
+    code.extend([W::I32Const(abi::ISO_OPTIONAL_DATE), W::I32GeS, W::I32Or]);
     for value in [OffsetDateTime.builtin(), OffsetTime.builtin()] {
         let value = linker.classes.load_builtin(value);
         code.extend([
@@ -480,4 +611,131 @@ fn enable(fields: i32, code: &mut Vec<W<'static>>) {
         W::I32Or,
         W::LocalSet(AVAILABLE),
     ]);
+}
+
+pub(super) const FACTORY: &str =
+    "(Ljava/time/format/FormatStyle;)Ljava/time/format/DateTimeFormatter;";
+#[derive(Clone, Copy)]
+pub(in crate::wasm::bytecode) enum Localized {
+    Date,
+    Time,
+    Both,
+    Pair,
+    Pattern,
+}
+
+impl Localized {
+    pub(super) fn emit<R: Read + Seek>(
+        self,
+        linker: &mut Linker<R>,
+        code: &mut Vec<W<'static>>,
+    ) -> Result<Vec<ValType>> {
+        let ordinal = virtual_call(Builtin::Enum, "ordinal", "()I", linker)?;
+        let locale = match self {
+            Self::Pair => 2,
+            Self::Pattern => 3,
+            _ => 1,
+        };
+        if matches!(self, Self::Pattern) {
+            require_nonnull(2, "chrono", linker, code);
+            require_nonnull(3, "locale", linker, code);
+            code.extend([
+                W::LocalGet(0),
+                W::RefIsNull,
+                W::LocalGet(1),
+                W::RefIsNull,
+                W::I32And,
+                W::If(BlockType::Empty),
+            ]);
+            throw_message(
+                Builtin::IllegalArgumentException,
+                concat::word("Either dateStyle or timeStyle must be non-null", linker),
+                linker,
+                code,
+            );
+            code.push(W::End);
+            empty_chars(linker, code)?;
+        } else {
+            match self {
+                Self::Pair => {
+                    require_nonnull(0, "dateStyle", linker, code);
+                    require_nonnull(1, "timeStyle", linker, code);
+                }
+                Self::Both => require_nonnull(0, "dateTimeStyle", linker, code),
+                Self::Date => require_nonnull(0, "dateStyle", linker, code),
+                Self::Time => require_nonnull(0, "timeStyle", linker, code),
+                Self::Pattern => unreachable!(),
+            }
+            code.extend([
+                W::I32Const(abi::ISO_LOCAL),
+                W::Call(linker.format_locale()),
+                W::LocalSet(locale),
+            ]);
+        }
+        code.extend([
+            W::LocalGet(locale),
+            W::RefCastNonNull(HeapType::Abstract {
+                shared: false,
+                ty: AbstractHeapType::Struct,
+            }),
+            W::I32Const(i32::from(linker.classes.target_release())),
+        ]);
+        // The first eight slots hold individual styles. Pairs follow in date-major order.
+        let pair = |time| {
+            [
+                W::LocalGet(0),
+                W::Call(ordinal),
+                W::I32Const(4),
+                W::I32Mul,
+                W::I32Const(8),
+                W::I32Add,
+                W::LocalGet(time),
+                W::Call(ordinal),
+                W::I32Add,
+            ]
+        };
+        match self {
+            Self::Pattern => {
+                code.extend([
+                    W::LocalGet(1),
+                    W::RefIsNull,
+                    W::If(BlockType::Result(ValType::I32)),
+                    W::LocalGet(0),
+                    W::Call(ordinal),
+                    W::Else,
+                    W::LocalGet(0),
+                    W::RefIsNull,
+                    W::If(BlockType::Result(ValType::I32)),
+                    W::LocalGet(1),
+                    W::Call(ordinal),
+                    W::I32Const(4),
+                    W::I32Add,
+                    W::Else,
+                ]);
+                code.extend(pair(1));
+                code.extend([
+                    W::End,
+                    W::End,
+                    W::Call(linker.import(Import::ZonedLocalizedPattern)),
+                    W::StructNew(linker.runtime_string()),
+                ]);
+                return Ok(Vec::new());
+            }
+            Self::Pair => code.extend(pair(1)),
+            Self::Both => code.extend(pair(0)),
+            Self::Date => code.extend([W::LocalGet(0), W::Call(ordinal)]),
+            Self::Time => {
+                code.extend([W::LocalGet(0), W::Call(ordinal), W::I32Const(4), W::I32Add])
+            }
+        }
+        code.extend([
+            W::Call(linker.import(Import::ZonedLocalized)),
+            W::LocalGet(locale),
+            W::RefNull(NULL_REF),
+        ]);
+        iso(linker, code);
+        push_resolver("SMART", linker, code);
+        code.push(W::StructNew(linker.builtin_instance(Formatter.builtin())));
+        Ok(vec![PAYLOAD])
+    }
 }

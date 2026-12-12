@@ -26,6 +26,9 @@ pub(super) const VIEW_FIELDS: &[ValType] = &[PAYLOAD, ValType::I32, ValType::I32
 #[derive(Clone, Copy)]
 pub(in crate::wasm::bytecode) enum Method {
     Stream,
+    Supplied,
+    DelegateText(Class),
+    Delegate(&'static str, &'static str),
     View,
     HasNext,
     Next,
@@ -51,6 +54,61 @@ impl Method {
         code: &mut Vec<W<'static>>,
     ) -> Result<Vec<ValType>> {
         let locals = match self {
+            Self::Supplied => {
+                nonnull(0, linker, code);
+                code.extend([
+                    W::LocalGet(0),
+                    W::RefNull(NULL_REF),
+                    W::StructNew(instance(DeferredReferenceSplit, linker)),
+                    W::RefNull(NULL_REF),
+                    W::I32Const(0),
+                    W::StructNew(instance(SpliteratorCursor, linker)),
+                    W::LocalSet(3),
+                ]);
+                pipeline::source(
+                    Stage::ReferenceSpliterator,
+                    W::LocalGet(3),
+                    W::I32Const(0),
+                    W::LocalGet(1),
+                    linker,
+                    code,
+                );
+                code.push(W::LocalTee(3));
+                pipeline::set_parallel(3, W::LocalGet(2), linker, code);
+                vec![PAYLOAD]
+            }
+            Self::DelegateText(class) => {
+                use crate::wasm::bytecode::concat::{object_string, word};
+                let resolve = match class {
+                    DeferredLongSplit => Helper::ResolveLongSplit,
+                    DeferredReferenceSplit => Helper::ResolveReferenceSplit,
+                    _ => unreachable!(),
+                };
+                let prefix = format!("{}[", class.name().replace('/', "."));
+                code.extend([
+                    W::LocalGet(0),
+                    W::Call(linker.stream_helper(resolve)),
+                    W::LocalSet(1),
+                    W::Call(word(&prefix, linker)),
+                ]);
+                object_string(1, linker, code)?;
+                code.extend([
+                    W::Call(word("]", linker)),
+                    W::Call(linker.concatenate_strings(3)),
+                ]);
+                vec![PAYLOAD]
+            }
+            Self::Delegate(name, descriptor) => {
+                code.extend([
+                    W::LocalGet(0),
+                    W::Call(linker.stream_helper(Helper::ResolveReferenceSplit)),
+                ]);
+                if !descriptor.starts_with("()") {
+                    code.push(W::LocalGet(1));
+                }
+                code.push(W::Call(call(SPLITERATOR, name, descriptor, linker)?));
+                Vec::new()
+            }
             Self::Stream => {
                 let cursor = instance(SpliteratorCursor, linker);
                 const CURSOR: u32 = 2;

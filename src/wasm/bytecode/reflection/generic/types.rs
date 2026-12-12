@@ -327,20 +327,18 @@ impl Method {
             Self::AnnotatedBounds => {
                 if owner == VariableImpl {
                     field(class, VARIABLE, 0, &mut code);
+                    code.push(W::Call(
+                        linker.generic_query(Query::Annotated(AnnotatedQuery::Bounds)),
+                    ));
                 } else {
-                    let variable = linker.classes.load_builtin(Builtin::Generic(VariableImpl));
                     field(class, ANNOTATED_TYPE, 0, &mut code);
-                    code.extend([
-                        W::RefCastNonNull(HeapType::Concrete(variable)),
-                        W::StructGet {
-                            struct_type_index: variable,
-                            field_index: VARIABLE,
-                        },
-                    ]);
+                    code.push(W::Call(virtual_call(
+                        Builtin::Generic(Variable),
+                        "getAnnotatedBounds",
+                        "()[Ljava/lang/reflect/AnnotatedType;",
+                        linker,
+                    )?));
                 }
-                code.push(W::Call(
-                    linker.generic_query(Query::Annotated(AnnotatedQuery::Bounds)),
-                ));
             }
             Self::Equals => compare(owner, class, linker, &mut code)?,
             Self::Hash => hash(owner, class, linker, &mut code)?,

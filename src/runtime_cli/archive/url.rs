@@ -53,6 +53,17 @@ pub(super) fn link<T: 'static>(
     )?;
     linker.func_wrap(
         MODULE,
+        Import::JarUrlResolve.name(),
+        |mut caller: Caller<'_, T>, file: GuestArray, spec: GuestArray, start: i32| {
+            let base = string(&mut caller, &file)?;
+            let spec = super::http::units(&mut caller, &spec)?;
+            let tail = String::from_utf16_lossy(spec.get(start as usize..).unwrap_or_default());
+            let address = resolve_jar(&base, tail.trim_end_matches(|c| c <= ' '));
+            char_array(&mut caller, &file, address.encode_utf16())
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
         Import::JarUrlParts.name(),
         |mut caller: Caller<'_, T>, input: GuestArray, release: i32| {
             let input_text = string(&mut caller, &input)?;
@@ -64,6 +75,8 @@ pub(super) fn link<T: 'static>(
             };
             let (scheme, path) = if let Some(path) = archive.strip_prefix("javawc:") {
                 ("javawc".to_owned(), path)
+            } else if let Some(path) = archive.strip_prefix("nested:") {
+                ("nested".to_owned(), path)
             } else if let Ok(url) = Url::parse(archive, release) {
                 (url.protocol, url.path)
             } else {
@@ -302,6 +315,46 @@ fn parse_authority(
         return Err(format!("Invalid port number :{port}"));
     }
     Ok((user_info, host, port))
+}
+
+// Resolve only the entry. The enclosing archive may itself contain slashes
+// and dot segments, and percent escapes belong to JarURLConnection.
+fn resolve_jar(base: &str, spec: &str) -> String {
+    if spec.starts_with('#') {
+        return format!("jar:{base}{spec}");
+    }
+    let Some((archive, entry)) = base.rsplit_once("!/") else {
+        return "jar:".into();
+    };
+    let (path, fragment) = spec.split_at(spec.find('#').unwrap_or(spec.len()));
+    let mut parts = Vec::new();
+    let relative = if let Some(rooted) = path.strip_prefix('/') {
+        rooted
+    } else {
+        if let Some((parent, _)) = entry.rsplit_once('/') {
+            parts.extend(parent.split('/'));
+        }
+        path
+    };
+    let mut segments = relative.split('/').peekable();
+    while let Some(segment) = segments.next() {
+        match segment {
+            ".." => {
+                if parts.pop().is_none() && segments.peek().is_none() {
+                    return "jar:".into();
+                }
+            }
+            "." => {}
+            _ => {
+                parts.push(segment);
+                continue;
+            }
+        }
+        if segments.peek().is_none() {
+            parts.push("");
+        }
+    }
+    format!("jar:{archive}!/{}{fragment}", parts.join("/"))
 }
 
 fn decode_path(path: &str) -> Option<String> {

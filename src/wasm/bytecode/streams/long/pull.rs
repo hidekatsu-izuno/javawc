@@ -65,14 +65,24 @@ pub(in crate::wasm::bytecode::streams) fn advance_sources<R: Read + Seek>(
     finish(stream, VALUE, code);
     code.push(W::End);
 
-    code.extend(case(Stage::LongGenerate));
-    field_value(stream, ARGUMENT, code);
-    code.extend([
-        W::Call(call(LONG_SUPPLIER, "getAsLong", "()J", linker)?),
-        W::LocalSet(VALUE),
-    ]);
-    finish(stream, VALUE, code);
-    code.push(W::End);
+    for stage in [Stage::SizedGenerate, Stage::LongGenerate] {
+        code.extend(case(stage));
+        if stage == Stage::SizedGenerate {
+            field_value(stream, REMAINING, code);
+            code.push(W::I64Eqz);
+            return_if_exhausted(code);
+        }
+        field_value(stream, ARGUMENT, code);
+        code.extend([
+            W::Call(call(LONG_SUPPLIER, "getAsLong", "()J", linker)?),
+            W::LocalSet(VALUE),
+        ]);
+        if stage == Stage::SizedGenerate {
+            pipeline::decrement(stream, code);
+        }
+        finish(stream, VALUE, code);
+        code.push(W::End);
+    }
 
     code.extend(case(Stage::LongIterate));
     field_value(stream, POSITION, code);

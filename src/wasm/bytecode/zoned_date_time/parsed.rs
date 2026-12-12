@@ -35,6 +35,8 @@ pub(in crate::wasm::bytecode) enum Method {
     Factory(queries::Kind),
     QueryFrom,
     OffsetFrom,
+    TimeFrom,
+    OffsetParse(Class, bool),
 }
 
 impl Method {
@@ -55,12 +57,20 @@ impl Method {
         (Queries, "localDate", FACTORY) => Self::Factory(queries::Kind::LocalDate),
         (Queries, "localTime", FACTORY) => Self::Factory(queries::Kind::LocalTime),
         (QueryValue, "queryFrom", QUERY_FROM) => Self::QueryFrom,
+        (OffsetTime, "from", "(Ljava/time/temporal/TemporalAccessor;)Ljava/time/OffsetTime;") => Self::TimeFrom,
+        (OffsetDateTime, "parse", "(Ljava/lang/CharSequence;)Ljava/time/OffsetDateTime;") => Self::OffsetParse(class,false),
+        (OffsetDateTime, "parse", "(Ljava/lang/CharSequence;Ljava/time/format/DateTimeFormatter;)Ljava/time/OffsetDateTime;") => Self::OffsetParse(class,true),
+        (OffsetTime, "parse", "(Ljava/lang/CharSequence;)Ljava/time/OffsetTime;") => Self::OffsetParse(class,false),
+        (OffsetTime, "parse", "(Ljava/lang/CharSequence;Ljava/time/format/DateTimeFormatter;)Ljava/time/OffsetTime;") => Self::OffsetParse(class,true),
         (OffsetDateTime, "from", "(Ljava/time/temporal/TemporalAccessor;)Ljava/time/OffsetDateTime;") => Self::OffsetFrom,
     }
 
     pub(super) fn access(self) -> u16 {
         PUBLIC
-            | if matches!(self, Self::Factory(_) | Self::OffsetFrom) {
+            | if matches!(
+                self,
+                Self::Factory(_) | Self::OffsetFrom | Self::TimeFrom | Self::OffsetParse(..)
+            ) {
                 STATIC
             } else {
                 0
@@ -88,6 +98,45 @@ impl Method {
             }
             Self::QueryFrom => queries::from(class, linker, code),
             Self::OffsetFrom => queries::offset_date_time(class, linker, code),
+            Self::TimeFrom => queries::offset_time(class, linker, code),
+            Self::OffsetParse(kind, explicit) => {
+                if explicit {
+                    return parse_formatted(kind.builtin(), class, linker, code);
+                } else {
+                    let name = if kind == OffsetTime {
+                        "ISO_OFFSET_TIME"
+                    } else {
+                        "ISO_OFFSET_DATE_TIME"
+                    };
+                    let format = linker.object_constant(Formatter.builtin(), name);
+                    code.extend([
+                        W::Call(linker.initialize(format.owner)),
+                        W::GlobalGet(format.index),
+                    ]);
+                }
+                let descriptor = if kind == OffsetTime {
+                    "(Ljava/time/temporal/TemporalAccessor;)Ljava/time/OffsetTime;"
+                } else {
+                    "(Ljava/time/temporal/TemporalAccessor;)Ljava/time/OffsetDateTime;"
+                };
+                code.extend([
+                    W::LocalGet(0),
+                    W::Call(virtual_call(
+                        Formatter.builtin(),
+                        "parse",
+                        "(Ljava/lang/CharSequence;)Ljava/time/temporal/TemporalAccessor;",
+                        linker,
+                    )?),
+                    W::Call(instant::static_call(
+                        class,
+                        kind.builtin(),
+                        "from",
+                        descriptor,
+                        linker,
+                    )?),
+                ]);
+                Ok(Vec::new())
+            }
         }
     }
 }

@@ -2,6 +2,7 @@
 
 mod adder;
 mod array_blocking_queue;
+mod async_task;
 mod atomic_array;
 mod atomic_boolean;
 mod atomic_integer;
@@ -9,15 +10,18 @@ mod atomic_reference;
 mod atomic_reference_array;
 pub(super) mod blocking_queue;
 mod count_down_latch;
+mod deadlines;
 mod delay_queue;
 pub(super) mod executor;
 mod executor_bulk;
 pub(super) mod field_updater;
+pub(super) mod future_state;
 mod future_task;
 mod linked_blocking_deque;
 pub(super) mod locks;
 mod priority_blocking_queue;
 pub(super) mod stages;
+pub(super) mod structured;
 mod synchronous_queue;
 mod thread_factory;
 pub(super) mod thread_pool;
@@ -46,11 +50,23 @@ use super::{
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(super) enum Class {
     Future,
+    FutureState,
+    Scope,
+    ScopeImpl,
+    ScopeConfig,
+    ScopeConfigImpl,
+    ScopeTimer,
+    Subtask,
+    SubtaskImpl,
+    SubtaskState,
+    Joiner,
+    JoinerImpl,
     Stage,
     Completable,
     HttpFuture,
     HandledHttpFuture,
     Listener,
+    StagePair,
     TimeUnit,
     AtomicBoolean,
     AtomicInteger,
@@ -95,6 +111,11 @@ pub(super) enum Class {
     TimerWorker,
     TimerEntry,
     TimerReaper,
+    AsyncSupply,
+    AsyncRun,
+    AsyncStage,
+    DelayedExecutor,
+    AsyncMarker,
     QueueingFuture,
     BlockingQueue,
     LinkedBlockingQueue,
@@ -127,11 +148,23 @@ use Class::*;
 impl Class {
     pub const ALL: &'static [Self] = &[
         Future,
+        FutureState,
+        Scope,
+        ScopeImpl,
+        ScopeConfig,
+        ScopeConfigImpl,
+        ScopeTimer,
+        Subtask,
+        SubtaskImpl,
+        SubtaskState,
+        Joiner,
+        JoinerImpl,
         Stage,
         Completable,
         HttpFuture,
         HandledHttpFuture,
         Listener,
+        StagePair,
         TimeUnit,
         AtomicBoolean,
         AtomicInteger,
@@ -176,6 +209,11 @@ impl Class {
         TimerWorker,
         TimerEntry,
         TimerReaper,
+        AsyncSupply,
+        AsyncRun,
+        AsyncStage,
+        DelayedExecutor,
+        AsyncMarker,
         QueueingFuture,
         BlockingQueue,
         LinkedBlockingQueue,
@@ -200,6 +238,13 @@ impl Class {
         PriorityBlockingQueue,
         PriorityBlockingIterator,
         PriorityBlockingSpliterator,
+        Pool(thread_pool::Kind::ForkPool),
+        Pool(thread_pool::Kind::ForkFactory),
+        Pool(thread_pool::Kind::DefaultForkFactory),
+        Pool(thread_pool::Kind::ForkThread),
+        Pool(thread_pool::Kind::ForkAdapter),
+        Pool(thread_pool::Kind::ForkTask),
+        Pool(thread_pool::Kind::SubmittedTask),
         Pool(thread_pool::Kind::Pool),
         Pool(thread_pool::Kind::Worker),
         Pool(thread_pool::Kind::Handler),
@@ -222,12 +267,24 @@ impl Class {
 
     pub fn name(self) -> &'static str {
         match self {
+            Scope => "java/util/concurrent/StructuredTaskScope",
+            ScopeImpl => "java/util/concurrent/StructuredTaskScopeImpl",
+            ScopeConfig => "java/util/concurrent/StructuredTaskScope$Configuration",
+            ScopeConfigImpl => "java/util/concurrent/StructuredTaskScopeImpl$ConfigImpl",
+            ScopeTimer => "javawc/internal/ScopeTimer",
+            Subtask => "java/util/concurrent/StructuredTaskScope$Subtask",
+            SubtaskImpl => "java/util/concurrent/StructuredTaskScopeImpl$SubtaskImpl",
+            SubtaskState => "java/util/concurrent/StructuredTaskScope$Subtask$State",
+            Joiner => "java/util/concurrent/StructuredTaskScope$Joiner",
+            JoinerImpl => "java/util/concurrent/StructuredTaskScopeImpl$JoinerImpl",
             Future => "java/util/concurrent/Future",
+            FutureState => "java/util/concurrent/Future$State",
             Stage => "java/util/concurrent/CompletionStage",
             Completable => "java/util/concurrent/CompletableFuture",
             HttpFuture => "javawc/internal/ArchiveHttpFuture",
             HandledHttpFuture => "javawc/internal/HandledHttpFuture",
             Listener => "javawc/internal/FutureListener",
+            StagePair => "javawc/internal/StagePair",
             TimeUnit => "java/util/concurrent/TimeUnit",
             AtomicBoolean => "java/util/concurrent/atomic/AtomicBoolean",
             AtomicInteger => "java/util/concurrent/atomic/AtomicInteger",
@@ -276,6 +333,11 @@ impl Class {
             TimerWorker => "javawc/internal/TimerWorker",
             TimerEntry => "javawc/internal/TimerEntry",
             TimerReaper => "javawc/internal/TimerReaper",
+            AsyncSupply => "java/util/concurrent/CompletableFuture$AsyncSupply",
+            AsyncRun => "java/util/concurrent/CompletableFuture$AsyncRun",
+            DelayedExecutor => "java/util/concurrent/CompletableFuture$DelayedExecutor",
+            AsyncStage => "javawc/internal/AsyncStage",
+            AsyncMarker => "java/util/concurrent/CompletableFuture$AsynchronousCompletionTask",
             QueueingFuture => "java/util/concurrent/ExecutorCompletionService$QueueingFuture",
             BlockingQueue => "java/util/concurrent/BlockingQueue",
             LinkedBlockingQueue => "java/util/concurrent/LinkedBlockingQueue",
@@ -305,7 +367,9 @@ impl Class {
             DelayQueue => "java/util/concurrent/DelayQueue",
             PriorityBlockingQueue => "java/util/concurrent/PriorityBlockingQueue",
             PriorityBlockingIterator => "java/util/concurrent/PriorityBlockingQueue$Itr",
-            PriorityBlockingSpliterator => "java/util/concurrent/PriorityBlockingQueue$PBQSpliterator",
+            PriorityBlockingSpliterator => {
+                "java/util/concurrent/PriorityBlockingQueue$PBQSpliterator"
+            }
             Pool(kind) => kind.name(),
         }
     }
@@ -313,7 +377,7 @@ impl Class {
     pub fn parent(self) -> Builtin {
         match self {
             HttpFuture | HandledHttpFuture => Builtin::Concurrent(Completable),
-            TimeUnit => Builtin::Enum,
+            TimeUnit | FutureState | SubtaskState => Builtin::Enum,
             AtomicInteger | AtomicLong | Striped64 => Builtin::Number,
             IntegerFieldUpdaterImpl => Builtin::Concurrent(AtomicIntegerFieldUpdater),
             LongFieldUpdaterImpl => Builtin::Concurrent(AtomicLongFieldUpdater),
@@ -341,6 +405,20 @@ impl Class {
 
     pub fn interfaces(self) -> &'static [Builtin] {
         match self {
+            Scope => &[Builtin::AutoCloseable],
+            ScopeImpl => &[Builtin::Concurrent(Scope)],
+            ScopeConfigImpl => &[Builtin::Concurrent(ScopeConfig)],
+            ScopeTimer => &[Builtin::Sam(super::sam::RUNNABLE)],
+            Subtask => &[Builtin::Sam(super::sam::SUPPLIER)],
+            SubtaskImpl => &[
+                Builtin::Concurrent(Subtask),
+                Builtin::Sam(super::sam::RUNNABLE),
+            ],
+            JoinerImpl => &[Builtin::Concurrent(Joiner)],
+            AsyncSupply | AsyncRun | AsyncStage => &[
+                Builtin::Sam(super::sam::RUNNABLE),
+                Builtin::Concurrent(AsyncMarker),
+            ],
             Completable => &[Builtin::Concurrent(Future), Builtin::Concurrent(Stage)],
             AtomicBoolean | AtomicInteger | AtomicLong | AtomicLongArray | AtomicIntegerArray
             | AtomicReference | AtomicReferenceArray | LongAdder | DoubleAdder => {
@@ -352,7 +430,7 @@ impl Class {
             OwnableSynchronizer | QueuedSynchronizer | Semaphore => &[Builtin::Serializable],
             LockCondition => &[Builtin::Concurrent(Condition), Builtin::Serializable],
             DefaultThreadFactory => &[Builtin::Sam(super::sam::THREAD_FACTORY)],
-            ExecutorService => &[Builtin::Sam(super::sam::EXECUTOR)],
+            DelayedExecutor | ExecutorService => &[Builtin::Sam(super::sam::EXECUTOR)],
             AbstractExecutorService => &[executor::EXECUTOR_SERVICE],
             RunnableFuture => &[
                 Builtin::Sam(super::sam::RUNNABLE),
@@ -395,10 +473,10 @@ impl Class {
 
     pub fn access(self) -> u16 {
         match self {
-            Future | Stage | Lock | ReadWriteLock | Condition | ExecutorService
-            | RunnableFuture | BlockingQueue | BlockingDeque | Delayed => {
-                PUBLIC | ABSTRACT | INTERFACE
-            }
+            ScopeImpl | ScopeConfigImpl | ScopeTimer | SubtaskImpl | JoinerImpl => FINAL,
+            Scope | ScopeConfig | Subtask | Joiner | AsyncMarker | Future | Stage | Lock
+            | ReadWriteLock | Condition | ExecutorService | RunnableFuture | BlockingQueue
+            | BlockingDeque | Delayed => PUBLIC | ABSTRACT | INTERFACE,
             Striped64 => ABSTRACT,
             SemaphoreSync => ABSTRACT,
             SemaphoreFair | SemaphoreNonfair => FINAL,
@@ -438,6 +516,7 @@ impl Class {
             HttpFuture
             | HandledHttpFuture
             | Listener
+            | StagePair
             | LockQueue
             | LockWaiter
             | SynchronousWaiter
@@ -448,16 +527,21 @@ impl Class {
             ArrayQueueIterator | LinkedDequeIterator | LinkedDequeDescendingIterator => 0,
             ConcurrentDequeIterator | ConcurrentDequeDescendingIterator => PRIVATE,
             PriorityBlockingIterator | PriorityBlockingSpliterator => FINAL,
-            TimeUnit => PUBLIC | FINAL | ENUM,
+            TimeUnit | FutureState | SubtaskState => PUBLIC | FINAL | ENUM,
             Executors => PUBLIC,
             DefaultThreadFactory => 0,
-            QueueingFuture => FINAL,
+            AsyncSupply | AsyncRun | AsyncStage | DelayedExecutor | QueueingFuture => FINAL,
             Pool(kind) => kind.access(),
         }
     }
 
     pub fn fields(self) -> &'static [ValType] {
         match self {
+            ScopeImpl => structured::SCOPE_FIELDS,
+            ScopeConfigImpl => &[PAYLOAD; 3],
+            ScopeTimer => &[PAYLOAD, ValType::I64, ValType::I64],
+            SubtaskImpl => structured::TASK_FIELDS,
+            JoinerImpl => structured::JOINER_FIELDS,
             Completable => &[ValType::I32, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD],
             HttpFuture => &[
                 ValType::Ref(RefType::EXTERNREF),
@@ -468,6 +552,8 @@ impl Class {
                 ValType::Ref(RefType::EXTERNREF),
             ],
             HandledHttpFuture => &[PAYLOAD],
+            DelayedExecutor => &[PAYLOAD, ValType::I64],
+            StagePair | AsyncStage => &[PAYLOAD, PAYLOAD, PAYLOAD],
             Listener => &[PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, ValType::I32],
             AtomicBoolean | AtomicInteger => &[ValType::I32],
             IntegerFieldUpdaterImpl | LongFieldUpdaterImpl => field_updater::FIELDS,
@@ -493,7 +579,7 @@ impl Class {
             TimerWorker => timer::WORKER_FIELDS,
             TimerEntry => timer::ENTRY_FIELDS,
             TimerReaper => timer::REAPER_FIELDS,
-            QueueingFuture => &[PAYLOAD, PAYLOAD],
+            AsyncSupply | AsyncRun | QueueingFuture => &[PAYLOAD, PAYLOAD],
             LinkedBlockingQueue => blocking_queue::FIELDS,
             LinkedBlockingDeque => linked_blocking_deque::FIELDS,
             ConcurrentLinkedDeque => linked_blocking_deque::unbounded::FIELDS,
@@ -552,8 +638,17 @@ const FUTURE_BI_CONSUMER: &str =
 #[derive(Clone, Copy)]
 enum Operation {
     Constructor,
+    Aggregate(bool),
     Completed(bool),
     Complete(bool),
+    Schedule(Class, bool, bool),
+    RunAsync(bool),
+    SubmitStage(i32, bool),
+    ResumeStage,
+    Timeout(bool),
+    Delayed(bool),
+    ExecuteDelayed,
+    DefaultExecutor,
     Cancel,
     Done,
     Exceptional,
@@ -564,7 +659,11 @@ enum Operation {
     GetNow,
     Identity,
     Stage(i32),
+    Pair(i32),
     Unit(time_unit::Method),
+    Inspect(Class, future_state::Query),
+    StateValues,
+    StateValueOf,
     UnitValues,
     UnitValueOf,
     Atomic(atomic_boolean::Method, u16),
@@ -579,6 +678,7 @@ enum Operation {
     ThreadFactory(thread_factory::Method),
     ThreadRandom(thread_random::Method),
     Executor(executor::Method),
+    Structured(structured::Method),
     FutureTask(future_task::Method),
     Latch(count_down_latch::Method),
     Timer(timer::Method),
@@ -603,11 +703,33 @@ pub(super) struct Method {
 impl Method {
     runtime_methods! {
         class, _name, _descriptor => Op;
+            (Completable, "orTimeout", "(JLjava/util/concurrent/TimeUnit;)Ljava/util/concurrent/CompletableFuture;") => Op::Timeout(false),
+            (Completable, "completeOnTimeout", "(Ljava/lang/Object;JLjava/util/concurrent/TimeUnit;)Ljava/util/concurrent/CompletableFuture;") => Op::Timeout(true),
+            (Completable, "delayedExecutor", "(JLjava/util/concurrent/TimeUnit;)Ljava/util/concurrent/Executor;") => Op::Delayed(false),
+            (Completable, "delayedExecutor", "(JLjava/util/concurrent/TimeUnit;Ljava/util/concurrent/Executor;)Ljava/util/concurrent/Executor;") => Op::Delayed(true),
+            (DelayedExecutor, "execute", "(Ljava/lang/Runnable;)V") => Op::ExecuteDelayed,
+            (AsyncStage, "run", "()V") => Op::ResumeStage,
+            (AsyncSupply, "run", "()V") => Op::RunAsync(true),
+            (AsyncRun, "run", "()V") => Op::RunAsync(false),
+            (Completable, "defaultExecutor", "()Ljava/util/concurrent/Executor;") => Op::DefaultExecutor,
+            (Completable, "completeAsync", "(Ljava/util/function/Supplier;)Ljava/util/concurrent/CompletableFuture;") => Op::Schedule(AsyncSupply, true, false),
+            (Completable, "completeAsync", "(Ljava/util/function/Supplier;Ljava/util/concurrent/Executor;)Ljava/util/concurrent/CompletableFuture;") => Op::Schedule(AsyncSupply, true, true),
+            (Completable, "supplyAsync", "(Ljava/util/function/Supplier;)Ljava/util/concurrent/CompletableFuture;") => Op::Schedule(AsyncSupply, false, false),
+            (Completable, "supplyAsync", "(Ljava/util/function/Supplier;Ljava/util/concurrent/Executor;)Ljava/util/concurrent/CompletableFuture;") => Op::Schedule(AsyncSupply, false, true),
+            (Completable, "runAsync", FUTURE_RUNNABLE) => Op::Schedule(AsyncRun, false, false),
+            (Completable, "runAsync", "(Ljava/lang/Runnable;Ljava/util/concurrent/Executor;)Ljava/util/concurrent/CompletableFuture;") => Op::Schedule(AsyncRun, false, true),
             (Completable, "<init>", "()V") => Op::Constructor,
+            (Completable, "allOf", "([Ljava/util/concurrent/CompletableFuture;)Ljava/util/concurrent/CompletableFuture;") => Op::Aggregate(false),
+            (Completable, "anyOf", "([Ljava/util/concurrent/CompletableFuture;)Ljava/util/concurrent/CompletableFuture;") => Op::Aggregate(true),
             (Completable, "completedFuture", "(Ljava/lang/Object;)Ljava/util/concurrent/CompletableFuture;") => Op::Completed(false),
             (Completable, "failedFuture", "(Ljava/lang/Throwable;)Ljava/util/concurrent/CompletableFuture;") => Op::Completed(true),
             (Completable, "complete", "(Ljava/lang/Object;)Z") => Op::Complete(false),
             (Completable, "completeExceptionally", "(Ljava/lang/Throwable;)Z") => Op::Complete(true),
+            (Future | Completable | FutureTask, "state", "()Ljava/util/concurrent/Future$State;") => Op::Inspect(class, future_state::Query::State),
+            (Future | Completable | FutureTask, "resultNow", OBJECT) => Op::Inspect(class, future_state::Query::Result),
+            (Future | Completable | FutureTask, "exceptionNow", "()Ljava/lang/Throwable;") => Op::Inspect(class, future_state::Query::Exception),
+            (FutureState, "values", "()[Ljava/util/concurrent/Future$State;") => Op::StateValues,
+            (FutureState, "valueOf", "(Ljava/lang/String;)Ljava/util/concurrent/Future$State;") => Op::StateValueOf,
             (Future | Completable, "cancel", "(Z)Z") => Op::Cancel,
             (Future | Completable, "isDone", "()Z") => Op::Done,
             (Future | Completable, "isCancelled", "()Z") => Op::Cancelled,
@@ -617,6 +739,18 @@ impl Method {
             (Completable, "join", OBJECT) => Op::Join,
             (Completable, "getNow", "(Ljava/lang/Object;)Ljava/lang/Object;") => Op::GetNow,
             (Stage | Completable, "toCompletableFuture", COMPLETABLE) => Op::Identity,
+            (Stage | Completable, "thenCombine", "(Ljava/util/concurrent/CompletionStage;Ljava/util/function/BiFunction;)Ljava/util/concurrent/CompletionStage;") => Op::Pair(COMBINE),
+            (Completable, "thenCombine", "(Ljava/util/concurrent/CompletionStage;Ljava/util/function/BiFunction;)Ljava/util/concurrent/CompletableFuture;") => Op::Pair(COMBINE),
+            (Stage | Completable, "thenAcceptBoth", "(Ljava/util/concurrent/CompletionStage;Ljava/util/function/BiConsumer;)Ljava/util/concurrent/CompletionStage;") => Op::Pair(ACCEPT_BOTH),
+            (Completable, "thenAcceptBoth", "(Ljava/util/concurrent/CompletionStage;Ljava/util/function/BiConsumer;)Ljava/util/concurrent/CompletableFuture;") => Op::Pair(ACCEPT_BOTH),
+            (Stage | Completable, "runAfterBoth", "(Ljava/util/concurrent/CompletionStage;Ljava/lang/Runnable;)Ljava/util/concurrent/CompletionStage;") => Op::Pair(RUN_BOTH),
+            (Completable, "runAfterBoth", "(Ljava/util/concurrent/CompletionStage;Ljava/lang/Runnable;)Ljava/util/concurrent/CompletableFuture;") => Op::Pair(RUN_BOTH),
+            (Stage | Completable, "applyToEither", "(Ljava/util/concurrent/CompletionStage;Ljava/util/function/Function;)Ljava/util/concurrent/CompletionStage;") => Op::Pair(APPLY_EITHER),
+            (Completable, "applyToEither", "(Ljava/util/concurrent/CompletionStage;Ljava/util/function/Function;)Ljava/util/concurrent/CompletableFuture;") => Op::Pair(APPLY_EITHER),
+            (Stage | Completable, "acceptEither", "(Ljava/util/concurrent/CompletionStage;Ljava/util/function/Consumer;)Ljava/util/concurrent/CompletionStage;") => Op::Pair(ACCEPT_EITHER),
+            (Completable, "acceptEither", "(Ljava/util/concurrent/CompletionStage;Ljava/util/function/Consumer;)Ljava/util/concurrent/CompletableFuture;") => Op::Pair(ACCEPT_EITHER),
+            (Stage | Completable, "runAfterEither", "(Ljava/util/concurrent/CompletionStage;Ljava/lang/Runnable;)Ljava/util/concurrent/CompletionStage;") => Op::Pair(RUN_EITHER),
+            (Completable, "runAfterEither", "(Ljava/util/concurrent/CompletionStage;Ljava/lang/Runnable;)Ljava/util/concurrent/CompletableFuture;") => Op::Pair(RUN_EITHER),
             (Stage | Completable, "thenApply", STAGE_FUNCTION) => Op::Stage(APPLY),
             (Completable, "thenApply", FUTURE_FUNCTION) => Op::Stage(APPLY),
             (Stage | Completable, "thenAccept", STAGE_CONSUMER) => Op::Stage(ACCEPT),
@@ -633,6 +767,8 @@ impl Method {
             (Completable, "handle", FUTURE_BI_FUNCTION) => Op::Stage(HANDLE),
             (Stage | Completable, "whenComplete", STAGE_BI_CONSUMER) => Op::Stage(OBSERVE),
             (Completable, "whenComplete", FUTURE_BI_CONSUMER) => Op::Stage(OBSERVE),
+            (TimeUnit, "toChronoUnit", "()Ljava/time/temporal/ChronoUnit;") => Op::Unit(time_unit::Method::ToChrono),
+            (TimeUnit, "of", "(Ljava/time/temporal/ChronoUnit;)Ljava/util/concurrent/TimeUnit;") => Op::Unit(time_unit::Method::FromChrono),
             (TimeUnit, "toNanos", "(J)J") => Op::Unit(time_unit::Method::To(time_unit::NANO)),
             (TimeUnit, "toMicros", "(J)J") => Op::Unit(time_unit::Method::To(time_unit::MICRO)),
             (TimeUnit, "toMillis", "(J)J") => Op::Unit(time_unit::Method::To(time_unit::MILLI)),
@@ -664,6 +800,14 @@ impl Method {
 
     pub fn find(class: Class, name: &str, descriptor: &str) -> Option<Self> {
         let operation = Self::operation(class, name, descriptor)
+            .or_else(|| {
+                if !matches!(class, Stage | Completable) || !name.ends_with("Async") {
+                    return None;
+                }
+                async_task::methods(class)
+                    .find(|e| e.0 == name && e.1 == descriptor)
+                    .map(|e| Op::SubmitStage(e.2, e.3))
+            })
             .or_else(|| adder::Method::operation(class, name, descriptor).map(Op::Adder))
             .or_else(|| atomic_integer::Method::find(class, name, descriptor).map(Op::AtomicNumber))
             .or_else(|| field_updater::Method::find(class, name, descriptor).map(Op::FieldUpdater))
@@ -683,6 +827,7 @@ impl Method {
                 thread_factory::Method::operation(class, name, descriptor).map(Op::ThreadFactory)
             })
             .or_else(|| executor::Method::operation(class, name, descriptor).map(Op::Executor))
+            .or_else(|| structured::Method::operation(class, name, descriptor).map(Op::Structured))
             .or_else(|| future_task::Method::operation(class, name, descriptor).map(Op::FutureTask))
             .or_else(|| count_down_latch::Method::operation(class, name, descriptor).map(Op::Latch))
             .or_else(|| timer::Method::operation(class, name, descriptor).map(Op::Timer))
@@ -713,7 +858,9 @@ impl Method {
                 thread_random::Method::operation(class, name, descriptor).map(Op::ThreadRandom)
             })
             .or_else(|| thread_pool::Method::find(class, name, descriptor).map(Op::ThreadPool))?;
-        let flags = if matches!(class, Future | Stage | Lock | ReadWriteLock | Condition) {
+        let flags = if matches!(operation, Op::Inspect(..)) {
+            PUBLIC
+        } else if matches!(class, Future | Stage | Lock | ReadWriteLock | Condition) {
             PUBLIC | ABSTRACT
         } else if let Op::Lock(method) = operation {
             method.flags()
@@ -723,6 +870,8 @@ impl Method {
             method.flags()
         } else if let Op::Executor(method) = operation {
             method.flags()
+        } else if let Op::Structured(method) = operation {
+            method.flags(class)
         } else if let Op::FutureTask(method) = operation {
             method.flags()
         } else if let Op::BlockingQueue(method) = operation {
@@ -751,9 +900,19 @@ impl Method {
             method.flags()
         } else if let Op::AtomicReferenceArray(method) = operation {
             method.flags()
+        } else if matches!(operation, Op::Aggregate(_)) {
+            PUBLIC | STATIC | crate::java::classfile::VARARGS
         } else if matches!(
             operation,
-            Op::Completed(_) | Op::UnitValues | Op::UnitValueOf | Op::LockSupport(_)
+            Op::Delayed(_)
+                | Op::Schedule(_, false, _)
+                | Op::Completed(_)
+                | Op::Unit(time_unit::Method::FromChrono)
+                | Op::StateValues
+                | Op::StateValueOf
+                | Op::UnitValues
+                | Op::UnitValueOf
+                | Op::LockSupport(_)
         ) {
             PUBLIC | STATIC
         } else {
@@ -764,6 +923,7 @@ impl Method {
 
     pub(super) fn signatures(class: Class) -> impl Iterator<Item = (&'static str, &'static str)> {
         Self::operation_signatures(class)
+            .chain(async_task::methods(class).map(|e| (e.0, e.1)))
             .chain(adder::Method::operation_signatures(class))
             .chain(atomic_integer::Method::signatures(class))
             .chain(field_updater::Method::signatures(class))
@@ -775,6 +935,7 @@ impl Method {
             .chain(thread_factory::Method::operation_signatures(class))
             .chain(thread_random::Method::operation_signatures(class))
             .chain(executor::Method::operation_signatures(class))
+            .chain(structured::Method::operation_signatures(class))
             .chain(future_task::Method::operation_signatures(class))
             .chain(count_down_latch::Method::operation_signatures(class))
             .chain(timer::Method::operation_signatures(class))
@@ -790,8 +951,14 @@ impl Method {
 
     pub fn since(&self) -> u16 {
         match self.operation {
-            Op::Completed(true) => 9,
-            Op::Stage(RECOVER_COMPOSE) => 12,
+            Op::Timeout(_)
+            | Op::Delayed(_)
+            | Op::ExecuteDelayed
+            | Op::DefaultExecutor
+            | Op::Schedule(_, true, _)
+            | Op::Completed(true) => 9,
+            Op::Inspect(..) | Op::StateValues | Op::StateValueOf => 19,
+            Op::Stage(RECOVER_COMPOSE) | Op::SubmitStage(RECOVER | RECOVER_COMPOSE, _) => 12,
             Op::Unit(method) => method.since(),
             Op::Atomic(_, release) => release,
             Op::AtomicNumber(method) => method.since(),
@@ -802,6 +969,7 @@ impl Method {
             Op::Executor(method) => method.since(),
             Op::PriorityBlocking(method) => method.since(),
             Op::ThreadPool(method) => method.since(),
+            Op::Structured(_) => 25,
             _ => 8,
         }
     }
@@ -851,6 +1019,7 @@ impl Method {
             Op::ThreadFactory(method) => locals = method.emit(class, linker, &mut code)?,
             Op::ThreadRandom(method) => locals = method.emit(class, linker, &mut code)?,
             Op::Executor(method) => locals = method.emit(class, linker, &mut code)?,
+            Op::Structured(method) => locals = method.emit(class, linker, &mut code)?,
             Op::FutureTask(method) => locals = method.emit(class, linker, &mut code)?,
             Op::BlockingQueue(method) => locals = method.emit(class, linker, &mut code)?,
             Op::BlockingDeque(method) => locals = method.emit(class, linker, &mut code)?,
@@ -863,9 +1032,20 @@ impl Method {
             Op::Timer(method) => locals = method.emit(class, linker, &mut code)?,
             Op::ThreadPool(method) => locals = method.emit(class, linker, &mut code)?,
             Op::Identity => code.push(W::LocalGet(0)),
+            Op::Inspect(owner, query) => locals = query.emit(owner, class, linker, &mut code)?,
+            Op::StateValues => enums::values(Builtin::Concurrent(FutureState), linker, &mut code)?,
+            Op::StateValueOf => {
+                enums::value_of(Builtin::Concurrent(FutureState), linker, &mut code)
+            }
             Op::UnitValues => enums::values(Builtin::Concurrent(TimeUnit), linker, &mut code)?,
             Op::UnitValueOf => enums::value_of(Builtin::Concurrent(TimeUnit), linker, &mut code),
             Op::Unit(method) => locals = method.emit(class, linker, &mut code)?,
+            Op::DefaultExecutor => async_task::common(class, linker, &mut code)?,
+            Op::Schedule(task, existing, explicit) => {
+                locals = async_task::schedule(class, task, existing, explicit, linker, &mut code)?
+            }
+            Op::RunAsync(supply) => locals = async_task::run(class, supply, linker, &mut code)?,
+            Op::Aggregate(any) => locals = stages::aggregate(any, linker, &mut code)?,
             Op::Completed(failure) => {
                 initial_state(failure, 0, linker, &mut code);
                 code.push(W::LocalGet(0));
@@ -873,6 +1053,38 @@ impl Method {
                 code.push(W::StructNew(
                     linker.builtin_instance(Builtin::Concurrent(Completable)),
                 ));
+            }
+            Op::Timeout(value) => {
+                deadlines::timeout(class, value, linker, &mut code);
+                locals.push(ValType::I64);
+            }
+            Op::Delayed(explicit) => {
+                deadlines::factory(class, explicit, linker, &mut code)?;
+                locals.push(ValType::I64);
+            }
+            Op::ExecuteDelayed => deadlines::execute(class, linker, &mut code),
+            Op::ResumeStage => code.extend([
+                W::LocalGet(0),
+                cast(class),
+                W::Call(linker.import(Import::FutureResume)),
+            ]),
+            Op::SubmitStage(kind, explicit) => {
+                async_task::prepare(class, kind, explicit, linker, &mut code)?;
+                if is_pair(kind) {
+                    stages::pair(kind | ASYNC, linker, &mut code)?;
+                    locals.extend([PAYLOAD, PAYLOAD]);
+                } else {
+                    stages::attach(kind | ASYNC, linker, &mut code);
+                    locals.push(PAYLOAD);
+                }
+                if explicit {
+                    // The executor argument slot is free after wrapping the callback.
+                    locals.pop();
+                }
+            }
+            Op::Pair(kind) => {
+                stages::pair(kind, linker, &mut code)?;
+                locals.extend([PAYLOAD, PAYLOAD]);
             }
             Op::Stage(kind) => {
                 nonnull(1, linker, &mut code);
@@ -1233,17 +1445,14 @@ pub(super) fn refresh<R: Read + Seek>(linker: &mut Linker<R>) -> Result<(Signatu
     ]);
     code.extend(http::protocol_failure(RESULT, linker));
     code.extend([W::LocalSet(RESULT), W::End]);
-    for (status, exhausted) in [
-        (abi::HTTP_NO_RESPONSE_HEAD, false),
-        (abi::HTTP_NO_HEAD_RETRY_LIMIT, true),
-    ] {
+    for status in http::EXCHANGE_FAILURES {
         code.extend([
             W::LocalGet(STATUS),
             W::I32Const(status),
             W::I32Eq,
             W::If(BlockType::Empty),
         ]);
-        http::no_response_head(exhausted, linker, &mut code);
+        http::exchange_failure(status, RESULT, linker, &mut code)?;
         code.extend([W::LocalSet(RESULT), W::End]);
     }
     code.extend([
@@ -1297,16 +1506,11 @@ pub(super) fn refresh<R: Read + Seek>(linker: &mut Linker<R>) -> Result<(Signatu
         W::I32Const(abi::HTTP_PROTOCOL_FAILURE),
         W::I32Eq,
         W::I32Or,
-        W::LocalGet(STATUS),
-        W::I32Const(abi::HTTP_NO_RESPONSE_HEAD),
-        W::I32Eq,
-        W::I32Or,
-        W::LocalGet(STATUS),
-        W::I32Const(abi::HTTP_NO_HEAD_RETRY_LIMIT),
-        W::I32Eq,
-        W::I32Or,
-        W::If(BlockType::Result(PAYLOAD)),
     ]);
+    for status in http::EXCHANGE_FAILURES {
+        code.extend([W::LocalGet(STATUS), W::I32Const(status), W::I32Eq, W::I32Or]);
+    }
+    code.push(W::If(BlockType::Result(PAYLOAD)));
     code.extend([W::LocalGet(RESULT), W::Else]);
     for (status, message) in [
         (abi::HTTP_CLIENT_CLOSED, "closed"),

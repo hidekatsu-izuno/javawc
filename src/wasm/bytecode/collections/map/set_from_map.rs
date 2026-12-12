@@ -1,6 +1,7 @@
 //! Sets whose membership and traversal are defined by a caller-supplied map.
 
 use super::*;
+use crate::java::classfile::{BRIDGE, SYNTHETIC};
 use crate::wasm::bytecode::{boxing::Primitive, concat, documents::virtual_call};
 
 const BACKING: u32 = 0;
@@ -17,6 +18,10 @@ const TEXT: &str = "()Ljava/lang/String;";
 pub(in crate::wasm::bytecode) enum Method {
     Factory(bool),
     Reverse,
+    LinkedReverse,
+    Original,
+    ReverseBridge,
+    Forward(&'static str, &'static str),
     Map(&'static str, &'static str),
     Keys(Builtin, &'static str, &'static str),
     Update(bool),
@@ -34,12 +39,12 @@ impl Method {
         (SetFromMap, "clear", "()V") => Self::Map("clear", "()V"),
         (SetFromMap, "contains", HAS) => Self::Map("containsKey", HAS),
         (SetFromMap, "add" | "remove", HAS) => Self::Update(name == "add"),
-        (SetFromMap, "iterator", ITERATOR) => Self::Keys(Builtin::Collections(Set), "iterator", ITERATOR),
+        (SetFromMap | ReversedLinkedSet, "iterator", ITERATOR) => Self::Keys(Builtin::Collections(Set), "iterator", ITERATOR),
         (SetFromMap, "equals", HAS) => Self::Keys(Builtin::Object, "equals", HAS),
         (SetFromMap, "hashCode", "()I") => Self::Keys(Builtin::Object, "hashCode", "()I"),
         (SetFromMap, "toString", TEXT) => Self::Keys(Builtin::Object, "toString", TEXT),
-        (SetFromMap, "toArray", ARRAY) => Self::Keys(Builtin::Collections(Collection), "toArray", ARRAY),
-        (SetFromMap, "toArray", TYPED_ARRAY) => Self::Keys(Builtin::Collections(Collection), "toArray", TYPED_ARRAY),
+        (SetFromMap | ReversedLinkedSet, "toArray", ARRAY) => Self::Keys(Builtin::Collections(Collection), "toArray", ARRAY),
+        (SetFromMap | ReversedLinkedSet, "toArray", TYPED_ARRAY) => Self::Keys(Builtin::Collections(Collection), "toArray", TYPED_ARRAY),
         (SetFromMap, "containsAll", BULK) => Self::Keys(Builtin::Collections(Collection), "containsAll", BULK),
         (SetFromMap, "removeAll", BULK) => Self::Keys(Builtin::Collections(Collection), "removeAll", BULK),
         (SetFromMap, "retainAll", BULK) => Self::Keys(Builtin::Collections(Collection), "retainAll", BULK),
@@ -48,17 +53,30 @@ impl Method {
         (SetFromMap, "spliterator", SPLIT) => Self::Keys(Builtin::Collections(Set), "spliterator", SPLIT),
         (SetFromMap, "stream", STREAM) => Self::Keys(Builtin::Collections(Collection), "stream", STREAM),
         (SetFromMap, "parallelStream", STREAM) => Self::Keys(Builtin::Collections(Collection), "parallelStream", STREAM),
-        (SequencedSetFromMap, "reversed", SEQ_SET | SEQ_COLLECTION) => Self::Reverse,
-        (SequencedSetFromMap, "addFirst" | "addLast", "(Ljava/lang/Object;)V") => Self::Position(name == "addLast"),
-        (SequencedSetFromMap, "getFirst", NEXT) => Self::Edge("firstEntry"),
-        (SequencedSetFromMap, "getLast", NEXT) => Self::Edge("lastEntry"),
-        (SequencedSetFromMap, "removeFirst", NEXT) => Self::Edge("pollFirstEntry"),
-        (SequencedSetFromMap, "removeLast", NEXT) => Self::Edge("pollLastEntry"),
+        (SequencedSetFromMap, "reversed", SEQ_SET) => Self::Reverse,
+        (LinkedHashSet, "reversed", SEQ_SET) => Self::LinkedReverse,
+        (ReversedLinkedSet, "reversed", SEQ_SET) => Self::Original,
+        (LinkedHashSet | ReversedLinkedSet | SequencedSetFromMap, "reversed", SEQ_COLLECTION) => Self::ReverseBridge,
+        (ReversedLinkedSet, "size", "()I") => Self::Forward("size", "()I"),
+        (ReversedLinkedSet, "add", HAS) => Self::Forward("add", HAS),
+        (ReversedLinkedSet, "addFirst", "(Ljava/lang/Object;)V") => Self::Forward("addLast", "(Ljava/lang/Object;)V"),
+        (ReversedLinkedSet, "addLast", "(Ljava/lang/Object;)V") => Self::Forward("addFirst", "(Ljava/lang/Object;)V"),
+        (ReversedLinkedSet, "getFirst", NEXT) => Self::Forward("getLast", NEXT),
+        (ReversedLinkedSet, "getLast", NEXT) => Self::Forward("getFirst", NEXT),
+        (ReversedLinkedSet, "removeFirst", NEXT) => Self::Forward("removeLast", NEXT),
+        (ReversedLinkedSet, "removeLast", NEXT) => Self::Forward("removeFirst", NEXT),
+        (SequencedSetFromMap | LinkedHashSet, "addFirst" | "addLast", "(Ljava/lang/Object;)V") => Self::Position(name == "addLast"),
+        (SequencedSetFromMap | LinkedHashSet, "getFirst", NEXT) => Self::Edge("firstEntry"),
+        (SequencedSetFromMap | LinkedHashSet, "getLast", NEXT) => Self::Edge("lastEntry"),
+        (SequencedSetFromMap | LinkedHashSet, "removeFirst", NEXT) => Self::Edge("pollFirstEntry"),
+        (SequencedSetFromMap | LinkedHashSet, "removeLast", NEXT) => Self::Edge("pollLastEntry"),
     }
 
     pub(super) fn access(self) -> u16 {
         if matches!(self, Self::Factory(_)) {
             PUBLIC | STATIC
+        } else if matches!(self, Self::ReverseBridge) {
+            PUBLIC | BRIDGE | SYNTHETIC
         } else {
             PUBLIC
         }
@@ -66,7 +84,14 @@ impl Method {
 
     pub(super) fn since(self) -> u16 {
         match self {
-            Self::Factory(true) | Self::Reverse | Self::Position(_) | Self::Edge(_) => 21,
+            Self::Factory(true)
+            | Self::LinkedReverse
+            | Self::Original
+            | Self::ReverseBridge
+            | Self::Forward(..)
+            | Self::Reverse
+            | Self::Position(_)
+            | Self::Edge(_) => 21,
             _ => 8,
         }
     }
@@ -94,6 +119,59 @@ impl Method {
                 );
                 code.push(W::End);
                 wrap(class, 0, sequenced, linker, &mut code)?;
+                vec![]
+            }
+            Self::ReverseBridge => {
+                code.extend([
+                    W::LocalGet(0),
+                    W::Call(virtual_method(
+                        class,
+                        SequencedSet,
+                        "reversed",
+                        SEQ_SET,
+                        linker,
+                    )?),
+                ]);
+                vec![]
+            }
+            Self::LinkedReverse => {
+                // Keep the original set for reversed() and virtual updates. Iteration
+                // uses a live view of the same linked map in the opposite order.
+                code.push(W::LocalGet(0));
+                read(class, BACKING, 0, &mut code);
+                code.extend([
+                    W::Call(virtual_method(
+                        class,
+                        SequencedMap,
+                        "sequencedKeySet",
+                        SEQ_SET,
+                        linker,
+                    )?),
+                    W::Call(virtual_method(
+                        class,
+                        SequencedSet,
+                        "reversed",
+                        SEQ_SET,
+                        linker,
+                    )?),
+                    W::StructNew(linker.builtin_instance(Builtin::Collections(ReversedLinkedSet))),
+                ]);
+                vec![]
+            }
+            Self::Original => {
+                read(class, BACKING, 0, &mut code);
+                vec![]
+            }
+            Self::Forward(name, descriptor) => {
+                delegate(
+                    class,
+                    BACKING,
+                    Builtin::Collections(LinkedHashSet),
+                    name,
+                    descriptor,
+                    linker,
+                    &mut code,
+                )?;
                 vec![]
             }
             Self::Reverse => {

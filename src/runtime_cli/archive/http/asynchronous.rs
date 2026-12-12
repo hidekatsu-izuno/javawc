@@ -1,5 +1,6 @@
 //! Nonblocking HTTP transfers that keep WasmGC values on the calling store.
 
+pub(in crate::runtime_cli::archive) mod push;
 use crate::runtime_cli::archive::object::Payload as _;
 
 use std::{
@@ -17,7 +18,9 @@ use tokio::{
     sync::Notify,
     task::{AbortHandle, JoinHandle},
 };
-use wasmtime::{Caller, ExternRef, Linker, Result, Rooted, StructRef, Val, bail, error::Context};
+use wasmtime::{
+    AsContextMut, Caller, ExternRef, Linker, Result, Rooted, StructRef, Val, bail, error::Context,
+};
 use wasmtime_wasi::runtime;
 use wasmtime_wasi_http::Error;
 
@@ -90,6 +93,7 @@ impl Delivery {
 }
 
 pub(super) struct HttpTask {
+    pushes: Option<Arc<push::Dispatch>>,
     job: Mutex<Option<Job>>,
     mode: i32,
     client: Arc<ClientTasks>,
@@ -146,6 +150,7 @@ impl ClientTasks {
             (Job::Transfer(job), delivery)
         };
         Ok(HttpTask {
+            pushes: None,
             job: Mutex::new(Some(job)),
             mode,
             client: Arc::clone(self),
@@ -370,7 +375,16 @@ impl HttpTask {
         if wait == 0 && !job.is_finished() {
             return Ok(None);
         }
-        let result = runtime::in_tokio(wait_for(job, wait));
+        let result = if let Some(pushes) = &self.pushes {
+            runtime::in_tokio(async {
+                tokio::select! {
+                    result = wait_for(job,wait) => result,
+                    _ = pushes.ready.notified() => None,
+                }
+            })
+        } else {
+            runtime::in_tokio(wait_for(job, wait))
+        };
         Ok(result.map(|result| {
             state.take();
             match result {
@@ -441,6 +455,7 @@ pub(super) fn link<T: 'static>(
                 connect_timeout,
                 policy,
                 0,
+                None,
                 runtime,
             )
         },
@@ -465,9 +480,43 @@ pub(super) fn link<T: 'static>(
                 connect_timeout,
                 policy,
                 scheduling,
+                None,
                 runtime,
             )
         },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::PrepareHttpPush.name(),
+        move |caller: Caller<'_, T>,
+              client,
+              original,
+              mode,
+              request_timeout,
+              connect_timeout,
+              policy,
+              scheduling,
+              handler: Option<Rooted<wasmtime::EqRef>>,
+              template: Rooted<StructRef>| {
+            let pushes = handler.map(|handler| (handler, template));
+            start(
+                caller,
+                client,
+                original,
+                mode,
+                request_timeout,
+                connect_timeout,
+                policy,
+                scheduling,
+                pushes,
+                runtime,
+            )
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::AcceptHttpPush.name(),
+        move |caller: Caller<'_, T>, token, mode| push::accept(caller, token, mode, runtime),
     )?;
     linker.func_wrap(
         abi::MODULE,
@@ -525,6 +574,7 @@ fn start<T>(
     connect_timeout: i64,
     policy: i32,
     scheduling: i32,
+    pushes: Option<(Rooted<wasmtime::EqRef>, Rooted<StructRef>)>,
     runtime: fn(&mut T) -> &mut Runtime,
 ) -> Result<Rooted<ExternRef>> {
     super::check_mode(mode, true)?;
@@ -534,7 +584,20 @@ fn start<T>(
     let tasks = get_or_create(&mut caller, &client)?;
     let wake_stages = Arc::clone(&runtime(caller.data_mut()).stages.ready);
     let release = client_release(&mut caller, Some(&client))?;
+    let pushes = pushes
+        .map(|(handler, template)| {
+            push::Dispatch::new(
+                &mut caller,
+                handler,
+                template,
+                original,
+                tasks.clone(),
+                runtime,
+            )
+        })
+        .transpose()?;
     let options = TransferOptions {
+        push: pushes.as_ref().map(|dispatch| dispatch.handler(release)),
         mode,
         release,
         legacy: None,
@@ -564,7 +627,8 @@ fn start<T>(
             runtime,
         )?,
     };
-    let job = spawn_inner(tasks, wake_stages, request, options, scheduling)?;
+    let mut job = spawn_inner(tasks, wake_stages, request, options, scheduling)?;
+    job.pushes = pushes;
     ExternRef::new(&mut caller, job)
 }
 
@@ -632,7 +696,18 @@ fn poll<T>(
     };
     let job = host_data::<HttpTask, T>(&caller, &task)?;
     let mode = job.mode;
-    let Some(result) = job.poll(wait)? else {
+    let pushes = job.pushes.clone();
+    if pushes
+        .as_ref()
+        .is_some_and(|p| p.delivering.load(Ordering::Acquire))
+    {
+        return Ok((abi::HTTP_PENDING, None));
+    }
+    let result = job.poll(wait)?;
+    if pushes.is_some() {
+        push::pump(&mut caller.as_context_mut(), runtime)?;
+    }
+    let Some(result) = result else {
         return Ok((abi::HTTP_PENDING, None));
     };
     let result = match result {
@@ -641,6 +716,7 @@ fn poll<T>(
         Completion::Aborted => return Ok((abi::HTTP_CLIENT_ABORTED, None)),
     };
     if result.is_err() {
+        let job = host_data::<HttpTask, T>(&caller, &task)?;
         let callbacks = job.tls_callbacks.clone();
         let upload = job.upload.clone();
         let cookies = job.cookies.clone();

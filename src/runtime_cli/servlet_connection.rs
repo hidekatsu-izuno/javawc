@@ -46,21 +46,47 @@ impl SocketConnection {
     }
 }
 
+#[derive(Default)]
+pub(super) struct CloseState {
+    requested: bool,
+    awaiting_headers: bool,
+}
+
 #[derive(Clone)]
-pub(super) struct CloseConnection(watch::Sender<bool>);
+pub(super) struct CloseConnection(watch::Sender<CloseState>);
 
 impl CloseConnection {
-    pub(super) fn channel() -> (Self, watch::Receiver<bool>) {
-        let (sender, receiver) = watch::channel(false);
+    pub(super) fn channel() -> (Self, watch::Receiver<CloseState>) {
+        let (sender, receiver) = watch::channel(CloseState::default());
         (Self(sender), receiver)
     }
 
+    // A late Servlet error can request closure before the committed
+    // response crosses the component boundary. Notify Hyper only after
+    // the service returns the headers, so shutdown cannot rewrite them.
+    pub(super) fn begin_response(&self) {
+        self.0.send_if_modified(|state| {
+            state.awaiting_headers = true;
+            false
+        });
+    }
+
+    pub(super) fn headers_ready(&self) {
+        self.0.send_if_modified(|state| {
+            state.awaiting_headers = false;
+            state.requested
+        });
+    }
+
     pub(super) fn request(&self) {
-        self.0.send_replace(true);
+        self.0.send_if_modified(|state| {
+            state.requested = true;
+            !state.awaiting_headers
+        });
     }
 
     pub(super) fn requested(&self) -> bool {
-        *self.0.borrow()
+        self.0.borrow().requested
     }
 }
 

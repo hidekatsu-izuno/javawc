@@ -160,6 +160,25 @@ pub(super) fn link(linker: &mut Linker<Host>) -> wasmtime::Result<()> {
     credentials::link(linker)?;
     linker.func_wrap(
         abi::MODULE,
+        Import::ServletDeclareRole.name(),
+        |mut caller: Caller<'_, Host>, role: super::GuestArray| -> wasmtime::Result<()> {
+            wasmtime::ensure!(caller.data().starting, "role declaration after startup");
+            let units = super::archive::http::units(&mut caller, &role)?;
+            // Unpaired surrogates cannot match a UTF-8 realm entry. Never
+            // substitute the replacement character into a role name.
+            if let Ok(role) = String::from_utf16(&units)
+                && !role.is_empty()
+                && role != "*"
+            {
+                let policies = &mut caller.data_mut().routing.security;
+                policies.role_references.declare_role(&role);
+                policies.index.declare_role(&role);
+            }
+            Ok(())
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
         Import::ServletRequireSecurity.name(),
         |caller: Caller<'_, Host>| -> wasmtime::Result<()> {
             wasmtime::ensure!(

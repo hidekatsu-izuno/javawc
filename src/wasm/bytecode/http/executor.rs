@@ -140,7 +140,6 @@ pub(in crate::wasm::bytecode) fn wait_on_future<R: Read + Seek>(
         .classes
         .load_builtin(Builtin::Concurrent(concurrent::Class::Completable));
     let awaiter = virtual_call(linker, Class::ExecutorAwaiter.name(), "await", AWAIT, true)?;
-    let drive = linker.import(Import::FutureDrive);
     code.extend([
         W::LocalGet(1),
         W::I64Eqz,
@@ -160,12 +159,10 @@ pub(in crate::wasm::bytecode) fn wait_on_future<R: Read + Seek>(
         W::Return,
         W::End,
         W::End,
-        W::LocalGet(0),
-        cast(future),
-        W::LocalGet(1),
-        W::Call(drive),
     ]);
-    Ok(vec![PAYLOAD])
+    // Plain CompletableFuture tasks can also depend on guest executor threads.
+    poll_cooperatively(0, 1, 3, linker, code);
+    Ok(vec![PAYLOAD, ValType::I64, ValType::I64])
 }
 
 pub(super) fn await_cooperatively<R: Read + Seek>(

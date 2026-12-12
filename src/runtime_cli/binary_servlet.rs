@@ -197,6 +197,11 @@ impl Deployment {
             &module,
         )?;
         let instance = linker.instantiate(&mut store, &module)?;
+        let resolver = instance.get_func(
+            &mut store,
+            javawc::wasm::dynamic_class::RESOLVE_ARCHIVE_CLASS,
+        );
+        store.data_mut().archive.archive_class_resolver = resolver;
         let asynchronous = asynchronous::Exports::from_instance(&mut store, &instance)?;
         let stream_callbacks = asynchronous::StreamCallbacks::from_instance(&mut store, &instance)?;
         let upgrade = upgrade::Exports::from_instance(&mut store, &instance)?;
@@ -714,7 +719,7 @@ impl Exchange {
                 .boxed_unsync()
         };
         let mut response = self.response_with_body(body);
-        if head && self.status_allows_body() {
+        if head && size != 0 && self.status_allows_body() {
             response
                 .headers_mut()
                 .entry(header::CONTENT_LENGTH)
@@ -730,6 +735,17 @@ impl Exchange {
                 header::TRANSFER_ENCODING,
                 HeaderValue::from_static("chunked"),
             );
+        }
+        // Match the Tomcat HTTP/1 connector's statusDropsConnection policy
+        // at first commit, including explicit setStatus and streaming bodies.
+        if matches!(self.version, Version::HTTP_10 | Version::HTTP_11)
+            && matches!(
+                self.status.as_u16(),
+                400 | 408 | 411 | 413 | 414 | 500 | 501 | 503
+            )
+        {
+            self.headers
+                .insert(header::CONNECTION, HeaderValue::from_static("close"));
         }
         self.locale.apply_header(&mut self.headers);
         let mut response = Response::new(body);

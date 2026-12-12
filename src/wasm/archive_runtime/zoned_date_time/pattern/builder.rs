@@ -213,23 +213,31 @@ impl Pattern {
             self.case_insensitive(true);
             self.0.push(Part::Rfc1123);
         } else {
-            if matches!(style, ISO_LOCAL | ISO_OFFSET | ISO_ZONED) {
+            if !matches!(style, ISO_TIME | ISO_DATE) {
                 self.case_insensitive(true);
             }
-            if style != ISO_TIME {
+            if !time_only(style) {
                 let date: Vec<_> = "uuuu-MM-dd".encode_utf16().collect();
                 self.append_pattern(&date).expect("ISO date pattern");
             }
-            if style != ISO_DATE {
-                if style != ISO_TIME {
+            if !date_only(style) {
+                if !time_only(style) {
                     self.append_literal(vec![u16::from(b'T')]);
                 }
                 self.0.push(Part::IsoTime);
             }
-            if matches!(style, ISO_OFFSET | ISO_ZONED) {
-                self.0.push(Part::IsoOffset);
+            if optional_offset(style)
+                || matches!(
+                    style,
+                    ISO_OFFSET_DATE | ISO_OFFSET_TIME | ISO_OFFSET | ISO_ZONED
+                )
+            {
+                self.0.push(Part::IsoOffset {
+                    require_minutes: matches!(style, ISO_OFFSET_TIME | ISO_OFFSET_DATE),
+                    optional: optional_offset(style),
+                });
             }
-            if style == ISO_ZONED {
+            if matches!(style, ISO_ZONED | ISO_OPTIONAL_DATE_TIME) {
                 self.0.push(Part::IsoRegion);
             }
         }
@@ -332,7 +340,7 @@ impl Parsed {
         parser.expect(b' ')?;
         set(
             &mut self.offset,
-            parser.offset(true, release)?,
+            parser.offset(true, release == 8)?,
             parser.position,
         )
     }

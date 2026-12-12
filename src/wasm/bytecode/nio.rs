@@ -5,6 +5,7 @@ pub(super) mod char_buffer;
 pub(super) mod charset_decoder;
 pub(super) mod charset_encoder;
 pub(super) mod coder_result;
+mod custom_coder;
 mod integral_buffer;
 pub(super) mod mapping;
 pub(super) mod primitive;
@@ -30,7 +31,7 @@ const CONTENT: u32 = 4;
 pub(super) const OFFSET: u32 = 5;
 const FLAGS: u32 = 6;
 const READ_ONLY: i32 = 1;
-const DIRECT: i32 = 2;
+pub(super) const DIRECT: i32 = 2;
 const LITTLE_ENDIAN: i32 = 4;
 const SEQUENCE: i32 = 8;
 pub(super) const BYTE_ORDERS: &[&str] = &["BIG_ENDIAN", "LITTLE_ENDIAN"];
@@ -321,6 +322,7 @@ pub(super) enum Method {
     Primitive(primitive::Operation),
     Mapped(mapping::Method),
     Character(char_buffer::Method),
+    CustomCoder(custom_coder::Method),
     CharsetDecoder(charset_decoder::Method),
     CharsetEncoder(charset_encoder::Method),
     CoderResult(coder_result::Method),
@@ -440,6 +442,9 @@ impl Method {
     }
 
     pub fn find(class: Class, name: &str, descriptor: &str) -> Option<Self> {
+        if let Some(method) = custom_coder::Method::operation(class, name, descriptor) {
+            return Some(Self::CustomCoder(method));
+        }
         if let Decoder(class) = class {
             return charset_decoder::Method::operation(class, name, descriptor)
                 .map(Self::CharsetDecoder);
@@ -478,6 +483,7 @@ impl Method {
             .chain(primitive::Operation::signatures(class))
             .chain(char_buffer::Method::operation_signatures(class))
             .chain(integral_buffer::Method::signatures(class))
+            .chain(custom_coder::Method::operation_signatures(class))
             .chain(charset_encoder::Method::operation_signatures(class))
             .chain(coder_result::Method::operation_signatures(class))
             .chain(
@@ -511,6 +517,7 @@ impl Method {
                 | Self::FileVisitOptionValues
                 | Self::FileVisitOptionByName => STATIC,
                 Self::Character(method) => method.access(),
+                Self::CustomCoder(method) => return method.access(),
                 Self::CharsetDecoder(method) => method.access(),
                 Self::CharsetEncoder(method) => method.access(),
                 Self::CoderResult(method) => method.access(),
@@ -572,6 +579,7 @@ impl Method {
             Self::Primitive(operation) => operation.emit(layout, linker, &mut code),
             Self::Mapped(operation) => operation.emit(layout, linker, &mut code),
             Self::Character(method) => method.emit(layout, linker, &mut code)?,
+            Self::CustomCoder(method) => method.emit(class, linker, &mut code)?,
             Self::CharsetDecoder(method) => {
                 let class = linker.classes.load_builtin(Builtin::Nio(class));
                 method.emit(class, layout, linker, &mut code)?
@@ -745,7 +753,7 @@ impl Layout {
         code.push(W::I32Add);
     }
 
-    fn flag(self, object: u32, mask: i32, code: &mut Vec<W<'static>>) {
+    pub(super) fn flag(self, object: u32, mask: i32, code: &mut Vec<W<'static>>) {
         self.get(object, FLAGS, code);
         code.extend([W::I32Const(mask), W::I32And]);
     }

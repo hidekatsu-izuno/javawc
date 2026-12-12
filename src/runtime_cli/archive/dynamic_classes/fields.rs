@@ -1,17 +1,23 @@
 //! Discover fields by declaring class and access the compiled class's storage.
 
+pub(super) mod bytecode;
+
 use javawc::wasm::{
-    archive_runtime::{MODULE, module_access},
-    dynamic_class,
+    archive_runtime::{
+        MODULE,
+        method_metadata::{Owner as ReflectionOwner, Query},
+        module_access,
+    },
+    dynamic_class::{self, ReflectionMetadata},
 };
-use wasmtime::{Caller, Func, Linker, Rooted, Val, error::Context};
+use wasmtime::{Caller, Func, Instance, Linker, Rooted, TypedFunc, Val, error::Context};
 
 use super::{
     super::{Runtime, WasiAccess},
     GuestArray, Import, Object, Payload, Result, array, char_array, compiled_image, encoded_type,
-    linkage,
+    instantiate_image, linkage,
     public_methods::{ReadReference, Reference, elements, read_array, structure},
-    string_units, units,
+    reflection_image, string_units, units,
 };
 
 pub(super) fn slot(id: i32) -> usize {
@@ -45,6 +51,16 @@ pub(super) fn link<T: 'static>(
               accessor: Object,
               package: Object,
               open: i32| {
+            if let Some(allowed) = super::proxy_modules::package_access(
+                &mut caller,
+                state,
+                owner,
+                Some(accessor),
+                package,
+                open != 0,
+            )? {
+                return Ok(i32::from(allowed));
+            }
             let name = owner.payload_field(&mut caller, module_access::MODULE_NAME)?;
             let Some(name) = string_units(&mut caller, name)? else {
                 return Ok(1);
@@ -109,6 +125,14 @@ pub(super) fn link<T: 'static>(
     )?;
     linker.func_wrap(
         MODULE,
+        Import::ReadDefinedFieldMetadata.name(),
+        move |mut caller: Caller<'_, T>, id: i32, query: i32, operand: Reference| {
+            let query = Query::from_id(query).context("unknown field reflection query")?;
+            read_metadata(&mut caller, state, wasi, id, query, operand)
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
         Import::QueryDefinedFields.name(),
         |mut caller: Caller<'_, T>,
          owner: Object,
@@ -147,6 +171,15 @@ pub(super) fn link<T: 'static>(
     )?;
     linker.func_wrap(
         MODULE,
+        Import::InitializeDefinedStaticField.name(),
+        move |mut caller: Caller<'_, T>, id: i32| {
+            let (owner, index) = field_location(state(caller.data_mut()), id)?;
+            let (image, _) = static_image(&mut caller, state, wasi, owner, index)?;
+            initialize(&mut caller, state, image)
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
         Import::AccessDefinedField.name(),
         move |mut caller: Caller<'_, T>,
               id: i32,
@@ -167,6 +200,36 @@ pub(super) fn link<T: 'static>(
         },
     )?;
     Ok(())
+}
+
+fn read_metadata<T: 'static>(
+    caller: &mut Caller<'_, T>,
+    state: fn(&mut T) -> &mut Runtime,
+    wasi: WasiAccess<T>,
+    id: i32,
+    query: Query,
+    operand: Reference,
+) -> Result<Reference> {
+    let metadata = query
+        .field_metadata()
+        .context("invalid field reflection query")?;
+    let (owner, position) = field_location(state(caller.data_mut()), id)?;
+    let key = ReflectionMetadata::Field { position, metadata };
+    let image = reflection_image(caller, state, wasi, owner, key)?;
+    let function: TypedFunc<Reference, Reference> = image.get_typed_func(
+        &mut *caller,
+        &dynamic_class::reflection_export(ReflectionOwner::Field, query),
+    )?;
+    function.call(caller, operand)
+}
+
+fn field_location(runtime: &Runtime, id: i32) -> Result<(i32, usize)> {
+    runtime
+        .defined_classes
+        .fields
+        .get(slot(id))
+        .and_then(|slot| *slot)
+        .context("unknown runtime-defined Java field")
 }
 
 struct Callbacks {
@@ -238,13 +301,13 @@ fn access<T: 'static>(
     value: Reference,
 ) -> Result<(i64, Reference)> {
     let (owner, index, class) = {
-        let classes = &state(caller.data_mut()).defined_classes;
-        let &(owner, index) = classes
-            .fields
-            .get(slot(id))
-            .and_then(Option::as_ref)
-            .context("unknown runtime-defined Java field")?;
-        (owner, index, classes.classes[&owner].class.clone())
+        let runtime = state(caller.data_mut());
+        let (owner, index) = field_location(runtime, id)?;
+        (
+            owner,
+            index,
+            runtime.defined_classes.classes[&owner].class.clone(),
+        )
     };
     let (_, descriptor, flags) = class
         .fields()
@@ -252,35 +315,10 @@ fn access<T: 'static>(
         .context("missing runtime-defined Java field")?;
     let static_field = i32::from(flags) & i32::from(dynamic_class::STATIC_ACCESS) != 0;
     let mut args = Vec::new();
-    let image_owner = if static_field {
-        owner
-    } else {
+    if !static_field {
         let receiver = receiver.context("missing runtime-defined field receiver")?;
-        let object = receiver
-            .as_struct(&*caller)?
-            .context("invalid runtime-defined field receiver")?;
-        let value = Val::AnyRef(Some(receiver.to_anyref()));
-        if let Some(classify) = super::array_classes::object_classifier(caller) {
-            super::array_classes::record_transfer(caller, state, classify, &value)?;
-        }
-        args.push(value);
-        linkage::receiver_id(caller, state, object)?
-            .context("unknown runtime-defined field receiver")?
-    };
-    let (image, instance_members) = compiled_image(caller, state, wasi, image_owner)
-        .map_err(|error| wasmtime::format_err!("{error:#}"))?;
-    if static_field {
-        image
-            .get_typed_func::<(), ()>(&mut *caller, dynamic_class::INITIALIZER)?
-            .call(&mut *caller, ())?;
+        args.push(Val::AnyRef(Some(receiver.to_anyref())));
     }
-    let export_owner = if instance_members { owner } else { 0 };
-    let function = image
-        .get_func(
-            &mut *caller,
-            &dynamic_class::field_export(export_owner, index, write),
-        )
-        .context("missing runtime-defined field accessor")?;
     if write {
         args.push(match descriptor.as_bytes()[0] {
             b'J' => Val::I64(bits),
@@ -289,11 +327,17 @@ fn access<T: 'static>(
             b'L' | b'[' => Val::AnyRef(value.map(|value| value.to_anyref())),
             _ => Val::I32(bits as i32),
         });
-        super::array_classes::call(caller, state, image, function, &args, &mut [])?;
-        return Ok((0, None));
     }
     let mut result = [Val::I32(0)];
-    super::array_classes::call(caller, state, image, function, &args, &mut result)?;
+    call_storage(
+        caller,
+        state,
+        wasi,
+        (owner, index),
+        dynamic_class::FieldOperation::new(static_field, write),
+        &args,
+        &mut result[..usize::from(!write)],
+    )?;
     Ok(match result[0] {
         Val::I32(value) => (i64::from(value), None),
         Val::I64(value) => (value, None),
@@ -308,4 +352,125 @@ fn access<T: 'static>(
         ),
         _ => unreachable!("runtime-defined Java field type"),
     })
+}
+
+fn call_storage<T: 'static>(
+    caller: &mut Caller<'_, T>,
+    state: fn(&mut T) -> &mut Runtime,
+    wasi: WasiAccess<T>,
+    (owner, index): (i32, usize),
+    operation: dynamic_class::FieldOperation,
+    args: &[Val],
+    results: &mut [Val],
+) -> Result<()> {
+    let (image, function) = storage_accessor(caller, state, wasi, (owner, index), operation, args)?;
+    super::array_classes::call(caller, state, image, function, args, results)
+}
+
+fn storage_accessor<T: 'static>(
+    caller: &mut Caller<'_, T>,
+    state: fn(&mut T) -> &mut Runtime,
+    wasi: WasiAccess<T>,
+    (owner, index): (i32, usize),
+    operation: dynamic_class::FieldOperation,
+    args: &[Val],
+) -> Result<(Instance, Func)> {
+    let (image, instance_members) = if operation.is_static() {
+        static_image(caller, state, wasi, owner, index)?
+    } else {
+        let actual = receiver_class(caller, state, args[0])?
+            .context("unknown runtime-defined field receiver")?;
+        compiled_image(caller, state, wasi, actual)
+            .map_err(|error| wasmtime::format_err!("{error:#}"))?
+    };
+    if operation.is_static() {
+        initialize(caller, state, image)?;
+    }
+    let export_owner = if instance_members { owner } else { 0 };
+    let function = image
+        .get_func(
+            &mut *caller,
+            &dynamic_class::field_export(export_owner, index, operation.write()),
+        )
+        .context("missing runtime-defined field accessor")?;
+    Ok((image, function))
+}
+
+fn initialize<T>(
+    caller: &mut Caller<'_, T>,
+    state: fn(&mut T) -> &mut Runtime,
+    image: Instance,
+) -> Result<()> {
+    let initializer = image
+        .get_func(&mut *caller, dynamic_class::INITIALIZER)
+        .context("missing field declaring class initializer")?;
+    super::array_classes::call(caller, state, image, initializer, &[], &mut [])
+}
+
+fn static_image<T: 'static>(
+    caller: &mut Caller<'_, T>,
+    state: fn(&mut T) -> &mut Runtime,
+    wasi: WasiAccess<T>,
+    owner: i32,
+    field: usize,
+) -> Result<(Instance, bool)> {
+    let definition = state(caller.data_mut())
+        .defined_classes
+        .classes
+        .get_mut(&owner)
+        .context("missing static field declaring class")?;
+    let class = definition.class.clone();
+    if let Some(image) = definition.image {
+        return Ok((image, class.has_instance_members()));
+    }
+    if !class.has_instance_members() {
+        return compiled_image(caller, state, wasi, owner)
+            .map_err(|error| wasmtime::format_err!("{error:#}"));
+    }
+    let pending = match definition.static_field_images.entry(field) {
+        std::collections::hash_map::Entry::Occupied(entry) => {
+            return entry
+                .get()
+                .map(|image| (image, true))
+                .context("recursive compilation of static field");
+        }
+        std::collections::hash_map::Entry::Vacant(entry) => entry,
+    };
+    pending.insert(None);
+    let image = linkage::compile(
+        caller,
+        state,
+        &class,
+        owner,
+        dynamic_class::CompileEntry::StaticField(field),
+    )
+    .and_then(|wasm| instantiate_image(caller, state, wasi, &wasm));
+    let images = &mut state(caller.data_mut())
+        .defined_classes
+        .classes
+        .get_mut(&owner)
+        .context("missing static field declaring class after linking")?
+        .static_field_images;
+    match image {
+        Ok(image) => {
+            images.insert(field, Some(image));
+            Ok((image, true))
+        }
+        Err(error) => {
+            images.remove(&field);
+            Err(wasmtime::format_err!("{error:#}"))
+        }
+    }
+}
+
+fn receiver_class<T>(
+    caller: &mut Caller<'_, T>,
+    state: fn(&mut T) -> &mut Runtime,
+    value: Val,
+) -> Result<Option<i32>> {
+    let object = structure(caller, value)?.context("invalid runtime-defined field receiver")?;
+    if let Some(classify) = super::array_classes::object_classifier(caller) {
+        super::array_classes::record_transfer(caller, state, classify, &value)?;
+    }
+    linkage::receiver_id(caller, state, object)
 }

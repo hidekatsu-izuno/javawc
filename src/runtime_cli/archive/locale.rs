@@ -9,7 +9,7 @@ use super::{
     object::{Payload, PayloadAllocator, PayloadType},
 };
 
-mod currency;
+pub(super) mod currency;
 mod display;
 mod language_tag;
 mod week;
@@ -33,6 +33,11 @@ pub(super) fn link<T: 'static>(
     linker: &mut Linker<T>,
     runtime: fn(&mut T) -> &mut Runtime,
 ) -> Result<()> {
+    linker.func_wrap(
+        abi::MODULE,
+        Import::AvailableLocales.name(),
+        available_locales::<T>,
+    )?;
     currency::link(linker)?;
     week::link(linker)?;
     linker.func_wrap(
@@ -198,6 +203,27 @@ pub(super) fn link<T: 'static>(
 
 fn hash_unit(hash: i32, unit: u16) -> i32 {
     hash.wrapping_mul(31).wrapping_add(i32::from(unit))
+}
+
+fn available_locales<T>(
+    caller: Caller<'_, T>,
+    locale: Object,
+    string: Object,
+    chars: Array,
+    array: Array,
+    release: i32,
+) -> Result<Array> {
+    const DATA: [&str; 5] = [
+        include_str!("../../runtime_data/available-locales-8.txt"),
+        include_str!("../../runtime_data/available-locales-11.txt"),
+        include_str!("../../runtime_data/available-locales-17.txt"),
+        include_str!("../../runtime_data/available-locales-21.txt"),
+        include_str!("../../runtime_data/available-locales-25.txt"),
+    ];
+    let rows = DATA[super::string_case::release_index(release)?]
+        .lines()
+        .map(|row| row.split('|'));
+    locale_array(caller, locale, string, chars, array, rows)
 }
 
 pub(super) fn break_locales<T>(

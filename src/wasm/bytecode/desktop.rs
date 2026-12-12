@@ -57,6 +57,7 @@ const IMAGE_FIELDS: &[ValType] = &[
 pub(super) enum Class {
     GraphicsEnvironment,
     HeadlessEnvironment,
+    Component,
     GraphicsDevice,
     Graphics,
     Graphics2D,
@@ -105,6 +106,7 @@ impl Class {
     pub const ALL: &'static [Self] = &[
         Self::GraphicsEnvironment,
         Self::HeadlessEnvironment,
+        Self::Component,
         Self::GraphicsDevice,
         Self::Graphics,
         Self::Graphics2D,
@@ -153,6 +155,7 @@ impl Class {
         match self {
             Self::GraphicsEnvironment => "java/awt/GraphicsEnvironment",
             Self::HeadlessEnvironment => "sun/java2d/HeadlessGraphicsEnvironment",
+            Self::Component => "java/awt/Component",
             Self::GraphicsDevice => "java/awt/GraphicsDevice",
             Self::Graphics => "java/awt/Graphics",
             Self::Graphics2D => "java/awt/Graphics2D",
@@ -249,6 +252,7 @@ impl Class {
         PUBLIC
             | match self {
                 Self::GraphicsEnvironment
+                | Self::Component
                 | Self::GraphicsDevice
                 | Self::Graphics
                 | Self::Graphics2D
@@ -273,9 +277,11 @@ impl Class {
 
     pub fn interfaces(self) -> &'static [Builtin] {
         match self {
-            Self::Point | Self::Point2DFloat | Self::Point2DDouble | Self::Rectangle => {
-                &[Builtin::Serializable]
-            }
+            Self::Component
+            | Self::Point
+            | Self::Point2DFloat
+            | Self::Point2DDouble
+            | Self::Rectangle => &[Builtin::Serializable],
             Self::Point2D => &[Builtin::Cloneable],
             Self::RectangularShape => &[Builtin::Desktop(Self::Shape), Builtin::Cloneable],
             Self::WritableRenderedImage => &[Builtin::Desktop(Self::RenderedImage)],

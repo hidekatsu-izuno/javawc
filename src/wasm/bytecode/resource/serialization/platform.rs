@@ -16,6 +16,7 @@ pub(in crate::wasm::bytecode) const LIST_SIZE: u32 = collections::ARRAY_LIST_SIZ
 
 pub(in crate::wasm::bytecode) fn slot(builtin: Builtin, name: &str) -> Option<u32> {
     Some(match (builtin, name) {
+        (Builtin::Wrapper(_), "value") => 0,
         (Builtin::StackTraceElement, name) => return stack_trace::wire_slot(name),
         (Builtin::Collections(Collection::ArraysList), "a") => LIST_ELEMENTS,
         (Builtin::Collections(Collection::Uuid), "leastSigBits") => uuid::LEAST,
@@ -29,6 +30,12 @@ pub(in crate::wasm::bytecode) fn slot(builtin: Builtin, name: &str) -> Option<u3
         }
         (Builtin::Collections(Collection::PriorityQueue), "comparator") => {
             collections::priority_queue::wire::WIRE_ORDERING
+        }
+        (lambda::PROXY, name) => {
+            return lambda::FIELDS
+                .iter()
+                .position(|&(n, _)| n == name)
+                .map(|i| i as u32);
         }
         (enum_set::PROXY, "elementType") => enum_set::ELEMENT_TYPE,
         (enum_set::PROXY, "elements") => enum_set::ELEMENTS,
@@ -68,6 +75,13 @@ const TRACE_9: Fields = &[
 pub(in crate::wasm::bytecode) fn descriptor(builtin: Builtin, release: u16) -> Option<Descriptor> {
     use Builtin::*;
     let (uid, fields, custom): (i64, Fields, bool) = match builtin {
+        Wrapper(_) | Number => {
+            let binary_name = builtin.name().replace('/', ".");
+            let &(_, uid, fields) = PLATFORM_DESCRIPTORS
+                .iter()
+                .find(|entry| entry.0 == binary_name)?;
+            (uid, fields, false)
+        }
         Throwable => (
             -3042686055658047285,
             &[
@@ -142,6 +156,7 @@ pub(in crate::wasm::bytecode) fn descriptor(builtin: Builtin, release: u16) -> O
             &[("keyType", "Ljava/lang/Class;")],
             true,
         ),
+        lambda::PROXY => (8025925345765570181, lambda::FIELDS, false),
         enum_set::PROXY => (
             362491234563181265,
             &[

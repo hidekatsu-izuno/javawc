@@ -2,6 +2,7 @@
 
 mod field_metadata;
 pub(in crate::wasm::bytecode) mod hooks;
+mod lambda;
 pub(in crate::wasm::bytecode) mod named;
 pub(in crate::wasm::bytecode) mod persistent;
 pub(in crate::wasm::bytecode) mod platform;
@@ -80,6 +81,10 @@ impl Target {
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(in crate::wasm::bytecode) enum Class {
+    Filter,
+    FilterInfo,
+    FilterValues,
+    FilterStatus,
     Descriptor,
     Field,
     Wire,
@@ -89,10 +94,15 @@ pub(in crate::wasm::bytecode) enum Class {
     PutField,
     PutValues,
     EnumSetProxy,
+    Lambda,
 }
 
 impl Class {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 14] = [
+        Self::Filter,
+        Self::FilterInfo,
+        Self::FilterValues,
+        Self::FilterStatus,
         Self::Descriptor,
         Self::Field,
         Self::Wire,
@@ -102,10 +112,15 @@ impl Class {
         Self::PutField,
         Self::PutValues,
         Self::EnumSetProxy,
+        Self::Lambda,
     ];
 
     pub fn name(self) -> &'static str {
         match self {
+            Self::Filter => "java/io/ObjectInputFilter",
+            Self::FilterInfo => "java/io/ObjectInputFilter$FilterInfo",
+            Self::FilterValues => "javawc/internal/FilterValues",
+            Self::FilterStatus => "java/io/ObjectInputFilter$Status",
             Self::Descriptor => "java/io/ObjectStreamClass",
             Self::Field => "java/io/ObjectStreamField",
             Self::Wire => "javawc/internal/StreamClassDescriptor",
@@ -114,13 +129,17 @@ impl Class {
             Self::GetField => "java/io/ObjectInputStream$GetField",
             Self::PutField => "java/io/ObjectOutputStream$PutField",
             Self::PutValues => "javawc/internal/StreamPutFieldValues",
+            Self::Lambda => "java/lang/invoke/SerializedLambda",
             Self::EnumSetProxy => "java/util/EnumSet$SerializationProxy",
         }
     }
 
     pub fn access(self) -> u16 {
         match self {
-            Self::Descriptor => PUBLIC | FINAL,
+            Self::Filter | Self::FilterInfo => PUBLIC | INTERFACE | ABSTRACT,
+            Self::FilterValues => FINAL,
+            Self::FilterStatus => PUBLIC | FINAL | crate::java::classfile::ENUM,
+            Self::Descriptor | Self::Lambda => PUBLIC | FINAL,
             Self::Field => PUBLIC,
             Self::EnumSetProxy => 0,
             Self::GetField | Self::PutField => PUBLIC | ABSTRACT,
@@ -130,6 +149,7 @@ impl Class {
 
     pub fn parent(self) -> Builtin {
         match self {
+            Self::FilterStatus => Builtin::Enum,
             Self::WireValues => Builtin::Serialization(Self::GetField),
             Self::PutValues => Builtin::Serialization(Self::PutField),
             _ => Builtin::Object,
@@ -138,7 +158,8 @@ impl Class {
 
     pub fn interfaces(self) -> &'static [Builtin] {
         match self {
-            Self::Descriptor | Self::EnumSetProxy => &[Builtin::Serializable],
+            Self::FilterValues => &[Builtin::Serialization(Self::FilterInfo)],
+            Self::Descriptor | Self::Lambda | Self::EnumSetProxy => &[Builtin::Serializable],
             Self::Field => &[Builtin::Sam(sam::COMPARABLE)],
             _ => &[],
         }
@@ -146,6 +167,14 @@ impl Class {
 
     pub fn fields(self) -> &'static [ValType] {
         match self {
+            Self::Filter | Self::FilterInfo | Self::FilterStatus => &[],
+            Self::FilterValues => &[
+                PAYLOAD,
+                ValType::I64,
+                ValType::I64,
+                ValType::I64,
+                ValType::I64,
+            ],
             Self::Descriptor => &[
                 PAYLOAD,
                 PAYLOAD,
@@ -159,6 +188,18 @@ impl Class {
             Self::WireValues => super::object_input::graph::fields::VALUE_FIELDS,
             Self::PutValues => named::PUT_FIELDS,
             Self::EnumSetProxy => &[PAYLOAD; 2],
+            Self::Lambda => &[
+                ValType::I32,
+                PAYLOAD,
+                PAYLOAD,
+                PAYLOAD,
+                PAYLOAD,
+                PAYLOAD,
+                PAYLOAD,
+                PAYLOAD,
+                PAYLOAD,
+                PAYLOAD,
+            ],
             Self::UnsharedHandle | Self::GetField | Self::PutField => &[],
         }
     }
@@ -166,6 +207,10 @@ impl Class {
 
 #[derive(Clone, Copy)]
 pub(in crate::wasm::bytecode) enum Method {
+    Check,
+    Info(u32, bool),
+    StatusValues,
+    StatusValueOf,
     Lookup(bool),
     Name,
     SerialUid,
@@ -176,11 +221,20 @@ pub(in crate::wasm::bytecode) enum Method {
     Member(field_metadata::Method),
     Named(named::Method, bool),
     EnumSetResolve,
+    Lambda(lambda::Method),
 }
 
 impl Method {
     runtime_methods! {
         class, name, _descriptor => Self;
+        (Class::Filter, "checkInput", "(Ljava/io/ObjectInputFilter$FilterInfo;)Ljava/io/ObjectInputFilter$Status;") => Self::Check,
+        (Class::FilterStatus, "values", "()[Ljava/io/ObjectInputFilter$Status;") => Self::StatusValues,
+        (Class::FilterStatus, "valueOf", "(Ljava/lang/String;)Ljava/io/ObjectInputFilter$Status;") => Self::StatusValueOf,
+        (Class::FilterInfo | Class::FilterValues, "serialClass", "()Ljava/lang/Class;") => Self::Info(0, class == Class::FilterInfo),
+        (Class::FilterInfo | Class::FilterValues, "arrayLength", "()J") => Self::Info(1, class == Class::FilterInfo),
+        (Class::FilterInfo | Class::FilterValues, "depth", "()J") => Self::Info(2, class == Class::FilterInfo),
+        (Class::FilterInfo | Class::FilterValues, "references", "()J") => Self::Info(3, class == Class::FilterInfo),
+        (Class::FilterInfo | Class::FilterValues, "streamBytes", "()J") => Self::Info(4, class == Class::FilterInfo),
         (Class::Descriptor, "lookup" | "lookupAny", "(Ljava/lang/Class;)Ljava/io/ObjectStreamClass;") => Self::Lookup(name == "lookupAny"),
         (Class::Descriptor, "getName", STRING) => Self::Name,
         (Class::Descriptor, "getSerialVersionUID", "()J") => Self::SerialUid,
@@ -193,6 +247,7 @@ impl Method {
 
     pub fn find(class: Class, name: &str, descriptor: &str) -> Option<Self> {
         Self::operation(class, name, descriptor)
+            .or_else(|| lambda::Method::operation(class, name, descriptor).map(Self::Lambda))
             .or_else(|| {
                 field_metadata::Method::operation(class, name, descriptor).map(Self::Member)
             })
@@ -206,16 +261,19 @@ impl Method {
 
     pub fn signatures(class: Class) -> impl Iterator<Item = (&'static str, &'static str)> {
         Self::operation_signatures(class)
+            .chain(lambda::Method::operation_signatures(class))
             .chain(field_metadata::Method::operation_signatures(class))
             .chain(named::Method::operation_signatures(class))
     }
 
     pub fn flags(self) -> u16 {
         match self {
-            Self::Lookup(_) => PUBLIC | STATIC,
+            Self::Check | Self::Info(_, true) => PUBLIC | ABSTRACT,
+            Self::StatusValues | Self::StatusValueOf | Self::Lookup(_) => PUBLIC | STATIC,
             Self::Member(method) => method.flags(),
             Self::Named(_, true) => PUBLIC | ABSTRACT,
             Self::EnumSetResolve => PRIVATE,
+            Self::Lambda(method) => method.flags(),
             _ => PUBLIC,
         }
     }
@@ -227,6 +285,30 @@ impl Method {
         mut code: Vec<W<'static>>,
     ) -> Result<Body> {
         let locals = match self {
+            Self::Check | Self::Info(_, true) => {
+                code.push(W::Unreachable);
+                vec![]
+            }
+            Self::Info(member, false) => {
+                field(class, member, 0, &mut code);
+                vec![]
+            }
+            Self::StatusValues => {
+                crate::wasm::bytecode::enums::values(
+                    Builtin::Serialization(Class::FilterStatus),
+                    linker,
+                    &mut code,
+                )?;
+                vec![]
+            }
+            Self::StatusValueOf => {
+                crate::wasm::bytecode::enums::value_of(
+                    Builtin::Serialization(Class::FilterStatus),
+                    linker,
+                    &mut code,
+                );
+                vec![]
+            }
             Self::Lookup(any) => {
                 nonnull(0, linker, &mut code);
                 code.extend([
@@ -288,6 +370,7 @@ impl Method {
             }
             Self::Member(method) => method.emit(class, linker, &mut code)?,
             Self::Named(method, _) => method.emit(class, linker, &mut code)?,
+            Self::Lambda(method) => method.emit(class, linker, &mut code)?,
             Self::EnumSetResolve => enum_set::resolve(class, linker, &mut code)?,
         };
         code.push(W::End);

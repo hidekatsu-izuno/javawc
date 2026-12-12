@@ -43,6 +43,11 @@ const CHAR: &str = "(I)V";
 const CHARS: &str = "([C)V";
 const CHAR_RANGE: &str = "([CII)V";
 const TEXT: &str = "(Ljava/lang/String;)V";
+const PRINT_FILE: &str = "(Ljava/io/File;)V";
+const FILE_ENCODING: &str = "(Ljava/io/File;Ljava/lang/String;)V";
+const PATH_ENCODING: &str = "(Ljava/lang/String;Ljava/lang/String;)V";
+const FILE_CHARSET: &str = "(Ljava/io/File;Ljava/nio/charset/Charset;)V";
+const PATH_CHARSET: &str = "(Ljava/lang/String;Ljava/nio/charset/Charset;)V";
 const TEXT_RANGE: &str = "(Ljava/lang/String;II)V";
 const FORMAT: &str = "(Ljava/lang/String;[Ljava/lang/Object;)Ljava/io/PrintWriter;";
 const LOCAL_FORMAT: &str =
@@ -187,6 +192,7 @@ enum Op {
     StreamInitEncoder,
     FileWriter(file_writer::Method),
     Pipe(pipe::Method),
+    PrintFile(bool, CharsetArg),
     PrintInit {
         charset: Option<CharsetArg>,
         auto: bool,
@@ -235,6 +241,9 @@ impl Method {
         (PipedWriter, "write", CHAR | CHAR_RANGE) => Op::Pipe(pipe::Method::Write(descriptor == CHAR_RANGE)),
         (PipedWriter, "flush", "()V") => Op::Pipe(pipe::Method::Flush),
         (PipedWriter, "close", "()V") => Op::Pipe(pipe::Method::Close),
+        (PrintWriter, "<init>", TEXT | PRINT_FILE) => Op::PrintFile(descriptor == PRINT_FILE,CharsetArg::Default),
+        (PrintWriter, "<init>", PATH_ENCODING | FILE_ENCODING) => Op::PrintFile(descriptor == FILE_ENCODING,CharsetArg::Name),
+        (PrintWriter, "<init>", PATH_CHARSET | FILE_CHARSET) => Op::PrintFile(descriptor == FILE_CHARSET,CharsetArg::Object),
         (PrintWriter, "<init>", STD_WRITER | AUTO_WRITER) => Op::PrintInit { charset: None, auto: descriptor == AUTO_WRITER },
         (PrintWriter, "<init>", STD_STREAM | AUTO_STREAM) => Op::PrintInit { charset: Some(CharsetArg::Default), auto: descriptor == AUTO_STREAM },
         (PrintWriter, "<init>", AUTO_CHARSET) => Op::PrintInit { charset: Some(CharsetArg::Object), auto: true },
@@ -284,10 +293,11 @@ impl Method {
         }
         if matches!(
             self.op,
-            Op::PrintInit {
-                charset: Some(CharsetArg::Object),
-                ..
-            }
+            Op::PrintFile(_, CharsetArg::Object)
+                | Op::PrintInit {
+                    charset: Some(CharsetArg::Object),
+                    ..
+                }
         ) {
             10
         } else {
@@ -330,6 +340,7 @@ impl Method {
             Op::StreamInitEncoder => supplied_encoder::init(class, linker, &mut code)?,
             Op::FileWriter(method) => method.emit(class, linker, &mut code)?,
             Op::Pipe(method) => method.emit(class, linker, &mut code)?,
+            Op::PrintFile(file, charset) => print::file(class, file, charset, linker, &mut code)?,
             Op::PrintInit { charset, auto } => {
                 print::init(class, charset, auto, linker, &mut code)?
             }
@@ -384,13 +395,74 @@ impl Method {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum OutputTarget {
+    Stream,
+    Path,
+    File,
+}
+
+// PrintWriter and Formatter take the destination in parameter 1 and
+// the optional charset in parameter 2. Leave a BufferedWriter on the stack.
 pub(super) fn buffered_output<R: Read + Seek>(
+    class: u32,
+    target: OutputTarget,
+    charset: CharsetArg,
+    local: u32,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<()> {
-    let writer = linker.builtin_instance(Builtin::Writer(OutputStreamWriter));
-    code.extend(supplied_encoder::empty_fields());
-    code.push(W::StructNew(writer));
+    use file_writer::{FILE_OUTPUT, constructor};
+    let scratch = local + 1;
+    if matches!(target, OutputTarget::Stream) {
+        documents::nonnull(1, linker, code);
+    }
+    // Resolve names before opening a potentially existing file for truncation.
+    let cs = match charset {
+        CharsetArg::Default => None,
+        CharsetArg::Object | CharsetArg::Name => {
+            let named = matches!(charset, CharsetArg::Name);
+            code.extend([W::LocalGet(2), W::RefIsNull, W::If(BlockType::Empty)]);
+            exceptions::throw_new_with_message(
+                linker.exception(Builtin::NullPointerException),
+                W::Call(concat::word(
+                    if named { "charsetName" } else { "charset" },
+                    linker,
+                )),
+                code,
+            );
+            code.push(W::End);
+            if named {
+                documents::streams::lookup_charset(2, scratch, linker, code)?;
+                code.extend([W::LocalGet(scratch), W::LocalSet(2)]);
+            }
+            Some(2)
+        }
+    };
+    let stream = match target {
+        OutputTarget::Stream => 1,
+        OutputTarget::File | OutputTarget::Path => {
+            let file = matches!(target, OutputTarget::File);
+            let stream = local;
+            let output = linker.builtin_instance(FILE_OUTPUT);
+            let open = linker
+                .construct(
+                    class,
+                    &constructor(FILE_OUTPUT, if file { PRINT_FILE } else { TEXT }),
+                    output,
+                    output,
+                )?
+                .expect("FileOutputStream constructor");
+            code.extend([
+                W::StructNewDefault(output),
+                W::LocalTee(stream),
+                W::LocalGet(1),
+                W::Call(open),
+            ]);
+            stream
+        }
+    };
+    encoder::wrap(class, stream, cs, scratch, linker, code)?;
     buffered::wrap(linker, code)
 }
 
@@ -403,7 +475,7 @@ pub(super) fn buffered_file<R: Read + Seek>(
 ) -> Result<Vec<ValType>> {
     encoder::file(charset, stream, options, options + 1, linker, code)?;
     buffered::wrap(linker, code)?;
-    Ok(vec![EXTERN])
+    Ok(vec![EXTERN, PAYLOAD, PAYLOAD])
 }
 
 pub(super) fn response<R: Read + Seek>(linker: &mut Linker<R>, code: &mut Vec<W<'static>>) {

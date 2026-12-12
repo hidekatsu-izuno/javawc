@@ -17,9 +17,16 @@ pub(super) fn init<R: Read + Seek>(
     code.extend([W::LocalGet(0), cast(class)]);
     if let Some(charset) = charset {
         let scratch = 2 + u32::from(auto) + u32::from(matches!(charset, CharsetArg::Object));
-        encoder::wrap(charset, 3, scratch, linker, code)?;
+        encoder::wrap(
+            class,
+            1,
+            matches!(charset, CharsetArg::Object).then_some(3),
+            scratch,
+            linker,
+            code,
+        )?;
         buffered::wrap(linker, code)?;
-        locals.push(EXTERN);
+        locals.push(PAYLOAD);
     } else {
         documents::nonnull(1, linker, code);
         code.push(W::LocalGet(1));
@@ -42,6 +49,35 @@ pub(super) fn init<R: Read + Seek>(
         ]);
     }
     Ok(locals)
+}
+
+pub(super) fn file<R: Read + Seek>(
+    class: u32,
+    file: bool,
+    charset: CharsetArg,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    let local = if matches!(charset, CharsetArg::Default) {
+        2
+    } else {
+        3
+    };
+    code.extend([W::LocalGet(0), cast(class)]);
+    buffered_output(
+        class,
+        if file {
+            OutputTarget::File
+        } else {
+            OutputTarget::Path
+        },
+        charset,
+        local,
+        linker,
+        code,
+    )?;
+    code.push(set(class, OUT));
+    Ok(vec![PAYLOAD, PAYLOAD])
 }
 
 pub(super) fn write<R: Read + Seek>(

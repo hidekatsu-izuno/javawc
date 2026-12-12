@@ -196,12 +196,17 @@ fn format_element<R: Read + Seek>(
         W::LocalSet(PREFIX),
         W::End,
     ]);
+    code.push(W::End);
+    // Captured platform frames display the module but omit its version.
+    // The full StackTraceElement constructor prints both when supplied.
     nonempty(class, MODULE, string, chars, code);
     code.push(W::If(BlockType::Empty));
     code.push(W::LocalGet(PREFIX));
     code.extend(get(class, MODULE, 0));
     code.extend([W::Call(concat2), W::LocalSet(PREFIX)]);
+    code.extend(get(class, EXPLICIT, 0));
     nonempty(class, VERSION, string, chars, code);
+    code.extend([W::I32Const(0), W::I32Ne, W::I32And]);
     code.push(W::If(BlockType::Empty));
     code.extend([W::LocalGet(PREFIX), W::Call(concat::word("@", linker))]);
     code.extend(get(class, VERSION, 0));
@@ -226,7 +231,7 @@ fn format_element<R: Read + Seek>(
         W::Call(concat2),
         W::LocalSet(PREFIX),
     ]);
-    code.extend([W::End, W::End, W::End]);
+    code.extend([W::End, W::End]);
 
     code.extend(get(class, LINE, 0));
     code.extend([

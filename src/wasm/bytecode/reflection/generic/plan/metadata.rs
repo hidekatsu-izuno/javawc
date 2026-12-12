@@ -44,7 +44,8 @@ impl Metadata {
                     .and_then(|file| file.signature.as_deref().map(parse))
                     .or_else(|| {
                         let name = linker.classes.builtin(class)?.name();
-                        crate::wasm::platform_class_signature(name).map(parse)
+                        crate::wasm::platform_class_signature(name, linker.classes.target_release())
+                            .map(parse)
                     })
                     .transpose()
             })
@@ -90,84 +91,12 @@ impl Metadata {
             })
             .or_else(|| {
                 let owner = linker.classes.builtin(owner)?.name();
-                if owner.starts_with("java/util/concurrent/")
-                    || matches!(
-                        owner,
-                        "java/util/OptionalInt"
-                            | "java/util/function/Predicate"
-                            | "java/util/function/BiPredicate"
-                            | "java/util/Collections"
-                            | "java/util/Map$Entry"
-                            | "java/util/Currency"
-                            | "java/io/BufferedReader"
-                            | "java/io/Reader"
-                            | "java/io/Reader$2"
-                            | "java/lang/ClassLoader"
-                            | "java/lang/ProcessBuilder"
-                            | "java/lang/Thread"
-                            | "java/lang/invoke/MethodHandles"
-                            | "java/lang/invoke/MethodHandles$Lookup"
-                            | "java/lang/instrument/ClassFileTransformer"
-                            | "java/lang/management/ManagementFactory"
-                            | "java/lang/ref/Reference"
-                            | "java/lang/ref/PhantomReference"
-                            | "java/lang/ref/ReferenceQueue"
-                            | "java/time/Period"
-                            | "java/time/ZoneId"
-                            | "java/net/NetworkInterface"
-                            | "java/security/Provider"
-                            | "java/security/Provider$Service"
-                            | "java/security/DomainLoadStoreParameter"
-                            | "java/security/cert/CertificateFactory"
-                            | "java/security/cert/CertStore"
-                            | "java/security/cert/CertStoreSpi"
-                            | "java/security/cert/PolicyNode"
-                            | "java/security/cert/CollectionCertStoreParameters"
-                            | "java/security/cert/CertPath"
-                            | "java/security/cert/PKIXParameters"
-                            | "sun/security/provider/certpath/X509CertPath"
-                            | "jakarta/json/JsonPointer"
-                            | "jakarta/json/JsonPatch"
-                            | "jakarta/json/JsonReaderFactory"
-                            | "jakarta/json/JsonWriterFactory"
-                            | "jakarta/json/stream/JsonParserFactory"
-                            | "jakarta/json/stream/JsonGeneratorFactory"
-                            | "jakarta/json/stream/JsonParser"
-                    )
-                {
-                    super::super::super::super::declarations::platform_method_signature(
-                        owner,
-                        &reference.name,
-                        &reference.descriptor,
-                    )
-                } else {
-                    super::super::super::super::naming::signature(
-                        owner,
-                        &reference.name,
-                        &reference.descriptor,
-                    )
-                    .or_else(|| {
-                        super::super::super::super::beans::signature(
-                            owner,
-                            &reference.name,
-                            &reference.descriptor,
-                        )
-                    })
-                    .or_else(|| {
-                        super::super::super::super::sql::jdbc::signature(
-                            owner,
-                            &reference.name,
-                            &reference.descriptor,
-                        )
-                    })
-                    .or_else(|| {
-                        super::super::super::super::filesystem::path::signature(
-                            owner,
-                            &reference.name,
-                            &reference.descriptor,
-                        )
-                    })
-                }
+                super::super::super::super::declarations::platform_method_signature(
+                    owner,
+                    &reference.name,
+                    &reference.descriptor,
+                    linker.classes.target_release(),
+                )
                 .map(parse)
             })
             .transpose();

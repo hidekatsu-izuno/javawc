@@ -362,6 +362,7 @@ pub(super) fn test_contexts_with(
         .unwrap();
     let san = SubjectAlternativeName::new()
         .dns("test.javawc")
+        .ip("127.0.0.1")
         .build(&cert.x509v3_context(None, None))
         .unwrap();
     cert.append_extension(san).unwrap();

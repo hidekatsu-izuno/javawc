@@ -109,31 +109,12 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                 .fields()
                 .map(|field| String::from_utf16_lossy(&field));
             let region = region_override.as_deref().unwrap_or(&country);
-            let table = table(release)?;
-            let mut key = locale_key(
-                &table.names,
-                canonical_language(&language),
-                &script,
-                region,
-                &variant,
-            );
-            let mut text = raw.as_str();
-            while let Some(names) = table.names.get(key.as_str()) {
-                let values = if display == 0 {
-                    &names.symbols
-                } else {
-                    &names.display
-                };
-                if let Some(value) = values.get(raw.as_str()) {
-                    text = value;
-                    break;
-                }
-                if names.parent.is_empty() {
-                    break;
-                }
-                key.clear();
-                key.push_str(names.parent);
-            }
+            let text = localized_text(
+                release,
+                &raw,
+                [&language, &script, region, &variant],
+                display != 0,
+            )?;
             char_array(&mut caller, &code, text.encode_utf16())
         },
     )?;
@@ -260,4 +241,38 @@ fn locale_key(
         }
     }
     ROOT.into()
+}
+
+pub(in crate::runtime_cli::archive) fn localized_text<'a>(
+    release: i32,
+    raw: &'a str,
+    [language, script, region, variant]: [&str; 4],
+    display: bool,
+) -> Result<&'a str> {
+    let table = table(release)?;
+    let mut key = locale_key(
+        &table.names,
+        canonical_language(language),
+        script,
+        region,
+        variant,
+    );
+    let mut text = raw;
+    while let Some(names) = table.names.get(key.as_str()) {
+        let values = if !display {
+            &names.symbols
+        } else {
+            &names.display
+        };
+        if let Some(value) = values.get(raw) {
+            text = value;
+            break;
+        }
+        if names.parent.is_empty() {
+            break;
+        }
+        key.clear();
+        key.push_str(names.parent);
+    }
+    Ok(text)
 }

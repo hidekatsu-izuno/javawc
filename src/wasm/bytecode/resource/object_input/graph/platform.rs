@@ -99,6 +99,8 @@ pub(super) fn apply<R: Read + Seek>(class: u32, linker: &mut Linker<R>) -> Resul
             let value = match shape.as_bytes()[0] {
                 b'L' | b'[' => vec![W::LocalGet(VALUE)],
                 b'Z' => vec![W::LocalGet(PRIMITIVE), W::I64Eqz, W::I32Eqz],
+                b'B' => vec![W::LocalGet(PRIMITIVE), W::I32WrapI64, W::I32Extend8S],
+                b'S' => vec![W::LocalGet(PRIMITIVE), W::I32WrapI64, W::I32Extend16S],
                 b'J' => vec![W::LocalGet(PRIMITIVE)],
                 b'F' => vec![W::LocalGet(PRIMITIVE), W::I32WrapI64, W::F32ReinterpretI32],
                 b'D' => vec![W::LocalGet(PRIMITIVE), W::F64ReinterpretI64],

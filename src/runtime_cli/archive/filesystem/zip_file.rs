@@ -236,6 +236,9 @@ pub(super) fn link<T: 'static>(
             let archive = archive(&caller, &handle)?;
             archive.entries.lock().unwrap().take();
             archive.file.lock().unwrap().take();
+            if let Some(cache) = &archive.declarations {
+                cache.lock().unwrap().take();
+            }
             Ok(())
         },
     )?;
@@ -302,7 +305,16 @@ fn reader<'a, T>(caller: &'a Caller<'_, T>, handle: &Handle) -> Result<&'a Mutex
         .context("invalid ZIP entry stream")
 }
 
+// Keep at most the last declaration for metadata followed by a stream open.
+// Streams retain their own references and still observe closing the archive.
+struct Declaration {
+    index: usize,
+    bytes: Arc<[u8]>,
+    crc: u32,
+}
+
 struct Archive {
+    declarations: Option<Mutex<Option<Declaration>>>,
     file: SharedFile,
     length: u64,
     entries: Mutex<Option<ZipArchive<BufReader<Source>>>>,
@@ -382,8 +394,27 @@ impl Archive {
             let plan = self.signed_plan(release)?;
             let item = self.metadata(index).map_err(|_| abi::BAD_ENTRY)?;
             if let Some(entry) = plan.entry(&item.name) {
+                let mut digest = entry.reader().map_err(|_| abi::SIGNED_METADATA)?;
+                if reader.declaration.is_some() {
+                    // The signature covers the original bytes. Publish signers
+                    // only when the client has consumed the declaration.
+                    let mut entries = self.entries.lock().unwrap();
+                    let mut original = entries
+                        .as_mut()
+                        .ok_or(abi::BAD_ENTRY)?
+                        .by_index(index)
+                        .map_err(|_| abi::BAD_ENTRY)?;
+                    let mut buffer = [0; BUFFER];
+                    loop {
+                        let n = original.read(&mut buffer).map_err(|_| abi::SIGNED_ENTRY)?;
+                        if n == 0 {
+                            break;
+                        }
+                        digest.update(&buffer[..n]).map_err(|_| abi::SIGNED_ENTRY)?;
+                    }
+                }
                 reader.verification = Some(SignedRead {
-                    reader: entry.reader().map_err(|_| abi::SIGNED_METADATA)?,
+                    reader: digest,
                     name: item.name,
                     verified: self.verified.clone(),
                 });
@@ -432,6 +463,9 @@ impl Archive {
         if length == 0 {
             return Err(abi::OPEN_EMPTY);
         }
+        // Only JarURLConnection opens embedded bytes. Files explicitly opened
+        // by an application must keep their original ZIP contents.
+        let declarations = matches!(backing, Backing::Bytes(_)).then(|| Mutex::new(None));
         let file = Arc::new(Mutex::new(Some(backing)));
         let source = BufReader::new(Source {
             file: file.clone(),
@@ -484,6 +518,7 @@ impl Archive {
         let entries = Mutex::new(Some(entries));
         Ok((
             Self {
+                declarations,
                 file,
                 length,
                 entries,
@@ -498,22 +533,67 @@ impl Archive {
         ))
     }
 
+    fn declaration(
+        &self,
+        archive: &mut ZipArchive<BufReader<Source>>,
+        index: usize,
+    ) -> Result<Option<(Arc<[u8]>, u32)>> {
+        let Some(cache) = &self.declarations else {
+            return Ok(None);
+        };
+        if !archive
+            .by_index_data(index)?
+            .name_raw()
+            .ends_with(b".class")
+        {
+            return Ok(None);
+        }
+        let mut cached = cache.lock().unwrap();
+        if let Some(item) = cached.as_ref().filter(|item| item.index == index) {
+            return Ok(Some((item.bytes.clone(), item.crc)));
+        }
+        let mut original = Vec::new();
+        archive.by_index(index)?.read_to_end(&mut original)?;
+        let bytes: Arc<[u8]> = javawc::java::bound_declaration_stub(&original)
+            .map_err(|error| wasmtime::format_err!("invalid embedded class: {error}"))?
+            .into();
+        let crc = zlib_rs::crc32::crc32(0, &bytes);
+        *cached = Some(Declaration {
+            index,
+            bytes: bytes.clone(),
+            crc,
+        });
+        Ok(Some((bytes, crc)))
+    }
+
     fn metadata(&self, index: usize) -> Result<Metadata> {
-        let entries = self.entries.lock().unwrap();
-        let entry = entries
-            .as_ref()
-            .context("closed ZIP metadata")?
-            .by_index_data(index)?;
+        let mut entries = self.entries.lock().unwrap();
+        let archive = entries.as_mut().context("closed ZIP metadata")?;
+        // A damaged entry must not trap the Wasm module during enumeration.
+        // The stream open reports BAD_ENTRY if no declaration can be built.
+        let declaration = self.declaration(archive, index).ok().flatten();
+        let entry = archive.by_index_data(index)?;
         let name = std::str::from_utf8(entry.name_raw())?.to_owned();
         let comment = (!entry.comment_raw().is_empty())
             .then(|| String::from_utf8_lossy(entry.comment_raw()).into_owned());
         let (dos, extra) = self.central_metadata(entry.central_header_start())?;
+        let (size, compressed, crc, method) = if let Some((bytes, crc)) = declaration {
+            let size = i64::try_from(bytes.len())?;
+            (size, size, i64::from(crc), STORED)
+        } else {
+            (
+                i64::try_from(entry.size())?,
+                i64::try_from(entry.compressed_size())?,
+                i64::from(entry.crc32()),
+                method(entry.compression()).context("unsupported ZIP method")?,
+            )
+        };
         Ok(Metadata {
             name,
-            size: i64::try_from(entry.size())?,
-            compressed: i64::try_from(entry.compressed_size())?,
-            crc: i64::from(entry.crc32()),
-            method: method(entry.compression()).context("unsupported ZIP method")?,
+            size,
+            compressed,
+            crc,
+            method,
             comment,
             extra,
             dos,
@@ -543,6 +623,7 @@ impl Archive {
     fn reader(&self, index: usize, release: i32) -> Result<EntryReader> {
         let mut guard = self.entries.lock().unwrap();
         let archive = guard.as_mut().context("closed ZIP metadata")?;
+        let declaration = self.declaration(archive, index)?.map(|(bytes, _)| bytes);
         let entry = archive.by_index_raw(index)?;
         let start = entry.data_start().context("missing ZIP data offset")?;
         let end = start
@@ -555,7 +636,7 @@ impl Archive {
             position: start,
         };
         let method = method(entry.compression()).context("unsupported ZIP method")?;
-        let compressed = if method == DEFLATED {
+        let compressed = if declaration.is_none() && method == DEFLATED {
             Some(Compressed {
                 decoder: ZipInflater::new()
                     .map_err(|_| wasmtime::format_err!("cannot initialize ZIP inflater"))?,
@@ -568,7 +649,11 @@ impl Archive {
         Ok(EntryReader {
             file: self.file.clone(),
             start,
-            size: i64::try_from(entry.size())?,
+            size: match &declaration {
+                Some(data) => i64::try_from(data.len())?,
+                None => i64::try_from(entry.size())?,
+            },
+            declaration,
             consumed: 0,
             release,
             closed: false,
@@ -632,6 +717,7 @@ impl Seek for Source {
 }
 
 struct EntryReader {
+    declaration: Option<Arc<[u8]>>,
     file: SharedFile,
     start: u64,
     size: i64,
@@ -655,10 +741,12 @@ impl EntryReader {
         let Some(verification) = &mut self.verification else {
             return Ok(());
         };
-        verification
-            .reader
-            .update(bytes)
-            .map_err(|_| abi::SIGNED_ENTRY)?;
+        if self.declaration.is_none() {
+            verification
+                .reader
+                .update(bytes)
+                .map_err(|_| abi::SIGNED_ENTRY)?;
+        }
         if complete {
             if let Some(compressed) = &mut self.compressed {
                 if compressed.read(&mut [0; 1])? != 0 {
@@ -694,6 +782,7 @@ impl EntryReader {
     fn close(&mut self) {
         self.closed = true;
         self.compressed.take();
+        self.declaration.take();
     }
 
     fn read(&mut self, target: &mut [u8]) -> std::result::Result<usize, i32> {
@@ -716,7 +805,13 @@ impl EntryReader {
         if target.is_empty() {
             return Ok(0);
         }
-        let count = if let Some(compressed) = self.compressed.as_mut() {
+        let count = if let Some(bytes) = &self.declaration {
+            let offset = usize::try_from(self.consumed).map_err(|_| abi::OFFSET)?;
+            let source = bytes.get(offset..).ok_or(abi::OFFSET)?;
+            let count = target.len().min(source.len());
+            target[..count].copy_from_slice(&source[..count]);
+            count
+        } else if let Some(compressed) = self.compressed.as_mut() {
             compressed.read(target)?
         } else {
             let offset = u64::try_from(self.consumed).map_err(|_| abi::OFFSET)?;

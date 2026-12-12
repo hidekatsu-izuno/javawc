@@ -17,7 +17,25 @@ pub struct Frame {
 }
 
 pub type Frames = BTreeMap<u32, Frame>;
+/// One Wasm function can implement several Java frames, including a native
+/// entry point and its public overload. Keep these independent of the
+/// application class loader and bytecode line table.
+#[derive(serde::Serialize, serde::Deserialize)]
+pub struct PlatformFrame {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loader: Option<String>,
+    pub class: String,
+    pub method: String,
+    pub file: Option<String>,
+    pub module: Option<String>,
+    pub version: Option<String>,
+    pub line: i32,
+}
+
+pub type PlatformFrames = BTreeMap<u32, Vec<PlatformFrame>>;
+
 pub struct TraceMap {
+    pub platform: PlatformFrames,
     pub loader: Option<String>,
     pub frames: Frames,
 }
@@ -30,7 +48,11 @@ type EncodedFrame = (
     Vec<(usize, i32)>,
 );
 
-pub(crate) fn encode(frames: &Frames, loader: Option<&str>) -> Result<Vec<u8>> {
+pub(crate) fn encode(
+    frames: &Frames,
+    loader: Option<&str>,
+    platform: &PlatformFrames,
+) -> Result<Vec<u8>> {
     let entries: BTreeMap<_, _> = frames
         .iter()
         .map(|(&index, frame)| {
@@ -47,12 +69,20 @@ pub(crate) fn encode(frames: &Frames, loader: Option<&str>) -> Result<Vec<u8>> {
             )
         })
         .collect();
-    Ok(serde_json::to_vec(&(loader, entries))?)
+    if platform.is_empty() {
+        return Ok(serde_json::to_vec(&(loader, entries))?);
+    }
+    Ok(serde_json::to_vec(&(loader, entries, platform))?)
 }
 
 pub fn decode(bytes: &[u8]) -> Result<TraceMap> {
-    let (loader, entries): (Option<String>, BTreeMap<u32, EncodedFrame>) =
-        serde_json::from_slice(bytes)?;
+    #[derive(serde::Deserialize)]
+    struct EncodedMap(
+        Option<String>,
+        BTreeMap<u32, EncodedFrame>,
+        #[serde(default)] PlatformFrames,
+    );
+    let EncodedMap(loader, entries, platform) = serde_json::from_slice(bytes)?;
     let frames = entries
         .into_iter()
         .map(
@@ -71,5 +101,9 @@ pub fn decode(bytes: &[u8]) -> Result<TraceMap> {
             },
         )
         .collect();
-    Ok(TraceMap { loader, frames })
+    Ok(TraceMap {
+        loader,
+        frames,
+        platform,
+    })
 }

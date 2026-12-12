@@ -1,6 +1,19 @@
 //! Directory streams using provider dispatch and a lazy one-element iterator.
 
 mod list;
+pub(super) use list::owned_stream;
+mod walk;
+const TREE: &str = "(Ljava/nio/file/Path;Ljava/nio/file/FileVisitor;)Ljava/nio/file/Path;";
+const TREE_OPTIONS: &str =
+    "(Ljava/nio/file/Path;Ljava/util/Set;ILjava/nio/file/FileVisitor;)Ljava/nio/file/Path;";
+const VISIT_OK: &str = "(Ljava/lang/Object;Ljava/nio/file/attribute/BasicFileAttributes;)Ljava/nio/file/FileVisitResult;";
+const VISIT_IO: &str = "(Ljava/lang/Object;Ljava/io/IOException;)Ljava/nio/file/FileVisitResult;";
+const WALK: &str =
+    "(Ljava/nio/file/Path;[Ljava/nio/file/FileVisitOption;)Ljava/util/stream/Stream;";
+const WALK_DEPTH: &str =
+    "(Ljava/nio/file/Path;I[Ljava/nio/file/FileVisitOption;)Ljava/util/stream/Stream;";
+const FIND: &str = "(Ljava/nio/file/Path;ILjava/util/function/BiPredicate;[Ljava/nio/file/FileVisitOption;)Ljava/util/stream/Stream;";
+const VISIT: &str = "(Ljava/nio/file/Path;)V";
 
 use super::Class::*;
 use super::{Class, Layout, cast, system::EXTERN, temporary::entry};
@@ -58,6 +71,14 @@ pub(in crate::wasm::bytecode) enum Method {
     Close,
     HasNext,
     Next,
+    Walk(bool),
+    Tree(bool),
+    VisitorInit,
+    VisitorDefault(&'static str),
+    Find,
+    Visit,
+    WalkNext(bool),
+    WalkClose,
     List,
     ListIterator(bool),
     ListClose,
@@ -88,10 +109,23 @@ impl Method {
         (WasiDirectoryStream, "close", "()V") => Self::Close,
         (DirectoryIterator, "hasNext", "()Z") => Self::HasNext,
         (DirectoryIterator, "next", "()Ljava/lang/Object;") => Self::Next,
+        (Files,"walkFileTree",TREE | TREE_OPTIONS)=>Self::Tree(descriptor==TREE_OPTIONS),
+        (FileVisitor,"preVisitDirectory" | "visitFile",VISIT_OK)=>Self::Abstract,
+        (FileVisitor,"visitFileFailed" | "postVisitDirectory",VISIT_IO)=>Self::Abstract,
+        (SimpleFileVisitor,"<init>","()V")=>Self::VisitorInit,
+        (SimpleFileVisitor,"preVisitDirectory" | "visitFile",VISIT_OK)=>Self::VisitorDefault("visitFile"),
+        (SimpleFileVisitor,"visitFileFailed",VISIT_IO)=>Self::VisitorDefault("visitFileFailed"),
+        (SimpleFileVisitor,"postVisitDirectory",VISIT_IO)=>Self::VisitorDefault("postVisitDirectory"),
+        (Files, "find", FIND) => Self::Find,
+        (Files, "walk", WALK | WALK_DEPTH) => Self::Walk(descriptor==WALK_DEPTH),
+        (WalkIterator, "visit", VISIT) => Self::Visit,
+        (WalkIterator,"hasNext","()Z") => Self::WalkNext(false),
+        (WalkIterator,"next","()Ljava/lang/Object;") => Self::WalkNext(true),
+        (WalkIterator, "run", "()V") => Self::WalkClose,
         (Files, "list", LIST) => Self::List,
         (DirectoryListIterator, "hasNext", "()Z") => Self::ListIterator(false),
         (DirectoryListIterator, "next", "()Ljava/lang/Object;") => Self::ListIterator(true),
-        (DirectoryListClose, "run", "()V") => Self::ListClose,
+        (FileStreamClose, "run", "()V") => Self::ListClose,
         (AcceptAllDirectoryFilter, "accept", FILTER_ACCEPT) => Self::AcceptAll,
         (GlobDirectoryFilter, "accept", FILTER_ACCEPT) => Self::MatchGlob,
         (Files, "readSymbolicLink", READ_LINK) => Self::ReadLink,
@@ -111,11 +145,15 @@ impl Method {
     }
 
     pub fn access(self) -> u16 {
+        if matches!(self, Self::VisitorInit) {
+            return crate::java::classfile::PROTECTED;
+        }
         PUBLIC
             | match self {
                 Self::Abstract => ABSTRACT,
                 Self::OpenDefault | Self::OpenFiltered | Self::OpenGlob | Self::ReadLink => STATIC,
-                Self::List => STATIC,
+                Self::Walk(_) | Self::Find => STATIC | VARARGS,
+                Self::List | Self::Tree(_) => STATIC,
                 Self::Delete(_) => STATIC,
                 Self::CreateDirectory(_) => STATIC | VARARGS,
                 Self::CreateInProvider => ABSTRACT | VARARGS,
@@ -139,6 +177,17 @@ impl Method {
                 vec![]
             }
             Self::Open => open(linker, &mut code)?,
+            Self::Tree(options) => walk::visitor::tree(options, linker, &mut code)?,
+            Self::VisitorInit => Vec::new(),
+            Self::VisitorDefault(name) => {
+                walk::visitor::default_visit(name, linker, &mut code);
+                Vec::new()
+            }
+            Self::Find => walk::open(true, true, linker, &mut code)?,
+            Self::Walk(depth) => walk::open(depth, false, linker, &mut code)?,
+            Self::Visit => walk::visit(linker, &mut code)?,
+            Self::WalkNext(next) => walk::iterate(next, linker, &mut code)?,
+            Self::WalkClose => walk::close(linker, &mut code)?,
             Self::List => list::open(linker, &mut code)?,
             Self::ListIterator(next) => list::iterate(next, linker, &mut code)?,
             Self::ListClose => list::close(linker, &mut code)?,
@@ -336,7 +385,15 @@ impl Method {
 }
 
 pub(in crate::wasm::bytecode) fn class_signature(owner: &str) -> Option<&'static str> {
-    (owner == FileAttribute.name()).then_some("<T:Ljava/lang/Object;>Ljava/lang/Object;")
+    match owner {
+        "java/nio/file/FileVisitor" | "java/nio/file/attribute/FileAttribute" => {
+            Some("<T:Ljava/lang/Object;>Ljava/lang/Object;")
+        }
+        "java/nio/file/SimpleFileVisitor" => {
+            Some("<T:Ljava/lang/Object;>Ljava/lang/Object;Ljava/nio/file/FileVisitor<TT;>;")
+        }
+        _ => None,
+    }
 }
 
 pub(in crate::wasm::bytecode) fn signature(
@@ -345,7 +402,34 @@ pub(in crate::wasm::bytecode) fn signature(
     descriptor: &str,
 ) -> Option<&'static str> {
     match (owner, name, descriptor) {
+        ("java/nio/file/Files", "walkFileTree", TREE) => Some(
+            "(Ljava/nio/file/Path;Ljava/nio/file/FileVisitor<-Ljava/nio/file/Path;>;)Ljava/nio/file/Path;",
+        ),
+        ("java/nio/file/Files", "walkFileTree", TREE_OPTIONS) => Some(
+            "(Ljava/nio/file/Path;Ljava/util/Set<Ljava/nio/file/FileVisitOption;>;ILjava/nio/file/FileVisitor<-Ljava/nio/file/Path;>;)Ljava/nio/file/Path;",
+        ),
+        (
+            "java/nio/file/FileVisitor" | "java/nio/file/SimpleFileVisitor",
+            "preVisitDirectory" | "visitFile",
+            VISIT_OK,
+        ) => Some(
+            "(TT;Ljava/nio/file/attribute/BasicFileAttributes;)Ljava/nio/file/FileVisitResult;",
+        ),
+        (
+            "java/nio/file/FileVisitor" | "java/nio/file/SimpleFileVisitor",
+            "visitFileFailed" | "postVisitDirectory",
+            VISIT_IO,
+        ) => Some("(TT;Ljava/io/IOException;)Ljava/nio/file/FileVisitResult;"),
         ("java/nio/file/attribute/FileAttribute", "value", "()Ljava/lang/Object;") => Some("()TT;"),
+        ("java/nio/file/Files", "find", FIND) => Some(
+            "(Ljava/nio/file/Path;ILjava/util/function/BiPredicate<Ljava/nio/file/Path;Ljava/nio/file/attribute/BasicFileAttributes;>;[Ljava/nio/file/FileVisitOption;)Ljava/util/stream/Stream<Ljava/nio/file/Path;>;",
+        ),
+        ("java/nio/file/Files", "walk", WALK) => Some(
+            "(Ljava/nio/file/Path;[Ljava/nio/file/FileVisitOption;)Ljava/util/stream/Stream<Ljava/nio/file/Path;>;",
+        ),
+        ("java/nio/file/Files", "walk", WALK_DEPTH) => Some(
+            "(Ljava/nio/file/Path;I[Ljava/nio/file/FileVisitOption;)Ljava/util/stream/Stream<Ljava/nio/file/Path;>;",
+        ),
         ("java/nio/file/Files", "list", LIST) => {
             Some("(Ljava/nio/file/Path;)Ljava/util/stream/Stream<Ljava/nio/file/Path;>;")
         }
@@ -365,7 +449,15 @@ pub(in crate::wasm::bytecode) fn checked_exceptions(
     descriptor: &str,
 ) -> Option<&'static [&'static str]> {
     match (owner, name, descriptor) {
-        ("java/nio/file/Files", "list", LIST) => Some(&["java/io/IOException"]),
+        ("java/nio/file/Files", "walkFileTree", TREE | TREE_OPTIONS)
+        | (
+            "java/nio/file/FileVisitor" | "java/nio/file/SimpleFileVisitor",
+            _,
+            VISIT_OK | VISIT_IO,
+        )
+        | ("java/nio/file/Files", "find", FIND)
+        | ("java/nio/file/Files", "walk", WALK | WALK_DEPTH)
+        | ("java/nio/file/Files", "list", LIST) => Some(&["java/io/IOException"]),
         ("java/nio/file/Path" | "sun/nio/fs/UnixPath", "toRealPath", super::REAL_PATH) => {
             Some(&["java/io/IOException"])
         }

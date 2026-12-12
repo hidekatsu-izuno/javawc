@@ -24,7 +24,15 @@ pub(in crate::wasm::bytecode) const FIELDS: &[ValType] = &[
     ValType::I32,
     PAYLOAD,
     PAYLOAD,
+    PAYLOAD,
+    ValType::I32,
+    ValType::I64,
+    ValType::I64,
 ];
+const FILTER: u32 = 7;
+const FILTER_SET: u32 = 8;
+const DEPTH: u32 = 9;
+const REFERENCES: u32 = 10;
 pub(in crate::wasm::bytecode) const OBJECT_INPUT: Builtin =
     Builtin::Document(documents::Class::ObjectInput);
 const STREAM: Builtin = Builtin::ObjectInputStream;
@@ -49,6 +57,8 @@ const OVERRIDE_METHOD: &str = "readObjectOverride";
 
 #[derive(Clone, Copy)]
 pub(in crate::wasm::bytecode) enum Method {
+    GetFilter,
+    SetFilter,
     Init(bool),
     Header,
     Object {
@@ -67,6 +77,16 @@ pub(in crate::wasm::bytecode) enum Method {
 
 impl Method {
     const METHODS: &[(&str, &str, Self)] = &[
+        (
+            "getObjectInputFilter",
+            "()Ljava/io/ObjectInputFilter;",
+            Self::GetFilter,
+        ),
+        (
+            "setObjectInputFilter",
+            "(Ljava/io/ObjectInputFilter;)V",
+            Self::SetFilter,
+        ),
         ("<init>", INITIALIZE, Self::Init(false)),
         ("<init>", VOID, Self::Init(true)),
         (HEADER, VOID, Self::Header),
@@ -128,13 +148,14 @@ impl Method {
     pub fn flags(self) -> u16 {
         match self {
             Self::Init(true) | Self::Header | Self::Override => PROTECTED,
-            Self::Object { shared: true } => PUBLIC | FINAL,
+            Self::GetFilter | Self::SetFilter | Self::Object { shared: true } => PUBLIC | FINAL,
             _ => PUBLIC,
         }
     }
 
     pub fn checked(self) -> &'static [&'static str] {
         match self {
+            Self::GetFilter | Self::SetFilter => &[],
             Self::Header => &["java/io/IOException", "java/io/StreamCorruptedException"],
             Self::Object { .. } | Self::Override | Self::DefaultFields | Self::ReadFields => {
                 &["java/io/IOException", "java/lang/ClassNotFoundException"]
@@ -150,6 +171,33 @@ impl Method {
         mut code: Vec<W<'static>>,
     ) -> Result<Body> {
         let locals = match self {
+            Self::GetFilter => {
+                field(class, FILTER, 0, &mut code);
+                vec![]
+            }
+            Self::SetFilter => {
+                field(class, REFERENCES, 0, &mut code);
+                code.extend([W::I64Eqz, W::I32Eqz, W::If(BlockType::Empty)]);
+                fail(
+                    Builtin::IllegalStateException,
+                    "filter can not be set after an object has been read",
+                    linker,
+                    &mut code,
+                );
+                code.push(W::End);
+                field(class, FILTER_SET, 0, &mut code);
+                code.push(W::If(BlockType::Empty));
+                fail(
+                    Builtin::IllegalStateException,
+                    "filter can not be set more than once",
+                    linker,
+                    &mut code,
+                );
+                code.push(W::End);
+                put(class, FILTER_SET, 0, [W::I32Const(1)], &mut code);
+                put(class, FILTER, 0, [W::LocalGet(1)], &mut code);
+                vec![]
+            }
             Self::Init(false) => initialize(class, linker, &mut code)?,
             Self::Init(true) => {
                 put(class, OVERRIDE, 0, [W::I32Const(1)], &mut code);

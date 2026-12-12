@@ -1,4 +1,4 @@
-//! Whole-file reads with Java provider delegation and resource cleanup.
+//! Whole-file reads and lazy line streams with Java provider delegation and resource cleanup.
 
 use std::io::{Read, Seek};
 
@@ -21,6 +21,9 @@ use super::{Class, cast, channel, input};
 const BYTES: &str = "(Ljava/nio/file/Path;)[B";
 const LINES: &str = "(Ljava/nio/file/Path;)Ljava/util/List;";
 const LINES_CHARSET: &str = "(Ljava/nio/file/Path;Ljava/nio/charset/Charset;)Ljava/util/List;";
+const STREAM: &str = "(Ljava/nio/file/Path;)Ljava/util/stream/Stream;";
+const STREAM_CHARSET: &str =
+    "(Ljava/nio/file/Path;Ljava/nio/charset/Charset;)Ljava/util/stream/Stream;";
 const TEXT: &str = "(Ljava/nio/file/Path;)Ljava/lang/String;";
 const TEXT_CHARSET: &str = "(Ljava/nio/file/Path;Ljava/nio/charset/Charset;)Ljava/lang/String;";
 const ARRAY_CHANNEL: &str =
@@ -32,6 +35,7 @@ const READ_BUFFER: &str = "([BII)I";
 pub(in crate::wasm::bytecode) enum Method {
     Bytes,
     Lines(bool),
+    Stream(bool),
     Text(bool),
 }
 
@@ -39,6 +43,7 @@ impl Method {
     runtime_methods! {
         [pub(super) fn] class, name, descriptor => Self;
         (Class::Files, "readAllBytes", BYTES) => Self::Bytes,
+        (Class::Files, "lines", STREAM | STREAM_CHARSET) => Self::Stream(descriptor == STREAM_CHARSET),
         (Class::Files, "readAllLines", LINES | LINES_CHARSET) => Self::Lines(descriptor == LINES_CHARSET),
         (Class::Files, "readString", TEXT | TEXT_CHARSET) => Self::Text(descriptor == TEXT_CHARSET),
     }
@@ -56,7 +61,8 @@ impl Method {
     ) -> Result<Body> {
         let locals = match self {
             Self::Bytes => bytes(linker, &mut code)?,
-            Self::Lines(charset) => lines(charset, linker, &mut code)?,
+            Self::Lines(charset) => lines(charset, false, linker, &mut code)?,
+            Self::Stream(charset) => lines(charset, true, linker, &mut code)?,
             Self::Text(charset) => text(charset, linker, &mut code)?,
         };
         code.push(W::End);
@@ -253,6 +259,7 @@ fn too_large<R: Read + Seek>(linker: &mut Linker<R>, code: &mut Vec<W<'static>>)
 
 fn lines<R: Read + Seek>(
     charset: bool,
+    lazy: bool,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
@@ -271,16 +278,25 @@ fn lines<R: Read + Seek>(
         descriptor,
         linker,
     )?;
-    let read = virtual_call(text, "readLine", STRING, linker)?;
-    let list = Builtin::Collections(collections::Class::ArrayList);
-    let (list_class, init) = input::construct(list, "()V", linker)?;
-    let add = virtual_call(list, "add", "(Ljava/lang/Object;)Z", linker)?;
-    let cleanup = Cleanup::new(reader, line + 1, line + 2, text, linker)?;
     code.push(W::LocalGet(0));
     if charset {
         code.push(W::LocalGet(1));
     }
     code.extend([W::Call(open), W::LocalSet(reader)]);
+    if lazy {
+        let stream = virtual_call(text, "lines", "()Ljava/util/stream/Stream;", linker)?;
+        return super::directory::owned_stream(
+            reader,
+            [W::LocalGet(reader), W::Call(stream)],
+            linker,
+            code,
+        );
+    }
+    let read = virtual_call(text, "readLine", STRING, linker)?;
+    let list = Builtin::Collections(collections::Class::ArrayList);
+    let (list_class, init) = input::construct(list, "()V", linker)?;
+    let add = virtual_call(list, "add", "(Ljava/lang/Object;)Z", linker)?;
+    let cleanup = Cleanup::new(reader, line + 1, line + 2, text, linker)?;
     Cleanup::begin(code);
     code.extend([
         W::StructNewDefault(list_class),
@@ -442,6 +458,12 @@ pub(super) fn checked_exceptions(
 
 pub(super) fn signature(owner: &str, name: &str, descriptor: &str) -> Option<&'static str> {
     match (owner, name, descriptor) {
+        ("java/nio/file/Files", "lines", STREAM) => {
+            Some("(Ljava/nio/file/Path;)Ljava/util/stream/Stream<Ljava/lang/String;>;")
+        }
+        ("java/nio/file/Files", "lines", STREAM_CHARSET) => Some(
+            "(Ljava/nio/file/Path;Ljava/nio/charset/Charset;)Ljava/util/stream/Stream<Ljava/lang/String;>;",
+        ),
         ("java/nio/file/Files", "readAllLines", LINES) => {
             Some("(Ljava/nio/file/Path;)Ljava/util/List<Ljava/lang/String;>;")
         }

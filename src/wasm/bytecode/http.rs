@@ -19,6 +19,7 @@ pub(super) mod lifecycle;
 mod network_interface;
 mod optional;
 pub(super) mod proxy;
+mod push;
 mod request_builder;
 mod request_snapshot;
 mod request_value;
@@ -28,13 +29,13 @@ pub(super) mod upload;
 pub(super) mod uri;
 pub(super) mod websocket;
 
-pub(super) use emit::{no_response_head, protocol_failure, request_timeout};
+pub(super) use emit::{EXCHANGE_FAILURES, exchange_failure, protocol_failure, request_timeout};
 
 use wasm_encoder::{RefType, ValType};
 
 use crate::java::classfile::{
-    ABSTRACT, ENUM, FINAL, INTERFACE, PRIVATE, PROTECTED, PUBLIC, STATIC, SYNCHRONIZED, SYNTHETIC,
-    VARARGS,
+    ABSTRACT, BRIDGE, ENUM, FINAL, INTERFACE, PRIVATE, PROTECTED, PUBLIC, STATIC, SYNCHRONIZED,
+    SYNTHETIC, VARARGS,
 };
 use crate::wasm::archive_runtime::{HTTP_BYTES, HTTP_DISCARD, HTTP_STREAM, HTTP_TEXT};
 
@@ -114,6 +115,8 @@ pub(super) enum Class {
     BodySubscriber,
     BodySubscribers,
     PushPromiseHandler,
+    PushMap,
+    PushAcceptor,
     ResponseInfo,
     ResponseInfoImpl,
     Version,
@@ -241,6 +244,10 @@ impl Class {
             Self::Handlers => "java/net/http/HttpResponse$BodyHandlers",
             Self::BodySubscriber => "java/net/http/HttpResponse$BodySubscriber",
             Self::BodySubscribers => "java/net/http/HttpResponse$BodySubscribers",
+            Self::PushAcceptor => "javawc/internal/HttpPushAcceptor",
+            Self::PushMap => {
+                "jdk/internal/net/http/ResponseBodyHandlers$PushPromisesHandlerWithMap"
+            }
             Self::PushPromiseHandler => "java/net/http/HttpResponse$PushPromiseHandler",
             Self::ResponseInfo => "java/net/http/HttpResponse$ResponseInfo",
             Self::ResponseInfoImpl => "javawc/internal/HttpResponseInfo",
@@ -377,6 +384,8 @@ impl Class {
         Self::BodySubscriber,
         Self::BodySubscribers,
         Self::PushPromiseHandler,
+        Self::PushMap,
+        Self::PushAcceptor,
         Self::ResponseInfo,
         Self::ResponseInfoImpl,
         Self::Version,
@@ -453,6 +462,8 @@ impl Class {
     pub fn interfaces(self, release: u16) -> &'static [Builtin] {
         use Builtin::Http;
         match self {
+            Self::PushAcceptor => &[Builtin::Sam(super::sam::FUNCTION)],
+            Self::PushMap => &[Http(Self::PushPromiseHandler)],
             Self::Client if release >= 21 => &[Builtin::AutoCloseable],
             Self::Uri | Self::InetAddress => &[Builtin::Serializable],
             Self::Duration => &[
@@ -554,14 +565,11 @@ impl Class {
             | Self::ProxySelector
             | Self::Authenticator => PUBLIC | ABSTRACT,
             Self::CookieManager | Self::Proxy | Self::DefaultProxySelector => PUBLIC,
+            Self::Publishers | Self::Handlers | Self::BodySubscribers => PUBLIC,
             Self::Redirect | Self::Version | Self::ProxyType | Self::RequestorType => {
                 PUBLIC | FINAL | ENUM
             }
-            Self::Timeout
-            | Self::ConnectTimeout
-            | Self::UriSyntax
-            | Self::InetAddress
-            | Self::WebSocketHandshake => PUBLIC,
+            Self::Timeout | Self::ConnectTimeout | Self::UriSyntax | Self::InetAddress => PUBLIC,
             _ => PUBLIC | FINAL,
         }
     }
@@ -575,7 +583,12 @@ impl Class {
             Self::WebSocketFrameCompletion => websocket::frames::COMPLETION_FIELDS,
             Self::WebSocketHandshake => &[PAYLOAD],
             Self::HttpCookie => cookie_value::FIELDS,
-            Self::CookieManager => &[PAYLOAD; 2],
+            Self::PushAcceptor => &[
+                ValType::Ref(wasm_encoder::RefType::EXTERNREF),
+                PAYLOAD,
+                PAYLOAD,
+            ],
+            Self::CookieManager | Self::PushMap => &[PAYLOAD; 2],
             Self::Proxy => &[PAYLOAD; 2],
             Self::Authenticator => &[
                 PAYLOAD,
@@ -654,7 +667,17 @@ impl Class {
                 PAYLOAD,
                 PAYLOAD,
             ],
-            Self::RequestImpl | Self::RequestBuilderImpl => &[
+            Self::RequestImpl => &[
+                PAYLOAD,
+                PAYLOAD,
+                PAYLOAD,
+                PAYLOAD,
+                PAYLOAD,
+                ValType::I32,
+                ValType::I32,
+                PAYLOAD,
+            ],
+            Self::RequestBuilderImpl => &[
                 PAYLOAD,
                 PAYLOAD,
                 PAYLOAD,
@@ -750,9 +773,17 @@ const HANDLER: &str = "()Ljava/net/http/HttpResponse$BodyHandler;";
 #[derive(Clone, Copy)]
 pub(super) enum Operation {
     Uri(uri::Method),
+    DurationUnit,
+    DurationParse,
+    DurationNegate(bool),
+    DurationAdd(bool),
     DurationOf(i64),
     DurationAdjusted,
-    DurationToMillis,
+    DurationBetween,
+    DurationWhole(i64),
+    DurationTotal(i64),
+    DurationSubsecond(i64),
+    DurationPart(i64, i64),
     DurationText,
     DurationSign(bool),
     OptionalPresent(bool),
@@ -775,6 +806,10 @@ pub(super) enum Operation {
     NetworkInterface(network_interface::Method),
     ExecutorRun(bool),
     ExecutorAwait,
+    PushFactory,
+    PushApply,
+    AcceptPush,
+    SendWithPush,
     SendManaged,
     SetClientProxy,
     ProxyMethod(proxy::Method),
@@ -815,6 +850,7 @@ pub(super) enum Operation {
     RequestTimeout,
     RequestHeader { replace: bool },
     RequestHeaderPairs,
+    DefaultHead,
     RequestMethod(Option<&'static str>, bool),
     RequestBuild,
     RequestCopy,
@@ -835,6 +871,7 @@ pub(super) enum Operation {
     PublisherResponse(response::Method),
     Handled(handled::Method),
     PublisherLength,
+    ResponseText,
     ResponseUri,
     ResponsePrevious,
     ResponseConnectionLabel,
@@ -881,10 +918,11 @@ impl Method {
             Op::InetAddress(method) => method.since(),
             Op::NetworkInterface(method) => method.since(),
             Op::Incoming(method) => method.since(),
-            Op::OptionalStream => 9,
+            Op::DurationPart(..) | Op::DurationTotal(1) | Op::OptionalStream => 9,
             Op::Optional(method) => method.since(),
             Op::OptionalPresent(false) => 11,
             Op::RequestFrom => 16,
+            Op::DefaultHead | Op::RequestMethod(Some("HEAD"), _) => 18,
             Op::Aggregate(_) => 16,
             Op::Handled(method) => method.since(),
             Op::ProxyMethod(method) => method.since(),
@@ -896,13 +934,32 @@ impl Method {
     runtime_methods! {
         class, name, descriptor => Operation;
             (Uri, "toString", STRING) => Op::Field(0),
+            (Duration, "of", "(JLjava/time/temporal/TemporalUnit;)Ljava/time/Duration;") => Op::DurationUnit,
+            (Duration, "parse", "(Ljava/lang/CharSequence;)Ljava/time/Duration;") => Op::DurationParse,
+            (Duration, "negated" | "abs", "()Ljava/time/Duration;") => Op::DurationNegate(name=="abs"),
+            (Duration, "plus" | "minus", "(Ljava/time/Duration;)Ljava/time/Duration;") => Op::DurationAdd(name=="minus"),
+            (Duration, "between", "(Ljava/time/temporal/Temporal;Ljava/time/temporal/Temporal;)Ljava/time/Duration;") => Op::DurationBetween,
+            (Duration, "ofDays", "(J)Ljava/time/Duration;") => Op::DurationWhole(86_400),
+            (Duration, "ofHours", "(J)Ljava/time/Duration;") => Op::DurationWhole(3_600),
+            (Duration, "ofMinutes", "(J)Ljava/time/Duration;") => Op::DurationWhole(60),
             (Duration, "ofSeconds", "(J)Ljava/time/Duration;") => Op::DurationOf(1),
             (Duration, "ofSeconds", "(JJ)Ljava/time/Duration;") => Op::DurationAdjusted,
             (Duration, "ofMillis", "(J)Ljava/time/Duration;") => Op::DurationOf(1_000),
             (Duration, "ofNanos", "(J)Ljava/time/Duration;") => Op::DurationOf(1_000_000_000),
             (Duration, "getSeconds", "()J") => Op::Field(0),
             (Duration, "getNano", "()I") => Op::Field(1),
-            (Duration, "toMillis", "()J") => Op::DurationToMillis,
+            (Duration, "toDays", "()J") => Op::DurationTotal(86_400),
+            (Duration, "toHours", "()J") => Op::DurationTotal(3_600),
+            (Duration, "toMinutes", "()J") => Op::DurationTotal(60),
+            (Duration, "toSeconds", "()J") => Op::DurationTotal(1),
+            (Duration, "toMillis", "()J") => Op::DurationSubsecond(1_000),
+            (Duration, "toNanos", "()J") => Op::DurationSubsecond(1_000_000_000),
+            (Duration, "toDaysPart", "()J") => Op::DurationPart(86_400, 0),
+            (Duration, "toHoursPart", "()I") => Op::DurationPart(3_600, 24),
+            (Duration, "toMinutesPart", "()I") => Op::DurationPart(60, 60),
+            (Duration, "toSecondsPart", "()I") => Op::DurationPart(1, 60),
+            (Duration, "toMillisPart", "()I") => Op::DurationPart(0, 1_000_000),
+            (Duration, "toNanosPart", "()I") => Op::DurationPart(0, 1),
             (Duration, "toString", "()Ljava/lang/String;") => Op::DurationText,
             (Duration, "isNegative" | "isZero", "()Z") => Op::DurationSign(name == "isNegative"),
             (Optional, "empty", OPTIONAL) => Op::OptionalEmpty,
@@ -930,8 +987,11 @@ impl Method {
             (Client | Request, "<init>", "()V") => Op::ProtectedConstructor,
             (Client | ClientImpl, "send", SEND) => Op::Send { asynchronous: false },
             (Client | ClientImpl, "sendAsync", SEND_ASYNC) => Op::Send { asynchronous: true },
-            (Client, "sendAsync", "(Ljava/net/http/HttpRequest;Ljava/net/http/HttpResponse$BodyHandler;Ljava/net/http/HttpResponse$PushPromiseHandler;)Ljava/util/concurrent/CompletableFuture;") => Op::Abstract,
+            (Client | ClientImpl, "sendAsync", "(Ljava/net/http/HttpRequest;Ljava/net/http/HttpResponse$BodyHandler;Ljava/net/http/HttpResponse$PushPromiseHandler;)Ljava/util/concurrent/CompletableFuture;") => Op::SendWithPush,
             (PushPromiseHandler, "applyPushPromise", "(Ljava/net/http/HttpRequest;Ljava/net/http/HttpRequest;Ljava/util/function/Function;)V") => Op::Abstract,
+            (PushPromiseHandler, "of", "(Ljava/util/function/Function;Ljava/util/concurrent/ConcurrentMap;)Ljava/net/http/HttpResponse$PushPromiseHandler;") => Op::PushFactory,
+            (PushAcceptor, "apply", "(Ljava/lang/Object;)Ljava/lang/Object;") => Op::AcceptPush,
+            (PushMap, "applyPushPromise", "(Ljava/net/http/HttpRequest;Ljava/net/http/HttpRequest;Ljava/util/function/Function;)V") => Op::PushApply,
             (ClientImpl, "sendManaged", SEND_ASYNC) => Op::SendManaged,
             (Client | ClientImpl, "connectTimeout", OPTIONAL) => Op::ClientConnectTimeout,
             (Client | ClientImpl, "cookieHandler", OPTIONAL) => Op::ClientCookieHandler,
@@ -998,7 +1058,8 @@ impl Method {
             (RequestBuilder | RequestBuilderImpl, "DELETE", REQUEST_BUILDER) => {
                 Op::RequestMethod(Some("DELETE"), false)
             },
-            (RequestBuilder | RequestBuilderImpl, "HEAD", REQUEST_BUILDER) => {
+            (RequestBuilder, "HEAD", REQUEST_BUILDER) => Op::DefaultHead,
+            (RequestBuilderImpl, "HEAD", REQUEST_BUILDER) => {
                 Op::RequestMethod(Some("HEAD"), false)
             },
             (RequestBuilder | RequestBuilderImpl, "POST", REQUEST_DATA) => {
@@ -1049,6 +1110,7 @@ impl Method {
             },
             (Publishers, "ofInputStream", "(Ljava/util/function/Supplier;)Ljava/net/http/HttpRequest$BodyPublisher;") => Op::PublisherStream,
             (Publisher | BytePublisher | StreamPublisher | FlowAdapter, "contentLength", "()J") => Op::PublisherLength,
+            (ResponseImpl, "toString", STRING) => Op::ResponseText,
             (Response | ResponseImpl, "statusCode", "()I") => Op::Field(0),
             (Response | ResponseImpl, "body", OBJECT) => Op::Field(1),
             (Response | ResponseImpl, "request", REQUEST) => Op::Field(2),
@@ -1097,8 +1159,13 @@ impl Method {
         let is_static = matches!(
             operation,
             Op::Uri(uri::Method::Create)
+                | Op::PushFactory
+                | Op::DurationUnit
+                | Op::DurationParse
+                | Op::DurationWhole(_)
                 | Op::DurationOf(_)
                 | Op::DurationAdjusted
+                | Op::DurationBetween
                 | Op::OptionalEmpty
                 | Op::OptionalCreate { .. }
                 | Op::Headers(headers::Method::Factory)
@@ -1138,6 +1205,7 @@ impl Method {
             && !matches!(
                 operation,
                 Op::DefaultLifecycle(_)
+                    | Op::DefaultHead
                     | Op::SetClientLocalAddress
                     | Op::ResponseConnectionLabel
                     | Op::RequestEquals
@@ -1159,9 +1227,19 @@ impl Method {
             operation: if is_abstract { Op::Abstract } else { operation },
             flags: if internal {
                 PRIVATE | SYNTHETIC
+            } else if matches!(
+                operation,
+                Op::WebSocket(websocket::Method::HandshakeCause { bridge: true })
+            ) {
+                PUBLIC | BRIDGE | SYNTHETIC
             } else if matches!(operation, Op::ProtectedConstructor) {
                 PROTECTED
-            } else if matches!(operation, Op::RequestEquals | Op::RequestHash) {
+            } else if matches!(
+                operation,
+                Op::RequestEquals
+                    | Op::RequestHash
+                    | Op::Headers(headers::Method::Equals | headers::Method::Hash)
+            ) {
                 PUBLIC | FINAL
             } else if matches!(
                 operation,

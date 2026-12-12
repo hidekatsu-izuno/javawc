@@ -126,6 +126,7 @@ pub(super) enum Class {
     DataOutput,
     StringWriter,
     Charset,
+    CharsetProvider,
     StandardCharsets,
     UnsupportedEncoding,
     TransformFactory,
@@ -295,6 +296,7 @@ impl Class {
         DataOutput,
         StringWriter,
         Charset,
+        CharsetProvider,
         StandardCharsets,
         UnsupportedEncoding,
         TransformFactory,
@@ -462,6 +464,7 @@ impl Class {
             DataOutput => "java/io/DataOutput",
             StringWriter => "java/io/StringWriter",
             Charset => "java/nio/charset/Charset",
+            CharsetProvider => "java/nio/charset/spi/CharsetProvider",
             StandardCharsets => "java/nio/charset/StandardCharsets",
             UnsupportedEncoding => "java/io/UnsupportedEncodingException",
             TransformFactory => "javax/xml/transform/TransformerFactory",
@@ -685,7 +688,7 @@ impl Class {
             CharacterReader | Transformer | TransformFactory | Charset | SaxFactory | SaxParser => {
                 PUBLIC | ABSTRACT
             }
-            XmlInputFactory | JsonProvider => PUBLIC | ABSTRACT,
+            XmlInputFactory | JsonProvider | CharsetProvider => PUBLIC | ABSTRACT,
             ByteArrayOutput
             | StringWriter
             | DomSource
@@ -910,6 +913,7 @@ impl Class {
 
 #[derive(Clone, Copy)]
 enum Op {
+    CharsetProviderInit,
     Abstract,
     ReaderInit(bool),
     ReaderReadOne,
@@ -975,6 +979,9 @@ pub(super) struct Method {
 impl Method {
     runtime_methods! {
         class, name, descriptor => Op;
+        (CharsetProvider, "<init>", "()V") => Op::CharsetProviderInit,
+        (CharsetProvider, "charsets", "()Ljava/util/Iterator;") => Op::Abstract,
+        (CharsetProvider, "charsetForName", "(Ljava/lang/String;)Ljava/nio/charset/Charset;") => Op::Abstract,
         (CharacterReader, "<init>", "()V") => Op::ReaderInit(false),
         (CharacterReader, "<init>", "(Ljava/lang/Object;)V") => Op::ReaderInit(true),
         (CharacterReader, "read", "()I") => Op::ReaderReadOne,
@@ -1187,7 +1194,7 @@ impl Method {
             || matches!(op, Op::JsonBuilderFactory(method) if method.is_default())
             || matches!(op, Op::JsonNumberMethod(method) if method.is_default())
             || matches!(op, Op::BuildJson(operation) if operation.has_default());
-        let flags = if matches!(op, Op::ReaderInit(_)) {
+        let flags = if matches!(op, Op::ReaderInit(_) | Op::CharsetProviderInit) {
             crate::java::classfile::PROTECTED
         } else if matches!(op, Op::NewFactory(_) | Op::Values | Op::ValueOf)
             || matches!(op, Op::BuildJson(operation) if operation.is_static())
@@ -1303,6 +1310,7 @@ impl Method {
             }
             Op::Dom(operation) => locals.extend(operation.emit(class, owner, linker, &mut code)?),
             Op::Abstract => code.push(W::Unreachable),
+            Op::CharsetProviderInit => {}
             Op::ReaderInit(lock) => {
                 if lock {
                     nonnull(1, linker, &mut code);

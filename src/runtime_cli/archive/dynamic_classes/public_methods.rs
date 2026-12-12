@@ -312,7 +312,7 @@ pub(super) fn structure<T>(caller: &Caller<'_, T>, value: Val) -> Result<Option<
         .map(Option::flatten)
 }
 
-fn guest_array<T>(caller: &Caller<'_, T>, value: Val) -> Result<Option<GuestArray>> {
+pub(super) fn guest_array<T>(caller: &Caller<'_, T>, value: Val) -> Result<Option<GuestArray>> {
     value
         .unwrap_anyref()
         .map(|reference| reference.as_array(caller))

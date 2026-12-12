@@ -55,13 +55,190 @@ limit drawing and remain in device coordinates when the context is translated.
 ```sh
 javawc-cli inspect --java-version 25 application.jar
 javawc-cli inspect --java-version 17 application.war
+javawc-cli inspect --resolve-class-path --java-version 25 application.jar
 ```
 
 Inspection identifies the archive layout, manifest entry points, application
 classes, nested libraries, and their resource files. It reports classfile
 versions and applies the selected Java release to multi-release JARs. For
-Spring Boot, it reads the classpath index and retains each nested JAR as a
-separate classpath entry within the deployment.
+packaged Spring Boot applications, JavaWC searches nested ZIP archives in
+`BOOT-INF/lib/` or, for executable WARs, `WEB-INF/lib/` and
+`WEB-INF/lib-provided/`. A library may have any filename extension or none.
+The packaged launcher needs each nested ZIP stored without compression
+in the outer archive. Entries inside that ZIP can still be compressed.
+Plain files and deflated libraries remain available as outer archive resources.
+The application classes directory must have an explicit ZIP directory entry.
+Without it, its files are available only by their full outer archive paths.
+The ZIP directory order, including the position of the application classes
+directory, determines which class wins when several entries define it.
+The launcher uses `classpath.idx` only for exploded deployments.
+Ordinary WARs load only files with the lowercase `.jar` suffix directly
+inside `WEB-INF/lib/`.
+
+Spring Boot's `JarLauncher` and `WarLauncher` select their respective layouts
+even when both directory trees are present. For an ordinary executable JAR,
+`WEB-INF/` and `BOOT-INF/` remain resource paths. Their contents do not add
+class path roots. A plain `.war` uses the web layout even with `--entry`.
+Archives without an explicit main class or WAR extension still use layout
+detection. Run `bash tests/compare-runtime.sh --archive-layout` to compare
+[resource visibility](tests/fixtures/ArchiveLayoutProbe.java) with OpenJDK.
+
+By default, inspection reads only the supplied archive and its nested
+libraries. Use `--resolve-class-path` to follow local manifest dependencies
+as compilation does. The report lists units in loader search order. For
+each class with multiple candidates, it lists the source units and physical
+classfile paths in that order, including any selected multi-release paths.
+The report describes archive candidates. The runtime can supply a built-in
+implementation or resolve a declaration against a later class body.
+Run `bash tests/compare-runtime.sh --inspect-multi-release` with JDK 25
+to compare the reported candidates and the class selected at runtime for
+all five profiles. The test sets `jdk.util.jar.version` on the reference VM.
+
+JavaWC starts the manifest's `Start-Class` directly. If that class is
+absent from the archive class path, the Wasm command raises
+`ClassNotFoundException`. If a required application superclass or interface
+is missing, class definition fails with `NoClassDefFoundError` and retains
+the loader's `ClassNotFoundException` as its cause. Malformed class files
+and unsupported runtime APIs can still fail compilation.
+
+JavaWC inspects the packaged Spring Boot launcher to select a declared
+method. Loaders 2.7.18 and 3.5.0 require `main(String[])`. Loader 4.2.0 also tries `main()` if
+the first lookup fails. JavaWC uses this fallback when it cannot identify
+the launcher. The selected method must be static.
+Private methods are eligible and return values are discarded. If lookup
+fails, the Wasm command raises `NoSuchMethodException` before class
+initialization. If it selects an instance method, the command initializes
+the class and then raises `NullPointerException` for the null receiver.
+Neither failure is wrapped in `InvocationTargetException`.
+Run [the entry point comparison](tests/compare-boot-main.sh) with a loader
+JAR to compare these cases against OpenJDK.
+
+When a Boot entry method throws, the uncaught exception handler receives
+an `InvocationTargetException` whose target and cause are the original
+throwable. A failure while initializing `Start-Class` reaches the handler
+without that wrapper. When the packaged launcher classes are available,
+JavaWC reads their call sites and line tables to reconstruct the Boot
+frames in exception traces. The JDK reflection frames depend on the target
+profile and the launch phase. These locations can vary across JDK updates.
+The runtime uses the metadata embedded in the Wasm artifact.
+Run [`bash tests/compare-boot-failure.sh /path/to/spring-boot-loader.jar`](tests/compare-boot-failure.sh)
+to compare handler output and exit status for JarLauncher, WarLauncher and
+PropertiesLauncher with OpenJDK 17, 21 or 25 and Spring Boot Loader 4.2.0.
+Run [the trace comparison](tests/compare-boot-traces.sh) with a 2.7.18,
+3.5.0 or 4.2.0 loader JAR to check initialization, failed class lookups,
+uncaught exceptions and entry point selection. It moves the original JAR
+or WAR away before running the Wasm. Set `JAVAWC_REFERENCE_JAVA` to the
+reference Java executable and keep JDK 25's `jar` and `javac` on `PATH`.
+
+JavaWC models parent-first
+delegation for the outer archive, including multi-release classes. The
+system loader searches that archive first, then local JARs and directories
+from its manifest `Class-Path`, following transitive references in order.
+These definitions take precedence over application classes and nested
+libraries. The system loader cannot resolve classes available only to the
+application loader. Classes in the same package under different
+defining loaders cannot use package-private members across that boundary.
+
+For `PropertiesLauncher`, compilation and direct execution look for
+`loader.properties` under `loader.home` (the working directory by default),
+then at the archive root, then under `BOOT-INF/classes/`. Plain inspection
+reads only the archive. Use `inspect --resolve-class-path` for local files.
+`Loader-Config-Name` changes the base name and `Loader-Config-Location`
+can select an explicit file or a `classpath:` resource. The selected file's `loader.main`, `loader.args`
+and `loader.path` override `Start-Class`, `Loader-Args` and `Loader-Path`.
+Default arguments precede arguments passed after `--`. The runtime expands
+property references and nested defaults such as `${region:${fallback:local}}`.
+
+For each relative directory in `loader.path`, JavaWC searches the external
+directory under `loader.home` and its JARs and ZIPs, then the corresponding
+directory and libraries inside the executable archive. These entries precede
+the default Boot path. Overlapping entries contribute each URL once.
+Each external JAR's manifest `Class-Path` adds local dependencies immediately
+after the referring JAR in the child loader's search order. Paths are relative
+to that JAR. The child loader follows transitive references once per URL,
+independently of the parent loader. Implicit entries do not increase the
+number of URLs returned by `getURLs()`.
+[Compare manifest expansion](tests/compare-boot-manifest.sh) using the
+Spring Boot loader JAR as the script's first argument.
+
+The compiled artifact embeds local resources and the selected launch
+properties. Keep private files and secrets out of these inputs.
+For a direct JAR run, `-D` and `--env` can select the entry class, archive
+paths and embedded configuration before compilation. A compiled Wasm
+retains those choices. Both run modes resolve `loader.args` at startup.
+The runtime checks `-Dloader.args` first, followed by explicit environment
+entries named `loader.args`, `loader_args` and `LOADER_ARGS`. It does not
+read the host environment implicitly. With `loader.system=true`, resolved
+file properties are published to Java system properties before argument
+selection and class initialization. Archive-supplied search paths stay under
+the launcher home. Direct runs also accept explicitly supplied absolute
+paths. External dependencies use virtual `@external/` origins in the Wasm.
+
+```sh
+javawc-cli run -Dloader.main=example.Batch app.jar -- input.txt
+javawc-cli run --env 'LOADER_ARGS=--region west' app.wasm -- input.txt
+```
+
+Run [the PropertiesLauncher comparison](tests/compare-boot-properties.sh)
+with the loader JAR as its first argument.
+
+For executable Spring Boot JARs and WARs, the application loader extends
+`URLClassLoader`. Its `getURLs()` lists the classes directory and library
+candidates in ZIP order, including files that cannot be opened as libraries.
+Child resources use URLs such as
+`jar:nested:/deployment/!BOOT-INF/classes/!/choice.txt`. The virtual
+`/deployment` path keeps the Wasm independent of the original archive path.
+A `JarURLConnection` exposes the entry as `choice.txt` inside that root.
+
+To compare both packaged layouts with OpenJDK, build the debug CLI and run
+[`bash tests/compare-boot.sh /path/to/spring-boot-loader.jar`](tests/compare-boot.sh)
+with JDK 17, 21 or 25. Set `JAVAWC_REFERENCE_JAVA` to the Java executable
+to select the reference VM and target release. The test uses the loader from
+`META-INF/loader/spring-boot-loader.jar` in Spring Boot Loader Tools 4.2.0.
+It compares direct archive execution and execution of the generated Wasm
+with OpenJDK. It checks class selection, context and parent loaders, package directory
+enumeration, class path URLs, and duplicate resources read via both
+`URL.openStream()` and `JarFile`. It moves
+the executable archive and external class path entries away before running
+the compiled Wasm to check that it contains the required data. It also
+compares a superclass call through `Lookup.findSpecial` with an override
+selected by `Lookup.bind` on the same receiver. A guarded handle chooses
+between those methods based on whether each loader can see a resource.
+A return filter in the selected nested library formats both results.
+The application also catches a custom exception thrown by that library
+when the system loader cannot find the resource.
+
+On JDK 25, [`bash tests/compare-spring.sh core`](tests/compare-spring.sh)
+compares Spring Core 7.1.0 on OpenJDK and JavaWC. The
+[probe](tests/fixtures/boot/CoreProbe.java) reads the library version,
+loads a UTF-8 resource from the application and normalizes a relative path.
+The first Wasmtime compilation can take several minutes and use several
+GiB of memory. For a smaller method handle test, run
+`bash tests/compare-runtime.sh --special-pages` to look up 600 methods
+through three classes in one hierarchy. The linker checks access for
+each symbolic reference. It shares argument conversion code when the
+resolved target and the full handle type, including the receiver, match.
+
+On JDK 25, [`bash tests/compare-spring.sh context`](tests/compare-spring.sh)
+runs the same executable JAR on OpenJDK and through JavaWC and Wasmtime.
+The [Spring Context probe](tests/fixtures/boot/ContextProbe.java) registers
+a bean, refreshes the context, looks up the bean by type and closes the
+context. Both runs print `hello`. The script uses Spring Framework 7.1.0,
+Spring Boot Loader Tools 4.2.0, Commons Logging 1.4.0 and Micrometer 1.18.0
+from the local Maven repository.
+
+Run [`bash tests/compare-spring.sh injection`](tests/compare-spring.sh)
+with the same dependencies to compare [annotation-based injection](tests/fixtures/boot/InjectionProbe.java).
+The probe registers a configuration with `proxyBeanMethods = false` and a
+component. It selects two String beans by qualifier, uses constructor and
+field injection, and verifies singleton identity on the second lookup.
+
+[`bash tests/compare-spring.sh scan`](tests/compare-spring.sh) runs a
+[package scan](tests/fixtures/boot/ScanProbe.java) on JDK 25 with the same
+libraries. Spring discovers two components under `BOOT-INF/classes` and
+injects one into the other. The probe also checks that a class without a
+component annotation stays outside the application context.
+
 [Implementation plan](docs/PLAN.md)
 
 ## Run an application from a binary archive
@@ -75,12 +252,64 @@ javawc-cli run app.jar -- first "two words"
 The binary command compiler uses `Main-Class` for an ordinary JAR and
 `Start-Class` for a Spring Boot executable JAR or WAR. The result is a core Wasm command
 that `javawc-cli` runs with embedded Wasmtime. Use `--java-version` on the
-archive input to select Java 8, 11, 17, 21, or 25. Java 25 launch can also
-select a no-argument or instance `main`.
-For an ordinary JAR, `compile` and `run` follow local archive and directory
-references in manifest `Class-Path` entries, including references in dependency
-manifests. Directory entries end with a slash and contribute regular files.
-Directory scanning skips symbolic links inside the class path directory.
+archive input to select Java 8, 11, 17, 21, or 25.
+
+Java 8 through 21 normally require `public static void main(String[])`.
+With `--java-version 21 --enable-preview`, the launcher also accepts
+non-private instance and no-argument entry points. It searches the initial
+class before its superclasses and prefers static methods within that class,
+then methods taking `String[]`. Only instance methods are inherited in this
+preview mode. Java 25 prefers a `String[]` parameter across the hierarchy
+and can also launch an inherited interface default method. Instance entry
+points require a non-private zero-argument constructor on the initial class.
+
+For ordinary JARs containing compiled classes, a missing application
+`Main-Class` target, a missing superclass or interface, or an invalid
+entry point produces a Wasm command that reports the launch failure on
+stderr and exits with status 1. These diagnostics use the English messages
+of the selected OpenJDK profile. A missing manifest entry, malformed
+classfile or unsupported runtime API can still fail compilation.
+
+Run `bash tests/compare-runtime.sh --launch-selection` to compare launcher
+rules with the reference VM. Use `--compact-launch` with JDK 21 or 25 to
+compare both direct JAR execution and a separately compiled Wasm command.
+Set `JAVAWC_REFERENCE_JAVA` to the JDK's `bin/java` path. The compact test
+uses the adjacent `javac` unless `JAVAWC_REFERENCE_JAVAC` is set.
+Run `bash tests/compare-runtime.sh --uncaught-launch` to compare stdout,
+stderr and exit status for initialization failures, exceptions escaping
+`main`, worker failures and exceptions thrown by handlers.
+
+For an ordinary JAR or a Spring Boot executable JAR or WAR, `compile` and
+`run` follow local archive and directory references in the outer manifest's
+`Class-Path`, including references in dependency manifests. Directory entries end with a slash. The compiler embeds regular
+files and directory listings, including empty directories and the class path
+root. Scanning skips symbolic links inside the class path directory.
+`ClassLoader.getResources("")` enumerates the directory roots. Opening a
+directory with or without a trailing slash lists its immediate children,
+one name per line. When a stream opens, the runtime sorts those names
+using the target release's collation data and the current default locale.
+Changing the locale affects subsequent opens, including a second open on
+the same URL. Existing streams retain their original UTF-8 listing.
+The compiler stores identical lists of child names once per Wasm artifact.
+Run `bash tests/compare-runtime.sh --manifest-directory` to compare
+[directory lookup and ordering](tests/fixtures/ManifestDirectoryResourcesProbe.java)
+after moving the original directories and dependency JAR out of the class
+path. The test includes a cycle and repeated manifest entries.
+
+When launching through a symbolic link, the application JAR's real path
+determines the base URL for its manifest. A dependency reached through a
+symbolic link resolves its own manifest relative to that link.
+Run `bash tests/compare-runtime.sh --manifest-symlinks` to compare both
+cases, including a cycle back to the application.
+
+Class path URL deduplication ignores fragments. When the first reference
+to a JAR contains a fragment, Java 8 and 11 skip that JAR. Java 17, 21
+and 25 can load its classes, but opening its resources through
+`URL.openStream()` raises `MalformedURLException` and
+`ClassLoader.getResourceAsStream()` returns null. Run
+`bash tests/compare-runtime.sh --manifest-fragments` to compare these
+lookups with an ordinary JAR and a directory in the same manifest.
+
 Classes and resources follow the application class loader's search order.
 The selected Java release also applies to multi-release dependencies.
 [JAR manifest](https://docs.oracle.com/en/java/javase/25/docs/specs/jar/jar.html#main-attributes)
@@ -90,14 +319,19 @@ The selected Java release also applies to multi-release dependencies.
 
 On Linux, the embedded Wasmtime runtime caches native code for `run` and
 `serve` in `$XDG_CACHE_HOME/javawc/aot` or `~/.cache/javawc/aot`, with a
-per-user temporary directory as a fallback. The cache key covers the Wasm
-bytes and Wasmtime's compilation settings. Subsequent processes map the same
+per-user temporary directory as a fallback. If the default directory is
+read-only, JavaWC still looks there for existing artifacts and stores new
+ones in `$TMPDIR/javawc-aot-<uid>` (normally under `/tmp`). An explicit
+`JAVAWC_AOT_CACHE_DIR` restricts cache access to that directory.
+The cache key covers the Wasm bytes and Wasmtime's compilation settings.
+Subsequent processes map the same
 `.cwasm` file and can share its executable pages. The application heap and
 other mutable state remain per process. Running an archive directly still
 converts the archive to Wasm before looking up the native code.
-Set `JAVAWC_AOT_CACHE_DIR` to a private, host-only directory to override the
-location. Use `run --no-aot-cache` or `serve --no-aot-cache` to disable
-the cache for that launch.
+Keep the cache directory private and outside guest mounts.
+Use `run --no-aot-cache` or `serve --no-aot-cache` to disable
+the cache for that launch. Run [`bash tests/compare-aot-cache.sh`](tests/compare-aot-cache.sh)
+to check reuse across direct JAR and precompiled Wasm launches on Linux.
 
 Non-array reference types in descriptors retain their nominal identity when
 the corresponding optional class is absent. When a compiled class's verified
@@ -159,7 +393,13 @@ enum constants, and class mirrors. It restores fields across the class
 hierarchy, preserves sharing and cycles, and runs the first non-serializable
 superclass constructor. Application-defined serialization hooks are in
 progress.
-[Object serialization input](https://docs.oracle.com/en/java/javase/25/docs/specs/serialization/input.html)
+Per-stream `ObjectInputFilter` callbacks check class descriptors, array
+lengths, back-references, and `readResolve` replacements. Process-wide filter
+configuration, pattern filters, and checks for internal collection allocations
+remain incomplete. These checks do not provide full JDK filtering for untrusted
+streams.
+[Filter comparison](tests/fixtures/ObjectInputFilterProbe.java)
+· [Object serialization input](https://docs.oracle.com/en/java/javase/25/docs/specs/serialization/input.html)
 
 `ObjectOutputStream` writes primitive blocks, strings, and ordinary linked
 `Serializable` objects. It writes fields in superclass order and uses stream
@@ -208,8 +448,8 @@ reset, and explicit release. Java 11 and later also provide the
 `CharsetDecoder.decode(ByteBuffer)` supports the six standard charsets and
 Windows-1252, including error actions and buffer positions. `InputStreamReader`
 retains partial input across stream reads and respects a supplied decoder's
-error actions. Public incremental decoder operations and custom charset
-providers are in progress.
+error actions. Use `bash tests/compare-runtime.sh --charset-coders` to compare
+one-shot and incremental conversion with OpenJDK.
 [Charset decoder comparison](tests/fixtures/CharsetDecoderProbe.java)
 · [Input reader comparison](tests/fixtures/InputStreamReaderProbe.java)
 
@@ -219,10 +459,60 @@ advance the input and output positions by the units consumed and written,
 and apply the configured malformed-input and unmappable-character actions.
 [Charset encoder comparison](tests/fixtures/CharsetEncoderProbe.java)
 
-`Charset.aliases()` exposes an immutable set of the aliases supplied by the
-selected Java release for supported built-in charsets. It also supports aliases
-provided by application `Charset` subclasses.
-[Charset alias comparison](tests/fixtures/CharsetAliasesProbe.java)
+Archive classes can extend `CharsetDecoder` and `CharsetEncoder`. The generated
+Wasm calls their protected conversion loops and configuration, flush and reset
+hooks. The base classes handle error actions, output growth and incomplete
+input. `canEncode` probes a duplicate of the input buffer and restores the
+encoder's error actions. `String` byte-array constructors, `String.getBytes`
+and `ByteArrayOutputStream.toString` accept application charsets by name or
+instance. The output stream overload taking a `Charset` requires Java 11 or
+later. Name lookup uses the target release's aliases and any declared
+providers. Invalid and unsupported names raise `UnsupportedEncodingException`
+with the requested name. Other provider failures propagate to the caller.
+Run `bash tests/compare-runtime.sh --charset-strings` for the
+[alias and exception checks](tests/fixtures/CharsetStringProbe.java) and
+[output stream comparison](tests/fixtures/CharsetOutputProbe.java).
+Run `bash tests/compare-runtime.sh --custom-coder` to compare the
+[custom charset application](tests/fixtures/CustomCoderProbe.java) with OpenJDK.
+
+`InputStreamReader` and `OutputStreamWriter` accept a provider name, a
+`Charset` instance or a caller-configured decoder or encoder. The first two
+forms use replacement for malformed and unmappable input. Supplying a coder
+preserves its error actions. Readers retain partial input in a Java byte
+buffer across reads, including retries after an I/O exception. Writers
+drain their byte buffer on overflow, flush and close.
+Run `bash tests/compare-runtime.sh --input-reader` for the
+[split input and retry comparison](tests/fixtures/CustomReaderProbe.java)
+and `bash tests/compare-runtime.sh --custom-writer` for the
+[output comparison](tests/fixtures/CustomWriterProbe.java).
+
+`Charset.availableCharsets()` returns an unmodifiable sorted map keyed by
+canonical name. The runtime registry contains 37 encodings on Java 8 and
+38 on later targets. It covers a subset of OpenJDK's charset providers.
+`Charset.forName`, `isSupported` and `aliases` share the selected release's
+[alias data](src/runtime_data/charset-aliases.tsv). Lookup by alias returns
+the same charset instance as lookup by canonical name. Application charset
+subclasses can also supply their own aliases.
+
+Archives can supply `java.nio.charset.spi.CharsetProvider` through
+`META-INF/services/java.nio.charset.spi.CharsetProvider` or a named module's
+`provides` declaration. The compiler links the provider search only for
+deployments with such declarations. Runtime lookup checks built-in names
+first, then queries providers in service order using the system class loader.
+Successful lookups share a two-entry cache. A per-thread guard prevents
+recursive discovery and resets when a provider throws. Enumeration merges
+provider entries by canonical name and preserves the first registration.
+Run `bash tests/compare-runtime.sh --charset-provider` to compare a
+[provider application](tests/fixtures/CharsetProviderProbe.java) with OpenJDK.
+The probe delegates encoding and decoding to UTF-8.
+
+`Collections.unmodifiableSortedMap` keeps a live view of its backing map.
+Its range views preserve the comparator and reject writes through entries.
+Run `bash tests/compare-runtime.sh --charset-registry` to check the map and
+registered encodings against OpenJDK.
+[Charset registry comparison](tests/fixtures/CharsetRegistryProbe.java)
+· [Charset alias comparison](tests/fixtures/CharsetAliasesProbe.java)
+· [Sorted map comparison](tests/fixtures/UnmodifiableSortedMapProbe.java)
 
 `BufferedReader` buffers UTF-16 characters from any Java `Reader`. It handles
 line endings across buffer boundaries, mark/reset, skipping, bulk reads, and
@@ -257,9 +547,23 @@ both `makeConcat` and `makeConcatWithConstants`. It copies literal and operand
 text into one UTF-16 result array. Java 8 bytecode uses the runtime's
 `StringBuilder` implementation and supports the append overloads emitted by
 `javac`. Reference conversion calls compiled `toString()` overrides and
-supported runtime implementations. Default object identity strings remain in
-progress.
+supported runtime implementations. The default `Object.toString()` combines
+the runtime class name with the hexadecimal result of the virtual `hashCode()`
+call. On Java 21 and 25 targets, `Objects.toIdentityString()` bypasses both
+overrides and uses `System.identityHashCode()`.
 [StringConcatFactory](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/invoke/StringConcatFactory.html)
+
+The Wasmtime runtime keeps array identity hashes in a weak table shared
+within the store. After a copying collection, it rebuilds the lookup index
+for live arrays while preserving their Java hash values.
+
+The compiler folds fixed recipes containing string and numeric literals.
+When the recipe or a constant requires runtime resolution, the first execution
+of each instruction links the site. The runtime renders class, method type,
+method handle and dynamic constants once per site. Nested dynamic constants
+share their constant pool entry across sites. Use
+`bash tests/compare-runtime.sh --concat-constants` to compare the same JAR
+on OpenJDK and Wasmtime.
 
 Decimal output from `Float` and `Double`, `Formatter`, string concatenation,
 and the Jakarta JSON builders follows the selected Java release. The source
@@ -273,8 +577,10 @@ the same weak intern table within each compatible WasmGC string type.
 `String.getChars()` copies a UTF-16 range into the caller's array and uses the
 selected Java release's bounds checks. `StringBuilder.setLength()` and
 `StringBuffer.setLength()` preserve the retained prefix and fill newly exposed
-positions with zero characters. `String.isBlank()` uses Java whitespace
-classification and is available from Java 11 onward in the supported profiles.
+positions with zero characters. Java 11 and later profiles support
+`String.isBlank()`, `strip()`, `stripLeading()` and `stripTrailing()` using Java
+whitespace classification. `trim()` retains its U+0020 cutoff.
+[Whitespace comparison](tests/fixtures/StringStripProbe.java) ·
 [String copy and resize comparison](tests/fixtures/StringCopyAndResizeProbe.java)
 
 `String.contentEquals` compares UTF-16 contents directly and holds the
@@ -287,9 +593,41 @@ captured values. Lambdas and static, bound, unbound, and constructor method
 references share the regular interface dispatch and method bodies.
 `altMetafactory` supports additional marker interfaces and bridge
 signatures. The runtime supplies the abstract method declarations for
-`java.util.function`, `Runnable`, `Callable`, and `Comparator`. Lambda
-serialization, standard functional-interface default methods, and general
-`invokedynamic` bootstrap execution remain in progress.
+`java.util.function`, `Runnable`, `Callable`, and `Comparator`. WasmGC
+adapters implement consumer sequencing, unary operator composition and
+identity, `BiFunction.andThen`, and `BinaryOperator.minBy` and `maxBy`.
+Run `bash tests/compare-runtime.sh --functional-composition` to compare
+dispatch, exception propagation, tie handling, and generic signatures
+with OpenJDK.
+
+Serializable `altMetafactory` call sites expose a private `writeReplace`
+method. It writes a `java.lang.invoke.SerializedLambda` with the capturing
+class, method descriptors, and boxed captures. On input, javawc calls
+the linked capturing class's `$deserializeLambda$` method to validate and
+recreate the lambda. The capturing class must be available to the linker,
+and captured objects must have supported serialization layouts.
+`bash tests/compare-runtime.sh --serialized-lambda` exchanges streams
+between OpenJDK and Wasmtime in both directions and invokes the results.
+`bash tests/compare-runtime.sh --lambda-metadata` checks reflective access
+and capture handling.
+
+For application-defined `invokedynamic` sites, the compiler links a static
+or constructor bootstrap and passes the caller's lookup, name, method
+type, and static arguments. Each instruction has its own cache even if
+two instructions share a constant pool entry. On invocation, Wasm reads
+the current target of the linked `CallSite` and calls it with the exact
+descriptor. Target exceptions propagate independently of linkage failures.
+The Java 8 profile retries failed bootstraps. Later profiles retain linkage
+failures. Run `bash tests/compare-runtime.sh --invoke-dynamic` using JDK 25
+for the fixture generator and `JAVAWC_REFERENCE_JAVA` to select the
+reference VM. The generated class targets Java 8.
+`bash tests/compare-runtime.sh --call-site` checks the protected
+`ConstantCallSite` constructor and the behavior of bound dynamic invokers
+after a target change. `SwitchPoint` guards read a shared WasmGC flag
+and route directly to either handle without allocating a predicate argument
+array. `bash tests/compare-runtime.sh --switch-point` checks updates to
+mutable and volatile call sites, nested guards, and bound handles across
+two cooperatively scheduled Java threads in one Wasm instance.
 [LambdaMetafactory](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/invoke/LambdaMetafactory.html)
 
 The archive compiler lowers Java 21 and 25 type and enum pattern switches,
@@ -297,7 +635,14 @@ including record deconstruction and dispatch that resumes after a failed
 guard. With `--enable-preview`, it also supports the Java 17 preview
 encoding and Java 25 primitive pattern switches and `instanceof` testing
 conversions. Java 25 patterns include numeric and boolean selectors and
-primitive tests within record patterns.
+primitive tests within record patterns. Consecutive guarded arms with the
+same type share a Wasm type test. Each arm retains its own restart index,
+so a failed guard advances to the next arm without repeating side effects.
+Run `bash tests/compare-runtime.sh --pattern-switch` with JDK 17, 21 or 25 to
+compare guarded switches against OpenJDK. The JDK 17 run uses preview guards
+with `&&` and requires the matching `javac`. The JDK 25 run also checks preview
+primitive patterns across the full range of signed `byte` and `short` values
+and unsigned `char` values in both conversion directions.
 [SwitchBootstraps](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/runtime/SwitchBootstraps.html)
 · [Primitive pattern comparison](tests/fixtures/PrimitiveSwitchProbe.java)
 
@@ -307,7 +652,13 @@ supports null, primitive class, enum, static final, explicit casts, and static,
 constructor, virtual, interface, and special method handles. Special handles
 use the lookup class to resolve super calls and private methods. Field handles
 read and write instance and static fields, applying access checks and initializing
-the declaring class before static access. Variable-arity handles collect
+the declaring class before static access. The `fieldVarHandle` and
+`staticFieldVarHandle` bootstraps resolve field-backed `VarHandle` constants
+with the caller's lookup privileges. For static fields, the Java 11, 17 and
+21 profiles initialize the requested class during lookup. Java 25 defers
+initialization until access. Run `bash tests/compare-runtime.sh --dynamic-var-handle`
+to compare field reads, writes, initialization and linkage errors with OpenJDK.
+Variable-arity handles collect
 arguments into a typed Java array, and fixed-arity array parameters retain
 the original array. The compiler can also call an application-defined
 static or constructor bootstrap linked from the archive. It receives the
@@ -321,8 +672,9 @@ canonical signatures as well. `fromMethodDescriptorString()` resolves types
 through the supplied class loader without initializing them. It reports
 missing types with the original cause. Some malformed descriptors have
 different exception detail messages from OpenJDK. The cache retains the
-signatures for the lifetime of the Wasm instance. Runtime member lookup through
-`Lookup`, method handle arguments, and custom `invokedynamic` remain in progress.
+signatures for the lifetime of the Wasm instance. Bootstrap arguments can include a
+`CONSTANT_MethodHandle`. Full runtime lookup and method handle adaptation
+remain in progress.
 [ConstantBootstraps](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/invoke/ConstantBootstraps.html)
 · [Dynamic constant comparison](tests/fixtures/DynamicConstantProbe.java)
 · [Cast and method handle comparison](tests/fixtures/DynamicConstantExtensionProbe.java)
@@ -441,7 +793,9 @@ order from OpenJDK's red-black tree. Serialization remains in progress.
 `TreeMap` shares the AVL tree operations used by `TreeSet`. It supports
 comparator-based ordering, navigation snapshots, and backed key, value, and
 entry views. Entry iteration supports `setValue()` and fail-fast removal.
-Object streams support trees and standard comparators. The stream preserves
+`TreeMap.clone()` builds a new tree from sorted entries without calling
+the comparator. It preserves the comparator reference and creates independent
+views for the copy. Object streams support trees and standard comparators. The stream preserves
 tree ordering, comparator identity, and references shared with other objects.
 [TreeMap comparison](tests/fixtures/TreeMapProbe.java)
 · [Spliterator comparison](tests/fixtures/TreeSetSpliteratorProbe.java)
@@ -500,7 +854,12 @@ threads, parallel bulk operations, and serialization remain in progress.
 [ConcurrentHashMap](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/util/concurrent/ConcurrentHashMap.html)
 
 `StreamSupport.stream(Spliterator, boolean)` creates a lazy reference stream
-from the supplied spliterator. `Collection.stream()` and `parallelStream()`
+from the supplied spliterator. The `stream(Supplier, int, boolean)` overload
+defers the supplier call until the stream needs its source. The delegating
+spliterator reuses the result for traversal, splitting and size queries.
+[Supplier comparison](tests/fixtures/SuppliedStreamProbe.java)
+
+`Collection.stream()` and `parallelStream()`
 use the collection's actual `spliterator()`, including subclass overrides.
 On Java 11 and later, `count()` can use an exact size supplied by a sized
 spliterator. The runtime preserves the requested parallel mode for
@@ -571,6 +930,17 @@ View spliterators bind on first use, skip cleared keys, and expose immutable
 entry snapshots.
 [WeakHashMap](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/util/WeakHashMap.html)
 · [Spliterator comparison](tests/fixtures/WeakHashMapSpliteratorProbe.java)
+
+`ClassValue.get` and `remove` use the actual class mirror as the key, so two
+loaders defining the same binary name have independent values. A computation
+can return `null`, recurse, or race with another thread. On Java 25 targets,
+a removal by another thread invalidates an in-flight computation even when
+no value has been installed yet. Run `bash tests/compare-runtime.sh --class-value`
+to compare the selected release with OpenJDK. The separate
+`--class-value-metadata` probe checks the protected constructor, type variable
+and generic method signatures through reflection.
+[ClassValue comparison](tests/fixtures/ClassValueProbe.java)
+· [Thread comparison](tests/fixtures/ClassValueThreadsProbe.java)
 
 The archive command schedules platform threads cooperatively using Wasm
 stack switching. Threads share WasmGC objects and class state. The runtime
@@ -643,7 +1013,10 @@ doing GC work, including collections triggered by guest allocations.
 
 `NotificationBroadcasterSupport` delivers JMX notifications over a snapshot
 of its registrations. It supports filters, listener removal by identity, and
-dispatch through a supplied executor.
+dispatch through a supplied executor. Server registrations accept listener
+instances and registered listener names. The server substitutes the registered
+object name when a broadcaster uses itself as the notification source.
+[Server listener comparison](tests/fixtures/JmxServerListenerProbe.java)
 [JMX notification comparison](tests/fixtures/JmxNotificationProbe.java)
 
 `Timer` runs its tasks in order on one Java thread. It supports one-shot,
@@ -657,8 +1030,46 @@ queued tasks and exits when the queue empties.
 and saturation at the limits of `long`. Java 11 and later also convert from
 `Duration`, including fractional seconds. Timed sleep, join, and monitor
 wait use the same scheduler operations as their corresponding Java methods.
-`ChronoUnit` interoperability remains in progress.
+These targets also support `TimeUnit.toChronoUnit()` and `TimeUnit.of(ChronoUnit)`.
+[ChronoUnit comparison](tests/fixtures/TimeUnitChronoProbe.java) ·
 [Time unit comparison](tests/fixtures/TimeUnitProbe.java)
+
+`ForkJoinPool` runs submitted callables and runnables on guest workers.
+It supports custom worker factories, result retrieval, shutdown and termination
+waiting for private pools, and Java 25 scheduled execution. The current
+implementation uses the guest executor queue. Per-worker deques, work stealing
+and recursive fork/join tasks remain in progress.
+[Pool comparison](tests/fixtures/ForkJoinPoolProbe.java)
+· [Java 25 scheduling comparison](tests/fixtures/ForkJoinScheduleProbe.java)
+
+`CompletableFuture.supplyAsync` and `runAsync` submit work to the common
+pool or a caller-provided executor. On Java 11 and later targets,
+`completeAsync` schedules a supplier on an existing future and honors
+subclass overrides of `defaultExecutor()`. A queued task skips its callback
+if the future has already completed or been cancelled. `allOf` waits for
+every input and preserves input order when selecting a failure.
+[Barrier comparison](tests/fixtures/FutureAllProbe.java) · [Factory comparison](tests/fixtures/FutureFactoryProbe.java)
+· [Completion comparison](tests/fixtures/FutureAsyncProbe.java)
+
+On Java 21 and 25 targets, `Future.state()` reports `RUNNING`, `SUCCESS`,
+`FAILED`, or `CANCELLED`. `resultNow()` and `exceptionNow()` return an available
+result or failure without waiting and throw `IllegalStateException` for
+incompatible states. The interface defaults retry an interrupted `get()`
+on a completed task and restore the thread's interrupt status.
+`CompletableFuture` and `FutureTask` inspect their stored outcomes directly.
+[Future state comparison](tests/fixtures/FutureStateProbe.java)
+· [API availability comparison](tests/fixtures/FutureVersionProbe.java)
+
+On Java 11 and later targets, `orTimeout` and `completeOnTimeout` return the
+original future. A deadline completes it with a `TimeoutException` or the
+supplied value. Completing or cancelling the future releases outstanding
+timers. `delayedExecutor` schedules each submission separately and forwards
+it to the common pool or a supplied executor. The Rust runtime uses a
+monotonic clock and wakes the same event loop that handles HTTP and Servlet
+I/O. Java callbacks run when the owning store processes events, so a long
+operation without a polling point can delay delivery.
+[Deadline comparison](tests/fixtures/FutureDeadlineProbe.java)
+· [Concurrent HTTP comparison](tests/fixtures/HttpBothProbe.java)
 
 `Executors` supplies fixed, cached, single-threaded, and scheduled pools with
 reusable platform workers. `FutureTask` exposes task results, failures, and
@@ -679,6 +1090,34 @@ Java 21 and 25.
 and untimed waits support interruption, and monitor synchronization on the
 latch object is independent of its wait queue.
 [Countdown latch comparison](tests/fixtures/CountDownLatchProbe.java)
+
+`ScopedValue` supports the Java 25 API and the Java 21 preview API.
+Bindings follow the current Java thread through scheduler suspension. Nested
+carriers may shadow a key, including with a bound `null`. Both normal returns
+and Java exceptions restore the previous bindings. Ordinary platform and
+virtual threads start without their parent's bindings. Use
+`bash tests/compare-runtime.sh --scoped-value` with JDK 25 or set
+`JAVAWC_REFERENCE_JAVA` to a JDK 21 executable for the preview comparison.
+[Scoped value comparison](tests/fixtures/ScopedValueProbe.java)
+· [Java 21 preview methods](tests/fixtures/ScopedValuePreviewProbe.java)
+
+The Java 25 preview API `StructuredTaskScope` captures scoped bindings when
+opened and passes them to forked subtasks. It uses virtual threads by default
+and accepts a configured thread factory, name and timeout. The five standard
+joiners and application-defined joiners can collect results or trigger
+cancellation. Cancellation interrupts outstanding siblings and wakes `join()`.
+`close()` waits for the remaining threads to exit. Run
+`bash tests/compare-runtime.sh --structured-scope` with JDK 25 to compare the
+same preview JAR on OpenJDK and Wasmtime. Closing an outer scope first waits
+for nested tasks before reporting a structure violation. Leaving a scoped
+binding with an open scope preserves any exception thrown by the callback
+and adds the violation as a suppressed exception. Run
+[`bash tests/compare-runtime.sh --scope-nesting`](tests/fixtures/ScopeNestingProbe.java)
+to compare these cases, including the first binding transition on a fresh
+thread. Both worker threads and the main thread wait for unfinished scopes
+on return. The main thread finishes this wait before shutdown hooks run.
+Java 21's earlier structured concurrency API remains unsupported.
+[Scope comparison](tests/fixtures/StructuredScopeProbe.java)
 
 `ThreadLocal` and `InheritableThreadLocal` store values per Java thread
 with weak identity keys. A thread keeps independent ordinary and inheritable
@@ -826,18 +1265,83 @@ Lookup uses the archive classpath and selected Java release. A Spring Boot
 application loader checks its parent before the application and nested
 libraries. Streams read their requested range directly from the embedded data.
 
+On Java 11 and later, `InputStream.nullInputStream()` creates an empty stream
+with its own closed state. It returns EOF without allocating a backing buffer.
+[Empty input stream comparison](tests/fixtures/NullInputProbe.java)
+
 `ClassLoader.getResource`, `ClassLoader.getResources`, their static system
 variants, and `Class.getResource` expose the same embedded resources as
 `URL` objects. Enumeration includes every visible matching entry in lookup
 order. Each `URL.openStream()` call opens a fresh stream for that entry.
 The artifact supplies `jar:javawc:` addresses for its embedded resources.
+On the class path, a directory stored in the ZIP central directory can be
+looked up with or without the trailing slash. An exact file match takes
+precedence within the same JAR release. A file path alone does not create resources
+for its parent directories. In multi-release JARs, Java 11 can select a
+versioned directory even when that release contains only directories.
+Java 17 and 21 require a file somewhere in the same release. Java 25
+retains the base directory while still selecting versioned files.
+
+On Java 11 and later, `ClassLoader.resources(name)` checks the name immediately
+and calls the loader's `getResources` when the stream needs its source.
+Closing an unused stream skips the lookup. Querying the source spliterator's
+characteristics or evaluating `limit(0).count()` triggers it. An `IOException`
+during lookup becomes an `UncheckedIOException` with the original cause.
+Run `bash tests/compare-runtime.sh --resource-streams` to compare
+[lookup timing and failures](tests/fixtures/ResourceStreamProbe.java) with OpenJDK.
+
+For a JAR resource URL, `new URL(base, path)` resolves sibling entries,
+parent directories and paths starting with `/` inside the same archive.
+A fragment changes URL equality while `sameFile` still identifies the entry.
+Missing entries raise `FileNotFoundException` even when the archive is
+already cached. Run `bash tests/compare-runtime.sh --jar-relative-resources`
+to compare two JARs containing the same resource names. The test moves
+the original JARs away before running the Wasm artifact.
+
+An explicit class path lookup such as `META-INF/versions/17/config.txt`
+uses the physical entry, even on Java 8 or without a `Multi-Release`
+manifest attribute. These paths do not add class definitions to the
+selected release. An explicitly requested `.class` resource uses the same
+declaration-only representation and runtime binding as other class resources.
+Run `bash tests/compare-runtime.sh --directory-resources` to compare both
+JAR layouts and `bash tests/compare-runtime.sh --versioned-class-resource`
+to exercise a custom loader calling `defineClass` on a versioned resource.
+[Directory lookup comparison](tests/fixtures/DirectoryResourceProbe.java) ·
 [ClassLoader resource lookup](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/ClassLoader.html#getResources(java.lang.String))
+
+For embedded JARs, a class read through `JarURLConnection` or its `JarFile`
+has the same declaration bytes as the class loader stream. The virtual
+entry reports the size and CRC of those bytes and uses the ZIP stored method.
+Signed entries retain the original archive bytes for digest verification.
+Signer information becomes available after the entry stream is consumed.
+Opening an ordinary file directly with `new JarFile(path)` still exposes its
+on-disk contents. Run `bash tests/compare-runtime.sh --jar-class-resources`
+and add `--signed` to check a signed dependency using `keytool` and `jarsigner`.
 
 `URLClassLoader` resolves class and resource entries in embedded archives,
 including the entry selected for a multi-release JAR. Its resource enumerations
 retain a prefetched result when the loader closes. Closing the loader releases
 cached JAR handles and their dependent streams.
 [Embedded loader implementation](src/wasm/bytecode/resource/url_loader.rs)
+
+Both `URLClassLoader.newInstance` overloads support embedded JAR roots and
+directories such as `jar:…!/META-INF/`. The one-argument factory delegates
+to the system class loader. The two-argument factory accepts a parent or
+`null` for bootstrap delegation. The Java 8, 11, 17, and 21 profiles return
+`java.net.FactoryURLClassLoader`, while Java 25 returns `URLClassLoader`.
+For a JAR directory URL, the loader decodes the directory path once and
+uses the requested resource name as supplied. For example, a directory
+ending in `space%20+/` selects `space +/`, and a lookup for `literal%20.txt`
+still targets a filename containing a percent sign.
+Run `bash tests/compare-runtime.sh --url-loader-factory` to compare resource
+lookup and loader behavior with OpenJDK.
+
+The runtime exposes the `Instrumentation` interface to application
+implementations and proxies. `ClassDefinition` retains the supplied class
+and byte array. VM agent attachment and live class redefinition remain
+in progress.
+[Instrumentation declarations](tests/fixtures/InstrumentationProbe.java)
+· [Proxy dispatch](tests/fixtures/InstrumentationProxyProbe.java)
 
 `ClassFileTransformer` exposes both transform methods on Java 11 and later.
 The module-aware default method forwards to the loader-based overload. Java 8
@@ -904,6 +1408,16 @@ The default `ClassLoader.loadClass` holds the monitor returned by
 loader instance. Registered parallel-capable loaders use a separate lock for
 each binary class name. The runtime records successful `Class.forName`
 lookups for the initiating loader and exposes them through `findLoadedClass`.
+
+A custom loader delegates to its parent's protected `loadClass(name, false)`.
+If the parent returns `null` or throws `ClassNotFoundException`, the child
+calls its own `findClass` with the loading lock held. Other failures propagate.
+For `Class.forName`, a bootstrap lookup failure preserves the complete JVM
+array name and uses slashes in the internal class name. A Java loader's own
+exception retains its original message and stack trace. Run
+`bash tests/compare-runtime.sh --loader-delegation` to compare
+[parent and child callbacks](tests/fixtures/LoaderDelegationProbe.java)
+and [lookup failures](tests/fixtures/LoaderTraceProbe.java) with OpenJDK.
 
 The byte-array and `ByteBuffer` overloads of `ClassLoader.defineClass` read the
 supplied class file and create a class with its defining loader's identity.
@@ -1073,6 +1587,11 @@ resolution and additional descriptor methods are in progress.
 [Java ModuleLayer](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/ModuleLayer.html)
 · [Java Configuration](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/module/Configuration.html)
 
+`ModuleFinder.ofSystem()` exposes the system module descriptors for the
+target release, including modules outside the boot layer. Its `find` and
+`findAll` methods share module references with the resolved graph.
+[System module lookup comparison](tests/fixtures/ModuleFinderProbe.java)
+
 `ModuleReference.open()` opens a reader for an embedded named module or a
 resolved system module. `ModuleReader` locates and lists entries in the module, opens
 input streams, and returns independent `ByteBuffer` values. The reader uses
@@ -1118,10 +1637,221 @@ runtime-defined classes, including nested classes. `Modifier` provides the
 predicates, masks, and text formatting used by reflection clients.
 [Class modifier comparison](tests/fixtures/ClassModifiersProbe.java)
 
+For a member class literal with a known definition in the same archive
+loader, the compiler narrows the reflection search to that class and the
+relevant ancestors. The runtime still resolves the class constant on use.
+Run `bash tests/compare-runtime.sh --reflect-initialization` to compare
+inherited member lookup, missing member classes, and initialization order
+when an invocation has a null receiver or invalid arguments. The tests
+also compare exception and cause types across the five Java profiles.
+
+When forward branches select among class literals or constant names passed
+to `Class.forName`, the compiler can retain the candidates across a stack
+map frame. It keeps up to 64 distinct candidates per merged value. If a
+path supplies an unknown value, or control enters a loop header or exception
+handler, the compiler discards the corresponding bound. Run
+`bash tests/compare-runtime.sh --branch-reflection` to check constructor
+selection, inherited methods, initialization order, and dynamic lookup.
+
+The archive linker also tracks method and field names selected by branches
+or read from local arrays of up to 32 string literals, including enhanced
+`for` loops. It retains all overloads for each possible name. If the array
+or a local copy of its reference can escape, be reassigned, or be used to
+write an element, the linker drops the array's name constraint.
+Run `bash tests/compare-runtime.sh --member-names` to compare reflection
+and method handle lookups with OpenJDK.
+
 `MethodHandles.lookup()` uses the caller's linked class for ordinary and
 reflective invocation. `publicLookup()` shares the public lookup object and
 reports the selected Java release's access modes.
 [Lookup factory comparison](tests/fixtures/LookupFactoryProbe.java)
+
+Use `Lookup.in` to change the lookup class. The runtime checks the target's
+visibility, class loader, package and enclosing class. On Java 17, 21 and 25
+it also tracks the previous lookup class across module boundaries.
+`dropLookupMode` is available on Java 11 and later profiles. It removes
+dependent privileges and returns the same lookup when its modes are unchanged.
+Compare lookup transitions with `bash tests/compare-runtime.sh --lookup-in`.
+On Java 11 and later, `bash tests/compare-runtime.sh --lookup-drop` also
+checks which static methods can be invoked after a mode change.
+[Lookup transitions](tests/fixtures/LookupInProbe.java) ·
+[Mode changes](tests/fixtures/LookupDropProbe.java)
+
+On Java 11 and later profiles, `Lookup.findClass` resolves a binary name
+through the lookup class's loader without initializing the result.
+`Lookup.accessClass` checks visibility, including the component type of a
+multidimensional array. On Java 17 and later profiles, `Lookup.ensureInitialized`
+checks access before running the class initializer. It rejects primitive and
+array classes. The generic signatures of the class-taking methods use
+`Class<?>` through Java 17 and `Class<T>` on Java 21 and 25.
+Run `bash tests/compare-runtime.sh --lookup-class` to compare the available
+methods, their declarations, access checks and initialization order.
+[Class lookup](tests/fixtures/LookupClassProbe.java) ·
+[Explicit initialization](tests/fixtures/LookupInitializationProbe.java)
+
+Method handles support constant and identity factories, plus zero and empty
+handles on Java 11 and later profiles. `Lookup.findStatic` and
+`findVirtual` check access and build handles that retain the target method.
+`invokeExact` checks the interned call-site type. `invoke` checks conversions
+against the declared call-site types. Both the array and list overloads of
+`invokeWithArguments` accept boxed arguments and support primitive widening.
+The linker uses known class and name arguments to narrow the search.
+`Lookup.findConstructor` takes a method type returning `void` and
+produces a handle returning the declaring class. Lookup checks access
+without initializing the class. Each invocation creates a fresh instance
+and propagates the constructor's exception directly.
+
+For variable-arity methods and constructors, `invoke` passes an array
+through unchanged when its declared type is assignable to the final
+parameter. Otherwise it collects the trailing arguments into a new array.
+`invokeExact` requires the declared array. Use `asFixedArity` and
+`asVarargsCollector` to switch modes, or `withVarargs` on Java 11 and later
+profiles.
+
+`Lookup.findGetter`, `findSetter`, `findStaticGetter` and `findStaticSetter`
+use the same field storage and access checks as field-backed VarHandles.
+A getter or setter for an inherited instance field uses the lookup's
+requested receiver type. Lookup rejects setters for final fields.
+Run `bash tests/compare-runtime.sh --field-handle` to compare
+[field access and initialization](tests/fixtures/FieldHandleProbe.java).
+
+`ldc` and `ldc_w` support all nine `CONSTANT_MethodHandle` reference kinds.
+The linker resolves each constant to a Wasm adapter and retains virtual
+dispatch where required. A special invocation selects the implementation
+from the constant owner's context. Each entry caches its handle on first
+use. Loading the handle leaves target initialization until active use.
+Missing members and access failures raise Java linkage errors when the
+instruction executes.
+
+`Lookup.findSpecial` selects a non-virtual implementation for a caller
+in the linked archive. The linker uses known caller classes, reference
+classes and method names to narrow the candidates. Run
+`bash tests/compare-runtime.sh --find-special` for
+[superclass selection, default methods and access checks](tests/fixtures/FindSpecialProbe.java).
+
+`Lookup.unreflect`, `unreflectSpecial`, `unreflectConstructor`,
+`unreflectGetter` and `unreflectSetter` turn reflection objects into handles.
+The handle retains its access when the original member's accessibility
+changes. On Java 11 and later profiles, `unreflectVarHandle` checks the
+lookup's access even when the field has an accessibility override. Run
+`bash tests/compare-runtime.sh --unreflect` for
+[member access](tests/fixtures/UnreflectProbe.java) and
+[VarHandle access](tests/fixtures/UnreflectVarHandleProbe.java).
+
+`MethodHandle.bindTo` fixes the first reference argument and produces a
+fixed-arity handle. `Lookup.bind` preserves a variable-arity method's
+collector. `MethodHandles.insertArguments` snapshots the supplied values
+and removes the corresponding parameters from the handle type. Run
+`bash tests/compare-runtime.sh --bind-handle` for
+[receiver and argument binding](tests/fixtures/BindHandleProbe.java).
+
+`MethodHandles.dropArguments` accepts a class array or a list. The new
+handle accepts extra arguments at the chosen position and skips them
+when calling its target. Run `bash tests/compare-runtime.sh --drop-arguments`
+for [combinations with argument binding](tests/fixtures/DropArgumentsProbe.java).
+
+`MethodHandles.permuteArguments` takes a snapshot of the index array and
+checks each selected argument against the target signature. An input can
+be repeated or skipped. `guardWithTest` passes a prefix of the arguments
+to a boolean predicate, then invokes the selected branch with all arguments.
+Run `bash tests/compare-runtime.sh --handle-routing` for
+[permutations and guard behavior](tests/fixtures/HandleRoutingProbe.java)
+and [a factory reached through reflection](tests/fixtures/ReflectiveHandleFactoryProbe.java).
+
+On Java 17 and later, `MethodHandles.tableSwitch` snapshots the case
+handles and uses the first `int` argument to select a case in constant
+time. Out-of-range selectors use the fallback. Each target receives the
+original selector and all remaining arguments. Run
+`bash tests/compare-runtime.sh --handle-table-switch` for the
+[table dispatch comparison](tests/fixtures/HandleTableSwitchProbe.java).
+
+`filterArguments` transforms individual inputs and `filterReturnValue` passes
+the result to a second handle. The Java 8 profile applies argument filters
+from right to left. The 11, 17, 21 and 25 profiles apply them from left to
+right. `collectArguments` replaces a slice of arguments with the combiner's
+result. `foldArguments` also forwards the original slice. A void combiner
+runs for its side effects and supplies no result argument.
+Run `bash tests/compare-runtime.sh --handle-combination` for
+[filter order and exception behavior](tests/fixtures/HandleCombinationProbe.java)
+and [positional folds](tests/fixtures/FoldPositionProbe.java) on profiles
+that support them.
+
+`throwException` and `catchException` use the same Wasm exception tag as
+Java bytecode. A handler receives the original exception and can request
+a prefix of the target arguments. In the Java 11 and later profiles,
+`tryFinally` runs cleanup after either outcome. On failure it passes the
+default result value to cleanup and rethrows the original exception unless
+cleanup itself throws. On success, cleanup supplies the final return value.
+Run `bash tests/compare-runtime.sh --handle-exception` to compare
+[catch and throw](tests/fixtures/HandleExceptionProbe.java),
+[cleanup and nested handlers](tests/fixtures/HandleFinallyProbe.java)
+and [cleanup in isolation](tests/fixtures/HandleCleanupOnlyProbe.java).
+
+The linker tracks which adapter factories are reachable across the deployment.
+It omits unused dispatch paths for binding, permutations, guards, combiners,
+exception handling, type conversions and array adapters. If linking a new
+method exposes another factory, the linker updates the dispatcher at its
+existing function index.
+
+`MethodHandle.asType` checks parameter and return types when the adapter
+is created. It applies value-dependent casts and unboxing when invoked.
+Chained adapters preserve intermediate conversions, including the wrapper
+class of a widened primitive. Each handle caches its most recent adapter.
+Run `bash tests/compare-runtime.sh --as-type` for
+[conversion and failure cases](tests/fixtures/AsTypeProbe.java).
+
+`MethodHandles.exactInvoker` requires the target handle to have the requested
+method type. `invoker` adapts the target with `asType`. Both reuse handles
+cached on the interned `MethodType`. `spreadInvoker` keeps the leading
+parameters and expands an `Object[]` tail. It checks the JVM slot limit
+after packing the tail, so a 255-parameter type can still use a fully
+spread call. Run `bash tests/compare-runtime.sh --handle-invoker` for
+[invocation and argument checks](tests/fixtures/MethodHandleInvokerProbe.java).
+
+`MethodHandles.arrayElementGetter` and `arrayElementSetter` operate on
+primitive, reference and multidimensional arrays. The Java 11 and later
+profiles also support `arrayConstructor` and `arrayLength`. Getter, setter
+and length handles are cached by their interned method type. Constructor
+handles are created on each call. The compiler includes dispatch code only
+for the array factories used by the deployment. Run
+`bash tests/compare-runtime.sh --array-accessors` to compare exact and
+adapted calls, handle identity and array exceptions with OpenJDK.
+
+`asCollector` packs arguments into an array and `asSpreader` expands an
+array into separate arguments. Both support primitive and reference arrays.
+The Java 11 and later profiles also support a position within the argument
+list. Run `bash tests/compare-runtime.sh --array-handle` for
+[trailing arrays](tests/fixtures/ArrayHandleProbe.java) and
+[positional adapters](tests/fixtures/ArrayHandlePositionProbe.java).
+
+`MethodHandles.explicitCastArguments` also supports narrowing conversions,
+the low bit conversion to boolean and zero when unboxing null. Run
+`bash tests/compare-runtime.sh --explicit-cast` for
+[argument and return conversions](tests/fixtures/ExplicitCastHandleProbe.java).
+Special lookup on runtime-defined classes remains in progress.
+
+Run `bash tests/compare-runtime.sh --handle-constant` to compare
+[constant identity and dispatch](tests/fixtures/HandleConstantProbe.java).
+The test uses the JDK 25 class-file API to generate a Java 8 class with
+both instruction widths. Run `bash tests/compare-runtime.sh --dynamic-handle`
+on JDK 25 to check the shared field and special invocation paths used by
+`ConstantBootstraps.invoke`. Run `bash tests/compare-runtime.sh --handle-conversion`
+to check [argument and result conversions](tests/fixtures/HandleConversionProbe.java)
+and whether rejected calls have side effects.
+
+Run `bash tests/compare-runtime.sh --varargs-handle` to compare
+[argument collection](tests/fixtures/VarargsHandleProbe.java),
+[adapter identity](tests/fixtures/VarargsAdapterProbe.java),
+[constructors](tests/fixtures/VarargsConstructorProbe.java) and
+[mode changes](tests/fixtures/WithVarargsProbe.java) with OpenJDK.
+
+Run `bash tests/compare-runtime.sh --constructor-literal` for a known class
+or `bash tests/compare-runtime.sh --constructor-handle` for dynamic lookup,
+initialization order, array arguments and lookup failures.
+[Constructor handles](tests/fixtures/ConstructorHandleProbe.java) ·
+[Handle comparison](tests/fixtures/MethodHandleProbe.java)
+· [Lookup and invocation](tests/fixtures/MethodHandleLookupProbe.java)
+· [Zero and empty handles](tests/fixtures/MethodHandleEmptyProbe.java)
 
 The implemented HTTP client and Servlet methods share their declarations
 between bytecode linkage and reflection. Invoking these methods through
@@ -1193,6 +1923,13 @@ runtime is in progress.
 [JVM Signature attributes](https://docs.oracle.com/javase/specs/jvms/se25/html/jvms-4.html#jvms-4.7.9.1)
 · [Java TypeVariable](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/reflect/TypeVariable.html)
 
+The compiler, virtual class files, and runtime reflection share
+[collection signatures](src/runtime_data/collection-signatures.tsv).
+Release ranges account for changes such as the wildcard bounds on
+`Optional.flatMap` after Java 8 and the sequenced interfaces added in
+Java 21. Run `bash tests/compare-runtime.sh --collection-signatures` to
+compare generic hierarchies and selected API calls with the reference JDK.
+
 Linked classfiles expose runtime-visible type-use annotations on supertypes,
 fields, return types, receiver types, parameters, exception types, record
 components, and type variable bounds. The annotated types distinguish array
@@ -1258,6 +1995,25 @@ are supported. Virtual calls resolve across the classes allocated by the
 compiled code. The CLI entry exposes primitive parameters and results.
 The binary entry path runs on one guest thread.
 
+At final link time the compiler inspects the verified bodies of virtual
+call targets across the deployment. It can replace a call with a direct
+field read or write, a constant, or an unchanged argument. When all
+possible implementations in a closed hierarchy have the same behavior,
+the dispatcher emits it once. It keeps receiver null checks, interface
+membership checks, and fallback paths for classes loaded at runtime.
+The compiler tracks non-null references across forward branches after
+allocation, a successful dereference, a checked virtual call, or a
+single-argument `Objects.requireNonNull` call. A null comparison or an
+`instanceof` test can establish that a local is non-null on one branch.
+At joins, the compiler keeps only facts shared by every incoming edge.
+Reassigning a local invalidates its association with earlier loads.
+Loop headers and exception handlers start without incoming proofs.
+Array bounds checks and Java exception ordering are preserved.
+
+Run `bash tests/compare-dispatch.sh` to compare a separately compiled
+library and application in a JAR, WAR, and Spring Boot layout with
+OpenJDK. The test uses `--entry` and does not start a servlet container.
+
 Interface calls select a class implementation or a maximally specific
 default method. The compiler handles interface `super` calls, static and
 private interface methods, and bridge methods generated by `javac` for
@@ -1305,8 +2061,10 @@ segmentation and locale-provider overrides remain in progress.
 
 `Locale` parses and renders BCP 47 tags, including Unicode extensions,
 private-use subtags, and legacy aliases. Language and country display names
-use the data for the selected Java release.
-[Locale tag comparison](tests/fixtures/LocaleParsingProbe.java)
+use the data for the selected Java release. `Locale.getAvailableLocales()`
+returns a fresh array using [provider data](tests/generators/AvailableLocales.java)
+generated from each OpenJDK profile. Enumeration order can differ between runs.
+[Available locales](tests/fixtures/AvailableLocalesProbe.java) · [Locale tag comparison](tests/fixtures/LocaleParsingProbe.java)
 · [Locale display-name comparison](tests/fixtures/LocaleDisplayNamesProbe.java)
 
 `Currency` provides canonical ISO currency values with release-specific
@@ -1341,16 +2099,90 @@ floating-point NaN ordering, signed zero, and reference comparators.
 sequential lists use one list iterator, while indexed lists use `get`.
 [List search comparison](tests/fixtures/CollectionsBinarySearchProbe.java)
 
+`Collections.indexOfSubList` and `Collections.lastIndexOfSubList` find the
+first and last contiguous match, including overlapping matches and null
+elements. For sources of 35 elements or more, the choice between indexed
+access and a list iterator follows OpenJDK's `RandomAccess` checks.
+Run `bash tests/compare-runtime.sh --sublist-search` to compare
+[search results, method calls and reflection](tests/fixtures/SubListSearchProbe.java)
+with the selected reference JDK.
+
 `Collections.fill`, `copy`, `replaceAll`, and `rotate` select indexed access
 or list iterators using the selected Java release's thresholds. Changes
 through a list view apply to its backing list.
 [List mutation comparison](tests/fixtures/CollectionsEditProbe.java)
+
+`Collections.nCopies` stores one reference and a count. Its sublists
+use the same representation. Computing the list hash takes logarithmic
+time and calls the element's hash function at most once. Run
+`bash tests/compare-runtime.sh --copies-list` to compare list operations,
+lazy traversal and primitive stream spliterator characteristics with OpenJDK.
+To test dispatch across archive boundaries, run
+`bash tests/compare-boot-copies.sh /path/to/spring-boot-loader.jar`.
+This places the element class in a nested library in both a Spring Boot
+JAR and an executable WAR.
+
+`Collections.asLifoQueue` exposes a live view of a deque. It inserts at
+the front and preserves the deque's distinct behavior for `addFirst` and
+`offerFirst` when full. `Collections.checkedQueue` checks the element type
+before `offer` and `add`, and validates the entire input before `addAll`.
+Run `bash tests/compare-runtime.sh --queue-views` to compare both views
+and their composition with OpenJDK.
+
+`Collections.synchronizedList` preserves the backing list's `RandomAccess`
+marker. Sublists share the original wrapper's monitor. Synchronize on that
+wrapper when traversing a list iterator. Java 25 caches the synchronized
+reverse view and shares the monitor with it. Java 21 uses the default
+`List.reversed()` implementation. Run
+`bash tests/compare-runtime.sh --synchronized-list` to compare mutations,
+monitor contention, exception handling and reverse views with OpenJDK.
+
+The map returned by `Collections.synchronizedMap` shares its monitor
+with its live key, value and entry views. The sorted and navigable map
+and set wrappers also share the original monitor with range and descending
+views. Hold the original wrapper's monitor when iterating over a view.
+Run `bash tests/compare-runtime.sh --synchronized-map` to compare callbacks,
+view updates and lock contention with OpenJDK.
+
+`Collections.shuffle` supports the default generator and an explicit
+`Random` on all five target releases. Java 21 and 25 also accept a
+`java.util.random.RandomGenerator`. Sequential lists with at least five
+elements are shuffled in a temporary array before write-back through a
+list iterator. Smaller lists and `RandomAccess` lists use indexed swaps.
+
+From Java 17, `Random` implements `RandomGenerator`. An application can
+supply `nextLong()` and inherit `nextBytes`, `nextBoolean`, and the
+unbounded and bounded forms of `nextInt`, `nextLong`, `nextFloat` and
+`nextDouble` that the interface provides as defaults. The default
+`nextBytes` consumes one long per eight bytes, including a final partial
+group. The `Random` override uses four bytes per integer.
+
+The Java 17 profile rejects floating-point intervals whose width overflows
+and uses that release's bit adjustment when a float rounds to the upper
+bound. Java 21 and 25 rescale wide intervals and use `Math.nextDown`.
+Run `bash tests/compare-runtime.sh --random-ranges` to compare
+[range boundaries, exceptions and draw order](tests/fixtures/RandomRangeProbe.java).
+Other generator defaults and factories are still incomplete. Run
+`bash tests/compare-runtime.sh --shuffle` to compare
+[seeded permutations and failures](tests/fixtures/ShuffleProbe.java),
+[generator defaults](tests/fixtures/RandomGeneratorProbe.java) and
+[method references](tests/fixtures/ShuffleGeneratorProbe.java) on the
+selected JDK.
 
 Seeded `java.util.Random` instances preserve Java's primitive sequences,
 including byte filling, bounded integer rejection sampling, and the cached
 Gaussian result. User subclasses can override the protected `next(int)`
 and use the inherited sampling methods.
 [Random sequence comparison](tests/fixtures/RandomProbe.java)
+
+The `ints`, `longs` and `doubles` overloads draw lazily. The Java 8 profile
+traverses a sized `Random` source for `count()`. Later profiles can return
+its known length without advancing the generator. The Java 17+ interface
+defaults on `RandomGenerator` use unsized sources and dispatch to overrides
+of the corresponding primitive methods. Run
+`bash tests/compare-runtime.sh --random-streams` to compare
+[seeded streams](tests/fixtures/RandomStreamProbe.java) and
+[custom generators](tests/fixtures/GeneratorStreamProbe.java) with OpenJDK.
 
 `String.chars()` and `String.codePoints()` read the guest's UTF-16 storage
 through an `IntStream`. Code point traversal combines surrogate pairs and
@@ -1438,7 +2270,15 @@ setters and rejected or cleared accessors.
 [JavaBeans comparison](tests/fixtures/BeanPropertyDescriptorProbe.java)
 `Introspector.getBeanInfo(Class)` discovers ordinary inherited accessor
 properties, with release-specific handling of interface defaults.
+The cached `BeanInfo` retains its `BeanDescriptor` until the cache entry
+is flushed. Direct descriptors also accept a customizer class.
+A subclass of `SimpleBeanInfo` can override individual getters and supply
+method and parameter descriptors. Event set discovery and icon loading
+remain in progress.
 [BeanInfo comparison](tests/fixtures/BeanInfoProbe.java)
+· [Bean descriptor comparison](tests/fixtures/BeanDescriptorProbe.java)
+· [SimpleBeanInfo comparison](tests/fixtures/SimpleBeanInfoProbe.java)
+· [ConstructorProperties comparison](tests/fixtures/ConstructorPropertiesProbe.java)
 
 An archive can link a record whose component type is missing. Querying its
 components throws `NoClassDefFoundError` with a `ClassNotFoundException`
@@ -1483,11 +2323,29 @@ object. Exception handlers follow the classfile table order, including
 the catch-all handlers used by `finally`. Null dereferences, invalid
 casts, integer division by zero, invalid array lengths, indices and
 stores, and explicit `athrow` use this path.
+
+For Java 17, 21 and 25, implicit `NullPointerException` messages identify
+the failed field access, invocation, array operation, monitor entry or
+`throw`. The compiler uses `LocalVariableTable` names when available.
+At forward branches it retains the expression if all paths carry the value
+from the same bytecode instruction. For example, `s.substring(flag ? 1 : 2)`
+keeps the name of `s`. A choice between two independent loads in
+`(flag ? s : t).length()` omits the ambiguous name. Field and array paths
+show up to five levels. Java 8 and 11 preserve the older message behavior.
+Run `bash tests/compare-runtime.sh --null-detail` and
+`bash tests/compare-runtime.sh --null-flow` to compare classes built with
+and without debug information.
+
 A failed class initializer propagates an `Error` or wraps another throwable
 in `ExceptionInInitializerError`. Later uses throw `NoClassDefFoundError`.
 For Java 17, 21, and 25, repeated failures for the same class share a cause
 with the original exception's type, detail message, stack trace, and
-initializing thread name. Java 8 and 11 leave the cause unset.
+initializing thread name. The saved message follows HotSpot's modified
+UTF-8 length limit and excludes implicit null diagnostics. Java 8 and 11
+leave the cause unset.
+Run `bash tests/compare-runtime.sh --initialization-failure` to compare
+repeated uses of a failed class, including failures inherited from a superclass
+and exceptions that override `getStackTrace()`.
 Incompatible archive dependencies raise catchable linkage errors when the
 affected field access, method invocation, or class literal executes. This
 includes removed application members, absent archive classes, access changes,
@@ -1507,12 +2365,26 @@ The archive runtime implements `getStackTrace()`, `fillInStackTrace()`, and
 `setStackTrace()`. Wasmtime frames resolve to Java class names, methods,
 source files, and line numbers from classfile attributes. A rethrow preserves
 the original snapshot. Stack trace arrays are copied on read and write.
-Snapshots cover compiled Java frames. `Throwable.printStackTrace()` writes to
+The trace map can also describe several Java frames for one Wasm function.
+For the one-argument and explicit-loader overloads of `Class.forName`,
+this preserves the native `forName0` frame and the Java calls above it
+when initialization fails. The platform frames use source locations from
+the reference builds, which can vary across JDK updates. The Java 17
+reference image lacks debug information for `Class`, so the Java frames
+show `Unknown Source`. The module version comes from the target profile's
+`java.base` descriptor. Run
+`bash tests/compare-runtime.sh --initialization-traces` to compare
+[initialization traces](tests/fixtures/InitializationTraceProbe.java) and
+[module information](tests/fixtures/PlatformFrameProbe.java).
+
+`Throwable.printStackTrace()` writes to
 standard error by default and accepts a `PrintStream` or a Servlet response
 `PrintWriter`. It prints suppressed exceptions before the cause, abbreviates
-shared frames, and detects cycles by Java object identity. An uncaught Java
-exception in a command archive is reported to standard error and exits with
-status 1. Frames in Rust runtime methods, dynamic class definition, and
+shared frames, and detects cycles by Java object identity. For ordinary JARs, if the launch class fails to initialize or its
+constructor throws, the launcher calls `printStackTrace()` directly. Exceptions escaping `main`
+follow the thread's uncaught exception handler, with the thread group and
+default handler as fallbacks. Both launch failures and exceptions escaping
+`main` result in exit status 1 even when a handler returns normally. Frames in Rust runtime methods, dynamic class definition, and
 additional generated exception messages require further support.
 [StackTraceElement](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/StackTraceElement.html)
 [JVM classfile and verification specification](https://docs.oracle.com/javase/specs/jvms/se25/html/jvms-4.html)
@@ -1564,6 +2436,42 @@ The host preserves each instance across requests and calls its Servlet
 lifecycle methods. It supports initialization
 parameters, request paths, headers and query parameters, blocking reads
 from `getInputStream()`, and buffered text responses from `getWriter()`.
+Filters can implement `Filter` or extend `GenericFilter` or `HttpFilter`.
+`GenericFilter.init(FilterConfig)` stores the configuration before calling
+the no-argument `init()` hook. `HttpFilter` dispatches HTTP requests to the
+protected `doFilter` overload. Its default implementation continues the
+chain. Run `bash tests/compare-servlet.sh --filter-bases` to compare a WAR
+with three filters against Tomcat in both core Wasm and WASI HTTP component
+form. The test also covers early responses and non-HTTP wrappers.
+
+JavaWC serves one root context per deployment. `ServletContext.getContext`
+returns that context for absolute paths, including paths without a matching
+servlet. Null and relative paths return null. The virtual server name is
+`JavaWC/localhost`. The request and its HTTP wrapper return null from
+`newPushBuilder()` because this ingress does not offer server push.
+`HttpServlet.isSensitiveHeader` checks the same case-insensitive prefixes
+as Tomcat 11. Run `bash tests/compare-servlet.sh --context-lookup` to
+compare context identity, shared attributes, push availability and header
+classification over HTTP/1.1.
+
+`ServletContext.getJspConfigDescriptor()` exposes the tag libraries and JSP
+property groups merged from `web.xml` and included web fragments. It returns
+null when neither is present. Collection getters return independent mutable
+copies. Scalar properties retain null for unspecified settings. Run
+`bash tests/compare-servlet.sh --jsp-descriptor` to compare the merged
+configuration with Tomcat. This API exposes metadata only. JavaWC does
+not compile or execute JSP pages.
+
+Each servlet registration tracks its own `UnavailableException` state.
+For direct requests, the failure that starts a temporary outage returns
+503 with a dated `Retry-After` header. A permanent failure returns 404
+and unloads the initialized servlet. Subsequent requests during either
+outage return 404, matching Tomcat 11.0.27. After a temporary outage,
+the next request retries failed initialization or reuses the initialized
+servlet. Run `bash tests/compare-servlet.sh --unavailable` to compare
+startup, lazy initialization, service failures and recovery in both Wasm
+formats against the same WAR on Tomcat.
+
 Registered filters participate in direct request dispatch. URL mappings
 run first, followed by servlet-name mappings. A filter can wrap the
 request or response, or finish the response
@@ -1602,6 +2510,18 @@ case-insensitive key lookup. The `Cookie` value API also works in a normal JAR c
 accepts the three HTTP date formats, including dates before the Unix epoch.
 The Wasmtime server exposes header names in lowercase.
 [Servlet request header comparison](tests/fixtures/ServletRequestHeaderProbe.java)
+
+`getLocale()` and `getLocales()` share the same request-local preferences.
+The host reads up to eleven positive-weight entries across all
+`Accept-Language` fields and sorts them by decreasing quality, keeping
+header order for ties. With more than ten entries, the first accessor
+throws `IllegalArgumentException`. If the servlet catches it, subsequent
+calls return the top ten from that initial set. The limit follows Tomcat
+11.0.27's default connector setting and is fixed in JavaWC. Requests without
+a usable preference fall back to the default locale.
+Run `bash tests/compare-servlet.sh --locales` to compare
+[the same WAR](tests/fixtures/ServletRequestLocaleProbe.java) on Tomcat,
+the core Wasm server, and the WASI HTTP component.
 
 Binary Servlet requests expose the HTTP protocol, authority, request URL, and
 local and remote socket addresses and ports. The request URL follows the
@@ -1698,6 +2618,53 @@ across overlapping views preserve the original source elements.
 [IntBuffer comparison](tests/fixtures/IntBufferProbe.java)
 · [LongBuffer comparison](tests/fixtures/LongBufferProbe.java)
 
+`MethodHandles.arrayElementVarHandle` and the `ConstantBootstraps.arrayVarHandle`
+bootstrap support plain `get` and `set` on all eight primitive array types,
+reference arrays and multidimensional arrays. They access the same WasmGC
+array as Java array instructions. Reference stores check the actual array
+component type. On Java 17 and later profiles, `withInvokeExactBehavior()`
+checks the entire call signature, including the index type. Run
+`bash tests/compare-runtime.sh --array-var-handle` to compare the selected
+profile with OpenJDK.
+
+Field and array element handles support volatile, acquire/release and opaque
+reads and writes, `compareAndSet`, the weak comparison variants and
+`compareAndExchange` with its acquire and release variants. The cooperative
+scheduler runs the comparison and conditional write without switching guest
+threads. Weak comparisons use the same strong operation. References compare
+by identity and floating-point values compare by raw bits. Java 11, 17 and
+21 also support aligned comparisons on byte-array views of int, long, float
+and double. The Java 25 profile limits these views to plain access.
+Run `bash tests/compare-runtime.sh --var-handle-compare` to exercise these
+operations and a two-thread retry loop.
+
+`getAndSet`, `getAndAdd` and the three `getAndBitwise` operations return the
+previous value. Each supports acquire and release variants. Numeric handles
+support addition, including wrapping arithmetic for narrow integers.
+Boolean and integral handles support bitwise updates. Reference handles
+support exchange. Run `bash tests/compare-runtime.sh --var-handle-update`
+to compare all 15 methods, including the byte-array view restrictions
+and the values returned to two cooperating threads.
+
+`VarHandle.AccessMode` exposes all 31 constants in Java enum order.
+`methodName()` and `valueFromMethodName()` map between modes and method
+names. `isAccessModeSupported` checks the handle kind, variable type,
+field modifiers and Java profile. `accessModeType` returns the call
+signature even when the handle does not support the selected operation.
+Run `bash tests/compare-runtime.sh --var-handle-modes` to compare these
+queries for nine handles with OpenJDK.
+
+`MethodHandles.byteBufferViewVarHandle()` uses absolute byte indices and
+the byte order supplied to the factory. Reads and writes respect the buffer
+limit and preserve its position. Slices, duplicates and mapped views share
+the underlying storage. Ordered access checks alignment including the
+slice or mapping offset. On the Java 25 profile, ordered operations on
+heap buffers throw `IllegalStateException`. Direct buffers support aligned
+ordered operations. Read-modify-write operations run without a guest thread
+switch. This does not guarantee atomic updates across processes mapping
+the same file. Run `bash tests/compare-runtime.sh --buffer-var-handle` to
+compare the output and mapped file bytes with OpenJDK.
+
 `MethodHandles.byteArrayViewVarHandle()` supports plain typed reads and writes
 of `char`, `short`, `int`, `long`, `float`, and `double` over a byte array. The
 view captures its byte order. The runtime checks alignment-independent bounds
@@ -1731,6 +2698,24 @@ leaves the form body available to the application. The parser accepts up to
 1,000 parameters and 2 MiB of form data.
 [Jakarta Servlet request parameters](https://jakarta.ee/specifications/servlet/6.1/jakarta-servlet-spec-6.1.html#when-parameters-are-available)
 · [Servlet context encoding comparison](tests/fixtures/ServletContextEncodingProbe.java)
+
+Each Servlet dispatch retains its own parameter map. A target query adds new
+names after the original names and prepends values for repeated names.
+Returning from an include restores the caller's map. For example, forwarding
+`?x=one&y=two` to a target with `?z=three&x=four` yields keys `[x, y, z]` and
+values `[four, one]` for `x`. The original request returns fresh arrays from
+`getParameterValues`. A dispatched request exposes the arrays in its map.
+Names inherited without new values share their arrays with the parent.
+When a dispatch supplies additional values, it creates a new array using
+the parent's current elements, including any edits made by the application.
+
+The runtime parses each dispatch query once. It encodes literal characters
+in the target query using the request charset before decoding percent
+escapes. With no charset set, Tomcat 11 uses ISO-8859-1 for this encoding
+step and UTF-8 for decoding. In that case a literal `é` can fail where
+`%C3%A9` succeeds.
+Run `bash tests/compare-servlet.sh --parameters` to compare the same WAR on
+Tomcat, core Wasm, and a WASI HTTP component.
 
 With `@MultipartConfig`, a deployment descriptor, or startup registration,
 `getParts()` and `getPart()` expose multipart fields and file uploads.
@@ -1771,12 +2756,34 @@ Binary WARs use `web.xml` error pages for `sendError()`, unmapped paths, and
 exceptions that escape the request's filter chain. The closest declared
 exception type takes precedence, with a second lookup using a
 `ServletException` root cause when needed. Status-specific and default pages
-provide the fallback. The error servlet receives a GET request, the original
-HTTP method and request information in `RequestDispatcher.ERROR_*`
-attributes, and any filters mapped for `DispatcherType.ERROR`. Responses
-without a matching servlet error page can use the runtime's escaped HTML
-report. Error dispatch after the response has been committed is in progress.
+provide the fallback. Before commitment, the error servlet receives a GET
+request and the original method and request information in
+`RequestDispatcher.ERROR_*` attributes. Filters mapped for
+`DispatcherType.ERROR` run on that dispatch. If an exception page fails,
+the runtime preserves its status and buffered output. Responses without
+a matching servlet error page can use the runtime's escaped HTML report.
+
+After commitment, a synchronous exception can trigger an include of the
+error page. This keeps the original HTTP method, output stream or writer,
+status and headers. The page runs through `INCLUDE` filters. For HEAD,
+flushing the response preserves an explicit content length and prevents
+later writes from changing the headers.
+
+Run [`bash tests/compare-servlet.sh`](tests/compare-servlet.sh) with OpenJDK 25
+and the Tomcat Embed Core 11.0.27 and Jakarta Annotation API 3.0.0 JARs in
+the local Maven repository. The test deploys the same
+[error dispatch WAR](tests/fixtures/ServletCommittedErrorProbe.java) to a
+separate Tomcat process and to JavaWC as both core Wasm and a WASI HTTP 0.2
+component. It compares HTTP/1.1 responses, incomplete bodies and connection
+reuse on loopback.
 [Jakarta Servlet error handling](https://jakarta.ee/specifications/servlet/6.1/jakarta-servlet-spec-6.1.html#error-handling)
+
+Run `bash tests/compare-servlet.sh --libraries` to compare
+[WAR library discovery](tests/fixtures/ServletLibraryProbe.java) with Tomcat.
+The test checks class loading, classpath streams, web resources, and directory
+listings. A JAR in a subdirectory of `WEB-INF/lib/` remains accessible through
+`ServletContext.getResourceAsStream` but contributes no classes to the web
+application class loader.
 
 The default servlet serves embedded files from the WAR and from
 `META-INF/resources` in `WEB-INF/lib` JARs. WAR files take precedence over
@@ -1807,10 +2814,26 @@ use the whole resource.
 `ServletContext.getResource()` and `getResourceAsStream()` use the same
 document root as static HTTP. They also expose files reserved for application
 code, including JSP sources and resources under `WEB-INF/classes`. Entries for
-WAR classfiles contain virtual declarations. Archive URLs open independent
-streams and expose content length and type through `URLConnection`.
-`getResourcePaths()` returns a mutable snapshot of immediate children as
-percent-encoded context paths, with a trailing slash for directories.
+WAR classfiles contain virtual declarations. For a class under
+`WEB-INF/classes`, the servlet context and class loader return identical
+bytes, including the digest that identifies the linked implementation.
+Archive URLs open independent streams and expose content length and type
+through `URLConnection`. Run `bash tests/compare-servlet.sh --libraries` to
+compare class and library lookups with Tomcat and check that direct HTTP
+requests for those private entries return 404.
+For files supplied by a library, the servlet context URL identifies the
+embedded JAR and its `META-INF/resources/` entry. For example, a lookup of
+`/icons/logo.png` can return
+`jar:javawc:/deployment/WEB-INF/lib/assets.jar!/META-INF/resources/icons/logo.png`.
+Opening the URL as a `JarURLConnection` gives access to that library's
+`JarEntry` and the file contents.
+Servlet context lookups take literal filenames, including spaces, plus signs
+and percent signs. HTTP requests still use URL encoding. For example,
+`getResourceAsStream("/assets/a b.txt")` reads the file served at
+`/assets/a%20b.txt`. `getResourcePaths()` returns a snapshot of immediate
+children with a trailing slash for each directory. If a WAR file and a
+library directory have the same path, both names appear in the listing.
+The WAR file wins at that path and the library's children remain accessible.
 `getMimeType()` uses the deployment's MIME mappings and the runtime defaults.
 `getRealPath()` returns `null` for embedded files.
 [Jakarta ServletContext resource APIs](https://jakarta.ee/specifications/servlet/6.1/apidocs/jakarta.servlet/jakarta/servlet/ServletContext.html#getResource(java.lang.String))
@@ -1860,8 +2883,24 @@ session active through the callback, including nested calls, and propagates
 the callback's exception to the caller. Invalidation, expiration, and ID
 rotation make previously obtained accessors stale.
 
-References to `javax.servlet` in classfile types resolve under
-`jakarta.servlet` by default. Use `--no-javax-to-jakarta` to keep the original
+During startup, `ServletContext.declareRoles` extends the set of roles
+matched by a descriptor's `*` constraint. If an array contains an invalid
+element, earlier declarations remain in effect. Calls after startup throw
+`IllegalStateException`. Declaring `**` during startup makes
+`isUserInRole("**")` check membership in that literal role. A descriptor
+that already used `**` to admit any authenticated user keeps that meaning.
+
+With annotation scanning enabled, JavaWC reads `@DeclareRoles` on registered
+servlets, filters and listeners. A servlet's `@RunAs` value is available from
+`ServletRegistration.getRunAsRole()`. This provides registration metadata.
+It does not switch the identity used for downstream calls. Run
+`bash tests/compare-servlet.sh --declare-roles` to compare a WAR with Tomcat
+using a temporary BASIC realm. The `--legacy-roles` comparison also needs
+`javax.annotation:javax.annotation-api:1.2` in the local Maven repository.
+
+Classfile references to `javax.servlet` and `javax.annotation.security` resolve
+under `jakarta.servlet` and `jakarta.annotation.security` by default.
+The Java SE package `javax.annotation.processing` keeps its original name. Use `--no-javax-to-jakarta` to keep the original
 type names. The binary host applies `@ServletSecurity` permit, deny, and
 HTTP method rules before dispatch. Constraints from `web.xml` and web
 fragments take precedence over annotations on the same URL pattern. The host
@@ -2000,11 +3039,45 @@ fall back to UTF-8. `followRedirects` supports
 `NEVER`, `NORMAL`, and `ALWAYS`. Relative locations resolve against the current
 request URI. Redirects preserve or replace the request method and body based on
 the response status. Cross-origin hops remove credentials and cookies.
+
+For `HttpClient`, the Java request and response retain the original URI
+for each hop. The transport omits user information and fragments.
+HTTP/1.1 drops an empty query delimiter. HTTP/2 preserves it in `:path`.
+The host normalizes literal Unicode in the path and query to NFC
+before UTF-8 percent encoding and preserves existing percent escapes.
+Redirect checks compare the original raw authorities, including user
+information and explicit ports. Run
+[`bash tests/compare-runtime.sh --http-target`](tests/fixtures/HttpTargetProbe.java)
+to compare synchronous and asynchronous HTTP/1.1 requests on loopback.
+The Java 21 profile follows OpenJDK 21.0.13.1 when a redirect changes only
+user information. OpenJDK 21.0.2 retained the supplied Cookie header in
+this case.
+
+A numeric port above 65535 can survive request construction. Each exchange
+checks the port after request filters run and before publishing the body.
+`send` throws `IllegalArgumentException`, while `sendAsync` returns a future
+that completes exceptionally. Run `bash tests/compare-runtime.sh --http-port`
+to compare the callback count and exception chain.
+
+For a followed redirect, the runtime distinguishes malformed URI syntax,
+a missing authority on a same-scheme redirect, and a missing host or invalid
+port. Run `bash tests/compare-runtime.sh --http-redirect-failure` to compare
+the three redirect policies with OpenJDK. The Java 21 profile uses 21.0.13.1
+for missing authorities. Earlier builds such as 21.0.2 can report a missing
+host instead.
+
 The `jdk.httpclient.redirects.retrylimit` property sets the number of attempts
 available to the initial request, redirects, and Basic authentication retries.
 The default is five attempts. Each hop gets its own request timeout, and
-`previousResponse()` exposes intermediate
-responses with their headers and requests. `sendAsync()` starts a Rust transport
+`previousResponse()` exposes intermediate responses with their headers and
+requests. Each send takes a separate request snapshot. A response retains
+that hop's request and formats it as `(METHOD URI) status`. Repeated calls to
+`request.headers()` reuse the same immutable headers and map. Empty requests
+and `HttpHeaders.of` share the empty headers instance.
+Run `bash tests/compare-runtime.sh --http-response-history` to compare
+direct requests, a 307 followed by a 302, and an asynchronous redirect.
+
+`sendAsync()` starts a Rust transport
 task and returns a `CompletableFuture` before the response arrives. Multiple
 transfers can run concurrently. Futures support `join`, timed and untimed
 `get`, completion and cancellation checks, and `cancel(true)` to abort a
@@ -2023,8 +3096,28 @@ restores interruption after cancelling pending work. Binary futures support
 `whenComplete`. Java callbacks run in the owning WasmGC store as the runtime
 processes completions during waits, at compiled loop entries, or during Servlet
 maintenance. They retain Java object identity, failure causes, and suppressed
-exceptions. Executor-based and multi-source stage operations remain in
-progress.
+exceptions. The non-async methods `thenCombine`, `thenAcceptBoth`, and
+`runAfterBoth` wait for both inputs, including when one fails. They preserve
+the argument order even when the second response arrives first.
+
+`applyToEither`, `acceptEither`, and `runAfterEither` use the first completion.
+A failure skips the callback and completes the dependent exceptionally.
+If both inputs are already complete, the receiver wins. `CompletableFuture.anyOf`
+accepts any number of inputs and leaves an empty result pending. Completing
+one of these stages removes its listeners without cancelling the other
+requests. Run
+`bash tests/compare-runtime.sh --http-both` with Java 11 or later to compare
+two concurrent requests against a loopback server. The `--future-async`
+test also covers duplicate inputs, cancellations, and callback failures.
+The `Async` variants accept an explicit `Executor` or use the default
+executor. On Java 11 and later the runtime calls the receiver's
+`defaultExecutor()`, including overrides. A queued task runs its callback
+at most once and skips it if the dependent has already completed or been
+cancelled. Executor rejection completes the dependent exceptionally.
+`exceptionallyAsync` and `exceptionallyComposeAsync` are available in the
+Java 17, 21, and 25 profiles. The runtime executes Java callbacks in
+the owning WasmGC store, so these comparisons cover submission and
+completion behavior but do not establish parallel Java execution.
 [Java HttpClient](https://docs.oracle.com/en/java/javase/25/docs/api/java.net.http/java/net/http/HttpClient.html)
 · [HttpClient lifecycle comparison](tests/fixtures/HttpClientLifecycleProbe.java)
 
@@ -2090,6 +3183,17 @@ two-digit years and numeric GMT offsets.
 [HTTP cookie handler comparison](tests/fixtures/HttpCookieHandlerProbe.java)
 · [Cookie manager comparison](tests/fixtures/HttpCookieManagerProbe.java)
 
+`URLConnection` subclasses can access the protected connection flags and
+timestamp directly. Each connection takes its initial interaction setting from
+`getDefaultAllowUserInteraction()`. Run
+`bash tests/compare-runtime.sh --url-connection-state` to compare subclass
+field access, settings after connection, and cache defaults with OpenJDK.
+
+`HttpURLConnection.setIfModifiedSince` accepts epoch milliseconds. A nonzero
+value supplies the GMT request date unless the application sets the header
+explicitly. Run `bash tests/compare-runtime.sh --url-conditional` to compare
+the actual headers received by a local HTTP server.
+
 `HttpURLConnection` captures the default cookie handler when the connection
 opens. Buffered requests call it for each redirect hop. Fixed-length and
 chunked streaming uploads call it before writing the body and after receiving
@@ -2104,6 +3208,40 @@ and invokes its filter in the Java store. `firstValueAsLong` uses Java
 numeric parsing and returns an `OptionalLong` that supports `stream()`.
 [Java HttpHeaders](https://docs.oracle.com/en/java/javase/25/docs/api/java.net.http/java/net/http/HttpHeaders.html)
 
+Run `bash tests/compare-runtime.sh --http-api` to compare HTTP metadata.
+On Java 8, the [availability probe](tests/fixtures/HttpApiAvailabilityProbe.java)
+checks that `HttpURLConnection` is available and newer HTTP types are absent.
+On Java 11, 17, 21, and 25, the [reflection probe](tests/fixtures/HttpApiProbe.java)
+compares the modifiers, superclasses, and direct interfaces of 22 public
+types in `java.net.http`. It checks each declared public method's modifiers,
+erased parameter and return types, and declared exceptions in order.
+The probe also compares public fields, public or protected constructors,
+generic superclasses and interfaces, type variable bounds, and generic
+parameter and return types. Reflection and virtual class files share
+[HTTP signature metadata](src/runtime_data/http-signatures.tsv). Each
+release exposes signatures only for the types and members it supports.
+It reads `WebSocket.NORMAL_CLOSURE` and constructs a handshake exception
+through reflection, exercises both return types of `WebSocketHandshakeException.initCause`,
+and checks the exception raised when the cause is set twice.
+
+On Java 18 and later, `HttpRequest.Builder.HEAD()` clears any previous
+request body on the standard builder. An application-defined builder
+inherits a default method that calls its `method("HEAD", BodyPublishers.noBody())`.
+The [builder comparison](tests/fixtures/HttpHeadProbe.java) exercises both
+paths. The [wire comparison](tests/fixtures/HttpMethodWireProbe.java) checks
+that a HEAD response preserves the content length header while returning
+an empty body through both `send` and `sendAsync`.
+
+HTTP request methods are case-sensitive. The builder rejects `CONNECT`.
+For a custom `HttpRequest`, the client validates the other properties before
+rejecting that method. Both paths preserve Java's diagnostics for invalid
+method names. Run `bash tests/compare-runtime.sh --http-method` to compare
+validation and `--http-method-wire` to check synchronous and asynchronous
+HTTP/1.1 requests on loopback. For case variants such as `connect`, javawc
+omits the zero content length on empty requests. With a nonempty body javawc
+keeps HTTP framing so the receiver can identify the end of the request.
+The tested OpenJDK versions omitted the length even for a fixed-size body.
+
 `HttpRequest.equals()` and `hashCode()` use the method, URI, and headers.
 `URI` uses Java's case and percent-escape rules for equality and hashing.
 On Java 25, `HttpResponse.connectionLabel()` identifies the transport connection
@@ -2117,8 +3255,56 @@ the response to that request. A server that declines the upgrade can respond
 with HTTP/1.1. Each client can reuse an upgraded connection to the same origin
 for concurrent requests. Each response stream has its own flow-control window,
 so a caller can leave one body unread while consuming another. The runtime
-reports the negotiated protocol in `HttpResponse.version()`. HTTP/2 server
-push and HTTP/2 through the external WASI component interface are in progress.
+reports the negotiated protocol in `HttpResponse.version()`.
+
+The three-argument `sendAsync` enables HTTP/2 server push when the caller
+supplies a non-null handler. The native client keeps separate connection pools
+for requests with and without push. Each promise goes to the initiating
+request's handler on its Wasmtime store. Calling the acceptor returns an
+independent `CompletableFuture` for the pushed response. The pushed body
+handler uses the executor configured on the initiating client. Calling the
+same acceptor twice throws `IllegalStateException`. A handler can decline
+a promise by returning without calling the acceptor. `PushPromiseHandler.of`
+checks the scheme, host and effective port and stores accepted futures in the
+supplied concurrent map.
+
+Run `bash tests/compare-runtime.sh --http2-push` to compare accepted and
+declined promises over h2c with OpenJDK. A second request uses a different
+handler on stream 3 of the same connection. The `--http-push` probe exercises
+the map handler and HTTP/1.1 redirects. The native TLS transport retains the
+parent connection label and TLS session for accepted pushes. A streaming
+response can receive further promises while its input stream is unread or
+its publisher has no subscriber. The transport watches the HTTP/2 promise
+stream independently and wakes the owning Wasmtime store to run the handler.
+Run `bash tests/compare-runtime.sh --http2-late-push` to compare both cases.
+
+Run `bash tests/compare-runtime.sh --http2-tls-push` to repeat the push and
+streaming comparisons over TLS. The loopback peer negotiates HTTP/2 with
+ALPN. The test uses `openssl` and `keytool` to generate a temporary certificate
+and trust store, then checks that both clients reject the same certificate
+when it is untrusted. It leaves system trust settings unchanged.
+
+For outgoing WASI HTTP 0.2 requests, the host prefers HTTP/2 via ALPN for
+HTTPS, including after a proxy CONNECT. Direct HTTP requests offer an
+`h2c` upgrade. An HTTP/1.1 response is returned without replaying the
+request. Direct HTTP/2 connections are reused within the same host state.
+Plain HTTP through a forward proxy stays on HTTP/1.1. The standard component
+interface exposes neither a protocol version selector nor Java push callbacks.
+
+The host selects the request target after protocol negotiation. For an
+`OPTIONS` URI with no path or query, HTTP/2 uses `*` and HTTP/1.1 uses `/`.
+An explicit slash stays a slash. A query on a pathless HTTP/2 `OPTIONS`
+request results in a local protocol error. OpenJDK sends the query after
+`*`, which the loopback server rejects. The two errors can have different
+messages and the local rejection never reaches the server.
+
+Run `bash tests/compare-runtime.sh --http2-target` with Node.js, OpenSSL,
+and a JDK to compare [the same Java client](tests/fixtures/Http2TargetProbe.java)
+against [HTTP/2 and HTTP/1.1 TLS endpoints](tests/fixtures/http2_target.mjs).
+The Java 11 test omits user information because OpenJDK 11.0.30 sends it in
+`:authority` and the HTTP/2 peer rejects that value. JavaWC excludes user
+information on every supported HttpClient release.
+
 [Cleartext HTTP/2 upgrade](https://www.rfc-editor.org/rfc/rfc7540.html#section-3.2)
 · [Java HttpClient.Builder](https://docs.oracle.com/en/java/javase/25/docs/api/java.net.http/java/net/http/HttpClient.Builder.html#version(java.net.http.HttpClient.Version))
 
@@ -2129,6 +3315,13 @@ complete before the transfer finishes. The binary runtime also implements
 `BodyHandlers.fromSubscriber()`, `BodyHandlers.replacing()`, and the
 corresponding `BodySubscribers` adapters.
 [Java BodySubscriber](https://docs.oracle.com/en/java/javase/25/docs/api/java.net.http/java/net/http/HttpResponse.BodySubscriber.html)
+
+The default string and line handlers resolve response charset aliases using
+the target Java release. For example, `cp819` selects ISO-8859-1. Unsupported
+names fall back to UTF-8. The HTTP client and Servlet container parse
+`Content-Type` parameters separately because their delimiter rules differ.
+Run `bash tests/compare-runtime.sh --http-content-type` to compare the
+decoded UTF-16 units against OpenJDK using a local HTTP server.
 
 `BodyPublishers.ofString(String, Charset)` encodes the request with an explicit
 charset. `BodyHandlers.ofString(Charset)` uses the supplied charset for the
@@ -2774,14 +3967,26 @@ radix conversions, signed byte arrays, arithmetic, modular operations,
 and bitwise operations. The certificate runtime uses it for serial numbers.
 `BigDecimal` reuses that arbitrary-precision storage and keeps the signed
 decimal scale in WasmGC. It supports parsing, formatting, comparison, addition,
-subtraction, multiplication, division with exact or explicit rounding,
+subtraction, multiplication, exact integer powers with `pow(int)`,
+division with exact or explicit rounding,
 integral quotients and remainders, exact conversions, and rescaling.
 `MathContext` values configure significant-digit rounding through
 `BigDecimal.round` and `plus`.
 [BigDecimal comparison](tests/fixtures/BigDecimalProbe.java)
+· [Decimal power comparison](tests/fixtures/BigDecimalPowProbe.java)
 · [Decimal division comparison](tests/fixtures/BigDecimalDivideProbe.java)
 · [MathContext comparison](tests/fixtures/MathContextProbe.java)
 · [Jackson Core decimal comparison](tests/fixtures/JacksonDecimalProbe.java)
+
+`NumberFormat` creates locale-specific number, integer, percent and currency
+formatters. Parsing advances a `ParsePosition` over the matched prefix and
+returns a `Long` or `Double` by default. With `setParseBigDecimal(true)`,
+finite values use the parsed decimal digits directly, preserving precision
+and scale through percent and per-mille conversion.
+[Number format comparison](tests/fixtures/NumberFormatProbe.java)
+· [Decimal parsing comparison](tests/fixtures/DecimalParseProbe.java)
+· [Digit and grouping settings](tests/fixtures/DecimalSettingsProbe.java)
+· [Rounding and currency comparison](tests/fixtures/DecimalRoundingProbe.java)
 
 `DecimalFormat` formats `long` and `double` values using locale symbols or
 an explicit symbol table. Pattern changes preserve the old pattern on an
@@ -2789,6 +3994,12 @@ invalid input, and formatters copy settings passed as `DecimalFormatSymbols`.
 The default constructor follows `Locale.Category.FORMAT` independently
 of the display locale.
 [Decimal format comparison](tests/fixtures/DecimalFormatProbe.java)
+
+`DateFormat` creates date, time, and combined formatters from release-specific
+patterns. The four styles range from FULL to SHORT. All 16 date/time
+combinations retain the locale's own separators and wording. The CLI embeds
+the [generated tables](tests/generators/README.md).
+[Date style comparison](tests/fixtures/DateStyleProbe.java)
 
 `DateFormatSymbols` uses the formatting locale or an explicitly supplied
 locale. Era, month, weekday, and AM/PM names use the selected Java release's
@@ -2881,6 +4092,59 @@ methods delegate to the provider of the supplied path. The default provider
 uses WASI directory capabilities.
 [Files](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/nio/file/Files.html)
 
+`Files.walk` visits the starting path first and traverses directories lazily
+in depth-first order. Both overloads use the path provider and support
+`FOLLOW_LINKS`. The stream closes directories as traversal finishes. Use
+try-with-resources to release remaining handles after early termination.
+`Files.find` applies the supplied `BiPredicate` to the path and the
+`BasicFileAttributes` already obtained during traversal. Matching starts
+when the stream is consumed. A rejected directory can still contain matching
+descendants. Run `bash tests/compare-runtime.sh --files-walk` to compare
+[file tree traversal](tests/fixtures/FilesWalkProbe.java) and
+[attribute matching](tests/fixtures/FilesFindProbe.java) with OpenJDK.
+
+The default `FileSystem.getUserPrincipalLookupService()` resolves Unix
+user and group names from the guest's `/etc/passwd` and `/etc/group`.
+Use `--dir ./accounts::/etc` with a directory containing the two account
+files to supply names. The runtime does not query the host account database.
+Numeric IDs and the special user names `OWNER@`, `GROUP@` and `EVERYONE@`
+work without a mount. On Java 25 the service omits the failed name from
+`UserPrincipalNotFoundException` by default. Set
+`-Djdk.includeInExceptions=userInfo` to include it.
+Run `bash tests/compare-runtime.sh --principal-lookup` to compare
+[principal lookup](tests/fixtures/PrincipalLookupProbe.java) with OpenJDK.
+
+`Files.getOwner` and `Files.setOwner` use the path provider's
+`FileOwnerAttributeView`. On Linux, the default provider reads and changes
+the owner of files inside WASI preopens. Changes require write access to
+the preopen and permission from the host OS. The provider resolves the UID
+using the guest's `/etc/passwd` and returns the decimal ID when no name
+matches. The owner view and string attributes `owner:owner`, `posix:owner`,
+`unix:owner` and `unix:uid` honor `NOFOLLOW_LINKS`.
+Run `bash tests/compare-runtime.sh --file-owner` to compare
+[file ownership](tests/fixtures/FileOwnerProbe.java) and
+[custom provider dispatch](tests/fixtures/CustomOwnerProbe.java) with OpenJDK.
+
+On Linux, `Files.readAttributes(path, PosixFileAttributes.class)` captures
+the owner and group IDs, permission bits, size and timestamps from the same
+file status record. The runtime resolves group names through the guest's
+`/etc/group` and falls back to the numeric GID. Each `permissions()` call
+returns an independent set. A `PosixFileAttributeView` reads fresh attributes
+after changes to the file. The default provider also supports `posix:group`,
+`unix:group` and `unix:gid` through `Files.getAttribute` and `Files.setAttribute`.
+Run `bash tests/compare-runtime.sh --posix-view` to compare
+[POSIX snapshots and updates](tests/fixtures/PosixViewProbe.java) and
+[custom provider permissions](tests/fixtures/CustomPosixProbe.java) with OpenJDK.
+
+Both `Files.walkFileTree` overloads dispatch to the application's
+`FileVisitor` or `SimpleFileVisitor`. The walker honors depth limits,
+`FOLLOW_LINKS` and all four `FileVisitResult` decisions. At the depth
+limit the visitor receives a directory through `visitFile`. Opening a
+missing path triggers `visitFileFailed`. An exception thrown by the
+visitor propagates to the caller after cleanup. Run
+`bash tests/compare-runtime.sh --walk-file-tree` for the
+[visitor comparison](tests/fixtures/WalkFileTreeProbe.java).
+
 `Files.move` delegates to the path provider. On Linux the default provider
 supports preopen-confined renames, atomic moves on one filesystem, and
 non-atomic moves of regular files, symbolic links, and empty directories
@@ -2917,6 +4181,14 @@ descriptors. `Channels` wraps readable and writable byte channels as Java
 streams. `Files.newInputStream` accepts read options, and
 `Files.newBufferedReader` decodes strictly with UTF-8 or the supplied charset.
 `Files.readAllBytes`, `readAllLines`, and `readString` use the same input path.
+`Files.lines` opens a reader when the stream is created and decodes lines
+on demand. The stream owns the reader. Closing a derived stream also closes
+the reader, including after short-circuiting. Read and close failures surface
+as `UncheckedIOException`. The implementation uses a buffered iterator for
+all charsets. Run `bash tests/compare-runtime.sh --files-lines` for the
+[line decoding](tests/fixtures/FilesLinesProbe.java),
+[provider lifetime](tests/fixtures/FilesLinesCloseProbe.java) and
+[directory stream](tests/fixtures/FilesListProbe.java) comparisons.
 `FileChannel.map` exposes mapped views with shared or copy-on-write modes.
 `AsynchronousFileChannel` supports positioned I/O and locking through futures
 and completion handlers, with optional application executors.
@@ -2979,10 +4251,25 @@ use their release's UTC-only ISO instant syntax. The ISO formatter uses the
 proleptic Gregorian calendar across the complete Instant range.
 [Instant comparison](tests/fixtures/InstantProbe.java)
 
+`Duration` parses signed ISO day and time components, including fractional
+seconds up to nanosecond precision. Addition, subtraction, negation, and
+absolute values use normalized seconds and nanoseconds. `Duration.of`
+accepts exact units and treats a day as 24 hours. Other estimated units
+raise `UnsupportedTemporalTypeException`.
+[Duration arithmetic comparison](tests/fixtures/DurationArithmeticProbe.java)
+· [Duration unit comparison](tests/fixtures/DurationOfUnitProbe.java)
+
 `LocalDate` uses a proleptic Gregorian epoch day. It supports the Java year
 range, ISO parsing and formatting, date arithmetic, and comparisons.
 `LocalDate.now()` uses the configured default time zone.
 [LocalDate comparison](tests/fixtures/LocalDateProbe.java)
+
+`Year`, `YearMonth`, and `MonthDay` share the Gregorian calendar calculations.
+They support ISO text, comparisons, and conversion to calendar dates.
+`MonthDay.atYear` adjusts February 29 to February 28 in a non-leap year.
+Support for custom formatters and temporal queries remains incomplete.
+[YearMonth comparison](tests/fixtures/YearMonthProbe.java)
+· [Year and MonthDay comparison](tests/fixtures/PartialDateProbe.java)
 
 `LocalTime` and `LocalDateTime` support ISO parsing and formatting, local
 arithmetic, and conversion from instants with region or offset time zones.
@@ -3000,12 +4287,20 @@ resolves local offsets in gaps and overlaps and finds the previous and next
 offset transitions. `ZonedDateTime.toOffsetDateTime()` preserves the instant,
 local time, and resolved offset. `OffsetDateTime` and `OffsetTime` provide
 component factories, getters, conversions, and timeline comparisons.
+Both accept ISO text and explicit formatters through `parse`. The
+`ISO_OFFSET_TIME` formatter also works in a formatter builder.
 `LocalDateTime.atZone` advances across a gap and selects the earlier offset
 in an overlap. `ZonedDateTime.ofLocal` can use a preferred valid offset,
 and date and time adjusters retain the current offset when it remains valid.
 `DateTimeFormatter` supports ISO zoned date-time and RFC 1123 parsing and
-formatting, including offsets used in HTTP headers. A formatter can return a
-`TemporalAccessor` that exposes its resolved date, time, instant, offset, and
+formatting, including offsets used in HTTP headers. `withLocale` updates the
+localized names used for formatting and parsing while preserving the zone
+override and the original formatter. Formatters can set, inspect, and clear
+the ISO chronology override. Other calendar systems remain unsupported.
+Localized formatters select a date and time pattern for the target JDK and
+locale. Era names, day periods and long time-zone names are incomplete.
+The resolver style controls date validation, month-end adjustment, and
+overflow into the next day. A formatter can return a `TemporalAccessor` that exposes its resolved date, time, instant, offset, and
 zone. The parse result can be queried directly or converted to a matching
 `Instant` or `OffsetDateTime`.
 `DateTimeFormatterBuilder` supports pattern and literal appends, parsing
@@ -3016,18 +4311,37 @@ support `X`, `x`, and `Z`, including localized GMT prefixes.
 · [Zone transition comparison](tests/fixtures/ZoneOffsetTransitionProbe.java)
 · [Zoned adjustment comparison](tests/fixtures/ZonedAdjusterProbe.java)
 · [Offset values comparison](tests/fixtures/OffsetValuesProbe.java)
+· [Local date and time parsing comparison](tests/fixtures/LocalParseProbe.java)
+· [Offset parsing comparison](tests/fixtures/OffsetParseProbe.java)
 · [Offset adjustment comparison](tests/fixtures/OffsetAdjustmentProbe.java)
 · [Formatter parse result comparison](tests/fixtures/TemporalFormatterParseProbe.java)
 · [Formatter builder comparison](tests/fixtures/DateTimeFormatterBuilderProbe.java)
+· [Formatter locale comparison](tests/fixtures/FormatterLocaleProbe.java)
+· [ISO optional offset comparison](tests/fixtures/OptionalOffsetProbe.java)
+· [Localized style comparison](tests/fixtures/LocalizedStyleProbe.java)
+· [Resolver style comparison](tests/fixtures/ResolverStyleProbe.java)
+· [ISO chronology comparison](tests/fixtures/FormatterChronologyProbe.java)
 · [Spring Web header round trip](tests/fixtures/SpringContentDispositionProbe.java)
 
 `Period` supports ISO year, month, and day amounts, checked arithmetic,
 normalization, and calculating calendar differences between two `LocalDate`
-values.
+values. `Period.parse` accepts signed fields and converts weeks to days
+with checked integer arithmetic.
 [Period arithmetic comparison](tests/fixtures/PeriodProbe.java)
+· [Period parsing comparison](tests/fixtures/PeriodParseProbe.java)
 
 The Java 25 Class-File API can parse class bytes and expose names, versions,
 access flags, interfaces, field models, method models, and their UTF-8 entries.
+Class, field and method elements support ordered traversal through lists,
+iterators and streams. Attribute views include signatures, source files,
+inner classes, code sizes, visible and invisible declaration and parameter
+annotations, and annotation defaults.
+Use `findAttribute` and `findAttributes` with standard `Attributes` mappers
+to look up attributes on classes, fields and methods. Annotation values can
+be inspected without loading the referenced classes.
+Run `bash tests/compare-runtime.sh --class-elements` with JDK 25 to compare
+these views against OpenJDK. Use `--symbolic-descriptors` to compare
+`ClassDesc` and `MethodTypeDesc` queries on JDK 17, 21 or 25.
 Class generation and modification through `CodeBuilder` remain in progress.
 [Class-File API comparison](tests/fixtures/ClassFileApiProbe.java)
 
@@ -3553,10 +4867,15 @@ same output. Date and time conversions remain in progress.
 [Java Formatter](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/util/Formatter.html)
 · [Java Formattable](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/util/Formattable.html)
 
-Java 25's `java.lang.IO` uses the runtime's `System.out` and reads complete
-lines from the `System.in` stream selected on the first read. It flushes
-prompts before reading, applies `stdin.encoding` with a UTF-8 fallback, and
-wraps input failures in `IOError`.
+Java 25's `java.lang.IO` flushes prompts through the current `System.out`.
+The first read creates a shared `BufferedReader` over an `InputStreamReader`
+using the current `System.in` and `stdin.encoding`. Subsequent changes to
+either setting leave that reader intact. An `IOException` becomes the cause
+of an `IOError`. The reader uses `Charset.forName(name, fallback)` with UTF-8
+as its fallback. This overload accepts unsupported or malformed names and
+returns the supplied fallback, including null. A null name still throws
+`IllegalArgumentException`. Run `bash tests/compare-runtime.sh --standard-io`
+to compare charset lookup and Java 25 stream handling with OpenJDK.
 [Java 25 `IO`](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/IO.html)
 
 The Rust runtime computes `BreakIterator` character, word, line, and sentence
@@ -3647,7 +4966,17 @@ input array and applies the same run-time store checks as the array.
 `HashSet` and `LinkedHashSet` store elements as keys in the runtime hash
 maps. They accept initial capacity and load-factor settings, and iterators
 detect structural changes. `LinkedHashSet` iterates in insertion order.
-Set cloning, serialization, and Java 21 sequenced operations are in progress.
+On Java 21 and 25, `addFirst` and `addLast` reposition existing elements.
+`reversed()` returns a live view whose first element is the backing set's
+last element. Calling `reversed()` on the view returns the original set.
+Run `bash tests/compare-runtime.sh --linked-set-sequence` to compare end
+operations, iterator removal, array conversion, and subclass dispatch.
+`HashSet.clone()` and `LinkedHashSet.clone()` rebuild the backing map,
+preserving the concrete subclass and sharing the original element references.
+`ArrayList.clone()` copies the active array slots and resets the modification
+count. Run `bash tests/compare-runtime.sh --collection-clone` for the
+[set and list comparison](tests/fixtures/CollectionCloneProbe.java) and
+[tree map comparison](tests/fixtures/TreeMapCloneProbe.java).
 [HashSet](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/util/HashSet.html)
 · [LinkedHashSet](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/util/LinkedHashSet.html)
 
@@ -3659,6 +4988,14 @@ order. Its entries retain their order across bucket resizes, and subclass
 overrides of `removeEldestEntry` can evict mappings. For Java 21 and later,
 the map also provides live reversed views and the sequenced operations at
 both ends. The sequenced map's entry-returning methods expose snapshots.
+Cloning preserves the runtime class and shares keys and values. The clone
+has independent entries, views, and access order. The copy constructor,
+`clone()`, and `putAll` size an unallocated table from the source size
+and load factor. An empty source skips entry iteration. Run
+`bash tests/compare-runtime.sh --map-clone` for the
+[map copy comparison](tests/fixtures/HashMapCopyProbe.java) and
+[map cloning comparison](tests/fixtures/HashMapCloneProbe.java)
+
 Java object streams round-trip both maps while preserving aliases and
 `LinkedHashMap` encounter order.
 [LinkedHashMap](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/util/LinkedHashMap.html)
@@ -3714,8 +5051,20 @@ The archive runtime provides character output through `BufferedWriter`,
 `OutputStream` and `Writer` implementations. Encoding preserves UTF-16 pairs
 across writes, and `PrintWriter` records I/O errors for `checkError()`. Servlet
 response writers use the same `PrintWriter` methods and retain the response's
-charset and buffer handling. File constructors, formatters, and stateful
-charset encoders still require additional runtime support.
+charset and buffer handling.
+
+`PrintWriter` accepts paths and `File` objects with the default encoding, a
+charset name or a `Charset` instance. The overloads taking a `Charset` are
+available on Java 11 and later among the supported targets. `PrintWriter`
+and `Formatter` resolve charset names before opening files. Both use the
+same buffered output path for application-defined encoders. `PrintWriter`
+replaces unmappable characters. `Files.newBufferedWriter` preserves the
+encoder's default error reporting.
+Run `bash tests/compare-runtime.sh --print-files` to compare stdout and file
+bytes for the [file output probe](tests/fixtures/PrintFileProbe.java) and
+[charset overloads](tests/fixtures/PrintCharsetProbe.java). Use
+`bash tests/compare-runtime.sh --print-writer` to check stream output,
+formatting and error handling.
 [Java PrintWriter](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/io/PrintWriter.html)
 
 ## License

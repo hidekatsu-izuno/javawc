@@ -106,7 +106,7 @@ pub(super) fn open<T: 'static>(
         let Some(address) = url_input::cookie_address(&state.address, state.release) else {
             return Ok(Open::Status(abi::HTTP_IO_ERROR));
         };
-        let mut headers = state.request_headers.clone();
+        let mut headers = state.outgoing_headers();
         url_input::prepare_headers(&mut headers, &state.method, true);
         match framing {
             output::Framing::Fixed(length) => {
@@ -125,7 +125,7 @@ pub(super) fn open<T: 'static>(
     let result = await_io(
         caller,
         runtime,
-        source.dispatch(&address, &headers, false, None),
+        source.dispatch(&address, &headers, None, None),
     );
     let failure = if matches!(result, Ok(Err(cookies::DispatchFailure::Callback { .. }))) {
         cookies::failure(caller, runtime, source)

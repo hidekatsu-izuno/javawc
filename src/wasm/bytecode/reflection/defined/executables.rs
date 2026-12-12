@@ -37,6 +37,17 @@ pub(in crate::wasm::bytecode) fn enumerate<R: Read + Seek>(
     let chars = linker.classes.load("[C")?;
     let string = linker.runtime_string();
     let mut code = Vec::new();
+    read_proxy_executables(class, kind, public, linker, &mut code);
+    code.extend([
+        W::LocalTee(OUTPUT),
+        W::RefIsNull,
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+        W::LocalGet(OUTPUT),
+        W::RefCastNonNull(HeapType::Concrete(executables)),
+        W::Return,
+        W::End,
+    ]);
     documents::field(class, CLASS_ID, OWNER, &mut code);
     code.extend([
         W::I32Const(i32::from(public)),

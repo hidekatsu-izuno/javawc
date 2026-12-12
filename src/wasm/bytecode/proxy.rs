@@ -1,5 +1,6 @@
 //! Linked Java dynamic proxies and InvocationHandler calls.
 
+pub(super) mod defaults;
 mod metadata;
 mod type_resolution;
 
@@ -16,7 +17,7 @@ use crate::{
     wasm::dynamic_class::{PROXY_CLASS_KIND, PROXY_ORIGIN},
 };
 
-use self::type_resolution::MissingType;
+pub(super) use self::type_resolution::MissingType;
 
 use super::{
     Body, Signature, Value,
@@ -119,6 +120,8 @@ struct ProxyClass {
     class: u32,
     mirror: u32,
     origin: Option<u32>,
+    initialize: Option<u32>,
+    private_interface: Option<(u32, u32)>,
 }
 
 struct Definition {
@@ -131,6 +134,44 @@ impl Plan {
         if interfaces.len() <= u16::MAX as usize {
             self.lists.insert(interfaces);
         }
+    }
+
+    pub(super) fn define_runtime<R: Read + Seek>(
+        &mut self,
+        interfaces: Vec<u32>,
+        ordinal: usize,
+        linker: &mut Linker<R>,
+    ) -> Result<Option<Result<u32, MissingType>>> {
+        let base = linker.classes.load_builtin(Builtin::Proxy);
+        for &interface in &interfaces {
+            linker
+                .classes
+                .set_linkage_requester(Some(linker.classes.name(interface).into()));
+            if let Some(failure) = self.interface_failure(interface, linker)? {
+                return Ok(Some(Err(failure)));
+            }
+        }
+        linker.classes.set_linkage_requester(None);
+        if !compatible_returns(&interfaces, linker) {
+            return Ok(None);
+        }
+        let package_owner = interfaces
+            .iter()
+            .copied()
+            .find(|&interface| linker.classes.reflected_modifiers(interface) & PUBLIC == 0)
+            .unwrap_or(base);
+        let class = linker
+            .classes
+            .define_proxy(package_owner, base, &interfaces, ordinal);
+        linker.reflect_allocate(class)?;
+        self.classes.insert(
+            class,
+            Definition {
+                interfaces,
+                scope: 0,
+            },
+        );
+        Ok(Some(Ok(class)))
     }
 
     pub fn expand<R: Read + Seek>(
@@ -156,6 +197,10 @@ impl Plan {
             if interfaces.iter().any(|&interface| {
                 !distinct.insert(interface)
                     || !linker.classes.is_interface(interface)
+                    || linker
+                        .classes
+                        .builtin(interface)
+                        .is_some_and(|builtin| !builtin.available(linker.classes.target_release()))
                     || linker
                         .classes
                         .file(interface)
@@ -212,6 +257,11 @@ impl Plan {
                         class,
                         mirror: linker.class_mirror(class).1,
                         origin: linker.proxy_origin_mirror(class),
+                        initialize: linker.proxy_initializer(class),
+                        private_interface: (linker.classes.target_release() >= 9
+                            && linker.classes.shared_builtin_state()
+                            && linker.classes.reflected_modifiers(owner) & PUBLIC == 0)
+                            .then(|| (linker.class_mirror(owner).1, linker.global(Value::Int))),
                     })
                 };
                 self.shapes.insert(
@@ -347,6 +397,131 @@ fn interface_methods<'a, R: Read + Seek>(
         })
 }
 
+pub(super) fn legacy_initializer_types<R: Read + Seek>(
+    class: u32,
+    linker: &mut Linker<R>,
+) -> Result<Vec<u32>> {
+    use indexmap::IndexMap;
+
+    // Java 8 through 17 initialize classes while caching the proxy Method objects.
+    let mut groups = IndexMap::<String, Vec<(u32, u32, String)>>::new();
+    for &(name, descriptor) in OBJECT_METHODS {
+        let (params, result) = descriptor
+            .split_once(')')
+            .expect("Object method descriptor");
+        groups.insert(
+            format!("{name}{params})"),
+            vec![(OBJECT, OBJECT, result.into())],
+        );
+    }
+    for interface in linker.proxy_interfaces(class).to_vec() {
+        for (owner, method) in interface_methods(interface, linker) {
+            let (params, result) = method
+                .descriptor
+                .split_once(')')
+                .expect("proxy method descriptor");
+            let implementations = groups
+                .entry(format!("{}{params})", method.name))
+                .or_default();
+            if implementations.iter().all(|(_, _, known)| known != result) {
+                implementations.push((interface, owner, result.into()));
+            }
+        }
+    }
+    let mut groups: Vec<_> = groups.into_iter().collect();
+    if linker.classes.target_release() <= 11 {
+        // The older generators iterate a default Java HashMap of method signatures.
+        let capacity = 16.max(
+            groups
+                .len()
+                .saturating_mul(4)
+                .div_ceil(3)
+                .next_power_of_two(),
+        );
+        groups.sort_by_key(|(signature, _)| {
+            let hash = signature.encode_utf16().fold(0_u32, |hash, unit| {
+                hash.wrapping_mul(31).wrapping_add(u32::from(unit))
+            });
+            (hash ^ (hash >> 16)) as usize & (capacity - 1)
+        });
+    }
+    let mut types = Vec::new();
+    let mut seen = HashSet::from([OBJECT]);
+    for (signature, implementations) in groups {
+        let parameters = &signature[signature.find('(').expect("proxy method parameters")..];
+        let descriptor = format!("{parameters}V");
+        for (interface, owner, _) in implementations {
+            if interface == OBJECT {
+                continue;
+            }
+            if seen.insert(interface) {
+                types.push(interface);
+            }
+            linker
+                .classes
+                .set_linkage_requester(Some(linker.classes.name(owner).into()));
+            Signature::parse(&descriptor, |name| {
+                if !name.starts_with('[')
+                    && !Builtin::by_name(name)
+                        .is_some_and(|builtin| !builtin.available(linker.classes.target_release()))
+                {
+                    match linker.classes.load(name) {
+                        Ok(class) if seen.insert(class) => types.push(class),
+                        Ok(_) => {}
+                        Err(error) if error.is::<super::classes::MissingRuntimeClass>() => {}
+                        Err(error) => return Err(error),
+                    }
+                }
+                Ok(OBJECT)
+            })?;
+        }
+    }
+    linker.classes.set_linkage_requester(None);
+    Ok(types)
+}
+
+pub(super) fn signature_types<R: Read + Seek>(
+    interfaces: &[u32],
+    prelinked: bool,
+    linker: &mut Linker<R>,
+) -> Result<Vec<u32>> {
+    let methods: Vec<_> = interfaces
+        .iter()
+        .flat_map(|&id| interface_methods(id, linker))
+        .collect();
+    let mut referenced = BTreeSet::new();
+    for (owner, method) in methods {
+        linker
+            .classes
+            .set_linkage_requester(Some(linker.classes.name(owner).into()));
+        let exceptions = linker
+            .classes
+            .file(owner)
+            .and_then(|file| {
+                file.methods
+                    .iter()
+                    .find(|entry| {
+                        entry.name == method.name && entry.descriptor == method.descriptor
+                    })
+                    .map(|entry| entry.exceptions.clone())
+            })
+            .unwrap_or_default();
+        for name in crate::wasm::dynamic_class::descriptor_classes(&method.descriptor)
+            .chain(exceptions.iter().map(String::as_str))
+        {
+            match linker.classes.load(name) {
+                Ok(class) => {
+                    referenced.insert(class);
+                }
+                Err(error) if prelinked && error.is::<super::classes::MissingRuntimeClass>() => {}
+                Err(error) => return Err(error),
+            }
+        }
+    }
+    linker.classes.set_linkage_requester(None);
+    Ok(referenced.into_iter().collect())
+}
+
 fn compatible_returns<R: Read + Seek>(interfaces: &[u32], linker: &mut Linker<R>) -> bool {
     let mut results = BTreeMap::<_, BTreeSet<_>>::new();
     for (_, method) in interfaces
@@ -397,11 +572,36 @@ pub(super) struct Layout {
     invalid: u32,
     unknown: u32,
     not_proxy: u32,
+    runtime: Option<RuntimeFactory>,
+    check_interfaces_access: Option<u32>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct RuntimeFactory {
+    import: u32,
+    visible: u32,
+    module: u32,
+    invalid: u32,
+    release: u16,
 }
 
 impl Layout {
-    pub fn new<R: Read + Seek>(linker: &mut Linker<R>) -> Result<Self> {
+    pub fn new<R: Read + Seek>(linker: &mut Linker<R>, method: Method) -> Result<Self> {
         linker.classes.load("[Ljava/lang/Class;")?;
+        let runtime = if matches!(method, Method::Class | Method::New)
+            && linker.classes.shared_builtin_state()
+        {
+            linker.enable_runtime_class_definition()?;
+            Some(linker.runtime_proxy_factory())
+        } else {
+            None
+        };
+        let check_interfaces_access =
+            runtime
+                .is_some_and(|factory| factory.release >= 9)
+                .then(|| {
+                    linker.import(crate::wasm::archive_runtime::Import::CheckProxyInterfacesAccess)
+                });
         Ok(Self {
             class: linker.classes.load_builtin(Builtin::Class),
             proxy: linker.classes.load_builtin(Builtin::Proxy),
@@ -417,6 +617,8 @@ impl Layout {
             invalid: linker.exception(Builtin::IllegalArgumentException),
             unknown: concat::word("interface list has no linked proxy class", linker),
             not_proxy: concat::word("not a proxy instance", linker),
+            runtime,
+            check_interfaces_access,
         })
     }
 
@@ -515,7 +717,7 @@ impl Layout {
                     ]);
                     for (interfaces, shape) in shapes {
                         if arity == 0 {
-                            emit_shape(shape, create, temporary, &mut code);
+                            self.emit_shape(shape, create, temporary, &mut code);
                             continue;
                         }
                         code.push(W::Block(BlockType::Empty));
@@ -541,18 +743,170 @@ impl Layout {
                             }
                             code.extend([W::I32Eqz, W::BrIf(0)]);
                         }
-                        emit_shape(shape, create, temporary, &mut code);
+                        self.emit_shape(shape, create, temporary, &mut code);
                         code.push(W::End);
                     }
                     code.push(W::End);
                 }
-                exceptions::throw_new_with_message(self.invalid, W::Call(self.unknown), &mut code);
+                if let Some(factory) = self.runtime {
+                    code.extend([
+                        W::LocalGet(0),
+                        W::LocalGet(1),
+                        W::RefCastNonNull(HeapType::Concrete(self.array)),
+                        if create {
+                            W::LocalGet(2)
+                        } else {
+                            W::RefNull(NULL_REF)
+                        },
+                        W::I32Const(i32::from(create)),
+                        W::I32Const(i32::from(factory.release)),
+                        W::RefFunc(factory.visible),
+                        W::RefFunc(factory.module),
+                        W::RefFunc(factory.invalid),
+                        W::Call(factory.import),
+                    ]);
+                } else {
+                    exceptions::throw_new_with_message(
+                        self.invalid,
+                        W::Call(self.unknown),
+                        &mut code,
+                    );
+                }
                 vec![ValType::I32, ValType::I32, PAYLOAD]
             }
         };
         code.push(W::End);
         Body::new(locals, code)
     }
+
+    fn emit_shape(&self, shape: &Shape, create: bool, temporary: u32, code: &mut Vec<W<'static>>) {
+        code.extend([
+            W::LocalGet(0),
+            shape.loader.map_or(W::RefNull(NULL_REF), W::Call),
+            W::RefEq,
+            W::If(BlockType::Empty),
+        ]);
+        match &shape.definition {
+            Ok(class) => {
+                if let (Some((owner, checked)), Some(check), Some(runtime)) = (
+                    class.private_interface,
+                    self.check_interfaces_access,
+                    self.runtime,
+                ) {
+                    code.extend([
+                        W::GlobalGet(checked),
+                        W::I32Eqz,
+                        W::If(BlockType::Empty),
+                        W::Call(owner),
+                        cast(self.class),
+                        W::LocalGet(1),
+                        cast(self.array),
+                        W::I32Const(i32::from(runtime.release)),
+                        W::Call(check),
+                        W::I32Eqz,
+                        W::If(BlockType::Empty),
+                    ]);
+                    code.extend(exceptions::throw_new(self.invalid));
+                    code.extend([W::End, W::I32Const(1), W::GlobalSet(checked), W::End]);
+                }
+                if create {
+                    code.extend(class.initialize.map(W::Call));
+                    code.push(W::LocalGet(2));
+                    code.extend(class.origin.map(W::Call));
+                    code.push(W::StructNew(class.class));
+                } else {
+                    code.push(W::Call(class.mirror));
+                }
+                code.push(W::Return);
+            }
+            Err(failure) => failure.emit(temporary, code),
+        }
+        code.push(W::End);
+    }
+}
+
+pub(super) fn runtime_factory<R: Read + Seek>(
+    linker: &mut Linker<R>,
+    callbacks: [u32; 3],
+) -> RuntimeFactory {
+    let [visible, module, invalid] = callbacks;
+    RuntimeFactory {
+        import: linker.import(crate::wasm::archive_runtime::Import::CreateRuntimeProxy),
+        visible,
+        module,
+        invalid,
+        release: linker.classes.target_release(),
+    }
+}
+
+pub(super) fn visible<R: Read + Seek>(linker: &mut Linker<R>) -> (Signature, Body) {
+    let loader = linker.builtin_instance(Builtin::ClassLoader);
+    let class = linker.builtin_instance(Builtin::Class);
+    let load = linker.for_name_without_initialization();
+    let missing = linker.exception(Builtin::ClassNotFoundException);
+    let mut code = Vec::new();
+    exceptions::open_catch(&mut code);
+    field(class, crate::wasm::dynamic_class::MIRROR_NAME, 1, &mut code);
+    code.extend([
+        W::I32Const(0),
+        W::LocalGet(0),
+        W::Call(load),
+        W::LocalGet(1),
+        W::RefEq,
+        W::Return,
+    ]);
+    exceptions::close_catch(&mut code);
+    code.push(W::LocalTee(2));
+    linker.type_test(missing, &mut code);
+    code.extend([
+        W::If(BlockType::Empty),
+        W::I32Const(0),
+        W::Return,
+        W::End,
+        W::LocalGet(2),
+        W::Throw(TAG),
+        W::End,
+    ]);
+    (
+        Signature {
+            params: vec![Value::Ref(loader), Value::Ref(class)],
+            result: Some(Value::Int),
+        },
+        Body::new([PAYLOAD], code),
+    )
+}
+
+pub(super) fn unnamed_module<R: Read + Seek>(linker: &mut Linker<R>) -> Result<(Signature, Body)> {
+    let loader = linker.builtin_instance(Builtin::ClassLoader);
+    let mut code = Vec::new();
+    if linker.classes.target_release() >= 9 {
+        let get = virtual_call(
+            Builtin::ClassLoader,
+            "getUnnamedModule",
+            "()Ljava/lang/Module;",
+            linker,
+        )?;
+        code.extend([
+            W::LocalGet(0),
+            W::RefIsNull,
+            W::If(BlockType::Result(PAYLOAD)),
+            W::RefNull(NULL_REF),
+            W::Else,
+            W::LocalGet(0),
+            W::Call(get),
+            W::End,
+        ]);
+    } else {
+        code.push(W::RefNull(NULL_REF));
+    }
+    code.push(W::End);
+    Ok((
+        Signature {
+            params: vec![Value::Ref(loader)],
+            result: Some(Value::Ref(OBJECT)),
+        },
+        Body::new([], code),
+    ))
 }
 
 fn proxy_kind(code: &mut Vec<W<'static>>) {
@@ -562,29 +916,6 @@ fn proxy_kind(code: &mut Vec<W<'static>>) {
         W::I32Eqz,
         W::I32Eqz,
     ]);
-}
-
-fn emit_shape(shape: &Shape, create: bool, temporary: u32, code: &mut Vec<W<'static>>) {
-    code.extend([
-        W::LocalGet(0),
-        shape.loader.map_or(W::RefNull(NULL_REF), W::Call),
-        W::RefEq,
-        W::If(BlockType::Empty),
-    ]);
-    match &shape.definition {
-        Ok(class) => {
-            if create {
-                code.push(W::LocalGet(2));
-                code.extend(class.origin.map(W::Call));
-                code.push(W::StructNew(class.class));
-            } else {
-                code.push(W::Call(class.mirror));
-            }
-            code.push(W::Return);
-        }
-        Err(failure) => failure.emit(temporary, code),
-    }
-    code.push(W::End);
 }
 
 fn require(local: u32, null: u32, code: &mut Vec<W<'static>>) {
@@ -731,7 +1062,7 @@ fn rethrow<R: Read + Seek>(
     code.push(W::Throw(TAG));
 }
 
-fn checked_exceptions<R: Read + Seek>(
+pub(super) fn checked_exceptions<R: Read + Seek>(
     proxy: u32,
     owner: u32,
     method: &MethodRef,

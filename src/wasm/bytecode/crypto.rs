@@ -1916,6 +1916,7 @@ impl Method {
             }
             Op::TlsSetDefault => {
                 nonnull(0, linker, &mut code);
+                linker.publish_shared_object(0, &mut code);
                 let default = linker.ssl_default();
                 let class = instance(SslContext, linker);
                 code.extend([W::LocalGet(0), cast(class), W::GlobalSet(default)]);

@@ -17,6 +17,7 @@ use super::{
     Builtin, Class, Class::*, Linker, PAYLOAD, cast, field, instance, nonnull, standard,
     virtual_call,
 };
+use crate::wasm::bytecode::{exceptions, instant::static_call, nio::Class as Nio};
 use charset_transfer::{DECODE, ENCODE, ENCODE_STRING};
 
 const NONE: W<'static> = W::RefNull(HeapType::Abstract {
@@ -54,8 +55,12 @@ pub(super) enum Op {
     Bytes,
     Text(CharsetArg),
     WriteTo,
+    CharsetCheckName,
+    CharsetLookup,
     CharsetGet,
+    CharsetFallback,
     CharsetDefault,
+    CharsetAvailable,
     CharsetName,
     CharsetInit,
     CharsetAliases,
@@ -85,7 +90,11 @@ impl Op {
         (ByteArrayOutput, "toString", "(Ljava/lang/String;)Ljava/lang/String;") => Self::Text(CharsetArg::Name),
         (ByteArrayOutput, "toString", "(Ljava/nio/charset/Charset;)Ljava/lang/String;") => Self::Text(CharsetArg::Object),
         (ByteArrayOutput, "flush" | "close", "()V") => Self::Noop,
+        (Charset, "checkName", "(Ljava/lang/String;)V") => Self::CharsetCheckName,
+        (Charset, "lookup", "(Ljava/lang/String;)Ljava/nio/charset/Charset;") => Self::CharsetLookup,
         (Charset, "forName", "(Ljava/lang/String;)Ljava/nio/charset/Charset;") => Self::CharsetGet,
+        (Charset, "forName", "(Ljava/lang/String;Ljava/nio/charset/Charset;)Ljava/nio/charset/Charset;") => Self::CharsetFallback,
+        (Charset, "availableCharsets", "()Ljava/util/SortedMap;") => Self::CharsetAvailable,
         (Charset, "defaultCharset", "()Ljava/nio/charset/Charset;") => Self::CharsetDefault,
         (Charset, "isSupported", "(Ljava/lang/String;)Z") => Self::CharsetSupported,
         (Charset, "name" | "displayName" | "toString", STRING) => Self::CharsetName,
@@ -105,12 +114,19 @@ impl Op {
     }
 
     pub(super) fn flags(self, _: Class) -> u16 {
+        if matches!(self, Self::CharsetCheckName | Self::CharsetLookup) {
+            return crate::java::classfile::PRIVATE | STATIC;
+        }
         if matches!(self, Self::CharsetInit) {
             return PROTECTED;
         }
         PUBLIC
             | match self {
-                Self::CharsetGet | Self::CharsetDefault | Self::CharsetSupported => STATIC,
+                Self::CharsetGet
+                | Self::CharsetFallback
+                | Self::CharsetAvailable
+                | Self::CharsetDefault
+                | Self::CharsetSupported => STATIC,
                 Self::CharsetCompare(true) => BRIDGE | SYNTHETIC,
                 Self::CharsetCompare(false)
                 | Self::CharsetEquals
@@ -124,6 +140,7 @@ impl Op {
     pub(super) fn since(self) -> u16 {
         match self {
             Self::WriteBytes | Self::Text(CharsetArg::Object) => 11,
+            Self::CharsetFallback => 18,
             _ => 8,
         }
     }
@@ -212,11 +229,29 @@ impl Op {
                 } else {
                     2
                 };
+                if let Some(cs) = custom_charset(arg, 1, result, linker, code)? {
+                    code.push(W::LocalGet(cs));
+                    snapshot(class, linker, code)?;
+                    code.push(W::Call(static_call(
+                        class,
+                        Builtin::Nio(Nio::ByteBuffer),
+                        "wrap",
+                        "([B)Ljava/nio/ByteBuffer;",
+                        linker,
+                    )?));
+                    decode_buffer(linker, code)?;
+                    code.extend([W::Return, W::End]);
+                }
                 handle(class, 0, code);
-                charset_arg(arg, 1, linker, code)?;
+                codec_label(arg, 1, result, linker, code)?;
                 template("[C", linker, code)?;
                 code.push(W::Call(linker.import(Import::StreamBufferText)));
-                result_array(result, matches!(arg, CharsetArg::Name), linker, code);
+                result_array(
+                    result,
+                    matches!(arg, CharsetArg::Name).then_some(1),
+                    linker,
+                    code,
+                );
                 code.push(W::StructNew(linker.runtime_string()));
                 return Ok(vec![PAYLOAD]);
             }
@@ -231,9 +266,12 @@ impl Op {
                     linker,
                 )?));
             }
-            Self::CharsetGet | Self::CharsetSupported => {
-                return charset_names::lookup(matches!(self, Self::CharsetSupported), linker, code);
+            Self::CharsetCheckName => return charset_names::check_name(linker, code),
+            Self::CharsetLookup => return charset_names::lookup(class, linker, code),
+            Self::CharsetGet | Self::CharsetFallback | Self::CharsetSupported => {
+                return charset_names::public_lookup(self, class, linker, code);
             }
+            Self::CharsetAvailable => return charset_names::available(class, linker, code),
             Self::CharsetDefault => return charset_names::default_charset(linker, code),
             Self::CharsetName => field(class, 0, 0, code),
             Self::CharsetInit => return charset_names::construct(class, linker, code),
@@ -379,16 +417,50 @@ pub(in crate::wasm::bytecode) fn charset_arg<R: Read + Seek>(
     Ok(())
 }
 
+// Host codecs use canonical labels. Resolve Java-specific aliases for the
+// target release even if the deployment needs no service-provider lookup.
+pub(in crate::wasm::bytecode) fn codec_label<R: Read + Seek>(
+    arg: CharsetArg,
+    local: u32,
+    scratch: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    if !matches!(arg, CharsetArg::Name) {
+        return charset_arg(arg, local, linker, code);
+    }
+    if linker.classes.declares_charset_provider() {
+        // custom_charset already resolved the name, including provider cache effects.
+        return charset_arg(CharsetArg::Object, scratch, linker, code);
+    }
+    charset_arg(arg, local, linker, code)?;
+    code.extend([
+        W::I32Const(i32::from(linker.classes.target_release())),
+        W::Call(linker.import(Import::JavaCharsetName)),
+        W::LocalTee(scratch),
+        W::RefIsNull,
+        W::If(BlockType::Empty),
+    ]);
+    unsupported_encoding(local, linker, code);
+    code.extend([
+        W::End,
+        W::LocalGet(scratch),
+        W::RefCastNonNull(crate::wasm::bytecode::arrays::ARRAY_HEAP),
+    ]);
+    Ok(())
+}
+
 fn result_array<R: Read + Seek>(
     result: u32,
-    check: bool,
+    name: Option<u32>,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) {
     code.push(W::LocalSet(result));
-    if check {
-        code.extend([W::LocalGet(result), W::RefIsNull]);
-        reject(UNSUPPORTED, linker, code);
+    if let Some(name) = name {
+        code.extend([W::LocalGet(result), W::RefIsNull, W::If(BlockType::Empty)]);
+        unsupported_encoding(name, linker, code);
+        code.push(W::End);
     }
     code.push(W::LocalGet(result));
 }
@@ -402,6 +474,119 @@ pub(in crate::wasm::bytecode) fn charset_constant<R: Read + Seek>(
         .string_literal(&label.encode_utf16().collect::<Vec<_>>())
         .1;
     (instance(Charset, linker), [W::Call(literal), NONE])
+}
+
+fn unsupported_encoding<R: Read + Seek>(
+    name: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) {
+    code.extend(exceptions::new_throwable(
+        linker.exception(UNSUPPORTED),
+        NONE,
+        W::LocalGet(name),
+        false,
+    ));
+    code.push(W::Throw(exceptions::TAG));
+}
+
+pub(in crate::wasm::bytecode) fn lookup_charset<R: Read + Seek>(
+    local: u32,
+    scratch: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    // Translate only the two lookup failures.
+    // Other provider exceptions must reach the original Java caller.
+    nonnull(local, linker, code);
+    let string = linker.runtime_string();
+    let lookup = static_call(
+        string,
+        Builtin::Document(Charset),
+        "forName",
+        "(Ljava/lang/String;)Ljava/nio/charset/Charset;",
+        linker,
+    )?;
+    code.push(W::Block(BlockType::Empty));
+    exceptions::open_catch(code);
+    code.extend([
+        W::LocalGet(local),
+        W::Call(lookup),
+        W::LocalSet(scratch),
+        W::Br(2),
+    ]);
+    exceptions::close_catch(code);
+    code.extend([
+        W::LocalTee(scratch),
+        W::RefTestNonNull(HeapType::Concrete(
+            linker.exception(Builtin::IllegalCharsetNameException),
+        )),
+        W::LocalGet(scratch),
+        W::RefTestNonNull(HeapType::Concrete(
+            linker.exception(Builtin::UnsupportedCharsetException),
+        )),
+        W::I32Or,
+        W::If(BlockType::Empty),
+    ]);
+    unsupported_encoding(local, linker, code);
+    code.extend([
+        W::End,
+        W::LocalGet(scratch),
+        W::Throw(exceptions::TAG),
+        W::End,
+    ]);
+    Ok(())
+}
+
+// Open the application-code branch only for a Charset subclass. Registry
+// entries use the exact Charset runtime type and keep the host codec path.
+pub(in crate::wasm::bytecode) fn custom_charset<R: Read + Seek>(
+    arg: CharsetArg,
+    local: u32,
+    scratch: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Option<u32>> {
+    let cs = match arg {
+        CharsetArg::Default => return Ok(None),
+        CharsetArg::Name if !linker.classes.declares_charset_provider() => return Ok(None),
+        CharsetArg::Object => {
+            nonnull(local, linker, code);
+            local
+        }
+        CharsetArg::Name => {
+            lookup_charset(local, scratch, linker, code)?;
+            scratch
+        }
+    };
+    let charset = instance(Charset, linker);
+    code.extend([
+        W::LocalGet(cs),
+        W::Call(linker.object_class_function()),
+        W::Call(linker.class_mirror(charset).1),
+        W::RefEq,
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+    ]);
+    Ok(Some(cs))
+}
+
+fn decode_buffer<R: Read + Seek>(linker: &mut Linker<R>, code: &mut Vec<W<'static>>) -> Result<()> {
+    code.extend([
+        W::Call(virtual_call(
+            Builtin::Document(Charset),
+            "decode",
+            DECODE,
+            linker,
+        )?),
+        W::Call(virtual_call(
+            Builtin::Nio(Nio::CharBuffer),
+            "toString",
+            STRING,
+            linker,
+        )?),
+    ]);
+    Ok(())
 }
 
 pub(in crate::wasm::bytecode) fn string_decode<R: Read + Seek>(
@@ -425,16 +610,39 @@ pub(in crate::wasm::bytecode) fn string_decode<R: Read + Seek>(
     if range {
         check_range(length, 2, 3, linker, code);
     }
+    if let Some(cs) = custom_charset(arg, charset, result, linker, code)? {
+        code.extend([W::LocalGet(0), cast(class), W::LocalGet(cs), W::LocalGet(1)]);
+        if range {
+            code.extend([W::LocalGet(2), W::LocalGet(3)]);
+        } else {
+            code.extend([W::I32Const(0), W::LocalGet(length)]);
+        }
+        code.extend([W::Call(static_call(
+            class,
+            Builtin::Nio(Nio::ByteBuffer),
+            "wrap",
+            "([BII)Ljava/nio/ByteBuffer;",
+            linker,
+        )?)]);
+        decode_buffer(linker, code)?;
+        code.extend(standard::backing(class, linker.classes.load("[C")?));
+        code.extend([store(class, 0), W::Return, W::End]);
+    }
     code.extend([W::LocalGet(0), cast(class), W::LocalGet(1), cast(bytes)]);
     if range {
         code.extend([W::LocalGet(2), W::LocalGet(3)]);
     } else {
         code.extend([W::I32Const(0), W::LocalGet(length)]);
     }
-    charset_arg(arg, charset, linker, code)?;
+    codec_label(arg, charset, result, linker, code)?;
     template("[C", linker, code)?;
     code.push(W::Call(linker.import(Import::TextDecode)));
-    result_array(result, matches!(arg, CharsetArg::Name), linker, code);
+    result_array(
+        result,
+        matches!(arg, CharsetArg::Name).then_some(charset),
+        linker,
+        code,
+    );
     code.push(store(class, 0));
     Ok(vec![ValType::I32, PAYLOAD])
 }
@@ -449,14 +657,52 @@ pub(in crate::wasm::bytecode) fn string_encode<R: Read + Seek>(
     } else {
         2
     };
+    if let Some(cs) = custom_charset(arg, 1, result, linker, code)? {
+        let bytes = linker.classes.load("[B")?;
+        code.extend([
+            W::LocalGet(cs),
+            W::LocalGet(0),
+            W::Call(virtual_call(
+                Builtin::Document(Charset),
+                "encode",
+                ENCODE_STRING,
+                linker,
+            )?),
+            W::LocalTee(result),
+            W::LocalGet(result),
+            W::Call(virtual_call(
+                Builtin::Nio(Nio::Buffer),
+                "remaining",
+                "()I",
+                linker,
+            )?),
+            W::ArrayNewDefault(bytes),
+            W::LocalTee(result),
+            W::Call(virtual_call(
+                Builtin::Nio(Nio::ByteBuffer),
+                "get",
+                "([B)Ljava/nio/ByteBuffer;",
+                linker,
+            )?),
+            W::Drop,
+            W::LocalGet(result),
+            W::Return,
+            W::End,
+        ]);
+    }
     code.extend(standard::text(
         0,
         linker.runtime_string(),
         linker.classes.load("[C")?,
     ));
-    charset_arg(arg, 1, linker, code)?;
+    codec_label(arg, 1, result, linker, code)?;
     template("[B", linker, code)?;
     code.push(W::Call(linker.import(Import::TextEncode)));
-    result_array(result, matches!(arg, CharsetArg::Name), linker, code);
+    result_array(
+        result,
+        matches!(arg, CharsetArg::Name).then_some(1),
+        linker,
+        code,
+    );
     Ok(vec![PAYLOAD])
 }

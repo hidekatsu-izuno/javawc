@@ -21,9 +21,9 @@ use wasmtime::{
 use wasmtime_wasi_http::Error;
 
 use super::{
-    GuestArray,
+    GuestArray, HeaderText,
     authentication::Password,
-    char_array, header_arrays, pair_arrays,
+    char_array, decoded_header_arrays, pair_arrays,
     proxy::{AuthenticationRules, Endpoint, decode_number},
     reference_field,
     request_headers::parse_legacy as header_value_pair,
@@ -92,7 +92,7 @@ enum Action {
         id: u64,
         address: String,
         headers: HeaderMap,
-        response: bool,
+        response: Option<HeaderText>,
         head: Option<ResponseHead>,
         reply: oneshot::Sender<Result<HeaderMap, DispatchFailure>>,
     },
@@ -172,7 +172,7 @@ impl Source {
         &self,
         address: &str,
         headers: &HeaderMap,
-        response: bool,
+        response: Option<HeaderText>,
         head: Option<&ResponseHead>,
     ) -> std::result::Result<HeaderMap, DispatchFailure> {
         if !self.cookies {
@@ -616,7 +616,7 @@ fn call<T: 'static>(
     id: u64,
     address: &str,
     headers: &HeaderMap,
-    response: bool,
+    response: Option<HeaderText>,
     head: Option<&ResponseHead>,
 ) -> Result<Result<HeaderMap, DispatchFailure>> {
     let request = runtime(store.data_mut())
@@ -650,13 +650,19 @@ fn call<T: 'static>(
                 list: &list,
             },
             headers,
-            response,
+            response.is_some(),
             head,
             legacy.release,
             &legacy.request_names,
         )?
     } else {
-        header_arrays(store, &fields, &chars, headers)?
+        decoded_header_arrays(
+            store,
+            &fields,
+            &chars,
+            headers,
+            response.unwrap_or_default(),
+        )?
     };
     let result = callback.call(
         &mut *store,
@@ -664,7 +670,7 @@ fn call<T: 'static>(
             Some(handler),
             Some(address.to_eqref()),
             Some(fields.to_eqref()),
-            i32::from(response),
+            i32::from(response.is_some()),
         ),
     );
     match result {
@@ -684,7 +690,9 @@ fn call<T: 'static>(
         }
         Err(error) if error.is::<ThrownException>() => {
             let failure = save_failure(store, runtime, id)?;
-            let response_io = if response && let Some(classify_io) = classify_io {
+            let response_io = if response.is_some()
+                && let Some(classify_io) = classify_io
+            {
                 classify_io.call(&mut *store, Some(failure.to_eqref()))? != 0
             } else {
                 false

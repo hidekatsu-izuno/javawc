@@ -698,7 +698,7 @@ fn notify<R: Read + Seek>(
     ])
 }
 
-fn for_each(
+pub(super) fn for_each(
     array: u32,
     listeners: u32,
     index: u32,
@@ -734,7 +734,7 @@ fn for_each(
     ]);
 }
 
-fn construct<R: Read + Seek>(
+pub(super) fn construct<R: Read + Seek>(
     caller: u32,
     builtin: Builtin,
     descriptor: &str,

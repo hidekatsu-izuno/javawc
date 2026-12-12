@@ -5,21 +5,20 @@ use std::io::{Read, Seek};
 use anyhow::Result;
 use wasm_encoder::{BlockType, HeapType, Instruction as W, ValType};
 
-use crate::{
-    java::classfile::{MethodRef, PRIVATE, PUBLIC, STATIC},
-    wasm::archive_runtime::{Import, text_decoder::NEED_BYTES},
-};
+use crate::java::classfile::{MethodRef, PRIVATE, PUBLIC, STATIC, SYNCHRONIZED};
 
 use super::{
     Body,
-    arrays::ARRAY_HEAP,
+    collections::constructor,
     concat,
-    documents::{nonnull, virtual_call},
+    documents::{Class, virtual_call},
     exceptions::{self, Builtin, PAYLOAD},
-    link::{Linker, NULL_REF},
-    resource::decoded_input,
+    instant::static_call,
+    link::Linker,
 };
 
+const BUFFERED: Builtin = Builtin::Document(Class::BufferedReader);
+const READER: &str = "()Ljava/io/BufferedReader;";
 const OBJECT_ARG: &str = "(Ljava/lang/Object;)V";
 const READLN: &str = "()Ljava/lang/String;";
 
@@ -27,6 +26,7 @@ const READLN: &str = "()Ljava/lang/String;";
 pub(super) enum Method {
     Init,
     Print { newline: bool, argument: bool },
+    Reader,
     ReadLine,
     ReadPrompt,
 }
@@ -58,6 +58,7 @@ impl Method {
                 argument: false,
             },
         ),
+        ("reader", READER, Self::Reader),
         ("readln", READLN, Self::ReadLine),
         (
             "readln",
@@ -81,10 +82,10 @@ impl Method {
     }
 
     pub fn access(self) -> u16 {
-        if matches!(self, Self::Init) {
-            PRIVATE
-        } else {
-            PUBLIC | STATIC
+        match self {
+            Self::Init => PRIVATE,
+            Self::Reader => STATIC | SYNCHRONIZED,
+            _ => PUBLIC | STATIC,
         }
     }
 
@@ -126,7 +127,9 @@ impl Method {
                     vec![PAYLOAD]
                 }
             }
-            Self::ReadLine => read_line(linker, &mut code)?,
+            Self::Reader => reader(class, linker, &mut code)?,
+            Self::ReadLine => read_line(class, linker, &mut code)?,
+
             Self::ReadPrompt => {
                 code.extend([
                     W::LocalGet(0),
@@ -158,99 +161,88 @@ fn io_call<R: Read + Seek>(
     )
 }
 
-fn read_line<R: Read + Seek>(
+fn reader<R: Read + Seek>(
+    class: u32,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
-    const READER: u32 = 0;
-    const LINE: u32 = 1;
-    const COUNT: u32 = 2;
-    const CAUSE: u32 = 3;
-
-    let reader = linker.builtin_instance(Builtin::DecodedInput);
     let global = linker.standard_line_input();
-    let string = linker.runtime_string();
-    let encoding = concat::word("stdin.encoding", linker);
-    let template = linker.string_literal(&[]).1;
     let system = linker.classes.load_builtin(Builtin::System);
     let input = linker.standard_input()?.index;
-
+    let property = static_call(
+        class,
+        Builtin::System,
+        "getProperty",
+        "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;",
+        linker,
+    )?;
+    let charset = static_call(
+        class,
+        Builtin::Document(Class::Charset),
+        "forName",
+        "(Ljava/lang/String;Ljava/nio/charset/Charset;)Ljava/nio/charset/Charset;",
+        linker,
+    )?;
+    let utf8 = linker.object_constant(Builtin::Document(Class::StandardCharsets), "UTF_8");
+    let (decoder, init_decoder) = constructor(
+        class,
+        Builtin::Document(Class::InputStreamReader),
+        "(Ljava/io/InputStream;Ljava/nio/charset/Charset;)V",
+        linker,
+    )?;
+    let (buffered, init_buffered) = constructor(class, BUFFERED, "(Ljava/io/Reader;)V", linker)?;
     code.extend([
         W::GlobalGet(global),
         W::RefIsNull,
         W::If(BlockType::Empty),
         W::Call(linker.initialize(system)),
+        W::Call(concat::word("stdin.encoding", linker)),
+        W::Call(concat::word("", linker)),
+        W::Call(property),
+        W::Call(linker.initialize(utf8.owner)),
+        W::GlobalGet(utf8.index),
+        W::Call(charset),
+        W::LocalSet(0),
+        W::StructNewDefault(decoder),
+        W::LocalTee(1),
         W::GlobalGet(input),
-        W::LocalSet(READER),
-    ]);
-    nonnull(READER, linker, code);
-    decoded_input::new(
-        READER,
-        [
-            W::Call(encoding),
-            W::RefCastNonNull(HeapType::Concrete(string)),
-            W::StructGet {
-                struct_type_index: string,
-                field_index: 0,
-            },
-            W::RefCastNonNull(ARRAY_HEAP),
-            W::I32Const(i32::from(linker.classes.target_release())),
-            W::Call(linker.import(Import::SystemProperty)),
-            W::Call(linker.import(Import::TextDecoderNew)),
-        ],
-        linker,
-        code,
-    )?;
-    code.extend([
+        W::LocalGet(0),
+        W::Call(init_decoder),
+        W::StructNewDefault(buffered),
+        W::LocalTee(2),
+        W::LocalGet(1),
+        W::Call(init_buffered),
+        W::LocalGet(2),
         W::GlobalSet(global),
         W::End,
         W::GlobalGet(global),
-        W::LocalSet(READER),
     ]);
+    Ok(vec![PAYLOAD; 3])
+}
+
+fn read_line<R: Read + Seek>(
+    class: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
     exceptions::open_catch(code);
-    code.push(W::Loop(BlockType::Empty));
-    decoded_input::state(reader, READER, code);
     code.extend([
-        W::Call(template),
-        W::RefCastNonNull(HeapType::Concrete(string)),
-        W::StructGet {
-            struct_type_index: string,
-            field_index: 0,
-        },
-        W::RefCastNonNull(ARRAY_HEAP),
-        W::Call(linker.import(Import::TextDecoderLine)),
-        W::LocalSet(LINE),
-        W::I32Const(NEED_BYTES),
-        W::I32Ne,
-        W::If(BlockType::Empty),
-        W::LocalGet(LINE),
-        W::RefIsNull,
-        W::If(BlockType::Empty),
-        W::RefNull(NULL_REF),
+        W::Call(io_call(class, "reader", READER, linker)?),
+        W::Call(virtual_call(BUFFERED, "readLine", READLN, linker)?),
         W::Return,
-        W::End,
-        W::LocalGet(LINE),
-        W::StructNew(string),
-        W::Return,
-        W::End,
     ]);
-    decoded_input::refill(reader, READER, COUNT, linker, code)?;
-    code.extend([W::Br(0), W::End]);
     exceptions::close_catch(code);
-    code.push(W::LocalSet(CAUSE));
-    decoded_input::state(reader, READER, code);
     code.extend([
-        W::Call(linker.import(Import::TextDecoderDiscardLine)),
-        W::LocalGet(CAUSE),
+        W::LocalTee(0),
         W::RefTestNonNull(HeapType::Concrete(linker.exception(Builtin::IOException))),
         W::I32Eqz,
         W::If(BlockType::Empty),
-        W::LocalGet(CAUSE),
+        W::LocalGet(0),
         W::Throw(exceptions::TAG),
         W::End,
     ]);
     let failure = linker.exception(Builtin::IOError);
-    exceptions::wrap_cause(failure, CAUSE, linker, code)?;
+    exceptions::wrap_cause(failure, 0, linker, code)?;
     code.push(W::Throw(exceptions::TAG));
-    Ok(vec![PAYLOAD, PAYLOAD, ValType::I32, PAYLOAD])
+    Ok(vec![PAYLOAD])
 }

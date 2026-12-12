@@ -271,7 +271,7 @@ impl Table {
             kind,
             member_class,
             W::LocalGet(record),
-            layout.linked_method,
+            layout.member_factories[kind as usize],
             code,
         );
         code.extend([W::Return, W::End]);
@@ -309,7 +309,7 @@ impl Table {
             kind,
             member_class,
             W::LocalGet(id),
-            layout.linked_method,
+            layout.member_factories[kind as usize],
             code,
         );
         code.push(W::ArraySet(array));

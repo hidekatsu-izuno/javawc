@@ -1,0 +1,33 @@
+<web-app xmlns="https://jakarta.ee/xml/ns/jakartaee" version="6.1">
+  <servlet>
+    <servlet-name>jsp-config</servlet-name>
+    <servlet-class>ServletJspDescriptorProbe</servlet-class>
+  </servlet>
+  <servlet-mapping>
+    <servlet-name>jsp-config</servlet-name>
+    <url-pattern>/descriptors</url-pattern>
+  </servlet-mapping>
+  <jsp-config>
+    <taglib>
+      <taglib-uri>urn:example:tags</taglib-uri>
+      <taglib-location>/WEB-INF/example.tld</taglib-location>
+    </taglib>
+    <jsp-property-group>
+      <url-pattern>/views/*</url-pattern>
+      <url-pattern>/views/*</url-pattern>
+      <el-ignored>false</el-ignored>
+      <error-on-el-not-found>true</error-on-el-not-found>
+      <page-encoding>UTF-8</page-encoding>
+      <scripting-invalid>true</scripting-invalid>
+      <is-xml>false</is-xml>
+      <include-prelude>/start.jspf</include-prelude>
+      <include-prelude>/middle.jspf</include-prelude>
+      <include-coda>/end.jspf</include-coda>
+      <deferred-syntax-allowed-as-literal>false</deferred-syntax-allowed-as-literal>
+      <trim-directive-whitespaces>true</trim-directive-whitespaces>
+      <default-content-type>text/html</default-content-type>
+      <buffer>16kb</buffer>
+      <error-on-undeclared-namespace>true</error-on-undeclared-namespace>
+    </jsp-property-group>
+  </jsp-config>
+</web-app>

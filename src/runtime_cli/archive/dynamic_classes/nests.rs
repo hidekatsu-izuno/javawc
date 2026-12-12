@@ -262,7 +262,7 @@ fn attributes<T>(
         if host.is_none() && members.is_empty() {
             return Ok(None);
         }
-        let (loader, load) = linkage::nest_loader(caller, state, id)?;
+        let (loader, load) = linkage::reflection_loader(caller, state, id)?;
         return Ok(Some(Attributes {
             name: metadata.name().to_owned(),
             host,

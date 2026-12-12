@@ -31,6 +31,7 @@ pub(in crate::wasm::bytecode) enum Class {
     AlreadyExists,
     NotDirectory,
     DirectoryNotEmpty,
+    FileSystemLoop,
     NotLink,
     DirectoryIterator,
     ClosedChannel,
@@ -60,6 +61,7 @@ impl Class {
         Self::AlreadyExists,
         Self::NotDirectory,
         Self::DirectoryNotEmpty,
+        Self::FileSystemLoop,
         Self::NotLink,
         Self::DirectoryIterator,
         Self::ClosedChannel,
@@ -89,6 +91,7 @@ impl Class {
             Self::AlreadyExists => "java/nio/file/FileAlreadyExistsException",
             Self::NotDirectory => "java/nio/file/NotDirectoryException",
             Self::DirectoryNotEmpty => "java/nio/file/DirectoryNotEmptyException",
+            Self::FileSystemLoop => "java/nio/file/FileSystemLoopException",
             Self::NotLink => "java/nio/file/NotLinkException",
             Self::DirectoryIterator => "java/nio/file/DirectoryIteratorException",
             Self::ClosedChannel => "java/nio/channels/ClosedChannelException",
@@ -121,6 +124,7 @@ impl Class {
             | Self::AlreadyExists
             | Self::NotDirectory
             | Self::DirectoryNotEmpty
+            | Self::FileSystemLoop
             | Self::NotLink => Builtin::IoException(Self::FileSystem),
             Self::DirectoryIterator => Builtin::ConcurrentModificationException,
             Self::MalformedInput | Self::UnmappableCharacter => {
@@ -170,7 +174,7 @@ pub(in crate::wasm::bytecode) enum Method {
 impl Method {
     runtime_methods! {
         class, name, descriptor => Self;
-        (Class::FileSystem | Class::NoSuchFile | Class::AccessDenied | Class::AlreadyExists | Class::NotDirectory | Class::DirectoryNotEmpty | Class::NotLink, "<init>", SINGLE_FILE) => Self::FileInit(false),
+        (Class::FileSystem | Class::NoSuchFile | Class::AccessDenied | Class::AlreadyExists | Class::NotDirectory | Class::DirectoryNotEmpty | Class::FileSystemLoop | Class::NotLink, "<init>", SINGLE_FILE) => Self::FileInit(false),
         (Class::FileSystem | Class::AtomicMoveUnsupported | Class::NoSuchFile | Class::AccessDenied | Class::AlreadyExists | Class::NotLink, "<init>", FILES_REASON) => Self::FileInit(true),
         (Class::FileSystem, "getFile", STRING) => Self::FileField(FILE),
         (Class::FileSystem, "getOtherFile", STRING) => Self::FileField(OTHER),

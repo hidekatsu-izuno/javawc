@@ -248,6 +248,7 @@ java/lang/reflect/Modifier	SYNTHETIC	I	18	00001000	8,11,17,21,25
 java/lang/reflect/Modifier	TRANSIENT	I	19	00000080	8,11,17,21,25
 java/lang/reflect/Modifier	VARARGS	I	18	00000080	8,11,17,21,25
 java/lang/reflect/Modifier	VOLATILE	I	19	00000040	8,11,17,21,25
+java/net/http/WebSocket	NORMAL_CLOSURE	I	19	000003e8	11,17,21,25
 java/security/Key	serialVersionUID	J	19	5ba3eee69414eea6	8,11,17,21,25
 java/security/PrivateKey	serialVersionUID	J	19	53bd3b559a12c6d6	8,11,17,21,25
 java/security/PublicKey	serialVersionUID	J	19	63bebf5f40c219e0	8,11,17,21,25

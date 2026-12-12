@@ -17,6 +17,7 @@ pub(in crate::wasm::bytecode) enum Method {
     ArrayHash,
     DeepEqual,
     Text(bool),
+    IdentityText,
     Compare,
 }
 
@@ -79,6 +80,11 @@ impl Method {
             Self::Text(true),
         ),
         (
+            "toIdentityString",
+            "(Ljava/lang/Object;)Ljava/lang/String;",
+            Self::IdentityText,
+        ),
+        (
             "compare",
             "(Ljava/lang/Object;Ljava/lang/Object;Ljava/util/Comparator;)I",
             Self::Compare,
@@ -101,6 +107,7 @@ impl Method {
 
     pub(super) fn since(self) -> u16 {
         match self {
+            Self::IdentityText => 19,
             Self::Range(_, true) => 16,
             Self::Else(_) | Self::Range(_, false) => 9,
             _ => 8,
@@ -144,6 +151,20 @@ impl Method {
             }
             Self::DeepEqual => {
                 content::deep_element_equals(linker, code)?;
+                Ok(vec![])
+            }
+            Self::IdentityText => {
+                crate::wasm::bytecode::documents::nonnull(0, linker, code);
+                let hash = linker.call(
+                    class,
+                    &MethodRef {
+                        class: Builtin::System.name().into(),
+                        name: "identityHashCode".into(),
+                        descriptor: "(Ljava/lang/Object;)I".into(),
+                    },
+                    false,
+                )?;
+                crate::wasm::bytecode::identity::text(class, hash, linker, code)?;
                 Ok(vec![])
             }
             Self::Text(fallback) => {

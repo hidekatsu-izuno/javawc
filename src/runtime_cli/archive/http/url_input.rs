@@ -133,6 +133,7 @@ pub(super) async fn fetch_async(
     let Transfer { mut hops, body } = transfer(
         request,
         TransferOptions {
+            push: None,
             mode: abi::HTTP_STREAM,
             release: 0,
             request_timeout: 0,
@@ -160,7 +161,11 @@ pub(super) async fn fetch_async(
     .map_err(|error| match error {
         super::TransferError::Transport(error) => legacy_status(error, release),
         super::TransferError::CookieCallback { .. } => COOKIE_CALLBACK_FAILED,
-        super::TransferError::RetryLimit
+        super::TransferError::MalformedLocation(_)
+        | super::TransferError::MissingAuthority
+        | super::TransferError::InvalidEndpoint(_)
+        | super::TransferError::MissingLocation
+        | super::TransferError::RetryLimit
         | super::TransferError::BodyEof(_)
         | super::TransferError::RetryLimitAfterNoHead
         | super::TransferError::NoResponseHead(_)
@@ -180,6 +185,7 @@ pub(super) async fn fetch_async(
                         &hop.request,
                         status,
                         &hop.headers,
+                        hop.header_text,
                         abi::HTTP_REDIRECT_URL,
                         1,
                         redirect::DEFAULT_ATTEMPTS,

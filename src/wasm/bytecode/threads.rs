@@ -49,6 +49,8 @@ const HANDLER: u32 = 19;
 pub(super) const RANDOM_SEED: u32 = 20;
 pub(super) const RANDOM_INITIALIZED: u32 = 21;
 const STOP_REQUEST: u32 = 22;
+pub(super) const SCOPED_BINDINGS: u32 = 30;
+pub(super) const SCOPES: u32 = 31;
 
 pub(super) const NEW: i32 = 0;
 pub(super) const RUNNABLE: i32 = 1;
@@ -101,6 +103,8 @@ pub(super) const FIELDS: &[ValType] = &[
     ValType::I64,
     ValType::I64,
     ValType::I64,
+    PAYLOAD,
+    PAYLOAD,
 ];
 const THREAD_FIELD_COUNT: usize = FIELDS.len();
 
@@ -522,6 +526,70 @@ impl Method {
     }
 }
 
+/// Run the handler on the failing thread while its group is still available.
+pub(super) fn dispatch_uncaught<R: Read + Seek>(
+    exception: u32,
+    current: u32,
+    scratch: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    use super::{arrays::ARRAY_HEAP, exceptions, sam::UNCAUGHT_EXCEPTION_HANDLER};
+    use crate::wasm::archive_runtime::{Import, TEXT_LINE};
+
+    let thread = linker.classes.load_builtin(Builtin::Thread);
+    let handler = virtual_call(
+        Builtin::Sam(UNCAUGHT_EXCEPTION_HANDLER),
+        "uncaughtException",
+        "(Ljava/lang/Thread;Ljava/lang/Throwable;)V",
+        linker,
+    )?;
+    code.push(W::Block(BlockType::Empty));
+    exceptions::open_catch(code);
+    uncaught_handler(thread, current, scratch, code);
+    code.extend([
+        W::LocalGet(current),
+        W::LocalGet(exception),
+        W::Call(handler),
+        W::Br(2),
+    ]);
+    exceptions::close_catch(code);
+
+    // A secondary exception is reported directly to stderr, without invoking
+    // the handler again or going through a user-provided System.err.
+    code.extend([
+        W::LocalSet(scratch),
+        W::I32Const(2),
+        W::Call(concat::word("\nException: ", linker)),
+        W::LocalGet(scratch),
+        W::Call(linker.object_class_function()),
+        W::Call(virtual_call(
+            Builtin::Class,
+            "getName",
+            "()Ljava/lang/String;",
+            linker,
+        )?),
+        W::Call(concat::word(
+            " thrown from the UncaughtExceptionHandler in thread \"",
+            linker,
+        )),
+    ]);
+    field(thread, NAME, current, code);
+    code.extend([
+        W::Call(concat::word("\"", linker)),
+        W::Call(linker.concatenate_strings(5)),
+        W::LocalSet(scratch),
+    ]);
+    field(linker.runtime_string(), 0, scratch, code);
+    code.extend([
+        W::RefCastNullable(ARRAY_HEAP),
+        W::I32Const(TEXT_LINE),
+        W::Call(linker.import(Import::PrintText)),
+        W::End,
+    ]);
+    Ok(())
+}
+
 fn uncaught_handler(class: u32, thread: u32, chosen: u32, code: &mut Vec<W<'static>>) {
     field(class, HANDLER, thread, code);
     code.extend([
@@ -795,6 +863,8 @@ fn initial_fields(
         W::I64Const(0),
         W::I64Const(0),
         W::I64Const(0),
+        W::RefNull(NULL_REF),
+        W::RefNull(NULL_REF),
     ]
 }
 

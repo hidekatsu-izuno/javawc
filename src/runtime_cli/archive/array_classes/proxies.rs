@@ -10,8 +10,8 @@ use javawc::wasm::dynamic_class::{
     MIRROR_ID, MIRROR_LOADER, PROXY_MIRROR_BASE, PROXY_NAMESPACE, SHARED_MIRROR_BASE,
 };
 use wasmtime::{
-    AnyRef, AsContext, AsContextMut, Caller, Extern, Global, Result, RootScope, Rooted, StructRef,
-    Val, WeakGcRef, error::Context,
+    AnyRef, AsContext, AsContextMut, Caller, Extern, Func, Global, Instance, Result, RootScope,
+    Rooted, StructRef, Val, WeakGcRef, error::Context,
 };
 
 use super::Payload;
@@ -21,6 +21,8 @@ struct ProxyClass {
     loader: Option<WeakGcRef>,
     interfaces: Vec<WeakGcRef>,
     locals: HashMap<i32, i32>,
+    runtime_image: Option<(Instance, Func)>,
+    executables: Option<[Func; 2]>,
 }
 
 #[derive(Default)]
@@ -29,6 +31,7 @@ pub(super) struct ProxyClasses {
     keys: HashMap<u64, Vec<i32>>,
     issued_classes: i32,
     issued_namespaces: i32,
+    issued_runtime_names: usize,
 }
 
 impl ProxyClasses {
@@ -110,10 +113,59 @@ impl ProxyClasses {
                 loader: saved_loader,
                 interfaces,
                 locals: HashMap::from([(namespace, local)]),
+                runtime_image: None,
+                executables: None,
             },
         );
         self.keys.entry(hash).or_default().push(id);
         Ok(candidate)
+    }
+
+    pub(super) fn register_executables(&mut self, id: i32, methods: Func, constructors: Func) {
+        if let Some(class) = self.classes.get_mut(&id) {
+            class.executables.get_or_insert([methods, constructors]);
+        }
+    }
+
+    pub(super) fn executables(&self, id: i32, constructors: bool) -> Option<Func> {
+        Some(self.classes.get(&id)?.executables?[usize::from(constructors)])
+    }
+
+    pub(super) fn runtime_image<T>(
+        &self,
+        caller: &mut Caller<'_, T>,
+        loader: Option<Rooted<AnyRef>>,
+        interfaces: &[Rooted<AnyRef>],
+    ) -> Result<Option<(Instance, Func)>> {
+        let hash = hash(&*caller, loader, interfaces)?;
+        for id in self.keys.get(&hash).into_iter().flatten() {
+            let entry = &self.classes[id];
+            if !entry.mirror.is_cleared() && entry.matches(&mut *caller, loader, interfaces)? {
+                return Ok(entry.runtime_image);
+            }
+        }
+        Ok(None)
+    }
+
+    pub(super) fn remember_runtime_image(
+        &mut self,
+        id: i32,
+        image: (Instance, Func),
+    ) -> Result<(Instance, Func)> {
+        Ok(*self
+            .classes
+            .get_mut(&id)
+            .context("missing generated proxy class")?
+            .runtime_image
+            .get_or_insert(image))
+    }
+
+    pub(super) fn runtime_ordinal(&mut self) -> Result<usize> {
+        let ordinal = (PROXY_MIRROR_BASE as usize)
+            .checked_add(self.issued_runtime_names)
+            .context("proxy class names exhausted")?;
+        self.issued_runtime_names += 1;
+        Ok(ordinal)
     }
 
     pub(super) fn local_index<T>(&self, caller: &mut Caller<'_, T>, id: i32) -> i32 {

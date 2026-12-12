@@ -8,6 +8,7 @@ use super::http::{GuestArray, char_array};
 type Handle = Rooted<ExternRef>;
 
 pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
+    super::symbol::link(linker)?;
     linker.func_wrap(
         MODULE,
         Import::ClassFileParse.name(),
@@ -50,6 +51,14 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
          property: i32,
          index: i32,
          template: GuestArray| {
+            if category == javawc::wasm::archive_runtime::class_file::NODE {
+                let text = model(&caller, &handle)?
+                    .annotation_text(index, property)
+                    .map(<[u16]>::to_vec);
+                return text
+                    .map(|units| char_array(&mut caller, &template, units))
+                    .transpose();
+            }
             let text = model(&caller, &handle)?
                 .text(category, property, index)
                 .map(str::to_owned);

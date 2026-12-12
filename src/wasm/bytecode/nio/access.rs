@@ -139,6 +139,7 @@ fn element<R: Read + Seek>(
         };
         mapping::bits(
             layout,
+            0,
             address,
             1,
             W::I32Const(1),

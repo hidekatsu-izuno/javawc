@@ -104,7 +104,11 @@ pub(in crate::wasm::bytecode) fn metadata<R: Read + Seek>(
     ] {
         let getter = if linked {
             // The callback runs in the image that owns the member table.
-            linker.linked_method_accessor(name, descriptor)
+            linker.linked_reflection_accessor(
+                crate::wasm::archive_runtime::method_metadata::Owner::Method,
+                name,
+                descriptor,
+            )
         } else {
             documents::virtual_call(Builtin::Method, name, descriptor, linker)?
         };

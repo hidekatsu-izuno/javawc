@@ -35,6 +35,17 @@ impl ParseError {
     }
 }
 
+// DecimalFormat supplies normalized ASCII digits. Divide with the original
+// scale as the preferred scale, including for percent and per-mille patterns.
+pub(super) fn parse_formatted(text: &str, multiplier: u32, release: i32) -> Option<(BigNum, i32)> {
+    let (value, scale) = parse(&text.encode_utf16().collect::<Vec<_>>(), release).ok()?;
+    if multiplier == 1 {
+        return Some((value, scale));
+    }
+    let divisor = BigNum::from_u32(multiplier).ok()?;
+    divide_exact(&value, scale, &divisor, 0).ok()
+}
+
 fn parse(input: &[u16], release: i32) -> std::result::Result<Decimal, ParseError> {
     let Some(&first) = input.first() else {
         return Err(ParseError::Empty);
@@ -114,6 +125,36 @@ fn parse_exponent(input: &[u16], release: i32) -> std::result::Result<i64, Parse
         return Err(ParseError::Ordinary("Exponent overflow."));
     }
     Ok(value)
+}
+
+// DecimalFormat rounds the magnitude, but CEILING and FLOOR need the sign.
+pub(super) fn rounded_magnitude(
+    magnitude: f64,
+    negative: bool,
+    places: usize,
+    mode: op::Rounding,
+) -> Option<String> {
+    let shortest = magnitude.to_string();
+    if shortest
+        .split_once('.')
+        .is_none_or(|(_, fraction)| fraction.len() <= places)
+    {
+        return Some(shortest);
+    }
+    if matches!(mode, op::Rounding::HalfEven) {
+        return Some(format!("{magnitude:.places$}"));
+    }
+    let signed = if negative { -magnitude } else { magnitude };
+    let (coefficient, scale) = exact_double(signed.to_bits())?;
+    let (rounded, _) = set_scale(&coefficient, scale, places as i32, mode).ok()?;
+    let digits = digits(&rounded).ok()?;
+    let magnitude = digits.trim_start_matches('-');
+    if places == 0 {
+        return Some(magnitude.to_owned());
+    }
+    let mut text = format!("{magnitude:0>width$}", width = places + 1);
+    text.insert(text.len() - places, '.');
+    Some(text)
 }
 
 fn exact_double(bits: u64) -> Option<Decimal> {
@@ -536,6 +577,19 @@ fn unary(value: &BigNumRef, scale: i32, operation: i32, argument: i32) -> Arithm
         op::INTEGER | op::INTEGER_EXACT => {
             Ok((rescale(value, scale, 0, operation == op::INTEGER_EXACT)?, 0))
         }
+        op::POW => {
+            if !(0..=999_999_999).contains(&argument) {
+                return Err(op::INVALID_OPERATION);
+            }
+            let result_scale = check_scale(i64::from(scale) * i64::from(argument), value)?;
+            // Reject coefficients known to exceed BigInteger's bit limit before allocating.
+            let bits = i64::from(value.num_bits() - 1) * i64::from(argument) + 1;
+            if bits > i64::from(i32::MAX) {
+                return Err(op::RANGE);
+            }
+            let coefficient = integer::unary(value, int::POW, argument).ok_or(op::RANGE)?;
+            Ok((coefficient, result_scale))
+        }
         op::STRIP_ZEROES => {
             if zero(value) {
                 return Ok((BigNum::new().map_err(|_| op::RANGE)?, 0));
@@ -564,7 +618,12 @@ fn unary(value: &BigNumRef, scale: i32, operation: i32, argument: i32) -> Arithm
     }
 }
 
-fn round_context(value: &BigNumRef, scale: i32, precision: i32, mode: op::Rounding) -> Arithmetic<Decimal> {
+fn round_context(
+    value: &BigNumRef,
+    scale: i32,
+    precision: i32,
+    mode: op::Rounding,
+) -> Arithmetic<Decimal> {
     let mut coefficient = value.to_owned().map_err(|_| op::RANGE)?;
     let mut scale = scale;
     if precision == 0 {
@@ -591,10 +650,14 @@ fn round_context(value: &BigNumRef, scale: i32, precision: i32, mode: op::Roundi
 
 fn parse_context(input: &[u16], release: i32) -> Option<(i32, i32)> {
     let value = String::from_utf16(input).ok()?;
-    let (precision, rounding) = value.strip_prefix("precision=")?.split_once(" roundingMode=")?;
+    let (precision, rounding) = value
+        .strip_prefix("precision=")?
+        .split_once(" roundingMode=")?;
     let precision: Vec<_> = precision.encode_utf16().collect();
     let precision = super::integer_parse::parse(&precision, 10, release, false)? as i32;
-    let rounding = op::Rounding::NAMES.iter().position(|&name| name == rounding)?;
+    let rounding = op::Rounding::NAMES
+        .iter()
+        .position(|&name| name == rounding)?;
     Some((precision, rounding as i32))
 }
 
@@ -608,7 +671,12 @@ fn compare(left: &BigNumRef, ls: i32, right: &BigNumRef, rs: i32) -> Arithmetic<
     Ok(if a < 0 { result.reverse() } else { result })
 }
 
-fn compare_magnitude(left: &BigNumRef, ls: i32, right: &BigNumRef, rs: i32) -> Arithmetic<Ordering> {
+fn compare_magnitude(
+    left: &BigNumRef,
+    ls: i32,
+    right: &BigNumRef,
+    rs: i32,
+) -> Arithmetic<Ordering> {
     if ls == rs {
         return Ok(left.ucmp(right));
     }

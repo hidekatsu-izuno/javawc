@@ -120,15 +120,7 @@ pub(in crate::wasm::bytecode) fn for_name<R: Read + Seek>(
 ) -> Result<(Signature, Body)> {
     let string = linker.runtime_string();
     let class = linker.builtin_instance(Builtin::Class);
-    let target = linker.call(
-        class,
-        &MethodRef {
-            class: Builtin::Class.name().into(),
-            name: "forName".into(),
-            descriptor: LOADER_DESCRIPTOR.into(),
-        },
-        false,
-    )?;
+    let target = linker.for_name_lookup();
     let loader = if scope == 0 {
         W::RefNull(NULL_REF)
     } else {
@@ -226,7 +218,11 @@ pub(in crate::wasm::bytecode) fn for_name_absent<R: Read + Seek>(
             W::RefIsNull,
             W::If(BlockType::Empty),
         ]);
-        missing(NAME, linker, &mut code);
+        code.extend([
+            W::LocalGet(NAME),
+            W::Call(linker.loader_step(super::delegation::Step::Absent(scope))),
+            W::Return,
+        ]);
         code.push(W::End);
         field(mirror, CLASS_ID, RESULT, &mut code);
         code.extend([
@@ -302,6 +298,18 @@ fn with_loader<R: Read + Seek>(
         W::I32LtS,
         W::If(BlockType::Empty),
     ]);
+    // A slash in the original spelling is rejected before dot conversion.
+    let index = virtual_call(Builtin::String, "indexOf", "(I)I", linker)?;
+    code.extend([
+        W::LocalGet(0),
+        W::I32Const(47),
+        W::Call(index),
+        W::I32Const(0),
+        W::I32LtS,
+        W::If(BlockType::Empty),
+    ]);
+    native_missing(linker, code)?;
+    code.push(W::End);
     missing(0, linker, code);
     code.extend([
         W::End,
@@ -309,7 +317,7 @@ fn with_loader<R: Read + Seek>(
         W::I32Eqz,
         W::If(BlockType::Empty),
     ]);
-    load_named(0, 2, result, linker, code)?;
+    load_for_name(0, result, linker, code)?;
     if initialize {
         code.extend([
             W::LocalGet(1),
@@ -331,7 +339,7 @@ fn with_loader<R: Read + Seek>(
         W::StructNew(string),
         W::LocalSet(component_name),
     ]);
-    load_named(component_name, 2, result, linker, code)?;
+    load_for_name(component_name, result, linker, code)?;
     code.push(W::Else);
     for value in Primitive::VALUES {
         code.extend([
@@ -420,23 +428,89 @@ fn with_module<R: Read + Seek>(
     Ok(vec![PAYLOAD; 2])
 }
 
-pub(in crate::wasm::bytecode) fn load_named<R: Read + Seek>(
+// Native lookup failures report the original request in internal notation,
+// including all array dimensions. Exceptions thrown by a Java loader retain
+// the message and stack trace supplied by that loader.
+fn native_missing<R: Read + Seek>(
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let replace = virtual_call(Builtin::String, "replace", "(CC)Ljava/lang/String;", linker)?;
+    code.extend([
+        W::LocalGet(0),
+        W::I32Const(46),
+        W::I32Const(47),
+        W::Call(replace),
+        W::LocalSet(0),
+    ]);
+    missing(0, linker, code);
+    Ok(())
+}
+
+fn load_for_name<R: Read + Seek>(
+    name: u32,
+    result: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    const LOADER: u32 = 2;
+    code.extend([
+        W::LocalGet(LOADER),
+        W::RefIsNull,
+        W::If(BlockType::Empty),
+        W::Block(BlockType::Empty),
+    ]);
+    exceptions::open_catch(code);
+    code.extend([
+        W::LocalGet(name),
+        W::I32Const(0),
+        W::Call(linker.resolve_class()),
+        W::LocalSet(result),
+        W::Br(2),
+    ]);
+    exceptions::close_catch(code);
+    code.extend([
+        W::LocalTee(result),
+        W::RefTestNonNull(HeapType::Concrete(
+            linker.exception(Builtin::ClassNotFoundException),
+        )),
+        W::If(BlockType::Empty),
+    ]);
+    native_missing(linker, code)?;
+    code.extend([W::End, W::LocalGet(result), W::Throw(TAG), W::End, W::Else]);
+    delegate(name, LOADER, result, linker, code)?;
+    code.extend([
+        W::LocalSet(result),
+        W::End,
+        W::LocalGet(result),
+        W::RefIsNull,
+        W::If(BlockType::Result(ValType::I32)),
+        W::I32Const(1),
+        W::Else,
+    ]);
+    field(linker.builtin_instance(Builtin::Class), NAME, result, code);
+    code.extend([
+        W::LocalGet(name),
+        W::Call(linker.string_equals()),
+        W::I32Eqz,
+        W::End,
+        W::If(BlockType::Empty),
+    ]);
+    native_missing(linker, code)?;
+    code.push(W::End);
+    record_initiation(name, LOADER, result, linker, code);
+    Ok(())
+}
+
+fn delegate<R: Read + Seek>(
     name: u32,
     loader: u32,
     result: u32,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<()> {
-    let resolve = linker.resolve_class();
     let load = virtual_call(Builtin::ClassLoader, "loadClass", CALLER_DESCRIPTOR, linker)?;
     code.extend([
-        W::LocalGet(loader),
-        W::RefIsNull,
-        W::If(BlockType::Result(PAYLOAD)),
-        W::LocalGet(name),
-        W::I32Const(0),
-        W::Call(resolve),
-        W::Else,
         W::LocalGet(loader),
         W::LocalGet(name),
         W::Call(linker.find_loaded_class()),
@@ -449,6 +523,29 @@ pub(in crate::wasm::bytecode) fn load_named<R: Read + Seek>(
         W::Else,
         W::LocalGet(result),
         W::End,
+    ]);
+    Ok(())
+}
+
+pub(in crate::wasm::bytecode) fn load_named<R: Read + Seek>(
+    name: u32,
+    loader: u32,
+    result: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let resolve = linker.resolve_class();
+    code.extend([
+        W::LocalGet(loader),
+        W::RefIsNull,
+        W::If(BlockType::Result(PAYLOAD)),
+        W::LocalGet(name),
+        W::I32Const(0),
+        W::Call(resolve),
+        W::Else,
+    ]);
+    delegate(name, loader, result, linker, code)?;
+    code.extend([
         W::End,
         W::LocalTee(result),
         W::RefIsNull,
@@ -500,7 +597,11 @@ fn record_initiation<R: Read + Seek>(
     ]);
 }
 
-fn missing<R: Read + Seek>(name: u32, linker: &mut Linker<R>, code: &mut Vec<W<'static>>) {
+pub(super) fn missing<R: Read + Seek>(
+    name: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) {
     code.extend(exceptions::new_throwable(
         linker.exception(Builtin::ClassNotFoundException),
         W::RefNull(NULL_REF),
@@ -676,5 +777,57 @@ impl ArrayClass {
             W::End,
         ]);
         Body::new([ValType::I32, PAYLOAD, PAYLOAD], code)
+    }
+}
+
+/// Source locations of the overloads in the reference builds. The stripped
+/// Java 17 image has no SourceFile or LineNumberTable for java.lang.Class.
+pub(in crate::wasm::bytecode) fn lookup_frames(
+    release: u16,
+    explicit_loader: bool,
+) -> Vec<crate::wasm::archive_runtime::stack_trace::PlatformFrame> {
+    let lines: &[i32] = match (release, explicit_loader) {
+        (8, false) => &[264],
+        (8, true) => &[348],
+        (11, false) => &[315],
+        (11, true) => &[398],
+        (21, false) => &[421, 412],
+        (21, true) => &[534, 513],
+        (25, false) => &[467, 458],
+        (25, true) => &[547],
+        _ => &[-1],
+    };
+    std::iter::once(-2)
+        .chain(lines.iter().copied())
+        .map(|line| {
+            platform_frame(
+                release,
+                "java.lang.Class",
+                if line == -2 { "forName0" } else { "forName" },
+                (lines != [-1]).then(|| "Class.java".into()),
+                line,
+            )
+        })
+        .collect()
+}
+
+pub(in crate::wasm::bytecode) fn platform_frame(
+    release: u16,
+    class: &str,
+    method: &str,
+    file: Option<String>,
+    line: i32,
+) -> crate::wasm::archive_runtime::stack_trace::PlatformFrame {
+    let version = crate::java::platform::system_modules(release)
+        .and_then(|modules| modules.descriptors.get("java.base"))
+        .and_then(|descriptor| descriptor.file.version.as_deref());
+    crate::wasm::archive_runtime::stack_trace::PlatformFrame {
+        loader: None,
+        class: class.into(),
+        method: method.into(),
+        file,
+        line,
+        module: (release >= 9).then(|| "java.base".into()),
+        version: version.map(str::to_owned),
     }
 }

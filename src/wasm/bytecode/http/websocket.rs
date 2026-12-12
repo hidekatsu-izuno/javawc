@@ -68,6 +68,7 @@ pub(in crate::wasm::bytecode) enum Method {
     Abort,
     HandshakeInit,
     HandshakeResponse,
+    HandshakeCause { bridge: bool },
     Send(i32),
     FrameCompletion,
 }
@@ -91,6 +92,8 @@ impl Method {
         (Class::WebSocket | Class::WebSocketImpl, "request", REQUEST_FRAME) => Self::Request,
         (Class::WebSocket | Class::WebSocketImpl, "abort", "()V") => Self::Abort,
         (Class::WebSocketHandshake, "<init>", "(Ljava/net/http/HttpResponse;)V") => Self::HandshakeInit,
+        (Class::WebSocketHandshake, "initCause", "(Ljava/lang/Throwable;)Ljava/net/http/WebSocketHandshakeException;") => Self::HandshakeCause { bridge: false },
+        (Class::WebSocketHandshake, "initCause", "(Ljava/lang/Throwable;)Ljava/lang/Throwable;") => Self::HandshakeCause { bridge: true },
         (Class::WebSocketHandshake, "getResponse", RESPONSE_GETTER) => Self::HandshakeResponse,
         (Class::WebSocket | Class::WebSocketImpl, "sendText", "(Ljava/lang/CharSequence;Z)Ljava/util/concurrent/CompletableFuture;") => Self::Send(status::FRAME_TEXT),
         (Class::WebSocket | Class::WebSocketImpl, "sendBinary", "(Ljava/nio/ByteBuffer;Z)Ljava/util/concurrent/CompletableFuture;") => Self::Send(status::FRAME_BINARY),
@@ -204,13 +207,25 @@ impl Method {
             }
             Self::Abort => abort(class, 0, linker, code),
             Self::HandshakeInit => {
-                nonnull(1, linker, code);
                 code.extend([
                     W::LocalGet(0),
                     cast(class),
                     W::LocalGet(1),
                     set(class, RESPONSE),
                 ]);
+            }
+            Self::HandshakeCause { .. } => {
+                // The class is final. Both descriptors delegate to Throwable.initCause.
+                let (init, _) = linker.special_call(
+                    class,
+                    &MethodRef {
+                        class: Builtin::IOException.name().into(),
+                        name: "initCause".into(),
+                        descriptor: "(Ljava/lang/Throwable;)Ljava/lang/Throwable;".into(),
+                    },
+                    false,
+                )?;
+                code.extend([W::LocalGet(0), W::LocalGet(1), W::Call(init)]);
             }
             Self::HandshakeResponse => code.extend(get(class, RESPONSE, 0)),
             Self::Send(kind) => return frames::send(class, kind, linker, code),
@@ -855,6 +870,7 @@ fn handshake_exception<R: Read + Seek>(
         W::RefNull(NULL_REF),
         W::I32Const(1),
         W::I32Const(0),
+        W::RefNull(NULL_REF),
         W::StructNew(request),
         W::LocalGet(headers),
         cast(fields),

@@ -151,7 +151,7 @@ impl Method {
                     linker,
                 )?));
             }
-            Self::Open => linker.resource_table()?.open_stream(ENTRY, 3, code),
+            Self::Open => linker.resource_table()?.open_stream(ENTRY, 3, true, code),
             Self::Read => {
                 linker.resource_table()?.entry_bytes(ENTRY, code);
                 code.push(W::Call(wrap_buffer(linker)?));

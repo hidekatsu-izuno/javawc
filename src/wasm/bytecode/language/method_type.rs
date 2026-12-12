@@ -18,13 +18,17 @@ use crate::wasm::bytecode::{
 };
 
 pub(in crate::wasm::bytecode) const BUILTIN: Builtin = Builtin::Language(Class::MethodType);
-pub(in crate::wasm::bytecode) const FIELDS: [ValType; 6] = [
+pub(in crate::wasm::bytecode) const FIELDS: [ValType; 10] = [
     PAYLOAD,
     PAYLOAD,
     PAYLOAD,
     PAYLOAD,
     ValType::I32,
     ValType::I32,
+    ValType::I32,
+    PAYLOAD,
+    PAYLOAD,
+    PAYLOAD,
 ];
 const RETURN: u32 = 0;
 const PARAMETERS: u32 = 1;
@@ -32,6 +36,11 @@ const DESCRIPTOR: u32 = 2;
 const DISPLAY: u32 = 3;
 const PRIMITIVES: u32 = 4;
 const WRAPPERS: u32 = 5;
+pub(super) const PARAMETER_SLOTS: u32 = 6;
+pub(super) const EXACT_INVOKER: u32 = 7;
+pub(super) const INVOKER: u32 = 8;
+// Array getters, setters and length handles have disjoint signatures.
+pub(super) const ARRAY_ACCESSOR: u32 = 9;
 const VOID: Type = Type::Primitive(Primitive::Void);
 
 #[derive(Clone, Eq, Hash, PartialEq)]
@@ -41,6 +50,23 @@ pub(in crate::wasm::bytecode) struct Constant {
 }
 
 impl Constant {
+    pub(in crate::wasm::bytecode) fn for_handle<R: Read + Seek>(
+        caller: u32,
+        parameters: &[Type],
+        result: Type,
+        linker: &mut Linker<R>,
+    ) -> Result<Self> {
+        for &ty in parameters.iter().chain([&result]) {
+            if let Type::Reference(class) = ty {
+                linker.check_class_access(caller, class)?;
+            }
+        }
+        Ok(Self {
+            parameters: parameters.to_vec(),
+            result,
+        })
+    }
+
     pub(in crate::wasm::bytecode) fn resolve<R: Read + Seek>(
         caller: u32,
         descriptor: &str,
@@ -125,6 +151,15 @@ impl Constant {
             W::Call(concat::word(&display, linker)),
             W::I32Const(i32::from(primitives)),
             W::I32Const(i32::from(wrappers)),
+            W::I32Const(
+                self.parameters
+                    .iter()
+                    .map(|p| p.value().unwrap().slots() as i32)
+                    .sum(),
+            ),
+            W::RefNull(super::super::link::NULL_REF),
+            W::RefNull(super::super::link::NULL_REF),
+            W::RefNull(super::super::link::NULL_REF),
         ]);
         Ok(code)
     }

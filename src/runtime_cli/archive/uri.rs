@@ -235,6 +235,73 @@ struct Server<'a> {
 
 type SyntaxError = (&'static str, usize);
 
+/// Information lost when formatting the HTTP/1.1 request target. The
+/// negotiated protocol can change on each hop, including after h2c upgrade.
+#[derive(Clone, Copy, Default)]
+pub(super) struct TargetForm {
+    pub empty_path: bool,
+    pub empty_query: bool,
+    // java.net.URI can retain ports too large for a transport socket.
+    pub port: i32,
+}
+
+pub(super) enum TargetError {
+    Invalid,
+    MissingAuthority,
+    MissingHost,
+}
+
+/// Build the transport URI independently of the Java-visible request address.
+/// User information and fragments are never part of the HTTP request target.
+pub(super) fn http_target(
+    text: &str,
+    redirect_from: Option<&str>,
+) -> Result<(String, TargetForm), TargetError> {
+    use std::fmt::Write;
+    let parsed = parse(text).map_err(|_| TargetError::Invalid)?;
+    let scheme = parsed.scheme.ok_or(TargetError::Invalid)?;
+    // The redirect filter compares raw authorities only for matching schemes.
+    // Endpoint validation happens later, when constructing the next exchange.
+    if let Some(previous) = redirect_from
+        && scheme.eq_ignore_ascii_case(previous)
+        && parsed.authority.is_none()
+    {
+        return Err(TargetError::MissingAuthority);
+    }
+    let server = parsed.server.ok_or(TargetError::MissingHost)?;
+    let mut target = String::with_capacity(text.len());
+    write!(target, "{scheme}://{}", server.host).expect("writing to String");
+    if server.port >= 0 {
+        write!(target, ":{}", server.port).expect("writing to String");
+    }
+    let mut append = |part: &str| {
+        if part.is_ascii() {
+            target.push_str(part);
+        } else {
+            let normalized = icu_normalizer::ComposingNormalizer::new_nfc().normalize(part);
+            target.push_str(&escape(normalized.as_bytes(), |byte| byte.is_ascii()));
+        }
+    };
+    let path = parsed.path.ok_or(TargetError::Invalid)?;
+    append(if path.is_empty() { "/" } else { path });
+    if let Some(query) = parsed.query.filter(|query| !query.is_empty()) {
+        append("?");
+        append(query);
+    }
+    Ok((
+        target,
+        TargetForm {
+            port: server.port,
+            empty_path: path.is_empty(),
+            empty_query: parsed.query == Some(""),
+        },
+    ))
+}
+
+pub(super) fn valid_reference(text: &str) -> bool {
+    parse(text).is_ok()
+}
+
 fn parse(text: &str) -> std::result::Result<Uri<'_>, SyntaxError> {
     let (head, fragment) = text
         .split_once('#')

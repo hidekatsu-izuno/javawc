@@ -214,6 +214,23 @@ impl Signature {
     }
 }
 
+pub fn descriptor_type_name(descriptor: &str) -> String {
+    let component = descriptor.trim_start_matches('[');
+    let dimensions = descriptor.len() - component.len();
+    let name = if let Some(class) = component
+        .strip_prefix('L')
+        .and_then(|name| name.strip_suffix(';'))
+    {
+        class.replace('/', ".")
+    } else {
+        boxing::Primitive::of(component.as_bytes()[0])
+            .unwrap()
+            .name()
+            .into()
+    };
+    name + &"[]".repeat(dimensions)
+}
+
 fn field_type(descriptor: &str, mut class: impl FnMut(&str) -> Result<u32>) -> Result<Value> {
     let mut remaining = descriptor;
     let value = read_value(&mut remaining, &mut class)?;

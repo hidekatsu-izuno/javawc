@@ -34,6 +34,7 @@ struct Relocation {
 pub(super) struct FunctionTarget {
     pub index: u32,
     pub arm: Option<u8>,
+    pub empty_initializer: bool,
 }
 
 impl FunctionTarget {
@@ -64,6 +65,13 @@ impl Body {
             code: Instructions::Decoded(code),
             loop_entries: Vec::new(),
             trace: None,
+        }
+    }
+
+    pub(super) fn decoded(&self) -> Option<&[W<'static>]> {
+        match &self.code {
+            Instructions::Decoded(code) => Some(code),
+            Instructions::Packed(_) => None,
         }
     }
 
@@ -399,6 +407,9 @@ impl Writer<'_> {
         let instruction = match instruction {
             W::Call(logical) => {
                 let target = self.emission.targets[logical as usize];
+                if target.empty_initializer {
+                    return;
+                }
                 if let Some(arm) = target.arm {
                     self.function.instruction(&W::I32Const(i32::from(arm)));
                 }
@@ -497,6 +508,7 @@ mod tests {
             assert_eq!(edges(&decoded), edges(&compact));
             let targets = [8, 132, 256, 516, 519, 522].map(|index| FunctionTarget {
                 index,
+                empty_initializer: false,
                 arm: (index == 132).then_some(13),
             });
             let emission = Emission {

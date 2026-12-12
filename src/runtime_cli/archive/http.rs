@@ -5,7 +5,7 @@ use crate::runtime_cli::archive::object::{Payload as _, PayloadAllocator, Payloa
 pub(super) mod asynchronous;
 mod authentication;
 mod body_eof;
-mod cleartext;
+pub(in crate::runtime_cli) mod cleartext;
 pub(in crate::runtime_cli) mod continue_upload;
 mod cookie_store;
 mod cookie_value;
@@ -48,7 +48,7 @@ use wasmtime::{
 use wasmtime_wasi::runtime;
 use wasmtime_wasi_http::{Error, RequestOptions, WasiBody};
 
-use super::structured::Encoding;
+use super::{structured::Encoding, uri::TargetForm};
 use crate::runtime_cli::{
     http_io::{GuestBytes, bytes_array},
     http_tls::{self, ClientContext, ClientTls, ConnectionLabel, Driver, Session, expect},
@@ -80,7 +80,9 @@ pub(super) fn link<T: 'static>(
         abi::MODULE,
         Import::ValidateHttpUri.name(),
         |mut caller: Caller<'_, T>, text: GuestArray| -> Result<i32> {
-            Ok(i32::from(uri(&string(&mut caller, &text)?).is_some()))
+            Ok(i32::from(
+                client_uri(&string(&mut caller, &text)?).is_some(),
+            ))
         },
     )?;
     linker.func_wrap(
@@ -89,8 +91,37 @@ pub(super) fn link<T: 'static>(
         |mut caller: Caller<'_, T>, text: GuestArray| -> Result<i32> {
             let text = string(&mut caller, &text)?;
             Ok(i32::from(
-                !text.eq_ignore_ascii_case("CONNECT") && text.parse::<Method>().is_ok(),
+                text != "CONNECT" && text.parse::<Method>().is_ok(),
             ))
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::HttpMethodError.name(),
+        |mut caller: Caller<'_, T>, text: GuestArray, builder: i32| -> Result<Option<GuestArray>> {
+            let method = units(&mut caller, &text)?;
+            // Method tokens are case-sensitive. A custom HttpRequest defers
+            // the CONNECT check until the remaining accessors have run.
+            let message = if method.is_empty() && builder != 0 {
+                "illegal method <empty string>".encode_utf16().collect()
+            } else if method.iter().copied().eq("CONNECT".encode_utf16()) && builder != 0 {
+                "method CONNECT is not supported".encode_utf16().collect()
+            } else if String::from_utf16_lossy(&method).parse::<Method>().is_ok() {
+                return Ok(None);
+            } else {
+                let mut message: Vec<_> = "illegal method \"".encode_utf16().collect();
+                for unit in method {
+                    match unit {
+                        9 => message.extend("\\t".encode_utf16()),
+                        10 => message.extend("\\n".encode_utf16()),
+                        13 => message.extend("\\r".encode_utf16()),
+                        _ => message.push(unit),
+                    }
+                }
+                message.push(b'"' as u16);
+                message
+            };
+            Ok(Some(char_array(&mut caller, &text, message)?))
         },
     )?;
     linker.func_wrap(
@@ -177,15 +208,29 @@ pub(super) fn link<T: 'static>(
     linker.func_wrap(
         abi::MODULE,
         Import::HttpResponseCharset.name(),
-        |mut caller: Caller<'_, T>, content_type: Option<GuestArray>, template: GuestArray| {
-            let content_type = content_type
-                .map(|header| string(&mut caller, &header))
-                .transpose()?;
-            let charset = content_charset(content_type.as_deref().unwrap_or_default());
-            char_array(&mut caller, &template, charset.name().encode_utf16())
+        |caller: Caller<'_, T>, content_type: Option<GuestArray>, template: GuestArray| {
+            response_charset(caller, content_type, template, 0)
         },
     )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::HttpResponseCharsetForRelease.name(),
+        response_charset::<T>,
+    )?;
     Ok(())
+}
+
+fn response_charset<T>(
+    mut caller: Caller<'_, T>,
+    content_type: Option<GuestArray>,
+    template: GuestArray,
+    release: i32,
+) -> Result<GuestArray> {
+    let content_type = content_type
+        .map(|header| string(&mut caller, &header))
+        .transpose()?;
+    let charset = content_charset(content_type.as_deref().unwrap_or_default(), release);
+    char_array(&mut caller, &template, charset.name().encode_utf16())
 }
 
 fn send<T>(
@@ -211,13 +256,14 @@ fn send<T>(
         .map(|body| payload(&mut caller, &body, offset, length))
         .transpose()?;
     let Some(request) =
-        RequestData::new(address_text, &method, headers, body.map(RequestBody::Bytes))
+        RequestData::client(address_text, &method, headers, body.map(RequestBody::Bytes))
     else {
         return Ok((abi::HTTP_IO_ERROR, None, None));
     };
     let result = runtime::in_tokio(transfer(
         request,
         TransferOptions {
+            push: None,
             mode,
             release: 0,
             request_timeout,
@@ -249,7 +295,7 @@ fn send<T>(
         abi::HTTP_TEXT => Some(char_array(
             &mut caller,
             &address,
-            decode(&hop.headers, &body),
+            decode(&hop.headers, &body, hop.release),
         )?),
         abi::HTTP_BYTES => Some(bytes_array(&mut caller, &byte_template, &body)?),
         _ => None,
@@ -278,6 +324,7 @@ fn send_with_policy<T: 'static>(
     };
     let release = client_release(&mut caller, client.as_ref())?;
     let options = TransferOptions {
+        push: None,
         mode,
         release,
         legacy: None,
@@ -462,13 +509,25 @@ impl RequestLayout {
             abi::HTTP_EXPECT_DISABLED,
         )?;
         Ok(
-            RequestData::new(address, &method, headers, body).map(|mut request| {
+            RequestData::client(address, &method, headers, body).map(|mut request| {
                 request.version = version;
                 request.expect_continue = expect_continue;
                 request
             }),
         )
     }
+}
+
+// Older Wasm artifacts omit the trailing version, expect-continue or
+// cached headers fields. Redirects and pushed requests use the same layout.
+fn request_field_count(ty: &wasmtime::StructType) -> Result<usize> {
+    let count = ty.payload_fields().len();
+    ensure!(
+        (layout::REQUEST_VERSION as usize..=layout::REQUEST_HEADERS_VIEW as usize + 1)
+            .contains(&count),
+        "invalid HTTP request layout"
+    );
+    Ok(count)
 }
 
 fn finish_transfer<T>(
@@ -504,6 +563,13 @@ fn finish_transfer<T>(
                 return Ok((abi::HTTP_UPLOAD_FAILURE, java.as_struct(&*caller)?));
             }
             let detail = match &error {
+                TransferError::MalformedLocation(location) => Some((
+                    abi::HTTP_MALFORMED_LOCATION,
+                    Cow::Borrowed(location.as_str()),
+                )),
+                TransferError::InvalidEndpoint(message) => {
+                    Some((abi::HTTP_INVALID_ENDPOINT, Cow::Borrowed(message.as_str())))
+                }
                 TransferError::Protocol(message) => {
                     Some((abi::HTTP_PROTOCOL_FAILURE, Cow::Borrowed(message.as_str())))
                 }
@@ -511,6 +577,8 @@ fn finish_transfer<T>(
                     .map(|message| (abi::HTTP_BIND_FAILURE, Cow::Owned(message))),
                 TransferError::BodyEof(_)
                 | TransferError::CookieCallback { .. }
+                | TransferError::MissingAuthority
+                | TransferError::MissingLocation
                 | TransferError::RetryLimit
                 | TransferError::RetryLimitAfterNoHead
                 | TransferError::NoResponseHead(_) => None,
@@ -543,20 +611,13 @@ fn finish_transfer<T>(
         None
     };
     let timeout = reference_field(&mut *caller, &original, layout::REQUEST_TIMEOUT)?;
-    let request_type = original.ty(&*caller)?;
-    let request_fields = layout::REQUEST_VERSION as usize
-        + usize::from(
-            request_type
-                .payload_field(layout::REQUEST_VERSION as usize)
-                .is_some(),
-        )
-        + usize::from(
-            request_type
-                .payload_field(layout::REQUEST_EXPECT_CONTINUE as usize)
-                .is_some(),
-        );
+    let request_fields = request_field_count(&original.ty(&*caller)?)?;
     let last = hops.len() - 1;
     let mut body = Some(body);
+    // A redirect chain and an asynchronous result can reach a different
+    // image through Optional or CompletableFuture. Those images may only
+    // know the HttpResponse interface, so classify each concrete hop here.
+    let classifier = runtime.zip(super::array_classes::object_classifier(caller));
     let mut previous = None;
     for (index, hop) in hops.into_iter().enumerate() {
         let request = if index == 0 {
@@ -584,6 +645,7 @@ fn finish_transfer<T>(
                 Val::AnyRef(timeout),
                 Val::I32(hop.request.version),
                 Val::I32(hop.request.expect_continue),
+                Val::AnyRef(None),
             ];
             struct_like(caller, &original, &fields[..request_fields])?
         };
@@ -609,7 +671,11 @@ fn finish_transfer<T>(
                     )?)
                 }
                 (abi::HTTP_TEXT, TransferBody::Buffered(body)) => {
-                    let chars = char_array(caller, &address_chars, decode(&hop.headers, &body))?;
+                    let chars = char_array(
+                        caller,
+                        &address_chars,
+                        decode(&hop.headers, &body, hop.release),
+                    )?;
                     structure(struct_like(caller, &uri_text, &[entry(chars)])?)
                 }
                 (abi::HTTP_BYTES, TransferBody::Buffered(body)) => {
@@ -620,7 +686,13 @@ fn finish_transfer<T>(
         } else {
             Val::AnyRef(None)
         };
-        let received = header_arrays(caller, &fields, &address_chars, &hop.headers)?;
+        let received = decoded_header_arrays(
+            caller,
+            &fields,
+            &address_chars,
+            &hop.headers,
+            hop.header_text,
+        )?;
         let header_fields = [entry(received), Val::AnyRef(None)];
         let count = headers_template.ty(&*caller)?.payload_fields().len();
         ensure!((1..=2).contains(&count), "invalid HTTP header layout");
@@ -647,7 +719,11 @@ fn finish_transfer<T>(
             Val::I32(hop.version),
             Val::I64(hop.label.map_or(0, ConnectionLabel::token)),
         ];
-        previous = Some(struct_like(caller, &response, &fields[..response_fields])?);
+        let hop = struct_like(caller, &response, &fields[..response_fields])?;
+        if let Some((state, classify)) = classifier {
+            super::array_classes::record_transfer(caller, state, classify, &structure(hop))?;
+        }
+        previous = Some(hop);
     }
     Ok((0, previous))
 }
@@ -681,6 +757,7 @@ fn decode_policy(encoded: i32) -> Result<(i32, i32)> {
 #[derive(Clone)]
 struct RequestData {
     address: String,
+    target_form: TargetForm,
     uri: Uri,
     method: Method,
     headers: HeaderMap,
@@ -697,6 +774,16 @@ enum RequestBody {
 }
 
 impl RequestData {
+    fn client(
+        address: String,
+        method: &str,
+        headers: HeaderMap,
+        body: Option<RequestBody>,
+    ) -> Option<Self> {
+        let uri = client_uri(&address)?;
+        Self::from_transport(address, uri, method, headers, body)
+    }
+
     fn new(
         address: String,
         method: &str,
@@ -704,9 +791,20 @@ impl RequestData {
         body: Option<RequestBody>,
     ) -> Option<Self> {
         let uri = uri(&address)?;
+        Self::from_transport(address, (uri, TargetForm::default()), method, headers, body)
+    }
+
+    fn from_transport(
+        address: String,
+        (uri, target_form): (Uri, TargetForm),
+        method: &str,
+        headers: HeaderMap,
+        body: Option<RequestBody>,
+    ) -> Option<Self> {
         let method = method.parse::<Method>().ok()?;
         (method != Method::CONNECT).then_some(Self {
             address,
+            target_form,
             uri,
             method,
             headers,
@@ -764,6 +862,7 @@ impl RequestData {
             .extensions_mut()
             .insert(request_headers::ArchiveRequest {
                 empty_http1_length: release == 11 && self.body.is_none(),
+                target_form: self.target_form,
             });
         if let Some(user_agent) = user_agent {
             request
@@ -798,10 +897,26 @@ enum TransferError {
     Transport(Error),
     BodyEof(body_eof::Failure),
     CookieCallback { response_io: bool },
+    MissingLocation,
+    MissingAuthority,
+    InvalidEndpoint(String),
+    MalformedLocation(String),
     RetryLimit,
     RetryLimitAfterNoHead,
     NoResponseHead(expect::Closure),
     Protocol(String),
+}
+
+impl From<redirect::Failure> for TransferError {
+    fn from(error: redirect::Failure) -> Self {
+        match error {
+            redirect::Failure::MalformedLocation(location) => Self::MalformedLocation(location),
+            redirect::Failure::MissingAuthority => Self::MissingAuthority,
+            redirect::Failure::InvalidEndpoint(message) => Self::InvalidEndpoint(message),
+            redirect::Failure::MissingLocation => Self::MissingLocation,
+            redirect::Failure::Invalid(error) => Self::Transport(error),
+        }
+    }
 }
 
 impl From<Error> for TransferError {
@@ -828,7 +943,26 @@ enum TransferBody {
     Publisher(Arc<response::Publisher>),
 }
 
+#[derive(Clone, Copy, Default)]
+enum HeaderText {
+    #[default]
+    Latin1,
+    SignedByte,
+}
+
+impl HeaderText {
+    fn decode(self, byte: u8) -> char {
+        match self {
+            Self::Latin1 => char::from(byte),
+            // Java 11's HTTP/1.1 parser widens a signed byte to a Java char.
+            Self::SignedByte => char::from_u32(byte as i8 as u16 as u32).unwrap(),
+        }
+    }
+}
+
 struct Hop {
+    release: i32,
+    header_text: HeaderText,
     request: RequestData,
     status: u16,
     headers: HeaderMap,
@@ -840,6 +974,7 @@ struct Hop {
 }
 
 struct TransferOptions {
+    push: Option<h2_exchange::PushHandler>,
     mode: i32,
     release: i32,
     request_timeout: i64,
@@ -864,6 +999,7 @@ async fn transfer(
     owner: Option<&Arc<ClientTasks>>,
 ) -> TransferResult {
     let TransferOptions {
+        push,
         mode,
         release,
         request_timeout,
@@ -940,12 +1076,20 @@ async fn transfer(
             {
                 Some(
                     source
-                        .dispatch(&request.address, &request.headers, false, None)
+                        .dispatch(&request.address, &request.headers, None, None)
                         .await?,
                 )
             } else {
                 None
             };
+            // HttpClient accepts these ports at build time. Check each
+            // exchange after the request filters and before starting upload.
+            let port = request.target_form.port;
+            if port > i32::from(u16::MAX) {
+                return Err(TransferError::InvalidEndpoint(format!(
+                    "port out of range:{port}"
+                )));
+            }
             let (mut outgoing, mut upload) = request.outgoing(release, user_agent.as_ref()).await?;
             let cookie_headers = if let Some(source) = &cookies
                 && filtered_headers.is_none()
@@ -953,12 +1097,15 @@ async fn transfer(
             {
                 Some(
                     source
-                        .dispatch(&request.address, outgoing.headers(), false, None)
+                        .dispatch(&request.address, outgoing.headers(), None, None)
                         .await?,
                 )
             } else {
                 cookie_headers
             };
+            if let Some(handler) = &push {
+                outgoing.extensions_mut().insert(handler.clone());
+            }
             let informational = (interim_limit > 0).then(|| interim::Tracker::new(interim_limit));
             if let Some(tracker) = &informational {
                 tracker.install(
@@ -1098,12 +1245,18 @@ async fn transfer(
             drop(upload);
             let connection = connection.map(runtime::spawn);
             let (mut parts, stream) = response.into_parts();
+            let header_text =
+                if release == 11 && parts.version != Version::HTTP_2 && legacy.is_none() {
+                    HeaderText::SignedByte
+                } else {
+                    HeaderText::Latin1
+                };
             if let Some(source) = &cookies {
                 source
                     .dispatch(
                         &request.address,
                         &parts.headers,
-                        true,
+                        Some(header_text),
                         parts.extensions.get::<http_tls::ResponseHead>(),
                     )
                     .await?;
@@ -1122,6 +1275,7 @@ async fn transfer(
                     &request,
                     status,
                     &parts.headers,
+                    header_text,
                     redirect,
                     redirects,
                     redirect_limit,
@@ -1173,6 +1327,8 @@ async fn transfer(
                 body_eof::Framing::default()
             };
             let hop = Hop {
+                release,
+                header_text,
                 request: request.clone(),
                 status,
                 headers: parts.headers,
@@ -1237,7 +1393,7 @@ async fn transfer(
                         // The redirected GET has a fresh request header list.
                         // Java refreshes cookies on redirect and again when writing it.
                         source
-                            .dispatch(&next.address, &next.headers, false, None)
+                            .dispatch(&next.address, &next.headers, None, None)
                             .await?;
                     }
                     if let Some(authentication) = &mut authentication {
@@ -1302,6 +1458,8 @@ async fn finish_body(
 
 fn error_status(error: TransferError, ssl_exception: bool) -> i32 {
     match error {
+        TransferError::MissingLocation => abi::HTTP_MISSING_LOCATION,
+        TransferError::MissingAuthority => abi::HTTP_MISSING_REDIRECT_AUTHORITY,
         TransferError::RetryLimit => abi::HTTP_RETRY_LIMIT,
         TransferError::RetryLimitAfterNoHead => abi::HTTP_NO_HEAD_RETRY_LIMIT,
         TransferError::NoResponseHead(_) => abi::HTTP_NO_RESPONSE_HEAD,
@@ -1481,10 +1639,24 @@ fn header_arrays(
     chars: &GuestArray,
     headers: &HeaderMap,
 ) -> Result<GuestArray> {
+    decoded_header_arrays(caller, fields, chars, headers, HeaderText::Latin1)
+}
+
+fn decoded_header_arrays(
+    caller: &mut impl AsContextMut,
+    fields: &GuestArray,
+    chars: &GuestArray,
+    headers: &HeaderMap,
+    encoding: HeaderText,
+) -> Result<GuestArray> {
     let mut pairs = Vec::with_capacity(headers.len() * 2);
     for (name, value) in headers {
         for text in [name.as_str().as_bytes(), value.as_bytes()] {
-            let chars = char_array(caller, chars, text.iter().map(|&byte| u16::from(byte)))?;
+            let chars = char_array(
+                caller,
+                chars,
+                text.iter().map(|&byte| encoding.decode(byte) as u16),
+            )?;
             pairs.push(entry(chars));
         }
     }
@@ -1503,8 +1675,8 @@ fn reference_field(
         .copied())
 }
 
-fn struct_field<T>(
-    caller: &mut Caller<'_, T>,
+fn struct_field(
+    caller: &mut impl AsContextMut,
     object: &Rooted<StructRef>,
     index: u32,
 ) -> Result<Rooted<StructRef>> {
@@ -1539,6 +1711,11 @@ fn structure(reference: Rooted<StructRef>) -> Val {
     Val::AnyRef(Some(reference.to_anyref()))
 }
 
+fn client_uri(text: &str) -> Option<(Uri, TargetForm)> {
+    let (target, form) = super::uri::http_target(text, None).ok()?;
+    Some((http_uri(&target)?, form))
+}
+
 fn uri(text: &str) -> Option<Uri> {
     let bytes = text.as_bytes();
     use std::fmt::Write;
@@ -1570,22 +1747,65 @@ fn http_uri(ascii: &str) -> Option<Uri> {
     .then_some(uri)
 }
 
-fn decode(headers: &HeaderMap, body: &[u8]) -> Vec<u16> {
+fn decode(headers: &HeaderMap, body: &[u8], release: i32) -> Vec<u16> {
     let content_type = headers.get(header::CONTENT_TYPE).map(|value| {
         value.to_str().map(Cow::Borrowed).unwrap_or_else(|_| {
             Cow::Owned(value.as_bytes().iter().copied().map(char::from).collect())
         })
     });
-    content_charset(content_type.as_deref().unwrap_or_default())
+    content_charset(content_type.as_deref().unwrap_or_default(), release)
         .decode(body)
         .encode_utf16()
         .collect()
 }
 
-fn content_charset(content_type: &str) -> Encoding {
-    charset_parameter(content_type)
+fn content_charset(content_type: &str, release: i32) -> Encoding {
+    // Older Wasm imports do not pass a release. Match the default target.
+    let registry = abi::charsets::registry(match release {
+        11 | 17 | 21 => release as u16,
+        _ => 25,
+    });
+    response_charset_parameter(content_type)
+        .and_then(|name| registry.canonical(name))
         .and_then(Encoding::open)
         .unwrap_or(Encoding::Utf8)
+}
+
+// HttpClient drops the media type at the first semicolon, then uses
+// HeaderParser token boundaries. Further semicolons belong to unquoted
+// values. Servlet requests and responses use MIME parameters instead.
+fn response_charset_parameter(content_type: &str) -> Option<&str> {
+    let fields = content_type
+        .split_once(';')
+        .map_or(content_type, |(_, fields)| fields)
+        .trim_matches(|ch| ch <= ' ');
+    let mut start = 0;
+    let mut key = None;
+    let mut quoted = false;
+    for (index, byte) in fields.bytes().enumerate() {
+        match byte {
+            b'=' if !quoted => {
+                key = Some(&fields[start..index]);
+                start = index + 1;
+            }
+            b'"' if !quoted => {
+                quoted = true;
+                start = index + 1;
+            }
+            b'"' | b' ' | b'\t' | b',' if !quoted || byte == b'"' => {
+                let token = &fields[start..index];
+                if key.unwrap_or(token).eq_ignore_ascii_case("charset") {
+                    return key.map(|_| token);
+                }
+                quoted = false;
+                key = None;
+                start = index + 1;
+            }
+            _ => {}
+        }
+    }
+    key.filter(|name| name.eq_ignore_ascii_case("charset"))
+        .map(|_| &fields[start..])
 }
 
 pub(in crate::runtime_cli) fn charset_parameter(content_type: &str) -> Option<&str> {
@@ -1661,7 +1881,10 @@ fn entry(array: GuestArray) -> Val {
     Val::AnyRef(Some(array.into()))
 }
 
-pub(super) fn units(caller: &mut impl AsContextMut, text: &GuestArray) -> Result<Vec<u16>> {
+pub(in crate::runtime_cli) fn units(
+    caller: &mut impl AsContextMut,
+    text: &GuestArray,
+) -> Result<Vec<u16>> {
     ensure!(
         matches!(
             text.ty(caller.as_context())?.element_type(),

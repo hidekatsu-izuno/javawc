@@ -1,16 +1,20 @@
 use std::io::{Read, Seek};
 
 pub(super) mod access_flags;
+pub(super) mod call_site;
 mod char_sequence;
 pub(super) mod character;
+mod class_value;
 pub(super) mod comparator;
 pub(super) mod configuration;
 pub(super) mod environment;
+pub(super) mod functional;
 mod hex_format;
 pub(super) mod layer;
 pub(super) mod lookup;
 pub(super) mod management;
 mod math;
+pub(super) mod method_handle;
 pub(super) mod method_type;
 mod modifier;
 pub(super) mod module;
@@ -20,9 +24,11 @@ mod native_library;
 mod objects;
 pub(super) mod package;
 pub(super) mod predicate;
+pub(super) mod scoped;
+pub(super) mod template;
 pub(super) mod var_handle;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use wasm_encoder::{BlockType, HeapType, Instruction as W, ValType};
 
 use crate::java::classfile::{ABSTRACT, MethodRef, NATIVE, PUBLIC, STATIC};
@@ -43,6 +49,17 @@ use super::{
 pub(super) enum Class {
     AccessController,
     CharSequence,
+    Instrumentation,
+    ClassDefinition,
+    ClassValue,
+    FormatProcessor,
+    Template,
+    TemplateProcessor,
+    TemplateProcessorImpl,
+    TemplateImpl,
+    SimpleTemplate,
+    ScopedValue,
+    ScopedCarrier,
     ClassFileTransformer,
     Math,
     StrictMath,
@@ -54,6 +71,8 @@ pub(super) enum Class {
     ResolvedModule,
     ModuleReference,
     ModuleReferenceImpl,
+    ModuleFinder,
+    SystemModuleFinder,
     ModuleReader,
     ArchiveModuleReader,
     ModuleDescriptor,
@@ -68,12 +87,22 @@ pub(super) enum Class {
     LookupClassOption,
     MethodHandles,
     VarHandle,
+    ArrayVarHandle,
+    VarHandleAccessMode,
+    ByteBufferVarHandle,
     ByteArrayVarHandle,
     FieldVarHandle,
+    SwitchPoint,
+    CallSite,
+    ConstantCallSite,
+    MutableCallSite,
+    VolatileCallSite,
+    MethodHandle,
     MethodType,
     KeyComparator,
     ChainedComparator,
     NullComparator,
+    FunctionAdapter(functional::Kind),
     PredicateAdapter(predicate::Kind),
     HexFormat,
     OrderComparator(comparator::order::Kind),
@@ -82,10 +111,21 @@ pub(super) enum Class {
 }
 
 impl Class {
-    pub const ALL: [Self; 128] = [
+    pub const ALL: [Self; 163] = [
         Self::AccessController,
         Self::EnvironmentMap,
         Self::CharSequence,
+        Self::Instrumentation,
+        Self::ClassDefinition,
+        Self::ClassValue,
+        Self::FormatProcessor,
+        Self::Template,
+        Self::TemplateProcessor,
+        Self::TemplateProcessorImpl,
+        Self::TemplateImpl,
+        Self::SimpleTemplate,
+        Self::ScopedValue,
+        Self::ScopedCarrier,
         Self::ClassFileTransformer,
         Self::Math,
         Self::StrictMath,
@@ -97,6 +137,8 @@ impl Class {
         Self::ResolvedModule,
         Self::ModuleReference,
         Self::ModuleReferenceImpl,
+        Self::ModuleFinder,
+        Self::SystemModuleFinder,
         Self::ModuleReader,
         Self::ArchiveModuleReader,
         Self::ModuleDescriptor,
@@ -119,12 +161,32 @@ impl Class {
         Self::LookupClassOption,
         Self::MethodHandles,
         Self::VarHandle,
+        Self::ArrayVarHandle,
+        Self::VarHandleAccessMode,
+        Self::ByteBufferVarHandle,
         Self::ByteArrayVarHandle,
         Self::FieldVarHandle,
+        Self::SwitchPoint,
+        Self::CallSite,
+        Self::ConstantCallSite,
+        Self::MutableCallSite,
+        Self::VolatileCallSite,
+        Self::MethodHandle,
         Self::MethodType,
         Self::KeyComparator,
         Self::ChainedComparator,
         Self::NullComparator,
+        Self::FunctionAdapter(functional::Kind::Consumer),
+        Self::FunctionAdapter(functional::Kind::BiConsumer),
+        Self::FunctionAdapter(functional::Kind::IntConsumer),
+        Self::FunctionAdapter(functional::Kind::LongConsumer),
+        Self::FunctionAdapter(functional::Kind::DoubleConsumer),
+        Self::FunctionAdapter(functional::Kind::IntUnaryOperator),
+        Self::FunctionAdapter(functional::Kind::LongUnaryOperator),
+        Self::FunctionAdapter(functional::Kind::DoubleUnaryOperator),
+        Self::FunctionAdapter(functional::Kind::UnaryOperator),
+        Self::FunctionAdapter(functional::Kind::BinaryOperator),
+        Self::FunctionAdapter(functional::Kind::BiFunction),
         Self::PredicateAdapter(predicate::Kind::Reference),
         Self::PredicateAdapter(predicate::Kind::Pair),
         Self::PredicateAdapter(predicate::Kind::Int),
@@ -135,6 +197,7 @@ impl Class {
         Self::OrderComparator(comparator::order::Kind::ReverseNatural),
         Self::OrderComparator(comparator::order::Kind::Wrapper),
         Self::OrderComparator(comparator::order::Kind::CaseInsensitive),
+        Self::OrderComparator(comparator::order::Kind::AsciiInsensitive),
         Self::Management(management::Class::Factory),
         Self::Management(management::Class::Platform),
         Self::Management(management::Class::Standard),
@@ -193,6 +256,9 @@ impl Class {
         )),
         Self::Management(management::Class::Jmx(
             management::jmx::Class::NotificationMatch,
+        )),
+        Self::Management(management::Class::Jmx(
+            management::jmx::Class::ServerListener,
         )),
         Self::Management(management::Class::Jmx(
             management::jmx::Class::NotificationJob,
@@ -285,6 +351,19 @@ impl Class {
         match self {
             Self::AccessController => "java/security/AccessController",
             Self::CharSequence => "java/lang/CharSequence",
+            Self::Instrumentation => "java/lang/instrument/Instrumentation",
+            Self::FormatProcessor => "java/util/FormatProcessor",
+            Self::Template => "java/lang/StringTemplate",
+            Self::TemplateProcessor => "java/lang/StringTemplate$Processor",
+            Self::TemplateProcessorImpl => "javawc/internal/TemplateProcessor",
+            Self::TemplateImpl => "java/lang/runtime/StringTemplateImpl",
+            Self::SimpleTemplate => {
+                "java/lang/runtime/StringTemplateImplFactory$SimpleStringTemplate"
+            }
+            Self::ScopedValue => "java/lang/ScopedValue",
+            Self::ScopedCarrier => "java/lang/ScopedValue$Carrier",
+            Self::ClassValue => "java/lang/ClassValue",
+            Self::ClassDefinition => "java/lang/instrument/ClassDefinition",
             Self::ClassFileTransformer => "java/lang/instrument/ClassFileTransformer",
             Self::Math => "java/lang/Math",
             Self::StrictMath => "java/lang/StrictMath",
@@ -296,6 +375,8 @@ impl Class {
             Self::ResolvedModule => "java/lang/module/ResolvedModule",
             Self::ModuleReference => "java/lang/module/ModuleReference",
             Self::ModuleReferenceImpl => "jdk/internal/module/ModuleReferenceImpl",
+            Self::ModuleFinder => "java/lang/module/ModuleFinder",
+            Self::SystemModuleFinder => "javawc/internal/SystemModuleFinder",
             Self::ModuleReader => "java/lang/module/ModuleReader",
             Self::ArchiveModuleReader => "javawc/internal/ArchiveModuleReader",
             Self::ModuleDescriptor => "java/lang/module/ModuleDescriptor",
@@ -310,12 +391,22 @@ impl Class {
             Self::LookupClassOption => "java/lang/invoke/MethodHandles$Lookup$ClassOption",
             Self::MethodHandles => "java/lang/invoke/MethodHandles",
             Self::VarHandle => "java/lang/invoke/VarHandle",
+            Self::ArrayVarHandle => "javawc/internal/ArrayVarHandle",
+            Self::VarHandleAccessMode => "java/lang/invoke/VarHandle$AccessMode",
+            Self::ByteBufferVarHandle => "javawc/internal/ByteBufferViewVarHandle",
             Self::ByteArrayVarHandle => "javawc/internal/ByteArrayViewVarHandle",
             Self::FieldVarHandle => "javawc/internal/FieldVarHandle",
+            Self::SwitchPoint => "java/lang/invoke/SwitchPoint",
+            Self::CallSite => "java/lang/invoke/CallSite",
+            Self::ConstantCallSite => "java/lang/invoke/ConstantCallSite",
+            Self::MutableCallSite => "java/lang/invoke/MutableCallSite",
+            Self::VolatileCallSite => "java/lang/invoke/VolatileCallSite",
+            Self::MethodHandle => "java/lang/invoke/MethodHandle",
             Self::MethodType => "java/lang/invoke/MethodType",
             Self::KeyComparator => "javawc/internal/KeyComparator",
             Self::ChainedComparator => "javawc/internal/ChainedComparator",
             Self::NullComparator => "java/util/Comparators$NullComparator",
+            Self::FunctionAdapter(kind) => kind.name(),
             Self::PredicateAdapter(kind) => kind.name(),
             Self::HexFormat => "java/util/HexFormat",
             Self::OrderComparator(kind) => kind.name(),
@@ -374,6 +465,7 @@ pub(super) enum Method {
     FloatingAbs {
         double: bool,
     },
+    Random,
     Sqrt,
     Floor,
     Ceil,
@@ -400,6 +492,14 @@ pub(super) enum Method {
     Signum {
         double: bool,
     },
+    Instrumentation {
+        module: bool,
+        varargs: bool,
+    },
+    Template(template::Method),
+    Scoped(scoped::Method),
+    ClassValue(class_value::Method),
+    Definition(Option<u32>),
     TransformClass {
         module: bool,
     },
@@ -417,6 +517,8 @@ pub(super) enum Method {
     IntegerExact(math::integer::Method),
     Package(package::Method),
     Lookup(lookup::Method),
+    CallSite(call_site::Method),
+    MethodHandle(method_handle::Method),
     MethodType(method_type::Method),
     VarHandle(var_handle::Method),
     ModuleName,
@@ -436,6 +538,7 @@ pub(super) enum Method {
     ObjectsEqual,
     Objects(objects::Method),
     Comparator(comparator::Method),
+    Functional(functional::Method),
     Predicate(predicate::Method),
     HexFormat(hex_format::Method),
     Version,
@@ -478,6 +581,7 @@ runtime_methods! {
     (Class::Math, "max", "(DD)D") => Method::Max(Primitive::Double),
     (Class::Math, "abs", "(I)I" | "(J)J") => Method::IntegerAbs { long: descriptor == "(J)J" },
     (Class::Math, "abs", "(F)F" | "(D)D") => Method::FloatingAbs { double: descriptor == "(D)D" },
+    (Class::Math, "random", "()D") => Method::Random,
     (Class::Math, "sqrt", "(D)D") => Method::Sqrt,
     (Class::Math, "floor", "(D)D") => Method::Floor,
     (Class::Math, "ceil", "(D)D") => Method::Ceil,
@@ -533,6 +637,201 @@ impl Method {
         ]
     };
     const METHODS: &[(Builtin, &str, &str, Self)] = &[
+        (
+            Builtin::Language(Class::Instrumentation),
+            "addTransformer",
+            "(Ljava/lang/instrument/ClassFileTransformer;Z)V",
+            Self::Instrumentation {
+                module: false,
+                varargs: false,
+            },
+        ),
+        (
+            Builtin::Language(Class::Instrumentation),
+            "addTransformer",
+            "(Ljava/lang/instrument/ClassFileTransformer;)V",
+            Self::Instrumentation {
+                module: false,
+                varargs: false,
+            },
+        ),
+        (
+            Builtin::Language(Class::Instrumentation),
+            "removeTransformer",
+            "(Ljava/lang/instrument/ClassFileTransformer;)Z",
+            Self::Instrumentation {
+                module: false,
+                varargs: false,
+            },
+        ),
+        (
+            Builtin::Language(Class::Instrumentation),
+            "isRetransformClassesSupported",
+            "()Z",
+            Self::Instrumentation {
+                module: false,
+                varargs: false,
+            },
+        ),
+        (
+            Builtin::Language(Class::Instrumentation),
+            "retransformClasses",
+            "([Ljava/lang/Class;)V",
+            Self::Instrumentation {
+                module: false,
+                varargs: true,
+            },
+        ),
+        (
+            Builtin::Language(Class::Instrumentation),
+            "isRedefineClassesSupported",
+            "()Z",
+            Self::Instrumentation {
+                module: false,
+                varargs: false,
+            },
+        ),
+        (
+            Builtin::Language(Class::Instrumentation),
+            "redefineClasses",
+            "([Ljava/lang/instrument/ClassDefinition;)V",
+            Self::Instrumentation {
+                module: false,
+                varargs: true,
+            },
+        ),
+        (
+            Builtin::Language(Class::Instrumentation),
+            "isModifiableClass",
+            "(Ljava/lang/Class;)Z",
+            Self::Instrumentation {
+                module: false,
+                varargs: false,
+            },
+        ),
+        (
+            Builtin::Language(Class::Instrumentation),
+            "getAllLoadedClasses",
+            "()[Ljava/lang/Class;",
+            Self::Instrumentation {
+                module: false,
+                varargs: false,
+            },
+        ),
+        (
+            Builtin::Language(Class::Instrumentation),
+            "getInitiatedClasses",
+            "(Ljava/lang/ClassLoader;)[Ljava/lang/Class;",
+            Self::Instrumentation {
+                module: false,
+                varargs: false,
+            },
+        ),
+        (
+            Builtin::Language(Class::Instrumentation),
+            "getObjectSize",
+            "(Ljava/lang/Object;)J",
+            Self::Instrumentation {
+                module: false,
+                varargs: false,
+            },
+        ),
+        (
+            Builtin::Language(Class::Instrumentation),
+            "appendToBootstrapClassLoaderSearch",
+            "(Ljava/util/jar/JarFile;)V",
+            Self::Instrumentation {
+                module: false,
+                varargs: false,
+            },
+        ),
+        (
+            Builtin::Language(Class::Instrumentation),
+            "appendToSystemClassLoaderSearch",
+            "(Ljava/util/jar/JarFile;)V",
+            Self::Instrumentation {
+                module: false,
+                varargs: false,
+            },
+        ),
+        (
+            Builtin::Language(Class::Instrumentation),
+            "isNativeMethodPrefixSupported",
+            "()Z",
+            Self::Instrumentation {
+                module: false,
+                varargs: false,
+            },
+        ),
+        (
+            Builtin::Language(Class::Instrumentation),
+            "setNativeMethodPrefix",
+            "(Ljava/lang/instrument/ClassFileTransformer;Ljava/lang/String;)V",
+            Self::Instrumentation {
+                module: false,
+                varargs: false,
+            },
+        ),
+        (
+            Builtin::Language(Class::Instrumentation),
+            "redefineModule",
+            "(Ljava/lang/Module;Ljava/util/Set;Ljava/util/Map;Ljava/util/Map;Ljava/util/Set;Ljava/util/Map;)V",
+            Self::Instrumentation {
+                module: true,
+                varargs: false,
+            },
+        ),
+        (
+            Builtin::Language(Class::Instrumentation),
+            "isModifiableModule",
+            "(Ljava/lang/Module;)Z",
+            Self::Instrumentation {
+                module: true,
+                varargs: false,
+            },
+        ),
+        (
+            Builtin::Language(Class::ClassValue),
+            "<init>",
+            "()V",
+            Self::ClassValue(class_value::Method::Init),
+        ),
+        (
+            Builtin::Language(Class::ClassValue),
+            "computeValue",
+            "(Ljava/lang/Class;)Ljava/lang/Object;",
+            Self::ClassValue(class_value::Method::Compute),
+        ),
+        (
+            Builtin::Language(Class::ClassValue),
+            "remove",
+            "(Ljava/lang/Class;)V",
+            Self::ClassValue(class_value::Method::Remove),
+        ),
+        (
+            Builtin::Language(Class::ClassValue),
+            "get",
+            "(Ljava/lang/Class;)Ljava/lang/Object;",
+            Self::ClassValue(class_value::Method::Get),
+        ),
+        (
+            Builtin::Language(Class::ClassDefinition),
+            "<init>",
+            "(Ljava/lang/Class;[B)V",
+            Self::Definition(None),
+        ),
+        (
+            Builtin::Language(Class::ClassDefinition),
+            "getDefinitionClass",
+            "()Ljava/lang/Class;",
+            Self::Definition(Some(0)),
+        ),
+        (
+            Builtin::Language(Class::ClassDefinition),
+            "getDefinitionClassFile",
+            "()[B",
+            Self::Definition(Some(1)),
+        ),
         (
             Builtin::Language(Class::ClassFileTransformer),
             "transform",
@@ -775,6 +1074,12 @@ impl Method {
             Self::ModuleMetadata(module_metadata::Method::OfModule),
         ),
         (
+            Builtin::Language(Class::Module),
+            "getPackages",
+            "()Ljava/util/Set;",
+            Self::ModuleMetadata(module_metadata::Method::ModulePackages),
+        ),
+        (
             Builtin::Language(Class::ModuleReference),
             "descriptor",
             "()Ljava/lang/module/ModuleDescriptor;",
@@ -803,6 +1108,36 @@ impl Method {
             "open",
             "()Ljava/lang/module/ModuleReader;",
             Self::ModuleReader(module_reader::Method::OpenReference),
+        ),
+        (
+            Builtin::Language(Class::ModuleFinder),
+            "ofSystem",
+            "()Ljava/lang/module/ModuleFinder;",
+            Self::ModuleLayer(layer::Method::SystemFinder),
+        ),
+        (
+            Builtin::Language(Class::ModuleFinder),
+            "find",
+            "(Ljava/lang/String;)Ljava/util/Optional;",
+            Self::ModuleLayer(layer::Method::Abstract),
+        ),
+        (
+            Builtin::Language(Class::ModuleFinder),
+            "findAll",
+            "()Ljava/util/Set;",
+            Self::ModuleLayer(layer::Method::Abstract),
+        ),
+        (
+            Builtin::Language(Class::SystemModuleFinder),
+            "find",
+            "(Ljava/lang/String;)Ljava/util/Optional;",
+            Self::ModuleLayer(layer::Method::FindSystem),
+        ),
+        (
+            Builtin::Language(Class::SystemModuleFinder),
+            "findAll",
+            "()Ljava/util/Set;",
+            Self::ModuleLayer(layer::Method::AllSystem),
         ),
         (
             Builtin::Language(Class::ModuleReader),
@@ -1531,6 +1866,22 @@ impl Method {
         {
             return Some(Self::DoPrivileged(method));
         }
+        if let Builtin::Language(class) = builtin
+            && let Some(method) = template::Method::operation(class, name, descriptor)
+        {
+            return Some(Self::Template(method));
+        }
+        if let Builtin::Language(class @ (Class::ScopedValue | Class::ScopedCarrier)) = builtin {
+            return scoped::Method::operation(class, name, descriptor).map(Self::Scoped);
+        }
+        if let Builtin::Language(class) = builtin
+            && let Some(method) = call_site::Method::operation(class, name, descriptor)
+        {
+            return Some(Self::CallSite(method));
+        }
+        if let Some(method) = method_handle::Method::find(builtin, name, descriptor) {
+            return Some(Self::MethodHandle(method));
+        }
         if let Some(method) = var_handle::Method::find(builtin, name, descriptor) {
             return Some(Self::VarHandle(method));
         }
@@ -1567,11 +1918,11 @@ impl Method {
                 });
         }
         if builtin == lookup::CLASS_OPTION {
-            return lookup::Method::OPTION_METHODS
-                .iter()
-                .find_map(|&(method, signature, operation)| {
+            return lookup::Method::OPTION_METHODS.iter().find_map(
+                |&(method, signature, operation)| {
                     ((method, signature) == (name, descriptor)).then_some(Self::Lookup(operation))
-                });
+                },
+            );
         }
         if builtin == Builtin::Language(Class::Package) {
             return package::Method::operation(Class::Package, name, descriptor).map(Self::Package);
@@ -1597,6 +1948,9 @@ impl Method {
         }
         if let Some(method) = comparator::Method::find(builtin, name, descriptor) {
             return Some(Self::Comparator(method));
+        }
+        if let Some(method) = functional::Method::find(builtin, name, descriptor) {
+            return Some(Self::Functional(method));
         }
         if let Some(method) = predicate::Method::find(builtin, name, descriptor) {
             return Some(Self::Predicate(method));
@@ -1678,8 +2032,13 @@ impl Method {
                     .flatten(),
             )
             .chain(comparator::Method::signatures(builtin))
+            .chain(functional::Method::signatures(builtin))
             .chain(predicate::Method::signatures(builtin))
             .chain(hex_format::Method::operation_signatures(builtin))
+            .chain(scoped::Method::signatures(builtin))
+            .chain(template::Method::signatures(builtin))
+            .chain(call_site::Method::signatures(builtin))
+            .chain(method_handle::Method::signatures(builtin))
             .chain(var_handle::Method::signatures(builtin))
             .chain(super::security_domain::privileged::ControllerMethod::signatures(builtin))
             .chain(
@@ -1786,7 +2145,7 @@ impl Method {
 
     pub fn since(self) -> u16 {
         match self {
-            Self::TransformClass { module: true } => 9,
+            Self::Instrumentation { module: true, .. } | Self::TransformClass { module: true } => 9,
             Self::ExactConversion(_) => 23,
             Self::HexFormat(_) => 17,
             Self::IntegerExact(method) => method.since(),
@@ -1796,12 +2155,16 @@ impl Method {
             Self::SequenceGetChars => 24,
             Self::Lookup(method) => method.since(),
             Self::MethodType(method) => method.since(),
+            Self::MethodHandle(method) => method.since(),
             Self::VarHandle(method) => method.since(),
             Self::Access(method) => method.since(),
             Self::Management(method) => method.since(),
             Self::ModuleMetadata(module_metadata::Method::AccessFlags)
             | Self::ModuleDirective(module_metadata::DirectiveMethod::AccessFlags(_)) => 20,
+            Self::Template(_) => 21,
+            Self::Scoped(method) => method.since(),
             Self::Objects(method) => method.since(),
+            Self::Functional(_) => 8,
             Self::Predicate(method) => method.since(),
             Self::Version
             | Self::VersionParse
@@ -1824,6 +2187,9 @@ impl Method {
     }
 
     pub fn access(self, release: u16) -> u16 {
+        if let Self::ClassValue(method) = self {
+            return method.access();
+        }
         if let Self::ModuleReader(method) = self {
             return method.access();
         }
@@ -1833,16 +2199,32 @@ impl Method {
         if let Self::Management(method) = self {
             return method.flags(release);
         }
+        if let Self::CallSite(call_site::Method::Hook) = self {
+            return crate::java::classfile::PROTECTED;
+        }
         if let Self::Comparator(method) = self {
             return method.access();
         }
         PUBLIC
             | match self {
+                Self::Instrumentation { varargs, .. } => {
+                    ABSTRACT
+                        | if varargs {
+                            crate::java::classfile::VARARGS
+                        } else {
+                            0
+                        }
+                }
+                Self::Definition(_) => 0,
                 Self::TransformClass { module: false } if release < 9 => ABSTRACT,
                 Self::TransformClass { .. } => 0,
+                Self::Functional(method) => method.flags(),
                 Self::Predicate(method) => method.flags(),
-                Self::HexFormat(_) => STATIC,
-                Self::ModuleLayer(layer::Method::Instance(_)) => STATIC,
+                Self::HexFormat(method) => method.flags(),
+                Self::ModuleLayer(layer::Method::Abstract) => ABSTRACT,
+                Self::ModuleLayer(layer::Method::Instance(_) | layer::Method::SystemFinder) => {
+                    STATIC
+                }
                 Self::ModuleLayer(_) => 0,
                 Self::ResolvedModule(_) => 0,
                 Self::ModuleMetadata(method) => method.flags(),
@@ -1851,6 +2233,10 @@ impl Method {
                 Self::Access(method) => method.flags(),
                 Self::DoPrivileged(method) => method.flags(release),
                 Self::MethodType(method) => method.flags(),
+                Self::Template(method) => method.flags(),
+                Self::Scoped(method) => method.flags(),
+                Self::CallSite(method) => method.flags(),
+                Self::MethodHandle(method) => method.flags(),
                 Self::VarHandle(method) => method.flags(),
                 Self::Lookup(method) => method.flags(),
                 Self::EnvironmentLookup(_) => 0,
@@ -1901,6 +2287,42 @@ impl Method {
             Self::FloatingAbs { double } => {
                 math::floating_abs(double, linker.classes.target_release(), &mut code);
             }
+            Self::Random => {
+                let owner = super::collections::random::OWNER;
+                let random = linker.builtin_instance(owner);
+                let key = if linker.classes.builtin(class)
+                    == Some(Builtin::Language(Class::StrictMath))
+                {
+                    "java/lang/StrictMath/random"
+                } else {
+                    "java/lang/Math/random"
+                };
+                let generator = linker.builtin_global(key, Value::Ref(random));
+                let init = MethodRef {
+                    class: owner.name().into(),
+                    name: "<init>".into(),
+                    descriptor: "()V".into(),
+                };
+                let constructor = linker
+                    .construct(class, &init, random, random)?
+                    .context("missing Random constructor")?;
+                let draw = super::documents::virtual_call(owner, "nextDouble", "()D", linker)?;
+                locals.push(PAYLOAD);
+                code.extend([
+                    W::GlobalGet(generator),
+                    W::RefIsNull,
+                    W::If(BlockType::Empty),
+                    W::Call(linker.initialize(random)),
+                    W::StructNewDefault(random),
+                    W::LocalTee(0),
+                    W::Call(constructor),
+                    W::LocalGet(0),
+                    W::GlobalSet(generator),
+                    W::End,
+                    W::GlobalGet(generator),
+                    W::Call(draw),
+                ]);
+            }
             Self::Sqrt => code.extend([W::LocalGet(0), W::F64Sqrt]),
             Self::Floor => code.extend([W::LocalGet(0), W::F64Floor]),
             Self::Ceil => code.extend([W::LocalGet(0), W::F64Ceil]),
@@ -1922,6 +2344,27 @@ impl Method {
                 &mut code,
             ),
             Self::Signum { double } => math::signum(double, &mut code),
+            Self::Instrumentation { .. } => code.extend(exceptions::throw_new(
+                linker.exception(Builtin::AbstractMethodError),
+            )),
+            Self::ClassValue(method) => locals = method.emit(class, linker, &mut code)?,
+            Self::Definition(Some(index)) => super::documents::field(class, index, 0, &mut code),
+            Self::Definition(None) => {
+                for arg in 1..=2 {
+                    super::documents::nonnull(arg, linker, &mut code);
+                }
+                for index in 0..=1 {
+                    code.extend([
+                        W::LocalGet(0),
+                        super::documents::cast(class),
+                        W::LocalGet(index + 1),
+                        W::StructSet {
+                            struct_type_index: class,
+                            field_index: index,
+                        },
+                    ]);
+                }
+            }
             Self::TransformClass { module } => {
                 if module {
                     let transform = super::documents::virtual_call(
@@ -1995,6 +2438,10 @@ impl Method {
             Self::Package(method) => locals = method.emit(class, linker, &mut code)?,
             Self::Lookup(method) => locals = method.emit(class, linker, &mut code)?,
             Self::MethodType(method) => locals = method.emit(class, linker, &mut code)?,
+            Self::Template(method) => locals = method.emit(class, linker, &mut code)?,
+            Self::Scoped(method) => locals = method.emit(linker, &mut code)?,
+            Self::CallSite(method) => locals = method.emit(linker, &mut code)?,
+            Self::MethodHandle(method) => locals = method.emit(class, linker, &mut code)?,
             Self::VarHandle(method) => locals = method.emit(class, linker, &mut code)?,
             Self::Objects(method) => locals = method.emit(class, linker, &mut code)?,
             Self::ModuleQuery(query) => locals = query.emit(class, linker, &mut code),
@@ -2011,6 +2458,7 @@ impl Method {
                 return super::resource::module::Access::Module.emit(-1, linker, code);
             }
             Self::Comparator(method) => locals = method.emit(linker, &mut code)?,
+            Self::Functional(method) => locals = method.emit(linker, &mut code)?,
             Self::Predicate(method) => locals = method.emit(linker, &mut code)?,
             Self::HexFormat(method) => locals = method.emit(class, linker, &mut code)?,
             Self::DoPrivileged(method) => locals = method.emit(class, linker, &mut code)?,

@@ -25,6 +25,45 @@ pub(super) fn empty_fields() -> [W<'static>; 3] {
     [W::RefNull(NULL_REF), W::RefNull(NULL_REF), W::I32Const(0)]
 }
 
+// Charset and name constructors select replacement on both errors.
+// A caller-supplied encoder retains its own configured actions.
+pub(super) fn factory<R: Read + Seek>(
+    class: u32,
+    cs: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let replace = linker.object_constant(
+        Builtin::Nio(nio::Class::Decoder(nio::charset_decoder::Class::Action)),
+        "REPLACE",
+    );
+    let configure = "(Ljava/nio/charset/CodingErrorAction;)Ljava/nio/charset/CharsetEncoder;";
+    code.extend([
+        W::LocalGet(cs),
+        W::Call(call(
+            class,
+            CHARSET,
+            "newEncoder",
+            "()Ljava/nio/charset/CharsetEncoder;",
+            linker,
+        )?),
+        W::Call(linker.initialize(replace.owner)),
+        W::GlobalGet(replace.index),
+        W::Call(call(class, ENCODER, "onMalformedInput", configure, linker)?),
+        W::GlobalGet(replace.index),
+        W::Call(call(
+            class,
+            ENCODER,
+            "onUnmappableCharacter",
+            configure,
+            linker,
+        )?),
+        W::LocalSet(2),
+    ]);
+    init(class, linker, code)?;
+    Ok(())
+}
+
 pub(super) fn init<R: Read + Seek>(
     class: u32,
     linker: &mut Linker<R>,

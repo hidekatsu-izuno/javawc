@@ -26,6 +26,7 @@ pub(super) const WEB: i32 = 4;
 
 #[derive(Clone, Copy)]
 pub(in crate::wasm::bytecode) enum StreamMethod {
+    NullFactory,
     ByteArrayInit(bool),
     Read,
     ReadArray,
@@ -93,13 +94,16 @@ impl StreamMethod {
     pub fn since(self) -> u16 {
         match self {
             Self::ReadAll | Self::ReadNInto | Self::TransferTo => 9,
-            Self::ReadN => 11,
+            Self::NullFactory | Self::ReadN => 11,
             Self::SkipN => 12,
             _ => 8,
         }
     }
 
     pub fn access(self, builtin: Builtin) -> u16 {
+        if matches!(self, Self::NullFactory) {
+            return PUBLIC | crate::java::classfile::STATIC;
+        }
         if matches!(builtin, Builtin::Closeable | Builtin::AutoCloseable)
             || builtin == Builtin::InputStream && matches!(self, Self::Read)
         {
@@ -116,6 +120,16 @@ impl StreamMethod {
         linker: &mut Linker<R>,
         mut code: Vec<W<'static>>,
     ) -> Result<Body> {
+        if matches!(self, Self::NullFactory) {
+            code.extend([
+                W::StructNewDefault(linker.builtin_instance(Builtin::NullInputStream)),
+                W::End,
+            ]);
+            return Ok(Body::new([], code));
+        }
+        if builtin == Builtin::NullInputStream {
+            return null_input(self, class, linker, code);
+        }
         if builtin == Builtin::ByteArrayInputStream {
             return byte_array::emit(self, class, linker, code);
         }
@@ -195,7 +209,7 @@ impl StreamMethod {
                 code.push(W::I32Const(0));
                 Vec::new()
             }
-            Self::TransferTo | Self::ByteArrayInit(_) => {
+            Self::NullFactory | Self::TransferTo | Self::ByteArrayInit(_) => {
                 unreachable!("transferTo is shared by input stream implementations")
             }
         };
@@ -1040,4 +1054,108 @@ pub(in crate::wasm::bytecode) fn check_buffer(
     ]);
     code.extend(exceptions::throw_new(error));
     code.push(W::End);
+}
+
+// The JDK null stream has no backing buffer. Its closed flag belongs to the
+// individual instance, and argument checks precede the open-state check.
+fn null_input<R: Read + Seek>(
+    method: StreamMethod,
+    class: u32,
+    linker: &mut Linker<R>,
+    mut code: Vec<W<'static>>,
+) -> Result<Body> {
+    use crate::wasm::bytecode::{
+        concat::word,
+        documents::{cast, field, nonnull},
+    };
+    use StreamMethod::*;
+    let mut locals = vec![];
+    match method {
+        Close => {
+            code.extend([
+                W::LocalGet(0),
+                cast(class),
+                W::I32Const(1),
+                W::StructSet {
+                    struct_type_index: class,
+                    field_index: 0,
+                },
+                W::End,
+            ]);
+            return Ok(Body::new([], code));
+        }
+        ReadRange | ReadNInto => {
+            locals.push(ValType::I32);
+            buffer_capacity(
+                4,
+                linker.exception(Builtin::NullPointerException),
+                &mut code,
+            );
+            check_buffer(
+                2,
+                3,
+                4,
+                linker.exception(Builtin::IndexOutOfBoundsException),
+                &mut code,
+            );
+            if matches!(method, ReadRange) {
+                code.extend([
+                    W::LocalGet(3),
+                    W::I32Eqz,
+                    W::If(BlockType::Empty),
+                    W::I32Const(0),
+                    W::Return,
+                    W::End,
+                ]);
+            }
+        }
+        ReadN => {
+            code.extend([
+                W::LocalGet(1),
+                W::I32Const(0),
+                W::I32LtS,
+                W::If(BlockType::Empty),
+            ]);
+            exceptions::throw_new_with_message(
+                linker.exception(Builtin::IllegalArgumentException),
+                W::Call(word("len < 0", linker)),
+                &mut code,
+            );
+            code.push(W::End);
+        }
+        TransferTo => nonnull(1, linker, &mut code),
+        _ => {}
+    }
+    field(class, 0, 0, &mut code);
+    code.push(W::If(BlockType::Empty));
+    exceptions::throw_new_with_message(
+        linker.exception(Builtin::IOException),
+        W::Call(word("Stream closed", linker)),
+        &mut code,
+    );
+    code.push(W::End);
+    match method {
+        Read | ReadRange => code.push(W::I32Const(-1)),
+        Available | ReadNInto => code.push(W::I32Const(0)),
+        ReadN | ReadAll => code.extend([
+            W::I32Const(0),
+            W::ArrayNewDefault(linker.classes.load("[B")?),
+        ]),
+        TransferTo | Skip => code.push(W::I64Const(0)),
+        SkipN => {
+            code.extend([
+                W::LocalGet(1),
+                W::I64Const(0),
+                W::I64GtS,
+                W::If(BlockType::Empty),
+            ]);
+            code.extend(exceptions::throw_new(
+                linker.exception(Builtin::EOFException),
+            ));
+            code.push(W::End);
+        }
+        _ => unreachable!("inherited InputStream method"),
+    }
+    code.push(W::End);
+    Ok(Body::new(locals, code))
 }

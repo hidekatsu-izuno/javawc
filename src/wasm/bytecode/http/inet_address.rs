@@ -220,8 +220,8 @@ fn local_host<R: Read + Seek>(
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
-    let record = linker.global(Value::Ref(class));
-    let expires = linker.global(Value::Long);
+    let record = linker.builtin_global("java/net/InetAddress/localHost", Value::Ref(class));
+    let expires = linker.builtin_global("java/net/InetAddress/localHostExpires", Value::Long);
     let now = static_call(class, Builtin::System, "nanoTime", "()J", linker)?;
     let find = static_call(
         class,

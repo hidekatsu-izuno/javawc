@@ -30,5 +30,9 @@ public final class DefinedFieldModuleAccessProbe {
         Field openSecret = open.getDeclaredField("secret");
         System.out.println("open:" + openField.canAccess(null) + ":" + openField.getInt(null)
                 + ":" + openSecret.trySetAccessible() + ":" + openSecret.getInt(null));
+
+        Field nested = AccessBridge.protectedNestedField();
+        System.out.println("protected nested:" + nested.canAccess(null) + ":"
+                + nested.trySetAccessible());
     }
 }

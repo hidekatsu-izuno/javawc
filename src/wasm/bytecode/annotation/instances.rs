@@ -25,7 +25,7 @@ use crate::wasm::bytecode::{
     documents::{field, virtual_call},
     exceptions::Builtin,
     link::{Linker, NULL_REF},
-    reflection::{CLASS_ID, Kind, Type},
+    reflection::{Kind, Type},
     streams,
 };
 
@@ -39,6 +39,7 @@ pub(in crate::wasm::bytecode) struct Instances {
 pub(in crate::wasm::bytecode) struct Proxy {
     class: u32,
     annotation: u32,
+    mirror: u32,
     elements: Vec<Element>,
     container: Option<String>,
 }
@@ -140,6 +141,7 @@ impl Instances {
         let proxy = Rc::new(Proxy {
             class,
             annotation: owner,
+            mirror: linker.class_mirror(owner).1,
             elements,
             container,
         });
@@ -192,7 +194,6 @@ impl Instances {
         &self,
         classes: &Classes<R>,
     ) -> Body {
-        let mirror = classes.loaded(Builtin::Class.name()).unwrap();
         let mut code = Vec::new();
         let mut proxies: Vec<_> = self.proxies.values().collect();
         proxies.sort_by_key(|proxy| proxy.class);
@@ -214,10 +215,10 @@ impl Instances {
             else {
                 continue;
             };
-            field(mirror, CLASS_ID, 0, &mut code);
             code.extend([
-                W::I32Const(proxy.annotation as i32),
-                W::I32Eq,
+                W::LocalGet(0),
+                W::Call(proxy.mirror),
+                W::RefEq,
                 W::LocalGet(1),
                 W::RefTestNonNull(HeapType::Concrete(container.class)),
                 W::I32And,
@@ -308,6 +309,7 @@ impl Instances {
         }
         self.render_text(owner, annotation, linker, code, depth)?;
         code.push(W::StructNew(proxy.class));
+        linker.register_reflection_object(proxy.class, code);
         Ok(())
     }
 
@@ -413,12 +415,38 @@ pub(in crate::wasm::bytecode) fn platform_default(
         (Builtin::Annotation(Class::Deprecated), "forRemoval") => {
             Some(AnnotationValue::Boolean(false))
         }
-        (Builtin::Annotation(Class::BeanTransient), "value") => Some(AnnotationValue::Boolean(true)),
+        (Builtin::Annotation(Class::BeanTransient), "value") => {
+            Some(AnnotationValue::Boolean(true))
+        }
         _ => None,
     }
 }
 
 impl Proxy {
+    pub(in crate::wasm::bytecode) fn dispatches(
+        &self,
+    ) -> impl Iterator<Item = (&str, String, Method)> {
+        [
+            (
+                "annotationType",
+                "()Ljava/lang/Class;",
+                Method::AnnotationType,
+            ),
+            ("equals", "(Ljava/lang/Object;)Z", Method::Equals),
+            ("hashCode", "()I", Method::Hash),
+            ("toString", "()Ljava/lang/String;", Method::ToString),
+        ]
+        .into_iter()
+        .map(|(name, descriptor, method)| (name, descriptor.into(), method))
+        .chain(self.elements.iter().enumerate().map(|(index, element)| {
+            (
+                element.name.as_str(),
+                format!("(){}", element.descriptor),
+                Method::Element(index),
+            )
+        }))
+    }
+
     pub(in crate::wasm::bytecode) fn method(&self, method: &MethodRef) -> Option<Method> {
         if method.name == "annotationType" && method.descriptor == "()Ljava/lang/Class;" {
             return Some(Method::AnnotationType);
@@ -446,9 +474,8 @@ impl Proxy {
         let mut locals = Vec::new();
         let result = match method {
             Method::AnnotationType => {
-                let (ty, mirror) = linker.class_mirror(self.annotation);
-                code.push(W::Call(mirror));
-                ty
+                code.push(W::Call(self.mirror));
+                Value::Ref(linker.builtin_instance(Builtin::Class))
             }
             Method::Element(index) => {
                 let element = &self.elements[index];

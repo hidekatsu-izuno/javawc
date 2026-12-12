@@ -29,6 +29,7 @@ pub(in crate::wasm::bytecode) enum Init {
 pub(in crate::wasm::bytecode) enum Method {
     Constructor(Init, bool),
     ExpectedSize(bool),
+    Clone,
     Query(&'static str, &'static str),
     Update(bool),
     Keys(&'static str, &'static str),
@@ -44,6 +45,7 @@ impl Method {
         (Class::HashSet | Class::LinkedHashSet, "<init>", "(Ljava/util/Collection;)V") => Self::Constructor(Init::Copy, class == Class::LinkedHashSet),
         (Class::HashSet, "newHashSet", "(I)Ljava/util/HashSet;") => Self::ExpectedSize(false),
         (Class::LinkedHashSet, "newLinkedHashSet", "(I)Ljava/util/LinkedHashSet;") => Self::ExpectedSize(true),
+        (Class::HashSet, "clone", NEXT) => Self::Clone,
         (Class::HashSet, "size", "()I") => Self::Query("size", "()I"),
         (Class::HashSet, "isEmpty", "()Z") => Self::Query("isEmpty", "()Z"),
         (Class::HashSet, "clear", "()V") => Self::Query("clear", "()V"),
@@ -96,6 +98,28 @@ impl Method {
                 code.push(W::LocalGet(0));
                 expected_map(ordered, linker, &mut code)?;
                 code.extend([set_map(class), W::LocalGet(1)]);
+                vec![PAYLOAD]
+            }
+            Self::Clone => {
+                // Preserve the dynamic set class and its fields. HashMap.clone
+                // rebuilds the buckets and linked order without calling Set.add.
+                code.extend([
+                    W::LocalGet(0),
+                    W::Call(linker.object_clone()),
+                    W::LocalTee(1),
+                    W::RefCastNonNull(HeapType::Concrete(class)),
+                ]);
+                field(class, MAP_FIELD, 0, &mut code);
+                code.extend([
+                    W::Call(virtual_call(
+                        Builtin::Collections(Class::HashMap),
+                        "clone",
+                        NEXT,
+                        linker,
+                    )?),
+                    set_map(class),
+                    W::LocalGet(1),
+                ]);
                 vec![PAYLOAD]
             }
             Self::Query(method, descriptor) => {

@@ -156,6 +156,8 @@ pub mod basic {
     pub const DEVICE: i32 = 1;
     pub const INODE: i32 = 2;
     pub const KIND: i32 = 3;
+    pub const MODE: i32 = 4;
+    pub const GID: i32 = 5;
 
     pub const REGULAR: i32 = 0;
     pub const DIRECTORY: i32 = 1;

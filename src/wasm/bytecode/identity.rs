@@ -115,7 +115,38 @@ impl Layout {
     }
 }
 
-pub(super) fn hash(counter: u32, mut code: Vec<W<'static>>) -> Body {
+// Object.toString dispatches hashCode virtually. Objects.toIdentityString
+// must bypass both hashCode and toString overrides.
+pub(super) fn text<R: Read + Seek>(
+    class: u32,
+    hash: u32,
+    linker: &mut super::link::Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> anyhow::Result<()> {
+    use super::{boxing::Primitive, documents::virtual_call, exceptions::Builtin};
+    use crate::java::classfile::MethodRef;
+    let get_class = virtual_call(Builtin::Object, "getClass", "()Ljava/lang/Class;", linker)?;
+    let get_name = virtual_call(Builtin::Class, "getName", "()Ljava/lang/String;", linker)?;
+    let hex = MethodRef {
+        class: Primitive::Int.wrapper().into(),
+        name: "toHexString".into(),
+        descriptor: "(I)Ljava/lang/String;".into(),
+    };
+    let hex = linker.call(class, &hex, false)?;
+    code.extend([
+        W::LocalGet(0),
+        W::Call(get_class),
+        W::Call(get_name),
+        W::Call(super::concat::word("@", linker)),
+        W::LocalGet(0),
+        W::Call(hash),
+        W::Call(hex),
+        W::Call(linker.concatenate_strings(3)),
+    ]);
+    Ok(())
+}
+
+pub(super) fn hash(counter: u32, array_hash: u32, mut code: Vec<W<'static>>) -> Body {
     let object = HeapType::Concrete(OBJECT);
     code.extend([
         W::LocalGet(0),
@@ -128,12 +159,10 @@ pub(super) fn hash(counter: u32, mut code: Vec<W<'static>>) -> Body {
         W::RefTestNonNull(object),
         W::I32Eqz,
         W::If(BlockType::Empty),
-        // Arrays are native GC arrays rather than Object structs. Their length is immutable.
+        // Native WasmGC arrays have no object header to cache a hash.
         W::LocalGet(0),
         W::RefCastNonNull(ARRAY_HEAP),
-        W::ArrayLen,
-        W::I32Const(0x9e3779b9_u32 as i32),
-        W::I32Mul,
+        W::Call(array_hash),
         W::Return,
         W::End,
         W::LocalGet(0),

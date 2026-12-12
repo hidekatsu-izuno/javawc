@@ -14,6 +14,8 @@ use crate::runtime_cli::servlet_path;
 pub(super) struct Catalogue {
     paths: BTreeMap<String, i32>,
     entries: Vec<Entry>,
+    // Only a shadowed directory needs a second lookup ID for a trailing slash.
+    alternates: BTreeMap<String, Option<i32>>,
 }
 
 struct Entry {
@@ -37,6 +39,14 @@ impl Catalogue {
         for path in &web.directories {
             catalogue.insert(path.clone(), (-1, 0), None)?;
         }
+        for path in &web.collisions {
+            let directory = if web.files.contains_key(path) {
+                Some(catalogue.push(path.clone(), (-1, 0), None)?)
+            } else {
+                None
+            };
+            catalogue.alternates.insert(path.clone(), directory);
+        }
         Ok(catalogue)
     }
 
@@ -51,17 +61,29 @@ impl Catalogue {
             path.starts_with('/'),
             "web resource path must be context relative"
         );
+        let entry = self.push(path.clone(), range, validators)?;
+        if let Some(previous) = self.paths.insert(path, entry) {
+            anyhow::bail!(
+                "duplicate web resource path {}",
+                self.entry(previous).unwrap().path
+            );
+        }
+        Ok(())
+    }
+
+    fn push(
+        &mut self,
+        path: String,
+        range: (i32, i32),
+        validators: Option<Validators>,
+    ) -> anyhow::Result<i32> {
         let entry = i32::try_from(-2_i64 - i64::try_from(self.entries.len())?)?;
-        anyhow::ensure!(
-            self.paths.insert(path.clone(), entry).is_none(),
-            "duplicate web resource path {path}"
-        );
         self.entries.push(Entry {
             path,
             range,
             validators,
         });
-        Ok(())
+        Ok(entry)
     }
 
     fn entry(&self, id: i32) -> Option<&Entry> {
@@ -90,21 +112,26 @@ impl Catalogue {
         } else {
             format!("{}/", path.trim_end_matches('/'))
         };
-        self.paths
+        let mut children = Vec::new();
+        for (path, id) in self
+            .paths
             .range(prefix.clone()..)
-            .take_while(|(path, _)| path.starts_with(&prefix))
-            .filter_map(|(path, id)| {
-                let suffix = &path[prefix.len()..];
-                if suffix.is_empty() || suffix.contains('/') {
-                    return None;
-                }
-                let mut encoded = web::context_path(path);
-                if self.entry(*id)?.range.0 < 0 {
-                    encoded.push('/');
-                }
-                Some(encoded)
-            })
-            .collect()
+            .take_while(|(p, _)| p.starts_with(&prefix))
+        {
+            let suffix = &path[prefix.len()..];
+            if suffix.is_empty() || suffix.contains('/') {
+                continue;
+            }
+            let directory = self.entry(*id).is_some_and(|entry| entry.range.0 < 0);
+            let both = self.alternates.contains_key(path);
+            if !directory || both {
+                children.push(path.clone());
+            }
+            if directory || both {
+                children.push(format!("{path}/"));
+            }
+        }
+        children
     }
 }
 
@@ -144,14 +171,25 @@ fn find(mut caller: Caller<'_, Host>, raw: Option<GuestArray>) -> wasmtime::Resu
         return Ok(web::NO_RESOURCE);
     };
     if path.ends_with('/') && catalogue.entry(id).is_some_and(|entry| entry.range.0 >= 0) {
-        return Ok(web::NO_RESOURCE);
+        return Ok(catalogue
+            .alternates
+            .get(key)
+            .copied()
+            .flatten()
+            .unwrap_or(web::NO_RESOURCE));
     }
     Ok(id)
 }
 
 fn canonical(path: &str) -> Option<std::borrow::Cow<'_, str>> {
-    if !path.starts_with('/') || path.contains(['?', '#']) {
+    if !path.starts_with('/') {
         return None;
+    }
+    // ServletContext takes a literal path. Quote URL delimiters before
+    // reusing the request normalizer for dot segments and duplicate slashes.
+    if path.contains(['%', ';', '?', '#']) {
+        let escaped = web::context_path(path);
+        return servlet_path::canonical(&escaped).map(|p| std::borrow::Cow::Owned(p.into_owned()));
     }
     servlet_path::canonical(path)
 }
@@ -171,10 +209,23 @@ fn text(
     let entry = host.resources.entry(id);
     let value = match field {
         web::ADDRESS | web::ENTRY_PATH => entry.map(|entry| {
-            let mut address = web::resource_address(None, &entry.path[1..]);
-            if entry.range.0 < 0 && !address.ends_with('/') {
-                address.push('/');
+            let mut path = std::borrow::Cow::Borrowed(entry.path.as_str());
+            if entry.range.0 < 0 && !path.ends_with('/') {
+                path.to_mut().push('/');
             }
+            let origin = host
+                .routing
+                .web
+                .as_ref()
+                .and_then(|web| web.origins.get(path.as_ref()));
+            let mut address = if let Some(archive) = origin {
+                web::resource_address(
+                    Some(archive),
+                    &format!("{}{}", web::WEB_RESOURCES, &path[1..]),
+                )
+            } else {
+                web::resource_address(None, &path[1..])
+            };
             if field == web::ENTRY_PATH {
                 address.split_off(4)
             } else {

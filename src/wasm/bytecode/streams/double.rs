@@ -523,6 +523,6 @@ fn backing<R: Read + Seek>(linker: &mut Linker<R>, code: &mut Vec<W<'static>>) {
     code.extend(field(instance(DoublePipeline, linker), 0, 0));
 }
 
-fn wrap<R: Read + Seek>(linker: &mut Linker<R>, code: &mut Vec<W<'static>>) {
+pub(super) fn wrap<R: Read + Seek>(linker: &mut Linker<R>, code: &mut Vec<W<'static>>) {
     code.push(W::StructNew(instance(DoublePipeline, linker)));
 }

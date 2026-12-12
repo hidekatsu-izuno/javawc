@@ -1,0 +1,98 @@
+fi	0	cccc d. MMMM y
+fi	10	cccc d. MMMM y 'klo' H.mm.ss
+fi	11	cccc d. MMMM y H.mm
+fi	8	cccc d. MMMM y 'klo' H.mm.ss zzzz
+fi	9	cccc d. MMMM y 'klo' H.mm.ss z
+fi-FI	0	cccc d. MMMM y
+fi-FI	10	cccc d. MMMM y 'klo' H.mm.ss
+fi-FI	11	cccc d. MMMM y H.mm
+fi-FI	8	cccc d. MMMM y 'klo' H.mm.ss zzzz
+fi-FI	9	cccc d. MMMM y 'klo' H.mm.ss z
+ja-JP-u-ca-japanese-x-lvariant-JP	0	y年M月d日EEEE
+ja-JP-u-ca-japanese-x-lvariant-JP	1	y年M月d日
+ja-JP-u-ca-japanese-x-lvariant-JP	10	y年M月d日EEEE H:mm:ss
+ja-JP-u-ca-japanese-x-lvariant-JP	11	y年M月d日EEEE H:mm
+ja-JP-u-ca-japanese-x-lvariant-JP	12	y年M月d日 H時mm分ss秒 zzzz
+ja-JP-u-ca-japanese-x-lvariant-JP	13	y年M月d日 H:mm:ss z
+ja-JP-u-ca-japanese-x-lvariant-JP	14	y年M月d日 H:mm:ss
+ja-JP-u-ca-japanese-x-lvariant-JP	15	y年M月d日 H:mm
+ja-JP-u-ca-japanese-x-lvariant-JP	16	y/MM/dd H時mm分ss秒 zzzz
+ja-JP-u-ca-japanese-x-lvariant-JP	17	y/MM/dd H:mm:ss z
+ja-JP-u-ca-japanese-x-lvariant-JP	18	y/MM/dd H:mm:ss
+ja-JP-u-ca-japanese-x-lvariant-JP	19	y/MM/dd H:mm
+ja-JP-u-ca-japanese-x-lvariant-JP	2	y/MM/dd
+ja-JP-u-ca-japanese-x-lvariant-JP	20	y/MM/dd H時mm分ss秒 zzzz
+ja-JP-u-ca-japanese-x-lvariant-JP	21	y/MM/dd H:mm:ss z
+ja-JP-u-ca-japanese-x-lvariant-JP	22	y/MM/dd H:mm:ss
+ja-JP-u-ca-japanese-x-lvariant-JP	23	y/MM/dd H:mm
+ja-JP-u-ca-japanese-x-lvariant-JP	3	y/MM/dd
+ja-JP-u-ca-japanese-x-lvariant-JP	4	H時mm分ss秒 zzzz
+ja-JP-u-ca-japanese-x-lvariant-JP	8	y年M月d日EEEE H時mm分ss秒 zzzz
+ja-JP-u-ca-japanese-x-lvariant-JP	9	y年M月d日EEEE H:mm:ss z
+smn	0	cccc, MMMM d. y
+smn	10	cccc, MMMM d. y 'tme' H.mm.ss
+smn	11	cccc, MMMM d. y H.mm
+smn	8	cccc, MMMM d. y 'tme' H.mm.ss zzzz
+smn	9	cccc, MMMM d. y 'tme' H.mm.ss z
+smn-FI	0	cccc, MMMM d. y
+smn-FI	10	cccc, MMMM d. y 'tme' H.mm.ss
+smn-FI	11	cccc, MMMM d. y H.mm
+smn-FI	8	cccc, MMMM d. y 'tme' H.mm.ss zzzz
+smn-FI	9	cccc, MMMM d. y 'tme' H.mm.ss z
+sr-CS	0	EEEE, dd. MMMM y.
+sr-CS	1	dd. MMMM y.
+sr-CS	10	EEEE, dd. MMMM y. HH:mm:ss
+sr-CS	11	EEEE, dd. MMMM y. HH:mm
+sr-CS	12	dd. MMMM y. HH:mm:ss zzzz
+sr-CS	13	dd. MMMM y. HH:mm:ss z
+sr-CS	14	dd. MMMM y. HH:mm:ss
+sr-CS	15	dd. MMMM y. HH:mm
+sr-CS	16	dd.MM.y. HH:mm:ss zzzz
+sr-CS	17	dd.MM.y. HH:mm:ss z
+sr-CS	18	dd.MM.y. HH:mm:ss
+sr-CS	19	dd.MM.y. HH:mm
+sr-CS	2	dd.MM.y.
+sr-CS	20	d.M.yy. HH:mm:ss zzzz
+sr-CS	21	d.M.yy. HH:mm:ss z
+sr-CS	22	d.M.yy. HH:mm:ss
+sr-CS	23	d.M.yy. HH:mm
+sr-CS	4	HH:mm:ss zzzz
+sr-CS	5	HH:mm:ss z
+sr-CS	6	HH:mm:ss
+sr-CS	7	HH:mm
+sr-CS	8	EEEE, dd. MMMM y. HH:mm:ss zzzz
+sr-CS	9	EEEE, dd. MMMM y. HH:mm:ss z
+th-TH	0	EEEEที่ d MMMM G y
+th-TH	1	d MMMM G y
+th-TH	10	EEEEที่ d MMMM G y HH:mm:ss
+th-TH	11	EEEEที่ d MMMM G y HH:mm
+th-TH	12	d MMMM G y H นาฬิกา mm นาที ss วินาที zzzz
+th-TH	13	d MMMM G y H นาฬิกา mm นาที ss วินาที z
+th-TH	14	d MMMM G y HH:mm:ss
+th-TH	15	d MMMM G y HH:mm
+th-TH	8	EEEEที่ d MMMM G y H นาฬิกา mm นาที ss วินาที zzzz
+th-TH	9	EEEEที่ d MMMM G y H นาฬิกา mm นาที ss วินาที z
+th-TH-u-nu-thai-x-lvariant-TH	0	EEEEที่ d MMMM G y
+th-TH-u-nu-thai-x-lvariant-TH	1	d MMMM G y
+th-TH-u-nu-thai-x-lvariant-TH	10	EEEEที่ d MMMM G y HH:mm:ss
+th-TH-u-nu-thai-x-lvariant-TH	11	EEEEที่ d MMMM G y HH:mm
+th-TH-u-nu-thai-x-lvariant-TH	12	d MMMM G y H นาฬิกา mm นาที ss วินาที zzzz
+th-TH-u-nu-thai-x-lvariant-TH	13	d MMMM G y H นาฬิกา mm นาที ss วินาที z
+th-TH-u-nu-thai-x-lvariant-TH	14	d MMMM G y HH:mm:ss
+th-TH-u-nu-thai-x-lvariant-TH	15	d MMMM G y HH:mm
+th-TH-u-nu-thai-x-lvariant-TH	16	d MMM y H นาฬิกา mm นาที ss วินาที zzzz
+th-TH-u-nu-thai-x-lvariant-TH	17	d MMM y H นาฬิกา mm นาที ss วินาที z
+th-TH-u-nu-thai-x-lvariant-TH	18	d MMM y HH:mm:ss
+th-TH-u-nu-thai-x-lvariant-TH	19	d MMM y HH:mm
+th-TH-u-nu-thai-x-lvariant-TH	2	d MMM y
+th-TH-u-nu-thai-x-lvariant-TH	20	d/M/yy H นาฬิกา mm นาที ss วินาที zzzz
+th-TH-u-nu-thai-x-lvariant-TH	21	d/M/yy H นาฬิกา mm นาที ss วินาที z
+th-TH-u-nu-thai-x-lvariant-TH	22	d/M/yy HH:mm:ss
+th-TH-u-nu-thai-x-lvariant-TH	23	d/M/yy HH:mm
+th-TH-u-nu-thai-x-lvariant-TH	3	d/M/yy
+th-TH-u-nu-thai-x-lvariant-TH	4	H นาฬิกา mm นาที ss วินาที zzzz
+th-TH-u-nu-thai-x-lvariant-TH	5	H นาฬิกา mm นาที ss วินาที z
+th-TH-u-nu-thai-x-lvariant-TH	6	HH:mm:ss
+th-TH-u-nu-thai-x-lvariant-TH	7	HH:mm
+th-TH-u-nu-thai-x-lvariant-TH	8	EEEEที่ d MMMM G y H นาฬิกา mm นาที ss วินาที zzzz
+th-TH-u-nu-thai-x-lvariant-TH	9	EEEEที่ d MMMM G y H นาฬิกา mm นาที ss วินาที z

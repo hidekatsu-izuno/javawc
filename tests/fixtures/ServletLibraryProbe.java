@@ -1,0 +1,111 @@
+import jakarta.servlet.annotation.WebServlet;
+import jakarta.servlet.http.HttpServlet;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.PrintWriter;
+import java.net.JarURLConnection;
+import java.net.URL;
+import java.util.Arrays;
+import java.util.Set;
+
+@WebServlet("/libraries")
+public final class ServletLibraryProbe extends HttpServlet {
+    private static byte[] read(InputStream stream) throws IOException {
+        try (stream) {
+            return stream.readAllBytes();
+        }
+    }
+
+    private void classResources(ClassLoader loader, PrintWriter out) throws IOException {
+        String name = "ServletLibraryProbe.class";
+        String path = "/WEB-INF/classes/" + name;
+        out.println("loader " + (getServletContext().getClassLoader() == loader) + " "
+                + (Thread.currentThread().getContextClassLoader() == loader));
+        byte[] app = read(loader.getResourceAsStream(name));
+        URL web = getServletContext().getResource(path);
+        out.println("application class "
+                + Arrays.equals(app, read(getServletContext().getResourceAsStream(path))) + " "
+                + Arrays.equals(app, read(web.openStream())) + " "
+                + Arrays.equals(app, read(web.openConnection().getInputStream())));
+        URL classpath = loader.getResource(name);
+        out.println("class URL " + web.sameFile(classpath) + " "
+                + Arrays.equals(app, read(classpath.openConnection().getInputStream())) + " "
+                + Arrays.equals(app, read(new URL(classpath, "./" + name).openStream())));
+        URL dependency = loader.getResource("Direct.class");
+        byte[] library = read(loader.getResourceAsStream("Direct.class"));
+        JarURLConnection jar = (JarURLConnection) dependency.openConnection();
+        out.println("dependency class "
+                + Arrays.equals(library, read(jar.getInputStream())) + " "
+                + Arrays.equals(library, read(new URL(dependency, "./Direct.class").openStream())));
+    }
+
+    @Override
+    protected void doGet(HttpServletRequest request, HttpServletResponse response) throws IOException {
+        PrintWriter out = response.getWriter();
+        ClassLoader loader = ServletLibraryProbe.class.getClassLoader();
+        classResources(loader, out);
+        for (String name : new String[] {"Direct", "Nested", "Upper", "Provided", "Other"}) {
+            try {
+                Class<?> found = loader.loadClass(name);
+                out.println(name + " class " + found.getName());
+            } catch (ClassNotFoundException expected) {
+                out.println(name + " absent");
+            }
+            try (InputStream stream = loader.getResourceAsStream(name + ".txt")) {
+                out.println(name + " resource " + (stream == null ? -1 : stream.read()));
+            }
+            try (InputStream stream = getServletContext().getResourceAsStream("/" + name + ".txt")) {
+                out.println(name + " web " + (stream == null ? -1 : stream.read()));
+            }
+        }
+        for (String path : new String[] {"/assets/", "/assets/merged/", "/assets/blocked/",
+                "/assets/folder/", "/assets/missing/"}) {
+            Set<String> listed = getServletContext().getResourcePaths(path);
+            out.println(path + " " + (listed == null ? -1 : listed.size()));
+            if (listed != null) {
+                for (String suffix : new String[] {"blocked", "blocked/", "folder", "folder/",
+                        "a+b.txt", "a%2Bb.txt", "a b.txt", "a%20b.txt", "library.txt", "root.txt"}) {
+                    if (listed.contains(path + suffix)) out.println("listed " + suffix);
+                }
+            }
+        }
+        for (String name : new String[] {"shared.txt", "merged/root.txt", "merged/library.txt",
+                "blocked", "blocked/child.txt", "folder", "folder/only.txt", "a+b.txt", "a%20b.txt",
+                "a b.txt", "literal%20.txt", "a;b.txt", "a#b.txt", "a?b.txt", "blocked/"}) {
+            try (InputStream stream = getServletContext().getResourceAsStream("/assets/" + name)) {
+                out.println(name + " stream " + (stream == null ? -1 : stream.read()));
+            }
+        }
+        for (String name : new String[] {"blocked/", "folder", "a b.txt", "literal%20.txt"}) {
+            URL url = getServletContext().getResource("/assets/" + name);
+            out.println(name + " url " + (url != null));
+        }
+        for (String name : new String[] {"Direct.txt", "Second.txt", "assets/merged/library.txt",
+                "assets/blocked/child.txt", "assets/a b.txt", "assets/literal%20.txt"}) {
+            URL url = getServletContext().getResource("/" + name);
+            JarURLConnection connection = (JarURLConnection) url.openConnection();
+            String library = name.equals("Second.txt") ? "second.jar" : "direct.jar";
+            URL classpath = loader.getResource("META-INF/resources/" + name);
+            out.println(name + " source " + connection.getJarFileURL().getPath().endsWith("/WEB-INF/lib/" + library)
+                    + " " + connection.getEntryName() + " " + url.toExternalForm().equals(classpath.toExternalForm()));
+            try (InputStream data = connection.getInputStream()) {
+                out.println("entry " + connection.getJarEntry().getName() + " " + data.read());
+            }
+        }
+        for (String path : new String[] {"/assets/blocked/", "/assets/merged/", "/assets/shared.txt"}) {
+            URL source = getServletContext().getResource(path);
+            out.println("origin " + path + " " + source.toExternalForm().contains("!/META-INF/resources/"));
+        }
+        Set<String> libraries = getServletContext().getResourcePaths("/WEB-INF/lib/");
+        out.println("children " + libraries.size() + " " + libraries.contains("/WEB-INF/lib/sub/")
+                + " " + libraries.contains("/WEB-INF/lib/sub/nested.jar"));
+        for (String path : new String[] {"lib/direct.jar", "lib/sub/nested.jar",
+                "lib/upper.JAR", "lib-provided/provided.jar", "lib/other.zip"}) {
+            try (InputStream stream = getServletContext().getResourceAsStream("/WEB-INF/" + path)) {
+                out.println(path + " archive " + (stream == null ? -1 : stream.read()));
+            }
+        }
+    }
+}

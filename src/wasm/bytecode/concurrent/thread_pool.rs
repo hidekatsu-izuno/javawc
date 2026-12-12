@@ -3,6 +3,7 @@
 mod configuration;
 mod delegated;
 mod execute;
+mod fork_join;
 mod lifecycle;
 mod scheduled;
 
@@ -76,6 +77,13 @@ const BLOCKING_QUEUE: Builtin = Builtin::Concurrent(Class::BlockingQueue);
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(in crate::wasm::bytecode) enum Kind {
+    ForkPool,
+    ForkFactory,
+    DefaultForkFactory,
+    ForkThread,
+    ForkAdapter,
+    ForkTask,
+    SubmittedTask,
     Pool,
     Worker,
     Handler,
@@ -98,7 +106,11 @@ pub(in crate::wasm::bytecode) enum Kind {
 
 use Kind::*;
 
-const fn builtin(kind: Kind) -> Builtin {
+pub(in crate::wasm::bytecode) const FORK_POOL: Builtin = builtin(ForkPool);
+pub(in crate::wasm::bytecode) const FORK_FACTORY: Builtin = builtin(ForkFactory);
+pub(in crate::wasm::bytecode) const DEFAULT_FORK_FACTORY: Builtin = builtin(DefaultForkFactory);
+
+pub(in crate::wasm::bytecode) const fn builtin(kind: Kind) -> Builtin {
     Builtin::Concurrent(Class::Pool(kind))
 }
 
@@ -126,6 +138,15 @@ pub(in crate::wasm::bytecode) fn signature(
 impl Kind {
     pub(super) fn name(self) -> &'static str {
         match self {
+            ForkPool => "java/util/concurrent/ForkJoinPool",
+            ForkFactory => "java/util/concurrent/ForkJoinPool$ForkJoinWorkerThreadFactory",
+            DefaultForkFactory => {
+                "java/util/concurrent/ForkJoinPool$DefaultForkJoinWorkerThreadFactory"
+            }
+            ForkThread => "java/util/concurrent/ForkJoinWorkerThread",
+            ForkAdapter => "javawc/internal/ForkJoinThreadFactory",
+            ForkTask => "java/util/concurrent/ForkJoinTask",
+            SubmittedTask => "javawc/internal/SubmittedForkJoinTask",
             Pool => "java/util/concurrent/ThreadPoolExecutor",
             Worker => "java/util/concurrent/ThreadPoolExecutor$Worker",
             Handler => "java/util/concurrent/RejectedExecutionHandler",
@@ -155,7 +176,9 @@ impl Kind {
 
     pub(super) fn parent(self) -> Builtin {
         match self {
-            Pool => Builtin::Concurrent(Class::AbstractExecutorService),
+            ForkThread => Builtin::Thread,
+            SubmittedTask => builtin(ForkTask),
+            Pool | ForkPool => Builtin::Concurrent(Class::AbstractExecutorService),
             DelegatedScheduled | FinalizableSingle | AutoShutdownSingle => builtin(Delegated),
             ScheduledPool => builtin(Pool),
             ScheduledTask => super::future_task::TASK,
@@ -167,7 +190,9 @@ impl Kind {
     pub(super) fn access(self) -> u16 {
         use crate::java::classfile::{ABSTRACT, FINAL, INTERFACE};
         match self {
-            Handler | ScheduledService | ScheduledFuture | RunnableScheduled => {
+            ForkTask => PUBLIC | ABSTRACT,
+            DefaultForkFactory | ForkAdapter | SubmittedTask => FINAL,
+            ForkFactory | Handler | ScheduledService | ScheduledFuture | RunnableScheduled => {
                 PUBLIC | ABSTRACT | INTERFACE
             }
             Worker | ScheduledTask | AutoShutdownAction => FINAL,
@@ -179,6 +204,9 @@ impl Kind {
 
     pub(super) fn interfaces(self) -> &'static [Builtin] {
         match self {
+            DefaultForkFactory => &[Builtin::Concurrent(Class::Pool(ForkFactory))],
+            ForkAdapter => &[Builtin::Sam(sam::THREAD_FACTORY)],
+            ForkTask => &[Builtin::Concurrent(Class::Future), Builtin::Serializable],
             Worker | AutoShutdownAction => &[Builtin::Sam(sam::RUNNABLE)],
             Delegated | ScheduledService => &[super::executor::EXECUTOR_SERVICE],
             ScheduledFuture => &[
@@ -203,6 +231,9 @@ impl Kind {
 
     pub(super) fn fields(self) -> &'static [ValType] {
         match self {
+            ForkPool => fork_join::FIELDS,
+            ForkThread => &[PAYLOAD, ValType::I32],
+            ForkAdapter | ForkTask => &[PAYLOAD],
             Pool => &[
                 ValType::I32,
                 ValType::I32,
@@ -259,11 +290,13 @@ pub(super) enum Method {
     Text,
     Delegate(delegated::Operation),
     Scheduled(scheduled::Method),
+    Fork(fork_join::Method),
 }
 
 impl Method {
     pub(super) fn since(self) -> u16 {
         match self {
+            Self::Fork(method) => method.since(),
             Self::Delegate(method) => method.since(),
             _ => 8,
         }
@@ -271,12 +304,14 @@ impl Method {
 
     pub(super) fn find(class: Class, name: &str, descriptor: &str) -> Option<Self> {
         Self::operation(class, name, descriptor)
+            .or_else(|| fork_join::Method::operation(class, name, descriptor).map(Self::Fork))
             .or_else(|| delegated::Operation::find(class, name, descriptor).map(Self::Delegate))
             .or_else(|| scheduled::Method::find(class, name, descriptor).map(Self::Scheduled))
     }
 
     pub(super) fn signatures(class: Class) -> impl Iterator<Item = (&'static str, &'static str)> {
         Self::operation_signatures(class)
+            .chain(fork_join::Method::operation_signatures(class))
             .chain(delegated::Operation::signatures(class))
             .chain(scheduled::Method::signatures(class))
     }
@@ -335,6 +370,7 @@ impl Method {
             Self::Factory { .. } => PUBLIC | STATIC,
             Self::Reject(Handler) => PUBLIC | crate::java::classfile::ABSTRACT,
             Self::RunHook => PROTECTED,
+            Self::Fork(method) => method.flags(),
             Self::Delegate(method) => method.flags(),
             Self::Scheduled(method) => method.flags(),
             Self::AddWorker | Self::WorkerExit => crate::java::classfile::PRIVATE,
@@ -373,6 +409,7 @@ impl Method {
         code: &mut Vec<W<'static>>,
     ) -> Result<Vec<ValType>> {
         match self {
+            Self::Fork(method) => method.emit(class, linker, code),
             Self::Init(factory, handler) => init(class, factory, handler, linker, code),
             Self::Factory { cached, supplied } => factory(cached, supplied, linker, code),
             Self::PolicyInit | Self::RunHook | Self::OnShutdown => Ok(Vec::new()),

@@ -19,9 +19,15 @@ use super::{
     read_value, standard,
 };
 
+pub(super) mod pattern;
+
 const FACTORY: &str = "java/lang/invoke/StringConcatFactory";
 const CONCAT: &str = "(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;)Ljava/lang/invoke/CallSite;";
 const CONCAT_CONSTANTS: &str = "(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;Ljava/lang/String;[Ljava/lang/Object;)Ljava/lang/invoke/CallSite;";
+
+pub(super) fn is_bootstrap(site: &DynamicCall<'_>) -> bool {
+    site.bootstrap.class == FACTORY
+}
 
 pub(super) fn check_bootstrap(site: &DynamicCall<'_>) -> Result<()> {
     let bootstrap = &site.bootstrap;
@@ -60,9 +66,50 @@ pub(super) struct Input {
     pub code: Vec<W<'static>>,
 }
 
+// Keep the common javac path entirely static. Class and method constants
+// require access checks and dynamic constants can execute application code.
+pub(super) fn requires_resolution(
+    class: &ClassFile,
+    site: &DynamicCall<'_>,
+    params: usize,
+) -> Result<bool> {
+    for &index in site.arguments {
+        if !class.is_inline_literal(index)? {
+            return Ok(true);
+        }
+    }
+    runtime_pattern(class, site, params)
+}
+
+// Malformed recipes must fail at first use, where Java code can catch the
+// BootstrapMethodError. Use the same validation as for a computed recipe.
+pub(super) fn runtime_pattern(
+    class: &ClassFile,
+    site: &DynamicCall<'_>,
+    params: usize,
+) -> Result<bool> {
+    let Some((&index, constants)) = site.arguments.split_first() else {
+        return Ok(false);
+    };
+    if !class.is_inline_literal(index)? {
+        return Ok(true);
+    }
+    let Literal::String(pattern) = class.literal(index)? else {
+        return Ok(true);
+    };
+    let mut counts = [0usize; 2];
+    for unit in pattern {
+        if matches!(unit, 1 | 2) {
+            counts[unit as usize - 1] += 1;
+        }
+    }
+    Ok(counts != [params, constants.len()])
+}
+
 pub(super) fn compile<R: Read + Seek>(
     class: &ClassFile,
     site: &DynamicCall<'_>,
+    resolve: Option<u32>,
     linker: &mut Linker<R>,
 ) -> Result<(Signature, Body)> {
     check_bootstrap(site)?;
@@ -80,7 +127,7 @@ pub(super) fn compile<R: Read + Seek>(
     );
 
     let (mut descriptors, _) = site.descriptor[1..].split_once(')').unwrap();
-    let arguments = signature
+    let mut arguments = signature
         .params
         .iter()
         .map(|&kind| {
@@ -95,15 +142,33 @@ pub(super) fn compile<R: Read + Seek>(
             })
         })
         .collect::<Result<Vec<_>>>()?;
-    let (parts, literal_length) = recipe(class, site, arguments.len(), linker)?;
-    let body = emit_parts(
-        arguments,
-        parts,
-        literal_length,
-        string,
-        Input::default(),
-        linker,
-    )?;
+    if let Some(resolve) = resolve
+        && runtime_pattern(class, site, arguments.len())?
+    {
+        let body = pattern::compile(arguments, site.arguments.len() - 1, resolve, string, linker)?;
+        return Ok((signature, body));
+    }
+    let (parts, literal_length) = recipe(class, site, arguments.len(), resolve.is_some(), linker)?;
+    let mut input = Input::default();
+    if let Some(resolve) = resolve {
+        let array = linker.classes.load("[Ljava/lang/String;")?;
+        let base = arguments.len() as u32;
+        let count = site.arguments.len() - 1;
+        arguments.extend(std::iter::repeat_n(Argument::String, count));
+        input.locals.extend(std::iter::repeat_n(PAYLOAD, count));
+        input.code.extend([W::Call(resolve), W::LocalSet(base)]);
+        // Unpack backwards so the array local can hold the first string.
+        for i in (0..count as u32).rev() {
+            input.code.extend([
+                W::LocalGet(base),
+                W::RefCastNonNull(HeapType::Concrete(array)),
+                W::I32Const(i as i32),
+                W::ArrayGet(array),
+                W::LocalSet(base + i),
+            ]);
+        }
+    }
+    let body = emit_parts(arguments, parts, literal_length, string, input, linker)?;
     Ok((signature, body))
 }
 
@@ -252,6 +317,7 @@ fn recipe<R: Read + Seek>(
     class: &ClassFile,
     site: &DynamicCall<'_>,
     params: usize,
+    runtime: bool,
     linker: &mut Linker<R>,
 ) -> Result<(Vec<Part>, i64)> {
     if site.bootstrap.name == "makeConcat" {
@@ -268,7 +334,7 @@ fn recipe<R: Read + Seek>(
     let Literal::String(pattern) = class.literal(pattern)? else {
         bail!("concatenation recipe must be a string");
     };
-    let mut constants = constants.iter();
+    let mut constants = constants.iter().enumerate();
     let mut parts = Vec::new();
     let mut literal = Vec::new();
     let mut literal_length = 0;
@@ -291,8 +357,14 @@ fn recipe<R: Read + Seek>(
                 argument += 1;
             }
             2 => {
-                let &constant = constants.next().context("missing concatenation constant")?;
-                insert_constant(class.literal(constant)?, release, &mut literal)?;
+                let (index, &constant) =
+                    constants.next().context("missing concatenation constant")?;
+                if runtime {
+                    flush(&mut literal, &mut parts)?;
+                    parts.push(Part::Argument((params + index) as u32));
+                } else {
+                    insert_constant(class.literal(constant)?, release, &mut literal)?;
+                }
             }
             unit => literal.push(unit),
         }
@@ -320,7 +392,7 @@ fn insert_constant(constant: Literal, release: u16, literal: &mut Vec<u16>) -> R
             floating_text_for_release(bits as i64, true, release)
         }
         Literal::Class(_) => {
-            bail!("class constants in concatenation recipes require Class.toString")
+            unreachable!("class literals are resolved at linkage")
         }
     };
     literal.extend(text.encode_utf16());

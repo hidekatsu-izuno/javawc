@@ -139,7 +139,7 @@ impl Access {
         if access == Lookup::Stream {
             linker
                 .resource_table()?
-                .open_stream(ENTRY, START, &mut code);
+                .open_stream(ENTRY, START, false, &mut code);
         } else {
             code.push(W::LocalGet(ENTRY));
             indexed_url(linker, &mut code);

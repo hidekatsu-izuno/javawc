@@ -20,7 +20,7 @@ use super::Class;
 use crate::wasm::bytecode::{
     Body, Signature, Value,
     classes::Classes,
-    documents::{field, nonnull},
+    documents::{field, nonnull, virtual_call},
     exceptions::{self, Builtin, PAYLOAD, TAG},
     link::{Linker, NULL_REF},
     reflection::CLASS_ID,
@@ -38,12 +38,34 @@ pub(in crate::wasm::bytecode) fn emit<R: Read + Seek>(
     mirror: u32,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
-) -> Vec<ValType> {
+) -> Result<Vec<ValType>> {
     const POLICY: u32 = 2;
     const DECLARATION: u32 = 3;
     let info = linker.annotation_metadata();
     let malformed = linker.exception(Builtin::Annotation(Class::FormatError));
     nonnull(QUERY, linker, code);
+    let get_annotation = virtual_call(
+        Builtin::Class,
+        "getAnnotation",
+        "(Ljava/lang/Class;)Ljava/lang/annotation/Annotation;",
+        linker,
+    )?;
+    field(mirror, CLASS_ID, SUBJECT, code);
+    code.extend([W::I32Const(CLASS_ID_BASE), W::I32GeS]);
+    field(mirror, CLASS_ID, SUBJECT, code);
+    code.extend([
+        W::I32Const(i32::MAX),
+        W::I32Ne,
+        W::I32And,
+        W::If(BlockType::Empty),
+        W::LocalGet(SUBJECT),
+        W::LocalGet(QUERY),
+        W::Call(get_annotation),
+        W::RefIsNull,
+        W::I32Eqz,
+        W::Return,
+        W::End,
+    ]);
     field(mirror, FLAGS, QUERY, code);
     code.extend([
         W::I32Const(i32::from(ANNOTATION)),
@@ -100,7 +122,7 @@ pub(in crate::wasm::bytecode) fn emit<R: Read + Seek>(
         W::End,
         W::I32Const(0),
     ]);
-    vec![ValType::I32; 2]
+    Ok(vec![ValType::I32; 2])
 }
 
 fn check_malformed(exception: u32, code: &mut Vec<W<'static>>) {
@@ -326,6 +348,7 @@ pub(in crate::wasm::bytecode) fn platform_annotations(
         }
         FunctionalInterface => vec![documented, retention("RUNTIME"), target(&["TYPE"])],
         BeanTransient => vec![target(&["METHOD"]), retention("RUNTIME")],
+        ConstructorProperties => vec![documented, target(&["CONSTRUCTOR"]), retention("RUNTIME")],
         SafeVarargs => vec![
             documented,
             retention("RUNTIME"),

@@ -9,7 +9,7 @@ use std::{
 use h2::client;
 use http_body_util::BodyExt;
 use hyper::{
-    Request, Response, StatusCode, Uri,
+    Request, Response, StatusCode,
     body::Bytes,
     client::conn::http1,
     header::{self, HeaderMap, HeaderValue},
@@ -28,27 +28,29 @@ use crate::runtime_cli::{
 use super::h2_exchange::{self, by_deadline, h2_error, wrap};
 use super::interim::Tracker;
 use super::local_address::{self, LocalAddress};
-use super::request_headers;
+use crate::runtime_cli::http_tls::prepare_http1;
 
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(600);
 const SETTINGS: &str = "http2-settings";
 // Base64url of SETTINGS_ENABLE_PUSH=0, matching the h2 client's initial SETTINGS.
 const NO_PUSH_SETTINGS: &str = "AAIAAAAA";
+const PUSH_SETTINGS: &str = "AAIAAAAB";
+type Origin = (Authority, bool);
 const CONNECTION_RECEIVE_WINDOW: u32 = 8 * 1024 * 1024;
 
 #[derive(Default)]
-pub(super) struct Pool {
-    origins: Mutex<HashMap<Authority, Arc<Connection>>>,
+pub(in crate::runtime_cli) struct Pool {
+    origins: Mutex<HashMap<Origin, Arc<Connection>>>,
 }
 
 impl Pool {
-    fn get(&self, origin: &Authority) -> Option<Arc<Connection>> {
+    fn get(&self, origin: &Origin) -> Option<Arc<Connection>> {
         let mut entries = self.origins.lock().expect("cleartext HTTP/2 connections");
         entries.retain(|_, entry| !entry.driver.is_finished());
         entries.get(origin).cloned()
     }
 
-    fn insert(&self, origin: Authority, connection: Arc<Connection>) {
+    fn insert(&self, origin: Origin, connection: Arc<Connection>) {
         // Concurrent first requests can both upgrade. Keep the existing live
         // connection for later requests and let the other response own its I/O.
         let mut entries = self.origins.lock().expect("cleartext HTTP/2 connections");
@@ -60,7 +62,7 @@ impl Pool {
         }
     }
 
-    fn remove(&self, origin: &Authority, connection: &Arc<Connection>) {
+    fn remove(&self, origin: &Origin, connection: &Arc<Connection>) {
         let mut entries = self.origins.lock().expect("cleartext HTTP/2 connections");
         if entries
             .get(origin)
@@ -84,7 +86,7 @@ struct Connection {
     label: ConnectionLabel,
 }
 
-pub(super) async fn send(
+pub(in crate::runtime_cli) async fn send(
     request: Request<WasiBody>,
     options: RequestOptions,
     pool: Option<&Pool>,
@@ -94,6 +96,7 @@ pub(super) async fn send(
         .authority()
         .ok_or(Error::HttpRequestUriInvalid)?
         .clone();
+    let origin = (origin, h2_exchange::wants_push(&request));
     let head_deadline = Instant::now() + options.first_byte_timeout.unwrap_or(DEFAULT_TIMEOUT);
     if let Some(pool) = pool
         && let Some(connection) = pool.get(&origin)
@@ -111,13 +114,13 @@ pub(super) async fn send(
 
 async fn upgrade(
     mut request: Request<WasiBody>,
-    origin: Authority,
+    origin: Origin,
     pool: Option<&Pool>,
     head_deadline: Instant,
     options: RequestOptions,
 ) -> Result<(Response<WasiBody>, Option<Driver>), Error> {
-    let host = tls::host_name(origin.host());
-    let port = origin.port_u16().unwrap_or(80);
+    let host = tls::host_name(origin.0.host());
+    let port = origin.0.port_u16().unwrap_or(80);
     let local = LocalAddress::for_request(&request);
     let expect = expect::Settings::for_request(&request);
     let (mut sender, connection) =
@@ -131,15 +134,7 @@ async fn upgrade(
         .map_err(|_| Error::ConnectionTimeout)??;
     let worker = runtime::spawn(connection.with_upgrades());
     let method = request.method().clone();
-    request_headers::prepare_http1(&mut request)?;
-    let path = request
-        .uri()
-        .path_and_query()
-        .map_or("/", |path| path.as_str());
-    *request.uri_mut() = Uri::builder()
-        .path_and_query(path)
-        .build()
-        .map_err(|_| Error::HttpRequestUriInvalid)?;
+    prepare_http1(&mut request, false)?;
     request
         .headers_mut()
         .entry(header::CONNECTION)
@@ -151,7 +146,14 @@ async fn upgrade(
     request
         .headers_mut()
         .entry(SETTINGS)
-        .or_insert(HeaderValue::from_static(NO_PUSH_SETTINGS));
+        .or_insert(HeaderValue::from_static(if origin.1 {
+            PUSH_SETTINGS
+        } else {
+            NO_PUSH_SETTINGS
+        }));
+    let handler = request
+        .extensions_mut()
+        .remove::<h2_exchange::PushHandler>();
     let tracker = request.extensions().get::<Tracker>().cloned();
     let mut response = by_deadline(head_deadline, sender.send_request(request)).await??;
     expect.restore(&mut response);
@@ -172,7 +174,7 @@ async fn upgrade(
     // Keep connection credit available while Java holds an unread stream.
     // Each stream still uses the default receive window.
     builder
-        .enable_push(false)
+        .enable_push(origin.1)
         .initial_connection_window_size(CONNECTION_RECEIVE_WINDOW);
     let (mut sender, h2) = by_deadline(head_deadline, builder.handshake(TokioIo::new(socket)))
         .await?
@@ -186,7 +188,12 @@ async fn upgrade(
     });
     let response = by_deadline(
         head_deadline,
-        h2_exchange::final_response(response, None, tracker.as_ref()),
+        h2_exchange::final_response(
+            response,
+            None,
+            tracker.as_ref(),
+            h2_exchange::push_context(handler, options, connection.clone(), label, None),
+        ),
     )
     .await??;
     if let Some(pool) = pool {
@@ -211,7 +218,16 @@ async fn send_again(
     deadline: Instant,
     options: RequestOptions,
 ) -> Result<(Response<WasiBody>, Option<Driver>), Error> {
-    let (response, driver) = h2_exchange::send(request, sender, deadline).await?;
+    let (response, driver) = h2_exchange::send(
+        request,
+        sender,
+        deadline,
+        options,
+        connection.clone(),
+        connection.label,
+        None,
+    )
+    .await?;
     Ok((
         connection.label.attach(wrap(response, options, connection)),
         driver,

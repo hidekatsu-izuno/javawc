@@ -111,6 +111,7 @@ pub(super) enum Method {
     AtOffset,
     From,
     Parse,
+    ParseFormatted,
     String,
     Comparison(Relation),
     Equal,
@@ -144,6 +145,7 @@ impl Method {
         (LocalTime, "atDate", "(Ljava/time/LocalDate;)Ljava/time/LocalDateTime;") => Self::AtDate,
         (LocalTime, "atOffset", "(Ljava/time/ZoneOffset;)Ljava/time/OffsetTime;") => Self::AtOffset,
         (LocalTime, "from", "(Ljava/time/temporal/TemporalAccessor;)Ljava/time/LocalTime;") => Self::From,
+        (LocalTime, "parse", "(Ljava/lang/CharSequence;Ljava/time/format/DateTimeFormatter;)Ljava/time/LocalTime;") => Self::ParseFormatted,
         (LocalTime, "parse", "(Ljava/lang/CharSequence;)Ljava/time/LocalTime;") => Self::Parse,
         (LocalTime, "toString", "()Ljava/lang/String;") => Self::String,
         (LocalTime, "compareTo", "(Ljava/time/LocalTime;)I") => Self::Comparison(Relation::Compare),
@@ -169,6 +171,7 @@ impl Method {
                 | Self::Of(_)
                 | Self::OfDay(_)
                 | Self::OfInstant
+                | Self::ParseFormatted
                 | Self::Parse
                 | Self::From => STATIC,
                 Self::Comparison(Relation::Bridge) => BRIDGE | SYNTHETIC,
@@ -307,6 +310,14 @@ impl Method {
             Self::From => {
                 from_temporal(LocalTime, linker, &mut code)?;
                 locals.push(PAYLOAD);
+            }
+            Self::ParseFormatted => {
+                locals = super::zoned_date_time::parse_formatted(
+                    Builtin::LocalTime,
+                    class,
+                    linker,
+                    &mut code,
+                )?
             }
             Self::Parse => {
                 parse_parts(abi::ISO_TIME, linker, &mut locals, &mut code)?;

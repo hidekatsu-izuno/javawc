@@ -100,6 +100,7 @@ impl Method {
             Self::GetDefault | Self::SetDefault => {
                 let slot = linker.object_constant(Builtin::Http(CookieHandler), "defaultHandler");
                 if matches!(self, Self::SetDefault) {
+                    linker.publish_shared_object(0, code);
                     let handler = instance(CookieHandler, linker);
                     code.extend([
                         W::LocalGet(0),

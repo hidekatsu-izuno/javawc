@@ -26,7 +26,7 @@ pub(in crate::wasm::bytecode) struct Linked {
     mirror: u32,
     executable: u32,
     enclosing: u32,
-    linked_method: Option<u32>,
+    executable_factory: Option<u32>,
     not_found: Vec<W<'static>>,
 }
 
@@ -36,9 +36,7 @@ impl Linked {
             kind,
             mirror: linker.classes.load_builtin(Builtin::Class),
             executable: linker.builtin_instance(kind.builtin()),
-            linked_method: (kind == Kind::Method)
-                .then(|| linker.linked_method_factory())
-                .flatten(),
+            executable_factory: linker.linked_member_factory(kind),
             enclosing: documents::virtual_call(
                 Builtin::Class,
                 "getEnclosingClass",
@@ -116,7 +114,13 @@ impl Linked {
                 descriptor: descriptor.clone(),
             };
             if let Some((id, kind)) = generics.enclosing_member(&reference) {
-                method_object(kind, self.executable, id, self.linked_method, &mut code);
+                method_object(
+                    kind,
+                    self.executable,
+                    id,
+                    self.executable_factory,
+                    &mut code,
+                );
                 code.push(W::Return);
             } else {
                 code.extend_from_slice(&self.not_found);
@@ -132,7 +136,7 @@ pub(in crate::wasm::bytecode) struct Runtime {
     pub kind: Kind,
     mirror: u32,
     executable: u32,
-    linked_method: Option<u32>,
+    executable_factory: Option<u32>,
     chars: u32,
     not_found: Vec<W<'static>>,
     code: Vec<W<'static>>,
@@ -197,9 +201,7 @@ impl Runtime {
             kind,
             mirror,
             executable,
-            linked_method: (kind == Kind::Method)
-                .then(|| linker.linked_method_factory())
-                .flatten(),
+            executable_factory: linker.linked_member_factory(kind),
             chars,
             not_found,
             code,
@@ -296,7 +298,7 @@ impl Runtime {
             self.kind,
             self.executable,
             W::LocalGet(record),
-            self.linked_method,
+            self.executable_factory,
             &mut code,
         );
         code.extend([W::Return, W::End]);

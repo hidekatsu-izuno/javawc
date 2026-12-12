@@ -3,13 +3,70 @@
 use super::super::{ACCESSIBLE, Call, MEMBER_ID, Type, invoke, member};
 use super::{executables::TypeResolution, *};
 use crate::java::classfile::{FINAL, STATIC};
+use crate::wasm::archive_runtime::method_metadata::{FieldAccess, Owner as ReflectionOwner, Query};
 
-const OWNER: u32 = 2;
+pub(super) const OWNER: u32 = 2;
 const NAME: u32 = 3;
 const TYPE: u32 = 4;
-const FLAGS: u32 = 5;
+pub(super) const FLAGS: u32 = 5;
 const HASH: u32 = 6;
 const FIELDS: &str = "()[Ljava/lang/reflect/Field;";
+
+pub(in crate::wasm::bytecode) fn reflection_entry<R: Read + Seek>(
+    member: u32,
+    query: Query,
+    linker: &mut Linker<R>,
+) -> (Signature, Body) {
+    let field = linker.builtin_instance(Builtin::Field);
+    let mut code = Vec::new();
+    // Use the same reflection tables as an archive field in this image.
+    super::super::method_object(Kind::Field, field, member, None, &mut code);
+    if query.has_operand() {
+        code.push(W::LocalGet(0));
+    }
+    code.push(W::Call(
+        linker.local_reflection_metadata(ReflectionOwner::Field, query),
+    ));
+    if query.scalar() {
+        code.push(W::RefI31);
+    }
+    code.push(W::End);
+    (
+        Signature {
+            params: vec![Value::Ref(OBJECT)],
+            result: Some(Value::Ref(OBJECT)),
+        },
+        Body::new([], code),
+    )
+}
+
+pub(in crate::wasm::bytecode) fn forward_metadata<R: Read + Seek>(
+    query: Query,
+    id: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) {
+    let field = linker.builtin_instance(Builtin::Field);
+    documents::field(field, MEMBER_ID, 0, code);
+    code.extend([
+        W::LocalTee(id),
+        W::I32Const(dynamic_class::FIELD_ID_LIMIT),
+        W::I32LtS,
+        W::If(BlockType::Empty),
+        W::LocalGet(id),
+        W::I32Const(query as i32),
+        if query.has_operand() {
+            W::LocalGet(1)
+        } else {
+            W::RefNull(NULL_REF)
+        },
+        W::Call(linker.import(Import::ReadDefinedFieldMetadata)),
+    ]);
+    if query.scalar() {
+        code.extend([W::RefCastNonNull(HeapType::I31), W::I31GetU]);
+    }
+    code.extend([W::Return, W::End]);
+}
 
 pub(in crate::wasm::bytecode) fn declared<R: Read + Seek>(
     public: bool,
@@ -265,13 +322,24 @@ pub(in crate::wasm::bytecode::reflection) fn metadata(
 pub(in crate::wasm::bytecode) fn access<R: Read + Seek>(
     caller: u32,
     call: Call,
+    builtin: bool,
     linker: &mut Linker<R>,
 ) -> Result<(Signature, Body)> {
-    let signature = call.signature(true, linker)?;
+    let mut signature = call.signature(true, linker)?;
+    let field = linker.builtin_instance(Builtin::Field);
+    let original = builtin.then(|| {
+        let parameter = signature.params.len() as u32;
+        signature.params.push(Value::Ref(field));
+        parameter
+    });
+    let access = linker.import(if builtin {
+        Import::AccessLinkedBuiltinField
+    } else {
+        Import::AccessDefinedField
+    });
     let first = signature.params.len() as u32;
     let (flags, ty, reference, read_only) = (first, first + 1, first + 2, first + 3);
     let type_id = first + 4;
-    let field = linker.builtin_instance(Builtin::Field);
     let denied = linker.exception(Builtin::IllegalAccessException);
     let illegal = linker.exception(Builtin::IllegalArgumentException);
     let instance = documents::virtual_call(
@@ -280,7 +348,6 @@ pub(in crate::wasm::bytecode) fn access<R: Read + Seek>(
         "(Ljava/lang/Object;)Z",
         linker,
     )?;
-    let check = call == Call::CanAccess;
     let mut code = Vec::new();
     documents::field(field, FLAGS, 0, &mut code);
     code.push(W::LocalSet(flags));
@@ -290,30 +357,35 @@ pub(in crate::wasm::bytecode) fn access<R: Read + Seek>(
         W::I32And,
         W::I32Eqz,
     ];
-    if check {
-        code.extend(instance_field.clone());
-        code.extend([W::LocalGet(1), W::RefIsNull, W::I32Eq]);
-        throw_if(illegal, &mut code);
-    } else {
-        code.extend(instance_field.clone());
-        code.push(W::If(BlockType::Empty));
-        documents::nonnull(1, linker, &mut code);
-        code.push(W::End);
-        permission(field, flags, caller, linker, &mut code);
-        code.push(W::I32Eqz);
-        throw_if(denied, &mut code);
-    }
+    code.extend(instance_field.clone());
+    code.push(W::If(BlockType::Empty));
+    documents::nonnull(1, linker, &mut code);
+    code.push(W::End);
+    permission(field, flags, caller, linker, &mut code);
+    code.push(W::I32Eqz);
+    throw_if(denied, &mut code);
     code.extend(instance_field);
     code.push(W::If(BlockType::Empty));
     documents::field(field, OWNER, 0, &mut code);
     code.extend([W::LocalGet(1), W::Call(instance), W::I32Eqz]);
     throw_if(illegal, &mut code);
-    code.push(W::End);
-    if check {
-        permission(field, flags, caller, linker, &mut code);
-        code.push(W::End);
-        return Ok((signature, Body::new([ValType::I32], code)));
+    code.push(W::Else);
+    // Java initializes the class when it obtains the static field accessor.
+    if let Some(original) = original {
+        code.extend([
+            W::LocalGet(original),
+            W::RefCastNonNull(HeapType::Concrete(field)),
+            W::RefNull(NULL_REF),
+            W::I32Const(FieldAccess::Initialize as i32),
+            W::RefNull(NULL_REF),
+            W::Call(access),
+            W::Drop,
+        ]);
+    } else {
+        documents::field(field, MEMBER_ID, 0, &mut code);
+        code.push(W::Call(linker.import(Import::InitializeDefinedStaticField)));
     }
+    code.push(W::End);
 
     if call.writes() {
         code.extend([
@@ -353,39 +425,55 @@ pub(in crate::wasm::bytecode) fn access<R: Read + Seek>(
         ]);
         match call {
             Call::Get(target) if target.is_none_or(|target| primitive.widens_to(target)) => {
-                load_field_args(field, false, &mut code);
-                code.extend([
-                    W::I64Const(0),
-                    W::RefNull(NULL_REF),
-                    W::Call(linker.import(Import::AccessDefinedField)),
-                    W::Drop,
-                ]);
-                unpack(primitive, &mut code);
+                load_field_args(field, original, FieldAccess::Read, &mut code);
+                if !builtin {
+                    code.push(W::I64Const(0));
+                }
+                code.extend([W::RefNull(NULL_REF), W::Call(access)]);
+                if !builtin {
+                    code.push(W::Drop);
+                    unpack(primitive, &mut code);
+                    if target.is_none() {
+                        code.push(W::Call(linker.wrapper_factory(primitive)));
+                    }
+                }
                 if let Some(target) = target {
+                    if builtin {
+                        let wrapper = linker.builtin_instance(Builtin::Wrapper(primitive));
+                        code.extend([
+                            W::RefCastNonNull(HeapType::Concrete(wrapper)),
+                            W::StructGet {
+                                struct_type_index: wrapper,
+                                field_index: 0,
+                            },
+                        ]);
+                    }
                     primitive.convert(target, &mut code);
-                } else {
-                    code.push(W::Call(linker.wrapper_factory(primitive)));
                 }
                 code.push(W::Return);
             }
             Call::Set(source) if source.is_none_or(|source| source.widens_to(primitive)) => {
                 code.push(W::LocalGet(read_only));
                 throw_if(denied, &mut code);
-                load_field_args(field, true, &mut code);
+                load_field_args(field, original, FieldAccess::Write, &mut code);
                 code.push(W::LocalGet(2));
                 if let Some(source) = source {
                     source.convert(primitive, &mut code);
-                } else {
+                    if builtin {
+                        code.push(W::Call(linker.wrapper_factory(primitive)));
+                    }
+                } else if !builtin {
                     invoke::argument(Type::Primitive(primitive), linker, &mut code);
                 }
-                pack(primitive, &mut code);
-                code.extend([
-                    W::RefNull(NULL_REF),
-                    W::Call(linker.import(Import::AccessDefinedField)),
-                    W::Drop,
-                    W::Drop,
-                    W::Return,
-                ]);
+                if !builtin {
+                    pack(primitive, &mut code);
+                    code.push(W::RefNull(NULL_REF));
+                }
+                code.extend([W::Call(access), W::Drop]);
+                if !builtin {
+                    code.push(W::Drop);
+                }
+                code.push(W::Return);
             }
             _ => code.extend(exceptions::throw_new(illegal)),
         }
@@ -393,15 +481,14 @@ pub(in crate::wasm::bytecode) fn access<R: Read + Seek>(
     }
     match call {
         Call::Get(None) => {
-            load_field_args(field, false, &mut code);
-            code.extend([
-                W::I64Const(0),
-                W::RefNull(NULL_REF),
-                W::Call(linker.import(Import::AccessDefinedField)),
-                W::LocalSet(reference),
-                W::Drop,
-                W::LocalGet(reference),
-            ]);
+            load_field_args(field, original, FieldAccess::Read, &mut code);
+            if !builtin {
+                code.push(W::I64Const(0));
+            }
+            code.extend([W::RefNull(NULL_REF), W::Call(access)]);
+            if !builtin {
+                code.extend([W::LocalSet(reference), W::Drop, W::LocalGet(reference)]);
+            }
         }
         Call::Set(None) => {
             code.push(W::LocalGet(read_only));
@@ -420,14 +507,14 @@ pub(in crate::wasm::bytecode) fn access<R: Read + Seek>(
             ]);
             throw_if(illegal, &mut code);
             code.push(W::End);
-            load_field_args(field, true, &mut code);
-            code.extend([
-                W::I64Const(0),
-                W::LocalGet(2),
-                W::Call(linker.import(Import::AccessDefinedField)),
-                W::Drop,
-                W::Drop,
-            ]);
+            load_field_args(field, original, FieldAccess::Write, &mut code);
+            if !builtin {
+                code.push(W::I64Const(0));
+            }
+            code.extend([W::LocalGet(2), W::Call(access), W::Drop]);
+            if !builtin {
+                code.push(W::Drop);
+            }
         }
         _ => code.extend(exceptions::throw_new(illegal)),
     }
@@ -453,7 +540,7 @@ fn permission<R: Read + Seek>(
         W::If(BlockType::Result(ValType::I32)),
         W::I32Const(1),
         W::Else,
-        W::Call(linker.class_mirror(caller).1),
+        W::Call(linker.class_mirror(linker.classes.defining_class(caller)).1),
     ]);
     documents::field(field, OWNER, 0, code);
     code.extend([
@@ -482,9 +569,21 @@ fn throw_if(exception: u32, code: &mut Vec<W<'static>>) {
     code.push(W::End);
 }
 
-fn load_field_args(field: u32, write: bool, code: &mut Vec<W<'static>>) {
-    documents::field(field, MEMBER_ID, 0, code);
-    code.extend([W::LocalGet(1), W::I32Const(i32::from(write))]);
+fn load_field_args(
+    field: u32,
+    original: Option<u32>,
+    operation: FieldAccess,
+    code: &mut Vec<W<'static>>,
+) {
+    if let Some(original) = original {
+        code.extend([
+            W::LocalGet(original),
+            W::RefCastNonNull(HeapType::Concrete(field)),
+        ]);
+    } else {
+        documents::field(field, MEMBER_ID, 0, code);
+    }
+    code.extend([W::LocalGet(1), W::I32Const(operation as i32)]);
 }
 
 fn pack(primitive: Primitive, code: &mut Vec<W<'static>>) {

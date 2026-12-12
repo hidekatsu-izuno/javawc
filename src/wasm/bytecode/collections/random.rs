@@ -1,5 +1,8 @@
 //! Java's seeded Random generator and inherited primitive operations.
 
+mod range;
+pub(in crate::wasm::bytecode) mod stream;
+
 use std::io::{Read, Seek};
 
 use anyhow::Result;
@@ -33,6 +36,15 @@ const ADDEND: i64 = 11;
 
 #[derive(Clone, Copy)]
 pub(in crate::wasm::bytecode) enum Method {
+    Stream(stream::Source),
+    Supply,
+    GeneratorInt,
+    Integer(range::Integer, bool),
+    Floating { wide: bool, ranged: bool },
+    GeneratorBytes,
+    GeneratorBoolean,
+    GeneratorDouble,
+    GeneratorFloat,
     Init(bool),
     Seed,
     Next,
@@ -48,6 +60,23 @@ pub(in crate::wasm::bytecode) enum Method {
 impl Method {
     runtime_methods! {
         [pub(super) fn] class, name, descriptor => Self;
+        (Class::RandomSupplier, "getAsLong", "()J") => Self::Supply,
+        (Random | Class::RandomGenerator, "ints", "()Ljava/util/stream/IntStream;" | "(J)Ljava/util/stream/IntStream;" | "(II)Ljava/util/stream/IntStream;" | "(JII)Ljava/util/stream/IntStream;") => Self::Stream(stream::Source::new(stream::Kind::Int, class, descriptor)),
+        (Random | Class::RandomGenerator, "longs", "()Ljava/util/stream/LongStream;" | "(J)Ljava/util/stream/LongStream;" | "(JJ)Ljava/util/stream/LongStream;" | "(JJJ)Ljava/util/stream/LongStream;") => Self::Stream(stream::Source::new(stream::Kind::Long, class, descriptor)),
+        (Random | Class::RandomGenerator, "doubles", "()Ljava/util/stream/DoubleStream;" | "(J)Ljava/util/stream/DoubleStream;" | "(DD)Ljava/util/stream/DoubleStream;" | "(JDD)Ljava/util/stream/DoubleStream;") => Self::Stream(stream::Source::new(stream::Kind::Double, class, descriptor)),
+        (Class::RandomGenerator, "nextInt", "()I") => Self::GeneratorInt,
+        (Class::RandomGenerator, "nextInt", "(I)I" | "(II)I") =>
+            Self::Integer(range::Integer::Int, descriptor == "(II)I"),
+        (Class::RandomGenerator, "nextLong", "(J)J" | "(JJ)J") =>
+            Self::Integer(range::Integer::Long, descriptor == "(JJ)J"),
+        (Class::RandomGenerator, "nextFloat", "(F)F" | "(FF)F") =>
+            Self::Floating { wide: false, ranged: descriptor == "(FF)F" },
+        (Class::RandomGenerator, "nextDouble", "(D)D" | "(DD)D") =>
+            Self::Floating { wide: true, ranged: descriptor == "(DD)D" },
+        (Class::RandomGenerator, "nextBytes", "([B)V") => Self::GeneratorBytes,
+        (Class::RandomGenerator, "nextBoolean", "()Z") => Self::GeneratorBoolean,
+        (Class::RandomGenerator, "nextDouble", "()D") => Self::GeneratorDouble,
+        (Class::RandomGenerator, "nextFloat", "()F") => Self::GeneratorFloat,
         (Random, "<init>", "()V") => Self::Init(false),
         (Random, "<init>", "(J)V") => Self::Init(true),
         (Random, "setSeed", "(J)V") => Self::Seed,
@@ -77,6 +106,54 @@ impl Method {
         mut code: Vec<W<'static>>,
     ) -> Result<Body> {
         let locals = match self {
+            Self::Stream(source) => source.emit(linker, &mut code)?,
+            Self::Supply => stream::supply(class, linker, &mut code)?,
+            Self::Integer(kind, ranged) => range::integer(kind, ranged, class, linker, &mut code)?,
+            Self::Floating { wide, ranged } => {
+                range::floating(wide, ranged, class, linker, &mut code)?
+            }
+            Self::GeneratorInt | Self::GeneratorDouble => {
+                let next = virtual_call(
+                    Builtin::Collections(Class::RandomGenerator),
+                    "nextLong",
+                    "()J",
+                    linker,
+                )?;
+                code.extend([W::LocalGet(0), W::Call(next)]);
+                if matches!(self, Self::GeneratorDouble) {
+                    code.extend([
+                        W::I64Const(11),
+                        W::I64ShrU,
+                        W::F64ConvertI64U,
+                        W::F64Const((1.0 / 9_007_199_254_740_992.0_f64).into()),
+                        W::F64Mul,
+                    ]);
+                } else {
+                    code.extend([W::I64Const(32), W::I64ShrU, W::I32WrapI64]);
+                }
+                vec![]
+            }
+            Self::GeneratorFloat | Self::GeneratorBoolean => {
+                let next = virtual_call(
+                    Builtin::Collections(Class::RandomGenerator),
+                    "nextInt",
+                    "()I",
+                    linker,
+                )?;
+                code.extend([W::LocalGet(0), W::Call(next)]);
+                if matches!(self, Self::GeneratorFloat) {
+                    code.extend([
+                        W::I32Const(8),
+                        W::I32ShrU,
+                        W::F32ConvertI32U,
+                        W::F32Const((1.0 / 16_777_216.0_f32).into()),
+                        W::F32Mul,
+                    ]);
+                } else {
+                    code.extend([W::I32Const(0), W::I32LtS]);
+                }
+                vec![]
+            }
             Self::Init(explicit) => {
                 let set_seed = virtual_call(OWNER, "setSeed", "(J)V", linker)?;
                 code.push(W::LocalGet(0));
@@ -165,8 +242,7 @@ impl Method {
                 vec![]
             }
             Self::Int(true) => {
-                bounded_int(class, linker, &mut code)?;
-                vec![ValType::I32; 3]
+                range::integer(range::Integer::RandomInt, false, class, linker, &mut code)?
             }
             Self::Long => {
                 let next = next_call(class, linker)?;
@@ -200,9 +276,15 @@ impl Method {
                 ]);
                 vec![]
             }
-            Self::Bytes => {
-                fill(linker, &mut code)?;
-                vec![ValType::I32; 4]
+            Self::Bytes | Self::GeneratorBytes => {
+                let wide = matches!(self, Self::GeneratorBytes);
+                fill(wide, linker, &mut code)?;
+                vec![
+                    ValType::I32,
+                    ValType::I32,
+                    if wide { ValType::I64 } else { ValType::I32 },
+                    ValType::I32,
+                ]
             }
             Self::Gaussian => {
                 gaussian(class, linker, &mut code)?;
@@ -227,80 +309,23 @@ fn draw(bits: i32, next: u32, code: &mut Vec<W<'static>>) {
     code.extend([W::LocalGet(0), W::I32Const(bits), W::Call(next)]);
 }
 
-fn bounded_int<R: Read + Seek>(
-    class: u32,
+fn fill<R: Read + Seek>(
+    wide: bool,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<()> {
-    const BOUND: u32 = 1;
-    const MASK: u32 = 2;
-    const BITS: u32 = 3;
-    const VALUE: u32 = 4;
-    code.extend([
-        W::LocalGet(BOUND),
-        W::I32Const(0),
-        W::I32LeS,
-        W::If(BlockType::Empty),
-    ]);
-    throw_new_with_message(
-        linker.exception(Builtin::IllegalArgumentException),
-        W::Call(word("bound must be positive", linker)),
-        code,
-    );
-    code.extend([
-        W::End,
-        W::LocalGet(BOUND),
-        W::I32Const(1),
-        W::I32Sub,
-        W::LocalSet(MASK),
-    ]);
-    let next = next_call(class, linker)?;
-    draw(31, next, code);
-    code.extend([
-        W::LocalSet(BITS),
-        W::LocalGet(BOUND),
-        W::LocalGet(MASK),
-        W::I32And,
-        W::I32Eqz,
-        W::If(BlockType::Empty),
-        W::LocalGet(BOUND),
-        W::I64ExtendI32U,
-        W::LocalGet(BITS),
-        W::I64ExtendI32U,
-        W::I64Mul,
-        W::I64Const(31),
-        W::I64ShrU,
-        W::I32WrapI64,
-        W::Return,
-        W::End,
-        W::Block(BlockType::Empty),
-        W::Loop(BlockType::Empty),
-        W::LocalGet(BITS),
-        W::LocalGet(BITS),
-        W::LocalGet(BOUND),
-        W::I32RemS,
-        W::LocalTee(VALUE),
-        W::I32Sub,
-        W::LocalGet(MASK),
-        W::I32Add,
-        W::I32Const(0),
-        W::I32GeS,
-        W::BrIf(1),
-    ]);
-    draw(31, next, code);
-    code.extend([
-        W::LocalSet(BITS),
-        W::Br(0),
-        W::End,
-        W::End,
-        W::LocalGet(VALUE),
-    ]);
-    Ok(())
-}
-
-fn fill<R: Read + Seek>(linker: &mut Linker<R>, code: &mut Vec<W<'static>>) -> Result<()> {
     let array = linker.classes.load("[B")?;
-    let next = virtual_call(OWNER, "nextInt", "()I", linker)?;
+    let next = if wide {
+        virtual_call(
+            Builtin::Collections(Class::RandomGenerator),
+            "nextLong",
+            "()J",
+            linker,
+        )?
+    } else {
+        virtual_call(OWNER, "nextInt", "()I", linker)?
+    };
+    let chunk = if wide { 8 } else { 4 };
     let [length, offset, word, limit] = [2, 3, 4, 5];
     nonnull(1, linker, code);
     code.extend([
@@ -321,9 +346,9 @@ fn fill<R: Read + Seek>(linker: &mut Linker<R>, code: &mut Vec<W<'static>>) -> R
         W::LocalGet(offset),
         W::I32Sub,
         W::LocalTee(limit),
-        W::I32Const(4),
+        W::I32Const(chunk),
         W::LocalGet(limit),
-        W::I32Const(4),
+        W::I32Const(chunk),
         W::I32LtU,
         W::Select,
         W::LocalGet(offset),
@@ -339,10 +364,15 @@ fn fill<R: Read + Seek>(linker: &mut Linker<R>, code: &mut Vec<W<'static>>) -> R
         cast(array),
         W::LocalGet(offset),
         W::LocalGet(word),
+    ]);
+    if wide {
+        code.push(W::I32WrapI64);
+    }
+    code.extend([
         W::ArraySet(array),
         W::LocalGet(word),
-        W::I32Const(8),
-        W::I32ShrS,
+        if wide { W::I64Const(8) } else { W::I32Const(8) },
+        if wide { W::I64ShrU } else { W::I32ShrU },
         W::LocalSet(word),
         W::LocalGet(offset),
         W::I32Const(1),

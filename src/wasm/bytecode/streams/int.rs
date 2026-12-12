@@ -142,6 +142,24 @@ impl Method {
                 vec![ValType::I32]
             }
             Self::Range(closed) => {
+                // Empty ranges use the empty source's characteristics and
+                // never become ordered simply because they came from range().
+                code.extend([
+                    W::LocalGet(0),
+                    W::LocalGet(1),
+                    if closed { W::I32GtS } else { W::I32GeS },
+                    W::If(BlockType::Empty),
+                ]);
+                source_with_longs(
+                    Stage::LongOne,
+                    W::RefNull(NULL_REF),
+                    (W::I32Const(0), W::I32Const(0)),
+                    (W::I64Const(0), W::I64Const(0)),
+                    linker,
+                    &mut code,
+                );
+                wrap(linker, &mut code);
+                code.extend([W::Return, W::End]);
                 code.extend([
                     W::LocalGet(0),
                     W::I64ExtendI32S,
@@ -534,6 +552,6 @@ fn backing<R: Read + Seek>(local: u32, linker: &mut Linker<R>, code: &mut Vec<W<
     code.extend(field(instance(IntPipeline, linker), local, 0));
 }
 
-fn wrap<R: Read + Seek>(linker: &mut Linker<R>, code: &mut Vec<W<'static>>) {
+pub(super) fn wrap<R: Read + Seek>(linker: &mut Linker<R>, code: &mut Vec<W<'static>>) {
     code.push(W::StructNew(instance(IntPipeline, linker)));
 }

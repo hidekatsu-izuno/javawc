@@ -55,8 +55,26 @@ impl Method {
                 let chars = linker.classes.load("[C")?;
                 let pairs = linker.classes.load("[Ljava/lang/Object;")?;
                 let values = linker.classes.load("[Ljava/lang/String;")?;
+                if mode == abi::MAP {
+                    code.extend(get(request, 0, 0));
+                    code.extend([
+                        W::RefNull(NULL_REF),
+                        W::Call(linker.import(Import::ServletParameterMap)),
+                        W::LocalTee(result),
+                        W::RefIsNull,
+                        W::I32Eqz,
+                        W::If(BlockType::Empty),
+                        W::LocalGet(result),
+                        W::Return,
+                        W::End,
+                    ]);
+                }
                 code.extend(get(request, 0, 0));
-                code.push(W::I32Const(mode));
+                code.push(W::I32Const(if named {
+                    mode | abi::DISPATCH_AWARE
+                } else {
+                    mode
+                }));
                 if named {
                     nullable_text(1, string, chars, &mut code);
                 } else {
@@ -71,6 +89,49 @@ impl Method {
                     W::LocalSet(result),
                     W::LocalSet(status),
                 ]);
+                if named {
+                    // Tomcat's dispatch wrapper reads the same arrays exposed
+                    // by getParameterMap. The original request returns copies.
+                    let map = virtual_call(
+                        request,
+                        Builtin::Servlet(Class::RequestImpl),
+                        "getParameterMap",
+                        "()Ljava/util/Map;",
+                        linker,
+                    )?;
+                    let lookup = virtual_call(
+                        request,
+                        Builtin::Collections(collections::Class::Map),
+                        "get",
+                        "(Ljava/lang/Object;)Ljava/lang/Object;",
+                        linker,
+                    )?;
+                    code.extend([
+                        W::LocalGet(status),
+                        W::I32Const(abi::USE_MAP),
+                        W::I32Eq,
+                        W::If(BlockType::Empty),
+                        W::LocalGet(0),
+                        W::Call(map),
+                        W::LocalGet(1),
+                        W::Call(lookup),
+                    ]);
+                    if mode == abi::FIRST {
+                        code.extend([
+                            W::LocalTee(result),
+                            W::RefIsNull,
+                            W::If(BlockType::Empty),
+                            W::RefNull(NULL_REF),
+                            W::Return,
+                            W::End,
+                            W::LocalGet(result),
+                            cast(values),
+                            W::I32Const(0),
+                            W::ArrayGet(values),
+                        ]);
+                    }
+                    code.extend([W::Return, W::End]);
+                }
                 for (failure, message) in [
                     (abi::INVALID, "Invalid Servlet request parameter"),
                     (abi::LIMIT, "Servlet request parameter limit exceeded"),
@@ -106,6 +167,12 @@ impl Method {
                         },
                         false,
                     )?));
+                    code.push(W::LocalSet(result));
+                    code.extend(get(request, 0, 0));
+                    code.extend([
+                        W::LocalGet(result),
+                        W::Call(linker.import(Import::ServletParameterMap)),
+                    ]);
                     locals.extend([PAYLOAD, ValType::I32]);
                 } else {
                     code.push(W::LocalGet(result));

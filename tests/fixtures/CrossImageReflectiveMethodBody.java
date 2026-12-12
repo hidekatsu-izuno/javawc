@@ -5,7 +5,12 @@ import java.lang.reflect.Method;
 import java.lang.reflect.Executable;
 import java.lang.reflect.Member;
 import java.lang.reflect.AnnotatedElement;
+import java.lang.reflect.AnnotatedArrayType;
+import java.lang.reflect.AnnotatedParameterizedType;
+import java.lang.reflect.AnnotatedType;
+import java.lang.reflect.Parameter;
 import java.lang.reflect.TypeVariable;
+import java.util.List;
 
 public final class CrossImageReflectiveMethodBody {
     public static Object execute(Method method, Object receiver, Object[] arguments) throws Exception {
@@ -50,6 +55,10 @@ public final class CrossImageReflectiveMethodBody {
                 declaration.getDeclaredAnnotationsByType(CrossImageReflectiveMethodProbe.Note.class);
         CrossImageReflectiveMethodProbe.Notes container =
                 declaration.getAnnotation(CrossImageReflectiveMethodProbe.Notes.class);
+        AnnotatedParameterizedType result = (AnnotatedParameterizedType) method.getAnnotatedReturnType();
+        AnnotatedType argument = result.getAnnotatedActualTypeArguments()[0];
+        CrossImageReflectiveMethodProbe.TypeMark[] marks =
+                argument.getAnnotationsByType(CrossImageReflectiveMethodProbe.TypeMark.class);
         return "generic:" + method.toGenericString()
                 + "\ntypes:" + method.getGenericReturnType().getTypeName()
                 + ":" + executable.getGenericParameterTypes()[0].getTypeName()
@@ -63,8 +72,49 @@ public final class CrossImageReflectiveMethodBody {
                 + ":" + declaration.getAnnotationsByType(CrossImageReflectiveMethodProbe.Note.class).length
                 + ":" + declaration.isAnnotationPresent(CrossImageReflectiveMethodProbe.Notes.class)
                 + ":" + ((CrossImageReflectiveMethodProbe.Note) executable.getParameterAnnotations()[0][0]).value()
-                + ":" + method.getAnnotatedReturnType().getAnnotation(CrossImageReflectiveMethodProbe.TypeMark.class).value()
+                + ":" + result.getAnnotation(CrossImageReflectiveMethodProbe.TypeMark.class).value()
                 + ":" + executable.getAnnotatedParameterTypes()[0].getAnnotation(CrossImageReflectiveMethodProbe.TypeMark.class).value()
-                + ":" + element.getDefaultValue();
+                + ":" + executable.getAnnotatedExceptionTypes()[0].getAnnotation(CrossImageReflectiveMethodProbe.TypeMark.class).value()
+                + ":" + element.getDefaultValue()
+                + ":" + marks[0].value() + ":" + marks[1].value();
+    }
+
+    public static Parameter lookupParameter() throws Exception {
+        return CrossImageReflectiveMethodProbe.class
+                .getMethod("pack", int.class, List[].class).getParameters()[1];
+    }
+
+    public static String describeParameters(Parameter parameter, Parameter constructor) throws Exception {
+        Parameter sameParameter = lookupParameter();
+        Parameter sameConstructor = CrossImageReflectiveMethodProbe.Packet.class
+                .getConstructor(List.class).getParameters()[0];
+        Parameter otherConstructor = CrossImageReflectiveMethodProbe.Packet.class
+                .getConstructor(String.class).getParameters()[0];
+        AnnotatedArrayType array = (AnnotatedArrayType) parameter.getAnnotatedType();
+        AnnotatedParameterizedType component = (AnnotatedParameterizedType) array.getAnnotatedGenericComponentType();
+        AnnotatedParameterizedType ctorType = (AnnotatedParameterizedType) constructor.getAnnotatedType();
+        AnnotatedElement erased = parameter;
+        CrossImageReflectiveMethodProbe.Note[] notes =
+                erased.getDeclaredAnnotationsByType(CrossImageReflectiveMethodProbe.Note.class);
+        CrossImageReflectiveMethodProbe.Notes container =
+                erased.getAnnotation(CrossImageReflectiveMethodProbe.Notes.class);
+        CrossImageReflectiveMethodProbe.Note[] ctorNotes =
+                constructor.getAnnotationsByType(CrossImageReflectiveMethodProbe.Note.class);
+        notes[0] = null;
+        erased.getDeclaredAnnotations()[0] = null;
+        return "parameter:" + parameter.getParameterizedType().getTypeName()
+                + ":" + parameter + ":" + parameter.isVarArgs() + ":" + parameter.isNamePresent()
+                + ":" + parameter.equals(sameParameter) + ":" + sameParameter.equals(parameter)
+                + ":" + (parameter.hashCode() == sameParameter.hashCode()) + ":" + parameter.equals(null)
+                + ":" + (parameter.getDeclaringExecutable().getParameters()[0].equals(parameter))
+                + ":" + component.getAnnotatedActualTypeArguments()[0].getAnnotation(CrossImageReflectiveMethodProbe.TypeMark.class).value()
+                + ":" + erased.getAnnotationsByType(CrossImageReflectiveMethodProbe.Note.class)[0].value()
+                + ":" + notes[1].value() + ":" + container.value()[0].value()
+                + ":" + erased.isAnnotationPresent(CrossImageReflectiveMethodProbe.Notes.class)
+                + "\nconstructor-parameter:" + constructor.getParameterizedType().getTypeName()
+                + ":" + constructor.equals(sameConstructor) + ":" + sameConstructor.equals(constructor)
+                + ":" + constructor.equals(otherConstructor)
+                + ":" + ctorType.getAnnotatedActualTypeArguments()[0].getAnnotation(CrossImageReflectiveMethodProbe.TypeMark.class).value()
+                + ":" + ctorNotes[0].value() + ":" + ctorNotes[1].value();
     }
 }

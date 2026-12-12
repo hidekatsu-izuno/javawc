@@ -1,0 +1,20 @@
+# Class	Method (- for class)	Descriptor	Signature	First profile	Last profile
+java/util/concurrent/StructuredTaskScope	-	-	<T:Ljava/lang/Object;R:Ljava/lang/Object;>Ljava/lang/Object;Ljava/lang/AutoCloseable;	25	25
+java/util/concurrent/StructuredTaskScope	fork	(Ljava/lang/Runnable;)Ljava/util/concurrent/StructuredTaskScope$Subtask;	<U:TT;>(Ljava/lang/Runnable;)Ljava/util/concurrent/StructuredTaskScope$Subtask<TU;>;	25	25
+java/util/concurrent/StructuredTaskScope	fork	(Ljava/util/concurrent/Callable;)Ljava/util/concurrent/StructuredTaskScope$Subtask;	<U:TT;>(Ljava/util/concurrent/Callable<+TU;>;)Ljava/util/concurrent/StructuredTaskScope$Subtask<TU;>;	25	25
+java/util/concurrent/StructuredTaskScope	join	()Ljava/lang/Object;	()TR;	25	25
+java/util/concurrent/StructuredTaskScope	open	()Ljava/util/concurrent/StructuredTaskScope;	<T:Ljava/lang/Object;>()Ljava/util/concurrent/StructuredTaskScope<TT;Ljava/lang/Void;>;	25	25
+java/util/concurrent/StructuredTaskScope	open	(Ljava/util/concurrent/StructuredTaskScope$Joiner;)Ljava/util/concurrent/StructuredTaskScope;	<T:Ljava/lang/Object;R:Ljava/lang/Object;>(Ljava/util/concurrent/StructuredTaskScope$Joiner<-TT;+TR;>;)Ljava/util/concurrent/StructuredTaskScope<TT;TR;>;	25	25
+java/util/concurrent/StructuredTaskScope	open	(Ljava/util/concurrent/StructuredTaskScope$Joiner;Ljava/util/function/Function;)Ljava/util/concurrent/StructuredTaskScope;	<T:Ljava/lang/Object;R:Ljava/lang/Object;>(Ljava/util/concurrent/StructuredTaskScope$Joiner<-TT;+TR;>;Ljava/util/function/Function<Ljava/util/concurrent/StructuredTaskScope$Configuration;Ljava/util/concurrent/StructuredTaskScope$Configuration;>;)Ljava/util/concurrent/StructuredTaskScope<TT;TR;>;	25	25
+java/util/concurrent/StructuredTaskScope$Joiner	-	-	<T:Ljava/lang/Object;R:Ljava/lang/Object;>Ljava/lang/Object;	25	25
+java/util/concurrent/StructuredTaskScope$Joiner	allSuccessfulOrThrow	()Ljava/util/concurrent/StructuredTaskScope$Joiner;	<T:Ljava/lang/Object;>()Ljava/util/concurrent/StructuredTaskScope$Joiner<TT;Ljava/util/stream/Stream<Ljava/util/concurrent/StructuredTaskScope$Subtask<TT;>;>;>;	25	25
+java/util/concurrent/StructuredTaskScope$Joiner	allUntil	(Ljava/util/function/Predicate;)Ljava/util/concurrent/StructuredTaskScope$Joiner;	<T:Ljava/lang/Object;>(Ljava/util/function/Predicate<Ljava/util/concurrent/StructuredTaskScope$Subtask<+TT;>;>;)Ljava/util/concurrent/StructuredTaskScope$Joiner<TT;Ljava/util/stream/Stream<Ljava/util/concurrent/StructuredTaskScope$Subtask<TT;>;>;>;	25	25
+java/util/concurrent/StructuredTaskScope$Joiner	anySuccessfulResultOrThrow	()Ljava/util/concurrent/StructuredTaskScope$Joiner;	<T:Ljava/lang/Object;>()Ljava/util/concurrent/StructuredTaskScope$Joiner<TT;TT;>;	25	25
+java/util/concurrent/StructuredTaskScope$Joiner	awaitAll	()Ljava/util/concurrent/StructuredTaskScope$Joiner;	<T:Ljava/lang/Object;>()Ljava/util/concurrent/StructuredTaskScope$Joiner<TT;Ljava/lang/Void;>;	25	25
+java/util/concurrent/StructuredTaskScope$Joiner	awaitAllSuccessfulOrThrow	()Ljava/util/concurrent/StructuredTaskScope$Joiner;	<T:Ljava/lang/Object;>()Ljava/util/concurrent/StructuredTaskScope$Joiner<TT;Ljava/lang/Void;>;	25	25
+java/util/concurrent/StructuredTaskScope$Joiner	onComplete	(Ljava/util/concurrent/StructuredTaskScope$Subtask;)Z	(Ljava/util/concurrent/StructuredTaskScope$Subtask<+TT;>;)Z	25	25
+java/util/concurrent/StructuredTaskScope$Joiner	onFork	(Ljava/util/concurrent/StructuredTaskScope$Subtask;)Z	(Ljava/util/concurrent/StructuredTaskScope$Subtask<+TT;>;)Z	25	25
+java/util/concurrent/StructuredTaskScope$Joiner	result	()Ljava/lang/Object;	()TR;	25	25
+java/util/concurrent/StructuredTaskScope$Subtask	-	-	<T:Ljava/lang/Object;>Ljava/lang/Object;Ljava/util/function/Supplier<TT;>;	25	25
+java/util/concurrent/StructuredTaskScope$Subtask	get	()Ljava/lang/Object;	()TT;	25	25
+java/util/concurrent/StructuredTaskScope$Subtask$State	-	-	Ljava/lang/Enum<Ljava/util/concurrent/StructuredTaskScope$Subtask$State;>;	25	25

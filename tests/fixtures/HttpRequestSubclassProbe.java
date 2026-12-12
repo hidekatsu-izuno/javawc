@@ -95,6 +95,21 @@ public class HttpRequestSubclassProbe {
     public static void main(String[] args) {
         HttpClient client = HttpClient.newBuilder()
                 .followRedirects(HttpClient.Redirect.ALWAYS).build();
+        if (args.length == 0) {
+            // Every case fails before transport. A null URI catches methods
+            // accepted by the token check without opening a connection.
+            for (String verb : new String[] { "", "bad\tmethod", "connect", "CONNECT" }) {
+                for (boolean async : new boolean[] {false, true}) {
+                    Request request = new Request(null);
+                    request.verb = verb;
+                    test("method-" + verb + "-" + async, client, request, async);
+                }
+            }
+            Request connect = new Request(URI.create("https://example.org/"));
+            connect.verb = "CONNECT";
+            test("unsupported", client, connect, true);
+            return;
+        }
         String base = args[0];
         URI echo = URI.create(base + "/echo");
         test("sync", client, new Request(echo), false);

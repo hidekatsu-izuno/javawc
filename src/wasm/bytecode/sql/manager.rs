@@ -37,13 +37,14 @@ impl Settings {
         let writer = linker.classes.load_builtin(PRINT_WRITER);
         let stream = linker.classes.load_builtin(Builtin::PrintStream);
         Self {
-            timeout: linker.global(Value::Int),
-            writer: linker.global(Value::Ref(writer)),
-            stream: linker.global(Value::Ref(stream)),
-            lock: linker.global(Value::Ref(OBJECT)),
-            drivers: linker.global(Value::Ref(OBJECT)),
-            initialized: linker.global(Value::Int),
-            driver_lock: linker.global(Value::Ref(OBJECT)),
+            timeout: linker.builtin_global("java/sql/DriverManager/timeout", Value::Int),
+            writer: linker.builtin_global("java/sql/DriverManager/writer", Value::Ref(writer)),
+            stream: linker.builtin_global("java/sql/DriverManager/stream", Value::Ref(stream)),
+            lock: linker.builtin_global("java/sql/DriverManager/lock", Value::Ref(OBJECT)),
+            drivers: linker.builtin_global("java/sql/DriverManager/drivers", Value::Ref(OBJECT)),
+            initialized: linker.builtin_global("java/sql/DriverManager/initialized", Value::Int),
+            driver_lock: linker
+                .builtin_global("java/sql/DriverManager/driver_lock", Value::Ref(OBJECT)),
         }
     }
 }
@@ -111,6 +112,9 @@ impl Method {
             return Ok(Vec::new());
         }
         let settings = linker.jdbc_settings();
+        if matches!(self, Self::Writer(true) | Self::Stream(true)) {
+            linker.publish_shared_object(0, code);
+        }
         match self {
             Self::Constructor => unreachable!(),
             Self::Timeout(false) => code.push(W::GlobalGet(settings.timeout)),

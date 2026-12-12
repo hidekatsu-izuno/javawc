@@ -6,7 +6,7 @@ use anyhow::Result;
 use wasm_encoder::{BlockType, HeapType, Instruction as W, ValType};
 
 use crate::{
-    java::classfile::{MethodRef, PUBLIC, STATIC},
+    java::classfile::{PUBLIC, STATIC},
     wasm::bytecode::{
         boxing::Primitive,
         concat, documents,
@@ -17,7 +17,9 @@ use crate::{
     },
 };
 
-use super::{ARRAY_HEAP, Body, Component, Helper, PAYLOAD, Signature, Value, check_index};
+use super::{
+    ARRAY_HEAP, Body, Component, Helper, PAYLOAD, Signature, Value, check_index, check_length,
+};
 
 #[derive(Clone, Copy)]
 pub(in crate::wasm::bytecode) enum Method {
@@ -329,27 +331,13 @@ fn create<R: Read + Seek>(
     const DIMENSIONS: u32 = 2;
     const INDEX: u32 = 3;
     const LENGTH: u32 = 4;
-    let detail = if multi { 5 } else { 2 };
     let runtime = linker.dynamic_arrays()?;
     let next_class = linker.array_class();
     let new_array = linker.array_helper(Helper::NewByClass);
-    let format = (linker.classes.target_release() > 8)
-        .then(|| {
-            linker.call(
-                runtime.mirror,
-                &MethodRef {
-                    class: Primitive::Int.wrapper().into(),
-                    name: "toString".into(),
-                    descriptor: "(I)Ljava/lang/String;".into(),
-                },
-                false,
-            )
-        })
-        .transpose()?;
-    let negative = linker.exception(Builtin::NegativeArraySizeException);
+    let negative = linker.throw_negative_array_size();
     documents::nonnull(0, linker, code);
     if !multi {
-        check_dimension(1, negative, format, detail, code);
+        check_length(1, negative, code);
         validate_rank(runtime.mirror, W::I32Const(1), linker, code);
         code.extend([
             W::LocalGet(0),
@@ -357,7 +345,7 @@ fn create<R: Read + Seek>(
             W::LocalGet(1),
             W::Call(new_array),
         ]);
-        return Ok(format.map(|_| PAYLOAD).into_iter().collect());
+        return Ok(Vec::new());
     }
 
     documents::nonnull(1, linker, code);
@@ -386,7 +374,7 @@ fn create<R: Read + Seek>(
         W::ArrayGet(ints),
         W::LocalSet(LENGTH),
     ]);
-    check_dimension(LENGTH, negative, format, detail, code);
+    check_length(LENGTH, negative, code);
     code.extend([
         W::LocalGet(0),
         W::Call(next_class),
@@ -403,32 +391,7 @@ fn create<R: Read + Seek>(
         W::I32Const(0),
         W::Call(linker.array_helper(Helper::MultiByClass)),
     ]);
-    Ok([ValType::I32; 3]
-        .into_iter()
-        .chain(format.map(|_| PAYLOAD))
-        .collect())
-}
-
-fn check_dimension(
-    local: u32,
-    negative: u32,
-    format: Option<u32>,
-    detail: u32,
-    code: &mut Vec<W<'static>>,
-) {
-    code.extend([
-        W::LocalGet(local),
-        W::I32Const(0),
-        W::I32LtS,
-        W::If(BlockType::Empty),
-    ]);
-    if let Some(format) = format {
-        code.extend([W::LocalGet(local), W::Call(format), W::LocalSet(detail)]);
-        exceptions::throw_new_with_message(negative, W::LocalGet(detail), code);
-    } else {
-        code.extend(exceptions::throw_new(negative));
-    }
-    code.push(W::End);
+    Ok(vec![ValType::I32; 3])
 }
 
 fn validate_rank<R: Read + Seek>(

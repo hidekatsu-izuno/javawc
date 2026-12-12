@@ -1,5 +1,7 @@
 //! Completion-stage execution on the owning Wasmtime store.
 
+mod deadlines;
+
 use crate::runtime_cli::archive::object::Payload as _;
 
 use std::{
@@ -31,7 +33,9 @@ type Access<T> = fn(&mut T) -> &mut Runtime;
 
 #[derive(Default)]
 pub(super) struct Stages {
+    deadlines: deadlines::Deadlines,
     pub(super) ready: Arc<Notify>,
+    pub(super) pushes: Arc<asynchronous::push::Queue>,
     pub(super) websockets: websocket::frames::Subscriptions,
     watched: HashMap<usize, Watch>,
     completed: Vec<Watch>,
@@ -39,11 +43,13 @@ pub(super) struct Stages {
 }
 
 pub(in crate::runtime_cli) struct IoEvents {
+    deadline: Option<Instant>,
     ready: Arc<Notify>,
     flags: Vec<Arc<AtomicBool>>,
     uploads: Option<Arc<upload::Queue>>,
     handshakes: Option<Arc<handshake::Queue>>,
     cookies: Option<Arc<cookies::Queue>>,
+    pushes: Arc<asynchronous::push::Queue>,
     responses: Vec<Arc<response::Publisher>>,
     websockets: Vec<Arc<websocket::frames::Socket>>,
 }
@@ -54,6 +60,7 @@ struct Watch {
 }
 
 struct Exports {
+    timer: Option<TypedFunc<(i32, Ref, Ref), ()>>,
     poll: Option<TypedFunc<(Ref, i64), ()>>,
     executor: Option<TypedFunc<Ref, Ref>>,
     watch: Option<TypedFunc<(Ref, i32), i32>>,
@@ -65,6 +72,7 @@ struct Exports {
 impl IoEvents {
     pub(in crate::runtime_cli) fn new(runtime: &Runtime) -> Self {
         Self {
+            deadline: runtime.stages.deadlines.first(),
             ready: Arc::clone(&runtime.stages.ready),
             flags: runtime
                 .stages
@@ -75,6 +83,7 @@ impl IoEvents {
             uploads: runtime.uploads.queue(),
             handshakes: runtime.handshakes.queue(),
             cookies: runtime.cookies.queue(),
+            pushes: runtime.stages.pushes.clone(),
             responses: runtime.responses.watched(),
             websockets: runtime.stages.websockets.watched(),
         }
@@ -93,11 +102,21 @@ impl IoEvents {
                     .is_some_and(|queue| queue.pending())
                 || self.responses.iter().any(|publisher| publisher.ready())
                 || self.websockets.iter().any(|socket| socket.ready())
+                || self.pushes.pending()
                 || self.cookies.as_ref().is_some_and(|queue| queue.pending())
             {
                 return;
             }
-            signal.await;
+            if let Some(deadline) = self.deadline {
+                if tokio::time::timeout_at(deadline.into(), signal)
+                    .await
+                    .is_err()
+                {
+                    return;
+                }
+            } else {
+                signal.await;
+            }
         }
     }
 
@@ -124,6 +143,7 @@ impl Exports {
             };
         }
         Ok(Self {
+            timer: function!(abi::FUTURE_TIMER),
             poll: function!(abi::FUTURE_POLL),
             executor: function!(abi::FUTURE_HTTP_EXECUTOR),
             watch: function!(abi::FUTURE_WATCH),
@@ -212,6 +232,19 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>, runtime: Access<T>) -> Re
     )?;
     linker.func_wrap(
         abi::MODULE,
+        Import::FutureSchedule.name(),
+        move |mut caller: Caller<'_, T>, target: Object, value: Ref, nanos: i64, kind: i32| {
+            let exports = Exports::new(&mut caller)?;
+            Machine {
+                store: caller.as_context_mut(),
+                exports: &exports,
+                runtime,
+            }
+            .schedule(target, value, nanos, kind)
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
         Import::FutureDrive.name(),
         move |mut caller: Caller<'_, T>, target: Object, wait: i64| {
             let exports = Exports::new(&mut caller)?;
@@ -236,9 +269,63 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>, runtime: Access<T>) -> Re
             let source = machine
                 .object(node, SOURCE)?
                 .context("missing stage source")?;
-            machine.attach(node, source, true)?;
+            let kind = node
+                .payload_field(&mut machine.store, KIND as usize)?
+                .i32()
+                .context("invalid stage action")?;
+            // A barrier never owns cancellation of any of its inputs.
+            let inherit_cancel = match kind {
+                ANY_OF => return machine.attach(node, source, false),
+                ALL_LEFT | ALL_RIGHT => false,
+                kind if is_pair(kind) => {
+                    let pair = machine
+                        .object(node, ACTION)?
+                        .context("missing stage pair")?;
+                    let left = machine
+                        .object(pair, PAIR_LEFT)?
+                        .context("missing left stage")?;
+                    let is_left = Rooted::ref_eq(&machine.store, &source, &left)?;
+                    // Register both inputs before polling I/O. A response arriving
+                    // during registration must not beat an already completed input.
+                    if is_left {
+                        let right = machine
+                            .object(pair, PAIR_RIGHT)?
+                            .context("missing right stage")?;
+                        if !Rooted::ref_eq(&machine.store, &left, &right)? {
+                            return machine.attach(node, source, true);
+                        }
+                    }
+                    is_left
+                }
+                _ => true,
+            };
+            machine.attach(node, source, inherit_cancel)?;
             machine.events(0)?;
             Ok(())
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::FutureResume.name(),
+        move |mut caller: Caller<'_, T>, task: Object| {
+            let exports = Exports::new(&mut caller)?;
+            let mut machine = Machine {
+                store: caller.as_context_mut(),
+                exports: &exports,
+                runtime,
+            };
+            let Some(node) = machine.object(task, ASYNC_NODE)? else {
+                return Ok(());
+            };
+            let callback = machine
+                .reference(task, ASYNC_CALLBACK)?
+                .context("missing async callback")?;
+            // A user executor may invoke run() repeatedly or reentrantly.
+            for field in [ASYNC_NODE, ASYNC_CALLBACK, ASYNC_EXECUTOR] {
+                machine.put(task, field, None)?;
+            }
+            machine.step(node, Some(callback))?;
+            machine.drain()
         },
     )?;
     linker.func_wrap(
@@ -481,9 +568,11 @@ impl<T: 'static> Machine<'_, '_, T> {
 
     fn events(&mut self, wait: i64) -> Result<bool> {
         self.drain()?;
-        let mut delivered = upload::pump(&mut self.store, self.runtime)?;
+        let mut delivered = self.fire_due(wait)?;
+        delivered |= upload::pump(&mut self.store, self.runtime)?;
         delivered |= handshake::pump(&mut self.store, self.runtime)?;
         delivered |= cookies::pump(&mut self.store, self.runtime)?;
+        delivered |= asynchronous::push::pump(&mut self.store, self.runtime)?;
         delivered |= response::pump(&mut self.store, self.runtime)?;
         delivered |= websocket::frames::pump(&mut self.store, self.runtime)?;
         if !delivered
@@ -500,9 +589,11 @@ impl<T: 'static> Machine<'_, '_, T> {
                         .await;
                 }
             });
-            delivered = upload::pump(&mut self.store, self.runtime)?;
+            delivered = self.fire_due(wait)?;
+            delivered |= upload::pump(&mut self.store, self.runtime)?;
             delivered |= handshake::pump(&mut self.store, self.runtime)?;
             delivered |= cookies::pump(&mut self.store, self.runtime)?;
+            delivered |= asynchronous::push::pump(&mut self.store, self.runtime)?;
             delivered |= response::pump(&mut self.store, self.runtime)?;
             delivered |= websocket::frames::pump(&mut self.store, self.runtime)?;
         }
@@ -566,13 +657,33 @@ impl<T: 'static> Machine<'_, '_, T> {
     }
 
     fn publish(&mut self, source: Object) -> Result<()> {
+        self.cancel_deadlines(source)?;
         let parent = self.object(source, PRODUCER)?;
         self.link(source, PRODUCER, None)?;
         self.link(source, CANCEL_ORIGIN, None)?;
         if let Some(parent) = parent
             && self.state(parent)? == PENDING
         {
-            self.unlink(parent, source)?;
+            // Manual completion or cancellation can leave both inputs pending.
+            if let Some(node) = self.unlink(parent, source)? {
+                let kind = node
+                    .payload_field(&mut self.store, KIND as usize)?
+                    .i32()
+                    .context("invalid stage action")?;
+                if kind == ANY_OF {
+                    self.detach_any(node, source)?;
+                } else if is_pair(kind) {
+                    let pair = self.object(node, ACTION)?.context("missing stage pair")?;
+                    for field in [PAIR_LEFT, PAIR_RIGHT] {
+                        if let Some(other) = self.object(pair, field)?
+                            && !Rooted::ref_eq(&self.store, &parent, &other)?
+                            && self.state(other)? == PENDING
+                        {
+                            self.unlink(other, source)?;
+                        }
+                    }
+                }
+            }
         }
         let first = self.object(source, LISTENERS)?;
         self.link(source, LISTENERS, None)?;
@@ -587,7 +698,31 @@ impl<T: 'static> Machine<'_, '_, T> {
         Ok(())
     }
 
-    fn unlink(&mut self, parent: Object, target: Object) -> Result<()> {
+    // Remove only this aggregate's listeners. Other dependents and the
+    // underlying exchanges must remain runnable, including repeated inputs.
+    fn detach_any(&mut self, node: Object, target: Object) -> Result<()> {
+        let inputs = self
+            .reference(node, ACTION)?
+            .context("missing anyOf inputs")?
+            .to_anyref()
+            .as_array(&self.store)?
+            .context("invalid anyOf array")?;
+        for index in 0..inputs.len(&self.store)? {
+            let input = inputs
+                .get(&mut self.store, index)?
+                .anyref()
+                .flatten()
+                .context("missing anyOf input")?
+                .as_struct(&self.store)?
+                .context("invalid anyOf input")?;
+            if self.state(input)? == PENDING {
+                self.unlink(input, target)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn unlink(&mut self, parent: Object, target: Object) -> Result<Option<Object>> {
         let mut previous = (parent, LISTENERS);
         while let Some(node) = self.object(previous.0, previous.1)? {
             if let Some(child) = self.object(node, TARGET)?
@@ -598,11 +733,11 @@ impl<T: 'static> Machine<'_, '_, T> {
                 if previous.1 == LISTENERS && next.is_none() {
                     self.watch(parent, false)?;
                 }
-                break;
+                return Ok(Some(node));
             }
             previous = (node, NEXT);
         }
-        Ok(())
+        Ok(None)
     }
 
     fn drain(&mut self) -> Result<()> {
@@ -614,12 +749,12 @@ impl<T: 'static> Machine<'_, '_, T> {
                 exports: self.exports,
                 runtime: self.runtime,
             };
-            execution.step(node)?;
+            execution.step(node, None)?;
         }
         Ok(())
     }
 
-    fn step(&mut self, node: Object) -> Result<()> {
+    fn step(&mut self, node: Object, resumed: Ref) -> Result<()> {
         let target = self
             .object(node, TARGET)?
             .context("missing dependent stage")?;
@@ -631,10 +766,43 @@ impl<T: 'static> Machine<'_, '_, T> {
             .payload_field(&mut self.store, KIND as usize)?
             .i32()
             .context("invalid stage action")?;
+        let schedule = kind & ASYNC != 0 && resumed.is_none();
+        let relay_failure = schedule && kind & ASYNC_RELAY_FAILURE != 0;
+        let kind = kind & !STAGE_FLAGS;
         let succeeded = self.state(source)? == SUCCESS;
         let outcome = self.reference(source, OUTCOME)?;
         let value = if succeeded { outcome } else { None };
         let failure = if succeeded { None } else { outcome };
+        if kind == ANY_OF {
+            self.link(target, PRODUCER, None)?;
+            self.detach_any(node, target)?;
+            return self.finish(target, value, failure);
+        }
+        if is_pair(kind) {
+            let pair = self.object(node, ACTION)?.context("missing stage pair")?;
+            return self.complete_pair(node, pair, target, kind, schedule, relay_failure, resumed);
+        }
+        if matches!(kind, ALL_LEFT | ALL_RIGHT) {
+            let sibling = self
+                .object(node, ACTION)?
+                .context("missing barrier sibling")?;
+            let state = self.state(sibling)?;
+            if state == PENDING {
+                return Ok(());
+            }
+            // Preserve argument order when both inputs completed exceptionally.
+            let other = if state == SUCCESS {
+                None
+            } else {
+                self.reference(sibling, OUTCOME)?
+            };
+            let error = if kind == ALL_LEFT {
+                failure.or(other)
+            } else {
+                other.or(failure)
+            };
+            return self.finish(target, None, error);
+        }
         if kind == HTTP_HANDLER && succeeded {
             return self.start_handled(
                 node,
@@ -653,13 +821,22 @@ impl<T: 'static> Machine<'_, '_, T> {
         let run = match kind {
             RELAY => false,
             HANDLE | OBSERVE => true,
-            RECOVER | RECOVER_COMPOSE => !succeeded,
+            // OpenJDK schedules exceptionallyAsync even to relay a success.
+            // exceptionallyComposeAsync passes successful inputs through immediately.
+            RECOVER => !succeeded || schedule,
+            RECOVER_COMPOSE => !succeeded,
             _ => succeeded,
         };
-        if !run {
+        if !run && !relay_failure {
             return self.finish(target, value, failure);
         }
-        let action = self.reference(node, ACTION)?;
+        let action = match resumed {
+            Some(callback) => Some(callback),
+            None => self.reference(node, ACTION)?,
+        };
+        if schedule {
+            return self.submit(node, target, action);
+        }
         match self.invoke(kind, action, value, failure)? {
             Ok(result) if matches!(kind, COMPOSE | RECOVER_COMPOSE) => {
                 let returned = result
@@ -685,6 +862,100 @@ impl<T: 'static> Machine<'_, '_, T> {
                     self.finish(target, None, Some(error))
                 }
             }
+        }
+    }
+
+    fn submit(&mut self, node: Object, target: Object, task: Ref) -> Result<()> {
+        match self.invoke(SUBMIT, task, Some(node.to_eqref()), None)? {
+            Ok(_) => Ok(()),
+            Err(error) => self.finish(target, None, Some(error)),
+        }
+    }
+
+    fn complete_pair(
+        &mut self,
+        node: Object,
+        pair: Object,
+        target: Object,
+        kind: i32,
+        schedule: bool,
+        relay_failure: bool,
+        resumed: Ref,
+    ) -> Result<()> {
+        let left = self
+            .object(pair, PAIR_LEFT)?
+            .context("missing left stage")?;
+        let right = self
+            .object(pair, PAIR_RIGHT)?
+            .context("missing right stage")?;
+        let first = self.state(left)?;
+        let second = self.state(right)?;
+        let either = matches!(kind, APPLY_EITHER | ACCEPT_EITHER | RUN_EITHER);
+        if !either && (first == PENDING || second == PENDING) {
+            // Keep waits and cancellation attached to the remaining producer.
+            return self.link(
+                target,
+                PRODUCER,
+                Some(if first == PENDING { left } else { right }),
+            );
+        }
+        let Some(callback) = resumed.or(self.reference(pair, PAIR_CALLBACK)?) else {
+            return Ok(());
+        };
+        // Claim the callback before Java code can re-enter the completion queue.
+        self.put(pair, PAIR_CALLBACK, None)?;
+        if either {
+            // When both are ready at registration, OpenJDK selects the receiver.
+            let (winner, loser) = if first != PENDING {
+                (left, right)
+            } else {
+                (right, left)
+            };
+            if self.state(loser)? == PENDING {
+                self.unlink(loser, target)?;
+            }
+            self.link(target, PRODUCER, None)?;
+            let outcome = self.reference(winner, OUTCOME)?;
+            if self.state(winner)? != SUCCESS && !relay_failure {
+                return self.finish(target, None, outcome);
+            }
+            if schedule {
+                if !relay_failure {
+                    // An already resolved race on Java 11+ captures the winner.
+                    self.link(pair, PAIR_LEFT, Some(winner))?;
+                    self.link(pair, PAIR_RIGHT, Some(winner))?;
+                }
+                return self.submit(node, target, Some(callback));
+            }
+            let operation = match kind {
+                APPLY_EITHER => APPLY,
+                ACCEPT_EITHER => ACCEPT,
+                RUN_EITHER => RUN,
+                _ => unreachable!(),
+            };
+            return match self.invoke(operation, Some(callback), outcome, None)? {
+                Ok(result) => self.finish(target, result, None),
+                Err(error) => self.finish(target, None, Some(error)),
+            };
+        }
+        let a = self.reference(left, OUTCOME)?;
+        let b = self.reference(right, OUTCOME)?;
+        if !relay_failure && (first != SUCCESS || second != SUCCESS) {
+            return self.finish(target, None, if first != SUCCESS { a } else { b });
+        }
+        if schedule {
+            return self.submit(node, target, Some(callback));
+        }
+        // The existing guest entry points invoke BiFunction, BiConsumer and Runnable.
+        let operation = match kind {
+            COMBINE => HANDLE,
+            ACCEPT_BOTH => OBSERVE,
+            RUN_BOTH => RUN,
+            _ => unreachable!(),
+        };
+        match self.invoke(operation, Some(callback), a, b)? {
+            Ok(result) => self.finish(target, result, None),
+            Err(error) => self.finish(target, None, Some(error)),
         }
     }
 

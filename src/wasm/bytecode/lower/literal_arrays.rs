@@ -43,14 +43,14 @@ pub(super) fn proxy_interfaces<'a>(
 fn class_initializer(instructions: &[(usize, Op)]) -> Option<Vec<&str>> {
     let [
         (_, Op::Constant(Number::Int(count))),
-        (_, Op::NewArray(array)),
+        (_, Op::NewReferenceArray { component, .. }),
         contents @ ..,
     ] = instructions
     else {
         return None;
     };
     let count = usize::try_from(*count).ok()?;
-    if array != "[Ljava/lang/Class;" || !(2..=u16::MAX as usize).contains(&count) {
+    if component != "java/lang/Class" || !(2..=u16::MAX as usize).contains(&count) {
         return None;
     }
     let contents = contents.get(..count * 4)?;
@@ -65,7 +65,12 @@ fn class_initializer(instructions: &[(usize, Op)]) -> Option<Vec<&str>> {
                 },
             ),
             (_, Op::Constant(Number::Int(element))),
-            (_, Op::ClassLiteral(interface)),
+            (
+                _,
+                Op::ClassLiteral {
+                    name: interface, ..
+                },
+            ),
             (
                 _,
                 Op::ArrayAccess {
@@ -89,7 +94,11 @@ pub(super) fn analyze<'a>(
     parameter_slots: usize,
 ) -> Vec<LiteralArray<'a>> {
     if !instructions.iter().any(|(_, op)| {
-        matches!(op, Op::Call { kind: CallKind::Static, method, .. } if lookup::is_caller_for_name(method))
+        matches!(op, Op::Call { kind, method, .. } if
+            matches!(kind, CallKind::Static) && lookup::is_caller_for_name(method)
+            || method.class == "java/lang/Class" && matches!(method.name.as_str(),
+                "getMethod" | "getDeclaredMethod" | "getField" | "getDeclaredField")
+            || method.class == "java/lang/invoke/MethodHandles$Lookup")
     }) {
         return Vec::new();
     }
@@ -119,6 +128,25 @@ pub(super) fn analyze<'a>(
     if candidates.is_empty() {
         return Vec::new();
     }
+    // javac copies an array to a fresh local for enhanced for. Track direct
+    // local copies, checking every alias against the same escape rules.
+    let mut aliases: BTreeMap<_, _> = candidates
+        .iter()
+        .map(|(&slot, array)| (slot, (slot, array.assignment)))
+        .collect();
+    for block in blocks() {
+        for pair in block.windows(2) {
+            if let [
+                (_, Op::Load(Value::Ref(_), source)),
+                (offset, Op::Store(Value::Ref(_), dest)),
+            ] = pair
+                && usize::from(*dest) >= parameter_slots
+                && let Some(&(root, _)) = aliases.get(source)
+            {
+                aliases.entry(*dest).or_insert((root, *offset));
+            }
+        }
+    }
     // A verifier-valid read of a non-parameter local with one assignment must
     // have executed that assignment. Reject other writes and every use that
     // could expose the array, including uses across a basic-block boundary.
@@ -126,26 +154,39 @@ pub(super) fn analyze<'a>(
         for (index, (offset, operation)) in block.iter().enumerate() {
             match operation {
                 Op::Store(value, slot) => {
-                    if candidates
-                        .get(slot)
-                        .is_some_and(|candidate| candidate.assignment != *offset)
+                    if let Some(&(root, assignment)) = aliases.get(slot)
+                        && assignment != *offset
                     {
-                        candidates.remove(slot);
+                        candidates.remove(&root);
                     }
                     if value.slots() == 2
                         && let Some(next) = slot.checked_add(1)
+                        && let Some(&(root, _)) = aliases.get(&next)
                     {
-                        candidates.remove(&next);
+                        candidates.remove(&root);
                     }
                 }
                 Op::Increment(slot, _) => {
-                    candidates.remove(slot);
+                    if let Some(&(root, _)) = aliases.get(slot) {
+                        candidates.remove(&root);
+                    }
                 }
-                Op::Load(value, slot) if candidates.contains_key(slot) => {
+                Op::Load(value, slot) => {
+                    let Some(&(root, _)) = aliases.get(slot) else {
+                        continue;
+                    };
+                    let Some(candidate) = candidates.get_mut(&root) else {
+                        continue;
+                    };
                     let next = &block[index + 1..];
                     if matches!(value, Value::Ref(_)) {
                         match next {
                             [(_, Op::ArrayLength), ..] => continue,
+                            [(offset, Op::Store(Value::Ref(_), dest)), ..]
+                                if aliases.get(dest) == Some(&(root, *offset)) =>
+                            {
+                                continue;
+                            }
                             [
                                 (_, Op::Load(Value::Int, _) | Op::Constant(Number::Int(_))),
                                 (
@@ -157,13 +198,13 @@ pub(super) fn analyze<'a>(
                                 ),
                                 ..,
                             ] => {
-                                candidates.get_mut(slot).unwrap().reads.push(*read);
+                                candidate.reads.push(*read);
                                 continue;
                             }
                             _ => {}
                         }
                     }
-                    candidates.remove(slot);
+                    candidates.remove(&root);
                 }
                 _ => {}
             }
@@ -178,14 +219,14 @@ pub(super) fn analyze<'a>(
 fn initializer(instructions: &[(usize, Op)]) -> Option<(u16, LiteralArray<'_>)> {
     let [
         (_, Op::Constant(Number::Int(count))),
-        (_, Op::NewArray(array)),
+        (_, Op::NewReferenceArray { component, .. }),
         contents @ ..,
     ] = instructions
     else {
         return None;
     };
     let count = usize::try_from(*count).ok()?;
-    if array != "[Ljava/lang/String;" || !(1..=MAX_NAMES).contains(&count) {
+    if component != "java/lang/String" || !(1..=MAX_NAMES).contains(&count) {
         return None;
     }
     let (assignment, Op::Store(Value::Ref(_), slot)) = contents.get(count * 4)? else {

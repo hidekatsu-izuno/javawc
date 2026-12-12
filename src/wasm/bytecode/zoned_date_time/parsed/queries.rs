@@ -63,6 +63,43 @@ pub(super) fn from<R: Read + Seek>(
     Ok(Vec::new())
 }
 
+pub(super) fn offset_time<R: Read + Seek>(
+    class: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    require_nonnull(0, "temporal", linker, code);
+    code.extend([
+        W::LocalGet(0),
+        W::RefTestNonNull(HeapType::Concrete(class)),
+        W::If(BlockType::Empty),
+        W::LocalGet(0),
+        W::Return,
+        W::End,
+    ]);
+    let query_from = virtual_call(TEMPORAL_QUERY, "queryFrom", QUERY_FROM, linker)?;
+    for (query, local) in [("localTime", 1), ("offset", 2)] {
+        let factory = instant::static_call(class, Queries.builtin(), query, FACTORY, linker)?;
+        code.extend([
+            W::Call(factory),
+            W::LocalGet(0),
+            W::Call(query_from),
+            W::LocalTee(local),
+            W::RefIsNull,
+            W::If(BlockType::Empty),
+        ]);
+        let message = concat::word("Unable to obtain OffsetTime from TemporalAccessor", linker);
+        throw_message(Builtin::DateTimeException, message, linker, code);
+        code.push(W::End);
+    }
+    code.extend([
+        W::LocalGet(1),
+        W::LocalGet(2),
+        W::StructNew(linker.builtin_instance(OffsetTime.builtin())),
+    ]);
+    Ok(vec![PAYLOAD; 2])
+}
+
 pub(super) fn offset_date_time<R: Read + Seek>(
     class: u32,
     linker: &mut Linker<R>,

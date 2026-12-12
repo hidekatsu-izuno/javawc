@@ -219,7 +219,7 @@ fn factory<R: Read + Seek>(
     Ok(vec![PAYLOAD; if has_locale { 1 } else { 2 }])
 }
 
-pub(super) fn locales_array<R: Read + Seek>(
+pub(in crate::wasm::bytecode) fn locales_array<R: Read + Seek>(
     import: Import,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,

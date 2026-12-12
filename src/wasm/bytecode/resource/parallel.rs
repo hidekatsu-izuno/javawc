@@ -58,7 +58,9 @@ pub(in crate::wasm::bytecode) fn status<R: Read + Seek>(
         Builtin::ClassLoader,
         Builtin::SecureClassLoader,
         Builtin::UrlClassLoader,
+        Builtin::FactoryUrlClassLoader,
         Builtin::ArchiveClassLoader,
+        Builtin::BootClassLoader,
     ] {
         if let Some(id) = classes.loaded(builtin.name()) {
             match_id(id, [W::I32Const(1)], &mut code);

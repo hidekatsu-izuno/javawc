@@ -12,6 +12,7 @@ use crate::java::classfile::{MANDATED, SYNTHETIC, VARARGS};
 use crate::wasm::bytecode::{
     Body, Signature, Value, annotation,
     arrays::Helper as ArrayHelper,
+    builder::TextBuilder,
     concat::word,
     documents::{field, nonnull, virtual_call},
     exceptions::{Builtin, PAYLOAD, throw_new, throw_new_with_message},
@@ -20,7 +21,7 @@ use crate::wasm::bytecode::{
 };
 
 use super::{
-    Kind, Layout, MEMBER_ID, Member,
+    Kind, Layout, Member,
     executable_pages::{self, Page},
 };
 
@@ -47,18 +48,33 @@ pub(in crate::wasm::bytecode) const FIELDS: &[ValType] = &[
     PAYLOAD,
 ];
 
+pub(super) fn metadata_receiver(class: u32, index: u32, code: &mut Vec<W<'static>>) {
+    // The executable is already on the stack. These queries use only it and the index.
+    code.extend([
+        W::RefNull(NULL_REF),
+        W::RefNull(NULL_REF),
+        W::I32Const(0),
+        W::LocalGet(index),
+        W::I32Const(0),
+        W::I32Const(0),
+        W::RefNull(NULL_REF),
+        W::StructNew(class),
+    ]);
+}
+
 #[derive(Clone, Copy)]
 pub(in crate::wasm::bytecode) enum Method {
     Field(u32),
     Test(u32, i32),
     Equals,
+    Text,
     AccessFlags,
     Annotations,
     FindAnnotation,
     AnnotationsByType,
 }
 
-pub(super) const ACCESSORS: [(&str, &str, Method); 16] = [
+pub(super) const ACCESSORS: [(&str, &str, Method); 17] = [
     (
         "getAnnotationsByType",
         "(Ljava/lang/Class;)[Ljava/lang/annotation/Annotation;",
@@ -107,6 +123,7 @@ pub(super) const ACCESSORS: [(&str, &str, Method); 16] = [
     ("isVarArgs", "()Z", Method::Test(PROPERTIES, VARIABLE_ARITY)),
     ("equals", "(Ljava/lang/Object;)Z", Method::Equals),
     ("hashCode", "()I", Method::Field(HASH)),
+    ("toString", "()Ljava/lang/String;", Method::Text),
 ];
 
 impl Method {
@@ -145,26 +162,23 @@ impl Method {
                 code.extend([W::I32Const(mask), W::I32And, W::I32Eqz, W::I32Eqz]);
             }
             Self::Equals => {
-                let executable = linker.classes.load_builtin(Builtin::Executable);
+                let equals =
+                    virtual_call(Builtin::Object, "equals", "(Ljava/lang/Object;)Z", linker)?;
                 code.extend([
                     W::LocalGet(1),
                     W::RefTestNonNull(HeapType::Concrete(class)),
                     W::If(BlockType::Result(ValType::I32)),
                 ]);
-                for local in [0, 1] {
-                    field(class, EXECUTABLE, local, code);
-                    code.extend([
-                        W::RefCastNonNull(HeapType::Concrete(executable)),
-                        W::StructGet {
-                            struct_type_index: executable,
-                            field_index: MEMBER_ID,
-                        },
-                    ]);
-                }
-                code.push(W::I32Eq);
                 field(class, INDEX, 0, code);
                 field(class, INDEX, 1, code);
-                code.extend([W::I32Eq, W::I32And, W::Else, W::I32Const(0), W::End]);
+                code.extend([W::I32Eq, W::If(BlockType::Result(ValType::I32))]);
+                field(class, EXECUTABLE, 0, code);
+                field(class, EXECUTABLE, 1, code);
+                code.extend([W::Call(equals), W::Else, W::I32Const(0), W::End]);
+                code.extend([W::Else, W::I32Const(0), W::End]);
+            }
+            Self::Text => {
+                return parameter_text(class, linker, code);
             }
             Self::AccessFlags => {
                 return access_flags::from_field(
@@ -187,6 +201,7 @@ pub(in crate::wasm::bytecode) struct Parameters {
     array: u32,
     clone: u32,
     malformed: u32,
+    registration: Option<u32>,
     members: Vec<std::result::Result<Vec<Parameter>, u32>>,
     pages: Vec<Page>,
 }
@@ -207,6 +222,7 @@ impl Parameters {
             array: linker.classes.load("[Ljava/lang/reflect/Parameter;")?,
             clone: linker.array_helper(ArrayHelper::Clone),
             malformed: linker.exception(Builtin::MalformedParametersException),
+            registration: linker.linked_parameter_registration(),
             members: Vec::new(),
             pages: Vec::new(),
         })
@@ -382,6 +398,7 @@ impl Parameters {
                             W::RefNull(NULL_REF),
                             W::StructNew(self.parameter),
                         ]);
+                        code.extend(self.registration.map(W::Call));
                     }
                     code.extend([
                         W::ArrayNewFixed {
@@ -396,6 +413,52 @@ impl Parameters {
             code.push(W::End);
         }
     }
+}
+
+fn parameter_text<R: Read + Seek>(
+    class: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    const BUILDER: u32 = 1;
+    const TYPE_NAME: u32 = 2;
+    let builder = TextBuilder::start(BUILDER, linker, code)?;
+    field(class, ACCESS, 0, code);
+    code.extend([
+        W::I32Const(i32::from(crate::java::classfile::FINAL)),
+        W::I32And,
+        W::If(BlockType::Empty),
+    ]);
+    builder.append([W::Call(word("final ", linker))], code);
+    code.push(W::End);
+    let parameterized = virtual_call(
+        Builtin::ReflectParameter,
+        "getParameterizedType",
+        "()Ljava/lang/reflect/Type;",
+        linker,
+    )?;
+    let name = virtual_call(
+        Builtin::Generic(super::generic::types::Class::Type),
+        "getTypeName",
+        "()Ljava/lang/String;",
+        linker,
+    )?;
+    code.extend([
+        W::LocalGet(0),
+        W::Call(parameterized),
+        W::Call(name),
+        W::LocalSet(TYPE_NAME),
+    ]);
+    let mut varargs = Vec::new();
+    field(class, PROPERTIES, 0, &mut varargs);
+    varargs.extend([W::I32Const(VARIABLE_ARITY), W::I32And]);
+    super::method_text::append_vararg_name(&builder, TYPE_NAME, varargs, linker, code)?;
+    builder.append([W::Call(word(" ", linker))], code);
+    let mut parameter_name = Vec::new();
+    field(class, NAME, 0, &mut parameter_name);
+    builder.append(parameter_name, code);
+    builder.finish(code);
+    Ok(vec![PAYLOAD, PAYLOAD])
 }
 
 fn annotation_methods<R: Read + Seek>(

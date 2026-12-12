@@ -60,8 +60,8 @@ impl Registry {
     pub(in crate::wasm::bytecode) fn new<R: Read + Seek>(linker: &mut Linker<R>) -> Self {
         let class = linker.classes.load_builtin(LOGGER);
         Self {
-            root: linker.global(Value::Ref(class)),
-            head: linker.global(Value::Ref(class)),
+            root: linker.builtin_global("java/util/logging/Logger/root", Value::Ref(class)),
+            head: linker.builtin_global("java/util/logging/Logger/head", Value::Ref(class)),
         }
     }
 }

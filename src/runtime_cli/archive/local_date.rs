@@ -65,31 +65,55 @@ pub(super) fn link<T: 'static>(
             char_array(&mut caller, &template, failure.message.encode_utf16())
         },
     )?;
-    linker.func_wrap(
-        MODULE,
-        Import::LocalDateParse.name(),
-        |mut caller: Caller<'_, T>,
-         input: GuestArray|
-         -> Result<(i64, i32, Option<GuestArray>, Option<GuestArray>)> {
-            match abi::parse(&units(&mut caller, &input)?) {
-                Ok(day) => Ok((day, -1, None, None)),
-                Err(failure) => {
-                    let message = char_array(&mut caller, &input, failure.message)?;
-                    let cause = failure
-                        .cause
-                        .map(|cause| char_array(&mut caller, &input, cause.encode_utf16()))
-                        .transpose()?;
-                    Ok((0, failure.index, Some(message), cause))
+    for (parse, format, kind) in [
+        (Import::YearParse, Import::YearFormat, abi::Iso::Year),
+        (
+            Import::MonthDayParse,
+            Import::MonthDayFormat,
+            abi::Iso::MonthDay,
+        ),
+        (
+            Import::LocalDateParse,
+            Import::LocalDateFormat,
+            abi::Iso::Date,
+        ),
+        (
+            Import::YearMonthParse,
+            Import::YearMonthFormat,
+            abi::Iso::YearMonth,
+        ),
+    ] {
+        linker.func_wrap(
+            MODULE,
+            parse.name(),
+            move |mut caller: Caller<'_, T>,
+                  input: GuestArray|
+                  -> Result<(i64, i32, Option<GuestArray>, Option<GuestArray>)> {
+                let text = units(&mut caller, &input)?;
+                match abi::parse_iso(&text, kind) {
+                    Ok(day) => Ok((day, -1, None, None)),
+                    Err(failure) => {
+                        let message = char_array(&mut caller, &input, failure.message)?;
+                        let cause = failure
+                            .cause
+                            .map(|cause| char_array(&mut caller, &input, cause.encode_utf16()))
+                            .transpose()?;
+                        Ok((0, failure.index, Some(message), cause))
+                    }
                 }
-            }
-        },
-    )?;
-    linker.func_wrap(
-        MODULE,
-        Import::LocalDateFormat.name(),
-        |mut caller: Caller<'_, T>, day: i64, template: GuestArray| -> Result<GuestArray> {
-            char_array(&mut caller, &template, abi::format(day).encode_utf16())
-        },
-    )?;
+            },
+        )?;
+        linker.func_wrap(
+            MODULE,
+            format.name(),
+            move |mut caller: Caller<'_, T>,
+                  day: i64,
+                  template: GuestArray|
+                  -> Result<GuestArray> {
+                let text = abi::format_iso(day, kind);
+                char_array(&mut caller, &template, text.encode_utf16())
+            },
+        )?;
+    }
     Ok(())
 }

@@ -3,6 +3,7 @@
 pub mod calendar;
 pub mod charset_decoder;
 pub mod charset_encoder;
+pub mod charsets;
 pub mod chrono;
 pub mod class_file;
 pub mod filesystem;
@@ -19,6 +20,7 @@ pub mod method_metadata;
 pub mod module_access;
 pub mod nio_socket;
 pub mod stream_tokenizer;
+pub mod symbol;
 pub mod native_library {
     pub const LOAD_PATH: i32 = 0;
     pub const LOAD_NAME: i32 = 1;
@@ -157,7 +159,10 @@ pub mod zip_file {
 }
 
 pub fn valid_binary_class_name(name: &[u16]) -> bool {
-    !name.is_empty() && !name.iter().any(|&unit| matches!(unit, 0 | 47 | 59 | 91))
+    !name.is_empty()
+        && name[0] != u16::from(b'.')
+        && !name.windows(2).any(|pair| pair == [46, 46])
+        && !name.iter().any(|&unit| matches!(unit, 0 | 47 | 59 | 91))
 }
 
 pub mod compiler_files {
@@ -207,6 +212,7 @@ pub const FUTURE_POLL: &str = "javawc-future-poll";
 pub const WEB_SOCKET_EVENT: &str = "javawc-web-socket-event";
 pub const FUTURE_HTTP_EXECUTOR: &str = "javawc-future-http-executor";
 pub const FUTURE_WATCH: &str = "javawc-future-watch";
+pub const FUTURE_TIMER: &str = "javawc-future-timer";
 pub const FUTURE_ACTION: &str = "javawc-future-action";
 pub const FUTURE_WRAP: &str = "javawc-future-wrap";
 pub const FUTURE_CANCEL: &str = "javawc-future-cancel";
@@ -218,6 +224,7 @@ pub const HTTP_UPLOAD_WRAP: &str = "javawc-http-upload-wrap";
 pub const HTTP_UPLOAD_KIND: &str = "javawc-http-upload-kind";
 pub const HTTP_TLS_ENGINE: &str = "javawc-http-tls-engine";
 pub const HTTP_TLS_TASK: &str = "javawc-http-tls-task";
+pub const HTTP_PUSH_CALLBACK: &str = "javawc-http-push";
 pub const HTTP_COOKIE_CALLBACK: &str = "javawc-http-cookies";
 pub const HTTP_URL_COOKIE_CALLBACK: &str = "javawc-http-url-cookie-callback";
 pub const HTTP_URL_COOKIE_IO_ERROR: &str = "javawc-http-url-cookie-io-error";
@@ -599,6 +606,7 @@ pub mod big_decimal {
     pub const SET_SCALE_LAST: i32 = SET_SCALE_WITH_ROUNDING + Rounding::Unnecessary as i32;
     pub const ROUND_CONTEXT: i32 = SET_SCALE_LAST + 1;
     pub const ROUND_CONTEXT_LAST: i32 = ROUND_CONTEXT + Rounding::Unnecessary as i32;
+    pub const POW: i32 = ROUND_CONTEXT_LAST + 1;
     pub const PRECISION: i32 = 0;
     pub const TO_LONG: i32 = 1;
     pub const EXACT_LONG: i32 = 2;
@@ -617,6 +625,7 @@ pub mod big_decimal {
     pub const EXACT_DIVIDE_BY_ZERO: i32 = 7;
     pub const UNDEFINED_DIVISION: i32 = 8;
     pub const NON_TERMINATING_DIVISION: i32 = 9;
+    pub const INVALID_OPERATION: i32 = 10;
 
     #[derive(Clone, Copy)]
     #[repr(i32)]
@@ -1104,6 +1113,21 @@ pub mod message_format {
 }
 
 pub mod decimal_format {
+    // Zero selects the caller's pattern. The remaining styles select locale data.
+    pub const NUMBER: i32 = 1;
+    pub const INTEGER: i32 = 2;
+    pub const CURRENCY: i32 = 3;
+    pub const PERCENT_STYLE: i32 = 4;
+
+    pub const MIN_FRACTION: i32 = 0;
+    pub const MAX_FRACTION: i32 = 1;
+    pub const MIN_INTEGER: i32 = 2;
+    pub const MAX_INTEGER: i32 = 3;
+    pub const GROUPING_USED: i32 = 4;
+    pub const GROUPING_SIZE: i32 = 5;
+    pub const ALWAYS_DECIMAL: i32 = 6;
+    pub const ROUNDING: i32 = 7;
+
     pub const ZERO_DIGIT: i32 = 0;
     pub const GROUPING_SEPARATOR: i32 = 1;
     pub const DECIMAL_SEPARATOR: i32 = 2;
@@ -1298,6 +1322,7 @@ pub enum Import {
     FormatterCaseLocale,
     FormatterWrite,
     FormatterFinish,
+    DateStyle,
     DatePattern,
     DateRender,
     DateRenderZone,
@@ -1348,30 +1373,69 @@ pub enum Import {
     ReadDefinedMethods,
     QueryDefinedMethods,
     ReadDefinedFields,
+    ReadDefinedFieldMetadata,
     QueryDefinedFields,
     AccessDefinedField,
+    InitializeDefinedStaticField,
     CheckModulePackageAccess,
+    ReadProxyModule,
+    ReadProxyModuleDescriptor,
+    RegisterOriginModuleDescriptor,
+    ReadOriginModuleDescriptor,
+    RegisterLoaderPackageName,
+    ReadLoaderPackageNames,
+    CheckProxyModulePackage,
+    CheckProxyInterfacesAccess,
+    ResolveArchiveClassName,
+    ConfigureProxyModule,
     ReadDefinedInterfaces,
+    ResolveClassConstant,
+    AllocateResolvedObject,
+    ReadDeclaredMemberClasses,
+    ReadPublicMemberClasses,
     ReadDefinedParameters,
+    ReadDefinedExecutableMetadata,
+    ReadDefinedClassMetadata,
+    ReadDefinedClassAnnotation,
+    MergeDefinedClassAnnotations,
+    ReadDefinedRecordComponentMetadata,
+    ReadDefinedRecordComponentAnnotations,
+    ReadDefinedRecordAccessor,
     CallDefinedMethod,
     CallDefinedTypedMethod,
     CallDefinedInstance,
     RegisterArrayClass,
     ReadArrayClass,
+    ArrayIdentityHash,
     RegisterDefinedObjectClass,
     ReadDefinedObjectClass,
     ReadTransferredObjectClass,
+    PublishSharedObject,
     PublishStandardStream,
     RegisterClassHierarchy,
     InternProxyClass,
+    RegisterProxyExecutables,
+    ReadProxyExecutables,
+    RegisterProxyExecutable,
+    CreateRuntimeProxy,
     ReadLocalProxyIndex,
     ReadProxyInterfaces,
     RegisterSyntheticMethod,
+    RegisterReflectionObject,
     RegisterProxyMethod,
+    InvokeProxyDefault,
     CallProxyMethod,
     RegisterLinkedMethod,
     RegisterLinkedMethodMetadata,
+    RegisterReflectionMetadata,
     ResolveLinkedMethod,
+    ResolveMethodInvocation,
+    ResolveConstructorInvocation,
+    InvokeLinkedBuiltinMethod,
+    ResolveLinkedField,
+    ResolveFieldStorage,
+    RegisterLinkedField,
+    AccessLinkedBuiltinField,
     ReadLinkedMethodMetadata,
     RegisteredClassAssignable,
     TransferredObjectAssignable,
@@ -1390,6 +1454,7 @@ pub enum Import {
     LegacyZoneCompare,
     LegacyZoneLocalOffset,
     CalendarCompare,
+    SymbolicDescriptor,
     ClassFileParse,
     ClassFileNumber,
     ClassFileText,
@@ -1397,10 +1462,19 @@ pub enum Import {
     LocalDateOp,
     PeriodBetween,
     LocalDateMessage,
+    MonthDayParse,
+    MonthDayFormat,
+    YearParse,
+    YearFormat,
+    YearMonthParse,
+    YearMonthFormat,
     LocalDateParse,
     LocalDateFormat,
     ZonedParse,
     ZonedFormat,
+    ZonedLocalized,
+    ZonedLocalizedPattern,
+    ZonedPatternLocale,
     ZonedPatternCompile,
     ZonedBuilderNew,
     ZonedBuilderCase,
@@ -1439,7 +1513,9 @@ pub enum Import {
     BreakChecksum,
     BreakDescription,
     BreakEqual,
+    AvailableLocales,
     BreakLocales,
+    DirectoryListing,
     CollatorProfile,
     CollatorCompare,
     CollatorRules,
@@ -1454,6 +1530,9 @@ pub enum Import {
     DecimalSymbolsText,
     DecimalFormatCompile,
     DecimalFormatRender,
+    DecimalFormatChecked,
+    DecimalFormatParse,
+    DecimalFormatSetting,
     MessageStep,
     MessagePattern,
     MessageRender,
@@ -1551,7 +1630,12 @@ pub enum Import {
     FileBasicOpen,
     FileBasicNumber,
     FileBasicTime,
+    FileBasicPrincipal,
+    FileGroupSet,
     FileBasicSetTimes,
+    FileOwnerGet,
+    FileOwnerSet,
+    FilePrincipalLookup,
     FileStoreOpen,
     FileStoreText,
     FileStoreValue,
@@ -1634,6 +1718,7 @@ pub enum Import {
     CaptureStackTrace,
     ValidateHttpUri,
     ValidateHttpMethod,
+    HttpMethodError,
     InetAddressCreate,
     InetAddressLookupAll,
     InetAddressLookupEntry,
@@ -1667,6 +1752,8 @@ pub enum Import {
     AbortHttpResponse,
     StartHttp,
     PrepareHttp,
+    PrepareHttpPush,
+    AcceptHttpPush,
     ActivateHttp,
     PollHttp,
     StartWebSocket,
@@ -1685,9 +1772,11 @@ pub enum Import {
     ReleaseHttp,
     HttpTaskAborted,
     HttpClientTasks,
+    FutureSchedule,
     FutureDrive,
     FutureHttpExecutor,
     FutureAttach,
+    FutureResume,
     FutureNotify,
     FutureWatch,
     FutureEvents,
@@ -1713,7 +1802,9 @@ pub enum Import {
     ReadHttpFile,
     CloseHttpFile,
     HttpResponseCharset,
+    HttpResponseCharsetForRelease,
     TextCharsetName,
+    JavaCharsetName,
     TextDefaultCharset,
     TextDecode,
     TextEncode,
@@ -1987,6 +2078,7 @@ pub enum Import {
     SocketGenericOption,
     SocketAddressInfo,
     UrlParse,
+    JarUrlResolve,
     UrlHandlerStart,
     UrlHandlerParse,
     UrlConstructParts,
@@ -1996,6 +2088,7 @@ pub enum Import {
     OpenHttpUrl,
     NewHttpUrlConnection,
     HttpUrlConnectionNumber,
+    HttpUrlIfModifiedSince,
     HttpUrlConnectionText,
     HttpUrlConnectionBody,
     HttpUrlConnectionIndexedHeader,
@@ -2102,10 +2195,12 @@ pub enum Import {
     ServletCookieHash,
     ServletCookieAttributeKeysEqual,
     ServletParameters,
+    ServletParameterMap,
     ServletSetRequestEncoding,
     ServletSetContextRequestEncoding,
     ServletSetContextResponseEncoding,
     ServletContextConfigure,
+    ServletDeclareRole,
     ServletRegistrationMappings,
     ServletFilterMappingAdd,
     ServletStartupOrder,
@@ -2211,6 +2306,9 @@ pub enum Import {
     InstantEpochMilli,
     InstantParse,
     InstantFormat,
+    PeriodParse,
+    DurationScale,
+    DurationParse,
     DurationFormat,
     ThreadPark,
     Exit,
@@ -2271,6 +2369,7 @@ impl Import {
             Self::FormatterCaseLocale => "formatter-case-locale",
             Self::FormatterWrite => "formatter-write",
             Self::FormatterFinish => "formatter-finish",
+            Self::DateStyle => "date-style",
             Self::DatePattern => "date-pattern",
             Self::DateRender => "date-render",
             Self::DateRenderZone => "date-render-zone",
@@ -2321,30 +2420,71 @@ impl Import {
             Self::ReadDefinedMethods => "read-defined-methods",
             Self::QueryDefinedMethods => "query-defined-methods",
             Self::ReadDefinedFields => "read-defined-fields",
+            Self::ReadDefinedFieldMetadata => "read-defined-field-metadata",
             Self::QueryDefinedFields => "query-defined-fields",
             Self::AccessDefinedField => "access-defined-field",
+            Self::InitializeDefinedStaticField => "initialize-defined-static-field",
             Self::CheckModulePackageAccess => "check-module-package-access",
+            Self::ReadProxyModule => "read-proxy-module",
+            Self::ReadProxyModuleDescriptor => "read-proxy-module-descriptor",
+            Self::RegisterOriginModuleDescriptor => "register-origin-module-descriptor",
+            Self::ReadOriginModuleDescriptor => "read-origin-module-descriptor",
+            Self::RegisterLoaderPackageName => "register-loader-package-name",
+            Self::ReadLoaderPackageNames => "read-loader-package-names",
+            Self::CheckProxyModulePackage => "check-proxy-module-package",
+            Self::CheckProxyInterfacesAccess => "check-proxy-interfaces-access",
+            Self::ResolveArchiveClassName => "resolve-archive-class-name",
+            Self::ConfigureProxyModule => "configure-proxy-module",
             Self::ReadDefinedInterfaces => "read-defined-interfaces",
+            Self::ResolveClassConstant => "resolve-class-constant",
+            Self::AllocateResolvedObject => "allocate-resolved-object",
+            Self::ReadDeclaredMemberClasses => "read-declared-member-classes",
+            Self::ReadPublicMemberClasses => "read-public-member-classes",
             Self::ReadDefinedParameters => "read-defined-parameters",
+            Self::ReadDefinedExecutableMetadata => "read-defined-executable-metadata",
+            Self::ReadDefinedClassMetadata => "read-defined-class-metadata",
+            Self::ReadDefinedClassAnnotation => "read-defined-class-annotation",
+            Self::MergeDefinedClassAnnotations => "merge-defined-class-annotations",
+            Self::ReadDefinedRecordComponentMetadata => "read-defined-record-component-metadata",
+            Self::ReadDefinedRecordComponentAnnotations => {
+                "read-defined-record-component-annotations"
+            }
+            Self::ReadDefinedRecordAccessor => "read-defined-record-accessor",
             Self::CallDefinedMethod => "call-defined-method",
             Self::CallDefinedTypedMethod => "call-defined-typed-method",
             Self::CallDefinedInstance => "call-defined-instance",
             Self::RegisterArrayClass => "register-array-class",
             Self::ReadArrayClass => "read-array-class",
+            Self::ArrayIdentityHash => "array-identity-hash",
             Self::RegisterDefinedObjectClass => "register-defined-object-class",
             Self::ReadDefinedObjectClass => "read-defined-object-class",
             Self::ReadTransferredObjectClass => "read-transferred-object-class",
+            Self::PublishSharedObject => "publish-shared-object",
             Self::PublishStandardStream => "publish-standard-stream",
             Self::RegisterClassHierarchy => "register-class-hierarchy",
             Self::InternProxyClass => "intern-proxy-class",
+            Self::RegisterProxyExecutables => "register-proxy-executables",
+            Self::ReadProxyExecutables => "read-proxy-executables",
+            Self::RegisterProxyExecutable => "register-proxy-executable",
+            Self::CreateRuntimeProxy => "create-runtime-proxy",
             Self::ReadLocalProxyIndex => "read-local-proxy-index",
             Self::ReadProxyInterfaces => "read-proxy-interfaces",
             Self::RegisterSyntheticMethod => "register-synthetic-method",
+            Self::RegisterReflectionObject => "register-reflection-object",
             Self::RegisterProxyMethod => "register-proxy-method",
+            Self::InvokeProxyDefault => "invoke-proxy-default",
             Self::CallProxyMethod => "call-proxy-method",
             Self::RegisterLinkedMethod => "register-linked-method",
             Self::RegisterLinkedMethodMetadata => "register-linked-method-metadata",
+            Self::RegisterReflectionMetadata => "register-reflection-metadata",
             Self::ResolveLinkedMethod => "resolve-linked-method",
+            Self::ResolveConstructorInvocation => "resolve-constructor-invocation",
+            Self::ResolveMethodInvocation => "resolve-method-invocation",
+            Self::InvokeLinkedBuiltinMethod => "invoke-linked-builtin-method",
+            Self::ResolveLinkedField => "resolve-linked-field",
+            Self::ResolveFieldStorage => "resolve-field-storage",
+            Self::RegisterLinkedField => "register-linked-field",
+            Self::AccessLinkedBuiltinField => "access-linked-builtin-field",
             Self::ReadLinkedMethodMetadata => "read-linked-method-metadata",
             Self::RegisteredClassAssignable => "registered-class-assignable",
             Self::TransferredObjectAssignable => "transferred-object-assignable",
@@ -2363,6 +2503,7 @@ impl Import {
             Self::LegacyZoneCompare => "legacy-zone-compare",
             Self::LegacyZoneLocalOffset => "legacy-zone-local-offset",
             Self::CalendarCompare => "calendar-compare",
+            Self::SymbolicDescriptor => "symbolic-descriptor",
             Self::ClassFileParse => "class-file-parse",
             Self::ClassFileNumber => "class-file-number",
             Self::ClassFileText => "class-file-text",
@@ -2370,10 +2511,19 @@ impl Import {
             Self::LocalDateOp => "local-date-op",
             Self::PeriodBetween => "period-between",
             Self::LocalDateMessage => "local-date-message",
+            Self::YearParse => "year-parse",
+            Self::YearFormat => "year-format",
+            Self::MonthDayParse => "month-day-parse",
+            Self::MonthDayFormat => "month-day-format",
+            Self::YearMonthParse => "year-month-parse",
+            Self::YearMonthFormat => "year-month-format",
             Self::LocalDateParse => "local-date-parse",
             Self::LocalDateFormat => "local-date-format",
             Self::ZonedParse => "zoned-parse",
             Self::ZonedFormat => "zoned-format",
+            Self::ZonedLocalized => "zoned-localized",
+            Self::ZonedLocalizedPattern => "zoned-localized-pattern",
+            Self::ZonedPatternLocale => "zoned-pattern-locale",
             Self::ZonedPatternCompile => "zoned-pattern-compile",
             Self::ZonedBuilderNew => "zoned-builder-new",
             Self::ZonedBuilderCase => "zoned-builder-case",
@@ -2412,7 +2562,9 @@ impl Import {
             Self::BreakChecksum => "break-checksum",
             Self::BreakDescription => "break-description",
             Self::BreakEqual => "break-equal",
+            Self::AvailableLocales => "available-locales",
             Self::BreakLocales => "break-locales",
+            Self::DirectoryListing => "directory-listing",
             Self::CollatorProfile => "collator-profile",
             Self::CollatorCompare => "collator-compare",
             Self::CollatorRules => "collator-rules",
@@ -2427,6 +2579,9 @@ impl Import {
             Self::DecimalSymbolsText => "decimal-symbols-text",
             Self::DecimalFormatCompile => "decimal-format-compile",
             Self::DecimalFormatRender => "decimal-format-render",
+            Self::DecimalFormatChecked => "decimal-format-checked",
+            Self::DecimalFormatParse => "decimal-format-parse",
+            Self::DecimalFormatSetting => "decimal-format-setting",
             Self::MessageStep => "message-step",
             Self::MessagePattern => "message-pattern",
             Self::MessageRender => "message-render",
@@ -2534,8 +2689,13 @@ impl Import {
             Self::FileTimeString => "file-time-string",
             Self::FileBasicOpen => "file-basic-open",
             Self::FileBasicNumber => "file-basic-number",
+            Self::FileBasicPrincipal => "file-basic-principal",
+            Self::FileGroupSet => "file-group-set",
             Self::FileBasicTime => "file-basic-time",
             Self::FileBasicSetTimes => "file-basic-set-times",
+            Self::FileOwnerGet => "file-owner-get",
+            Self::FileOwnerSet => "file-owner-set",
+            Self::FilePrincipalLookup => "file-principal-lookup",
             Self::FileStoreOpen => "file-store-open",
             Self::FileStoreText => "file-store-text",
             Self::FileStoreValue => "file-store-value",
@@ -2618,6 +2778,7 @@ impl Import {
             Self::CaptureStackTrace => "capture-stack-trace",
             Self::ValidateHttpUri => "validate-http-uri",
             Self::ValidateHttpMethod => "validate-http-method",
+            Self::HttpMethodError => "http-method-error",
             Self::InetAddressCreate => "inet-address-create",
             Self::InetAddressLookupAll => "inet-address-lookup-all",
             Self::InetAddressLookupEntry => "inet-address-lookup-entry",
@@ -2651,6 +2812,8 @@ impl Import {
             Self::AbortHttpResponse => "abort-http-response",
             Self::StartHttp => "start-http",
             Self::PrepareHttp => "prepare-http",
+            Self::PrepareHttpPush => "prepare-http-push",
+            Self::AcceptHttpPush => "accept-http-push",
             Self::ActivateHttp => "activate-http",
             Self::PollHttp => "poll-http",
             Self::StartWebSocket => "start-web-socket",
@@ -2669,8 +2832,10 @@ impl Import {
             Self::ReleaseHttp => "release-http",
             Self::HttpTaskAborted => "http-task-aborted",
             Self::HttpClientTasks => "http-client-tasks",
+            Self::FutureSchedule => "future-schedule",
             Self::FutureDrive => "future-drive",
             Self::FutureHttpExecutor => "future-http-executor",
+            Self::FutureResume => "future-resume",
             Self::FutureAttach => "future-attach",
             Self::FutureNotify => "future-notify",
             Self::FutureWatch => "future-watch",
@@ -2697,7 +2862,9 @@ impl Import {
             Self::ReadHttpFile => "read-http-file",
             Self::CloseHttpFile => "close-http-file",
             Self::HttpResponseCharset => "http-response-charset",
+            Self::HttpResponseCharsetForRelease => "http-response-charset-for-release",
             Self::TextCharsetName => "text-charset-name",
+            Self::JavaCharsetName => "java-charset-name",
             Self::TextDefaultCharset => "text-default-charset",
             Self::TextDecode => "text-decode",
             Self::TextEncode => "text-encode",
@@ -2974,6 +3141,7 @@ impl Import {
             Self::SocketGenericOption => "socket-generic-option",
             Self::SocketAddressInfo => "socket-address-info",
             Self::UrlParse => "url-parse",
+            Self::JarUrlResolve => "jar-url-resolve",
             Self::UrlHandlerStart => "url-handler-start",
             Self::UrlHandlerParse => "url-handler-parse",
             Self::UrlConstructParts => "url-construct-parts",
@@ -2983,6 +3151,7 @@ impl Import {
             Self::OpenHttpUrl => "open-http-url",
             Self::NewHttpUrlConnection => "new-http-url-connection",
             Self::HttpUrlConnectionNumber => "http-url-connection-number",
+            Self::HttpUrlIfModifiedSince => "http-url-if-modified-since",
             Self::HttpUrlConnectionText => "http-url-connection-text",
             Self::HttpUrlConnectionBody => "http-url-connection-body",
             Self::HttpUrlConnectionIndexedHeader => "http-url-connection-indexed-header",
@@ -3089,10 +3258,12 @@ impl Import {
             Self::ServletCookieHash => "servlet-cookie-hash",
             Self::ServletCookieAttributeKeysEqual => "servlet-cookie-attribute-keys-equal",
             Self::ServletParameters => "servlet-parameters",
+            Self::ServletParameterMap => "servlet-parameter-map",
             Self::ServletSetRequestEncoding => "servlet-set-request-encoding",
             Self::ServletSetContextRequestEncoding => "servlet-set-context-request-encoding",
             Self::ServletSetContextResponseEncoding => "servlet-set-context-response-encoding",
             Self::ServletContextConfigure => "servlet-context-configure",
+            Self::ServletDeclareRole => "servlet-declare-role",
             Self::ServletRegistrationMappings => "servlet-registration-mappings",
             Self::ServletFilterMappingAdd => "servlet-filter-mapping-add",
             Self::ServletStartupOrder => "servlet-startup-order",
@@ -3198,6 +3369,9 @@ impl Import {
             Self::InstantEpochMilli => "instant-epoch-milli",
             Self::InstantParse => "instant-parse",
             Self::InstantFormat => "instant-format",
+            Self::PeriodParse => "period-parse",
+            Self::DurationScale => "duration-scale",
+            Self::DurationParse => "duration-parse",
             Self::DurationFormat => "duration-format",
             Self::ThreadPark => "thread-park",
             Self::Exit => "exit",
@@ -3335,6 +3509,7 @@ impl Import {
                 &[NULLABLE_ARRAY, NULLABLE_ARRAY, I32, I32],
             ),
             Self::FormatterFinish => (&[EXTERN_REF, ARRAY_REF], &[ARRAY_REF]),
+            Self::DateStyle => (&[ARRAY_REF, STRUCT_REF, I32, I32], &[ARRAY_REF]),
             Self::DatePattern => (
                 &[ARRAY_REF, NULLABLE_STRUCT, EXTERN, I32, I32],
                 &[EXTERN, NULLABLE_ARRAY, ARRAY_REF],
@@ -3438,6 +3613,36 @@ impl Import {
                 &[ARRAY_REF, ARRAY_REF],
             ),
             Self::ReadDefinedInterfaces => (&[I32, ARRAY_REF, ARRAY_REF], &[ARRAY_REF]),
+            Self::ResolveClassConstant => (
+                &[
+                    STRUCT_REF,
+                    I32,
+                    ARRAY_REF,
+                    Ref(RefType::FUNCREF),
+                    Ref(RefType::FUNCREF),
+                    Ref(RefType::FUNCREF),
+                ],
+                &[STRUCT_REF],
+            ),
+            Self::AllocateResolvedObject => (&[STRUCT_REF], &[STRUCT_REF]),
+            Self::ReadDeclaredMemberClasses => (
+                &[
+                    STRUCT_REF,
+                    ARRAY_REF,
+                    ARRAY_REF,
+                    ARRAY_REF,
+                    NULLABLE_STRUCT,
+                    Ref(RefType::FUNCREF),
+                    Ref(RefType::FUNCREF),
+                    Ref(RefType::FUNCREF),
+                ],
+                &[ARRAY_REF],
+            ),
+            Self::ReadPublicMemberClasses => (
+                &[STRUCT_REF, ARRAY_REF, Ref(RefType::FUNCREF)],
+                &[ARRAY_REF],
+            ),
+            Self::ReadDefinedFieldMetadata => (&[I32, I32, EQ], &[EQ]),
             Self::QueryDefinedFields => (
                 &[
                     STRUCT_REF,
@@ -3455,7 +3660,30 @@ impl Import {
                 &[I32, Ref(RefType::EQREF), I32, I64, Ref(RefType::EQREF)],
                 &[I64, Ref(RefType::EQREF)],
             ),
+            Self::InitializeDefinedStaticField => (&[I32], &[]),
             Self::CheckModulePackageAccess => (&[STRUCT_REF, STRUCT_REF, STRUCT_REF, I32], &[I32]),
+            Self::ReadProxyModule => (&[STRUCT_REF, STRUCT_REF], &[I32]),
+            Self::ReadProxyModuleDescriptor => (&[STRUCT_REF, STRUCT_REF], &[STRUCT_REF]),
+            Self::RegisterOriginModuleDescriptor => (&[STRUCT_REF, Ref(RefType::FUNCREF)], &[]),
+            Self::ReadOriginModuleDescriptor => (&[STRUCT_REF], &[NULLABLE_STRUCT]),
+            Self::RegisterLoaderPackageName => (&[EQ, STRUCT_REF, I32], &[]),
+            Self::ReadLoaderPackageNames => (&[EQ, I32, ARRAY_REF], &[ARRAY_REF]),
+            Self::CheckProxyModulePackage => {
+                (&[STRUCT_REF, NULLABLE_STRUCT, STRUCT_REF, I32], &[I32])
+            }
+            Self::CheckProxyInterfacesAccess => (&[STRUCT_REF, ARRAY_REF, I32], &[I32]),
+            Self::ResolveArchiveClassName => (&[STRUCT_REF, I32], &[NULLABLE_STRUCT]),
+            Self::ConfigureProxyModule => (
+                &[
+                    STRUCT_REF,
+                    STRUCT_REF,
+                    ARRAY_REF,
+                    STRUCT_REF,
+                    NULLABLE_STRUCT,
+                    I32,
+                ],
+                &[],
+            ),
             Self::QueryDefinedMethods => (
                 &[
                     STRUCT_REF,
@@ -3475,6 +3703,22 @@ impl Import {
                 &[I32, ARRAY_REF, ARRAY_REF, ARRAY_REF],
                 &[NULLABLE_ARRAY, NULLABLE_ARRAY, NULLABLE_ARRAY],
             ),
+            Self::ReadDefinedExecutableMetadata => (&[I32, I32, I32, EQ, EQ], &[EQ]),
+            Self::ReadDefinedClassMetadata => (&[I32, I32], &[EQ]),
+            Self::ReadDefinedClassAnnotation => (&[I32, I32, EQ], &[EQ]),
+            Self::MergeDefinedClassAnnotations => (
+                &[
+                    STRUCT_REF,
+                    ARRAY_REF,
+                    Ref(RefType::FUNCREF),
+                    Ref(RefType::FUNCREF),
+                    Ref(RefType::FUNCREF),
+                ],
+                &[ARRAY_REF],
+            ),
+            Self::ReadDefinedRecordComponentMetadata => (&[I32, I32, I32], &[EQ]),
+            Self::ReadDefinedRecordComponentAnnotations => (&[I32, I32, I32, EQ], &[EQ]),
+            Self::ReadDefinedRecordAccessor => (&[I32, I32], &[I32, I32]),
             Self::CallDefinedMethod => (
                 &[I32, NULLABLE_ARRAY, ARRAY_REF],
                 &[I64, I32, I32, NULLABLE_ARRAY],
@@ -3489,20 +3733,85 @@ impl Import {
             ),
             Self::RegisterArrayClass => (&[ARRAY_REF, STRUCT_REF], &[]),
             Self::ReadArrayClass => (&[ARRAY_REF], &[STRUCT_REF]),
+            Self::ArrayIdentityHash => (&[ARRAY_REF], &[I32]),
             Self::RegisterDefinedObjectClass => (&[STRUCT_REF, I32], &[]),
             Self::ReadDefinedObjectClass => (&[STRUCT_REF], &[NULLABLE_STRUCT]),
             Self::ReadTransferredObjectClass => (&[EQ], &[NULLABLE_STRUCT]),
-            Self::PublishStandardStream => (&[EQ], &[]),
+            Self::PublishSharedObject | Self::PublishStandardStream => (&[EQ], &[]),
             Self::RegisterClassHierarchy => (&[STRUCT_REF, ARRAY_REF, I32], &[]),
             Self::InternProxyClass => (&[STRUCT_REF, EQ, I32], &[STRUCT_REF]),
+            Self::RegisterProxyExecutables => (
+                &[STRUCT_REF, Ref(RefType::FUNCREF), Ref(RefType::FUNCREF)],
+                &[],
+            ),
+            Self::ReadProxyExecutables => (&[STRUCT_REF, I32, I32], &[NULLABLE_ARRAY]),
+            Self::RegisterProxyExecutable => (
+                &[
+                    STRUCT_REF,
+                    STRUCT_REF,
+                    I64,
+                    Ref(RefType::FUNCREF),
+                    Ref(RefType::FUNCREF),
+                ],
+                &[STRUCT_REF],
+            ),
+            Self::CreateRuntimeProxy => (
+                &[
+                    EQ,
+                    ARRAY_REF,
+                    EQ,
+                    I32,
+                    I32,
+                    Ref(RefType::FUNCREF),
+                    Ref(RefType::FUNCREF),
+                    Ref(RefType::FUNCREF),
+                ],
+                &[STRUCT_REF],
+            ),
             Self::ReadLocalProxyIndex => (&[I32], &[I32]),
             Self::ReadProxyInterfaces => (&[STRUCT_REF, ARRAY_REF], &[ARRAY_REF]),
             Self::RegisterSyntheticMethod => (&[STRUCT_REF, EQ, Ref(RefType::FUNCREF)], &[]),
+            Self::RegisterReflectionObject => (&[STRUCT_REF, STRUCT_REF], &[STRUCT_REF]),
             Self::RegisterProxyMethod => (&[STRUCT_REF, Ref(RefType::FUNCREF)], &[]),
+            Self::InvokeProxyDefault => (
+                &[
+                    STRUCT_REF,
+                    STRUCT_REF,
+                    STRUCT_REF,
+                    STRUCT_REF,
+                    ARRAY_REF,
+                    NULLABLE_ARRAY,
+                    I32,
+                    Ref(RefType::FUNCREF),
+                ],
+                &[EQ, I32],
+            ),
             Self::RegisterLinkedMethod | Self::RegisterLinkedMethodMetadata => {
                 (&[STRUCT_REF, STRUCT_REF, Ref(RefType::FUNCREF)], &[])
             }
-            Self::ResolveLinkedMethod => (&[STRUCT_REF, STRUCT_REF], &[EQ]),
+            Self::RegisterReflectionMetadata => (
+                &[STRUCT_REF, STRUCT_REF, I64, Ref(RefType::FUNCREF)],
+                &[STRUCT_REF],
+            ),
+            Self::ResolveLinkedMethod
+            | Self::ResolveMethodInvocation
+            | Self::ResolveConstructorInvocation
+            | Self::ResolveLinkedField
+            | Self::ResolveFieldStorage => (&[STRUCT_REF, STRUCT_REF], &[EQ]),
+            Self::InvokeLinkedBuiltinMethod => {
+                (&[STRUCT_REF, STRUCT_REF, EQ, NULLABLE_ARRAY, I32], &[EQ])
+            }
+            Self::RegisterLinkedField => (
+                &[
+                    STRUCT_REF,
+                    STRUCT_REF,
+                    I64,
+                    Ref(RefType::FUNCREF),
+                    Ref(RefType::FUNCREF),
+                ],
+                &[STRUCT_REF],
+            ),
+            Self::AccessLinkedBuiltinField => (&[STRUCT_REF, EQ, I32, EQ], &[EQ]),
             Self::ReadLinkedMethodMetadata => (&[STRUCT_REF, STRUCT_REF, I32, EQ], &[I32, I32, EQ]),
             Self::CallProxyMethod => (
                 &[
@@ -3533,6 +3842,7 @@ impl Import {
                 (&[EXTERN_REF, I32, I32, I32, I32, I32, I32], &[I32, I32])
             }
             Self::CalendarCompare => (&[EXTERN_REF, EXTERN_REF, I32], &[I32, I32]),
+            Self::SymbolicDescriptor => (&[ARRAY_REF, I32, I32, I32], &[I32, NULLABLE_ARRAY]),
             Self::ClassFileParse => (&[ARRAY_REF, ARRAY_REF], &[EXTERN, NULLABLE_ARRAY]),
             Self::ClassFileNumber => (&[EXTERN_REF, I32, I32, I32], &[I32]),
             Self::ClassFileText => (&[EXTERN_REF, I32, I32, I32, ARRAY_REF], &[NULLABLE_ARRAY]),
@@ -3540,8 +3850,13 @@ impl Import {
             Self::LocalDateOp => (&[I32, I32, I64, I64, I64], &[I64, I32]),
             Self::PeriodBetween => (&[I64, I64], &[I32, I32, I32]),
             Self::LocalDateMessage => (&[I32, I32, I64, I64, I64, ARRAY_REF], &[ARRAY_REF]),
-            Self::LocalDateParse => (&[ARRAY_REF], &[I64, I32, NULLABLE_ARRAY, NULLABLE_ARRAY]),
-            Self::LocalDateFormat => (&[I64, ARRAY_REF], &[ARRAY_REF]),
+            Self::YearParse | Self::MonthDayParse | Self::YearMonthParse | Self::LocalDateParse => {
+                (&[ARRAY_REF], &[I64, I32, NULLABLE_ARRAY, NULLABLE_ARRAY])
+            }
+            Self::YearFormat
+            | Self::MonthDayFormat
+            | Self::YearMonthFormat
+            | Self::LocalDateFormat => (&[I64, ARRAY_REF], &[ARRAY_REF]),
             Self::ZonedParse => (
                 &[ARRAY_REF, I32, I32],
                 &[
@@ -3558,6 +3873,9 @@ impl Import {
                 &[ARRAY_REF, I32, I64, I32, I32, NULLABLE_ARRAY],
                 &[ARRAY_REF, I32],
             ),
+            Self::ZonedLocalized => (&[STRUCT_REF, I32, I32], &[EXTERN_REF]),
+            Self::ZonedLocalizedPattern => (&[ARRAY_REF, STRUCT_REF, I32, I32], &[ARRAY_REF]),
+            Self::ZonedPatternLocale => (&[EXTERN, STRUCT_REF], &[EXTERN]),
             Self::ZonedPatternCompile => (&[ARRAY_REF, STRUCT_REF, I32], &[EXTERN, NULLABLE_ARRAY]),
             Self::ZonedBuilderNew => (&[], &[EXTERN_REF]),
             Self::ZonedBuilderCase => (&[EXTERN_REF, I32], &[]),
@@ -3574,7 +3892,7 @@ impl Import {
                 &[ARRAY_REF, I32],
             ),
             Self::ZonedPatternParse => (
-                &[ARRAY_REF, I32, EXTERN, NULLABLE_ARRAY, I32],
+                &[ARRAY_REF, I32, EXTERN, I32, NULLABLE_ARRAY, I32],
                 &[
                     I64,
                     I32,
@@ -3586,7 +3904,7 @@ impl Import {
                 ],
             ),
             Self::ZonedTemporalParse => (
-                &[ARRAY_REF, I32, EXTERN, NULLABLE_ARRAY, I32],
+                &[ARRAY_REF, I32, EXTERN, I32, NULLABLE_ARRAY, I32],
                 &[EXTERN, NULLABLE_ARRAY, I32, NULLABLE_ARRAY, NULLABLE_ARRAY],
             ),
             Self::ZonedTemporalField => (&[EXTERN_REF, I32, I32], &[I64]),
@@ -3625,10 +3943,11 @@ impl Import {
             Self::BreakChecksum => (&[EXTERN_REF], &[I64]),
             Self::BreakDescription => (&[EXTERN_REF, ARRAY_REF], &[ARRAY_REF]),
             Self::BreakEqual => (&[EXTERN_REF, EXTERN_REF], &[I32]),
-            Self::BreakLocales => (
+            Self::AvailableLocales | Self::BreakLocales => (
                 &[STRUCT_REF, STRUCT_REF, ARRAY_REF, ARRAY_REF, I32],
                 &[ARRAY_REF],
             ),
+            Self::DirectoryListing => (&[ARRAY_REF, STRUCT_REF, I32], &[ARRAY_REF]),
             Self::CollatorProfile => (&[STRUCT_REF, I32], &[I32, I32, I32]),
             Self::CollatorCompare => (&[ARRAY_REF, ARRAY_REF, I32, I32, I32, I32], &[I32]),
             Self::CollatorRules => (&[ARRAY_REF, I32, I32], &[ARRAY_REF]),
@@ -3645,6 +3964,15 @@ impl Import {
             Self::DecimalFormatCompile => {
                 (&[ARRAY_REF, EXTERN_REF, I32], &[EXTERN, NULLABLE_ARRAY])
             }
+            Self::DecimalFormatSetting => (&[EXTERN, I32, I32, I32], &[EXTERN_REF, I32]),
+            Self::DecimalFormatParse => (
+                &[EXTERN_REF, EXTERN_REF, ARRAY_REF, I32, I32, I32, I32],
+                &[I64, I32, I32, EXTERN],
+            ),
+            Self::DecimalFormatChecked => (
+                &[EXTERN_REF, EXTERN_REF, ARRAY_REF, I64, I32],
+                &[NULLABLE_ARRAY],
+            ),
             Self::DecimalFormatRender => {
                 (&[EXTERN_REF, EXTERN_REF, ARRAY_REF, I64, I32], &[ARRAY_REF])
             }
@@ -3940,8 +4268,13 @@ impl Import {
             Self::FileTimeString => (&[ARRAY_REF, I64, I32, I32, I32], &[ARRAY_REF]),
             Self::FileBasicOpen => (&[ARRAY_REF, I32, I32], &[EXTERN, I32]),
             Self::FileBasicNumber => (&[EXTERN_REF, I32], &[I64]),
+            Self::FileBasicPrincipal => (&[EXTERN_REF, ARRAY_REF, I32, I32], &[ARRAY_REF, I32]),
+            Self::FileGroupSet => (&[ARRAY_REF, I32, I32], &[I32]),
             Self::FileBasicTime => (&[EXTERN_REF, I32], &[I64, I32, I32]),
             Self::FileBasicSetTimes => (&[ARRAY_REF, I32, I32, I32, I64, I64], &[I32]),
+            Self::FileOwnerGet => (&[ARRAY_REF, I32, I32], &[ARRAY_REF, I32, I32]),
+            Self::FileOwnerSet => (&[ARRAY_REF, I32, I32], &[I32]),
+            Self::FilePrincipalLookup => (&[ARRAY_REF, I32, I32], &[I32, I32]),
             Self::FileStoreOpen => (&[ARRAY_REF, I32], &[EXTERN, I32]),
             Self::FileStoreText => (&[EXTERN_REF, ARRAY_REF, I32], &[ARRAY_REF]),
             Self::FileStoreValue => (&[EXTERN_REF, I32], &[I64]),
@@ -4066,6 +4399,7 @@ impl Import {
                 &[ARRAY_REF, STRUCT_REF, STRUCT_REF, ARRAY_REF],
                 &[ARRAY_REF],
             ),
+            Self::HttpMethodError => (&[ARRAY_REF, I32], &[NULLABLE_ARRAY]),
             Self::ValidateHttpUri | Self::ValidateHttpMethod => (&[ARRAY_REF], &[I32]),
             Self::InetAddressCreate => (
                 &[I32, NULLABLE_ARRAY, ARRAY_REF],
@@ -4177,6 +4511,13 @@ impl Import {
                 &[STRUCT_REF, STRUCT_REF, I32, I64, I64, I32, I32],
                 &[EXTERN_REF],
             ),
+            Self::PrepareHttpPush => (
+                &[
+                    STRUCT_REF, STRUCT_REF, I32, I64, I64, I32, I32, EQ, STRUCT_REF,
+                ],
+                &[EXTERN_REF],
+            ),
+            Self::AcceptHttpPush => (&[EXTERN_REF, I32], &[EXTERN]),
             Self::ActivateHttp => (&[EXTERN_REF], &[]),
             Self::PollHttp => (
                 &[
@@ -4232,11 +4573,13 @@ impl Import {
             Self::ReleaseHttp => (&[EXTERN, I32], &[]),
             Self::HttpTaskAborted => (&[EXTERN], &[I32]),
             Self::HttpClientTasks => (&[STRUCT_REF, I32, I64], &[I32]),
+            Self::FutureSchedule => (&[STRUCT_REF, Ref(RefType::EQREF), I64, I32], &[]),
             Self::FutureDrive => (&[STRUCT_REF, I64], &[]),
             Self::FutureHttpExecutor => (&[STRUCT_REF], &[Ref(RefType::EQREF)]),
-            Self::FutureAttach | Self::FutureNotify | Self::FutureCancelSource => {
-                (&[STRUCT_REF], &[])
-            }
+            Self::FutureAttach
+            | Self::FutureResume
+            | Self::FutureNotify
+            | Self::FutureCancelSource => (&[STRUCT_REF], &[]),
             Self::FutureWatch => (&[STRUCT_REF, EXTERN, I32], &[]),
             Self::FutureEvents => (&[I64], &[I32]),
             Self::FirstHttpHeader => (&[ARRAY_REF, ARRAY_REF], &[NULLABLE_ARRAY]),
@@ -4266,7 +4609,11 @@ impl Import {
             Self::ReadHttpFile => (&[EXTERN_REF, ARRAY_REF], &[I32, NULLABLE_ARRAY]),
             Self::CloseHttpFile => (&[EXTERN_REF], &[]),
             Self::HttpResponseCharset => (&[NULLABLE_ARRAY, ARRAY_REF], &[ARRAY_REF]),
+            Self::HttpResponseCharsetForRelease => {
+                (&[NULLABLE_ARRAY, ARRAY_REF, I32], &[ARRAY_REF])
+            }
             Self::TextCharsetName => (&[ARRAY_REF, ARRAY_REF], &[NULLABLE_ARRAY]),
+            Self::JavaCharsetName => (&[ARRAY_REF, I32], &[NULLABLE_ARRAY]),
             Self::TextDefaultCharset => (&[ARRAY_REF], &[ARRAY_REF]),
             Self::TextDecode => (
                 &[ARRAY_REF, I32, I32, NULLABLE_ARRAY, ARRAY_REF],
@@ -4825,6 +5172,7 @@ impl Import {
                 &[NULLABLE_ARRAY, I32, I32, NULLABLE_ARRAY],
             ),
             Self::UrlParse => (&[NULLABLE_ARRAY, ARRAY_REF, I32], &[I32, NULLABLE_ARRAY]),
+            Self::JarUrlResolve => (&[ARRAY_REF, ARRAY_REF, I32], &[ARRAY_REF]),
             Self::UrlHandlerStart => (
                 &[
                     NULLABLE_ARRAY,
@@ -4885,6 +5233,7 @@ impl Import {
             Self::OpenHttpUrl => (&[ARRAY_REF, I32], &[I32, EXTERN]),
             Self::NewHttpUrlConnection => (&[ARRAY_REF, I32], &[EXTERN_REF]),
             Self::HttpUrlConnectionNumber => (&[EXTERN_REF, I32, I32], &[I64]),
+            Self::HttpUrlIfModifiedSince => (&[EXTERN_REF, I64], &[]),
             Self::HttpUrlConnectionText => (
                 &[EXTERN_REF, I32, NULLABLE_ARRAY, NULLABLE_ARRAY, ARRAY_REF],
                 &[I32, NULLABLE_ARRAY],
@@ -5155,6 +5504,7 @@ impl Import {
             Self::ServletCookieEquals => (&[STRUCT_REF, STRUCT_REF], &[I32]),
             Self::ServletCookieHash => (&[STRUCT_REF], &[I32]),
             Self::ServletCookieAttributeKeysEqual => (&[STRUCT_REF, ARRAY_REF], &[I32]),
+            Self::ServletParameterMap => (&[I64, EQ], &[EQ]),
             Self::ServletParameters => (
                 &[
                     I64,
@@ -5172,6 +5522,7 @@ impl Import {
                 (&[NULLABLE_ARRAY], &[I32])
             }
             Self::ServletContextConfigure => (&[I32, I32], &[I32]),
+            Self::ServletDeclareRole => (&[ARRAY_REF], &[]),
             Self::ServletRegistrationMappings => (
                 &[I32, I32, ARRAY_REF, STRUCT_REF, ARRAY_REF],
                 &[I32, NULLABLE_ARRAY],
@@ -5394,6 +5745,9 @@ impl Import {
                 &[I64, I32, I32, I32, NULLABLE_ARRAY, NULLABLE_ARRAY],
             ),
             Self::InstantFormat => (&[ARRAY_REF, I64, I32], &[ARRAY_REF]),
+            Self::PeriodParse => (&[ARRAY_REF], &[I32, I32, I32, I32, I32]),
+            Self::DurationScale => (&[I64, I32, I64], &[I64, I32]),
+            Self::DurationParse => (&[ARRAY_REF, I32], &[I64, I32, NULLABLE_ARRAY]),
             Self::DurationFormat => (&[ARRAY_REF, I64, I32, I32], &[ARRAY_REF]),
             Self::ThreadPark => (&[I64], &[]),
             Self::Exit => (&[I32], &[]),
@@ -5483,6 +5837,10 @@ pub const HTTP_RETRY_LIMIT: i32 = -11;
 pub const HTTP_PROTOCOL_FAILURE: i32 = -12;
 pub const HTTP_NO_RESPONSE_HEAD: i32 = -13;
 pub const HTTP_NO_HEAD_RETRY_LIMIT: i32 = -14;
+pub const HTTP_MISSING_LOCATION: i32 = -15;
+pub const HTTP_MALFORMED_LOCATION: i32 = -16;
+pub const HTTP_MISSING_REDIRECT_AUTHORITY: i32 = -17;
+pub const HTTP_INVALID_ENDPOINT: i32 = -18;
 pub const HTTP_VERSION_UNSPECIFIED: i32 = 0;
 pub const HTTP_VERSION_1_1: i32 = 1;
 pub const HTTP_VERSION_2: i32 = 2;
@@ -5678,6 +6036,7 @@ pub mod http_layout {
     pub const REQUEST_TIMEOUT: u32 = 4;
     pub const REQUEST_VERSION: u32 = 5;
     pub const REQUEST_EXPECT_CONTINUE: u32 = 6;
+    pub const REQUEST_HEADERS_VIEW: u32 = 7;
     pub const RESPONSE_BODY: u32 = 1;
     pub const RESPONSE_HEADERS: u32 = 3;
     pub const RESPONSE_PREVIOUS: u32 = 4;
@@ -5784,6 +6143,38 @@ pub mod future {
     pub const HTTP_SUBSCRIBE: i32 = 12;
     pub const HTTP_BODY_STAGE: i32 = 13;
     pub const HTTP_ABORT: i32 = 14;
+    pub const ALL_LEFT: i32 = 15;
+    pub const ALL_RIGHT: i32 = 16;
+    pub const COMBINE: i32 = 17;
+    pub const ACCEPT_BOTH: i32 = 18;
+    pub const RUN_BOTH: i32 = 19;
+    pub const APPLY_EITHER: i32 = 20;
+    pub const ACCEPT_EITHER: i32 = 21;
+    pub const RUN_EITHER: i32 = 22;
+    pub const ANY_OF: i32 = 23;
+
+    pub const SUBMIT: i32 = 24;
+    pub const ASYNC: i32 = 0x100;
+    pub const ASYNC_RELAY_FAILURE: i32 = 0x200;
+    pub const STAGE_FLAGS: i32 = ASYNC | ASYNC_RELAY_FAILURE;
+    pub const ASYNC_EXECUTOR: u32 = 0;
+    pub const ASYNC_CALLBACK: u32 = 1;
+    pub const ASYNC_NODE: u32 = 2;
+
+    pub fn is_pair(kind: i32) -> bool {
+        matches!(
+            kind & !STAGE_FLAGS,
+            COMBINE | ACCEPT_BOTH | RUN_BOTH | APPLY_EITHER | ACCEPT_EITHER | RUN_EITHER
+        )
+    }
+
+    pub const TIMER_TIMEOUT: i32 = 0;
+    pub const TIMER_VALUE: i32 = 1;
+    pub const TIMER_EXECUTE: i32 = 2;
+
+    pub const PAIR_LEFT: u32 = 0;
+    pub const PAIR_RIGHT: u32 = 1;
+    pub const PAIR_CALLBACK: u32 = 2;
 }
 
 pub const SERVLET_METHOD: i32 = 0;
@@ -5793,6 +6184,8 @@ pub const SERVLET_PATH: i32 = 3;
 pub const SERVLET_PATH_INFO: i32 = 4;
 pub const SERVLET_HEADER_VALUE: i32 = 5;
 pub const SERVLET_INVALID_HEADER_DATE: i64 = i64::MIN;
+/// Default Tomcat connector maxLocaleCount for a request.
+pub const SERVLET_MAX_LOCALES: i32 = 10;
 pub const SERVLET_PARAMETER: i32 = 6;
 pub const SERVLET_CONTEXT: i32 = 7;
 pub const SERVLET_DISPATCH_ATTRIBUTE: i32 = 8;
@@ -5985,6 +6378,9 @@ pub mod servlet_registration_mappings {
 }
 
 pub mod servlet_parameters {
+    // Newer guests can retrieve named values from a dispatch's live map.
+    pub const DISPATCH_AWARE: i32 = 0x100;
+    pub const USE_MAP: i32 = 6;
     pub const FIRST: i32 = 0;
     pub const VALUES: i32 = 1;
     pub const NAMES: i32 = 2;

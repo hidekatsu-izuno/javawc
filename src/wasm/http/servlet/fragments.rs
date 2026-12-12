@@ -7,6 +7,7 @@ use std::{
 
 use roxmltree::{Document, Node};
 
+use crate::java::binary_archive::war_library_name;
 use crate::wasm::{
     CompileError, Result,
     archive::{self, Archive, Resource},
@@ -15,8 +16,6 @@ use crate::wasm::{
 use super::descriptor::{children, field, metadata_complete, single_element, text, web_document};
 
 const FRAGMENT: &str = "META-INF/web-fragment.xml";
-const LIB: &str = "WEB-INF/lib/";
-pub(super) const WEB_RESOURCES: &str = "META-INF/resources/";
 
 pub(super) fn web_resource_path(path: &str) -> bool {
     !path.split('/').any(|part| matches!(part, "" | "." | ".."))
@@ -50,10 +49,7 @@ impl Libraries {
     pub(super) fn read(resources: &[Resource], release: u16) -> Result<Self> {
         let mut jars = Vec::new();
         for resource in resources {
-            let Some(name) = resource.path.strip_prefix(LIB) else {
-                continue;
-            };
-            if name.contains('/') || !name.ends_with(".jar") {
+            if war_library_name(&resource.path).is_none() {
                 continue;
             }
             let archive = archive::web_entries(Cursor::new(&resource.bytes), release)
@@ -123,9 +119,7 @@ impl Libraries {
         self.ordered.then(|| {
             self.included()
                 .map(|library| {
-                    library
-                        .path
-                        .strip_prefix(LIB)
+                    war_library_name(&library.path)
                         .expect("WEB-INF/lib archive")
                         .to_owned()
                 })

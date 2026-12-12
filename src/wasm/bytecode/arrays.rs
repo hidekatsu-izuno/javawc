@@ -6,19 +6,25 @@ pub(super) mod reflect;
 pub(super) mod resize;
 mod text;
 
+use std::io::{Read, Seek};
+
 use anyhow::{Context, Result, bail, ensure};
 use wasm_encoder::{AbstractHeapType, BlockType, HeapType, Instruction as W, StorageType, ValType};
 
+use crate::java::classfile::MethodRef;
+
 use super::{
     Body, Signature, Value,
+    boxing::Primitive,
     classes::{Classes, OBJECT},
-    exceptions::{self, PAYLOAD},
+    exceptions::{self, Builtin, PAYLOAD},
+    link::{Linker, NULL_REF},
     reflection::CLASS_ID,
     resource::lookup::COMPONENT,
 };
 
 pub(super) use copy::ArrayCopy;
-pub(super) use text::to_string;
+pub(super) use text::{deep_text, to_string};
 
 pub(super) const ARRAY_HEAP: HeapType = HeapType::Abstract {
     shared: false,
@@ -179,6 +185,55 @@ pub(super) fn check_negative(local: u32, exception: u32, code: &mut Vec<W<'stati
     ]);
     code.extend(exceptions::throw_new(exception));
     code.push(W::End);
+}
+
+pub(super) fn check_length(local: u32, throw: u32, code: &mut Vec<W<'static>>) {
+    code.extend([
+        W::LocalGet(local),
+        W::I32Const(0),
+        W::I32LtS,
+        W::If(BlockType::Empty),
+        W::LocalGet(local),
+        W::Call(throw),
+        W::Unreachable,
+        W::End,
+    ]);
+}
+
+pub(super) fn negative_size_error<R: Read + Seek>(
+    linker: &mut Linker<R>,
+) -> Result<(Signature, Body)> {
+    let signature = Signature {
+        params: vec![Value::Int],
+        result: None,
+    };
+    let exception = linker.exception(Builtin::NegativeArraySizeException);
+    let mut code = Vec::new();
+    let locals = if linker.classes.target_release() >= 9 {
+        let format = linker.call(
+            OBJECT,
+            &MethodRef {
+                class: Primitive::Int.wrapper().into(),
+                name: "toString".into(),
+                descriptor: "(I)Ljava/lang/String;".into(),
+            },
+            false,
+        )?;
+        code.extend([W::LocalGet(0), W::Call(format), W::LocalSet(1)]);
+        code.extend(exceptions::new_throwable(
+            exception,
+            W::RefNull(NULL_REF),
+            W::LocalGet(1),
+            false,
+        ));
+        code.push(W::Throw(exceptions::TAG));
+        vec![PAYLOAD]
+    } else {
+        code.extend(exceptions::throw_new(exception));
+        Vec::new()
+    };
+    code.push(W::End);
+    Ok((signature, Body::new(locals, code)))
 }
 
 pub(super) fn check_index(array: u32, index: u32, bounds: u32, code: &mut Vec<W<'static>>) {
@@ -381,9 +436,6 @@ impl Helper {
             }
             Self::Multi { array, dimensions } => {
                 let layers = multi_layers(classes, array, dimensions)?;
-                for dimension in 0..u32::from(dimensions) {
-                    check_negative(dimension, exception.unwrap(), &mut code);
-                }
                 allocate(&layers, 0, u32::from(dimensions), runtime, &mut code);
                 (1..dimensions)
                     .flat_map(|_| [PAYLOAD, ValType::I32])
@@ -407,13 +459,19 @@ impl Helper {
 fn new_by_class<R>(classes: &Classes<R>, runtime: DynamicArrays, code: &mut Vec<W<'static>>) {
     super::documents::field(runtime.mirror, CLASS_ID, 0, code);
     code.push(W::LocalSet(2));
-    for class in classes
-        .java_types()
-        .filter(|&class| matches!(classes.component(class), Some(Component::Primitive(_))))
-    {
+    // A late allocation of a shared array uses the same storage as an
+    // ordinary allocation. Unshared reference arrays keep their JVM mirror
+    // in the runtime's array registry.
+    for (class, mirror_id) in classes.java_types().filter_map(|class| {
+        let component = classes.component(class)?;
+        let id = classes
+            .shared_mirror_id(class)
+            .or_else(|| matches!(component, Component::Primitive(_)).then_some(class as i32))?;
+        Some((class, id))
+    }) {
         code.extend([
             W::LocalGet(2),
-            W::I32Const(class as i32),
+            W::I32Const(mirror_id),
             W::I32Eq,
             W::If(BlockType::Empty),
             W::LocalGet(1),

@@ -5,18 +5,52 @@ use wasmtime::{Caller, ExternRef, Linker, Result, error::Context};
 
 use super::{
     GuestArray, Handle, char_array, decimal_symbols,
-    number::{Decimal, Number},
+    number::{Decimal, Number, Parsed},
     units,
 };
 
 pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
+    // Format.clone() may share the immutable pattern. Copy only on mutation.
+    linker.func_wrap(
+        MODULE,
+        Import::DecimalFormatSetting.name(),
+        |mut caller: Caller<'_, T>,
+         reference: Option<Handle>,
+         key: i32,
+         set: i32,
+         value: i32|
+         -> Result<(Handle, i32)> {
+            let reference = if let Some(reference) = reference {
+                reference
+            } else {
+                // User-defined NumberFormat subclasses start with the base defaults.
+                let mut base = Decimal::compile("#,##0.###").expect("base number pattern");
+                base.configure(
+                    javawc::wasm::archive_runtime::decimal_format::MAX_INTEGER,
+                    40,
+                );
+                ExternRef::new(&mut caller, base)?
+            };
+            let decimal = reference
+                .data(&caller)?
+                .and_then(|state| state.downcast_ref::<Decimal>())
+                .context("invalid DecimalFormat handle")?;
+            let old = decimal.setting(key).context("invalid decimal setting")?;
+            if set == 0 || old == value {
+                return Ok((reference, old));
+            }
+            let mut updated = decimal.clone();
+            updated.configure(key, value);
+            Ok((ExternRef::new(&mut caller, updated)?, old))
+        },
+    )?;
     linker.func_wrap(
         MODULE,
         Import::DecimalFormatCompile.name(),
-        |mut caller: Caller<'_, T>, input: GuestArray, symbols: Handle, default: i32| {
+        |mut caller: Caller<'_, T>, input: GuestArray, symbols: Handle, style: i32| {
             let custom;
-            let pattern = if default != 0 {
-                decimal_symbols::number_pattern(&caller, &symbols)?
+            let pattern = if style != 0 {
+                decimal_symbols::number_pattern(&caller, &symbols, style)?
             } else {
                 custom = String::from_utf16_lossy(&units(&mut caller, &input)?);
                 &custom
@@ -27,27 +61,86 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
             }
         },
     )?;
+    // Keep the original non-null ABI for archives built before rounding modes.
+    let render = |mut caller: Caller<'_, T>,
+                  reference: Handle,
+                  symbols: Handle,
+                  template: GuestArray,
+                  bits: i64,
+                  fractional: i32| {
+        let symbols = decimal_symbols::format_symbols(&caller, &symbols)?;
+        let decimal = reference
+            .data(&caller)?
+            .and_then(|state| state.downcast_ref::<Decimal>())
+            .context("invalid DecimalFormat handle")?;
+        let number = if fractional != 0 {
+            Number::Float(f64::from_bits(bits as u64))
+        } else {
+            Number::Int(bits)
+        };
+        decimal
+            .format_checked(&symbols, number)
+            .map(|text| char_array(&mut caller, &template, text.encode_utf16()))
+            .transpose()
+    };
+    linker.func_wrap(MODULE, Import::DecimalFormatChecked.name(), render)?;
     linker.func_wrap(
         MODULE,
         Import::DecimalFormatRender.name(),
+        move |caller: Caller<'_, T>,
+              reference: Handle,
+              symbols: Handle,
+              template: GuestArray,
+              bits: i64,
+              fractional: i32| {
+            render(caller, reference, symbols, template, bits, fractional)?
+                .context("legacy decimal rendering failed")
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
+        Import::DecimalFormatParse.name(),
         |mut caller: Caller<'_, T>,
          reference: Handle,
          symbols: Handle,
-         template: GuestArray,
-         bits: i64,
-         fractional: i32| {
+         input: GuestArray,
+         start: i32,
+         integer: i32,
+         exact: i32,
+         release: i32|
+         -> Result<(i64, i32, i32, Option<Handle>)> {
+            let source = units(&mut caller, &input)?;
             let symbols = decimal_symbols::format_symbols(&caller, &symbols)?;
             let decimal = reference
                 .data(&caller)?
                 .and_then(|state| state.downcast_ref::<Decimal>())
                 .context("invalid DecimalFormat handle")?;
-            let number = if fractional != 0 {
-                Number::Float(f64::from_bits(bits as u64))
-            } else {
-                Number::Int(bits)
-            };
-            let text = decimal.format(&symbols, number);
-            char_array(&mut caller, &template, text.encode_utf16())
+            let parsed = source
+                .get(start as usize..)
+                .and_then(|tail| decimal.parse(&symbols, tail, integer != 0, exact != 0));
+            // A negative tag leaves the current parse index unchanged.
+            Ok(match parsed {
+                Some((Parsed::Exact(text, multiplier), consumed)) => {
+                    let Some((coefficient, scale)) =
+                        super::super::big_decimal::parse_formatted(&text, multiplier, release)
+                    else {
+                        return Ok((0, -1, start, None));
+                    };
+                    (
+                        i64::from(scale),
+                        2,
+                        start + consumed as i32,
+                        Some(ExternRef::new(&mut caller, coefficient)?),
+                    )
+                }
+                Some((Parsed::Primitive(Number::Int(value)), consumed)) => {
+                    (value, 0, start + consumed as i32, None)
+                }
+                Some((Parsed::Primitive(Number::Float(value)), consumed)) => {
+                    (value.to_bits() as i64, 1, start + consumed as i32, None)
+                }
+                None => (0, -1, start, None),
+            })
         },
     )?;
     Ok(())

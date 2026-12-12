@@ -51,6 +51,7 @@ pub(in crate::wasm::bytecode) enum Class {
     NotificationEntry,
     NotificationMatch,
     NotificationJob,
+    ServerListener,
     ListenerNotFound,
     Exception,
     OperationsException,
@@ -77,6 +78,7 @@ pub(in crate::wasm::bytecode) enum Class {
 
 use Class::*;
 
+const LISTENER_API: &[Builtin] = &[builtin(NotificationListener)];
 const SERVER_PARENT: &[Builtin] = &[builtin(ServerConnection)];
 const SERVER_API: &[Builtin] = &[builtin(Server)];
 const EMITTER_PARENT: &[Builtin] = &[builtin(NotificationBroadcaster)];
@@ -114,6 +116,7 @@ impl Class {
             NotificationSupport => "javax/management/NotificationBroadcasterSupport",
             NotificationEntry => "javawc/internal/JmxNotificationEntry",
             NotificationMatch => "javawc/internal/JmxNotificationMatch",
+            ServerListener => "javawc/internal/JmxServerListener",
             NotificationJob => "javawc/internal/JmxNotificationJob",
             ListenerNotFound => "javax/management/ListenerNotFoundException",
             Exception => "javax/management/JMException",
@@ -151,7 +154,8 @@ impl Class {
             | NotificationFilter
             | NotificationBroadcaster
             | NotificationEmitter => PUBLIC | ABSTRACT | INTERFACE,
-            ServerImpl | Record | NotificationEntry | NotificationMatch | NotificationJob => FINAL,
+            ServerImpl | ServerListener | Record | NotificationEntry | NotificationMatch
+            | NotificationJob => FINAL,
             _ => PUBLIC,
         }
     }
@@ -183,6 +187,7 @@ impl Class {
         match self {
             Server => SERVER_PARENT,
             ServerImpl => SERVER_API,
+            ServerListener => LISTENER_API,
             Query | NotificationFilter => &[Builtin::Serializable],
             NotificationListener => &[Builtin::Beans(
                 crate::wasm::bytecode::beans::Class::EventListener,
@@ -200,7 +205,9 @@ impl Class {
 
     pub(super) fn fields(self) -> &'static [ValType] {
         match self {
-            ServerImpl | Attribute | Instance | Record | Feature => &[PAYLOAD; 2],
+            Record => &[PAYLOAD; 3],
+            ServerListener => &[PAYLOAD, PAYLOAD, PAYLOAD, ValType::I32],
+            ServerImpl | Attribute | Instance | Feature => &[PAYLOAD; 2],
             Info => &[PAYLOAD; 6],
             AttributeInfo => attribute_info::FIELDS,
             OperationInfo => operation_info::FIELDS,

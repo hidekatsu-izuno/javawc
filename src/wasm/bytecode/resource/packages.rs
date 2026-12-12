@@ -3,9 +3,10 @@
 use std::io::{Read, Seek};
 
 use anyhow::Result;
-use wasm_encoder::{BlockType, Instruction as W, ValType};
+use wasm_encoder::{BlockType, HeapType, Instruction as W, ValType};
 
 use crate::java::classfile::{FINAL, MethodRef, PROTECTED, PUBLIC};
+use crate::wasm::archive_runtime::Import;
 use crate::wasm::bytecode::{
     collections, concat,
     documents::{field, nonnull, virtual_call},
@@ -258,7 +259,18 @@ fn define<R: Read + Seek>(
         W::If(BlockType::Empty),
     ]);
     exceptions::throw_new_with_message(failure, W::LocalGet(NAME), code);
-    code.extend([W::End, W::LocalGet(PACKAGE_OBJECT)]);
+    code.push(W::End);
+    if linker.classes.target_release() >= 9 {
+        let string = linker.runtime_string();
+        code.extend([
+            W::LocalGet(0),
+            W::LocalGet(NAME),
+            W::RefCastNonNull(HeapType::Concrete(string)),
+            W::I32Const(1),
+            W::Call(linker.import(Import::RegisterLoaderPackageName)),
+        ]);
+    }
+    code.push(W::LocalGet(PACKAGE_OBJECT));
     Ok(vec![PAYLOAD])
 }
 
@@ -859,9 +871,46 @@ pub(in crate::wasm::bytecode) fn of_defined_class<R: Read + Seek>(
     let mirror = linker.classes.load_builtin(Builtin::Class);
     let package = linker.builtin_instance(PACKAGE);
     let mut code = Vec::new();
+    let legacy = linker.classes.target_release() < 9;
+    if linker.classes.shared_builtin_state() && !legacy {
+        field(
+            mirror,
+            crate::wasm::dynamic_class::MIRROR_KIND,
+            0,
+            &mut code,
+        );
+        code.extend([
+            W::I32Const(crate::wasm::dynamic_class::PROXY_CLASS_KIND),
+            W::I32And,
+            W::If(BlockType::Empty),
+        ]);
+        field(mirror, lookup::DEFINING_LOADER, 0, &mut code);
+        code.extend([
+            W::RefIsNull,
+            W::If(BlockType::Empty),
+            W::RefNull(NULL_REF),
+            W::Return,
+            W::End,
+        ]);
+        let string = linker.runtime_string();
+        let module = linker.builtin_instance(Builtin::Language(language::Class::Module));
+        field(mirror, lookup::DEFINING_LOADER, 0, &mut code);
+        field(mirror, lookup::PACKAGE_NAME, 0, &mut code);
+        code.push(W::RefCastNonNull(HeapType::Concrete(string)));
+        field(mirror, lookup::MODULE, 0, &mut code);
+        code.extend([
+            W::RefCastNonNull(HeapType::Concrete(module)),
+            W::StructGet {
+                struct_type_index: module,
+                field_index: language::module::ID,
+            },
+            W::I32Eqz,
+            W::Call(linker.import(Import::RegisterLoaderPackageName)),
+            W::End,
+        ]);
+    }
     field(mirror, lookup::PACKAGE_NAME, 0, &mut code);
     code.push(W::LocalSet(NAME));
-    let legacy = linker.classes.target_release() < 9;
     if legacy {
         code.extend([
             W::LocalGet(NAME),

@@ -216,6 +216,19 @@ fn text<R: Read + Seek>(
         code.push(W::End);
     }
     append_attributes(class, &builder, stringify, linker, code)?;
+    let bean = linker.classes.load_builtin(Builtin::Beans(BeanDescriptor));
+    code.extend([
+        W::LocalGet(0),
+        W::RefTestNonNull(HeapType::Concrete(bean)),
+        W::If(BlockType::Empty),
+    ]);
+    for (label, slot) in [
+        ("; beanClass=", info::BEAN_CLASS),
+        ("; customizerClass=", info::CUSTOMIZER),
+    ] {
+        append_field(&builder, bean, label, slot, 2, stringify, linker, code);
+    }
+    code.push(W::End);
     let property_class = linker
         .classes
         .load_builtin(Builtin::Beans(PropertyDescriptor));

@@ -287,6 +287,20 @@ impl Hierarchies {
     }
 }
 
+pub(super) fn matches_depth<T>(
+    caller: &mut Caller<'_, T>,
+    mut mirror: Mirror,
+    depth: usize,
+) -> Result<bool> {
+    for _ in 0..depth {
+        let Some(parent) = read_mirror(caller, mirror, MIRROR_SUPERCLASS)? else {
+            return Ok(false);
+        };
+        mirror = parent;
+    }
+    Ok(read_mirror(caller, mirror, MIRROR_SUPERCLASS)?.is_none())
+}
+
 fn read_mirror<T>(
     caller: &mut Caller<'_, T>,
     mirror: Mirror,

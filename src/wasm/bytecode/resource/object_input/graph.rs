@@ -5,6 +5,7 @@ pub(in crate::wasm::bytecode) mod array_values;
 pub(in crate::wasm::bytecode) mod callback;
 mod fatal;
 pub(in crate::wasm::bytecode) mod fields;
+mod filter;
 mod handles;
 pub(in crate::wasm::bytecode) mod named_fields;
 mod platform;
@@ -56,6 +57,9 @@ pub(in crate::wasm::bytecode) const WIRE_FIELDS: &[ValType] = &[
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
 pub(in crate::wasm::bytecode) enum Helper {
     Read,
+    ReadBody,
+    Check,
+    Parent,
     Descriptor,
     Allocate,
     Schema,
@@ -99,19 +103,28 @@ impl Helper {
         let stream = linker.classes.load_builtin(STREAM);
         let wire = linker.builtin_instance(WIRE_CLASS);
         match self {
-            Self::Read => Ok((
+            Self::Check => filter::check(stream, linker),
+            Self::Read | Self::ReadBody => Ok((
                 Signature {
                     params: vec![Value::Ref(stream), Value::Int],
                     result: Some(Value::Ref(OBJECT_TYPE)),
                 },
-                read(stream, wire, linker)?,
+                if self == Self::Read && linker.classes.target_release() >= 9 {
+                    filter::wrapped(stream, false, linker)
+                } else {
+                    read(stream, wire, linker)?
+                },
             )),
-            Self::Descriptor => Ok((
+            Self::Descriptor | Self::Parent => Ok((
                 Signature {
                     params: vec![Value::Ref(stream)],
                     result: Some(Value::Ref(wire)),
                 },
-                descriptor(stream, wire, linker)?,
+                if self == Self::Parent {
+                    filter::wrapped(stream, true, linker)
+                } else {
+                    descriptor(stream, wire, linker)?
+                },
             )),
             Self::Schema => fields::schema(stream, wire, linker),
             Self::ValidateSchema => fields::validate_schema(wire, linker),
@@ -204,6 +217,7 @@ fn read<R: Read + Seek>(stream: u32, wire: u32, linker: &mut Linker<R>) -> Resul
 
     matches_token(token, TC_REFERENCE, &mut code);
     handles::read(stream, index, value, Some(1), linker, &mut code)?;
+    filter::reference(linker, &mut code);
     code.extend([
         W::LocalTee(value),
         W::RefTestNonNull(HeapType::Concrete(wire)),
@@ -401,6 +415,7 @@ fn descriptor<R: Read + Seek>(stream: u32, wire: u32, linker: &mut Linker<R>) ->
 
     matches_token(token, TC_REFERENCE, &mut code);
     handles::read(stream, index, value, None, linker, &mut code)?;
+    filter::reference(linker, &mut code);
     code.extend([
         W::LocalTee(value),
         W::RefTestNonNull(HeapType::Concrete(wire)),
@@ -498,6 +513,22 @@ fn descriptor<R: Read + Seek>(stream: u32, wire: u32, linker: &mut Linker<R>) ->
         W::LocalGet(value),
         W::Call(linker.object_graph(Helper::Schema)),
     ]);
+    let filtered = linker.classes.target_release() >= 9;
+    if filtered {
+        field(stream, FILTER, 0, &mut code);
+        code.extend([
+            W::RefIsNull,
+            W::I32Eqz,
+            W::If(BlockType::Empty),
+            W::LocalGet(0),
+        ]);
+        wire_values::resolve_mirror(wire, value, store, linker, &mut code)?;
+        code.extend([
+            W::I32Const(-1),
+            W::Call(linker.object_graph(Helper::Check)),
+            W::End,
+        ]);
+    }
     scalar(stream, 1, linker, &mut code)?;
     code.extend([
         W::I32Const(TC_ENDBLOCKDATA),
@@ -513,7 +544,11 @@ fn descriptor<R: Read + Seek>(stream: u32, wire: u32, linker: &mut Linker<R>) ->
     code.extend([
         W::End,
         W::LocalGet(0),
-        W::Call(linker.object_graph(Helper::Descriptor)),
+        W::Call(linker.object_graph(if filtered {
+            Helper::Parent
+        } else {
+            Helper::Descriptor
+        })),
         W::LocalSet(parent),
     ]);
     put(wire, fields::SUPER, value, [W::LocalGet(parent)], &mut code);

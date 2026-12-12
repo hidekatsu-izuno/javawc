@@ -31,6 +31,7 @@ pub(in crate::wasm::bytecode) enum Support {
     TlsEngine,
     TlsTask,
     Cookies,
+    Push,
     UrlCookies,
     UrlCookieIoError,
     Proxy,
@@ -49,6 +50,7 @@ impl Support {
         (Self::Kind, abi::HTTP_UPLOAD_KIND),
         (Self::TlsEngine, abi::HTTP_TLS_ENGINE),
         (Self::TlsTask, abi::HTTP_TLS_TASK),
+        (Self::Push, abi::HTTP_PUSH_CALLBACK),
         (Self::Cookies, abi::HTTP_COOKIE_CALLBACK),
         (Self::UrlCookies, abi::HTTP_URL_COOKIE_CALLBACK),
         (Self::UrlCookieIoError, abi::HTTP_URL_COOKIE_IO_ERROR),
@@ -98,6 +100,9 @@ impl Support {
     ];
 
     pub fn emit<R: Read + Seek>(self, linker: &mut Linker<R>) -> Result<(Signature, Body)> {
+        if self == Self::Push {
+            return super::push::callback(linker);
+        }
         if let Self::Flow(support) = self {
             return support.emit(linker);
         }
@@ -290,6 +295,7 @@ impl Support {
             | Self::TlsEngine
             | Self::TlsTask
             | Self::Cookies
+            | Self::Push
             | Self::UrlCookies
             | Self::UrlCookieIoError
             | Self::Proxy

@@ -56,17 +56,33 @@ pub(super) fn link<T: 'static>(
               -> Result<GuestArray> {
             let trace = WasmBacktrace::force_capture(&caller);
             let maps = &runtime(caller.data_mut()).traces.0;
-            let frames: Vec<_> = trace
-                .frames()
-                .iter()
-                .filter_map(|frame| {
-                    let (_, locations) = maps
-                        .iter()
-                        .find(|(module, _)| Module::same(module, frame.module()))?;
-                    let origin = locations.frames.get(&frame.func_index())?;
+            let mut frames = Vec::new();
+            for frame in trace.frames() {
+                let Some((_, locations)) = maps
+                    .iter()
+                    .find(|(module, _)| Module::same(module, frame.module()))
+                else {
+                    continue;
+                };
+                let index = frame.func_index();
+                if let Some(chain) = locations.platform.get(&index) {
+                    for origin in chain.iter().take(1024 - frames.len()) {
+                        frames.push((
+                            origin.class.clone(),
+                            origin.method.clone(),
+                            origin.file.clone(),
+                            origin.loader.clone(),
+                            origin.module.clone(),
+                            origin.version.clone(),
+                            origin.line,
+                        ));
+                    }
+                } else if let Some(origin) = locations.frames.get(&index) {
                     let offset = frame.func_offset();
-                    if offset.is_some_and(|offset| offset < origin.entry) {
-                        return None;
+                    if offset.is_some_and(|offset| offset < origin.entry)
+                        || frames.is_empty() && origin.hidden_at_capture
+                    {
+                        continue;
                     }
                     let line = offset
                         .and_then(|offset| {
@@ -74,20 +90,20 @@ pub(super) fn link<T: 'static>(
                             next.checked_sub(1).map(|index| origin.lines[index].1)
                         })
                         .unwrap_or(-1);
-                    Some((origin, locations.loader.as_deref(), line))
-                })
-                .skip_while(|(origin, _, _)| origin.hidden_at_capture)
-                .take(1024)
-                .map(|(origin, loader, line)| {
-                    (
+                    frames.push((
                         origin.class.clone(),
                         origin.method.clone(),
                         origin.file.clone(),
-                        loader.map(str::to_owned),
+                        locations.loader.clone(),
+                        None,
+                        None,
                         line,
-                    )
-                })
-                .collect();
+                    ));
+                }
+                if frames.len() == 1024 {
+                    break;
+                }
+            }
 
             let string_ty = string.ty(&caller)?;
             let string_allocator = PayloadAllocator::new(&mut caller, string_ty);
@@ -96,11 +112,13 @@ pub(super) fn link<T: 'static>(
             let array_ty = array.ty(&caller)?;
             let array_allocator = ArrayRefPre::new(&mut caller, array_ty);
             let mut result = Vec::with_capacity(frames.len());
-            for (class, method, file, loader, line) in frames {
+            for (class, method, file, loader, module, version, line) in frames {
                 let name = text(Some(&class), &string_allocator, &chars, &mut caller)?;
                 let method = text(Some(&method), &string_allocator, &chars, &mut caller)?;
                 let file = text(file.as_deref(), &string_allocator, &chars, &mut caller)?;
                 let loader = text(loader.as_deref(), &string_allocator, &chars, &mut caller)?;
+                let version = text(version.as_deref(), &string_allocator, &chars, &mut caller)?;
+                let module = text(module.as_deref(), &string_allocator, &chars, &mut caller)?;
                 let element = PayloadAllocator::allocate(
                     &mut caller,
                     &element_allocator,
@@ -110,8 +128,8 @@ pub(super) fn link<T: 'static>(
                         file,
                         Val::I32(line),
                         loader,
-                        Val::AnyRef(None),
-                        Val::AnyRef(None),
+                        module,
+                        version,
                         Val::I32(0),
                     ],
                 )?;

@@ -19,6 +19,8 @@ use super::{
     fragments::Libraries,
 };
 
+const DECLARE_ROLES: &str = "Ljakarta/annotation/security/DeclareRoles;";
+const RUN_AS: &str = "Ljakarta/annotation/security/RunAs;";
 const SERVLET: &str = "Ljakarta/servlet/annotation/WebServlet;";
 const FILTER: &str = "Ljakarta/servlet/annotation/WebFilter;";
 const LISTENER: &str = "Ljakarta/servlet/annotation/WebListener;";
@@ -39,7 +41,10 @@ pub(super) fn scan<R: Read + Seek>(
             let result = (|| -> Result<()> {
                 let bytes = archive.read_entry(unit, entry)?;
                 let annotations = runtime_annotations(&bytes, remap, |descriptor| {
-                    matches!(descriptor, SERVLET | FILTER | LISTENER | MULTIPART)
+                    matches!(
+                        descriptor,
+                        SERVLET | FILTER | LISTENER | MULTIPART | DECLARE_ROLES | RUN_AS
+                    )
                 })?;
                 if annotations.is_empty() {
                     return Ok(());
@@ -92,6 +97,20 @@ pub(super) fn scan<R: Read + Seek>(
                             );
                             deployment.listeners.push(class.clone());
                         }
+                        DECLARE_ROLES => {
+                            let roles = values.strings("value")?;
+                            ensure!(
+                                deployment.roles.insert(class.clone(), roles).is_none(),
+                                "duplicate @DeclareRoles annotation"
+                            );
+                        }
+                        RUN_AS => {
+                            let role = values.string("value")?.context("@RunAs requires a role")?;
+                            ensure!(
+                                deployment.run_as.insert(class.clone(), role).is_none(),
+                                "duplicate @RunAs annotation"
+                            );
+                        }
                         MULTIPART => {
                             let config = values.multipart()?;
                             ensure!(
@@ -139,12 +158,16 @@ fn scan_order<R: Read + Seek>(
     }
     // Apply classpath shadowing before scanning in deployment order.
     let mut seen = HashSet::new();
-    for (unit, contents) in units.iter().enumerate().filter(|(_, unit)| {
-        matches!(
-            unit.scope,
-            Scope::Application | Scope::Dependency | Scope::Provided
-        )
-    }) {
+    for (unit, contents) in archive
+        .unit_order()
+        .map(|i| (i, &units[i]))
+        .filter(|(_, unit)| {
+            matches!(
+                unit.scope,
+                Scope::Application | Scope::Dependency | Scope::Provided
+            )
+        })
+    {
         for (index, entry) in contents.entries.iter().enumerate() {
             if entry.is_class()
                 && !entry.name.starts_with("META-INF/")

@@ -13,7 +13,7 @@ use crate::{
             collections::Class as Collection,
             concat,
             exceptions::{self, Builtin, PAYLOAD},
-            link::{Linker, NULL_REF},
+            link::Linker,
             standard,
         },
     },
@@ -188,9 +188,8 @@ pub(super) fn emit<R: Read + Seek>(
         empty_array(pairs),
         empty_array(chars),
         W::Call(linker.import(Import::FinishHttpHeaders)),
-        W::RefNull(NULL_REF),
-        W::StructNew(class),
     ]);
+    super::wrap_pairs(VALUE, linker, code)?;
     Ok(vec![
         PAYLOAD,
         ValType::Ref(RefType::EXTERNREF),

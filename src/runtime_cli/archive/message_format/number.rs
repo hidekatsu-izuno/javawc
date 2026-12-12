@@ -7,6 +7,7 @@ use std::{
 };
 
 use super::pattern::Error;
+use javawc::wasm::archive_runtime::big_decimal::Rounding;
 
 pub(super) enum Style {
     Number,
@@ -125,8 +126,10 @@ impl Symbols {
         }
     }
 
-    pub(super) fn number_pattern(&self) -> &'static str {
-        self.patterns[0]
+    pub(super) fn number_pattern(&self, style: i32) -> Option<&'static str> {
+        self.patterns
+            .get(usize::try_from(style).ok()?.checked_sub(1)?)
+            .copied()
     }
 
     pub(super) fn formatter(&self) -> (char, char, char, usize) {
@@ -158,8 +161,13 @@ impl Symbols {
     }
 
     pub fn parse(&self, style: &Style, value: &[u16]) -> Option<(Number, usize)> {
-        self.decimal(style)
-            .parse(self, value, matches!(style, Style::Integer))
+        let (Parsed::Primitive(value), consumed) =
+            self.decimal(style)
+                .parse(self, value, matches!(style, Style::Integer), false)?
+        else {
+            return None;
+        };
+        Some((value, consumed))
     }
 }
 
@@ -280,7 +288,7 @@ pub(super) fn symbols(release: i32, locale: &[String; 4]) -> &'static Symbols {
         .expect("decimal data for the selected JDK release")
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Affix {
     before: Vec<AffixPart>,
     after: Vec<AffixPart>,
@@ -295,7 +303,16 @@ enum AffixPart {
     Minus,
 }
 
+pub(super) enum Parsed {
+    Primitive(Number),
+    Exact(String, u32),
+}
+
+#[derive(Clone)]
 pub(super) struct Decimal {
+    rounding: Rounding,
+    max_integer: usize,
+    grouping_used: bool,
     positive: Affix,
     negative: Option<Affix>,
     min_integer: usize,
@@ -364,6 +381,13 @@ impl Decimal {
             positive,
             negative,
             min_integer,
+            rounding: Rounding::HalfEven,
+            max_integer: if exponent.is_empty() {
+                i32::MAX as usize
+            } else {
+                integer_digits
+            },
+            grouping_used: grouping != 0,
             integer_digits,
             min_fraction,
             max_fraction: fraction.len(),
@@ -373,6 +397,53 @@ impl Decimal {
             monetary,
             multiplier,
         })
+    }
+
+    pub(super) fn setting(&self, key: i32) -> Option<i32> {
+        use javawc::wasm::archive_runtime::decimal_format as abi;
+        Some(match key {
+            abi::ROUNDING => self.rounding as i32,
+            abi::MIN_INTEGER => self.min_integer as i32,
+            abi::MAX_INTEGER => self.max_integer as i32,
+            abi::MIN_FRACTION => self.min_fraction as i32,
+            abi::MAX_FRACTION => self.max_fraction as i32,
+            abi::GROUPING_SIZE => self.grouping as i32,
+            abi::GROUPING_USED => i32::from(self.grouping_used),
+            abi::ALWAYS_DECIMAL => i32::from(self.decimal_always),
+            _ => return None,
+        })
+    }
+
+    pub(super) fn configure(&mut self, key: i32, value: i32) {
+        use javawc::wasm::archive_runtime::decimal_format as abi;
+        let digits = value.max(0) as usize;
+        match key {
+            abi::ROUNDING => {
+                if let Some(mode) = Rounding::VALUES.get(value as usize) {
+                    self.rounding = *mode;
+                }
+            }
+            abi::MIN_INTEGER => {
+                self.min_integer = digits;
+                self.max_integer = self.max_integer.max(digits);
+            }
+            abi::MAX_INTEGER => {
+                self.max_integer = digits;
+                self.min_integer = self.min_integer.min(digits);
+            }
+            abi::MIN_FRACTION => {
+                self.min_fraction = digits;
+                self.max_fraction = self.max_fraction.max(digits);
+            }
+            abi::MAX_FRACTION => {
+                self.max_fraction = digits;
+                self.min_fraction = self.min_fraction.min(digits);
+            }
+            abi::GROUPING_SIZE => self.grouping = digits,
+            abi::GROUPING_USED => self.grouping_used = value != 0,
+            abi::ALWAYS_DECIMAL => self.decimal_always = value != 0,
+            _ => unreachable!("validated decimal setting"),
+        }
     }
 
     fn affixes(&self, symbols: &Symbols, negative: bool) -> (String, String) {
@@ -402,16 +473,21 @@ impl Decimal {
     }
 
     pub(super) fn format(&self, symbols: &Symbols, value: Number) -> String {
+        self.format_checked(symbols, value)
+            .expect("default pattern supports rounding")
+    }
+
+    pub(super) fn format_checked(&self, symbols: &Symbols, value: Number) -> Option<String> {
         let negative = match value {
             Number::Int(value) => value < 0,
-            Number::Float(value) if value.is_nan() => return symbols.nan.to_string(),
+            Number::Float(value) if value.is_nan() => return Some(symbols.nan.to_string()),
             Number::Float(value) => value.is_sign_negative(),
         };
         let (mut result, suffix) = self.affixes(symbols, negative);
         if matches!(value, Number::Float(value) if value.is_infinite()) {
             result.push_str(&symbols.infinity);
             result.push_str(&suffix);
-            return result;
+            return Some(result);
         }
         let mut exponent = None;
         let ascii = match value {
@@ -423,23 +499,29 @@ impl Decimal {
                 if !value.is_finite() {
                     result.push_str(&symbols.infinity);
                     result.push_str(&suffix);
-                    return result;
+                    return Some(result);
                 }
                 if self.exponent_digits != 0 {
-                    let (mantissa, power) = self.scientific(value);
+                    let (mantissa, power) = self.scientific(value, negative)?;
                     exponent = Some(power);
                     mantissa
                 } else if value >= 1.0e16 {
                     value.to_string()
                 } else {
-                    format!("{:.*}", self.max_fraction.min(340), value)
+                    super::super::big_decimal::rounded_magnitude(
+                        value,
+                        negative,
+                        self.max_fraction.min(340),
+                        self.rounding,
+                    )?
                 }
             }
         };
         let (integer, fraction) = ascii.split_once('.').unwrap_or((&ascii, ""));
         let fraction = fraction.trim_end_matches('0');
         let min_fraction = self.min_fraction.min(340);
-        let min_integer = self.min_integer;
+        let min_integer = self.min_integer.min(309);
+        let integer = &integer[integer.len().saturating_sub(self.max_integer)..];
         let integer =
             if integer == "0" && min_integer == 0 && (!fraction.is_empty() || min_fraction != 0) {
                 ""
@@ -452,7 +534,11 @@ impl Decimal {
             .chain(integer.bytes())
             .enumerate()
         {
-            if index != 0 && self.grouping != 0 && (digits - index).is_multiple_of(self.grouping) {
+            if index != 0
+                && self.grouping_used
+                && self.grouping != 0
+                && (digits - index).is_multiple_of(self.grouping)
+            {
                 result.push(symbols.grouping);
             }
             result.push(localized_digit(symbols, byte));
@@ -478,11 +564,12 @@ impl Decimal {
             result.extend(power.bytes().map(|byte| localized_digit(symbols, byte)));
         }
         result.push_str(&suffix);
-        result
+        Some(result)
     }
 
-    fn scientific(&self, value: f64) -> (String, i32) {
-        let engineering = self.integer_digits > self.min_integer.max(1);
+    fn scientific(&self, value: f64, negative: bool) -> Option<(String, i32)> {
+        let min_integer = self.min_integer.clamp(1, 309);
+        let engineering = self.integer_digits > min_integer;
         let interval = if engineering {
             self.integer_digits as i32
         } else {
@@ -496,7 +583,7 @@ impl Decimal {
         } else if engineering {
             power.div_euclid(interval) * interval
         } else {
-            power - self.min_integer.max(1) as i32 + 1
+            power - min_integer as i32 + 1
         };
         let mut leading =
             leading.parse::<f64>().expect("scientific mantissa") * 10.0f64.powi(power - exponent);
@@ -509,11 +596,19 @@ impl Decimal {
             };
             significant.saturating_sub(integer).min(340)
         };
-        let mut mantissa = format!("{:.*}", fraction_digits(leading), leading);
+        let round = |leading| {
+            super::super::big_decimal::rounded_magnitude(
+                leading,
+                negative,
+                fraction_digits(leading),
+                self.rounding,
+            )
+        };
+        let mut mantissa = round(leading)?;
         let cutoff = 10.0f64.powi(if engineering {
             interval
         } else {
-            self.min_integer.max(1) as i32
+            min_integer as i32
         });
         if mantissa
             .parse::<f64>()
@@ -521,20 +616,21 @@ impl Decimal {
         {
             leading /= 10.0f64.powi(interval);
             exponent += interval;
-            mantissa = format!("{:.*}", fraction_digits(leading), leading);
+            mantissa = round(leading)?;
         }
-        (mantissa, exponent)
+        Some((mantissa, exponent))
     }
 
-    fn parse(
+    pub(super) fn parse(
         &self,
         symbols: &Symbols,
         source: &[u16],
         integer_only: bool,
-    ) -> Option<(Number, usize)> {
+        exact: bool,
+    ) -> Option<(Parsed, usize)> {
         let nan: Vec<_> = symbols.nan.encode_utf16().collect();
         if source.starts_with(&nan) && !nan.is_empty() {
-            return Some((Number::Float(f64::NAN), nan.len()));
+            return Some((Parsed::Primitive(Number::Float(f64::NAN)), nan.len()));
         }
         [false, true]
             .into_iter()
@@ -549,11 +645,11 @@ impl Decimal {
                     .filter(|rest| rest.starts_with(&suffix))
                 {
                     return Some((
-                        Number::Float(if negative {
+                        Parsed::Primitive(Number::Float(if negative {
                             f64::NEG_INFINITY
                         } else {
                             f64::INFINITY
-                        }),
+                        })),
                         source.len() - rest.len() + suffix.len(),
                     ));
                 }
@@ -569,7 +665,7 @@ impl Decimal {
                     } else if !point && unit == sep && !integer_only {
                         ascii.push('.');
                         point = true;
-                    } else if !point && unit == symbols.grouping as u16 && self.grouping != 0 {
+                    } else if !point && unit == symbols.grouping as u16 && self.grouping_used {
                         if text
                             .get(length + 1)
                             .and_then(|&next| super::super::big_integer::digit(next, 10))
@@ -592,12 +688,18 @@ impl Decimal {
                 if negative {
                     ascii.insert(0, '-');
                 }
+                if exact {
+                    return Some((Parsed::Exact(ascii, self.multiplier), consumed));
+                }
                 if !point
                     && let Ok(integer) = ascii.parse::<i64>()
                     && integer % i64::from(self.multiplier) == 0
-                    && (!negative || integer != 0)
+                    && (integer_only || !negative || integer != 0)
                 {
-                    return Some((Number::Int(integer / i64::from(self.multiplier)), consumed));
+                    return Some((
+                        Parsed::Primitive(Number::Int(integer / i64::from(self.multiplier))),
+                        consumed,
+                    ));
                 }
                 let float = ascii.parse::<f64>().ok()? / f64::from(self.multiplier);
                 let integral = float as i64;
@@ -607,7 +709,7 @@ impl Decimal {
                 } else {
                     Number::Float(float)
                 };
-                Some((value, consumed))
+                Some((Parsed::Primitive(value), consumed))
             })
             .max_by_key(|(_, length)| *length)
     }

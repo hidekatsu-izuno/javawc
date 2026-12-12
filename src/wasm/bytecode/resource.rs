@@ -7,7 +7,9 @@ pub(super) mod data_input;
 pub(super) mod data_output;
 pub(super) mod decoded_input;
 pub(super) mod defined;
+pub(super) mod delegation;
 pub(super) mod filter;
+pub(super) mod linkage_errors;
 pub(super) mod loader;
 pub(super) mod lookup;
 pub(super) mod module;
@@ -49,8 +51,8 @@ use super::{
 
 pub(super) use stream::{StreamMethod, buffer_capacity, check_buffer};
 pub(super) use url::{
-    HTTP_RETRY_FIELDS, HTTP_URL_CONNECTION_FIELDS, URL_CONNECTION_FIELDS,
-    URL_CONNECTION_USE_CACHES, UrlMethod, indexed_url, location_url,
+    HTTP_RETRY_FIELDS, HTTP_URL_CONNECTION_FIELDS, URL_CONNECTION_FIELDS, UrlMethod,
+    connection_field, indexed_url, location_url,
 };
 pub(super) const SYSTEM: u8 = 1;
 pub(super) const APPLICATION: u8 = 2;
@@ -60,7 +62,7 @@ const SYSTEM_LOCAL: u8 = 5;
 const PLATFORM_LOCAL: u8 = 6;
 const SYSTEM_UNNAMED: u8 = 7;
 
-const LOADER_SCOPE: u32 = 0;
+const LOADER_SCOPE: u32 = crate::wasm::dynamic_class::CLASS_LOADER_SCOPE;
 const UNNAMED_MODULE: u32 = 1;
 const LOADER_PARENT: u32 = 2;
 const LOADER_NAME: u32 = 3;
@@ -206,6 +208,9 @@ const RECORD_SYSTEM_COUNT: i32 = 5;
 const RECORD_APPLICATION_COUNT: i32 = 6;
 const RECORD_TOTAL_COUNT: i32 = 7;
 const RECORD_BUILTIN_COUNT: i32 = 8;
+const ENTRY_FLAGS: i32 = 2;
+const DIRECTORY_LISTING: i32 = 8;
+const JAR_FRAGMENT: i32 = 16;
 const ENTRY_MODULE: i32 = 5;
 const ENTRY_ACCESS: i32 = 6;
 const ENTRY_JRT: i32 = 7;
@@ -386,6 +391,32 @@ impl LoaderMethod {
             "getPlatformClassLoader",
             "()Ljava/lang/ClassLoader;",
             Self::PlatformLoader,
+        ),
+        // Boot URL roots describe the packaged deployment. Lookup uses its
+        // prelinked class/resource tables, without reopening host paths.
+        (
+            Builtin::BootClassLoader,
+            "getResourceAsStream",
+            "(Ljava/lang/String;)Ljava/io/InputStream;",
+            Self::LoaderResources(Lookup::Stream),
+        ),
+        (
+            Builtin::BootClassLoader,
+            "findResource",
+            "(Ljava/lang/String;)Ljava/net/URL;",
+            Self::FindResources(Lookup::Url),
+        ),
+        (
+            Builtin::BootClassLoader,
+            "findResources",
+            "(Ljava/lang/String;)Ljava/util/Enumeration;",
+            Self::FindResources(Lookup::All),
+        ),
+        (
+            Builtin::BootClassLoader,
+            "findClass",
+            "(Ljava/lang/String;)Ljava/lang/Class;",
+            Self::FindClass,
         ),
         (
             Builtin::ClassLoader,
@@ -779,7 +810,7 @@ impl LoaderMethod {
             }
             Self::FindResources(lookup) => locals = loader::find(lookup, class, linker, &mut code)?,
             Self::FindModuleResource => locals = loader::find_in_module(class, linker, &mut code)?,
-            Self::StreamResources => locals = loader::stream(linker, &mut code),
+            Self::StreamResources => locals = loader::stream(class, linker, &mut code)?,
             Self::LoaderParent => code.extend([
                 W::LocalGet(0),
                 W::RefCastNonNull(heap),
@@ -857,18 +888,8 @@ impl LoaderMethod {
             ]),
             Self::LoadClassWithResolve => {
                 let resolve_class = linker.resolve_class();
-                let load_class = loader_method(
-                    linker,
-                    class,
-                    "loadClass",
-                    "(Ljava/lang/String;)Ljava/lang/Class;",
-                )?;
-                let find_class = loader_method(
-                    linker,
-                    class,
-                    "findClass",
-                    "(Ljava/lang/String;)Ljava/lang/Class;",
-                )?;
+                let load_class = linker.loader_step(delegation::Step::Parent);
+                let find_class = linker.loader_step(delegation::Step::Find);
                 let missing = linker.exception(Builtin::ClassNotFoundException);
                 let (scope, temporary) = (3, 4);
                 code.extend([
@@ -887,7 +908,26 @@ impl LoaderMethod {
                     W::LocalGet(0),
                     W::RefCastNonNull(heap),
                     field(LOADER_SCOPE),
-                    W::LocalTee(scope),
+                    W::LocalSet(scope),
+                ]);
+                let application = linker
+                    .classes
+                    .separate_application_loader()
+                    .then_some(APPLICATION);
+                for archive in [SYSTEM, PLATFORM].into_iter().chain(application) {
+                    code.extend([
+                        W::LocalGet(scope),
+                        W::I32Const(archive.into()),
+                        W::I32Eq,
+                        W::If(BlockType::Empty),
+                        W::LocalGet(1),
+                        W::Call(linker.loader_step(delegation::Step::Archive(archive))),
+                        W::Return,
+                        W::End,
+                    ]);
+                }
+                code.extend([
+                    W::LocalGet(scope),
                     W::If(BlockType::Empty),
                     W::LocalGet(1),
                     W::LocalGet(scope),
@@ -895,6 +935,9 @@ impl LoaderMethod {
                     W::Return,
                     W::End,
                 ]);
+                // Only ClassNotFoundException and a null result fall through
+                // to the child. A parent never receives the child's resolve flag.
+                code.push(W::Block(BlockType::Empty));
                 exceptions::open_catch(&mut code);
                 code.extend([
                     W::LocalGet(0),
@@ -902,23 +945,26 @@ impl LoaderMethod {
                     field(LOADER_PARENT),
                     W::LocalTee(temporary),
                     W::RefIsNull,
-                    W::If(BlockType::Empty),
+                    W::If(BlockType::Result(PAYLOAD)),
                     W::LocalGet(1),
                     W::I32Const(0),
                     W::Call(resolve_class),
-                    W::Return,
-                    W::End,
+                    W::Else,
                     W::LocalGet(temporary),
                     W::LocalGet(1),
                     W::Call(load_class),
+                    W::End,
+                    W::LocalTee(temporary),
+                    W::RefIsNull,
+                    W::BrIf(2),
+                    W::LocalGet(temporary),
                     W::Return,
                 ]);
                 exceptions::close_catch(&mut code);
                 code.extend([
                     W::LocalTee(temporary),
                     W::RefTestNonNull(HeapType::Concrete(missing)),
-                    W::I32Eqz,
-                    W::If(BlockType::Empty),
+                    W::BrIf(0),
                     W::LocalGet(temporary),
                     W::Throw(exceptions::TAG),
                     W::End,
@@ -1172,7 +1218,18 @@ pub(super) fn registered_singleton(
 }
 
 #[derive(Clone, Copy)]
+struct DirectoryStream {
+    stream: u32,
+    locale: u32,
+    default_locale: u32,
+    listing: u32,
+    release: i32,
+}
+
+#[derive(Clone, Copy)]
 pub(super) struct Table {
+    directory: Option<DirectoryStream>,
+    malformed_jar_url: Option<u32>,
     pub payload: u32,
     pub byte_array: u32,
     pub scratch: u32,
@@ -1233,6 +1290,9 @@ impl Segment {
 
 #[derive(Default)]
 struct ResourceData {
+    // Slashless aliases and canonical URLs keep distinct metadata but share
+    // the immutable list of child names, including across class path entries.
+    listings: HashMap<Vec<u8>, i32>,
     entries: Vec<i32>,
     payload: Vec<u8>,
     url_text: Vec<u8>,
@@ -1271,22 +1331,37 @@ impl PlatformResource {
 }
 
 impl ResourceData {
+    fn store(payload: &mut Vec<u8>, bytes: &[u8]) -> Result<i32> {
+        let start = payload.len();
+        anyhow::ensure!(
+            bytes.len() <= i32::MAX as usize - start,
+            "archive resources exceed Wasm data limits"
+        );
+        payload.extend_from_slice(bytes);
+        Ok(start as i32)
+    }
+
     fn append(
         &mut self,
         bytes: Vec<u8>,
-        stored: bool,
+        flags: i32,
         address: String,
         module: i32,
         access: i32,
         zip_resource: bool,
     ) -> Result<i32> {
-        let start = i32::try_from(self.payload.len())
-            .context("archive resources exceed Wasm data limits")?;
         let length = i32::try_from(bytes.len()).context("resource exceeds JVM array limits")?;
-        start
-            .checked_add(length)
-            .context("archive resources exceed Wasm data limits")?;
-        self.payload.extend(bytes);
+        let start = if flags & DIRECTORY_LISTING != 0 {
+            match self.listings.entry(bytes) {
+                std::collections::hash_map::Entry::Occupied(slot) => *slot.get(),
+                std::collections::hash_map::Entry::Vacant(slot) => {
+                    let start = Self::store(&mut self.payload, slot.key())?;
+                    *slot.insert(start)
+                }
+            }
+        } else {
+            Self::store(&mut self.payload, &bytes)?
+        };
         let address_start = i32::try_from(self.url_text.len())
             .context("resource URL data exceeds Wasm data limits")?;
         let address_length = i32::try_from(address.encode_utf16().count())?;
@@ -1296,7 +1371,7 @@ impl ResourceData {
         self.entries.extend([
             start,
             length,
-            i32::from(stored),
+            flags,
             address_start,
             address_length,
             module,
@@ -1312,6 +1387,7 @@ impl ResourceData {
 impl Table {
     pub fn build<R: Read + Seek>(linker: &mut Linker<R>) -> Result<Self> {
         let release = linker.classes.target_release();
+        let mut has_fragment = false;
         let mut modules: BTreeMap<i32, Vec<i32>> = linker
             .classes
             .boot_module_names()
@@ -1391,6 +1467,7 @@ impl Table {
         let mut matches = Vec::new();
         let mut data = ResourceData::default();
         let mut offsets = HashMap::new();
+        let boot_classes = linker.classes.boot_classes_path().map(str::to_owned);
         let mut permissions = module::Permissions::default();
         let named_archives = !linker.classes.archive_modules().is_empty();
         for (name, (resources, platform)) in resources {
@@ -1427,7 +1504,7 @@ impl Table {
                 }
                 let loader = resource.loader;
                 let (address, bytes) = resource.read(release)?;
-                matches.push(data.append(bytes, true, address, id, UNRESTRICTED, false)?);
+                matches.push(data.append(bytes, 1, address, id, UNRESTRICTED, false)?);
                 let record = &mut records[row as usize..];
                 record[RECORD_BOOT_COUNT as usize] += i32::from(loader == 0);
                 record[RECORD_PLATFORM_COUNT as usize] += i32::from(matches!(loader, 0 | PLATFORM));
@@ -1450,18 +1527,40 @@ impl Table {
                         module_rows.push(row);
                     }
                 }
-                let index = match offsets.entry(entry) {
+                let child = boot_classes
+                    .as_deref()
+                    .filter(|_| position >= resources.system_count);
+                let index = match offsets.entry((entry, child)) {
                     std::collections::hash_map::Entry::Occupied(entry) => *entry.get(),
                     std::collections::hash_map::Entry::Vacant(slot) => {
                         let zip = linker.classes.resource_is_zip(entry);
                         let (bytes, stored, member, archive) =
                             linker.classes.read_resource(entry)?;
-                        let address =
-                            crate::wasm::archive_runtime::web::resource_address(archive, &member);
+                        use crate::wasm::archive_runtime::web;
+                        let address = if let Some(classes) = child {
+                            if let Some(path) = archive {
+                                web::nested_resource_address(path, &member)
+                            } else {
+                                let name = member.strip_prefix(classes).context(
+                                    "Boot application resource outside classes directory",
+                                )?;
+                                web::nested_resource_address(classes, name)
+                            }
+                        } else {
+                            web::resource_address(archive, &member)
+                        };
+                        let mut flags = i32::from(stored);
+                        if entry.jar_fragment {
+                            has_fragment = true;
+                            flags |= JAR_FRAGMENT;
+                        }
+                        if entry.directory_listing {
+                            flags |= DIRECTORY_LISTING;
+                        }
                         // Class resources retain the runtime-binding declaration facade.
                         *slot.insert(data.append(
                             bytes,
-                            stored,
+                            flags,
                             address,
                             module,
                             access,
@@ -1493,7 +1592,9 @@ impl Table {
                 records.extend(rows);
             }
         }
+        let has_listings = !data.listings.is_empty();
         let ResourceData {
+            listings: _,
             mut entries,
             payload,
             url_text,
@@ -1529,7 +1630,28 @@ impl Table {
             entries.into_iter().flat_map(i32::to_le_bytes).collect(),
         )?;
         i32::try_from(url_text.len()).context("resource URL data exceeds Wasm data limits")?;
+        let directory = if has_listings {
+            let locale = Builtin::Collections(super::collections::Class::Locale);
+            Some(DirectoryStream {
+                stream: linker.builtin_instance(Builtin::ByteArrayInputStream),
+                locale: linker.classes.load_builtin(locale),
+                default_locale: super::instant::static_call(
+                    stream,
+                    locale,
+                    "getDefault",
+                    "()Ljava/util/Locale;",
+                    linker,
+                )?,
+                listing: linker.import(Import::DirectoryListing),
+                release: i32::from(release),
+            })
+        } else {
+            None
+        };
         Ok(Self {
+            directory,
+            malformed_jar_url: has_fragment
+                .then(|| linker.exception(Builtin::MalformedURLException)),
             payload: linker.passive_data(payload),
             byte_array: bytes,
             scratch: linker.global(Value::Ref(bytes)),
@@ -1885,7 +2007,7 @@ impl Table {
         self.int(self.records, ROW, 0, &mut code);
         if lookup == Lookup::Stream {
             code.push(W::LocalSet(ENTRY));
-            self.open_stream(ENTRY, ROW, &mut code);
+            self.open_stream(ENTRY, ROW, false, &mut code);
         } else {
             indexed_url(linker, &mut code);
         }
@@ -1893,14 +2015,67 @@ impl Table {
         Ok(Body::new([ValType::I32; 3], code))
     }
 
-    pub(super) fn open_stream(self, entry: u32, start: u32, code: &mut Vec<W<'static>>) {
+    fn check_fragment(self, entry: u32, direct: bool, code: &mut Vec<W<'static>>) {
+        let Some(error) = self.malformed_jar_url else {
+            return;
+        };
+        self.int(self.entries, entry, ENTRY_FLAGS, code);
+        code.extend([
+            W::I32Const(JAR_FRAGMENT),
+            W::I32And,
+            W::If(BlockType::Empty),
+        ]);
+        if direct {
+            code.extend(exceptions::throw_new(error));
+        } else {
+            code.extend([W::RefNull(NULL_REF), W::Return]);
+        }
+        code.push(W::End);
+    }
+
+    pub(super) fn open_stream(
+        self,
+        entry: u32,
+        start: u32,
+        direct: bool,
+        code: &mut Vec<W<'static>>,
+    ) {
         self.entries.init(self.ints, code);
+        // On newer JDKs the loader can read classes from this JAR, but
+        // the fragment consumes the !/ separator of its resource URLs.
+        self.check_fragment(entry, direct, code);
+        if let Some(directory) = self.directory {
+            self.int(self.entries, entry, ENTRY_FLAGS, code);
+            code.extend([
+                W::I32Const(DIRECTORY_LISTING),
+                W::I32And,
+                W::If(BlockType::Result(PAYLOAD)),
+            ]);
+            self.int(self.entries, entry, 0, code);
+            self.int(self.entries, entry, 1, code);
+            code.extend([
+                W::ArrayNewData {
+                    array_type_index: self.byte_array,
+                    array_data_index: self.payload,
+                },
+                W::Call(directory.default_locale),
+                W::RefCastNonNull(HeapType::Concrete(directory.locale)),
+                W::I32Const(directory.release),
+                W::Call(directory.listing),
+                W::I32Const(0), // ByteArrayInputStream.pos
+            ]);
+            self.int(self.entries, entry, 1, code);
+            code.extend([W::I32Const(0), W::StructNew(directory.stream), W::Else]);
+        }
         self.int(self.entries, entry, 0, code);
         code.extend([W::LocalTee(start), W::LocalGet(start), W::LocalGet(start)]);
         self.int(self.entries, entry, 1, code);
         code.push(W::I32Add); // end
-        self.int(self.entries, entry, 2, code); // flags
+        self.int(self.entries, entry, ENTRY_FLAGS, code);
         code.push(W::StructNew(self.stream));
+        if self.directory.is_some() {
+            code.push(W::End);
+        }
     }
 
     pub(super) fn entry_bytes(self, entry: u32, code: &mut Vec<W<'static>>) {

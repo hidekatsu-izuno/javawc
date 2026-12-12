@@ -124,6 +124,7 @@ impl Operation {
         }));
         mapping::bits(
             layout,
+            0,
             |code| code.push(W::LocalGet(base)),
             width,
             W::LocalGet(little),

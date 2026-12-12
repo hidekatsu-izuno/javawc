@@ -27,6 +27,7 @@ pub(super) const GET: &str = "()Ljava/net/ProxySelector;";
 pub(super) fn state<R: Read + Seek>(set: bool, linker: &mut Linker<R>, code: &mut Vec<W<'static>>) {
     let (selector, initialized) = linker.proxy_default();
     if set {
+        linker.publish_shared_object(0, code);
         let base = linker.classes.load_builtin(Builtin::Http(ProxySelector));
         code.extend([
             W::LocalGet(0),

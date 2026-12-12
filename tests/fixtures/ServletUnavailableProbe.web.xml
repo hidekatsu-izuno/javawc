@@ -1,0 +1,4 @@
+<web-app xmlns="https://jakarta.ee/xml/ns/jakartaee" version="6.1">
+  <error-page><error-code>503</error-code><location>/report</location></error-page>
+  <error-page><error-code>404</error-code><location>/report</location></error-page>
+</web-app>

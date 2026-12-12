@@ -6,8 +6,11 @@ use std::{
 };
 
 use super::super::reflection::executable_pages;
-use super::{Body, ClassName, Definition, Linker, Task, ValType, Value, W, exceptions, resource};
-use wasm_encoder::BlockType;
+use super::{
+    Body, ClassName, Definition, Import, Linker, PAYLOAD, Task, ValType, Value, W, exceptions,
+    resource,
+};
+use wasm_encoder::{AbstractHeapType, BlockType, HeapType};
 
 pub(super) fn finalize<R: Read + Seek>(linker: &mut Linker<R>, definitions: &mut Vec<Definition>) {
     let Some(&resolve) = linker.indices.get(&Task::ResolveClass) else {
@@ -35,6 +38,31 @@ pub(super) fn finalize<R: Read + Seek>(linker: &mut Linker<R>, definitions: &mut
 
     let mut code = vec![W::LocalGet(0)];
     exceptions::check_nonnull(&mut code, 0, null);
+    let mut locals = vec![ValType::I32];
+    if let Some(&archive) = linker
+        .indices
+        .get(&Task::Import(Import::ResolveArchiveClassName))
+    {
+        // The context-free builtin adapter has no view of the application archive.
+        let structure = HeapType::Abstract {
+            shared: false,
+            ty: AbstractHeapType::Struct,
+        };
+        code.extend([
+            W::RefCastNonNull(structure),
+            W::LocalGet(1),
+            W::Call(archive),
+            W::LocalTee(3),
+            W::RefIsNull,
+            W::I32Eqz,
+            W::If(BlockType::Empty),
+            W::LocalGet(3),
+            W::Return,
+            W::End,
+            W::LocalGet(0),
+        ]);
+        locals.push(PAYLOAD);
+    }
     code.extend([W::Call(hash), W::LocalSet(2)]);
     if pages.is_empty() {
         class_name_dispatch(&buckets, equals, unlinked, &mut code);
@@ -69,7 +97,7 @@ pub(super) fn finalize<R: Read + Seek>(linker: &mut Linker<R>, definitions: &mut
     }
     exceptions::throw_new_with_message(missing, W::LocalGet(0), &mut code);
     code.push(W::End);
-    definitions[resolve as usize] = Definition::Method(signature, Body::new([ValType::I32], code));
+    definitions[resolve as usize] = Definition::Method(signature, Body::new(locals, code));
 }
 
 fn class_name_dispatch(

@@ -17,13 +17,14 @@ type Slot = Arc<AsyncMutex<Option<Arc<Connection>>>>;
 
 #[derive(Default)]
 pub(in crate::runtime_cli) struct Pool {
-    origins: Mutex<HashMap<Authority, Slot>>,
+    origins: Mutex<HashMap<(Authority, bool), Slot>>,
 }
 
 impl Pool {
-    pub(super) fn slot(&self, authority: &Authority) -> Slot {
+    pub(super) fn slot(&self, authority: &Authority, push: bool) -> Slot {
+        let key = (authority.clone(), push);
         let mut origins = self.origins.lock().expect("HTTP/2 origins");
-        if let Some(slot) = origins.get(authority) {
+        if let Some(slot) = origins.get(&key) {
             return Arc::clone(slot);
         }
 
@@ -36,7 +37,7 @@ impl Pool {
                         .is_some_and(|connection| connection.is_open())
                 })
         });
-        Arc::clone(origins.entry(authority.clone()).or_default())
+        Arc::clone(origins.entry(key).or_default())
     }
 
     pub(in crate::runtime_cli) fn clear(&self) {

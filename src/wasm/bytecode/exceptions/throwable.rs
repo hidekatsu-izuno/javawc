@@ -1,7 +1,7 @@
 use std::io::{Read, Seek};
 
 use anyhow::Result;
-use wasm_encoder::{BlockType, HeapType, Instruction as W};
+use wasm_encoder::{BlockType, HeapType, Instruction as W, ValType};
 
 use crate::java::classfile::{FINAL, MethodRef, PRIVATE, PROTECTED, PUBLIC, SYNCHRONIZED};
 
@@ -70,6 +70,9 @@ impl Constructor {
     fn find(class: Builtin, descriptor: &str) -> Option<Self> {
         use Builtin::*;
 
+        if class == Servlet(super::super::servlet::Class::Unavailable) && descriptor != MESSAGE {
+            return None;
+        }
         if class == Desktop(super::super::desktop::Class::AwtError) && descriptor != MESSAGE {
             return None;
         }
@@ -145,8 +148,12 @@ impl Constructor {
             class,
             NioPath(
                 super::super::filesystem::path::Class::InvalidPath
+                    | super::super::filesystem::path::Class::PrincipalMissing
                     | super::super::filesystem::path::Class::PatternSyntax
-            ) | Http(super::super::http::Class::UriSyntax)
+            ) | Http(
+                super::super::http::Class::UriSyntax
+                    | super::super::http::Class::WebSocketHandshake
+            )
         ) || matches!(
             class,
             DateTimeParseException
@@ -857,7 +864,17 @@ pub(in crate::wasm::bytecode) fn initialization_error<R: Read + Seek>(
     ];
     receiver(throwable, &mut code);
     code.extend([
+        field(throwable, FLAGS_FIELD),
+        W::I32Const(super::IMPLICIT_NPE),
+        W::I32And,
+        W::If(BlockType::Result(PAYLOAD)),
+        W::RefNull(NULL_REF),
+        W::Else,
+    ]);
+    receiver(throwable, &mut code);
+    code.extend([
         field(throwable, DETAIL_FIELD),
+        W::End,
         W::LocalTee(DETAIL),
         W::RefIsNull,
         W::If(BlockType::Result(PAYLOAD)),
@@ -872,7 +889,11 @@ pub(in crate::wasm::bytecode) fn initialization_error<R: Read + Seek>(
         W::RefCastNonNull(HeapType::Concrete(thread)),
         field(thread, threads::NAME),
         W::Call(concat::word("\"]", linker)),
-        W::Call(linker.concatenate_strings(5)),
+        W::Call(linker.concatenate_strings(3)),
+    ]);
+    limit_initialization_detail(linker, &mut code)?;
+    code.extend([
+        W::Call(linker.concatenate_strings(3)),
         W::I32Const(CAUSE_LOCKED | TRACE_CAPTURED),
         W::RefNull(NULL_REF),
         W::StructNew(wrapper),
@@ -902,8 +923,139 @@ pub(in crate::wasm::bytecode) fn initialization_error<R: Read + Seek>(
             params: vec![Value::Ref(throwable)],
             result: Some(Value::Ref(throwable)),
         },
-        Body::new([PAYLOAD; 2], code),
+        Body::new(
+            [
+                PAYLOAD,
+                PAYLOAD,
+                ValType::I32,
+                ValType::I32,
+                ValType::I32,
+                ValType::I32,
+                PAYLOAD,
+            ],
+            code,
+        ),
     ))
+}
+
+// HotSpot limits the saved detail and thread suffix in modified UTF-8.
+// A split final unit decodes as its unsigned leading byte. Work on a fresh
+// array so clipping never changes a Java string held by the application.
+fn limit_initialization_detail<R: Read + Seek>(
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    use crate::wasm::bytecode::{documents::cast, standard};
+    const DETAIL: u32 = 1;
+    const TEXT: u32 = 2;
+    const POS: u32 = 3;
+    const LEFT: u32 = 4;
+    const UNIT: u32 = 5;
+    const WIDTH: u32 = 6;
+    const COPY: u32 = 7;
+    let chars = linker.classes.load("[C")?;
+    let string = linker.runtime_string();
+    code.push(W::LocalSet(TEXT));
+    let source = || standard::text(TEXT, string, chars);
+    code.extend(source());
+    code.extend([
+        W::ArrayLen,
+        W::I32Const(666),
+        W::I32GtU,
+        W::If(BlockType::Empty),
+        W::I32Const(2001),
+        W::LocalGet(DETAIL),
+        W::RefIsNull,
+        W::I32Sub,
+        W::LocalSet(LEFT),
+        W::Block(BlockType::Empty),
+        W::Loop(BlockType::Empty),
+        W::LocalGet(POS),
+    ]);
+    code.extend(source());
+    code.extend([W::ArrayLen, W::I32GeU, W::BrIf(1)]);
+    code.extend(source());
+    code.extend([
+        W::LocalGet(POS),
+        W::ArrayGetU(chars),
+        W::LocalSet(UNIT),
+        W::I32Const(1),
+        W::I32Const(2),
+        W::I32Const(3),
+        W::LocalGet(UNIT),
+        W::I32Const(2048),
+        W::I32LtU,
+        W::Select,
+        W::LocalGet(UNIT),
+        W::I32Const(1),
+        W::I32Sub,
+        W::I32Const(127),
+        W::I32LtU,
+        W::Select,
+        W::LocalTee(WIDTH),
+        W::LocalGet(LEFT),
+        W::I32GtU,
+        W::If(BlockType::Empty),
+        W::LocalGet(POS),
+        W::LocalGet(LEFT),
+        W::I32Const(0),
+        W::I32GtU,
+        W::I32Add,
+        W::ArrayNewDefault(chars),
+        W::LocalTee(COPY),
+        cast(chars),
+        W::I32Const(0),
+    ]);
+    code.extend(source());
+    code.extend([
+        W::I32Const(0),
+        W::LocalGet(POS),
+        W::ArrayCopy {
+            array_type_index_dst: chars,
+            array_type_index_src: chars,
+        },
+        W::LocalGet(LEFT),
+        W::If(BlockType::Empty),
+        W::LocalGet(COPY),
+        cast(chars),
+        W::LocalGet(POS),
+        W::LocalGet(UNIT),
+        W::I32Const(6),
+        W::I32ShrU,
+        W::I32Const(0xc0),
+        W::I32Or,
+        W::LocalGet(UNIT),
+        W::I32Const(12),
+        W::I32ShrU,
+        W::I32Const(0xe0),
+        W::I32Or,
+        W::LocalGet(WIDTH),
+        W::I32Const(2),
+        W::I32Eq,
+        W::Select,
+        W::ArraySet(chars),
+        W::End,
+        W::LocalGet(COPY),
+        cast(chars),
+        W::StructNew(string),
+        W::LocalSet(TEXT),
+        W::Br(2),
+        W::End,
+        W::LocalGet(LEFT),
+        W::LocalGet(WIDTH),
+        W::I32Sub,
+        W::LocalSet(LEFT),
+        W::LocalGet(POS),
+        W::I32Const(1),
+        W::I32Add,
+        W::LocalSet(POS),
+        W::Br(0),
+        W::End,
+        W::End,
+        W::End,
+        W::LocalGet(TEXT),
+    ]);
+    Ok(())
 }
 
 fn init_cause<R: Read + Seek>(

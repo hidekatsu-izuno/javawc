@@ -14,6 +14,7 @@ const SET_STRING: &str = "(Ljava/lang/String;)V";
 
 #[derive(Clone, Copy)]
 pub(in crate::wasm::bytecode) enum Method {
+    Currency(bool),
     New(bool),
     Factory(bool),
     Clone,
@@ -51,6 +52,8 @@ impl Method {
         (DecimalSymbols, "setInfinity", SET_STRING) => Self::Text(abi::INFINITY, true),
         (DecimalSymbols, "getNaN", STRING) => Self::Text(abi::NAN, false),
         (DecimalSymbols, "setNaN", SET_STRING) => Self::Text(abi::NAN, true),
+        (DecimalSymbols, "getCurrency", "()Ljava/util/Currency;") => Self::Currency(false),
+        (DecimalSymbols, "setCurrency", "(Ljava/util/Currency;)V") => Self::Currency(true),
         (DecimalSymbols, "getCurrencySymbol", STRING) => Self::Text(abi::CURRENCY_SYMBOL, false),
         (DecimalSymbols, "setCurrencySymbol", SET_STRING) => Self::Text(abi::CURRENCY_SYMBOL, true),
         (DecimalSymbols, "getInternationalCurrencySymbol", STRING) => Self::Text(abi::INTERNATIONAL_CURRENCY, false),
@@ -79,6 +82,7 @@ impl Method {
         code: &mut Vec<W<'static>>,
     ) -> Result<Vec<ValType>> {
         let locals = match self {
+            Self::Currency(set) => return currency(class, 0, set, linker, code),
             Self::New(locale) => {
                 code.extend([W::LocalGet(0), cast(class)]);
                 initialize(locale.then_some(1), linker, code);
@@ -170,7 +174,7 @@ impl Method {
     }
 }
 
-fn initialize<R: Read + Seek>(
+pub(super) fn initialize<R: Read + Seek>(
     locale: Option<u32>,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
@@ -194,4 +198,65 @@ fn initialize<R: Read + Seek>(
 fn handle(class: u32, receiver: u32, code: &mut Vec<W<'static>>) {
     read(class, receiver, 0, code);
     code.push(W::RefAsNonNull);
+}
+
+pub(super) fn currency<R: Read + Seek>(
+    class: u32,
+    slot: u32,
+    set: bool,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    let currency = Builtin::Collections(crate::wasm::bytecode::collections::Class::Currency);
+    let chars = linker.classes.load("[C")?;
+    let string = linker.runtime_string();
+    if set {
+        nonnull(1, linker, code);
+        code.extend([
+            W::LocalGet(1),
+            W::Call(virtual_call(currency, "getCurrencyCode", STRING, linker)?),
+            W::LocalSet(2),
+        ]);
+        // A cloned formatter may still share the symbols handle.
+        code.extend([W::LocalGet(0), cast(class)]);
+        read(class, 0, slot, code);
+        code.extend([
+            W::RefAsNonNull,
+            W::Call(linker.import(Import::DecimalSymbolsClone)),
+            write(class, slot),
+        ]);
+    }
+    read(class, 0, slot, code);
+    code.extend([
+        W::RefAsNonNull,
+        W::I32Const(abi::INTERNATIONAL_CURRENCY),
+        W::I32Const(i32::from(set)),
+    ]);
+    if set {
+        code.extend(standard::text(2, string, chars));
+    } else {
+        code.push(W::RefNull(HeapType::Concrete(chars)));
+    }
+    code.extend([
+        W::I32Const(0),
+        W::ArrayNewDefault(chars),
+        W::Call(linker.import(Import::DecimalSymbolsText)),
+    ]);
+    if set {
+        code.push(W::Drop);
+        Ok(vec![PAYLOAD])
+    } else {
+        code.extend([
+            W::RefAsNonNull,
+            W::StructNew(string),
+            W::Call(crate::wasm::bytecode::instant::static_call(
+                class,
+                currency,
+                "getInstance",
+                "(Ljava/lang/String;)Ljava/util/Currency;",
+                linker,
+            )?),
+        ]);
+        Ok(vec![])
+    }
 }

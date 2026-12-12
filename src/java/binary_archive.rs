@@ -1,9 +1,14 @@
 //! Class and resource indexing for JAR, WAR and Spring Boot executable archives.
 
+mod boot;
+mod class_index;
 mod class_path;
 mod modules;
 mod signatures;
 
+#[doc(hidden)]
+pub use boot::boot_arguments;
+pub use class_index::ClassIndex;
 pub use modules::{ModuleOptions, ModulePathJar};
 
 use std::{
@@ -11,7 +16,6 @@ use std::{
     collections::{BTreeMap, HashMap, HashSet},
     fmt, fs,
     io::{Cursor, Read, Seek, SeekFrom, Write},
-    path::PathBuf,
 };
 
 use anyhow::{Context, Result, bail, ensure};
@@ -68,8 +72,11 @@ pub struct Unit {
     pub path: String,
     pub scope: Scope,
     pub entries: Vec<Entry>,
+    // Physical version paths are addressable resources, never extra class definitions.
+    version_resources: Vec<Entry>,
     library: Option<usize>,
     pub(crate) manifest: Manifest,
+    jar_fragment: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -80,6 +87,10 @@ pub struct ClassVersion {
 
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
 pub(crate) struct ResourceEntry {
+    // A slashless URL may still refer to the original directory member.
+    directory_alias: bool,
+    pub directory_listing: bool,
+    pub jar_fragment: bool,
     library: Option<usize>,
     index: usize,
 }
@@ -92,8 +103,10 @@ pub(crate) struct ResourceNames {
 }
 
 enum Dependency {
+    // A PropertiesLauncher directory is a view of the outer ZIP.
+    Prefix,
     Jar(ZipArchive<Cursor<Vec<u8>>>),
-    Directory(PathBuf),
+    Directory(class_path::Directory),
 }
 
 /// An archive and its distinct classpath units. Entry contents are read on demand.
@@ -103,8 +116,10 @@ pub struct BinaryArchive<R> {
     root: Option<ZipArchive<R>>,
     dependencies: Vec<Dependency>,
     units: Vec<Unit>,
+    libraries_before_application: usize,
     kind: Kind,
     main_class: Option<String>,
+    launch: boot::Launch,
     start_class: Option<String>,
     manifest_class_path: Vec<String>,
     automatic_module_name: Option<String>,
@@ -124,9 +139,10 @@ impl<R: Read + Seek> BinaryArchive<R> {
         let multi_release = manifest
             .get("Multi-Release")
             .is_some_and(|value| value.eq_ignore_ascii_case("true"));
-        let entries = index(&root, u32::from(target.release()), multi_release, |name| {
-            Some(name)
-        })?;
+        let (entries, version_resources) =
+            index(&root, u32::from(target.release()), multi_release, |name| {
+                Some(name)
+            })?;
         let automatic_module_name = manifest.get("Automatic-Module-Name").map(str::to_owned);
         let manifest_class_path = class_path::entries(&manifest).map(str::to_owned).collect();
         Ok(Self {
@@ -138,11 +154,15 @@ impl<R: Read + Seek> BinaryArchive<R> {
                 path: ".".to_owned(),
                 scope: Scope::Application,
                 entries,
+                version_resources,
                 library: None,
+                jar_fragment: false,
                 manifest,
             }],
+            libraries_before_application: 0,
             kind: Kind::Jar,
             main_class: None,
+            launch: boot::Launch::default(),
             start_class: None,
             manifest_class_path,
             automatic_module_name,
@@ -156,33 +176,51 @@ impl<R: Read + Seek> BinaryArchive<R> {
 
     /// Set `war` for an input named .war, including a static-only WAR.
     pub fn open(input: R, target: JavaVersion, war: bool) -> Result<Self> {
+        Self::open_input(input, target, war, HashMap::new(), &HashMap::new(), false)
+    }
+
+    /// Read local PropertiesLauncher configuration when preparing a deployment.
+    pub fn open_with_launcher(
+        input: R,
+        target: JavaVersion,
+        war: bool,
+        system: HashMap<String, String>,
+        environment: &HashMap<String, String>,
+    ) -> Result<Self> {
+        Self::open_input(input, target, war, system, environment, true)
+    }
+
+    fn open_input(
+        input: R,
+        target: JavaVersion,
+        war: bool,
+        system: HashMap<String, String>,
+        environment: &HashMap<String, String>,
+        local_config: bool,
+    ) -> Result<Self> {
         let mut root = ZipArchive::new(input).context("invalid JAR or WAR")?;
         let manifest = manifest(&mut root)?;
-        let main_class = manifest.get("Main-Class").map(str::to_owned);
+        // java -jar applies String.trim() to the launcher name.
+        let main_class = manifest
+            .get("Main-Class")
+            .map(|name| name.trim_matches(|c: char| c <= ' ').to_owned());
         let start_class = manifest.get("Start-Class").map(str::to_owned);
         let automatic_module_name = manifest.get("Automatic-Module-Name").map(str::to_owned);
         let manifest_class_path = class_path::entries(&manifest).map(str::to_owned).collect();
-        let executable = main_class.as_deref().is_some_and(|name| {
-            name.starts_with("org.springframework.boot.loader.") && name.ends_with("Launcher")
-        });
-        let mut boot_layout = false;
-        let mut web_layout = war;
-        for name in root.file_names() {
-            let name = name.context("reading an archive member name")?;
-            boot_layout |=
-                name.starts_with("BOOT-INF/classes/") || name.starts_with("BOOT-INF/lib/");
-            web_layout |= name.starts_with("WEB-INF/");
-        }
-        let kind = if boot_layout {
-            Kind::SpringBootJar
-        } else if web_layout {
-            if executable {
-                Kind::SpringBootWar
-            } else {
-                Kind::War
-            }
-        } else {
-            Kind::Jar
+        let kind = deployment_kind(&root, main_class.as_deref(), war)?;
+        let launch = match main_class.as_deref() {
+            Some(
+                "org.springframework.boot.loader.launch.PropertiesLauncher"
+                | "org.springframework.boot.loader.PropertiesLauncher",
+            ) => boot::load(
+                &mut root,
+                &manifest,
+                target.release(),
+                system,
+                environment,
+                local_config,
+            )?,
+            _ => boot::Launch::default(),
         };
         let release = u32::from(target.release());
         let (prefix, lib_prefix) = match kind {
@@ -192,7 +230,11 @@ impl<R: Read + Seek> BinaryArchive<R> {
         };
         let boot = matches!(kind, Kind::SpringBootJar | Kind::SpringBootWar);
         let outer_resources = if boot {
-            index(&root, release, multi_release(&manifest), |name| Some(name))?
+            let (mut entries, versions) =
+                index(&root, release, multi_release(&manifest), |name| Some(name))?;
+            entries.extend(versions);
+            entries.sort_unstable_by(|a, b| a.name.cmp(&b.name));
+            entries
         } else {
             Vec::new()
         };
@@ -200,35 +242,79 @@ impl<R: Read + Seek> BinaryArchive<R> {
         let libraries = if kind == Kind::Jar {
             Vec::new()
         } else {
-            nested_libraries(
-                &mut root,
-                &manifest,
-                boot,
-                lib_prefix,
-                kind == Kind::SpringBootWar,
+            deployment_paths(&root, lib_prefix, prefix, kind, &launch)?
+        };
+        let application_directory = boot.then(|| root.index_for_name(prefix)).flatten();
+        // A packaged Boot launcher builds its child path from actual ZIP entries.
+        // Keep layout-only archives usable as explicit compiler inputs.
+        let packaged_boot = boot && main_class.is_some();
+        let mut libraries_before_application = 0;
+        let (entries, version_resources) = if packaged_boot && application_directory.is_none() {
+            (Vec::new(), Vec::new())
+        } else {
+            index(
+                &root,
+                release,
+                kind == Kind::Jar && multi_release(&manifest),
+                |name| name.strip_prefix(prefix),
             )?
         };
         let mut units = vec![Unit {
             path: if prefix.is_empty() { "." } else { prefix }.into(),
             scope: Scope::Application,
-            entries: index(
-                &root,
-                release,
-                kind == Kind::Jar && multi_release(&manifest),
-                |name| name.strip_prefix(prefix),
-            )?,
+            entries,
+            version_resources,
             library: None,
+            jar_fragment: false,
             manifest,
         }];
         let mut dependencies = Vec::with_capacity(libraries.len());
         for (index_in_root, path) in libraries {
-            let bytes = read(&mut root, index_in_root)
-                .with_context(|| format!("reading nested JAR {path}"))?;
-            let mut library = ZipArchive::new(Cursor::new(bytes))
-                .with_context(|| format!("invalid nested JAR {path}"))?;
+            if path == prefix {
+                libraries_before_application = dependencies.len();
+                continue;
+            }
+            if path.ends_with('/') {
+                let (entries, version_resources) =
+                    index(&root, release, false, |name| name.strip_prefix(&path))?;
+                units.push(Unit {
+                    path,
+                    entries,
+                    version_resources,
+                    scope: Scope::Dependency,
+                    library: Some(dependencies.len()),
+                    jar_fragment: false,
+                    manifest: Manifest::default(),
+                });
+                dependencies.push(Dependency::Prefix);
+                continue;
+            }
+            // Boot needs random access to the nested ZIP. Deflated files
+            // remain visible as outer resources and in the loader URL list.
+            let mut file = root
+                .by_index(index_in_root)
+                .with_context(|| format!("opening nested JAR {path}"))?;
+            if packaged_boot && file.compression() != zip::CompressionMethod::Stored {
+                continue;
+            }
+            let bytes =
+                read_all(&mut file).with_context(|| format!("reading nested JAR {path}"))?;
+            let mut library = match ZipArchive::new(Cursor::new(bytes)) {
+                Ok(library) => library,
+                // Boot includes non-directory entries regardless of suffix.
+                // A plain file contributes no classes or resources to the
+                // child loader, but remains visible in the outer archive.
+                Err(zip::result::ZipError::InvalidArchive(_)) if boot => continue,
+                Err(error) => {
+                    return Err(error).with_context(|| format!("invalid nested JAR {path}"));
+                }
+            };
             let manifest = self::manifest(&mut library)
                 .with_context(|| format!("reading manifest of {path}"))?;
-            let mr = multi_release(&manifest);
+            let (entries, version_resources) =
+                index(&library, release, multi_release(&manifest), |name| {
+                    Some(name)
+                })?;
             units.push(Unit {
                 scope: if path.starts_with(provided) {
                     Scope::Provided
@@ -236,13 +322,16 @@ impl<R: Read + Seek> BinaryArchive<R> {
                     Scope::Dependency
                 },
                 path,
-                entries: index(&library, release, mr, |name| Some(name))?,
+                entries,
+                version_resources,
                 library: Some(dependencies.len()),
+                jar_fragment: false,
                 manifest,
             });
             dependencies.push(Dependency::Jar(library));
         }
         if kind != Kind::Jar {
+            let launcher_mr = boot && multi_release(&units[0].manifest);
             units.push(Unit {
                 path: ".".into(),
                 scope: if boot {
@@ -250,13 +339,19 @@ impl<R: Read + Seek> BinaryArchive<R> {
                 } else {
                     Scope::WebRoot
                 },
-                entries: index(&root, release, false, |name| {
-                    (!name.starts_with(prefix)
-                        && !is_library(name, lib_prefix, kind == Kind::SpringBootWar))
-                    .then_some(name)
-                })?,
+                entries: index(&root, release, launcher_mr, |name| {
+                    (!name.starts_with(prefix) && !library_candidate(name, lib_prefix, kind))
+                        .then_some(name)
+                })?
+                .0,
+                version_resources: Vec::new(),
                 library: None,
-                manifest: Manifest::default(),
+                jar_fragment: false,
+                manifest: if boot {
+                    units[0].manifest.clone()
+                } else {
+                    Manifest::default()
+                },
             });
         }
         Ok(Self {
@@ -265,8 +360,10 @@ impl<R: Read + Seek> BinaryArchive<R> {
             root: Some(root),
             dependencies,
             units,
+            libraries_before_application,
             kind,
             main_class,
+            launch,
             start_class,
             manifest_class_path,
             automatic_module_name,
@@ -284,11 +381,47 @@ impl<R: Read + Seek> BinaryArchive<R> {
     pub fn main_class(&self) -> Option<&str> {
         self.main_class.as_deref()
     }
+    pub fn launch_class(&self) -> Option<&str> {
+        self.launch.main.as_deref().or(self.start_class())
+    }
+
+    pub(crate) fn has_external_boot_paths(&self) -> bool {
+        !self.launch.external.is_empty()
+    }
+
+    pub(crate) fn command_metadata(&self) -> &[u8] {
+        &self.launch.command
+    }
+
     pub fn start_class(&self) -> Option<&str> {
         self.start_class.as_deref()
     }
     pub fn units(&self) -> &[Unit] {
         &self.units
+    }
+
+    /// Unit IDs in archive search order. Unit zero always identifies the
+    /// application, even if the Boot launcher encounters a library first.
+    pub fn unit_order(&self) -> impl Iterator<Item = usize> + use<R> {
+        let after = self.libraries_before_application + 1;
+        (1..after).chain([0]).chain(after..self.units.len())
+    }
+
+    /// The Boot application loader delegates class resolution to the
+    /// system loader before checking its own directories and nested JARs.
+    /// The outer archive comes first, followed by its manifest class path.
+    pub fn class_unit_order(&self) -> impl Iterator<Item = usize> + use<R> {
+        let start = self
+            .units
+            .iter()
+            .position(|u| u.scope == Scope::Launcher)
+            .unwrap_or(self.units.len());
+        let outer = self.units.len() - 1;
+        (start <= outer)
+            .then_some(outer)
+            .into_iter()
+            .chain(start..outer)
+            .chain(self.unit_order().filter(move |&unit| unit < start))
     }
 
     /// The explicit automatic module name in the root JAR manifest, if present.
@@ -313,23 +446,6 @@ impl<R: Read + Seek> BinaryArchive<R> {
         })
     }
 
-    pub(crate) fn classpath_class_names(&self) -> Vec<String> {
-        self.units
-            .iter()
-            .filter(|unit| {
-                matches!(
-                    unit.scope,
-                    Scope::Application | Scope::Dependency | Scope::Provided
-                )
-            })
-            .flat_map(|unit| &unit.entries)
-            .filter_map(|entry| entry.name.strip_suffix(".class"))
-            .filter(|name| !name.is_empty() && *name != "module-info")
-            .map(str::to_owned)
-            .collect::<std::collections::BTreeSet<_>>()
-            .into_iter()
-            .collect()
-    }
     pub fn manifest_class_path(&self) -> &[String] {
         &self.manifest_class_path
     }
@@ -339,7 +455,7 @@ impl<R: Read + Seek> BinaryArchive<R> {
             || self.units.iter().enumerate().any(|(index, unit)| {
                 matches!(
                     unit.scope,
-                    Scope::Application | Scope::Dependency | Scope::Provided
+                    Scope::Application | Scope::Dependency | Scope::Provided | Scope::Launcher
                 ) && !self.named_modules.contains_key(&index)
                     && unit.entries.iter().any(|entry| entry.name == name)
             })
@@ -348,32 +464,72 @@ impl<R: Read + Seek> BinaryArchive<R> {
     pub(crate) fn resource_names(&self) -> BTreeMap<Vec<u16>, ResourceNames> {
         let mut resources = BTreeMap::<Vec<u16>, ResourceNames>::new();
         let boot = matches!(self.kind, Kind::SpringBootJar | Kind::SpringBootWar);
-        let mut add = |entry: &Entry, library, system| {
-            if entry.name.ends_with(".java") {
-                return;
-            }
-            let position = ResourceEntry {
-                library,
-                index: entry.index,
-            };
-            let names = resources
-                .entry(entry.name.encode_utf16().collect())
-                .or_default();
-            names.entries.push(position);
-            names.system_count += usize::from(system);
-        };
-        for entry in &self.outer_resources {
-            // The launcher is the parent of Spring Boot's application loader.
-            add(entry, None, true);
-        }
-        for unit in &self.units {
-            if matches!(
-                unit.scope,
-                Scope::Application | Scope::Dependency | Scope::Provided
-            ) {
-                for entry in &unit.entries {
-                    add(entry, unit.library, !boot);
+        let mut add_unit = |entries: &[Entry], library: Option<usize>, system, aliases: bool| {
+            // Probe only explicit directories. The exact file wins in the
+            // same release, but a versioned directory can shadow a base file.
+            let mut shadowed = HashSet::new();
+            let mut directory_aliases = Vec::new();
+            if aliases {
+                for entry in entries {
+                    let Some(name) = entry.name.strip_suffix('/') else {
+                        continue;
+                    };
+                    if name.is_empty() || name.ends_with('/') {
+                        continue;
+                    }
+                    if let Ok(i) = entries.binary_search_by(|item| item.name.as_str().cmp(name)) {
+                        if entries[i].release >= entry.release {
+                            continue;
+                        }
+                        shadowed.insert(entries[i].index);
+                    }
+                    directory_aliases.push((name, entry));
                 }
+            }
+            let mut add = |name: &str, index, directory_alias, directory_listing| {
+                let names = resources.entry(name.encode_utf16().collect()).or_default();
+                names.entries.push(ResourceEntry {
+                    library,
+                    index,
+                    directory_alias,
+                    directory_listing,
+                    jar_fragment: library.is_some_and(|id| self.units[id + 1].jar_fragment),
+                });
+                names.system_count += usize::from(system);
+            };
+            for entry in entries {
+                if !entry.name.ends_with(".java") && !shadowed.contains(&entry.index) {
+                    add(&entry.name, entry.index, false, false);
+                }
+            }
+            for (name, entry) in directory_aliases {
+                add(name, entry.index, true, false);
+            }
+            if let Some(Dependency::Directory(directory)) = library.map(|i| &self.dependencies[i]) {
+                for (offset, listing) in directory.listings.iter().enumerate() {
+                    let index = entries.len() + offset;
+                    add(&listing.path, index, false, true);
+                    if let Some(alias) = listing.path.strip_suffix('/') {
+                        add(alias, index, true, true);
+                    }
+                }
+            }
+        };
+        // The launcher is the parent of Spring Boot's application loader.
+        add_unit(&self.outer_resources, None, true, true);
+        for index in self.class_unit_order() {
+            let unit = &self.units[index];
+            // The complete outer archive has already been added above.
+            if unit.scope == Scope::WebRoot
+                || unit.scope == Scope::Launcher && unit.library.is_none()
+            {
+                continue;
+            }
+            let system = !boot || unit.scope == Scope::Launcher;
+            let aliases = !self.named_modules.contains_key(&index);
+            add_unit(&unit.entries, unit.library, system, aliases);
+            if aliases && !unit.version_resources.is_empty() {
+                add_unit(&unit.version_resources, unit.library, system, true);
             }
         }
         resources
@@ -383,11 +539,27 @@ impl<R: Read + Seek> BinaryArchive<R> {
         &mut self,
         entry: ResourceEntry,
     ) -> Result<(Vec<u8>, bool, String, Option<&str>)> {
-        let (bytes, stored, member) = self.read_raw_resource(entry)?;
+        let (bytes, stored, mut member) = self.read_raw_resource(entry)?;
         let origin = entry
             .library
             .map(|library| self.units[library + 1].path.as_str());
-        Ok((resource_bytes(&member, bytes)?, stored, member, origin))
+        if let Some(path) = origin.filter(|p| p.ends_with('/') && self.resource_is_zip(entry)) {
+            member = member
+                .strip_prefix(path)
+                .context("resource outside Boot directory")?
+                .to_owned();
+        }
+        let bytes = resource_bytes(&member, bytes)?;
+        // Multi-release loaders expose the selected member's real name.
+        if entry.directory_alias
+            && !(self.release >= 9
+                && multi_release(
+                    &self.units[entry.library.map_or(0, |library| library + 1)].manifest,
+                ))
+        {
+            member.pop();
+        }
+        Ok((bytes, stored, member, origin))
     }
 
     fn read_raw_resource(&mut self, entry: ResourceEntry) -> Result<(Vec<u8>, bool, String)> {
@@ -396,12 +568,19 @@ impl<R: Read + Seek> BinaryArchive<R> {
             let unit = &self.units[library + 1];
             match &mut self.dependencies[library] {
                 Dependency::Jar(jar) => read_raw_resource(jar, entry.index),
+                Dependency::Prefix => {
+                    read_raw_resource(self.root.as_mut().expect("root archive"), entry.index)
+                }
                 Dependency::Directory(directory) => {
-                    let name = &unit.entries[entry.index].archive_name;
-                    let path = directory.join(name);
-                    let bytes = fs::read(&path)
-                        .with_context(|| format!("reading resource {}", path.display()))?;
-                    Ok((bytes, true, name.clone()))
+                    if let Some(file) = unit.entries.get(entry.index) {
+                        let path = directory.root.join(&file.archive_name);
+                        let bytes = fs::read(&path)
+                            .with_context(|| format!("reading resource {}", path.display()))?;
+                        Ok((bytes, true, file.archive_name.clone()))
+                    } else {
+                        let listing = &directory.listings[entry.index - unit.entries.len()];
+                        Ok((listing.encoded_names(), true, listing.path.clone()))
+                    }
                 }
             }
         } else {
@@ -417,12 +596,18 @@ impl<R: Read + Seek> BinaryArchive<R> {
             .resource_names()
             .into_iter()
             .filter_map(|(name, entries)| name.ends_with(&suffix).then_some(entries.entries))
-            .flatten();
+            .flatten()
+            .filter(|entry| !entry.directory_alias);
         let options = zip::write::SimpleFileOptions::default()
             .compression_method(zip::CompressionMethod::Deflated);
         let mut archive = zip::ZipWriter::new(Cursor::new(Vec::new()));
         let mut included = HashSet::new();
+        let mut members = HashSet::new();
         for entry in entries {
+            // Logical and physical names for the same selected class share one binding.
+            if !members.insert(entry) {
+                continue;
+            }
             let (body, _, _) = self.read_raw_resource(entry)?;
             let digest = openssl::sha::sha256(&body);
             if included.insert(digest) {
@@ -455,9 +640,35 @@ impl<R: Read + Seek> BinaryArchive<R> {
     }
 
     pub(crate) fn resource_is_zip(&self, entry: ResourceEntry) -> bool {
-        entry
-            .library
-            .is_none_or(|library| matches!(self.dependencies[library], Dependency::Jar(_)))
+        entry.library.is_none_or(|library| {
+            matches!(
+                self.dependencies[library],
+                Dependency::Jar(_) | Dependency::Prefix
+            )
+        })
+    }
+
+    // The launcher exposes even unusable libraries in getURLs(). Only valid
+    // archives become units, so retain the physical ordering from the ZIP.
+    pub(crate) fn boot_paths(&self) -> Result<Vec<String>> {
+        let prefix = match self.kind {
+            Kind::SpringBootJar => "BOOT-INF/lib/",
+            Kind::SpringBootWar => "WEB-INF/lib/",
+            _ => return Ok(Vec::new()),
+        };
+        let root = self.root.as_ref().expect("root archive");
+        let classes = &self.units[0].path;
+        let paths = deployment_paths(root, prefix, classes, self.kind, &self.launch)?;
+        let mut ordered = self.launch.external.clone();
+        ordered.extend(
+            paths
+                .into_iter()
+                .map(|(_, path)| (self.launch.priority(&path).unwrap_or(usize::MAX), path)),
+        );
+        if !self.launch.external.is_empty() {
+            ordered.sort_by_key(|entry| entry.0);
+        }
+        Ok(ordered.into_iter().map(|(_, path)| path).collect())
     }
 
     pub(crate) fn resource_archives(&mut self) -> Result<Vec<(Option<String>, Vec<u8>)>> {
@@ -469,6 +680,36 @@ impl<R: Read + Seek> BinaryArchive<R> {
         self.root = Some(ZipArchive::new(input).context("reopening the root resource archive")?);
         copied.context("copying the root resource archive")?;
         let mut archives = vec![(None, bytes)];
+        for unit in self.units.iter().filter(|unit| {
+            matches!(self.kind, Kind::SpringBootJar | Kind::SpringBootWar)
+                && (unit.scope == Scope::Application
+                    || unit
+                        .library
+                        .is_some_and(|i| matches!(self.dependencies[i], Dependency::Prefix)))
+        }) {
+            // JarURLConnection exposes the classes directory as a JAR whose
+            // entry names are relative to the application class path root.
+            let mut classes = zip::ZipWriter::new(Cursor::new(Vec::new()));
+            let options = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Deflated);
+            let root = self.root.as_mut().expect("root archive");
+            let mut entries = unit.entries.iter().collect::<Vec<_>>();
+            entries.sort_unstable_by_key(|entry| entry.index);
+            for entry in entries {
+                let name = entry.name.as_str();
+                if name.is_empty() || name.ends_with(".java") {
+                    continue;
+                }
+                if name.ends_with('/') {
+                    classes.add_directory(name, options)?;
+                } else {
+                    let (data, _, _) = read_raw_resource(root, entry.index)?;
+                    classes.start_file(name, options)?;
+                    classes.write_all(&resource_bytes(name, data)?)?;
+                }
+            }
+            archives.push((Some(unit.path.clone()), classes.finish()?.into_inner()));
+        }
         for (index, dependency) in self.dependencies.iter().enumerate() {
             if let Dependency::Jar(jar) = dependency {
                 let name = self.units[index + 1].path.clone();
@@ -530,10 +771,11 @@ impl<R: Read + Seek> BinaryArchive<R> {
                     "member {archive_name} is absent from {}",
                     unit.path,
                 );
-                let mut file = fs::File::open(directory.join(archive_name)).with_context(read)?;
+                let mut file =
+                    fs::File::open(directory.root.join(archive_name)).with_context(read)?;
                 read_entry(&mut file)
             }
-            None => read_entry(
+            Some(Dependency::Prefix) | None => read_entry(
                 &mut self
                     .root
                     .as_mut()
@@ -578,10 +820,10 @@ impl<R: Read + Seek> BinaryArchive<R> {
         let read = || format!("reading {} in {}", entry.archive_name, unit.path);
         match unit.library.map(|library| &mut self.dependencies[library]) {
             Some(Dependency::Jar(jar)) => load(&mut jar.by_index(entry.index).with_context(read)?),
-            Some(Dependency::Directory(directory)) => {
-                load(&mut fs::File::open(directory.join(&entry.archive_name)).with_context(read)?)
-            }
-            None => load(
+            Some(Dependency::Directory(directory)) => load(
+                &mut fs::File::open(directory.root.join(&entry.archive_name)).with_context(read)?,
+            ),
+            Some(Dependency::Prefix) | None => load(
                 &mut self
                     .root
                     .as_mut()
@@ -592,6 +834,44 @@ impl<R: Read + Seek> BinaryArchive<R> {
         }
         .with_context(read)
     }
+}
+
+fn deployment_kind<R: Read + Seek>(
+    archive: &ZipArchive<R>,
+    main: Option<&str>,
+    war: bool,
+) -> Result<Kind> {
+    // A launcher selects its own class path even if the application bundles
+    // resources or templates that resemble a different deployment layout.
+    let launcher = main
+        .and_then(|name| name.strip_prefix("org.springframework.boot.loader."))
+        .map(|name| name.strip_prefix("launch.").unwrap_or(name));
+    match launcher {
+        Some("JarLauncher" | "PropertiesLauncher") => return Ok(Kind::SpringBootJar),
+        Some("WarLauncher") => return Ok(Kind::SpringBootWar),
+        Some(name) if war && name.ends_with("Launcher") => return Ok(Kind::SpringBootWar),
+        _ if war => return Ok(Kind::War),
+        _ if main.is_some() && !launcher.is_some_and(|name| name.ends_with("Launcher")) => {
+            return Ok(Kind::Jar);
+        }
+        _ => {}
+    }
+
+    // Preserve layout inference for archives without a main class and for
+    // other Boot launchers whose names don't identify a JAR or WAR.
+    let mut web_layout = false;
+    for name in archive.file_names() {
+        let name = name.context("reading an archive member name")?;
+        if name.starts_with("BOOT-INF/classes/") || name.starts_with("BOOT-INF/lib/") {
+            return Ok(Kind::SpringBootJar);
+        }
+        web_layout |= name.starts_with("WEB-INF/");
+    }
+    Ok(match (web_layout, launcher) {
+        (true, Some(_)) => Kind::SpringBootWar,
+        (true, None) => Kind::War,
+        (false, _) => Kind::Jar,
+    })
 }
 
 fn manifest<R: Read + Seek>(archive: &mut ZipArchive<R>) -> Result<Manifest> {
@@ -617,60 +897,54 @@ fn multi_release(manifest: &Manifest) -> bool {
         .is_some_and(|value| value.eq_ignore_ascii_case("true"))
 }
 
-fn nested_libraries<R: Read + Seek>(
-    archive: &mut ZipArchive<R>,
-    manifest: &Manifest,
-    boot: bool,
+fn deployment_paths<R: Read + Seek>(
+    archive: &ZipArchive<R>,
     prefix: &str,
-    provided: bool,
+    classes: &str,
+    kind: Kind,
+    launch: &boot::Launch,
 ) -> Result<Vec<(usize, String)>> {
+    // Boot uses classpath.idx only for exploded deployments. In a packaged
+    // archive, the central directory determines class and resource precedence.
     let mut candidates = Vec::new();
     for (index, name) in archive.file_names().enumerate() {
         let name = name.context("reading a nested JAR member name")?;
-        if is_library(&name, prefix, provided) {
-            candidates.push((index, name.into_owned()));
+        let priority = launch.priority(&name);
+        if priority.is_some()
+            || (kind != Kind::War && name == classes)
+            || library_candidate(&name, prefix, kind)
+        {
+            candidates.push((priority.unwrap_or(usize::MAX), index, name.into_owned()));
         }
     }
-    if !boot {
-        return Ok(candidates);
+    // Assign each path to its first matching prefix. Stable sorting retains
+    // central-directory order within a prefix and across the default path.
+    if !launch.paths.is_empty() {
+        candidates.sort_by_key(|item| item.0);
     }
-    let default = if provided {
-        "WEB-INF/classpath.idx"
-    } else {
-        "BOOT-INF/classpath.idx"
-    };
-    let index = manifest
-        .get("Spring-Boot-Classpath-Index")
-        .and_then(|path| archive.index_for_name(path))
-        .or_else(|| archive.index_for_name(default));
-    if let Some(index) = index {
-        let bytes = read(archive, index)?;
-        let text =
-            std::str::from_utf8(&bytes).context("invalid UTF-8 in Spring Boot classpath index")?;
-        let mut order = BTreeMap::new();
-        for line in text.lines().filter(|line| !line.is_empty()) {
-            let Some(path) = line
-                .strip_prefix("- \"")
-                .and_then(|path| path.strip_suffix('"'))
-            else {
-                bail!("invalid Spring Boot classpath index entry {line:?}");
-            };
-            let next = order.len();
-            ensure!(
-                order.insert(path, next).is_none(),
-                "duplicate entry {path:?} in Spring Boot classpath index"
-            );
-        }
-        // The loader first adds URLs found in the archive that are absent from the index.
-        candidates
-            .sort_by_key(|(_, path)| order.get(path.as_str()).map(|rank| rank + 1).unwrap_or(0));
-    }
-    Ok(candidates)
+    Ok(candidates
+        .into_iter()
+        .map(|(_, index, path)| (index, path))
+        .collect())
 }
 
-fn is_library(name: &str, prefix: &str, provided: bool) -> bool {
-    name.ends_with(".jar")
-        && (name.starts_with(prefix) || provided && name.starts_with("WEB-INF/lib-provided/"))
+// Servlet class loading and web fragment discovery use the same immediate
+// children of WEB-INF/lib. The Boot launcher has its own class path rules.
+pub(crate) fn war_library_name(path: &str) -> Option<&str> {
+    path.strip_prefix("WEB-INF/lib/")
+        .filter(|name| !name.contains('/') && name.ends_with(".jar"))
+}
+
+fn library_candidate(name: &str, prefix: &str, kind: Kind) -> bool {
+    match kind {
+        Kind::Jar => false,
+        Kind::War => war_library_name(name).is_some(),
+        Kind::SpringBootJar | Kind::SpringBootWar => {
+            !name.ends_with('/')
+                && (name.starts_with(prefix)
+                    || kind == Kind::SpringBootWar && name.starts_with("WEB-INF/lib-provided/"))
+        }
+    }
 }
 
 fn index<R: Read + Seek>(
@@ -678,53 +952,82 @@ fn index<R: Read + Seek>(
     target: u32,
     mr: bool,
     select: impl for<'a> Fn(&'a str) -> Option<&'a str>,
-) -> Result<Vec<Entry>> {
+) -> Result<(Vec<Entry>, Vec<Entry>)> {
+    let mut versions = BTreeMap::new();
     let mut selected = BTreeMap::<String, Entry>::new();
+    let mut file_versions = HashSet::new();
     for (index, archive_name) in archive.file_names().enumerate() {
         let archive_name = archive_name.context("reading an archive member name")?;
-        let Some(path) =
-            select(&archive_name).filter(|path| !path.is_empty() && !path.ends_with('/'))
-        else {
+        let Some(path) = select(&archive_name).filter(|path| !path.is_empty()) else {
             continue;
         };
-        let (name, release) = effective_path(path, mr, target);
-        let Some(name) = name else { continue };
-        if selected
-            .get(name)
-            .is_some_and(|current| current.release >= release)
-        {
-            continue;
-        }
-        selected.insert(
-            name.to_owned(),
-            Entry {
-                name: name.to_owned(),
-                archive_name: archive_name.into_owned(),
-                release,
-                index,
-            },
-        );
+        // Explicit version paths bypass release selection, including on Java 8.
+        let entries = if let Some(rest) = path.strip_prefix("META-INF/versions/") {
+            if mr
+                && !path.ends_with('/')
+                && let Some((number, _)) = rest.split_once('/')
+            {
+                file_versions.insert(number.to_owned());
+            }
+            &mut versions
+        } else {
+            &mut selected
+        };
+        let name = path.to_owned();
+        entries.entry(name.clone()).or_insert_with(|| Entry {
+            name,
+            archive_name: archive_name.into_owned(),
+            release: None,
+            index,
+        });
     }
-    Ok(selected.into_values().collect())
+    // OpenJDK 17 and 21 only consider releases containing at least one file.
+    // Select after reading the central directory so member order is irrelevant.
+    if mr && target >= 9 {
+        for entry in versions.values() {
+            let Some((name, release)) = effective_path(&entry.name, target, &file_versions) else {
+                continue;
+            };
+            if selected
+                .get(name)
+                .is_some_and(|current| current.release >= Some(release))
+            {
+                continue;
+            }
+            selected.insert(
+                name.to_owned(),
+                Entry {
+                    name: name.to_owned(),
+                    archive_name: entry.archive_name.clone(),
+                    release: Some(release),
+                    index: entry.index,
+                },
+            );
+        }
+    }
+    Ok((
+        selected.into_values().collect(),
+        versions.into_values().collect(),
+    ))
 }
 
-fn effective_path(path: &str, mr: bool, target: u32) -> (Option<&str>, Option<u32>) {
-    let Some(versioned) = path.strip_prefix("META-INF/versions/") else {
-        return (Some(path), None);
-    };
-    if let Some((number, name)) = versioned.split_once('/')
-        && mr
-        && !number.starts_with('0')
-        && number.bytes().all(|byte| byte.is_ascii_digit())
-        && let Ok(release) = number.parse::<u32>()
-        && (9..=target).contains(&release)
-        && !name.is_empty()
-        && !name.starts_with("META-INF/")
+fn effective_path<'a>(
+    path: &'a str,
+    target: u32,
+    file_versions: &HashSet<String>,
+) -> Option<(&'a str, u32)> {
+    let (number, name) = path.strip_prefix("META-INF/versions/")?.split_once('/')?;
+    let release = number.parse::<u32>().ok()?;
+    if !(9..=target).contains(&release)
+        || number.starts_with('0')
+        || !number.bytes().all(|byte| byte.is_ascii_digit())
+        || name.is_empty()
+        || name.starts_with("META-INF/")
+        || (name.ends_with('/') && (target >= 25 || target > 11 && !file_versions.contains(number)))
     {
-        (Some(name), Some(release))
-    } else {
-        (None, None)
+        return None;
     }
+    Some((name, release))
 }
 
 fn read<R: Read + Seek>(archive: &mut ZipArchive<R>, index: usize) -> Result<Vec<u8>> {
@@ -742,7 +1045,7 @@ fn read_raw_resource<R: Read + Seek>(
     Ok((bytes, stored, name))
 }
 
-fn resource_bytes(name: &str, bytes: Vec<u8>) -> Result<Vec<u8>> {
+pub(crate) fn resource_bytes(name: &str, bytes: Vec<u8>) -> Result<Vec<u8>> {
     if name.ends_with(".class") {
         super::classfile::bound_declaration_stub(&bytes)
             .with_context(|| format!("building a virtual class for {name}"))
@@ -849,6 +1152,99 @@ mod tests {
     }
 
     #[test]
+    fn boot_classpath_follows_directory_position_and_keeps_unit_ids() {
+        let first = zip(&[("order", b"first")]);
+        let last = zip(&[("order", b"last")]);
+        let fat = zip(&[
+            ("BOOT-INF/lib/z.jar", &first),
+            ("BOOT-INF/classes/", b""),
+            ("BOOT-INF/classes/order", b"app"),
+            ("BOOT-INF/lib/a.jar", &last),
+            ("BOOT-INF/classpath.idx", b"ignored in a packaged archive"),
+        ]);
+        let mut archive =
+            BinaryArchive::open(Cursor::new(fat), JavaVersion::Java25, false).unwrap();
+        assert_eq!(archive.unit_order().collect::<Vec<_>>(), [1, 0, 2, 3]);
+        assert_eq!(archive.read_entry(0, 0).unwrap(), b"app");
+        let names = archive.resource_names();
+        let order = &names[&"order".encode_utf16().collect::<Vec<_>>()];
+        let values: Vec<_> = order
+            .entries
+            .iter()
+            .map(|&entry| archive.read_resource(entry).unwrap().0)
+            .collect();
+        assert_eq!(values, [b"first".as_slice(), b"app", b"last"]);
+    }
+
+    #[test]
+    fn boot_parent_path_precedes_nested_units_without_changing_their_ids() {
+        let directory = tempfile::tempdir().unwrap();
+        let target = JavaVersion::Java21;
+        let path = directory.path().join("app.jar");
+        let manifest = "META-INF/MANIFEST.MF";
+        let external = zip(&[
+            (
+                manifest,
+                b"Class-Path: app.jar\r\nMulti-Release: true\r\n\r\n",
+            ),
+            ("order", b"base"),
+            ("META-INF/versions/21/order", b"external"),
+        ]);
+        std::fs::write(directory.path().join("external.jar"), external).unwrap();
+        let nested = zip(&[("order", b"nested")]);
+        let fat = zip(&[
+            (manifest, b"Class-Path: external.jar external.jar\r\n\r\n"),
+            ("order", b"outer"),
+            ("BOOT-INF/lib/nested.jar", &nested),
+            ("BOOT-INF/classes/", b""),
+            ("BOOT-INF/classes/order", b"app"),
+        ]);
+        std::fs::write(&path, &fat).unwrap();
+        let mut archive = BinaryArchive::open(Cursor::new(fat), target, false).unwrap();
+        archive.resolve_manifest_class_path(&path, target).unwrap();
+        assert_eq!(archive.class_unit_order().collect::<Vec<_>>(), [3, 2, 1, 0]);
+        assert_eq!(archive.units()[1].path, "BOOT-INF/lib/nested.jar");
+        let names = archive.resource_names();
+        let order = &names[&"order".encode_utf16().collect::<Vec<_>>()];
+        assert_eq!(order.system_count, 2);
+        let values: Vec<_> = order
+            .entries
+            .iter()
+            .map(|&entry| archive.read_resource(entry).unwrap().0)
+            .collect();
+        assert_eq!(
+            values,
+            [b"outer".as_slice(), b"external", b"nested", b"app"]
+        );
+        assert!(archive.resolve_manifest_class_path(&path, target).is_err());
+    }
+
+    #[test]
+    fn war_class_index_skips_web_root_and_preserves_all_candidates() {
+        let lib = zip(&[
+            ("demo/Shared.class", b"library"),
+            ("module-info.class", b"descriptor"),
+        ]);
+        let war = zip(&[
+            ("demo/Shared.class", b"web resource"),
+            ("WEB-INF/classes/demo/Shared.class", b"app"),
+            ("WEB-INF/lib/z.jar", &lib),
+            ("WEB-INF/lib/sub/nested.jar", &lib),
+            ("WEB-INF/lib/upper.JAR", &lib),
+            ("WEB-INF/lib-provided/extra.jar", &lib),
+            ("WEB-INF/lib/other.zip", &lib),
+            ("WEB-INF/lib/a.jar", &lib),
+        ]);
+        let archive = BinaryArchive::open(Cursor::new(war), JavaVersion::Java25, true).unwrap();
+        let index = archive.class_index();
+        assert_eq!(index.names(), ["demo/Shared"]);
+        assert!(index.candidates("missing").is_empty());
+        let entries = [(0, 0), (1, 0), (2, 0)];
+        assert_eq!(index.candidates("demo/Shared"), entries);
+        assert_eq!(index.duplicates(), [("demo/Shared", entries.as_slice())]);
+    }
+
+    #[test]
     fn indexes_binary_deployments_and_preserves_resource_origins() {
         let java8 = b"\xca\xfe\xba\xbe\0\0\0\x34";
         let java17 = b"\xca\xfe\xba\xbe\0\0\0\x3d";
@@ -867,6 +1263,7 @@ mod tests {
         let other = zip(&[("version.txt", b"other")]);
         let fat = zip(&[
             ("META-INF/MANIFEST.MF", b"Manifest-Version: 1.0\r\nMain-Class: org.springframework.boot.loader.launch.JarLauncher\r\nstart-class: demo.\r\n App\r\n\r\nName: ignored\r\nStart-Class: Wrong\r\n"),
+            ("BOOT-INF/classes/", b""),
             ("BOOT-INF/classes/demo/App.class", java17),
             ("BOOT-INF/classes/settings.bin", b"\x00\xff"),
             ("version.txt", b"parent"),
@@ -881,14 +1278,35 @@ mod tests {
         assert_eq!(archive.start_class(), Some("demo.App"));
         assert_eq!(archive.units()[0].entries[0].name, "demo/App.class");
         assert_eq!(archive.read_entry(0, 1).unwrap(), b"\x00\xff");
-        assert_eq!(archive.units()[1].path, "BOOT-INF/lib/other.jar");
-        assert_eq!(archive.units()[2].path, "BOOT-INF/lib/multi.jar");
-        assert_eq!(archive.read_entry(1, 0).unwrap(), b"other");
-        assert_eq!(archive.read_entry(2, 2).unwrap(), b"17");
+        assert_eq!(archive.units()[1].path, "BOOT-INF/lib/multi.jar");
+        assert_eq!(archive.units()[2].path, "BOOT-INF/lib/other.jar");
+        assert_eq!(archive.read_entry(2, 0).unwrap(), b"other");
+        assert_eq!(archive.read_entry(1, 2).unwrap(), b"17");
         let names = archive.resource_names();
         assert!(!names.contains_key(&"ignored.java".encode_utf16().collect::<Vec<_>>()));
         let versions = &names[&"version.txt".encode_utf16().collect::<Vec<_>>()];
         assert_eq!(versions.system_count, 1);
+        let physical = &names[&"META-INF/versions/17/version.txt"
+            .encode_utf16()
+            .collect::<Vec<_>>()];
+        assert_eq!(physical.system_count, 0);
+        assert!(physical.entries.as_slice() == &versions.entries[1..2]);
+        let future = &names[&"META-INF/versions/21/demo/Version.class"
+            .encode_utf16()
+            .collect::<Vec<_>>()];
+        assert_eq!(future.entries.len(), 1);
+        assert_eq!(
+            archive.read_raw_resource(future.entries[0]).unwrap().0,
+            java21
+        );
+        assert_eq!(
+            archive.units()[1]
+                .entries
+                .iter()
+                .filter(|entry| entry.is_class())
+                .count(),
+            1
+        );
         let matches: Vec<_> = versions
             .entries
             .iter()
@@ -902,19 +1320,19 @@ mod tests {
             [
                 (b"parent".to_vec(), "version.txt".into(), None),
                 (
+                    b"17".to_vec(),
+                    "META-INF/versions/17/version.txt".into(),
+                    Some("BOOT-INF/lib/multi.jar".into())
+                ),
+                (
                     b"other".to_vec(),
                     "version.txt".into(),
                     Some("BOOT-INF/lib/other.jar".into())
                 ),
-                (
-                    b"17".to_vec(),
-                    "META-INF/versions/17/version.txt".into(),
-                    Some("BOOT-INF/lib/multi.jar".into())
-                )
             ]
         );
         assert_eq!(
-            archive.class_version(2, 1).unwrap(),
+            archive.class_version(1, 1).unwrap(),
             ClassVersion {
                 major: 61,
                 minor: 0
@@ -922,7 +1340,7 @@ mod tests {
         );
         assert_eq!(
             archive
-                .read_member(2, "META-INF/versions/21/demo/Version.class")
+                .read_member(1, "META-INF/versions/21/demo/Version.class")
                 .unwrap(),
             java21
         );
@@ -950,6 +1368,7 @@ mod tests {
                 "META-INF/MANIFEST.MF",
                 b"Main-Class: org.springframework.boot.loader.WarLauncher\nStart-Class: demo.App\n",
             ),
+            ("WEB-INF/classes/", b""),
             ("WEB-INF/classes/demo/App.class", java17),
             ("WEB-INF/lib-provided/other.jar", &other),
         ]);
@@ -1016,6 +1435,14 @@ mod tests {
             let name: Vec<_> = resource.encode_utf16().collect();
             let names = archive.resource_names();
             assert_eq!(names[&name].system_count, 4);
+            let physical = &names[&"META-INF/versions/17/deployment.txt"
+                .encode_utf16()
+                .collect::<Vec<_>>()];
+            assert_eq!(physical.system_count, 1);
+            assert_eq!(
+                archive.read_resource(physical.entries[0]).unwrap().0,
+                b"middle 17"
+            );
             let contents: Vec<_> = names[&name]
                 .entries
                 .iter()
@@ -1070,7 +1497,7 @@ mod tests {
             .map(|unit| unit.path.as_str())
             .collect();
         assert_eq!(units, [".", "class files/", "tail.jar"]);
-        assert_eq!(archive.classpath_class_names(), ["demo/DirectoryClass"]);
+        assert_eq!(archive.class_index().names(), ["demo/DirectoryClass"]);
         assert_eq!(archive.class_version(1, 2).unwrap().major, 52);
         assert_eq!(
             archive
@@ -1103,9 +1530,13 @@ mod tests {
 
         let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
         for &(name, contents) in files {
-            writer
-                .start_file(name, SimpleFileOptions::default())
-                .unwrap();
+            let options = SimpleFileOptions::default();
+            let options = if name.ends_with(".jar") {
+                options.compression_method(zip::CompressionMethod::Stored)
+            } else {
+                options
+            };
+            writer.start_file(name, options).unwrap();
             writer.write_all(contents).unwrap();
         }
         writer.finish().unwrap().into_inner()

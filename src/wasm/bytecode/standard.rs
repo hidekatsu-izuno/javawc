@@ -134,6 +134,7 @@ pub(super) enum StringMethod {
     CharacterStream(bool),
     Substring { end: bool },
     Trim,
+    Strip { leading: bool, trailing: bool },
     ChangeCase { upper: bool, locale: bool },
     CompareCase(string_case::Comparison),
     Affix { suffix: bool, offset: bool },
@@ -335,6 +336,30 @@ impl StringMethod {
             Self::CharacterStream(true),
         ),
         ("trim", "()Ljava/lang/String;", Self::Trim),
+        (
+            "strip",
+            "()Ljava/lang/String;",
+            Self::Strip {
+                leading: true,
+                trailing: true,
+            },
+        ),
+        (
+            "stripLeading",
+            "()Ljava/lang/String;",
+            Self::Strip {
+                leading: true,
+                trailing: false,
+            },
+        ),
+        (
+            "stripTrailing",
+            "()Ljava/lang/String;",
+            Self::Strip {
+                leading: false,
+                trailing: true,
+            },
+        ),
         (
             "toLowerCase",
             "()Ljava/lang/String;",
@@ -567,7 +592,7 @@ impl StringMethod {
     }
 
     pub fn since(&self) -> u16 {
-        if matches!(self, Self::IsBlank | Self::Repeat) {
+        if matches!(self, Self::IsBlank | Self::Repeat | Self::Strip { .. }) {
             return 11;
         }
         if matches!(self, Self::Formatted) {
@@ -858,8 +883,8 @@ impl StringMethod {
                     [ValType::I32, PAYLOAD, PAYLOAD]
                 });
             }
-            Self::Trim => {
-                trim(string, chars, linker, &mut code)?;
+            Self::Trim | Self::Strip { .. } => {
+                trim(self, string, chars, linker, &mut code)?;
                 locals.extend([PAYLOAD, ValType::I32, ValType::I32]);
             }
             Self::Affix { suffix, offset } => {
@@ -919,6 +944,7 @@ impl StringMethod {
 }
 
 fn trim<R: Read + Seek>(
+    method: StringMethod,
     string: u32,
     chars: u32,
     linker: &mut Linker<R>,
@@ -934,7 +960,18 @@ fn trim<R: Read + Seek>(
         W::ArrayLen,
         W::LocalSet(END),
     ]);
+    let (leading, trailing, whitespace) = match method {
+        StringMethod::Strip { leading, trailing } => (
+            leading,
+            trailing,
+            Some(string_ranges::whitespace(string, linker)?),
+        ),
+        _ => (true, true, None),
+    };
     for from_end in [false, true] {
+        if !(if from_end { trailing } else { leading }) {
+            continue;
+        }
         code.extend([
             W::Block(BlockType::Empty),
             W::Loop(BlockType::Empty),
@@ -951,10 +988,13 @@ fn trim<R: Read + Seek>(
             code.push(W::LocalGet(FIRST));
         }
         let (edge, delta) = if from_end { (END, -1) } else { (FIRST, 1) };
+        code.push(W::ArrayGetU(chars));
+        if let Some(test) = whitespace {
+            code.extend([W::Call(test), W::I32Eqz]);
+        } else {
+            code.extend([W::I32Const(0x20), W::I32GtU]);
+        }
         code.extend([
-            W::ArrayGetU(chars),
-            W::I32Const(0x20),
-            W::I32GtU,
             W::BrIf(1),
             W::LocalGet(edge),
             W::I32Const(delta),
@@ -965,15 +1005,22 @@ fn trim<R: Read + Seek>(
             W::End,
         ]);
     }
-    if linker.classes.target_release() >= 17 {
+    if whitespace.is_some() || linker.classes.target_release() >= 17 {
+        code.extend([W::LocalGet(FIRST), W::LocalGet(END), W::I32Eq]);
+        // With an empty receiver, one-sided stripping keeps the receiver
+        // from Java 17 onward. Java 11 returns the shared empty literal.
+        if whitespace.is_none() || (!(leading && trailing) && linker.classes.target_release() >= 17)
+        {
+            code.extend([
+                W::LocalGet(ARRAY),
+                W::RefCastNonNull(HeapType::Concrete(chars)),
+                W::ArrayLen,
+                W::I32Eqz,
+                W::I32Eqz,
+                W::I32And,
+            ]);
+        }
         code.extend([
-            W::LocalGet(FIRST),
-            W::LocalGet(END),
-            W::I32Eq,
-            W::LocalGet(FIRST),
-            W::I32Eqz,
-            W::I32Eqz,
-            W::I32And,
             W::If(BlockType::Empty),
             W::Call(linker.string_literal(&[]).1),
             W::Return,

@@ -52,6 +52,7 @@ struct Connection {
     release: i32,
     method: Method,
     request_headers: HeaderMap,
+    if_modified_since: i64,
     request_header_names: HashMap<header::HeaderName, String>,
     follow: bool,
     connected: bool,
@@ -69,7 +70,42 @@ struct Connection {
     auth: auth::State,
 }
 
+// URLConnection formats Date with the legacy GregorianCalendar in GMT,
+// including the Julian cutover and year-of-era for pre-AD dates.
+fn request_date(millis: i64) -> HeaderValue {
+    use crate::runtime_cli::archive::calendar::civil::{CUTOVER, MILLIS_PER_DAY, civil, weekday};
+    const DAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let days = millis.div_euclid(MILLIS_PER_DAY);
+    let seconds = millis.rem_euclid(MILLIS_PER_DAY) / 1000;
+    let (year, month, day) = civil(days, CUTOVER);
+    let year = if year <= 0 { 1 - year } else { year };
+    let date = format!(
+        "{}, {day:02} {} {year:04} {:02}:{:02}:{:02} GMT",
+        DAYS[(weekday(days) - 1) as usize],
+        MONTHS[(month - 1) as usize],
+        seconds / 3600,
+        seconds / 60 % 60,
+        seconds % 60,
+    );
+    HeaderValue::from_str(&date).expect("ASCII date")
+}
+
 impl Connection {
+    // Synthesize the date only when sending. getRequestProperty sees only
+    // explicit headers, which also take precedence over this setting.
+    fn outgoing_headers(&self) -> HeaderMap {
+        let mut headers = self.request_headers.clone();
+        if self.if_modified_since != 0 {
+            headers
+                .entry(header::IF_MODIFIED_SINCE)
+                .or_insert_with(|| request_date(self.if_modified_since));
+        }
+        headers
+    }
+
     fn framing(&self) -> Option<output::Framing> {
         self.fixed_long
             .or(self.fixed_int)
@@ -124,7 +160,7 @@ impl Connection {
                 let release = self.release;
                 let method = self.method.clone();
                 let follow = self.follow;
-                let mut headers = self.request_headers.clone();
+                let mut headers = self.outgoing_headers();
                 self.auth.apply(&address, &mut headers);
                 if let Some((source, cookie_headers)) = cookie_headers {
                     source.apply(&mut headers, cookie_headers);
@@ -238,7 +274,7 @@ impl Connection {
             },
             (None, None) => None,
         };
-        let mut headers = self.request_headers.clone();
+        let mut headers = self.outgoing_headers();
         self.auth.apply(&self.address, &mut headers);
         Ok(Receive::Request(Fetch {
             address: self.address.clone(),
@@ -471,6 +507,7 @@ pub(super) fn link<T: 'static>(
                     release,
                     method: Method::GET,
                     request_headers: HeaderMap::new(),
+                    if_modified_since: 0,
                     request_header_names: HashMap::new(),
                     follow: true,
                     connected: false,
@@ -518,6 +555,17 @@ pub(super) fn link<T: 'static>(
                 modes::CHUNKED => connection.chunked = Some(u32::try_from(value)?),
                 _ => wasmtime::bail!("unknown URL request streaming mode {operation}"),
             }
+            Ok(())
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::HttpUrlIfModifiedSince.name(),
+        |caller: Caller<'_, T>, reference: Rooted<ExternRef>, millis: i64| {
+            connection(&caller, &reference)?
+                .lock()
+                .expect("HTTP URL connection")
+                .if_modified_since = millis;
             Ok(())
         },
     )?;

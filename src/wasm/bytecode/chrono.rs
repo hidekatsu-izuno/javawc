@@ -19,11 +19,13 @@ use super::{
 };
 
 pub(super) mod adjusters;
+mod duration;
 pub(super) mod local;
+mod range;
 pub(super) mod week_field;
 pub(super) mod week_fields;
 pub(super) mod week_unit;
-mod range;
+pub(super) use duration::duration_between;
 
 pub(super) const FIELD_FIELDS: &[ValType] = &[PAYLOAD; 4];
 pub(super) const UNIT_FIELDS: &[ValType] = &[PAYLOAD; 2];

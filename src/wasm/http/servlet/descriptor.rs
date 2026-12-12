@@ -81,9 +81,9 @@ fn welcome_files(root: Node<'_, '_>) -> Result<Vec<String>> {
 }
 
 #[derive(Default)]
-struct JspConfig {
-    taglibs: Parameters,
-    groups: Vec<JspPropertyGroup>,
+pub(in crate::wasm) struct JspConfig {
+    pub taglibs: Parameters,
+    pub groups: Vec<JspPropertyGroup>,
 }
 
 impl JspConfig {
@@ -122,8 +122,11 @@ impl JspConfig {
     }
 }
 
-struct JspPropertyGroup {
-    patterns: Vec<String>,
+pub(in crate::wasm) struct JspPropertyGroup {
+    pub patterns: Vec<String>,
+    pub preludes: Vec<String>,
+    pub codas: Vec<String>,
+    pub properties: [Option<String>; 10],
 }
 
 impl JspPropertyGroup {
@@ -134,26 +137,34 @@ impl JspPropertyGroup {
         if patterns.is_empty() {
             return Err(invalid("a jsp-property-group requires a url-pattern"));
         }
-        for name in ["include-prelude", "include-coda"] {
-            for entry in children(group, name) {
-                text(entry)?;
-            }
-        }
-        for name in [
-            "el-ignored",
-            "error-on-el-not-found",
-            "scripting-invalid",
-            "is-xml",
-            "deferred-syntax-allowed-as-literal",
-            "trim-directive-whitespaces",
-            "error-on-undeclared-namespace",
-        ] {
-            boolean_field(group, name)?;
-        }
-        for name in ["page-encoding", "default-content-type", "buffer"] {
-            field(group, name)?;
-        }
-        Ok(Self { patterns })
+        let mut seen = HashSet::new();
+        let patterns = patterns
+            .into_iter()
+            .filter(|p| seen.insert(p.clone()))
+            .collect();
+        let boolean = |name| boolean_field(group, name).map(|value| value.map(|v| v.to_string()));
+        Ok(Self {
+            patterns,
+            preludes: children(group, "include-prelude")
+                .map(text)
+                .collect::<Result<_>>()?,
+            codas: children(group, "include-coda")
+                .map(text)
+                .collect::<Result<_>>()?,
+            // Corresponds to the scalar getter slots of JspPropertyGroupDescriptor.
+            properties: [
+                boolean("el-ignored")?,
+                boolean("error-on-el-not-found")?,
+                field(group, "page-encoding")?,
+                boolean("scripting-invalid")?,
+                boolean("is-xml")?,
+                boolean("deferred-syntax-allowed-as-literal")?,
+                boolean("trim-directive-whitespaces")?,
+                field(group, "default-content-type")?,
+                field(group, "buffer")?,
+                boolean("error-on-undeclared-namespace")?,
+            ],
+        })
     }
 }
 
@@ -502,6 +513,7 @@ pub(super) struct Deployment {
     security_constraints: Vec<security_constraints::Constraint>,
     unsupported_login: bool,
     security_roles: Vec<String>,
+    annotated_roles: Vec<String>,
     pub basic_realm: Option<String>,
     deny_uncovered_methods: bool,
     session_config: SessionConfig,
@@ -556,6 +568,7 @@ pub(in crate::wasm) struct BinaryContext {
     pub session_tracking_modes: i32,
     pub session_cookie_name: Option<String>,
     pub session_cookie_attributes: Parameters,
+    pub jsp: JspConfig,
 }
 
 pub(in crate::wasm) fn binary_registrations<R: Read + Seek>(
@@ -601,6 +614,7 @@ pub(in crate::wasm) fn binary_registrations<R: Read + Seek>(
     let descriptor_security = security_constraints::policies(
         &settings.security_constraints,
         &settings.security_roles,
+        &settings.annotated_roles,
         settings.basic_realm.is_some(),
     )?;
     let mut routes = settings.servlet_mappings;
@@ -608,7 +622,11 @@ pub(in crate::wasm) fn binary_registrations<R: Read + Seek>(
         routes.push((0, "/".to_owned()));
     }
     let slot = |index| i32::try_from(index).map_err(|_| invalid("too many Servlet registrations"));
-    let declared_double_star = settings.security_roles.iter().any(|role| role == "**");
+    let declared_double_star = settings
+        .security_roles
+        .iter()
+        .chain(&settings.annotated_roles)
+        .any(|role| role == "**");
     let role_references = archive_runtime::ServletRoleReferences {
         links: settings
             .servlets
@@ -726,6 +744,7 @@ pub(in crate::wasm) fn binary_registrations<R: Read + Seek>(
         listeners: settings.listeners,
         exception_pages,
         context: BinaryContext {
+            jsp: settings.jsp_config,
             name: settings.context_name,
             params: settings.context_params,
             ordered_libraries: libraries.ordered_names(),
@@ -802,6 +821,7 @@ impl Deployment {
             security_constraints: Vec::new(),
             unsupported_login: false,
             security_roles: Vec::new(),
+            annotated_roles: Vec::new(),
             basic_realm: None,
             deny_uncovered_methods: false,
             session_config: SessionConfig::default(),
@@ -958,6 +978,9 @@ impl Deployment {
                 .or_insert(default_servlet);
         }
         for registration in &mut deployment.servlets {
+            if let Some(role) = annotations.run_as.get(&registration.class) {
+                registration.run_as = Some(role.clone());
+            }
             if registration.multipart.is_none() {
                 registration.multipart = annotations.multipart.get(&registration.class).cloned();
             }
@@ -1125,6 +1148,24 @@ impl Deployment {
                     errors.insert(key.clone(), (path, location.clone()));
                     deployment.error_pages.push((key, location));
                 }
+            }
+        }
+        // Ignore annotations on unrelated archive classes. Resolve the
+        // component set after web.xml, fragments and annotations are merged.
+        for class in deployment
+            .servlets
+            .iter()
+            .chain(&deployment.filters)
+            .map(|entry| &entry.class)
+            .chain(&deployment.listeners)
+        {
+            if let Some(roles) = annotations.roles.get(class) {
+                deployment.annotated_roles.extend(
+                    roles
+                        .iter()
+                        .filter(|role| !role.is_empty() && !role.contains('\0'))
+                        .cloned(),
+                );
             }
         }
         Ok(deployment)

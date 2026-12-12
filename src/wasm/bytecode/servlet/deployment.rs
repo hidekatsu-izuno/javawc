@@ -1,5 +1,6 @@
 //! Servlet registration and WasmGC lifecycle entry points for binary archives.
 
+mod availability;
 mod security;
 
 pub(in crate::wasm::bytecode) use security::collect as collect_security;
@@ -11,7 +12,7 @@ use wasm_encoder::{BlockType, Instruction as W, ValType};
 
 use crate::{
     java::{
-        binary_archive::{BinaryArchive, Scope},
+        binary_archive::{BinaryArchive, Scope, war_library_name},
         classfile::MethodRef,
     },
     wasm::{
@@ -72,6 +73,7 @@ const START_LOCALS: &[ValType] = &[
     ValType::I32,
     ValType::I32,
     ValType::I32,
+    ValType::I32,
 ];
 const FIRST_FAILURE: u32 = 1;
 const CAUGHT_FAILURE: u32 = 2;
@@ -112,14 +114,14 @@ pub(in crate::wasm::bytecode) fn registrations<R: Read + Seek>(
     let libraries: Vec<_> = archive
         .units()
         .iter()
-        .filter(|unit| unit.scope == Scope::Dependency && unit.path.starts_with("WEB-INF/lib/"))
+        .filter(|unit| unit.scope == Scope::Dependency && war_library_name(&unit.path).is_some())
         .map(|unit| unit.path.clone())
         .collect();
     for path in libraries {
         resources.push(Resource::new(path.clone(), archive.read_member(0, &path)?));
     }
     binary_registrations(archive, resources, entry, remap, |name| {
-        let Some(class) = Builtin::by_name(name).filter(|class| class.since() <= release) else {
+        let Some(class) = Builtin::by_name(name).filter(|class| class.available(release)) else {
             return Vec::new();
         };
         class
@@ -187,6 +189,7 @@ struct RequestCallbacks {
 }
 
 struct Context {
+    jsp: Vec<W<'static>>,
     class: u32,
     global: u32,
     strings: u32,
@@ -228,6 +231,7 @@ struct Components {
 }
 
 struct Instance {
+    availability: Option<availability::Plan>,
     instance: GuestInstance,
     name: u32,
     slot: usize,
@@ -647,6 +651,9 @@ impl Plan {
                         W::I32Eq,
                         W::If(BlockType::Empty),
                     ]);
+                    let plan = servlet.availability.as_ref().expect("servlet registration");
+                    plan.check(&mut code);
+                    exceptions::open_catch(&mut code);
                     self.servlets.activate(servlet, &self.context, 4, &mut code);
                     if let Some(filters) = &self.filters {
                         code.extend([
@@ -667,8 +674,12 @@ impl Plan {
                                 .map_or(self.service, |filters| filters.continue_chain),
                         ),
                         W::Return,
-                        W::End,
                     ]);
+                    exceptions::close_catch(&mut code);
+                    plan.record(4, 5, &mut code);
+                    plan.respond(&mut code);
+                    plan.unload(servlet.instance.global, self.servlets.destroy, &mut code);
+                    code.extend([W::Return, W::End]);
                 }
                 code.extend([
                     W::LocalGet(0),
@@ -701,7 +712,7 @@ impl Plan {
                         Value::Ref(self.request),
                         Value::Ref(self.response),
                     ],
-                    &[PAYLOAD],
+                    &[PAYLOAD, ValType::I32],
                 )
             }
             Phase::RequestInitialize => {
@@ -968,6 +979,51 @@ pub(super) fn throw_failure(code: &mut Vec<W<'static>>) {
     ]);
 }
 
+fn jsp_configuration<R: Read + Seek>(
+    context: &BinaryContext,
+    linker: &mut Linker<R>,
+) -> Result<Vec<W<'static>>> {
+    let jsp = &context.jsp;
+    if jsp.taglibs.is_empty() && jsp.groups.is_empty() {
+        return Ok(vec![W::RefNull(NULL_REF)]);
+    }
+    let objects = linker.classes.load("[Ljava/lang/Object;")?;
+    let array = |len: usize| W::ArrayNewFixed {
+        array_type_index: objects,
+        array_size: len as u32,
+    };
+    let mut code = Vec::new();
+    for (uri, location) in &jsp.taglibs {
+        code.extend([
+            W::Call(text(uri, linker)),
+            W::Call(text(location, linker)),
+            W::StructNew(linker.builtin_instance(Builtin::Servlet(Class::TaglibImpl))),
+        ]);
+    }
+    code.push(array(jsp.taglibs.len()));
+    for group in &jsp.groups {
+        for values in [&group.patterns, &group.preludes, &group.codas] {
+            code.extend(values.iter().map(|value| W::Call(text(value, linker))));
+            code.push(array(values.len()));
+        }
+        for property in &group.properties {
+            code.push(
+                property
+                    .as_ref()
+                    .map_or(W::RefNull(NULL_REF), |value| W::Call(text(value, linker))),
+            );
+        }
+        code.push(W::StructNew(
+            linker.builtin_instance(Builtin::Servlet(Class::JspGroupImpl)),
+        ));
+    }
+    code.push(array(jsp.groups.len()));
+    code.push(W::StructNew(
+        linker.builtin_instance(Builtin::Servlet(Class::JspConfigImpl)),
+    ));
+    Ok(code)
+}
+
 impl Context {
     fn new<R: Read + Seek>(
         context: BinaryContext,
@@ -975,7 +1031,9 @@ impl Context {
         linker: &mut Linker<R>,
     ) -> Result<Self> {
         let class = linker.builtin_instance(Builtin::Servlet(Class::ContextImpl));
+        let jsp = jsp_configuration(&context, linker)?;
         Ok(Self {
+            jsp,
             class,
             global: linker.global(Value::Ref(class)),
             strings: linker.classes.load("[Ljava/lang/String;")?,
@@ -1025,6 +1083,7 @@ impl Context {
         emit_text_array(&self.session_cookie_attributes, self.strings, code);
         code.extend([W::RefNull(NULL_REF), W::StructNew(self.session_cookie)]);
         code.push(W::I32Const(self.session_tracking_modes));
+        code.extend_from_slice(&self.jsp);
         code.extend([W::StructNew(self.class), W::GlobalSet(self.global), W::End]);
     }
 }
@@ -1122,6 +1181,9 @@ impl Components {
                 api.name().replace('/', ".")
             );
             entries.push(Instance {
+                availability: (api == Class::Servlet)
+                    .then(|| availability::Plan::new(&registration.name, linker))
+                    .transpose()?,
                 instance,
                 name: text(&registration.name, linker),
                 slot,
@@ -1174,8 +1236,17 @@ impl Components {
                 W::I32Eq,
                 W::If(BlockType::Empty),
             ]);
+            code.push(W::Block(BlockType::Empty));
+            exceptions::open_catch(code);
             self.activate(entry, context, 0, code);
-            code.push(W::End);
+            code.push(W::Br(2));
+            exceptions::close_catch(code);
+            entry
+                .availability
+                .as_ref()
+                .expect("servlet registration")
+                .record(0, 8, code);
+            code.extend([W::End, W::End]);
         }
         code.extend([
             W::LocalGet(INDEX),

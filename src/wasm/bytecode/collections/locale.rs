@@ -67,6 +67,7 @@ pub(in crate::wasm::bytecode) enum Method {
     CategoryValueOf,
     Part(u32),
     Text(bool),
+    Available,
     ParseTag,
     HasExtensions,
     Display { country: bool, explicit: bool },
@@ -95,6 +96,7 @@ impl Method {
         (Locale, "getCountry", STRING) => Self::Part(2),
         (Locale, "getVariant", STRING) => Self::Part(3),
         (Locale, "toString" | "toLanguageTag", STRING) => Self::Text(name == "toLanguageTag"),
+        (Locale, "getAvailableLocales", "()[Ljava/util/Locale;") => Self::Available,
         (Locale, "forLanguageTag", "(Ljava/lang/String;)Ljava/util/Locale;") => Self::ParseTag,
         (Locale, "hasExtensions", "()Z") => Self::HasExtensions,
         (Locale, "getDisplayLanguage" | "getDisplayCountry", STRING | LOCALIZED_NAME) =>
@@ -117,6 +119,7 @@ impl Method {
                 | Self::CategoryDefault(_)
                 | Self::CategoryValues
                 | Self::CategoryValueOf
+                | Self::Available
                 | Self::ParseTag
         ) {
             PUBLIC | STATIC
@@ -227,6 +230,10 @@ impl Method {
                     W::RefCastNonNull(wasm_encoder::HeapType::Concrete(chars)),
                     W::StructNew(string),
                 ]);
+                Vec::new()
+            }
+            Self::Available => {
+                super::super::text::locales_array(Import::AvailableLocales, linker, &mut code)?;
                 Vec::new()
             }
             Self::ParseTag => {

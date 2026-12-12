@@ -17,6 +17,7 @@ mod break_iterator;
 mod calendar;
 mod chrono;
 mod class_file;
+mod symbol;
 mod class_name;
 mod collator;
 mod command_line;
@@ -74,8 +75,8 @@ type WasiAccess<T> = Option<fn(&mut T) -> &mut wasmtime_wasi::p1::WasiP1Ctx>;
 
 use javawc::wasm::archive_runtime::{self as abi, Import};
 use wasmtime::{
-    ArrayRef, ArrayRefPre, Caller, Global, GlobalType, Linker, Result, Rooted, StorageType,
-    StoreContextMut, Val, bail, ensure, error::Context,
+    ArrayRef, ArrayRefPre, Caller, Func, Global, GlobalType, Linker, Result, Rooted, StorageType,
+    StoreContextMut, StructRef, Val, bail, ensure, error::Context,
 };
 use wasmtime_wasi::I32Exit;
 
@@ -101,6 +102,7 @@ pub(super) struct Runtime {
     high_surrogate: [Option<u16>; 2],
     class_mirrors: array_classes::ClassMirrors,
     defined_classes: dynamic_classes::DefinedClasses,
+    pub(super) archive_class_resolver: Option<Func>,
     builtin_globals: HashMap<String, wasmtime::Global>,
     input: stdin::StandardInput,
     interned_strings: string_intern::InternedStrings,
@@ -142,19 +144,23 @@ fn builtin_global<T>(
     Ok(global)
 }
 
+pub(super) fn launch_properties(environment: &[(String, String)]) -> HashMap<String, String> {
+    environment
+        .iter()
+        .filter_map(|(name, value)| {
+            name.strip_prefix(javawc::wasm::SYSTEM_PROPERTY_ENV_PREFIX)
+                .map(|key| (key.to_owned(), value.clone()))
+        })
+        .collect()
+}
+
 impl Runtime {
     pub fn new(
         arguments: &[OsString],
         environment: &[(String, String)],
         mounts: Vec<(String, Dir)>,
     ) -> Self {
-        let properties: HashMap<_, _> = environment
-            .iter()
-            .filter_map(|(name, value)| {
-                name.strip_prefix(javawc::wasm::SYSTEM_PROPERTY_ENV_PREFIX)
-                    .map(|key| (key.to_owned(), value.clone()))
-            })
-            .collect();
+        let properties = launch_properties(environment);
         let startup_charset = properties
             .get("file.encoding")
             .and_then(|name| structured::Encoding::open(name));
@@ -173,6 +179,30 @@ impl Runtime {
             mounts,
             ..Self::default()
         }
+    }
+
+    pub(super) fn prepare_command(&mut self, bytes: &[u8]) -> anyhow::Result<()> {
+        use wasmparser::{Parser, Payload};
+        for payload in Parser::new(0).parse_all(bytes) {
+            if let Payload::CustomSection(section) = payload?
+                && section.name() == abi::COMMAND_SECTION
+            {
+                // Older artifacts already prepend their defaults in Wasm.
+                if !section.data().is_empty() {
+                    let defaults = javawc::java::binary_archive::boot_arguments(
+                        section.data(),
+                        &mut self.properties,
+                        &self.environment,
+                    )?;
+                    self.arguments.splice(
+                        ..0,
+                        defaults.into_iter().map(|s| s.encode_utf16().collect()),
+                    );
+                }
+                break;
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn share_command_streams(&mut self, sockets: &super::datagrams::Datagrams) {
@@ -283,6 +313,26 @@ pub(super) fn link<T: 'static>(
     runtime: fn(&mut T) -> &mut Runtime,
     wasi: WasiAccess<T>,
 ) -> Result<()> {
+    linker.func_wrap(
+        abi::MODULE,
+        Import::ResolveArchiveClassName.name(),
+        move |mut caller: Caller<'_, T>, name: Rooted<StructRef>, scope: i32| {
+            let Some(resolve) = runtime(caller.data_mut()).archive_class_resolver else {
+                return Ok(None);
+            };
+            let mut result = [Val::AnyRef(None)];
+            resolve.call(
+                &mut caller,
+                &[Val::AnyRef(Some(name.to_anyref())), Val::I32(scope)],
+                &mut result,
+            )?;
+            result[0]
+                .unwrap_anyref()
+                .map(|class| class.as_struct(&caller))
+                .transpose()
+                .map(Option::flatten)
+        },
+    )?;
     linker.func_wrap(
         abi::MODULE,
         Import::TextDefaultCharset.name(),

@@ -11,6 +11,16 @@ fn encoder<R: Read + Seek>(
     code: &mut Vec<W<'static>>,
 ) -> Result<()> {
     documents::streams::charset_arg(charset, param, linker, code)?;
+    open_encoder(strict, local, linker, code);
+    Ok(())
+}
+
+fn open_encoder<R: Read + Seek>(
+    strict: bool,
+    local: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) {
     let import = if strict {
         Import::StreamWriterOpenStrict
     } else {
@@ -26,7 +36,6 @@ fn encoder<R: Read + Seek>(
         documents::Class::UnsupportedEncoding,
     ))));
     code.push(W::End);
-    Ok(())
 }
 
 pub(super) fn init<R: Read + Seek>(
@@ -41,7 +50,12 @@ pub(super) fn init<R: Read + Seek>(
         3
     };
     documents::nonnull(1, linker, code);
-    encoder(charset, false, 2, scratch, linker, code)?;
+    if let Some(cs) = documents::streams::custom_charset(charset, 2, scratch + 1, linker, code)? {
+        supplied_encoder::factory(class, cs, linker, code)?;
+        code.extend([W::Return, W::End]);
+    }
+    documents::streams::codec_label(charset, 2, scratch + 1, linker, code)?;
+    open_encoder(false, scratch, linker, code);
     code.extend([W::LocalGet(0), cast(class), W::LocalGet(1), set(class, OUT)]);
     code.extend([
         W::LocalGet(0),
@@ -49,22 +63,45 @@ pub(super) fn init<R: Read + Seek>(
         W::LocalGet(scratch),
         set(class, HANDLE),
     ]);
-    Ok(vec![EXTERN])
+    Ok(vec![EXTERN, PAYLOAD])
 }
 
+// Use the same constructor as an explicit OutputStreamWriter, including
+// calls to Charset.newEncoder for application-defined charsets.
 pub(super) fn wrap<R: Read + Seek>(
-    charset: CharsetArg,
-    param: u32,
+    caller: u32,
+    stream: u32,
+    charset: Option<u32>,
     local: u32,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<()> {
-    let class = linker.builtin_instance(Builtin::Writer(OutputStreamWriter));
-    documents::nonnull(1, linker, code);
-    encoder(charset, false, param, local, linker, code)?;
-    code.extend([W::LocalGet(1), W::LocalGet(local)]);
-    code.extend(supplied_encoder::empty_fields());
-    code.push(W::StructNew(class));
+    let owner = Builtin::Writer(OutputStreamWriter);
+    let writer = linker.builtin_instance(owner);
+    let init = linker
+        .construct(
+            caller,
+            &file_writer::constructor(
+                owner,
+                if charset.is_some() {
+                    CHARSET
+                } else {
+                    STD_STREAM
+                },
+            ),
+            writer,
+            writer,
+        )?
+        .expect("OutputStreamWriter constructor");
+    code.extend([
+        W::StructNewDefault(writer),
+        W::LocalTee(local),
+        W::LocalGet(stream),
+    ]);
+    if let Some(cs) = charset {
+        code.push(W::LocalGet(cs));
+    }
+    code.extend([W::Call(init), W::LocalGet(local)]);
     Ok(())
 }
 
@@ -81,6 +118,55 @@ pub(super) fn file<R: Read + Seek>(
     } else {
         CharsetArg::Default
     };
+    // Files.newBufferedWriter uses REPORT. Create the encoder before
+    // opening the stream so a failing factory cannot truncate the file.
+    if let Some(cs) = charset {
+        documents::nonnull(cs, linker, code);
+        let base = linker
+            .classes
+            .load_builtin(Builtin::Document(documents::Class::Charset));
+        code.extend([
+            W::LocalGet(cs),
+            W::Call(linker.object_class_function()),
+            W::Call(linker.class_mirror(base).1),
+            W::RefEq,
+            W::I32Eqz,
+            W::If(BlockType::Result(PAYLOAD)),
+        ]);
+        let owner = Builtin::Writer(OutputStreamWriter);
+        let writer = linker.builtin_instance(owner);
+        let caller = linker.classes.load_builtin(Builtin::NioPath(
+            crate::wasm::bytecode::filesystem::path::Class::Files,
+        ));
+        let init = linker
+            .construct(
+                caller,
+                &file_writer::constructor(owner, CHARSET_ENCODER),
+                writer,
+                writer,
+            )?
+            .expect("encoder constructor");
+        code.extend([
+            W::LocalGet(cs),
+            W::Call(call(
+                caller,
+                Builtin::Document(documents::Class::Charset),
+                "newEncoder",
+                "()Ljava/nio/charset/CharsetEncoder;",
+                linker,
+            )?),
+            W::LocalSet(encoder_local + 1),
+            W::StructNewDefault(writer),
+            W::LocalTee(encoder_local + 2),
+            W::LocalGet(0),
+            W::LocalGet(options),
+            W::Call(stream),
+            W::LocalGet(encoder_local + 1),
+            W::Call(init),
+            W::LocalGet(encoder_local + 2),
+        ]);
+        code.push(W::Else);
+    }
     encoder(
         charset_arg,
         true,
@@ -98,6 +184,9 @@ pub(super) fn file<R: Read + Seek>(
     ]);
     code.extend(supplied_encoder::empty_fields());
     code.push(W::StructNew(writer));
+    if charset.is_some() {
+        code.push(W::End);
+    }
     Ok(())
 }
 

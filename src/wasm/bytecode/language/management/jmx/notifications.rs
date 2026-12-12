@@ -28,12 +28,12 @@ const INIT_INFO: &str = "([Ljavax/management/MBeanNotificationInfo;)V";
 const INIT_EXEC_INFO: &str =
     "(Ljava/util/concurrent/Executor;[Ljavax/management/MBeanNotificationInfo;)V";
 const INIT_EXEC: &str = "(Ljava/util/concurrent/Executor;)V";
-const ENTRY: &str = "(Ljavax/management/NotificationListener;Ljavax/management/NotificationFilter;Ljava/lang/Object;)V";
-const LISTENER: &str = "(Ljavax/management/NotificationListener;)V";
+pub(super) const ENTRY: &str = "(Ljavax/management/NotificationListener;Ljavax/management/NotificationFilter;Ljava/lang/Object;)V";
+pub(super) const LISTENER: &str = "(Ljavax/management/NotificationListener;)V";
 const SEND: &str = "(Ljavax/management/Notification;)V";
 const HANDLE: &str =
     "(Ljavax/management/NotificationListener;Ljavax/management/Notification;Ljava/lang/Object;)V";
-const CALLBACK: &str = "(Ljavax/management/Notification;Ljava/lang/Object;)V";
+pub(super) const CALLBACK: &str = "(Ljavax/management/Notification;Ljava/lang/Object;)V";
 const FILTER: &str = "(Ljavax/management/Notification;)Z";
 const INIT: &str = "(Ljava/lang/String;Ljava/lang/Object;J)V";
 const INIT_TEXT: &str = "(Ljava/lang/String;Ljava/lang/Object;JLjava/lang/String;)V";
@@ -234,6 +234,39 @@ pub(in crate::wasm::bytecode) fn checked_exceptions(
     name: &str,
     descriptor: &str,
 ) -> Option<&'static [&'static str]> {
+    if matches!(
+        owner,
+        "javax/management/MBeanServer" | "javax/management/MBeanServerConnection"
+    ) {
+        let remote = owner.ends_with("Connection");
+        match name {
+            "addNotificationListener" => {
+                return Some(if remote {
+                    &[
+                        "javax/management/InstanceNotFoundException",
+                        "java/io/IOException",
+                    ]
+                } else {
+                    &["javax/management/InstanceNotFoundException"]
+                });
+            }
+            "removeNotificationListener" => {
+                return Some(if remote {
+                    &[
+                        "javax/management/InstanceNotFoundException",
+                        "javax/management/ListenerNotFoundException",
+                        "java/io/IOException",
+                    ]
+                } else {
+                    &[
+                        "javax/management/InstanceNotFoundException",
+                        "javax/management/ListenerNotFoundException",
+                    ]
+                });
+            }
+            _ => {}
+        }
+    }
     matches!(
         (owner, name, descriptor),
         (

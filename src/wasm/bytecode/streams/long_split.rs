@@ -98,6 +98,7 @@ impl Method {
         (DeferredLongSplit, "tryAdvance", ADVANCE) => Self::Delegate("tryAdvance", ADVANCE),
         (DeferredLongSplit, "forEachRemaining", EACH) => Self::Delegate("forEachRemaining", EACH),
         (DeferredLongSplit, "trySplit", LONG_SPLIT) => Self::Delegate("trySplit", LONG_SPLIT),
+        (DeferredLongSplit, "getExactSizeIfKnown", "()J") => Self::Delegate("getExactSizeIfKnown", "()J"),
         (DeferredLongSplit, "estimateSize", "()J") => Self::Delegate("estimateSize", "()J"),
         (DeferredLongSplit, "characteristics", "()I") => Self::Delegate("characteristics", "()I"),
         (DeferredLongSplit, "getComparator", COMPARATOR) => Self::Delegate("getComparator", COMPARATOR),
@@ -465,11 +466,16 @@ pub(super) fn release<R: Read + Seek>(linker: &mut Linker<R>) -> Result<(Signatu
     ))
 }
 
-pub(super) fn resolve<R: Read + Seek>(linker: &mut Linker<R>) -> Result<(Signature, Body)> {
-    let class = instance(DeferredLongSplit, linker);
-    let split = linker
-        .classes
-        .load_builtin(Builtin::Streams(LongSpliterator));
+pub(super) fn resolve<R: Read + Seek>(
+    deferred: Class,
+    linker: &mut Linker<R>,
+) -> Result<(Signature, Body)> {
+    let class = instance(deferred, linker);
+    let split = linker.classes.load_builtin(match deferred {
+        DeferredLongSplit => Builtin::Streams(LongSpliterator),
+        DeferredReferenceSplit => Builtin::Collections(collections::Class::Spliterator),
+        _ => unreachable!(),
+    });
     let get = call(SUPPLIER, "get", OBJECT, linker)?;
     let mut code = vec![
         W::LocalGet(0),

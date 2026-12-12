@@ -27,6 +27,7 @@ pub(in crate::wasm::bytecode) enum Support {
     Wrap,
     Cancel,
     Tick,
+    Timer,
     HttpExecutor,
     Wait,
     WebSocketEvent,
@@ -153,6 +154,10 @@ impl Support {
                 ]);
                 (vec![reference], None)
             }
+            Self::Timer => {
+                super::deadlines::fire(linker, &mut code)?;
+                (vec![Value::Int, reference, reference], None)
+            }
             Self::Tick => {
                 code.extend([
                     W::I64Const(0),
@@ -165,6 +170,43 @@ impl Support {
         code.push(W::End);
         Ok((Signature { params, result }, Body::new(locals, code)))
     }
+}
+
+// Some OpenJDK paths submit a task even to propagate an exception. Capture
+// readiness at registration, before either listener can process a completion.
+fn listener_kind(kind: i32, future: u32, release: u16, code: &mut Vec<W<'static>>) {
+    let base = kind & !ASYNC;
+    let either = matches!(base, APPLY_EITHER | ACCEPT_EITHER | RUN_EITHER);
+    let conditional = if is_pair(base) {
+        release >= 11
+    } else {
+        base == COMPOSE && release == 11
+    };
+    if kind & ASYNC == 0 || !conditional {
+        let relay = kind & ASYNC != 0 && either;
+        code.push(W::I32Const(if relay {
+            kind | ASYNC_RELAY_FAILURE
+        } else {
+            kind
+        }));
+        return;
+    }
+    code.extend([W::I32Const(kind | ASYNC_RELAY_FAILURE), W::I32Const(kind)]);
+    code.extend(get(future, STATE, 0));
+    if is_pair(base) {
+        if !either {
+            code.push(W::I32Eqz);
+        }
+        code.extend(get(future, STATE, 1));
+        if either {
+            // A pending race submits first and examines the outcome in run().
+            code.extend([W::I32Or, W::I32Eqz]);
+        } else {
+            // Both stages must already be complete for the direct submission path.
+            code.extend([W::I32Eqz, W::I32Or, W::I32Eqz]);
+        }
+    }
+    code.push(W::Select);
 }
 
 pub(super) fn attach<R: Read + Seek>(
@@ -185,7 +227,9 @@ pub(super) fn attach<R: Read + Seek>(
         W::LocalGet(0),
         W::LocalGet(2),
         W::LocalGet(1),
-        W::I32Const(kind),
+    ]);
+    listener_kind(kind, target, linker.classes.target_release(), code);
+    code.extend([
         W::StructNew(node),
         W::Call(linker.import(Import::FutureAttach)),
         W::LocalGet(2),
@@ -220,6 +264,7 @@ fn action<R: Read + Seek>(linker: &mut Linker<R>, code: &mut Vec<W<'static>>) ->
     if linker.classes.target_release() >= 11 {
         crate::wasm::bytecode::http::handled::stage_actions(linker, code)?;
     }
+    super::async_task::submit(linker, code)?;
     let function = method(
         "java/util/function/Function",
         "apply",
@@ -299,7 +344,7 @@ fn action<R: Read + Seek>(linker: &mut Linker<R>, code: &mut Vec<W<'static>>) ->
     Ok(())
 }
 
-fn method<R: Read + Seek>(
+pub(super) fn method<R: Read + Seek>(
     class: &str,
     name: &str,
     descriptor: &str,
@@ -312,4 +357,281 @@ fn method<R: Read + Seek>(
         descriptor: descriptor.into(),
     };
     Ok(linker.virtual_call(OBJECT, &reference, interface)?.0)
+}
+
+/// Both listeners share the inputs in argument order and a single callback.
+pub(super) fn pair<R: Read + Seek>(
+    kind: i32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let (left, right, action, target, pair) = (0, 1, 2, 3, 4);
+    let future = linker.builtin_instance(Builtin::Concurrent(Class::Completable));
+    let node = linker.builtin_instance(Builtin::Concurrent(Class::Listener));
+    let shared = linker.builtin_instance(Builtin::Concurrent(Class::StagePair));
+    linker.future_refresh();
+    for &(support, _) in Support::EXPORTS {
+        linker.future_support(support);
+    }
+    super::nonnull(action, linker, code);
+    super::nonnull(right, linker, code);
+    let convert = method(
+        Class::Stage.name(),
+        "toCompletableFuture",
+        "()Ljava/util/concurrent/CompletableFuture;",
+        true,
+        linker,
+    )?;
+    code.extend([W::LocalGet(right), W::Call(convert), W::LocalSet(right)]);
+    super::nonnull(right, linker, code);
+    code.extend([
+        W::StructNewDefault(future),
+        W::LocalSet(target),
+        W::LocalGet(left),
+        W::LocalGet(right),
+        W::LocalGet(action),
+        W::StructNew(shared),
+        W::LocalSet(pair),
+    ]);
+    for source in [left, right] {
+        if source == right {
+            code.extend([
+                W::LocalGet(left),
+                W::LocalGet(right),
+                W::RefEq,
+                W::I32Eqz,
+                W::If(BlockType::Empty),
+            ]);
+        }
+        code.extend([
+            W::RefNull(NULL_REF),
+            W::LocalGet(source),
+            W::LocalGet(target),
+            W::LocalGet(pair),
+        ]);
+        listener_kind(kind, future, linker.classes.target_release(), code);
+        code.extend([
+            W::StructNew(node),
+            W::Call(linker.import(Import::FutureAttach)),
+        ]);
+        if source == right {
+            code.push(W::End);
+        }
+    }
+    code.push(W::LocalGet(target));
+    Ok(())
+}
+
+/// Snapshot the varargs array before a completion can invoke user code.
+pub(super) fn aggregate<R: Read + Seek>(
+    any: bool,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    let (work, count, index, left, right, target) = (1, 2, 3, 4, 5, 6);
+    let array = linker
+        .classes
+        .load("[Ljava/util/concurrent/CompletableFuture;")?;
+    let future = linker.builtin_instance(Builtin::Concurrent(Class::Completable));
+    let node = linker.builtin_instance(Builtin::Concurrent(Class::Listener));
+    super::nonnull(0, linker, code);
+    linker.future_refresh();
+    for &(support, _) in Support::EXPORTS {
+        linker.future_support(support);
+    }
+    code.extend([
+        W::LocalGet(0),
+        cast(array),
+        W::ArrayLen,
+        W::LocalTee(count),
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+        W::I32Const(if any { PENDING } else { SUCCESS }),
+        W::RefNull(NULL_REF),
+    ]);
+    super::empty_links(code);
+    code.extend([
+        W::StructNew(future),
+        W::Return,
+        W::End,
+        W::LocalGet(count),
+        W::ArrayNewDefault(array),
+        W::LocalSet(work),
+        W::Block(BlockType::Empty),
+        W::Loop(BlockType::Empty),
+        W::LocalGet(0),
+        cast(array),
+        W::LocalGet(index),
+        W::ArrayGet(array),
+        W::LocalSet(left),
+    ]);
+    super::nonnull(left, linker, code);
+    if any {
+        // Java 8 validates all elements even after finding a completed input.
+        code.extend(get(future, STATE, left));
+        code.extend([W::I32Const(PENDING), W::I32Ne]);
+        code.extend([
+            W::LocalGet(right),
+            W::RefIsNull,
+            W::I32And,
+            W::If(BlockType::Empty),
+            W::LocalGet(left),
+            W::LocalSet(right),
+        ]);
+        if linker.classes.target_release() >= 11 {
+            code.push(W::Br(2));
+        }
+        code.push(W::End);
+    }
+    code.extend([
+        W::LocalGet(work),
+        cast(array),
+        W::LocalGet(index),
+        W::LocalGet(left),
+        W::ArraySet(array),
+        W::LocalGet(index),
+        W::I32Const(1),
+        W::I32Add,
+        W::LocalTee(index),
+        W::LocalGet(count),
+        W::I32LtU,
+        W::BrIf(0),
+        W::End,
+        W::End,
+    ]);
+    let locals = vec![
+        PAYLOAD,
+        ValType::I32,
+        ValType::I32,
+        PAYLOAD,
+        PAYLOAD,
+        PAYLOAD,
+    ];
+    if any {
+        code.extend([
+            W::StructNewDefault(future),
+            W::LocalSet(target),
+            W::LocalGet(right),
+            W::RefIsNull,
+            W::If(BlockType::Empty),
+            W::I32Const(0),
+            W::LocalSet(index),
+            W::Loop(BlockType::Empty),
+            W::RefNull(NULL_REF),
+            W::LocalGet(work),
+            cast(array),
+            W::LocalGet(index),
+            W::ArrayGet(array),
+            W::LocalGet(target),
+            W::LocalGet(work),
+            W::I32Const(ANY_OF),
+            W::StructNew(node),
+            W::Call(linker.import(Import::FutureAttach)),
+            W::LocalGet(index),
+            W::I32Const(1),
+            W::I32Add,
+            W::LocalTee(index),
+            W::LocalGet(count),
+            W::I32LtU,
+            W::BrIf(0),
+            W::End,
+            // Poll only after every pending input has its listener.
+            W::I64Const(0),
+            W::Call(linker.import(Import::FutureEvents)),
+            W::Drop,
+            W::Else,
+            W::RefNull(NULL_REF),
+            W::LocalGet(right),
+            W::LocalGet(target),
+            W::RefNull(NULL_REF),
+            W::I32Const(RELAY),
+            W::StructNew(node),
+            W::Call(linker.import(Import::FutureAttach)),
+            W::End,
+            W::LocalGet(target),
+        ]);
+        return Ok(locals);
+    }
+
+    // Build an ordered tree of pairwise barriers in the private work array.
+    code.extend([
+        W::Loop(BlockType::Empty),
+        W::I32Const(0),
+        W::LocalSet(index),
+        W::Loop(BlockType::Empty),
+        W::LocalGet(work),
+        cast(array),
+        W::LocalGet(index),
+        W::ArrayGet(array),
+        W::LocalSet(left),
+        W::LocalGet(index),
+        W::I32Const(1),
+        W::I32Add,
+        W::LocalGet(count),
+        W::I32LtU,
+        W::If(BlockType::Empty),
+        W::LocalGet(work),
+        cast(array),
+        W::LocalGet(index),
+        W::I32Const(1),
+        W::I32Add,
+        W::ArrayGet(array),
+        W::LocalSet(right),
+        W::Else,
+        W::LocalGet(left),
+        W::LocalSet(right),
+        W::End,
+        W::StructNewDefault(future),
+        W::LocalSet(target),
+    ]);
+    for (source, sibling, kind) in [(left, right, ALL_LEFT), (right, left, ALL_RIGHT)] {
+        if kind == ALL_RIGHT {
+            code.extend([
+                W::LocalGet(left),
+                W::LocalGet(right),
+                W::RefEq,
+                W::I32Eqz,
+                W::If(BlockType::Empty),
+            ]);
+        }
+        code.extend([
+            W::RefNull(NULL_REF),
+            W::LocalGet(source),
+            W::LocalGet(target),
+            W::LocalGet(sibling),
+            W::I32Const(kind),
+            W::StructNew(node),
+            W::Call(linker.import(Import::FutureAttach)),
+        ]);
+        if kind == ALL_RIGHT {
+            code.push(W::End);
+        }
+    }
+    code.extend([
+        W::LocalGet(work),
+        cast(array),
+        W::LocalGet(index),
+        W::I32Const(1),
+        W::I32ShrU,
+        W::LocalGet(target),
+        W::ArraySet(array),
+        W::LocalGet(index),
+        W::I32Const(2),
+        W::I32Add,
+        W::LocalTee(index),
+        W::LocalGet(count),
+        W::I32LtU,
+        W::BrIf(0),
+        W::End,
+        W::LocalGet(index),
+        W::I32Const(1),
+        W::I32ShrU,
+        W::LocalTee(count),
+        W::I32Const(1),
+        W::I32GtU,
+        W::BrIf(0),
+        W::End,
+        W::LocalGet(target),
+    ]);
+    Ok(locals)
 }

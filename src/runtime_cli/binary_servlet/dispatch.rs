@@ -313,10 +313,10 @@ fn without_slash(path: &str) -> &str {
 }
 
 pub(super) struct Dispatch {
+    parameters: std::sync::Arc<super::parameters::ParameterView>,
     kind: i32,
     servlet: i32,
     filters: Vec<i32>,
-    query: Option<String>,
     forwarded_from: Option<RequestPath>,
     included_path: Option<RequestPath>,
     async_allowed: bool,
@@ -338,25 +338,25 @@ impl Exchange {
     }
 
     pub(super) fn parameters(&self) -> impl Iterator<Item = &str> {
-        self.dispatch_queries().chain(self.original_query())
+        self.parameter_view().queries().chain(self.original_query())
     }
 
     pub(super) fn original_query(&self) -> Option<&str> {
         self.original_path().unwrap_or(&self.view).query.as_deref()
     }
 
-    pub(super) fn dispatch_queries(&self) -> impl Iterator<Item = &str> {
-        self.dispatches
-            .iter()
-            .rev()
-            .filter_map(|frame| frame.query.as_deref())
-            .chain(
-                self.async_dispatch_cycle
-                    .as_ref()
-                    .or_else(|| self.parked_async_cycle())
-                    .into_iter()
-                    .flat_map(|cycle| cycle.request_queries.iter().map(String::as_str)),
-            )
+    pub(super) fn parameter_view(&self) -> &std::sync::Arc<super::parameters::ParameterView> {
+        if let Some(dispatch) = self.dispatches.last() {
+            &dispatch.parameters
+        } else if let Some(cycle) = self
+            .async_dispatch_cycle
+            .as_ref()
+            .or_else(|| self.parked_async_cycle())
+        {
+            &cycle.parameters
+        } else {
+            &self.parameters_state.view
+        }
     }
 
     fn parked_async_cycle(&self) -> Option<&super::asynchronous::Cycle> {
@@ -450,10 +450,12 @@ impl Exchange {
         filters: Vec<i32>,
     ) {
         let mut frame = Dispatch {
+            parameters: self
+                .parameter_view()
+                .child(target.as_ref().and_then(|path| path.query.clone())),
             kind,
             servlet,
             filters: std::mem::replace(&mut self.filters, filters),
-            query: target.as_ref().and_then(|path| path.query.clone()),
             forwarded_from: None,
             included_path: None,
             async_allowed: self.async_allowed,

@@ -18,6 +18,8 @@ pub struct Names<'a> {
     pub short_months: &'a [&'a str],
     pub standalone_months: &'a [&'a str],
     pub short_standalone_months: &'a [&'a str],
+    pub standalone_weekdays: &'a [&'a str],
+    pub short_standalone_weekdays: &'a [&'a str],
     pub weekdays: &'a [&'a str],
     pub short_weekdays: &'a [&'a str],
     pub offset_prefix: &'a str,
@@ -29,13 +31,17 @@ pub struct Pattern(Vec<Part>);
 
 #[derive(Clone)]
 enum Part {
+    Invalid(String),
     Literal(Vec<u16>),
     Insensitive(bool),
     Field(Field, usize),
     Boundary,
     Number(builder::Number),
     IsoTime,
-    IsoOffset,
+    IsoOffset {
+        require_minutes: bool,
+        optional: bool,
+    },
     IsoRegion,
     Rfc1123,
 }
@@ -45,7 +51,7 @@ enum Field {
     Year(bool),
     Month(bool),
     Day,
-    Weekday,
+    Weekday(bool),
     Hour,
     ClockHourOfDay,
     ClockHourOfHalfDay,
@@ -59,6 +65,12 @@ enum Field {
 }
 
 impl Pattern {
+    // Localized formatters defer pattern resolution failures until use.
+    pub fn localized(template: &str) -> Self {
+        Self::compile(&template.encode_utf16().collect::<Vec<_>>())
+            .unwrap_or_else(|error| Self(vec![Part::Invalid(error)]))
+    }
+
     pub fn compile(pattern: &[u16]) -> Result<Self, String> {
         let mut compiled = Self::default();
         compiled.append_pattern(pattern)?;
@@ -99,7 +111,8 @@ impl Pattern {
                     b'y' | b'u' if count <= 19 => Field::Year(letter == b'y'),
                     b'M' | b'L' if count <= 5 => Field::Month(letter == b'L'),
                     b'd' if count <= 2 => Field::Day,
-                    b'E' if count <= 5 => Field::Weekday,
+                    b'c' if (3..=5).contains(&count) => Field::Weekday(true),
+                    b'E' if count <= 5 => Field::Weekday(false),
                     b'H' if count <= 2 => Field::Hour,
                     b'k' if count <= 2 => Field::ClockHourOfDay,
                     b'h' if count <= 2 => Field::ClockHourOfHalfDay,
@@ -150,6 +163,7 @@ impl Pattern {
         let mut output = Vec::new();
         for part in &self.0 {
             let (field, width) = match part {
+                Part::Invalid(message) => return Err((message.clone(), false)),
                 Part::Literal(text) => {
                     output.extend_from_slice(text);
                     continue;
@@ -182,7 +196,10 @@ impl Pattern {
                     );
                     continue;
                 }
-                Part::IsoOffset => {
+                Part::IsoOffset { optional, .. } => {
+                    if *optional && available & OFFSET == 0 {
+                        continue;
+                    }
                     if available & OFFSET == 0 {
                         return Err(("Unsupported field: OffsetSeconds".into(), true));
                     }
@@ -212,8 +229,8 @@ impl Pattern {
                     let table = names.months(standalone, width);
                     append_name(&mut output, table[number as usize - 1], width);
                 }
-                Field::Weekday => {
-                    let table = names.weekdays(width);
+                Field::Weekday(standalone) => {
+                    let table = names.weekdays(standalone, width);
                     append_name(&mut output, table[number as usize % 7 + 1], width);
                 }
                 Field::Year(era) => {
@@ -281,9 +298,10 @@ impl Pattern {
         names: &Names<'_>,
         override_zone: Option<&str>,
         release: i32,
+        resolver: Resolver,
     ) -> Result<(DateTime, Option<String>), ParseError> {
         self.parse_fields(text, names, false, release)?
-            .zoned(override_zone, release)
+            .zoned(override_zone, release, resolver)
     }
 
     pub fn parse_temporal(
@@ -293,9 +311,10 @@ impl Pattern {
         override_zone: Option<&str>,
         insensitive: bool,
         release: i32,
+        resolver: Resolver,
     ) -> Result<Resolved, ParseError> {
         self.parse_fields(text, names, insensitive, release)?
-            .resolve(override_zone, release)
+            .resolve(override_zone, release, resolver)
     }
 
     fn parse_fields(
@@ -325,6 +344,7 @@ impl Pattern {
                     insensitive = *value;
                     continue;
                 }
+                Part::Invalid(message) => return Err(ParseError::invalid(message.clone())),
                 Part::Boundary => continue,
                 Part::Number(number) => {
                     number.parse(&mut parser, following, &mut fields, release)?;
@@ -334,12 +354,26 @@ impl Pattern {
                     fields.parse_time(&mut parser, false)?;
                     continue;
                 }
-                Part::IsoOffset => {
-                    set(&mut fields.offset, parser.offset(false, release)?, first)?;
+                Part::IsoOffset { optional: true, .. } => {
+                    if let Some(offset) = parser.optional_offset() {
+                        set(&mut fields.offset, offset, first)?;
+                    }
+                    continue;
+                }
+                Part::IsoOffset {
+                    require_minutes, ..
+                } => {
+                    set(
+                        &mut fields.offset,
+                        parser.offset(false, *require_minutes || release == 8)?,
+                        first,
+                    )?;
                     continue;
                 }
                 Part::IsoRegion => {
-                    if let Some((end, zone)) = builder::iso_region(&parser) {
+                    if fields.offset.is_some()
+                        && let Some((end, zone)) = builder::iso_region(&parser)
+                    {
                         fields.zone = Some(zone);
                         parser.position = end;
                         insensitive = false;
@@ -389,8 +423,8 @@ impl Pattern {
                     let month = (parse_name(&mut parser, values, width, insensitive)? + 1) as i64;
                     set(&mut fields.month, month, first)?;
                 }
-                Field::Weekday => {
-                    let values = names.weekdays(width);
+                Field::Weekday(standalone) => {
+                    let values = names.weekdays(standalone, width);
                     let weekday =
                         ((parse_name(&mut parser, values, width, insensitive)? + 5) % 7 + 1) as i64;
                     set(&mut fields.weekday, weekday, first)?;
@@ -545,7 +579,7 @@ impl Field {
             Self::Year(false) => (DATE, "Year", YEAR),
             Self::Month(_) => (DATE, "MonthOfYear", MONTH),
             Self::Day => (DATE, "DayOfMonth", DAY),
-            Self::Weekday => (DATE, "DayOfWeek", WEEKDAY),
+            Self::Weekday(_) => (DATE, "DayOfWeek", WEEKDAY),
             Self::Hour => (TIME, "HourOfDay", HOUR),
             Self::ClockHourOfDay => (TIME, "ClockHourOfDay", HOUR),
             Self::ClockHourOfHalfDay => (TIME, "ClockHourOfAmPm", HOUR),
@@ -570,7 +604,14 @@ impl<'a> Names<'a> {
         }
     }
 
-    fn weekdays(&self, width: usize) -> &'a [&'a str] {
+    fn weekdays(&self, standalone: bool, width: usize) -> &'a [&'a str] {
+        if standalone {
+            return if width <= 3 {
+                self.short_standalone_weekdays
+            } else {
+                self.standalone_weekdays
+            };
+        }
         if width <= 3 {
             self.short_weekdays
         } else {
@@ -653,8 +694,9 @@ impl Parsed {
         self,
         override_zone: Option<&str>,
         release: i32,
+        resolver: Resolver,
     ) -> Result<(DateTime, Option<String>), ParseError> {
-        let resolved = self.resolve(override_zone, release)?;
+        let resolved = self.resolve(override_zone, release, resolver)?;
         let local = resolved.local_seconds().ok_or_else(|| {
             ParseError::invalid("Unable to obtain ZonedDateTime from parsed fields")
         })?;

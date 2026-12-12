@@ -1,5 +1,6 @@
 //! Java declarations supplied by the Rust runtime.
 
+mod generic_signatures;
 mod literal;
 mod servlet_api;
 
@@ -43,7 +44,10 @@ pub(crate) struct PlatformField {
 
 pub(super) use literal::Field as LiteralField;
 
-pub(crate) fn platform_class_signature(owner: &str) -> Option<&'static str> {
+pub(crate) fn platform_class_signature(owner: &str, release: u16) -> Option<&'static str> {
+    if let Some(signature) = generic_signatures::lookup(owner, "-", "-", release) {
+        return Some(signature);
+    }
     super::naming::class_signature(owner)
         .or_else(|| super::filesystem::path::class_signature(owner))
         .or_else(|| super::concurrent::executor::class_signature(owner))
@@ -63,12 +67,13 @@ pub(crate) fn platform_class_signature(owner: &str) -> Option<&'static str> {
             "java/security/PrivilegedAction" | super::security_domain::privileged::CHECKED => {
                 Some("<T:Ljava/lang/Object;>Ljava/lang/Object;")
             }
-            "java/util/Map$Entry" => {
-                Some("<K:Ljava/lang/Object;V:Ljava/lang/Object;>Ljava/lang/Object;")
+            "java/lang/ScopedValue$CallableOp" => {
+                Some("<T:Ljava/lang/Object;X:Ljava/lang/Throwable;>Ljava/lang/Object;")
             }
-            "java/lang/ref/Reference" | "java/lang/ref/ReferenceQueue" => {
-                Some("<T:Ljava/lang/Object;>Ljava/lang/Object;")
-            }
+            "java/lang/ScopedValue"
+            | "java/lang/ClassValue"
+            | "java/lang/ref/Reference"
+            | "java/lang/ref/ReferenceQueue" => Some("<T:Ljava/lang/Object;>Ljava/lang/Object;"),
             "java/lang/ref/PhantomReference" => {
                 Some("<T:Ljava/lang/Object;>Ljava/lang/ref/Reference<TT;>;")
             }
@@ -80,8 +85,25 @@ pub(crate) fn platform_method_signature(
     owner: &str,
     name: &str,
     descriptor: &str,
+    release: u16,
 ) -> Option<&'static str> {
+    if let Some(signature) = super::language::scoped::signature(owner, name, descriptor) {
+        return Some(signature);
+    }
+    if let Some(signature) = generic_signatures::lookup(owner, name, descriptor, release) {
+        return Some(signature);
+    }
     match (owner, name, descriptor) {
+        (
+            "java/lang/ClassValue",
+            "computeValue" | "get",
+            "(Ljava/lang/Class;)Ljava/lang/Object;",
+        ) => {
+            return Some("(Ljava/lang/Class<*>;)TT;");
+        }
+        ("java/lang/ClassValue", "remove", "(Ljava/lang/Class;)V") => {
+            return Some("(Ljava/lang/Class<*>;)V");
+        }
         (
             "jakarta/json/JsonPointer",
             "add" | "replace",
@@ -255,6 +277,18 @@ pub(crate) fn platform_method_signature(
             "getEncodings",
             "()Ljava/util/Iterator;",
         ) => return Some("()Ljava/util/Iterator<Ljava/lang/String;>;"),
+        ("java/lang/instrument/ClassDefinition", "<init>", "(Ljava/lang/Class;[B)V") => {
+            return Some("(Ljava/lang/Class<*>;[B)V");
+        }
+        ("java/lang/instrument/ClassDefinition", "getDefinitionClass", "()Ljava/lang/Class;") => {
+            return Some("()Ljava/lang/Class<*>;");
+        }
+        ("java/lang/instrument/Instrumentation", "isModifiableClass", "(Ljava/lang/Class;)Z") => {
+            return Some("(Ljava/lang/Class<*>;)Z");
+        }
+        ("java/lang/instrument/Instrumentation", "retransformClasses", "([Ljava/lang/Class;)V") => {
+            return Some("([Ljava/lang/Class<*>;)V");
+        }
         (
             "java/lang/instrument/ClassFileTransformer",
             "transform",
@@ -282,107 +316,23 @@ pub(crate) fn platform_method_signature(
                 "(Ljava/security/Provider;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/util/List<Ljava/lang/String;>;Ljava/util/Map<Ljava/lang/String;Ljava/lang/String;>;)V",
             );
         }
-        ("java/util/Collections", "binarySearch", "(Ljava/util/List;Ljava/lang/Object;)I") => {
+        (
+            "java/lang/invoke/MethodHandles",
+            "throwException",
+            "(Ljava/lang/Class;Ljava/lang/Class;)Ljava/lang/invoke/MethodHandle;",
+        ) => {
             return Some(
-                "<T:Ljava/lang/Object;>(Ljava/util/List<+Ljava/lang/Comparable<-TT;>;>;TT;)I",
+                "(Ljava/lang/Class<*>;Ljava/lang/Class<+Ljava/lang/Throwable;>;)Ljava/lang/invoke/MethodHandle;",
             );
         }
         (
-            "java/util/Collections",
-            "binarySearch",
-            "(Ljava/util/List;Ljava/lang/Object;Ljava/util/Comparator;)I",
+            "java/lang/invoke/MethodHandles",
+            "catchException",
+            "(Ljava/lang/invoke/MethodHandle;Ljava/lang/Class;Ljava/lang/invoke/MethodHandle;)Ljava/lang/invoke/MethodHandle;",
         ) => {
             return Some(
-                "<T:Ljava/lang/Object;>(Ljava/util/List<+TT;>;TT;Ljava/util/Comparator<-TT;>;)I",
+                "(Ljava/lang/invoke/MethodHandle;Ljava/lang/Class<+Ljava/lang/Throwable;>;Ljava/lang/invoke/MethodHandle;)Ljava/lang/invoke/MethodHandle;",
             );
-        }
-        ("java/util/Collections", "fill", "(Ljava/util/List;Ljava/lang/Object;)V") => {
-            return Some("<T:Ljava/lang/Object;>(Ljava/util/List<-TT;>;TT;)V");
-        }
-        ("java/util/Collections", "copy", "(Ljava/util/List;Ljava/util/List;)V") => {
-            return Some("<T:Ljava/lang/Object;>(Ljava/util/List<-TT;>;Ljava/util/List<+TT;>;)V");
-        }
-        (
-            "java/util/Collections",
-            "checkedCollection",
-            "(Ljava/util/Collection;Ljava/lang/Class;)Ljava/util/Collection;",
-        ) => {
-            return Some(
-                "<E:Ljava/lang/Object;>(Ljava/util/Collection<TE;>;Ljava/lang/Class<TE;>;)Ljava/util/Collection<TE;>;",
-            );
-        }
-        (
-            "java/util/Collections",
-            "checkedSet",
-            "(Ljava/util/Set;Ljava/lang/Class;)Ljava/util/Set;",
-        ) => {
-            return Some(
-                "<E:Ljava/lang/Object;>(Ljava/util/Set<TE;>;Ljava/lang/Class<TE;>;)Ljava/util/Set<TE;>;",
-            );
-        }
-        (
-            "java/util/Collections",
-            "checkedSortedSet",
-            "(Ljava/util/SortedSet;Ljava/lang/Class;)Ljava/util/SortedSet;",
-        ) => {
-            return Some(
-                "<E:Ljava/lang/Object;>(Ljava/util/SortedSet<TE;>;Ljava/lang/Class<TE;>;)Ljava/util/SortedSet<TE;>;",
-            );
-        }
-        (
-            "java/util/Collections",
-            "checkedNavigableSet",
-            "(Ljava/util/NavigableSet;Ljava/lang/Class;)Ljava/util/NavigableSet;",
-        ) => {
-            return Some(
-                "<E:Ljava/lang/Object;>(Ljava/util/NavigableSet<TE;>;Ljava/lang/Class<TE;>;)Ljava/util/NavigableSet<TE;>;",
-            );
-        }
-        (
-            "java/util/Collections",
-            "checkedList",
-            "(Ljava/util/List;Ljava/lang/Class;)Ljava/util/List;",
-        ) => {
-            return Some(
-                "<E:Ljava/lang/Object;>(Ljava/util/List<TE;>;Ljava/lang/Class<TE;>;)Ljava/util/List<TE;>;",
-            );
-        }
-        (
-            "java/util/Collections",
-            "checkedMap",
-            "(Ljava/util/Map;Ljava/lang/Class;Ljava/lang/Class;)Ljava/util/Map;",
-        ) => {
-            return Some(
-                "<K:Ljava/lang/Object;V:Ljava/lang/Object;>(Ljava/util/Map<TK;TV;>;Ljava/lang/Class<TK;>;Ljava/lang/Class<TV;>;)Ljava/util/Map<TK;TV;>;",
-            );
-        }
-        (
-            "java/util/Collections",
-            "checkedSortedMap",
-            "(Ljava/util/SortedMap;Ljava/lang/Class;Ljava/lang/Class;)Ljava/util/SortedMap;",
-        ) => {
-            return Some(
-                "<K:Ljava/lang/Object;V:Ljava/lang/Object;>(Ljava/util/SortedMap<TK;TV;>;Ljava/lang/Class<TK;>;Ljava/lang/Class<TV;>;)Ljava/util/SortedMap<TK;TV;>;",
-            );
-        }
-        (
-            "java/util/Collections",
-            "checkedNavigableMap",
-            "(Ljava/util/NavigableMap;Ljava/lang/Class;Ljava/lang/Class;)Ljava/util/NavigableMap;",
-        ) => {
-            return Some(
-                "<K:Ljava/lang/Object;V:Ljava/lang/Object;>(Ljava/util/NavigableMap<TK;TV;>;Ljava/lang/Class<TK;>;Ljava/lang/Class<TV;>;)Ljava/util/NavigableMap<TK;TV;>;",
-            );
-        }
-        (
-            "java/util/Collections",
-            "replaceAll",
-            "(Ljava/util/List;Ljava/lang/Object;Ljava/lang/Object;)Z",
-        ) => {
-            return Some("<T:Ljava/lang/Object;>(Ljava/util/List<TT;>;TT;TT;)Z");
-        }
-        ("java/util/Collections", "rotate", "(Ljava/util/List;I)V") => {
-            return Some("(Ljava/util/List<*>;I)V");
         }
         (
             "java/lang/invoke/MethodHandles",
@@ -393,6 +343,30 @@ pub(crate) fn platform_method_signature(
                 "(Ljava/lang/Class<*>;Ljava/lang/invoke/MethodHandles$Lookup;)Ljava/lang/invoke/MethodHandles$Lookup;",
             );
         }
+        (
+            "java/lang/invoke/MethodHandles$Lookup",
+            "in",
+            "(Ljava/lang/Class;)Ljava/lang/invoke/MethodHandles$Lookup;",
+        ) => {
+            return Some("(Ljava/lang/Class<*>;)Ljava/lang/invoke/MethodHandles$Lookup;");
+        }
+        (
+            "java/lang/invoke/MethodHandles$Lookup",
+            "findClass",
+            "(Ljava/lang/String;)Ljava/lang/Class;",
+        ) => {
+            return Some("(Ljava/lang/String;)Ljava/lang/Class<*>;");
+        }
+        (
+            "java/lang/invoke/MethodHandles$Lookup",
+            "accessClass" | "ensureInitialized",
+            "(Ljava/lang/Class;)Ljava/lang/Class;",
+        ) => {
+            if release < 21 {
+                return Some("(Ljava/lang/Class<*>;)Ljava/lang/Class<*>;");
+            }
+            return Some("<T:Ljava/lang/Object;>(Ljava/lang/Class<TT;>;)Ljava/lang/Class<TT;>;");
+        }
         ("java/lang/invoke/MethodHandles$Lookup", "defineClass", "([B)Ljava/lang/Class;") => {
             return Some("([B)Ljava/lang/Class<*>;");
         }
@@ -401,7 +375,11 @@ pub(crate) fn platform_method_signature(
                 "<T:Ljava/lang/Object;>(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/Class<TT;>;)TT;",
             );
         }
-        ("java/lang/invoke/MethodHandles", "classDataAt", super::language::lookup::CLASS_DATA_AT) => {
+        (
+            "java/lang/invoke/MethodHandles",
+            "classDataAt",
+            super::language::lookup::CLASS_DATA_AT,
+        ) => {
             return Some(
                 "<T:Ljava/lang/Object;>(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/Class<TT;>;I)TT;",
             );
@@ -417,51 +395,8 @@ pub(crate) fn platform_method_signature(
     {
         return Some("()Ljava/util/Set<Ljava/util/Currency;>;");
     }
-    if owner == "java/util/Map$Entry" {
-        match (name, descriptor) {
-            ("getKey", "()Ljava/lang/Object;") => return Some("()TK;"),
-            ("getValue", "()Ljava/lang/Object;") => return Some("()TV;"),
-            ("setValue", "(Ljava/lang/Object;)Ljava/lang/Object;") => return Some("(TV;)TV;"),
-            ("comparingByKey", "()Ljava/util/Comparator;") => {
-                return Some(
-                    "<K::Ljava/lang/Comparable<-TK;>;V:Ljava/lang/Object;>()Ljava/util/Comparator<Ljava/util/Map$Entry<TK;TV;>;>;",
-                );
-            }
-            ("comparingByValue", "()Ljava/util/Comparator;") => {
-                return Some(
-                    "<K:Ljava/lang/Object;V::Ljava/lang/Comparable<-TV;>;>()Ljava/util/Comparator<Ljava/util/Map$Entry<TK;TV;>;>;",
-                );
-            }
-            ("comparingByKey", "(Ljava/util/Comparator;)Ljava/util/Comparator;") => {
-                return Some(
-                    "<K:Ljava/lang/Object;V:Ljava/lang/Object;>(Ljava/util/Comparator<-TK;>;)Ljava/util/Comparator<Ljava/util/Map$Entry<TK;TV;>;>;",
-                );
-            }
-            ("comparingByValue", "(Ljava/util/Comparator;)Ljava/util/Comparator;") => {
-                return Some(
-                    "<K:Ljava/lang/Object;V:Ljava/lang/Object;>(Ljava/util/Comparator<-TV;>;)Ljava/util/Comparator<Ljava/util/Map$Entry<TK;TV;>;>;",
-                );
-            }
-            _ => {}
-        }
-    }
     if owner == "java/time/Period" && name == "getUnits" && descriptor == "()Ljava/util/List;" {
         return Some("()Ljava/util/List<Ljava/time/temporal/TemporalUnit;>;");
-    }
-    if owner == "java/util/Collections" && matches!(name, "min" | "max") {
-        match descriptor {
-            "(Ljava/util/Collection;)Ljava/lang/Object;" => {
-                return Some(
-                    "<T:Ljava/lang/Object;:Ljava/lang/Comparable<-TT;>;>(Ljava/util/Collection<+TT;>;)TT;",
-                );
-            }
-            "(Ljava/util/Collection;Ljava/util/Comparator;)Ljava/lang/Object;" => {
-                return Some(
-                    "<T:Ljava/lang/Object;>(Ljava/util/Collection<+TT;>;Ljava/util/Comparator<-TT;>;)TT;",
-                );
-            }
-            _ => {}
-        }
     }
     if owner == "java/lang/management/ManagementFactory" && descriptor == "()Ljava/util/List;" {
         match name {
@@ -635,6 +570,63 @@ pub(crate) fn platform_method_signature(
             "()[Ljava/lang/Class;",
         ) => return Some("()[Ljava/lang/Class<*>;"),
         (
+            "java/lang/invoke/MethodHandle",
+            "invokeWithArguments",
+            "(Ljava/util/List;)Ljava/lang/Object;",
+        ) => return Some("(Ljava/util/List<*>;)Ljava/lang/Object;"),
+        (
+            "java/lang/invoke/MethodHandle",
+            "asCollector" | "asSpreader",
+            "(Ljava/lang/Class;I)Ljava/lang/invoke/MethodHandle;",
+        ) => return Some("(Ljava/lang/Class<*>;I)Ljava/lang/invoke/MethodHandle;"),
+        (
+            "java/lang/invoke/MethodHandle",
+            "asCollector" | "asSpreader",
+            "(ILjava/lang/Class;I)Ljava/lang/invoke/MethodHandle;",
+        ) => return Some("(ILjava/lang/Class<*>;I)Ljava/lang/invoke/MethodHandle;"),
+        (
+            "java/lang/invoke/MethodHandle",
+            "asVarargsCollector",
+            "(Ljava/lang/Class;)Ljava/lang/invoke/MethodHandle;",
+        ) => {
+            return Some("(Ljava/lang/Class<*>;)Ljava/lang/invoke/MethodHandle;");
+        }
+        ("java/lang/invoke/MethodHandles$Lookup", "unreflectConstructor", _) => {
+            return Some("(Ljava/lang/reflect/Constructor<*>;)Ljava/lang/invoke/MethodHandle;");
+        }
+        ("java/lang/invoke/MethodHandles$Lookup", "unreflectSpecial", _) => {
+            return Some(
+                "(Ljava/lang/reflect/Method;Ljava/lang/Class<*>;)Ljava/lang/invoke/MethodHandle;",
+            );
+        }
+        (
+            "java/lang/invoke/MethodHandles$Lookup",
+            "findSpecial",
+            super::language::method_handle::special::FIND,
+        ) => {
+            return Some(
+                "(Ljava/lang/Class<*>;Ljava/lang/String;Ljava/lang/invoke/MethodType;Ljava/lang/Class<*>;)Ljava/lang/invoke/MethodHandle;",
+            );
+        }
+        (
+            "java/lang/invoke/MethodHandles$Lookup",
+            "findConstructor",
+            super::language::method_handle::member::FIND_CONSTRUCTOR,
+        ) => {
+            return Some(
+                "(Ljava/lang/Class<*>;Ljava/lang/invoke/MethodType;)Ljava/lang/invoke/MethodHandle;",
+            );
+        }
+        (
+            "java/lang/invoke/MethodHandles$Lookup",
+            "findGetter" | "findSetter" | "findStaticGetter" | "findStaticSetter",
+            super::language::method_handle::fields::FIND,
+        ) => {
+            return Some(
+                "(Ljava/lang/Class<*>;Ljava/lang/String;Ljava/lang/Class<*>;)Ljava/lang/invoke/MethodHandle;",
+            );
+        }
+        (
             "java/lang/invoke/MethodHandles$Lookup",
             "findVarHandle" | "findStaticVarHandle",
             super::language::var_handle::fields::FIND,
@@ -677,6 +669,23 @@ pub(crate) fn platform_method_exceptions(
     const IO: &[&str] = &["java/io/IOException"];
     const INTERRUPTED: &[&str] = &["java/lang/InterruptedException"];
     match (owner, name, descriptor) {
+        ("java/util/concurrent/StructuredTaskScope", "join", _) => return INTERRUPTED,
+        ("java/util/concurrent/StructuredTaskScope$Joiner", "result", _) => {
+            return &["java/lang/Throwable"];
+        }
+        ("java/lang/ScopedValue", "orElseThrow", _)
+        | ("java/lang/ScopedValue$CallableOp", "call", _)
+        | (
+            "java/lang/ScopedValue$Carrier",
+            "call",
+            "(Ljava/lang/ScopedValue$CallableOp;)Ljava/lang/Object;",
+        ) => return &["java/lang/Throwable"],
+        ("java/lang/ScopedValue", "callWhere", _)
+        | (
+            "java/lang/ScopedValue$Carrier",
+            "call",
+            "(Ljava/util/concurrent/Callable;)Ljava/lang/Object;",
+        ) => return &["java/lang/Exception"],
         ("java/util/logging/Handler", "setEncoding", "(Ljava/lang/String;)V") => {
             return if release < 25 {
                 &[
@@ -693,6 +702,23 @@ pub(crate) fn platform_method_exceptions(
             } else {
                 IO
             };
+        }
+        (
+            "java/lang/invoke/MethodHandles$Lookup",
+            "findClass",
+            "(Ljava/lang/String;)Ljava/lang/Class;",
+        ) => {
+            return &[
+                "java/lang/ClassNotFoundException",
+                "java/lang/IllegalAccessException",
+            ];
+        }
+        (
+            "java/lang/invoke/MethodHandles$Lookup",
+            "accessClass" | "ensureInitialized",
+            "(Ljava/lang/Class;)Ljava/lang/Class;",
+        ) => {
+            return &["java/lang/IllegalAccessException"];
         }
         ("java/util/logging/LogManager", "reset", "()V") if release < 25 => {
             return &["java/lang/SecurityException"];
@@ -744,7 +770,8 @@ pub(crate) fn platform_method_exceptions(
         return &["java/lang/NumberFormatException"];
     }
     if owner == super::sam::INVOCATION_HANDLER.name
-        && super::sam::INVOCATION_HANDLER.declares(name, descriptor)
+        && (super::sam::INVOCATION_HANDLER.declares(name, descriptor)
+            || super::proxy::defaults::matches(name, descriptor))
     {
         return &["java/lang/Throwable"];
     }
@@ -759,6 +786,11 @@ pub(crate) fn platform_method_exceptions(
         && descriptor.starts_with("(Ljava/security/PrivilegedExceptionAction;")
     {
         return &["java/security/PrivilegedActionException"];
+    }
+    if let Some(exceptions) =
+        super::documents::file_reader::checked_exceptions(owner, name, descriptor)
+    {
+        return exceptions;
     }
     if let Some(exceptions) = super::documents::object_io_exceptions(owner, name, descriptor) {
         return exceptions;
@@ -910,7 +942,8 @@ pub(crate) fn platform_method_exceptions(
     }
     match (owner, name, descriptor) {
         ("java/lang/Object", "finalize", "()V") => &["java/lang/Throwable"],
-        ("java/text/DateFormat", "parse", "(Ljava/lang/String;)Ljava/util/Date;")
+        ("java/text/NumberFormat", "parse", "(Ljava/lang/String;)Ljava/lang/Number;")
+        | ("java/text/DateFormat", "parse", "(Ljava/lang/String;)Ljava/util/Date;")
         | ("java/text/Format", "parseObject", "(Ljava/lang/String;)Ljava/lang/Object;") => {
             &["java/text/ParseException"]
         }
@@ -997,6 +1030,34 @@ pub(crate) fn platform_method_exceptions(
         | ("java/security/MessageDigestSpi", "engineDigest", "([BII)I") => {
             &["java/security/DigestException"]
         }
+        ("java/lang/instrument/Instrumentation", "retransformClasses", _) => {
+            &["java/lang/instrument/UnmodifiableClassException"]
+        }
+        ("java/lang/instrument/Instrumentation", "redefineClasses", _) => &[
+            "java/lang/ClassNotFoundException",
+            "java/lang/instrument/UnmodifiableClassException",
+        ],
+        (
+            "java/lang/invoke/MethodHandles$Lookup",
+            "unreflect"
+            | "unreflectSpecial"
+            | "unreflectConstructor"
+            | "unreflectGetter"
+            | "unreflectSetter"
+            | "unreflectVarHandle",
+            _,
+        ) => &["java/lang/IllegalAccessException"],
+        (
+            "java/lang/invoke/MethodHandles$Lookup",
+            "findStatic" | "findVirtual" | "findSpecial" | "findConstructor" | "bind",
+            _,
+        ) => &[
+            "java/lang/NoSuchMethodException",
+            "java/lang/IllegalAccessException",
+        ],
+        ("java/lang/invoke/MethodHandle", "invoke" | "invokeExact" | "invokeWithArguments", _) => {
+            &["java/lang/Throwable"]
+        }
         (
             "java/lang/instrument/ClassFileTransformer",
             "transform",
@@ -1028,6 +1089,11 @@ pub(crate) fn platform_method_exceptions(
             &["java/lang/Throwable"]
         }
         (
+            "java/lang/invoke/MethodHandles$Lookup",
+            "findGetter" | "findSetter" | "findStaticGetter" | "findStaticSetter",
+            super::language::method_handle::fields::FIND,
+        )
+        | (
             "java/lang/invoke/MethodHandles$Lookup",
             "findVarHandle" | "findStaticVarHandle",
             super::language::var_handle::fields::FIND,
@@ -1310,6 +1376,11 @@ pub(crate) fn platform_method_exceptions(
             "setKeyEntry",
             "(Ljava/lang/String;Ljava/security/Key;[C[Ljava/security/cert/Certificate;)V",
         ) => &["java/security/KeyStoreException"],
+        ("java/net/http/HttpClient", "awaitTermination", "(Ljava/time/Duration;)Z")
+            if release >= 21 =>
+        {
+            INTERRUPTED
+        }
         ("java/net/http/HttpClient", "send", _) => {
             &["java/io/IOException", "java/lang/InterruptedException"]
         }
@@ -1419,7 +1490,7 @@ pub(crate) fn platform_class(release: u16, module: &str, name: &str) -> Option<P
 }
 
 fn platform_module(builtin: Builtin, release: u16) -> Option<&'static str> {
-    if builtin.since() > release {
+    if !builtin.available(release) {
         return None;
     }
     if application_class(builtin) {
@@ -1501,6 +1572,18 @@ fn declaration(builtin: Builtin, module: &'static str, release: u16) -> Platform
 }
 
 pub(super) fn access(builtin: Builtin, release: u16) -> u16 {
+    if matches!(
+        builtin,
+        Builtin::ScopeFailed
+            | Builtin::ScopeTimeout
+            | Builtin::StructureViolation
+            | Builtin::WrongThread
+    ) {
+        return PUBLIC | FINAL;
+    }
+    if builtin == Builtin::FactoryUrlClassLoader {
+        return FINAL;
+    }
     if let Builtin::Serialization(class) = builtin {
         return class.access();
     }
@@ -1664,27 +1747,44 @@ pub(super) fn access(builtin: Builtin, release: u16) -> u16 {
         Builtin::SecurityDomain(class) => return class.access(),
         Builtin::Logging(class) => return class.flags(),
         Builtin::SystemLogging(class) => return class.access(),
+        Builtin::NullInputStream => return 0,
         Builtin::DecodedInput => return FINAL,
         Builtin::ThreadState => return PUBLIC | FINAL | ENUM,
-        Builtin::Language(super::language::Class::HexFormat) => return PUBLIC | FINAL,
+        Builtin::Language(
+            super::language::Class::ScopedValue
+            | super::language::Class::ScopedCarrier
+            | super::language::Class::HexFormat,
+        ) => return PUBLIC | FINAL,
         Builtin::Language(
             super::language::Class::KeyComparator
             | super::language::Class::ChainedComparator
             | super::language::Class::NullComparator
+            | super::language::Class::FunctionAdapter(_)
             | super::language::Class::PredicateAdapter(_),
         ) => return FINAL,
         super::language::comparator::order::NATURAL => return FINAL | ENUM,
+        super::language::comparator::order::ASCII_INSENSITIVE => return PUBLIC,
         Builtin::Language(super::language::Class::OrderComparator(_)) => return 0,
         Builtin::Language(super::language::Class::Management(class)) => return class.flags(),
         Builtin::Language(super::language::Class::EnvironmentMap) => return FINAL,
-        Builtin::Language(super::language::Class::ArchiveModuleReader) => return FINAL,
+        Builtin::Language(
+            super::language::Class::ArchiveModuleReader
+            | super::language::Class::SystemModuleFinder,
+        ) => return FINAL,
         Builtin::Language(super::language::Class::MethodHandlesLookup) => {
             return PUBLIC | STATIC | FINAL;
         }
         Builtin::Language(super::language::Class::MethodHandles) => return PUBLIC | FINAL,
-        Builtin::Language(super::language::Class::VarHandle) => return PUBLIC | ABSTRACT,
         Builtin::Language(
-            super::language::Class::ByteArrayVarHandle | super::language::Class::FieldVarHandle,
+            super::language::Class::MethodHandle
+            | super::language::Class::VarHandle
+            | super::language::Class::CallSite,
+        ) => return PUBLIC | ABSTRACT,
+        Builtin::Language(
+            super::language::Class::ArrayVarHandle
+            | super::language::Class::ByteBufferVarHandle
+            | super::language::Class::ByteArrayVarHandle
+            | super::language::Class::FieldVarHandle,
         ) => return FINAL,
         Builtin::Language(
             super::language::Class::ModuleDirective(_) | super::language::Class::ModuleVersion,
@@ -1692,7 +1792,9 @@ pub(super) fn access(builtin: Builtin, release: u16) -> u16 {
             return PUBLIC | STATIC | FINAL;
         }
         Builtin::Language(
-            super::language::Class::ModuleModifier(_) | super::language::Class::LookupClassOption,
+            super::language::Class::ModuleModifier(_)
+            | super::language::Class::VarHandleAccessMode
+            | super::language::Class::LookupClassOption,
         ) => {
             return PUBLIC | STATIC | FINAL | ENUM;
         }
@@ -1715,6 +1817,7 @@ pub(super) fn access(builtin: Builtin, release: u16) -> u16 {
         | Builtin::Wrapper(_)
         | Builtin::Language(
             super::language::Class::AccessController
+            | super::language::Class::ClassDefinition
             | super::language::Class::MethodType
             | super::language::Class::Math
             | super::language::Class::StrictMath
@@ -1729,6 +1832,7 @@ pub(super) fn access(builtin: Builtin, release: u16) -> u16 {
             | super::language::Class::RuntimeVersion,
         )
         | Builtin::ArchiveClassLoader
+        | Builtin::BootClassLoader
         | Builtin::UrlLoaderResources
         | Builtin::ArchiveInputStream => return PUBLIC | FINAL,
         Builtin::OutputStream
@@ -1741,6 +1845,7 @@ pub(super) fn access(builtin: Builtin, release: u16) -> u16 {
         | Builtin::Executable
         | Builtin::VirtualMachineError
         | Builtin::Record
+        | Builtin::Language(super::language::Class::ClassValue)
         | Builtin::Language(super::language::Class::ModuleReference)
         | Builtin::Enum => {
             return PUBLIC | ABSTRACT;
@@ -1760,6 +1865,9 @@ pub(super) fn reflected_class_modifiers(builtin: Builtin, release: u16) -> u16 {
         || matches!(
             name,
             "java/lang/Enum$EnumDesc"
+                | "java/util/concurrent/StructuredTaskScope$TimeoutException"
+                | "java/util/concurrent/StructuredTaskScope$FailedException"
+                | "java/lang/ScopedValue$Carrier"
                 | "java/lang/Runtime$Version"
                 | "java/net/http/HttpRequest$BodyPublishers"
                 | "java/net/http/HttpResponse$BodyHandlers"
@@ -1779,11 +1887,14 @@ pub(super) fn reflected_class_modifiers(builtin: Builtin, release: u16) -> u16 {
 
 pub(super) fn interfaces(builtin: Builtin, release: u16) -> Vec<Builtin> {
     use super::language::Class::CharSequence;
-    match builtin {
+    let mut result = match builtin {
         Builtin::UrlClassLoader => vec![Builtin::Closeable],
         Builtin::UrlLoaderResources => vec![Builtin::Collections(collections::Class::Enumeration)],
         Builtin::Language(super::language::Class::ModuleReader) => {
             vec![Builtin::Closeable]
+        }
+        Builtin::Language(super::language::Class::SystemModuleFinder) => {
+            vec![Builtin::Language(super::language::Class::ModuleFinder)]
         }
         Builtin::Language(super::language::Class::ArchiveModuleReader) => {
             vec![Builtin::Language(super::language::Class::ModuleReader)]
@@ -1804,6 +1915,14 @@ pub(super) fn interfaces(builtin: Builtin, release: u16) -> Vec<Builtin> {
         ],
         Builtin::Language(super::language::Class::MethodType) => vec![Builtin::Serializable],
         Builtin::Language(super::language::Class::Management(class)) => class.interfaces().to_vec(),
+        Builtin::Language(
+            super::language::Class::TemplateImpl | super::language::Class::SimpleTemplate,
+        ) => vec![Builtin::Language(super::language::Class::Template)],
+        Builtin::Language(
+            super::language::Class::TemplateProcessorImpl | super::language::Class::FormatProcessor,
+        ) => {
+            vec![Builtin::Language(super::language::Class::TemplateProcessor)]
+        }
         Builtin::ReflectParameter
         | Builtin::AccessibleObject
         | Builtin::RecordComponent
@@ -1968,8 +2087,14 @@ pub(super) fn interfaces(builtin: Builtin, release: u16) -> Vec<Builtin> {
         super::language::comparator::order::NATURAL => {
             vec![Builtin::Sam(super::sam::COMPARATOR)]
         }
+        super::language::comparator::order::ASCII_INSENSITIVE => {
+            vec![Builtin::Sam(super::sam::COMPARATOR)]
+        }
         Builtin::Language(super::language::Class::OrderComparator(_)) => {
             vec![Builtin::Sam(super::sam::COMPARATOR), Builtin::Serializable]
+        }
+        Builtin::Language(super::language::Class::FunctionAdapter(kind)) => {
+            vec![Builtin::Sam(kind.sam())]
         }
         Builtin::Language(super::language::Class::PredicateAdapter(kind)) => {
             vec![Builtin::Sam(kind.sam())]
@@ -2012,10 +2137,36 @@ pub(super) fn interfaces(builtin: Builtin, release: u16) -> Vec<Builtin> {
         Builtin::Concurrent(concurrent::Class::ExecutorService) if release >= 19 => {
             vec![Builtin::Sam(super::sam::EXECUTOR), Builtin::AutoCloseable]
         }
+        concurrent::thread_pool::FORK_POOL if release >= 25 => {
+            vec![concurrent::thread_pool::builtin(
+                concurrent::thread_pool::Kind::ScheduledService,
+            )]
+        }
         Builtin::Concurrent(class) => class.interfaces().to_vec(),
         Builtin::Reference(class) => class.interfaces().to_vec(),
         _ => Vec::new(),
+    };
+    if release >= 12 {
+        use super::boxing::Primitive::*;
+        use super::class_file::Class::{Constable, ConstantDesc};
+        use super::language::Class::{MethodHandle, MethodType, VarHandle};
+        match builtin {
+            Builtin::String | Builtin::Wrapper(Int | Long | Float | Double) => {
+                result.extend([
+                    Builtin::ClassFileApi(Constable),
+                    Builtin::ClassFileApi(ConstantDesc),
+                ]);
+            }
+            Builtin::Class
+            | Builtin::Enum
+            | Builtin::Wrapper(Boolean | Char | Short | Byte)
+            | Builtin::Language(MethodType | MethodHandle | VarHandle) => {
+                result.push(Builtin::ClassFileApi(Constable));
+            }
+            _ => {}
+        }
     }
+    result
 }
 
 pub(super) fn members(builtin: Builtin, kind: MemberKind, release: u16) -> Vec<(u16, MethodRef)> {
@@ -2379,7 +2530,9 @@ pub(super) fn members(builtin: Builtin, kind: MemberKind, release: u16) -> Vec<(
                 .filter(|&(name, _)| name == CONSTRUCTOR)
                 .map(|(_, descriptor)| descriptor.into())
                 .collect(),
-            Builtin::Language(super::language::Class::ReflectModifier) => vec!["()V".into()],
+            Builtin::Language(
+                super::language::Class::ClassValue | super::language::Class::ReflectModifier,
+            ) => vec!["()V".into()],
             Builtin::Date => super::date::Method::signatures()
                 .filter(|&(name, _)| name == CONSTRUCTOR)
                 .map(|(_, descriptor)| descriptor.into())
@@ -2449,12 +2602,15 @@ pub(super) fn members(builtin: Builtin, kind: MemberKind, release: u16) -> Vec<(
                 .filter(|&(name, _)| name == CONSTRUCTOR)
                 .map(|(_, descriptor)| descriptor.into())
                 .collect(),
-            Builtin::Http(class @ (super::http::Class::Uri | super::http::Class::Client)) => {
-                super::http::Method::signatures(class)
-                    .filter(|&(name, _)| name == CONSTRUCTOR)
-                    .map(|(_, descriptor)| descriptor.into())
-                    .collect()
-            }
+            Builtin::Http(
+                class @ (super::http::Class::Uri
+                | super::http::Class::Client
+                | super::http::Class::Request
+                | super::http::Class::WebSocketHandshake),
+            ) => super::http::Method::signatures(class)
+                .filter(|&(name, _)| name == CONSTRUCTOR)
+                .map(|(_, descriptor)| descriptor.into())
+                .collect(),
             Builtin::Streams(class @ super::streams::Class::DoubleSummaryStatistics) => {
                 super::streams::Method::signatures(class)
                     .filter(|&(name, _)| name == CONSTRUCTOR)
@@ -2496,7 +2652,7 @@ pub(super) fn members(builtin: Builtin, kind: MemberKind, release: u16) -> Vec<(
         .into_iter()
         .filter_map(|(name, descriptor)| {
             let method = builtin.method(&name, &descriptor)?;
-            (method.since() <= release).then(|| {
+            method.available(release).then(|| {
                 (
                     method.access(release),
                     MethodRef {
@@ -2521,6 +2677,13 @@ pub(super) fn literal_fields(
 
 pub(super) fn object_constants(builtin: Builtin, release: u16) -> Option<&'static [&'static str]> {
     match builtin {
+        concurrent::thread_pool::FORK_POOL => Some(&["defaultForkJoinWorkerThreadFactory"]),
+        Builtin::Language(super::language::Class::FormatProcessor) if release == 21 => {
+            Some(&["FMT"])
+        }
+        Builtin::Language(super::language::Class::Template) if release == 21 => {
+            Some(&["STR", "RAW"])
+        }
         Builtin::String => Some(&["CASE_INSENSITIVE_ORDER"]),
         super::desktop::color::CLASS => Some(super::desktop::color::NAMES),
         Builtin::SecurityDomain(super::security_domain::Class::Policy) => {
@@ -2610,6 +2773,10 @@ fn object_constant_type(builtin: Builtin, name: &str) -> Builtin {
             if super::chrono::week_unit::CONSTANTS.contains(&name) =>
         {
             Builtin::Temporal(super::temporal::Class::Unit)
+        }
+        concurrent::thread_pool::FORK_POOL => concurrent::thread_pool::FORK_FACTORY,
+        Builtin::Language(super::language::Class::Template) => {
+            Builtin::Language(super::language::Class::TemplateProcessor)
         }
         Builtin::String => Builtin::Sam(super::sam::COMPARATOR),
         Builtin::SecurityDomain(super::security_domain::Class::Policy) => {

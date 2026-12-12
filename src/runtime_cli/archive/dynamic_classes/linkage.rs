@@ -6,7 +6,7 @@ use std::{
 };
 
 use javawc::wasm::dynamic_class::{
-    self, BuiltinAbi, BuiltinVirtualCall, Class, ClassBindings, LinkedClass, TypeIdentity,
+    self, BuiltinAbi, Class, ClassBindings, CompileEntry, LinkedClass, TypeIdentity,
 };
 use wasmtime::{
     AnyRef, ArrayRef, ArrayRefPre, ArrayType, AsContextMut, Caller, ExnRef, Extern, ExternType,
@@ -105,13 +105,45 @@ pub(super) fn compile<T>(
     state: fn(&mut T) -> &mut Runtime,
     root: &Class,
     id: i32,
-    call: Option<&BuiltinVirtualCall>,
+    entry: CompileEntry<'_>,
 ) -> anyhow::Result<Vec<u8>> {
+    compile_reflection(caller, state, root, id, entry, ResolutionAttempts::new())
+        .map(|(wasm, _)| wasm)
+}
+
+type SymbolicClass = (i32, String);
+pub(super) type ResolutionAttempts = HashMap<SymbolicClass, Resolution>;
+
+pub(super) fn compile_reflection<T>(
+    caller: &mut Caller<'_, T>,
+    state: fn(&mut T) -> &mut Runtime,
+    root: &Class,
+    id: i32,
+    entry: CompileEntry<'_>,
+    mut retried: ResolutionAttempts,
+) -> anyhow::Result<(Vec<u8>, Vec<SymbolicClass>)> {
     let mut attempts = HashSet::new();
-    let mut dependencies = Vec::new();
+    let mut dependencies: Vec<_> = match entry {
+        CompileEntry::Invocation(call) => std::iter::once(call.symbolic)
+            .chain(call.actual)
+            .filter(|&dependency| dependency != id)
+            .collect(),
+        CompileEntry::Proxy(proxy) => proxy
+            .interfaces
+            .iter()
+            .filter_map(|interface| match interface {
+                dynamic_class::ProxyInterface::Linked(dependency) if *dependency != id => {
+                    Some(*dependency)
+                }
+                _ => None,
+            })
+            .collect(),
+        _ => Vec::new(),
+    };
     let mut dispatch = HashSet::new();
     let mut bindings = ClassBindings::new();
     let mut failures = HashMap::<i32, HashSet<String>>::new();
+    let mut missing = Vec::new();
     let builtin_abi = state(caller.data_mut()).defined_classes.classes[&id]
         .resolver
         .as_ref()
@@ -131,18 +163,19 @@ pub(super) fn compile<T>(
                 supertypes: &entry.supertypes,
             })
             .collect();
-        let (compiled, unresolved) = if let Some(call) = call {
-            root.compile_builtin_virtual(id, &input, &bindings, &failures, builtin_abi, call)
-        } else {
-            root.compile_linked_with_abi(id, &input, &bindings, &failures, builtin_abi)
-        };
+        let (compiled, unresolved) =
+            root.compile_linked_entry(id, &input, &bindings, &failures, builtin_abi, entry);
         let mut changed = false;
         for (owner, name) in unresolved {
-            if !attempts.insert((owner, name.clone())) {
+            let key = (owner, name.clone());
+            if !attempts.insert(key.clone()) {
                 continue;
             }
-            let resolved = resolve(caller, state, owner, &name)
-                .map_err(|error| anyhow::anyhow!("{error:#}"))?;
+            let resolved = match retried.remove(&key) {
+                Some(resolved) => resolved,
+                None => resolve(caller, state, owner, &name)
+                    .map_err(|error| anyhow::anyhow!("{error:#}"))?,
+            };
             match resolved {
                 Resolution::Linked(resolved) => {
                     bindings
@@ -168,20 +201,38 @@ pub(super) fn compile<T>(
                         .iter()
                         .any(|entry| !entry.class.is_hidden() && entry.class.name() == name);
                     bindings.entry(owner).or_default().insert(name, None);
+                    missing.push(key);
                 }
             }
         }
         if !changed {
-            return compiled;
+            return compiled.map(|wasm| (wasm, missing));
         }
     }
+}
+
+pub(super) fn retry_missing<T>(
+    caller: &mut Caller<'_, T>,
+    state: fn(&mut T) -> &mut Runtime,
+    missing: &[SymbolicClass],
+) -> Result<Option<ResolutionAttempts>> {
+    let mut resolved = ResolutionAttempts::new();
+    let mut changed = false;
+    for (owner, name) in missing {
+        let resolution = resolve(caller, state, *owner, name)?;
+        changed |= !matches!(resolution, Resolution::Missing);
+        resolved.insert((*owner, name.clone()), resolution);
+    }
+    Ok(changed.then_some(resolved))
 }
 
 #[derive(Clone)]
 pub(super) struct Resolver {
     function: Option<Func>,
+    pub(super) class_annotations: Option<Func>,
     verify_handler: Option<Func>,
     load_verification_class: Option<Func>,
+    load_symbolic_class: Option<Func>,
     chars: ArrayType,
     builtin_abi: BuiltinAbi,
 }
@@ -207,7 +258,7 @@ pub(super) fn builtin_abi<T>(caller: &mut Caller<'_, T>) -> BuiltinAbi {
     }
 }
 
-pub(super) fn nest_loader<T>(
+pub(super) fn reflection_loader<T>(
     caller: &mut Caller<'_, T>,
     state: fn(&mut T) -> &mut Runtime,
     id: i32,
@@ -218,8 +269,29 @@ pub(super) fn nest_loader<T>(
         .and_then(|resolver| resolver.load_verification_class);
     let loader = loader_for(caller, state, id)?
         .as_struct(&*caller)?
-        .context("invalid nest's defining loader")?;
+        .context("invalid defining loader for class reflection")?;
     Ok((loader, load))
+}
+
+pub(super) fn symbolic_loader<T>(
+    caller: &mut Caller<'_, T>,
+    state: fn(&mut T) -> &mut Runtime,
+    id: i32,
+    is_array: bool,
+) -> Result<(Object, Option<Func>)> {
+    let (loader, verification) = reflection_loader(caller, state, id)?;
+    let resolver = &state(caller.data_mut()).defined_classes.classes[&id].resolver;
+    let symbolic = resolver
+        .as_ref()
+        .and_then(|resolver| resolver.load_symbolic_class);
+    Ok((
+        loader,
+        if is_array {
+            symbolic
+        } else {
+            symbolic.or(verification)
+        },
+    ))
 }
 
 pub(super) fn guest_resolver<T>(
@@ -232,15 +304,23 @@ pub(super) fn guest_resolver<T>(
     let load_verification_class = caller
         .get_export(dynamic_class::LOAD_VERIFICATION_CLASS)
         .and_then(Extern::into_func);
-    if function.is_none() && load_verification_class.is_none() {
+    let load_symbolic_class = caller
+        .get_export(dynamic_class::LOAD_SYMBOLIC_CLASS)
+        .and_then(Extern::into_func);
+    let class_annotations = caller
+        .get_export(dynamic_class::ARCHIVE_CLASS_ANNOTATIONS)
+        .and_then(Extern::into_func);
+    if function.is_none() && load_verification_class.is_none() && class_annotations.is_none() {
         return Ok(None);
     }
     Ok(Some(Resolver {
         function,
+        class_annotations,
         verify_handler: caller
             .get_export(dynamic_class::VERIFY_HANDLER_TYPE)
             .and_then(Extern::into_func),
         load_verification_class,
+        load_symbolic_class,
         chars: template.ty(&*caller)?,
         builtin_abi: builtin_abi(caller),
     }))
@@ -441,7 +521,7 @@ impl VerificationClasses<'_> {
     }
 }
 
-enum Resolution {
+pub(super) enum Resolution {
     Linked(i32),
     Missing,
     Failed,
@@ -636,6 +716,13 @@ pub(in crate::runtime_cli) fn bind_module<T: 'static>(
 ) -> anyhow::Result<()> {
     bind(store.as_context_mut(), state, linker, module)
         .and_then(|()| bind_virtual_calls(store.as_context_mut(), state, wasi, linker, module))
+        .and_then(|()| {
+            super::construction::bind(store.as_context_mut(), state, wasi, linker, module)
+        })
+        .and_then(|()| {
+            super::fields::bytecode::bind(store.as_context_mut(), state, wasi, linker, module)
+        })
+        .and_then(|()| super::invocation::bind(store.as_context_mut(), state, wasi, linker, module))
         .and_then(|()| builtin_dispatch::bind(store.as_context_mut(), state, wasi, linker, module))
         .and_then(|()| {
             array_classes::bind_synthetic_calls(store.as_context_mut(), state, linker, module)

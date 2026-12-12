@@ -276,7 +276,13 @@ pub fn run(action: &str, mut args: impl Iterator<Item = OsString>) -> Result<Exi
             let war = module
                 .extension()
                 .is_some_and(|ext| ext.eq_ignore_ascii_case("war"));
-            let mut archive = BinaryArchive::open(input, version, war)?;
+            let mut archive = BinaryArchive::open_with_launcher(
+                input,
+                version,
+                war,
+                archive::launch_properties(&environment),
+                &environment.iter().cloned().collect(),
+            )?;
             crate::configure_modules(
                 &mut archive,
                 &module,

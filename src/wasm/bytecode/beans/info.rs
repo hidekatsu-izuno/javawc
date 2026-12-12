@@ -7,6 +7,12 @@ use crate::wasm::bytecode::{
 };
 use wasm_encoder::BlockType;
 
+pub(super) const BEAN_INIT: &str = "(Ljava/lang/Class;)V";
+pub(super) const CUSTOM_INIT: &str = "(Ljava/lang/Class;Ljava/lang/Class;)V";
+pub(super) const BEAN_CLASS: u32 = feature::FIELDS.len() as u32;
+pub(super) const CUSTOMIZER: u32 = BEAN_CLASS + 1;
+const METHOD_REF: u32 = feature::FIELDS.len() as u32;
+const PARAMETER_DESCRIPTORS: u32 = METHOD_REF + 1;
 const INTROSPECTOR: Builtin = Builtin::Beans(Introspector);
 const PROPERTY: Builtin = Builtin::Beans(PropertyDescriptor);
 const TREE_MAP: Builtin = Builtin::Collections(collections::Class::TreeMap);
@@ -63,8 +69,15 @@ const USE_ALL_BEANINFO: i32 = 1;
 pub(in crate::wasm::bytecode) enum Method {
     Discover { stop: bool, flags: bool },
     Flush(bool),
+    BeanInit(bool),
+    BeanField(u32),
+    Descriptor,
     Properties,
-    AbstractProperties,
+    Abstract,
+    Empty,
+    DefaultIndex,
+    NoDescriptor,
+    MethodInit(bool),
 }
 
 impl Method {
@@ -78,7 +91,31 @@ impl Method {
         },
         (Introspector, "flushCaches", "()V") => Self::Flush(false),
         (Introspector, "flushFromCaches", "(Ljava/lang/Class;)V") => Self::Flush(true),
-        (BeanInfo, "getPropertyDescriptors", DESCRIPTORS) => Self::AbstractProperties,
+        (BeanDescriptor,"<init>",BEAN_INIT | CUSTOM_INIT)=> Self::BeanInit(descriptor==CUSTOM_INIT),
+        (BeanDescriptor,"getBeanClass",GET_CLASS)=>Self::BeanField(BEAN_CLASS),
+        (BeanDescriptor,"getCustomizerClass",GET_CLASS)=>Self::BeanField(CUSTOMIZER),
+        (SimpleBeanInfo | ParameterDescriptor,"<init>","()V")=>Self::Empty,
+        (MethodDescriptor,"<init>","(Ljava/lang/reflect/Method;)V")=>Self::MethodInit(false),
+        (MethodDescriptor,"<init>","(Ljava/lang/reflect/Method;[Ljava/beans/ParameterDescriptor;)V")=>Self::MethodInit(true),
+        (MethodDescriptor,"getMethod",GET_METHOD)=>Self::BeanField(METHOD_REF),
+        (MethodDescriptor,"getParameterDescriptors","()[Ljava/beans/ParameterDescriptor;")=>Self::BeanField(PARAMETER_DESCRIPTORS),
+        (SimpleBeanInfo,"getBeanDescriptor","()Ljava/beans/BeanDescriptor;")=>Self::NoDescriptor,
+        (SimpleBeanInfo,"getPropertyDescriptors","()[Ljava/beans/PropertyDescriptor;")=>Self::NoDescriptor,
+        (BeanInfo,"getMethodDescriptors","()[Ljava/beans/MethodDescriptor;")=>Self::Abstract,
+        (SimpleBeanInfo,"getMethodDescriptors","()[Ljava/beans/MethodDescriptor;")=>Self::NoDescriptor,
+        (BeanInfo,"getEventSetDescriptors","()[Ljava/beans/EventSetDescriptor;")=>Self::Abstract,
+        (SimpleBeanInfo,"getEventSetDescriptors","()[Ljava/beans/EventSetDescriptor;")=>Self::NoDescriptor,
+        (BeanInfo,"getAdditionalBeanInfo","()[Ljava/beans/BeanInfo;")=>Self::Abstract,
+        (SimpleBeanInfo,"getAdditionalBeanInfo","()[Ljava/beans/BeanInfo;")=>Self::NoDescriptor,
+        (BeanInfo,"getIcon","(I)Ljava/awt/Image;")=>Self::Abstract,
+        (SimpleBeanInfo,"getIcon","(I)Ljava/awt/Image;")=>Self::NoDescriptor,
+        (BeanInfo,"getDefaultPropertyIndex","()I")=>Self::Abstract,
+        (SimpleBeanInfo,"getDefaultPropertyIndex","()I")=>Self::DefaultIndex,
+        (BeanInfo,"getDefaultEventIndex","()I")=>Self::Abstract,
+        (SimpleBeanInfo,"getDefaultEventIndex","()I")=>Self::DefaultIndex,
+        (BeanInfo,"getBeanDescriptor","()Ljava/beans/BeanDescriptor;")=>Self::Abstract,
+        (GenericBeanInfo,"getBeanDescriptor","()Ljava/beans/BeanDescriptor;")=>Self::Descriptor,
+        (BeanInfo, "getPropertyDescriptors", DESCRIPTORS) => Self::Abstract,
         (GenericBeanInfo, "getPropertyDescriptors", DESCRIPTORS) => Self::Properties,
     }
 
@@ -118,11 +155,102 @@ impl Method {
                 Ok(Vec::new())
             }
             Self::Flush(one) => flush(one, linker, code),
+            Self::BeanInit(custom) => {
+                nonnull(1, linker, code);
+                code.extend(set(class, BEAN_CLASS, W::LocalGet(1)));
+                code.extend(set(
+                    class,
+                    CUSTOMIZER,
+                    if custom {
+                        W::LocalGet(2)
+                    } else {
+                        W::RefNull(NULL_REF)
+                    },
+                ));
+                // Strip the package from the binary name, preserving nested class names.
+                code.extend([
+                    W::LocalGet(1),
+                    W::Call(virtual_call(Builtin::Class, "getName", GET_STRING, linker)?),
+                    W::LocalSet(1),
+                    W::LocalGet(0),
+                    W::LocalGet(1),
+                    W::LocalGet(1),
+                    W::I32Const(46),
+                    W::Call(virtual_call(
+                        Builtin::String,
+                        "lastIndexOf",
+                        "(I)I",
+                        linker,
+                    )?),
+                    W::I32Const(1),
+                    W::I32Add,
+                    W::Call(virtual_call(
+                        Builtin::String,
+                        "substring",
+                        "(I)Ljava/lang/String;",
+                        linker,
+                    )?),
+                    W::Call(virtual_call(
+                        Builtin::Beans(FeatureDescriptor),
+                        "setName",
+                        SET_STRING,
+                        linker,
+                    )?),
+                ]);
+                Ok(Vec::new())
+            }
+            Self::BeanField(slot) => {
+                code.extend(get(class, slot, 0));
+                Ok(Vec::new())
+            }
+            Self::Descriptor => {
+                code.extend(get(class, 1, 0));
+                Ok(Vec::new())
+            }
             Self::Properties => {
                 code.extend(get(class, 0, 0));
                 Ok(Vec::new())
             }
-            Self::AbstractProperties => {
+            Self::Empty => Ok(Vec::new()),
+            Self::NoDescriptor => {
+                code.push(W::RefNull(NULL_REF));
+                Ok(Vec::new())
+            }
+            Self::DefaultIndex => {
+                code.push(W::I32Const(-1));
+                Ok(Vec::new())
+            }
+            Self::MethodInit(parameters) => {
+                nonnull(1, linker, code);
+                code.extend(set(class, METHOD_REF, W::LocalGet(1)));
+                code.extend(set(
+                    class,
+                    PARAMETER_DESCRIPTORS,
+                    if parameters {
+                        W::LocalGet(2)
+                    } else {
+                        W::RefNull(NULL_REF)
+                    },
+                ));
+                code.extend([
+                    W::LocalGet(0),
+                    W::LocalGet(1),
+                    W::Call(virtual_call(
+                        Builtin::Method,
+                        "getName",
+                        GET_STRING,
+                        linker,
+                    )?),
+                    W::Call(virtual_call(
+                        Builtin::Beans(FeatureDescriptor),
+                        "setName",
+                        SET_STRING,
+                        linker,
+                    )?),
+                ]);
+                Ok(Vec::new())
+            }
+            Self::Abstract => {
                 code.push(W::Unreachable);
                 Ok(Vec::new())
             }
@@ -221,7 +349,19 @@ fn discover<R: Read + Seek>(
         W::Br(0),
         W::End,
         W::End,
+    ]);
+    let bean = Builtin::Beans(BeanDescriptor);
+    let ty = linker.builtin_instance(bean);
+    let init = linker
+        .construct(class, &reference(bean, "<init>", BEAN_INIT), ty, ty)?
+        .expect("BeanDescriptor constructor");
+    code.extend([
+        W::StructNewDefault(ty),
+        W::LocalTee(DESCRIPTOR),
+        W::LocalGet(0),
+        W::Call(init),
         W::LocalGet(RESULT),
+        W::LocalGet(DESCRIPTOR),
         W::StructNew(linker.builtin_instance(Builtin::Beans(GenericBeanInfo))),
         W::LocalSet(INFO),
         W::LocalGet(THREAD_GROUP),

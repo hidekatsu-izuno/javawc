@@ -101,8 +101,10 @@ pub(super) enum Builtin {
     ClassLoader,
     SecureClassLoader,
     UrlClassLoader,
+    FactoryUrlClassLoader,
     UrlLoaderResources,
     ArchiveClassLoader,
+    BootClassLoader,
     Url,
     UrlStreamHandler,
     UrlStreamHandlerFactory,
@@ -134,6 +136,7 @@ pub(super) enum Builtin {
     ObjectBlockOutputStream,
     PushbackInputStream,
     BufferedInputStream,
+    NullInputStream,
     WasiInputStream,
     DigestInputStream,
     ArchiveInputStream,
@@ -162,14 +165,21 @@ pub(super) enum Builtin {
     MonitorAcquisition,
     Exception,
     CloneNotSupportedException,
+    StringConcatException,
     InterruptedException,
     ExecutionException,
     CompletionException,
     CancellationException,
     RejectedExecutionException,
+    ScopeFailed,
+    ScopeTimeout,
+    StructureViolation,
+    WrongThread,
     TimeoutException,
     ReflectiveOperationException,
     IllegalClassFormatException,
+    UnmodifiableClassException,
+    UnmodifiableModuleException,
     ClassNotFoundException,
     NoSuchMethodException,
     NoSuchFieldException,
@@ -207,6 +217,7 @@ pub(super) enum Builtin {
     VerifyError,
     BootstrapMethodError,
     IncompatibleClassChangeError,
+    InstantiationError,
     NoSuchMethodError,
     NoSuchFieldError,
     AbstractMethodError,
@@ -325,8 +336,10 @@ impl Builtin {
             Self::ClassLoader => "java/lang/ClassLoader",
             Self::SecureClassLoader => "java/security/SecureClassLoader",
             Self::UrlClassLoader => "java/net/URLClassLoader",
+            Self::FactoryUrlClassLoader => "java/net/FactoryURLClassLoader",
             Self::UrlLoaderResources => "javawc/internal/UrlLoaderResources",
             Self::ArchiveClassLoader => "javawc/internal/ArchiveClassLoader",
+            Self::BootClassLoader => "javawc/internal/BootClassLoader",
             Self::Url => "java/net/URL",
             Self::UrlStreamHandler => "java/net/URLStreamHandler",
             Self::UrlStreamHandlerFactory => "java/net/URLStreamHandlerFactory",
@@ -358,6 +371,7 @@ impl Builtin {
             Self::ObjectBlockOutputStream => "javawc/internal/ObjectBlockOutputStream",
             Self::PushbackInputStream => "java/io/PushbackInputStream",
             Self::BufferedInputStream => "java/io/BufferedInputStream",
+            Self::NullInputStream => "java/io/InputStream$1",
             Self::WasiInputStream => "javawc/internal/WasiInputStream",
             Self::DigestInputStream => "java/security/DigestInputStream",
             Self::ArchiveInputStream => "javawc/internal/ArchiveInputStream",
@@ -386,13 +400,20 @@ impl Builtin {
             Self::MonitorAcquisition => "javawc/internal/MonitorAcquisition",
             Self::Exception => "java/lang/Exception",
             Self::CloneNotSupportedException => "java/lang/CloneNotSupportedException",
+            Self::StringConcatException => "java/lang/invoke/StringConcatException",
             Self::InterruptedException => "java/lang/InterruptedException",
             Self::ExecutionException => "java/util/concurrent/ExecutionException",
             Self::CompletionException => "java/util/concurrent/CompletionException",
             Self::CancellationException => "java/util/concurrent/CancellationException",
             Self::RejectedExecutionException => "java/util/concurrent/RejectedExecutionException",
+            Self::ScopeFailed => "java/util/concurrent/StructuredTaskScope$FailedException",
+            Self::ScopeTimeout => "java/util/concurrent/StructuredTaskScope$TimeoutException",
+            Self::StructureViolation => "java/util/concurrent/StructureViolationException",
+            Self::WrongThread => "java/lang/WrongThreadException",
             Self::TimeoutException => "java/util/concurrent/TimeoutException",
             Self::ReflectiveOperationException => "java/lang/ReflectiveOperationException",
+            Self::UnmodifiableClassException => "java/lang/instrument/UnmodifiableClassException",
+            Self::UnmodifiableModuleException => "java/lang/instrument/UnmodifiableModuleException",
             Self::IllegalClassFormatException => "java/lang/instrument/IllegalClassFormatException",
             Self::ClassNotFoundException => "java/lang/ClassNotFoundException",
             Self::NoSuchMethodException => "java/lang/NoSuchMethodException",
@@ -431,6 +452,7 @@ impl Builtin {
             Self::VerifyError => "java/lang/VerifyError",
             Self::BootstrapMethodError => "java/lang/BootstrapMethodError",
             Self::IncompatibleClassChangeError => "java/lang/IncompatibleClassChangeError",
+            Self::InstantiationError => "java/lang/InstantiationError",
             Self::NoSuchMethodError => "java/lang/NoSuchMethodError",
             Self::NoSuchFieldError => "java/lang/NoSuchFieldError",
             Self::AbstractMethodError => "java/lang/AbstractMethodError",
@@ -516,8 +538,10 @@ impl Builtin {
         Self::ClassLoader,
         Self::SecureClassLoader,
         Self::UrlClassLoader,
+        Self::FactoryUrlClassLoader,
         Self::UrlLoaderResources,
         Self::ArchiveClassLoader,
+        Self::BootClassLoader,
         Self::Url,
         Self::UrlStreamHandler,
         Self::UrlStreamHandlerFactory,
@@ -545,6 +569,7 @@ impl Builtin {
         Self::ObjectBlockOutputStream,
         Self::PushbackInputStream,
         Self::BufferedInputStream,
+        Self::NullInputStream,
         Self::WasiInputStream,
         Self::DigestInputStream,
         Self::ArchiveInputStream,
@@ -569,14 +594,21 @@ impl Builtin {
         Self::MonitorAcquisition,
         Self::Exception,
         Self::CloneNotSupportedException,
+        Self::StringConcatException,
         Self::InterruptedException,
         Self::ExecutionException,
         Self::CompletionException,
         Self::CancellationException,
         Self::RejectedExecutionException,
+        Self::ScopeFailed,
+        Self::ScopeTimeout,
+        Self::StructureViolation,
+        Self::WrongThread,
         Self::TimeoutException,
         Self::ReflectiveOperationException,
         Self::IllegalClassFormatException,
+        Self::UnmodifiableClassException,
+        Self::UnmodifiableModuleException,
         Self::ClassNotFoundException,
         Self::NoSuchMethodException,
         Self::NoSuchFieldException,
@@ -653,6 +685,7 @@ impl Builtin {
         Self::NegativeArraySizeException,
         Self::ExceptionInInitializerError,
         Self::NoClassDefFoundError,
+        Self::InstantiationError,
     ];
 
     pub fn all() -> impl Iterator<Item = Self> {
@@ -685,11 +718,7 @@ impl Builtin {
             )
             .chain(generic::Class::ALL.iter().copied().map(Self::Generic))
             .chain(compiler::Class::ALL.into_iter().map(Self::Compiler))
-            .chain(
-                super::class_file::Class::ALL
-                    .into_iter()
-                    .map(Self::ClassFileApi),
-            )
+            .chain(super::class_file::Class::all().map(Self::ClassFileApi))
             .chain(
                 Primitive::VALUES
                     .into_iter()
@@ -788,7 +817,80 @@ impl Builtin {
         BY_NAME.get(name).copied()
     }
 
+    pub fn available(self, release: u16) -> bool {
+        if self.is_template() {
+            return release == 21;
+        }
+        self.since() <= release && !(self == Self::FactoryUrlClassLoader && release >= 24)
+    }
+
+    fn is_template(self) -> bool {
+        matches!(
+            self,
+            Self::Language(
+                language::Class::Template
+                    | language::Class::TemplateProcessor
+                    | language::Class::TemplateProcessorImpl
+                    | language::Class::TemplateImpl
+                    | language::Class::SimpleTemplate
+                    | language::Class::FormatProcessor
+            )
+        )
+    }
     pub fn since(self) -> u16 {
+        if self.is_template() {
+            return 21;
+        }
+        if matches!(
+            self,
+            Self::ScopeFailed
+                | Self::ScopeTimeout
+                | Self::StructureViolation
+                | Self::Concurrent(
+                    concurrent::Class::Scope
+                        | concurrent::Class::ScopeConfig
+                        | concurrent::Class::ScopeConfigImpl
+                        | concurrent::Class::ScopeTimer
+                        | concurrent::Class::ScopeImpl
+                        | concurrent::Class::Subtask
+                        | concurrent::Class::SubtaskImpl
+                        | concurrent::Class::SubtaskState
+                        | concurrent::Class::Joiner
+                        | concurrent::Class::JoinerImpl
+                )
+        ) {
+            return 25;
+        }
+        if self == Self::WrongThread {
+            return 21;
+        }
+        if self == Self::Sam(super::sam::SCOPED_CALLABLE) {
+            return 25;
+        }
+        if matches!(
+            self,
+            Self::Language(language::Class::ScopedValue | language::Class::ScopedCarrier)
+        ) {
+            return 21;
+        }
+        if self == Self::Concurrent(concurrent::Class::FutureState) {
+            return 19;
+        }
+        if self == Self::Concurrent(concurrent::Class::DelayedExecutor) {
+            return 9;
+        }
+        if self == Self::NullInputStream {
+            return 11;
+        }
+        use super::resource::serialization::Class as Serial;
+        if matches!(
+            self,
+            Self::Serialization(
+                Serial::Filter | Serial::FilterInfo | Serial::FilterValues | Serial::FilterStatus
+            )
+        ) {
+            return 9;
+        }
         if let Self::ZonedDateTime(class) = self {
             return class.since();
         }
@@ -804,8 +906,13 @@ impl Builtin {
         if self == Self::Document(super::documents::Class::SequenceReader) {
             return 24;
         }
-        if matches!(self, Self::ClassFileApi(_)) {
-            return 24;
+        if let Self::ClassFileApi(class) = self {
+            use super::class_file::Class::*;
+            return match class {
+                ClassDesc | MethodTypeDesc | ClassSymbol | MethodSymbol | ConstantDesc
+                | Constable => 12,
+                _ => 24,
+            };
         }
         if self == Self::Language(language::Class::ExactConversionsSupport) {
             return 23;
@@ -849,6 +956,8 @@ impl Builtin {
                     | language::Class::ResolvedModule
                     | language::Class::ModuleReference
                     | language::Class::ModuleReferenceImpl
+                    | language::Class::ModuleFinder
+                    | language::Class::SystemModuleFinder
                     | language::Class::ModuleReader
                     | language::Class::ArchiveModuleReader
                     | language::Class::ModuleDescriptor
@@ -857,9 +966,13 @@ impl Builtin {
                     | language::Class::ModuleVersion
                     | language::Class::RuntimeVersion
                     | language::Class::VarHandle
+                    | language::Class::VarHandleAccessMode
+                    | language::Class::ArrayVarHandle
+                    | language::Class::ByteBufferVarHandle
                     | language::Class::ByteArrayVarHandle
                     | language::Class::FieldVarHandle
-            ) | Self::IllegalCallerException
+            ) | Self::UnmodifiableModuleException
+                | Self::IllegalCallerException
                 | Self::InaccessibleObjectException
                 | Self::InvalidModuleDescriptorException
         ) {
@@ -895,13 +1008,21 @@ impl Builtin {
                 crate::wasm::archive_runtime::formatter::Error::Format,
             )),
             Self::Object => None,
+            Self::Language(
+                language::Class::ConstantCallSite
+                | language::Class::MutableCallSite
+                | language::Class::VolatileCallSite,
+            ) => Some(language::call_site::BASE),
             Self::Language(language::Class::ModuleReferenceImpl) => {
                 Some(Self::Language(language::Class::ModuleReference))
             }
             Self::Language(language::Class::ModuleModifier(_)) => Some(Self::Enum),
-            language::lookup::CLASS_OPTION => Some(Self::Enum),
+            language::lookup::CLASS_OPTION | language::var_handle::MODE => Some(Self::Enum),
             Self::Language(
-                language::Class::ByteArrayVarHandle | language::Class::FieldVarHandle,
+                language::Class::ArrayVarHandle
+                | language::Class::ByteBufferVarHandle
+                | language::Class::ByteArrayVarHandle
+                | language::Class::FieldVarHandle,
             ) => Some(Self::Language(language::Class::VarHandle)),
             Self::Language(language::Class::Access(_)) => Some(Self::Enum),
             language::comparator::order::NATURAL => Some(Self::Enum),
@@ -994,6 +1115,7 @@ impl Builtin {
             Self::Process(class) => Some(class.parent()),
             Self::SecureClassLoader | Self::ArchiveClassLoader => Some(Self::ClassLoader),
             Self::UrlClassLoader => Some(Self::SecureClassLoader),
+            Self::FactoryUrlClassLoader | Self::BootClassLoader => Some(Self::UrlClassLoader),
             Self::ArchiveUrlConnection
             | Self::HttpUrlConnection
             | Self::FileUrlConnection
@@ -1011,6 +1133,7 @@ impl Builtin {
             | Self::SequenceInputStream
             | Self::ObjectInputStream
             | Self::ObjectBlockInputStream
+            | Self::NullInputStream
             | Self::WasiInputStream => Some(Self::InputStream),
             Self::DigestInputStream
             | Self::BufferedInputStream
@@ -1042,7 +1165,9 @@ impl Builtin {
             Self::ServiceConfigurationError => Some(Self::Error),
             Self::InterruptedException
             | Self::CloneNotSupportedException
+            | Self::StringConcatException
             | Self::ReflectiveOperationException
+            | Self::UnmodifiableClassException
             | Self::IllegalClassFormatException
             | Self::ExecutionException
             | Self::TimeoutException => Some(Self::Exception),
@@ -1090,13 +1215,19 @@ impl Builtin {
             Self::UnsupportedClassVersionError => Some(Self::ClassFormatError),
             Self::IncompatibleClassChangeError => Some(Self::LinkageError),
             Self::AbstractMethodError
+            | Self::InstantiationError
             | Self::IllegalAccessError
             | Self::NoSuchMethodError
             | Self::NoSuchFieldError => Some(Self::IncompatibleClassChangeError),
             Self::ArithmeticException
             | Self::RejectedExecutionException
+            | Self::ScopeFailed
+            | Self::ScopeTimeout
+            | Self::StructureViolation
+            | Self::WrongThread
             | Self::NullPointerException
             | Self::ClassCastException
+            | Self::UnmodifiableModuleException
             | Self::WrongMethodTypeException
             | Self::MatchException
             | Self::IllegalArgumentException
@@ -1322,11 +1453,14 @@ impl Builtin {
                         constructor: false,
                     });
                 }
-                (Self::ReflectConstructor, "toGenericString") => {
+                (Self::ReflectConstructor, "toString" | "toGenericString") => {
                     return Some(BuiltinMethod::MethodText {
-                        generic: true,
+                        generic: name == "toGenericString",
                         constructor: true,
                     });
+                }
+                (Self::Field, "toString" | "toGenericString") => {
+                    return Some(BuiltinMethod::FieldText(name == "toGenericString"));
                 }
                 (Self::Executable, "toGenericString") => return Some(BuiltinMethod::Abstract),
                 _ => {}
@@ -1456,6 +1590,11 @@ impl Builtin {
                     .map(BuiltinMethod::Writer);
             }
             Self::Sam(sam) => {
+                if sam == super::sam::INVOCATION_HANDLER
+                    && super::proxy::defaults::matches(name, descriptor)
+                {
+                    return Some(BuiltinMethod::InvokeProxyDefault);
+                }
                 if sam == super::sam::FUNCTION
                     && name == "identity"
                     && descriptor == super::sam::FUNCTION_FACTORY
@@ -1472,6 +1611,11 @@ impl Builtin {
                     && let Some(method) = language::Method::find(self, name, descriptor)
                 {
                     return Some(BuiltinMethod::Language(method));
+                }
+                if let Some(method) = language::functional::Method::find(self, name, descriptor) {
+                    return Some(BuiltinMethod::Language(language::Method::Functional(
+                        method,
+                    )));
                 }
                 if let Some(method) = language::predicate::Method::find(self, name, descriptor) {
                     return Some(BuiltinMethod::Language(language::Method::Predicate(method)));
@@ -1617,8 +1761,10 @@ impl Builtin {
             Self::ClassLoader
             | Self::SecureClassLoader
             | Self::UrlClassLoader
+            | Self::FactoryUrlClassLoader
             | Self::UrlLoaderResources
             | Self::ArchiveClassLoader
+            | Self::BootClassLoader
             | Self::Thread
             | Self::AccessibleObject
             | Self::Executable
@@ -1631,6 +1777,24 @@ impl Builtin {
             }
             Self::InputStream if name == "<init>" && descriptor == "()V" => {
                 return Some(BuiltinMethod::Constructor);
+            }
+            Self::InputStream
+                if name == "nullInputStream" && descriptor == "()Ljava/io/InputStream;" =>
+            {
+                return Some(BuiltinMethod::Stream(self, StreamMethod::NullFactory));
+            }
+            Self::NullInputStream => {
+                return StreamMethod::find(name, descriptor)
+                    .filter(|method| {
+                        !matches!(
+                            method,
+                            StreamMethod::ReadArray
+                                | StreamMethod::Mark
+                                | StreamMethod::MarkSupported
+                                | StreamMethod::Reset
+                        )
+                    })
+                    .map(|method| BuiltinMethod::Stream(self, method));
             }
             Self::InputStream | Self::ArchiveInputStream => {
                 return StreamMethod::find(name, descriptor)
@@ -1694,6 +1858,7 @@ impl Builtin {
 
     pub fn is_interface(self) -> bool {
         self.is_marker()
+            || matches!(self,Self::Serialization(class) if class.access() & crate::java::classfile::INTERFACE != 0)
             || matches!(
                 self,
                 Self::Formatter(super::formatter::Class::Formattable)
@@ -1705,7 +1870,11 @@ impl Builtin {
                     | Self::Sam(_)
                     | Self::Language(
                         language::Class::CharSequence
+                            | language::Class::Template
+                            | language::Class::TemplateProcessor
+                            | language::Class::ModuleFinder
                             | language::Class::ModuleReader
+                            | language::Class::Instrumentation
                             | language::Class::ClassFileTransformer
                     )
                     | Self::Nio(nio::Class::Readable)
@@ -1730,6 +1899,7 @@ impl Builtin {
                 self,
                 Self::ZonedDateTime(
                     super::zoned_date_time::Class::Chrono
+                        | super::zoned_date_time::Class::Chronology
                         | super::zoned_date_time::Class::InstantSource
                 )
             )
@@ -1864,10 +2034,12 @@ pub(super) enum BuiltinMethod {
     EnumValueOf,
     Reflection(Operation),
     Proxy(super::proxy::Method),
+    InvokeProxyDefault,
     MethodText {
         generic: bool,
         constructor: bool,
     },
+    FieldText(bool),
     MethodDefault,
     String(StringMethod),
     FormatErrorField(u32),
@@ -1935,8 +2107,21 @@ pub(super) enum BuiltinMethod {
 }
 
 impl BuiltinMethod {
+    pub fn available(&self, release: u16) -> bool {
+        self.since() <= release
+            && !matches!(self, Self::Language(language::Method::Scoped(method)) if method.preview_only() && release >= 25)
+    }
+
     pub fn since(&self) -> u16 {
         match self {
+            Self::ObjectInput(
+                super::resource::object_input::Method::GetFilter
+                | super::resource::object_input::Method::SetFilter,
+            ) => 9,
+            Self::ClassFileApi(super::class_file::Method::Symbol(
+                crate::wasm::archive_runtime::symbol::INTERNAL,
+            )) => 20,
+            Self::InvokeProxyDefault => 16,
             Self::Instant(method) => method.since(),
             Self::Boxing(method) => method.since(),
             Self::LocalTime(method) => method.since(),
@@ -1977,6 +2162,7 @@ impl BuiltinMethod {
             Self::Reflection(Operation::RecordComponents | Operation::RecordComponent(_)) => 16,
             Self::Reflection(Operation::PermittedSubclasses) => 17,
             Self::Reflection(Operation::MemberAccessFlags(_)) => 20,
+            Self::Reflection(Operation::Call(Call::CanAccess)) => 9,
             Self::Reflection(Operation::Parameter(method)) => method.since(),
             _ => 8,
         }
@@ -1984,6 +2170,9 @@ impl BuiltinMethod {
 
     pub fn access(&self, release: u16) -> u16 {
         use crate::java::classfile::{ABSTRACT, FINAL, PROTECTED, PUBLIC, STATIC, SYNCHRONIZED};
+        if matches!(self, Self::InvokeProxyDefault) {
+            return PUBLIC | STATIC | crate::java::classfile::VARARGS;
+        }
         if let Self::Formatter(method) = self {
             return method.access();
         }
@@ -2132,8 +2321,19 @@ impl BuiltinMethod {
         if let Self::Throwable(method) = self {
             return method.access();
         }
-        if matches!(self, Self::ObjectMonitor(_)) {
-            return PUBLIC | FINAL;
+        if let Self::ObjectMonitor(method) = self {
+            use super::threads::scheduler::ObjectMonitor;
+            let native = match method {
+                ObjectMonitor::Notify(_) => true,
+                ObjectMonitor::Wait(args) => *args == 1 && release <= 17,
+            };
+            return PUBLIC
+                | FINAL
+                | if native {
+                    crate::java::classfile::NATIVE
+                } else {
+                    0
+                };
         }
         if let Self::Thread(method) = self {
             return method.access();
@@ -2312,15 +2512,16 @@ impl BuiltinMethod {
 
 pub(super) const TAG: u32 = 0;
 pub(super) const PAYLOAD: ValType = ValType::Ref(RefType::EQREF);
-pub(super) const CAUSE_FIELD: u32 = 0;
+pub(super) const CAUSE_FIELD: u32 = crate::wasm::dynamic_class::THROWABLE_CAUSE;
 pub(super) const SUPPRESSED_FIELD: u32 = 1;
-pub(super) const DETAIL_FIELD: u32 = 2;
+pub(super) const DETAIL_FIELD: u32 = crate::wasm::dynamic_class::THROWABLE_DETAIL;
 pub(super) const FLAGS_FIELD: u32 = 3;
 pub(super) const TRACE_FIELD: u32 = 4;
 pub(super) const CAUSE_LOCKED: i32 = 1;
 pub(super) const SUPPRESSION_DISABLED: i32 = 2;
 pub(super) const TRACE_DISABLED: i32 = 4;
 pub(super) const TRACE_CAPTURED: i32 = 8;
+pub(super) const IMPLICIT_NPE: i32 = 16;
 pub(super) const THROWABLE_FIELDS: &[ValType] = &[PAYLOAD, PAYLOAD, PAYLOAD, ValType::I32, PAYLOAD];
 
 pub(super) fn suppressed(

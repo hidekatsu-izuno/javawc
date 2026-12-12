@@ -13,12 +13,48 @@ type Handle = Rooted<ExternRef>;
 type Object = Rooted<StructRef>;
 
 struct Program {
+    localized: Option<usize>,
     pattern: Pattern,
     names: pattern::Names<'static>,
     release: i32,
 }
 
+fn localized(release: i32, location: &[String; 4], style: usize) -> Program {
+    let symbols = date_format::symbols(release, location);
+    Program {
+        pattern: Pattern::localized(symbols.time_styles[style]),
+        localized: Some(style),
+        names: symbols.time_names(),
+        release,
+    }
+}
+
 pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
+    linker.func_wrap(
+        MODULE,
+        Import::ZonedLocalized.name(),
+        |mut caller: Caller<'_, T>, locale: Object, release: i32, style: i32| {
+            let location = locale::decimal_locale(&mut caller, &locale)?;
+            wasmtime::ensure!((0..24).contains(&style), "invalid localized style");
+            ExternRef::new(&mut caller, localized(release, &location, style as usize))
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
+        Import::ZonedLocalizedPattern.name(),
+        |mut caller: Caller<'_, T>,
+         template: GuestArray,
+         locale: Object,
+         release: i32,
+         style: i32| {
+            let location = locale::decimal_locale(&mut caller, &locale)?;
+            let pattern = date_format::symbols(release, &location)
+                .time_styles
+                .get(style as usize)
+                .context("invalid localized style")?;
+            char_array(&mut caller, &template, pattern.encode_utf16())
+        },
+    )?;
     linker.func_wrap(
         MODULE,
         Import::ZonedBuilderNew.name(),
@@ -126,6 +162,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
             ExternRef::new(
                 &mut caller,
                 Program {
+                    localized: None,
                     pattern,
                     names,
                     release,
@@ -146,6 +183,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                         Some(ExternRef::new(
                             &mut caller,
                             Program {
+                                localized: None,
                                 pattern,
                                 names,
                                 release,
@@ -159,6 +197,32 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                     Some(char_array(&mut caller, &template, message.encode_utf16())?),
                 )),
             }
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
+        Import::ZonedPatternLocale.name(),
+        |mut caller: Caller<'_, T>,
+         handle: Option<Handle>,
+         locale: Object|
+         -> Result<Option<Handle>> {
+            // ISO constants have no compiled pattern and keep their fixed syntax.
+            let Some(handle) = handle else {
+                return Ok(None);
+            };
+            let locale = locale::decimal_locale(&mut caller, &locale)?;
+            let previous = get(&caller, &handle)?;
+            let program = if let Some(style) = previous.localized {
+                localized(previous.release, &locale, style)
+            } else {
+                Program {
+                    localized: None,
+                    pattern: previous.pattern.clone(),
+                    names: date_format::symbols(previous.release, &locale).time_names(),
+                    release: previous.release,
+                }
+            };
+            Ok(Some(ExternRef::new(&mut caller, program)?))
         },
     )?;
     linker.func_wrap(MODULE, Import::ZonedPatternFormat.name(), render::<T>)?;
@@ -244,9 +308,8 @@ fn render<T>(
         )
     } else {
         value
-            .format(style, region.as_deref())
+            .format_temporal(style, region.as_deref(), available)
             .map(|text| text.encode_utf16().collect())
-            .map_err(|message| (message, false))
     };
     let (text, status) = match result {
         Ok(text) => (text, 0),
@@ -263,18 +326,21 @@ fn parse<T>(
     input: GuestArray,
     style: i32,
     program: Option<Handle>,
+    resolver: i32,
     zone: Option<GuestArray>,
     release: i32,
 ) -> Result<Parsed> {
     let value = units(&mut caller, &input)?;
+    let resolver =
+        abi::Resolver::from_ordinal(resolver).context("invalid ResolverStyle ordinal")?;
     let zone = text(&mut caller, zone)?;
     let result = if let Some(program) = program {
         let program = get(&caller, &program)?;
         program
             .pattern
-            .parse(&value, &program.names, zone.as_deref(), release)
+            .parse(&value, &program.names, zone.as_deref(), release, resolver)
     } else {
-        abi::parse(&value, style, release)
+        abi::parse_with_resolver(&value, style, release, resolver)
     };
     super::parsed(&mut caller, &input, &value, result)
 }
@@ -292,18 +358,26 @@ fn temporal<T>(
     input: GuestArray,
     style: i32,
     program: Option<Handle>,
+    resolver: i32,
     zone: Option<GuestArray>,
     release: i32,
 ) -> Result<TemporalResult> {
     let value = units(&mut caller, &input)?;
+    let resolver =
+        abi::Resolver::from_ordinal(resolver).context("invalid ResolverStyle ordinal")?;
     let zone = text(&mut caller, zone)?;
     let result = if let Some(program) = program {
         let program = get(&caller, &program)?;
-        program
-            .pattern
-            .parse_temporal(&value, &program.names, zone.as_deref(), false, release)
+        program.pattern.parse_temporal(
+            &value,
+            &program.names,
+            zone.as_deref(),
+            false,
+            release,
+            resolver,
+        )
     } else {
-        abi::parse_temporal(&value, style, release, zone.as_deref())
+        abi::parse_temporal(&value, style, release, zone.as_deref(), resolver)
     };
     Ok(match result {
         Ok(value) => {

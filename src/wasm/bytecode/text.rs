@@ -1,6 +1,7 @@
 //! Java text formatting types and their WasmGC storage.
 
 mod boundaries;
+pub(super) use boundaries::locales_array;
 mod character_iterator;
 mod collator;
 pub(super) mod date_format;
@@ -185,7 +186,7 @@ impl Class {
             Format => &[],
             MessageFormat => message::FIELDS,
             DateFormat => date_format::DATE_FIELDS,
-            NumberFormat => &[],
+            NumberFormat => &[ValType::I32, EXTERN],
             SimpleDateFormat => date_format::FIELDS,
             DateSymbols => date_symbols::FIELDS,
             DecimalSymbols => decimal_symbols::FIELDS,

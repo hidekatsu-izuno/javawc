@@ -244,8 +244,14 @@ fn load_verification_mirror<R: Read + Seek>(
 ) -> Result<()> {
     code.push(W::Block(BlockType::Empty));
     exceptions::open_catch(code);
-    load_named(binary, loader, result, linker, code)?;
-    code.push(W::Br(2));
+    code.extend([
+        W::LocalGet(binary),
+        W::I32Const(0),
+        W::LocalGet(loader),
+        W::Call(linker.for_name_without_initialization()),
+        W::LocalSet(result),
+        W::Br(2),
+    ]);
     exceptions::close_catch(code);
     let missing = linker.exception(Builtin::ClassNotFoundException);
     code.extend([
@@ -811,6 +817,21 @@ impl DefinitionInput {
             W::Call(linker.import(Import::PublishDefinedClass)),
         ]);
         if linker.classes.target_release() >= 9 {
+            let module_class =
+                linker.builtin_instance(Builtin::Language(super::super::language::Class::Module));
+            code.push(W::LocalGet(receiver));
+            documents::field(class, dynamic_class::MIRROR_PACKAGE, mirror, code);
+            code.push(W::RefCastNonNull(HeapType::Concrete(string)));
+            documents::field(
+                module_class,
+                super::super::language::module::ID,
+                module,
+                code,
+            );
+            code.extend([
+                W::I32Eqz,
+                W::Call(linker.import(Import::RegisterLoaderPackageName)),
+            ]);
             code.extend([
                 W::LocalGet(mirror),
                 W::Call(linker.defined_class_package()),

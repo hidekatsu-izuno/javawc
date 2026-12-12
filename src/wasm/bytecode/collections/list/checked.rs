@@ -47,6 +47,12 @@ impl Method {
     runtime_methods! {
         [pub(super) fn] class, name, descriptor => Self;
         (Collections, "checkedCollection", COLLECTION_FACTORY) => Self::Factory(CheckedCollection),
+        (Collections, "checkedQueue", "(Ljava/util/Queue;Ljava/lang/Class;)Ljava/util/Queue;") => Self::Factory(CheckedQueue),
+        (CheckedQueue, "offer", ADD) => Self::Write(Queue, "offer", ADD, 1),
+        (CheckedQueue, "peek", ELEMENT) => Self::Delegate(Builtin::Collections(Queue), "peek", ELEMENT),
+        (CheckedQueue, "element", ELEMENT) => Self::Delegate(Builtin::Collections(Queue), "element", ELEMENT),
+        (CheckedQueue, "poll", ELEMENT) => Self::Delegate(Builtin::Collections(Queue), "poll", ELEMENT),
+        (CheckedQueue, "remove", ELEMENT) => Self::Delegate(Builtin::Collections(Queue), "remove", ELEMENT),
         (Collections, "checkedList", LIST_FACTORY) => Self::Factory(CheckedList),
         (Collections, "checkedSet", SET_FACTORY) => Self::Factory(CheckedSet),
         (Collections, "checkedSortedSet", SORTED_FACTORY) => Self::Factory(CheckedSortedSet),
@@ -71,8 +77,8 @@ impl Method {
         (CheckedCollection, "iterator", ITERATOR) => Self::Iterator(None),
         (CheckedCollection, "add", ADD) => Self::Write(Collection, "add", ADD, 1),
         (CheckedCollection, "addAll", ADD_ALL) => Self::AddAll(false),
-        (CheckedList | CheckedSet, "equals", ADD) => Self::Delegate(Builtin::Object, "equals", ADD),
-        (CheckedList | CheckedSet, "hashCode", "()I") => Self::Delegate(Builtin::Object, "hashCode", "()I"),
+        (CheckedList | CheckedSet | CheckedQueue, "equals", ADD) => Self::Delegate(Builtin::Object, "equals", ADD),
+        (CheckedList | CheckedSet | CheckedQueue, "hashCode", "()I") => Self::Delegate(Builtin::Object, "hashCode", "()I"),
         (CheckedSortedSet, "comparator", COMPARATOR) => Self::Delegate(Builtin::Collections(SortedSet), "comparator", COMPARATOR),
         (CheckedSortedSet, "first", ELEMENT) => Self::Delegate(Builtin::Collections(SortedSet), "first", ELEMENT),
         (CheckedSortedSet, "last", ELEMENT) => Self::Delegate(Builtin::Collections(SortedSet), "last", ELEMENT),

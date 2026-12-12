@@ -20,7 +20,7 @@ use crate::{
     },
 };
 
-use super::{Class, Layout, cast, channel, directory, input};
+use super::{Class, Layout, basic, basic::owner, cast, channel, directory, input};
 
 const SET: &str = "(Ljava/nio/file/Path;Ljava/lang/String;Ljava/lang/Object;[Ljava/nio/file/LinkOption;)Ljava/nio/file/Path;";
 const PROVIDER_SET: &str =
@@ -114,8 +114,8 @@ impl Method {
             }
             Self::WasiSet => set_attribute(linker, &mut code)?,
             Self::Get => get_attribute(linker, &mut code)?,
-            Self::GetPermissions => get_permissions(linker, &mut code)?,
-            Self::SetPermissions => set_permissions(linker, &mut code)?,
+            Self::GetPermissions => basic::posix::files(false, linker, &mut code)?,
+            Self::SetPermissions => basic::posix::files(true, linker, &mut code)?,
             Self::Enum(by_name) => {
                 if by_name {
                     super::super::super::enums::value_of(PERMISSION, linker, &mut code);
@@ -151,6 +151,65 @@ fn set_attribute<R: Read + Seek>(
     nonnull(NAME, linker, code);
     follows(OPTIONS_ARG, FOLLOW, TEMP, linker, code)?;
     let equals = virtual_call(Builtin::String, "equals", "(Ljava/lang/Object;)Z", linker)?;
+    if_owner(NAME, equals, linker, code);
+    let view = linker.builtin_instance(Builtin::NioPath(Class::BasicFile(basic::Kind::OwnerView)));
+    code.extend([W::LocalGet(PATH), W::LocalGet(FOLLOW), W::StructNew(view)]);
+    checked_value(
+        VALUE,
+        ELEMENT,
+        Builtin::NioPath(Class::UserPrincipal),
+        linker,
+        code,
+    )?;
+    code.extend([
+        W::Call(virtual_call(
+            owner::VIEW_TYPE,
+            "setOwner",
+            owner::WRITE,
+            linker,
+        )?),
+        W::Return,
+        W::End,
+    ]);
+    if_group(NAME, equals, linker, code);
+    let view = linker.builtin_instance(Builtin::NioPath(Class::BasicFile(basic::Kind::PosixView)));
+    code.extend([W::LocalGet(PATH), W::LocalGet(FOLLOW), W::StructNew(view)]);
+    checked_value(
+        VALUE,
+        ELEMENT,
+        Builtin::NioPath(Class::GroupPrincipal),
+        linker,
+        code,
+    )?;
+    code.extend([
+        W::Call(virtual_call(
+            basic::posix::VIEW_TYPE,
+            "setGroup",
+            basic::posix::SET_GROUP,
+            linker,
+        )?),
+        W::Return,
+        W::End,
+    ]);
+    for (attribute, operation) in [
+        ("unix:uid", Import::FileOwnerSet),
+        ("unix:gid", Import::FileGroupSet),
+    ] {
+        if_attribute(NAME, attribute, equals, linker, code);
+        nonnull(VALUE, linker, code);
+        let integer = Builtin::Wrapper(Primitive::Int);
+        layout.path_units(PATH, code);
+        code.push(W::LocalGet(FOLLOW));
+        checked_value(VALUE, ELEMENT, integer, linker, code)?;
+        code.extend([
+            W::Call(virtual_call(integer, "intValue", "()I", linker)?),
+            W::Call(linker.import(operation)),
+            W::LocalSet(STATUS),
+        ]);
+        super::access::normalize_missing(STATUS, linker.classes.target_release(), code);
+        directory::path_errors(&layout, PATH, STATUS, ERROR, linker, code)?;
+        code.extend([W::Return, W::End]);
+    }
     for &(name, mask) in DOS {
         if_attribute(NAME, name, equals, linker, code);
         let wrapper = Builtin::Wrapper(Primitive::Boolean);
@@ -224,6 +283,77 @@ fn get_attribute<R: Read + Seek>(
     nonnull(NAME, linker, code);
     follows(2, FOLLOW, TEMP, linker, code)?;
     let equals = virtual_call(Builtin::String, "equals", "(Ljava/lang/Object;)Z", linker)?;
+    if_owner(NAME, equals, linker, code);
+    let get_owner = input::call(
+        Builtin::NioPath(Class::Files),
+        "getOwner",
+        owner::GET,
+        linker,
+    )?;
+    code.extend([
+        W::LocalGet(PATH),
+        W::LocalGet(2),
+        W::Call(get_owner),
+        W::Return,
+        W::End,
+    ]);
+    let posix = Builtin::NioPath(Class::BasicFile(basic::Kind::UnixPosix));
+    let api = Builtin::NioPath(Class::BasicFile(basic::Kind::PosixAttributes));
+    let read = input::call(
+        Builtin::NioPath(Class::Files),
+        "readAttributes",
+        basic::QUERY,
+        linker,
+    )?;
+    let class = linker.classes.load_builtin(api);
+    let mirror = linker.class_mirror(class).1;
+    if_group(NAME, equals, linker, code);
+    code.extend([
+        W::LocalGet(PATH),
+        W::Call(mirror),
+        W::LocalGet(2),
+        W::Call(read),
+        W::Call(virtual_call(api, "group", basic::posix::GROUP, linker)?),
+        W::Return,
+        W::End,
+    ]);
+    if_attribute(NAME, "unix:gid", equals, linker, code);
+    code.extend([
+        W::LocalGet(PATH),
+        W::Call(mirror),
+        W::LocalGet(2),
+        W::Call(read),
+        cast(linker.classes.load_builtin(posix)),
+        W::StructGet {
+            struct_type_index: linker.classes.load_builtin(posix),
+            field_index: 0,
+        },
+        W::RefAsNonNull,
+        W::I32Const(crate::wasm::archive_runtime::filesystem::basic::GID),
+        W::Call(linker.import(Import::FileBasicNumber)),
+        W::I32WrapI64,
+        W::Call(linker.wrapper_factory(Primitive::Int)),
+        W::Return,
+        W::End,
+    ]);
+    if_attribute(NAME, "unix:uid", equals, linker, code);
+    layout.path_units(PATH, code);
+    code.extend([
+        W::LocalGet(FOLLOW),
+        W::I32Const(0), // Only request the numeric uid.
+        W::Call(linker.import(Import::FileOwnerGet)),
+        W::LocalSet(STATUS),
+        W::LocalSet(TEMP),
+        W::Drop,
+    ]);
+    super::access::normalize_missing(STATUS, linker.classes.target_release(), code);
+    directory::path_errors(&layout, PATH, STATUS, ERROR, linker, code)?;
+    code.extend([
+        W::LocalGet(TEMP),
+        W::Call(linker.wrapper_factory(Primitive::Int)),
+        W::Return,
+        W::End,
+    ]);
     for &(name, mask) in DOS {
         if_attribute(NAME, name, equals, linker, code);
         let boxed = linker.wrapper_factory(Primitive::Boolean);
@@ -273,81 +403,6 @@ fn get_attribute<R: Read + Seek>(
     ]);
     unsupported(NAME, ERROR, linker, code)?;
     Ok(vec![ValType::I32, ValType::I32, ValType::I32, PAYLOAD])
-}
-
-fn get_permissions<R: Read + Seek>(
-    linker: &mut Linker<R>,
-    code: &mut Vec<W<'static>>,
-) -> Result<Vec<ValType>> {
-    const PATH: u32 = 0;
-    const FOLLOW: u32 = 2;
-    const TEMP: u32 = 3;
-    const STATUS: u32 = 4;
-    const ERROR: u32 = 5;
-    const SET: u32 = 6;
-    let layout = Layout::new(linker)?;
-    directory::check_wasi_path(&layout, PATH, linker, code);
-    follows(1, FOLLOW, TEMP, linker, code)?;
-    layout.path_units(PATH, code);
-    code.extend([
-        W::I32Const(abi::GET_MODE),
-        W::LocalGet(FOLLOW),
-        W::I32Const(0),
-        W::Call(linker.import(Import::FileAttributeValue)),
-    ]);
-    outcome(&layout, PATH, STATUS, ERROR, linker, code)?;
-    let set = Builtin::Collections(collections::Class::HashSet);
-    let (class, init) = input::construct(set, "()V", linker)?;
-    let add = virtual_call(set, "add", "(Ljava/lang/Object;)Z", linker)?;
-    code.extend([W::StructNewDefault(class), W::LocalTee(SET), W::Call(init)]);
-    for (index, &name) in PERMISSIONS.iter().enumerate() {
-        let constant = linker.object_constant(PERMISSION, name);
-        code.extend([
-            W::LocalGet(STATUS),
-            W::I32Const(0o400 >> index),
-            W::I32And,
-            W::If(BlockType::Empty),
-            W::Call(linker.initialize(constant.owner)),
-            W::LocalGet(SET),
-            W::GlobalGet(constant.index),
-            W::Call(add),
-            W::Drop,
-            W::End,
-        ]);
-    }
-    code.push(W::LocalGet(SET));
-    Ok(vec![
-        ValType::I32,
-        ValType::I32,
-        ValType::I32,
-        PAYLOAD,
-        PAYLOAD,
-    ])
-}
-
-fn set_permissions<R: Read + Seek>(
-    linker: &mut Linker<R>,
-    code: &mut Vec<W<'static>>,
-) -> Result<Vec<ValType>> {
-    const PATH: u32 = 0;
-    const ITERATOR: u32 = 2;
-    const ELEMENT: u32 = 3;
-    const MASK: u32 = 4;
-    const STATUS: u32 = 5;
-    const ERROR: u32 = 6;
-    let layout = Layout::new(linker)?;
-    directory::check_wasi_path(&layout, PATH, linker, code);
-    permissions_mask(1, ITERATOR, ELEMENT, MASK, linker, code)?;
-    layout.path_units(PATH, code);
-    code.extend([
-        W::I32Const(abi::SET_MODE),
-        W::I32Const(1),
-        W::LocalGet(MASK),
-        W::Call(linker.import(Import::FileAttributeValue)),
-    ]);
-    outcome(&layout, PATH, STATUS, ERROR, linker, code)?;
-    code.push(W::LocalGet(PATH));
-    Ok(vec![PAYLOAD, PAYLOAD, ValType::I32, ValType::I32, PAYLOAD])
 }
 
 pub(super) fn permissions_mask<R: Read + Seek>(
@@ -454,7 +509,7 @@ pub(super) fn follows<R: Read + Seek>(
     Ok(())
 }
 
-fn outcome<R: Read + Seek>(
+pub(super) fn outcome<R: Read + Seek>(
     layout: &Layout,
     path: u32,
     status: u32,
@@ -475,6 +530,46 @@ fn outcome<R: Read + Seek>(
     directory::path_errors(layout, path, status, failure, linker, code)?;
     code.extend([W::Unreachable, W::End]);
     Ok(())
+}
+
+fn if_group<R: Read + Seek>(
+    local: u32,
+    equals: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) {
+    code.extend([
+        W::LocalGet(local),
+        W::Call(concat::word("posix:group", linker)),
+        W::Call(equals),
+        W::LocalGet(local),
+        W::Call(concat::word("unix:group", linker)),
+        W::Call(equals),
+        W::I32Or,
+        W::If(BlockType::Empty),
+    ]);
+}
+
+fn if_owner<R: Read + Seek>(
+    local: u32,
+    equals: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) {
+    for (index, name) in ["owner:owner", "posix:owner", "unix:owner"]
+        .into_iter()
+        .enumerate()
+    {
+        code.extend([
+            W::LocalGet(local),
+            W::Call(concat::word(name, linker)),
+            W::Call(equals),
+        ]);
+        if index != 0 {
+            code.push(W::I32Or);
+        }
+    }
+    code.push(W::If(BlockType::Empty));
 }
 
 fn if_attribute<R: Read + Seek>(

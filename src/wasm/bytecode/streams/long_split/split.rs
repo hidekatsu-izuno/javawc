@@ -26,6 +26,10 @@ pub(super) fn split<R: Read + Seek>(
         W::I32Const(Stage::LongRange as i32),
         W::I32Eq,
         W::I32Or,
+        W::LocalGet(STAGE),
+        W::I32Const(Stage::SizedGenerate as i32),
+        W::I32Eq,
+        W::I32Or,
         W::I32Eqz,
         W::If(BlockType::Empty),
         W::RefNull(NULL_REF),
@@ -59,6 +63,23 @@ pub(super) fn split<R: Read + Seek>(
         W::I64ShrU,
         W::LocalSet(HALF),
     ]);
+    // Split only the remaining length. Both halves draw from the same supplier.
+    any_stage(STAGE, &[Stage::SizedGenerate], code);
+    code.extend(field(stream, STREAM, ARGUMENT));
+    code.push(W::LocalSet(PREFIX));
+    code.extend(field(stream, STREAM, REMAINING));
+    code.extend([W::LocalGet(HALF), W::I64Sub, W::LocalSet(MID)]);
+    code.extend(write(stream, STREAM, REMAINING, W::LocalGet(MID)));
+    source_with_longs(
+        Stage::SizedGenerate,
+        W::LocalGet(PREFIX),
+        (W::I32Const(0), W::I32Const(0)),
+        (W::LocalGet(HALF), W::I64Const(0)),
+        linker,
+        code,
+    );
+    code.extend([W::StructNew(view), W::Return, W::End]);
+
     any_stage(STAGE, &[Stage::LongArray], code);
     code.extend(field(stream, STREAM, ARGUMENT));
     code.push(W::LocalSet(PREFIX));
@@ -120,7 +141,15 @@ pub(in crate::wasm::bytecode::streams) fn flags<R: Read + Seek>(
     let mut code = field(stream, 0, KIND).to_vec();
     code.push(W::LocalSet(STAGE));
     for (stages, flags) in [
+        (
+            &[Stage::IntArray, Stage::DoubleArray][..],
+            ORDERED | IMMUTABLE | SIZE_FLAGS,
+        ),
         (&[Stage::Generate, Stage::LongGenerate][..], IMMUTABLE),
+        (
+            &[Stage::SizedGenerate][..],
+            IMMUTABLE | NONNULL | SIZE_FLAGS,
+        ),
         (&[Stage::LongIterate][..], IMMUTABLE | NONNULL | ORDERED),
     ] {
         any_stage(STAGE, stages, &mut code);
@@ -182,11 +211,32 @@ pub(in crate::wasm::bytecode::streams) fn flags<R: Read + Seek>(
         W::I32And,
         W::LocalSet(FLAGS),
     ]);
+    // Java 8 implements boxed() with mapToObj, which drops both properties.
+    if linker.classes.target_release() == 8 {
+        any_stage(
+            STAGE,
+            &[Stage::BoxInt, Stage::BoxLong, Stage::BoxDouble],
+            &mut code,
+        );
+        code.extend([
+            W::LocalGet(FLAGS),
+            W::I32Const(!(SORTED | DISTINCT)),
+            W::I32And,
+            W::Return,
+            W::End,
+        ]);
+    }
     for (stages, mask) in [
         (
             &[
                 Stage::Map,
                 Stage::LongMap,
+                Stage::IntMap,
+                Stage::IntToObject,
+                Stage::ObjectToInt,
+                Stage::DoubleMap,
+                Stage::DoubleToObject,
+                Stage::ObjectToDouble,
                 Stage::LongToObject,
                 Stage::ObjectToLong,
             ][..],
@@ -200,6 +250,8 @@ pub(in crate::wasm::bytecode::streams) fn flags<R: Read + Seek>(
             &[
                 Stage::Filter,
                 Stage::LongFilter,
+                Stage::IntFilter,
+                Stage::DoubleFilter,
                 Stage::TakeWhile,
                 Stage::LongTakeWhile,
                 Stage::DropWhile,

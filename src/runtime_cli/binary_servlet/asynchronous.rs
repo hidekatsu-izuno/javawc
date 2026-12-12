@@ -106,7 +106,7 @@ pub(super) struct Cycle {
     deadline: Option<Instant>,
     pub(super) request_path: RequestPath,
     pub(super) request_servlet: i32,
-    pub(super) request_queries: Vec<String>,
+    pub(super) parameters: std::sync::Arc<super::parameters::ParameterView>,
     listeners: Vec<Listener>,
     failure: Option<GuestRoot>,
     error_notified: bool,
@@ -117,7 +117,7 @@ impl Cycle {
         id: i64,
         request_path: RequestPath,
         request_servlet: i32,
-        request_queries: Vec<String>,
+        parameters: std::sync::Arc<super::parameters::ParameterView>,
     ) -> Self {
         Self {
             id,
@@ -128,7 +128,7 @@ impl Cycle {
             deadline: None,
             request_path,
             request_servlet,
-            request_queries,
+            parameters,
             listeners: Vec::new(),
             failure: None,
             error_notified: false,
@@ -299,7 +299,10 @@ impl Deployment {
             // The initial dispatch's error page has already run. Take one
             // snapshot before any onError listener can change the attribute.
             let reported = self.async_initial_error_cause();
-            self.notify_cycle(abi::ASYNC_ON_ERROR, Some(reported.as_ref().unwrap_or(&failure)));
+            self.notify_cycle(
+                abi::ASYNC_ON_ERROR,
+                Some(reported.as_ref().unwrap_or(&failure)),
+            );
             if self.has_async_completion() {
                 return Ok(Some(self.park_active()));
             }
@@ -663,12 +666,19 @@ impl Deployment {
     }
 
     fn async_initial_error_cause(&mut self) -> Option<GuestRoot> {
-        let context = self.active_exchange().async_cycle.as_ref()?.context.clone()?;
+        let context = self
+            .active_exchange()
+            .async_cycle
+            .as_ref()?
+            .context
+            .clone()?;
         let read = self.asynchronous.as_ref()?.error_cause.as_ref()?;
         let mut scope = RootScope::new(&mut self.store);
         let context = context.to_rooted(&mut scope);
         let cause = read.call(&mut scope, Some(context)).and_then(|cause| {
-            cause.map(|cause| cause.to_owned_rooted(&mut scope)).transpose()
+            cause
+                .map(|cause| cause.to_owned_rooted(&mut scope))
+                .transpose()
         });
         match cause {
             Ok(cause) => cause,
@@ -974,7 +984,7 @@ fn action(
                 return Ok(0);
             };
             exchange.async_generation = id;
-            let (request_path, request_servlet, request_queries) =
+            let (request_path, request_servlet, parameters) =
                 if timeout == abi::ASYNC_START_ORIGINAL_REQUEST {
                     let path = exchange
                         .async_original
@@ -983,22 +993,17 @@ fn action(
                     (
                         path.unwrap_or(&exchange.view).clone(),
                         exchange.original_servlet,
-                        Vec::new(),
+                        exchange.parameters_state.view.clone(),
                     )
                 } else {
                     // The old start selector also used the request at the point of the call.
                     (
                         exchange.view.clone(),
                         exchange.role_servlet(),
-                        exchange.dispatch_queries().map(str::to_owned).collect(),
+                        exchange.parameter_view().clone(),
                     )
                 };
-            exchange.async_cycle = Some(Cycle::new(
-                id,
-                request_path,
-                request_servlet,
-                request_queries,
-            ));
+            exchange.async_cycle = Some(Cycle::new(id, request_path, request_servlet, parameters));
             return Ok(id);
         }
         abi::ASYNC_READ_LISTENER => {

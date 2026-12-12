@@ -1,6 +1,7 @@
 //! File system and provider objects backed by the archive runtime.
 
 mod matcher;
+mod principal;
 mod providers;
 
 pub(super) use matcher::ErrorMethod;
@@ -50,13 +51,19 @@ pub(in crate::wasm::bytecode) enum Singleton {
     Provider,
     Installed,
     BasicViews,
+    Lookup,
+    Owner,
+    Group,
+    Everyone,
 }
+pub(in crate::wasm::bytecode) const SINGLETON_COUNT: usize = Singleton::Everyone as usize + 1;
 
 #[derive(Clone, Copy)]
 pub(in crate::wasm::bytecode) enum Method {
     Abstract,
     Constructor,
     DefaultStatic,
+    Principal(principal::Op),
     DefaultPath,
     Provider,
     String(&'static str),
@@ -83,7 +90,7 @@ pub(super) fn pattern_error_signatures(
 impl Method {
     runtime_methods! {
         class, name, descriptor => Self;
-        (FileSystem | Provider, "<init>", "()V") => Self::Constructor,
+        (FileSystem | Provider | PrincipalLookup, "<init>", "()V") => Self::Constructor,
         (FileSystems, "getDefault", FS) => Self::DefaultStatic,
         (FileSystems, "getFileSystem", URI_FS) => Self::Select(UriDispatch::Open),
         (FileSystems, "newFileSystem", URI_NEW_FS) => Self::Select(UriDispatch::Create(false)),
@@ -104,6 +111,16 @@ impl Method {
         (FileSystem, "getPathMatcher", PATH_MATCHER) => Self::Abstract,
         (FileSystem, "getUserPrincipalLookupService", "()Ljava/nio/file/attribute/UserPrincipalLookupService;") => Self::Abstract,
         (FileSystem, "newWatchService", "()Ljava/nio/file/WatchService;") => Self::Abstract,
+        (WasiFileSystem, "getUserPrincipalLookupService", "()Ljava/nio/file/attribute/UserPrincipalLookupService;") => Self::Principal(principal::Op::Service),
+        (PrincipalLookup, "lookupPrincipalByName", "(Ljava/lang/String;)Ljava/nio/file/attribute/UserPrincipal;") => Self::Abstract,
+        (PrincipalLookup, "lookupPrincipalByGroupName", "(Ljava/lang/String;)Ljava/nio/file/attribute/GroupPrincipal;") => Self::Abstract,
+        (WasiLookup, "lookupPrincipalByName", "(Ljava/lang/String;)Ljava/nio/file/attribute/UserPrincipal;") => Self::Principal(principal::Op::Lookup(false)),
+        (WasiLookup, "lookupPrincipalByGroupName", "(Ljava/lang/String;)Ljava/nio/file/attribute/GroupPrincipal;") => Self::Principal(principal::Op::Lookup(true)),
+        (PrincipalMissing, "<init>", "(Ljava/lang/String;)V") => Self::Principal(principal::Op::Init),
+        (PrincipalMissing, "getName", STRING) => Self::Principal(principal::Op::MissingName),
+        (WasiUser | WasiGroup, "getName" | "toString", STRING) => Self::Principal(principal::Op::Name(class)),
+        (WasiUser | WasiGroup, "hashCode", "()I") => Self::Principal(principal::Op::Hash(class)),
+        (WasiUser | WasiGroup, "equals", "(Ljava/lang/Object;)Z") => Self::Principal(principal::Op::Equal(class)),
         (WasiFileSystem, "provider", PROVIDER) => Self::Provider,
         (WasiFileSystem, "isOpen", BOOL) => Self::Boolean(true),
         (WasiFileSystem, "isReadOnly", BOOL) => Self::Boolean(false),
@@ -161,6 +178,7 @@ impl Method {
                 Vec::new()
             }
             Self::Constructor => Vec::new(),
+            Self::Principal(op) => op.emit(linker, &mut code)?,
             Self::DefaultStatic | Self::DefaultPath => {
                 default_file_system(linker, &mut code);
                 Vec::new()
@@ -272,10 +290,24 @@ fn views<R: Read + Seek>(
         W::StructNewDefault(set),
         W::LocalTee(1),
     ]);
+    let add = virtual_call(
+        Builtin::Collections(HashSet),
+        "add",
+        "(Ljava/lang/Object;)Z",
+        linker,
+    )?;
     let basic = concat::word("basic", linker);
     collections::singleton_list(linker, code, |code| code.push(W::Call(basic)))?;
     code.extend([
         W::Call(init),
+        W::LocalGet(1),
+        W::Call(concat::word("posix", linker)),
+        W::Call(add),
+        W::Drop,
+        W::LocalGet(1),
+        W::Call(concat::word("owner", linker)),
+        W::Call(add),
+        W::Drop,
         W::LocalGet(1),
         W::Call(wrap),
         W::GlobalSet(global),

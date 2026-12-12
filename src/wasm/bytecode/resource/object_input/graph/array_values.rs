@@ -162,6 +162,14 @@ pub(super) fn read<R: Read + Seek>(
     if release < 21 {
         reject_negative(stream, length, element, linker, &mut code)?;
     }
+    if release >= 9 {
+        code.extend([
+            W::LocalGet(0),
+            W::LocalGet(mirror),
+            W::LocalGet(length),
+            W::Call(linker.object_graph(Helper::Check)),
+        ]);
+    }
     linker.dynamic_arrays()?;
     code.extend([
         W::LocalGet(mirror),

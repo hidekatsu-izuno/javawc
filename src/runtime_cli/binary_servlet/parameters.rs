@@ -1,9 +1,12 @@
 //! Lazy request parameter parsing over the active Servlet body stream.
 
-use std::borrow::Cow;
+use std::{
+    borrow::Cow,
+    sync::{Arc, OnceLock},
+};
 
 use hyper::{Method, header};
-use indexmap::IndexMap;
+use indexmap::{IndexMap, IndexSet};
 use javawc::wasm::archive_runtime::{Import, MODULE, servlet_parameters as abi};
 use wasmtime::{ArrayRef, ArrayRefPre, Caller, EqRef, Linker, Result, Rooted, StructRef, Val};
 
@@ -16,8 +19,39 @@ pub(super) const MAX_POST_BYTES: i32 = 2 * 1024 * 1024;
 const MAX_PARAMETERS: usize = 1_000;
 const FORM: &str = "application/x-www-form-urlencoded";
 
+// A dispatch owns its map and can retain that view across startAsync.
+// The host root keeps the WasmGC map alive until the last owner is gone.
+#[derive(Default)]
+pub(super) struct ParameterView {
+    map: OnceLock<wasmtime::OwnedRooted<EqRef>>,
+    parent: Option<Arc<Self>>,
+    query: Option<String>,
+    parsed: OnceLock<std::result::Result<Arc<Parsed>, Failure>>,
+    // Only entries added or overridden by this dispatch are retained here.
+    pairs: OnceLock<wasmtime::OwnedRooted<ArrayRef>>,
+}
+
+impl ParameterView {
+    pub(super) fn child(self: &Arc<Self>, query: Option<String>) -> Arc<Self> {
+        Arc::new(Self {
+            parent: Some(self.clone()),
+            query,
+            ..Self::default()
+        })
+    }
+
+    fn ancestors(self: &Arc<Self>) -> impl Iterator<Item = &Arc<Self>> {
+        std::iter::successors(Some(self), |view| view.parent.as_ref())
+    }
+
+    pub(super) fn queries(self: &Arc<Self>) -> impl Iterator<Item = &str> {
+        self.ancestors().filter_map(|view| view.query.as_deref())
+    }
+}
+
 #[derive(Default)]
 pub(super) struct RequestParameters {
+    pub(super) view: Arc<ParameterView>,
     input: Input,
     header_encoding: Option<String>,
     override_encoding: Option<String>,
@@ -38,10 +72,10 @@ enum State {
     #[default]
     Initial,
     Reading,
-    Complete(std::result::Result<Parsed, Failure>),
+    Complete(std::result::Result<Arc<Parsed>, Failure>),
 }
 
-#[derive(Clone, Default)]
+#[derive(Default)]
 struct Parsed {
     values: IndexMap<String, Vec<String>>,
     count: usize,
@@ -143,6 +177,7 @@ impl RequestParameters {
     pub(super) fn multipart_completed(&mut self) {
         if matches!(self.state, State::Complete(Ok(_))) {
             self.state = State::Initial;
+            self.view = Arc::default();
         }
     }
 }
@@ -247,7 +282,7 @@ fn parse(caller: &mut Caller<'_, Host>, token: i64) -> Result<()> {
                     }
                     Ok(parsed)
                 });
-            exchange.parameters_state.state = State::Complete(result);
+            exchange.parameters_state.state = State::Complete(result.map(Arc::new));
         }
         return Ok(());
     }
@@ -255,7 +290,7 @@ fn parse(caller: &mut Caller<'_, Host>, token: i64) -> Result<()> {
         || exchange.method != Method::POST
         || !is_form(exchange)
     {
-        exchange.parameters_state.state = State::Complete(Ok(parsed));
+        exchange.parameters_state.state = State::Complete(Ok(Arc::new(parsed)));
         return Ok(());
     }
 
@@ -280,7 +315,7 @@ fn parse(caller: &mut Caller<'_, Host>, token: i64) -> Result<()> {
         }
     };
     if let Some(exchange) = active(caller, token) {
-        exchange.parameters_state.state = State::Complete(result);
+        exchange.parameters_state.state = State::Complete(result.map(Arc::new));
     }
     Ok(())
 }
@@ -315,31 +350,52 @@ fn is_form(exchange: &Exchange) -> bool {
         })
 }
 
-fn effective(exchange: &Exchange) -> std::result::Result<Cow<'_, Parsed>, Failure> {
-    let base = match &exchange.parameters_state.state {
+type Layer = (Arc<ParameterView>, Arc<Parsed>);
+
+fn layers(exchange: &Exchange) -> std::result::Result<Vec<Layer>, Failure> {
+    let state = &exchange.parameters_state;
+    let base = match &state.state {
         State::Initial | State::Reading => return Err(Failure::Reentrant),
         State::Complete(result) => result.as_ref().map_err(|&failure| failure)?,
     };
-    let mut queries = exchange.dispatch_queries().peekable();
-    if queries.peek().is_none() {
-        return Ok(Cow::Borrowed(base));
+    let mut count = base.count;
+    let mut layers = Vec::new();
+    for view in exchange.parameter_view().ancestors() {
+        if view.parent.is_none() {
+            layers.push((view.clone(), base.clone()));
+            break;
+        }
+        let Some(query) = view.query.as_deref().filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        let parsed = view
+            .parsed
+            .get_or_init(|| {
+                // A dispatcher receives a Java string, unlike the original HTTP
+                // query. Tomcat first encodes that string, then decodes form
+                // escapes. Without an explicit charset those defaults differ.
+                let encoding = state.form_encoding();
+                let bytes = encoding.encode_strict(query).ok_or(Failure::Invalid)?;
+                let charset =
+                    if state.explicit_encoding().is_some() || state.default_encoding.is_some() {
+                        encoding
+                    } else {
+                        TextEncoding::Utf8
+                    };
+                let mut parsed = Parsed::default();
+                parsed.read(&bytes, charset)?;
+                Ok(Arc::new(parsed))
+            })
+            .as_ref()
+            .map_err(|&failure| failure)?;
+        count += parsed.count;
+        if count > MAX_PARAMETERS {
+            return Err(Failure::Limit);
+        }
+        layers.push((view.clone(), parsed.clone()));
     }
-    let mut merged = Parsed::default();
-    for query in queries {
-        merged.read(query.as_bytes(), TextEncoding::Utf8)?;
-    }
-    if merged.count + base.count > MAX_PARAMETERS {
-        return Err(Failure::Limit);
-    }
-    for (name, values) in &base.values {
-        merged
-            .values
-            .entry(name.clone())
-            .or_default()
-            .extend(values.iter().cloned());
-    }
-    merged.count += base.count;
-    Ok(Cow::Owned(merged))
+    layers.reverse();
+    Ok(layers)
 }
 
 pub(super) fn link(linker: &mut Linker<Host>) -> Result<()> {
@@ -381,6 +437,23 @@ pub(super) fn link(linker: &mut Linker<Host>) -> Result<()> {
             }))
         },
     )?;
+    linker.func_wrap(
+        MODULE,
+        Import::ServletParameterMap.name(),
+        |mut caller: Caller<'_, Host>,
+         token: i64,
+         map: Option<Rooted<EqRef>>|
+         -> Result<Option<Rooted<EqRef>>> {
+            let Some(exchange) = active(&mut caller, token) else {
+                return Ok(map);
+            };
+            let view = exchange.parameter_view().clone();
+            if let Some(map) = map {
+                let _ = view.map.set(map.to_owned_rooted(&mut caller)?);
+            }
+            Ok(view.map.get().map(|map| map.to_rooted(&mut caller)))
+        },
+    )?;
     linker.func_wrap(MODULE, Import::ServletParameters.name(), parameters)?;
     Ok(())
 }
@@ -409,34 +482,44 @@ fn parameters(
     text: Rooted<StructRef>,
     chars: GuestArray,
 ) -> Result<(i32, Option<Rooted<EqRef>>)> {
+    if mode & abi::DISPATCH_AWARE != 0
+        && let Some(exchange) = active(&mut caller, token)
+        && !Arc::ptr_eq(exchange.parameter_view(), &exchange.parameters_state.view)
+    {
+        return Ok((abi::USE_MAP, None));
+    }
+    let mode = mode & !abi::DISPATCH_AWARE;
     let name = name.map(|chars| string(&mut caller, &chars)).transpose()?;
     parse(&mut caller, token)?;
-    let selection = match active(&mut caller, token)
-        .map(|exchange| effective(exchange))
+    let layers = match active(&mut caller, token)
+        .map(|exchange| layers(exchange))
         .transpose()
     {
-        Ok(Some(parsed)) => match mode {
-            abi::FIRST => Selection::First(
-                name.as_ref()
-                    .and_then(|name| parsed.values.get(name))
-                    .and_then(|values| values.first())
-                    .cloned(),
-            ),
-            abi::VALUES => Selection::List(
-                name.as_ref()
-                    .and_then(|name| parsed.values.get(name))
-                    .cloned(),
-            ),
-            abi::NAMES => Selection::List(Some(parsed.values.keys().cloned().collect())),
-            abi::MAP => Selection::Map(parsed.into_owned().values),
-            _ => wasmtime::bail!("unknown Servlet parameter operation {mode}"),
-        },
-        Ok(None) => match mode {
-            abi::NAMES => Selection::List(Some(Vec::new())),
-            abi::MAP => Selection::Map(IndexMap::new()),
-            _ => return Ok((abi::OK, None)),
-        },
+        Ok(Some(layers)) => layers,
+        Ok(None) => Vec::new(),
         Err(failure) => return Ok((failure.status(), None)),
+    };
+    let named = || {
+        layers
+            .iter()
+            .rev()
+            .filter_map(|(_, parsed)| parsed.values.get(name.as_ref()?))
+    };
+    let selection = match mode {
+        abi::FIRST => Selection::First(named().find_map(|values| values.first()).cloned()),
+        abi::VALUES => {
+            let values: Vec<_> = named().flatten().cloned().collect();
+            Selection::List((!values.is_empty()).then_some(values))
+        }
+        abi::NAMES => {
+            let names: IndexSet<_> = layers
+                .iter()
+                .flat_map(|(_, parsed)| parsed.values.keys())
+                .collect();
+            Selection::List(Some(names.into_iter().cloned().collect()))
+        }
+        abi::MAP => Selection::Map,
+        _ => wasmtime::bail!("unknown Servlet parameter operation {mode}"),
     };
     let text_type = text.ty(&caller)?;
     let values_type = values.ty(&caller)?;
@@ -451,20 +534,17 @@ fn parameters(
             .map(|values| text_values(&mut caller, &allocator, &string_array, &chars, &values))
             .transpose()?
             .map(|array| array.to_eqref()),
-        Selection::Map(selected) => {
-            let mut entries = Vec::with_capacity(selected.len() * 2);
-            for (name, values) in selected {
-                let name = text_value(&mut caller, &allocator, &chars, &name)?;
-                let values = text_values(&mut caller, &allocator, &string_array, &chars, &values)?;
-                entries.extend([
-                    Val::AnyRef(Some(name.into())),
-                    Val::AnyRef(Some(values.into())),
-                ]);
-            }
-            let ty = pairs.ty(&caller)?;
-            let pairs = ArrayRefPre::new(&mut caller, ty);
-            Some(ArrayRef::new_fixed(&mut caller, &pairs, &entries)?.to_eqref())
-        }
+        Selection::Map => Some(
+            map_pairs(
+                &mut caller,
+                &layers,
+                &allocator,
+                &string_array,
+                &chars,
+                &pairs,
+            )?
+            .to_eqref(),
+        ),
     };
     Ok((abi::OK, result))
 }
@@ -472,7 +552,75 @@ fn parameters(
 enum Selection {
     First(Option<String>),
     List(Option<Vec<String>>),
-    Map(IndexMap<String, Vec<String>>),
+    Map,
+}
+
+// A dispatch shallow-copies its parent's map. For a repeated key, prepend
+// the new values to the current Java array, including any application edits.
+fn map_pairs(
+    caller: &mut Caller<'_, Host>,
+    layers: &[Layer],
+    allocator: &PayloadAllocator,
+    strings: &ArrayRefPre,
+    chars: &GuestArray,
+    template: &GuestArray,
+) -> Result<GuestArray> {
+    let ty = template.ty(&*caller)?;
+    let pairs = ArrayRefPre::new(&mut *caller, ty);
+    let mut entries: Vec<Val> = Vec::new();
+    let mut positions: IndexMap<&String, usize> = IndexMap::new();
+    for (view, parsed) in layers {
+        let array = if let Some(root) = view.pairs.get() {
+            root.to_rooted(&mut *caller)
+        } else {
+            let mut additions = Vec::with_capacity(parsed.values.len() * 2);
+            for (name, values) in &parsed.values {
+                let (key, array) = if let Some(&pos) = positions.get(name) {
+                    let mut data = Vec::with_capacity(values.len());
+                    for value in values {
+                        data.push(Val::AnyRef(Some(
+                            text_value(caller, allocator, chars, value)?.into(),
+                        )));
+                    }
+                    let old: &Val = &entries[pos + 1];
+                    let previous = old
+                        .unwrap_anyref()
+                        .expect("parameter array")
+                        .unwrap_array(&*caller)?;
+                    data.extend(previous.elems(&mut *caller)?);
+                    (
+                        entries[pos].clone(),
+                        ArrayRef::new_fixed(&mut *caller, strings, &data)?,
+                    )
+                } else {
+                    let key = text_value(caller, allocator, chars, name)?;
+                    (
+                        Val::AnyRef(Some(key.into())),
+                        text_values(caller, allocator, strings, chars, values)?,
+                    )
+                };
+                additions.extend([key, Val::AnyRef(Some(array.into()))]);
+            }
+            let array = ArrayRef::new_fixed(&mut *caller, &pairs, &additions)?;
+            let _ = view.pairs.set(array.to_owned_rooted(&mut *caller)?);
+            array
+        };
+        if layers.len() == 1 {
+            return Ok(array);
+        }
+        let mut fields = array.elems(&mut *caller)?;
+        for name in parsed.values.keys() {
+            let key = fields.next().expect("cached parameter key");
+            let array = fields.next().expect("cached parameter values");
+            let position = *positions.entry(name).or_insert(entries.len());
+            if position == entries.len() {
+                entries.extend([key, array]);
+            } else {
+                entries[position + 1] = array;
+            }
+        }
+    }
+    ArrayRef::new_fixed(caller, &pairs, &entries)
 }
 
 pub(super) fn text_value(

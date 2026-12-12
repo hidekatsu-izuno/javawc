@@ -247,7 +247,9 @@ fn finish<R: Read + Seek>(
         W::Call(linker.import(Import::ZonedBuilderFinish)),
         W::LocalGet(1),
         W::RefNull(NULL_REF),
-        W::StructNew(linker.builtin_instance(Formatter.builtin())),
+        W::RefNull(NULL_REF),
     ]);
+    super::formatters::push_resolver("SMART", linker, code);
+    code.extend([W::StructNew(linker.builtin_instance(Formatter.builtin()))]);
     Ok(locals)
 }

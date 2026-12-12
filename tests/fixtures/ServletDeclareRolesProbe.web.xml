@@ -1,0 +1,30 @@
+<web-app xmlns="https://jakarta.ee/xml/ns/jakartaee" version="6.1">
+  <listener><listener-class>ServletDeclareRolesProbe$Startup</listener-class></listener>
+  <servlet>
+    <servlet-name>roles</servlet-name>
+    <servlet-class>ServletDeclareRolesProbe</servlet-class>
+  </servlet>
+  <servlet-mapping><servlet-name>roles</servlet-name><url-pattern>/roles/*</url-pattern></servlet-mapping>
+  <security-constraint>
+    <web-resource-collection><web-resource-name>all</web-resource-name><url-pattern>/roles/all</url-pattern></web-resource-collection>
+    <auth-constraint><role-name>*</role-name></auth-constraint>
+  </security-constraint>
+  <security-constraint>
+    <web-resource-collection><web-resource-name>authenticated</web-resource-name><url-pattern>/roles/any</url-pattern></web-resource-collection>
+    <auth-constraint><role-name>**</role-name></auth-constraint>
+  </security-constraint>
+  <security-constraint>
+    <web-resource-collection><web-resource-name>static</web-resource-name><url-pattern>/roles/static</url-pattern></web-resource-collection>
+    <auth-constraint><role-name>base</role-name></auth-constraint>
+  </security-constraint>
+  <security-constraint>
+    <web-resource-collection>
+      <web-resource-name>method</web-resource-name>
+      <url-pattern>/roles/method</url-pattern>
+      <http-method>GET</http-method>
+    </web-resource-collection>
+    <auth-constraint><role-name>*</role-name></auth-constraint>
+  </security-constraint>
+  <login-config><auth-method>BASIC</auth-method><realm-name>test</realm-name></login-config>
+  <security-role><role-name>base</role-name></security-role>
+</web-app>

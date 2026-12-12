@@ -17,6 +17,7 @@ pub(super) fn emit<R: Read + Seek>(
     site: &DynamicCall<'_>,
     linker: &mut Linker<R>,
     resolution: &mut Resolution,
+    invocation: bool,
 ) -> Result<()> {
     ensure!(
         matches!(site.handle_kind, 6 | 8),
@@ -30,7 +31,7 @@ pub(super) fn emit<R: Read + Seek>(
     };
     let call = MethodCall::resolve(caller, &handle, linker)?;
     let lookup_class = Type::Reference(linker.classes.load_builtin(lookup::BUILTIN));
-    if call.parameters.len() < 2 || call.parameters[0] != lookup_class {
+    if !invocation && (call.parameters.len() < 2 || call.parameters[0] != lookup_class) {
         resolution.code.extend(exceptions::throw_new(
             linker.exception(Builtin::BootstrapMethodError),
         ));
@@ -40,7 +41,28 @@ pub(super) fn emit<R: Read + Seek>(
     if !call.check_arity(3 + static_arguments.len(), linker, &mut resolution.code) {
         return Ok(());
     }
-    let expected = Type::parse(&mut site.descriptor.as_str(), linker)?;
+    let (expected, metadata, load_metadata) = if invocation {
+        (
+            Type::Reference(
+                linker
+                    .classes
+                    .load_builtin(super::language::call_site::BASE),
+            ),
+            Type::Reference(
+                linker
+                    .classes
+                    .load_builtin(super::language::method_type::BUILTIN),
+            ),
+            linker.method_type_constant(caller, &site.descriptor)?,
+        )
+    } else {
+        let expected = Type::parse(&mut site.descriptor.as_str(), linker)?;
+        (
+            expected,
+            Type::Reference(linker.classes.load_builtin(Builtin::Class)),
+            expected.mirror(linker),
+        )
+    };
     let mut arguments = Vec::with_capacity(3 + static_arguments.len());
     lookup::original(caller, linker, &mut resolution.code);
     arguments.push((resolution.save(lookup_class), lookup_class));
@@ -54,9 +76,8 @@ pub(super) fn emit<R: Read + Seek>(
     resolution.code.push(W::Call(load_name));
     arguments.push((resolution.save(name), name));
 
-    let class = Type::Reference(linker.classes.load_builtin(Builtin::Class));
-    resolution.code.push(W::Call(expected.mirror(linker)));
-    arguments.push((resolution.save(class), class));
+    resolution.code.push(W::Call(load_metadata));
+    arguments.push((resolution.save(metadata), metadata));
     arguments.extend(static_arguments);
 
     let found = call.result;
@@ -68,5 +89,29 @@ pub(super) fn emit<R: Read + Seek>(
     } else {
         found
     };
-    adapt_argument(found, expected, linker, &mut resolution.code)
+    adapt_argument(found, expected, linker, &mut resolution.code)?;
+    if invocation {
+        // The bootstrap result is checked once, before publishing the site.
+        let local = resolution.save(expected);
+        let code = &mut resolution.code;
+        super::documents::nonnull(local, linker, code);
+        let handle_type = super::documents::virtual_call(
+            super::language::method_handle::HANDLE,
+            "type",
+            "()Ljava/lang/invoke/MethodType;",
+            linker,
+        )?;
+        code.extend([
+            W::LocalGet(local),
+            W::Call(super::language::call_site::get_target(linker)?),
+            W::Call(handle_type),
+            W::Call(load_metadata),
+            W::RefEq,
+            W::I32Eqz,
+            W::If(wasm_encoder::BlockType::Empty),
+        ]);
+        super::documents::throw(Builtin::WrongMethodTypeException, linker, code);
+        code.extend([W::End, W::LocalGet(local)]);
+    }
+    Ok(())
 }

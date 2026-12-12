@@ -287,12 +287,9 @@ impl Plan {
             {
                 &signature.throws[..]
             } else {
-                raw = file
-                    .as_ref()
-                    .and_then(|file| self.metadata.method(id, &member.reference, file))
+                raw = self
+                    .declared_exceptions(id, member, linker)
                     .into_iter()
-                    .flat_map(|method| &method.exceptions)
-                    .cloned()
                     .map(raw_type)
                     .collect::<Vec<_>>();
                 &raw
@@ -518,9 +515,7 @@ impl Plan {
             }
             _ => Generic::AnnotatedImpl,
         };
-        code.push(W::StructNew(
-            linker.builtin_instance(Builtin::Generic(class)),
-        ));
+        super::reflection_type(class, linker, &mut code);
         Ok(code)
     }
 
@@ -552,9 +547,7 @@ impl Plan {
             Vec::new()
         };
         code.extend(annotated_array(lower, linker)?);
-        code.push(W::StructNew(linker.builtin_instance(Builtin::Generic(
-            Generic::AnnotatedWildcardImpl,
-        ))));
+        super::reflection_type(Generic::AnnotatedWildcardImpl, linker, &mut code);
         Ok(code)
     }
 }

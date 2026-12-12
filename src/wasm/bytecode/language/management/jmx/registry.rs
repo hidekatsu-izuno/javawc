@@ -18,7 +18,9 @@ use crate::{
 };
 
 use super::super::{FACTORY, NAME};
-use super::{Class, Class::*, builtin, values};
+use super::{Class, Class::*, builtin, notifications, values};
+mod listeners;
+use listeners::{ADD, ADD_NAMED, REMOVE, REMOVE_NAMED};
 
 const MAP: Builtin = Builtin::Collections(collections::Class::LinkedHashMap);
 const SET: Builtin = Builtin::Collections(collections::Class::LinkedHashSet);
@@ -45,6 +47,8 @@ const POST_REGISTER: &str = "(Ljava/lang/Boolean;)V";
 #[derive(Clone, Copy)]
 pub(in crate::wasm::bytecode) enum Method {
     Register,
+    Listener { add: bool, named: bool, exact: bool },
+    Notify,
     Remove,
     Instance,
     Registered,
@@ -57,6 +61,11 @@ pub(in crate::wasm::bytecode) enum Method {
 impl Method {
     runtime_methods! {
         [pub(super) fn] class, name, descriptor => Self;
+        (Server | ServerConnection | ServerImpl, "addNotificationListener", ADD | ADD_NAMED) =>
+            Self::Listener { add:true, named:descriptor==ADD_NAMED, exact:false },
+        (Server | ServerConnection | ServerImpl, "removeNotificationListener", REMOVE | REMOVE_NAMED | ADD | ADD_NAMED) =>
+            Self::Listener { add:false, named:matches!(descriptor,REMOVE_NAMED|ADD_NAMED), exact:matches!(descriptor,ADD|ADD_NAMED) },
+        (ServerListener, "handleNotification", "(Ljavax/management/Notification;Ljava/lang/Object;)V") => Self::Notify,
         (Server | ServerImpl, "registerMBean", "(Ljava/lang/Object;Ljavax/management/ObjectName;)Ljavax/management/ObjectInstance;") => Self::Register,
         (Server | ServerConnection | ServerImpl, "unregisterMBean", "(Ljavax/management/ObjectName;)V") => Self::Remove,
         (Server | ServerConnection | ServerImpl, "getObjectInstance", "(Ljavax/management/ObjectName;)Ljavax/management/ObjectInstance;") => Self::Instance,
@@ -86,6 +95,10 @@ impl Method {
         code: &mut Vec<W<'static>>,
     ) -> Result<Vec<ValType>> {
         match self {
+            Self::Listener { add, named, exact } => {
+                return listeners::change(class, add, named, exact, linker, code);
+            }
+            Self::Notify => listeners::notify(class, linker, code)?,
             Self::Register => return register(class, linker, code),
             Self::Remove => return remove(class, linker, code),
             Self::Query(instances) => return query(class, instances, linker, code),
@@ -316,6 +329,7 @@ fn register<R: Read + Seek>(
         W::Call(values::info_class_name(linker)?),
         W::StructNew(linker.builtin_instance(builtin(Instance))),
         W::LocalTee(RESULT),
+        W::RefNull(NULL_REF),
         W::StructNew(linker.builtin_instance(builtin(Record))),
         W::Call(virtual_call(MAP, "put", PUT, linker)?),
         W::Drop,

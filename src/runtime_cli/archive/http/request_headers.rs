@@ -2,7 +2,7 @@
 
 use hyper::{
     Request,
-    header::{self, HeaderMap, HeaderName, HeaderValue},
+    header::{self, HeaderName, HeaderValue},
 };
 use javawc::wasm::archive_runtime::{Import, MODULE};
 use wasmtime::{AsContextMut, Caller, Linker, Result};
@@ -24,6 +24,7 @@ pub(in crate::runtime_cli::archive) struct Settings {
 #[derive(Clone, Copy)]
 pub(in crate::runtime_cli) struct ArchiveRequest {
     pub(super) empty_http1_length: bool,
+    pub(super) target_form: super::TargetForm,
 }
 
 pub(super) fn link<T: 'static>(
@@ -229,9 +230,20 @@ pub(in crate::runtime_cli) fn prepare_http1<B>(
         authority.as_str()
     };
     let host = HeaderValue::from_str(host).map_err(|_| Error::HttpRequestUriInvalid)?;
+    // The builder checks exact case, but OpenJDK's HTTP/1.1 header
+    // filter treats all spellings of CONNECT alike. Keep framing for
+    // nonempty bodies so the peer always knows where the request ends.
+    let connect = request.method().as_str().eq_ignore_ascii_case("CONNECT");
     let headers = request.headers_mut();
     headers.entry(header::HOST).or_insert(host);
-    if empty_length && !headers.contains_key(header::TRANSFER_ENCODING) {
+    if connect {
+        if headers
+            .get(header::CONTENT_LENGTH)
+            .is_some_and(|value| value == "0")
+        {
+            headers.remove(header::CONTENT_LENGTH);
+        }
+    } else if empty_length && !headers.contains_key(header::TRANSFER_ENCODING) {
         headers
             .entry(header::CONTENT_LENGTH)
             .or_insert(HeaderValue::from_static("0"));
@@ -254,8 +266,31 @@ fn ascii_value(value: &mut HeaderValue) {
     *value = replacement;
 }
 
-pub(in crate::runtime_cli) fn prepare_http2(headers: &mut HeaderMap, archive: bool) {
-    if !archive {
-        headers.remove(header::HOST);
-    }
+pub(super) fn prepare_http2(head: &mut hyper::http::request::Parts) -> Result<(), Error> {
+    use hyper::http::uri::PathAndQuery;
+
+    let Some(request) = head.extensions.get::<ArchiveRequest>() else {
+        head.headers.remove(header::HOST);
+        return Ok(());
+    };
+    // Keep the routing URI intact until the connection has selected HTTP/2.
+    let form = request.target_form;
+    let path = if form.empty_path && head.method.as_str().eq_ignore_ascii_case("OPTIONS") {
+        // The asterisk form cannot carry a query. Never silently discard
+        // one and send an OPTIONS request for the entire server.
+        if form.empty_query || head.uri.query().is_some() {
+            return Err(Error::HttpProtocolError);
+        }
+        PathAndQuery::from_static("*")
+    } else if form.empty_query {
+        format!("{}?", head.uri.path())
+            .parse()
+            .map_err(|_| Error::HttpRequestUriInvalid)?
+    } else {
+        return Ok(());
+    };
+    let mut parts = head.uri.clone().into_parts();
+    parts.path_and_query = Some(path);
+    head.uri = hyper::Uri::from_parts(parts).map_err(|_| Error::HttpRequestUriInvalid)?;
+    Ok(())
 }

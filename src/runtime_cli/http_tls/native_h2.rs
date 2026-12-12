@@ -12,7 +12,10 @@ use crate::runtime_cli::archive::http::h2_exchange;
 
 use super::{ConnectionLabel, Driver};
 
-pub(super) async fn handshake<S>(stream: S) -> Result<(SendRequest<Bytes>, Driver), Error>
+pub(super) async fn handshake<S>(
+    stream: S,
+    push: bool,
+) -> Result<(SendRequest<Bytes>, Driver), Error>
 where
     S: AsyncRead + AsyncWrite + Send + Unpin + 'static,
 {
@@ -25,7 +28,7 @@ where
         .max_header_list_size(16 * 1024)
         .max_send_buffer_size(1024 * 1024)
         .max_local_error_reset_streams(Some(1024))
-        .enable_push(false)
+        .enable_push(push)
         .handshake(stream)
         .await
         .map_err(h2_exchange::h2_error)?;
@@ -39,13 +42,23 @@ pub(super) async fn response<C>(
     deadline: Instant,
     options: RequestOptions,
     label: ConnectionLabel,
-    connection: C,
+    session: &super::Session,
+    connection: std::sync::Arc<C>,
 ) -> Result<(Response<WasiBody>, Option<Driver>), Error>
 where
-    C: Send + Unpin + 'static,
+    C: Send + Sync + Unpin + 'static,
 {
     prepare_headers(&mut request);
-    let (response, upload) = h2_exchange::send(request, sender, deadline).await?;
+    let (response, upload) = h2_exchange::send(
+        request,
+        sender,
+        deadline,
+        options,
+        connection.clone(),
+        label,
+        Some(session),
+    )
+    .await?;
     let response = label.attach(h2_exchange::wrap(response, options, connection));
     Ok((response, upload))
 }

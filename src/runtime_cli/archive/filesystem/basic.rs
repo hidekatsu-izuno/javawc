@@ -14,6 +14,9 @@ struct Snapshot {
     size: i64,
     device: u64,
     inode: u64,
+    uid: u32,
+    gid: u32,
+    mode: i32,
     kind: i32,
     times: [FileTime; 3],
 }
@@ -22,6 +25,69 @@ pub(super) fn link<T: 'static>(
     linker: &mut Linker<T>,
     runtime: fn(&mut T) -> &mut Runtime,
 ) -> Result<()> {
+    linker.func_wrap(
+        MODULE,
+        Import::FileOwnerGet.name(),
+        move |mut caller: Caller<'_, T>, path: GuestArray, follow: i32, release: i32| {
+            let text = units(&mut caller, &path)?;
+            let state = runtime(caller.data_mut());
+            let result = location(state, &text)
+                .ok_or(path_io::DENIED)
+                .and_then(|location| platform::owner(location, follow != 0));
+            match result {
+                // Numeric unix:uid queries do not require a password database.
+                Ok(uid) if release == 0 => Ok((path, uid as i32, path_io::OK)),
+                Ok(uid) => {
+                    let name = super::principal::principal_name(state, uid, false, release);
+                    Ok((
+                        super::char_array(&mut caller, &path, name.encode_utf16())?,
+                        uid as i32,
+                        path_io::OK,
+                    ))
+                }
+                Err(status) => Ok((path, 0, status)),
+            }
+        },
+    )?;
+    for (import, group) in [(Import::FileOwnerSet, false), (Import::FileGroupSet, true)] {
+        linker.func_wrap(
+            MODULE,
+            import.name(),
+            move |mut caller: Caller<'_, T>, path: GuestArray, follow: i32, id: i32| {
+                let text = units(&mut caller, &path)?;
+                let result = location(runtime(caller.data_mut()), &text)
+                    .ok_or(path_io::DENIED)
+                    .and_then(|location| platform::set_principal(location, follow != 0, id, group));
+                Ok(result.err().unwrap_or(path_io::OK))
+            },
+        )?;
+    }
+    linker.func_wrap(
+        MODULE,
+        Import::FileBasicPrincipal.name(),
+        move |mut caller: Caller<'_, T>,
+              handle: Handle,
+              template: GuestArray,
+              group: i32,
+              release: i32| {
+            let snapshot = snapshot(&caller, &handle)?;
+            let id = if group != 0 {
+                snapshot.gid
+            } else {
+                snapshot.uid
+            };
+            let name = super::principal::principal_name(
+                runtime(caller.data_mut()),
+                id,
+                group != 0,
+                release,
+            );
+            Ok((
+                super::char_array(&mut caller, &template, name.encode_utf16())?,
+                id as i32,
+            ))
+        },
+    )?;
     linker.func_wrap(
         MODULE,
         Import::FileBasicOpen.name(),
@@ -43,6 +109,8 @@ pub(super) fn link<T: 'static>(
             let snapshot = snapshot(&caller, &handle)?;
             Ok(match property {
                 abi::SIZE => snapshot.size,
+                abi::MODE => i64::from(snapshot.mode),
+                abi::GID => i64::from(snapshot.gid),
                 abi::DEVICE => snapshot.device as i64,
                 abi::INODE => snapshot.inode as i64,
                 abi::KIND => i64::from(snapshot.kind),
@@ -110,6 +178,35 @@ mod platform {
     use crate::runtime_cli::unix_filesystem::open::pin_path;
     use javawc::wasm::archive_runtime::filesystem::file_time::NANOS;
 
+    pub(super) fn owner(location: Location, follow: bool) -> Result<u32, i32> {
+        let fd = pin_path(&location.dir.dir, location.path.as_bytes(), follow).map_err(status)?;
+        Ok(fstat(fd).map_err(status)?.st_uid)
+    }
+
+    pub(super) fn set_principal(
+        location: Location,
+        follow: bool,
+        id: i32,
+        group: bool,
+    ) -> Result<(), i32> {
+        use rustix::fs::{Gid, Uid, chownat};
+        if location.dir.perms.write_not_permitted() {
+            return Err(path_io::DENIED);
+        }
+        let fd = pin_path(&location.dir.dir, location.path.as_bytes(), follow).map_err(status)?;
+        // Unix reserves -1 for leaving the existing ID unchanged.
+        let owner = (!group && id != -1).then(|| Uid::from_raw(id as u32));
+        let group = (group && id != -1).then(|| Gid::from_raw(id as u32));
+        chownat(
+            fd,
+            "",
+            owner,
+            group,
+            AtFlags::EMPTY_PATH | AtFlags::SYMLINK_NOFOLLOW,
+        )
+        .map_err(status)
+    }
+
     pub(super) fn read(location: Location, follow: bool, release: i32) -> Result<Snapshot, i32> {
         let fd = pin_path(&location.dir.dir, location.path.as_bytes(), follow).map_err(status)?;
         let stat = fstat(&fd).map_err(status)?;
@@ -134,6 +231,9 @@ mod platform {
             modified
         };
         Ok(Snapshot {
+            uid: stat.st_uid,
+            gid: stat.st_gid,
+            mode: stat.st_mode as i32,
             size: stat.st_size as i64,
             device: stat.st_dev as u64,
             inode: stat.st_ino as u64,
@@ -216,6 +316,14 @@ mod platform {
 #[cfg(not(target_os = "linux"))]
 mod platform {
     use super::{Location, Snapshot, path_io};
+
+    pub(super) fn owner(_: Location, _: bool) -> Result<u32, i32> {
+        Err(path_io::UNSUPPORTED_OPERATION)
+    }
+
+    pub(super) fn set_principal(_: Location, _: bool, _: i32, _: bool) -> Result<(), i32> {
+        Err(path_io::UNSUPPORTED_OPERATION)
+    }
 
     pub(super) fn read(_: Location, _: bool, _: i32) -> Result<Snapshot, i32> {
         Err(path_io::UNSUPPORTED_OPERATION)

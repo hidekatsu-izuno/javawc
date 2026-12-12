@@ -115,7 +115,8 @@ fn global<R: Read + Seek>(
     code: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
     let instance = linker.builtin_instance(OWNER);
-    let global = linker.global(Value::Ref(instance));
+    let global =
+        linker.builtin_global("java/util/logging/LogManager/manager", Value::Ref(instance));
     code.extend([W::GlobalGet(global), W::RefIsNull, W::If(BlockType::Empty)]);
     allocate_properties(class, 0, linker, code)?;
     let property = virtual_call(

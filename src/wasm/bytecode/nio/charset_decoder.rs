@@ -14,7 +14,7 @@ use crate::{
     wasm::archive_runtime::{Import, charset_decoder as abi, charset_encoder as coder},
 };
 
-use super::{Class as Nio, Layout, POSITION};
+use super::{Class as Nio, Layout, POSITION, custom_coder};
 use crate::wasm::bytecode::{
     arrays::ARRAY_HEAP,
     concat::word,
@@ -33,6 +33,7 @@ const AVERAGE: u32 = 5;
 const REVISION: u32 = 6;
 const PHASE: u32 = 7;
 const ORDER: u32 = 8;
+const MAX: u32 = 9;
 const ACTION_NAME: u32 = 0;
 const ACTION_CODE: u32 = 1;
 const DECODER: &str = "()Ljava/nio/charset/CharsetDecoder;";
@@ -103,6 +104,7 @@ impl Class {
                 ValType::I32,
                 ValType::I32,
                 ValType::I32,
+                ValType::F32,
             ],
             Action => &[PAYLOAD, ValType::I32],
             _ => &[],
@@ -177,6 +179,7 @@ impl Method {
                     code,
                 );
                 put_field(class, slot, code);
+                custom_coder::hook(class, slot, linker, code)?;
             }
             Self::Replacement => {
                 code.extend([W::LocalGet(1), W::RefIsNull]);
@@ -195,7 +198,9 @@ impl Method {
                     code,
                 );
                 chars(1, linker, code);
-                code.extend([W::ArrayLen, W::I32Const(1), W::I32GtU]);
+                code.extend([W::ArrayLen, W::F32ConvertI32U]);
+                field(class, MAX, 0, code);
+                code.push(W::F32Gt);
                 reject(
                     Builtin::IllegalArgumentException,
                     "Replacement too long",
@@ -203,15 +208,17 @@ impl Method {
                     code,
                 );
                 put_field(class, REPLACEMENT, code);
+                custom_coder::hook(class, REPLACEMENT, linker, code)?;
             }
             Self::Decode => return decode(class, layout, linker, code),
             Self::DecodeStep => return step::decode(class, layout, linker, code),
-            Self::Flush => return Ok(step::flush(class, linker, code)),
+            Self::Flush => return step::flush(class, linker, code),
             Self::Reset => {
+                custom_coder::hook(class, 0, linker, code)?;
                 reset(class, code);
                 code.push(W::LocalGet(0));
             }
-            Self::Max => code.push(W::F32Const(1.0.into())),
+            Self::Max => field(class, MAX, 0, code),
             Self::NoDetect => code.push(W::I32Const(0)),
             Self::Unsupported => throw(Builtin::UnsupportedOperationException, linker, code),
         }
@@ -261,6 +268,7 @@ pub(in crate::wasm::bytecode) fn create<R: Read + Seek>(
             W::I32Const(0),
             W::I32Const(coder::RESET),
             W::I32Const(0),
+            W::F32Const(1.0.into()),
             W::StructNew(linker.builtin_instance(class.builtin())),
             W::Return,
             W::End,
@@ -296,6 +304,9 @@ fn decode<R: Read + Seek>(
     } else {
         nonnull(1, linker, code);
     }
+    custom_coder::begin(class, code);
+    let extra = super::charset_encoder::complete(class, true, linker, code)?;
+    code.extend([W::Return, W::End]);
     layout.remaining(1, code);
     code.push(W::If(BlockType::Empty));
     reset(class, code);
@@ -336,7 +347,7 @@ fn decode<R: Read + Seek>(
             linker,
         )?),
     ]);
-    Ok(vec![
+    let mut locals = vec![
         ValType::Ref(wasm_encoder::RefType {
             nullable: true,
             heap_type: ARRAY_HEAP,
@@ -345,7 +356,9 @@ fn decode<R: Read + Seek>(
         ValType::I32,
         ValType::I32,
         PAYLOAD,
-    ])
+    ];
+    locals.extend(extra);
+    Ok(locals)
 }
 
 fn put_field(class: u32, slot: u32, code: &mut Vec<W<'static>>) {
@@ -358,6 +371,20 @@ fn put_field(class: u32, slot: u32, code: &mut Vec<W<'static>>) {
             field_index: slot,
         },
         W::LocalGet(0),
+    ]);
+}
+
+pub(in crate::wasm::bytecode) fn begin_custom_reader<R: Read + Seek>(
+    local: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) {
+    let decoder = linker.classes.load_builtin(Decoder.builtin());
+    field(decoder, KIND, local, code);
+    code.extend([
+        W::I32Const(custom_coder::CUSTOM),
+        W::I32Eq,
+        W::If(BlockType::Empty),
     ]);
 }
 

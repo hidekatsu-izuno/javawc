@@ -3,6 +3,8 @@
 mod edit;
 mod rotate;
 mod search;
+mod shuffle;
+use shuffle::{GENERATOR, RANDOM};
 
 use std::io::{Read, Seek};
 
@@ -46,8 +48,12 @@ pub(in crate::wasm::bytecode) enum Method {
     NextElement,
     Sort { comparator: bool },
     BinarySearch(bool),
+    SubListSearch { last: bool },
     Extremum { maximum: bool, comparator: bool },
     Edit(edit::Edit),
+    Shuffle,
+    ShuffleRandom,
+    ShuffleGenerator,
     Swap,
     Reverse,
     Rotate,
@@ -64,11 +70,16 @@ impl Method {
             Self::Sort { comparator: descriptor != "(Ljava/util/List;)V" },
         (Class::Collections, "binarySearch", "(Ljava/util/List;Ljava/lang/Object;)I") => Self::BinarySearch(false),
         (Class::Collections, "binarySearch", "(Ljava/util/List;Ljava/lang/Object;Ljava/util/Comparator;)I") => Self::BinarySearch(true),
+        (Class::Collections, "indexOfSubList" | "lastIndexOfSubList", "(Ljava/util/List;Ljava/util/List;)I") =>
+            Self::SubListSearch { last: name == "lastIndexOfSubList" },
         (Class::Collections, "min" | "max", EXTREMUM | COMPARED_EXTREMUM) =>
             Self::Extremum { maximum: name == "max", comparator: descriptor == COMPARED_EXTREMUM },
         (Class::Collections, "fill", FILL) => Self::Edit(edit::Edit::Fill),
         (Class::Collections, "copy", COPY) => Self::Edit(edit::Edit::Copy),
         (Class::Collections, "replaceAll", REPLACE_ALL) => Self::Edit(edit::Edit::ReplaceAll),
+        (Class::Collections, "shuffle", REVERSE) => Self::Shuffle,
+        (Class::Collections, "shuffle", RANDOM) => Self::ShuffleRandom,
+        (Class::Collections, "shuffle", GENERATOR) => Self::ShuffleGenerator,
         (Class::Collections, "swap", SWAP) => Self::Swap,
         (Class::Collections, "reverse", REVERSE) => Self::Reverse,
         (Class::Collections, "rotate", "(Ljava/util/List;I)V") => Self::Rotate,
@@ -85,8 +96,12 @@ impl Method {
             | Self::List
             | Self::Sort { .. }
             | Self::BinarySearch(_)
+            | Self::SubListSearch { .. }
             | Self::Extremum { .. }
             | Self::Edit(_)
+            | Self::Shuffle
+            | Self::ShuffleRandom
+            | Self::ShuffleGenerator
             | Self::Swap
             | Self::Reverse
             | Self::Rotate
@@ -103,6 +118,7 @@ impl Method {
     ) -> Result<Body> {
         match self {
             Self::Frequency => return frequency(class, linker, code),
+            Self::SubListSearch { last } => return search::sublist(class, last, linker, code),
             Self::BinarySearch(comparator) => {
                 return search::binary(class, comparator, linker, code);
             }
@@ -124,6 +140,9 @@ impl Method {
                     },
                     W::Call(sort),
                 ]);
+            }
+            Self::Shuffle | Self::ShuffleRandom | Self::ShuffleGenerator => {
+                return shuffle::emit(self, class, linker, code);
             }
             Self::Swap => swap(class, linker, &mut code)?,
             Self::Reverse => return reverse(class, linker, code),

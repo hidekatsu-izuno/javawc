@@ -16,6 +16,7 @@ use crate::java::classfile::{
     signatures::{self, Argument, MethodSignature, Type, TypeParameter},
 };
 use crate::wasm::{
+    archive_runtime::{Import, method_metadata::Owner},
     bytecode::{
         Body, Value,
         boxing::Primitive,
@@ -27,7 +28,7 @@ use crate::wasm::{
     dynamic_class::CLASS_ID_BASE,
 };
 
-use super::super::{Kind, Layout, Member, Registry, Type as Erased, method_object};
+use super::super::{Kind, Layout, Member, Registry, Type as Erased, linked_methods, method_object};
 use super::{Annotated, CLASS_ARRAY, Query, TYPE_ARRAY, VARIABLE_ARRAY, types::Class as Generic};
 use metadata::Metadata;
 
@@ -243,7 +244,11 @@ impl Plan {
                         Kind::Method
                     };
                     linker.class_mirror(owner);
-                    registry.query(kind, Some(BTreeSet::from([owner])), Some(name.clone()));
+                    registry.query(
+                        kind,
+                        Some(BTreeSet::from([owner])),
+                        Some(BTreeSet::from([name.clone()])),
+                    );
                     self.enclosing_executables
                         .entry(MethodRef {
                             class: enclosing.class.clone(),
@@ -278,7 +283,7 @@ impl Plan {
         };
         self.queries.entry(query).or_insert_with(|| {
             let mut fallback = Vec::new();
-            // Runtime-defined classes currently expose only static methods.
+            // Runtime IDs are outside this image's local metadata table.
             if !matches!(
                 query,
                 Query::Bounds
@@ -309,9 +314,24 @@ impl Plan {
                     fallback.extend([W::I32Const(0), W::I32LtS]);
                 }
                 fallback.push(W::If(BlockType::Empty));
-                fallback.extend(exceptions::throw_new(
-                    linker.exception(Builtin::UnsupportedOperationException),
-                ));
+                if let Some(metadata) = query.class_metadata() {
+                    fallback.push(W::LocalGet(0));
+                    let import = if query.indexed() {
+                        fallback.push(W::LocalGet(1));
+                        Import::ReadDefinedRecordComponentMetadata
+                    } else {
+                        Import::ReadDefinedClassMetadata
+                    };
+                    fallback.extend([
+                        W::I32Const(metadata as i32),
+                        W::Call(linker.import(import)),
+                        W::Return,
+                    ]);
+                } else {
+                    fallback.extend(exceptions::throw_new(
+                        linker.exception(Builtin::UnsupportedOperationException),
+                    ));
+                }
                 fallback.push(W::End);
             }
             if matches!(
@@ -531,6 +551,35 @@ impl Plan {
         }
     }
 
+    // Use the same Exceptions attribute as the virtual platform class file.
+    // A generic Signature can omit throws when no exception is a type variable.
+    fn declared_exceptions<R: Read + Seek>(
+        &mut self,
+        id: u32,
+        member: &Member,
+        linker: &mut Linker<R>,
+    ) -> Vec<String> {
+        if let Some(file) = linker.classes.file(member.owner) {
+            return self
+                .metadata
+                .method(id, &member.reference, &file)
+                .map(|method| method.exceptions.clone())
+                .unwrap_or_default();
+        }
+        let Some(owner) = linker.classes.builtin(member.owner) else {
+            return Vec::new();
+        };
+        super::super::super::declarations::platform_method_exceptions(
+            owner.name(),
+            &member.reference.name,
+            &member.reference.descriptor,
+            linker.classes.target_release(),
+        )
+        .iter()
+        .map(|&name| name.to_owned())
+        .collect()
+    }
+
     fn member_query<R: Read + Seek>(
         &mut self,
         query: Query,
@@ -576,131 +625,14 @@ impl Plan {
                 {
                     return self.typed_array(&signature.throws, scope, linker);
                 }
-                let exceptions = linker
-                    .classes
-                    .file(member.owner)
-                    .and_then(|file| {
-                        self.metadata
-                            .method(id, &member.reference, &file)
-                            .map(|method| method.exceptions.clone())
-                    })
-                    .or_else(|| {
-                        let owner = linker.classes.builtin(member.owner)?.name();
-                        let name = &member.reference.name;
-                        let descriptor = &member.reference.descriptor;
-                        let exceptions = if owner.starts_with("java/util/concurrent/")
-                            || matches!(
-                                owner,
-                                "java/util/OptionalInt"
-                                    | "java/io/File"
-                                    | "java/io/FileWriter"
-                                    | "java/io/Reader"
-                                    | "java/io/Reader$1"
-                                    | "java/io/Reader$2"
-                                    | "java/io/DataInputStream"
-                                    | "java/io/DataOutputStream"
-                                    | "java/io/FilterOutputStream"
-                                    | "java/io/BufferedOutputStream"
-                                    | "java/io/ObjectInputStream"
-                                    | "java/io/PushbackInputStream"
-                                    | "java/io/SequenceInputStream"
-                                    | "java/io/InputStream"
-                                    | "java/lang/Byte"
-                                    | "java/lang/Short"
-                                    | "java/lang/Integer"
-                                    | "java/lang/Long"
-                                    | "java/lang/ClassLoader"
-                                    | "java/lang/Process"
-                                    | "java/lang/ProcessBuilder"
-                                    | "java/lang/invoke/MethodHandles"
-                                    | "java/lang/invoke/MethodHandles$Lookup"
-                                    | "java/lang/instrument/ClassFileTransformer"
-                                    | "java/lang/Runtime"
-                                    | "java/security/AccessController"
-                                    | "java/security/PrivilegedExceptionAction"
-                                    | "java/security/SecureRandom"
-                                    | "java/security/KeyStore"
-                                    | "java/security/KeyStore$PasswordProtection"
-                                    | "javax/security/auth/Destroyable"
-                                    | "javax/net/ssl/KeyManagerFactory"
-                                    | "javax/net/ssl/TrustManagerFactory"
-                                    | "java/security/MessageDigest"
-                                    | "java/security/MessageDigestSpi"
-                                    | "java/security/Provider$Service"
-                                    | "java/security/cert/CertificateFactory"
-                                    | "java/security/cert/CertPathValidator"
-                                    | "java/security/cert/CertStore"
-                                    | "java/security/cert/CertStoreSpi"
-                                    | "java/security/cert/PolicyQualifierInfo"
-                                    | "sun/security/provider/certpath/CollectionCertStore"
-                                    | "java/security/cert/Certificate"
-                                    | "java/security/cert/X509Certificate"
-                                    | "javawc/internal/OpenSslCertificate"
-                                    | "java/security/cert/CertPath"
-                                    | "java/security/cert/PKIXParameters"
-                                    | "sun/security/provider/certpath/X509CertPath"
-                                    | "java/lang/ref/ReferenceQueue"
-                                    | "java/net/URI"
-                                    | "java/net/NetworkInterface"
-                                    | "java/net/URL"
-                                    | "java/net/JarURLConnection"
-                                    | "java/util/Properties"
-                                    | "java/util/logging/Handler"
-                                    | "java/util/logging/LogManager"
-                                    | "java/text/DateFormat"
-                                    | "java/text/Format"
-                            ) {
-                            Some(
-                                super::super::super::declarations::platform_method_exceptions(
-                                    owner,
-                                    name,
-                                    descriptor,
-                                    linker.classes.target_release(),
-                                ),
-                            )
-                        } else {
-                            super::super::super::documents::object_io_exceptions(
-                                owner, name, descriptor,
-                            )
-                            .or_else(|| {
-                                super::super::super::naming::checked_exceptions(
-                                    owner, name, descriptor,
-                                )
-                            })
-                            .or_else(|| {
-                                super::super::super::zip_reader::checked_exceptions(
-                                    owner, name, descriptor,
-                                )
-                            })
-                            .or_else(|| {
-                                super::super::super::filesystem::path::checked_exceptions(
-                                    owner, name, descriptor,
-                                )
-                            })
-                            .or_else(|| {
-                                super::super::super::documents::file_reader::checked_exceptions(
-                                    owner, name, descriptor,
-                                )
-                            })
-                            .or_else(|| {
-                                super::super::super::beans::checked_exceptions(
-                                    owner, name, descriptor,
-                                )
-                            })
-                            .or_else(|| {
-                                super::super::super::sql::jdbc::checked_exceptions(
-                                    owner, name, descriptor,
-                                )
-                            })
-                        };
-                        exceptions.map(|exceptions| {
-                            exceptions
-                                .iter()
-                                .map(|&exception| exception.to_owned())
-                                .collect()
-                        })
-                    })
-                    .unwrap_or_default();
+                if let Some(exceptions) = linker.proxy_method_exceptions(member) {
+                    let types = exceptions
+                        .into_iter()
+                        .map(Erased::Reference)
+                        .collect::<Vec<_>>();
+                    return self.erased_array(&types, linker);
+                }
+                let exceptions = self.declared_exceptions(id, member, linker);
                 let types = exceptions
                     .iter()
                     .map(|exception| load(exception, linker).map(Erased::Reference))
@@ -998,19 +930,23 @@ impl Plan {
             });
         let mut code = vec![W::Call(word(&name, linker))];
         if let Some((member, kind)) = scope.executable {
-            let class = linker.builtin_instance(kind.builtin());
-            method_object(
-                kind,
-                class,
-                member,
-                linker.linked_method_factory(),
-                &mut code,
-            );
+            if let Some(declaration) = linker.reflection_executable(member) {
+                code.push(W::GlobalGet(declaration));
+            } else {
+                let class = linker.builtin_instance(kind.builtin());
+                method_object(
+                    kind,
+                    class,
+                    member,
+                    linker.linked_member_factory(kind),
+                    &mut code,
+                );
+            }
         } else {
             code.push(W::Call(linker.class_mirror(scope.class).1));
         }
-        let class = linker.builtin_instance(Builtin::Generic(Generic::VariableImpl));
-        code.extend([W::I32Const(id as i32), W::StructNew(class)]);
+        code.push(W::I32Const(id as i32));
+        reflection_type(Generic::VariableImpl, linker, &mut code);
         Node { name, code }
     }
 
@@ -1045,10 +981,9 @@ impl Plan {
                 }
                 let component = self.ty(component, scope, linker)?;
                 let name = format!("{}[]", component.name);
-                let class = linker.builtin_instance(Builtin::Generic(Generic::ArrayImpl));
                 let mut code = vec![W::Call(word(&name, linker))];
                 code.extend(component.code);
-                code.push(W::StructNew(class));
+                reflection_type(Generic::ArrayImpl, linker, &mut code);
                 Ok(Node { name, code })
             }
             Type::Class {
@@ -1118,9 +1053,7 @@ impl Plan {
                     TYPE_ARRAY,
                     linker,
                 )?);
-                code.push(W::StructNew(
-                    linker.builtin_instance(Builtin::Generic(Generic::ParameterizedImpl)),
-                ));
+                reflection_type(Generic::ParameterizedImpl, linker, &mut code);
                 Ok(Node {
                     name: display,
                     code,
@@ -1164,10 +1097,19 @@ impl Plan {
         let mut code = vec![W::Call(word(&name, linker))];
         code.extend(type_array(upper, 1, TYPE_ARRAY, linker)?);
         code.extend(type_array(lower, lower_count, TYPE_ARRAY, linker)?);
-        code.push(W::StructNew(
-            linker.builtin_instance(Builtin::Generic(Generic::WildcardImpl)),
-        ));
+        reflection_type(Generic::WildcardImpl, linker, &mut code);
         Ok(Node { name, code })
+    }
+}
+
+fn reflection_type<R: Read + Seek>(kind: Generic, linker: &mut Linker<R>, code: &mut Code) {
+    let class = linker.builtin_instance(Builtin::Generic(kind));
+    code.push(W::StructNew(class));
+    linker.register_reflection_object(class, code);
+    if linker.classes.shared_builtin_state()
+        && let Some(owner) = Owner::of(kind.name())
+    {
+        linked_methods::register(owner, linker, code);
     }
 }
 

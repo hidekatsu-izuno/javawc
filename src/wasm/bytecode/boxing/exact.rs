@@ -82,6 +82,12 @@ impl Conversion {
         let get = W::LocalGet(local);
         code.push(get.clone());
         self.source.convert(self.target, code);
+        // Narrow integral selectors already hold their full value in i32.
+        // Casting back to byte/short/char would erase a sign change.
+        if self.source.value() == Some(Value::Int) && self.target.value() == Some(Value::Int) {
+            code.extend([get, W::I32Eq]);
+            return;
+        }
         self.target.convert(self.source, code);
         code.extend([
             get.clone(),

@@ -22,9 +22,7 @@ pub(super) use element::{ELEMENT_FIELDS, Element};
 pub(super) fn wire_slot(name: &str) -> Option<u32> {
     element::wire_slot(name)
 }
-pub(super) use print::{
-    Sink, default_print, emit as emit_print, print_to, uncaught, uncaught_thread,
-};
+pub(super) use print::{Sink, default_print, emit as emit_print, print_to, uncaught_thread};
 
 const ELEMENT_ARRAY: &str = "[Ljava/lang/StackTraceElement;";
 

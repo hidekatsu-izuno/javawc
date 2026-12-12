@@ -107,6 +107,7 @@ impl Method {
             Self::Default(set) => {
                 let default = linker.authenticator_default();
                 if set {
+                    linker.publish_shared_object(0, code);
                     code.extend([
                         W::LocalGet(0),
                         W::RefCastNullable(HeapType::Concrete(class)),

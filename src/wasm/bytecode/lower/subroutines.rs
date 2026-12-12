@@ -256,7 +256,7 @@ pub(super) fn expand<R: Read + Seek>(
     method: &Code,
     initial: &Frame,
     (owner, current, signature, link): (u32, &MethodRef, &Signature, &mut Linker<R>),
-    allocations: &BTreeMap<usize, u32>,
+    allocations: &BTreeMap<usize, Allocation>,
 ) -> Result<Expanded> {
     let blocks = blocks(instructions, method)?;
     let membership = Membership::new(instructions, &blocks, &method.handlers);

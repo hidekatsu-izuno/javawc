@@ -166,12 +166,23 @@ pub(super) fn compare<R: Read + Seek>(
 
 pub(super) fn constants(builtin: Builtin, release: u16) -> Option<&'static [&'static str]> {
     match builtin {
+        Builtin::Serialization(super::resource::serialization::Class::FilterStatus)
+            if release >= 9 =>
+        {
+            Some(&["UNDECIDED", "ALLOWED", "REJECTED"])
+        }
         super::language::comparator::order::NATURAL => Some(&["INSTANCE"]),
         Builtin::LocalDate(class) => class.enum_names(),
         Builtin::Collections(super::collections::Class::LocaleCategory) => {
             Some(super::collections::locale::CATEGORIES)
         }
         Builtin::ChronoField => Some(crate::wasm::archive_runtime::chrono::Field::NAMES),
+        Builtin::ZonedDateTime(super::zoned_date_time::Class::FormatStyle) => {
+            Some(crate::wasm::archive_runtime::zoned_date_time::FORMAT_STYLES)
+        }
+        Builtin::ZonedDateTime(super::zoned_date_time::Class::ResolverStyle) => {
+            Some(crate::wasm::archive_runtime::zoned_date_time::RESOLVERS)
+        }
         Builtin::ChronoUnit => Some(crate::wasm::archive_runtime::chrono::Unit::NAMES),
         Builtin::IsoDateUnit => Some(super::chrono::week_unit::CONSTANTS),
         Builtin::SystemLogging(super::logging::system::Class::Level) => {
@@ -180,6 +191,7 @@ pub(super) fn constants(builtin: Builtin, release: u16) -> Option<&'static [&'st
         Builtin::Annotation(class) => class.constants(release),
         Builtin::Compiler(class) => class.constants(release),
         Builtin::Language(super::language::Class::ModuleModifier(class)) => Some(class.names()),
+        super::language::var_handle::MODE => Some(super::language::var_handle::modes::NAMES),
         super::language::lookup::CLASS_OPTION => Some(&["NESTMATE", "STRONG"]),
         Builtin::Language(super::language::Class::Access(class)) => Some(class.names(release)),
         Builtin::Language(super::language::Class::Management(
@@ -201,8 +213,12 @@ pub(super) fn constants(builtin: Builtin, release: u16) -> Option<&'static [&'st
             Some(if release == 8 { &names[..5] } else { names })
         }
         Builtin::Document(super::documents::Class::ValueType) => Some(super::documents::TYPES),
-        Builtin::Document(super::documents::Class::JsonKeyStrategy) => Some(super::documents::KEY_STRATEGIES),
-        Builtin::Document(super::documents::Class::JsonParserEvent) => Some(super::documents::PARSER_EVENTS),
+        Builtin::Document(super::documents::Class::JsonKeyStrategy) => {
+            Some(super::documents::KEY_STRATEGIES)
+        }
+        Builtin::Document(super::documents::Class::JsonParserEvent) => {
+            Some(super::documents::PARSER_EVENTS)
+        }
         Builtin::Document(super::documents::Class::PatchOperation) => {
             Some(super::documents::PATCH_OPERATIONS)
         }
@@ -210,10 +226,19 @@ pub(super) fn constants(builtin: Builtin, release: u16) -> Option<&'static [&'st
         Builtin::Http(http::Class::Version) => Some(http::VERSIONS),
         Builtin::Http(http::Class::ProxyType) => Some(http::proxy::TYPES),
         Builtin::Http(http::Class::RequestorType) => Some(http::authentication::TYPES),
+        Builtin::Concurrent(concurrent::Class::SubtaskState) if release >= 25 => {
+            Some(&concurrent::structured::STATES)
+        }
+        Builtin::Concurrent(concurrent::Class::FutureState) if release >= 19 => {
+            Some(&concurrent::future_state::NAMES)
+        }
         Builtin::Concurrent(concurrent::Class::TimeUnit) => Some(&concurrent::time_unit::NAMES),
         Builtin::ThreadState => Some(&super::threads::STATES),
         Builtin::Streams(super::streams::Class::Characteristics) => {
             Some(super::streams::CHARACTERISTICS)
+        }
+        Builtin::NioPath(super::filesystem::path::Class::FileVisitResult) => {
+            Some(&["CONTINUE", "TERMINATE", "SKIP_SUBTREE", "SKIP_SIBLINGS"])
         }
         Builtin::Nio(super::nio::Class::FileVisitOption) => Some(&["FOLLOW_LINKS"]),
         Builtin::NioPath(super::filesystem::path::Class::LinkOption) => Some(&["NOFOLLOW_LINKS"]),

@@ -21,20 +21,19 @@ pub(in crate::wasm::bytecode) mod wire;
 pub(super) use concurrent::{
     FIELDS as CONCURRENT_FIELDS, TRAVERSER_FIELDS as CONCURRENT_TRAVERSER_FIELDS,
 };
+use entry_comparator::{COMPARE as ENTRY_COMPARE, NATURAL, WITH_COMPARATOR};
 pub(super) use identity::spliterator::FIELDS as IDENTITY_SPLITERATOR_FIELDS;
 pub(super) use linked::FIELDS as LINKED_FIELDS;
 pub(in crate::wasm::bytecode) use properties::{
     DEFAULTS as PROPERTY_DEFAULTS, defaults_field_access,
 };
-use entry_comparator::{COMPARE as ENTRY_COMPARE, NATURAL, WITH_COMPARATOR};
 pub(in crate::wasm::bytecode) use table::Helper;
 pub(super) use table::raw_hash;
 use table::{ConcurrentOperation, TableOperation};
 use views::Iteration;
 pub(super) use weak::{
     ENTRY_FIELDS as WEAK_ENTRY_FIELDS, FIELDS as WEAK_FIELDS,
-    ITERATOR_FIELDS as WEAK_ITERATOR_FIELDS,
-    SPLITERATOR_FIELDS as WEAK_SPLITERATOR_FIELDS,
+    ITERATOR_FIELDS as WEAK_ITERATOR_FIELDS, SPLITERATOR_FIELDS as WEAK_SPLITERATOR_FIELDS,
 };
 
 use std::io::{Read, Seek};
@@ -303,6 +302,7 @@ pub(in crate::wasm::bytecode) enum Method {
     Apply(Key),
     Compute(Compute),
     ContainsValue,
+    Clone,
     PutAll,
     Size(bool),
     Clear,
@@ -413,6 +413,7 @@ impl Method {
         (HashMap, "computeIfPresent", COMPUTE_BINARY) => Self::Compute(Compute::Present),
         (HashMap, "compute", COMPUTE_BINARY) => Self::Compute(Compute::Always),
         (HashMap, "merge", MERGE) => Self::Compute(Compute::Merge),
+        (HashMap, "clone", NEXT) => Self::Clone,
         (HashMap, "putAll", MAP) => Self::PutAll,
         (HashMap, "size", "()I") => Self::Size(false),
         (HashMap, "isEmpty", "()Z") => Self::Size(true),
@@ -481,7 +482,9 @@ impl Method {
                 unmodifiable::Method::operation(class, name, descriptor).map(Self::Unmodifiable)
             })
             .or_else(|| checked::Method::find(class, name, descriptor).map(Self::Checked))
-            .or_else(|| reverse_sorted::Method::find(class, name, descriptor).map(Self::ReverseSorted))
+            .or_else(|| {
+                reverse_sorted::Method::find(class, name, descriptor).map(Self::ReverseSorted)
+            })
             .or_else(|| {
                 (class == ReversedLinkedMap)
                     .then(|| {
@@ -701,6 +704,7 @@ impl Method {
                 linker,
                 &mut code,
             )?,
+            Self::Clone => clone_map(class, linker, &mut code)?,
             Self::PutAll => put_all(class, Helper::Put(true), linker, &mut code)?,
             Self::Size(empty) => {
                 read(class, SIZE, 0, &mut code);
@@ -1245,14 +1249,99 @@ fn compute<R: Read + Seek>(
     Ok(vec![ValType::I32, PAYLOAD, PAYLOAD, ValType::I32, PAYLOAD])
 }
 
+fn clone_map<R: Read + Seek>(
+    class: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    // Preserve subclass state, load factor and access order. Rebuild the table
+    // without sharing entries, linked order or views with the original.
+    code.extend([
+        W::LocalGet(0),
+        W::LocalTee(1),
+        W::Call(linker.object_clone()),
+        W::LocalSet(0),
+    ]);
+    for field in [TABLE, KEYS, VALUES, ENTRIES] {
+        receiver(class, 0, code);
+        code.extend([W::RefNull(NULL_REF), set(class, field)]);
+    }
+    for field in [SIZE, THRESHOLD, MOD_COUNT] {
+        receiver(class, 0, code);
+        code.extend([W::I32Const(0), set(class, field)]);
+    }
+    linked::clear(linker, code);
+    // As in the copy constructor, insertion must not invoke removeEldestEntry.
+    let mut locals = vec![PAYLOAD];
+    locals.extend(put_all(class, Helper::Put(false), linker, code)?);
+    code.push(W::LocalGet(0));
+    Ok(locals)
+}
+
 fn put_all<R: Read + Seek>(
     class: u32,
     put: Helper,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
+    // Locals 2 and 3 hold the iterator and entry in put_mappings.
+    const COUNT: u32 = 4;
+    let size = virtual_method(class, Map, "size", "()I", linker)?;
+    code.extend([
+        W::LocalGet(1),
+        W::Call(size),
+        W::LocalTee(COUNT),
+        W::I32Const(0),
+        W::I32GtS,
+        W::If(BlockType::Empty),
+    ]);
+    read(class, TABLE, 0, code);
+    code.extend([W::RefIsNull, W::If(BlockType::Empty)]);
+    // Before allocation, threshold holds the requested initial capacity.
+    // Preserve a larger capacity explicitly requested by the caller.
+    code.push(W::LocalGet(COUNT));
+    if linker.classes.target_release() >= 19 {
+        code.push(W::F64ConvertI32S);
+        read(class, LOAD_FACTOR, 0, code);
+        code.extend([W::F64PromoteF32, W::F64Div, W::F64Ceil, W::I32TruncSatF64S]);
+    } else {
+        code.push(W::F32ConvertI32S);
+        read(class, LOAD_FACTOR, 0, code);
+        code.extend([
+            W::F32Div,
+            W::F32Const(1.0.into()),
+            W::F32Add,
+            W::I32TruncSatF32S,
+        ]);
+    }
+    code.push(W::LocalTee(COUNT));
+    read(class, THRESHOLD, 0, code);
+    code.extend([W::I32GtS, W::If(BlockType::Empty)]);
+    receiver(class, 0, code);
+    table::capacity(COUNT, code);
+    code.extend([set(class, THRESHOLD), W::End]);
+    if matches!(put, Helper::Put(true)) {
+        // Only putAll can have an allocated table. Resize before iterating,
+        // including when the source shares the destination's backing storage.
+        code.extend([W::Else, W::Loop(BlockType::Empty), W::LocalGet(COUNT)]);
+        read(class, THRESHOLD, 0, code);
+        code.extend([
+            W::I32GtS,
+            W::If(BlockType::Empty),
+            W::LocalGet(0),
+            W::Call(linker.map_helper(Helper::Resize)),
+        ]);
+        if linker.classes.target_release() >= 21 {
+            code.push(W::Br(1));
+        }
+        code.extend([W::End, W::End]);
+    }
+    code.push(W::End);
     let put = linker.map_helper(put);
-    put_mappings(class, put, linker, code)
+    let mut locals = put_mappings(class, put, linker, code)?;
+    locals.push(ValType::I32);
+    code.push(W::End);
+    Ok(locals)
 }
 
 pub(super) fn put_mappings<R: Read + Seek>(

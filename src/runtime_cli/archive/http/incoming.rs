@@ -13,7 +13,7 @@ use tokio::{
     sync::watch,
     time::{self, Instant},
 };
-use wasmtime::{Caller, ExternRef, Linker, Result, Rooted, bail, error::Context};
+use wasmtime::{AsContextMut, Caller, ExternRef, Linker, Result, Rooted, bail, error::Context};
 use wasmtime_wasi::runtime::{self, AbortOnDropJoinHandle};
 use wasmtime_wasi_http::{Error, WasiBody};
 
@@ -386,6 +386,12 @@ fn read_chunks<T: 'static>(
             stages::poll_ready(caller, runtime).map_err(ReadError::Guest)?;
             continue;
         };
+        // The last body frame and a preceding promise may become ready together.
+        // Invoke callbacks only after chunk() has released the stream lock.
+        if runtime(caller.data_mut()).stages.pushes.pending() {
+            super::asynchronous::push::pump(&mut caller.as_context_mut(), runtime)
+                .map_err(ReadError::Guest)?;
+        }
         let chunk = chunk?;
         if chunk.is_empty() {
             break;

@@ -9,7 +9,7 @@ pub(in crate::wasm::bytecode) use resource_cursor::FIELDS as RESOURCE_CURSOR_FIE
 pub(in crate::wasm::bytecode) use security::FIELDS as SECURE_FIELDS;
 
 use super::*;
-use crate::java::classfile::{PROTECTED, PUBLIC};
+use crate::java::classfile::{PROTECTED, PUBLIC, STATIC};
 use crate::wasm::bytecode::{
     collections, concat,
     documents::{cast, field, nonnull, virtual_call},
@@ -36,6 +36,7 @@ pub(in crate::wasm::bytecode) const FIELDS: &[ValType] = &[PAYLOAD, ValType::I32
 pub(in crate::wasm::bytecode) enum Method {
     SecureInit(u8),
     Init(u8),
+    Factory(bool),
     Urls,
     Add,
     Close,
@@ -63,6 +64,18 @@ impl Method {
             "<init>",
             "(Ljava/lang/String;[Ljava/net/URL;Ljava/lang/ClassLoader;)V",
             Self::Init(2),
+        ),
+        (
+            LOADER,
+            "newInstance",
+            "([Ljava/net/URL;)Ljava/net/URLClassLoader;",
+            Self::Factory(false),
+        ),
+        (
+            LOADER,
+            "newInstance",
+            "([Ljava/net/URL;Ljava/lang/ClassLoader;)Ljava/net/URLClassLoader;",
+            Self::Factory(true),
         ),
         (LOADER, "getURLs", GET_URLS, Self::Urls),
         (LOADER, "addURL", "(Ljava/net/URL;)V", Self::Add),
@@ -125,6 +138,7 @@ impl Method {
     pub(super) fn access(self) -> u16 {
         match self {
             Self::SecureInit(_) | Self::Add | Self::FindClass => PROTECTED,
+            Self::Factory(_) => PUBLIC | STATIC,
             Self::Security(method) => method.access(),
             _ => PUBLIC,
         }
@@ -146,6 +160,35 @@ impl Method {
                 Ok(vec![PAYLOAD])
             }
             Self::Init(arguments) => construct(class, arguments, linker, code),
+            Self::Factory(explicit_parent) => {
+                // Before the removal of the security manager, the factory
+                // allocated a package-private subclass for package checks.
+                let factory = Builtin::FactoryUrlClassLoader;
+                let ty = linker.builtin_instance(
+                    if factory.available(linker.classes.target_release()) {
+                        factory
+                    } else {
+                        LOADER
+                    },
+                );
+                let descriptor = if explicit_parent {
+                    "([Ljava/net/URL;Ljava/lang/ClassLoader;)V"
+                } else {
+                    "([Ljava/net/URL;)V"
+                };
+                let init = constructor(class, LOADER, descriptor, ty, linker)?;
+                let instance = 1 + u32::from(explicit_parent);
+                code.extend([
+                    W::StructNewDefault(ty),
+                    W::LocalTee(instance),
+                    W::LocalGet(0),
+                ]);
+                if explicit_parent {
+                    code.push(W::LocalGet(1));
+                }
+                code.extend([W::Call(init), W::LocalGet(instance)]);
+                Ok(vec![PAYLOAD])
+            }
             Self::Urls => {
                 let array = linker.classes.load(URLS)?;
                 field(class, URL_PATH, 0, code);

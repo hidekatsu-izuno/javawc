@@ -11,6 +11,9 @@ use std::{
 use anyhow::{Context, Result, ensure};
 use zip::{ZipWriter, write::SimpleFileOptions};
 
+use super::archive_runtime::method_metadata::{
+    ExecutableMetadata, FieldMetadata, Owner, Query as ReflectionQuery,
+};
 use crate::java::{
     JavaVersion,
     binary_archive::BinaryArchive,
@@ -19,6 +22,116 @@ use crate::java::{
         STATIC,
     },
 };
+
+#[derive(Clone, Copy)]
+pub enum CompileEntry<'a> {
+    Class,
+    Virtual(&'a BuiltinVirtualCall),
+    BuiltinReflection(&'a BuiltinReflectiveMethod),
+    Invocation(Invocation<'a>),
+    Proxy(RuntimeProxy<'a>),
+    ProxyDefault(ProxyDefault<'a>),
+    StaticField(usize),
+    Metadata(ReflectionMetadata),
+}
+
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+pub struct BuiltinReflectiveMethod {
+    pub owner: String,
+    pub name: String,
+    pub descriptor: String,
+}
+
+impl BuiltinReflectiveMethod {
+    pub fn uses_caller(&self, target: JavaVersion) -> bool {
+        super::bytecode::link::builtin_reflection_uses_caller(self, target)
+    }
+
+    pub fn compile(
+        &self,
+        target: JavaVersion,
+        caller: Option<&str>,
+        abi: BuiltinAbi,
+    ) -> Result<Vec<u8>> {
+        let jar = ZipWriter::new(Cursor::new(Vec::new())).finish()?;
+        let archive = BinaryArchive::open(jar, target, false)?;
+        super::bytecode::link::compile_builtin_reflection(archive, target, self, caller, abi)
+    }
+
+    pub(crate) fn reference(&self) -> crate::java::classfile::MethodRef {
+        crate::java::classfile::MethodRef {
+            class: self.owner.clone(),
+            name: self.name.clone(),
+            descriptor: self.descriptor.clone(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum ReflectionMetadata {
+    Class(ClassMetadata),
+    ClassAnnotations,
+    RecordComponentAnnotations,
+    Field {
+        position: usize,
+        metadata: FieldMetadata,
+    },
+    Executable {
+        position: usize,
+        metadata: ExecutableMetadata,
+    },
+}
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[repr(i32)]
+pub enum ClassMetadata {
+    GenericSuperclass,
+    GenericInterfaces,
+    TypeParameters,
+    AnnotatedSuperclass,
+    AnnotatedInterfaces,
+    RecordComponents,
+    RecordComponentType,
+    AnnotatedRecordComponentType,
+}
+
+impl ClassMetadata {
+    pub fn from_id(id: i32) -> Option<Self> {
+        [
+            Self::GenericSuperclass,
+            Self::GenericInterfaces,
+            Self::TypeParameters,
+            Self::AnnotatedSuperclass,
+            Self::AnnotatedInterfaces,
+            Self::RecordComponents,
+            Self::RecordComponentType,
+            Self::AnnotatedRecordComponentType,
+        ]
+        .into_iter()
+        .find(|&query| query as i32 == id)
+    }
+
+    pub fn indexed(self) -> bool {
+        matches!(
+            self,
+            Self::RecordComponentType | Self::AnnotatedRecordComponentType
+        )
+    }
+
+    pub const EXPORT: &str = "javawc.reflection/class";
+}
+
+pub fn reflection_export(owner: Owner, query: ReflectionQuery) -> String {
+    format!("javawc.reflection/{}/{}", owner.class(), query as i32)
+}
+
+pub fn component_annotation_export(query: ReflectionQuery) -> String {
+    format!("javawc.reflection/record-component/{}", query as i32)
+}
+
+pub fn class_annotation_export(query: ReflectionQuery) -> String {
+    format!("javawc.reflection/class-annotation/{}", query as i32)
+}
 
 pub type LinkedFinalMethods = std::collections::BTreeMap<i32, FinalMethodClass>;
 
@@ -29,6 +142,62 @@ pub enum BuiltinAbi {
     Portable,
     SharedMirrors,
     SharedState,
+}
+
+pub struct BuiltinStaticField {
+    pub declaring: &'static str,
+    pub flags: u16,
+}
+
+impl BuiltinStaticField {
+    pub fn lookup(target: JavaVersion, base: &str, name: &str, descriptor: &str) -> Option<Self> {
+        super::bytecode::link::builtin_static_field(target, base, name, descriptor)
+    }
+
+    pub fn compile(
+        &self,
+        target: JavaVersion,
+        name: &str,
+        descriptor: &str,
+        abi: BuiltinAbi,
+    ) -> Result<Vec<u8>> {
+        let jar = ZipWriter::new(Cursor::new(Vec::new())).finish()?;
+        let archive = BinaryArchive::open(jar, target, false)?;
+        let reference = crate::java::classfile::FieldRef {
+            class: self.declaring.into(),
+            name: name.into(),
+            descriptor: descriptor.into(),
+        };
+        super::bytecode::link::compile_builtin_static_field(archive, target, reference, abi)
+    }
+}
+
+/// Logical WasmGC payload slot for an inherited instance field. The optional
+/// identity-hash header is handled by the runtime's payload accessors.
+pub struct BuiltinInstanceField {
+    pub declaring: &'static str,
+    pub position: usize,
+    pub flags: u16,
+    pub caller_is_subclass: bool,
+}
+
+pub fn builtin_instance_field(
+    target: JavaVersion,
+    superclass: &str,
+    caller_superclass: Option<&str>,
+    name: &str,
+    descriptor: &str,
+) -> Result<Option<BuiltinInstanceField>> {
+    let jar = ZipWriter::new(Cursor::new(Vec::new())).finish()?;
+    let archive = BinaryArchive::open(jar, target, false)?;
+    super::bytecode::link::inherited_builtin_field(
+        archive,
+        target,
+        superclass,
+        caller_superclass,
+        name,
+        descriptor,
+    )
 }
 
 pub fn compile_builtin_dispatch(
@@ -54,6 +223,17 @@ pub fn compile_builtin_dispatch(
     )
 }
 
+pub fn compile_resolution_throwable(
+    target: JavaVersion,
+    name: &str,
+    has_message: bool,
+    abi: BuiltinAbi,
+) -> Result<Vec<u8>> {
+    let jar = ZipWriter::new(Cursor::new(Vec::new())).finish()?;
+    let archive = BinaryArchive::open(jar, target, false)?;
+    super::bytecode::link::compile_resolution_throwable(archive, target, name, has_message, abi)
+}
+
 #[derive(serde::Deserialize, serde::Serialize)]
 pub struct FinalMethodClass {
     pub name: String,
@@ -75,24 +255,197 @@ pub const PROXY_MIRROR_BASE: i32 = 1 << 28;
 pub const PROXY_NAMESPACE: &str = "javawc.proxy-namespace";
 pub const PROXY_ORIGIN: u32 = 1;
 pub const FIELD_ID_LIMIT: i32 = -(1 << 30);
+// A transient Field with this ID accesses storage in its originating Wasm image.
+pub const BUILTIN_FIELD_ID: i32 = FIELD_ID_LIMIT;
+pub const BUILTIN_METHOD_ID: i32 = i32::MAX;
+pub const METHOD_OWNER: u32 = 3;
+pub const METHOD_NAME: u32 = 4;
+pub const METHOD_PARAMETERS: u32 = 5;
+pub const METHOD_RETURN: u32 = 6;
 pub const MIRROR_ID: u32 = 3;
+pub const MIRROR_PACKAGE_PREFIX: u32 = 1;
+pub const MIRROR_MODULE: u32 = 4;
 pub const MIRROR_NAME: u32 = 2;
 pub const MIRROR_FLAGS: u32 = 5;
 pub const MIRROR_KIND: u32 = 6;
 pub const MIRROR_COMPONENT: u32 = 8;
 pub const MIRROR_SUPERCLASS: u32 = 11;
 pub const MIRROR_LOADER: u32 = 12;
+pub const MIRROR_SIMPLE_NAME: u32 = 13;
+pub const MIRROR_PACKAGE: u32 = 14;
+pub const MIRROR_MODIFIERS: u32 = 17;
+pub const THROWABLE_CAUSE: u32 = 0;
+pub const THROWABLE_DETAIL: u32 = 2;
+pub const CLASS_LOADER_SCOPE: u32 = 0;
 pub const INTERFACE_ACCESS: u16 = crate::java::classfile::INTERFACE;
 pub const PUBLIC_ACCESS: u16 = PUBLIC;
+pub const PRIVATE_ACCESS: u16 = PRIVATE;
+pub const PROTECTED_ACCESS: u16 = PROTECTED;
+pub const FINAL_ACCESS: u16 = FINAL;
 pub const STATIC_ACCESS: u16 = STATIC;
 pub const PUBLIC_DECLARING_CLASS: i32 = 1 << 16;
 pub const DECLARING_CLASS_MAJOR_SHIFT: i32 = 17;
 pub const PARAMETER_NAME_PRESENT: i32 = 1 << 16;
 pub const PRIMITIVE_DESCRIPTORS: &[u8] = b"ZBSCIJFD";
 pub const INITIALIZER: &str = "javawc.initialize-defined-class";
+pub const OBJECT_ALLOCATOR: &str = "javawc.allocate-defined-object";
+pub const CONSTRUCTOR_MODULE: &str = "javawc.defined-constructor";
+pub const CONSTRUCTOR_ACCESS: &str = "javawc.check-constructor-access";
+pub const MISSING_CONSTRUCTOR: i32 = 1;
+pub const INACCESSIBLE_CONSTRUCTOR: i32 = 2;
+pub const CONSTRUCTOR_LOADER_CONSTRAINT: i32 = 3;
+pub const FIELD_MODULE: &str = "javawc.symbolic-field";
+pub const THROW_FIELD_LINKAGE: &str = "javawc.throw-field-linkage";
+pub const INVOCATION_MODULE: &str = "javawc.symbolic-invocation";
+pub const INVOCATION_ENTRY: &str = "javawc.invoke-symbolic-method";
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum InvocationKind {
+    Static,
+    Special,
+    Virtual,
+    Interface,
+}
+
+impl InvocationKind {
+    pub fn is_static(self) -> bool {
+        self == Self::Static
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Static => "invokestatic",
+            Self::Special => "invokespecial",
+            Self::Virtual => "invokevirtual",
+            Self::Interface => "invokeinterface",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        [Self::Static, Self::Special, Self::Virtual, Self::Interface]
+            .into_iter()
+            .find(|kind| kind.name() == name)
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct Invocation<'a> {
+    pub kind: InvocationKind,
+    pub symbolic: i32,
+    pub actual: Option<i32>,
+    pub synthetic: bool,
+    pub name: &'a str,
+    pub descriptor: &'a str,
+    pub interface: bool,
+}
+
+pub const RUNTIME_PROXY_FACTORY: &str = "javawc.runtime-proxy-factory";
+pub const RUNTIME_PROXY_TYPES: &str = "javawc.runtime-proxy-types";
+pub const PROXY_DEFAULT_ENTRY: &str = "javawc.proxy-default";
+
+#[derive(Clone, Copy)]
+pub struct ProxyDefault<'a> {
+    pub name: &'a str,
+    pub descriptor: &'a str,
+}
+
+pub fn compile_builtin_proxy_default(
+    target: JavaVersion,
+    owner: &str,
+    method: ProxyDefault<'_>,
+    abi: BuiltinAbi,
+) -> Result<Vec<u8>> {
+    let jar = ZipWriter::new(Cursor::new(Vec::new())).finish()?;
+    let archive = BinaryArchive::open(jar, target, false)?;
+    super::bytecode::link::compile_builtin_proxy_default(archive, target, owner, method, abi)
+}
+
+#[derive(Clone)]
+pub enum ProxyInterface {
+    Linked(i32),
+    Builtin(String),
+}
+
+#[derive(Clone, Copy)]
+pub struct RuntimeProxy<'a> {
+    pub interfaces: &'a [ProxyInterface],
+    pub ordinal: usize,
+}
+
+pub fn compile_builtin_proxy(target: JavaVersion, proxy: RuntimeProxy<'_>) -> Result<Vec<u8>> {
+    let jar = ZipWriter::new(Cursor::new(Vec::new())).finish()?;
+    let archive = BinaryArchive::open(jar, target, false)?;
+    super::bytecode::link::compile_builtin_proxy(archive, target, proxy)
+}
+
+#[derive(Clone, Copy)]
+#[repr(i32)]
+pub enum FieldError {
+    Missing,
+    Inaccessible,
+    LoaderConstraint,
+    WrongKind,
+    NullReceiver,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum FieldOperation {
+    GetField,
+    PutField,
+    GetStatic,
+    PutStatic,
+}
+
+impl FieldOperation {
+    pub fn new(is_static: bool, write: bool) -> Self {
+        match (is_static, write) {
+            (false, false) => Self::GetField,
+            (false, true) => Self::PutField,
+            (true, false) => Self::GetStatic,
+            (true, true) => Self::PutStatic,
+        }
+    }
+
+    pub fn is_static(self) -> bool {
+        matches!(self, Self::GetStatic | Self::PutStatic)
+    }
+
+    pub fn write(self) -> bool {
+        matches!(self, Self::PutField | Self::PutStatic)
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::GetField => "getfield",
+            Self::PutField => "putfield",
+            Self::GetStatic => "getstatic",
+            Self::PutStatic => "putstatic",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        [
+            Self::GetField,
+            Self::PutField,
+            Self::GetStatic,
+            Self::PutStatic,
+        ]
+        .into_iter()
+        .find(|operation| operation.name() == name)
+    }
+}
+
+pub fn constructor_export(descriptor: &str) -> String {
+    format!("javawc.construct/{descriptor}")
+}
+
 pub const RESOLVE_LINKAGE_CLASS: &str = "javawc.resolve-linkage-class";
+pub const RESOLVE_ARCHIVE_CLASS: &str = "javawc.resolve-archive-class";
+pub const ARCHIVE_CLASS_ANNOTATIONS: &str = "javawc.archive-class-annotations";
 pub const VERIFY_HANDLER_TYPE: &str = "javawc.verify-handler-type";
 pub const LOAD_VERIFICATION_CLASS: &str = "javawc.load-verification-class";
+pub const LOAD_SYMBOLIC_CLASS: &str = "javawc.load-symbolic-class";
+pub const RESOLUTION_THROWABLE: &str = "javawc.resolution-throwable";
 pub const THROW_VERIFY_ERROR: &str = "javawc.throw-verify-error";
 pub const CLASS_DATA_ELEMENT: &str = "javawc.class-data-element";
 pub const STATE_MODULE: &str = "javawc.defined-class-state";
@@ -134,7 +487,7 @@ pub const SEALED_CLASS_KIND: i32 = 2;
 pub(crate) const MEMBER_CLASS_KIND: i32 = 4;
 pub(crate) const LOCAL_CLASS_KIND: i32 = 8;
 pub(crate) const ANONYMOUS_CLASS_KIND: i32 = 16;
-pub(crate) const HIDDEN_CLASS_KIND: i32 = 32;
+pub const HIDDEN_CLASS_KIND: i32 = 32;
 pub const PROXY_CLASS_KIND: i32 = 64;
 pub const UNLINKED: i32 = 2;
 pub const INSTANTIATION: i32 = 3;
@@ -343,6 +696,8 @@ pub fn resolution_error_key(name: &str) -> String {
 }
 
 /// Reference types in a valid JVM descriptor, with array dimensions removed.
+pub use super::bytecode::descriptor_type_name;
+
 pub fn descriptor_classes(descriptor: &str) -> impl Iterator<Item = &str> {
     descriptor.split_inclusive(';').filter_map(|part| {
         part.strip_suffix(';')?
@@ -464,6 +819,24 @@ impl Class {
         self.file.enclosing_class_name()
     }
 
+    pub fn declared_member_classes(&self) -> &[(u16, String)] {
+        &self.file.declared_member_classes
+    }
+
+    pub fn class_symbol(&self, index: u16) -> Result<String> {
+        self.file.class_symbol(index)
+    }
+
+    pub fn field_symbol(&self, index: u16) -> Result<(String, String, String)> {
+        let field = self.file.field_ref(index)?;
+        Ok((field.class, field.name, field.descriptor))
+    }
+
+    pub fn method_symbol(&self, index: u16) -> Result<(String, String, String, bool)> {
+        let (method, interface) = self.file.method_ref(index)?;
+        Ok((method.class, method.name, method.descriptor, interface))
+    }
+
     pub fn enclosing_executable(&self, constructor: bool) -> Option<(&str, &str)> {
         let (name, descriptor) = self.file.enclosing_method.as_ref()?.method.as_ref()?;
         (name != "<clinit>" && constructor == (name == "<init>"))
@@ -529,6 +902,14 @@ impl Class {
         self.target.release()
     }
 
+    pub fn target(&self) -> JavaVersion {
+        self.target
+    }
+
+    pub fn class_file_major_version(&self) -> u16 {
+        self.file.version.major
+    }
+
     pub fn override_signatures(&self) -> impl Iterator<Item = (&str, &str)> {
         self.virtual_methods()
             .map(|method| (method.name, method.descriptor))
@@ -581,6 +962,20 @@ impl Class {
         i32::from(access)
             | (i32::from(self.is_public()) * PUBLIC_DECLARING_CLASS)
             | (i32::from(self.file.version.major) << DECLARING_CLASS_MAJOR_SHIFT)
+    }
+
+    pub fn record_accessor(&self, component: usize) -> Option<(usize, i32)> {
+        let component = self.file.record_components()?.get(component)?;
+        let descriptor = format!("(){}", component.descriptor);
+        let (position, method) = self
+            .methods()
+            .enumerate()
+            .find(|(_, method)| method.name == component.name && method.descriptor == descriptor)?;
+        Some((position, self.reflected_method_flags(method.access)))
+    }
+
+    pub fn record_component_count(&self) -> Option<usize> {
+        self.file.record_components().map(<[_]>::len)
     }
 
     pub fn annotation_bits(&self, queried_name: Option<&str>) -> i32 {
@@ -659,7 +1054,7 @@ impl Class {
             &LinkedNames::default(),
             None,
             BuiltinAbi::Legacy,
-            None,
+            CompileEntry::Class,
         )
     }
 
@@ -683,7 +1078,14 @@ impl Class {
         failures: &HashMap<i32, HashSet<String>>,
         builtin_abi: BuiltinAbi,
     ) -> (Result<Vec<u8>>, BTreeSet<(i32, String)>) {
-        self.compile_linked_image(id, classes, bindings, failures, builtin_abi, None)
+        self.compile_linked_entry(
+            id,
+            classes,
+            bindings,
+            failures,
+            builtin_abi,
+            CompileEntry::Class,
+        )
     }
 
     pub fn compile_builtin_virtual(
@@ -695,17 +1097,24 @@ impl Class {
         builtin_abi: BuiltinAbi,
         call: &BuiltinVirtualCall,
     ) -> (Result<Vec<u8>>, BTreeSet<(i32, String)>) {
-        self.compile_linked_image(id, classes, bindings, failures, builtin_abi, Some(call))
+        self.compile_linked_entry(
+            id,
+            classes,
+            bindings,
+            failures,
+            builtin_abi,
+            CompileEntry::Virtual(call),
+        )
     }
 
-    fn compile_linked_image(
+    pub fn compile_linked_entry(
         &self,
         id: i32,
         classes: &[LinkedClass<'_>],
         bindings: &ClassBindings,
         failures: &HashMap<i32, HashSet<String>>,
         builtin_abi: BuiltinAbi,
-        call: Option<&BuiltinVirtualCall>,
+        entry: CompileEntry<'_>,
     ) -> (Result<Vec<u8>>, BTreeSet<(i32, String)>) {
         let requests = Rc::new(ResolutionRequests {
             names: RefCell::default(),
@@ -718,7 +1127,7 @@ impl Class {
             &names,
             Some(requests.clone()),
             builtin_abi,
-            call,
+            entry,
         );
         (wasm, requests.names.take())
     }
@@ -730,7 +1139,7 @@ impl Class {
         names: &LinkedNames,
         requests: Option<Rc<ResolutionRequests>>,
         builtin_abi: BuiltinAbi,
-        call: Option<&BuiltinVirtualCall>,
+        entry: CompileEntry<'_>,
     ) -> Result<Vec<u8>> {
         let mut jar = ZipWriter::new(Cursor::new(Vec::new()));
         if hierarchy.is_empty() {
@@ -758,15 +1167,13 @@ impl Class {
             self.preview,
             self.remap,
             root,
-            id.filter(|_| self.instance_members || call.is_some()),
-            self.methods()
-                .filter(|method| method.access & crate::java::classfile::ABSTRACT == 0)
-                .map(|method| (method.name, method.descriptor)),
+            id.filter(|_| self.instance_members || matches!(entry, CompileEntry::Virtual(_))),
+            self.methods(),
             hierarchy,
             names,
             requests,
             builtin_abi,
-            call,
+            entry,
         )
     }
 }
@@ -824,7 +1231,7 @@ pub struct Parameter {
     pub name: Vec<u16>,
 }
 
-fn method_signature(descriptor: &str) -> Option<(Vec<&str>, &str)> {
+pub(super) fn method_signature(descriptor: &str) -> Option<(Vec<&str>, &str)> {
     let (mut parameters, mut result) = descriptor.strip_prefix('(')?.split_once(')')?;
     let mut fields = Vec::new();
     while !parameters.is_empty() {

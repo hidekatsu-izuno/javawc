@@ -430,11 +430,7 @@ pub(super) fn read_set<R: Read + Seek>(
         W::Br(1),
         W::End,
     ]);
-    let modules: Vec<_> = linker
-        .classes
-        .boot_module_names()
-        .map(str::to_owned)
-        .collect();
+    let modules: Vec<_> = linker.classes.module_names().map(str::to_owned).collect();
     for name in modules {
         let entries = linker
             .classes

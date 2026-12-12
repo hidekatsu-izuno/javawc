@@ -4,11 +4,11 @@ use super::*;
 use crate::wasm::bytecode::{classes::OBJECT, streams};
 
 pub(super) const LIST: &str = "(Ljava/nio/file/Path;)Ljava/util/stream/Stream;";
-const OPEN: &str = "(Ljava/nio/file/Path;)Ljava/nio/file/DirectoryStream;";
-const JAVA_ITERATOR: Builtin = Builtin::Collections(collections::Class::Iterator);
-const SPLITERATORS: Builtin = Builtin::Collections(collections::Class::Spliterators);
-const STREAM_SUPPORT: Builtin = Builtin::Streams(streams::Class::StreamSupport);
-const BASE_STREAM: Builtin = Builtin::Streams(streams::Class::Base);
+pub(super) const OPEN: &str = "(Ljava/nio/file/Path;)Ljava/nio/file/DirectoryStream;";
+pub(super) const JAVA_ITERATOR: Builtin = Builtin::Collections(collections::Class::Iterator);
+pub(super) const SPLITERATORS: Builtin = Builtin::Collections(collections::Class::Spliterators);
+pub(super) const STREAM_SUPPORT: Builtin = Builtin::Streams(streams::Class::StreamSupport);
+pub(super) const BASE_STREAM: Builtin = Builtin::Streams(streams::Class::Base);
 const WRAPPED: Builtin = Builtin::UncheckedIOException;
 
 pub(super) fn open<R: Read + Seek>(
@@ -16,8 +16,6 @@ pub(super) fn open<R: Read + Seek>(
     code: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
     const SOURCE: u32 = 1;
-    const FAILURE: u32 = 2;
-    const CLOSE_FAILURE: u32 = 3;
     let new_directory = static_method(Builtin::NioPath(Files), "newDirectoryStream", OPEN, linker)?;
     let iterator = method(DirectoryStream, "iterator", ITERATOR, linker)?;
     let split = static_method(
@@ -32,16 +30,8 @@ pub(super) fn open<R: Read + Seek>(
         "(Ljava/util/Spliterator;Z)Ljava/util/stream/Stream;",
         linker,
     )?;
-    let on_close = virtual_call(
-        BASE_STREAM,
-        "onClose",
-        "(Ljava/lang/Runnable;)Ljava/util/stream/BaseStream;",
-        linker,
-    )?;
-    let close = virtual_call(Builtin::Closeable, "close", "()V", linker)?;
     code.extend([W::LocalGet(0), W::Call(new_directory), W::LocalSet(SOURCE)]);
-    exceptions::open_catch(code);
-    code.extend([
+    let build = [
         W::LocalGet(SOURCE),
         W::Call(iterator),
         W::StructNew(instance(DirectoryListIterator, linker)),
@@ -49,29 +39,53 @@ pub(super) fn open<R: Read + Seek>(
         W::Call(split),
         W::I32Const(0),
         W::Call(stream),
-        W::LocalGet(SOURCE),
-        W::StructNew(instance(DirectoryListClose, linker)),
+    ];
+    owned_stream(SOURCE, build, linker, code)
+}
+
+// Files.list and Files.lines open a Closeable immediately and defer iteration.
+// Transfer ownership to the pipeline only after installing the close action.
+pub(in crate::wasm::bytecode::filesystem::path) fn owned_stream<R: Read + Seek>(
+    source: u32,
+    build: impl IntoIterator<Item = W<'static>>,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    let failure = source + 1;
+    let close_failure = source + 2;
+    let on_close = virtual_call(
+        BASE_STREAM,
+        "onClose",
+        "(Ljava/lang/Runnable;)Ljava/util/stream/BaseStream;",
+        linker,
+    )?;
+    let close = virtual_call(Builtin::Closeable, "close", "()V", linker)?;
+    exceptions::open_catch(code);
+    code.extend(build);
+    code.extend([
+        W::LocalGet(source),
+        W::StructNew(instance(FileStreamClose, linker)),
         W::Call(on_close),
         W::Return,
     ]);
     exceptions::close_catch(code);
-    code.push(W::LocalSet(FAILURE));
+    code.push(W::LocalSet(failure));
     let error = linker.classes.load_builtin(Builtin::Error);
     let runtime = linker.classes.load_builtin(Builtin::RuntimeException);
     code.extend([
-        W::LocalGet(FAILURE),
+        W::LocalGet(failure),
         W::RefTestNonNull(HeapType::Concrete(error)),
-        W::LocalGet(FAILURE),
+        W::LocalGet(failure),
         W::RefTestNonNull(HeapType::Concrete(runtime)),
         W::I32Or,
         W::If(BlockType::Empty),
         W::Block(BlockType::Empty),
     ]);
     exceptions::open_catch(code);
-    code.extend([W::LocalGet(SOURCE), W::Call(close), W::Br(2)]);
+    code.extend([W::LocalGet(source), W::Call(close), W::Br(2)]);
     exceptions::close_catch(code);
-    code.push(W::LocalSet(CLOSE_FAILURE));
-    rethrow_unless(CLOSE_FAILURE, Builtin::IOException, linker, code);
+    code.push(W::LocalSet(close_failure));
+    rethrow_unless(close_failure, Builtin::IOException, linker, code);
     let suppress = virtual_call(
         Builtin::Throwable,
         "addSuppressed",
@@ -80,13 +94,13 @@ pub(super) fn open<R: Read + Seek>(
     )?;
     exceptions::open_catch(code);
     code.extend([
-        W::LocalGet(FAILURE),
-        W::LocalGet(CLOSE_FAILURE),
+        W::LocalGet(failure),
+        W::LocalGet(close_failure),
         W::Call(suppress),
         W::Br(2),
     ]);
     exceptions::close_catch(code);
-    code.extend([W::Drop, W::End, W::End, W::LocalGet(FAILURE), W::Throw(TAG)]);
+    code.extend([W::Drop, W::End, W::End, W::LocalGet(failure), W::Throw(TAG)]);
     Ok(vec![PAYLOAD; 3])
 }
 
@@ -126,7 +140,7 @@ pub(super) fn close<R: Read + Seek>(
     code: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
     const FAILURE: u32 = 1;
-    let class = linked(DirectoryListClose, linker);
+    let class = linked(FileStreamClose, linker);
     let close = virtual_call(Builtin::Closeable, "close", "()V", linker)?;
     exceptions::open_catch(code);
     field(class, 0, 0, code);
@@ -138,7 +152,7 @@ pub(super) fn close<R: Read + Seek>(
     Ok(vec![PAYLOAD; 2])
 }
 
-fn static_method<R: Read + Seek>(
+pub(super) fn static_method<R: Read + Seek>(
     class: Builtin,
     name: &str,
     descriptor: &str,
@@ -155,7 +169,7 @@ fn static_method<R: Read + Seek>(
     )
 }
 
-fn rethrow_unless<R: Read + Seek>(
+pub(super) fn rethrow_unless<R: Read + Seek>(
     error: u32,
     kind: Builtin,
     linker: &mut Linker<R>,
@@ -173,7 +187,7 @@ fn rethrow_unless<R: Read + Seek>(
     ]);
 }
 
-fn throw_unchecked<R: Read + Seek>(
+pub(super) fn throw_unchecked<R: Read + Seek>(
     error: u32,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,

@@ -11,6 +11,49 @@ use super::http::{GuestArray, char_array, units};
 pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
     linker.func_wrap(
         MODULE,
+        Import::DurationScale.name(),
+        |seconds: i64, nanos: i32, amount: i64| {
+            // Multiply the two components separately so both products fit i128.
+            let fraction = i128::from(nanos) * i128::from(amount);
+            let seconds =
+                i128::from(seconds) * i128::from(amount) + fraction.div_euclid(1_000_000_000);
+            match i64::try_from(seconds) {
+                Ok(seconds) => (seconds, fraction.rem_euclid(1_000_000_000) as i32),
+                Err(_) => (0, -1),
+            }
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
+        Import::PeriodParse.name(),
+        |mut caller: Caller<'_, T>, input: GuestArray| -> Result<(i32, i32, i32, i32, i32)> {
+            let text = String::from_utf16_lossy(&units(&mut caller, &input)?);
+            Ok(match parse_period(&text) {
+                Ok([years, months, weeks, days]) => (years, months, weeks, days, 0),
+                Err(status) => (0, 0, 0, 0, status),
+            })
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
+        Import::DurationParse.name(),
+        |mut caller: Caller<'_, T>,
+         input: GuestArray,
+         release: i32|
+         -> Result<(i64, i32, Option<GuestArray>)> {
+            let text = String::from_utf16_lossy(&units(&mut caller, &input)?);
+            match parse_duration(&text, release) {
+                Ok((seconds, nanos)) => Ok((seconds, nanos, None)),
+                Err(message) => Ok((
+                    0,
+                    0,
+                    Some(char_array(&mut caller, &input, message.encode_utf16())?),
+                )),
+            }
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
         Import::DurationFormat.name(),
         |mut caller: Caller<'_, T>, anchor: GuestArray, seconds: i64, nanos: i32, release: i32| {
             ensure!(
@@ -202,4 +245,137 @@ fn unresolved(value: Instant, release: i32) -> String {
         "Unable to obtain Instant from TemporalAccessor: {{{}}},ISO of type java.time.format.Parsed",
         fields.join(", ")
     )
+}
+
+// Check the entire grammar before converting numbers, as Period.parse does.
+// Week conversion runs in the guest through Math.multiplyExact and addExact.
+fn parse_period(text: &str) -> std::result::Result<[i32; 4], i32> {
+    let (sign, text) = match text.as_bytes().first() {
+        Some(b'-') => (-1, &text[1..]),
+        Some(b'+') => (1, &text[1..]),
+        _ => (1, text),
+    };
+    let mut rest = text
+        .strip_prefix(['P', 'p'])
+        .filter(|s| !s.is_empty())
+        .ok_or(1)?;
+    let mut parts = ["0"; 4];
+    let mut next = 0;
+    while !rest.is_empty() {
+        let bytes = rest.as_bytes();
+        let start = usize::from(matches!(bytes[0], b'-' | b'+'));
+        let digits = bytes[start..]
+            .iter()
+            .take_while(|c| c.is_ascii_digit())
+            .count();
+        if digits == 0 {
+            return Err(1);
+        }
+        let end = start + digits;
+        let unit = bytes.get(end).ok_or(1)?.to_ascii_uppercase();
+        let index = b"YMWD"
+            .iter()
+            .position(|&c| c == unit)
+            .filter(|&i| i >= next)
+            .ok_or(1)?;
+        parts[index] = &rest[..end];
+        next = index + 1;
+        rest = &rest[end + 1..];
+    }
+    let mut result = [0; 4];
+    for (value, part) in result.iter_mut().zip(parts) {
+        *value = part
+            .parse::<i32>()
+            .map_err(|_| 2)?
+            .checked_mul(sign)
+            .ok_or(3)?;
+    }
+    Ok(result)
+}
+
+// ISO-8601 Duration permits a sign on the entire duration and on each field.
+// Keep fractional seconds separate until all whole-second additions succeed.
+fn parse_duration(text: &str, release: i32) -> std::result::Result<(i64, i32), &'static str> {
+    const INVALID: &str = "Text cannot be parsed to a Duration";
+    const OVERFLOW: &str = "Text cannot be parsed to a Duration: overflow";
+    let mut input = text.as_bytes();
+    let take_sign = |s: &mut &[u8]| {
+        let negative = s.first() == Some(&b'-');
+        if negative || s.first() == Some(&b'+') {
+            *s = &s[1..];
+        }
+        negative
+    };
+    let negate = take_sign(&mut input);
+    if !matches!(input.first(), Some(b'P' | b'p')) {
+        return Err(INVALID);
+    }
+    input = &input[1..];
+    let mut time = false;
+    let mut last = 0;
+    let mut parts = [0i64; 4];
+    let mut nanos = 0i64;
+    while !input.is_empty() {
+        if input[0].eq_ignore_ascii_case(&b'T') {
+            if time || (input.len() == 1 && input[0] == b'T') {
+                return Err(INVALID);
+            }
+            time = true;
+            input = &input[1..];
+            continue;
+        }
+        let raw = input;
+        let negative = take_sign(&mut input);
+        let length = input.iter().take_while(|b| b.is_ascii_digit()).count();
+        if length == 0 {
+            return Err(INVALID);
+        }
+        input = &input[length..];
+        let digits = std::str::from_utf8(&raw[..raw.len() - input.len()]).map_err(|_| INVALID)?;
+        let fraction = matches!(input.first(), Some(b'.' | b','));
+        if fraction {
+            input = &input[1..];
+            let mut scale = 100_000_000;
+            while let Some(digit @ b'0'..=b'9') = input.first().copied() {
+                if scale == 0 {
+                    return Err(INVALID);
+                }
+                nanos += i64::from(digit - b'0') * scale;
+                scale /= 10;
+                input = &input[1..];
+            }
+        }
+        let unit = input.first().ok_or(INVALID)?.to_ascii_uppercase();
+        let (rank, scale, error) = match (unit, time, fraction) {
+            (b'D', false, false) => (1, 86400, "Text cannot be parsed to a Duration: days"),
+            (b'H', true, false) => (2, 3600, "Text cannot be parsed to a Duration: hours"),
+            (b'M', true, false) => (3, 60, "Text cannot be parsed to a Duration: minutes"),
+            (b'S', true, _) => (4, 1, "Text cannot be parsed to a Duration: seconds"),
+            _ => return Err(INVALID),
+        };
+        if rank <= last {
+            return Err(INVALID);
+        }
+        last = rank;
+        let value = digits.parse::<i64>().map_err(|_| error)?;
+        if negative && (value != 0 || release >= 9) {
+            nanos = -nanos;
+        }
+        parts[rank - 1] = value.checked_mul(scale).ok_or(error)?;
+        input = &input[1..];
+    }
+    if last == 0 {
+        return Err(INVALID);
+    }
+    let seconds = parts
+        .into_iter()
+        .rev()
+        .try_fold(0i64, i64::checked_add)
+        .ok_or(OVERFLOW)?;
+    let total =
+        (i128::from(seconds) * 1_000_000_000 + i128::from(nanos)) * if negate { -1 } else { 1 };
+    Ok((
+        i64::try_from(total.div_euclid(1_000_000_000)).map_err(|_| OVERFLOW)?,
+        total.rem_euclid(1_000_000_000) as i32,
+    ))
 }

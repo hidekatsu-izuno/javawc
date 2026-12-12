@@ -1,7 +1,7 @@
 //! Resolution of dynamic constants in an archive's constant pool.
 
 mod bootstrap;
-mod cast;
+pub(super) mod cast;
 mod collector;
 mod field;
 
@@ -21,8 +21,9 @@ use super::{
     Body, Signature, Value,
     boxing::{self, Primitive},
     classes::Classes,
+    documents,
     exceptions::{self, Builtin, LinkageFailure, PAYLOAD, TAG},
-    field_type,
+    field_type, language,
     link::{CONSTRUCTOR, Linker, NULL_REF},
     reflection::Type,
 };
@@ -35,6 +36,8 @@ const ENUM_BOOTSTRAP: &str =
     "(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/Class;)Ljava/lang/Enum;";
 const DECLARED_FIELD_BOOTSTRAP: &str = "(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/Class;Ljava/lang/Class;)Ljava/lang/Object;";
 const INVOKE_BOOTSTRAP: &str = "(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/Class;Ljava/lang/invoke/MethodHandle;[Ljava/lang/Object;)Ljava/lang/Object;";
+const VAR_ARRAY_BOOTSTRAP: &str = "(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/Class;Ljava/lang/Class;)Ljava/lang/invoke/VarHandle;";
+const VAR_FIELD_BOOTSTRAP: &str = "(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/Class;Ljava/lang/Class;Ljava/lang/Class;)Ljava/lang/invoke/VarHandle;";
 const CAST_BOOTSTRAP: &str = "(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/Class;Ljava/lang/Object;)Ljava/lang/Object;";
 const CLASS: &str = "Ljava/lang/Class;";
 const VOID: Type = Type::Primitive(Primitive::Void);
@@ -91,6 +94,132 @@ pub(super) fn compile<R: Read + Seek>(
     } else {
         emit(caller, index, &file, &site, kind, linker, &mut resolution)
     };
+    finish(kind, signature, site, resolution, result, linker)
+}
+
+pub(super) fn bootstrap_site<R: Read + Seek>(
+    caller: u32,
+    index: u16,
+    linker: &mut Linker<R>,
+) -> Result<(Signature, Body)> {
+    let file = linker
+        .classes
+        .file(caller)
+        .context("missing invokedynamic caller")?;
+    let site = file.dynamic_call(index)?;
+    if super::concat::is_bootstrap(&site) {
+        let array = linker.classes.load("[Ljava/lang/String;")?;
+        let kind = Value::Ref(array);
+        let signature = Signature {
+            params: vec![],
+            result: Some(kind),
+        };
+        let mut resolution = Resolution::default();
+        let result = concat_constants(caller, &file, &site, array, linker, &mut resolution);
+        return finish(kind, signature, site, resolution, result, linker);
+    }
+    let kind = Value::Ref(linker.classes.load_builtin(language::call_site::BASE));
+    let signature = Signature {
+        params: vec![],
+        result: Some(kind),
+    };
+    let mut resolution = Resolution::default();
+    let result = bootstrap::emit(caller, &file, &site, linker, &mut resolution, true).map(|_| true);
+    finish(kind, signature, site, resolution, result, linker)
+}
+
+// Resolve every bootstrap argument before running user toString methods.
+// The cached value belongs to the instruction, while nested dynamic constants
+// retain the independent resolution state of their constant pool entries.
+fn concat_constants<R: Read + Seek>(
+    caller: u32,
+    file: &ClassFile,
+    site: &DynamicCall<'_>,
+    array: u32,
+    linker: &mut Linker<R>,
+    resolution: &mut Resolution,
+) -> Result<bool> {
+    let params = linker.signature(&site.descriptor)?.params.len();
+    let computed = super::concat::runtime_pattern(file, site, params)?;
+    let staged = stage_arguments(
+        caller,
+        file,
+        &site.arguments[usize::from(!computed)..],
+        linker,
+        resolution,
+    )?;
+    let constants = if computed {
+        let (local, ty) = staged[0];
+        let string = linker.runtime_string();
+        resolution.code.push(W::LocalGet(local));
+        adapt_argument(ty, Type::Reference(string), linker, &mut resolution.code)?;
+        resolution.code.push(W::LocalSet(TEMPORARY));
+        documents::nonnull(TEMPORARY, linker, &mut resolution.code);
+        &staged[1..]
+    } else {
+        &staged[..]
+    };
+    let code = &mut resolution.code;
+    for &(local, ty) in constants {
+        if matches!(ty, Type::Reference(_)) {
+            documents::nonnull(local, linker, code);
+        }
+    }
+    if computed {
+        let first = RESULT + 1 + resolution.locals.len() as u32;
+        resolution.locals.extend(super::concat::pattern::validate(
+            TEMPORARY,
+            first,
+            params,
+            constants.len(),
+            linker,
+            code,
+        )?);
+        code.push(W::LocalGet(TEMPORARY));
+    }
+    let render = linker.object_to_string()?;
+    for &(local, ty) in constants {
+        code.push(W::LocalGet(local));
+        adapt_argument(ty, Type::Reference(super::classes::OBJECT), linker, code)?;
+        code.push(W::Call(render));
+    }
+    code.push(W::ArrayNewFixed {
+        array_type_index: array,
+        array_size: staged.len() as u32,
+    });
+    Ok(true)
+}
+
+pub(super) fn invoke_site<R: Read + Seek>(
+    caller: u32,
+    site: &DynamicCall<'_>,
+    resolve: u32,
+    linker: &mut Linker<R>,
+) -> Result<(Signature, Body)> {
+    let signature = linker.signature(&site.descriptor)?;
+    let target = MethodRef {
+        class: language::method_handle::HANDLE.name().into(),
+        name: "invokeExact".into(),
+        descriptor: site.descriptor.clone(),
+    };
+    let invoke = linker.virtual_call(caller, &target, false)?.0;
+    let mut code = vec![
+        W::Call(resolve),
+        W::Call(language::call_site::get_target(linker)?),
+    ];
+    code.extend((0..signature.params.len() as u32).map(W::LocalGet));
+    code.extend([W::Call(invoke), W::End]);
+    Ok((signature, Body::new([], code)))
+}
+
+fn finish<R: Read + Seek>(
+    kind: Value,
+    signature: Signature,
+    site: DynamicCall<'_>,
+    mut resolution: Resolution,
+    result: Result<bool>,
+    linker: &mut Linker<R>,
+) -> Result<(Signature, Body)> {
     let cache = match result {
         Ok(cache) => cache,
         Err(error) => {
@@ -128,7 +257,7 @@ fn emit<R: Read + Seek>(
     let bootstrap = &site.bootstrap;
     if bootstrap.class != OWNER {
         check_arguments(file, index)?;
-        bootstrap::emit(caller, file, site, linker, resolution)?;
+        bootstrap::emit(caller, file, site, linker, resolution, false)?;
         return Ok(true);
     }
     ensure!(
@@ -211,6 +340,30 @@ fn emit<R: Read + Seek>(
             static_final(caller, site, file.class_ref(*declaring)?, linker, code)?;
             Ok(true)
         }
+        ("arrayVarHandle", VAR_ARRAY_BOOTSTRAP, [array]) => {
+            check_arguments(file, index)?;
+            let source = argument(caller, file, *array, linker, code)?;
+            let class = Type::Reference(linker.classes.load_builtin(Builtin::Class));
+            adapt_argument(source, class, linker, code)?;
+            if site.descriptor == "Ljava/lang/invoke/VarHandle;" {
+                let factory = MethodRef {
+                    class: "java/lang/invoke/MethodHandles".into(),
+                    name: "arrayElementVarHandle".into(),
+                    descriptor: language::var_handle::ARRAY_FACTORY.into(),
+                };
+                code.push(W::Call(linker.call(caller, &factory, false)?));
+            } else {
+                code.extend(exceptions::throw_new(
+                    linker.exception(Builtin::IllegalArgumentException),
+                ));
+            }
+            Ok(true)
+        }
+        ("fieldVarHandle" | "staticFieldVarHandle", VAR_FIELD_BOOTSTRAP, [owner, field]) => {
+            check_arguments(file, index)?;
+            field_variable(caller, file, site, [*owner, *field], linker, resolution)?;
+            Ok(true)
+        }
         ("invoke", INVOKE_BOOTSTRAP, [handle, arguments @ ..]) => {
             check_arguments(file, index)?;
             invoke(caller, file, site, *handle, arguments, linker, resolution)?;
@@ -232,6 +385,126 @@ fn emit<R: Read + Seek>(
             bootstrap.descriptor
         ),
     }
+}
+
+fn field_variable<R: Read + Seek>(
+    caller: u32,
+    file: &ClassFile,
+    site: &DynamicCall<'_>,
+    [owner, field]: [u16; 2],
+    linker: &mut Linker<R>,
+    resolution: &mut Resolution,
+) -> Result<()> {
+    let class = Type::Reference(linker.classes.load_builtin(Builtin::Class));
+    let hint = if file.dynamic_constant(owner)?.is_none()
+        && let Ok(Literal::Class(name)) = file.literal(owner)
+    {
+        Some(super::reflection::Hint::ClassLiteral(
+            linker.cast_target(caller, &name)?,
+        ))
+    } else {
+        None
+    };
+    let source = argument(caller, file, owner, linker, &mut resolution.code)?;
+    adapt_argument(source, class, linker, &mut resolution.code)?;
+    let owner = resolution.save(class);
+    let source = argument(caller, file, field, linker, &mut resolution.code)?;
+    adapt_argument(source, class, linker, &mut resolution.code)?;
+    let field = resolution.save(class);
+    let code = &mut resolution.code;
+    if site.descriptor != "Ljava/lang/invoke/VarHandle;" {
+        code.extend(exceptions::throw_new(
+            linker.exception(Builtin::IllegalArgumentException),
+        ));
+        return Ok(());
+    }
+    let target = MethodRef {
+        class: language::lookup::BUILTIN.name().into(),
+        name: if site.bootstrap.name == "fieldVarHandle" {
+            "findVarHandle"
+        } else {
+            "findStaticVarHandle"
+        }
+        .into(),
+        descriptor: language::var_handle::fields::FIND.into(),
+    };
+    let (find, _) =
+        linker.virtual_call_with_hints(caller, &target, false, None, [hint, None, None])?;
+    code.push(W::Block(BlockType::Result(PAYLOAD)));
+    exceptions::open_catch(code);
+    language::lookup::original(caller, linker, code);
+    code.extend([
+        W::LocalGet(owner),
+        W::Call(super::concat::word(&site.name, linker)),
+        W::LocalGet(field),
+        W::Call(find),
+        W::Br(2),
+    ]);
+    exceptions::close_catch(code);
+    // ConstantBootstraps translates checked lookup failures to linkage errors.
+    code.push(W::LocalSet(TEMPORARY));
+    let throwable = linker.classes.load_builtin(Builtin::Throwable);
+    let missing = linker.classes.load_builtin(Builtin::NoSuchFieldException);
+    let denied = linker.classes.load_builtin(Builtin::IllegalAccessException);
+    code.extend([
+        W::LocalGet(TEMPORARY),
+        W::RefTestNonNull(HeapType::Concrete(missing)),
+        W::If(BlockType::Empty),
+    ]);
+    // HotSpot exposes the underlying NoSuchFieldError without a checked cause.
+    if linker.classes.target_release() >= 21 {
+        let name = documents::virtual_call(
+            Builtin::Class,
+            "getTypeName",
+            "()Ljava/lang/String;",
+            linker,
+        )?;
+        code.extend([
+            W::Call(super::concat::word("Class ", linker)),
+            W::LocalGet(owner),
+            W::Call(name),
+            W::Call(super::concat::word(" does not have member field '", linker)),
+            W::LocalGet(field),
+            W::Call(name),
+            W::Call(super::concat::word(&format!(" {}'", site.name), linker)),
+            W::Call(linker.concatenate_strings(5)),
+        ]);
+    } else {
+        code.push(W::Call(super::concat::word(&site.name, linker)));
+    }
+    code.push(W::LocalSet(RESULT));
+    exceptions::throw_new_with_message(
+        linker.exception(Builtin::NoSuchFieldError),
+        W::LocalGet(RESULT),
+        code,
+    );
+    code.extend([
+        W::End,
+        W::LocalGet(TEMPORARY),
+        W::RefTestNonNull(HeapType::Concrete(denied)),
+        W::If(BlockType::Empty),
+        W::LocalGet(TEMPORARY),
+        W::RefCastNonNull(HeapType::Concrete(throwable)),
+        W::StructGet {
+            struct_type_index: throwable,
+            field_index: exceptions::DETAIL_FIELD,
+        },
+        W::LocalSet(RESULT),
+    ]);
+    code.extend(exceptions::new_throwable(
+        linker.exception(Builtin::IllegalAccessError),
+        W::LocalGet(TEMPORARY),
+        W::LocalGet(RESULT),
+        true,
+    ));
+    code.extend([
+        W::Throw(TAG),
+        W::End,
+        W::LocalGet(TEMPORARY),
+        W::Throw(TAG),
+        W::End,
+    ]);
+    Ok(())
 }
 
 fn static_final<R: Read + Seek>(
@@ -290,6 +563,7 @@ fn check_arguments(file: &ClassFile, root: u16) -> Result<()> {
 }
 
 enum Invocation {
+    Field(field::Field),
     Call(u32),
     Special(u32),
     Construct {
@@ -309,10 +583,14 @@ fn invoke<R: Read + Seek>(
     resolution: &mut Resolution,
 ) -> Result<()> {
     let handle = file.method_handle(handle)?;
-    if matches!(handle.kind, 1..=4) {
-        return field::invoke(caller, file, site, &handle, arguments, linker, resolution);
-    }
-    let call = MethodCall::resolve(caller, &handle, linker)?;
+    let call = match MethodCall::resolve(caller, &handle, linker) {
+        Ok(call) => call,
+        Err(error) if handle.kind <= 4 && illegal_field_access(&error) => {
+            throw_field_access(linker, &mut resolution.code);
+            return Ok(());
+        }
+        Err(error) => return Err(error),
+    };
     let loaded = stage_arguments(caller, file, arguments, linker, resolution)?;
     if !call.check_arity(loaded.len(), linker, &mut resolution.code) {
         return Ok(());
@@ -338,6 +616,9 @@ impl MethodCall {
         handle: &MethodHandle,
         linker: &mut Linker<R>,
     ) -> Result<Self> {
+        if handle.kind <= 4 {
+            return field::resolve(caller, handle, linker);
+        }
         let target = &handle.target;
         ensure!(
             (target.name == CONSTRUCTOR) == (handle.kind == 8),
@@ -401,7 +682,7 @@ impl MethodCall {
     }
 
     fn emit<R: Read + Seek>(
-        self,
+        mut self,
         loaded: &[(u32, Type)],
         linker: &mut Linker<R>,
         resolution: &mut Resolution,
@@ -411,11 +692,17 @@ impl MethodCall {
             resolution.code.push(W::LocalGet(local));
             adapt_argument(found, expected, linker, &mut resolution.code)?;
         }
-        if let Some(collector) = self.collector {
+        if let Some(collector) = self.collector.take() {
             // invokeWithArguments supplies Object-typed arguments to a varargs handle.
             collector.emit(tail, linker, resolution)?;
         }
+        self.emit_target(linker, resolution);
+        Ok(())
+    }
+
+    fn emit_target<R: Read + Seek>(self, linker: &mut Linker<R>, resolution: &mut Resolution) {
         match self.invocation {
+            Invocation::Field(field) => field.emit(linker, resolution),
             Invocation::Call(function) => resolution.code.push(W::Call(function)),
             Invocation::Special(function) => {
                 // Method handle argument conversions precede the receiver null check.
@@ -451,7 +738,6 @@ impl MethodCall {
                 }
             }
         }
-        Ok(())
     }
 }
 
@@ -558,6 +844,13 @@ fn argument<R: Read + Seek>(
         let (_, resolve) = linker.dynamic_constant(caller, index)?;
         code.push(W::Call(resolve));
         return Type::parse(&mut constant.descriptor.as_str(), linker);
+    }
+    if file.is_method_handle_constant(index)? {
+        let (Value::Ref(class), load) = linker.method_handle_literal(caller, index) else {
+            unreachable!()
+        };
+        code.push(W::Call(load));
+        return Ok(Type::Reference(class));
     }
     if let Some(descriptor) = file.method_type_constant(index)? {
         let class = linker
@@ -726,23 +1019,24 @@ fn cached<R: Read + Seek>(
         W::Call(message),
         true,
     ));
-    code.extend([
-        W::End,
-        W::LocalTee(TEMPORARY),
-        W::RefTestNonNull(HeapType::Concrete(linkage)),
-        W::If(BlockType::Empty),
-        W::LocalGet(TEMPORARY),
-        W::I32Const(1),
-        W::Call(name),
-        W::Call(copy_failure),
-        W::GlobalSet(failure),
-        W::I32Const(1),
-        W::GlobalSet(ready),
-        W::End,
-        W::LocalGet(TEMPORARY),
-        W::Throw(TAG),
-        W::End,
-    ]);
+    code.extend([W::End, W::LocalSet(TEMPORARY)]);
+    // Java 8 retries a failed invokedynamic bootstrap at the next execution.
+    if linker.classes.target_release() >= 11 {
+        code.extend([
+            W::LocalGet(TEMPORARY),
+            W::RefTestNonNull(HeapType::Concrete(linkage)),
+            W::If(BlockType::Empty),
+            W::LocalGet(TEMPORARY),
+            W::I32Const(1),
+            W::Call(name),
+            W::Call(copy_failure),
+            W::GlobalSet(failure),
+            W::I32Const(1),
+            W::GlobalSet(ready),
+            W::End,
+        ]);
+    }
+    code.extend([W::LocalGet(TEMPORARY), W::Throw(TAG), W::End]);
     Body::new(
         [PAYLOAD, kind.wasm()].into_iter().chain(resolution.locals),
         code,
@@ -821,4 +1115,82 @@ pub(super) fn copy_failure<R>(
         result: Some(Value::Ref(throwable)),
     };
     (signature, Body::new([PAYLOAD; 2], code))
+}
+
+// A direct ldc uses the same target and access checks as ConstantBootstraps.invoke.
+// The method-handle dispatcher has already collected any trailing arguments.
+pub(super) fn direct_handle<R: Read + Seek>(
+    caller: u32,
+    handle: &MethodHandle,
+    linker: &mut Linker<R>,
+) -> Result<(u32, u32, bool)> {
+    use super::reflection::InvokeHelper;
+    let call = MethodCall::resolve(caller, handle, linker)?;
+    let ty = linker.handle_method_type(caller, &call.parameters, call.result)?;
+    let varargs = call.collector.is_some();
+    // Different symbolic owners can resolve to the same invokespecial target.
+    // Resolve access and loader constraints first. Only the conversion body
+    // is shared, never the handle object or its varargs wrapper.
+    let special = match call.invocation {
+        Invocation::Special(function) => Some((function, ty)),
+        _ => None,
+    };
+    if let Some(key) = special
+        && let Some(&adapter) = linker.special_adapters.get(&key)
+    {
+        return Ok((ty, adapter, varargs));
+    }
+    let result = call.result;
+    let array = linker.classes.load("[Ljava/lang/Object;")?;
+    let mut resolution = Resolution::default();
+    for (index, &kind) in call.parameters.iter().enumerate() {
+        resolution.code.extend([
+            W::LocalGet(0),
+            W::RefCastNonNull(HeapType::Concrete(array)),
+            W::I32Const(index as i32),
+            W::ArrayGet(array),
+            W::Call(linker.reflect_helper(InvokeHelper::HandleArgument(kind))),
+        ]);
+    }
+    call.emit_target(linker, &mut resolution);
+    match result {
+        VOID => resolution.code.push(W::RefNull(NULL_REF)),
+        Type::Primitive(p) => resolution.code.push(W::Call(linker.wrapper_factory(p))),
+        Type::Reference(_) => {}
+    }
+    resolution.code.push(W::End);
+    // Once all arguments are on the stack, local zero becomes TEMPORARY.
+    // Reserve RESULT so saved arguments use the same layout as dynamic constants.
+    let locals = std::iter::once(PAYLOAD).chain(resolution.locals);
+    let adapter = linker.direct_handle_adapter(Body::new(locals, resolution.code));
+    if let Some(key) = special {
+        linker.special_adapters.insert(key, adapter);
+    }
+    Ok((ty, adapter, varargs))
+}
+
+pub(super) fn illegal_field_access(error: &anyhow::Error) -> bool {
+    error
+        .downcast_ref::<LinkageFailure>()
+        .is_some_and(|failure| {
+            matches!(
+                failure.class,
+                Builtin::IllegalAccessError | Builtin::IncompatibleClassChangeError
+            )
+        })
+}
+
+pub(super) fn throw_field_access<R: Read + Seek>(
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) {
+    let class = linker.exception(Builtin::IllegalAccessError);
+    let cause = linker.exception(Builtin::IllegalAccessException);
+    code.extend(exceptions::new_throwable(
+        class,
+        W::StructNewDefault(cause),
+        W::RefNull(NULL_REF),
+        true,
+    ));
+    code.push(W::Throw(TAG));
 }

@@ -56,8 +56,15 @@ pub(super) fn adapter<R: Read + Seek>(
     linker: &mut Linker<R>,
 ) -> Result<Adapter> {
     let unsupported = failure(member, call, &linker.classes);
-    let initializer = linker.initialize(member.owner);
-    let mut code = vec![W::Call(initializer)];
+    let is_static = member.access & STATIC != 0;
+    // Legacy instance field accessors check the receiver without initializing
+    // its class. Method-handle based accessors initialize their owner first.
+    let initializer = (is_static || linker.classes.target_release() >= 21)
+        .then(|| linker.initialize(member.owner));
+    let mut code = Vec::new();
+    if let Some(function) = initializer {
+        code.push(W::Call(function));
+    }
     if let Some(failure) = unsupported {
         let exception = match failure {
             Failure::ReadOnly => Builtin::IllegalAccessException,
@@ -70,7 +77,6 @@ pub(super) fn adapter<R: Read + Seek>(
         code.push(W::Call(mirror));
     } else {
         let slot = linker.reflected_field_storage(member)?;
-        let is_static = member.access & STATIC != 0;
         if !is_static {
             code.extend([
                 W::LocalGet(0),
@@ -125,6 +131,6 @@ pub(super) fn adapter<R: Read + Seek>(
         signature,
         body: Body::new([], code),
         target: None,
-        initializer: Some(initializer),
+        initializer,
     })
 }

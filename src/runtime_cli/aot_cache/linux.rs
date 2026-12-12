@@ -22,6 +22,8 @@ const CACHE_DIRECTORY: &str = "JAVAWC_AOT_CACHE_DIR";
 pub(super) struct Directory {
     handle: OwnedFd,
     uid: u32,
+    writable: bool,
+    fallback: Option<Box<Directory>>,
 }
 
 impl Directory {
@@ -40,17 +42,29 @@ impl Directory {
             .map(PathBuf::from)
             .filter(|path| path.is_absolute())
             .or_else(|| env::home_dir().map(|home| home.join(".cache")));
-        if let Some(base) = standard
-            && let Ok(directory) = Self::open_private(&base.join("javawc/aot"), uid, &mounts)
-        {
-            return Some(directory);
+        let primary = standard.map(|base| base.join("javawc/aot"));
+        let temporary = env::temp_dir().join(format!("javawc-aot-{uid}"));
+        Self::open_default(primary.as_deref(), &temporary, uid, &mounts)
+    }
+
+    fn open_default(
+        primary: Option<&Path>,
+        temporary: &Path,
+        uid: u32,
+        mounts: &[PathBuf],
+    ) -> Option<Self> {
+        let fallback = || Self::open_private(temporary, uid, mounts).ok();
+        let Some(mut directory) =
+            primary.and_then(|path| Self::open_private(path, uid, mounts).ok())
+        else {
+            return fallback();
+        };
+        // A read-only home may already contain usable native artifacts.
+        // Keep reading them, but store new artifacts in the private temp cache.
+        if !directory.writable {
+            directory.fallback = fallback().map(Box::new);
         }
-        Self::open_private(
-            &env::temp_dir().join(format!("javawc-aot-{uid}")),
-            uid,
-            &mounts,
-        )
-        .ok()
+        Some(directory)
     }
 
     fn open_private(path: &Path, uid: u32, mounts: &[PathBuf]) -> io::Result<Self> {
@@ -79,13 +93,16 @@ impl Directory {
         {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
-        if fstatvfs(&handle)?
-            .f_flag
-            .contains(StatVfsMountFlags::NOEXEC)
-        {
+        let flags = fstatvfs(&handle)?.f_flag;
+        if flags.contains(StatVfsMountFlags::NOEXEC) {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
-        Ok(Self { handle, uid })
+        Ok(Self {
+            handle,
+            uid,
+            writable: info.st_mode & 0o300 == 0o300 && !flags.contains(StatVfsMountFlags::RDONLY),
+            fallback: None,
+        })
     }
 
     pub(super) fn load<T>(
@@ -103,8 +120,16 @@ impl Directory {
         {
             return Ok(module);
         }
+        if let Some(fallback) = self.fallback.as_deref()
+            && let Ok(file) = fallback.read(&key)
+            && let Ok(module) = map(file)
+        {
+            return Ok(module);
+        }
         let compiled = compile()?;
-        if let Ok(file) = self.publish(&key, &compiled)
+        let destination = self.fallback.as_deref().unwrap_or(self);
+        if destination.writable
+            && let Ok(file) = destination.publish(&key, &compiled)
             && let Ok(module) = map(file)
         {
             return Ok(module);
@@ -224,6 +249,47 @@ mod tests {
             }
         }
         assert_eq!(fs::read_dir(directory).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn read_only_default_preserves_hits_and_caches_misses_in_temp() {
+        let root = tempfile::tempdir().unwrap();
+        let uid = root.path().metadata().unwrap().uid();
+        let primary = root.path().join("standard");
+        let temporary = root.path().join("temporary");
+        let engine = Engine::default();
+        let original = Directory::open_private(&primary, uid, &[]).unwrap();
+        original
+            .publish(&key(&engine, b"old", b"module"), b"existing")
+            .unwrap();
+        fs::set_permissions(&primary, Permissions::from_mode(0o500)).unwrap();
+        let mut compilations = 0;
+        for _ in 0..2 {
+            let cache = Directory::open_default(Some(&primary), &temporary, uid, &[]).unwrap();
+            for (bytes, expected) in [(b"old", "existing"), (b"new", "compiled")] {
+                let value = cache
+                    .load(
+                        &engine,
+                        bytes,
+                        b"module",
+                        || {
+                            compilations += 1;
+                            Ok(b"compiled".to_vec())
+                        },
+                        |file| Ok(io::read_to_string(file)?),
+                        |_| panic!("expected file-backed artifact"),
+                    )
+                    .unwrap();
+                assert_eq!(value, expected);
+            }
+        }
+        assert_eq!(compilations, 1);
+        assert_eq!(fs::read_dir(&primary).unwrap().count(), 1);
+        assert_eq!(fs::read_dir(&temporary).unwrap().count(), 1);
+        let mounted = [temporary.canonicalize().unwrap()];
+        let cache = Directory::open_default(Some(&primary), &temporary, uid, &mounted).unwrap();
+        assert!(cache.fallback.is_none());
+        fs::set_permissions(primary, Permissions::from_mode(0o700)).unwrap();
     }
 
     #[test]

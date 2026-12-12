@@ -1,6 +1,7 @@
 //! Lookup objects supplied by the VM to archive bootstrap methods.
 
 mod class_data;
+mod scope;
 pub(in crate::wasm::bytecode) use class_data::read_element;
 
 use std::io::{Read, Seek};
@@ -26,12 +27,15 @@ pub(super) const FACTORY: Builtin = Builtin::Language(Class::MethodHandles);
 pub(in crate::wasm::bytecode) const CLASS_OPTION: Builtin =
     Builtin::Language(Class::LookupClassOption);
 pub(in crate::wasm::bytecode) const FIELDS: [ValType; 3] = [PAYLOAD, ValType::I32, PAYLOAD];
-const LOOKUP_CLASS: u32 = 0;
-const MODES: u32 = 1;
+pub(super) const LOOKUP_CLASS: u32 = 0;
+pub(super) const MODES: u32 = 1;
 const PREVIOUS: u32 = 2;
+const PUBLIC: i32 = 0x01;
 const PRIVATE: i32 = 0x02;
+const PROTECTED: i32 = 0x04;
 const PACKAGE: i32 = 0x08;
 const MODULE: i32 = 0x10;
+const UNCONDITIONAL: i32 = 0x20;
 const ORIGINAL: i32 = 0x40;
 const FULL: i32 = 0x1f;
 const LOOKUP: &str = "()Ljava/lang/invoke/MethodHandles$Lookup;";
@@ -75,8 +79,13 @@ pub(in crate::wasm::bytecode) enum Method {
     ClassData(bool),
     OptionValues(bool),
     LookupClass,
+    FindClass,
+    AccessClass,
+    EnsureInitialized,
     FindVarHandle(bool),
     LookupModes,
+    DropMode,
+    In,
     PreviousLookupClass,
     HasPrivateAccess,
     HasFullPrivilegeAccess,
@@ -96,8 +105,23 @@ impl Method {
         ("classDataAt", CLASS_DATA_AT, Self::ClassData(true)),
     ];
 
-    pub(super) const METHODS: [(&'static str, &'static str, Self); 11] = [
+    pub(super) const METHODS: [(&'static str, &'static str, Self); 16] = [
         ("lookupClass", CLASS, Self::LookupClass),
+        (
+            "findClass",
+            "(Ljava/lang/String;)Ljava/lang/Class;",
+            Self::FindClass,
+        ),
+        (
+            "accessClass",
+            "(Ljava/lang/Class;)Ljava/lang/Class;",
+            Self::AccessClass,
+        ),
+        (
+            "ensureInitialized",
+            "(Ljava/lang/Class;)Ljava/lang/Class;",
+            Self::EnsureInitialized,
+        ),
         (
             "findVarHandle",
             super::var_handle::fields::FIND,
@@ -109,6 +133,16 @@ impl Method {
             Self::FindVarHandle(true),
         ),
         ("lookupModes", "()I", Self::LookupModes),
+        (
+            "in",
+            "(Ljava/lang/Class;)Ljava/lang/invoke/MethodHandles$Lookup;",
+            Self::In,
+        ),
+        (
+            "dropLookupMode",
+            "(I)Ljava/lang/invoke/MethodHandles$Lookup;",
+            Self::DropMode,
+        ),
         ("previousLookupClass", CLASS, Self::PreviousLookupClass),
         ("hasPrivateAccess", "()Z", Self::HasPrivateAccess),
         (
@@ -145,12 +179,16 @@ impl Method {
 
     pub(super) fn since(self) -> u16 {
         match self {
-            Self::HasPrivateAccess
+            Self::DropMode
+            | Self::FindClass
+            | Self::AccessClass
+            | Self::HasPrivateAccess
             | Self::PrivateLookup
             | Self::DefineClass
             | Self::FindVarHandle(_) => 9,
             Self::PreviousLookupClass => 14,
-            Self::HasFullPrivilegeAccess
+            Self::EnsureInitialized
+            | Self::HasFullPrivilegeAccess
             | Self::DefineHiddenClass(false)
             | Self::OptionValues(_) => 15,
             Self::ClassData(_) | Self::DefineHiddenClass(true) => 16,
@@ -177,9 +215,13 @@ impl Method {
         match self {
             Self::Factory(true) => public_lookup(linker, code),
             Self::PrivateLookup => return private_lookup(linker, code),
+            Self::AccessClass | Self::FindClass | Self::EnsureInitialized => {
+                return class_operation(self, class, linker, code);
+            }
             Self::FindVarHandle(static_field) => {
-                let search = linker.var_handle_field_search(None)?;
+                let search = linker.handle_field_search(None, None)?;
                 return super::var_handle::fields::create(
+                    super::var_handle::fields::Access::Variable,
                     static_field,
                     class,
                     search,
@@ -232,31 +274,39 @@ impl Method {
                     W::LocalGet(2),
                     W::Call(get_name),
                     W::Call(linker.concatenate_strings(3)),
-                    W::Return,
+                    W::LocalSet(1),
                     W::End,
                 ]);
                 field(class, MODES, 0, code);
-                code.extend([
-                    W::I32Const(2),
-                    W::I32And,
-                    W::I32Eqz,
-                    W::If(BlockType::Result(PAYLOAD)),
-                ]);
-                let suffix = if linker.classes.target_release() == 8 {
-                    "/public"
-                } else {
-                    "/publicLookup"
-                };
-                code.extend([
-                    W::LocalGet(1),
-                    W::Call(concat::word(suffix, linker)),
-                    W::Call(linker.concatenate_strings(2)),
-                    W::Else,
-                    W::LocalGet(1),
-                    W::End,
-                ]);
-                return Ok(vec![PAYLOAD; 2]);
+                code.push(W::LocalSet(3));
+                for (modes, suffix) in [
+                    (0, "/noaccess"),
+                    (PUBLIC, "/public"),
+                    (UNCONDITIONAL, "/publicLookup"),
+                    (PUBLIC | UNCONDITIONAL, "/publicLookup"),
+                    (PUBLIC | MODULE, "/module"),
+                    (PUBLIC | PACKAGE, "/package"),
+                    (PUBLIC | PACKAGE | MODULE, "/package"),
+                    (PUBLIC | PACKAGE | PRIVATE, "/private"),
+                    (PUBLIC | PACKAGE | PRIVATE | MODULE, "/private"),
+                ] {
+                    code.extend([
+                        W::LocalGet(3),
+                        W::I32Const(modes),
+                        W::I32Eq,
+                        W::If(BlockType::Empty),
+                        W::LocalGet(1),
+                        W::Call(concat::word(suffix, linker)),
+                        W::Call(linker.concatenate_strings(2)),
+                        W::Return,
+                        W::End,
+                    ]);
+                }
+                code.push(W::LocalGet(1));
+                return Ok(vec![PAYLOAD, PAYLOAD, ValType::I32]);
             }
+            Self::In => return scope::emit(class, linker, code),
+            Self::DropMode => return drop_mode(class, linker, code),
             Self::LookupModes => field(class, MODES, 0, code),
             Self::PreviousLookupClass => field(class, PREVIOUS, 0, code),
             Self::HasPrivateAccess | Self::HasFullPrivilegeAccess => {
@@ -276,6 +326,78 @@ impl Method {
         }
         Ok(Vec::new())
     }
+}
+
+fn drop_mode<R: Read + Seek>(
+    lookup: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    const REMAINING: u32 = 2;
+    const MESSAGE: u32 = 3;
+    let legacy = linker.classes.target_release() == 11;
+    // Every reduction also loses protected access and original-caller status.
+    // The Java 11 public lookup carries both PUBLIC and UNCONDITIONAL.
+    let always = PROTECTED | if legacy { UNCONDITIONAL } else { ORIGINAL };
+    code.push(W::Block(BlockType::Empty));
+    for (mode, implied) in [
+        (PUBLIC, FULL),
+        (PRIVATE, 0),
+        (PROTECTED, 0),
+        (PACKAGE, PRIVATE),
+        (MODULE, PACKAGE | PRIVATE),
+        (UNCONDITIONAL, 0),
+        (ORIGINAL, 0),
+    ] {
+        if legacy && mode == ORIGINAL {
+            continue;
+        }
+        code.extend([
+            W::LocalGet(1),
+            W::I32Const(mode),
+            W::I32Eq,
+            W::If(BlockType::Empty),
+        ]);
+        field(lookup, MODES, 0, code);
+        code.extend([
+            W::I32Const(!(always | mode | implied)),
+            W::I32And,
+            W::LocalSet(REMAINING),
+            W::Br(1),
+            W::End,
+        ]);
+    }
+    let chars = linker.classes.load("[C")?;
+    code.extend([
+        W::LocalGet(1),
+        W::I64ExtendI32S,
+        W::Call(linker.integral_chars()),
+        W::RefCastNonNull(HeapType::Concrete(chars)),
+        W::StructNew(linker.runtime_string()),
+        W::Call(concat::word(" is not a valid mode to drop", linker)),
+        W::Call(linker.concatenate_strings(2)),
+        W::LocalSet(MESSAGE),
+    ]);
+    exceptions::throw_new_with_message(
+        linker.exception(Builtin::IllegalArgumentException),
+        W::LocalGet(MESSAGE),
+        code,
+    );
+    code.push(W::End);
+    field(lookup, MODES, 0, code);
+    code.extend([
+        W::LocalGet(REMAINING),
+        W::I32Eq,
+        W::If(BlockType::Empty),
+        W::LocalGet(0),
+        W::Return,
+        W::End,
+    ]);
+    field(lookup, LOOKUP_CLASS, 0, code);
+    code.push(W::LocalGet(REMAINING));
+    field(lookup, PREVIOUS, 0, code);
+    code.push(W::StructNew(lookup));
+    Ok(vec![ValType::I32, PAYLOAD])
 }
 
 fn define_hidden<R: Read + Seek>(
@@ -449,6 +571,101 @@ fn public_lookup<R: Read + Seek>(linker: &mut Linker<R>, code: &mut Vec<W<'stati
     ]);
 }
 
+fn require_non_array_class<R: Read + Seek>(
+    target: u32,
+    message_local: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let class_text = virtual_call(Builtin::Class, "toString", "()Ljava/lang/String;", linker)?;
+    for (method, message) in [
+        ("isPrimitive", " is a primitive class"),
+        ("isArray", " is an array class"),
+    ] {
+        let test = virtual_call(Builtin::Class, method, "()Z", linker)?;
+        code.extend([
+            W::LocalGet(target),
+            W::Call(test),
+            W::If(BlockType::Empty),
+            W::LocalGet(target),
+            W::Call(class_text),
+            W::Call(concat::word(message, linker)),
+            W::Call(linker.concatenate_strings(2)),
+            W::LocalSet(message_local),
+        ]);
+        exceptions::throw_new_with_message(
+            linker.exception(Builtin::IllegalArgumentException),
+            W::LocalGet(message_local),
+            code,
+        );
+        code.push(W::End);
+    }
+
+    Ok(())
+}
+
+fn class_operation<R: Read + Seek>(
+    method: Method,
+    lookup: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    const ORIGINAL_CLASS: u32 = 2;
+    const MESSAGE: u32 = 3;
+    nonnull(1, linker, code);
+    if matches!(method, Method::FindClass) {
+        code.extend([W::LocalGet(1), W::I32Const(0)]);
+        field(lookup, LOOKUP_CLASS, 0, code);
+        code.extend([
+            W::Call(virtual_call(
+                Builtin::Class,
+                "getClassLoader",
+                "()Ljava/lang/ClassLoader;",
+                linker,
+            )?),
+            W::Call(linker.for_name_without_initialization()),
+            W::LocalSet(1),
+        ]);
+    }
+    code.extend([W::LocalGet(1), W::LocalSet(ORIGINAL_CLASS)]);
+    if matches!(method, Method::EnsureInitialized) {
+        require_non_array_class(1, MESSAGE, linker, code)?;
+    } else {
+        // An array has the visibility of its ultimate component type.
+        code.extend([
+            W::Block(BlockType::Empty),
+            W::Loop(BlockType::Empty),
+            W::LocalGet(1),
+            W::Call(virtual_call(Builtin::Class, "isArray", "()Z", linker)?),
+            W::I32Eqz,
+            W::BrIf(1),
+            W::LocalGet(1),
+            W::Call(virtual_call(
+                Builtin::Class,
+                "getComponentType",
+                CLASS,
+                linker,
+            )?),
+            W::LocalSet(1),
+            W::Br(0),
+            W::End,
+            W::End,
+        ]);
+    }
+    let locals = super::var_handle::fields::policy::class_access(
+        lookup,
+        ORIGINAL_CLASS,
+        MESSAGE,
+        linker,
+        code,
+    )?;
+    if matches!(method, Method::EnsureInitialized) {
+        code.extend([W::LocalGet(1), W::Call(linker.initialize_mirror())]);
+    }
+    code.push(W::LocalGet(ORIGINAL_CLASS));
+    Ok(locals)
+}
+
 fn private_lookup<R: Read + Seek>(
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
@@ -466,7 +683,6 @@ fn private_lookup<R: Read + Seek>(
         "()Ljava/lang/String;",
         linker,
     )?;
-    let class_text = virtual_call(Builtin::Class, "toString", "()Ljava/lang/String;", linker)?;
     let module_text = virtual_call(MODULE_TYPE, "toString", "()Ljava/lang/String;", linker)?;
     let can_read = virtual_call(MODULE_TYPE, "canRead", "(Ljava/lang/Module;)Z", linker)?;
     let is_named = virtual_call(MODULE_TYPE, "isNamed", "()Z", linker)?;
@@ -482,28 +698,7 @@ fn private_lookup<R: Read + Seek>(
         nonnull(1, linker, code);
     }
     nonnull(0, linker, code);
-    for (method, message) in [
-        ("isPrimitive", " is a primitive class"),
-        ("isArray", " is an array class"),
-    ] {
-        let test = virtual_call(Builtin::Class, method, "()Z", linker)?;
-        code.extend([
-            W::LocalGet(0),
-            W::Call(test),
-            W::If(BlockType::Empty),
-            W::LocalGet(0),
-            W::Call(class_text),
-            W::Call(concat::word(message, linker)),
-            W::Call(linker.concatenate_strings(2)),
-            W::LocalSet(MESSAGE),
-        ]);
-        exceptions::throw_new_with_message(
-            linker.exception(Builtin::IllegalArgumentException),
-            W::LocalGet(MESSAGE),
-            code,
-        );
-        code.push(W::End);
-    }
+    require_non_array_class(0, MESSAGE, linker, code)?;
 
     if legacy {
         nonnull(1, linker, code);

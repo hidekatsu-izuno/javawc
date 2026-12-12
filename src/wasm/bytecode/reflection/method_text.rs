@@ -37,6 +37,46 @@ const TYPE_ARRAY: &str = "()[Ljava/lang/reflect/Type;";
 const TYPE_VARIABLES: &str = "()[Ljava/lang/reflect/TypeVariable;";
 const MODIFIER: Builtin = Builtin::Language(language::Class::ReflectModifier);
 
+pub(in crate::wasm::bytecode) fn emit_field<R: Read + Seek>(
+    generic: bool,
+    linker: &mut Linker<R>,
+    mut code: Vec<W<'static>>,
+) -> Result<Body> {
+    let flags = virtual_call(Builtin::Field, "getModifiers", "()I", linker)?;
+    let format = modifier("toString", "(I)Ljava/lang/String;", linker)?;
+    let type_name = virtual_call(
+        Builtin::Generic(Generic::Type),
+        "getTypeName",
+        STRING,
+        linker,
+    )?;
+    let field_type = if generic {
+        virtual_call(Builtin::Field, "getGenericType", TYPE, linker)?
+    } else {
+        virtual_call(Builtin::Field, "getType", CLASS, linker)?
+    };
+    let owner = virtual_call(Builtin::Field, "getDeclaringClass", CLASS, linker)?;
+    let class_name = virtual_call(Builtin::Class, "getName", STRING, linker)?;
+    let field_name = virtual_call(Builtin::Field, "getName", STRING, linker)?;
+    let builder = TextBuilder::start(1, linker, &mut code)?;
+    code.extend([W::LocalGet(0), W::Call(flags), W::LocalSet(FLAGS)]);
+    append_modifiers(&builder, -1, format, linker, &mut code);
+    builder.append(
+        [W::LocalGet(0), W::Call(field_type), W::Call(type_name)],
+        &mut code,
+    );
+    builder.append([W::Call(word(" ", linker))], &mut code);
+    builder.append(
+        [W::LocalGet(0), W::Call(owner), W::Call(class_name)],
+        &mut code,
+    );
+    builder.append([W::Call(word(".", linker))], &mut code);
+    builder.append([W::LocalGet(0), W::Call(field_name)], &mut code);
+    builder.finish(&mut code);
+    code.push(W::End);
+    Ok(Body::new([PAYLOAD, ValType::I32], code))
+}
+
 pub(in crate::wasm::bytecode) fn missing_executable<R: Read + Seek>(
     linker: &mut Linker<R>,
 ) -> Result<(Signature, Body)> {
@@ -602,7 +642,21 @@ fn append_types<R: Read + Seek>(
     if varargs {
         code.extend(item);
         code.push(W::LocalSet(NAME));
-        append_vararg_name(builder, linker, code)?;
+        append_vararg_name(
+            builder,
+            NAME,
+            [
+                W::LocalGet(VARARGS),
+                W::LocalGet(COUNT),
+                W::I32Const(1),
+                W::I32Sub,
+                W::LocalGet(INDEX),
+                W::I32Eq,
+                W::I32And,
+            ],
+            linker,
+            code,
+        )?;
     } else {
         builder.append(item, code);
     }
@@ -679,8 +733,10 @@ fn append_variables<R: Read + Seek>(
     Ok(())
 }
 
-fn append_vararg_name<R: Read + Seek>(
+pub(super) fn append_vararg_name<R: Read + Seek>(
     builder: &TextBuilder,
+    name: u32,
+    varargs: impl IntoIterator<Item = W<'static>>,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<()> {
@@ -692,16 +748,10 @@ fn append_vararg_name<R: Read + Seek>(
         "(II)Ljava/lang/String;",
         linker,
     )?;
+    code.extend(varargs);
     code.extend([
-        W::LocalGet(VARARGS),
-        W::LocalGet(COUNT),
-        W::I32Const(1),
-        W::I32Sub,
-        W::LocalGet(INDEX),
-        W::I32Eq,
-        W::I32And,
         W::If(BlockType::Result(ValType::I32)),
-        W::LocalGet(NAME),
+        W::LocalGet(name),
         W::Call(word("[]", linker)),
         W::Call(suffix),
         W::Else,
@@ -711,9 +761,9 @@ fn append_vararg_name<R: Read + Seek>(
     ]);
     builder.append(
         [
-            W::LocalGet(NAME),
+            W::LocalGet(name),
             W::I32Const(0),
-            W::LocalGet(NAME),
+            W::LocalGet(name),
             W::Call(length),
             W::I32Const(2),
             W::I32Sub,
@@ -723,7 +773,7 @@ fn append_vararg_name<R: Read + Seek>(
     );
     builder.append([W::Call(word("...", linker))], code);
     code.push(W::Else);
-    builder.append([W::LocalGet(NAME)], code);
+    builder.append([W::LocalGet(name)], code);
     code.push(W::End);
     Ok(())
 }

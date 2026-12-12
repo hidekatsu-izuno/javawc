@@ -92,7 +92,7 @@ pub(super) fn drive<T: 'static>(
                         .dispatch(
                             &address,
                             &response.headers,
-                            true,
+                            Some(Default::default()),
                             response.response_head.as_ref(),
                         )
                         .await

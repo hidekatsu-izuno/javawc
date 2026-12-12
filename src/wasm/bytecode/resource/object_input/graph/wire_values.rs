@@ -31,25 +31,8 @@ pub(super) fn bind<R: Read + Seek>(
     let (name, mirror, serial_enum, local_enum, message) = (1, 2, 3, 4, 5);
     let class = linker.builtin_instance(Builtin::Class);
     let mut code = Vec::new();
-    field(wire, NAME, 0, &mut code);
-    code.extend([
-        W::LocalTee(name),
-        W::Call(concat::word("[", linker)),
-        W::Call(virtual_call(
-            Builtin::String,
-            "startsWith",
-            "(Ljava/lang/String;)Z",
-            linker,
-        )?),
-        W::If(BlockType::Result(PAYLOAD)),
-        W::LocalGet(name),
-        W::Call(linker.object_graph(Helper::ArrayMirror)),
-        W::Else,
-        W::LocalGet(name),
-        W::Call(linker.object_graph(Helper::LinkedClass)),
-        W::End,
-        W::LocalSet(mirror),
-    ]);
+    resolve_mirror(wire, 0, name, linker, &mut code)?;
+    code.extend([W::LocalSet(mirror)]);
     put(wire, MIRROR, 0, [W::LocalGet(mirror)], &mut code);
 
     field(wire, FLAGS, 0, &mut code);
@@ -181,7 +164,8 @@ pub(super) fn read_enum<R: Read + Seek>(
         W::End,
         W::LocalGet(0),
         W::I32Const(0),
-        W::Call(linker.object_graph(Helper::Read)),
+        // The enum name is read as a string within the current object.
+        W::Call(linker.object_graph(Helper::ReadBody)),
         W::LocalSet(name),
         W::Block(BlockType::Empty),
     ]);
@@ -441,4 +425,31 @@ fn number<R: Read + Seek>(stream: u32, long: bool, linker: &mut Linker<R>) -> Re
         },
         false,
     )
+}
+pub(super) fn resolve_mirror<R: Read + Seek>(
+    wire: u32,
+    receiver: u32,
+    name: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    field(wire, NAME, receiver, code);
+    code.extend([
+        W::LocalTee(name),
+        W::Call(concat::word("[", linker)),
+        W::Call(virtual_call(
+            Builtin::String,
+            "startsWith",
+            "(Ljava/lang/String;)Z",
+            linker,
+        )?),
+        W::If(BlockType::Result(PAYLOAD)),
+        W::LocalGet(name),
+        W::Call(linker.object_graph(Helper::ArrayMirror)),
+        W::Else,
+        W::LocalGet(name),
+        W::Call(linker.object_graph(Helper::LinkedClass)),
+        W::End,
+    ]);
+    Ok(())
 }

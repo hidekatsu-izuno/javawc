@@ -344,6 +344,7 @@ pub(super) fn run(
     let mut wasi = builder.build_p1();
     let mounts = unix_filesystem::mounts(&mut wasi)?;
     let mut archive = super::archive::Runtime::new(arguments, environment, mounts);
+    archive.prepare_command(bytes)?;
     archive.share_command_streams(&datagrams);
     archive.processes = processes.clone();
     let mut store = Store::new(
@@ -417,6 +418,11 @@ pub(super) fn run(
         &module,
     )?;
     let instance = linker.instantiate(&mut store, &module)?;
+    let resolver = instance.get_func(
+        &mut store,
+        javawc::wasm::dynamic_class::RESOLVE_ARCHIVE_CLASS,
+    );
+    store.data_mut().archive.archive_class_resolver = resolver;
     if invoke.is_some()
         && let Ok(initialize) = instance.get_typed_func::<(), ()>(&mut store, "_initialize")
     {

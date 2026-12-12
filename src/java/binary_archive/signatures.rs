@@ -5,16 +5,23 @@ use crate::java::jar_signing::Plan;
 use openssl::x509::X509;
 
 impl<R: Read + Seek> BinaryArchive<R> {
+    fn signing_archive(&self, library: Option<usize>) -> Option<usize> {
+        library.filter(|&i| !matches!(self.dependencies[i], Dependency::Prefix))
+    }
+
     /// Signers listed in the authenticated manifest for a successfully read entry.
     pub(crate) fn entry_signer_chains(&self, unit: usize, entry: usize) -> Option<&[Vec<X509>]> {
         let unit = &self.units[unit];
-        let plan = self.signing.get(&unit.library)?.as_ref()?;
+        let plan = self
+            .signing
+            .get(&self.signing_archive(unit.library))?
+            .as_ref()?;
         let name = &unit.entries[entry].archive_name;
         Some(&plan.entry(name)?.signers)
     }
 
     pub(super) fn verify_entry(&mut self, unit: usize, entry: usize, bytes: &[u8]) -> Result<()> {
-        let library = self.units[unit].library;
+        let library = self.signing_archive(self.units[unit].library);
         self.load_signatures(library)?;
         let name = &self.units[unit].entries[entry].archive_name;
         self.verify_signature(library, name, bytes)
@@ -26,6 +33,7 @@ impl<R: Read + Seek> BinaryArchive<R> {
         name: &str,
         bytes: &[u8],
     ) -> Result<()> {
+        let library = self.signing_archive(library);
         self.load_signatures(library)?;
         self.verify_signature(library, name, bytes)
     }

@@ -9,6 +9,7 @@ use anyhow::Result;
 use wasm_encoder::Instruction as W;
 
 use crate::wasm::bytecode::{Value, documents::field, exceptions::Builtin, link::Linker};
+use crate::wasm::dynamic_class::ClassMetadata;
 
 use super::{
     CLASS_ID, MEMBER_ID, RECORD_COMPONENT_INDEX, RECORD_COMPONENT_OWNER, parameters::EXECUTABLE,
@@ -58,6 +59,32 @@ pub(in crate::wasm::bytecode) enum Query {
 }
 
 impl Query {
+    pub(super) fn class_metadata(self) -> Option<ClassMetadata> {
+        Some(match self {
+            Self::Superclass => ClassMetadata::GenericSuperclass,
+            Self::Interfaces => ClassMetadata::GenericInterfaces,
+            Self::ClassVariables => ClassMetadata::TypeParameters,
+            Self::Annotated(Annotated::Superclass) => ClassMetadata::AnnotatedSuperclass,
+            Self::Annotated(Annotated::Interfaces) => ClassMetadata::AnnotatedInterfaces,
+            Self::Component => ClassMetadata::RecordComponentType,
+            Self::Annotated(Annotated::Component) => ClassMetadata::AnnotatedRecordComponentType,
+            _ => return None,
+        })
+    }
+
+    pub(in crate::wasm::bytecode) fn defined_class(metadata: ClassMetadata) -> Self {
+        match metadata {
+            ClassMetadata::GenericSuperclass => Self::Superclass,
+            ClassMetadata::GenericInterfaces => Self::Interfaces,
+            ClassMetadata::TypeParameters => Self::ClassVariables,
+            ClassMetadata::AnnotatedSuperclass => Self::Annotated(Annotated::Superclass),
+            ClassMetadata::AnnotatedInterfaces => Self::Annotated(Annotated::Interfaces),
+            ClassMetadata::RecordComponentType => Self::Component,
+            ClassMetadata::AnnotatedRecordComponentType => Self::Annotated(Annotated::Component),
+            ClassMetadata::RecordComponents => unreachable!("not a generic reflection query"),
+        }
+    }
+
     pub(in crate::wasm::bytecode) fn find(
         class: Builtin,
         name: &str,

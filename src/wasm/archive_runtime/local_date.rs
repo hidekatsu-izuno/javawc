@@ -22,6 +22,13 @@ pub const WITH_YEAR: i32 = 16;
 pub const WITH_MONTH: i32 = 17;
 pub const WITH_DAY: i32 = 18;
 pub const WITH_YEAR_DAY: i32 = 19;
+pub const YEAR_MONTH_HASH: i32 = 20;
+pub const END_OF_MONTH: i32 = 21;
+pub const MONTH_DAY_HASH: i32 = 22;
+pub const MONTH_DAY_OF: i32 = 23;
+pub const MONTH_DAY_WITH_DAY: i32 = 24;
+pub const VALID_YEAR: i32 = 25;
+pub const YEAR_LEAP: i32 = 26;
 pub const DAYS: i64 = 0;
 pub const WEEKS: i64 = 1;
 pub const MONTHS: i64 = 2;
@@ -227,6 +234,8 @@ fn plus(release: i32, date: i64, amount: i64, unit: i64) -> DateResult {
 pub fn execute(release: i32, operation: i32, a: i64, b: i64, c: i64) -> DateResult {
     match operation {
         OF => return of(a, b, c),
+        MONTH_DAY_OF => return month_day(a, b),
+        YEAR_LEAP => return Ok(i64::from(is_leap_year(a))),
         OF_YEAR_DAY => return of_year_day(a, b),
         OF_EPOCH_DAY => return of_epoch_day(release, a),
         DAY_OF_WEEK => return Ok((a + 3).rem_euclid(7) + 1),
@@ -238,12 +247,17 @@ pub fn execute(release: i32, operation: i32, a: i64, b: i64, c: i64) -> DateResu
     let (year, month, day) = civil_date(a);
     match operation {
         YEAR => Ok(year),
+        MONTH_DAY_WITH_DAY => month_day(i64::from(month), b),
+        MONTH_DAY_HASH => Ok(i64::from((month << 6) + day)),
+        VALID_YEAR => Ok(i64::from(month != 2 || day != 29 || is_leap_year(b))),
         MONTH => Ok(i64::from(month)),
         DAY_OF_MONTH => Ok(i64::from(day)),
         DAY_OF_YEAR => Ok(a - epoch_day(year, 1, 1) + 1),
         LEAP => Ok(i64::from(is_leap_year(year))),
         MONTH_LENGTH => Ok(i64::from(month_length(year, month))),
         YEAR_LENGTH => Ok(365 + i64::from(is_leap_year(year))),
+        YEAR_MONTH_HASH => Ok(i64::from(year as i32 ^ ((month as i32) << 27))),
+        END_OF_MONTH => Ok(epoch_day(year, month, month_length(year, month))),
         HASH => {
             let year = year as i32;
             let part = (year << 11)
@@ -288,7 +302,46 @@ pub struct ParseFailure {
     pub cause: Option<String>,
 }
 
+// MonthDay uses leap year 2000 so every valid month/day has an epoch day.
+fn month_day(month: i64, day: i64) -> DateResult {
+    let month = valid_month(month)?;
+    if (1..=31).contains(&day) && day > i64::from(month_length(2000, month)) {
+        return Err(Failure::date(format!(
+            "Illegal value for DayOfMonth field, value {day} is not valid for month {}",
+            MONTH_NAMES[month as usize - 1]
+        )));
+    }
+    of(2000, i64::from(month), day)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Iso {
+    Date,
+    YearMonth,
+    MonthDay,
+    Year,
+}
+
 pub fn parse(input: &[u16]) -> Result<i64, ParseFailure> {
+    parse_iso(input, Iso::Date)
+}
+
+pub fn format_iso(day: i64, kind: Iso) -> String {
+    let (year, month, d) = civil_date(day);
+    match kind {
+        Iso::Date => return format(day),
+        Iso::Year => return year.to_string(),
+        Iso::MonthDay => return format!("--{month:02}-{d:02}"),
+        Iso::YearMonth => {}
+    }
+    if year < 0 {
+        format!("-{:04}-{month:02}", -year)
+    } else {
+        format!("{year:04}-{month:02}")
+    }
+}
+
+pub fn parse_iso(input: &[u16], kind: Iso) -> Result<i64, ParseFailure> {
     let mut index = 0;
     let digit = |unit: u16| {
         unit.checked_sub(u16::from(b'0'))
@@ -315,48 +368,69 @@ pub fn parse(input: &[u16]) -> Result<i64, ParseFailure> {
             None,
         )
     };
-    let sign = match input.first().copied() {
-        Some(45) => -1,
-        Some(43) => 1,
-        _ => 0,
-    };
-    if sign != 0 {
-        index += 1;
-    }
-    let year_start = index;
-    let mut year = 0;
-    while index - year_start < 10 {
-        let Some(value) = input.get(index).and_then(|&unit| digit(unit)) else {
-            break;
+    let year = if kind == Iso::MonthDay {
+        if input.first() != Some(&45) {
+            return Err(lexical(0));
+        }
+        index = 1;
+        2000
+    } else {
+        let sign = match input.first().copied() {
+            Some(45) => -1,
+            Some(43) => 1,
+            _ => 0,
         };
-        year = year * 10 + value;
-        index += 1;
-    }
-    let width = index - year_start;
-    if width < 4 {
-        return Err(lexical(year_start));
-    }
-    if (sign == 0 && width > 4) || (sign == 1 && width == 4) || (sign == -1 && year == 0) {
-        return Err(lexical(0));
-    }
-    if sign == -1 {
-        year = -year;
-    }
-    let two = |index: usize| -> Option<i64> {
-        Some(digit(*input.get(index)?)? * 10 + digit(*input.get(index + 1)?)?)
+        if sign != 0 {
+            index += 1;
+        }
+        let year_start = index;
+        let mut year = 0;
+        while index - year_start < if kind == Iso::Year { 9 } else { 10 } {
+            let Some(value) = input.get(index).and_then(|&unit| digit(unit)) else {
+                break;
+            };
+            year = year * 10 + value;
+            index += 1;
+        }
+        let width = index - year_start;
+        if width < if kind == Iso::Year { 1 } else { 4 } {
+            return Err(lexical(year_start));
+        }
+        if kind != Iso::Year
+            && ((sign == 0 && width > 4) || (sign == 1 && width == 4) || (sign == -1 && year == 0))
+        {
+            return Err(lexical(0));
+        }
+        if sign == -1 {
+            year = -year;
+        }
+        year
     };
-    if input.get(index) != Some(&45) {
-        return Err(lexical(index));
-    }
-    index += 1;
-    let month = two(index).ok_or_else(|| lexical(index))?;
-    index += 2;
-    if input.get(index) != Some(&45) {
-        return Err(lexical(index));
-    }
-    index += 1;
-    let day = two(index).ok_or_else(|| lexical(index))?;
-    index += 2;
+    let (month, day) = if kind == Iso::Year {
+        (1, 1)
+    } else {
+        let two = |index: usize| -> Option<i64> {
+            Some(digit(*input.get(index)?)? * 10 + digit(*input.get(index + 1)?)?)
+        };
+        if input.get(index) != Some(&45) {
+            return Err(lexical(index));
+        }
+        index += 1;
+        let month = two(index).ok_or_else(|| lexical(index))?;
+        index += 2;
+        let day = if kind == Iso::YearMonth {
+            1
+        } else {
+            if input.get(index) != Some(&45) {
+                return Err(lexical(index));
+            }
+            index += 1;
+            let day = two(index).ok_or_else(|| lexical(index))?;
+            index += 2;
+            day
+        };
+        (month, day)
+    };
     if index != input.len() {
         return Err(error(
             index as i32,
@@ -365,7 +439,12 @@ pub fn parse(input: &[u16]) -> Result<i64, ParseFailure> {
         ));
     }
     of(year, month, day).map_err(|failure| {
-        let suffix = format!("' could not be parsed: {}", failure.message);
-        error(0, &suffix, Some(failure.message))
+        let cause=if kind==Iso::MonthDay {
+            format!("Unable to obtain MonthDay from TemporalAccessor: {{MonthOfYear={month}, DayOfMonth={day}}},ISO of type java.time.format.Parsed")
+        }else if kind==Iso::YearMonth {
+            format!("Unable to obtain YearMonth from TemporalAccessor: {{MonthOfYear={month}, Year={year}}},ISO of type java.time.format.Parsed")
+        }else{failure.message};
+        let suffix = format!("' could not be parsed: {cause}");
+        error(0, &suffix, Some(cause))
     })
 }

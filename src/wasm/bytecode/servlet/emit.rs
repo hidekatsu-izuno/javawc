@@ -14,6 +14,7 @@ use crate::wasm::bytecode::{
     arrays::ARRAY_HEAP,
     collections,
     concat::word,
+    documents::virtual_call,
     exceptions::{self, Builtin, PAYLOAD},
     link::{Linker, NULL_REF},
     standard, writers,
@@ -28,15 +29,116 @@ impl Method {
         linker: &mut Linker<R>,
         mut code: Vec<W<'static>>,
     ) -> Result<Body> {
+        // Zero is reserved for the permanent, single-argument constructor.
+        const SECONDS: u32 = exceptions::THROWABLE_FIELDS.len() as u32;
         let mut locals = Vec::new();
         match self.operation {
             Op::Abstract => code.push(W::Unreachable),
+            Op::TemporaryFailure => {
+                let parent = linker
+                    .classes
+                    .load_builtin(Builtin::Servlet(Class::Exception));
+                let constructor = linker
+                    .construct(
+                        class,
+                        &MethodRef {
+                            class: Class::Exception.name().into(),
+                            name: "<init>".into(),
+                            descriptor: "(Ljava/lang/String;)V".into(),
+                        },
+                        parent,
+                        class,
+                    )?
+                    .expect("ServletException constructor");
+                code.extend([
+                    W::LocalGet(0),
+                    W::LocalGet(1),
+                    W::Call(constructor),
+                    W::LocalGet(0),
+                    cast(class),
+                    W::LocalGet(2),
+                    W::I32Const(-1),
+                    W::LocalGet(2),
+                    W::I32Const(0),
+                    W::I32GtS,
+                    W::Select,
+                    set(class, SECONDS),
+                ]);
+            }
+            Op::Permanent => {
+                code.extend(get(class, SECONDS, 0));
+                code.push(W::I32Eqz);
+            }
+            Op::UnavailableSeconds => {
+                code.push(W::I32Const(-1));
+                code.extend(get(class, SECONDS, 0));
+                code.extend(get(class, SECONDS, 0));
+                code.extend([W::I32Eqz, W::Select]);
+            }
             Op::Noop => {}
             Op::Null => code.push(W::RefNull(NULL_REF)),
+            Op::DescriptorList(slot) => {
+                // Each getter returns a fresh mutable copy, preserving item identity.
+                let objects = linker.classes.load("[Ljava/lang/Object;")?;
+                let list =
+                    linker.builtin_instance(Builtin::Collections(collections::Class::ArrayList));
+                let array = ValType::Ref(RefType {
+                    nullable: true,
+                    heap_type: HeapType::Concrete(objects),
+                });
+                locals.extend([array, ValType::I32, array]);
+                code.extend(get(class, slot, 0));
+                code.extend([
+                    cast(objects),
+                    W::LocalTee(1),
+                    W::ArrayLen,
+                    W::LocalTee(2),
+                    W::ArrayNewDefault(objects),
+                    W::LocalTee(3),
+                    W::I32Const(0),
+                    W::LocalGet(1),
+                    W::I32Const(0),
+                    W::LocalGet(2),
+                    W::ArrayCopy {
+                        array_type_index_dst: objects,
+                        array_type_index_src: objects,
+                    },
+                    W::I32Const(0),
+                    W::LocalGet(3),
+                    W::LocalGet(2),
+                    W::StructNew(list),
+                ]);
+            }
+            Op::LookupContext => {
+                // A deployment has one root context, shared by every absolute path.
+                code.extend([
+                    W::LocalGet(1),
+                    W::RefIsNull,
+                    W::If(BlockType::Empty),
+                    W::RefNull(NULL_REF),
+                    W::Return,
+                    W::End,
+                    W::LocalGet(1),
+                    W::Call(word("/", linker)),
+                    W::Call(virtual_call(
+                        Builtin::String,
+                        "startsWith",
+                        "(Ljava/lang/String;)Z",
+                        linker,
+                    )?),
+                    W::If(BlockType::Result(PAYLOAD)),
+                    W::LocalGet(0),
+                    W::Else,
+                    W::RefNull(NULL_REF),
+                    W::End,
+                ]);
+            }
+            Op::VirtualServerName => code.push(W::Call(word("JavaWC/localhost", linker))),
+            Op::SensitiveHeader => sensitive_header(linker, &mut code)?,
             Op::EmptyString => code.push(W::Call(linker.string_literal(&[]).1)),
-            Op::Init => {
+            Op::Init(owner) => {
                 code.extend([W::LocalGet(0), cast(class), W::LocalGet(1), set(class, 0)]);
-                invoke(class, Class::Generic, "init", "()V", 1, linker, &mut code)?;
+                invoke(class, owner, "init", "()V", 1, linker, &mut code)?;
             }
             Op::GetConfig | Op::ConfigName => code.extend(get(class, 0, 0)),
             Op::Field(index) => code.extend(get(class, index, 0)),
@@ -82,29 +184,72 @@ impl Method {
                     ]);
                 }
             }
-            Op::ConfigDelegate => {
+            Op::ConfigDelegate(owner) => {
+                let (api, getter, descriptor) = if owner == Class::GenericFilter {
+                    (Class::FilterConfig, "getFilterConfig", super::FILTER_CONFIG)
+                } else {
+                    (Class::Config, "getServletConfig", super::CONFIG)
+                };
                 if declaration.name == "getServletName" {
                     code.extend(get(class, 0, 0));
                 } else {
-                    invoke(
-                        class,
-                        Class::Generic,
-                        "getServletConfig",
-                        super::CONFIG,
-                        1,
-                        linker,
-                        &mut code,
-                    )?;
+                    invoke(class, owner, getter, descriptor, 1, linker, &mut code)?;
                 }
                 code.extend((1..signature.params.len() as u32).map(W::LocalGet));
                 let method = virtual_method(
                     class,
-                    Class::Config,
+                    api,
                     &declaration.name,
                     &declaration.descriptor,
                     linker,
                 )?;
                 code.push(W::Call(method));
+            }
+            Op::HttpFilterDispatch => {
+                for (argument, api, suffix) in [
+                    (1, Class::HttpRequest, " not HttpServletRequest"),
+                    (2, Class::HttpResponse, " not HttpServletResponse"),
+                ] {
+                    code.push(W::LocalGet(argument));
+                    let expected = linker.classes.load_builtin(Builtin::Servlet(api));
+                    linker.type_test(expected, &mut code);
+                    code.extend([W::I32Eqz, W::If(BlockType::Empty)]);
+                    crate::wasm::bytecode::concat::object_string(argument, linker, &mut code)?;
+                    code.extend([
+                        W::Call(word(suffix, linker)),
+                        W::Call(linker.concatenate_strings(2)),
+                        W::LocalSet(argument),
+                    ]);
+                    exceptions::throw_new_with_message(
+                        linker.exception(Builtin::Servlet(Class::Exception)),
+                        W::LocalGet(argument),
+                        &mut code,
+                    );
+                    code.push(W::End);
+                }
+                invoke(
+                    class,
+                    Class::HttpFilter,
+                    "doFilter",
+                    super::HTTP_FILTER,
+                    4,
+                    linker,
+                    &mut code,
+                )?;
+            }
+            Op::PassFilter => {
+                code.extend([
+                    W::LocalGet(3),
+                    W::LocalGet(1),
+                    W::LocalGet(2),
+                    W::Call(virtual_method(
+                        class,
+                        Class::FilterChain,
+                        "doFilter",
+                        super::SERVICE,
+                        linker,
+                    )?),
+                ]);
             }
             Op::ConfigParameterNames => {
                 code.extend(get(class, 1, 0));
@@ -163,10 +308,18 @@ impl Method {
             }
             Op::Service => {
                 for (argument, interface) in [(1, Class::HttpRequest), (2, Class::HttpResponse)] {
-                    code.push(W::LocalGet(argument));
+                    // HttpServlet wraps a failed cast in ServletException. A null
+                    // reference passes the cast and reaches the HTTP overload.
                     let reference = linker.classes.load_builtin(Builtin::Servlet(interface));
-                    linker.checked_cast(reference, argument, &mut code);
-                    code.push(W::Drop);
+                    code.extend([W::LocalGet(argument), W::RefIsNull, W::LocalGet(argument)]);
+                    linker.type_test(reference, &mut code);
+                    code.extend([W::I32Or, W::I32Eqz, W::If(BlockType::Empty)]);
+                    exceptions::throw_new_with_message(
+                        linker.exception(Builtin::Servlet(Class::Exception)),
+                        W::Call(word("Non HTTP request or response", linker)),
+                        &mut code,
+                    );
+                    code.push(W::End);
                 }
                 invoke(
                     class,
@@ -317,7 +470,9 @@ impl Method {
             Op::RequestOrigin(method) => locals.extend(method.emit(class, linker, &mut code)?),
             Op::RequestIdentity(method) => locals.extend(method.emit(class, linker, &mut code)?),
             Op::Authentication(method) => locals.extend(method.emit(class, linker, &mut code)?),
-            Op::ProgramAuthentication(method) => locals.extend(method.emit(class, linker, &mut code)?),
+            Op::ProgramAuthentication(method) => {
+                locals.extend(method.emit(class, linker, &mut code)?)
+            }
             Op::Cookies(operation) => return operation.emit(class, linker, code),
             Op::CookieAttributes(operation) => return operation.emit(class, linker, code),
             Op::GetInput(reader) => {
@@ -732,6 +887,53 @@ pub(super) fn read_arguments<R: Read + Seek>(
     } else {
         code.extend([W::RefNull(ARRAY_HEAP), W::I32Const(0), W::I32Const(1)]);
     }
+    Ok(())
+}
+
+fn sensitive_header<R: Read + Seek>(
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let locale = Builtin::Collections(collections::Class::Locale);
+    let english = linker.object_constant(locale, "ENGLISH");
+    let locale = linker.classes.load_builtin(locale);
+    let lower = virtual_call(
+        Builtin::String,
+        "toLowerCase",
+        "(Ljava/util/Locale;)Ljava/lang/String;",
+        linker,
+    )?;
+    let starts = virtual_call(
+        Builtin::String,
+        "startsWith",
+        "(Ljava/lang/String;)Z",
+        linker,
+    )?;
+    code.extend([
+        W::Call(linker.initialize(locale)),
+        W::LocalGet(1),
+        W::GlobalGet(english.index),
+        W::Call(lower),
+        W::LocalSet(1),
+    ]);
+    for prefix in [
+        "authorization",
+        "cookie",
+        "x-forwarded",
+        "forwarded",
+        "proxy-authorization",
+    ] {
+        code.extend([
+            W::LocalGet(1),
+            W::Call(word(prefix, linker)),
+            W::Call(starts),
+            W::If(BlockType::Empty),
+            W::I32Const(1),
+            W::Return,
+            W::End,
+        ]);
+    }
+    code.push(W::I32Const(0));
     Ok(())
 }
 

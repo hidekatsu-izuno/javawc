@@ -172,8 +172,17 @@ pub(super) struct Policies {
 pub(super) fn policies(
     constraints: &[Constraint],
     declared_roles: &[String],
+    annotated_roles: &[String],
     basic: bool,
 ) -> Result<Policies> {
+    // Tomcat resolves ** when reading the descriptor, before processing
+    // component annotations. The * constraint includes both sources.
+    let literal_double_star = declared_roles.iter().any(|name| name == "**");
+    let all_roles = declared_roles
+        .iter()
+        .chain(annotated_roles)
+        .filter(|role| role.as_str() != "*")
+        .collect::<BTreeSet<_>>();
     let mut groups = BTreeMap::<&str, Vec<Rule<'_>>>::new();
     for constraint in constraints {
         for collection in &constraint.collections {
@@ -189,7 +198,7 @@ pub(super) fn policies(
     groups
         .into_iter()
         .try_fold(Policies::default(), |mut result, (pattern, rules)| {
-            let default_access = combine(&rules, None, declared_roles);
+            let default_access = combine(&rules, None, &all_roles, literal_double_star);
             let exceptions = rules
                 .iter()
                 .flat_map(|rule| rule.methods.exceptions())
@@ -197,7 +206,7 @@ pub(super) fn policies(
             let methods = exceptions
                 .iter()
                 .filter_map(|&method| {
-                    let access = combine(&rules, Some(method), declared_roles);
+                    let access = combine(&rules, Some(method), &all_roles, literal_double_star);
                     (access != default_access).then(|| (method.clone(), access))
                 })
                 .collect::<Vec<_>>();
@@ -252,11 +261,13 @@ fn protected_transport(rules: &[Rule<'_>], method: Option<&str>) -> bool {
 fn combine(
     rules: &[Rule<'_>],
     method: Option<&str>,
-    declared_roles: &[String],
+    all_roles: &BTreeSet<&String>,
+    literal_double_star: bool,
 ) -> Option<ServletAccess> {
     let mut permitted_without_auth = false;
     let mut has_auth = false;
     let mut any_authenticated = false;
+    let mut all_declared = false;
     let mut allowed = BTreeSet::new();
     for rule in rules {
         if !rule.methods.covers(method) {
@@ -272,8 +283,9 @@ fn combine(
         has_auth = true;
         for role in roles.iter() {
             if role == "*" {
-                allowed.extend(declared_roles.iter().filter(|role| role.as_str() != "*"));
-            } else if role == "**" && !declared_roles.iter().any(|name| name == "**") {
+                all_declared = true;
+                allowed.extend(all_roles.iter().copied());
+            } else if role == "**" && !literal_double_star {
                 any_authenticated = true;
             } else {
                 allowed.insert(role);
@@ -288,6 +300,7 @@ fn combine(
         Some(ServletAccess::RoleConstraint(ServletRoleConstraint {
             roles: allowed.into_iter().cloned().collect(),
             any_authenticated,
+            all_declared,
         }))
     }
 }

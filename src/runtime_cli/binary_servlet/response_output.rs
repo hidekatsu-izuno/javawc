@@ -425,13 +425,24 @@ impl Exchange {
         }
         if !self.is_committed() {
             self.committed = true;
-            if !self.sends_body()
+            if self.method == hyper::Method::HEAD {
+                // A flush freezes headers before the final size is known.
+                // Only a fully buffered HEAD can infer Content-Length.
+                self.body.clear();
+                if let Delivery::Pending(reply) =
+                    std::mem::replace(&mut self.delivery, Delivery::Closed)
+                {
+                    let body = empty_response(self.status).into_body();
+                    if reply.send(Ok(self.response_with_body(body))).is_err() {
+                        self.delivery = Delivery::Disconnected;
+                        return false;
+                    }
+                }
+            } else if !self.sends_body()
                 || (self.content_length() == Some(0) && !self.has_response_trailers())
             {
-                if self.method != hyper::Method::HEAD {
-                    self.closed = true;
-                    return self.finish_response(true);
-                }
+                self.closed = true;
+                return self.finish_response(true);
             } else if let Delivery::Pending(reply) =
                 std::mem::replace(&mut self.delivery, Delivery::Closed)
             {
@@ -484,7 +495,7 @@ impl Exchange {
         if self.closed || matches!(self.delivery, Delivery::Disconnected) {
             return false;
         }
-        if self.method != hyper::Method::HEAD && !self.sends_body() {
+        if !self.sends_body() && (self.committed || self.method != hyper::Method::HEAD) {
             return true;
         }
         let length = self.content_length();
@@ -514,7 +525,8 @@ impl Exchange {
         match std::mem::replace(&mut self.delivery, Delivery::Closed) {
             Delivery::Pending(reply) => {
                 self.finish_error();
-                let response = if !matches!(completion, Completion::Normal(false)) || self.committed {
+                let response = if !matches!(completion, Completion::Normal(false)) || self.committed
+                {
                     self.buffered_response()
                 } else {
                     let mut response = empty_response(StatusCode::INTERNAL_SERVER_ERROR);

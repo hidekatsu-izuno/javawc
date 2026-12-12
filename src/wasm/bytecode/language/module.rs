@@ -1,9 +1,10 @@
 use std::io::{Read, Seek};
 
 use anyhow::Result;
-use wasm_encoder::{BlockType, Instruction as W, ValType};
+use wasm_encoder::{AbstractHeapType, BlockType, HeapType, Instruction as W, ValType};
 
 use crate::java::classfile::MethodRef;
+use crate::wasm::archive_runtime::Import;
 use crate::wasm::bytecode::{
     boxing::Primitive,
     concat,
@@ -102,6 +103,31 @@ impl Query {
             .collect();
         let locals = match self {
             Self::Read => {
+                code.extend([
+                    W::LocalGet(0),
+                    W::LocalGet(1),
+                    W::RefEq,
+                    W::If(BlockType::Empty),
+                    W::I32Const(1),
+                    W::Return,
+                    W::End,
+                ]);
+                if linker.classes.shared_builtin_state() {
+                    code.extend([
+                        W::LocalGet(0),
+                        W::RefCastNonNull(STRUCT),
+                        W::LocalGet(1),
+                        W::RefCastNonNull(STRUCT),
+                        W::Call(linker.import(Import::ReadProxyModule)),
+                        W::LocalTee(from + 1),
+                        W::I32Const(0),
+                        W::I32GeS,
+                        W::If(BlockType::Empty),
+                        W::LocalGet(from + 1),
+                        W::Return,
+                        W::End,
+                    ]);
+                }
                 field(class, ID, 1, code);
                 code.push(W::LocalSet(from + 1));
                 for name in &modules {
@@ -156,6 +182,28 @@ impl Query {
             }
             Self::Package { open, qualified } => {
                 let other = from + 1;
+                let proxy_modules = linker.classes.shared_builtin_state();
+                if proxy_modules {
+                    code.extend([W::LocalGet(0), W::RefCastNonNull(STRUCT)]);
+                    if qualified {
+                        code.extend([W::LocalGet(2), W::RefCastNonNull(STRUCT)]);
+                    } else {
+                        code.push(W::RefNull(STRUCT));
+                    }
+                    code.extend([
+                        W::LocalGet(1),
+                        W::RefCastNonNull(STRUCT),
+                        W::I32Const(i32::from(open)),
+                        W::Call(linker.import(Import::CheckProxyModulePackage)),
+                        W::LocalTee(other),
+                        W::I32Const(0),
+                        W::I32GeS,
+                        W::If(BlockType::Empty),
+                        W::LocalGet(other),
+                        W::Return,
+                        W::End,
+                    ]);
+                }
                 if qualified {
                     field(class, ID, 2, code);
                     code.push(W::LocalSet(other));
@@ -212,13 +260,18 @@ impl Query {
                     }
                     code.push(W::End);
                 }
-                vec![ValType::I32; 1 + usize::from(qualified)]
+                vec![ValType::I32; 1 + usize::from(qualified || proxy_modules)]
             }
         };
         code.push(W::I32Const(0));
         locals
     }
 }
+
+const STRUCT: HeapType = HeapType::Abstract {
+    shared: false,
+    ty: AbstractHeapType::Struct,
+};
 
 fn targets<'a, R: Read + Seek>(
     modules: &'a [String],

@@ -5,7 +5,7 @@ use std::{collections::HashMap, sync::Arc};
 use javawc::{
     java::JavaVersion,
     wasm::{
-        archive_runtime::method_metadata::Query,
+        archive_runtime::method_metadata::Owner,
         dynamic_class::{self, BuiltinAbi, BuiltinVirtualCall},
     },
 };
@@ -93,9 +93,15 @@ impl Call {
                 class.name()
             ));
         }
-        let result = linkage::compile(caller, state, &class, id, Some(&self.dispatch))
-            .map_err(|error| wasmtime::format_err!("{error:#}"))
-            .and_then(|wasm| instantiate_entry(caller, state, wasi, &wasm));
+        let result = linkage::compile(
+            caller,
+            state,
+            &class,
+            id,
+            dynamic_class::CompileEntry::Virtual(&self.dispatch),
+        )
+        .map_err(|error| wasmtime::format_err!("{error:#}"))
+        .and_then(|wasm| instantiate_entry(caller, state, wasi, &wasm));
         let classes = &mut state(caller.data_mut()).defined_classes;
         classes.compiling.remove(&id);
         let entry = result?;
@@ -193,8 +199,12 @@ pub(super) fn bind<T: 'static>(
             }
             let class = array_classes::portable_builtin(&mut caller, state, object)?
                 .context("unknown builtin receiver class")?;
-            if class == "java/lang/reflect/Method"
-                && let Some(query) = Query::find(&call.dispatch.name, &call.dispatch.descriptor)
+            if let Some(owner) = Owner::of(&class)
+                && let Some(query) = owner.find(
+                    call.release.release(),
+                    &call.dispatch.name,
+                    &call.dispatch.descriptor,
+                )
                 && array_classes::dispatch_metadata(
                     &mut caller,
                     state,

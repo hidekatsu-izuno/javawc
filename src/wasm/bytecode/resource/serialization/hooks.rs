@@ -75,6 +75,7 @@ impl Kind {
                         builtin,
                         Some(
                             Builtin::Collections(Collection::EmptyList)
+                                | super::lambda::PROXY
                                 | enum_set::PROXY
                                 | order::REVERSE_NATURAL
                                 | order::CASE_INSENSITIVE

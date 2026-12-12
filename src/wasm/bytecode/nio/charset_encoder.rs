@@ -149,6 +149,7 @@ impl Method {
                     code,
                 );
                 set_field(class, slot, code, |code| code.push(W::LocalGet(1)));
+                custom_coder::hook(class, slot, linker, code)?;
                 code.push(W::LocalGet(0));
             }
             Self::Replacement => {
@@ -200,11 +201,13 @@ impl Method {
                 clone_bytes(1, 3, linker, code)?;
                 code.push(W::LocalSet(1));
                 set_field(class, REPLACEMENT, code, |code| code.push(W::LocalGet(1)));
+                custom_coder::hook(class, REPLACEMENT, linker, code)?;
                 code.push(W::LocalGet(0));
                 return Ok(vec![ValType::I32, PAYLOAD]);
             }
             Self::Legal(true) => code.push(W::I32Const(1)),
             Self::Legal(false) => {
+                custom_coder::legal(class, linker, code)?;
                 nonnull(1, linker, code);
                 field(class, KIND, 0, code);
                 code.extend([
@@ -215,6 +218,7 @@ impl Method {
             }
             Self::CanEncode(sequence) => return can_encode(class, sequence, linker, code),
             Self::Reset => {
+                custom_coder::hook(class, 0, linker, code)?;
                 set_field(class, PHASE, code, |code| {
                     code.push(W::I32Const(abi::RESET))
                 });
@@ -222,7 +226,7 @@ impl Method {
                 code.push(W::LocalGet(0));
             }
             Self::Encode => return encode_step(class, linker, code),
-            Self::EncodeComplete => return encode_complete(class, linker, code),
+            Self::EncodeComplete => return complete(class, false, linker, code),
             Self::Flush => {
                 field(class, PHASE, 0, code);
                 code.extend([
@@ -234,6 +238,7 @@ impl Method {
                 ]);
                 state_error(class, PHASE, 2, 3, linker, code);
                 code.push(W::End);
+                custom_coder::flush(class, PHASE, linker, code)?;
                 set_field(class, PHASE, code, |code| {
                     code.push(W::I32Const(abi::FLUSHED))
                 });
@@ -354,6 +359,7 @@ fn encode_step<R: Read + Seek>(
     state_error(class, PHASE, STATE, CHARS, linker, code);
     code.push(W::End);
     set_field(class, PHASE, code, |code| code.push(W::LocalGet(STATE)));
+    custom_coder::step(class, false, linker, code)?;
     nonnull(INPUT, linker, code);
     nonnull(OUTPUT, linker, code);
 
@@ -476,6 +482,103 @@ fn character_window<R: Read + Seek>(
     ]);
 }
 
+// Probe with REPORT even when the caller configured IGNORE or REPLACE.
+// Restore both actions and reset the encoder on every exit from encode.
+fn probe_encoding<R: Read + Seek>(
+    class: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    const INPUT: u32 = 2;
+    const NEXT: u32 = 4;
+    const OLD_MALFORMED: u32 = 5;
+    const OLD_UNMAPPABLE: u32 = 6;
+    const FAILURE: u32 = 7;
+    let encoder = Kind::Base.builtin();
+    let reset = virtual_call(encoder, "reset", ENCODER, linker)?;
+    field(class, PHASE, 0, code);
+    code.extend([
+        W::LocalTee(NEXT),
+        W::I32Const(abi::FLUSHED),
+        W::I32Eq,
+        W::If(BlockType::Empty),
+        W::LocalGet(0),
+        W::Call(reset),
+        W::Drop,
+        W::Else,
+        W::LocalGet(NEXT),
+        W::I32Const(abi::RESET),
+        W::I32Ne,
+        W::If(BlockType::Empty),
+        W::I32Const(abi::CODING),
+        W::LocalSet(NEXT),
+    ]);
+    state_error(class, PHASE, NEXT, FAILURE, linker, code);
+    code.extend([W::End, W::End]);
+    field(class, MALFORMED, 0, code);
+    code.push(W::LocalSet(OLD_MALFORMED));
+    field(class, UNMAPPABLE, 0, code);
+    code.push(W::LocalSet(OLD_UNMAPPABLE));
+    let report = linker.object_constant(
+        Builtin::Nio(Decoder(charset_decoder::Class::Action)),
+        "REPORT",
+    );
+    let setters = [
+        (
+            virtual_call(encoder, "onMalformedInput", CONFIGURE, linker)?,
+            OLD_MALFORMED,
+        ),
+        (
+            virtual_call(encoder, "onUnmappableCharacter", CONFIGURE, linker)?,
+            OLD_UNMAPPABLE,
+        ),
+    ];
+    code.push(W::Block(BlockType::Empty));
+    exceptions::open_catch(code);
+    for (setter, _) in setters {
+        code.extend([
+            W::LocalGet(0),
+            W::GlobalGet(report.index),
+            W::Call(setter),
+            W::Drop,
+        ]);
+    }
+    code.extend([
+        W::LocalGet(0),
+        W::LocalGet(INPUT),
+        W::Call(virtual_call(
+            encoder,
+            "encode",
+            "(Ljava/nio/CharBuffer;)Ljava/nio/ByteBuffer;",
+            linker,
+        )?),
+        W::Drop,
+        W::Br(2),
+    ]);
+    exceptions::close_catch(code);
+    code.extend([W::LocalSet(FAILURE), W::End]);
+    for (setter, old) in setters {
+        code.extend([W::LocalGet(0), W::LocalGet(old), W::Call(setter), W::Drop]);
+    }
+    let coding = linker.exception(Builtin::IoException(exceptions::io::Class::CharacterCoding));
+    code.extend([
+        W::LocalGet(0),
+        W::Call(reset),
+        W::Drop,
+        W::LocalGet(FAILURE),
+        W::RefTestNullable(HeapType::Concrete(coding)),
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+        W::LocalGet(FAILURE),
+        W::Throw(exceptions::TAG),
+        W::End,
+        W::LocalGet(FAILURE),
+        W::RefIsNull,
+        W::Return,
+    ]);
+    Ok(())
+}
+
 fn can_encode<R: Read + Seek>(
     class: u32,
     sequence: bool,
@@ -485,7 +588,34 @@ fn can_encode<R: Read + Seek>(
     use crate::wasm::bytecode::{instant::static_call, language};
     let operation = linker.import(Import::CharsetEncoderCanEncode);
     let layout = Layout::for_storage(CharBuffer, linker)?;
+    let locals = vec![
+        PAYLOAD,
+        ValType::I32,
+        ValType::I32,
+        PAYLOAD,
+        PAYLOAD,
+        PAYLOAD,
+    ];
+    let buffer = Builtin::Nio(CharBuffer);
     if !sequence {
+        custom_coder::begin(class, code);
+        code.extend([
+            W::LocalGet(1),
+            W::ArrayNewFixed {
+                array_type_index: layout.array,
+                array_size: 1,
+            },
+            W::Call(static_call(
+                class,
+                buffer,
+                "wrap",
+                "([C)Ljava/nio/CharBuffer;",
+                linker,
+            )?),
+            W::LocalSet(2),
+        ]);
+        probe_encoding(class, linker, code)?;
+        code.push(W::End);
         field(class, KIND, 0, code);
         code.extend([
             W::LocalGet(1),
@@ -497,14 +627,13 @@ fn can_encode<R: Read + Seek>(
             W::I32Const(1),
             W::Call(operation),
         ]);
-        return Ok(Vec::new());
+        return Ok(locals);
     }
 
     const INPUT: u32 = 1;
     const CHARS: u32 = 2;
     const START: u32 = 3;
     const NEXT: u32 = 4;
-    let buffer = Builtin::Nio(CharBuffer);
     let buffer_class = linker.classes.load_builtin(buffer);
     let text = virtual_call(
         Builtin::Language(language::Class::CharSequence),
@@ -531,6 +660,19 @@ fn can_encode<R: Read + Seek>(
         W::LocalSet(INPUT),
         W::End,
     ]);
+    custom_coder::begin(class, code);
+    code.extend([
+        W::LocalGet(INPUT),
+        W::Call(virtual_call(
+            buffer,
+            "duplicate",
+            "()Ljava/nio/CharBuffer;",
+            linker,
+        )?),
+        W::LocalSet(CHARS),
+    ]);
+    probe_encoding(class, linker, code)?;
+    code.push(W::End);
     field(class, PHASE, 0, code);
     code.extend([
         W::LocalTee(NEXT),
@@ -559,7 +701,7 @@ fn can_encode<R: Read + Seek>(
     ]);
     layout.remaining(INPUT, code);
     code.push(W::Call(operation));
-    Ok(vec![PAYLOAD, ValType::I32, ValType::I32])
+    Ok(locals)
 }
 
 fn clone_bytes<R: Read + Seek>(
@@ -590,55 +732,83 @@ fn clone_bytes<R: Read + Seek>(
     Ok(())
 }
 
-fn encode_complete<R: Read + Seek>(
+pub(super) fn complete<R: Read + Seek>(
     class: u32,
+    decode: bool,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
     use crate::wasm::bytecode::instant::static_call;
     const INPUT: u32 = 1;
-    const OUTPUT: u32 = 2;
-    const RESULT: u32 = 3;
-    const CAPACITY: u32 = 4;
-    const NEW_OUTPUT: u32 = 5;
-    let chars = Layout::for_storage(CharBuffer, linker)?;
-    let bytes = Layout::load(linker)?;
-    let bytebuffer = Builtin::Nio(ByteBuffer);
-    let allocate = static_call(
-        class,
-        bytebuffer,
-        "allocate",
-        "(I)Ljava/nio/ByteBuffer;",
-        linker,
-    )?;
-    let reset = virtual_call(Kind::Base.builtin(), "reset", ENCODER, linker)?;
-    let encode = virtual_call(Kind::Base.builtin(), "encode", STEP, linker)?;
-    let flush = virtual_call(Kind::Base.builtin(), "flush", FLUSH, linker)?;
-    let put = virtual_call(
-        bytebuffer,
-        "put",
-        "(Ljava/nio/ByteBuffer;)Ljava/nio/ByteBuffer;",
-        linker,
-    )?;
+    let output = if decode { 7 } else { 2 };
+    let result = output + 1;
+    let capacity = output + 2;
+    let new_output = output + 3;
+    let (
+        input_layout,
+        output_layout,
+        owner,
+        buffer,
+        average,
+        allocate_sig,
+        reset_sig,
+        method,
+        step_sig,
+        flush_sig,
+        put_sig,
+    ) = if decode {
+        (
+            Layout::load(linker)?,
+            Layout::for_storage(CharBuffer, linker)?,
+            Builtin::Nio(Decoder(charset_decoder::Class::Decoder)),
+            Builtin::Nio(CharBuffer),
+            5,
+            "(I)Ljava/nio/CharBuffer;",
+            "()Ljava/nio/charset/CharsetDecoder;",
+            "decode",
+            "(Ljava/nio/ByteBuffer;Ljava/nio/CharBuffer;Z)Ljava/nio/charset/CoderResult;",
+            "(Ljava/nio/CharBuffer;)Ljava/nio/charset/CoderResult;",
+            "(Ljava/nio/CharBuffer;)Ljava/nio/CharBuffer;",
+        )
+    } else {
+        (
+            Layout::for_storage(CharBuffer, linker)?,
+            Layout::load(linker)?,
+            Kind::Base.builtin(),
+            Builtin::Nio(ByteBuffer),
+            AVERAGE,
+            "(I)Ljava/nio/ByteBuffer;",
+            ENCODER,
+            "encode",
+            STEP,
+            FLUSH,
+            "(Ljava/nio/ByteBuffer;)Ljava/nio/ByteBuffer;",
+        )
+    };
+    let allocate = static_call(class, buffer, "allocate", allocate_sig, linker)?;
+    let reset = virtual_call(owner, "reset", reset_sig, linker)?;
+    let encode = virtual_call(owner, method, step_sig, linker)?;
+    let flush = virtual_call(owner, "flush", flush_sig, linker)?;
+    let put = virtual_call(buffer, "put", put_sig, linker)?;
     let fail = virtual_call(coder_result::BUILTIN, "throwException", "()V", linker)?;
     let result_class = linker.classes.load_builtin(coder_result::BUILTIN);
 
     nonnull(INPUT, linker, code);
-    chars.remaining(INPUT, code);
+    input_layout.remaining(INPUT, code);
     code.push(W::F32ConvertI32U);
-    field(class, AVERAGE, 0, code);
+    field(class, average, 0, code);
     code.extend([
         W::F32Mul,
         W::I32TruncSatF32S,
-        W::LocalTee(CAPACITY),
+        W::LocalTee(capacity),
         W::Call(allocate),
-        W::LocalSet(OUTPUT),
+        W::LocalSet(output),
     ]);
-    chars.remaining(INPUT, code);
+    input_layout.remaining(INPUT, code);
     code.extend([
         W::I32Eqz,
         W::If(BlockType::Empty),
-        W::LocalGet(OUTPUT),
+        W::LocalGet(output),
         W::Return,
         W::End,
         W::LocalGet(0),
@@ -648,53 +818,53 @@ fn encode_complete<R: Read + Seek>(
         W::Loop(BlockType::Empty),
         W::LocalGet(0),
         W::LocalGet(INPUT),
-        W::LocalGet(OUTPUT),
+        W::LocalGet(output),
         W::I32Const(1),
         W::Call(encode),
-        W::LocalSet(RESULT),
+        W::LocalSet(result),
     ]);
-    field(result_class, coder_result::KIND, RESULT, code);
+    field(result_class, coder_result::KIND, result, code);
     code.extend([
         W::I32Eqz,
         W::If(BlockType::Empty),
         W::LocalGet(0),
-        W::LocalGet(OUTPUT),
+        W::LocalGet(output),
         W::Call(flush),
-        W::LocalSet(RESULT),
+        W::LocalSet(result),
         W::End,
     ]);
-    field(result_class, coder_result::KIND, RESULT, code);
+    field(result_class, coder_result::KIND, result, code);
     code.extend([W::I32Eqz, W::BrIf(1)]);
-    field(result_class, coder_result::KIND, RESULT, code);
+    field(result_class, coder_result::KIND, result, code);
     code.extend([
         W::I32Const(abi::OVERFLOW),
         W::I32Ne,
         W::If(BlockType::Empty),
-        W::LocalGet(RESULT),
+        W::LocalGet(result),
         W::Call(fail),
         W::Unreachable,
         W::End,
-        W::LocalGet(CAPACITY),
+        W::LocalGet(capacity),
         W::I32Const(1),
         W::I32Shl,
         W::I32Const(1),
         W::I32Add,
-        W::LocalTee(CAPACITY),
+        W::LocalTee(capacity),
         W::Call(allocate),
-        W::LocalSet(NEW_OUTPUT),
+        W::LocalSet(new_output),
     ]);
-    flip_output(bytes, OUTPUT, code);
+    flip_output(output_layout, output, code);
     code.extend([
-        W::LocalGet(NEW_OUTPUT),
-        W::LocalGet(OUTPUT),
+        W::LocalGet(new_output),
+        W::LocalGet(output),
         W::Call(put),
-        W::LocalSet(OUTPUT),
+        W::LocalSet(output),
         W::Br(0),
         W::End,
         W::End,
     ]);
-    flip_output(bytes, OUTPUT, code);
-    code.push(W::LocalGet(OUTPUT));
+    flip_output(output_layout, output, code);
+    code.push(W::LocalGet(output));
     Ok(vec![PAYLOAD, PAYLOAD, ValType::I32, PAYLOAD])
 }
 
@@ -705,7 +875,7 @@ fn flip_output(layout: Layout, output: u32, code: &mut Vec<W<'static>>) {
     layout.set(output, POSITION, code, |code| code.push(W::I32Const(0)));
 }
 
-fn set_field(
+pub(super) fn set_field(
     class: u32,
     slot: u32,
     code: &mut Vec<W<'static>>,
@@ -719,7 +889,7 @@ fn set_field(
     });
 }
 
-fn reject<R: Read + Seek>(
+pub(super) fn reject<R: Read + Seek>(
     error: Builtin,
     message: &str,
     linker: &mut Linker<R>,

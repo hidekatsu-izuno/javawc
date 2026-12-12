@@ -101,6 +101,26 @@ impl Index {
         self.protected_transport
     }
 
+    // Expand only descriptor wildcards. Named constraints and the meaning
+    // of an existing ** URL constraint were fixed during descriptor parsing.
+    pub(super) fn declare_role(&mut self, role: &str) {
+        for policy in &mut self.policies {
+            let Policy::Descriptor { access, .. } = policy else {
+                continue;
+            };
+            for rule in std::iter::once(&mut access.default_access)
+                .chain(access.methods.iter_mut().map(|(_, access)| access))
+            {
+                if let Some(ServletAccess::RoleConstraint(rule)) = rule
+                    && rule.all_declared
+                    && !rule.roles.iter().any(|existing| existing == role)
+                {
+                    rule.roles.push(role.to_owned());
+                }
+            }
+        }
+    }
+
     pub(super) fn add_mapping(&mut self, servlet: i32, pattern: &[u16]) {
         if let Some(&slot) = self.by_servlet.get(&servlet) {
             if self.descriptor_patterns.contains(pattern) {
