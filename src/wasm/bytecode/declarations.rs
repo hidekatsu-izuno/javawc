@@ -107,7 +107,9 @@ pub(crate) fn platform_method_signature(
     }
     match (owner, name, descriptor) {
         ("java/util/ResourceBundle$Control", "getControl" | "getNoFallbackControl", _) => {
-            return Some("(Ljava/util/List<Ljava/lang/String;>;)Ljava/util/ResourceBundle$Control;");
+            return Some(
+                "(Ljava/util/List<Ljava/lang/String;>;)Ljava/util/ResourceBundle$Control;",
+            );
         }
         ("java/util/ResourceBundle$Control", "getFormats", _) => {
             return Some("(Ljava/lang/String;)Ljava/util/List<Ljava/lang/String;>;");
@@ -841,7 +843,11 @@ pub(crate) fn platform_method_signature(
         ("jakarta/annotation/Resource", "type", "()Ljava/lang/Class;") => {
             return Some("()Ljava/lang/Class<*>;");
         }
-        ("jakarta/servlet/annotation/HandlesTypes", "value", "()[Ljava/lang/Class;") => {
+        (
+            "jakarta/servlet/annotation/HandlesTypes" | "jakarta/enterprise/inject/Typed",
+            "value",
+            "()[Ljava/lang/Class;",
+        ) => {
             return Some("()[Ljava/lang/Class<*>;");
         }
         ("java/lang/annotation/Repeatable", "value", "()Ljava/lang/Class;") => {

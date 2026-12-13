@@ -837,17 +837,31 @@ impl ArrayRef {
     /// out-of-bounds range. Panics for a reference associated with another store.
     pub fn copy_i8_range_to_slice(
         &self,
-        mut store: impl AsContextMut,
+        store: impl AsContextMut,
         start: u32,
         dst: &mut [u8],
     ) -> Result<()> {
+        self.with_i8_range(store, start, dst.len(), |bytes| dst.copy_from_slice(bytes))
+    }
+
+    /// Read an `i8` array range without copying it. The store stays exclusively
+    /// borrowed and GC is disabled for the duration of the callback.
+    ///
+    /// Returns an error for an unrooted reference, non-`i8` elements, or an
+    /// out-of-bounds range. Panics for a reference associated with another store.
+    pub fn with_i8_range<R>(
+        &self,
+        mut store: impl AsContextMut,
+        start: u32,
+        len: usize,
+        read: impl FnOnce(&[u8]) -> R,
+    ) -> Result<R> {
         let mut store = AutoAssertNoGc::new(store.as_context_mut().0);
-        let (array, offset, count) = self.packed_range(&store, start, dst.len(), false, 1)?;
+        let (array, offset, count) = self.packed_range(&store, start, len, false, 1)?;
         let data = store
             .require_gc_store_mut()?
             .gc_object_data(array.as_gc_ref())?;
-        dst.copy_from_slice(data.slice(offset, count)?);
-        Ok(())
+        Ok(read(data.slice(offset, count)?))
     }
 
     /// Copy `src` into a mutable `i8` array range, starting at `start`.

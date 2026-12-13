@@ -2,7 +2,6 @@
 
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
-    convert::Infallible,
     fs::File,
     io::{self, BufReader, Read, Seek, SeekFrom},
     sync::{Arc, Mutex, OnceLock},
@@ -403,13 +402,10 @@ pub(super) fn link<T: 'static>(
                 i64::from(item.dos)
             } else {
                 let legacy = release == 8;
-                let timestamp = item.extra.as_deref().and_then(|extra| {
-                    zip_input::extra_time(extra.len(), legacy, |offset, dst| {
-                        dst.copy_from_slice(&extra[offset..offset + dst.len()]);
-                        Ok::<_, Infallible>(())
-                    })
-                    .unwrap()
-                });
+                let timestamp = item
+                    .extra
+                    .as_deref()
+                    .and_then(|extra| zip_input::extra_time(extra, legacy));
                 timestamp.unwrap_or_else(|| {
                     let zone = date_format::default_zone(runtime(caller.data_mut())).zone;
                     zip_input::dos_time(item.dos, &zone, legacy)

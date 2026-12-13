@@ -61,6 +61,7 @@ public final class IncrementalCharsetDecoderProbe {
         decode("flushed-to-end", decoder, input(false, 0x41), CharBuffer.allocate(1), true);
         checkErrors(decoder);
         checkOtherCharsets();
+        checkBulkWindows();
         System.out.println("one-shot|" + decoder.decode(input(false, 0x41)));
         decode("one-shot-flushed", decoder, input(false, 0x42), CharBuffer.allocate(1), true);
         decoder.reset();
@@ -84,6 +85,30 @@ public final class IncrementalCharsetDecoderProbe {
         decode("readonly-replace", d.reset(), input(false, 0xff), CharBuffer.allocate(2).asReadOnlyBuffer(), true);
         d.onMalformedInput(CodingErrorAction.IGNORE);
         decode("ignored", d.reset(), input(false, 0xff, 0xfe), CharBuffer.allocate(0), true);
+    }
+
+    private static void checkBulkWindows() {
+        byte[] bytes = new byte[39];
+        for (int i = 0; i < bytes.length; i++) bytes[i] = (byte) ('A' + i % 26);
+        bytes[18] = (byte) 0x81;
+        bytes[36] = (byte) 0xc3;
+        bytes[37] = (byte) 0xa9;
+        for (Charset charset : new Charset[]{StandardCharsets.UTF_8, StandardCharsets.US_ASCII,
+                StandardCharsets.ISO_8859_1, Charset.forName("windows-1252")}) {
+            CharsetDecoder decoder = charset.newDecoder();
+            for (int size : new int[]{15, 16, 17, 18, 40}) {
+                ByteBuffer input = ByteBuffer.wrap(bytes, 1, 37);
+                decode("bulk-" + charset.name() + "-" + size, decoder.reset(), input,
+                        CharBuffer.allocate(size), false);
+            }
+            decoder.onMalformedInput(CodingErrorAction.REPLACE)
+                    .onUnmappableCharacter(CodingErrorAction.REPLACE).replaceWith("!");
+            ByteBuffer input = ByteBuffer.wrap(bytes, 1, 37).asReadOnlyBuffer();
+            decode("bulk-replace", decoder.reset(), input, CharBuffer.allocate(35), false);
+            decode("bulk-resume", decoder, input, CharBuffer.allocate(4), true);
+            decode("bulk-readonly", decoder.reset(), ByteBuffer.wrap(bytes),
+                    CharBuffer.allocate(40).asReadOnlyBuffer(), true);
+        }
     }
 
     private static void checkOtherCharsets() {

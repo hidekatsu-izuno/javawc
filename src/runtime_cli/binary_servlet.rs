@@ -8,6 +8,7 @@ mod error;
 mod multipart;
 mod parameters;
 mod redirect_location;
+mod request_beans;
 mod request_headers;
 mod request_identity;
 mod request_locales;
@@ -84,6 +85,7 @@ pub(super) struct Deployment {
     store: Store<Host>,
     handle: TypedFunc<(i32, i64), ()>,
     stop: TypedFunc<(), ()>,
+    release_request_bean: Option<request_beans::Release>,
     expire_session: Option<sessions::Expire>,
     future_tick: Option<TypedFunc<(), ()>>,
     token: i64,
@@ -211,6 +213,10 @@ impl Deployment {
         let start = instance.get_typed_func::<(), ()>(&mut store, abi::SERVLET_START)?;
         let handle = instance.get_typed_func(&mut store, abi::SERVLET_HANDLE)?;
         let stop = instance.get_typed_func(&mut store, abi::SERVLET_STOP)?;
+        let release_request_bean = instance
+            .get_func(&mut store, abi::SERVLET_RELEASE_REQUEST_BEAN)
+            .map(|function| function.typed(&store))
+            .transpose()?;
         let expire_session = instance
             .get_func(&mut store, abi::SERVLET_EXPIRE_SESSION)
             .map(|function| function.typed(&store))
@@ -234,6 +240,7 @@ impl Deployment {
             store,
             handle,
             stop,
+            release_request_bean,
             expire_session,
             future_tick,
             token: 0,
@@ -395,6 +402,9 @@ impl Deployment {
             }
             Ok(())
         });
+        if result.is_err() || self.active_exchange().async_cycle.is_none() {
+            self.release_request_beans();
+        }
         archive::report_gc(&mut self.store, |host: &mut Host| &mut host.archive);
         let mut exchange = self
             .store
@@ -449,6 +459,7 @@ impl Deployment {
 }
 
 struct Exchange {
+    request_beans: request_beans::State,
     token: i64,
     original_servlet: i32,
     session: sessions::RequestSession,
@@ -567,6 +578,7 @@ impl Exchange {
                 .ok()
         });
         Self {
+            request_beans: Default::default(),
             token,
             original_servlet,
             session,
@@ -947,6 +959,7 @@ impl RequestBody {
 }
 
 fn link(linker: &mut Linker<Host>) -> wasmtime::Result<()> {
+    request_beans::link(linker)?;
     parameters::link(linker)?;
     request_headers::link(linker)?;
     request_origin::link(linker)?;

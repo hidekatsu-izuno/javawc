@@ -40,6 +40,16 @@ public final class StringTokenizerProbe {
         drain(words);
         failure(words::nextToken);
 
+        for (String separators : new String[] {"、", "、。", "、。;界", "、🦀", "、\ud83e"}) {
+            for (boolean keep : new boolean[] {false, true}) {
+                StringTokenizer mixed = new StringTokenizer("、a🦀、。b;界、", separators, keep);
+                System.out.println(mixed.countTokens());
+                System.out.println(mixed.hasMoreTokens());
+                System.out.println(mixed.countTokens());
+                drain(mixed);
+            }
+        }
+
         String whole = new String("undivided");
         System.out.println(new StringTokenizer(whole, "").nextToken() == whole);
         StringTokenizer changing = new StringTokenizer(",left:left;right", ",");

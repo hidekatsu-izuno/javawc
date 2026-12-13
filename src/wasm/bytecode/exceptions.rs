@@ -235,6 +235,10 @@ pub(super) enum Builtin {
     SecurityException,
     NumberFormatException,
     IllegalStateException,
+    ContextException,
+    ContextNotActiveException,
+    BusyConversationException,
+    NonexistentConversationException,
     IllegalCallerException,
     InaccessibleObjectException,
     InvalidModuleDescriptorException,
@@ -473,6 +477,16 @@ impl Builtin {
             Self::SecurityException => "java/lang/SecurityException",
             Self::NumberFormatException => "java/lang/NumberFormatException",
             Self::IllegalStateException => "java/lang/IllegalStateException",
+            Self::ContextException => "jakarta/enterprise/context/ContextException",
+            Self::ContextNotActiveException => {
+                "jakarta/enterprise/context/ContextNotActiveException"
+            }
+            Self::BusyConversationException => {
+                "jakarta/enterprise/context/BusyConversationException"
+            }
+            Self::NonexistentConversationException => {
+                "jakarta/enterprise/context/NonexistentConversationException"
+            }
             Self::IllegalCallerException => "java/lang/IllegalCallerException",
             Self::InaccessibleObjectException => "java/lang/reflect/InaccessibleObjectException",
             Self::InvalidModuleDescriptorException => {
@@ -667,6 +681,10 @@ impl Builtin {
         Self::SecurityException,
         Self::NumberFormatException,
         Self::IllegalStateException,
+        Self::ContextException,
+        Self::ContextNotActiveException,
+        Self::BusyConversationException,
+        Self::NonexistentConversationException,
         Self::IllegalCallerException,
         Self::InaccessibleObjectException,
         Self::InvalidModuleDescriptorException,
@@ -1209,6 +1227,9 @@ impl Builtin {
             Self::ReadOnlyBufferException | Self::ReadOnlyFileSystemException => {
                 Some(Self::UnsupportedOperationException)
             }
+            Self::ContextNotActiveException
+            | Self::BusyConversationException
+            | Self::NonexistentConversationException => Some(Self::ContextException),
             Self::InvalidMarkException => Some(Self::IllegalStateException),
             Self::InputMismatchException => Some(Self::NoSuchElementException),
             Self::BufferOverflowException | Self::BufferUnderflowException => {
@@ -1246,6 +1267,7 @@ impl Builtin {
             | Self::IllegalArgumentException
             | Self::SecurityException
             | Self::IllegalStateException
+            | Self::ContextException
             | Self::IllegalCallerException
             | Self::InaccessibleObjectException
             | Self::InvalidModuleDescriptorException

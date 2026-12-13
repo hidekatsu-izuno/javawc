@@ -137,9 +137,6 @@ pub(super) fn link<T: 'static>(
                     (charset_decoder::UTF8..=charset_decoder::UTF32_LE).contains(&kind),
                     "invalid charset decoder kind"
                 );
-                let source = GuestBytes::new(&caller, &bytes, start, length)?;
-                let mut input = vec![0; source.len()];
-                source.copy_to(&mut caller, 0, &mut input)?;
                 let replacement = if malformed == charset_decoder::REPLACE
                     || unmappable == charset_decoder::REPLACE
                 {
@@ -147,17 +144,27 @@ pub(super) fn link<T: 'static>(
                 } else {
                     Vec::new()
                 };
-                let mut capacity = (length as f32 * charset_decoder::average(kind)) as usize;
-                let mut output = Vec::with_capacity(capacity);
-                match charset::decode_complete(
-                    legacy,
-                    kind,
-                    &input,
-                    &replacement,
-                    malformed,
-                    unmappable,
-                    &mut output,
-                ) {
+                let (mut capacity, mut output, result) = bytes.with_i8_range(
+                    &mut caller,
+                    u32::try_from(start)?,
+                    usize::try_from(length)?,
+                    |input| {
+                        let capacity =
+                            (input.len() as f32 * charset_decoder::average(kind)) as usize;
+                        let mut output = Vec::with_capacity(capacity);
+                        let result = charset::decode_complete(
+                            legacy,
+                            kind,
+                            input,
+                            &replacement,
+                            malformed,
+                            unmappable,
+                            &mut output,
+                        );
+                        (capacity, output, result)
+                    },
+                )?;
+                match result {
                     Ok(()) => {
                         let written = i32::try_from(output.len())?;
                         while capacity < output.len() {

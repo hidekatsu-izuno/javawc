@@ -14,10 +14,24 @@ with tempfile.TemporaryFile() as log:
             time.sleep(.1)
         else:
             raise RuntimeError(output.decode())
-        for _ in range(2):
+        cookies = {}
+        for target in sys.argv[3:] or ["/", "/"]:
+            client, _, path = target.rpartition("=")
+            if path == "/expired":
+                time.sleep(1.25)
+            headers = {"Cookie": cookies[client]} if client in cookies else {}
             conn = http.client.HTTPConnection("127.0.0.1", int(match[1]), timeout=10)
-            conn.request("GET", "/")
+            conn.request("GET", path, headers=headers)
             response = conn.getresponse()
+            if client:
+                for cookie in response.headers.get_all("Set-Cookie", []):
+                    if cookie.startswith("JSESSIONID="):
+                        value = cookie.split(";", 1)[0]
+                        cookies[client] = value
+                if client not in cookies:
+                    raise RuntimeError("missing session cookie")
+                if path in ("/rotate", "/expired") and cookies[client] == headers["Cookie"]:
+                    raise RuntimeError("session ID did not change")
             body = response.read().decode()
             if response.status != 200:
                 raise RuntimeError((response.status, body))
@@ -25,8 +39,17 @@ with tempfile.TemporaryFile() as log:
             conn.close()
     finally:
         server.terminate()
-        server.wait(timeout=10)
+        try:
+            server.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            server.kill()
+            server.wait()
+            raise RuntimeError(os.pread(log.fileno(), 8192, 0).decode(errors="replace"))
         log.seek(0)
         for line in log.read().splitlines():
             if b"sequence released" in line:
                 print("sequence released")
+            if event := re.search(rb"cdi-(?:part|tool|servlet|context|provider)-(?:true|false)(?:-[0-9]+)?", line):
+                print(event.group().decode())
+            if event := re.search(rb"cdi-app-[0-9]+-[0-9]+-[0-9]+", line):
+                print(event.group().decode())

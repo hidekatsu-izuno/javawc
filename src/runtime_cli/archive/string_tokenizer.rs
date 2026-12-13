@@ -54,6 +54,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
 enum Delimiters {
     Single(u16),
     Ascii(u128),
+    Small([u16; 4]),
     Unicode(HashSet<u32>),
 }
 
@@ -72,6 +73,16 @@ fn delimiter_set<T>(
                 } else {
                     Delimiters::Ascii(mask)
                 };
+            }
+            // A small set of BMP delimiters needs neither hashing nor
+            // decoding. Keep surrogate code units on the code-point path.
+            if units.len() <= 4 && units.iter().all(|c| !(0xd800..=0xdfff).contains(c)) {
+                if units.len() == 1 {
+                    return Delimiters::Single(units[0]);
+                }
+                let mut small = [units[0]; 4];
+                small[..units.len()].copy_from_slice(&units);
+                return Delimiters::Small(small);
             }
             Delimiters::Unicode(
                 char::decode_utf16(units)
@@ -113,12 +124,16 @@ impl Tokenizer {
         let delimiters = match delimiters {
             Delimiters::Single(c) => {
                 let c = *c;
-                return self.scan_ascii(operation, |unit| unit == c);
+                return self.scan_units(operation, |unit| unit == c);
             }
             Delimiters::Ascii(mask) => {
                 let mask = *mask;
                 return self
-                    .scan_ascii(operation, |unit| unit < 128 && mask & (1u128 << unit) != 0);
+                    .scan_units(operation, |unit| unit < 128 && mask & (1u128 << unit) != 0);
+            }
+            Delimiters::Small(chars) => {
+                let chars = *chars;
+                return self.scan_units(operation, |unit| chars.contains(&unit));
             }
             Delimiters::Unicode(set) => set,
         };
@@ -154,8 +169,8 @@ impl Tokenizer {
         }
     }
 
-    // ASCII delimiters cannot split a surrogate pair. Index UTF-16 directly.
-    fn scan_ascii(&mut self, operation: i32, delimiter: impl Fn(u16) -> bool) -> i64 {
+    // These delimiters cannot split a surrogate pair. Index UTF-16 directly.
+    fn scan_units(&mut self, operation: i32, delimiter: impl Fn(u16) -> bool) -> i64 {
         let mut start = self.lookahead.unwrap_or(self.position);
         if operation == op::COUNT {
             let mut count = 0;

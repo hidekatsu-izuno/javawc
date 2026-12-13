@@ -3,7 +3,7 @@
 use super::*;
 use crate::java::classfile::signatures::{self, Argument, Type};
 use crate::java::classfile::{
-    ABSTRACT, AnnotationValue, FINAL, INTERFACE, PRIVATE, RuntimeAnnotation, STATIC,
+    ABSTRACT, AnnotationValue, FINAL, INTERFACE, PRIVATE, RuntimeAnnotation, STATIC, TRANSIENT,
 };
 use anyhow::{Context, bail};
 use wasm_encoder::HeapType;
@@ -14,8 +14,11 @@ fn injected(annotations: &[RuntimeAnnotation]) -> bool {
         .any(|a| a.descriptor == "Ljakarta/inject/Inject;")
 }
 
+mod dependents;
+pub(in crate::wasm::bytecode) use dependents::Dependents;
 mod generics;
 mod qualifiers;
+mod selection;
 use qualifiers::Qualifiers;
 
 #[derive(Clone, Eq, Hash, PartialEq)]
@@ -36,6 +39,8 @@ pub(super) fn members<R: Read + Seek>(
     actual: &[Argument],
     linker: &mut Linker<R>,
 ) -> Result<Vec<Vec<W<'static>>>> {
+    let passivating = linker.bean_path.last().is_some_and(|b| b.class == class)
+        && bean_scope(class, linker)? == BeanScope::Session;
     let mut hierarchy = Vec::new();
     let mut current = Some(class);
     while let Some(owner) = current {
@@ -80,17 +85,20 @@ pub(super) fn members<R: Read + Seek>(
                 ty,
                 generic.as_ref(),
                 Qualifiers::read(&annotations, linker)?,
+                passivating && field.access & TRANSIENT == 0,
                 linker,
             )
             .with_context(|| format!("injecting {name}.{}", field.name))?;
-            operations.push(vec![
+            let mut code = vec![
                 W::RefCastNonNull(HeapType::Concrete(slot.owner)),
-                value,
-                W::StructSet {
-                    struct_type_index: slot.owner,
-                    field_index: slot.index,
-                },
-            ]);
+                W::LocalGet(0),
+            ];
+            code.extend(value);
+            code.push(W::StructSet {
+                struct_type_index: slot.owner,
+                field_index: slot.index,
+            });
+            operations.push(code);
         }
         for method in &file.methods {
             if method.name == CONSTRUCTOR
@@ -123,36 +131,34 @@ pub(super) fn members<R: Read + Seek>(
                 name: method.name.clone(),
                 descriptor: method.descriptor.clone(),
             };
-            let mut code = Vec::new();
-            let result = arguments(
-                &target,
-                method.signature.as_deref(),
-                &bindings,
-                linker,
-                &mut code,
-            )?;
             let call = if method.access & PRIVATE != 0 {
                 linker.special_call(owner, &target, false)?
             } else {
                 linker.virtual_call(owner, &target, false)?
             };
-            code.push(W::Call(call.0));
-            if result {
-                code.push(W::Drop);
-            }
-            operations.push(code);
+            operations.push(injection_call(
+                &target,
+                method.signature.as_deref(),
+                &bindings,
+                call.0,
+                passivating,
+                linker,
+            )?);
         }
     }
     Ok(operations)
 }
 
-fn arguments<R: Read + Seek>(
+fn injection_call<R: Read + Seek>(
     method: &MethodRef,
     generic: Option<&str>,
     bindings: &generics::Bindings,
+    call: u32,
+    passivating: bool,
     linker: &mut Linker<R>,
-    code: &mut Vec<W<'static>>,
-) -> Result<bool> {
+) -> Result<Vec<W<'static>>> {
+    let mut code = Vec::new();
+    let mut temporary = false;
     let mut generics = generic.and_then(signatures::method);
     if let Some(sig) = &mut generics {
         ensure!(
@@ -180,25 +186,65 @@ fn arguments<R: Read + Seek>(
                 method.name
             )
         };
-        let qualifier = Qualifiers::read(
-            annotations
-                .get(index)
-                .map(Vec::as_slice)
-                .unwrap_or_default(),
-            linker,
-        )?;
+        let annotations = annotations
+            .get(index)
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        let transient = annotations
+            .iter()
+            .any(|a| a.descriptor == "Ljakarta/enterprise/inject/TransientReference;");
+        temporary |= transient;
+        let qualifier = Qualifiers::read(annotations, linker)?;
         let generic = generics.as_ref().and_then(|sig| sig.formals.get(index));
-        code.push(injection_value(ty, generic, qualifier, linker)?);
+        code.push(W::LocalGet(if transient { 4 } else { 0 }));
+        code.extend(
+            injection_value(ty, generic, qualifier, passivating && !transient, linker)
+                .with_context(|| {
+                    format!(
+                        "injecting {}.{} parameter {}",
+                        method.class, method.name, index
+                    )
+                })?,
+        );
     }
-    Ok(signature.result.is_some())
+    code.push(W::Call(call));
+    if signature.result.is_some() {
+        code.push(W::Drop);
+    }
+    if !temporary {
+        return Ok(code);
+    }
+
+    // The transient dependencies belong to this invocation, even when a
+    // constructor or initializer throws. Keep the other arguments with the
+    // original owner. remember_failure reserves locals 1 and 2.
+    let release = linker.dependents()?.release;
+    let mut wrapper = vec![
+        W::LocalGet(1),
+        W::LocalSet(3),
+        W::RefNull(NULL_REF),
+        W::LocalSet(1),
+        linker.new_object(OBJECT),
+        W::LocalSet(4),
+    ];
+    remember_failure(
+        std::iter::once(W::LocalGet(0)).chain(bind_owner(&code, 3)),
+        &mut wrapper,
+    );
+    remember_failure([W::LocalGet(4), W::Call(release)], &mut wrapper);
+    throw_failure(&mut wrapper);
+    wrapper.push(W::End);
+    let invoke = linker.transient_injection(Body::new([PAYLOAD; 3], wrapper));
+    Ok(vec![W::LocalGet(0), W::Call(invoke)])
 }
 
 fn injection_value<R: Read + Seek>(
     ty: u32,
     generic: Option<&Type>,
     qualifier: Qualifiers,
+    passivating: bool,
     linker: &mut Linker<R>,
-) -> Result<W<'static>> {
+) -> Result<Vec<W<'static>>> {
     let (ty, arguments) = match generic {
         Some(Type::Class {
             name, arguments, ..
@@ -215,7 +261,15 @@ fn injection_value<R: Read + Seek>(
     };
     if linker.classes.name(ty) != "jakarta/inject/Provider" {
         let class = resolve(ty, arguments, qualifier, linker)?;
-        return Ok(W::Call(build(class, linker)?));
+        if passivating
+            && matches!(
+                bean_scope(class.class, linker)?,
+                BeanScope::Dependent | BeanScope::Singleton
+            )
+        {
+            require_serializable(class.class, "session dependency", linker)?;
+        }
+        return Ok(vec![W::RefNull(NULL_REF), W::Call(build(class, linker)?)]);
     }
     ensure!(
         !arguments.is_empty(),
@@ -233,7 +287,12 @@ fn injection_value<R: Read + Seek>(
     let bean = resolve(target, arguments, qualifier, linker)?;
     let function = linker.provider_target(bean.clone());
     let class = crate::wasm::bytecode::lambda::bean_provider(ty, bean.class, function, linker);
-    Ok(W::StructNew(class))
+    let queue = linker.classes.load("[Ljava/lang/Object;")?;
+    Ok(vec![
+        W::I32Const(2),
+        W::ArrayNewDefault(queue),
+        W::StructNew(class),
+    ])
 }
 
 fn resolve<R: Read + Seek>(
@@ -250,46 +309,7 @@ fn resolve<R: Read + Seek>(
     if let Some(bean) = linker.bean_bindings.get(&key) {
         return Ok(bean.clone());
     }
-    let concrete = linker.classes.access(ty) & (INTERFACE | ABSTRACT) == 0;
-    let class = if !concrete || !key.qualifiers.is_empty() {
-        let mut found = None;
-        for name in linker.classes.classpath_class_names() {
-            let Ok(candidate) = linker.classes.load(&name) else {
-                continue;
-            };
-            if linker.classes.access(candidate) & (ABSTRACT | INTERFACE) == 0
-                && linker.classes.is_assignable(candidate, ty)
-            {
-                if candidate != ty
-                    && !arguments.is_empty()
-                    && !generics::matches_arguments(
-                        &generics::arguments(candidate, &[], ty, linker)?,
-                        arguments,
-                        linker,
-                    )?
-                {
-                    continue;
-                }
-                if !key.qualifiers.matches(candidate, linker)? {
-                    continue;
-                }
-                ensure!(
-                    found.is_none() || found == Some(candidate),
-                    "ambiguous injection for {}",
-                    linker.classes.name(ty)
-                );
-                found = Some(candidate);
-            }
-        }
-        found.with_context(|| format!("unsatisfied injection for {}", linker.classes.name(ty)))?
-    } else {
-        ensure!(
-            key.qualifiers.matches(ty, linker)?,
-            "unsatisfied injection for {}",
-            linker.classes.name(ty)
-        );
-        ty
-    };
+    let class = selection::select(&key, linker)?;
     let actual = if class == ty { arguments } else { &[] };
     if !actual.is_empty() {
         let parameters = linker
@@ -329,6 +349,71 @@ pub(in crate::wasm::bytecode) fn build<R: Read + Seek>(
     result
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BeanScope {
+    Dependent,
+    Singleton,
+    Application,
+    Session,
+    Request,
+}
+
+impl BeanScope {
+    fn from_descriptor(descriptor: &str) -> Option<Self> {
+        Some(match descriptor {
+            "Ljakarta/inject/Singleton;" => Self::Singleton,
+            "Ljakarta/enterprise/context/Dependent;" => Self::Dependent,
+            "Ljakarta/enterprise/context/ApplicationScoped;" => Self::Application,
+            "Ljakarta/enterprise/context/SessionScoped;" => Self::Session,
+            "Ljakarta/enterprise/context/RequestScoped;" => Self::Request,
+            _ => return None,
+        })
+    }
+}
+
+// The nearest explicit scope replaces all superclass scopes. Of the
+// supported scopes, only jakarta.inject.Singleton lacks @Inherited.
+fn bean_scope<R: Read + Seek>(class: u32, linker: &mut Linker<R>) -> Result<BeanScope> {
+    let mut current = Some(class);
+    while let Some(owner) = current {
+        let Some(file) = linker.classes.file(owner) else {
+            break;
+        };
+        let annotations = file.runtime_annotations(|d| BeanScope::from_descriptor(d).is_some())?;
+        ensure!(
+            annotations.len() <= 1,
+            "conflicting injection scopes on {}",
+            linker.classes.name(owner)
+        );
+        if let Some(scope) = annotations
+            .first()
+            .and_then(|a| BeanScope::from_descriptor(&a.descriptor))
+        {
+            return Ok(if scope == BeanScope::Singleton && owner != class {
+                BeanScope::Dependent
+            } else {
+                scope
+            });
+        }
+        current = linker.classes.parent(owner);
+    }
+    selection::default_scope(class, linker)
+}
+
+fn require_serializable<R: Read + Seek>(
+    class: u32,
+    kind: &str,
+    linker: &mut Linker<R>,
+) -> Result<()> {
+    let serializable = linker.classes.load_builtin(Builtin::Serializable);
+    ensure!(
+        linker.classes.is_assignable(class, serializable),
+        "{kind} {} must implement java.io.Serializable",
+        linker.classes.name(class)
+    );
+    Ok(())
+}
+
 fn factory<R: Read + Seek>(bean: Bean, linker: &mut Linker<R>) -> Result<u32> {
     let class = bean.class;
     let name = linker.classes.name(class).to_owned();
@@ -336,9 +421,27 @@ fn factory<R: Read + Seek>(bean: Bean, linker: &mut Linker<R>) -> Result<u32> {
         .classes
         .file(class)
         .with_context(|| format!("missing injectable class {name}"))?;
-    let singleton = !file
-        .runtime_annotations(|d| d == "Ljakarta/inject/Singleton;")?
-        .is_empty();
+    let scope = bean_scope(class, linker)?;
+    let session = scope == BeanScope::Session;
+    if session {
+        require_serializable(class, "session bean", linker)?;
+    }
+    let contextual = session || scope == BeanScope::Request;
+    let application = scope == BeanScope::Application;
+    let singleton = application || scope == BeanScope::Singleton;
+    let proxy = if contextual || application {
+        ensure!(file.access & FINAL == 0, "final normal-scoped bean {name}");
+        ensure!(
+            !file
+                .methods
+                .iter()
+                .any(|m| m.access & (FINAL | STATIC | PRIVATE) == FINAL),
+            "final method on normal-scoped bean {name}"
+        );
+        Some(linker.client_proxy(&bean))
+    } else {
+        None
+    };
     let mut selected = None;
     let mut default = None;
     for m in file.methods.iter().filter(|m| m.name == CONSTRUCTOR) {
@@ -381,25 +484,126 @@ fn factory<R: Read + Seek>(bean: Bean, linker: &mut Linker<R>) -> Result<u32> {
     code.extend([
         W::Call(linker.initialize(class)),
         linker.new_object(class),
-        W::LocalTee(0),
+        W::LocalTee(2),
     ]);
-    arguments(
+    let params = injection_call(
         &target,
         constructor.signature.as_deref(),
         &generics::Bindings::for_owner(class, &bean.arguments, class, linker)?,
+        init,
+        session,
         linker,
-        &mut code,
     )?;
-    code.push(W::Call(init));
     let lifecycle =
         lifecycle::Callbacks::link(class, &bean.arguments, &LifecycleMethods::default(), linker)?;
-    code.extend(lifecycle.post_construct(0));
+    let slot = if contextual {
+        let slot = i32::try_from(linker.contextual_callbacks.len())?;
+        let mut lookup = vec![
+            W::Call(linker.import(Import::ServletRequestActive)),
+            W::I32Eqz,
+            W::If(BlockType::Empty),
+        ];
+        lookup.extend(exceptions::throw_new(
+            linker.exception(Builtin::ContextNotActiveException),
+        ));
+        lookup.push(W::End);
+        let access = if session {
+            lookup.extend([W::Call(linker.bean_session()), W::LocalTee(4)]);
+            linker.import(Import::ServletSessionBean)
+        } else {
+            linker.import(Import::ServletRequestBean)
+        };
+        lookup.extend([
+            W::I32Const(slot),
+            W::RefNull(NULL_REF),
+            W::Call(access),
+            W::LocalTee(2),
+            W::RefIsNull,
+            W::I32Eqz,
+            W::If(BlockType::Empty),
+            W::LocalGet(2),
+            W::Return,
+            W::End,
+        ]);
+        code.splice(..0, lookup);
+        Some((slot, access))
+    } else {
+        None
+    };
+    let callbacks = lifecycle.destruction_methods();
+    // A dependent without a destruction method can forward its owner's
+    // lifetime directly, avoiding retention of short-lived provider results.
+    let owner = if singleton || contextual || !callbacks.is_empty() {
+        2
+    } else {
+        0
+    };
+    code.extend(bind_owner(&params, owner));
+    code.extend(lifecycle.post_construct_for(2, owner));
     if let Some(g) = global {
-        code.extend([W::LocalGet(0), W::GlobalSet(g)]);
-        linker
-            .servlet_singletons
-            .push((g, lifecycle.destruction_methods()));
+        code.extend([W::LocalGet(2), W::GlobalSet(g)]);
+        linker.servlet_singletons.push((g, callbacks));
+    } else if let Some((slot, access)) = slot {
+        if session {
+            code.push(W::LocalGet(4));
+        }
+        code.extend([W::I32Const(slot), W::LocalGet(2), W::Call(access), W::Drop]);
+        linker.contextual_callbacks.push(callbacks);
+    } else if !callbacks.is_empty() {
+        linker.dependents()?.register(class, callbacks, &mut code);
     }
-    code.extend([W::LocalGet(0), W::End]);
-    Ok(linker.register_bean_factory(bean, Body::new([PAYLOAD], code)))
+    code.extend([W::LocalGet(2), W::End]);
+    let locals = [PAYLOAD; 2]
+        .into_iter()
+        .chain(session.then_some(ValType::I64));
+    let actual = linker.register_bean_factory(bean, Body::new(locals, code));
+    if let Some((class, get_proxy)) = proxy {
+        linker.client_factories.insert(class, actual);
+        Ok(get_proxy)
+    } else {
+        Ok(actual)
+    }
+}
+
+/// Injection snippets refer to the lifetime owner as local zero.
+pub(super) fn bind_owner(ops: &[W<'static>], owner: u32) -> impl Iterator<Item = W<'static>> {
+    ops.iter().map(move |op| match op {
+        W::LocalGet(0) => W::LocalGet(owner),
+        _ => op.clone(),
+    })
+}
+
+pub(in crate::wasm::bytecode) fn release_request(
+    callbacks: &[Vec<u32>],
+    dependents: Option<&Dependents>,
+) -> (Signature, Body) {
+    let mut code = Vec::new();
+    for (slot, methods) in callbacks.iter().enumerate() {
+        if methods.is_empty() {
+            continue;
+        }
+        code.extend([
+            W::LocalGet(1),
+            W::I32Const(slot as i32),
+            W::I32Eq,
+            W::If(BlockType::Empty),
+        ]);
+        for &method in methods {
+            code.extend([W::LocalGet(0), W::Call(method)]);
+        }
+        code.push(W::End);
+    }
+    if !callbacks.is_empty()
+        && let Some(dependents) = dependents
+    {
+        code.extend([W::LocalGet(0), W::Call(dependents.release)]);
+    }
+    code.push(W::End);
+    (
+        Signature {
+            params: vec![Value::Ref(OBJECT), Value::Int],
+            result: None,
+        },
+        Body::new([], code),
+    )
 }

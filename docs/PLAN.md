@@ -53,12 +53,22 @@ Java 25 を基準とし、Java 8・11・17・21 も対象にする。クラス�
 | 仕様 | 実装範囲と残作業 |
 |---|---|
 | Annotations 3.0 | 型とメタデータ、Web コンポーネントの生成・破棄コールバックを実装。リソース注入と CDI 管理 Bean のライフサイクル処理が残る。 |
-| Dependency Injection 2.0 | `jakarta.inject` のアノテーションと `Provider<T>` を提供。Servlet からの依存解決を一部実装。Provider 注入と独自修飾子に一部対応。実型が確定したジェネリック型に対応。ワイルドカードによる実装候補の選択に一部対応。CDI のスコープ管理は未実装。 |
-| CDI 4.1 Lite | 配備物全体の Bean 探索、修飾子・スコープ、生成・破棄、イベント、ビルド時拡張を実装する。 |
+| Dependency Injection 2.0 | `jakarta.inject` のアノテーションと `Provider<T>` を提供。Servlet からの依存解決を一部実装。Provider 注入と独自修飾子に一部対応。実型が確定したジェネリック型に対応。ワイルドカードによる実装候補の選択に一部対応。Servlet に注入する依存先の生成と破棄に一部対応。 |
+| CDI 4.1 Lite | 修飾子、除外指定、`@Dependent`、`@ApplicationScoped`、`@RequestScoped`、`@SessionScoped` に一部対応。Bean 探索とプロキシの拡充、イベント、ビルド時拡張は残作業。 |
 | Interceptors 2.2 | CDI と連携してバインディング、優先順、呼び出しチェーンを実装する。 |
 | JSON Processing 2.1 | ✅ 公開宣言の照合を完了。sonic-rs を使う実装の動作検証は継続中。 |
 | JSON Binding 3.0 | 同じ JSON 基盤で Java オブジェクトとの相互変換、カスタム変換、設定に対応する。 |
 | RESTful Web Services 4.0 | リソースとプロバイダーの探索、経路選択、引数変換、応答、クライアントを WASI HTTP と統合する。 |
+
+**✅ Servlet のアプリケーション・リクエストスコープを比較済み** `bash tests/compare-servlet-cdi.sh` で直接注入と `Provider.get()` の状態共有、リクエスト間の分離、破棄時のカウンターを OpenJDK 上の Weld と照合した。javawc 側では非同期再ディスパッチ前後の状態も確認した。`jakarta`、`javax`、両者混在と通常 Wasm・WASI HTTP コンポーネントの全 6 組で一致。
+
+**✅ Servlet の HTTP セッションと `@SessionScoped` の連携を比較済み** `bash tests/compare-servlet-cdi.sh` で 2 クライアントから 6 回アクセスし、直接注入と Provider での状態共有、セッション間の分離、ID 変更後の継続、無効化・タイムアウト・停止時の破棄を確認した。Weld の BoundSessionContext で対応する生成と破棄を行い、上記 6 組で結果が一致した。Cookie の更新と期限切れ後の再発行は javawc 側で検査した。`bash tests/compare-servlet.sh --local-session` も通常 Wasm とコンポーネントで Tomcat と一致。単一配備内のメモリで管理し、退避・復元、複数プロセス間の複製は未対応。
+
+**✅ セッション Bean の直列化要件と一時的な引数の破棄を比較済み** `bash tests/compare-servlet-cdi.sh` で `Serializable` を実装しない Bean 本体と、直接注入する依存先（フィールド、コンストラクター引数、初期化メソッド引数）の計 4 ケースを Weld と javawc が拒否することを確認した。`transient` フィールド、通常スコープのプロキシ、Provider、`@TransientReference` 引数を含む WAR は全 6 組で一致し、コンストラクターと初期化メソッドの呼び出しごとに一時的な依存先が破棄された。検査対象はリンクした Bean と注入箇所で、実行時の全オブジェクトグラフは未検査。
+
+**✅ CDI のスコープ継承と非アクティブ時の例外を比較済み** 同じ 6 組で親クラスの `@RequestScoped` の継承、子クラスの `@ApplicationScoped` による上書き、Servlet 破棄時の直接注入と `Provider.get()` からの呼び出しを Weld と比較した。`ContextNotActiveException` をその型と親の `ContextException` で捕捉できる。両クラスと `BusyConversationException`、`NonexistentConversationException` のコンストラクター数、親クラス、仮想 `.class` の取得も確認した。会話スコープの管理は未実装。
+
+**✅ Servlet に注入した `@Dependent` の生成と破棄を比較済み** `bash tests/compare-servlet-cdi.sh` で、フィールド注入 1 個と各リクエストの `Provider.get()` による生成、Servlet・各依存先・コンストラクターへ注入した子の `@PreDestroy` の順序を OpenJDK 上の Weld SE 6.0.3.Final と照合した。新旧名前空間と通常 Wasm・WASI HTTP コンポーネントの全 4 組み合わせで一致した。同じ型の `@Singleton` と `@Dependent` の競合はコンパイル時に検出する。初期化失敗時の破棄や通常スコープのプロキシは未検証。
 
 **✅ CDI の修飾子と除外指定を比較済み** `bash tests/compare-servlet-cdi.sh` は [ServletCdiProbe](../tests/fixtures/ServletCdiProbe.java) を OpenJDK 上の Weld SE 6.0.3.Final と比較する。暗黙・明示の `@Default`、`@Any`、`@Nonbinding` を付けたメンバーの除外、型とパッケージの `@Vetoed`、修飾子のメタアノテーションを確認した。新旧名前空間の WAR に CDI API や Weld を含めず、通常 Wasm と WASI HTTP コンポーネントで各 2 リクエストが一致した。CDI 全体の適合性とアノテーションの入れ子クラス `Literal` は検証対象外。
 
@@ -1471,16 +1481,16 @@ return total;
 
 ### Canonical ABI の最後の確保をその場で拡張する
 
-現在の `cabi_realloc` は拡張時にアリーナの末尾に新領域を取り、旧サイズ分を `memory.copy` する。旧領域の終端が現在のカーソルに一致し、新しいアラインメントにも適合する場合は、先頭アドレスを返したまま末尾だけ伸ばせる。新しい終端の桁あふれと `memory.grow` の成功を確認してからカーソルを更新する。間に別の確保がある場合は従来の移動が必要になる。[アロケータ](../src/wasm/memory.rs) · [ランチャーからの出力](../src/wasm/launch.rs) · [Canonical ABI](https://github.com/WebAssembly/component-model/blob/main/design/mvp/CanonicalABI.md)
+**✅ 実装済み** `cabi_realloc` は旧領域の終端が現在のカーソルに一致し、新しいアラインメントにも適合する場合、先頭アドレスを維持して末尾だけ伸ばす。新しい終端の桁あふれと `memory.grow` の成功を確認してからカーソルを更新する。間に別の確保がある場合は従来の移動が必要になる。[アロケータ](../src/wasm/memory.rs) · [ランチャーからの出力](../src/wasm/launch.rs) · [Canonical ABI](https://github.com/WebAssembly/component-model/blob/main/design/mvp/CanonicalABI.md)
 
 コンパクトソース `void main(String[] args) {}` から生成した Component の core を取り出して計測した。アラインメント8で 4 → 8 → 16 → 32 → 60 KiB と同じ領域を伸ばした結果は次のとおり。両方とも最初に書いたバイトを保持した。間に別の領域を確保してから最初の領域を90,000バイトへ拡張するケースでも、双方の内容を保持した。
 
-| 同じ入力での結果 | 現行の生成 Wasm | 末尾拡張を加えた手書き版 |
+| 同じ入力での結果 | 変更前の生成 Wasm | 末尾拡張の試作版 |
 |---|---:|---:|
 | `memory.copy` で移したバイト数 | 61,440 | 0 |
 | 最終の `memory.size`（1ページ64 KiB） | 2 | 1 |
 
-この差が効くのはホストやアダプターが同一領域の拡張を実際に要求する経路である。本採用は実アプリで新規確保と再確保を区別して頻度を取り、ABI をまたぐ再入、リセット後の寿命、容量上限、失敗後の既存データを試して判断する。
+生成したアロケータの単体試験でも、上記の連続拡張でアドレスが変わらず1ページに収まることを確認した。別の確保を挟む場合、アラインメントの変更、ページをまたぐ拡張、桁あふれ後のカーソルも検査する。実アプリでの効果は同一領域の拡張頻度に依存する。
 
 ### 生成した値が外へ出ても使える配置の工夫
 
@@ -1491,9 +1501,9 @@ return total;
 
 ## 19. コンパイラの一時メモリと配布 Wasm のデータ量を減らす
 
-**Unicode エスケープの位置表。** 現行の字句解析は、エスケープの候補が一つあると、変換後のバイト位置を元のソース位置へ戻す `Vec<usize>` を作る。現行の `translate` を抜き出し、1 MiB の ASCII テキストの中央に `\u0061` が一つだけある入力で計測した。64ビット環境で表の確保容量は1,048,577要素、8,388,616バイトだった。元位置と変換後位置の差が一定の区間を記録する比較版では2区間で全位置を復元できた。改行のエスケープ、サロゲート対・単独サロゲート、通常の多バイト文字との混在でも、現行表の各要素と照合した。字句解析と位置変換 · [JLS の Unicode エスケープ](https://docs.oracle.com/javase/specs/jls/se25/html/jls-3.html#jls-3.3)
+**✅ Unicode エスケープの位置表を圧縮した。** [字句解析の入力変換](../src/java/compiler/input.rs) は UTF-16 の変換前後で位置がずれる境界だけを記録する。CRLF は1文字にまとめ、不正なエスケープの直前の終端と直後の開始位置を区別する。境界が8か所を超えると32コード単位ごとに索引を作る。
 
-比較版は検証のため現行表から差分を抽出した。実装時は変換しながら区間を直接出力し、通常の ASCII は範囲の加算だけで扱う。多バイト文字の途中が同じ元位置を指す規則と EOF 位置を保ち、差分が密なブロックだけ従来形式にする。判定指標はソース JAR 全体のビルド時ピーク RSS・字句解析時間・エラー位置の一致である。
+64ビット環境で1,048,576コード単位の中央に `\u0061` を1個含む入力では、位置表の確保量が16 MiB から96 B になった。変換後の文字列は集計に含めない。変換のない入力では位置表を確保しない。改行、サロゲート、不正なエスケープを混ぜた3万入力で旧実装と照合した。CRLF やエスケープの多い入力で位置を頻繁に問い合わせる場合は検索時間が増えることがある。[JLS の Unicode エスケープ](https://docs.oracle.com/javase/specs/jls/se25/html/jls-3.html#jls-3.3)
 
 **名前が違っても内容が同じリソース。** 異なる4パスに同一の16 KiBを収めたソース JAR を現行 CLI でコンパイルすると、生成 core は105,174バイトで、同じペイロードが4回現れた。ビルド時に長さとハッシュで候補を集め、バイト列の完全一致を確認して一つの passive data segment にまとめれば、この例では本文49,152バイトの重複を省ける。各パスのリソース ID とローダーの検索順は維持し、ID から格納セグメントへの対応を生成する。ストリームの位置や返却配列の変更は各 open で独立させる。空ファイル・同じ長さで内容が違うファイル・同じ内容の異なる URL も試す。49,152は本文だけの見積もりで、索引や命令を含む最終削減量は実装後に測る。[data segment の出力](../src/wasm/mod.rs) · ID からの配列生成
 
@@ -2439,10 +2449,12 @@ unkernel の #277 は CRC32 と CRC32C を8バイトずつ処理する *slicing-
 | javawc の入口 | 確認できた現状 | 試す変更 |
 | --- | --- | --- |
 | **✅ 完了** `CRC32.update(int)` | 下位8ビットから計算した寄与を Wasm 側で XOR し、CRC の状態を更新する。 | 1要素の配列を確保してホストに渡す従来版と、スカラーをホストに渡す試作を比較し、共有のゲスト関数を採用した。生成された更新関数では配列の確保、ホスト呼び出し、CRC 表のいずれも不要になる。[公開 API のコード生成](../src/wasm/bytecode/zip_reader/checksum.rs) · [OpenJDK との比較用フィクスチャ](../tests/fixtures/Crc32ByteUpdateProbe.java) |
-| `update(byte[], off, len)`、ZIP エントリ | 現行の `zip-entry-crc` は GC 配列から最大16 KiBずつホストの作業配列へコピーし、`zlib-rs` を呼ぶ。 | 現行のホスト経路、ゲストの配列をその場で読む1表版、同じ配列を読む8表版を比較する。WasmGC の `byte[]` とリニアメモリでは使えるロード命令が違うため、8バイト一括ロードを前提にせず、コピーと表アクセスを含めて採否を決める。[ZIP のホスト実装](../src/runtime_cli/archive/zip_input.rs) |
-| 直接バッファ・CRC32C | 既存の native binding には直接メモリのチャンクを `zlib-rs` に渡す CRC32 経路がある。通常の最小 JAR で `java.util.zip.CRC32C` を使うと標準ランタイム実装を要求してコンパイルが止まった。 | 直接バッファは現在のホスト経路を基準にする。CRC32C は対象 Java リリースで API をリンクできるようにしてから Castagnoli 多項式で比較する。ZIP の CRC32 には従来の IEEE 多項式を使う。[直接バッファの実装](../src/runtime_cli/checksum.rs) |
+| **✅ 完了** `update(byte[], off, len)`、ZIP エントリ | CRC32・Adler32・CRC32C は WasmGC の配列の型と範囲を検査し、ストアを排他的に借用している間だけ直接読む。16 KiB の作業配列と分割コピーを廃止した。 | CRC32 と Adler32 は `zlib-rs`、CRC32C は Castagnoli 多項式の8表版を使う。末尾の7バイト以下は1表で処理する。[ZIP のホスト実装](../src/runtime_cli/archive/zip_input.rs) |
+| 直接バッファ | 直接メモリのチャンクを `zlib-rs` に渡す CRC32 経路は維持する。 | `bash tests/compare-runtime.sh --checksums` でヒープ・読み取り専用・直接バッファの値と position、limit を照合する。[直接バッファの実装](../src/runtime_cli/checksum.rs) |
 
-現行の小例で `"123456789"` を一括・1バイトずつの両方で処理し、CRC32 は OpenJDK 25.0.2 と javawc でともに `CBF43926`、CRC32C の OpenJDK 参照値は `E3069283` だった。試作は長さ 0・1・7・8・15・16、非整列・分割更新・reset、配列境界、ヒープ／直接 `ByteBuffer` の position と limit を照合する。その後、短い反復と大きな ZIP で対象配列の確保数、ホスト呼び出し数、コピー量、表の常駐量、チェックサムを含む処理全体の時間を測る。
+CRC32C の計算単体を `rustc -O` で比較した。先頭を1バイトずらした同一の 1 MiB を16回連続更新し、7組の中央値を1回あたりに換算すると、1表版は 1.82 ms、8表版は 0.40 ms だった。静的な表は 1 KiB から 8 KiB に増える。1バイトと7バイトの入力では差が 0.1 ns 未満だった。この測定には Wasm とホスト間の受け渡しや ZIP の展開を含まない。ZIP 全体の所要時間は別途測定する。
+
+ZIP の追加フィールドも配列を直接参照し、日時や ZIP64 サイズを読むたびにヘッダーと値をコピーする処理を省いた。ストリームとファイルの日時解析を共通化し、途中で切れたフィールドより前に取得した値は保持する。
 
 CRC32 の1バイト更新を、AMD Ryzen AI 9 465 上の開発ビルドの CLI に組み込んだ Wasmtime 51.0.1 で比較した。各版で30万回のウォームアップ後に、`(i * 33) ^ (i >>> 5)` を渡す200万回の更新を7回測った。中央値は配列経由が6,403 ms、スカラーのホスト経由が569 ms、Wasm の整数演算が13.4 ms。7回とも CRC 値は `680311677` だった。Wasm の整数演算版はこの JAR の生成 Wasm を79バイト増やした。計測対象は更新ループで、CLI の起動・コンパイル時間と大きな ZIP の処理時間は含まない。
 
@@ -2832,8 +2844,8 @@ OpenJDK 25.0.2 の `NumberFormat.getIntegerInstance` で16ロケール、各13�
 
 **✅ `bash tests/compare-runtime.sh --text-scan` で Java 8・11・17・21・25 と比較済み。**
 
-- **短い検索語の置換。** [String.replace](../src/runtime_cli/archive/string_replace.rs) は検索語 1〜4、置換語 0〜16 コード単位のとき最初の一致で出力を確保し、1 回の走査で置換する。長さが変わる入力は 65,536 コード単位までとし、ほかは従来の KMP と出力長の事前計算を使う。未一致時の元の参照、空の検索語、Java 8 のサロゲート境界を維持する。`x-名-14,abc,A=77;` を 512 回繰り返し、`A=77` を `code=4` に置換する Rust 関数単体の試験では 12.2 µs から 4.9 µs に短縮した。出力が伸びる場合に入力長の 1/8 を余分に確保し、この例では再確保なしでピーク 18,432 B となった（変更前 18,464 B）。削除時は 12,320 B から 16,384 B に増えた。計測は rustc -O、3,000 回の平均で、入力を除く関数内のヒープ確保量を集計した。[String の仕様](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/String.html#replace(java.lang.CharSequence,java.lang.CharSequence)) · [置換試験](../tests/fixtures/StringReplaceProbe.java)
-- **区切り文字。** [StringTokenizer](../src/runtime_cli/archive/string_tokenizer.rs) は ASCII 1 種を直接比較、複数を 128 ビットの表で判定する。区切り文字を返さない `countTokens()` は、語の先頭だけを数えて現在位置を保つ。上と同じ入力で区切りを `,;=-` とした。全トークンの取得とハッシュ計算まで行う場合も、一括転送だけの355〜362 µsから表の併用で284〜286 µsになった。非 ASCII を含む区切りは従来のコードポイント判定を使い、区切り変更時に表と先読み状態を更新する。[StringTokenizer の仕様](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/util/StringTokenizer.html) · [分割試験](../tests/fixtures/StringTokenizerProbe.java)
+- **短い検索語の置換。** [String.replace](../src/runtime_cli/archive/string_replace.rs) は検索語 1〜4、置換語 0〜16 コード単位のとき最初の一致で出力を確保し、1 回の走査で置換する。長くなる置換は入力 65,536 コード単位までとし、ほかは従来の KMP と出力長の事前計算を使う。同じ長さへの置換と短縮は、Rust が受け取った非公開の入力コピーに直接書き込む。Java の元の文字列を変更せず、結果用の別の Rust 配列を省く。未一致時の元の参照、空の検索語、Java 8 のサロゲート境界を維持する。`x-名-14,abc,A=77;` を 512 回繰り返し、`A=77` を `code=4` に置換する Rust 関数単体の試験では 12.2 µs から 4.9 µs に短縮した。出力が伸びる場合に入力長の 1/8 を余分に確保し、この例では再確保なしでピーク 18,432 B となった（変更前 18,464 B）。削除時に試作版で追加確保していた 16,384 B は入力コピーの再利用で不要になった。計測は rustc -O、3,000 回の平均で、入力を除く関数内のヒープ確保量を集計した。[String の仕様](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/String.html#replace(java.lang.CharSequence,java.lang.CharSequence)) · [置換試験](../tests/fixtures/StringReplaceProbe.java)
+- **区切り文字。** [StringTokenizer](../src/runtime_cli/archive/string_tokenizer.rs) は ASCII 1 種を直接比較、複数を 128 ビットの表で判定する。区切り文字を返さない `countTokens()` は、語の先頭だけを数えて現在位置を保つ。上と同じ入力で区切りを `,;=-` とした。全トークンの取得とハッシュ計算まで行う場合も、一括転送だけの355〜362 µsから表の併用で284〜286 µsになった。非 ASCII を含む場合も4コード単位以内でサロゲートを含まなければ直接比較する。それ以外では従来のコードポイント判定を使い、区切り変更時に表と先読み状態を更新する。区切り文字を `、。;界` とした8,190コード単位の入力では、Rust の `countTokens` 相当の処理が56.1 µs から8.5 µs に短縮した（`rustc -O`、1,000回ずつ13組の中央値、表の構築を除く）。[StringTokenizer の仕様](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/util/StringTokenizer.html) · [分割試験](../tests/fixtures/StringTokenizerProbe.java)
 
 ### 5. Base64 の実装差し替えは保留する
 

@@ -6,11 +6,42 @@ use super::{Diagnostic, DiagnosticKind, Span};
 #[derive(Debug)]
 pub(super) struct Input {
     pub(super) units: Vec<u16>,
-    spans: Vec<Span>,
+    boundaries: Vec<Boundary>,
+    blocks: Vec<usize>,
     raw_length: usize,
 }
 
+// Between changes the translated and raw UTF-16 offsets advance together.
+// A malformed escape leaves a gap between the preceding end and next start.
+#[derive(Debug)]
+struct Boundary {
+    position: usize,
+    end: usize,
+    next: usize,
+}
+
 impl Input {
+    const BLOCK: usize = 32;
+
+    fn boundary(&mut self, end: usize, next: usize) {
+        let position = self.units.len();
+        if let Some(last) = self.boundaries.last_mut()
+            && last.position == position
+        {
+            if end == next {
+                // LF following CR extends the already emitted newline.
+                last.end = end;
+            }
+            last.next = next;
+        } else {
+            self.boundaries.push(Boundary {
+                position,
+                end,
+                next,
+            });
+        }
+    }
+
     pub(super) fn translate(
         source: &[u16],
         release: i32,
@@ -18,7 +49,8 @@ impl Input {
     ) -> Self {
         let mut input = Self {
             units: Vec::with_capacity(source.len()),
-            spans: Vec::with_capacity(source.len()),
+            boundaries: Vec::new(),
+            blocks: Vec::new(),
             raw_length: source.len(),
         };
         let mut offset = 0;
@@ -55,6 +87,7 @@ impl Input {
                             end: (offset + 1).min(source.len()),
                         },
                     });
+                    input.boundary(start, offset);
                     continue;
                 }
                 unit = code;
@@ -63,35 +96,81 @@ impl Input {
             odd_backslashes = unit == u16::from(b'\\') && !odd_backslashes;
             after_escape = escaped;
             if after_cr && unit == u16::from(b'\n') {
-                input.spans.last_mut().expect("preceding CR").end = offset;
+                input.boundary(offset, offset);
             } else {
                 input.units.push(if unit == u16::from(b'\r') {
                     u16::from(b'\n')
                 } else {
                     unit
                 });
-                input.spans.push(Span { start, end: offset });
+                if escaped {
+                    input.boundary(offset, offset);
+                }
             }
             after_cr = unit == u16::from(b'\r');
+        }
+        // Avoid a binary search per token on files with many CRLFs.
+        // Each block indexes the first boundary after its start.
+        if input.boundaries.len() > 8 {
+            let mut i = 0;
+            for position in (0..=input.units.len()).step_by(Self::BLOCK) {
+                while i < input.boundaries.len() && input.boundaries[i].position <= position {
+                    i += 1;
+                }
+                input.blocks.push(i);
+            }
         }
         input
     }
 
+    fn boundary_index(&self, position: usize) -> usize {
+        let mut i = if self.blocks.is_empty() {
+            0
+        } else {
+            self.blocks[position / Self::BLOCK]
+        };
+        while i < self.boundaries.len() && self.boundaries[i].position <= position {
+            i += 1;
+        }
+        i
+    }
+
+    fn start_at(&self, position: usize, i: usize) -> usize {
+        if i == 0 {
+            return position;
+        }
+        let b = &self.boundaries[i - 1];
+        b.next + (position - b.position)
+    }
+
     pub(super) fn start(&self, position: usize) -> usize {
-        self.spans
-            .get(position)
-            .map_or(self.raw_length, |span| span.start)
+        if position >= self.units.len() {
+            self.raw_length
+        } else {
+            self.start_at(position, self.boundary_index(position))
+        }
     }
 
     pub(super) fn span(&self, start: usize, end: usize) -> Span {
-        let raw_start = self.start(start);
+        if self.boundaries.is_empty() {
+            return Span { start, end };
+        }
+        let i = self.boundary_index(start);
+        let raw_start = self.start_at(start, i);
+        let raw_end = if i == self.boundaries.len() || self.boundaries[i].position > end {
+            raw_start + (end - start)
+        } else {
+            let j = self.boundary_index(end);
+            let b = &self.boundaries[j - 1];
+            if b.position == end {
+                b.end
+            } else {
+                b.next + (end - b.position)
+            }
+        };
         Span {
             start: raw_start,
-            end: if start == end {
-                raw_start
-            } else {
-                self.spans[end - 1].end
-            },
+            end: raw_end,
         }
     }
 }
@@ -101,5 +180,72 @@ fn hex_digit(unit: u16, release: i32) -> Option<u8> {
         char::from(unit as u8).to_digit(16).map(|digit| digit as u8)
     } else {
         digit_value(i32::from(unit), release, 16).map(|digit| digit as u8)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sparse_locations_preserve_gaps_newlines_and_eof() {
+        let source: Vec<_> = "a\\u0042\r\\u000a\\u0!界🦀\\u".encode_utf16().collect();
+        let mut diagnostics = Vec::new();
+        let input = Input::translate(&source, 25, &mut diagnostics);
+        assert_eq!(input.units, "aB\n!界🦀".encode_utf16().collect::<Vec<_>>());
+        assert_eq!(diagnostics.len(), 2);
+        let ranges = [
+            (0, 1),
+            (1, 7),
+            (7, 14),
+            (17, 18),
+            (18, 19),
+            (19, 20),
+            (20, 21),
+        ];
+        for (i, (start, end)) in ranges.into_iter().enumerate() {
+            assert_eq!(input.span(i, i + 1), Span { start, end });
+            assert_eq!(input.span(i, i), Span { start, end: start });
+        }
+        assert_eq!(input.span(0, 7), Span { start: 0, end: 21 });
+        assert_eq!(input.start(7), source.len());
+    }
+
+    #[test]
+    fn locations_at_block_boundaries_include_only_consumed_escapes() {
+        let source: Vec<_> = "a\\u0062\r\n界".repeat(32).encode_utf16().collect();
+        let input = Input::translate(&source, 25, &mut Vec::new());
+        for i in 0..32 {
+            assert_eq!(input.start(i * 4), i * 10);
+            assert_eq!(
+                input.span(i * 4 + 1, i * 4 + 3),
+                Span {
+                    start: i * 10 + 1,
+                    end: i * 10 + 9
+                }
+            );
+        }
+        assert_eq!(input.span(1, 128), Span { start: 1, end: 320 });
+        assert_eq!(
+            input.span(128, 128),
+            Span {
+                start: 320,
+                end: 320
+            }
+        );
+    }
+
+    #[test]
+    fn ordinary_units_need_no_location_table() {
+        let source = vec![0x754c; 65536];
+        let input = Input::translate(&source, 25, &mut Vec::new());
+        assert_eq!(input.boundaries.capacity(), 0);
+        assert_eq!(
+            input.span(3, 65536),
+            Span {
+                start: 3,
+                end: 65536
+            }
+        );
     }
 }

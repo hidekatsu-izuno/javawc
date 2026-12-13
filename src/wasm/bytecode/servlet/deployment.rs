@@ -495,6 +495,10 @@ impl Plan {
         })
     }
 
+    pub fn context_global(&self) -> u32 {
+        self.context.global
+    }
+
     pub fn has_filters(&self) -> bool {
         self.filters.is_some()
     }
@@ -818,6 +822,7 @@ impl Plan {
         &self,
         close_sessions: Option<u32>,
         singletons: &[(u32, Vec<u32>)],
+        release: Option<u32>,
     ) -> (Signature, Body) {
         let mut code = Vec::new();
         self.servlets.stop_dynamic(&self.context, &mut code);
@@ -840,6 +845,9 @@ impl Plan {
             ]);
             for &callback in callbacks {
                 remember_failure([W::GlobalGet(*global), W::Call(callback)], &mut code);
+            }
+            if let Some(release) = release {
+                remember_failure([W::GlobalGet(*global), W::Call(release)], &mut code);
             }
             code.extend([W::RefNull(NULL_REF), W::GlobalSet(*global), W::End]);
         }

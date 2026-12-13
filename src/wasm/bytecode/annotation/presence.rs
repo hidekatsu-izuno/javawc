@@ -365,10 +365,52 @@ pub(in crate::wasm::bytecode) fn platform_annotations(
                         documented,
                     ]);
                 }
-                Qualifier | Scope => {
+                Qualifier | Scope | NormalScope => {
                     return Some(vec![target(&["ANNOTATION_TYPE"]), runtime, documented]);
                 }
+                Dependent | ApplicationScoped | RequestScoped | SessionScoped => {
+                    let (targets, scope) = if class == Dependent {
+                        (target(&["METHOD", "TYPE", "FIELD"]), Scope)
+                    } else {
+                        (target(&["TYPE", "METHOD", "FIELD"]), NormalScope)
+                    };
+                    return Some(vec![
+                        targets,
+                        runtime,
+                        documented,
+                        RuntimeAnnotation {
+                            descriptor: format!("L{};", scope.name()),
+                            elements: if class == SessionScoped {
+                                [("passivating".into(), AnnotationValue::Boolean(true))].into()
+                            } else {
+                                Default::default()
+                            },
+                        },
+                        RuntimeAnnotation {
+                            descriptor: "Ljava/lang/annotation/Inherited;".into(),
+                            elements: Default::default(),
+                        },
+                    ]);
+                }
                 Nonbinding => return Some(vec![runtime, target(&["METHOD"])]),
+                TransientReference => {
+                    return Some(vec![target(&["PARAMETER"]), runtime, documented]);
+                }
+                Alternative => {
+                    return Some(vec![
+                        target(&["TYPE", "METHOD", "FIELD"]),
+                        runtime,
+                        documented,
+                    ]);
+                }
+                Stereotype => return Some(vec![runtime, target(&["ANNOTATION_TYPE"]), documented]),
+                Typed => {
+                    return Some(vec![
+                        target(&["FIELD", "METHOD", "TYPE"]),
+                        runtime,
+                        documented,
+                    ]);
+                }
                 Vetoed => return Some(vec![target(&["TYPE", "PACKAGE"]), runtime, documented]),
                 CdiDefault | CdiAny => {
                     let qualifier = RuntimeAnnotation {

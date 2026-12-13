@@ -725,6 +725,7 @@ impl Deployment {
             sessions::discard_exception(&mut self.store, error);
             eprintln!("error collecting asynchronous Servlet trailers: {error:#}");
         }
+        self.release_request_beans();
         let mut exchange = self
             .store
             .data_mut()

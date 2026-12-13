@@ -49,46 +49,14 @@ impl Operation {
         };
         let locals = match self {
             Self::Get => {
-                linker.session_event(Phase::SessionExpire);
-                let session = linker.builtin_instance(Builtin::Servlet(Class::SessionImpl));
-                let chars = linker.classes.load("[C")?;
-                code.extend(get(class, 0, 0));
-                code.extend([
-                    W::Call(linker.import(Import::ServletGetSession)),
-                    W::LocalTee(scratch),
-                    W::RefIsNull,
-                    W::If(BlockType::Result(PAYLOAD)),
-                ]);
-                if signature.params.len() == 2 {
-                    code.extend([
-                        W::LocalGet(1),
-                        W::I32Eqz,
-                        W::If(BlockType::Empty),
-                        W::RefNull(NULL_REF),
-                        W::Return,
-                        W::End,
-                    ]);
-                }
-                code.extend(get(class, 0, 0));
-                code.push(W::I64Const(0));
-                code.extend(get(class, REQUEST_CONTEXT_FIELD, 0));
-                code.extend([
-                    W::RefNull(NULL_REF),
-                    W::RefNull(NULL_REF),
-                    W::StructNew(session),
-                    W::LocalTee(scratch),
-                    cast(session),
-                    empty(chars),
-                    W::Call(linker.import(Import::ServletNewSession)),
-                    W::I32Eqz,
-                    W::If(BlockType::Empty),
-                ]);
-                code.extend(illegal_state(linker));
-                code.push(W::End);
-                if let Some(created) = linker.session_event(Phase::SessionCreate) {
-                    code.extend([W::LocalGet(scratch), W::Call(created)]);
-                }
-                code.extend([W::LocalGet(scratch), W::Else, W::LocalGet(scratch), W::End]);
+                get_or_create(
+                    linker,
+                    &mut code,
+                    scratch,
+                    get(class, 0, 0),
+                    get(class, REQUEST_CONTEXT_FIELD, 0),
+                    signature.params.len() == 2,
+                )?;
                 Some(PAYLOAD)
             }
             Self::Id => {
@@ -412,4 +380,84 @@ fn empty(chars: u32) -> W<'static> {
         array_type_index: chars,
         array_size: 0,
     }
+}
+
+fn get_or_create<R: Read + Seek>(
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+    scratch: u32,
+    token: impl IntoIterator<Item = W<'static>> + Clone,
+    context: impl IntoIterator<Item = W<'static>>,
+    optional: bool,
+) -> Result<u32> {
+    linker.session_event(Phase::SessionExpire);
+    let session = linker.builtin_instance(Builtin::Servlet(Class::SessionImpl));
+    let chars = linker.classes.load("[C")?;
+    code.extend(token.clone());
+    code.extend([
+        W::Call(linker.import(Import::ServletGetSession)),
+        W::LocalTee(scratch),
+        W::RefIsNull,
+        W::If(BlockType::Result(PAYLOAD)),
+    ]);
+    if optional {
+        code.extend([
+            W::LocalGet(1),
+            W::I32Eqz,
+            W::If(BlockType::Empty),
+            W::RefNull(NULL_REF),
+            W::Return,
+            W::End,
+        ]);
+    }
+    code.extend(token.clone());
+    code.push(W::I64Const(0));
+    code.extend(context);
+    code.extend([
+        W::RefNull(NULL_REF),
+        W::RefNull(NULL_REF),
+        W::StructNew(session),
+        W::LocalTee(scratch),
+        cast(session),
+        empty(chars),
+        W::Call(linker.import(Import::ServletNewSession)),
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+    ]);
+    code.extend(illegal_state(linker));
+    code.push(W::End);
+    if let Some(created) = linker.session_event(Phase::SessionCreate) {
+        code.extend([W::LocalGet(scratch), W::Call(created)]);
+    }
+    code.extend([W::LocalGet(scratch), W::Else, W::LocalGet(scratch), W::End]);
+
+    Ok(session)
+}
+
+/// Resolve the same session as HttpServletRequest.getSession(), even for a
+/// proxy invoked from a component that has no reference to the request.
+pub(in crate::wasm::bytecode) fn bean_session<R: Read + Seek>(
+    context: u32,
+    linker: &mut Linker<R>,
+) -> Result<(Signature, Body)> {
+    let mut code = Vec::new();
+    let token = linker.import(Import::ServletCurrentToken);
+    let session = get_or_create(
+        linker,
+        &mut code,
+        0,
+        [W::Call(token)],
+        [W::GlobalGet(context)],
+        false,
+    )?;
+    code.push(W::LocalSet(0));
+    code.extend(get(session, abi::SESSION_HANDLE_FIELD, 0));
+    code.push(W::End);
+    Ok((
+        Signature {
+            params: vec![],
+            result: Some(Value::Long),
+        },
+        Body::new([PAYLOAD], code),
+    ))
 }

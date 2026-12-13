@@ -39,6 +39,7 @@ pub(super) struct Sessions {
 }
 
 struct Session {
+    beans: super::request_beans::State,
     id: String,
     object: OwnedRooted<StructRef>,
     created: i64,
@@ -269,7 +270,9 @@ impl Sessions {
     }
 
     fn header(&self, id: &str, secure: bool) -> wasmtime::Result<Option<HeaderValue>> {
-        self.cookie().map(|cookie| cookie.header(id, secure)).transpose()
+        self.cookie()
+            .map(|cookie| cookie.header(id, secure))
+            .transpose()
     }
 }
 
@@ -358,6 +361,18 @@ impl Cookie {
 pub(super) fn link(linker: &mut Linker<Host>) -> wasmtime::Result<()> {
     linker.func_wrap(abi::MODULE, Import::ServletGetSession.name(), get)?;
     linker.func_wrap(abi::MODULE, Import::ServletNewSession.name(), create)?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::ServletCurrentToken.name(),
+        |caller: Caller<'_, Host>| {
+            caller
+                .data()
+                .exchange
+                .as_ref()
+                .map_or(0, |exchange| exchange.token)
+        },
+    )?;
+    linker.func_wrap(abi::MODULE, Import::ServletSessionBean.name(), session_bean)?;
     linker.func_wrap(abi::MODULE, Import::ServletSessionText.name(), text)?;
     linker.func_wrap(abi::MODULE, Import::ServletSessionState.name(), state)?;
     linker.func_wrap(
@@ -577,6 +592,7 @@ fn create(
             new: true,
             invalidating: false,
             authentication: None,
+            beans: Vec::new(),
         },
     );
     let exchange = host.exchange.as_mut().expect("active request");
@@ -646,6 +662,67 @@ fn text(
     Ok(Some(chars))
 }
 
+fn session_bean(
+    mut caller: Caller<'_, Host>,
+    handle: i64,
+    slot: i32,
+    instance: Option<Rooted<EqRef>>,
+) -> wasmtime::Result<Option<Rooted<EqRef>>> {
+    let value = instance
+        .map(|v| v.to_owned_rooted(&mut caller))
+        .transpose()?;
+    let Some(session) = caller.data_mut().sessions.entries.get_mut(&handle) else {
+        wasmtime::bail!("session invalidated during bean creation");
+    };
+    if let Some(value) = value {
+        session.beans.push((slot, value));
+        return Ok(None);
+    }
+    let found = session
+        .beans
+        .iter()
+        .find(|(key, _)| *key == slot)
+        .map(|(_, root)| root.clone());
+    Ok(found.map(|root| root.to_rooted(&mut caller)))
+}
+
+fn destroy_beans(caller: &mut Caller<'_, Host>, handle: i64) -> wasmtime::Result<()> {
+    if caller
+        .data()
+        .sessions
+        .entries
+        .get(&handle)
+        .is_none_or(|s| s.beans.is_empty())
+    {
+        return Ok(());
+    }
+    let release = caller
+        .get_export(abi::SERVLET_RELEASE_REQUEST_BEAN)
+        .and_then(Extern::into_func)
+        .ok_or_else(|| wasmtime::Error::msg("missing contextual bean release callback"))?
+        .typed::<(Option<Rooted<EqRef>>, i32), ()>(&*caller)?;
+    while let Some((slot, root)) = caller
+        .data()
+        .sessions
+        .entries
+        .get(&handle)
+        .and_then(|s| s.beans.last())
+        .cloned()
+    {
+        let mut scope = RootScope::new(&mut *caller);
+        let value = root.to_rooted(&mut scope);
+        if let Err(error) = release.call(&mut scope, (Some(value), slot)) {
+            discard_exception(&mut scope, &error);
+            eprintln!("error destroying session bean: {error:#}");
+        }
+        drop(scope);
+        if let Some(session) = caller.data_mut().sessions.entries.get_mut(&handle) {
+            session.beans.retain(|(key, _)| *key != slot);
+        }
+    }
+    Ok(())
+}
+
 fn state(
     mut caller: Caller<'_, Host>,
     key: i64,
@@ -667,6 +744,12 @@ fn state(
             abi::SESSION_REQUESTED_URL => !id.from_cookie,
             _ => host.sessions.by_id.contains_key(&id.value),
         })));
+    }
+    if matches!(
+        operation,
+        abi::SESSION_FINISH_INVALIDATE | abi::SESSION_INVALIDATE
+    ) {
+        destroy_beans(&mut caller, key)?;
     }
     let sessions = &mut caller.data_mut().sessions;
     let Some(session) = sessions.entries.get_mut(&key) else {
@@ -820,6 +903,7 @@ mod tests {
                 new: false,
                 invalidating: false,
                 authentication: None,
+                beans: Vec::new(),
             },
         );
         sessions.timeouts.insert((now, 1));

@@ -72,6 +72,34 @@ pub(super) fn realloc(cursor: u32) -> Function {
             W::LocalGet(old),
             W::Return,
             W::End,
+            // Only the last allocation can grow without moving live data.
+            // Subtract after checking the order so a wrapped end cannot match.
+            W::LocalGet(old),
+            W::I32Eqz,
+            W::I32Eqz,
+            W::LocalGet(old),
+            W::GlobalGet(cursor),
+            W::I32LtU,
+            W::I32And,
+            W::GlobalGet(cursor),
+            W::LocalGet(old),
+            W::I32Sub,
+            W::LocalGet(old_size),
+            W::I32Eq,
+            W::I32And,
+            W::LocalGet(old),
+            W::LocalGet(align),
+            W::I32Const(1),
+            W::I32Sub,
+            W::I32And,
+            W::I32Eqz,
+            W::I32And,
+            W::If(BlockType::Empty),
+            W::LocalGet(old),
+            W::LocalSet(ptr),
+            W::I32Const(0),
+            W::LocalSet(old), // suppress the copy
+            W::Else,
             W::GlobalGet(cursor),
             W::LocalGet(align),
             W::I32Const(1),
@@ -82,15 +110,18 @@ pub(super) fn realloc(cursor: u32) -> Function {
             W::I32Sub,
             W::I32And,
             W::LocalTee(ptr),
+            W::GlobalGet(cursor),
+            W::I32LtU,
+            W::If(BlockType::Empty),
+            W::Unreachable,
+            W::End,
+            W::End,
+            W::LocalGet(ptr),
             W::LocalGet(size),
             W::I32Add,
             W::LocalTee(end),
             W::LocalGet(ptr),
             W::I32LtU,
-            W::LocalGet(ptr),
-            W::GlobalGet(cursor),
-            W::I32LtU,
-            W::I32Or,
             W::If(BlockType::Empty),
             W::Unreachable,
             W::End,
@@ -134,4 +165,72 @@ pub(super) fn growable(module: &mut Module, exports: &mut ExportSection) {
     });
     module.section(&memory);
     exports.export("memory", ExportKind::Memory, 0);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wasm_encoder::{
+        CodeSection, ConstExpr, FunctionSection, GlobalSection, GlobalType, TypeSection,
+    };
+
+    fn arena() -> Vec<u8> {
+        let mut module = Module::new();
+        let mut types = TypeSection::new();
+        types.ty().function([ValType::I32; 4], [ValType::I32]);
+        module.section(&types);
+        let mut functions = FunctionSection::new();
+        module.section(functions.function(0));
+        let mut exports = ExportSection::new();
+        growable(&mut module, &mut exports);
+        let mut globals = GlobalSection::new();
+        globals.global(
+            GlobalType {
+                val_type: ValType::I32,
+                mutable: true,
+                shared: false,
+            },
+            &ConstExpr::i32_const(START),
+        );
+        module.section(&globals);
+        module.section(exports.export("realloc", ExportKind::Func, 0));
+        let mut code = CodeSection::new();
+        module.section(code.function(&realloc(0)));
+        module.finish()
+    }
+
+    #[test]
+    fn only_the_aligned_tail_can_grow_in_place() -> wasmtime::Result<()> {
+        let engine = wasmtime::Engine::default();
+        let module = wasmtime::Module::new(&engine, arena())?;
+        let mut store = wasmtime::Store::new(&engine, ());
+        let instance = wasmtime::Instance::new(&mut store, &module, &[])?;
+        let memory = instance.get_memory(&mut store, "memory").unwrap();
+        let alloc = instance.get_typed_func::<(i32, i32, i32, i32), i32>(&mut store, "realloc")?;
+        let ptr = alloc.call(&mut store, (0, 0, 8, 4096))?;
+        memory.write(&mut store, ptr as usize, &[42])?;
+        let mut prev = 4096;
+        for size in [8192, 16384, 32768, 61440] {
+            assert_eq!(alloc.call(&mut store, (ptr, prev, 8, size))?, ptr);
+            prev = size;
+        }
+        assert_eq!(memory.size(&store), 1);
+        let next = alloc.call(&mut store, (0, 0, 1, 1))?;
+        assert_eq!(next, ptr + prev);
+        memory.write(&mut store, next as usize, &[77])?;
+        let moved = alloc.call(&mut store, (ptr, prev, 8, 65536))?;
+        assert!(moved > next);
+        assert_eq!(memory.data(&store)[moved as usize], 42);
+        assert_eq!(memory.data(&store)[next as usize], 77);
+        assert_eq!(alloc.call(&mut store, (moved, 65536, 8, 131072))?, moved);
+        assert!(alloc.call(&mut store, (moved, 131072, 8, -1)).is_err());
+        assert_eq!(alloc.call(&mut store, (0, 0, 1, 1))?, moved + 131072);
+        let unaligned = alloc.call(&mut store, (0, 0, 1, 3))?;
+        memory.write(&mut store, unaligned as usize, &[9])?;
+        let aligned = alloc.call(&mut store, (unaligned, 3, 8, 12))?;
+        assert_eq!(aligned % 8, 0);
+        assert_eq!(memory.data(&store)[aligned as usize], 9);
+        assert_eq!(alloc.call(&mut store, (aligned, 12, 8, 0))?, 0);
+        Ok(())
+    }
 }

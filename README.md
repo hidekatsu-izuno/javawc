@@ -3642,7 +3642,36 @@ qualifier members marked `@Nonbinding`. It skips classes and packages marked
 `@Vetoed` during dependency selection. Run `bash tests/compare-servlet-cdi.sh`
 with the jars listed in the script in the local Maven repository. The
 reference process uses Weld SE 6.0.3.Final on OpenJDK. The WAR contains only
-application classes. Full CDI scope and lifecycle management remain open. The
+application classes.
+
+Each `@Dependent` injection or provider lookup creates a separate instance.
+When the owning component shuts down, javawc invokes its `@PreDestroy`
+callback before releasing dependent instances and their own dependencies.
+The runtime retains destruction records only for instances with callbacks.
+Declaring conflicting scopes on one bean is a deployment error.
+
+Servlet injection supports lazy client proxies for `@ApplicationScoped`,
+`@RequestScoped` and `@SessionScoped` beans. A method call through a directly
+injected reference or a `Provider<T>` resolves the instance for the deployment,
+request or HTTP session. Async redispatch keeps the request instance until
+completion. Calling a session proxy creates an HTTP session if needed.
+Session beans survive ID rotation and receive `@PreDestroy` on invalidation,
+timeout or shutdown. They live in memory within one deployment.
+
+The compiler checks that linked session beans implement `Serializable`.
+Directly injected dependent and singleton beans must also implement it
+unless the field is `transient` or the parameter has `@TransientReference`.
+Normal scopes and `Provider<T>` use indirect references. Javawc releases
+temporary dependent arguments when the constructor or initializer returns,
+before the next injection or `@PostConstruct`. These checks cover injection
+points. Persisting and restoring session state and replicating it across
+processes remain open.
+The Weld comparison covers Jakarta and legacy Java EE names separately
+and Jakarta Servlet and Inject with `javax.enterprise` annotations in one WAR.
+A subclass inherits these three scopes or `@Dependent`
+unless it declares its own scope. A request proxy invoked outside an active
+request throws `ContextNotActiveException`, which callers can also catch
+as `ContextException`. Full CDI scope and lifecycle management remain open. The
 [Jakarta EE Core Profile 11 plan](docs/PLAN.md#jakarta-ee-core-profile-11)
 tracks the remaining runtime work. Run `bash tests/compare-jakarta-core.sh`
 with Java 17, 21 or 25 and the API jars listed in the script in the local Maven
@@ -3650,7 +3679,8 @@ repository. Only the reference JVM and javac use those jars.
 
 By default, legacy Java EE references resolve to their Jakarta equivalents.
 This covers all Jakarta API types currently provided by javawc, including
-Servlet, JSON-P, Annotations and Inject. Class descriptors, generic signatures,
+Servlet, JSON-P, Annotations, Inject and the supported CDI types.
+Class descriptors, generic signatures,
 `Class.forName`, `ClassLoader.loadClass` and class resource lookups use the same
 mapping. The compiler also resolves legacy class names in the JAR manifest
 (`Main-Class` and Spring Boot `Start-Class`), in `--entry` and in native-image

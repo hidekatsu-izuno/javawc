@@ -134,7 +134,13 @@ enum Task {
     DrainTaskScopes,
     Virtual(VirtualCall),
     HandleInvoke(u32, MethodRef),
+    ReleaseDependents,
+    ReleaseRequestBean,
+    BeanSession,
+    ClientProxy(u32, u32),
+    ClientInvoke(u32, u32, MethodRef),
     BeanFactory(Bean),
+    TransientInjection(usize),
     ProviderTarget(Bean),
     DirectHandleAdapter(usize),
     DirectHandlePage(usize),
@@ -459,8 +465,14 @@ pub(super) struct Linker<R> {
     queue: Vec<Task>,
     indices: HashMap<Task, u32>,
     hint_sets: Vec<Vec<u32>>,
+    dependents: Option<deployment::injection::Dependents>,
     bean_factories: HashMap<Bean, Body>,
+    transient_injections: Vec<Option<Body>>,
+    client_proxies: HashMap<Bean, u32>,
+    pub(super) client_factories: HashMap<u32, u32>,
+    pub(super) contextual_callbacks: Vec<Vec<u32>>,
     pub(super) bean_path: Vec<Bean>,
+    pub(super) bean_subtypes: Option<HashMap<String, Vec<String>>>,
     pub(super) bean_bindings: HashMap<deployment::injection::Request, Bean>,
     pub(super) servlet_singletons: Vec<(u32, Vec<u32>)>,
     handle_adapters: Vec<Option<Body>>,
@@ -570,8 +582,14 @@ impl<R: Read + Seek> Linker<R> {
             queue: Vec::new(),
             indices: HashMap::new(),
             hint_sets: Vec::new(),
+            dependents: None,
             bean_factories: HashMap::new(),
+            transient_injections: Vec::new(),
+            client_proxies: HashMap::new(),
+            client_factories: HashMap::new(),
+            contextual_callbacks: Vec::new(),
             bean_path: Vec::new(),
+            bean_subtypes: None,
             bean_bindings: HashMap::new(),
             servlet_singletons: Vec::new(),
             handle_adapters: Vec::new(),
@@ -1873,12 +1891,44 @@ impl<R: Read + Seek> Linker<R> {
         self.request(Task::HandleFindSpecial)
     }
 
+    pub(super) fn dependents(&mut self) -> Result<&mut deployment::injection::Dependents> {
+        if self.dependents.is_none() {
+            let array = self.classes.load("[Ljava/lang/Object;")?;
+            let head = self.global(Value::Ref(array));
+            let release = self.request(Task::ReleaseDependents);
+            self.dependents = Some(deployment::injection::Dependents::new(head, array, release));
+        }
+        Ok(self.dependents.as_mut().unwrap())
+    }
+
     pub(super) fn provider_target(&mut self, bean: Bean) -> u32 {
         self.request(Task::ProviderTarget(bean))
     }
 
+    pub(super) fn bean_session(&mut self) -> u32 {
+        self.request(Task::BeanSession)
+    }
+
+    pub(super) fn client_proxy(&mut self, bean: &Bean) -> (u32, u32) {
+        let class = self.classes.define_client_proxy(bean.class);
+        self.allocated.insert(class);
+        let global = self.global(Value::Ref(class));
+        let factory = self.request(Task::ClientProxy(class, global));
+        self.client_proxies.insert(bean.clone(), factory);
+        (class, factory)
+    }
+
     pub(super) fn bean_factory(&self, bean: &Bean) -> Option<u32> {
-        self.indices.get(&Task::BeanFactory(bean.clone())).copied()
+        self.client_proxies
+            .get(bean)
+            .or_else(|| self.indices.get(&Task::BeanFactory(bean.clone())))
+            .copied()
+    }
+
+    pub(super) fn transient_injection(&mut self, body: Body) -> u32 {
+        let id = self.transient_injections.len();
+        self.transient_injections.push(Some(body));
+        self.request(Task::TransientInjection(id))
     }
 
     pub(super) fn register_bean_factory(&mut self, bean: Bean, body: Body) -> u32 {
@@ -6975,6 +7025,23 @@ impl<R: Read + Seek> Linker<R> {
                         .insert(class, target);
                     continue;
                 }
+                if overridable
+                    && owner != OBJECT
+                    && let Some(&factory) = self.client_factories.get(&class)
+                {
+                    let parent = self.classes.parent(class).expect("client proxy parent");
+                    if let DispatchTarget::Method(method) =
+                        self.virtual_target(parent, owner, interface, &call.method)?
+                    {
+                        let invoke =
+                            self.request(Task::ClientInvoke(factory, method, call.method.clone()));
+                        self.implementations
+                            .entry(call.clone())
+                            .or_default()
+                            .insert(class, DispatchTarget::Method(invoke));
+                        continue;
+                    }
+                }
                 let target = self.virtual_target(class, owner, interface, &call.method)?;
                 self.implementations
                     .entry(call.clone())
@@ -7940,6 +8007,8 @@ enum Definition {
     ServletStart,
     ServletDispatch,
     ServletStop,
+    ReleaseDependents,
+    ReleaseRequestBean,
     ServletAllow(servlet::methods::Allow),
     StackCapture(stack_trace::Capture, u32),
     MonitorAcquisitionDepth,
@@ -9011,6 +9080,10 @@ pub fn compile_binary_web_archive<R: Read + Seek>(
             ));
         }
     }
+    exports.push((
+        archive_runtime::SERVLET_RELEASE_REQUEST_BEAN,
+        linker.request(Task::ReleaseRequestBean),
+    ));
     emit_archive(
         linker,
         &exports,
@@ -9183,6 +9256,41 @@ fn emit_archive<R: Read + Seek>(
                 }
                 Task::HandleConstruct => Definition::HandleConstruct,
                 Task::DirectHandleDispatch => Definition::DirectHandleDispatch,
+                Task::ReleaseRequestBean => Definition::ReleaseRequestBean,
+                Task::BeanSession => {
+                    let context = linker.servlet.as_ref().unwrap().context_global();
+                    let (signature, body) = servlet::bean_session(context, &mut linker)?;
+                    Definition::Method(signature, body)
+                }
+                Task::ClientProxy(class, global) => Definition::Method(
+                    Signature {
+                        params: vec![Value::Ref(OBJECT); 2],
+                        result: Some(Value::Ref(class)),
+                    },
+                    Body::new(
+                        [],
+                        vec![
+                            W::GlobalGet(global),
+                            W::RefIsNull,
+                            W::If(BlockType::Empty),
+                            W::StructNewDefault(class),
+                            W::GlobalSet(global),
+                            W::End,
+                            W::GlobalGet(global),
+                            W::End,
+                        ],
+                    ),
+                ),
+                Task::ClientInvoke(factory, method, reference) => {
+                    let mut signature = linker.signature(&reference.descriptor)?;
+                    signature.params.insert(0, Value::Ref(OBJECT));
+                    let mut code =
+                        vec![W::RefNull(NULL_REF), W::RefNull(NULL_REF), W::Call(factory)];
+                    code.extend((1..signature.params.len() as u32).map(W::LocalGet));
+                    code.extend([W::Call(method), W::End]);
+                    Definition::Method(signature, Body::new([], code))
+                }
+                Task::ReleaseDependents => Definition::ReleaseDependents,
                 // Resolve lazy edges after the enclosing eager graph has linked.
                 // A -> Provider<B> -> A is valid even though A -> B -> A is not.
                 Task::ProviderTarget(bean) => {
@@ -9190,15 +9298,27 @@ fn emit_archive<R: Read + Seek>(
                     let factory = deployment::injection::build(bean, &mut linker)?;
                     Definition::Method(
                         Signature {
-                            params: vec![],
+                            params: vec![Value::Ref(OBJECT); 2],
                             result: Some(Value::Ref(class)),
                         },
-                        Body::new([], vec![W::Call(factory), W::End]),
+                        Body::new(
+                            [],
+                            vec![W::LocalGet(0), W::LocalGet(1), W::Call(factory), W::End],
+                        ),
                     )
                 }
+                Task::TransientInjection(index) => Definition::Method(
+                    Signature {
+                        params: vec![Value::Ref(OBJECT); 2],
+                        result: None,
+                    },
+                    linker.transient_injections[index]
+                        .take()
+                        .context("missing transient injection")?,
+                ),
                 Task::BeanFactory(bean) => Definition::Method(
                     Signature {
-                        params: vec![],
+                        params: vec![Value::Ref(OBJECT); 2],
                         result: Some(Value::Ref(bean.class)),
                     },
                     linker
@@ -12771,11 +12891,16 @@ fn emit_archive<R: Read + Seek>(
                 (signature, body)
             }
             Definition::ServletDispatch => linker.servlet.as_ref().unwrap().emit(Phase::Dispatch),
-            Definition::ServletStop => linker
-                .servlet
-                .as_ref()
-                .unwrap()
-                .stop(close_sessions, &linker.servlet_singletons),
+            Definition::ReleaseRequestBean => deployment::injection::release_request(
+                &linker.contextual_callbacks,
+                linker.dependents.as_ref(),
+            ),
+            Definition::ReleaseDependents => linker.dependents.as_ref().unwrap().body(),
+            Definition::ServletStop => linker.servlet.as_ref().unwrap().stop(
+                close_sessions,
+                &linker.servlet_singletons,
+                linker.dependents.as_ref().map(|d| d.release),
+            ),
             Definition::ServletAllow(allow) => allow.emit(&linker.classes),
             Definition::Start { main, status, exit } => {
                 let entry = linker

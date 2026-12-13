@@ -1118,6 +1118,27 @@ impl<R: Read + Seek> Classes<R> {
             .names()
     }
 
+    // Index classfile edges without linking every unrelated dependency in a WAR.
+    pub fn bean_subtypes(&mut self) -> HashMap<String, Vec<String>> {
+        let mut children = HashMap::<String, Vec<String>>::new();
+        for name in self.classpath_class_names() {
+            let Some(file) = self
+                .loaded(&name)
+                .and_then(|class| self.file(class))
+                .or_else(|| self.read(&name).ok().map(Rc::new))
+            else {
+                continue;
+            };
+            for parent in file.super_class.iter().chain(&file.interfaces) {
+                children
+                    .entry(parent.clone())
+                    .or_default()
+                    .push(name.clone());
+            }
+        }
+        children
+    }
+
     pub fn bundle_class_names(&mut self) -> Vec<String> {
         let mut children = HashMap::<String, Vec<String>>::new();
         for name in self.classpath_class_names() {
@@ -1518,6 +1539,26 @@ impl<R: Read + Seek> Classes<R> {
             array: None,
         });
         id
+    }
+
+    /// A CDI client proxy is assignable to the concrete bean as well as
+    /// its interfaces. Only forwarded methods access contextual state.
+    pub fn define_client_proxy(&mut self, parent: u32) -> u32 {
+        if self.shared_builtin_state() {
+            self.define_nominal_type_marker(&format!(
+                "{}#client#{}",
+                self.name(parent),
+                self.count()
+            ));
+        }
+        let class = self.define_hidden(parent, "ClientProxy", vec![], &[]);
+        let fields = self.layouts[parent as usize].fields.clone();
+        let interfaces = self.collect_superinterfaces(parent, &[]);
+        let layout = &mut self.layouts[class as usize];
+        layout.parent = Some(parent);
+        layout.fields = fields;
+        layout.superinterfaces = interfaces;
+        class
     }
 
     pub fn define_proxy(

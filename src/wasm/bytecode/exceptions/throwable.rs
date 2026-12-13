@@ -193,6 +193,10 @@ impl Constructor {
                 | IOException
                 | IllegalArgumentException
                 | IllegalStateException
+                | ContextException
+                | ContextNotActiveException
+                | BusyConversationException
+                | NonexistentConversationException
                 | UnsupportedOperationException
                 | ExecutionException
                 | CompletionException

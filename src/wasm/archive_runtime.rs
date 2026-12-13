@@ -215,6 +215,7 @@ pub const SERVLET_SECTION: &str = "javawc-archive-servlet";
 pub const CLASS_BINDINGS_SECTION: &str = "javawc-class-bindings";
 pub const SERVLET_START: &str = "javawc-servlet-start";
 pub const SERVLET_HANDLE: &str = "javawc-servlet-handle";
+pub const SERVLET_RELEASE_REQUEST_BEAN: &str = "javawc-servlet-release-request-bean";
 pub const SERVLET_STOP: &str = "javawc-servlet-stop";
 pub const SERVLET_ASYNC_RUN: &str = "javawc-servlet-async-run";
 pub const SERVLET_ASYNC_DISPATCH: &str = "javawc-servlet-async-dispatch";
@@ -2262,6 +2263,10 @@ pub enum Import {
     ServletDispatchEnd,
     ServletDispatchType,
     ServletDispatchAttributeNames,
+    ServletSessionBean,
+    ServletCurrentToken,
+    ServletRequestBean,
+    ServletRequestActive,
     ServletAsync,
     ServletAsyncDispatch,
     ServletAsyncListen,
@@ -3379,6 +3384,10 @@ impl Import {
             Self::ServletDispatchEnd => "servlet-dispatch-end",
             Self::ServletDispatchType => "servlet-dispatch-type",
             Self::ServletDispatchAttributeNames => "servlet-dispatch-attribute-names",
+            Self::ServletSessionBean => "servlet-session-bean",
+            Self::ServletCurrentToken => "servlet-current-token",
+            Self::ServletRequestBean => "servlet-request-bean",
+            Self::ServletRequestActive => "servlet-request-active",
             Self::ServletAsync => "servlet-async",
             Self::ServletAsyncDispatch => "servlet-async-dispatch-path",
             Self::ServletAsyncListen => "servlet-async-listen",
@@ -5703,6 +5712,10 @@ impl Import {
             Self::ServletDispatchAttributeNames => {
                 (&[I64, ARRAY_REF, STRUCT_REF, ARRAY_REF], &[ARRAY_REF])
             }
+            Self::ServletSessionBean => (&[I64, I32, EQ], &[EQ]),
+            Self::ServletCurrentToken => (&[], &[I64]),
+            Self::ServletRequestBean => (&[I32, EQ], &[EQ]),
+            Self::ServletRequestActive => (&[], &[I32]),
             Self::ServletAsync => (&[I64, I64, I32, I64, EQ], &[I64]),
             Self::ServletAsyncDispatch => (&[I64, I64, NULLABLE_ARRAY], &[I32]),
             Self::ServletAsyncListen => (&[I64, I64, EQ, EQ, EQ, I32], &[I32]),

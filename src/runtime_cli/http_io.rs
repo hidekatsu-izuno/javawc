@@ -305,6 +305,20 @@ mod tests {
         assert_eq!(all, [1, 2, 254, 255, 5]);
 
         let immutable = array(&mut store, Mutability::Const)?;
+        for array in [&mutable, &immutable] {
+            assert_eq!(array.with_i8_range(&mut store, 1, 1, |bytes| bytes[0])?, 2);
+            assert!(array.with_i8_range(&mut store, 5, 0, |bytes| bytes.is_empty())?);
+            assert!(
+                array
+                    .with_i8_range(&mut store, 5, 1, |_| unreachable!())
+                    .is_err()
+            );
+            assert!(
+                array
+                    .with_i8_range(&mut store, u32::MAX, 0, |_| unreachable!())
+                    .is_err()
+            );
+        }
         let range = GuestBytes::new(&store, &immutable, 0, 1)?;
         assert!(range.copy_from(&mut store, 0, &[9]).is_err());
         range.copy_to(&mut store, 0, &mut bytes[..1])?;

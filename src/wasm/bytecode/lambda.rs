@@ -345,7 +345,7 @@ impl Lambda {
     }
 }
 
-/// A stateless Provider.get() calls the deployment factory on every invocation.
+/// Capture the injection owner and its provider queue so later get() calls share its lifetime.
 pub(super) fn bean_provider<R: Read + Seek>(
     interface: u32,
     bean: u32,
@@ -356,17 +356,22 @@ pub(super) fn bean_provider<R: Read + Seek>(
         params: vec![],
         result: Type::Reference(bean),
     };
-    let class = linker.classes.define_lambda(bean, vec![interface], &[]);
+    let class = linker
+        .classes
+        .define_lambda(bean, vec![interface], &[Value::Ref(OBJECT); 2]);
     linker.register_lambda(
         class,
         Lambda {
             serialized: None,
             name: "get".into(),
             descriptors: vec!["()Ljava/lang/Object;".into()],
-            captures: vec![],
+            captures: vec![Type::Reference(OBJECT); 2],
             instantiated: method_type.clone(),
             target: Target {
-                method_type,
+                method_type: MethodType {
+                    params: vec![Type::Reference(OBJECT); 2],
+                    ..method_type
+                },
                 function: Some(function),
                 receiver: false,
                 constructor: None,

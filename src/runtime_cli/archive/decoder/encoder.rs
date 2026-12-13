@@ -6,7 +6,7 @@ use javawc::wasm::archive_runtime::{
 use wasmtime::{ArrayRef, Caller, Linker, Result, Rooted, ensure};
 
 use super::charset;
-use crate::runtime_cli::http_io::{GuestBytes, bytes_array};
+use crate::runtime_cli::http_io::bytes_array;
 
 pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
     linker.func_wrap(
@@ -24,24 +24,21 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
          unmappable: i32| {
             ensure!(valid(kind), "invalid charset encoder kind");
             let input = super::super::structured::char_range(&mut caller, &source, start, length)?;
-            let replacement_len = i32::try_from(replacement.len(&caller)?)?;
-            let mut bytes = vec![0; replacement_len as usize];
-            GuestBytes::new(&caller, &replacement, 0, replacement_len)?.copy_to(
-                &mut caller,
-                0,
-                &mut bytes,
-            )?;
-            let step = encoder::encode(
-                &input,
-                usize::try_from(capacity)?,
-                encoder::Options {
-                    kind,
-                    flags,
-                    malformed,
-                    unmappable,
-                    replacement: &bytes,
-                },
-            );
+            let replacement_len = replacement.len(&caller)? as usize;
+            let capacity = usize::try_from(capacity)?;
+            let step = replacement.with_i8_range(&mut caller, 0, replacement_len, |bytes| {
+                encoder::encode(
+                    &input,
+                    capacity,
+                    encoder::Options {
+                        kind,
+                        flags,
+                        malformed,
+                        unmappable,
+                        replacement: bytes,
+                    },
+                )
+            })?;
             let result = bytes_array(&mut caller, &replacement, &step.bytes)?;
             Ok((
                 result,
@@ -58,23 +55,19 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
             name,
             move |mut caller: Caller<'_, T>, kind: i32, bytes: Rooted<ArrayRef>| {
                 ensure!(valid(kind), "invalid charset encoder kind");
-                let length = i32::try_from(bytes.len(&caller)?)?;
-                let mut replacement = vec![0; length as usize];
-                GuestBytes::new(&caller, &bytes, 0, length)?.copy_to(
-                    &mut caller,
-                    0,
-                    &mut replacement,
-                )?;
-                let legal = charset::decode_complete(
-                    legacy,
-                    kind,
-                    &replacement,
-                    &[],
-                    decoder::REPORT,
-                    decoder::REPORT,
-                    &mut Vec::new(),
-                )
-                .is_ok();
+                let length = bytes.len(&caller)? as usize;
+                let legal = bytes.with_i8_range(&mut caller, 0, length, |replacement| {
+                    charset::decode_complete(
+                        legacy,
+                        kind,
+                        replacement,
+                        &[],
+                        decoder::REPORT,
+                        decoder::REPORT,
+                        &mut Vec::new(),
+                    )
+                    .is_ok()
+                })?;
                 Ok(i32::from(legal))
             },
         )?;

@@ -5,6 +5,7 @@ use crate::java::classfile::{PRIVATE, STATIC};
 #[derive(Default)]
 pub(super) struct Callbacks {
     injections: Vec<Vec<W<'static>>>,
+    release: Option<u32>,
     post: Vec<u32>,
     pre: Vec<(u32, u32)>,
 }
@@ -18,6 +19,9 @@ impl Callbacks {
     ) -> Result<Self> {
         let mut callbacks = Self::default();
         callbacks.injections = injection::members(class, actual, linker)?;
+        if !callbacks.injections.is_empty() {
+            callbacks.release = Some(linker.dependents()?.release);
+        }
         let mut current = Some(class);
         while let Some(owner) = current {
             current = linker.classes.parent(owner);
@@ -95,9 +99,19 @@ impl Callbacks {
     }
 
     pub(super) fn post_construct(&self, local: u32) -> impl Iterator<Item = W<'static>> {
+        self.post_construct_for(local, local)
+    }
+
+    pub(super) fn post_construct_for(
+        &self,
+        local: u32,
+        owner: u32,
+    ) -> impl Iterator<Item = W<'static>> {
         self.injections
             .iter()
-            .flat_map(move |ops| std::iter::once(W::LocalGet(local)).chain(ops.iter().cloned()))
+            .flat_map(move |ops| {
+                std::iter::once(W::LocalGet(local)).chain(injection::bind_owner(ops, owner))
+            })
             .chain(
                 self.pre
                     .iter()
@@ -113,17 +127,24 @@ impl Callbacks {
         self.pre.iter().map(|&(method, _)| method).collect()
     }
     pub(super) fn has_pre_destroy(&self) -> bool {
-        !self.pre.is_empty()
+        self.release.is_some() || !self.pre.is_empty()
     }
     pub(super) fn pre_destroy(&self, local: u32) -> impl Iterator<Item = W<'static>> {
-        self.pre.iter().flat_map(move |&(f, flag)| {
-            [
-                W::GlobalGet(flag),
-                W::If(BlockType::Empty),
-                W::LocalGet(local),
-                W::Call(f),
-                W::End,
-            ]
-        })
+        self.pre
+            .iter()
+            .flat_map(move |&(f, flag)| {
+                [
+                    W::GlobalGet(flag),
+                    W::If(BlockType::Empty),
+                    W::LocalGet(local),
+                    W::Call(f),
+                    W::End,
+                ]
+            })
+            .chain(
+                self.release
+                    .into_iter()
+                    .flat_map(move |release| [W::LocalGet(local), W::Call(release)]),
+            )
     }
 }

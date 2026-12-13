@@ -4,7 +4,7 @@ use javawc::wasm::archive_runtime::{charset_decoder as decoder, charset_encoder 
 use wasmtime::{ArrayRef, Caller, Linker, Result, Rooted, ensure};
 
 use super::charset::{self, Order};
-use crate::runtime_cli::{archive::http::char_array, http_io::GuestBytes};
+use crate::runtime_cli::archive::http::char_array;
 
 pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
     use javawc::wasm::archive_runtime::{Import, MODULE};
@@ -27,9 +27,6 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                     (decoder::UTF8..=decoder::UTF32_LE).contains(&kind),
                     "invalid charset decoder kind"
                 );
-                let source = GuestBytes::new(&caller, &bytes, start, length)?;
-                let mut input = vec![0; source.len()];
-                source.copy_to(&mut caller, 0, &mut input)?;
                 let replacement_char =
                     if malformed == decoder::REPLACE || unmappable == decoder::REPLACE {
                         replacement.get(&mut caller, 0)?.unwrap_i32() as u16
@@ -52,7 +49,12 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                     decoder::ORDER_LITTLE => Some(Order::Little),
                     _ => charset::initial_order(Some(kind)),
                 };
-                let step = decode(&input, order, options);
+                let step = bytes.with_i8_range(
+                    &mut caller,
+                    u32::try_from(start)?,
+                    usize::try_from(length)?,
+                    |input| decode(input, order, options),
+                )?;
                 let output = if step.output.is_empty() {
                     None
                 } else {
@@ -138,12 +140,35 @@ fn decode(input: &[u8], mut order: Option<Order>, options: Options) -> Step {
         consumed = skip;
     }
     let mut output = Vec::with_capacity(options.capacity.min(input.len()));
+    let ascii_compatible = matches!(
+        options.kind,
+        decoder::UTF8 | decoder::ASCII | decoder::WINDOWS_1252
+    );
     let (status, width) = loop {
         let bytes = &input[consumed..];
         let remaining = options.capacity - output.len();
         let Some(&first) = bytes.first() else {
             break (coder::UNDERFLOW, 0);
         };
+        // Only consume a proven writable prefix. The scalar path decides whether
+        // overflow or a coding error wins at the first byte beyond that prefix.
+        let limit = remaining.min(bytes.len());
+        if !options.read_only && limit >= 16 {
+            let count = if options.kind == decoder::LATIN1 {
+                limit
+            } else if ascii_compatible && bytes[..8].is_ascii() {
+                encoding_rs::Encoding::ascii_valid_up_to(&bytes[..limit])
+            } else {
+                0
+            };
+            if count != 0 {
+                let start = output.len();
+                output.resize(start + count, 0);
+                encoding_rs::mem::convert_latin1_to_utf16(&bytes[..count], &mut output[start..]);
+                consumed += count;
+                continue;
+            }
+        }
         let item = match options.kind {
             decoder::UTF32..=decoder::UTF32_LE => match bytes.first_chunk::<4>() {
                 None => Item::Underflow,

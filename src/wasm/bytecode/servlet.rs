@@ -43,7 +43,7 @@ mod wrappers;
 use request_identity::CONNECTION;
 use response_trailers::{GET as GET_TRAILER_FIELDS, SET as SET_TRAILER_FIELDS};
 pub(super) use sessions::{
-    binding as session_binding, consume as session_consume, expiry as session_expiry,
+    bean_session, binding as session_binding, consume as session_consume, expiry as session_expiry,
 };
 
 use wasm_encoder::ValType;

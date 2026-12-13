@@ -84,11 +84,10 @@ pub(super) fn link<T: 'static>(
         MODULE,
         Import::ZipExtraTimes.name(),
         |mut caller: Caller<'_, T>, extra: GuestArray, legacy: i32| {
-            let length = extra.len(&caller)? as i32;
-            let extra = GuestBytes::new(&caller, &extra, 0, length)?;
-            let [modified, access, created] =
-                extra_times(extra.len(), legacy != 0, |offset, dst| {
-                    extra.copy_to(&mut caller, offset, dst)
+            let length = extra.len(&caller)? as usize;
+            let [modified, access, created] = extra
+                .with_i8_range(&mut caller, 0, length, |bytes| {
+                    extra_times(bytes, legacy != 0)
                 })?
                 .map(|time| time.unwrap_or(i64::MIN));
             Ok((modified, access, created))
@@ -102,10 +101,9 @@ pub(super) fn link<T: 'static>(
               extra: Option<GuestArray>,
               legacy: i32| {
             if let Some(extra) = extra {
-                let length = extra.len(&caller)? as i32;
-                let extra = GuestBytes::new(&caller, &extra, 0, length)?;
-                if let Some(millis) = extra_time(extra.len(), legacy != 0, |offset, dst| {
-                    extra.copy_to(&mut caller, offset, dst)
+                let length = extra.len(&caller)? as usize;
+                if let Some(millis) = extra.with_i8_range(&mut caller, 0, length, |bytes| {
+                    extra_time(bytes, legacy != 0)
                 })? {
                     return Ok(millis);
                 }
@@ -120,31 +118,10 @@ pub(super) fn link<T: 'static>(
         MODULE,
         Import::ZipLocalSizes.name(),
         |mut caller: Caller<'_, T>, array: GuestArray, size: i64, compressed: i64| {
-            let length = array.len(&caller)? as i32;
-            let array = GuestBytes::new(&caller, &array, 0, length)?;
-            let mut header = [0; 4];
-            let mut cursor = 0;
-            while cursor + 4 < array.len() {
-                array.copy_to(&mut caller, cursor, &mut header)?;
-                let id = u16::from_le_bytes([header[0], header[1]]);
-                let length = u16::from_le_bytes([header[2], header[3]]) as usize;
-                cursor += 4;
-                if cursor + length > array.len() {
-                    break;
-                }
-                if id == 1 {
-                    if length >= 16 && (size == ZIP64_MARKER || compressed == ZIP64_MARKER) {
-                        let mut raw = [0; 16];
-                        array.copy_to(&mut caller, cursor, &mut raw)?;
-                        let size = i64::from_le_bytes(raw[..8].try_into().unwrap());
-                        let compressed = i64::from_le_bytes(raw[8..].try_into().unwrap());
-                        return Ok((size, compressed, 1));
-                    }
-                    return Ok((size, compressed, 1));
-                }
-                cursor += length;
-            }
-            Ok((size, compressed, 0))
+            let length = array.len(&caller)? as usize;
+            array.with_i8_range(&mut caller, 0, length, |bytes| {
+                local_sizes(bytes, size, compressed)
+            })
         },
     )?;
     for (import, update) in [
@@ -163,17 +140,12 @@ pub(super) fn link<T: 'static>(
                   array: GuestArray,
                   offset: i32,
                   len: i32| {
-                let input = GuestBytes::new(&caller, &array, offset, len)?;
-                let mut state = state as u32;
-                let mut buffer = [0u8; 16 * 1024];
-                let mut position = 0;
-                while position < input.len() {
-                    let count = buffer.len().min(input.len() - position);
-                    input.copy_to(&mut caller, position, &mut buffer[..count])?;
-                    state = update(state, &buffer[..count]);
-                    position += count;
-                }
-                Ok(state as i32)
+                array.with_i8_range(
+                    &mut caller,
+                    u32::try_from(offset)?,
+                    usize::try_from(len)?,
+                    |bytes| update(state as u32, bytes) as i32,
+                )
             },
         )?;
     }
@@ -280,42 +252,52 @@ pub(super) fn dos_time(raw: u32, zone: &TimeZone, legacy: bool) -> i64 {
     timestamp.map_or(i64::MIN, |value| value.as_millisecond())
 }
 
-pub(super) fn extra_time<E>(
-    extra_len: usize,
-    legacy: bool,
-    read: impl FnMut(usize, &mut [u8]) -> std::result::Result<(), E>,
-) -> std::result::Result<Option<i64>, E> {
-    Ok(extra_times(extra_len, legacy, read)?[0].map(|t| t / 1000))
+// Stop at the first incomplete field, keeping any values already decoded.
+fn take_extra_field<'a>(extra: &mut &'a [u8]) -> Option<(u16, &'a [u8])> {
+    let (header, rest) = extra.split_first_chunk::<4>()?;
+    let id = u16::from_le_bytes([header[0], header[1]]);
+    let len = u16::from_le_bytes([header[2], header[3]]) as usize;
+    let (field, rest) = rest.split_at_checked(len)?;
+    *extra = rest;
+    Some((id, field))
+}
+
+fn local_sizes(mut extra: &[u8], size: i64, compressed: i64) -> (i64, i64, i32) {
+    // As in ZipInputStream, ignore a final header with no data following it.
+    while extra.len() > 4 {
+        let Some((id, field)) = take_extra_field(&mut extra) else {
+            break;
+        };
+        if id == 1 {
+            if field.len() >= 16 && (size == ZIP64_MARKER || compressed == ZIP64_MARKER) {
+                let size = i64::from_le_bytes(field[..8].try_into().unwrap());
+                let compressed = i64::from_le_bytes(field[8..16].try_into().unwrap());
+                return (size, compressed, 1);
+            }
+            return (size, compressed, 1);
+        }
+    }
+    (size, compressed, 0)
+}
+
+pub(super) fn extra_time(extra: &[u8], legacy: bool) -> Option<i64> {
+    extra_times(extra, legacy)[0].map(|t| t / 1000)
 }
 
 // Times are in microseconds, matching the precision used by FileTime for NTFS.
-fn extra_times<E>(
-    extra_len: usize,
-    legacy: bool,
-    mut read: impl FnMut(usize, &mut [u8]) -> std::result::Result<(), E>,
-) -> std::result::Result<[Option<i64>; 3], E> {
+fn extra_times(mut extra: &[u8], legacy: bool) -> [Option<i64>; 3] {
     const WINDOWS_EPOCH_MICROS: i64 = 11_644_473_600_000_000;
     let mut times = [None; 3];
-    let mut cursor = 0;
-    let mut prefix = [0; 4];
-    while cursor + prefix.len() <= extra_len {
-        read(cursor, &mut prefix)?;
-        let tag = u16::from_le_bytes([prefix[0], prefix[1]]);
-        let length = u16::from_le_bytes([prefix[2], prefix[3]]) as usize;
-        cursor += prefix.len();
-        if cursor + length > extra_len {
-            break;
-        }
+    while let Some((tag, field)) = take_extra_field(&mut extra) {
         match tag {
-            0x5455 if length >= 5 => {
-                let mut unix = [0; 13];
-                read(cursor, &mut unix[..length.min(13)])?;
+            0x5455 if field.len() >= 5 => {
+                let unix = field;
                 let mut start = 1;
                 for (bit, time) in times.iter_mut().enumerate() {
                     if unix[0] & (1 << bit) == 0 {
                         continue;
                     }
-                    if start + 4 > length {
+                    if start + 4 > unix.len() {
                         break;
                     }
                     let raw = unix[start..start + 4].try_into().unwrap();
@@ -328,9 +310,8 @@ fn extra_times<E>(
                     start += 4;
                 }
             }
-            0x000a if length >= 32 => {
-                let mut ntfs = [0; 28];
-                read(cursor + 4, &mut ntfs)?;
+            0x000a if field.len() >= 32 => {
+                let ntfs = &field[4..32];
                 if ntfs[..4] == [1, 0, 24, 0] {
                     for (time, raw) in times.iter_mut().zip(ntfs[4..].chunks_exact(8)) {
                         let ticks = i64::from_le_bytes(raw.try_into().unwrap());
@@ -342,9 +323,8 @@ fn extra_times<E>(
             }
             _ => {}
         }
-        cursor += length;
     }
-    Ok(times)
+    times
 }
 
 fn link_codecs<T: 'static>(
@@ -463,24 +443,86 @@ fn codec_buffer(length: usize) -> Option<Vec<u8>> {
 
 // Reflected Castagnoli polynomial. The ZIP codec itself uses IEEE CRC-32.
 fn crc32c(state: u32, input: &[u8]) -> u32 {
-    const TABLE: [u32; 256] = {
-        let mut table = [0; 256];
+    // Table k includes the effect of k trailing zero bytes.
+    static TABLE: [[u32; 256]; 8] = {
+        let mut table = [[0; 256]; 8];
         let mut n = 0;
         while n < 256 {
             let mut x = n as u32;
-            let mut bit = 0;
-            while bit < 8 {
-                x = (x >> 1) ^ (0x82f6_3b78 & 0u32.wrapping_sub(x & 1));
-                bit += 1;
+            let mut k = 0;
+            while k < 8 {
+                let mut bit = 0;
+                while bit < 8 {
+                    x = (x >> 1) ^ (0x82f6_3b78 & 0u32.wrapping_sub(x & 1));
+                    bit += 1;
+                }
+                table[k][n] = x;
+                k += 1;
             }
-            table[n] = x;
             n += 1;
         }
         table
     };
     let mut crc = !state;
-    for &byte in input {
-        crc = (crc >> 8) ^ TABLE[usize::from((crc as u8) ^ byte)];
+    let (blocks, tail) = input.as_chunks::<8>();
+    for block in blocks {
+        let [a, b, c, d, e, f, g, h] = (u64::from_le_bytes(*block) ^ u64::from(crc)).to_le_bytes();
+        crc = TABLE[7][a as usize]
+            ^ TABLE[6][b as usize]
+            ^ TABLE[5][c as usize]
+            ^ TABLE[4][d as usize]
+            ^ TABLE[3][e as usize]
+            ^ TABLE[2][f as usize]
+            ^ TABLE[1][g as usize]
+            ^ TABLE[0][h as usize];
+    }
+    for &byte in tail {
+        crc = (crc >> 8) ^ TABLE[0][usize::from((crc as u8) ^ byte)];
     }
     !crc
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ZIP64_MARKER, crc32c, extra_times, local_sizes};
+
+    #[test]
+    fn zip_extra_fields_stop_at_truncation() {
+        let mut extra = vec![0x55, 0x54, 5, 0, 1, 42, 0, 0, 0, 1, 0, 16, 0];
+        extra.extend_from_slice(&100_i64.to_le_bytes());
+        extra.extend_from_slice(&80_i64.to_le_bytes());
+        for end in 0..extra.len() {
+            let bytes = &extra[..end];
+            assert_eq!(
+                extra_times(bytes, false)[0],
+                (end >= 9).then_some(42_000_000)
+            );
+            assert_eq!(local_sizes(bytes, ZIP64_MARKER, 0), (ZIP64_MARKER, 0, 0));
+        }
+        assert_eq!(local_sizes(&extra, ZIP64_MARKER, 0), (100, 80, 1));
+        assert_eq!(local_sizes(&extra, 1, 2), (1, 2, 1));
+        assert_eq!(local_sizes(&[1, 0, 0, 0], 1, 2), (1, 2, 0));
+    }
+
+    #[test]
+    fn crc32c_unaligned_blocks_and_split_updates() {
+        assert_eq!(crc32c(0, b"123456789"), 0xe306_9283);
+        let data: Vec<_> = (0..16_402).map(|i| (i * 97 + i / 251) as u8).collect();
+        let seed = 0x89ab_cdef_u32;
+        let mut reference = !seed;
+        for (index, &byte) in data[1..].iter().enumerate() {
+            reference ^= u32::from(byte);
+            for _ in 0..8 {
+                reference = (reference >> 1) ^ if reference & 1 == 0 { 0 } else { 0x82f6_3b78 };
+            }
+            let len = index + 1;
+            if len <= 32 || len >= 16_383 {
+                let input = &data[1..=len];
+                for split in 0..=len.min(16) {
+                    let state = crc32c(seed, &input[..split]);
+                    assert_eq!(crc32c(state, &input[split..]), !reference);
+                }
+            }
+        }
+    }
 }
