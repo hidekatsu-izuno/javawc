@@ -16,6 +16,7 @@ pub(super) mod parameter_annotations;
 pub(super) mod parameters;
 pub(super) mod proxy_methods;
 mod records;
+mod resolution;
 mod sealed;
 
 use std::{
@@ -727,6 +728,7 @@ pub(super) struct Registry {
     scanned: BTreeMap<(u32, Kind), usize>,
     by_owner: BTreeMap<(u32, Kind), BTreeMap<usize, u32>>,
     records: Option<Records>,
+    resolution: resolution::Failures,
     permits: Option<sealed::Permits>,
     pub parameters: Option<parameters::Parameters>,
     pub parameter_annotations: Option<parameter_annotations::ParameterAnnotations>,
@@ -1143,6 +1145,9 @@ impl Registry {
                 if !pending.iter().any(|query| query.includes_owner(owner)) {
                     continue;
                 }
+                if !previous.iter().any(|query| query.includes_owner(owner)) {
+                    self.resolution.scan(owner, kind, linker)?;
+                }
                 for (position, (access, reference)) in linker
                     .reflected_declarations(owner, kind)
                     .into_iter()
@@ -1288,7 +1293,7 @@ impl Registry {
         let layout = self.layout.unwrap();
         let locals = match operation {
             Operation::Lookup { kind, .. } => {
-                Self::search(
+                self.search(
                     layout,
                     kind,
                     classes,
@@ -1326,7 +1331,7 @@ impl Registry {
                 }
                 class_lookup_table
                     .expect("linked reflection enumeration table")
-                    .enumerate(layout, kind, &mut code);
+                    .enumerate(layout, kind, &self.resolution, &mut code);
                 class_lookup::ENUMERATION_LOCALS.to_vec()
             }
             Operation::RecordComponents => {
@@ -1463,6 +1468,7 @@ impl Registry {
     }
 
     fn search<R: Read + Seek>(
+        &self,
         layout: Layout,
         kind: Kind,
         classes: &Classes<R>,
@@ -1511,7 +1517,7 @@ impl Registry {
                 W::End,
             ]);
         }
-        table.search(layout, kind, classes, code);
+        table.search(layout, kind, classes, &self.resolution, code);
         if kind == Kind::Field {
             exceptions::throw_new_with_message(layout.no_field, W::LocalGet(1), code);
         } else {
@@ -1703,7 +1709,7 @@ pub(super) fn builtin_signatures(builtin: Builtin) -> Vec<(String, String)> {
         Builtin::Compiler(class) => {
             return methods(super::compiler::Method::operation_signatures(class));
         }
-        Builtin::Annotation(super::annotation::Class::Servlet(class)) => {
+        Builtin::Annotation(super::annotation::Class::Jakarta(class)) => {
             return methods(class.signatures());
         }
         Builtin::Annotation(class) => {

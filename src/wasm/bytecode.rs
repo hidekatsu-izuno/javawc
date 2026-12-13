@@ -99,6 +99,7 @@ mod sam;
 mod security_domain;
 mod services;
 mod servlet;
+mod signature_resolution;
 mod sql;
 mod stack_trace;
 mod standard;
@@ -698,6 +699,58 @@ mod tests {
                 .unwrap();
             assert_eq!(mappings.routes, [(0, path.into())]);
         }
+    }
+
+    #[test]
+    fn war_class_resources_are_generated_from_declarations() {
+        use crate::{
+            java::binary_archive::BinaryArchive,
+            wasm::archive_runtime::{resources, web},
+        };
+        let target = JavaVersion::Java21;
+        let class = branch_class(1);
+        let stub = crate::java::bound_declaration_stub(&class).unwrap();
+        let library = jar("Probe.class", &class).into_inner();
+        let war = class_archive([
+            ("WEB-INF/classes/Probe.class", &class[..]),
+            ("WEB-INF/lib/example.jar", &library[..]),
+            ("public.txt", &b"hello"[..]),
+        ]);
+        let archive = BinaryArchive::open(war, target, true).unwrap();
+        let wasm = compile_binary_web_archive(archive, target, false, None, true).unwrap();
+        let mut store = resources::Store::default();
+        let mut metadata = None;
+        for payload in wasmparser::Parser::new(0).parse_all(&wasm) {
+            if let wasmparser::Payload::CustomSection(section) = payload.unwrap() {
+                match section.name() {
+                    resources::SECTION => store.register(section.data()).unwrap(),
+                    web::SECTION => metadata = Some(section.data()),
+                    "javawc.archive-classes" | "javawc-class-bindings" => {
+                        panic!("raw class archive")
+                    }
+                    _ => {}
+                }
+            }
+        }
+        for raw in [&class, &stub, &library] {
+            assert!(!wasm.windows(raw.len()).any(|w| w == raw));
+        }
+        let files = web::Resources::decode_index(metadata.unwrap(), &wasm)
+            .unwrap()
+            .files;
+        let read = |name: &str, store: &mut resources::Store| {
+            let file = &files[name];
+            assert!(file.bytes.is_empty());
+            file.range(store, 0..file.len()).unwrap()
+        };
+        assert_eq!(read("/WEB-INF/classes/Probe.class", &mut store), stub);
+        assert_eq!(&read("/public.txt", &mut store)[..], b"hello");
+        let bytes = read("/WEB-INF/lib/example.jar", &mut store);
+        let mut nested = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
+        let mut member = Vec::new();
+        std::io::Read::read_to_end(&mut nested.by_name("Probe.class").unwrap(), &mut member)
+            .unwrap();
+        assert_eq!(member, stub);
     }
 
     #[test]

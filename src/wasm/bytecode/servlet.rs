@@ -4,6 +4,7 @@ mod asynchronous;
 mod attributes;
 mod authentication;
 mod conditional;
+mod constraints;
 mod context_log;
 mod context_settings;
 mod cookie_attributes;
@@ -15,6 +16,7 @@ mod error;
 mod initializers;
 mod input;
 mod listeners;
+
 pub(super) mod methods;
 mod multipart;
 pub(super) mod output;
@@ -89,6 +91,9 @@ pub(super) enum Class {
     ServletRegistration,
     ServletRegistrationDynamic,
     ServletRegistrationImpl,
+    HttpConstraintElement,
+    HttpMethodConstraintElement,
+    ServletSecurityElement,
     MultipartConfigElement,
     FilterRegistration,
     FilterRegistrationDynamic,
@@ -143,11 +148,14 @@ pub(super) enum Class {
     PartInput,
     Session,
     SessionImpl,
+    LegacySessionContext,
+    LegacySessionContextImpl,
     SessionAccessor,
     SessionAccessorImpl,
     SessionListener,
     SessionAttributeListener,
     SessionBindingListener,
+    SessionActivationListener,
     SessionIdListener,
     SessionEvent,
     SessionBindingEvent,
@@ -194,6 +202,9 @@ impl Class {
             Self::ServletRegistration => "jakarta/servlet/ServletRegistration",
             Self::ServletRegistrationDynamic => "jakarta/servlet/ServletRegistration$Dynamic",
             Self::ServletRegistrationImpl => "javawc/internal/ArchiveServletRegistration",
+            Self::HttpConstraintElement => "jakarta/servlet/HttpConstraintElement",
+            Self::HttpMethodConstraintElement => "jakarta/servlet/HttpMethodConstraintElement",
+            Self::ServletSecurityElement => "jakarta/servlet/ServletSecurityElement",
             Self::MultipartConfigElement => "jakarta/servlet/MultipartConfigElement",
             Self::FilterRegistration => "jakarta/servlet/FilterRegistration",
             Self::FilterRegistrationDynamic => "jakarta/servlet/FilterRegistration$Dynamic",
@@ -248,10 +259,13 @@ impl Class {
             Self::PartInput => "javawc/internal/ArchiveServletPartInputStream",
             Self::Session => "jakarta/servlet/http/HttpSession",
             Self::SessionImpl => "javawc/internal/ArchiveHttpSession",
+            Self::LegacySessionContext => "jakarta/servlet/http/HttpSessionContext",
+            Self::LegacySessionContextImpl => "javawc/internal/EmptyHttpSessionContext",
             Self::SessionAccessor => "jakarta/servlet/http/HttpSession$Accessor",
             Self::SessionAccessorImpl => "javawc/internal/ArchiveHttpSessionAccessor",
             Self::SessionListener => "jakarta/servlet/http/HttpSessionListener",
             Self::SessionAttributeListener => "jakarta/servlet/http/HttpSessionAttributeListener",
+            Self::SessionActivationListener => "jakarta/servlet/http/HttpSessionActivationListener",
             Self::SessionBindingListener => "jakarta/servlet/http/HttpSessionBindingListener",
             Self::SessionIdListener => "jakarta/servlet/http/HttpSessionIdListener",
             Self::SessionEvent => "jakarta/servlet/http/HttpSessionEvent",
@@ -298,6 +312,9 @@ impl Class {
         Self::ServletRegistration,
         Self::ServletRegistrationDynamic,
         Self::ServletRegistrationImpl,
+        Self::HttpConstraintElement,
+        Self::HttpMethodConstraintElement,
+        Self::ServletSecurityElement,
         Self::MultipartConfigElement,
         Self::FilterRegistration,
         Self::FilterRegistrationDynamic,
@@ -352,11 +369,14 @@ impl Class {
         Self::PartInput,
         Self::Session,
         Self::SessionImpl,
+        Self::LegacySessionContext,
+        Self::LegacySessionContextImpl,
         Self::SessionAccessor,
         Self::SessionAccessorImpl,
         Self::SessionListener,
         Self::SessionAttributeListener,
         Self::SessionBindingListener,
+        Self::SessionActivationListener,
         Self::SessionIdListener,
         Self::SessionEvent,
         Self::SessionBindingEvent,
@@ -378,6 +398,9 @@ impl Class {
 
     pub fn parent(self) -> Builtin {
         match self {
+            Self::HttpMethodConstraintElement | Self::ServletSecurityElement => {
+                Builtin::Servlet(Self::HttpConstraintElement)
+            }
             Self::Http => Builtin::Servlet(Self::Generic),
             Self::HttpFilter => Builtin::Servlet(Self::GenericFilter),
             Self::Input | Self::PartInput => Builtin::InputStream,
@@ -441,6 +464,7 @@ impl Class {
             | SessionListener
             | SessionAttributeListener
             | SessionBindingListener
+            | SessionActivationListener
             | SessionIdListener => &[Builtin::Servlet(EventListener)],
             EventObject => &[Builtin::Serializable],
             GenericFilter => &[
@@ -465,6 +489,7 @@ impl Class {
             AsyncContextImpl => &[Builtin::Servlet(AsyncContext)],
             PartImpl => &[Builtin::Servlet(Part)],
             SessionImpl => &[Builtin::Servlet(Session)],
+            LegacySessionContextImpl => &[Builtin::Servlet(LegacySessionContext)],
             SessionAccessorImpl => &[Builtin::Servlet(SessionAccessor)],
             HttpResponse => &[Builtin::Servlet(Response)],
             ResponseWrapper => &[Builtin::Servlet(Response)],
@@ -508,11 +533,13 @@ impl Class {
             | Self::AsyncListener
             | Self::Part
             | Self::Session
+            | Self::LegacySessionContext
             | Self::SessionAccessor
             | Self::SessionCookieConfig
             | Self::SessionListener
             | Self::SessionAttributeListener
             | Self::SessionBindingListener
+            | Self::SessionActivationListener
             | Self::SessionIdListener
             | Self::Response
             | Self::HttpResponse => PUBLIC | ABSTRACT | INTERFACE,
@@ -532,6 +559,7 @@ impl Class {
             | Self::PartImpl
             | Self::PartInput
             | Self::SessionImpl
+            | Self::LegacySessionContextImpl
             | Self::SessionAccessorImpl
             | Self::AttributeEntry
             | Self::ResponseImpl
@@ -586,8 +614,15 @@ impl Class {
                 ValType::I32,
                 PAYLOAD,
                 ValType::I32,
+                PAYLOAD,
+                PAYLOAD,
+                ValType::I64, // unavailable until, in milliseconds
             ],
-            Self::FilterRegistrationImpl => &[PAYLOAD, PAYLOAD, PAYLOAD, ValType::I32],
+            Self::FilterRegistrationImpl => {
+                &[PAYLOAD, PAYLOAD, PAYLOAD, ValType::I32, PAYLOAD, PAYLOAD]
+            }
+            Self::HttpConstraintElement => &[PAYLOAD; 3],
+            Self::HttpMethodConstraintElement | Self::ServletSecurityElement => &[PAYLOAD],
             Self::MultipartConfigElement => &[PAYLOAD, ValType::I64, ValType::I64, ValType::I32],
             Self::EventObject | Self::RequestEvent => &[PAYLOAD],
             Self::AsyncEvent => &[PAYLOAD; 4],
@@ -682,6 +717,10 @@ enum Op {
     Noop,
     Null,
     EmptyString,
+    EmptyEnumeration,
+    LegacySessionContext,
+    LegacyLog,
+    Super(Class),
     DescriptorList(u32),
     LookupContext,
     VirtualServerName,
@@ -703,6 +742,7 @@ enum Op {
     ServletLog(bool),
     SessionCookie(session_cookie::Method),
     SessionTracking(session_tracking::Method),
+    AddListener(listeners::Source),
     CreateComponent(Class),
     Registration(registration::Method),
     EventConstructor,
@@ -729,6 +769,7 @@ enum Op {
     Text(i32, bool),
     GetInput(bool),
     Parameters(parameters::Method),
+    Constraint(constraints::Method),
     Multipart(multipart::Method),
     ReadBody {
         array: bool,
@@ -796,6 +837,10 @@ impl Method {
             (Servlet, "destroy", "()V") => Op::Abstract,
             (Servlet, "getServletConfig", CONFIG) => Op::Abstract,
             (Servlet, "getServletInfo", GET_STRING) => Op::Abstract,
+            (Http, "init", INIT) => Op::Super(class),
+            (Input, "readAllBytes", "()[B") => Op::Super(class),
+            (Input, "readNBytes", "(I)[B" | "([BII)I") => Op::Super(class),
+            (Output, "close", "()V") => Op::Super(class),
             (Generic, "init", INIT) => Op::Init(class),
             (Generic, "init" | "destroy", "()V") => Op::Noop,
             (Generic, "getServletConfig", CONFIG) => Op::GetConfig,
@@ -892,12 +937,33 @@ impl Method {
             (Context | ContextImpl, "getResourceAsStream", "(Ljava/lang/String;)Ljava/io/InputStream;") => Op::ContextResource(resources::Operation::Stream),
             (Context | ContextImpl, "getResourcePaths", "(Ljava/lang/String;)Ljava/util/Set;") => Op::ContextResource(resources::Operation::Paths),
             (Context | ContextImpl, "getMimeType", QUERY_STRING) => Op::ContextResource(resources::Operation::MimeType),
-            (Context, "getRealPath", QUERY_STRING) => Op::Abstract,
-            (ContextImpl, "getRealPath", QUERY_STRING) => Op::Null,
+            (Context | Request, "getRealPath", QUERY_STRING) => Op::Abstract,
+            (ContextImpl | RequestImpl, "getRealPath", QUERY_STRING) => Op::Null,
+            (Context, "getServlet", "(Ljava/lang/String;)Ljakarta/servlet/Servlet;") => Op::Abstract,
+            (ContextImpl, "getServlet", "(Ljava/lang/String;)Ljakarta/servlet/Servlet;") => Op::Null,
+            (Context, "getServlets" | "getServletNames", ENUMERATION) => Op::Abstract,
+            (ContextImpl, "getServlets" | "getServletNames", ENUMERATION) => Op::EmptyEnumeration,
+            (Context, "log", "(Ljava/lang/Exception;Ljava/lang/String;)V") => Op::Abstract,
+            (ContextImpl, "log", "(Ljava/lang/Exception;Ljava/lang/String;)V") => Op::LegacyLog,
+            (Session | SessionImpl, "getSessionContext", "()Ljakarta/servlet/http/HttpSessionContext;") => Op::LegacySessionContext,
+            (LegacySessionContext, "getSession", "(Ljava/lang/String;)Ljakarta/servlet/http/HttpSession;") => Op::Abstract,
+            (LegacySessionContextImpl, "getSession", "(Ljava/lang/String;)Ljakarta/servlet/http/HttpSession;") => Op::Null,
+            (LegacySessionContext, "getIds", ENUMERATION) => Op::Abstract,
+            (LegacySessionContextImpl, "getIds", ENUMERATION) => Op::EmptyEnumeration,
             (Context | ContextImpl, "createServlet", "(Ljava/lang/Class;)Ljakarta/servlet/Servlet;") => Op::CreateComponent(Servlet),
             (Context | ContextImpl, "createFilter", "(Ljava/lang/Class;)Ljakarta/servlet/Filter;") => Op::CreateComponent(Filter),
+            (Context | ContextImpl, "addListener", "(Ljava/util/EventListener;)V") => Op::AddListener(listeners::Source::Instance),
+            (Context | ContextImpl, "addListener", "(Ljava/lang/Class;)V") => Op::AddListener(listeners::Source::Class),
+            (Context | ContextImpl, "addListener", SET_STRING) => Op::AddListener(listeners::Source::Name),
             (Context | ContextImpl, "createListener", "(Ljava/lang/Class;)Ljava/util/EventListener;") => Op::CreateComponent(EventListener),
             (Context | ContextImpl, "getServletRegistration", "(Ljava/lang/String;)Ljakarta/servlet/ServletRegistration;") => Op::Registration(registration::Method::Lookup(false)),
+            (Context | ContextImpl, "addJspFile", "(Ljava/lang/String;Ljava/lang/String;)Ljakarta/servlet/ServletRegistration$Dynamic;") => Op::Registration(registration::Method::AddServlet(registration::Source::JspFile)),
+            (Context | ContextImpl, "addServlet", "(Ljava/lang/String;Ljava/lang/String;)Ljakarta/servlet/ServletRegistration$Dynamic;") => Op::Registration(registration::Method::AddServlet(registration::Source::Name)),
+            (Context | ContextImpl, "addServlet", "(Ljava/lang/String;Ljava/lang/Class;)Ljakarta/servlet/ServletRegistration$Dynamic;") => Op::Registration(registration::Method::AddServlet(registration::Source::Class)),
+            (Context | ContextImpl, "addServlet", "(Ljava/lang/String;Ljakarta/servlet/Servlet;)Ljakarta/servlet/ServletRegistration$Dynamic;") => Op::Registration(registration::Method::AddServlet(registration::Source::Instance)),
+            (Context | ContextImpl, "addFilter", "(Ljava/lang/String;Ljava/lang/String;)Ljakarta/servlet/FilterRegistration$Dynamic;") => Op::Registration(registration::Method::AddFilter(registration::Source::Name)),
+            (Context | ContextImpl, "addFilter", "(Ljava/lang/String;Ljava/lang/Class;)Ljakarta/servlet/FilterRegistration$Dynamic;") => Op::Registration(registration::Method::AddFilter(registration::Source::Class)),
+            (Context | ContextImpl, "addFilter", "(Ljava/lang/String;Ljakarta/servlet/Filter;)Ljakarta/servlet/FilterRegistration$Dynamic;") => Op::Registration(registration::Method::AddFilter(registration::Source::Instance)),
             (Context | ContextImpl, "getFilterRegistration", "(Ljava/lang/String;)Ljakarta/servlet/FilterRegistration;") => Op::Registration(registration::Method::Lookup(true)),
             (Context | ContextImpl, "getServletRegistrations" | "getFilterRegistrations", "()Ljava/util/Map;") => Op::Registration(registration::Method::Catalog(name == "getFilterRegistrations")),
             (Registration | ServletRegistrationImpl | FilterRegistrationImpl, "getName", GET_STRING) => Op::Field(0),
@@ -907,8 +973,26 @@ impl Method {
             (Registration | ServletRegistrationImpl | FilterRegistrationImpl, "setInitParameter", "(Ljava/lang/String;Ljava/lang/String;)Z") => Op::Registration(registration::Method::SetParameter),
             (Registration | ServletRegistrationImpl | FilterRegistrationImpl, "setInitParameters", "(Ljava/util/Map;)Ljava/util/Set;") => Op::Registration(registration::Method::SetParameters),
             (RegistrationDynamic | ServletRegistrationImpl | FilterRegistrationImpl, "setAsyncSupported", "(Z)V") => Op::Registration(registration::Method::AsyncSupported(class == FilterRegistrationImpl)),
+            (ServletRegistrationDynamic | ServletRegistrationImpl, "setServletSecurity", "(Ljakarta/servlet/ServletSecurityElement;)Ljava/util/Set;") => Op::Registration(registration::Method::SetSecurity),
+            (ServletRegistrationDynamic | ServletRegistrationImpl, "setRunAsRole", SET_STRING) => Op::Registration(registration::Method::RunAs),
             (ServletRegistrationDynamic | ServletRegistrationImpl, "setLoadOnStartup", "(I)V") => Op::Registration(registration::Method::LoadOnStartup),
             (ServletRegistrationDynamic | ServletRegistrationImpl, "setMultipartConfig", "(Ljakarta/servlet/MultipartConfigElement;)V") => Op::Multipart(multipart::Method::SetConfig),
+            (HttpConstraintElement, "<init>", "()V") => Op::Constraint(constraints::Method::Default),
+            (HttpConstraintElement, "<init>", "(Ljakarta/servlet/annotation/ServletSecurity$EmptyRoleSemantic;)V") => Op::Constraint(constraints::Method::Semantic),
+            (HttpConstraintElement, "<init>", "(Ljakarta/servlet/annotation/ServletSecurity$TransportGuarantee;[Ljava/lang/String;)V") => Op::Constraint(constraints::Method::Transport),
+            (HttpConstraintElement, "<init>", "(Ljakarta/servlet/annotation/ServletSecurity$EmptyRoleSemantic;Ljakarta/servlet/annotation/ServletSecurity$TransportGuarantee;[Ljava/lang/String;)V") => Op::Constraint(constraints::Method::Full),
+            (HttpConstraintElement, "getEmptyRoleSemantic", "()Ljakarta/servlet/annotation/ServletSecurity$EmptyRoleSemantic;") => Op::Field(0),
+            (HttpConstraintElement, "getTransportGuarantee", "()Ljakarta/servlet/annotation/ServletSecurity$TransportGuarantee;") => Op::Field(1),
+            (HttpConstraintElement, "getRolesAllowed", "()[Ljava/lang/String;") => Op::Field(2),
+            (HttpMethodConstraintElement, "<init>", SET_STRING) => Op::Constraint(constraints::Method::Named(false)),
+            (HttpMethodConstraintElement, "<init>", "(Ljava/lang/String;Ljakarta/servlet/HttpConstraintElement;)V") => Op::Constraint(constraints::Method::Named(true)),
+            (HttpMethodConstraintElement, "getMethodName", GET_STRING) => Op::Field(3),
+            (ServletSecurityElement, "<init>", "()V") => Op::Constraint(constraints::Method::Security(false,false)),
+            (ServletSecurityElement, "<init>", "(Ljakarta/servlet/HttpConstraintElement;)V") => Op::Constraint(constraints::Method::Security(true,false)),
+            (ServletSecurityElement, "<init>", "(Ljava/util/Collection;)V") => Op::Constraint(constraints::Method::Security(false,true)),
+            (ServletSecurityElement, "<init>", "(Ljakarta/servlet/HttpConstraintElement;Ljava/util/Collection;)V") => Op::Constraint(constraints::Method::Security(true,true)),
+            (ServletSecurityElement, "<init>", "(Ljakarta/servlet/annotation/ServletSecurity;)V") => Op::Constraint(constraints::Method::Annotation),
+            (ServletSecurityElement, "getMethodNames" | "getHttpMethodConstraints", "()Ljava/util/Collection;") => Op::Constraint(constraints::Method::Snapshot(name == "getMethodNames")),
             (MultipartConfigElement, "<init>", "(Ljava/lang/String;)V") => Op::Multipart(multipart::Method::ConfigDefaults),
             (MultipartConfigElement, "<init>", "(Ljava/lang/String;JJI)V") => Op::Multipart(multipart::Method::ConfigValues),
             (MultipartConfigElement, "<init>", "(Ljakarta/servlet/annotation/MultipartConfig;)V") => Op::Multipart(multipart::Method::ConfigAnnotation),
@@ -945,6 +1029,7 @@ impl Method {
             (SessionBindingEvent, "getValue", "()Ljava/lang/Object;") => Op::Field(2),
             (SessionListener, "sessionCreated" | "sessionDestroyed", SESSION_EVENT) => Op::Noop,
             (SessionAttributeListener, "attributeAdded" | "attributeReplaced" | "attributeRemoved", SESSION_BINDING_EVENT) => Op::Noop,
+            (SessionActivationListener, "sessionWillPassivate" | "sessionDidActivate", SESSION_EVENT) => Op::Noop,
             (SessionBindingListener, "valueBound" | "valueUnbound", SESSION_BINDING_EVENT) => Op::Noop,
             (SessionIdListener, "sessionIdChanged", SESSION_ID_CHANGED) => Op::Abstract,
             (GenericFilter, "init", FILTER_INIT) => Op::Init(class),
@@ -1023,6 +1108,8 @@ impl Method {
             (Cookie, "setValue", SET_STRING) => Op::Cookies(cookies::Operation::Value),
             (Cookie, "clone", "()Ljava/lang/Object;") => Op::Cookies(cookies::Operation::Clone),
             (Cookie, "equals", "(Ljava/lang/Object;)Z") => Op::Cookies(cookies::Operation::Equals),
+            // Follow Tomcat's Object rendering so diagnostics never expose the cookie value.
+            (Cookie, "toString", GET_STRING) => Op::Super(class),
             (Cookie, "hashCode", "()I") => Op::Cookies(cookies::Operation::Hash),
             (Cookie, "getComment", GET_STRING) => Op::Null,
             (Cookie, "setComment", SET_STRING) => Op::Noop,
@@ -1277,7 +1364,7 @@ impl Method {
             (HttpResponse | ResponseImpl, "getHeaders", "(Ljava/lang/String;)Ljava/util/Collection;") => Op::ResponseHeader(response_headers::Method::Values),
             (HttpResponse | ResponseImpl, "setDateHeader" | "addDateHeader", "(Ljava/lang/String;J)V") => Op::ResponseHeader(response_headers::Method::Number { append: name == "addDateHeader", integer: false }),
             (HttpResponse | ResponseImpl, "setIntHeader" | "addIntHeader", "(Ljava/lang/String;I)V") => Op::ResponseHeader(response_headers::Method::Number { append: name == "addIntHeader", integer: true }),
-            (HttpResponse | ResponseImpl, "setStatus", "(I)V") => Op::Status(false),
+            (HttpResponse | ResponseImpl, "setStatus", "(I)V" | "(ILjava/lang/String;)V") => Op::Status(false),
             (HttpResponse | ResponseImpl, "getStatus", "()I") => Op::Status(true),
             (HttpResponse | ResponseImpl, "sendError", "(I)V" | "(ILjava/lang/String;)V") => Op::SendError(descriptor != "(I)V"),
             (HttpResponse | ResponseImpl, "encodeURL" | "encodeRedirectURL" | "encodeUrl" | "encodeRedirectUrl", QUERY_STRING) => Op::Session(sessions::Operation::EncodeUrl),
@@ -1337,6 +1424,7 @@ impl Method {
                 | Op::RedirectDefault { .. }
                 | Op::ReadByteBuffer
                 | Op::ReadLine
+                | Op::Super(_)
                 | Op::RequestTrailers(_)
                 | Op::ResponseTrailers(_)
                 | Op::Parameters(
@@ -1369,7 +1457,8 @@ impl Method {
         };
         let flags = if matches!(
             operation,
-            Op::ContextSettings(context_settings::Method::DeclareRoles)
+            Op::Constraint(constraints::Method::Transport | constraints::Method::Full)
+                | Op::ContextSettings(context_settings::Method::DeclareRoles)
                 | Op::Registration(
                     registration::Method::ServletMappings(true)
                         | registration::Method::AddFilterMappings(_)

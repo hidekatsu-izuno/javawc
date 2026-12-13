@@ -1,4 +1,4 @@
-//! Declarations and default values of the Jakarta Servlet 6.1 annotations.
+//! Declarations and default values of the Jakarta annotations, including Servlet.
 
 use crate::java::classfile::{AnnotationValue, RuntimeAnnotation};
 
@@ -6,6 +6,32 @@ use super::Method;
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(in crate::wasm::bytecode) enum Class {
+    Generated,
+    Nonnull,
+    Nullable,
+    PostConstruct,
+    PreDestroy,
+    Priority,
+    Resource,
+    AuthenticationType,
+    Resources,
+    DeclareRoles,
+    DenyAll,
+    PermitAll,
+    RolesAllowed,
+    RunAs,
+    DataSourceDefinition,
+    DataSourceDefinitions,
+    Inject,
+    Named,
+    Scope,
+    Qualifier,
+    Singleton,
+    Provider,
+    CdiDefault,
+    CdiAny,
+    Nonbinding,
+    Vetoed,
     HandlesTypes,
     HttpConstraint,
     HttpMethodConstraint,
@@ -29,6 +55,9 @@ enum DefaultValue {
     Integer(i32),
     Long(i64),
     False,
+    True,
+    ObjectClass,
+    Localhost,
     Enum(&'static str, &'static str),
     EnumArray(&'static str, &'static str),
     Annotation(&'static str),
@@ -46,6 +75,32 @@ const INIT_PARAMS: &str = "()[Ljakarta/servlet/annotation/WebInitParam;";
 
 impl Class {
     pub const ALL: &[Self] = &[
+        Generated,
+        Nonnull,
+        Nullable,
+        PostConstruct,
+        PreDestroy,
+        Priority,
+        Resource,
+        AuthenticationType,
+        Resources,
+        DeclareRoles,
+        DenyAll,
+        PermitAll,
+        RolesAllowed,
+        RunAs,
+        DataSourceDefinition,
+        DataSourceDefinitions,
+        Inject,
+        Named,
+        Scope,
+        Qualifier,
+        Singleton,
+        Provider,
+        CdiDefault,
+        CdiAny,
+        Nonbinding,
+        Vetoed,
         HandlesTypes,
         HttpConstraint,
         HttpMethodConstraint,
@@ -61,6 +116,32 @@ impl Class {
 
     pub fn name(self) -> &'static str {
         match self {
+            Generated => "jakarta/annotation/Generated",
+            Nonnull => "jakarta/annotation/Nonnull",
+            Nullable => "jakarta/annotation/Nullable",
+            PostConstruct => "jakarta/annotation/PostConstruct",
+            PreDestroy => "jakarta/annotation/PreDestroy",
+            Priority => "jakarta/annotation/Priority",
+            Resource => "jakarta/annotation/Resource",
+            AuthenticationType => "jakarta/annotation/Resource$AuthenticationType",
+            Resources => "jakarta/annotation/Resources",
+            DeclareRoles => "jakarta/annotation/security/DeclareRoles",
+            DenyAll => "jakarta/annotation/security/DenyAll",
+            PermitAll => "jakarta/annotation/security/PermitAll",
+            RolesAllowed => "jakarta/annotation/security/RolesAllowed",
+            RunAs => "jakarta/annotation/security/RunAs",
+            DataSourceDefinition => "jakarta/annotation/sql/DataSourceDefinition",
+            DataSourceDefinitions => "jakarta/annotation/sql/DataSourceDefinitions",
+            Inject => "jakarta/inject/Inject",
+            Named => "jakarta/inject/Named",
+            Scope => "jakarta/inject/Scope",
+            Qualifier => "jakarta/inject/Qualifier",
+            Singleton => "jakarta/inject/Singleton",
+            Provider => "jakarta/inject/Provider",
+            CdiDefault => "jakarta/enterprise/inject/Default",
+            CdiAny => "jakarta/enterprise/inject/Any",
+            Nonbinding => "jakarta/enterprise/util/Nonbinding",
+            Vetoed => "jakarta/enterprise/inject/Vetoed",
             HandlesTypes => "jakarta/servlet/annotation/HandlesTypes",
             HttpConstraint => "jakarta/servlet/annotation/HttpConstraint",
             HttpMethodConstraint => "jakarta/servlet/annotation/HttpMethodConstraint",
@@ -75,8 +156,17 @@ impl Class {
         }
     }
 
+    pub fn container(self) -> Option<Self> {
+        match self {
+            Resource => Some(Resources),
+            DataSourceDefinition => Some(DataSourceDefinitions),
+            _ => None,
+        }
+    }
+
     pub fn constants(self) -> Option<&'static [&'static str]> {
         match self {
+            AuthenticationType => Some(&["CONTAINER", "APPLICATION"]),
             EmptyRoleSemantic => Some(&["PERMIT", "DENY"]),
             TransportGuarantee => Some(&["NONE", "CONFIDENTIAL"]),
             _ => None,
@@ -85,6 +175,61 @@ impl Class {
 
     fn elements(self) -> &'static [(&'static str, &'static str, DefaultValue)] {
         match self {
+            Generated => &[
+                ("value", STRINGS, Required),
+                ("date", STRING, EmptyString),
+                ("comments", STRING, EmptyString),
+            ],
+            Nonnull | Nullable | PostConstruct | PreDestroy | DenyAll | PermitAll
+            | AuthenticationType | Inject | Scope | Qualifier | Singleton | CdiDefault | CdiAny
+            | Nonbinding | Vetoed => &[],
+            Named => &[("value", STRING, EmptyString)],
+            Provider => &[("get", "()Ljava/lang/Object;", Required)],
+            Priority => &[("value", "()I", Required)],
+            DeclareRoles | RolesAllowed => &[("value", STRINGS, Required)],
+            RunAs => &[("value", STRING, Required)],
+            Resource => &[
+                ("name", STRING, EmptyString),
+                ("lookup", STRING, EmptyString),
+                ("type", "()Ljava/lang/Class;", ObjectClass),
+                (
+                    "authenticationType",
+                    "()Ljakarta/annotation/Resource$AuthenticationType;",
+                    Enum(
+                        "Ljakarta/annotation/Resource$AuthenticationType;",
+                        "CONTAINER",
+                    ),
+                ),
+                ("shareable", "()Z", True),
+                ("mappedName", STRING, EmptyString),
+                ("description", STRING, EmptyString),
+            ],
+            Resources => &[("value", "()[Ljakarta/annotation/Resource;", Required)],
+            DataSourceDefinitions => &[(
+                "value",
+                "()[Ljakarta/annotation/sql/DataSourceDefinition;",
+                Required,
+            )],
+            DataSourceDefinition => &[
+                ("name", STRING, Required),
+                ("className", STRING, Required),
+                ("description", STRING, EmptyString),
+                ("url", STRING, EmptyString),
+                ("user", STRING, EmptyString),
+                ("password", STRING, EmptyString),
+                ("databaseName", STRING, EmptyString),
+                ("portNumber", "()I", Integer(-1)),
+                ("serverName", STRING, Localhost),
+                ("isolationLevel", "()I", Integer(-1)),
+                ("transactional", "()Z", True),
+                ("initialPoolSize", "()I", Integer(-1)),
+                ("maxPoolSize", "()I", Integer(-1)),
+                ("minPoolSize", "()I", Integer(-1)),
+                ("maxIdleTime", "()I", Integer(-1)),
+                ("maxStatements", "()I", Integer(-1)),
+                ("properties", STRINGS, EmptyArray),
+                ("loginTimeout", "()I", Integer(0)),
+            ],
             HandlesTypes => &[("value", "()[Ljava/lang/Class;", Required)],
             HttpConstraint => &[
                 (
@@ -172,6 +317,18 @@ impl Class {
 
     fn enum_methods(self) -> &'static [(&'static str, &'static str, Method)] {
         match self {
+            AuthenticationType => &[
+                (
+                    "values",
+                    "()[Ljakarta/annotation/Resource$AuthenticationType;",
+                    Method::Values,
+                ),
+                (
+                    "valueOf",
+                    "(Ljava/lang/String;)Ljakarta/annotation/Resource$AuthenticationType;",
+                    Method::ValueOf,
+                ),
+            ],
             EmptyRoleSemantic => &[
                 (
                     "values",
@@ -237,6 +394,9 @@ impl Class {
             EmptyArray => AnnotationValue::Array(Vec::new()),
             Integer(value) => AnnotationValue::Integer(value),
             Long(value) => AnnotationValue::Long(value),
+            True => AnnotationValue::Boolean(true),
+            ObjectClass => AnnotationValue::Class("Ljava/lang/Object;".into()),
+            Localhost => AnnotationValue::String("localhost".encode_utf16().collect()),
             False => AnnotationValue::Boolean(false),
             Enum(descriptor, name) => enum_value(descriptor, name),
             EnumArray(descriptor, name) => {

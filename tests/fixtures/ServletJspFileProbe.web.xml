@@ -1,0 +1,12 @@
+<web-app xmlns="https://jakarta.ee/xml/ns/jakartaee" version="6.1">
+  <servlet>
+    <servlet-name>jsp</servlet-name>
+    <servlet-class>ServletJspFileProbe</servlet-class>
+    <init-param><param-name>jspFile</param-name><param-value>/original.jsp</param-value></init-param>
+    <init-param><param-name>shared</param-name><param-value>inherited</param-value></init-param>
+  </servlet>
+  <servlet-mapping>
+    <servlet-name>jsp</servlet-name>
+    <url-pattern>/original</url-pattern>
+  </servlet-mapping>
+</web-app>

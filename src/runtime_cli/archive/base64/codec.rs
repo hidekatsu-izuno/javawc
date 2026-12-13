@@ -148,80 +148,102 @@ impl std::fmt::Display for DecodeError {
     }
 }
 
-pub(super) fn decoded_length(bytes: &[u8], mime: bool) -> Result<usize, DecodeError> {
-    if bytes.len() < 2 {
-        return if bytes.is_empty() || mime {
-            Ok(0)
-        } else {
-            Err(DecodeError::TooShort)
-        };
-    }
-    let (length, padding) = if mime {
-        let length = bytes
-            .iter()
-            .copied()
-            .take_while(|&byte| byte != b'=')
-            .filter(|&byte| digit(byte, false).is_some())
-            .count();
-        (length, 0)
-    } else {
-        let padding = bytes
-            .iter()
-            .rev()
-            .take(2)
-            .take_while(|&&byte| byte == b'=')
-            .count();
-        (bytes.len(), padding)
-    };
+pub(super) fn decoded_length(length: usize, padding: usize) -> usize {
     let padding = if padding == 0 {
         (4 - length % 4) % 4
     } else {
         padding
     };
-    Ok(length.div_ceil(4) * 3 - padding)
+    length.div_ceil(4) * 3 - padding
 }
 
-pub(super) fn decode(
-    bytes: &[u8],
-    url: bool,
-    mime: bool,
-    base: usize,
-    output: &mut Vec<u8>,
-) -> Result<(), DecodeError> {
-    let mut bits = 0u32;
-    let mut digits = 0;
-    let prefix = decode_prefix(bytes, url, output);
-    let mut source = bytes.iter().copied().enumerate().skip(prefix);
-    while let Some((_, byte)) = source.next() {
-        if let Some(value) = digit(byte, url) {
-            bits = bits << 6 | u32::from(value);
-            digits += 1;
-            if digits == 4 {
-                output.extend_from_slice(&bits.to_be_bytes()[1..]);
-                bits = 0;
-                digits = 0;
+#[derive(Default)]
+pub(super) struct Decoder {
+    bits: u32,
+    digits: u8,
+    padding: Padding,
+}
+
+#[derive(Default)]
+enum Padding {
+    #[default]
+    None,
+    SecondRequired,
+    Finished,
+}
+
+impl Decoder {
+    // Only complete quanta may reach the destination before padding has been
+    // checked. A second '=' can be the first byte in the next guest range.
+    pub(super) fn push(
+        &mut self,
+        bytes: &[u8],
+        url: bool,
+        mime: bool,
+        base: usize,
+        output: &mut Vec<u8>,
+    ) -> Result<(), DecodeError> {
+        let prefix = if self.digits == 0 && matches!(self.padding, Padding::None) {
+            decode_prefix(bytes, url, output)
+        } else {
+            0
+        };
+        for (index, &byte) in bytes.iter().enumerate().skip(prefix) {
+            match self.padding {
+                Padding::SecondRequired => {
+                    if byte != b'=' {
+                        return Err(DecodeError::Padding);
+                    }
+                    self.finish(output)?;
+                    continue;
+                }
+                Padding::Finished => {
+                    if !mime || digit(byte, url).is_some() {
+                        return Err(DecodeError::Trailing(base + index + usize::from(mime)));
+                    }
+                    continue;
+                }
+                Padding::None => {}
             }
-        } else if byte == b'=' {
-            if digits == 0 || digits == 2 && !matches!(source.next(), Some((_, b'='))) {
-                return Err(DecodeError::Padding);
+            if let Some(value) = digit(byte, url) {
+                self.bits = self.bits << 6 | u32::from(value);
+                self.digits += 1;
+                if self.digits == 4 {
+                    output.extend_from_slice(&self.bits.to_be_bytes()[1..]);
+                    self.bits = 0;
+                    self.digits = 0;
+                }
+            } else if byte == b'=' {
+                match self.digits {
+                    0 => return Err(DecodeError::Padding),
+                    2 => self.padding = Padding::SecondRequired,
+                    _ => self.finish(output)?,
+                }
+            } else if !mime {
+                return Err(DecodeError::Byte(byte));
             }
-            break;
-        } else if !mime {
-            return Err(DecodeError::Byte(byte));
+        }
+        Ok(())
+    }
+
+    pub(super) fn end(&mut self, output: &mut Vec<u8>) -> Result<(), DecodeError> {
+        match self.padding {
+            Padding::SecondRequired => Err(DecodeError::Padding),
+            Padding::Finished => Ok(()),
+            Padding::None => self.finish(output),
         }
     }
-    match digits {
-        1 => return Err(DecodeError::DanglingDigit),
-        2 => output.push((bits >> 4) as u8),
-        3 => output.extend_from_slice(&[(bits >> 10) as u8, (bits >> 2) as u8]),
-        _ => {}
-    }
-    for (index, byte) in source {
-        if !mime || digit(byte, url).is_some() {
-            return Err(DecodeError::Trailing(base + index + usize::from(mime)));
+
+    fn finish(&mut self, output: &mut Vec<u8>) -> Result<(), DecodeError> {
+        match self.digits {
+            1 => return Err(DecodeError::DanglingDigit),
+            2 => output.push((self.bits >> 4) as u8),
+            3 => output.extend_from_slice(&[(self.bits >> 10) as u8, (self.bits >> 2) as u8]),
+            _ => {}
         }
+        self.padding = Padding::Finished;
+        Ok(())
     }
-    Ok(())
 }
 
 fn decode_prefix(bytes: &[u8], url: bool, output: &mut Vec<u8>) -> usize {

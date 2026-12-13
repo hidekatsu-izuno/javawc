@@ -5,7 +5,6 @@ use super::*;
 use crate::{
     java::classfile::{ABSTRACT, PROTECTED, PUBLIC},
     wasm::bytecode::{
-        arrays::ARRAY_HEAP,
         documents::{cast, nonnull, throw},
         standard,
         zip_reader::{Class, STREAM_OWNER},
@@ -463,18 +462,32 @@ fn open_file<R: Read + Seek>(
         )?),
         W::LocalSet(ADDRESS),
     ]);
-    let bytes = linker.classes.load("[B")?;
     let equal = virtual_call(Builtin::String, "equals", "(Ljava/lang/Object;)Z", linker)?;
-    for (source, data) in linker.classes.resource_archives()? {
+    for (source, key) in linker.classes.resource_archives(&mut linker.resources)? {
         let address = web::deployment_address(source.as_deref());
+        let version = if linker.classes.separate_application_loader()
+            && linker.classes.target_release() >= 9
+            && source.as_deref().is_some_and(web::boot_nested_archive)
+        {
+            W::Call(crate::wasm::bytecode::instant::static_call(
+                class,
+                JAR,
+                "runtimeVersion",
+                "()Ljava/lang/Runtime$Version;",
+                linker,
+            )?)
+        } else {
+            W::RefNull(NULL_REF)
+        };
         code.extend([
             W::LocalGet(ADDRESS),
             W::Call(concat::word(&address, linker)),
             W::Call(equal),
         ]);
+        // PropertiesLauncher can place application archives outside the
+        // default BOOT-INF and WEB-INF directories.
         if linker.classes.separate_application_loader()
             && let Some(path) = source.as_deref()
-            && (path.starts_with("BOOT-INF/") || path.starts_with("WEB-INF/"))
         {
             code.extend([
                 W::LocalGet(ADDRESS),
@@ -508,17 +521,9 @@ fn open_file<R: Read + Seek>(
         set(class, connection::CONNECTED, W::I32Const(1), code);
         set(class, FILE, W::LocalGet(OPENED), code);
         code.extend([W::LocalGet(OPENED), W::Return, W::End, W::End, W::End]);
-        let length = i32::try_from(data.len())?;
-        let segment = linker.passive_data(data);
         code.extend([
-            W::I32Const(0),
-            W::I32Const(length),
-            W::ArrayNewData {
-                array_type_index: bytes,
-                array_data_index: segment,
-            },
-            W::RefCastNonNull(ARRAY_HEAP),
-            W::Call(linker.import(Import::ZipFileOpenBytes)),
+            W::I64Const(key),
+            W::Call(linker.import(Import::ResourceZipOpen)),
             W::LocalSet(COUNT),
             W::LocalTee(NATIVE),
             W::RefIsNull,
@@ -532,7 +537,7 @@ fn open_file<R: Read + Seek>(
             W::LocalGet(COUNT),
             W::RefNull(NULL_REF),
             W::I32Const(1),
-            W::RefNull(NULL_REF),
+            version,
             W::I32Const(0),
             W::RefNull(HeapType::EXTERN),
             W::StructNew(jar),

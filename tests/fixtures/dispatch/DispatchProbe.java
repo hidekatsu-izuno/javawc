@@ -4,19 +4,28 @@ public class DispatchProbe {
     static int effects;
     static class Signed extends Cell implements Cell.Format {
         public int width() { return 8; }
+        public int low(int x) { return x & 255; }
+        public int mask(int x) { return x & 255; }
+        public long scale(long x, int y) { return x * 17L + y; }
         public int bits() { return 8; }
+        public int mix(int x) { return (value ^ x) * 31; }
         public int read(int x) { return (byte) x; }
     }
 
     static class Unsigned extends Cell implements Cell.Format {
         public int width() { return 8; }
+        public int low(int x) { return x & 255; }
+        public int mask(int x) { return x & 255; }
+        public long scale(long x, int y) { return x * 17L + y; }
         public int bits() { return 8; }
         public int read(int x) { return x & 255; }
+        public int mix(int x) { return (value ^ x) * 37; }
         public int get() { return super.get() + 1; }
         public void set(int n) { super.set(n * 3); }
     }
 
     static class Observed extends Cell {
+        public int mix(int x) { effects++; return (value ^ x) * 31; }
         public synchronized int get() { effects++; return value; }
     }
 
@@ -28,11 +37,13 @@ public class DispatchProbe {
         cell.next(cell);
         cell.small((byte) x);
         return cell.get() + cell.next().get() + cell.width() + cell.small()
-                + (int) (cell.wide() >>> 32);
+                + (int) (cell.wide() >>> 32) + cell.mix(x) + cell.high(cell.wide())
+                + cell.low(rhs(x));
     }
 
     static int decode(Cell.Format format, int x) {
-        return format.bits() + format.read(x);
+        return format.bits() + format.read(x) + format.mask(x) + format.low(x)
+                + (int) (format.scale(5000000000L * x, rhs(x)) >>> 32);
     }
 
     static class Box {

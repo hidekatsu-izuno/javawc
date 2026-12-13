@@ -1481,6 +1481,8 @@ pub(super) fn refresh<R: Read + Seek>(linker: &mut Linker<R>) -> Result<(Signatu
         ]);
         if status == abi::HTTP_TIMEOUT {
             code.extend(http::request_timeout(linker));
+        } else if status == abi::HTTP_CONNECT_TIMEOUT {
+            http::connect_timeout(linker, &mut code, false);
         } else {
             code.push(W::StructNewDefault(linker.exception(exception)));
         }

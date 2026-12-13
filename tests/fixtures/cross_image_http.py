@@ -7,6 +7,41 @@ from threading import Event, Thread
 
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
+        if self.path.startswith("/size/"):
+            self.close_connection = True
+            name = self.path.split("/")[-1]
+            # 47 for the status line, 47 for Content-Length, 35 + n
+            # while parsing the last field (including its colon and space).
+            status = b"HTTP/1.1 200 OK"
+            body = b"ok"
+            field = b"X: " + b"a" * (16 if name == "over" else 15)
+            if name == "duplicate":
+                field = b"X: a\r\nX: b"
+            elif name == "reason":
+                status += b"!" * 100
+            elif name == "interim":
+                self.wfile.write(b"HTTP/1.1 103 Early Hints\r\nX: a\r\n\r\n")
+            elif name == "redirect":
+                status = b"HTTP/1.1 302 Go"
+                field = b"Location: /size/over"
+            elif name == "body":
+                body = b"z" * 4096
+                field = b"X: ok"
+            self.wfile.write(status + b"\r\nContent-Length: " + str(len(body)).encode()
+                             + b"\r\n" + field + b"\r\n\r\n" + body)
+            return
+        if self.headers.get("X-WS-Test"):
+            host = self.headers["Host"]
+            if host == f"127.0.0.1:{self.server.server_port}":
+                host = "loopback"
+            self.send_response(400)
+            self.send_header("X-Observed", "|".join([
+                self.path, host, self.headers["X-WS-Test"],
+                self.headers["Sec-WebSocket-Protocol"], self.headers["Upgrade"].lower()
+            ]))
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
         if self.headers.get("X-Target") == "echo":
             host = f"127.0.0.1:{self.server.server_port}"
             if self.path in ("/target-relative", "/target-other"):
@@ -28,6 +63,26 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", "4")
             self.end_headers()
             self.wfile.write(b"\x80\xc3\xa9\n")
+            return
+        if self.path.startswith("/strict-post/"):
+            body = self.rfile.read(int(self.headers.get("Content-Length", "0"))).decode("ascii")
+            status = self.path.rsplit("/", 1)[1]
+            self.send_response(200 if status == "result" else int(status))
+            if status != "result":
+                self.send_header("Location", "/strict-post/result")
+            self.send_header("X-Observed", f"{self.command}|{body}|{self.headers.get('X-Test', 'missing')}")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        if self.path in ("/agent", "/agent-redirect"):
+            self.rfile.read(int(self.headers.get("Content-Length", "0")))
+            redirect = self.path == "/agent-redirect"
+            self.send_response(302 if redirect else 200)
+            if redirect:
+                self.send_header("Location", "/agent")
+            self.send_header("X-Agent", "|".join(self.headers.get_all("User-Agent", ["absent"])))
+            self.send_header("Content-Length", "0")
+            self.end_headers()
             return
         if self.path == "/conditional":
             self.send_response(200)

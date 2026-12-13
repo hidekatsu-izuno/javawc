@@ -25,6 +25,12 @@ pub fn resource_address(archive: Option<&str>, member: &str) -> String {
     address
 }
 
+// Ordinary external file URLs use the JDK URLClassLoader. Entries within
+// the deployment or an external container use Boot's nested JAR handler.
+pub fn boot_nested_archive(path: &str) -> bool {
+    !path.starts_with("@external/") || path.starts_with("@external/nested/")
+}
+
 pub fn nested_address(archive: &str) -> String {
     let mut address = String::from("nested:/deployment/!");
     encode_path(&mut address, archive);
@@ -62,12 +68,54 @@ fn encode_path(output: &mut String, path: &str) {
     }
 }
 
+/// A logical file range in the host resource store.
+pub struct PackedFile {
+    key: i64,
+    offset: usize,
+    length: usize,
+    digest: Option<[u8; 32]>,
+}
+
 pub struct File {
+    pub packed: Option<PackedFile>,
     pub content_type: String,
     pub bytes: Vec<u8>,
     pub static_file: bool,
     /// The archive entry's modification time in seconds since the Unix epoch.
     pub modified: Option<i64>,
+}
+
+impl File {
+    pub fn len(&self) -> usize {
+        self.packed.as_ref().map_or(self.bytes.len(), |f| f.length)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    pub fn digest(&self) -> [u8; 32] {
+        self.packed
+            .as_ref()
+            .and_then(|f| f.digest)
+            .unwrap_or_else(|| openssl::sha::sha256(&self.bytes))
+    }
+
+    pub fn range(
+        &self,
+        store: &mut super::resources::Store,
+        range: std::ops::Range<usize>,
+    ) -> Result<bytes::Bytes> {
+        ensure!(
+            range.start <= range.end && range.end <= self.len(),
+            "web file range out of bounds"
+        );
+        if let Some(packed) = &self.packed {
+            store.read(packed.key, packed.offset + range.start, range.len())
+        } else {
+            Ok(bytes::Bytes::copy_from_slice(&self.bytes[range]))
+        }
+    }
 }
 
 #[derive(Default)]
@@ -85,6 +133,20 @@ pub struct Resources {
 }
 
 impl Resources {
+    pub(crate) fn encode_packed(
+        self,
+        pack: &mut super::resources::Builder,
+    ) -> Result<(Vec<u8>, i64)> {
+        let mut payload = super::resources::Payload::default();
+        for (path, file) in &self.files {
+            payload.resource(pack, path, &file.bytes)?;
+        }
+        let key = payload.finish(pack)?;
+        let (mut metadata, _) = self.encode(u32::MAX)?;
+        metadata.splice(4..4, key.to_le_bytes());
+        Ok((metadata, key))
+    }
+
     pub fn encode(self, segment: u32) -> Result<(Vec<u8>, Vec<u8>)> {
         let mut output = Vec::new();
         output.extend(segment.to_le_bytes());
@@ -111,7 +173,11 @@ impl Resources {
             if let Some(modified) = file.modified {
                 output.extend(modified.to_le_bytes());
             }
-            payload.extend(file.bytes);
+            if segment != u32::MAX {
+                payload.extend(file.bytes);
+            } else if file.static_file {
+                output.extend(openssl::sha::sha256(&file.bytes));
+            }
         }
         // Older deployments end immediately after the file table.
         if !self.collisions.is_empty() || !self.origins.is_empty() {
@@ -140,10 +206,34 @@ impl Resources {
     }
 
     pub fn decode(input: &[u8], wasm: &[u8]) -> Result<Self> {
+        let mut resources = Self::decode_index(input, wasm)?;
+        if resources.files.values().any(|file| file.packed.is_some()) {
+            let mut store = super::resources::Store::default();
+            for section in wasmparser::Parser::new(0).parse_all(wasm) {
+                if let wasmparser::Payload::CustomSection(section) = section?
+                    && section.name() == super::resources::SECTION
+                {
+                    store.register(section.data())?;
+                }
+            }
+            for file in resources.files.values_mut() {
+                file.bytes = file.range(&mut store, 0..file.len())?.into();
+                file.packed = None;
+            }
+        }
+        Ok(resources)
+    }
+
+    /// The servlet host only needs metadata to handle conditional requests.
+    pub fn decode_index(input: &[u8], wasm: &[u8]) -> Result<Self> {
         use wasmparser::{DataKind, Parser, Payload};
 
         let mut input = input;
         let index = read_length(&mut input)?;
+        if index == u32::MAX as usize {
+            let key = i64::from_le_bytes(read_bytes(&mut input, 8)?.try_into().unwrap());
+            return Self::decode_payload(input, &[], Some(key));
+        }
         let mut bytes = None;
         for section in Parser::new(0).parse_all(wasm) {
             if let Payload::DataSection(data) = section? {
@@ -159,7 +249,14 @@ impl Resources {
                 break;
             }
         }
-        let mut bytes = bytes.context("missing web resource data section")?;
+        Self::decode_payload(
+            input,
+            bytes.context("missing web resource data section")?,
+            None,
+        )
+    }
+
+    fn decode_payload(mut input: &[u8], mut bytes: &[u8], key: Option<i64>) -> Result<Self> {
         let mut mime_types = Vec::new();
         for _ in 0..read_length(&mut input)? {
             mime_types.push((
@@ -167,17 +264,22 @@ impl Resources {
                 read_text(&mut input)?.to_owned(),
             ));
         }
-        let mut resources = Self::decode_table(input, Some(&mut bytes))?;
+        let mut resources = Self::decode_table(input, Some(&mut bytes), key)?;
         ensure!(bytes.is_empty(), "unreferenced web resource data");
         resources.mime_types = mime_types;
         Ok(resources)
     }
 
     pub fn decode_legacy(input: &[u8]) -> Result<Self> {
-        Self::decode_table(input, None)
+        Self::decode_table(input, None, None)
     }
 
-    fn decode_table(mut input: &[u8], mut data: Option<&mut &[u8]>) -> Result<Self> {
+    fn decode_table(
+        mut input: &[u8],
+        mut data: Option<&mut &[u8]>,
+        key: Option<i64>,
+    ) -> Result<Self> {
+        let mut offset = 0usize;
         let mut resources = Self::default();
         for _ in 0..read_length(&mut input)? {
             resources.welcome.push(read_text(&mut input)?.to_owned());
@@ -189,6 +291,7 @@ impl Resources {
         for _ in 0..read_length(&mut input)? {
             let path = read_text(&mut input)?.to_owned();
             let content_type = read_text(&mut input)?.to_owned();
+            let mut packed = None;
             let (bytes, static_file, modified) = if let Some(data) = data.as_deref_mut() {
                 let length = read_length(&mut input)?;
                 let (flag, rest) = input.split_first().context("missing web resource flags")?;
@@ -210,13 +313,36 @@ impl Resources {
                 } else {
                     None
                 };
-                (read_bytes(data, length)?, *flag & 1 != 0, modified)
+                let static_file = *flag & 1 != 0;
+                let bytes = if let Some(key) = key {
+                    ensure!(
+                        length <= i32::MAX as usize - offset,
+                        "oversized web resources"
+                    );
+                    let digest = if static_file {
+                        Some(read_bytes(&mut input, 32)?.try_into().unwrap())
+                    } else {
+                        None
+                    };
+                    packed = Some(PackedFile {
+                        key,
+                        offset,
+                        length,
+                        digest,
+                    });
+                    offset += length;
+                    &[][..]
+                } else {
+                    read_bytes(data, length)?
+                };
+                (bytes, static_file, modified)
             } else {
                 (read_field(&mut input)?, true, None)
             };
             let previous = resources.files.insert(
                 path,
                 File {
+                    packed,
                     content_type,
                     bytes: bytes.to_vec(),
                     static_file,
@@ -365,6 +491,7 @@ mod tests {
             resources.files.insert(
                 path.into(),
                 File {
+                    packed: None,
                     content_type: "text/plain".into(),
                     bytes: bytes.to_vec(),
                     static_file: true,

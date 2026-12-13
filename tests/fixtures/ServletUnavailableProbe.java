@@ -1,4 +1,8 @@
 import java.io.IOException;
+import java.util.Set;
+import jakarta.annotation.PreDestroy;
+import jakarta.servlet.ServletContainerInitializer;
+import jakarta.servlet.ServletContext;
 import jakarta.servlet.RequestDispatcher;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.UnavailableException;
@@ -13,10 +17,31 @@ public final class ServletUnavailableProbe {
     static int destroyed;
     static int retries;
 
+    // The dynamic variant removes the WebServlet annotations and installs
+    // this initializer as a service provider.
+    public static final class Bootstrap implements ServletContainerInitializer {
+        @Override public void onStartup(Set<Class<?>> types, ServletContext context) {
+            var startup = context.addServlet("startup", Startup.class);
+            startup.addMapping("/startup");
+            startup.setLoadOnStartup(1);
+            context.addServlet("lazy", Lazy.class).addMapping("/lazy");
+            context.addServlet("permanent", Permanent.class).addMapping("/permanent");
+            context.addServlet("supplied", new Supplied()).addMapping("/supplied");
+            context.addServlet("temporary", Temporary.class).addMapping("/temporary");
+            context.addServlet("other", Temporary.class).addMapping("/other");
+            context.addServlet("retry", "ServletUnavailableProbe$Retry").addMapping("/retry");
+            context.addServlet("probe", new Probe()).addMapping("/info", "/report", "/ok");
+        }
+    }
+
     @WebServlet(name="temporary", urlPatterns="/temporary")
     public static final class Temporary extends HttpServlet {
         @Override protected void doGet(HttpServletRequest request, HttpServletResponse response)
                 throws ServletException, IOException {
+            if ("other".equals(getServletName())) {
+                response.getWriter().println("independent");
+                return;
+            }
             if (++attempts == 1) throw new UnavailableException("pause", 1);
             response.getWriter().println("attempt " + attempts);
         }
@@ -36,7 +61,20 @@ public final class ServletUnavailableProbe {
                 throws ServletException {
             throw new UnavailableException("gone");
         }
-        @Override public void destroy() { destroyed++; }
+        @Override public void destroy() {
+            destroyed++;
+            System.out.println("unavailable-destroy");
+        }
+        @PreDestroy private void release() { System.out.println("unavailable-release"); }
+    }
+
+    public static final class Supplied extends HttpServlet {
+        @Override protected void doGet(HttpServletRequest request, HttpServletResponse response)
+                throws ServletException {
+            throw new UnavailableException("gone");
+        }
+        @Override public void destroy() { System.out.println("unavailable-supplied-destroy"); }
+        @PreDestroy private void release() { System.out.println("unavailable-supplied-release"); }
     }
 
     @WebServlet(name="lazy", urlPatterns="/lazy")

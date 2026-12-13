@@ -606,8 +606,10 @@ fn start<T>(
         redirect: policy,
         retry_limit: (features & abi::HTTP_ENFORCE_RETRY_LIMIT != 0)
             .then(|| redirect::retry_limit(runtime(caller.data_mut()), release)),
-        replay_empty_head: features & abi::HTTP_REPLAY_EMPTY_HEAD != 0,
+        retry_connect: super::connect_policy(features, Some(runtime(caller.data_mut()))),
+        replay: super::Replay::policy(features, Some(runtime(caller.data_mut()))),
         observe_chunk_control: features & abi::HTTP_OBSERVE_CHUNK_CONTROL != 0,
+        header_limit: super::header_limit(runtime(caller.data_mut()), release),
         interim_limit: (features & abi::HTTP_ENFORCE_INTERIM_LIMIT != 0)
             .then(|| interim::limit(runtime(caller.data_mut()), release))
             .unwrap_or_default(),

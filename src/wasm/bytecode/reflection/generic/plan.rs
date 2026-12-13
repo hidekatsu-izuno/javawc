@@ -580,6 +580,18 @@ impl Plan {
         .collect()
     }
 
+    fn platform_field_signature<R: Read + Seek>(
+        member: &Member,
+        linker: &Linker<R>,
+    ) -> Option<&'static str> {
+        crate::wasm::platform_field_signature(
+            linker.classes.builtin(member.owner)?.name(),
+            &member.reference.name,
+            &member.reference.descriptor,
+            linker.classes.target_release(),
+        )
+    }
+
     fn member_query<R: Read + Seek>(
         &mut self,
         query: Query,
@@ -599,7 +611,9 @@ impl Plan {
                     .and_then(|field| field.signature.clone())
             });
             return self.field_type(
-                signature.as_deref(),
+                signature
+                    .as_deref()
+                    .or_else(|| Self::platform_field_signature(member, linker)),
                 &member.reference.descriptor,
                 scope,
                 linker,

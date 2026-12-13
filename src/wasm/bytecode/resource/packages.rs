@@ -608,6 +608,51 @@ fn seal_error<R: Read + Seek>(
     exceptions::throw_new_with_message(error, W::LocalGet(scratch), code);
 }
 
+/// Translate package arguments only when the deployment has an unambiguous
+/// Jakarta package. Keep real javax packages and Java SE packages distinct.
+pub(in crate::wasm::bytecode) fn remap_package<R: Read + Seek>(
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) {
+    use crate::wasm::bytecode::{classes::package, declarations, platform};
+    use std::collections::BTreeSet;
+    if !linker.classes.servlet_namespace_remapped() {
+        return;
+    }
+    let release = linker.classes.target_release();
+    let names = linker.classes.classpath_class_names();
+    let packages = names
+        .iter()
+        .map(String::as_str)
+        .chain(declarations::platform_classes(release).map(|class| class.name))
+        .filter(|name| name.starts_with("jakarta/") || name.starts_with("javax/"))
+        .map(package)
+        .collect::<BTreeSet<_>>();
+    code.push(W::Block(BlockType::Empty));
+    for name in &packages {
+        let Some(suffix) = name.strip_prefix("jakarta/") else {
+            continue;
+        };
+        let legacy = format!("javax/{suffix}");
+        if packages.contains(legacy.as_str())
+            || platform::module_of(release.max(11), &legacy).is_some()
+        {
+            continue;
+        }
+        code.extend([
+            W::LocalGet(1),
+            W::Call(concat::word(&legacy.replace('/', "."), linker)),
+            W::Call(linker.string_equals()),
+            W::If(BlockType::Empty),
+            W::Call(concat::word(&name.replace('/', "."), linker)),
+            W::LocalSet(1),
+            W::Br(1),
+            W::End,
+        ]);
+    }
+    code.push(W::End);
+}
+
 fn find<R: Read + Seek>(
     parents: bool,
     linker: &mut Linker<R>,
@@ -625,6 +670,7 @@ fn find<R: Read + Seek>(
     } else {
         nonnull(1, linker, code);
     }
+    remap_package(linker, code);
     let loader = linker.classes.load_builtin(Builtin::ClassLoader);
     let map = linker.loader_package_map();
     let get = class_map_call(linker, "get", "(Ljava/lang/Object;)Ljava/lang/Object;")?;

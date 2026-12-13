@@ -28,6 +28,10 @@ pub(super) fn initialize<R: Read + Seek>(
     let chars = linker.classes.load("[C")?;
     let string = linker.runtime_string();
     let array = list::arrays(linker)?;
+    // Archive and loader factories also call this constructor directly.
+    if linker.classes.target_release() >= 9 {
+        code.push(W::Call(linker.initialize(class)));
+    }
     nonnull(INPUT, linker, code);
     read_stream(INPUT, BUFFER, characters, linker, code)?;
     code.extend([

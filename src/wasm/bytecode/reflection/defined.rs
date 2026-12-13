@@ -24,7 +24,6 @@ use super::{
     Builtin, CLASS_ID, Kind, Linker, Operation, PAYLOAD, Primitive, exceptions,
     parameters::{NAME_PRESENT, VARIABLE_ARITY},
 };
-use crate::wasm::bytecode::arrays::Helper as ArrayHelper;
 
 pub(super) const OWNER: u32 = dynamic_class::METHOD_OWNER;
 const NAME: u32 = dynamic_class::METHOD_NAME;
@@ -37,113 +36,95 @@ pub(in crate::wasm::bytecode) fn lookup_constructor<R: Read + Seek>(
     public: bool,
     linker: &mut Linker<R>,
 ) -> Result<(Signature, Body)> {
-    const PARAMETERS: u32 = 1;
-    const FLAGS: u32 = 2;
+    const REQUESTED: u32 = 1;
+    const CANDIDATES: u32 = 2;
     const MEMBER: u32 = 3;
-    const INDEX: u32 = 4;
-    const PARAMETER: u32 = 5;
-    const LOOKUP_NAME: u32 = 6;
+    const ACTUAL: u32 = 4;
+    const INDEX: u32 = 5;
+    const POSITION: u32 = 6;
+    const LENGTH: u32 = 7;
     let class = linker.builtin_instance(Builtin::Class);
-    let string = linker.runtime_string();
-    let chars = linker.classes.load("[C")?;
     let parameters = linker.classes.load("[Ljava/lang/Class;")?;
-    let storage = linker
-        .classes
-        .reference_array()
-        .expect("reference array storage");
     let constructor = linker.builtin_instance(Builtin::ReflectConstructor);
     let constructors = linker.classes.load("[Ljava/lang/reflect/Constructor;")?;
-    let handler = linker.classes.load_builtin(super::super::proxy::HANDLER);
-    let mut code = Vec::new();
-    read_proxy_executables(class, Kind::Constructor, public, linker, &mut code);
-    code.extend([
-        W::LocalTee(LOOKUP_NAME),
+    // Resolve the entire visible set before matching. The resulting mirrors
+    // also distinguish same-named parameter types from different loaders.
+    let mut code = vec![
+        W::LocalGet(0),
+        W::Call(linker.defined_constructors(public)),
+        W::LocalSet(CANDIDATES),
+        W::LocalGet(REQUESTED),
         W::RefIsNull,
         W::I32Eqz,
         W::If(BlockType::Empty),
-        W::Block(BlockType::Empty),
-        W::LocalGet(PARAMETERS),
-        W::RefIsNull,
-        W::BrIf(0),
-        W::LocalGet(PARAMETERS),
-        W::RefCastNonNull(HeapType::Concrete(storage)),
+        W::LocalGet(REQUESTED),
+        W::RefCastNonNull(ARRAY_HEAP),
         W::ArrayLen,
-        W::I32Const(1),
+        W::LocalSet(LENGTH),
+        W::End,
+        W::Block(BlockType::Empty),
+        W::Loop(BlockType::Empty),
+        W::LocalGet(INDEX),
+        W::LocalGet(CANDIDATES),
+        W::RefCastNonNull(ARRAY_HEAP),
+        W::ArrayLen,
+        W::I32GeU,
+        W::BrIf(1),
+    ];
+    references::read_element(CANDIDATES, INDEX, constructors, &mut code);
+    code.push(W::LocalSet(MEMBER));
+    documents::field(constructor, PARAMETERS, MEMBER, &mut code);
+    code.extend([
+        W::LocalSet(ACTUAL),
+        W::Block(BlockType::Empty),
+        W::LocalGet(ACTUAL),
+        W::RefCastNonNull(ARRAY_HEAP),
+        W::ArrayLen,
+        W::LocalGet(LENGTH),
         W::I32Ne,
         W::BrIf(0),
-        W::LocalGet(PARAMETERS),
-        W::RefCastNonNull(HeapType::Concrete(storage)),
         W::I32Const(0),
-        W::ArrayGet(storage),
-        W::Call(linker.class_mirror(handler).1),
-        W::RefEq,
-        W::I32Eqz,
-        W::BrIf(0),
-        W::LocalGet(LOOKUP_NAME),
-        W::RefCastNonNull(HeapType::Concrete(constructors)),
-        W::I32Const(0),
-        W::ArrayGet(constructors),
+        W::LocalSet(POSITION),
+        W::Block(BlockType::Empty),
+        W::Loop(BlockType::Empty),
+        W::LocalGet(POSITION),
+        W::LocalGet(LENGTH),
+        W::I32GeU,
+        W::BrIf(1),
+    ]);
+    references::read_element(ACTUAL, POSITION, parameters, &mut code);
+    references::read_element(REQUESTED, POSITION, parameters, &mut code);
+    code.extend([W::RefEq, W::I32Eqz, W::BrIf(2)]);
+    references::advance(POSITION, &mut code);
+    code.extend([
+        W::LocalGet(MEMBER),
+        W::RefCastNonNull(HeapType::Concrete(constructor)),
         W::Return,
         W::End,
-        W::LocalGet(0),
-        W::RefNull(NULL_REF),
-        W::LocalGet(PARAMETERS),
-        W::Call(linker.reflect_missing_executable()),
-        W::Unreachable,
-        W::End,
-        W::Call(super::super::concat::word("<init>", linker)),
-        W::LocalSet(LOOKUP_NAME),
     ]);
-    documents::field(class, CLASS_ID, 0, &mut code);
-    code.extend(standard::text(LOOKUP_NAME, string, chars));
-    code.extend([
-        W::LocalGet(PARAMETERS),
-        W::RefCastNullable(ARRAY_HEAP),
-        W::I32Const(i32::from(public)),
-        W::Call(linker.import(Import::LookupDefinedInstanceMember)),
-        W::Drop,
-        W::LocalSet(FLAGS),
-        W::Drop,
-        W::LocalSet(MEMBER),
-    ]);
-    references::verify_parameters(PARAMETERS, MEMBER, INDEX, PARAMETER, linker, &mut code)?;
-    code.extend([W::LocalGet(MEMBER), W::I32Eqz, W::If(BlockType::Empty)]);
+    references::advance(INDEX, &mut code);
     code.extend([
         W::LocalGet(0),
         W::RefNull(NULL_REF),
-        W::LocalGet(PARAMETERS),
+        W::LocalGet(REQUESTED),
         W::Call(linker.reflect_missing_executable()),
         W::Unreachable,
-    ]);
-    code.extend([
         W::End,
-        W::LocalGet(PARAMETERS),
-        W::RefIsNull,
-        W::If(BlockType::Result(PAYLOAD)),
-        W::I32Const(0),
-        W::ArrayNewDefault(parameters),
-        W::Else,
-        W::LocalGet(PARAMETERS),
-        W::Call(linker.array_helper(ArrayHelper::Clone)),
-        W::End,
-        W::LocalSet(PARAMETERS),
     ]);
-    ResolvedExecutable {
-        owner: 0,
-        parameters: PARAMETERS,
-        member: MEMBER,
-        flags: FLAGS,
-    }
-    .emit(None, linker, &mut code)?;
-    code.push(W::End);
-    let signature = Signature {
-        params: vec![Value::Ref(class), Value::Ref(parameters)],
-        result: Some(Value::Ref(constructor)),
-    };
     Ok((
-        signature,
+        Signature {
+            params: vec![Value::Ref(class), Value::Ref(parameters)],
+            result: Some(Value::Ref(constructor)),
+        },
         Body::new(
-            [ValType::I32, ValType::I32, ValType::I32, PAYLOAD, PAYLOAD],
+            [
+                PAYLOAD,
+                PAYLOAD,
+                PAYLOAD,
+                ValType::I32,
+                ValType::I32,
+                ValType::I32,
+            ],
             code,
         ),
     ))

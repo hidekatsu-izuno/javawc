@@ -4,11 +4,13 @@ mod adapt;
 mod array;
 mod array_factory;
 pub(in crate::wasm::bytecode) mod binding;
+mod clauses;
 mod combine;
 pub(in crate::wasm::bytecode) mod direct;
 pub(in crate::wasm::bytecode) mod explicit;
 pub(in crate::wasm::bytecode) mod fields;
 mod invoker;
+mod loops;
 pub(in crate::wasm::bytecode) mod member;
 pub(super) mod routing;
 pub(in crate::wasm::bytecode) mod special;
@@ -42,7 +44,7 @@ const AS_TYPE_CACHE: u32 = 4;
 pub(in crate::wasm::bytecode) const FIELDS: &[ValType] =
     &[PAYLOAD, PAYLOAD, ValType::I32, ValType::I32, PAYLOAD];
 const IDENTITY: i32 = 1;
-pub(super) const SITE_INVOKER: i32 = unwind::END;
+pub(super) const SITE_INVOKER: i32 = clauses::KIND_ID + 1;
 pub(super) const UNINITIALIZED: i32 = SITE_INVOKER + 1;
 const ERASED: &str = "([Ljava/lang/Object;)Ljava/lang/Object;";
 const FROM_CLASS: &str = "(Ljava/lang/Class;)Ljava/lang/invoke/MethodHandle;";
@@ -62,6 +64,10 @@ pub(in crate::wasm::bytecode) struct Features {
     thrower: bool,
     catching: bool,
     cleanup: bool,
+    clauses: bool,
+    loops: bool,
+    counted: bool,
+    iterated: bool,
     adapt: bool,
     array: bool,
     array_factories: u8,
@@ -92,6 +98,11 @@ pub(in crate::wasm::bytecode) enum Method {
     FilterArguments,
     FilterReturn,
     Drop { list: bool },
+    Clauses,
+    Loop(loops::Kind),
+    CountFromZero,
+    DropToMatch,
+    DropReturn,
     Unreflect(unreflect::Operation),
     FindField(bool, Access),
     Identity,
@@ -255,6 +266,54 @@ impl Method {
         ),
         (
             FACTORY,
+            "loop",
+            "([[Ljava/lang/invoke/MethodHandle;)Ljava/lang/invoke/MethodHandle;",
+            Self::Clauses,
+        ),
+        (
+            FACTORY,
+            "iteratedLoop",
+            routing::GUARD_DESC,
+            Self::Loop(loops::Kind::Iterated),
+        ),
+        (
+            FACTORY,
+            "countedLoop",
+            routing::GUARD_DESC,
+            Self::CountFromZero,
+        ),
+        (
+            FACTORY,
+            "countedLoop",
+            loops::RANGE,
+            Self::Loop(loops::Kind::Counted),
+        ),
+        (
+            FACTORY,
+            "whileLoop",
+            routing::GUARD_DESC,
+            Self::Loop(loops::Kind::While),
+        ),
+        (
+            FACTORY,
+            "doWhileLoop",
+            routing::GUARD_DESC,
+            Self::Loop(loops::Kind::DoWhile),
+        ),
+        (
+            FACTORY,
+            "dropArgumentsToMatch",
+            loops::MATCH_DESC,
+            Self::DropToMatch,
+        ),
+        (
+            FACTORY,
+            "dropReturn",
+            "(Ljava/lang/invoke/MethodHandle;)Ljava/lang/invoke/MethodHandle;",
+            Self::DropReturn,
+        ),
+        (
+            FACTORY,
             "permuteArguments",
             routing::PERMUTE_DESC,
             Self::Permute,
@@ -400,6 +459,8 @@ impl Method {
     pub(super) fn since(self) -> u16 {
         match self {
             Self::TableSwitch => 17,
+            Self::DropReturn => 16,
+            Self::Clauses | Self::Loop(_) | Self::CountFromZero | Self::DropToMatch => 9,
             Self::Array {
                 positional: true, ..
             }
@@ -429,6 +490,7 @@ impl Method {
             | Self::FilterArguments
             | Self::Insert
             | Self::Permute
+            | Self::Clauses
             | Self::Drop { list: false } => STATIC | VARARGS,
             Self::Throw
             | Self::Catch
@@ -437,6 +499,10 @@ impl Method {
             | Self::Fold(_)
             | Self::FilterReturn
             | Self::Guard
+            | Self::Loop(_)
+            | Self::CountFromZero
+            | Self::DropToMatch
+            | Self::DropReturn
             | Self::Drop { list: true } => STATIC,
             Self::Erased => NATIVE | FINAL | VARARGS,
             _ => 0,
@@ -451,7 +517,11 @@ impl Method {
         let features = &mut linker.handle_features;
         match self {
             Self::Insert | Self::Drop { .. } => features.binding = true,
-            Self::Permute => features.permute = true,
+            Self::Permute | Self::DropToMatch => features.permute = true,
+            Self::Clauses => features.clauses = true,
+            Self::Loop(loops::Kind::Counted) => features.counted = true,
+            Self::Loop(loops::Kind::Iterated) => features.iterated = true,
+            Self::Loop(_) => features.loops = true,
             Self::Guard => features.guard = true,
             Self::TableSwitch => features.table_switch = true,
             Self::Invoker(_) => features.invoker = true,
@@ -459,7 +529,7 @@ impl Method {
             Self::Catch => features.catching = true,
             Self::Finally => features.cleanup = true,
             Self::Collect | Self::Fold(_) => features.combine = true,
-            Self::AsType => features.adapt = true,
+            Self::AsType | Self::DropReturn => features.adapt = true,
             Self::ArrayFactory(op) => features.array_factories |= op.bit(),
             Self::Array { .. } => features.array = true,
             Self::Explicit => features.explicit = true,
@@ -484,6 +554,11 @@ impl Method {
             Self::AsType => return adapt::create(class, linker, code),
             Self::BindTo => return binding::bind_to(class, linker, code),
             Self::Drop { list } => return binding::drop_arguments(list, linker, code),
+            Self::Clauses => return clauses::create(class, linker, code),
+            Self::CountFromZero => return loops::from_zero(class, linker, code),
+            Self::Loop(kind) => return loops::create(kind, class, linker, code),
+            Self::DropToMatch => return routing::drop_to_match(linker, code),
+            Self::DropReturn => return adapt::drop_return(linker, code),
             Self::Permute => return routing::permute(linker, code),
             Self::Collect => return combine::create(false, true, linker, code),
             Self::Fold(positional) => return combine::create(true, positional, linker, code),
@@ -753,6 +828,18 @@ pub(in crate::wasm::bytecode) fn dispatch<R: Read + Seek>(
     }
     if features.thrower || features.catching || features.cleanup {
         unwind::dispatch(class, array, linker, code)?;
+    }
+    if features.clauses {
+        clauses::dispatch(class, array, linker, code)?;
+    }
+    if features.counted {
+        loops::sequence_dispatch(false, class, array, linker, code)?;
+    }
+    if features.iterated {
+        loops::sequence_dispatch(true, class, array, linker, code)?;
+    }
+    if features.loops {
+        loops::dispatch(class, array, linker, code)?;
     }
     if features.adapt {
         adapt::invoke(class, linker, code)?;

@@ -146,6 +146,9 @@ pub(super) fn parse<R: Read + Seek>(
     code.extend(standard::text(LABEL, strings, chars));
     code.push(W::End);
     field(class, OPTIONS, 0, code);
+    if linker.classes.target_release() == 8 {
+        code.extend([W::I32Const(abi::LEGACY_BYTE_ERRORS), W::I32Or]);
+    }
     code.extend([
         W::LocalGet(CHAR_MODE),
         W::I32Or,
@@ -292,15 +295,23 @@ pub(super) fn event<R: Read + Seek>(
         code.push(W::End);
     }
 
-    code.extend(case(abi::UNSUPPORTED_ENCODING));
-    code.extend(item(0));
-    code.push(W::LocalSet(ERROR_VALUE));
-    exceptions::throw_new_with_message(
-        linker.exception(Builtin::Document(UnsupportedEncoding)),
-        W::LocalGet(ERROR_VALUE),
-        code,
-    );
-    code.push(W::End);
+    for (kind, class) in [
+        (abi::UNSUPPORTED_ENCODING, UnsupportedEncoding),
+        (abi::MALFORMED_BYTES, MalformedByteSequence),
+    ] {
+        if kind == abi::MALFORMED_BYTES && linker.classes.target_release() != 8 {
+            continue;
+        }
+        code.extend(case(kind));
+        code.extend(item(0));
+        code.push(W::LocalSet(ERROR_VALUE));
+        exceptions::throw_new_with_message(
+            linker.exception(Builtin::Document(class)),
+            W::LocalGet(ERROR_VALUE),
+            code,
+        );
+        code.push(W::End);
+    }
 
     let exception = linker.exception(Builtin::Document(SaxParsingError));
     for (kind, method) in [(abi::FATAL, "fatalError"), (abi::VALIDITY_ERROR, "error")] {

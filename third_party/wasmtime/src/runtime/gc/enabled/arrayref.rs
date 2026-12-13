@@ -265,6 +265,23 @@ impl ExactSizeIterator for RepeatN<'_> {
     }
 }
 
+// Only numeric, non-reference fields may bypass the GC write barrier.
+#[derive(Clone, Copy)]
+enum PackedSlice<'a> {
+    I8(&'a [u8]),
+    I8Fill { byte: u8, len: u32 },
+    I16(&'a [u16]),
+    IndexLe(&'a [u8]),
+}
+
+fn write_i16(dst: &mut [u8], src: &[u16]) {
+    let (words, tail) = dst.as_chunks_mut::<2>();
+    debug_assert!(tail.is_empty() && words.len() == src.len());
+    for (word, unit) in words.iter_mut().zip(src) {
+        *word = unit.to_le_bytes();
+    }
+}
+
 impl ArrayRef {
     /// Allocate a new `array` of the given length, with every element
     /// initialized to `elem`.
@@ -379,6 +396,20 @@ impl ArrayRef {
     ) -> Result<Rooted<ArrayRef>> {
         store
             .retry_after_gc_async(limiter, (), asyncness, |store, ()| {
+                // Packed i8 fields store the low byte of an i32. A repeated
+                // value needs one type check and no per-element GC barriers.
+                if let Val::I32(value) = *elem
+                    && allocator.ty.element_type().is_i8()
+                {
+                    return Self::new_from_packed_slice_inner(
+                        store,
+                        allocator,
+                        PackedSlice::I8Fill {
+                            byte: value.to_le_bytes()[0],
+                            len,
+                        },
+                    );
+                }
                 Self::new_from_iter(store, allocator, RepeatN(elem, len))
             })
             .await
@@ -646,18 +677,60 @@ impl ArrayRef {
     ) -> Result<Rooted<ArrayRef>> {
         store
             .retry_after_gc_async(limiter, (), asyncness, |store, ()| {
-                Self::new_from_i8_slice_inner(store, allocator, elems)
+                Self::new_from_packed_slice_inner(store, allocator, PackedSlice::I8(elems))
             })
             .await
     }
 
-    /// Allocate a new array initialized from a slice of `i8` bytes.
-    ///
-    /// Does not attempt a GC on OOM; leaves that to callers.
-    fn new_from_i8_slice_inner(
+    /// Allocate an `i16` array from raw 16-bit elements, without converting
+    /// them to scalar values. Immutable arrays can also be initialized here.
+    /// Returns an error for a non-i16 allocator or an oversized allocation.
+    /// Panics if the allocator belongs to another store.
+    pub fn new_from_i16_slice(
+        mut store: impl AsContextMut,
+        allocator: &ArrayRefPre,
+        elems: &[u16],
+    ) -> Result<Rooted<ArrayRef>> {
+        let (mut limiter, store) = store
+            .as_context_mut()
+            .0
+            .validate_sync_resource_limiter_and_store_opaque()?;
+        vm::assert_ready(store.retry_after_gc_async(
+            limiter.as_mut(),
+            (),
+            Asyncness::No,
+            |store, ()| {
+                Self::new_from_packed_slice_inner(store, allocator, PackedSlice::I16(elems))
+            },
+        ))
+    }
+
+    /// Initialize a numeric i16 or i32 array from little-endian Wasm data.
+    /// Rejects reference arrays and partial elements before allocation.
+    pub fn new_from_index_le(
+        mut store: impl AsContextMut,
+        allocator: &ArrayRefPre,
+        bytes: &[u8],
+    ) -> Result<Rooted<ArrayRef>> {
+        let (mut limiter, store) = store
+            .as_context_mut()
+            .0
+            .validate_sync_resource_limiter_and_store_opaque()?;
+        vm::assert_ready(store.retry_after_gc_async(
+            limiter.as_mut(),
+            (),
+            Asyncness::No,
+            |store, ()| {
+                Self::new_from_packed_slice_inner(store, allocator, PackedSlice::IndexLe(bytes))
+            },
+        ))
+    }
+
+    // Does not attempt a GC on OOM; the caller owns the retry.
+    fn new_from_packed_slice_inner(
         store: &mut StoreOpaque,
         allocator: &ArrayRefPre,
-        elems: &[u8],
+        elems: PackedSlice<'_>,
     ) -> Result<Rooted<ArrayRef>> {
         assert_eq!(
             store.id(),
@@ -666,13 +739,38 @@ impl ArrayRef {
         );
 
         let elem_ty = allocator.ty.element_type();
-        ensure!(
-            elem_ty.is_i8(),
-            "element type mismatch: cannot initialize an array of `{elem_ty}` elements from a slice of `i8`s"
-        );
-
-        let len = u32::try_from(elems.len())?;
+        let (len, width) = match elems {
+            PackedSlice::IndexLe(bytes) => {
+                let width = match elem_ty {
+                    crate::StorageType::I16 => 2,
+                    crate::StorageType::ValType(ValType::I32) => 4,
+                    _ => crate::bail!("index array must have i16 or i32 elements"),
+                };
+                ensure!(bytes.len() % width == 0, "partial index element");
+                (bytes.len() / width, width as u32)
+            }
+            PackedSlice::I8(bytes) => {
+                ensure!(elem_ty.is_i8(), "array elements must be i8");
+                (bytes.len(), 1)
+            }
+            PackedSlice::I8Fill { len, .. } => {
+                ensure!(elem_ty.is_i8(), "array elements must be i8");
+                (usize::try_from(len)?, 1)
+            }
+            PackedSlice::I16(units) => {
+                ensure!(elem_ty.is_i16(), "array elements must be i16");
+                (units.len(), 2)
+            }
+        };
+        let len = u32::try_from(len)?;
+        let size = len
+            .checked_mul(width)
+            .context("array byte size overflows")?;
         let layout = allocator.layout();
+        layout
+            .base_size
+            .checked_add(size)
+            .context("array size overflows")?;
 
         let arrayref = store
             .require_gc_store_mut()?
@@ -684,10 +782,16 @@ impl ArrayRef {
         // must eagerly deallocate it before the next GC.
         let mut store = AutoAssertNoGc::new(store);
         match (|| {
-            store
+            let dst = store
                 .require_gc_store_mut()?
                 .gc_object_data(arrayref.as_gc_ref())?
-                .copy_from_slice(layout.base_size, elems)
+                .slice_mut(layout.base_size, size)?;
+            match elems {
+                PackedSlice::I8(bytes) | PackedSlice::IndexLe(bytes) => dst.copy_from_slice(bytes),
+                PackedSlice::I8Fill { byte, .. } => dst.fill(byte),
+                PackedSlice::I16(units) => write_i16(dst, units),
+            }
+            Ok(())
         })() {
             Ok(()) => Ok(Rooted::new(&mut store, arrayref.into())),
             Err(e) => {
@@ -738,7 +842,7 @@ impl ArrayRef {
         dst: &mut [u8],
     ) -> Result<()> {
         let mut store = AutoAssertNoGc::new(store.as_context_mut().0);
-        let (array, offset, count) = self.i8_range(&store, start, dst.len(), false)?;
+        let (array, offset, count) = self.packed_range(&store, start, dst.len(), false, 1)?;
         let data = store
             .require_gc_store_mut()?
             .gc_object_data(array.as_gc_ref())?;
@@ -758,26 +862,72 @@ impl ArrayRef {
         src: &[u8],
     ) -> Result<()> {
         let mut store = AutoAssertNoGc::new(store.as_context_mut().0);
-        let (array, offset, _) = self.i8_range(&store, start, src.len(), true)?;
+        let (array, offset, _) = self.packed_range(&store, start, src.len(), true, 1)?;
         store
             .require_gc_store_mut()?
             .gc_object_data(array.as_gc_ref())?
             .copy_from_slice(offset, src)
     }
 
-    fn i8_range(
+    /// Copy a range of `i16` elements into `dst`. The start is an element index.
+    /// Returns an error on a type mismatch, unrooted array or invalid range.
+    pub fn copy_i16_range_to_slice(
+        &self,
+        mut store: impl AsContextMut,
+        start: u32,
+        dst: &mut [u16],
+    ) -> Result<()> {
+        let mut store = AutoAssertNoGc::new(store.as_context_mut().0);
+        let (array, offset, size) = self.packed_range(&store, start, dst.len(), false, 2)?;
+        let bytes = store
+            .require_gc_store_mut()?
+            .gc_object_data(array.as_gc_ref())?
+            .slice(offset, size)?;
+        let (words, tail) = bytes.as_chunks::<2>();
+        debug_assert!(tail.is_empty() && words.len() == dst.len());
+        for (unit, word) in dst.iter_mut().zip(words) {
+            *unit = u16::from_le_bytes(*word);
+        }
+        Ok(())
+    }
+
+    /// Copy `src` into a mutable `i16` array starting at the given element.
+    /// Returns an error on a type mismatch, immutable or unrooted array, or invalid range.
+    pub fn copy_i16_range_from_slice(
+        &self,
+        mut store: impl AsContextMut,
+        start: u32,
+        src: &[u16],
+    ) -> Result<()> {
+        let mut store = AutoAssertNoGc::new(store.as_context_mut().0);
+        let (array, offset, size) = self.packed_range(&store, start, src.len(), true, 2)?;
+        let dst = store
+            .require_gc_store_mut()?
+            .gc_object_data(array.as_gc_ref())?
+            .slice_mut(offset, size)?;
+        write_i16(dst, src);
+        Ok(())
+    }
+
+    fn packed_range(
         &self,
         store: &AutoAssertNoGc<'_>,
         start: u32,
         count: usize,
         write: bool,
+        width: u32,
     ) -> Result<(VMArrayRef, u32, u32)> {
         assert!(
             self.comes_from_same_store(store),
             "attempted to use an array with the wrong store",
         );
         let field = self.field_ty(store)?;
-        ensure!(field.element_type().is_i8(), "array elements must be i8");
+        let element = field.element_type();
+        ensure!(
+            (width == 1 && element.is_i8()) || (width == 2 && element.is_i16()),
+            "array elements must be i{}",
+            width * 8
+        );
         ensure!(
             !write || field.mutability().is_var(),
             "array elements are not mutable",
@@ -787,14 +937,21 @@ impl ArrayRef {
         let count = u32::try_from(count)?;
         ensure!(
             start <= len && count <= len - start,
-            "array byte range starting at {start} with length {count} exceeds {len}",
+            "array range starting at {start} with length {count} exceeds {len}",
         );
         let offset = self
             .layout(store)?
             .base_size
-            .checked_add(start)
+            .checked_add(
+                start
+                    .checked_mul(width)
+                    .context("array byte index overflows")?,
+            )
             .context("array byte range offset overflows")?;
-        Ok((array, offset, count))
+        let size = count
+            .checked_mul(width)
+            .context("array byte length overflows")?;
+        Ok((array, offset, size))
     }
 
     #[inline]

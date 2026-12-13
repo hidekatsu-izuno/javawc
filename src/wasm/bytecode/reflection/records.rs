@@ -49,7 +49,7 @@ pub(in crate::wasm::bytecode) struct Records {
 
 type Components = Result<Vec<Component>, MissingType>;
 
-struct MissingType {
+pub(super) struct MissingType {
     no_class_def: u32,
     class_not_found: u32,
     type_name: u32,
@@ -57,7 +57,17 @@ struct MissingType {
 }
 
 impl MissingType {
-    fn emit(&self, cause: u32, code: &mut Vec<W<'static>>) {
+    pub(super) fn new<R: Read + Seek>(name: &str, linker: &mut Linker<R>) -> Self {
+        let cause = super::super::signature_resolution::missing_binary_name(name);
+        Self {
+            no_class_def: linker.exception(Builtin::NoClassDefFoundError),
+            class_not_found: linker.exception(Builtin::ClassNotFoundException),
+            type_name: word(name, linker),
+            cause_name: word(&cause, linker),
+        }
+    }
+
+    pub(super) fn emit(&self, cause: u32, code: &mut Vec<W<'static>>) {
         code.extend(exceptions::new_throwable(
             self.class_not_found,
             W::RefNull(NULL_REF),
@@ -163,12 +173,7 @@ impl Records {
                     };
                     // A record can be loaded before its component types are resolved.
                     // Raise the deferred error only when its components are requested.
-                    return Ok(Some(Err(MissingType {
-                        no_class_def: linker.exception(Builtin::NoClassDefFoundError),
-                        class_not_found: linker.exception(Builtin::ClassNotFoundException),
-                        type_name: word(name, linker),
-                        cause_name: word(&missing.replace('/', "."), linker),
-                    })));
+                    return Ok(Some(Err(MissingType::new(name, linker))));
                 }
             };
             ensure!(

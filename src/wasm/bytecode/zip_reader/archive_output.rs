@@ -1,5 +1,7 @@
 //! ZipOutputStream keeps deflation, writes and Java exceptions in the guest.
 
+mod jar_output;
+
 use wasm_encoder::{BlockType, HeapType, RefType};
 
 use crate::{
@@ -23,6 +25,7 @@ use super::{
     input, output, set,
 };
 
+const QUEUE: Builtin = Builtin::Collections(super::super::collections::Class::ArrayDeque);
 const ARCHIVE: Builtin = Builtin::ZipReader(Class::ArchiveOutput);
 const BASE: Builtin = Builtin::ZipReader(Class::Deflating);
 const ENTRY: Builtin = Builtin::ZipReader(Class::Entry);
@@ -42,6 +45,7 @@ const METHOD: u32 = HOST + 5;
 const WRITTEN: u32 = HOST + 6;
 const FINISHED: u32 = HOST + 7;
 const CLOSED: u32 = HOST + 8;
+const ENTRIES: u32 = HOST + 9;
 pub(super) const FIELDS: &[ValType] = &[
     ValType::Ref(RefType::EXTERNREF),
     PAYLOAD,
@@ -52,11 +56,14 @@ pub(super) const FIELDS: &[ValType] = &[
     ValType::I64,
     ValType::I32,
     ValType::I32,
+    PAYLOAD,
 ];
 
 #[derive(Clone, Copy)]
 pub(in crate::wasm::bytecode) enum Method {
     Init(bool),
+    JarInit(bool),
+    JarEntry,
     Comment,
     Compression,
     Level,
@@ -70,6 +77,9 @@ pub(in crate::wasm::bytecode) enum Method {
 impl Method {
     runtime_methods! {
         [pub(super) fn] class, _name, descriptor => Self;
+        (Class::JarOutput, "<init>", "(Ljava/io/OutputStream;)V" | "(Ljava/io/OutputStream;Ljava/util/jar/Manifest;)V") =>
+            Self::JarInit(descriptor != "(Ljava/io/OutputStream;)V"),
+        (Class::JarOutput, "putNextEntry", "(Ljava/util/zip/ZipEntry;)V") => Self::JarEntry,
         (Class::ArchiveOutput, "<init>", "(Ljava/io/OutputStream;)V" | "(Ljava/io/OutputStream;Ljava/nio/charset/Charset;)V") =>
             Self::Init(descriptor != "(Ljava/io/OutputStream;)V"),
         (Class::ArchiveOutput, "setComment", "(Ljava/lang/String;)V") => Self::Comment,
@@ -94,7 +104,13 @@ impl Method {
     pub(super) fn throws_io(self) -> bool {
         matches!(
             self,
-            Self::Entry | Self::CloseEntry | Self::Write | Self::Finish | Self::Close
+            Self::JarInit(_)
+                | Self::JarEntry
+                | Self::Entry
+                | Self::CloseEntry
+                | Self::Write
+                | Self::Finish
+                | Self::Close
         )
     }
 
@@ -112,9 +128,11 @@ impl Method {
             string: linker.runtime_string(),
         };
         match self {
+            Self::JarInit(manifest) => jar_output::initialize(class, manifest, linker, code),
+            Self::JarEntry => jar_output::put_entry(class, layout.bytes, linker, code),
             Self::Init(charset) => initialize(layout, charset, linker, code),
             Self::Comment => {
-                encode(layout, 1, linker, code)?;
+                encode(layout, 1, 2, linker, code)?;
                 code.extend([
                     W::LocalTee(2),
                     W::RefIsNull,
@@ -230,6 +248,14 @@ fn initialize<R: Read + Seek>(
         [W::StructNewDefault(linker.builtin_instance(checksum::CRC))],
         code,
     );
+    let queue = linker.builtin_instance(QUEUE);
+    let queue_init = construct(layout.class, QUEUE, queue, queue, "()V", linker)?;
+    code.extend([
+        W::StructNewDefault(queue),
+        W::LocalTee(scratch),
+        W::Call(queue_init),
+    ]);
+    set(layout.class, 0, ENTRIES, [W::LocalGet(scratch)], code);
     set(layout.class, 0, METHOD, [W::I32Const(DEFLATED)], code);
     set(
         layout.class,
@@ -269,7 +295,17 @@ fn start_entry<R: Read + Seek>(
         W::If(BlockType::Empty),
     ]);
     let clock = static_call(l.class, Builtin::System, "currentTimeMillis", "()J", linker)?;
-    set(l.entry, 1, entry::TIME, [W::Call(clock)], code);
+    set(
+        l.entry,
+        1,
+        entry::TIME,
+        [
+            W::Call(clock),
+            W::Call(linker.import(Import::ZipPackTime)),
+            W::Drop,
+        ],
+        code,
+    );
     code.push(W::End);
     field(l.entry, entry::METHOD, 1, code);
     code.extend([
@@ -373,21 +409,51 @@ fn start_entry<R: Read + Seek>(
     code.push(W::LocalSet(NAME));
     handle(l, code);
     code.extend(standard::text(NAME, l.string, l.chars));
-    encode(l, NAME, linker, code)?;
+    encode(l, NAME, HEADER, linker, code)?;
     code.push(cast(l.bytes));
     field(l.entry, entry::EXTRA, 1, code);
     code.push(W::RefCastNullable(HeapType::Concrete(l.bytes)));
     field(l.entry, entry::COMMENT, 1, code);
     code.push(W::LocalSet(NAME));
-    encode(l, NAME, linker, code)?;
+    // Only the estimated CEN size is needed here. The entry may be edited
+    // until finish(), including replacing an initially unencodable comment.
+    code.extend([
+        W::LocalGet(NAME),
+        W::RefIsNull,
+        W::If(BlockType::Result(PAYLOAD)),
+        W::RefNull(NULL_REF),
+        W::Else,
+    ]);
+    encoded_bytes(l, NAME, linker, code)?;
+    code.push(W::End);
     code.push(W::RefCastNullable(HeapType::Concrete(l.bytes)));
     code.extend([W::LocalGet(METHOD_VALUE), W::LocalGet(FLAGS), W::I32Or]);
     for slot in [entry::SIZE, entry::COMPRESSED, entry::CRC, entry::TIME] {
         field(l.entry, slot, 1, code);
     }
+    entry::times::encode(l.entry, 1, linker, code)?;
+    use crate::wasm::archive_runtime::zip_file as abi;
+    code.push(W::I32Const(
+        abi::RAW_DOS
+            | if linker.classes.target_release() == 8 {
+                abi::LEGACY
+            } else {
+                0
+            },
+    ));
     code.extend(template(l.bytes));
-    code.push(W::Call(linker.import(Import::ZipOutputEntry)));
+    code.push(W::Call(linker.import(Import::ZipOutputEntryTimed)));
     check_frame(l, HEADER, EXPLANATION, linker, code);
+    field(l.class, ENTRIES, 0, code);
+    code.extend([
+        W::LocalGet(1),
+        W::Call(virtual_call(
+            QUEUE,
+            "addLast",
+            "(Ljava/lang/Object;)V",
+            linker,
+        )?),
+    ]);
     set(l.class, 0, CURRENT, [W::LocalGet(1)], code);
     set(l.class, 0, WRITTEN, [W::I64Const(0)], code);
     write_chunk(l, HEADER, linker, code)?;
@@ -565,12 +631,45 @@ fn finish<R: Read + Seek>(
         W::Block(BlockType::Empty),
         W::Loop(BlockType::Empty),
     ]);
-    handle(l, code);
+    const NEXT: u32 = 2;
+    const TEXT: u32 = 3;
+    field(l.class, ENTRIES, 0, code);
+    code.extend([
+        W::Call(virtual_call(
+            QUEUE,
+            "peekFirst",
+            "()Ljava/lang/Object;",
+            linker,
+        )?),
+        W::LocalTee(NEXT),
+        W::RefIsNull,
+        W::If(BlockType::Empty),
+    ]);
     field(l.class, COMMENT, 0, code);
-    code.push(W::RefCastNullable(HeapType::Concrete(l.bytes)));
+    code.extend([W::LocalSet(TEXT), W::Else]);
+    field(l.entry, entry::COMMENT, NEXT, code);
+    code.push(W::LocalSet(TEXT));
+    encode(l, TEXT, HEADER, linker, code)?;
+    code.push(W::LocalSet(TEXT));
+    field(l.class, ENTRIES, 0, code);
+    code.extend([
+        W::Call(virtual_call(
+            QUEUE,
+            "removeFirst",
+            "()Ljava/lang/Object;",
+            linker,
+        )?),
+        W::Drop,
+        W::End,
+    ]);
+    handle(l, code);
+    code.extend([
+        W::LocalGet(TEXT),
+        W::RefCastNullable(HeapType::Concrete(l.bytes)),
+    ]);
     code.extend(template(l.bytes));
     code.extend([
-        W::Call(linker.import(Import::ZipOutputFinish)),
+        W::Call(linker.import(Import::ZipOutputFinishEntry)),
         W::LocalTee(HEADER),
         W::RefIsNull,
         W::BrIf(1),
@@ -589,7 +688,7 @@ fn finish<R: Read + Seek>(
         W::End,
     ]);
     set(l.class, 0, FINISHED, [W::I32Const(1)], code);
-    Ok(vec![PAYLOAD])
+    Ok(vec![PAYLOAD; 3])
 }
 
 fn construct<R: Read + Seek>(
@@ -705,6 +804,7 @@ fn write_chunk<R: Read + Seek>(
 fn encode<R: Read + Seek>(
     l: Layout,
     value: u32,
+    scratch: u32,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<()> {
@@ -714,17 +814,26 @@ fn encode<R: Read + Seek>(
         W::If(BlockType::Result(PAYLOAD)),
         W::RefNull(NULL_REF),
         W::Else,
-        W::LocalGet(value),
     ]);
+    encoded_bytes(l, value, linker, code)?;
+    code.extend([W::LocalTee(scratch), W::RefIsNull, W::If(BlockType::Empty)]);
+    code.extend(exceptions::throw_new(
+        linker.exception(Builtin::IllegalArgumentException),
+    ));
+    code.extend([W::End, W::LocalGet(scratch), W::End]);
+    Ok(())
+}
+
+fn encoded_bytes<R: Read + Seek>(
+    l: Layout,
+    value: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    code.extend(standard::text(value, l.string, l.chars));
     field(l.class, CODER, 0, code);
-    code.extend([
-        W::Call(virtual_call(
-            Builtin::String,
-            "getBytes",
-            "(Ljava/nio/charset/Charset;)[B",
-            linker,
-        )?),
-        W::End,
-    ]);
+    input::charset_label(l.string, l.chars, linker, code)?;
+    code.extend(template(l.bytes));
+    code.push(W::Call(linker.import(Import::ZipEncodeText)));
     Ok(())
 }

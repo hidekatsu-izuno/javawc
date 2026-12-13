@@ -144,14 +144,15 @@ impl AnnotationMetadata {
 /// Reads declaration annotations without decoding method bodies.
 pub(crate) fn runtime_annotations(
     bytes: &[u8],
-    remap_servlet: bool,
+    namespace: super::JakartaNamespace<'_>,
     include: impl Fn(&str) -> bool,
 ) -> Result<Vec<RuntimeAnnotation>> {
     let mut input = Reader::new(bytes);
     ensure!(input.u32()? == 0xcafebabe, "invalid classfile magic");
     input.bytes(4)?; // Version
     let mut pool = Pool::read(&mut input)?;
-    pool.remap_servlet = remap_servlet;
+    pool.remap_servlet = namespace.enabled;
+    pool.aliases = namespace.aliases.cloned();
     input.bytes(6)?; // Access flags, this class, and superclass
     let interfaces = usize::from(input.u16()?);
     input.bytes(interfaces * 2)?;
@@ -180,14 +181,15 @@ pub(crate) fn runtime_annotations(
 /// Reads hierarchy and matching declaration annotations without decoding method bodies.
 pub(crate) fn class_declarations(
     bytes: &[u8],
-    remap_servlet: bool,
+    namespace: super::JakartaNamespace<'_>,
     include: impl Fn(&str) -> bool,
 ) -> Result<ClassDeclarations> {
     let mut input = Reader::new(bytes);
     ensure!(input.u32()? == 0xcafebabe, "invalid classfile magic");
     input.bytes(4)?; // Version
     let mut pool = Pool::read(&mut input)?;
-    pool.remap_servlet = remap_servlet;
+    pool.remap_servlet = namespace.enabled;
+    pool.aliases = namespace.aliases.cloned();
     let access = input.u16()?;
     let name = pool.class(input.u16()?)?;
     let mut parents = Vec::new();

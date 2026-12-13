@@ -5,13 +5,26 @@ use http_tls::legacy;
 
 pub(super) const COOKIE_CALLBACK_FAILED: i32 = i32::MIN;
 
-pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
+pub(super) fn link<T: 'static>(
+    linker: &mut Linker<T>,
+    runtime: fn(&mut T) -> &mut super::super::Runtime,
+) -> Result<()> {
     linker.func_wrap(
         abi::MODULE,
         Import::OpenHttpUrl.name(),
-        |mut caller: Caller<'_, T>, source: GuestArray, release: i32| {
+        move |mut caller: Caller<'_, T>, source: GuestArray, release: i32| {
             let text = string(&mut caller, &source)?;
-            match fetch(&text, release, &Method::GET, HeaderMap::new(), true, None) {
+            let agent = request_headers::url_user_agent(runtime(caller.data_mut()), release);
+            match runtime::in_tokio(fetch_async(
+                &text,
+                release,
+                &Method::GET,
+                HeaderMap::new(),
+                true,
+                agent,
+                None,
+                None,
+            )) {
                 Ok(response) if response.status < 400 => Ok((
                     response.status,
                     Some(ExternRef::new(&mut caller, response.body)?),
@@ -37,6 +50,7 @@ pub(super) struct Received {
 }
 
 pub(super) struct Legacy {
+    pub(super) strict_post: Arc<std::sync::atomic::AtomicBool>,
     pub(super) timeouts: legacy::Timeouts,
     pub(super) prepared: Option<legacy::Connection>,
     pub(super) body: Option<RequestBody>,
@@ -64,19 +78,6 @@ fn legacy_status(error: Error, release: i32) -> i32 {
     } else {
         error_status(error.into(), false)
     }
-}
-
-pub(super) fn fetch(
-    source: &str,
-    release: i32,
-    method: &Method,
-    headers: HeaderMap,
-    follow: bool,
-    legacy: Option<Legacy>,
-) -> std::result::Result<Received, i32> {
-    runtime::in_tokio(fetch_async(
-        source, release, method, headers, follow, legacy, None,
-    ))
 }
 
 pub(super) fn cookie_address(source: &str, release: i32) -> Option<String> {
@@ -113,6 +114,7 @@ pub(super) async fn fetch_async(
     method: &Method,
     mut headers: HeaderMap,
     follow: bool,
+    user_agent: HeaderValue,
     mut legacy: Option<Legacy>,
     cookie_source: Option<Arc<cookies::Source>>,
 ) -> std::result::Result<Received, i32> {
@@ -145,12 +147,14 @@ pub(super) async fn fetch_async(
             },
             version: abi::HTTP_VERSION_1_1,
             retry_limit: None,
-            replay_empty_head: false,
+            replay: super::Replay::Disabled,
+            retry_connect: None,
             observe_chunk_control: false,
             interim_limit: 0,
+            header_limit: 0,
             tls: ClientTls::default(),
             local_address: None,
-            user_agent: None,
+            user_agent: Some(user_agent),
             tls_callbacks: None,
             cookies: cookie_source,
             legacy,
@@ -167,6 +171,8 @@ pub(super) async fn fetch_async(
         | super::TransferError::MissingLocation
         | super::TransferError::RetryLimit
         | super::TransferError::BodyEof(_)
+        | super::TransferError::RetryLimitAfterConnect
+        | super::TransferError::Refused { .. }
         | super::TransferError::RetryLimitAfterNoHead
         | super::TransferError::NoResponseHead(_)
         | super::TransferError::Protocol(_) => abi::HTTP_IO_ERROR,
@@ -187,6 +193,7 @@ pub(super) async fn fetch_async(
                         &hop.headers,
                         hop.header_text,
                         abi::HTTP_REDIRECT_URL,
+                        false,
                         1,
                         redirect::DEFAULT_ATTEMPTS,
                     )

@@ -50,6 +50,7 @@ impl Batches {
     pub fn plan<R: Read + Seek>(
         definitions: &[Definition],
         linker: &Linker<R>,
+        summaries: &super::simple_methods::Summaries,
     ) -> (Vec<FunctionTarget>, Self) {
         let imports = definitions
             .iter()
@@ -81,7 +82,7 @@ impl Batches {
                     open: *open,
                     builtin: *builtin,
                     synthetic: *synthetic,
-                    cases: linker.virtual_cases(call).collect(),
+                    cases: linker.virtual_cases(call, summaries).collect(),
                 };
                 match dispatches.entry(dispatch) {
                     Entry::Occupied(shared) => {

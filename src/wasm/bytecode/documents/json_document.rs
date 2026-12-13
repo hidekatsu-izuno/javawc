@@ -185,6 +185,7 @@ pub(super) fn key_factory<R: Read + Seek>(
     code: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
     const VALUE: u32 = 1;
+    const KEY: u32 = 2;
     let key = concat::word(JSON_KEY_STRATEGY, linker);
     let get = virtual_call(MAP, "get", "(Ljava/lang/Object;)Ljava/lang/Object;", linker)?;
     let contains = virtual_call(MAP, "containsKey", "(Ljava/lang/Object;)Z", linker)?;
@@ -212,11 +213,26 @@ pub(super) fn key_factory<R: Read + Seek>(
         W::Else,
         W::LocalGet(0),
         W::Call(key),
+        W::LocalTee(KEY),
         W::Call(contains),
+    ]);
+    if linker.classes.servlet_namespace_remapped() {
+        code.extend([
+            W::If(BlockType::Result(ValType::I32)),
+            W::I32Const(1),
+            W::Else,
+            W::LocalGet(0),
+            W::Call(concat::word("javax.json.JsonConfig.keyStrategy", linker)),
+            W::LocalTee(KEY),
+            W::Call(contains),
+            W::End,
+        ]);
+    }
+    code.extend([
         W::End,
         W::If(BlockType::Empty),
         W::LocalGet(0),
-        W::Call(key),
+        W::LocalGet(KEY),
         W::Call(get),
         W::LocalSet(VALUE),
         W::Call(linker.initialize(first.owner)),
@@ -235,7 +251,7 @@ pub(super) fn key_factory<R: Read + Seek>(
         W::I32Const(abi::KEY_LAST),
         W::End,
         W::End,
-        W::Call(key),
+        W::LocalGet(KEY),
         W::LocalGet(VALUE),
         W::Call(singleton),
         W::Call(immutable),
@@ -247,7 +263,7 @@ pub(super) fn key_factory<R: Read + Seek>(
         W::Call(immutable),
         W::StructNew(instance(target, linker)),
     ]);
-    Ok(vec![PAYLOAD])
+    Ok(vec![PAYLOAD; 2])
 }
 
 fn open_reader<R: Read + Seek>(

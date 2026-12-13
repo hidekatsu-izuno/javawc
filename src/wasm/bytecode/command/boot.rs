@@ -52,29 +52,19 @@ impl Phase {
                 Launch::Unresolved {
                     binary_name,
                     dependency,
+                    signature_loader,
+                    definitions,
                 },
             ) => {
-                if dependency.is_some() {
-                    exceptions::open_catch(&mut code);
-                }
-                let absent = resource::delegation::Step::Absent(linker.application_loader());
-                code.extend([
-                    W::Call(binary_name),
-                    W::Call(linker.loader_step(absent)),
-                    W::Unreachable,
-                ]);
-                if let Some(internal_name) = dependency {
-                    // ClassLoader.defineClass translates the missing supertype
-                    // into a linkage error and preserves the loader's exception.
-                    exceptions::close_catch(&mut code);
-                    code.extend(exceptions::new_throwable(
-                        linker.exception(Builtin::NoClassDefFoundError),
-                        W::Call(linker.stack_capture(stack_trace::Capture::Ensure)),
-                        W::Call(internal_name),
-                        true,
-                    ));
-                    code.push(W::Throw(exceptions::TAG));
-                }
+                let scope = signature_loader.unwrap_or_else(|| linker.application_loader());
+                throw_missing(
+                    linker,
+                    &mut code,
+                    binary_name,
+                    dependency,
+                    scope,
+                    definitions,
+                );
             }
             (Self::Reject, _) => {
                 let (exception, message) = match launch {
@@ -158,14 +148,41 @@ impl Phase {
             Launch::Diagnostic(_) | Launch::AbstractInstance { .. } => {
                 unreachable!("ordinary JAR launch")
             }
-            Launch::Unresolved { dependency, .. } => {
-                let mut frames = Vec::new();
-                if dependency.is_some() {
-                    frames.extend(class_loading_frames(classes, true).unwrap_or_default());
-                    frames.extend(
-                        resource::delegation::Step::Absent(resource::APPLICATION).frames(release),
-                    );
-                }
+            Launch::Unresolved {
+                signature_loader: Some(scope),
+                definitions,
+                ..
+            } => {
+                // The first lookup fails before the no-argument fallback.
+                let (private, declared) = match release {
+                    8 => (2701, 2128),
+                    11 => (3166, 2473),
+                    21 => (3578, 2846),
+                    25 => (3010, 2420),
+                    _ => (-1, -1),
+                };
+                let mut frames = definition_frames(classes, definitions, scope);
+                frames.extend(
+                    [
+                        ("getDeclaredMethods0", -2),
+                        ("privateGetDeclaredMethods", private),
+                        ("getDeclaredMethod", declared),
+                    ]
+                    .into_iter()
+                    .map(|(method, line)| {
+                        resource::lookup::platform_frame(
+                            release,
+                            "java.lang.Class",
+                            method,
+                            (release != 17).then(|| "Class.java".into()),
+                            line,
+                        )
+                    }),
+                );
+                (frames, "getDeclaredMethod", true)
+            }
+            Launch::Unresolved { definitions, .. } => {
+                let mut frames = definition_frames(classes, definitions, resource::APPLICATION);
                 frames.extend(resource::lookup::lookup_frames(release, true));
                 (frames, "forName", false)
             }
@@ -184,7 +201,7 @@ impl Phase {
                 return vec![];
             };
             frames.extend([invoke, run]);
-        } else if matches!(target, Launch::Missing { .. }) {
+        } else if call == "getDeclaredMethod" {
             if let Some(lookup) = site(&base, "launch", "getMainMethod", 0) {
                 frames.extend(site(&base, "getMainMethod", call, usize::from(!args)));
                 frames.push(lookup);
@@ -339,15 +356,87 @@ fn site(file: &ClassFile, method: &str, callee: &str, mut ordinal: usize) -> Opt
 pub(in crate::wasm::bytecode) fn loader_frames<R: Read + Seek>(
     classes: &mut Classes<R>,
 ) -> Option<Vec<PlatformFrame>> {
-    class_loading_frames(classes, false)
+    class_loading_frames(classes, LoaderOperation::Find)
+}
+
+pub(in crate::wasm::bytecode) fn throw_missing<R: Read + Seek>(
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+    binary_name: u32,
+    dependency: Option<u32>,
+    scope: u8,
+    definitions: exceptions::DefinitionDepth,
+) {
+    if dependency.is_some() {
+        exceptions::open_catch(code);
+    }
+    let absent = resource::delegation::Step::Absent(if definitions.system > 0 {
+        resource::SYSTEM
+    } else {
+        scope
+    });
+    code.extend([
+        W::Call(binary_name),
+        W::Call(linker.loader_step(absent)),
+        W::Unreachable,
+    ]);
+    if let Some(internal_name) = dependency {
+        // Both class definition and reflective signature resolution
+        // preserve the loader's exception as the linkage error cause.
+        exceptions::close_catch(code);
+        code.extend(exceptions::new_throwable(
+            linker.exception(Builtin::NoClassDefFoundError),
+            W::Call(linker.stack_capture(stack_trace::Capture::Ensure)),
+            W::Call(internal_name),
+            true,
+        ));
+        code.push(W::Throw(exceptions::TAG));
+    }
+}
+
+pub(in crate::wasm::bytecode) fn definition_frames<R: Read + Seek>(
+    classes: &mut Classes<R>,
+    depth: exceptions::DefinitionDepth,
+    scope: u8,
+) -> Vec<PlatformFrame> {
+    use resource::delegation::{Step, system_definition_frames};
+    let release = classes.target_release();
+    let mut frames = Vec::new();
+    for i in 0..depth.system {
+        frames.extend(system_definition_frames(release));
+        if i + 1 == depth.system && scope == resource::APPLICATION {
+            // The parent failed while defining a class requested by Boot.
+            frames.extend(Step::Parent.frames(release));
+            frames.extend(
+                class_loading_frames(classes, LoaderOperation::Delegate).unwrap_or_default(),
+            );
+        }
+        frames.extend(Step::Absent(resource::APPLICATION).frames(release));
+    }
+    if depth.application > 0 {
+        let mut load = class_loading_frames(classes, LoaderOperation::Define).unwrap_or_default();
+        load.extend(Step::Absent(resource::APPLICATION).frames(release));
+        for _ in 0..depth.application {
+            frames.extend_from_slice(&load);
+        }
+    }
+    frames
+}
+
+#[derive(PartialEq)]
+enum LoaderOperation {
+    Find,
+    Define,
+    Delegate,
 }
 
 fn class_loading_frames<R: Read + Seek>(
     classes: &mut Classes<R>,
-    defining: bool,
+    operation: LoaderOperation,
 ) -> Option<Vec<PlatformFrame>> {
     let release = classes.target_release();
     let mut frames = Vec::new();
+    let defining = operation == LoaderOperation::Define;
     if defining {
         frames.extend(resource::delegation::define_frames(release));
     }
@@ -360,8 +449,10 @@ fn class_loading_frames<R: Read + Seek>(
     };
     let delegation = || resource::delegation::Step::Find.frames(release);
     if let Some(legacy) = classes.launcher_file(&format!("{LEGACY}/LaunchedURLClassLoader")) {
-        frames.extend(url());
-        frames.extend(delegation());
+        if operation != LoaderOperation::Delegate {
+            frames.extend(url());
+            frames.extend(delegation());
+        }
         frames.push(site(&legacy, "loadClass", "loadClass", 1)?);
         return Some(frames);
     }
@@ -388,21 +479,23 @@ fn class_loading_frames<R: Read + Seek>(
         (true, false, false) => 2,
         (false, _, has_jar_urls) => usize::from(has_jar_urls),
     };
-    if let Some(file) = nested.filter(|_| optimized) {
-        if defining {
-            frames.push(site(&jar, "defineClass", "defineClass", 0)?);
-            frames.push(site(&file, "defineClass", "defineClass", 0)?);
-            frames.push(site(&file, "findClass", "defineClass", 0)?);
+    if operation != LoaderOperation::Delegate {
+        if let Some(file) = nested.filter(|_| optimized) {
+            if defining {
+                frames.push(site(&jar, "defineClass", "defineClass", 0)?);
+                frames.push(site(&file, "defineClass", "defineClass", 0)?);
+                frames.push(site(&file, "findClass", "defineClass", 0)?);
+            } else {
+                frames.push(site(&file, "findClass", "<init>", 0)?);
+            }
         } else {
-            frames.push(site(&file, "findClass", "<init>", 0)?);
+            frames.extend(url());
         }
-    } else {
-        frames.extend(url());
+        if let Some(find) = site(&jar, "findClass", "findClass", usize::from(!optimized)) {
+            frames.push(find);
+        }
+        frames.extend(delegation());
     }
-    if let Some(find) = site(&jar, "findClass", "findClass", usize::from(!optimized)) {
-        frames.push(find);
-    }
-    frames.extend(delegation());
     frames.push(site(&jar, "loadClass", "loadClass", load_site)?);
     frames.push(site(&launched, "loadClass", "loadClass", 0)?);
     Some(frames)

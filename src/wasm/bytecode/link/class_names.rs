@@ -23,6 +23,24 @@ pub(super) fn finalize<R: Read + Seek>(linker: &mut Linker<R>, definitions: &mut
     };
     let signature = signature.clone();
     let (equals, hash, null, missing, unlinked) = (*equals, *hash, *null, *missing, *unlinked);
+    // Only a genuine lookup miss goes through findClass. A present but
+    // unloadable class has its own definition frames and loader exception.
+    let mut absent = Vec::new();
+    for scope in resource::delegation::archive_scopes(linker) {
+        let function =
+            linker.indices[&Task::LoaderStep(resource::delegation::Step::NotFound(scope))];
+        absent.extend([
+            W::LocalGet(1),
+            W::I32Const(scope.into()),
+            W::I32Eq,
+            W::If(BlockType::Empty),
+            W::LocalGet(0),
+            W::Call(function),
+            W::Return,
+            W::End,
+        ]);
+    }
+    exceptions::throw_new_with_message(missing, W::LocalGet(0), &mut absent);
     let mut buckets = BTreeMap::<u32, Vec<ClassName>>::new();
     for &entry in linker
         .class_names
@@ -73,7 +91,7 @@ pub(super) fn finalize<R: Read + Seek>(linker: &mut Linker<R>, definitions: &mut
             let page = &buckets[range];
             let mut instructions = Vec::new();
             class_name_dispatch(page, equals, unlinked, &mut instructions);
-            exceptions::throw_new_with_message(missing, W::LocalGet(0), &mut instructions);
+            instructions.extend_from_slice(&absent);
             instructions.push(W::End);
             let mut body = Body::new([], instructions);
             body.compact();
@@ -95,7 +113,7 @@ pub(super) fn finalize<R: Read + Seek>(linker: &mut Linker<R>, definitions: &mut
             ]);
         }
     }
-    exceptions::throw_new_with_message(missing, W::LocalGet(0), &mut code);
+    code.extend(absent);
     code.push(W::End);
     definitions[resolve as usize] = Definition::Method(signature, Body::new(locals, code));
 }

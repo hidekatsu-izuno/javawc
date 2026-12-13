@@ -340,7 +340,7 @@ struct Deployment {
     proxy: Proxy,
     close: Option<TypedFunc<(), ()>>,
     expire: Option<TypedFunc<(), ()>>,
-    _temporary: UploadDirectory,
+    _temporary: ServletDirectory,
 }
 
 fn link_session_services(linker: &mut Linker<HostState>) -> Result<()> {
@@ -364,11 +364,20 @@ fn link_session_services(linker: &mut Linker<HostState>) -> Result<()> {
     Ok(())
 }
 
-const UPLOAD_MOUNT: &str = "/.javawc-tmp";
+pub(super) struct ServletDirectory(PathBuf);
 
-struct UploadDirectory(PathBuf);
+impl ServletDirectory {
+    pub(super) fn mount(wasi: &mut wasmtime_wasi::WasiCtxBuilder) -> Result<Self> {
+        let temporary = Self::create().context("creating the Servlet temporary directory")?;
+        wasi.preopened_dir(
+            &temporary.0,
+            javawc::wasm::archive_runtime::SERVLET_TEMP_MOUNT,
+            FsPerms::ReadWrite,
+        )
+        .map_err(|error| error.context("preopening the Servlet temporary directory"))?;
+        Ok(temporary)
+    }
 
-impl UploadDirectory {
     fn create() -> std::io::Result<Self> {
         let mut builder = std::fs::DirBuilder::new();
         #[cfg(unix)]
@@ -389,7 +398,7 @@ impl UploadDirectory {
     }
 }
 
-impl Drop for UploadDirectory {
+impl Drop for ServletDirectory {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
     }
@@ -424,10 +433,7 @@ impl Deployment {
         link_session_services(&mut linker)?;
         servlet_connection::link(&mut linker)?;
         servlet_routing::link(&mut linker)?;
-        let temporary =
-            UploadDirectory::create().context("creating the Servlet temporary directory")?;
-        wasi.preopened_dir(&temporary.0, UPLOAD_MOUNT, FsPerms::ReadWrite)
-            .map_err(|error| error.context("preopening the Servlet temporary directory"))?;
+        let temporary = ServletDirectory::mount(&mut wasi)?;
         for (host, guest) in directories {
             wasi.preopened_dir(host, guest, FsPerms::ReadWrite)
                 .map_err(|error| {

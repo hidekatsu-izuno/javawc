@@ -1,7 +1,7 @@
 //! Seekable ZIP archives opened through guest filesystem capabilities or embedded bytes.
 
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeSet, HashMap, HashSet},
     convert::Infallible,
     fs::File,
     io::{self, BufReader, Read, Seek, SeekFrom},
@@ -9,14 +9,19 @@ use std::{
 };
 
 use javawc::wasm::archive_runtime::{
-    Import, MODULE, filesystem::output::NATIVE_CHANNEL, zip_file as abi,
+    Import, MODULE,
+    filesystem::output::NATIVE_CHANNEL,
+    resources::{Destination, ResourceFile, Transfer},
+    zip_file as abi,
 };
-use wasmtime::{Caller, ExternRef, Linker, Result, Rooted, error::Context};
+use wasmtime::{
+    ArrayRef, ArrayRefPre, Caller, ExternRef, Linker, Result, Rooted, Val, error::Context,
+};
 use wasmtime_wasi::filesystem::Descriptor;
 use zip::{CompressionMethod, ZipArchive};
 use zlib_rs::ReturnCode;
 
-use super::super::{date_format, zip_input};
+use super::super::{date_format, structured::Encoding, zip_input};
 use super::{
     ErrorCode, GuestArray, Location, Runtime, char_array, in_tokio, output::OpenedFile, units,
 };
@@ -35,6 +40,33 @@ const DEFLATED: i32 = 8;
 enum Backing {
     File(Arc<File>),
     Bytes(Vec<u8>),
+    Packed(ResourceFile),
+}
+
+fn copy_parts<T>(caller: &mut Caller<'_, T>, dest: &GuestBytes, transfer: Transfer) -> Result<()> {
+    let mut offset = 0;
+    let mut copy = |part: &[u8]| -> Result<()> {
+        dest.copy_from(&mut *caller, offset, part)?;
+        offset += part.len();
+        Ok(())
+    };
+    match transfer {
+        Transfer::Parts(first, rest) => {
+            copy(&first)?;
+            for part in rest {
+                copy(&part)?;
+            }
+        }
+        Transfer::Blocks(mut blocks) => {
+            while let Some(part) = blocks
+                .next_chunk()
+                .map_err(|e| wasmtime::format_err!("{e:#}"))?
+            {
+                copy(part)?;
+            }
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn link<T: 'static>(
@@ -44,10 +76,157 @@ pub(super) fn link<T: 'static>(
     signed::link_stream(linker)?;
     linker.func_wrap(
         MODULE,
+        Import::ResourceIndex.name(),
+        move |mut caller: Caller<'_, T>,
+              offset: i32,
+              length: i32,
+              key: i64,
+              template: GuestArray| {
+            let bytes = runtime(caller.data_mut())
+                .defined_classes
+                .resources()
+                .read(key, usize::try_from(offset)?, usize::try_from(length)?)
+                .map_err(|e| wasmtime::format_err!("{e:#}"))?;
+            let ty = template.ty(&caller)?;
+            let allocator = ArrayRefPre::new(&mut caller, ty);
+            ArrayRef::new_from_index_le(&mut caller, &allocator, &bytes)
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
+        Import::ResourceBytes.name(),
+        move |mut caller: Caller<'_, T>,
+              offset: i32,
+              length: i32,
+              key: i64,
+              template: GuestArray| {
+            let transfer = runtime(caller.data_mut())
+                .defined_classes
+                .resources()
+                .transfer(
+                    key,
+                    usize::try_from(offset)?,
+                    usize::try_from(length)?,
+                    Destination::New,
+                )
+                .map_err(|e| wasmtime::format_err!("{e:#}"))?;
+            if let Transfer::Parts(first, rest) = &transfer
+                && rest.is_empty()
+            {
+                return bytes_array(&mut caller, &template, first);
+            }
+            let ty = template.ty(&caller)?;
+            let allocator = ArrayRefPre::new(&mut caller, ty);
+            let array = match ArrayRef::new(&mut caller, &allocator, &Val::I32(0), length as u32) {
+                Ok(array) => array,
+                Err(error) => {
+                    // Preserve the original precedence of damaged data over
+                    // allocation failure, without preflighting successful reads.
+                    if let Transfer::Blocks(mut blocks) = transfer {
+                        while blocks
+                            .next_chunk()
+                            .map_err(|e| wasmtime::format_err!("{e:#}"))?
+                            .is_some()
+                        {}
+                    }
+                    return Err(error);
+                }
+            };
+            let dest = GuestBytes::new(&caller, &array, 0, length)?;
+            copy_parts(&mut caller, &dest, transfer)?;
+            Ok(array)
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
+        Import::ResourceWindow.name(),
+        move |mut caller: Caller<'_, T>, array: GuestArray, offset: i32, length: i32, key: i64| {
+            let dest = GuestBytes::new(&caller, &array, 0, length)?;
+            let bytes = runtime(caller.data_mut())
+                .defined_classes
+                .resources()
+                .window(key, usize::try_from(offset)?, dest.len())
+                .map_err(|e| wasmtime::format_err!("{e:#}"))?;
+            dest.copy_from(&mut caller, 0, &bytes)?;
+            Ok(i32::try_from(bytes.len())?)
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
+        Import::ResourceCopy.name(),
+        move |mut caller: Caller<'_, T>,
+              array: GuestArray,
+              start: i32,
+              offset: i32,
+              length: i32,
+              key: i64| {
+            let dest = GuestBytes::new(&caller, &array, start, length)?;
+            let transfer = runtime(caller.data_mut())
+                .defined_classes
+                .resources()
+                .transfer(
+                    key,
+                    usize::try_from(offset)?,
+                    dest.len(),
+                    Destination::Existing,
+                )
+                .map_err(|e| wasmtime::format_err!("{e:#}"))?;
+            copy_parts(&mut caller, &dest, transfer)
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
+        Import::ResourceZipOpen.name(),
+        move |mut caller: Caller<'_, T>, key: i64| {
+            let store = runtime(caller.data_mut()).defined_classes.resources();
+            let file = store
+                .open(key)
+                .map_err(|e| wasmtime::format_err!("{e:#}"))?;
+            let length = file.length() as u64;
+            match Archive::from_backing(Backing::Packed(file), length, Encoding::Utf8) {
+                Ok((archive, count)) => Ok((Some(ExternRef::new(&mut caller, archive)?), count)),
+                Err(status) => Ok((None, status)),
+            }
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
         Import::ZipFileOpen.name(),
         move |mut caller: Caller<'_, T>, path: GuestArray, release: i32, delete: i32| {
             let text = units(&mut caller, &path)?;
-            let opened = Archive::open(runtime(caller.data_mut()), &text, release, delete != 0);
+            let opened = Archive::open(
+                runtime(caller.data_mut()),
+                &text,
+                release,
+                delete != 0,
+                Encoding::Utf8,
+            );
+            match opened {
+                Ok((archive, count)) => Ok((Some(ExternRef::new(&mut caller, archive)?), count)),
+                Err(status) => Ok((None, status)),
+            }
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
+        Import::ZipFileOpenCharset.name(),
+        move |mut caller: Caller<'_, T>,
+              path: GuestArray,
+              release: i32,
+              delete: i32,
+              label: GuestArray| {
+            let label = String::from_utf16_lossy(&units(&mut caller, &label)?);
+            let Some(encoding) = Encoding::open(&label) else {
+                return Ok((None, abi::OPEN_BAD));
+            };
+            let text = units(&mut caller, &path)?;
+            let opened = Archive::open(
+                runtime(caller.data_mut()),
+                &text,
+                release,
+                delete != 0,
+                encoding,
+            );
             match opened {
                 Ok((archive, count)) => Ok((Some(ExternRef::new(&mut caller, archive)?), count)),
                 Err(status) => Ok((None, status)),
@@ -62,7 +241,7 @@ pub(super) fn link<T: 'static>(
             let source = GuestBytes::new(&caller, &data, 0, length)?;
             let mut bytes = vec![0; source.len()];
             source.copy_to(&mut caller, 0, &mut bytes)?;
-            match Archive::from_backing(Backing::Bytes(bytes), length as u64) {
+            match Archive::from_backing(Backing::Bytes(bytes), length as u64, Encoding::Utf8) {
                 Ok((archive, count)) => Ok((Some(ExternRef::new(&mut caller, archive)?), count)),
                 Err(status) => Ok((None, status)),
             }
@@ -83,11 +262,32 @@ pub(super) fn link<T: 'static>(
             let Some(name) = String::from_utf16(&units).ok() else {
                 return Ok(-1);
             };
-            let guard = archive(&caller, &handle)?.entries.lock().unwrap();
+            let zip = archive(&caller, &handle)?;
+            let guard = zip.entries.lock().unwrap();
             let entries = guard.as_ref().context("closed ZIP metadata")?;
-            let index = entries.index_for_name_raw(name.as_bytes()).or_else(|| {
+            // Java 8 and 11 getEntry encode the query before searching raw
+            // names. An enumerated entry can still be opened by its UTF-8 name.
+            if directories == abi::LOOKUP_ENCODED && zip.decoded_names.is_some() {
+                let Some(raw) = zip.encoding.encode_strict(&name) else {
+                    return Ok(abi::LOOKUP_UNMAPPABLE);
+                };
+                let index = entries.index_for_name_raw(&raw).or_else(|| {
+                    if raw.ends_with(b"/") {
+                        return None;
+                    }
+                    let mut path = raw.into_owned();
+                    path.push(b'/');
+                    entries.index_for_name_raw(&path)
+                });
+                return Ok(index.map_or(-1, |index| index as i32));
+            }
+            let lookup = |key: &str| match &zip.decoded_names {
+                Some(names) => names.get(key).copied(),
+                None => entries.index_for_name_raw(key.as_bytes()),
+            };
+            let index = lookup(&name).or_else(|| {
                 (directories != 0 && !name.ends_with('/'))
-                    .then(|| entries.index_for_name_raw(format!("{name}/").as_bytes()))
+                    .then(|| lookup(&format!("{name}/")))
                     .flatten()
             });
             Ok(index
@@ -101,6 +301,37 @@ pub(super) fn link<T: 'static>(
         |caller: Caller<'_, T>, handle: Handle| {
             let archive = archive(&caller, &handle)?;
             Ok((archive.manifest.unwrap_or(-1), i32::from(archive.signed)))
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
+        Import::JarNames.name(),
+        |mut caller: Caller<'_, T>, feature: i32| {
+            ExternRef::new(
+                &mut caller,
+                Mutex::new(JarNames {
+                    feature,
+                    index: 0,
+                    seen: HashSet::new(),
+                }),
+            )
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
+        Import::JarNextName.name(),
+        |mut caller: Caller<'_, T>, handle: Handle, cursor: Handle, chars: GuestArray| {
+            let next = {
+                let cursor = cursor
+                    .data(&caller)?
+                    .and_then(|data| data.downcast_ref::<Mutex<JarNames>>())
+                    .context("invalid versioned JAR iterator")?;
+                let guard = archive(&caller, &handle)?.entries.lock().unwrap();
+                let entries = guard.as_ref().context("closed ZIP metadata")?;
+                cursor.lock().unwrap().next(entries)?
+            };
+            next.map(|name| char_array(&mut caller, &chars, name.encode_utf16()))
+                .transpose()
         },
     )?;
     linker.func_wrap(
@@ -167,18 +398,23 @@ pub(super) fn link<T: 'static>(
               bytes: GuestArray,
               release: i32| {
             let item = archive(&caller, &handle)?.metadata(usize::try_from(index)?)?;
-            let legacy = release == 8;
-            let timestamp = item.extra.as_deref().and_then(|extra| {
-                zip_input::extra_time(extra.len(), legacy, |offset, dst| {
-                    dst.copy_from_slice(&extra[offset..offset + dst.len()]);
-                    Ok::<_, Infallible>(())
+            // A zero release requests the unconverted central directory field.
+            let timestamp = if release == 0 {
+                i64::from(item.dos)
+            } else {
+                let legacy = release == 8;
+                let timestamp = item.extra.as_deref().and_then(|extra| {
+                    zip_input::extra_time(extra.len(), legacy, |offset, dst| {
+                        dst.copy_from_slice(&extra[offset..offset + dst.len()]);
+                        Ok::<_, Infallible>(())
+                    })
+                    .unwrap()
+                });
+                timestamp.unwrap_or_else(|| {
+                    let zone = date_format::default_zone(runtime(caller.data_mut())).zone;
+                    zip_input::dos_time(item.dos, &zone, legacy)
                 })
-                .unwrap()
-            });
-            let timestamp = timestamp.unwrap_or_else(|| {
-                let zone = date_format::default_zone(runtime(caller.data_mut())).zone;
-                zip_input::dos_time(item.dos, &zone, legacy)
-            });
+            };
             let (name, size, compressed, crc, method, extra, comment) =
                 entry_fields(&mut caller, &chars, &bytes, item)?;
             Ok((
@@ -191,10 +427,11 @@ pub(super) fn link<T: 'static>(
         Import::ZipFileComment.name(),
         |mut caller: Caller<'_, T>, handle: Handle, chars: GuestArray| {
             let comment = {
-                let guard = archive(&caller, &handle)?.entries.lock().unwrap();
+                let zip = archive(&caller, &handle)?;
+                let guard = zip.entries.lock().unwrap();
                 let archive = guard.as_ref().context("closed ZIP metadata")?;
                 (!archive.comment().is_empty())
-                    .then(|| String::from_utf8_lossy(archive.comment()).into_owned())
+                    .then(|| zip.encoding.decode(archive.comment()).into_owned())
             };
             comment
                 .map(|comment| char_array(&mut caller, &chars, comment.encode_utf16()))
@@ -313,7 +550,55 @@ struct Declaration {
     crc: u32,
 }
 
+// Keep only names visited by this traversal. A short-circuiting stream
+// should not read the metadata or payloads of later entries.
+struct JarNames {
+    feature: i32,
+    index: usize,
+    seen: HashSet<String>,
+}
+
+impl JarNames {
+    fn next(&mut self, entries: &ZipArchive<BufReader<Source>>) -> Result<Option<String>> {
+        while self.index < entries.len() {
+            let index = self.index;
+            self.index += 1;
+            let item = entries.by_index_data(index)?;
+            let name = std::str::from_utf8(item.name_raw())?;
+            let base = if let Some(path) = name.strip_prefix("META-INF/versions/") {
+                let Some((version, suffix)) = path.split_once('/') else {
+                    continue;
+                };
+                let Ok(version) = version.parse::<i32>() else {
+                    continue;
+                };
+                if version > self.feature || suffix.is_empty() {
+                    continue;
+                }
+                suffix
+            } else {
+                name
+            };
+            if self.seen.insert(base.to_owned()) {
+                return Ok(Some(base.to_owned()));
+            }
+        }
+        Ok(None)
+    }
+}
+
+// ZIP general-purpose bit 11 applies to both the name and the entry comment.
+fn entry_encoding(flags: u16, fallback: Encoding) -> Encoding {
+    if flags & (1 << 11) != 0 {
+        Encoding::Utf8
+    } else {
+        fallback
+    }
+}
+
 struct Archive {
+    encoding: Encoding,
+    decoded_names: Option<HashMap<String, usize>>,
     declarations: Option<Mutex<Option<Declaration>>>,
     file: SharedFile,
     length: u64,
@@ -431,6 +716,7 @@ impl Archive {
         path: &[u16],
         release: i32,
         delete: bool,
+        encoding: Encoding,
     ) -> std::result::Result<(Self, i32), i32> {
         if path.contains(&0) {
             return Err(abi::OPEN_INVALID_PATH);
@@ -456,16 +742,21 @@ impl Archive {
             return Err(abi::OPEN_DIRECTORY);
         };
         let length = wasi.file.metadata().map_err(|_| abi::OPEN_IO)?.len();
-        Self::from_backing(Backing::File(wasi.file), length)
+        Self::from_backing(Backing::File(wasi.file), length, encoding)
     }
 
-    fn from_backing(backing: Backing, length: u64) -> std::result::Result<(Self, i32), i32> {
+    fn from_backing(
+        backing: Backing,
+        length: u64,
+        encoding: Encoding,
+    ) -> std::result::Result<(Self, i32), i32> {
         if length == 0 {
             return Err(abi::OPEN_EMPTY);
         }
         // Only JarURLConnection opens embedded bytes. Files explicitly opened
         // by an application must keep their original ZIP contents.
-        let declarations = matches!(backing, Backing::Bytes(_)).then(|| Mutex::new(None));
+        let declarations =
+            matches!(backing, Backing::Bytes(_) | Backing::Packed(_)).then(|| Mutex::new(None));
         let file = Arc::new(Mutex::new(Some(backing)));
         let source = BufReader::new(Source {
             file: file.clone(),
@@ -474,6 +765,8 @@ impl Archive {
         });
         let entries = ZipArchive::new(source).map_err(|_| abi::OPEN_BAD)?;
         let count = i32::try_from(entries.len()).map_err(|_| abi::OPEN_BAD)?;
+        // Keep the existing raw index for UTF-8 archives, including all JARs.
+        let mut decoded_names = (!matches!(encoding, Encoding::Utf8)).then(HashMap::new);
         let mut manifest = None;
         let mut manifest_count = 0;
         let mut signed = false;
@@ -484,7 +777,12 @@ impl Archive {
             if entry.encrypted() || method(entry.compression()).is_none() {
                 return Err(abi::OPEN_BAD);
             }
-            let name = std::str::from_utf8(entry.name_raw()).map_err(|_| abi::OPEN_BAD)?;
+            let codec = entry_encoding(entry.flags().as_u16(), encoding);
+            let name = codec.decode_strict(entry.name_raw()).ok_or(abi::OPEN_BAD)?;
+            if let Some(names) = &mut decoded_names {
+                names.insert(name.into_owned(), index);
+                continue;
+            }
             if let Some((version, _)) = name
                 .strip_prefix("META-INF/versions/")
                 .and_then(|entry| entry.split_once('/'))
@@ -518,6 +816,8 @@ impl Archive {
         let entries = Mutex::new(Some(entries));
         Ok((
             Self {
+                encoding,
+                decoded_names,
                 declarations,
                 file,
                 length,
@@ -573,9 +873,13 @@ impl Archive {
         // The stream open reports BAD_ENTRY if no declaration can be built.
         let declaration = self.declaration(archive, index).ok().flatten();
         let entry = archive.by_index_data(index)?;
-        let name = std::str::from_utf8(entry.name_raw())?.to_owned();
+        let codec = entry_encoding(entry.flags().as_u16(), self.encoding);
+        let name = codec
+            .decode_strict(entry.name_raw())
+            .context("invalid ZIP name")?
+            .into_owned();
         let comment = (!entry.comment_raw().is_empty())
-            .then(|| String::from_utf8_lossy(entry.comment_raw()).into_owned());
+            .then(|| codec.decode(entry.comment_raw()).into_owned());
         let (dos, extra) = self.central_metadata(entry.central_header_start())?;
         let (size, compressed, crc, method) = if let Some((bytes, crc)) = declaration {
             let size = i64::try_from(bytes.len())?;
@@ -692,6 +996,11 @@ impl Read for Source {
                 let mut file = file.as_ref();
                 file.seek(SeekFrom::Start(self.position))?;
                 file.read(&mut target[..amount])?
+            }
+            Backing::Packed(file) => {
+                file.read_at(self.position as usize, &mut target[..amount])
+                    .map_err(io::Error::other)?;
+                amount
             }
             Backing::Bytes(bytes) => {
                 let start = self.position as usize;

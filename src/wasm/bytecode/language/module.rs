@@ -181,6 +181,7 @@ impl Query {
                 vec![ValType::I32, PAYLOAD]
             }
             Self::Package { open, qualified } => {
+                crate::wasm::bytecode::resource::packages::remap_package(linker, code);
                 let other = from + 1;
                 let proxy_modules = linker.classes.shared_builtin_state();
                 if proxy_modules {

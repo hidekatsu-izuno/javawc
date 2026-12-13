@@ -39,8 +39,12 @@ pub(in crate::wasm::bytecode) fn query<R: Read + Seek>(
     } else {
         code.extend([W::RefNull(ARRAY_HEAP), W::RefNull(ARRAY_HEAP)]);
     }
+    let mut flags = i32::from(public);
+    if public && linker.classes.target_release() == 8 {
+        flags |= dynamic_class::JAVA8_PUBLIC_LOOKUP;
+    }
     code.extend([
-        W::I32Const(i32::from(public)),
+        W::I32Const(flags),
         W::I32Const(0),
         W::ArrayNewDefault(methods),
         W::RefFunc(declared),

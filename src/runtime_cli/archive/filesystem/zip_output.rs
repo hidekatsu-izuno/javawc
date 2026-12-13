@@ -2,7 +2,7 @@
 
 use std::{collections::HashSet, sync::Mutex};
 
-use javawc::wasm::archive_runtime::{Import, MODULE};
+use javawc::wasm::archive_runtime::{Import, MODULE, zip_file as abi};
 use jiff::{Timestamp, tz::TimeZone};
 use wasmtime::{Caller, ExternRef, Linker, Result, Rooted, error::Context};
 
@@ -32,6 +32,8 @@ struct CentralDirectory {
 struct Entry {
     name: Vec<u8>,
     extra: Vec<u8>,
+    timestamps: [Option<i64>; 3],
+    legacy: bool,
     comment: Vec<u8>,
     method: u16,
     flags: u16,
@@ -48,13 +50,42 @@ pub(super) fn link<T: 'static>(
 ) -> Result<()> {
     linker.func_wrap(
         MODULE,
+        Import::ZipPackTime.name(),
+        move |mut caller: Caller<'_, T>, millis: i64| {
+            let zone = super::super::date_format::default_zone(runtime(caller.data_mut())).zone;
+            let year = Timestamp::from_millisecond(millis)
+                .ok()
+                .map(|ts| ts.to_zoned_datetime(zone.clone()).year());
+            let dos = i64::from(dos_time(millis, &zone));
+            let remainder = if year.is_some_and(|y| y >= 1980) {
+                millis.rem_euclid(2000)
+            } else {
+                0
+            };
+            (
+                dos | (remainder << 32),
+                i32::from(!matches!(year, Some(1980..=2099))),
+            )
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
+        Import::ZipUnpackTime.name(),
+        move |mut caller: Caller<'_, T>, packed: i64, legacy: i32| {
+            let zone = super::super::date_format::default_zone(runtime(caller.data_mut())).zone;
+            let millis = super::super::zip_input::dos_time(packed as u32, &zone, legacy != 0);
+            millis.saturating_add(packed >> 32)
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
         Import::ZipOutputOpen.name(),
         |mut caller: Caller<'_, T>| ExternRef::new(&mut caller, Mutex::new(Writer::default())),
     )?;
     linker.func_wrap(
         MODULE,
         Import::ZipOutputEntry.name(),
-        move |mut caller: Caller<'_, T>,
+        move |caller: Caller<'_, T>,
               handle: Handle,
               display: GuestArray,
               name: GuestArray,
@@ -66,25 +97,59 @@ pub(super) fn link<T: 'static>(
               crc: i64,
               millis: i64,
               template: GuestArray| {
-            let logical_name = units(&mut caller, &display)?;
-            let zone = super::super::date_format::default_zone(runtime(caller.data_mut())).zone;
-            let entry = Entry {
-                name: read_bytes(&mut caller, Some(name))?,
-                extra: read_bytes(&mut caller, extra)?,
-                comment: read_bytes(&mut caller, comment)?,
-                method: method_flags as u16,
-                flags: (method_flags >> 16) as u16,
-                time: dos_time(millis, &zone),
-                size: size as u64,
-                compressed: compressed as u64,
-                crc: crc as u32,
-                offset: 0,
-            };
-            let value = writer(&caller, &handle)?
-                .lock()
-                .unwrap()
-                .start(logical_name, entry);
-            frame(&mut caller, &template, &display, value)
+            begin(
+                caller,
+                runtime,
+                handle,
+                display,
+                name,
+                extra,
+                comment,
+                method_flags,
+                size,
+                compressed,
+                crc,
+                millis,
+                template,
+                None,
+            )
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
+        Import::ZipOutputEntryTimed.name(),
+        move |caller: Caller<'_, T>,
+              handle: Handle,
+              display: GuestArray,
+              name: GuestArray,
+              extra: Option<GuestArray>,
+              comment: Option<GuestArray>,
+              method_flags: i32,
+              size: i64,
+              compressed: i64,
+              crc: i64,
+              millis: i64,
+              modified: i64,
+              access: i64,
+              creation: i64,
+              options: i32,
+              template: GuestArray| {
+            begin(
+                caller,
+                runtime,
+                handle,
+                display,
+                name,
+                extra,
+                comment,
+                method_flags,
+                size,
+                compressed,
+                crc,
+                millis,
+                template,
+                Some(([modified, access, creation], options)),
+            )
         },
     )?;
     linker.func_wrap(
@@ -103,6 +168,25 @@ pub(super) fn link<T: 'static>(
                 crc as u32,
             );
             frame(&mut caller, &template, &chars, value)
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
+        Import::ZipOutputFinishEntry.name(),
+        |mut caller: Caller<'_, T>, handle: Handle, comment, template: GuestArray| {
+            let mut comment = read_bytes(&mut caller, comment)?;
+            comment.truncate(u16::MAX as usize);
+            let bytes = {
+                let mut out = writer(&caller, &handle)?.lock().unwrap();
+                let index = out.central.as_ref().map_or(0, |central| central.cursor);
+                if let Some(entry) = out.entries.get_mut(index) {
+                    entry.comment = std::mem::take(&mut comment);
+                }
+                out.finish(&comment)
+            };
+            bytes
+                .map(|bytes| bytes_array(&mut caller, &template, &bytes))
+                .transpose()
         },
     )?;
     linker.func_wrap(
@@ -160,8 +244,21 @@ impl Writer {
         }
         self.names.insert(name);
         entry.comment.truncate(u16::MAX as usize);
-        if 46 + entry.name.len() + entry.comment.len() + entry.extra.len() > u16::MAX as usize {
+        if 46
+            + entry.name.len()
+            + entry.comment.len()
+            + entry.extra.len()
+            + entry.timestamp_field(true).len()
+            > u16::MAX as usize
+        {
             return Err("invalid CEN header (bad header size)".into());
+        }
+        let wide = entry.flags & DESCRIPTOR == 0
+            && (entry.size >= ZIP64_LIMIT || entry.compressed >= ZIP64_LIMIT);
+        if entry.extra.len() + entry.timestamp_field(false).len() + if wide { 20 } else { 0 }
+            > u16::MAX as usize
+        {
+            return Err("invalid extra field length".into());
         }
         entry.offset = self.offset;
         let bytes = entry.local_header();
@@ -282,6 +379,7 @@ impl Entry {
     }
 
     fn local_header(&self) -> Vec<u8> {
+        let timestamp = self.timestamp_field(false);
         let descriptor = self.flags & DESCRIPTOR != 0;
         let wide = !descriptor && (self.size >= ZIP64_LIMIT || self.compressed >= ZIP64_LIMIT);
         let mut bytes = Vec::new();
@@ -305,7 +403,7 @@ impl Entry {
         u16le(&mut bytes, self.name.len() as u16);
         u16le(
             &mut bytes,
-            (self.extra.len() + if wide { 20 } else { 0 }) as u16,
+            (self.extra.len() + timestamp.len() + if wide { 20 } else { 0 }) as u16,
         );
         bytes.extend_from_slice(&self.name);
         if wide {
@@ -314,11 +412,13 @@ impl Entry {
             u64le(&mut bytes, self.size);
             u64le(&mut bytes, self.compressed);
         }
+        bytes.extend_from_slice(&timestamp);
         bytes.extend_from_slice(&self.extra);
         bytes
     }
 
     fn central_header(&self) -> Vec<u8> {
+        let timestamp = self.timestamp_field(true);
         let wide = [self.size, self.compressed, self.offset].map(|value| value >= ZIP64_LIMIT);
         let count = wide.iter().filter(|&&value| value).count();
         let wide_length = if count == 0 { 0 } else { 4 + count * 8 };
@@ -331,7 +431,10 @@ impl Entry {
         u32le(&mut bytes, self.compressed.min(ZIP64_LIMIT) as u32);
         u32le(&mut bytes, self.size.min(ZIP64_LIMIT) as u32);
         u16le(&mut bytes, self.name.len() as u16);
-        u16le(&mut bytes, (self.extra.len() + wide_length) as u16);
+        u16le(
+            &mut bytes,
+            (self.extra.len() + timestamp.len() + wide_length) as u16,
+        );
         u16le(&mut bytes, self.comment.len() as u16);
         bytes.extend_from_slice(&[0; 8]);
         u32le(&mut bytes, self.offset.min(ZIP64_LIMIT) as u32);
@@ -348,6 +451,7 @@ impl Entry {
                 }
             }
         }
+        bytes.extend_from_slice(&timestamp);
         bytes.extend_from_slice(&self.extra);
         bytes.extend_from_slice(&self.comment);
         bytes
@@ -388,4 +492,131 @@ fn u32le(bytes: &mut Vec<u8>, value: u32) {
 }
 fn u64le(bytes: &mut Vec<u8>, value: u64) {
     bytes.extend(value.to_le_bytes());
+}
+
+fn begin<T>(
+    mut caller: Caller<'_, T>,
+    runtime: fn(&mut T) -> &mut Runtime,
+    handle: Handle,
+    display: GuestArray,
+    name: GuestArray,
+    extra: Option<GuestArray>,
+    comment: Option<GuestArray>,
+    method_flags: i32,
+    size: i64,
+    compressed: i64,
+    crc: i64,
+    millis: i64,
+    template: GuestArray,
+    times: Option<([i64; 3], i32)>,
+) -> Result<Frame> {
+    let logical_name = units(&mut caller, &display)?;
+    let raw = times.is_some_and(|(_, flags)| flags & abi::RAW_DOS != 0);
+    let mut extra = read_bytes(&mut caller, extra)?;
+    let mut timestamps = [None; 3];
+    if let Some((values, _)) = times {
+        timestamps = values.map(|v| (v != i64::MIN).then_some(v));
+        if !raw {
+            let zone = super::super::date_format::default_zone(runtime(caller.data_mut())).zone;
+            // setTime(long) normally uses DOS time alone. Preserve dates
+            // outside its range in a timestamp extension as well.
+            let year = Timestamp::from_millisecond(millis)
+                .ok()
+                .map(|t| t.to_zoned_datetime(zone.clone()).year());
+            if timestamps[0].is_none() && !matches!(year, Some(1980..=2099)) {
+                timestamps[0] = Some(millis.saturating_mul(1000));
+            }
+        }
+        remove_generated_fields(&mut extra);
+    }
+    let entry = Entry {
+        name: read_bytes(&mut caller, Some(name))?,
+        extra,
+        timestamps,
+        legacy: times.is_some_and(|(_, flags)| flags & abi::LEGACY != 0),
+        comment: read_bytes(&mut caller, comment)?,
+        method: method_flags as u16,
+        flags: (method_flags >> 16) as u16,
+        time: if raw {
+            millis as u32
+        } else {
+            let zone = super::super::date_format::default_zone(runtime(caller.data_mut())).zone;
+            dos_time(millis, &zone)
+        },
+        size: size as u64,
+        compressed: compressed as u64,
+        crc: crc as u32,
+        offset: 0,
+    };
+    let value = writer(&caller, &handle)?
+        .lock()
+        .unwrap()
+        .start(logical_name, entry);
+    frame(&mut caller, &template, &display, value)
+}
+
+fn remove_generated_fields(extra: &mut Vec<u8>) {
+    let mut pos = 0;
+    let mut kept = 0;
+    while pos + 4 <= extra.len() {
+        let id = u16::from_le_bytes([extra[pos], extra[pos + 1]]);
+        let len = usize::from(u16::from_le_bytes([extra[pos + 2], extra[pos + 3]])) + 4;
+        if pos + len > extra.len() {
+            break;
+        }
+        if !matches!(id, 1 | 0x5455) {
+            extra.copy_within(pos..pos + len, kept);
+            kept += len;
+        }
+        pos += len;
+    }
+    extra.copy_within(pos.., kept);
+    extra.truncate(kept + extra.len() - pos);
+}
+
+impl Entry {
+    fn timestamp_field(&self, central: bool) -> Vec<u8> {
+        let mut out = Vec::new();
+        let times = self.timestamps;
+        if times.iter().all(Option::is_none) {
+            return out;
+        }
+        // Java 8 stores unsigned Unix seconds even beyond the signed 2038 limit.
+        if !self.legacy
+            && times
+                .iter()
+                .flatten()
+                .any(|t| t / 1_000_000 > i64::from(i32::MAX))
+        {
+            u16le(&mut out, 10);
+            u16le(&mut out, 32);
+            u32le(&mut out, 0);
+            u16le(&mut out, 1);
+            u16le(&mut out, 24);
+            for time in times {
+                let ticks = time.map_or(i64::MIN, |us| {
+                    us.wrapping_add(11_644_473_600_000_000).wrapping_mul(10)
+                });
+                u64le(&mut out, ticks as u64);
+            }
+        } else {
+            // The central header carries the same flags but only mtime.
+            u16le(&mut out, 0x5455);
+            let flags = times
+                .iter()
+                .enumerate()
+                .fold(0u8, |flags, (i, t)| flags | (u8::from(t.is_some()) << i));
+            let count = if central {
+                flags & 1
+            } else {
+                flags.count_ones() as u8
+            };
+            u16le(&mut out, 1 + 4 * u16::from(count));
+            out.push(flags);
+            for time in times.iter().take(if central { 1 } else { 3 }).flatten() {
+                u32le(&mut out, (time / 1_000_000) as u32);
+            }
+        }
+        out
+    }
 }

@@ -110,3 +110,39 @@ pub(super) fn invoke<R: Read + Seek>(
     code.extend([W::End, W::Return, W::End]);
     Ok(())
 }
+
+pub(super) fn drop_return<R: Read + Seek>(
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    let handle = linker.builtin_instance(HANDLE);
+    nonnull(0, linker, code);
+    field(handle, TYPE, 0, code);
+    code.extend([
+        W::Call(VOID.mirror(linker)),
+        W::Call(virtual_call(
+            method_type::BUILTIN,
+            "changeReturnType",
+            "(Ljava/lang/Class;)Ljava/lang/invoke/MethodType;",
+            linker,
+        )?),
+        W::LocalTee(1),
+    ]);
+    field(handle, TYPE, 0, code);
+    code.extend([
+        W::RefEq,
+        W::If(BlockType::Empty),
+        W::LocalGet(0),
+        W::Return,
+        W::End,
+        W::LocalGet(1),
+    ]);
+    varargs::fixed(handle, code);
+    code.extend([
+        W::I32Const(KIND_ID),
+        W::I32Const(0),
+        W::RefNull(NULL_REF),
+        W::StructNew(handle),
+    ]);
+    Ok(vec![PAYLOAD])
+}

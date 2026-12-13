@@ -31,6 +31,26 @@ pub(super) fn filter_mappings<R: Read + Seek>(
     registration_mappings(class, operation, FILTER_SLOT, linker, code)
 }
 
+pub(super) fn set_security<R: Read + Seek>(
+    class: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    check_argument(1, linker, code);
+    context_settings::check_starting(linker, code);
+    let mut locals = super::super::constraints::security_rows(linker, code)?;
+    // The security element is dead after snapshotting. Reuse its local for the rows.
+    code.push(W::LocalSet(1));
+    locals.extend(registration_mappings(
+        class,
+        abi::SET_SECURITY,
+        SERVLET_SLOT,
+        linker,
+        code,
+    )?);
+    Ok(locals)
+}
+
 fn registration_mappings<R: Read + Seek>(
     class: u32,
     operation: i32,
@@ -39,10 +59,21 @@ fn registration_mappings<R: Read + Seek>(
     code: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
     let add = operation == abi::ADD;
-    let patterns = if add { 2 } else { 1 };
+    let security = operation == abi::SET_SECURITY;
+    let patterns = if security {
+        super::super::constraints::ROWS_END
+    } else if add {
+        2
+    } else {
+        1
+    };
     let result = patterns + 1;
     let status = patterns + 2;
-    let strings = linker.classes.load("[Ljava/lang/String;")?;
+    let strings = linker.classes.load(if security {
+        "[Ljava/lang/Object;"
+    } else {
+        "[Ljava/lang/String;"
+    })?;
     let chars = linker.classes.load("[C")?;
     let template = linker.runtime_string();
     if add {
@@ -50,7 +81,7 @@ fn registration_mappings<R: Read + Seek>(
     }
     code.push(W::I32Const(operation));
     code.extend(get(class, slot, 0));
-    if add {
+    if add || security {
         code.extend([W::LocalGet(1), cast(strings)]);
     } else {
         code.push(W::ArrayNewFixed {
@@ -89,7 +120,7 @@ fn registration_mappings<R: Read + Seek>(
         ]);
     }
     code.push(W::LocalGet(patterns));
-    mapping_set(class, patterns, result, linker, code)?;
+    mapping_set(class, strings, patterns, result, linker, code)?;
     Ok(vec![PAYLOAD, PAYLOAD, ValType::I32])
 }
 
@@ -197,7 +228,11 @@ fn check_argument<R: Read + Seek>(local: u32, linker: &mut Linker<R>, code: &mut
     code.push(W::Drop);
 }
 
-fn check_status<R: Read + Seek>(local: u32, linker: &mut Linker<R>, code: &mut Vec<W<'static>>) {
+pub(super) fn check_status<R: Read + Seek>(
+    local: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) {
     code.extend([
         W::LocalTee(local),
         W::I32Const(abi::OK),

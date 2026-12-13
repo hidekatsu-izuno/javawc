@@ -326,6 +326,7 @@ pub(super) fn require_default<R: Read + Seek>(
 
 fn get_setting<R: Read + Seek>(
     class: u32,
+    property: u32,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<()> {
@@ -340,6 +341,18 @@ fn get_setting<R: Read + Seek>(
         W::Call(concat::word(JSON_PROVIDER_PROPERTY, linker)),
         W::Call(setting),
     ]);
+    if linker.classes.servlet_namespace_remapped() {
+        code.extend([
+            W::LocalTee(property),
+            W::RefIsNull,
+            W::If(BlockType::Result(PAYLOAD)),
+            W::Call(concat::word("javax.json.provider", linker)),
+            W::Call(setting),
+            W::Else,
+            W::LocalGet(property),
+            W::End,
+        ]);
+    }
     Ok(())
 }
 
@@ -352,7 +365,7 @@ fn check_default<R: Read + Seek>(
     // Still honor the live property and report an unavailable provider.
     const PROPERTY: u32 = 0;
     const CAUSE: u32 = 1;
-    get_setting(class, linker, code)?;
+    get_setting(class, PROPERTY, linker, code)?;
     let default = concat::word(DEFAULT_PROVIDER, linker);
     let equal = linker.string_equals();
     code.extend([
@@ -399,7 +412,7 @@ fn find_provider<R: Read + Seek>(
 ) -> Result<Vec<ValType>> {
     const PROPERTY: u32 = 1;
     const CAUSE: u32 = 2;
-    get_setting(class, linker, code)?;
+    get_setting(class, PROPERTY, linker, code)?;
     let fallback = static_call(
         class,
         IMPLEMENTATION,

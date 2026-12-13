@@ -27,6 +27,7 @@ opt-level = 2
 [dependencies]
 anyhow = "1"
 bitflags = "2"
+bytes = "1"
 encoding_rs = "0.8"
 fastxml = { version = "0.12", default-features = false }
 # OpenSSL's FFI wrappers implement the foreign-types 0.3 traits.
@@ -42,6 +43,7 @@ icu_normalizer = { version = "2", default-features = false, features = ["compile
 idna = "1"
 indexmap = "2"
 jiff = { version = "1.1", features = ["tzdb-bundle-always"] }
+lz4 = "1.28.1"
 memchr = "2"
 openssl = "0.10"
 openssl-sys = "0.9"
@@ -77,6 +79,9 @@ rustix = { version = "1.1", features = ["fs"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.101", features = ["Win32_Networking_WinSock", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_IO", "Win32_System_SystemServices", "Win32_System_Time"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["test-util"] }
 
 [patch.crates-io]
 h2 = { path = "third_party/h2" }

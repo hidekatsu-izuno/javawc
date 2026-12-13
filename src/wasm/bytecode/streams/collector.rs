@@ -4,6 +4,7 @@ use super::super::sam::FUNCTION_CHAIN;
 use super::*;
 mod grouping;
 mod joining;
+mod json;
 mod to_map;
 
 use to_map::{CUSTOM_MAP, MERGING, UNIQUE};
@@ -45,6 +46,8 @@ pub(in crate::wasm::bytecode) enum Method {
     Identity,
     Values,
     ValueOf,
+    JsonFactory(json::Factory),
+    JsonCallback(Class),
     Join(u32),
     JoinCallback(joining::Callback),
     Group(u8),
@@ -79,6 +82,14 @@ impl Method {
         (IdentityFinisher, "apply", "(Ljava/lang/Object;)Ljava/lang/Object;") => Self::Identity,
         (Characteristics, "values", "()[Ljava/util/stream/Collector$Characteristics;") => Self::Values,
         (Characteristics, "valueOf", "(Ljava/lang/String;)Ljava/util/stream/Collector$Characteristics;") => Self::ValueOf,
+        (JsonCollectors, "toJsonArray", COLLECTOR) => Self::JsonFactory(json::Factory::Array),
+        (JsonCollectors, "toJsonObject", COLLECTOR) => Self::JsonFactory(json::Factory::Entries),
+        (JsonCollectors, "toJsonObject", UNIQUE) => Self::JsonFactory(json::Factory::Mapped),
+        (JsonCollectors, "groupingBy", GROUP_DEFAULT | GROUP_DOWNSTREAM) => Self::JsonFactory(json::Factory::Group(descriptor == GROUP_DEFAULT)),
+        (JsonArraySupplier | JsonObjectSupplier, "get", OBJECT) => Self::JsonCallback(class),
+        (JsonArrayAccumulator | JsonEntryAccumulator | JsonMappedAccumulator | JsonGroupAccumulator | JsonGroupEntry, "accept", ACCEPT_TWO) => Self::JsonCallback(class),
+        (JsonArrayCombiner | JsonObjectCombiner | JsonGroupCombiner, "apply", APPLY_TWO) => Self::JsonCallback(class),
+        (JsonArrayFinish | JsonObjectFinish | JsonGroupFinish, "apply", APPLY) => Self::JsonCallback(class),
         (Collectors, "joining", COLLECTOR) => Self::Join(0),
         (Collectors, "joining", "(Ljava/lang/CharSequence;)Ljava/util/stream/Collector;") => Self::Join(1),
         (Collectors, "joining", "(Ljava/lang/CharSequence;Ljava/lang/CharSequence;Ljava/lang/CharSequence;)Ljava/util/stream/Collector;") => Self::Join(3),
@@ -117,6 +128,7 @@ impl Method {
             | Self::ToCollection
             | Self::CollectingAndThen
             | Self::Of(_)
+            | Self::JsonFactory(_)
             | Self::Join(_)
             | Self::Group(_)
             | Self::ToMap(_)
@@ -197,6 +209,8 @@ impl Method {
                 super::super::enums::value_of(Builtin::Streams(Characteristics), linker, &mut code)
             }
             Self::Join(params) => joining::factory(params, linker, &mut code)?,
+            Self::JsonFactory(factory) => locals = factory.emit(linker, &mut code)?,
+            Self::JsonCallback(class) => locals = json::callback(class, linker, &mut code)?,
             Self::JoinCallback(callback) => locals = callback.emit(linker, &mut code)?,
             Self::Group(params) => locals = grouping::factory(params, linker, &mut code)?,
             Self::GroupCallback(callback) => locals = callback.emit(linker, &mut code)?,

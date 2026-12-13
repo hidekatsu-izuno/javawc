@@ -98,6 +98,9 @@ impl Instances {
                 .classes
                 .builtin(owner)
                 .context("annotation interface metadata")?;
+            if let Builtin::Annotation(Class::Jakarta(class)) = builtin {
+                container = class.container().map(|c| c.name().to_owned());
+            }
             super::super::declarations::members(
                 builtin,
                 Kind::Method,
@@ -408,7 +411,7 @@ pub(in crate::wasm::bytecode) fn platform_default(
     name: &str,
 ) -> Option<AnnotationValue> {
     match (builtin, name) {
-        (Builtin::Annotation(Class::Servlet(class)), name) => class.default_value(name),
+        (Builtin::Annotation(Class::Jakarta(class)), name) => class.default_value(name),
         (Builtin::Annotation(Class::Deprecated), "since") => {
             Some(AnnotationValue::String(Vec::new()))
         }

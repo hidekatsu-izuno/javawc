@@ -1,6 +1,7 @@
 //! Lookup objects supplied by the VM to archive bootstrap methods.
 
 mod class_data;
+pub(in crate::wasm::bytecode) mod initialization;
 mod scope;
 pub(in crate::wasm::bytecode) use class_data::read_element;
 
@@ -215,7 +216,8 @@ impl Method {
         match self {
             Self::Factory(true) => public_lookup(linker, code),
             Self::PrivateLookup => return private_lookup(linker, code),
-            Self::AccessClass | Self::FindClass | Self::EnsureInitialized => {
+            Self::EnsureInitialized => initialization::call(linker, code),
+            Self::AccessClass | Self::FindClass => {
                 return class_operation(self, class, linker, code);
             }
             Self::FindVarHandle(static_field) => {
@@ -577,30 +579,40 @@ fn require_non_array_class<R: Read + Seek>(
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<()> {
-    let class_text = virtual_call(Builtin::Class, "toString", "()Ljava/lang/String;", linker)?;
-    for (method, message) in [
-        ("isPrimitive", " is a primitive class"),
-        ("isArray", " is an array class"),
-    ] {
-        let test = virtual_call(Builtin::Class, method, "()Z", linker)?;
-        code.extend([
-            W::LocalGet(target),
-            W::Call(test),
-            W::If(BlockType::Empty),
-            W::LocalGet(target),
-            W::Call(class_text),
-            W::Call(concat::word(message, linker)),
-            W::Call(linker.concatenate_strings(2)),
-            W::LocalSet(message_local),
-        ]);
-        exceptions::throw_new_with_message(
-            linker.exception(Builtin::IllegalArgumentException),
-            W::LocalGet(message_local),
-            code,
-        );
-        code.push(W::End);
-    }
+    reject_class_kind(target, message_local, true, linker, code)?;
+    reject_class_kind(target, message_local, false, linker, code)
+}
 
+fn reject_class_kind<R: Read + Seek>(
+    target: u32,
+    message_local: u32,
+    primitive: bool,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let class_text = virtual_call(Builtin::Class, "toString", "()Ljava/lang/String;", linker)?;
+    let (method, message) = if primitive {
+        ("isPrimitive", " is a primitive class")
+    } else {
+        ("isArray", " is an array class")
+    };
+    let test = virtual_call(Builtin::Class, method, "()Z", linker)?;
+    code.extend([
+        W::LocalGet(target),
+        W::Call(test),
+        W::If(BlockType::Empty),
+        W::LocalGet(target),
+        W::Call(class_text),
+        W::Call(concat::word(message, linker)),
+        W::Call(linker.concatenate_strings(2)),
+        W::LocalSet(message_local),
+    ]);
+    exceptions::throw_new_with_message(
+        linker.exception(Builtin::IllegalArgumentException),
+        W::LocalGet(message_local),
+        code,
+    );
+    code.push(W::End);
     Ok(())
 }
 
@@ -628,30 +640,26 @@ fn class_operation<R: Read + Seek>(
         ]);
     }
     code.extend([W::LocalGet(1), W::LocalSet(ORIGINAL_CLASS)]);
-    if matches!(method, Method::EnsureInitialized) {
-        require_non_array_class(1, MESSAGE, linker, code)?;
-    } else {
-        // An array has the visibility of its ultimate component type.
-        code.extend([
-            W::Block(BlockType::Empty),
-            W::Loop(BlockType::Empty),
-            W::LocalGet(1),
-            W::Call(virtual_call(Builtin::Class, "isArray", "()Z", linker)?),
-            W::I32Eqz,
-            W::BrIf(1),
-            W::LocalGet(1),
-            W::Call(virtual_call(
-                Builtin::Class,
-                "getComponentType",
-                CLASS,
-                linker,
-            )?),
-            W::LocalSet(1),
-            W::Br(0),
-            W::End,
-            W::End,
-        ]);
-    }
+    // An array has the visibility of its ultimate component type.
+    code.extend([
+        W::Block(BlockType::Empty),
+        W::Loop(BlockType::Empty),
+        W::LocalGet(1),
+        W::Call(virtual_call(Builtin::Class, "isArray", "()Z", linker)?),
+        W::I32Eqz,
+        W::BrIf(1),
+        W::LocalGet(1),
+        W::Call(virtual_call(
+            Builtin::Class,
+            "getComponentType",
+            CLASS,
+            linker,
+        )?),
+        W::LocalSet(1),
+        W::Br(0),
+        W::End,
+        W::End,
+    ]);
     let locals = super::var_handle::fields::policy::class_access(
         lookup,
         ORIGINAL_CLASS,
@@ -659,9 +667,6 @@ fn class_operation<R: Read + Seek>(
         linker,
         code,
     )?;
-    if matches!(method, Method::EnsureInitialized) {
-        code.extend([W::LocalGet(1), W::Call(linker.initialize_mirror())]);
-    }
     code.push(W::LocalGet(ORIGINAL_CLASS));
     Ok(locals)
 }

@@ -60,7 +60,13 @@ pub(crate) fn write_platform_class(class: PlatformClass, release: u16) -> Result
             Ok(Member {
                 annotations: Default::default(),
                 exceptions: Vec::new(),
-                signature: None,
+                signature: crate::wasm::platform_field_signature(
+                    class.name,
+                    &reference.name,
+                    &reference.descriptor,
+                    release,
+                )
+                .map(str::to_owned),
                 access: field.access,
                 name: reference.name,
                 descriptor: reference.descriptor,
@@ -148,6 +154,73 @@ mod tests {
         },
         wasm::platform_classes,
     };
+
+    /// Export the application-loader API without linking the reference JARs.
+    #[test]
+    #[ignore = "invoked by tests/compare-jakarta-api.sh with a temporary output directory"]
+    fn export_jakarta_declarations() {
+        let root = std::path::PathBuf::from(std::env::var_os("JAVAWC_API_OUTPUT").unwrap());
+        for declaration in platform_classes(25).filter(|ty| ty.name.starts_with("jakarta/")) {
+            assert!(declaration.application);
+            let file = root.join(format!("{}.class", declaration.name));
+            let bytes = write_platform_class(declaration, 25).unwrap();
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, bytes).unwrap();
+        }
+    }
+
+    /// Generate the same virtual classfiles used for runtime resource lookup.
+    #[test]
+    #[ignore = "invoked by tests/compare-java-se.sh with a temporary output directory"]
+    fn export_java_se_declarations() {
+        let root = std::path::PathBuf::from(std::env::var_os("JAVAWC_API_OUTPUT").unwrap());
+        for declaration in platform_classes(25) {
+            if declaration.application || declaration.module.is_empty() {
+                continue;
+            }
+            let file = root
+                .join(declaration.module)
+                .join(format!("{}.class", declaration.name));
+            let bytes = write_platform_class(declaration, 25).unwrap();
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, bytes).unwrap();
+        }
+    }
+
+    #[test]
+    fn all_runtime_jakarta_types_have_javax_aliases() {
+        use crate::wasm::archive_runtime::jakarta_alias;
+
+        for release in [8, 11, 17, 21, 25] {
+            let mut count = 0;
+            for class in platform_classes(release) {
+                let Some(suffix) = class.name.strip_prefix("jakarta/") else {
+                    continue;
+                };
+                count += 1;
+                let legacy = format!("javax/{suffix}");
+                assert_eq!(
+                    crate::java::classfile::jakarta_suffix(&legacy, '/'),
+                    Some(suffix),
+                    "Java {release} {}",
+                    class.name
+                );
+                assert_eq!(
+                    jakarta_alias(&legacy.replace('/', "."), false),
+                    Some(class.name.replace('/', ".")),
+                    "Java {release} {}",
+                    class.name
+                );
+                assert_eq!(
+                    jakarta_alias(&format!("{legacy}.class"), true),
+                    Some(format!("{}.class", class.name)),
+                    "Java {release} {}",
+                    class.name
+                );
+            }
+            assert!(count > 0, "no Jakarta types registered for Java {release}");
+        }
+    }
 
     fn assert_runtime_binding(class: &ClassFile) {
         assert!(class.runtime_binding);
@@ -323,6 +396,17 @@ mod tests {
                 let bytes = write_platform_class(declaration, release.release()).unwrap();
                 ClassFile::read(&bytes, release, false).unwrap()
             };
+            let resource = read("jakarta/annotation/Resource");
+            assert_ne!(resource.access & ANNOTATION, 0);
+            let ty = resource.methods.iter().find(|m| m.name == "type").unwrap();
+            assert_eq!(ty.signature.as_deref(), Some("()Ljava/lang/Class<*>;"));
+            assert!(matches!(resource.annotation_default(ty).unwrap(),
+                Some(crate::java::classfile::AnnotationValue::Class(name)) if name == "Ljava/lang/Object;"));
+            let provider = read("jakarta/inject/Provider");
+            assert_eq!(provider.access & ANNOTATION, 0);
+            let get = provider.methods.iter().find(|m| m.name == "get").unwrap();
+            assert_eq!(get.signature.as_deref(), Some("()TT;"));
+            assert!(get.code.is_none());
             let request = read("jakarta/servlet/http/HttpServletRequest");
             let parts = request
                 .methods

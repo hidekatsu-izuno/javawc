@@ -14,10 +14,16 @@ public class Cell {
     public void small(byte n) { small = n; }
     public Cell next() { return next; }
     public void next(Cell n) { next = n; }
+    public int mix(int x) { return (value ^ x) * 31; }
+    public int low(int x) { return x & 255; }
+    public int high(long x) { return (int) (x >>> 32); }
     public int width() { return 8; }
 
     public interface Format {
         int bits();
         int read(int x);
+        int mask(int x);
+        int low(int x);
+        long scale(long x, int y);
     }
 }

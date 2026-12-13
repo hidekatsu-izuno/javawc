@@ -9,9 +9,13 @@ use javawc::wasm::archive_runtime::{Import, MODULE, zip_codec};
 
 use super::{
     Runtime,
-    http::{GuestArray, char_array},
+    http::{GuestArray, char_array, units},
+    structured::Encoding,
 };
-use crate::runtime_cli::{http_io::GuestBytes, native_memory};
+use crate::runtime_cli::{
+    http_io::{GuestBytes, bytes_array},
+    native_memory,
+};
 
 const ZIP64_MARKER: i64 = u32::MAX as i64;
 const CRC_SIGNATURE: u32 = 0x0807_4b50;
@@ -22,6 +26,36 @@ pub(super) fn link<T: 'static>(
     linker: &mut Linker<T>,
     runtime: fn(&mut T) -> &mut Runtime,
 ) -> Result<()> {
+    // ZIP metadata must round-trip without replacing malformed or unmappable
+    // characters. A null result lets the guest throw the release-specific error.
+    linker.func_wrap(
+        MODULE,
+        Import::ZipDecodeText.name(),
+        |mut caller: Caller<'_, T>, input: GuestArray, label: GuestArray, template: GuestArray| {
+            let label = String::from_utf16_lossy(&units(&mut caller, &label)?);
+            let len = i32::try_from(input.len(&caller)?)?;
+            let mut raw = vec![0; len as usize];
+            GuestBytes::new(&caller, &input, 0, len)?.copy_to(&mut caller, 0, &mut raw)?;
+            Encoding::open(&label)
+                .and_then(|codec| codec.decode_strict(&raw))
+                .map(|text| char_array(&mut caller, &template, text.encode_utf16()))
+                .transpose()
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
+        Import::ZipEncodeText.name(),
+        |mut caller: Caller<'_, T>, input: GuestArray, label: GuestArray, template: GuestArray| {
+            let label = String::from_utf16_lossy(&units(&mut caller, &label)?);
+            let Ok(text) = String::from_utf16(&units(&mut caller, &input)?) else {
+                return Ok(None);
+            };
+            Encoding::open(&label)
+                .and_then(|codec| codec.encode_strict(&text))
+                .map(|raw| bytes_array(&mut caller, &template, &raw))
+                .transpose()
+        },
+    )?;
     linker.func_wrap(
         MODULE,
         Import::ZipLocalHeader.name(),
@@ -44,6 +78,20 @@ pub(super) fn link<T: 'static>(
                 i32::from(short(26)),
                 i32::from(short(28)),
             ))
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
+        Import::ZipExtraTimes.name(),
+        |mut caller: Caller<'_, T>, extra: GuestArray, legacy: i32| {
+            let length = extra.len(&caller)? as i32;
+            let extra = GuestBytes::new(&caller, &extra, 0, length)?;
+            let [modified, access, created] =
+                extra_times(extra.len(), legacy != 0, |offset, dst| {
+                    extra.copy_to(&mut caller, offset, dst)
+                })?
+                .map(|time| time.unwrap_or(i64::MIN));
+            Ok((modified, access, created))
         },
     )?;
     linker.func_wrap(
@@ -99,23 +147,36 @@ pub(super) fn link<T: 'static>(
             Ok((size, compressed, 0))
         },
     )?;
-    linker.func_wrap(
-        MODULE,
-        Import::ZipEntryCrc.name(),
-        |mut caller: Caller<'_, T>, crc: i32, array: GuestArray, offset: i32, len: i32| {
-            let input = GuestBytes::new(&caller, &array, offset, len)?;
-            let mut crc = crc as u32;
-            let mut buffer = [0u8; 16 * 1024];
-            let mut position = 0;
-            while position < input.len() {
-                let count = buffer.len().min(input.len() - position);
-                input.copy_to(&mut caller, position, &mut buffer[..count])?;
-                crc = zlib_rs::crc32::crc32(crc, &buffer[..count]);
-                position += count;
-            }
-            Ok(crc as i32)
-        },
-    )?;
+    for (import, update) in [
+        (
+            Import::ZipEntryCrc,
+            zlib_rs::crc32::crc32 as fn(u32, &[u8]) -> u32,
+        ),
+        (Import::ZipAdler32, zlib_rs::adler32::adler32),
+        (Import::ZipCrc32c, crc32c),
+    ] {
+        linker.func_wrap(
+            MODULE,
+            import.name(),
+            move |mut caller: Caller<'_, T>,
+                  state: i32,
+                  array: GuestArray,
+                  offset: i32,
+                  len: i32| {
+                let input = GuestBytes::new(&caller, &array, offset, len)?;
+                let mut state = state as u32;
+                let mut buffer = [0u8; 16 * 1024];
+                let mut position = 0;
+                while position < input.len() {
+                    let count = buffer.len().min(input.len() - position);
+                    input.copy_to(&mut caller, position, &mut buffer[..count])?;
+                    state = update(state, &buffer[..count]);
+                    position += count;
+                }
+                Ok(state as i32)
+            },
+        )?;
+    }
     linker.func_wrap(
         MODULE,
         Import::ZipInflateOpen.name(),
@@ -222,13 +283,22 @@ pub(super) fn dos_time(raw: u32, zone: &TimeZone, legacy: bool) -> i64 {
 pub(super) fn extra_time<E>(
     extra_len: usize,
     legacy: bool,
-    mut read: impl FnMut(usize, &mut [u8]) -> std::result::Result<(), E>,
+    read: impl FnMut(usize, &mut [u8]) -> std::result::Result<(), E>,
 ) -> std::result::Result<Option<i64>, E> {
+    Ok(extra_times(extra_len, legacy, read)?[0].map(|t| t / 1000))
+}
+
+// Times are in microseconds, matching the precision used by FileTime for NTFS.
+fn extra_times<E>(
+    extra_len: usize,
+    legacy: bool,
+    mut read: impl FnMut(usize, &mut [u8]) -> std::result::Result<(), E>,
+) -> std::result::Result<[Option<i64>; 3], E> {
     const WINDOWS_EPOCH_MICROS: i64 = 11_644_473_600_000_000;
-    let mut millis = None;
+    let mut times = [None; 3];
     let mut cursor = 0;
     let mut prefix = [0; 4];
-    while cursor + prefix.len() < extra_len {
+    while cursor + prefix.len() <= extra_len {
         read(cursor, &mut prefix)?;
         let tag = u16::from_le_bytes([prefix[0], prefix[1]]);
         let length = u16::from_le_bytes([prefix[2], prefix[3]]) as usize;
@@ -238,25 +308,35 @@ pub(super) fn extra_time<E>(
         }
         match tag {
             0x5455 if length >= 5 => {
-                let mut unix = [0; 5];
-                read(cursor, &mut unix)?;
-                if unix[0] & 1 != 0 {
-                    let time = [unix[1], unix[2], unix[3], unix[4]];
+                let mut unix = [0; 13];
+                read(cursor, &mut unix[..length.min(13)])?;
+                let mut start = 1;
+                for (bit, time) in times.iter_mut().enumerate() {
+                    if unix[0] & (1 << bit) == 0 {
+                        continue;
+                    }
+                    if start + 4 > length {
+                        break;
+                    }
+                    let raw = unix[start..start + 4].try_into().unwrap();
                     let seconds = if legacy {
-                        i64::from(u32::from_le_bytes(time))
+                        i64::from(u32::from_le_bytes(raw))
                     } else {
-                        i64::from(i32::from_le_bytes(time))
+                        i64::from(i32::from_le_bytes(raw))
                     };
-                    millis = Some(seconds * 1000);
+                    *time = Some(seconds * 1_000_000);
+                    start += 4;
                 }
             }
             0x000a if length >= 32 => {
-                let mut ntfs = [0; 12];
+                let mut ntfs = [0; 28];
                 read(cursor + 4, &mut ntfs)?;
                 if ntfs[..4] == [1, 0, 24, 0] {
-                    let ticks = i64::from_le_bytes(ntfs[4..].try_into().unwrap());
-                    if ticks != i64::MIN || legacy {
-                        millis = Some((ticks / 10 - WINDOWS_EPOCH_MICROS) / 1000);
+                    for (time, raw) in times.iter_mut().zip(ntfs[4..].chunks_exact(8)) {
+                        let ticks = i64::from_le_bytes(raw.try_into().unwrap());
+                        if ticks != i64::MIN || legacy {
+                            *time = Some(ticks / 10 - WINDOWS_EPOCH_MICROS);
+                        }
                     }
                 }
             }
@@ -264,7 +344,7 @@ pub(super) fn extra_time<E>(
         }
         cursor += length;
     }
-    Ok(millis)
+    Ok(times)
 }
 
 fn link_codecs<T: 'static>(
@@ -379,4 +459,28 @@ fn codec_buffer(length: usize) -> Option<Vec<u8>> {
     } else {
         native_memory::zeroed(length)
     }
+}
+
+// Reflected Castagnoli polynomial. The ZIP codec itself uses IEEE CRC-32.
+fn crc32c(state: u32, input: &[u8]) -> u32 {
+    const TABLE: [u32; 256] = {
+        let mut table = [0; 256];
+        let mut n = 0;
+        while n < 256 {
+            let mut x = n as u32;
+            let mut bit = 0;
+            while bit < 8 {
+                x = (x >> 1) ^ (0x82f6_3b78 & 0u32.wrapping_sub(x & 1));
+                bit += 1;
+            }
+            table[n] = x;
+            n += 1;
+        }
+        table
+    };
+    let mut crc = !state;
+    for &byte in input {
+        crc = (crc >> 8) ^ TABLE[usize::from((crc as u8) ^ byte)];
+    }
+    !crc
 }

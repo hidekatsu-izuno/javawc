@@ -1,4 +1,4 @@
-//! Classpath streams over immutable bytes in a passive Wasm data segment.
+//! Classpath streams over immutable ranges in the runtime resource store.
 
 pub(super) mod assertions;
 pub(super) mod buffered;
@@ -22,6 +22,7 @@ pub(super) mod sealed;
 pub(super) mod sequence;
 pub(super) mod serialization;
 mod stream;
+pub(super) use stream::generic_skip;
 mod url;
 pub(super) mod url_loader;
 
@@ -145,6 +146,11 @@ pub(super) fn web_stream<R: Read + Seek>(
         W::LocalGet(length),
         W::I32Add,
         W::I32Const(stream::WEB),
+        W::I64Const(
+            linker
+                .web_payload
+                .expect("web stream requires a deployment"),
+        ),
         W::StructNew(stream),
     ]);
 }
@@ -254,6 +260,8 @@ pub(super) enum LoaderMethod {
     LoadClass,
     LoadClassWithResolve,
     FindClass,
+    FindModuleClass,
+    FindLibrary,
     FindSystemClass,
     FindLoadedClass,
     LoadingLock,
@@ -534,6 +542,18 @@ impl LoaderMethod {
         ),
         (
             Builtin::ClassLoader,
+            "findClass",
+            "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/Class;",
+            Self::FindModuleClass,
+        ),
+        (
+            Builtin::ClassLoader,
+            "findLibrary",
+            "(Ljava/lang/String;)Ljava/lang/String;",
+            Self::FindLibrary,
+        ),
+        (
+            Builtin::ClassLoader,
             "findSystemClass",
             "(Ljava/lang/String;)Ljava/lang/Class;",
             Self::FindSystemClass,
@@ -646,6 +666,7 @@ impl LoaderMethod {
                 | Self::LoaderName
                 | Self::IsParallel
                 | Self::FindModuleResource
+                | Self::FindModuleClass
                 | Self::StreamResources
                 | Self::LoaderConstructor { name: true, .. }
         ) {
@@ -681,9 +702,11 @@ impl LoaderMethod {
             Self::LoaderConstructor { .. }
                 | Self::LoadClassWithResolve
                 | Self::FindClass
+                | Self::FindLibrary
                 | Self::LoadingLock
                 | Self::FindResources(_)
                 | Self::FindModuleResource
+                | Self::FindModuleClass
         ) {
             return PROTECTED;
         }
@@ -887,6 +910,7 @@ impl LoaderMethod {
                 )?),
             ]),
             Self::LoadClassWithResolve => {
+                lookup::remap_name(1, false, linker, &mut code)?;
                 let resolve_class = linker.resolve_class();
                 let load_class = linker.loader_step(delegation::Step::Parent);
                 let find_class = linker.loader_step(delegation::Step::Find);
@@ -910,22 +934,6 @@ impl LoaderMethod {
                     field(LOADER_SCOPE),
                     W::LocalSet(scope),
                 ]);
-                let application = linker
-                    .classes
-                    .separate_application_loader()
-                    .then_some(APPLICATION);
-                for archive in [SYSTEM, PLATFORM].into_iter().chain(application) {
-                    code.extend([
-                        W::LocalGet(scope),
-                        W::I32Const(archive.into()),
-                        W::I32Eq,
-                        W::If(BlockType::Empty),
-                        W::LocalGet(1),
-                        W::Call(linker.loader_step(delegation::Step::Archive(archive))),
-                        W::Return,
-                        W::End,
-                    ]);
-                }
                 code.extend([
                     W::LocalGet(scope),
                     W::If(BlockType::Empty),
@@ -982,6 +990,27 @@ impl LoaderMethod {
                     true,
                 ));
                 code.push(W::Throw(exceptions::TAG));
+            }
+            Self::FindLibrary => code.push(W::RefNull(NULL_REF)),
+            Self::FindModuleClass => {
+                // The default ClassLoader only searches its unnamed module.
+                // A custom findClass(String) may throw a subclass of CNFE.
+                let find = loader_method(linker, class, "findClass", lookup::CALLER_DESCRIPTOR)?;
+                let missing = linker.exception(Builtin::ClassNotFoundException);
+                locals.push(PAYLOAD);
+                code.extend([W::LocalGet(1), W::RefIsNull, W::If(BlockType::Empty)]);
+                exceptions::open_catch(&mut code);
+                code.extend([W::LocalGet(0), W::LocalGet(2), W::Call(find), W::Return]);
+                exceptions::close_catch(&mut code);
+                code.extend([
+                    W::LocalTee(3),
+                    W::RefTestNonNull(HeapType::Concrete(missing)),
+                    W::BrIf(0),
+                    W::LocalGet(3),
+                    W::Throw(exceptions::TAG),
+                    W::End,
+                    W::RefNull(NULL_REF),
+                ]);
             }
             Self::FindSystemClass => {
                 let system = linker.loader(SYSTEM);
@@ -1230,18 +1259,18 @@ struct DirectoryStream {
 pub(super) struct Table {
     directory: Option<DirectoryStream>,
     malformed_jar_url: Option<u32>,
-    pub payload: u32,
+    pub payload: i64,
+    read: u32,
+    copy: u32,
     pub byte_array: u32,
-    pub scratch: u32,
-    web_payload: Option<u32>,
     chars: u32,
     ints: u32,
     string: u32,
-    stream: u32,
+    pub(super) stream: u32,
     names: Segment,
     records: Segment,
     entries: Segment,
-    url_text: u32,
+    url_text: Segment,
     url_index: i32,
     url_count: i32,
     rows: i32,
@@ -1251,8 +1280,9 @@ pub(super) struct Table {
 
 #[derive(Clone, Copy)]
 struct Segment {
-    id: u32,
-    elements: i32,
+    key: i64,
+    read: u32,
+    length: i32,
     global: u32,
 }
 
@@ -1260,15 +1290,28 @@ impl Segment {
     fn append<R: Read + Seek>(
         linker: &mut Linker<R>,
         class: u32,
-        elements: usize,
         bytes: Vec<u8>,
+        rows: usize,
     ) -> Result<Self> {
+        let length =
+            i32::try_from(bytes.len()).context("resource index exceeds Wasm array limits")?;
         Ok(Self {
-            id: linker.passive_data(bytes),
-            elements: i32::try_from(elements)
-                .context("resource index exceeds Wasm array limits")?,
+            key: linker.resources.index(bytes, rows),
+            read: linker.import(Import::ResourceIndex),
+            length,
             global: linker.global(Value::Ref(class)),
         })
+    }
+
+    // Both inputs on the stack are byte offsets/lengths, including UTF-16.
+    fn read_range(self, array: u32, code: &mut Vec<W<'static>>) {
+        code.extend([
+            W::I64Const(self.key),
+            W::I32Const(0),
+            W::ArrayNewDefault(array),
+            W::Call(self.read),
+            W::RefCastNonNull(HeapType::Concrete(array)),
+        ]);
     }
 
     fn init(self, array: u32, code: &mut Vec<W<'static>>) {
@@ -1277,14 +1320,10 @@ impl Segment {
             W::RefIsNull,
             W::If(BlockType::Empty),
             W::I32Const(0),
-            W::I32Const(self.elements),
-            W::ArrayNewData {
-                array_type_index: array,
-                array_data_index: self.id,
-            },
-            W::GlobalSet(self.global),
-            W::End,
+            W::I32Const(self.length),
         ]);
+        self.read_range(array, code);
+        code.extend([W::GlobalSet(self.global), W::End]);
     }
 }
 
@@ -1294,7 +1333,7 @@ struct ResourceData {
     // the immutable list of child names, including across class path entries.
     listings: HashMap<Vec<u8>, i32>,
     entries: Vec<i32>,
-    payload: Vec<u8>,
+    payload: crate::wasm::archive_runtime::resources::Payload,
     url_text: Vec<u8>,
     addresses: Vec<(String, i32)>,
 }
@@ -1312,7 +1351,7 @@ enum PlatformSource {
 }
 
 impl PlatformResource {
-    fn read(self, release: u16) -> Result<(String, Vec<u8>)> {
+    fn read(self, release: u16) -> Result<(String, Vec<u8>, &'static str, &'static str)> {
         match self.source {
             PlatformSource::Class(class) => {
                 let address = if let Some(module) = self.module {
@@ -1320,29 +1359,38 @@ impl PlatformResource {
                 } else {
                     format!("jar:javawc:/runtime!/{}.class", class.name)
                 };
-                Ok((address, write_platform_class(class, release)?))
+                let (module, name) = (class.module, class.name);
+                Ok((address, write_platform_class(class, release)?, module, name))
             }
             PlatformSource::Descriptor(descriptor) => Ok((
                 format!("jrt:/{}/module-info.class", descriptor.name),
                 write_platform_module(descriptor, release)?,
+                descriptor.name.as_str(),
+                "module-info",
             )),
         }
     }
 }
 
 impl ResourceData {
-    fn store(payload: &mut Vec<u8>, bytes: &[u8]) -> Result<i32> {
-        let start = payload.len();
-        anyhow::ensure!(
-            bytes.len() <= i32::MAX as usize - start,
-            "archive resources exceed Wasm data limits"
-        );
-        payload.extend_from_slice(bytes);
-        Ok(start as i32)
+    // A selected module member and its explicit META-INF/versions path may
+    // differ in package visibility. Reuse the URL and payload in either case.
+    fn with_access(&mut self, entry: i32, access: i32) -> Result<i32> {
+        let start = entry as usize;
+        if self.entries[start + ENTRY_ACCESS as usize] == access {
+            return Ok(entry);
+        }
+        let index = i32::try_from(self.entries.len())?;
+        self.entries
+            .extend_from_within(start..=start + ENTRY_ZIP_RESOURCE as usize);
+        self.entries[index as usize + ENTRY_ACCESS as usize] = access;
+        Ok(index)
     }
 
     fn append(
         &mut self,
+        pack: &mut crate::wasm::archive_runtime::resources::Builder,
+        platform: Option<(u16, &str, &str)>,
         bytes: Vec<u8>,
         flags: i32,
         address: String,
@@ -1355,12 +1403,19 @@ impl ResourceData {
             match self.listings.entry(bytes) {
                 std::collections::hash_map::Entry::Occupied(slot) => *slot.get(),
                 std::collections::hash_map::Entry::Vacant(slot) => {
-                    let start = Self::store(&mut self.payload, slot.key())?;
+                    let start = self.payload.offset();
+                    self.payload.bytes(pack, slot.key())?;
                     *slot.insert(start)
                 }
             }
         } else {
-            Self::store(&mut self.payload, &bytes)?
+            let start = self.payload.offset();
+            if let Some((release, module, name)) = platform {
+                self.payload.platform(pack, release, module, name, &bytes)?;
+            } else {
+                self.payload.resource(pack, &address, &bytes)?;
+            }
+            start
         };
         let address_start = i32::try_from(self.url_text.len())
             .context("resource URL data exceeds Wasm data limits")?;
@@ -1458,6 +1513,73 @@ impl Table {
                         }),
                 );
         }
+        // Give package data the same alternate spelling as its classes. Keep
+        // one physical entry and one ModuleReader.list item per original name.
+        let mut aliases = Vec::new();
+        if linker.classes.servlet_namespace_remapped() {
+            let jakarta = "jakarta/".encode_utf16().collect::<Vec<_>>();
+            let javax = "javax/".encode_utf16().collect::<Vec<_>>();
+            let services = "META-INF/services/".encode_utf16().collect::<Vec<_>>();
+            for name in resources.keys() {
+                if !name.starts_with(&jakarta)
+                    && !name.starts_with(&javax)
+                    && !name.starts_with(&services)
+                {
+                    continue;
+                }
+                let path = String::from_utf16(name)?;
+                if path.ends_with(".class") || path.ends_with('/') {
+                    continue;
+                }
+                let alternate = if let Some(service) = path.strip_prefix("META-INF/services/") {
+                    // Only alias service types the linker resolves to the same class.
+                    // Direct resource reads must preserve the original provider text.
+                    if service.contains('/') {
+                        continue;
+                    }
+                    let (legacy, modern, alternate) =
+                        if let Some(suffix) = service.strip_prefix("jakarta.") {
+                            let legacy = format!("javax.{suffix}");
+                            (legacy.clone(), service.to_owned(), legacy)
+                        } else if let Some(suffix) = service.strip_prefix("javax.") {
+                            let modern = format!("jakarta.{suffix}");
+                            (service.to_owned(), modern.clone(), modern)
+                        } else {
+                            continue;
+                        };
+                    if linker
+                        .classes
+                        .canonical_archive_name(legacy.replace('.', "/"))
+                        != modern.replace('.', "/")
+                    {
+                        continue;
+                    }
+                    format!("META-INF/services/{alternate}")
+                } else if let Some(suffix) = path.strip_prefix("jakarta/") {
+                    let legacy = format!("javax/{suffix}");
+                    if platform::module_of(release.max(11), super::classes::package(&legacy))
+                        .is_some()
+                    {
+                        continue;
+                    }
+                    legacy
+                } else if let Some(suffix) = crate::java::classfile::jakarta_suffix(&path, '/') {
+                    format!("jakarta/{suffix}")
+                } else {
+                    continue;
+                };
+                let key: Vec<_> = alternate.encode_utf16().collect();
+                if !resources.contains_key(&key) {
+                    aliases.push((key, name.clone()));
+                }
+            }
+        }
+        let mut alias_offsets = HashMap::new();
+        for (alias, original) in &aliases {
+            resources.entry(alias.clone()).or_default();
+            alias_offsets.insert(alias, 0);
+            alias_offsets.insert(original, 0);
+        }
         let rows = i32::try_from(resources.len()).context("too many classpath resources")?;
         let record_count = rows
             .checked_mul(RECORD_WIDTH)
@@ -1468,10 +1590,14 @@ impl Table {
         let mut data = ResourceData::default();
         let mut offsets = HashMap::new();
         let boot_classes = linker.classes.boot_classes_path().map(str::to_owned);
+        let version_prefix: Vec<_> = "META-INF/versions/".encode_utf16().collect();
         let mut permissions = module::Permissions::default();
         let named_archives = !linker.classes.archive_modules().is_empty();
         for (name, (resources, platform)) in resources {
             let row = i32::try_from(records.len())?;
+            if let Some(offset) = alias_offsets.get_mut(&name) {
+                *offset = records.len();
+            }
             let matches_start = record_count
                 .checked_add(i32::try_from(matches.len())?)
                 .context("too many classpath resource matches")?;
@@ -1492,6 +1618,7 @@ impl Table {
             } else {
                 None
             };
+            let physical_version = name.starts_with(&version_prefix);
             names.extend(name);
             let mut system_count = 0;
             let mut visible_count = 0;
@@ -1503,8 +1630,17 @@ impl Table {
                     modules.get_mut(&id).expect("resolved module").push(row);
                 }
                 let loader = resource.loader;
-                let (address, bytes) = resource.read(release)?;
-                matches.push(data.append(bytes, 1, address, id, UNRESTRICTED, false)?);
+                let (address, bytes, module, name) = resource.read(release)?;
+                matches.push(data.append(
+                    &mut linker.resources,
+                    Some((release, module, name)),
+                    bytes,
+                    1,
+                    address,
+                    id,
+                    UNRESTRICTED,
+                    false,
+                )?);
                 let record = &mut records[row as usize..];
                 record[RECORD_BOOT_COUNT as usize] += i32::from(loader == 0);
                 record[RECORD_PLATFORM_COUNT as usize] += i32::from(matches!(loader, 0 | PLATFORM));
@@ -1521,7 +1657,12 @@ impl Table {
                     package.as_deref(),
                     &linker.classes,
                 )?;
-                if module != 0 {
+                // ModuleReader.list uses the selected release view. Explicit
+                // version paths remain searchable even when absent from that view.
+                if module != 0
+                    && !entry.directory_alias
+                    && !(physical_version && linker.classes.resource_is_multi_release(entry))
+                {
                     let module_rows = modules.entry(module).or_default();
                     if module_rows.last() != Some(&row) {
                         module_rows.push(row);
@@ -1530,8 +1671,12 @@ impl Table {
                 let child = boot_classes
                     .as_deref()
                     .filter(|_| position >= resources.system_count);
-                let index = match offsets.entry((entry, child)) {
-                    std::collections::hash_map::Entry::Occupied(entry) => *entry.get(),
+                // The same physical ZIP entry can have two distinct Boot URLs.
+                let logical = child.is_some() && !physical_version;
+                let index = match offsets.entry((entry, child, logical)) {
+                    std::collections::hash_map::Entry::Occupied(entry) => {
+                        data.with_access(*entry.get(), access)?
+                    }
                     std::collections::hash_map::Entry::Vacant(slot) => {
                         let zip = linker.classes.resource_is_zip(entry);
                         let (bytes, stored, member, archive) =
@@ -1539,7 +1684,15 @@ impl Table {
                         use crate::wasm::archive_runtime::web;
                         let address = if let Some(classes) = child {
                             if let Some(path) = archive {
-                                web::nested_resource_address(path, &member)
+                                let name = if logical && web::boot_nested_archive(path) {
+                                    member
+                                        .strip_prefix("META-INF/versions/")
+                                        .and_then(|rest| rest.split_once('/'))
+                                        .map_or(member.as_str(), |(_, name)| name)
+                                } else {
+                                    &member
+                                };
+                                web::nested_resource_address(path, name)
                             } else {
                                 let name = member.strip_prefix(classes).context(
                                     "Boot application resource outside classes directory",
@@ -1559,6 +1712,8 @@ impl Table {
                         }
                         // Class resources retain the runtime-binding declaration facade.
                         *slot.insert(data.append(
+                            &mut linker.resources,
+                            None,
                             bytes,
                             flags,
                             address,
@@ -1568,7 +1723,9 @@ impl Table {
                         )?)
                     }
                 };
-                if access == UNRESTRICTED {
+                // The loader sees the resolved directory URL. Class and Module
+                // still check the caller against the original requested name.
+                if access == UNRESTRICTED || entry.directory_alias {
                     matches.push(index);
                     system_count += i32::from(position < resources.system_count);
                     visible_count += 1;
@@ -1578,7 +1735,27 @@ impl Table {
             }
             records[row as usize + RECORD_SYSTEM_COUNT as usize] = system_count;
             records[row as usize + RECORD_APPLICATION_COUNT as usize] = visible_count;
+            if system_count == 1 && visible_count == 1 && hidden.is_empty() {
+                let index = *matches.last().unwrap() as usize;
+                let flags = data.entries[index + 2];
+                if flags & (DIRECTORY_LISTING | JAR_FRAGMENT) == 0 {
+                    let start = records[row as usize] as usize;
+                    linker.stream_ranges.insert(
+                        names[start..].to_vec(),
+                        [data.entries[index], data.entries[index + 1], flags],
+                    );
+                }
+            }
             matches.extend(hidden);
+        }
+        // Share the match range and all loader visibility counts. Only the
+        // name offset and length belong to the alias itself.
+        for (alias, original) in &aliases {
+            let (alias, original) = (alias_offsets[alias], alias_offsets[original]);
+            records.copy_within(
+                original + RECORD_MATCHES as usize..original + RECORD_WIDTH as usize,
+                alias + RECORD_MATCHES as usize,
+            );
         }
         records.extend(matches);
         // A module ID indexes its [start, count] range of resource name rows.
@@ -1614,20 +1791,20 @@ impl Table {
         let names = Segment::append(
             linker,
             chars,
-            names.len(),
             names.into_iter().flat_map(u16::to_le_bytes).collect(),
+            0,
         )?;
         let records = Segment::append(
             linker,
             ints,
-            records.len(),
             records.into_iter().flat_map(i32::to_le_bytes).collect(),
+            rows as usize,
         )?;
         let entries = Segment::append(
             linker,
             ints,
-            entries.len(),
             entries.into_iter().flat_map(i32::to_le_bytes).collect(),
+            url_index as usize / (ENTRY_ZIP_RESOURCE as usize + 1),
         )?;
         i32::try_from(url_text.len()).context("resource URL data exceeds Wasm data limits")?;
         let directory = if has_listings {
@@ -1652,10 +1829,10 @@ impl Table {
             directory,
             malformed_jar_url: has_fragment
                 .then(|| linker.exception(Builtin::MalformedURLException)),
-            payload: linker.passive_data(payload),
+            payload: payload.finish(&mut linker.resources)?,
+            read: linker.import(Import::ResourceBytes),
+            copy: linker.import(Import::ResourceCopy),
             byte_array: bytes,
-            scratch: linker.global(Value::Ref(bytes)),
-            web_payload: linker.web_payload,
             chars,
             ints,
             string,
@@ -1663,7 +1840,7 @@ impl Table {
             names,
             records,
             entries,
-            url_text: linker.passive_data(url_text),
+            url_text: Segment::append(linker, chars, url_text, 0)?,
             url_index,
             url_count,
             rows,
@@ -1895,7 +2072,9 @@ impl Table {
         const ARRAY: u32 = 7;
         const INDEX: u32 = 8;
 
-        let mut code = vec![
+        let mut code = Vec::new();
+        lookup::remap_name(0, true, linker, &mut code)?;
+        code.extend([
             W::LocalGet(0),
             W::LocalGet(1),
             W::LocalGet(2),
@@ -1905,7 +2084,7 @@ impl Table {
             W::I32Const(0),
             W::I32GeS,
             W::If(BlockType::Empty),
-        ];
+        ]);
         self.int(self.records, ROW, RECORD_APPLICATION_COUNT, &mut code);
         code.push(W::LocalSet(COUNT));
         for (scope, end, start) in [
@@ -2053,11 +2232,9 @@ impl Table {
             ]);
             self.int(self.entries, entry, 0, code);
             self.int(self.entries, entry, 1, code);
+            code.push(W::I64Const(self.payload));
+            self.read_bytes(code);
             code.extend([
-                W::ArrayNewData {
-                    array_type_index: self.byte_array,
-                    array_data_index: self.payload,
-                },
                 W::Call(directory.default_locale),
                 W::RefCastNonNull(HeapType::Concrete(directory.locale)),
                 W::I32Const(directory.release),
@@ -2072,7 +2249,7 @@ impl Table {
         self.int(self.entries, entry, 1, code);
         code.push(W::I32Add); // end
         self.int(self.entries, entry, ENTRY_FLAGS, code);
-        code.push(W::StructNew(self.stream));
+        code.extend([W::I64Const(self.payload), W::StructNew(self.stream)]);
         if self.directory.is_some() {
             code.push(W::End);
         }
@@ -2082,10 +2259,18 @@ impl Table {
         self.entries.init(self.ints, code);
         self.int(self.entries, entry, 0, code);
         self.int(self.entries, entry, 1, code);
-        code.push(W::ArrayNewData {
-            array_type_index: self.byte_array,
-            array_data_index: self.payload,
-        });
+        code.push(W::I64Const(self.payload));
+        self.read_bytes(code);
+    }
+
+    // The stack holds the offset, length and originating payload key.
+    fn read_bytes(self, code: &mut Vec<W<'static>>) {
+        code.extend([
+            W::I32Const(0),
+            W::ArrayNewDefault(self.byte_array),
+            W::Call(self.read),
+            W::RefCastNonNull(HeapType::Concrete(self.byte_array)),
+        ]);
     }
 
     pub(super) fn zip_resource(self, entry: u32, code: &mut Vec<W<'static>>) {
@@ -2099,15 +2284,9 @@ impl Table {
         self.int(self.entries, entry, 3, code);
         code.extend([W::I32Const(prefix * 2), W::I32Add]);
         self.int(self.entries, entry, 4, code);
-        code.extend([
-            W::I32Const(prefix),
-            W::I32Sub,
-            W::ArrayNewData {
-                array_type_index: self.chars,
-                array_data_index: self.url_text,
-            },
-            W::StructNew(self.string),
-        ]);
+        code.extend([W::I32Const(prefix), W::I32Sub, W::I32Const(2), W::I32Mul]);
+        self.url_text.read_range(self.chars, code);
+        code.push(W::StructNew(self.string));
     }
 }
 

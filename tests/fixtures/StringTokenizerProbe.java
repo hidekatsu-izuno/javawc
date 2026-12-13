@@ -53,6 +53,18 @@ public final class StringTokenizerProbe {
         drain(new StringTokenizer("a\ud83d\ude00,\ud83db", "\ud83d,", false));
         drain(new StringTokenizer("a\ud83d\ude00\ude00b", "\ude00", true));
 
+        for (boolean keep : new boolean[]{false, true}) {
+            StringTokenizer mixed = new StringTokenizer(",,🦀;a,,b;名;;", ",;,", keep);
+            while (mixed.hasMoreTokens()) {
+                System.out.println(mixed.countTokens() + "/" + mixed.countTokens() + "/" + mixed.nextToken());
+            }
+            System.out.println(mixed.countTokens());
+        }
+        StringTokenizer switched = new StringTokenizer(",,abc🦀x;y", ",,");
+        System.out.println(switched.hasMoreTokens() + "/" + switched.nextToken("🦀"));
+        System.out.println(switched.hasMoreTokens() + "/" + switched.nextToken("🦀;"));
+        System.out.println(switched.nextToken(",;") + "/" + switched.countTokens());
+
         StringTokenizer invalid = new StringTokenizer("left right", null);
         failure(invalid::countTokens);
         failure(invalid::hasMoreTokens);

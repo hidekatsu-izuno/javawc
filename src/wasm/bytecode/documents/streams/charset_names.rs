@@ -429,7 +429,10 @@ fn registered<R: Read + Seek>(
     code: &mut Vec<W<'static>>,
 ) {
     let charset = instance(Charset, linker);
-    if let Some(standard) = CHARSETS.iter().find(|s| s.replace('_', "-") == canonical) {
+    if let Some(standard) = charsets(linker.classes.target_release())
+        .iter()
+        .find(|s| s.replace('_', "-") == canonical)
+    {
         let constant = linker.object_constant(Builtin::Document(StandardCharsets), standard);
         code.extend([
             W::Call(linker.initialize(constant.owner)),

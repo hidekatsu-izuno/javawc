@@ -283,7 +283,7 @@ fn decode(
                 let Some(encoding) = encoding else {
                     return Ok(Err(Failure::MissingEncoding));
                 };
-                decoder::decode_replacing(encoding, &bytes, &mut result)?;
+                decoder::decode_replacing(encoding, &bytes, release <= 11, &mut result)?;
             }
             _ => {
                 result.push(unit);

@@ -3,13 +3,13 @@
 use std::io::{Read, Seek};
 
 use anyhow::{Result, ensure};
-use wasm_encoder::Instruction as W;
+use wasm_encoder::{BlockType, HeapType, Instruction as W};
 
 use super::{
     Builtin, ClassFile, DynamicCall, Linker, MethodCall, MethodHandle, NULL_REF, Resolution, Type,
     VOID, adapt_argument, exceptions, stage_arguments,
 };
-use crate::wasm::bytecode::{classes::OBJECT, language::lookup};
+use crate::wasm::bytecode::{classes::OBJECT, concat, documents::virtual_call, language::lookup};
 
 pub(super) fn emit<R: Read + Seek>(
     caller: u32,
@@ -38,7 +38,21 @@ pub(super) fn emit<R: Read + Seek>(
         return Ok(());
     }
     let static_arguments = stage_arguments(caller, file, site.arguments, linker, resolution)?;
-    if !call.check_arity(3 + static_arguments.len(), linker, &mut resolution.code) {
+    // BootstrapMethodInvoker uses typed invoke sites for up to six static
+    // arguments. Its invokeWithArguments fallback erases the metadata types.
+    let prefix: &[&str] = if static_arguments.len() > 6 {
+        &[]
+    } else if invocation {
+        &["Lookup", "String", "MethodType"]
+    } else {
+        &["Lookup", "String", "Class"]
+    };
+    if !call.check_arity(
+        3 + static_arguments.len(),
+        prefix,
+        linker,
+        &mut resolution.code,
+    ) {
         return Ok(());
     }
     let (expected, metadata, load_metadata) = if invocation {
@@ -89,29 +103,106 @@ pub(super) fn emit<R: Read + Seek>(
     } else {
         found
     };
-    adapt_argument(found, expected, linker, &mut resolution.code)?;
-    if invocation {
-        // The bootstrap result is checked once, before publishing the site.
-        let local = resolution.save(expected);
-        let code = &mut resolution.code;
-        super::documents::nonnull(local, linker, code);
-        let handle_type = super::documents::virtual_call(
-            super::language::method_handle::HANDLE,
-            "type",
-            "()Ljava/lang/invoke/MethodType;",
-            linker,
-        )?;
-        code.extend([
-            W::LocalGet(local),
-            W::Call(super::language::call_site::get_target(linker)?),
-            W::Call(handle_type),
-            W::Call(load_metadata),
-            W::RefEq,
-            W::I32Eqz,
-            W::If(wasm_encoder::BlockType::Empty),
-        ]);
-        super::documents::throw(Builtin::WrongMethodTypeException, linker, code);
-        code.extend([W::End, W::LocalGet(local)]);
+    if !invocation {
+        return adapt_argument(found, expected, linker, &mut resolution.code);
     }
+    let legacy = linker.classes.target_release() == 8;
+    let site_class = linker
+        .classes
+        .load_builtin(super::language::call_site::BASE);
+    adapt_argument(found, Type::Reference(OBJECT), linker, &mut resolution.code)?;
+    let local = resolution.save(Type::Reference(OBJECT));
+    let code = &mut resolution.code;
+    // Modern bootstrap invocation adapts non-null results to CallSite before
+    // validating the site. Java 8 tests the returned Object directly.
+    if !legacy {
+        code.extend([
+            W::Call(expected.mirror(linker)),
+            W::LocalGet(local),
+            W::Call(virtual_call(
+                Builtin::Class,
+                "cast",
+                "(Ljava/lang/Object;)Ljava/lang/Object;",
+                linker,
+            )?),
+            W::Drop,
+        ]);
+    }
+    code.extend([
+        W::LocalGet(local),
+        W::RefTestNonNull(HeapType::Concrete(site_class)),
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+    ]);
+    let detail = if legacy {
+        "bootstrap method failed to produce a CallSite"
+    } else {
+        "CallSite bootstrap method failed to produce an instance of CallSite"
+    };
+    code.push(W::Call(concat::word(detail, linker)));
+    invalid_site(Builtin::ClassCastException, legacy, linker, code);
+    code.push(W::End);
+
+    let handle_type = virtual_call(
+        super::language::method_handle::HANDLE,
+        "type",
+        "()Ljava/lang/invoke/MethodType;",
+        linker,
+    )?;
+    let display = virtual_call(
+        super::language::method_type::BUILTIN,
+        "toString",
+        "()Ljava/lang/String;",
+        linker,
+    )?;
+    code.extend([
+        W::LocalGet(local),
+        W::Call(super::language::call_site::get_target(linker)?),
+        W::Call(handle_type),
+        W::LocalTee(super::TEMPORARY),
+        W::Call(load_metadata),
+        W::RefEq,
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+        W::Call(concat::word("MethodHandle", linker)),
+        W::LocalGet(super::TEMPORARY),
+        W::Call(display),
+        W::Call(concat::word(" should be of type ", linker)),
+        W::Call(load_metadata),
+        W::Call(display),
+        W::Call(linker.concatenate_strings(4)),
+    ]);
+    invalid_site(Builtin::WrongMethodTypeException, legacy, linker, code);
+    code.extend([W::End, W::LocalGet(local)]);
     Ok(())
+}
+
+// Failures during CallSite validation have a different wrapper message from
+// exceptions raised by the bootstrap itself. The detail is on the stack.
+fn invalid_site<R: Read + Seek>(
+    cause: Builtin,
+    legacy: bool,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) {
+    code.push(W::LocalSet(super::TEMPORARY));
+    code.extend(exceptions::new_throwable(
+        linker.exception(cause),
+        W::RefNull(NULL_REF),
+        W::LocalGet(super::TEMPORARY),
+        false,
+    ));
+    if !legacy {
+        code.push(W::LocalSet(super::TEMPORARY));
+        code.extend(exceptions::new_throwable(
+            linker.exception(Builtin::BootstrapMethodError),
+            W::LocalGet(super::TEMPORARY),
+            W::Call(concat::word(
+                "CallSite bootstrap method initialization exception",
+                linker,
+            )),
+            true,
+        ));
+    }
+    code.push(W::Throw(exceptions::TAG));
 }

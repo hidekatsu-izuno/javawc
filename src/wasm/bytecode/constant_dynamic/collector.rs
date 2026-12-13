@@ -34,7 +34,7 @@ impl Collector {
         arguments: &[(u32, Type)],
         linker: &mut Linker<R>,
         resolution: &mut Resolution,
-    ) -> Result<Type> {
+    ) -> Result<u32> {
         let array = self.array;
         let kind = Type::Reference(array);
         resolution.code.extend([
@@ -42,7 +42,7 @@ impl Collector {
             W::ArrayNewDefault(array),
         ]);
         let storage = resolution.save(kind);
-        for (index, &(local, argument)) in arguments.iter().enumerate() {
+        for (index, &(local, argument)) in arguments.iter().enumerate().rev() {
             resolution.code.extend([
                 W::LocalGet(storage),
                 W::RefCastNonNull(HeapType::Concrete(array)),
@@ -52,7 +52,6 @@ impl Collector {
             adapt_argument(argument, self.component, linker, &mut resolution.code)?;
             resolution.code.push(W::ArraySet(array));
         }
-        resolution.code.push(W::LocalGet(storage));
-        Ok(kind)
+        Ok(storage)
     }
 }

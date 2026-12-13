@@ -96,6 +96,7 @@ struct HeaderBlock {
 
     /// Set to true if decoding went over the max header list size.
     is_over_size: bool,
+    oversized_header_list_size: Option<std::num::NonZeroUsize>,
 
     /// Pseudo headers, these are broken out as they must be sent as part of the
     /// headers frame.
@@ -125,6 +126,7 @@ impl Headers {
                 field_size: calculate_headermap_size(&fields),
                 fields,
                 is_over_size: false,
+                oversized_header_list_size: None,
                 pseudo,
             },
             flags: HeadersFlag::default(),
@@ -142,6 +144,7 @@ impl Headers {
                 field_size: calculate_headermap_size(&fields),
                 fields,
                 is_over_size: false,
+                oversized_header_list_size: None,
                 pseudo: Pseudo::default(),
             },
             flags,
@@ -207,6 +210,7 @@ impl Headers {
                 fields: HeaderMap::with_capacity(capacity),
                 field_size: 0,
                 is_over_size: false,
+                oversized_header_list_size: None,
                 pseudo: Pseudo::default(),
             },
             flags,
@@ -242,6 +246,10 @@ impl Headers {
 
     pub fn set_end_stream(&mut self) {
         self.flags.set_end_stream()
+    }
+
+    pub(crate) fn oversized_header_list_size(&self) -> Option<std::num::NonZeroUsize> {
+        self.header_block.oversized_header_list_size
     }
 
     pub fn is_over_size(&self) -> bool {
@@ -367,6 +375,7 @@ impl PushPromise {
                 field_size: calculate_headermap_size(&fields),
                 fields,
                 is_over_size: false,
+                oversized_header_list_size: None,
                 pseudo,
             },
             promised_id,
@@ -458,6 +467,7 @@ impl PushPromise {
                 fields: HeaderMap::with_capacity(capacity),
                 field_size: 0,
                 is_over_size: false,
+                oversized_header_list_size: None,
                 pseudo: Pseudo::default(),
             },
             promised_id,
@@ -882,6 +892,7 @@ impl HeaderBlock {
                     if headers_size >= max_header_list_size && !self.is_over_size {
                         tracing::trace!("load_hpack; header list size over max");
                         self.is_over_size = true;
+                        self.oversized_header_list_size = std::num::NonZeroUsize::new(headers_size);
                     }
                     ControlFlow::Continue(())
                 }

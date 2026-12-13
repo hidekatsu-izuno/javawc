@@ -5,8 +5,6 @@ use std::io::{Read, Seek};
 use anyhow::{Context, Result};
 use serde_json::Value;
 
-use crate::java::classfile::jakarta_suffix;
-
 use super::Linker;
 
 pub(super) fn interfaces<R: Read + Seek>(linker: &mut Linker<R>) -> Result<Vec<Vec<u32>>> {
@@ -46,12 +44,9 @@ pub(super) fn interfaces<R: Read + Seek>(linker: &mut Linker<R>) -> Result<Vec<V
                 let classes: Option<Vec<_>> = interfaces
                     .iter()
                     .map(|interface| {
-                        let mut name = interface.as_str()?.replace('.', "/");
-                        if linker.classes.servlet_namespace_remapped()
-                            && let Some(suffix) = jakarta_suffix(&name, '/')
-                        {
-                            name = format!("jakarta/{suffix}");
-                        }
+                        let name = linker
+                            .classes
+                            .canonical_archive_name(interface.as_str()?.replace('.', "/"));
                         linker.classes.load(&name).ok()
                     })
                     .collect();

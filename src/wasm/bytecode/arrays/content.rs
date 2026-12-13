@@ -32,6 +32,14 @@ const SORT: &[(&str, bool, bool)] = &[
     ("([Ljava/lang/Object;IILjava/util/Comparator;)V", true, true),
 ];
 
+// Natural-order parallelSort erases T to Comparable, unlike sort(Object[]).
+const PARALLEL_SORT: &[(&str, bool, bool)] = &[
+    ("([Ljava/lang/Comparable;)V", false, false),
+    ("([Ljava/lang/Comparable;II)V", true, false),
+    SORT[2],
+    SORT[3],
+];
+
 #[derive(Clone, Copy)]
 struct Array {
     primitive: Option<Primitive>,
@@ -74,6 +82,8 @@ macro_rules! primitive {
         }
     };
 }
+
+mod generate;
 
 const REFERENCES: Array = Array {
     primitive: None,
@@ -149,6 +159,7 @@ enum Kind {
     DeepHash,
     Fill { range: bool },
     Sort { range: bool, comparator: bool },
+    Generate(generate::Operation),
     Order(order::Method),
     Compare { range: bool, mode: Comparison },
     ReferenceComparison(reference::Method),
@@ -163,6 +174,9 @@ enum Comparison {
 
 impl Method {
     pub(in crate::wasm::bytecode) fn find(name: &str, descriptor: &str) -> Option<Self> {
+        if matches!(name, "setAll" | "parallelSetAll" | "parallelPrefix") {
+            return generate::find(name, descriptor);
+        }
         if let Some(comparison) = reference::Method::find(name, descriptor) {
             return Some(Self {
                 array: REFERENCES,
@@ -180,9 +194,12 @@ impl Method {
                 range: true,
                 comparator: true,
             }),
-            ("sort", descriptor) => SORT.iter().find_map(|&(signature, range, comparator)| {
-                (signature == descriptor).then_some(Kind::Sort { range, comparator })
-            }),
+            ("sort" | "parallelSort", descriptor) => {
+                let methods = if name == "sort" { SORT } else { PARALLEL_SORT };
+                methods.iter().find_map(|&(signature, range, comparator)| {
+                    (signature == descriptor).then_some(Kind::Sort { range, comparator })
+                })
+            }
             ("binarySearch", descriptor) => order::reference_search(descriptor).map(Kind::Order),
             _ => None,
         };
@@ -205,7 +222,9 @@ impl Method {
                 "hashCode" if descriptor == array.hash => Kind::Hash,
                 "fill" if descriptor == array.fill => Kind::Fill { range: false },
                 "fill" if descriptor == array.fill_range => Kind::Fill { range: true },
-                "sort" | "binarySearch" => Kind::Order(array.ordering?.find(name, descriptor)?),
+                "sort" | "parallelSort" | "binarySearch" => {
+                    Kind::Order(array.ordering?.find(name, descriptor)?)
+                }
                 "compare" | "compareUnsigned" | "mismatch" => {
                     let [full, range] = array.comparison?;
                     if descriptor != full && descriptor != range {
@@ -253,6 +272,11 @@ impl Method {
                 ("deepEquals", DEEP_EQUALS),
                 ("deepHashCode", DEEP_HASH),
             ])
+            .chain(
+                PARALLEL_SORT
+                    .iter()
+                    .map(|&(descriptor, _, _)| ("parallelSort", descriptor)),
+            )
             .chain(SORT.iter().map(|&(descriptor, _, _)| ("sort", descriptor)))
             .chain(
                 ARRAYS
@@ -265,6 +289,7 @@ impl Method {
                     .iter()
                     .map(|&(descriptor, _, _)| ("binarySearch", descriptor)),
             )
+            .chain(generate::signatures())
             .chain(reference::Method::signatures())
     }
 
@@ -299,6 +324,7 @@ impl Method {
             Kind::DeepHash => hash(self.array, true, linker, code),
             Kind::Fill { range } => fill(self.array, range, linker, code),
             Kind::Sort { range, comparator } => sort(range, comparator, linker, code),
+            Kind::Generate(method) => method.emit(self.array, linker, code),
             Kind::Order(method) => method.emit(self.array, linker, code),
             Kind::Compare { range, mode } => compare(self.array, range, mode, linker, code),
             Kind::ReferenceComparison(comparison) => comparison.emit(linker, code),

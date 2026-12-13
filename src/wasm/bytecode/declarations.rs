@@ -48,6 +48,9 @@ pub(crate) fn platform_class_signature(owner: &str, release: u16) -> Option<&'st
     if let Some(signature) = generic_signatures::lookup(owner, "-", "-", release) {
         return Some(signature);
     }
+    if owner == "jakarta/inject/Provider" {
+        return Some("<T:Ljava/lang/Object;>Ljava/lang/Object;");
+    }
     super::naming::class_signature(owner)
         .or_else(|| super::filesystem::path::class_signature(owner))
         .or_else(|| super::concurrent::executor::class_signature(owner))
@@ -81,6 +84,15 @@ pub(crate) fn platform_class_signature(owner: &str, release: u16) -> Option<&'st
         })
 }
 
+pub(crate) fn platform_field_signature(
+    owner: &str,
+    name: &str,
+    descriptor: &str,
+    release: u16,
+) -> Option<&'static str> {
+    generic_signatures::lookup(owner, name, descriptor, release)
+}
+
 pub(crate) fn platform_method_signature(
     owner: &str,
     name: &str,
@@ -94,6 +106,23 @@ pub(crate) fn platform_method_signature(
         return Some(signature);
     }
     match (owner, name, descriptor) {
+        ("java/util/ResourceBundle$Control", "getControl" | "getNoFallbackControl", _) => {
+            return Some("(Ljava/util/List<Ljava/lang/String;>;)Ljava/util/ResourceBundle$Control;");
+        }
+        ("java/util/ResourceBundle$Control", "getFormats", _) => {
+            return Some("(Ljava/lang/String;)Ljava/util/List<Ljava/lang/String;>;");
+        }
+        ("java/util/ResourceBundle$Control", "getCandidateLocales", _) => {
+            return Some(
+                "(Ljava/lang/String;Ljava/util/Locale;)Ljava/util/List<Ljava/util/Locale;>;",
+            );
+        }
+        ("java/util/zip/ZipFile", "stream", "()Ljava/util/stream/Stream;") => {
+            return Some("()Ljava/util/stream/Stream<+Ljava/util/zip/ZipEntry;>;");
+        }
+        ("java/util/jar/JarFile", "stream" | "versionedStream", "()Ljava/util/stream/Stream;") => {
+            return Some("()Ljava/util/stream/Stream<Ljava/util/jar/JarEntry;>;");
+        }
         (
             "java/lang/ClassValue",
             "computeValue" | "get",
@@ -103,6 +132,120 @@ pub(crate) fn platform_method_signature(
         }
         ("java/lang/ClassValue", "remove", "(Ljava/lang/Class;)V") => {
             return Some("(Ljava/lang/Class<*>;)V");
+        }
+        (
+            "jakarta/servlet/ServletContext",
+            "addFilter",
+            "(Ljava/lang/String;Ljava/lang/Class;)Ljakarta/servlet/FilterRegistration$Dynamic;",
+        ) => {
+            return Some(
+                "(Ljava/lang/String;Ljava/lang/Class<+Ljakarta/servlet/Filter;>;)Ljakarta/servlet/FilterRegistration$Dynamic;",
+            );
+        }
+        (
+            "jakarta/servlet/ServletContext",
+            "addServlet",
+            "(Ljava/lang/String;Ljava/lang/Class;)Ljakarta/servlet/ServletRegistration$Dynamic;",
+        ) => {
+            return Some(
+                "(Ljava/lang/String;Ljava/lang/Class<+Ljakarta/servlet/Servlet;>;)Ljakarta/servlet/ServletRegistration$Dynamic;",
+            );
+        }
+        ("jakarta/servlet/ServletContext", "addListener", "(Ljava/util/EventListener;)V") => {
+            return Some("<T::Ljava/util/EventListener;>(TT;)V");
+        }
+        ("jakarta/servlet/ServletContext", "addListener", "(Ljava/lang/Class;)V") => {
+            return Some("(Ljava/lang/Class<+Ljava/util/EventListener;>;)V");
+        }
+        (
+            "jakarta/servlet/ServletRegistration$Dynamic",
+            "setServletSecurity",
+            "(Ljakarta/servlet/ServletSecurityElement;)Ljava/util/Set;",
+        ) => {
+            return Some(
+                "(Ljakarta/servlet/ServletSecurityElement;)Ljava/util/Set<Ljava/lang/String;>;",
+            );
+        }
+        ("jakarta/servlet/ServletSecurityElement", "<init>", "(Ljava/util/Collection;)V") => {
+            return Some(
+                "(Ljava/util/Collection<Ljakarta/servlet/HttpMethodConstraintElement;>;)V",
+            );
+        }
+        (
+            "jakarta/servlet/ServletSecurityElement",
+            "<init>",
+            "(Ljakarta/servlet/HttpConstraintElement;Ljava/util/Collection;)V",
+        ) => {
+            return Some(
+                "(Ljakarta/servlet/HttpConstraintElement;Ljava/util/Collection<Ljakarta/servlet/HttpMethodConstraintElement;>;)V",
+            );
+        }
+        (
+            "jakarta/servlet/ServletSecurityElement",
+            "getHttpMethodConstraints",
+            "()Ljava/util/Collection;",
+        ) => {
+            return Some("()Ljava/util/Collection<Ljakarta/servlet/HttpMethodConstraintElement;>;");
+        }
+        (
+            "jakarta/servlet/ServletSecurityElement",
+            "getMethodNames",
+            "()Ljava/util/Collection;",
+        ) => return Some("()Ljava/util/Collection<Ljava/lang/String;>;"),
+        ("jakarta/json/stream/JsonCollectors", "toJsonArray", "()Ljava/util/stream/Collector;") => {
+            return Some(
+                "()Ljava/util/stream/Collector<Ljakarta/json/JsonValue;Ljakarta/json/JsonArrayBuilder;Ljakarta/json/JsonArray;>;",
+            );
+        }
+        (
+            "jakarta/json/stream/JsonCollectors",
+            "toJsonObject",
+            "()Ljava/util/stream/Collector;",
+        ) => {
+            return Some(
+                "()Ljava/util/stream/Collector<Ljava/util/Map$Entry<Ljava/lang/String;Ljakarta/json/JsonValue;>;Ljakarta/json/JsonObjectBuilder;Ljakarta/json/JsonObject;>;",
+            );
+        }
+        (
+            "jakarta/json/stream/JsonCollectors",
+            "toJsonObject",
+            "(Ljava/util/function/Function;Ljava/util/function/Function;)Ljava/util/stream/Collector;",
+        ) => {
+            return Some(
+                "(Ljava/util/function/Function<Ljakarta/json/JsonValue;Ljava/lang/String;>;Ljava/util/function/Function<Ljakarta/json/JsonValue;Ljakarta/json/JsonValue;>;)Ljava/util/stream/Collector<Ljakarta/json/JsonValue;Ljakarta/json/JsonObjectBuilder;Ljakarta/json/JsonObject;>;",
+            );
+        }
+        (
+            "jakarta/json/stream/JsonCollectors",
+            "groupingBy",
+            "(Ljava/util/function/Function;Ljava/util/stream/Collector;)Ljava/util/stream/Collector;",
+        ) => {
+            return Some(
+                "<T::Ljakarta/json/JsonArrayBuilder;>(Ljava/util/function/Function<Ljakarta/json/JsonValue;Ljava/lang/String;>;Ljava/util/stream/Collector<Ljakarta/json/JsonValue;TT;Ljakarta/json/JsonArray;>;)Ljava/util/stream/Collector<Ljakarta/json/JsonValue;Ljava/util/Map<Ljava/lang/String;TT;>;Ljakarta/json/JsonObject;>;",
+            );
+        }
+        (
+            "jakarta/json/stream/JsonCollectors",
+            "groupingBy",
+            "(Ljava/util/function/Function;)Ljava/util/stream/Collector;",
+        ) => {
+            return Some(
+                "(Ljava/util/function/Function<Ljakarta/json/JsonValue;Ljava/lang/String;>;)Ljava/util/stream/Collector<Ljakarta/json/JsonValue;Ljava/util/Map<Ljava/lang/String;Ljakarta/json/JsonArrayBuilder;>;Ljakarta/json/JsonObject;>;",
+            );
+        }
+        ("jakarta/json/JsonArray", "getValuesAs", "(Ljava/lang/Class;)Ljava/util/List;") => {
+            return Some(
+                "<T::Ljakarta/json/JsonValue;>(Ljava/lang/Class<TT;>;)Ljava/util/List<TT;>;",
+            );
+        }
+        (
+            "jakarta/json/JsonArray",
+            "getValuesAs",
+            "(Ljava/util/function/Function;)Ljava/util/List;",
+        ) => {
+            return Some(
+                "<T:Ljava/lang/Object;K::Ljakarta/json/JsonValue;>(Ljava/util/function/Function<TK;TT;>;)Ljava/util/List<TT;>;",
+            );
         }
         (
             "jakarta/json/JsonPointer",
@@ -483,11 +626,63 @@ pub(crate) fn platform_method_signature(
         ("java/lang/Class", "getDeclaringClass" | "getEnclosingClass", "()Ljava/lang/Class;") => {
             return Some("()Ljava/lang/Class<*>;");
         }
-        ("java/lang/ClassLoader", "findSystemClass", "(Ljava/lang/String;)Ljava/lang/Class;")
+        ("java/lang/ClassLoader", "defineClass", "([BII)Ljava/lang/Class;") => {
+            return Some("([BII)Ljava/lang/Class<*>;");
+        }
+        ("java/lang/ClassLoader", "defineClass", "(Ljava/lang/String;[BII)Ljava/lang/Class;") => {
+            return Some("(Ljava/lang/String;[BII)Ljava/lang/Class<*>;");
+        }
+        (
+            "java/lang/ClassLoader",
+            "defineClass",
+            "(Ljava/lang/String;[BIILjava/security/ProtectionDomain;)Ljava/lang/Class;",
+        ) => {
+            return Some(
+                "(Ljava/lang/String;[BIILjava/security/ProtectionDomain;)Ljava/lang/Class<*>;",
+            );
+        }
+        (
+            "java/lang/ClassLoader",
+            "defineClass",
+            "(Ljava/lang/String;Ljava/nio/ByteBuffer;Ljava/security/ProtectionDomain;)Ljava/lang/Class;",
+        ) => {
+            return Some(
+                "(Ljava/lang/String;Ljava/nio/ByteBuffer;Ljava/security/ProtectionDomain;)Ljava/lang/Class<*>;",
+            );
+        }
+        ("java/lang/ClassLoader", "resolveClass", "(Ljava/lang/Class;)V") => {
+            return Some("(Ljava/lang/Class<*>;)V");
+        }
+        ("java/lang/ClassLoader", "setSigners", "(Ljava/lang/Class;[Ljava/lang/Object;)V") => {
+            return Some("(Ljava/lang/Class<*>;[Ljava/lang/Object;)V");
+        }
+        ("java/lang/ClassLoader", "resources", "(Ljava/lang/String;)Ljava/util/stream/Stream;") => {
+            return Some("(Ljava/lang/String;)Ljava/util/stream/Stream<Ljava/net/URL;>;");
+        }
+        (
+            "java/lang/ClassLoader",
+            "findClass",
+            "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/Class;",
+        ) => {
+            return Some("(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/Class<*>;");
+        }
+        ("java/lang/ClassLoader", "loadClass", "(Ljava/lang/String;Z)Ljava/lang/Class;") => {
+            return Some("(Ljava/lang/String;Z)Ljava/lang/Class<*>;");
+        }
+        (
+            "java/lang/ClassLoader",
+            "findClass" | "findSystemClass" | "findLoadedClass" | "loadClass",
+            "(Ljava/lang/String;)Ljava/lang/Class;",
+        )
         | ("java/net/URLClassLoader", "findClass", "(Ljava/lang/String;)Ljava/lang/Class;") => {
             return Some("(Ljava/lang/String;)Ljava/lang/Class<*>;");
         }
         (
+            "java/lang/ClassLoader",
+            "findResources" | "getResources" | "getSystemResources",
+            "(Ljava/lang/String;)Ljava/util/Enumeration;",
+        )
+        | (
             "java/net/URLClassLoader",
             "findResources",
             "(Ljava/lang/String;)Ljava/util/Enumeration;",
@@ -641,6 +836,10 @@ pub(crate) fn platform_method_signature(
             "(Ljava/lang/String;[Ljava/lang/Class;)Ljava/lang/reflect/Method;",
         ) => {
             return Some("(Ljava/lang/String;[Ljava/lang/Class<*>;)Ljava/lang/reflect/Method;");
+        }
+        ("jakarta/inject/Provider", "get", "()Ljava/lang/Object;") => return Some("()TT;"),
+        ("jakarta/annotation/Resource", "type", "()Ljava/lang/Class;") => {
+            return Some("()Ljava/lang/Class<*>;");
         }
         ("jakarta/servlet/annotation/HandlesTypes", "value", "()[Ljava/lang/Class;") => {
             return Some("()[Ljava/lang/Class<*>;");
@@ -947,11 +1146,35 @@ pub(crate) fn platform_method_exceptions(
         | ("java/text/Format", "parseObject", "(Ljava/lang/String;)Ljava/lang/Object;") => {
             &["java/text/ParseException"]
         }
-        ("java/lang/ClassLoader", "findSystemClass", "(Ljava/lang/String;)Ljava/lang/Class;")
+        ("java/lang/ClassLoader", "definePackage", _) if release == 8 => {
+            &["java/lang/IllegalArgumentException"]
+        }
+        ("java/util/ResourceBundle$Control", "newBundle", _) => &[
+            "java/lang/IllegalAccessException",
+            "java/lang/InstantiationException",
+            "java/io/IOException",
+        ],
+        ("java/lang/ClassLoader", "defineClass", _) => &["java/lang/ClassFormatError"],
+        (
+            "java/lang/ClassLoader",
+            "findResource",
+            "(Ljava/lang/String;Ljava/lang/String;)Ljava/net/URL;",
+        ) => IO,
+        ("java/lang/ClassLoader", "loadClass", "(Ljava/lang/String;Z)Ljava/lang/Class;")
+        | (
+            "java/lang/ClassLoader",
+            "findSystemClass" | "findClass" | "loadClass",
+            "(Ljava/lang/String;)Ljava/lang/Class;",
+        )
         | ("java/net/URLClassLoader", "findClass", "(Ljava/lang/String;)Ljava/lang/Class;") => {
             &["java/lang/ClassNotFoundException"]
         }
         (
+            "java/lang/ClassLoader",
+            "findResources" | "getResources" | "getSystemResources",
+            "(Ljava/lang/String;)Ljava/util/Enumeration;",
+        )
+        | (
             "java/net/URLClassLoader",
             "findResources",
             "(Ljava/lang/String;)Ljava/util/Enumeration;",
@@ -1464,7 +1687,7 @@ pub(crate) fn platform_method_exceptions(
 
 pub(super) fn application_class(builtin: Builtin) -> bool {
     let name = builtin.name();
-    name.starts_with("jakarta/servlet/") || name.starts_with("jakarta/json/")
+    name.starts_with("jakarta/")
 }
 
 pub(crate) fn platform_classes(release: u16) -> impl Iterator<Item = PlatformClass> {
@@ -1472,6 +1695,13 @@ pub(crate) fn platform_classes(release: u16) -> impl Iterator<Item = PlatformCla
         let module = platform_module(builtin, release)?;
         Some(declaration(builtin, module, release))
     })
+}
+
+pub(crate) fn platform_resource_names(
+    release: u16,
+) -> impl Iterator<Item = (&'static str, &'static str)> {
+    Builtin::all()
+        .filter_map(move |builtin| Some((platform_module(builtin, release)?, builtin.name())))
 }
 
 pub(crate) fn platform_class_names(
@@ -1572,6 +1802,9 @@ fn declaration(builtin: Builtin, module: &'static str, release: u16) -> Platform
 }
 
 pub(super) fn access(builtin: Builtin, release: u16) -> u16 {
+    if builtin == Builtin::ZipReader(super::zip_reader::Class::Crc32c) {
+        return PUBLIC | FINAL;
+    }
     if matches!(
         builtin,
         Builtin::ScopeFailed
@@ -1957,13 +2190,23 @@ pub(super) fn interfaces(builtin: Builtin, release: u16) -> Vec<Builtin> {
             ]
         }
         Builtin::ZipReader(super::zip_reader::Class::File) => vec![Builtin::Closeable],
-        Builtin::ZipReader(super::zip_reader::Class::Crc) => {
+        Builtin::ZipReader(
+            super::zip_reader::Class::Crc
+            | super::zip_reader::Class::Crc32c
+            | super::zip_reader::Class::Adler,
+        ) => {
             vec![Builtin::ZipReader(super::zip_reader::Class::Checksum)]
         }
         Builtin::ZipReader(
             super::zip_reader::Class::FileEntries | super::zip_reader::Class::JarEntries,
         ) => {
-            vec![Builtin::Collections(collections::Class::Enumeration)]
+            vec![
+                Builtin::Collections(collections::Class::Enumeration),
+                Builtin::Collections(collections::Class::Iterator),
+            ]
+        }
+        Builtin::ZipReader(super::zip_reader::Class::VersionedEntries) => {
+            vec![Builtin::Collections(collections::Class::Iterator)]
         }
         Builtin::ZipReader(
             super::zip_reader::Class::Inflater | super::zip_reader::Class::Deflater,
@@ -2051,6 +2294,11 @@ pub(super) fn interfaces(builtin: Builtin, release: u16) -> Vec<Builtin> {
             super::text::Class::RegexMatcher | super::text::Class::ImmutableMatchResult,
         ) => {
             vec![Builtin::Text(super::text::Class::MatchResult)]
+        }
+        Builtin::Text(super::text::Class::RegexPredicate) => {
+            vec![Builtin::Sam(
+                Sam::by_name("java/util/function/Predicate").unwrap(),
+            )]
         }
         Builtin::Text(super::text::Class::RegexPattern) => {
             vec![Builtin::Serializable]
@@ -2261,6 +2509,14 @@ pub(super) fn members(builtin: Builtin, kind: MemberKind, release: u16) -> Vec<(
             Builtin::ZipReader(super::zip_reader::Class::Attributes) => {
                 &[(PROTECTED, "map", "Ljava/util/Map;")]
             }
+            Builtin::ZipReader(super::zip_reader::Class::DeflaterInput) => &[
+                (PROTECTED | FINAL, "def", "Ljava/util/zip/Deflater;"),
+                (PROTECTED | FINAL, "buf", "[B"),
+            ],
+            Builtin::ZipReader(super::zip_reader::Class::InflaterOutput) => &[
+                (PROTECTED | FINAL, "inf", "Ljava/util/zip/Inflater;"),
+                (PROTECTED | FINAL, "buf", "[B"),
+            ],
             Builtin::ZipReader(super::zip_reader::Class::Deflating) => &[
                 (PROTECTED, "def", "Ljava/util/zip/Deflater;"),
                 (PROTECTED, "buf", "[B"),
@@ -2424,6 +2680,11 @@ pub(super) fn members(builtin: Builtin, kind: MemberKind, release: u16) -> Vec<(
                 .filter(|&(name, _)| name == CONSTRUCTOR)
                 .map(|(_, descriptor)| descriptor.into())
                 .collect(),
+            Builtin::Servlet(class) => servlet::Method::signatures(class)
+                .filter(|&(name, _)| name == CONSTRUCTOR)
+                .map(|(_, descriptor)| descriptor.into())
+                .chain(throwable.iter().cloned())
+                .collect(),
             _ if !throwable.is_empty() => throwable,
             Builtin::Language(super::language::Class::Management(
                 super::language::management::Class::Jmx(class),
@@ -2533,6 +2794,10 @@ pub(super) fn members(builtin: Builtin, kind: MemberKind, release: u16) -> Vec<(
             Builtin::Language(
                 super::language::Class::ClassValue | super::language::Class::ReflectModifier,
             ) => vec!["()V".into()],
+            Builtin::Language(_) => super::language::Method::signatures(builtin)
+                .filter(|&(name, _)| name == CONSTRUCTOR)
+                .map(|(_, descriptor)| descriptor.into())
+                .collect(),
             Builtin::Date => super::date::Method::signatures()
                 .filter(|&(name, _)| name == CONSTRUCTOR)
                 .map(|(_, descriptor)| descriptor.into())
@@ -2617,10 +2882,6 @@ pub(super) fn members(builtin: Builtin, kind: MemberKind, release: u16) -> Vec<(
                     .map(|(_, descriptor)| descriptor.into())
                     .collect()
             }
-            Builtin::Servlet(class) => servlet::Method::signatures(class)
-                .filter(|&(name, _)| name == CONSTRUCTOR)
-                .map(|(_, descriptor)| descriptor.into())
-                .collect(),
             Builtin::Wrapper(primitive) if primitive.value().is_some() => {
                 let mut constructors = vec![format!("({})V", primitive.descriptor())];
                 if matches!(primitive, Primitive::Byte | Primitive::Short) {
@@ -2685,6 +2946,9 @@ pub(super) fn object_constants(builtin: Builtin, release: u16) -> Option<&'stati
             Some(&["STR", "RAW"])
         }
         Builtin::String => Some(&["CASE_INSENSITIVE_ORDER"]),
+        Builtin::Collections(collections::Class::BundleControl) => {
+            Some(&["FORMAT_DEFAULT", "FORMAT_CLASS", "FORMAT_PROPERTIES"])
+        }
         super::desktop::color::CLASS => Some(super::desktop::color::NAMES),
         Builtin::SecurityDomain(super::security_domain::Class::Policy) => {
             Some(super::security_domain::policy::OBJECT_CONSTANTS)
@@ -2724,7 +2988,7 @@ pub(super) fn object_constants(builtin: Builtin, release: u16) -> Option<&'stati
         }
         Builtin::Document(super::documents::Class::Value) => Some(super::documents::JSON_CONSTANTS),
         Builtin::Document(super::documents::Class::StandardCharsets) => {
-            Some(super::documents::streams::CHARSETS)
+            Some(super::documents::streams::charsets(release))
         }
         Builtin::Crypto(super::crypto::Class::MgfParameterSpec) => {
             let count = if release >= 17 {
@@ -2779,6 +3043,9 @@ fn object_constant_type(builtin: Builtin, name: &str) -> Builtin {
             Builtin::Language(super::language::Class::TemplateProcessor)
         }
         Builtin::String => Builtin::Sam(super::sam::COMPARATOR),
+        Builtin::Collections(collections::Class::BundleControl) => {
+            Builtin::Collections(collections::Class::List)
+        }
         Builtin::SecurityDomain(super::security_domain::Class::Policy) => {
             Builtin::SecurityDomain(super::security_domain::Class::PermissionCollection)
         }

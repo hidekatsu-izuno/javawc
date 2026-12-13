@@ -12,6 +12,7 @@ import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 
 public final class ServletOrderedLibrariesProbe extends HttpServlet {
+    private static final String WRITE_KEY = ServletContext.ORDERED_LIBS;
     public interface Marker {}
 
     @HandlesTypes(Marker.class)
@@ -81,6 +82,13 @@ public final class ServletOrderedLibrariesProbe extends HttpServlet {
             boolean visible = ((List<?>) context.getAttribute(ServletContext.ORDERED_LIBS)).contains("test.jar");
             libraries.remove(libraries.size() - 1);
             response.getWriter().println("live-list=" + visible);
+            Object replacement = new Object();
+            context.setAttribute(WRITE_KEY, replacement);
+            response.getWriter().println("replaced=" + (context.getAttribute(ServletContext.ORDERED_LIBS) == replacement));
+            context.removeAttribute(WRITE_KEY);
+            response.getWriter().println("removed=" + (context.getAttribute(ServletContext.ORDERED_LIBS) == null)
+                    + ":" + !Collections.list(context.getAttributeNames()).contains(WRITE_KEY));
+            context.setAttribute(WRITE_KEY, libraries);
         }
     }
 }

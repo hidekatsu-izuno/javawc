@@ -11,6 +11,23 @@ class StringTemplateProbe {
     }
 
     public static void main(String[] args) {
+        // Longs consume two slots each, exceeding javac's template argument limit.
+        var large = RAW."""
+            \{1L}\{1L}\{1L}\{1L}\{1L}\{1L}\{1L}\{1L}\{1L}\{1L}\
+            \{1L}\{1L}\{1L}\{1L}\{1L}\{1L}\{1L}\{1L}\{1L}\{1L}\
+            \{1L}\{1L}\{1L}\{1L}\{1L}\{1L}\{1L}\{1L}\{1L}\{1L}\
+            \{1L}\{1L}\{1L}\{1L}\{1L}\{1L}\{1L}\{1L}\{1L}\{1L}\
+            \{1L}\{1L}\{1L}\{1L}\{1L}\{1L}\{1L}\{1L}\{1L}\{1L}\
+            \{1L}\{1L}\{1L}\{1L}\{1L}\{1L}\{1L}\{1L}\{1L}\{1L}\
+            \{1L}\{1L}\{1L}\{1L}\{1L}\{1L}\{1L}\{1L}\{1L}\{1L}\
+            \{1L}\{1L}\{1L}\{1L}\{1L}\{1L}\{1L}\{1L}\{1L}\{1L}\
+            \{1L}\{1L}\{1L}\{1L}\{1L}\{1L}\{1L}\{1L}\{1L}\{1L}\
+            \{1L}\{1L}\{1L}\{1L}\{1L}\{1L}\{1L}\{1L}\{1L}\{1L}\
+            \{1L}\{1L}\{1L}\{1L}\{1L}\{1L}\{1L}\{1L}\{1L}\{1L}\
+            """;
+        System.out.println(large.getClass());
+        System.out.println(large.values().size());
+        System.out.println(large.interpolate().length());
         var t = sample(42);
         System.out.println(t);
         System.out.println(t.fragments());

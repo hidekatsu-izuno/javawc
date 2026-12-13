@@ -1,4 +1,6 @@
 pub(super) mod boot;
+mod lookup;
+pub(super) use lookup::{MainLookup, lookup_main, missing_constructor_type};
 
 use std::io::{Read, Seek};
 
@@ -28,6 +30,8 @@ pub(super) enum Launch {
     Unresolved {
         binary_name: u32,
         dependency: Option<u32>,
+        signature_loader: Option<u8>,
+        definitions: exceptions::DefinitionDepth,
     },
     Missing {
         class: u32,
@@ -53,6 +57,7 @@ pub(super) struct Entry {
 // Keep these diagnostics separate from Java uncaught-exception dispatch.
 pub(super) enum Failure<'a> {
     Load(&'a str),
+    Signature(&'a str),
     Missing,
     NotStatic,
     ReturnType,
@@ -65,6 +70,13 @@ impl Failure<'_> {
         let name = class.replace('/', ".");
         let signature = "define the main method as:\n   public static void main(String[] args)";
         let text = match self {
+            Self::Signature(missing) if linker.classes.target_release() == 8 => format!(
+                "A JNI error has occurred, please check your installation and try again\nException in thread \"main\" java.lang.NoClassDefFoundError: {missing}\nCaused by: java.lang.ClassNotFoundException: {}",
+                super::signature_resolution::missing_binary_name(missing)
+            ),
+            Self::Signature(missing) => format!(
+                "Unable to initialize main class {name}\nCaused by: java.lang.NoClassDefFoundError: {missing}"
+            ),
             Self::Load(missing) => {
                 let mut text = format!("Could not find or load main class {name}");
                 if linker.classes.target_release() > 8 {

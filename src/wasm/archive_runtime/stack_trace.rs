@@ -20,7 +20,7 @@ pub type Frames = BTreeMap<u32, Frame>;
 /// One Wasm function can implement several Java frames, including a native
 /// entry point and its public overload. Keep these independent of the
 /// application class loader and bytecode line table.
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct PlatformFrame {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub loader: Option<String>,

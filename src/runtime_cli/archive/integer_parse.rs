@@ -6,7 +6,7 @@ use javawc::{
 };
 use wasmtime::{Caller, Linker, Result};
 
-use super::http::{GuestArray, char_array, units};
+use super::http::{GuestArray, char_array, char_array_from_slice, units};
 
 pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
     linker.func_wrap(
@@ -38,7 +38,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                 start -= 1;
                 result[start] = u16::from(b'-');
             }
-            char_array(&mut caller, &template, result[start..].iter().copied())
+            char_array_from_slice(&mut caller, &template, &result[start..])
         },
     )?;
     linker.func_wrap(

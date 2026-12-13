@@ -1,0 +1,30 @@
+<web-app xmlns="https://jakarta.ee/xml/ns/jakartaee" version="6.1">
+  <listener><listener-class>ServletDynamicSecurityProbe$Startup</listener-class></listener>
+  <servlet>
+    <servlet-name>rules</servlet-name>
+    <servlet-class>ServletDynamicSecurityProbe</servlet-class>
+  </servlet>
+  <servlet>
+    <servlet-name>locked</servlet-name>
+    <servlet-class>ServletDynamicSecurityProbe</servlet-class>
+  </servlet>
+  <servlet-mapping>
+    <servlet-name>locked</servlet-name>
+    <url-pattern>/locked</url-pattern>
+  </servlet-mapping>
+  <servlet-mapping>
+    <servlet-name>rules</servlet-name>
+    <url-pattern>/rules</url-pattern>
+    <url-pattern>/fixed</url-pattern>
+  </servlet-mapping>
+  <security-constraint>
+    <web-resource-collection>
+      <web-resource-name>fixed</web-resource-name>
+      <url-pattern>/fixed</url-pattern>
+    </web-resource-collection>
+    <auth-constraint/>
+  </security-constraint>
+  <login-config><auth-method>BASIC</auth-method><realm-name>test</realm-name></login-config>
+  <security-role><role-name>**</role-name></security-role>
+  <security-role><role-name>writer</role-name></security-role>
+</web-app>

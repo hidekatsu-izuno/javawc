@@ -279,6 +279,76 @@ pub(in crate::wasm::bytecode) fn for_name_set<R: Read + Seek>(
     )
 }
 
+/// Normalize a legacy binary name at the lookup boundary. Ordinary string
+/// values (including shared constant-pool literals) keep their original text.
+pub(super) fn remap_name<R: Read + Seek>(
+    local: u32,
+    resource: bool,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    if !linker.classes.servlet_namespace_remapped() {
+        return Ok(());
+    }
+    let string = linker.runtime_string();
+    let chars = linker.classes.load("[C")?;
+    code.extend([
+        W::Block(BlockType::Empty),
+        W::LocalGet(local),
+        W::RefIsNull,
+        W::BrIf(0),
+    ]);
+    code.extend(standard::text(local, string, chars));
+    code.extend([W::ArrayLen, W::I32Const(6), W::I32LeU, W::BrIf(0)]);
+    // Avoid crossing the host boundary for common java.* and application names.
+    for (index, unit) in [
+        (0, b'j'),
+        (4, b'x'),
+        (5, if resource { b'/' } else { b'.' }),
+    ] {
+        code.extend(standard::text(local, string, chars));
+        code.extend([
+            W::I32Const(index),
+            W::ArrayGetU(chars),
+            W::I32Const(i32::from(unit)),
+            W::I32Ne,
+            W::BrIf(0),
+        ]);
+    }
+    if let Some(aliases) = linker.classes.jakarta_aliases.clone() {
+        let spelling = |name: &str| {
+            if resource {
+                format!("{name}.class")
+            } else {
+                name.replace('/', ".")
+            }
+        };
+        for (legacy, canonical) in aliases.iter() {
+            code.extend([
+                W::LocalGet(local),
+                W::Call(concat::word(&spelling(legacy), linker)),
+                W::Call(linker.string_equals()),
+                W::If(BlockType::Empty),
+                W::Call(concat::word(&spelling(canonical), linker)),
+                W::LocalSet(local),
+                W::Br(1),
+                W::End,
+            ]);
+        }
+    }
+    code.extend(standard::text(local, string, chars));
+    code.extend([
+        W::I32Const(i32::from(resource)),
+        W::Call(linker.import(Import::JakartaAlias)),
+        W::BrOnNull(0),
+        W::RefCastNonNull(HeapType::Concrete(chars)),
+        W::StructNew(string),
+        W::LocalSet(local),
+        W::End,
+    ]);
+    Ok(())
+}
+
 fn with_loader<R: Read + Seek>(
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
@@ -317,6 +387,7 @@ fn with_loader<R: Read + Seek>(
         W::I32Eqz,
         W::If(BlockType::Empty),
     ]);
+    remap_name(0, false, linker, code)?;
     load_for_name(0, result, linker, code)?;
     if initialize {
         code.extend([
@@ -339,6 +410,7 @@ fn with_loader<R: Read + Seek>(
         W::StructNew(string),
         W::LocalSet(component_name),
     ]);
+    remap_name(component_name, false, linker, code)?;
     load_for_name(component_name, result, linker, code)?;
     code.push(W::Else);
     for value in Primitive::VALUES {
@@ -386,6 +458,7 @@ fn with_module<R: Read + Seek>(
 
     nonnull(0, linker, code);
     nonnull(1, linker, code);
+    remap_name(1, false, linker, code)?;
     code.extend([
         W::LocalGet(0),
         W::Call(class_loader),

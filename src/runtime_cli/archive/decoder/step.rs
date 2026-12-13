@@ -9,71 +9,75 @@ use crate::runtime_cli::{archive::http::char_array, http_io::GuestBytes};
 pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
     use javawc::wasm::archive_runtime::{Import, MODULE};
 
-    linker.func_wrap(
-        MODULE,
-        Import::CharsetDecoderStep.name(),
-        |mut caller: Caller<'_, T>,
-         bytes: Rooted<ArrayRef>,
-         start: i32,
-         length: i32,
-         capacity: i32,
-         kind: i32,
-         flags: i32,
-         replacement: Rooted<ArrayRef>,
-         malformed: i32,
-         unmappable: i32| {
-            ensure!(
-                (decoder::UTF8..=decoder::WINDOWS_1252).contains(&kind),
-                "invalid charset decoder kind"
-            );
-            let source = GuestBytes::new(&caller, &bytes, start, length)?;
-            let mut input = vec![0; source.len()];
-            source.copy_to(&mut caller, 0, &mut input)?;
-            let replacement_char =
-                if malformed == decoder::REPLACE || unmappable == decoder::REPLACE {
-                    replacement.get(&mut caller, 0)?.unwrap_i32() as u16
-                } else {
-                    0
+    for (name, legacy) in Import::CharsetDecoderStep.utf16_bindings() {
+        linker.func_wrap(
+            MODULE,
+            name,
+            move |mut caller: Caller<'_, T>,
+                  bytes: Rooted<ArrayRef>,
+                  start: i32,
+                  length: i32,
+                  capacity: i32,
+                  kind: i32,
+                  flags: i32,
+                  replacement: Rooted<ArrayRef>,
+                  malformed: i32,
+                  unmappable: i32| {
+                ensure!(
+                    (decoder::UTF8..=decoder::UTF32_LE).contains(&kind),
+                    "invalid charset decoder kind"
+                );
+                let source = GuestBytes::new(&caller, &bytes, start, length)?;
+                let mut input = vec![0; source.len()];
+                source.copy_to(&mut caller, 0, &mut input)?;
+                let replacement_char =
+                    if malformed == decoder::REPLACE || unmappable == decoder::REPLACE {
+                        replacement.get(&mut caller, 0)?.unwrap_i32() as u16
+                    } else {
+                        0
+                    };
+                let options = Options {
+                    legacy,
+                    kind,
+                    capacity: usize::try_from(capacity)?,
+                    end: flags & decoder::END_OF_INPUT != 0,
+                    array_path: flags & decoder::ARRAY_PATH != 0,
+                    read_only: flags & decoder::READ_ONLY_OUTPUT != 0,
+                    replacement: replacement_char,
+                    malformed,
+                    unmappable,
                 };
-            let options = Options {
-                kind,
-                capacity: usize::try_from(capacity)?,
-                end: flags & decoder::END_OF_INPUT != 0,
-                array_path: flags & decoder::ARRAY_PATH != 0,
-                read_only: flags & decoder::READ_ONLY_OUTPUT != 0,
-                replacement: replacement_char,
-                malformed,
-                unmappable,
-            };
-            let order = match flags >> decoder::ORDER_SHIFT {
-                decoder::ORDER_BIG => Some(Order::Big),
-                decoder::ORDER_LITTLE => Some(Order::Little),
-                _ => charset::initial_order(Some(kind)),
-            };
-            let step = decode(&input, order, options);
-            let output = if step.output.is_empty() {
-                None
-            } else {
-                Some(char_array(&mut caller, &replacement, step.output)?)
-            };
-            let order = match step.order {
-                Some(Order::Big) => decoder::ORDER_BIG,
-                Some(Order::Little) => decoder::ORDER_LITTLE,
-                None => 0,
-            };
-            Ok((
-                output,
-                step.consumed as i32,
-                step.status,
-                step.width as i32,
-                order,
-            ))
-        },
-    )?;
+                let order = match flags >> decoder::ORDER_SHIFT {
+                    decoder::ORDER_BIG => Some(Order::Big),
+                    decoder::ORDER_LITTLE => Some(Order::Little),
+                    _ => charset::initial_order(Some(kind)),
+                };
+                let step = decode(&input, order, options);
+                let output = if step.output.is_empty() {
+                    None
+                } else {
+                    Some(char_array(&mut caller, &replacement, step.output)?)
+                };
+                let order = match step.order {
+                    Some(Order::Big) => decoder::ORDER_BIG,
+                    Some(Order::Little) => decoder::ORDER_LITTLE,
+                    None => 0,
+                };
+                Ok((
+                    output,
+                    step.consumed as i32,
+                    step.status,
+                    step.width as i32,
+                    order,
+                ))
+            },
+        )?;
+    }
     Ok(())
 }
 
 struct Options {
+    legacy: bool,
     kind: i32,
     capacity: usize,
     end: bool,
@@ -125,6 +129,9 @@ impl Item {
 
 fn decode(input: &[u8], mut order: Option<Order>, options: Options) -> Step {
     let mut consumed = 0;
+    if decoder::Utf32::from_kind(options.kind).is_some() {
+        consumed = charset::utf32_start(options.kind, input, &mut order);
+    }
     if options.kind == decoder::UTF16 && order.is_none() && input.len() >= 2 {
         let (initial, skip) = charset::utf16_order(input);
         order = Some(initial);
@@ -138,9 +145,22 @@ fn decode(input: &[u8], mut order: Option<Order>, options: Options) -> Step {
             break (coder::UNDERFLOW, 0);
         };
         let item = match options.kind {
+            decoder::UTF32..=decoder::UTF32_LE => match bytes.first_chunk::<4>() {
+                None => Item::Underflow,
+                Some(word) => {
+                    match charset::utf32_units(order.expect("UTF-32 byte order"), *word) {
+                        Some((units, count)) => Item::Character {
+                            units,
+                            count,
+                            width: 4,
+                        },
+                        None => Item::malformed(4),
+                    }
+                }
+            },
             decoder::UTF8 => utf8(bytes, remaining),
             decoder::UTF16 | decoder::UTF16_BE | decoder::UTF16_LE => {
-                utf16(bytes, order.unwrap_or(Order::Big))
+                utf16(bytes, order.unwrap_or(Order::Big), options.legacy)
             }
             decoder::ASCII | decoder::LATIN1 | decoder::WINDOWS_1252 => {
                 if remaining == 0 && options.array_path {
@@ -171,7 +191,9 @@ fn decode(input: &[u8], mut order: Option<Order>, options: Options) -> Step {
                 if options.read_only {
                     // These multibyte loops update the input marker before
                     // the failed CharBuffer.put. Single-byte loops update it after.
-                    if options.kind <= decoder::UTF16_LE {
+                    if options.kind <= decoder::UTF16_LE
+                        || decoder::Utf32::from_kind(options.kind).is_some()
+                    {
                         consumed += width;
                     }
                     break (decoder::READ_ONLY_LOOP, 0);
@@ -276,7 +298,7 @@ fn utf8(bytes: &[u8], remaining: usize) -> Item {
     }
 }
 
-fn utf16(bytes: &[u8], order: Order) -> Item {
+fn utf16(bytes: &[u8], order: Order, legacy: bool) -> Item {
     let [first, second, tail @ ..] = bytes else {
         return Item::Underflow;
     };
@@ -298,6 +320,7 @@ fn utf16(bytes: &[u8], order: Order) -> Item {
             _ => Item::Underflow,
         },
         0xdc00..=0xdfff => Item::malformed(2),
+        0xfffe if legacy => Item::malformed(2),
         _ => Item::single(unit, 2),
     }
 }

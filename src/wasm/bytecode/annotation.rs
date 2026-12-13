@@ -3,9 +3,9 @@
 pub(super) mod declarations;
 mod errors;
 pub(super) mod instances;
+pub(super) mod jakarta;
 pub(super) mod presence;
 pub(super) mod queries;
-pub(super) mod servlet;
 
 use std::io::{Read, Seek};
 
@@ -48,7 +48,7 @@ pub(super) enum Class {
     TypeMismatch,
     AnnotationType,
     FormatError,
-    Servlet(servlet::Class),
+    Jakarta(jakarta::Class),
 }
 
 use Class::*;
@@ -107,7 +107,7 @@ impl Class {
             TypeMismatch => "java/lang/annotation/AnnotationTypeMismatchException",
             AnnotationType => "sun/reflect/annotation/AnnotationType",
             FormatError => "java/lang/annotation/AnnotationFormatError",
-            Servlet(class) => class.name(),
+            Jakarta(class) => class.name(),
         }
     }
 
@@ -135,7 +135,7 @@ impl Class {
                 }],
             ),
             RetentionPolicy => Some(&["SOURCE", "CLASS", "RUNTIME"]),
-            Servlet(class) => class.constants(),
+            Jakarta(class) => class.constants(),
             _ => None,
         }
     }
@@ -146,7 +146,7 @@ impl Class {
 
     fn is_enum(self) -> bool {
         matches!(self, ElementType | RetentionPolicy)
-            || matches!(self, Servlet(class) if class.constants().is_some())
+            || matches!(self, Jakarta(class) if class.constants().is_some())
     }
 
     pub fn parent(self) -> Builtin {
@@ -170,7 +170,10 @@ impl Class {
 
     pub fn access(self) -> u16 {
         match self {
-            Annotation | AnnotatedElement | GenericDeclaration => PUBLIC | INTERFACE | ABSTRACT,
+            Annotation
+            | AnnotatedElement
+            | GenericDeclaration
+            | Jakarta(jakarta::Class::Provider) => PUBLIC | INTERFACE | ABSTRACT,
             class if class.is_enum() => PUBLIC | FINAL | ENUM,
             ExceptionProxy => PUBLIC | ABSTRACT,
             EnumConstantProxy | EnumConstantMissing | TypeMismatch | AnnotationType
@@ -205,7 +208,7 @@ pub(super) enum Method {
 impl Method {
     pub(super) fn find(class: Class, name: &str, descriptor: &str) -> Option<Self> {
         match class {
-            Servlet(class) => class.method(name, descriptor),
+            Jakarta(class) => class.method(name, descriptor),
             _ => Self::operation(class, name, descriptor),
         }
     }

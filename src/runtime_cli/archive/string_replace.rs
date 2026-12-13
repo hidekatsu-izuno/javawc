@@ -1,7 +1,7 @@
 use javawc::wasm::archive_runtime::{Import, MODULE};
 use wasmtime::{Caller, Linker, Result};
 
-use super::http::{GuestArray, char_array, units};
+use super::http::{GuestArray, char_array_from_slice, units};
 
 pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
     linker.func_wrap(
@@ -17,7 +17,10 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
             let needle = units(&mut caller, &target)?;
             let replacement = units(&mut caller, &replacement)?;
             match replace(&source, &needle, &replacement, release == 8) {
-                Ok(Some(result)) => Ok((Some(char_array(&mut caller, &input, result)?), 0)),
+                Ok(Some(result)) => Ok((
+                    Some(char_array_from_slice(&mut caller, &input, &result)?),
+                    0,
+                )),
                 Ok(None) => Ok((None, 0)),
                 Err(()) => Ok((None, 1)),
             }
@@ -34,6 +37,16 @@ fn replace(
 ) -> Result<Option<Vec<u16>>, ()> {
     if target.len() > source.len() || (!legacy && target.len() == 1 && target == replacement) {
         return Ok(None);
+    }
+    // Keep exact sizing for large expansions and KMP for longer patterns.
+    if replacement.len() <= 16 && (replacement.len() == target.len() || source.len() <= 65_536) {
+        match target {
+            [a] => return replace_short(source, [*a], replacement, legacy),
+            [a, b] => return replace_short(source, [*a, *b], replacement, legacy),
+            [a, b, c] => return replace_short(source, [*a, *b, *c], replacement, legacy),
+            [a, b, c, d] => return replace_short(source, [*a, *b, *c, *d], replacement, legacy),
+            _ => {}
+        }
     }
     let mut prefix = Vec::new();
     prefix.try_reserve_exact(target.len()).map_err(|_| ())?;
@@ -66,6 +79,52 @@ fn replace(
         position = start + target.len();
     });
     result.extend_from_slice(&source[position..]);
+    Ok(Some(result))
+}
+
+fn replace_short<const N: usize>(
+    source: &[u16],
+    target: [u16; N],
+    replacement: &[u16],
+    legacy: bool,
+) -> Result<Option<Vec<u16>>, ()> {
+    let mut result = Vec::new();
+    let mut copied = 0;
+    let mut start = 0;
+    while start <= source.len() - N {
+        let end = start + N;
+        if source[start..end] != target
+            || (legacy && (inside_pair(source, start) || inside_pair(source, end)))
+        {
+            start += 1;
+            continue;
+        }
+        // Size-changing inputs here are bounded to 64K units, each expanding
+        // to at most 16 units. For larger inputs the output length is unchanged.
+        if copied == 0 {
+            let spare = if replacement.len() > N {
+                source.len() / 8
+            } else {
+                0
+            };
+            result
+                .try_reserve_exact(source.len() + spare)
+                .map_err(|_| ())?;
+        }
+        result
+            .try_reserve(start - copied + replacement.len())
+            .map_err(|_| ())?;
+        result.extend_from_slice(&source[copied..start]);
+        result.extend_from_slice(replacement);
+        copied = end;
+        start = end;
+    }
+    if copied == 0 {
+        return Ok(None);
+    }
+    let tail = &source[copied..];
+    result.try_reserve(tail.len()).map_err(|_| ())?;
+    result.extend_from_slice(tail);
     Ok(Some(result))
 }
 

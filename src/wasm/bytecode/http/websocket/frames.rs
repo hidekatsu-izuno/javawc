@@ -365,7 +365,14 @@ pub(in crate::wasm::bytecode) fn event<R: Read + Seek>(
         W::I32Eq,
         W::If(BlockType::Result(PAYLOAD)),
     ]);
-    make_exception(Builtin::ProtocolException, DATA, linker, code);
+    make_exception(Builtin::FailWebSocketException, DATA, linker, code);
+    code.push(W::LocalSet(FAILURE));
+    code.extend(exceptions::new_throwable(
+        linker.exception(Builtin::ProtocolException),
+        W::LocalGet(FAILURE),
+        W::RefNull(NULL_REF),
+        true,
+    ));
     code.push(W::Else);
     make_exception(Builtin::IOException, DATA, linker, code);
     code.extend([W::End, W::Throw(exceptions::TAG), W::End]);
@@ -409,8 +416,14 @@ pub(super) fn complete_event<R: Read + Seek>(
     code.extend(get(class, 1, 0));
     code.extend([
         W::LocalSet(REPLY),
+        // onClose is terminal. Its stage delays the reply even if it
+        // completes exceptionally, and cannot trigger another onError.
+        W::LocalGet(REPLY),
+        W::I32Const(NO_CLOSE_REPLY),
+        W::I32Ne,
         W::LocalGet(2),
         W::RefIsNull,
+        W::I32Or,
         W::If(BlockType::Empty),
     ]);
     reply(socket, WS, REPLY, linker, code);

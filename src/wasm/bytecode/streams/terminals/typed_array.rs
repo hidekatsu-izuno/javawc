@@ -104,7 +104,7 @@ pub(super) fn emit<R: Read + Seek>(
     code.extend([W::End, W::LocalGet(OUTPUT), W::Return, W::End]);
 
     prepare_source(traversal.stream, false, linker, code)?;
-    collect_list(traversal, LIST, linker, code)?;
+    let direct = collect_list(traversal, LIST, DETAIL + 1, linker, code)?;
     let size = call("java/util/ArrayList", "size", "()I", linker)?;
     let get = call(
         "java/util/ArrayList",
@@ -144,7 +144,7 @@ pub(super) fn emit<R: Read + Seek>(
     ]);
     code.extend(store_element(storage, false, linker)?);
     code.extend([W::Br(0), W::End, W::End, W::LocalGet(OUTPUT)]);
-    Ok(vec![
+    let mut locals = vec![
         ValType::I64,
         PAYLOAD,
         ValType::I32,
@@ -152,7 +152,9 @@ pub(super) fn emit<R: Read + Seek>(
         PAYLOAD,
         PAYLOAD,
         PAYLOAD,
-    ])
+    ];
+    locals.extend(direct);
+    Ok(locals)
 }
 
 fn allocate<R: Read + Seek>(
@@ -204,6 +206,7 @@ fn prepare_source<R: Read + Seek>(
             &[
                 Stage::Sort,
                 Stage::SortNatural,
+                Stage::IntSort,
                 Stage::LongSort,
                 Stage::DoubleSort,
             ],

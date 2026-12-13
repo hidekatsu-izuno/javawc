@@ -8,6 +8,7 @@ use wasm_encoder::{BlockType, Instruction as W, ValType};
 use crate::wasm::archive_runtime as abi;
 use crate::wasm::bytecode::{
     Body, collections,
+    concat::word,
     exceptions::{self, Builtin, PAYLOAD},
     link::{Linker, NULL_REF},
 };
@@ -38,6 +39,25 @@ pub(super) enum Operation {
     NamesArray,
 }
 
+// Keep a single attribute entry so both APIs see the same Java object and
+// each mutation produces only one listener notification.
+fn context_aliases<R: Read + Seek>(owner: u32, linker: &mut Linker<R>) -> Vec<(u32, u32)> {
+    if !linker.classes.servlet_namespace_remapped()
+        || linker.classes.builtin(owner) != Some(Builtin::Servlet(Class::ContextImpl))
+    {
+        return Vec::new();
+    }
+    ["orderedLibs", "tempdir"]
+        .into_iter()
+        .map(|field| {
+            (
+                word(&format!("javax.servlet.context.{field}"), linker),
+                word(&format!("jakarta.servlet.context.{field}"), linker),
+            )
+        })
+        .collect()
+}
+
 impl Operation {
     pub fn emit<R: Read + Seek>(
         self,
@@ -60,6 +80,15 @@ impl Operation {
             ),
             _ => (2, Builtin::IllegalArgumentException, Some(Scope::Request)),
         };
+        if session && self == Self::Set {
+            code.extend([W::LocalGet(NAME), W::RefIsNull, W::If(BlockType::Empty)]);
+            exceptions::throw_new_with_message(
+                linker.exception(Builtin::IllegalArgumentException),
+                W::Call(word("setAttribute: name parameter cannot be null", linker)),
+                &mut code,
+            );
+            code.push(W::End);
+        }
         if session {
             sessions::require_live(owner, linker, &mut code);
         }
@@ -80,6 +109,28 @@ impl Operation {
         code.push(W::LocalGet(NAME));
         exceptions::check_nonnull(&mut code, NAME, linker.exception(null_key));
         code.push(W::Drop);
+        for (legacy, current) in context_aliases(owner, linker) {
+            code.extend([
+                W::LocalGet(NAME),
+                W::Call(legacy),
+                W::Call(linker.string_equals()),
+                W::If(BlockType::Empty),
+                W::Call(current),
+                W::LocalSet(NAME),
+                W::End,
+            ]);
+        }
+        if scope == Some(Scope::Context) && self != Self::Get {
+            // Tomcat protects the context binding, not the files beneath it.
+            code.extend([
+                W::LocalGet(NAME),
+                W::Call(word(abi::SERVLET_TEMP_ATTRIBUTE, linker)),
+                W::Call(linker.string_equals()),
+                W::If(BlockType::Empty),
+                W::Return,
+                W::End,
+            ]);
+        }
         if linker.classes.builtin(owner) == Some(Builtin::Servlet(Class::RequestImpl)) {
             if linker.classes.servlet_namespace_remapped() {
                 error::canonical_attribute(NAME, linker, &mut code);
@@ -87,6 +138,43 @@ impl Operation {
             if self == Self::Get {
                 dispatch::get_attribute(owner, current, linker, &mut code)?;
             }
+        }
+        if session && self == Self::Set && linker.distributable_sessions() {
+            // Check the incoming value before any listener observes a replacement.
+            // A null value still removes the attribute. Like Tomcat, test the
+            // marker interface only, without traversing the object graph.
+            let serializable = linker.classes.load_builtin(Builtin::Serializable);
+            code.extend([
+                W::LocalGet(NEW_VALUE),
+                W::RefIsNull,
+                W::I32Eqz,
+                W::If(BlockType::Empty),
+                W::LocalGet(NEW_VALUE),
+            ]);
+            linker.type_test(serializable, &mut code);
+            code.extend([
+                W::I32Eqz,
+                W::If(BlockType::Empty),
+                W::LocalGet(NAME),
+                W::Call(word(
+                    "org.apache.catalina.valves.CrawlerSessionManagerValve",
+                    linker,
+                )),
+                W::Call(linker.string_equals()),
+                W::I32Eqz,
+                W::If(BlockType::Empty),
+                W::Call(word("setAttribute: Non-serializable attribute [", linker)),
+                W::LocalGet(NAME),
+                W::Call(word("]", linker)),
+                W::Call(linker.concatenate_strings(3)),
+                W::LocalSet(current),
+            ]);
+            exceptions::throw_new_with_message(
+                linker.exception(Builtin::IllegalArgumentException),
+                W::LocalGet(current),
+                &mut code,
+            );
+            code.extend([W::End, W::End, W::End]);
         }
         let lookup = Lookup {
             owner,
@@ -332,6 +420,7 @@ fn names<R: Read + Seek>(
     const COUNT: u32 = 2;
     const ARRAY: u32 = 3;
     let array = linker.classes.load("[Ljava/lang/String;")?;
+    let aliases = context_aliases(owner, linker);
     code.extend(get(owner, head, RECEIVER));
     code.push(W::LocalSet(CURRENT));
     list_loop(CURRENT, &mut code);
@@ -341,6 +430,16 @@ fn names<R: Read + Seek>(
         W::I32Add,
         W::LocalSet(COUNT),
     ]);
+    for &(_, current) in &aliases {
+        code.push(W::LocalGet(COUNT));
+        code.extend(get(entry, KEY, CURRENT));
+        code.extend([
+            W::Call(current),
+            W::Call(linker.string_equals()),
+            W::I32Add,
+            W::LocalSet(COUNT),
+        ]);
+    }
     advance(entry, CURRENT, &mut code);
 
     code.extend([
@@ -352,14 +451,27 @@ fn names<R: Read + Seek>(
     code.push(W::LocalSet(CURRENT));
     list_loop(CURRENT, &mut code);
     // Entries are prepended, so copy backwards to retain insertion order.
-    code.extend([
-        W::LocalGet(ARRAY),
-        cast(array),
-        W::LocalGet(COUNT),
-        W::I32Const(1),
-        W::I32Sub,
-        W::LocalTee(COUNT),
-    ]);
+    let slot = || {
+        [
+            W::LocalGet(ARRAY),
+            cast(array),
+            W::LocalGet(COUNT),
+            W::I32Const(1),
+            W::I32Sub,
+            W::LocalTee(COUNT),
+        ]
+    };
+    for (legacy, current) in aliases {
+        code.extend(get(entry, KEY, CURRENT));
+        code.extend([
+            W::Call(current),
+            W::Call(linker.string_equals()),
+            W::If(BlockType::Empty),
+        ]);
+        code.extend(slot());
+        code.extend([W::Call(legacy), W::ArraySet(array), W::End]);
+    }
+    code.extend(slot());
     code.extend(get(entry, KEY, CURRENT));
     code.push(W::ArraySet(array));
     advance(entry, CURRENT, &mut code);

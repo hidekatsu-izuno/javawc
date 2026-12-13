@@ -254,6 +254,37 @@ mod tests {
     }
 
     #[test]
+    fn guest_byte_array_fill_preserves_packed_values_across_gc() -> Result<()> {
+        use wasmtime::{Collector, Val};
+
+        for collector in [Collector::Auto, Collector::DeferredReferenceCounting] {
+            let engine = Engine::new(Config::new().wasm_gc(true).collector(collector))?;
+            let mut store = Store::new(&engine, ());
+            for mutability in [Mutability::Var, Mutability::Const] {
+                let ty = ArrayType::new(&engine, FieldType::new(mutability, StorageType::I8));
+                let pre = ArrayRefPre::new(&mut store, ty);
+                for (len, value) in [(0, 0), (1, -1), (513, 0x1ab), (262_145, 0)] {
+                    let array = ArrayRef::new(&mut store, &pre, &Val::I32(value), len)?;
+                    store.gc(None)?;
+                    let mut bytes = vec![42; len as usize];
+                    array.copy_to_i8_slice(&mut store, &mut bytes)?;
+                    assert!(bytes.iter().all(|&byte| byte == value as u8));
+                    if len != 0 {
+                        let write = array.copy_i8_range_from_slice(&mut store, len - 1, &[7]);
+                        assert_eq!(write.is_ok(), mutability == Mutability::Var);
+                    }
+                }
+                assert!(ArrayRef::new(&mut store, &pre, &Val::I64(0), 1).is_err());
+            }
+            let ty = ArrayType::new(&engine, FieldType::new(Mutability::Var, StorageType::I16));
+            let pre = ArrayRefPre::new(&mut store, ty);
+            let words = ArrayRef::new(&mut store, &pre, &Val::I32(0x1234), 3)?;
+            assert_eq!(words.get(&mut store, 2)?.unwrap_i32(), 0x1234);
+        }
+        Ok(())
+    }
+
+    #[test]
     fn guest_transfers_respect_the_slice_and_array_mutability() -> Result<()> {
         let engine = Engine::new(Config::new().wasm_gc(true))?;
         let mut store = Store::new(&engine, ());

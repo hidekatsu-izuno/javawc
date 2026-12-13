@@ -51,19 +51,35 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
     Ok(())
 }
 
+enum Delimiters {
+    Single(u16),
+    Ascii(u128),
+    Unicode(HashSet<u32>),
+}
+
 fn delimiter_set<T>(
     caller: &mut Caller<'_, T>,
     delimiters: Option<GuestArray>,
-) -> Result<Option<HashSet<u32>>> {
+) -> Result<Option<Delimiters>> {
     Ok(delimiters
         .map(|delimiters| units(caller, &delimiters))
         .transpose()?
         .map(|units| {
-            char::decode_utf16(units)
-                .map(|point| {
-                    point.map_or_else(|error| error.unpaired_surrogate().into(), u32::from)
-                })
-                .collect()
+            if units.iter().all(|&c| c < 128) {
+                let mask = units.iter().fold(0u128, |bits, &c| bits | (1u128 << c));
+                return if mask.count_ones() == 1 {
+                    Delimiters::Single(mask.trailing_zeros() as u16)
+                } else {
+                    Delimiters::Ascii(mask)
+                };
+            }
+            Delimiters::Unicode(
+                char::decode_utf16(units)
+                    .map(|point| {
+                        point.map_or_else(|error| error.unpaired_surrogate().into(), u32::from)
+                    })
+                    .collect(),
+            )
         }))
 }
 
@@ -79,7 +95,7 @@ fn state<'a, T>(
 
 struct Tokenizer {
     source: Vec<u16>,
-    delimiters: Option<HashSet<u32>>,
+    delimiters: Option<Delimiters>,
     keep_delimiters: bool,
     position: usize,
     lookahead: Option<usize>,
@@ -93,6 +109,18 @@ impl Tokenizer {
         }
         let Some(delimiters) = &self.delimiters else {
             return op::NULL_DELIMITERS;
+        };
+        let delimiters = match delimiters {
+            Delimiters::Single(c) => {
+                let c = *c;
+                return self.scan_ascii(operation, |unit| unit == c);
+            }
+            Delimiters::Ascii(mask) => {
+                let mask = *mask;
+                return self
+                    .scan_ascii(operation, |unit| unit < 128 && mask & (1u128 << unit) != 0);
+            }
+            Delimiters::Unicode(set) => set,
         };
         let start = self
             .lookahead
@@ -124,6 +152,48 @@ impl Tokenizer {
             }
             _ => unreachable!("unknown StringTokenizer operation"),
         }
+    }
+
+    // ASCII delimiters cannot split a surrogate pair. Index UTF-16 directly.
+    fn scan_ascii(&mut self, operation: i32, delimiter: impl Fn(u16) -> bool) -> i64 {
+        let mut start = self.lookahead.unwrap_or(self.position);
+        if operation == op::COUNT {
+            let mut count = 0;
+            let mut in_token = false;
+            for &unit in &self.source[start..] {
+                let separator = delimiter(unit);
+                count += i64::from(if separator {
+                    self.keep_delimiters
+                } else {
+                    !in_token
+                });
+                in_token = !separator;
+            }
+            return count;
+        }
+        if !self.keep_delimiters && self.lookahead.is_none() {
+            while start < self.source.len() && delimiter(self.source[start]) {
+                start += 1;
+            }
+        }
+        if operation == op::HAS_NEXT {
+            self.lookahead = Some(start);
+            return i64::from(start < self.source.len());
+        }
+        debug_assert_eq!(operation, op::NEXT);
+        self.lookahead = None;
+        self.position = start;
+        if start == self.source.len() {
+            return op::EXHAUSTED;
+        }
+        let mut end = start + 1;
+        if !self.keep_delimiters || !delimiter(self.source[start]) {
+            while end < self.source.len() && !delimiter(self.source[end]) {
+                end += 1;
+            }
+        }
+        self.position = end;
+        ((start as i64) << 32) | end as i64
     }
 
     fn token_start(&self, mut position: usize, delimiters: &HashSet<u32>) -> usize {

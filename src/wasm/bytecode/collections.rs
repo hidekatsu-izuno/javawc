@@ -34,7 +34,7 @@ pub(super) mod set;
 mod singleton;
 mod singleton_set;
 mod sorted_set;
-mod spliterators;
+pub(super) mod spliterators;
 mod string_tokenizer;
 mod tree_map;
 mod tree_set;
@@ -205,9 +205,17 @@ pub(super) enum Class {
     Spliterators,
     SpliteratorIterator,
     LongSpliteratorIterator,
+    DoubleSpliteratorIterator,
+    IntSpliteratorIterator,
     EmptySpliterator,
     EmptyReferenceSpliterator,
     IteratorSpliterator,
+    IntIteratorSpliterator,
+    EmptyIntSpliterator,
+    LongIteratorSpliterator,
+    EmptyLongSpliterator,
+    DoubleIteratorSpliterator,
+    EmptyDoubleSpliterator,
     SortedSetSpliterator,
     ReverseSortedSet,
     ReverseSortedRange,
@@ -229,8 +237,19 @@ pub(super) enum Class {
     ReverseSortedMapRangeIterator,
     ReverseSortedMapEntry,
     ArraySpliterator,
+    IntSpliterator,
+    DoubleSpliterator,
+    DoubleBoxedConsumer,
+    IntBoxedConsumer,
+    IntArraySpliterator,
+    LongArraySpliterator,
+    DoubleArraySpliterator,
     ArrayDequeSpliterator,
     ResourceBundle,
+    BundleControl,
+    BundleControlProvider,
+    BundleProvider,
+    AbstractBundleProvider,
     ListResourceBundle,
     PropertyResourceBundle,
     Locale,
@@ -509,9 +528,17 @@ impl Class {
         Self::Spliterators,
         Self::SpliteratorIterator,
         Self::LongSpliteratorIterator,
+        Self::DoubleSpliteratorIterator,
+        Self::IntSpliteratorIterator,
         Self::EmptySpliterator,
         Self::EmptyReferenceSpliterator,
         Self::IteratorSpliterator,
+        Self::IntIteratorSpliterator,
+        Self::EmptyIntSpliterator,
+        Self::LongIteratorSpliterator,
+        Self::EmptyLongSpliterator,
+        Self::DoubleIteratorSpliterator,
+        Self::EmptyDoubleSpliterator,
         Self::SortedSetSpliterator,
         Self::ReverseSortedSet,
         Self::ReverseSortedRange,
@@ -533,8 +560,19 @@ impl Class {
         Self::ReverseSortedMapRangeIterator,
         Self::ReverseSortedMapEntry,
         Self::ArraySpliterator,
+        Self::IntSpliterator,
+        Self::DoubleSpliterator,
+        Self::DoubleBoxedConsumer,
+        Self::IntBoxedConsumer,
+        Self::IntArraySpliterator,
+        Self::LongArraySpliterator,
+        Self::DoubleArraySpliterator,
         Self::ArrayDequeSpliterator,
         Self::ResourceBundle,
+        Self::BundleControl,
+        Self::BundleControlProvider,
+        Self::BundleProvider,
+        Self::AbstractBundleProvider,
         Self::ListResourceBundle,
         Self::PropertyResourceBundle,
         Self::Locale,
@@ -820,10 +858,19 @@ impl Class {
             Self::Spliterator => "java/util/Spliterator",
             Self::Spliterators => "java/util/Spliterators",
             Self::SpliteratorIterator => "java/util/Spliterators$1Adapter",
+            Self::IntSpliteratorIterator => "java/util/Spliterators$2Adapter",
+            Self::DoubleSpliteratorIterator => "java/util/Spliterators$4Adapter",
             Self::LongSpliteratorIterator => "java/util/Spliterators$3Adapter",
             Self::EmptySpliterator => "java/util/Spliterators$EmptySpliterator",
             Self::EmptyReferenceSpliterator => "java/util/Spliterators$EmptySpliterator$OfRef",
             Self::IteratorSpliterator => "java/util/Spliterators$IteratorSpliterator",
+            Self::IntIteratorSpliterator => "java/util/Spliterators$IntIteratorSpliterator",
+            Self::EmptyIntSpliterator => "java/util/Spliterators$EmptySpliterator$OfInt",
+            Self::LongIteratorSpliterator => "java/util/Spliterators$LongIteratorSpliterator",
+            Self::EmptyLongSpliterator => "java/util/Spliterators$EmptySpliterator$OfLong",
+            Self::DoubleIteratorSpliterator => "java/util/Spliterators$DoubleIteratorSpliterator",
+            Self::EmptyDoubleSpliterator => "java/util/Spliterators$EmptySpliterator$OfDouble",
+
             Self::SortedSetSpliterator => "java/util/SortedSet$1",
             Self::ReverseSortedSet => "java/util/ReverseOrderSortedSetView",
             Self::ReverseSortedRange => "java/util/ReverseOrderSortedSetView$Subset",
@@ -845,8 +892,20 @@ impl Class {
             Self::ReverseSortedMapRangeIterator => "java/util/ReverseOrderSortedMapView$Submap$1",
             Self::ReverseSortedMapEntry => "java/util/ReverseOrderSortedMapView$ViewEntry",
             Self::ArraySpliterator => "java/util/Spliterators$ArraySpliterator",
+            Self::IntSpliterator => "java/util/Spliterator$OfInt",
+            Self::IntBoxedConsumer => "javawc/internal/IntBoxedConsumer",
+            Self::DoubleBoxedConsumer => "javawc/internal/DoubleBoxedConsumer",
+            Self::DoubleSpliterator => "java/util/Spliterator$OfDouble",
+            Self::IntArraySpliterator => "java/util/Spliterators$IntArraySpliterator",
+            Self::LongArraySpliterator => "java/util/Spliterators$LongArraySpliterator",
+            Self::DoubleArraySpliterator => "java/util/Spliterators$DoubleArraySpliterator",
+
             Self::ArrayDequeSpliterator => "java/util/ArrayDeque$DeqSpliterator",
             Self::ResourceBundle => "java/util/ResourceBundle",
+            Self::BundleControl => "java/util/ResourceBundle$Control",
+            Self::BundleControlProvider => "java/util/spi/ResourceBundleControlProvider",
+            Self::BundleProvider => "java/util/spi/ResourceBundleProvider",
+            Self::AbstractBundleProvider => "java/util/spi/AbstractResourceBundleProvider",
             Self::ListResourceBundle => "java/util/ListResourceBundle",
             Self::PropertyResourceBundle => "java/util/PropertyResourceBundle",
             Self::Locale => "java/util/Locale",
@@ -1075,6 +1134,8 @@ impl Class {
         } else if matches!(
             self,
             Self::ResourceSupplier
+                | Self::BundleProvider
+                | Self::AbstractBundleProvider
                 | Self::ImmutableCollections
                 | Self::List12
                 | Self::ListN
@@ -1097,6 +1158,8 @@ impl Class {
         matches!(
             self,
             Self::Enumeration
+                | Self::BundleControlProvider
+                | Self::BundleProvider
                 | Self::RandomGenerator
                 | Self::Iterator
                 | Self::Iterable
@@ -1112,6 +1175,8 @@ impl Class {
                 | Self::Queue
                 | Self::Deque
                 | Self::Spliterator
+                | Self::IntSpliterator
+                | Self::DoubleSpliterator
                 | Self::ListIterator
                 | Self::RandomAccess
                 | Self::Map
@@ -1127,11 +1192,13 @@ impl Class {
             class if class.is_interface() => PUBLIC | ABSTRACT | INTERFACE,
             Self::LocaleCategory => PUBLIC | FINAL | ENUM,
             Self::Scanner => PUBLIC | FINAL,
+            Self::BundleControl => PUBLIC | crate::java::classfile::STATIC,
             Self::AbstractCollection
             | Self::AbstractList
             | Self::AbstractSequentialList
             | Self::AbstractQueue
             | Self::ResourceBundle
+            | Self::AbstractBundleProvider
             | Self::ListResourceBundle
             | Self::AbstractSet
             | Self::Dictionary
@@ -1165,10 +1232,19 @@ impl Class {
             | Self::PropertyResourceBundle
             | Self::ResourceBundleEnumeration
             | Self::LinkedHashMap => PUBLIC,
-            Self::ArraysList => FINAL,
+            Self::ArraysList
+            | Self::IntArraySpliterator
+            | Self::DoubleArraySpliterator
+            | Self::LongArraySpliterator => FINAL,
             Self::Spliterators | Self::Uuid => PUBLIC | FINAL,
             Self::EmptySpliterator => ABSTRACT,
-            Self::EmptyReferenceSpliterator => FINAL,
+            Self::EmptyReferenceSpliterator
+            | Self::EmptyIntSpliterator
+            | Self::EmptyLongSpliterator
+            | Self::EmptyDoubleSpliterator
+            | Self::IntIteratorSpliterator
+            | Self::LongIteratorSpliterator
+            | Self::DoubleIteratorSpliterator => FINAL,
             Self::EmptyList
             | Self::EmptySet
             | Self::SingletonSet
@@ -1181,6 +1257,8 @@ impl Class {
             | Self::UnmodifiableSortedSet
             | Self::UnmodifiableNavigableSet
             | Self::SpliteratorIterator
+            | Self::IntSpliteratorIterator
+            | Self::DoubleSpliteratorIterator
             | Self::LongSpliteratorIterator
             | Self::IteratorSpliterator
             | Self::SortedSetSpliterator
@@ -1397,7 +1475,10 @@ impl Class {
             Self::UnmodifiableSortedSet => Self::UnmodifiableSet,
             Self::UnmodifiableNavigableSet => Self::UnmodifiableSortedSet,
             Self::SortedSetSpliterator => Self::IteratorSpliterator,
-            Self::EmptyReferenceSpliterator => Self::EmptySpliterator,
+            Self::EmptyReferenceSpliterator
+            | Self::EmptyIntSpliterator
+            | Self::EmptyLongSpliterator
+            | Self::EmptyDoubleSpliterator => Self::EmptySpliterator,
             Self::UnmodifiableRandomAccessList => Self::UnmodifiableList,
             Self::CheckedList | Self::CheckedSet | Self::CheckedQueue => Self::CheckedCollection,
             Self::CheckedSortedSet => Self::CheckedSet,
@@ -1498,6 +1579,7 @@ impl Class {
     pub fn interfaces(self, release: u16) -> &'static [Builtin] {
         use Builtin::Collections;
         match self {
+            Self::AbstractBundleProvider => &[Collections(Self::BundleProvider)],
             Self::Random if release >= 17 => {
                 &[Collections(Self::RandomGenerator), Builtin::Serializable]
             }
@@ -1548,9 +1630,33 @@ impl Class {
             Self::TreeSetRangeIterator | Self::TreeSetDescendingRangeIterator => {
                 &[Collections(Self::Iterator), Collections(Self::Spliterator)]
             }
+            Self::IntSpliterator | Self::DoubleSpliterator => &[Builtin::Streams(
+                super::streams::Class::PrimitiveSpliterator,
+            )],
+            Self::IntBoxedConsumer => &[Builtin::Sam(super::sam::INT_CONSUMER)],
+            Self::DoubleBoxedConsumer => &[Builtin::Sam(super::sam::DOUBLE_CONSUMER)],
+            Self::IntIteratorSpliterator
+            | Self::EmptyIntSpliterator
+            | Self::IntArraySpliterator => &[Collections(Self::IntSpliterator)],
+            Self::DoubleIteratorSpliterator
+            | Self::EmptyDoubleSpliterator
+            | Self::DoubleArraySpliterator => &[Collections(Self::DoubleSpliterator)],
+            Self::LongIteratorSpliterator
+            | Self::EmptyLongSpliterator
+            | Self::LongArraySpliterator => {
+                &[Builtin::Streams(super::streams::Class::LongSpliterator)]
+            }
             Self::SpliteratorIterator => &[
                 Collections(Self::Iterator),
                 Builtin::Sam(super::sam::CONSUMER),
+            ],
+            Self::IntSpliteratorIterator => &[
+                Builtin::Streams(super::streams::Class::IntIterator),
+                Builtin::Sam(super::sam::INT_CONSUMER),
+            ],
+            Self::DoubleSpliteratorIterator => &[
+                Builtin::Streams(super::streams::Class::DoubleIterator),
+                Builtin::Sam(super::sam::DOUBLE_CONSUMER),
             ],
             Self::LongSpliteratorIterator => &[
                 Builtin::Streams(super::streams::Class::LongIterator),
@@ -1865,13 +1971,25 @@ impl Class {
             Self::SynchronizedMap => &[PAYLOAD; 5],
             Self::SetFromMap | Self::ReversedLinkedSet => &[PAYLOAD; 2],
             Self::AbstractList => &[ValType::I32],
+            Self::AbstractBundleProvider => &[PAYLOAD],
             Self::ResourceBundle => &[PAYLOAD; 4],
+            Self::BundleControl => &[PAYLOAD, ValType::I32],
             Self::ListResourceBundle | Self::PropertyResourceBundle => &[PAYLOAD],
             Self::Locale => &[PAYLOAD; 5],
             Self::Currency => currency::FIELDS,
             Self::ResourceBundleEnumeration => &[PAYLOAD; 4],
-            Self::BundleCacheEntry => &[PAYLOAD; 5],
-            Self::BundleSearchFailure => &[PAYLOAD],
+            Self::BundleCacheEntry => &[
+                PAYLOAD,
+                PAYLOAD,
+                PAYLOAD,
+                PAYLOAD,
+                PAYLOAD,
+                PAYLOAD,
+                PAYLOAD,
+                ValType::I64,
+                ValType::I64,
+            ],
+            Self::BundleSearchFailure => &[PAYLOAD, PAYLOAD, ValType::I32],
             Self::BitSet => bit_set::FIELDS,
             Self::EnumSet => enum_set::FIELDS,
             Self::EnumSetIterator => enum_set::ITERATOR_FIELDS,
@@ -1928,9 +2046,19 @@ impl Class {
                 list::SPLITERATOR_FIELDS
             }
             Self::SpliteratorIterator => spliterators::ADAPTER_FIELDS,
-            Self::LongSpliteratorIterator => spliterators::LONG_ADAPTER_FIELDS,
-            Self::IteratorSpliterator => spliterators::ITERATOR_FIELDS,
-            Self::ArraySpliterator => spliterators::ARRAY_FIELDS,
+            Self::IntSpliteratorIterator => &[PAYLOAD, ValType::I32, ValType::I32],
+            Self::DoubleSpliteratorIterator => &[PAYLOAD, ValType::F64, ValType::I32],
+            Self::LongSpliteratorIterator => &[PAYLOAD, ValType::I64, ValType::I32],
+            Self::IteratorSpliterator
+            | Self::IntIteratorSpliterator
+            | Self::LongIteratorSpliterator
+            | Self::DoubleIteratorSpliterator => spliterators::ITERATOR_FIELDS,
+            Self::ArraySpliterator
+            | Self::IntArraySpliterator
+            | Self::LongArraySpliterator
+            | Self::DoubleArraySpliterator => spliterators::ARRAY_FIELDS,
+            Self::IntBoxedConsumer => &[PAYLOAD],
+            Self::DoubleBoxedConsumer => &[PAYLOAD],
             Self::ReversedDeque | Self::ArrayDequeAppendConsumer => &[PAYLOAD],
             Self::LinkedListNode => &[PAYLOAD; 3],
             Self::LinkedListIterator => &[PAYLOAD, PAYLOAD, PAYLOAD, ValType::I32, ValType::I32],
@@ -2267,6 +2395,15 @@ impl Method {
     }
 
     pub fn since(self) -> u16 {
+        if matches!(
+            self,
+            Self::ResourceBundle(resource_bundle::Method::Load(
+                resource_bundle::load::Request::Module
+                    | resource_bundle::load::Request::LocaleModule
+            ))
+        ) {
+            return 9;
+        }
         if let Self::Utility(utility::Method::ShuffleGenerator) = self {
             return 21;
         }

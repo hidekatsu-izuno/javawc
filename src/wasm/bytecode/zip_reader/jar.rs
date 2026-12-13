@@ -8,7 +8,7 @@ use wasm_encoder::{BlockType, Instruction as W, ValType};
 use crate::{
     java::classfile::MethodRef,
     wasm::bytecode::{
-        documents::{cast, field, nonnull, virtual_call},
+        documents::{cast, field, virtual_call},
         exceptions::{self, PAYLOAD},
         link::NULL_REF,
     },
@@ -70,33 +70,18 @@ impl Method {
         match self {
             Self::Manifest => manifest(class, linker, code),
             Self::CopyEntry(from_jar) => {
-                nonnull(1, linker, code);
-                let source = linker.classes.load_builtin(if from_jar {
-                    Builtin::ZipReader(Class::JarEntry)
-                } else {
-                    ZIP_ENTRY
-                });
-                for slot in 0..entry::FIELDS.len() as u32 {
-                    set(
-                        class,
-                        0,
-                        slot,
-                        [
-                            W::LocalGet(1),
-                            cast(source),
-                            W::StructGet {
-                                struct_type_index: source,
-                                field_index: slot,
-                            },
-                        ],
-                        code,
-                    );
-                }
+                entry::copy(class, linker, code);
                 if from_jar {
+                    let source = linker
+                        .classes
+                        .load_builtin(Builtin::ZipReader(Class::JarEntry));
                     for slot in [SIGNER_CHAINS, CODE_SIGNERS] {
                         code.extend([W::LocalGet(0), cast(class)]);
                         field(source, slot, 1, code);
-                        code.push(W::StructSet { struct_type_index: class, field_index: slot });
+                        code.push(W::StructSet {
+                            struct_type_index: class,
+                            field_index: slot,
+                        });
                     }
                     // Stream entries hold section attributes. File-backed entries compute them
                     // from their owner and do not transfer that owner to the copy.

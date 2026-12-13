@@ -14,7 +14,7 @@ use wasmtime::{
 
 use super::{
     GuestArray, char_array, string,
-    xml_input::{self, Input, ReadGuest},
+    xml_input::{self, Input, Mode, ReadGuest},
 };
 use crate::runtime_cli::archive::object::{Payload, PayloadAllocator};
 
@@ -75,16 +75,22 @@ fn parse<T: 'static>(
     let result = (|| {
         bridge.borrow_mut().send(abi::START_DOCUMENT, &[], 1, 1)?;
         let characters = flags & abi::CHARACTERS != 0;
-        let input = Input::new(characters, label.as_deref(), || {
+        let input = Input::new(Mode::Sax, characters, label.as_deref(), || {
             bridge.borrow_mut().read_chunk(characters)
         })
         .inspect_err(|error| {
-            if error.kind() == io::ErrorKind::Unsupported {
-                let _ =
-                    bridge
-                        .borrow_mut()
-                        .send(abi::UNSUPPORTED_ENCODING, &[error.to_string()], 0, 0);
-            }
+            let event = if error.kind() == io::ErrorKind::Unsupported {
+                abi::UNSUPPORTED_ENCODING
+            } else if flags & abi::LEGACY_BYTE_ERRORS != 0
+                && error
+                    .get_ref()
+                    .is_some_and(|e| e.is::<xml_input::MalformedBytes>())
+            {
+                abi::MALFORMED_BYTES
+            } else {
+                return;
+            };
+            let _ = bridge.borrow_mut().send(event, &[error.to_string()], 0, 0);
         })?;
         let input = validation::Observe {
             input,

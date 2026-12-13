@@ -305,9 +305,106 @@ pub(in crate::wasm::bytecode) fn platform_annotations(
         .into(),
     };
     let annotations = match class {
-        Servlet(class) if class.constants().is_none() => {
-            use super::servlet::Class::*;
-            let retention = retention("RUNTIME");
+        Jakarta(class) if class.constants().is_none() => {
+            use super::jakarta::Class::*;
+            let runtime = retention("RUNTIME");
+            match class {
+                Provider => return None,
+                Generated => {
+                    return Some(vec![
+                        documented,
+                        retention("SOURCE"),
+                        target(&[
+                            "PACKAGE",
+                            "TYPE",
+                            "ANNOTATION_TYPE",
+                            "METHOD",
+                            "CONSTRUCTOR",
+                            "FIELD",
+                            "LOCAL_VARIABLE",
+                            "PARAMETER",
+                        ]),
+                    ]);
+                }
+                Nonnull | Nullable => return Some(vec![documented, runtime]),
+                PostConstruct | PreDestroy => {
+                    return Some(vec![documented, runtime, target(&["METHOD"])]);
+                }
+                Priority => return Some(vec![runtime, documented]),
+                Resource | DataSourceDefinition => {
+                    let targets = if class == Resource {
+                        target(&["TYPE", "FIELD", "METHOD"])
+                    } else {
+                        target(&["TYPE"])
+                    };
+                    let container = class.container()?.name();
+                    return Some(vec![
+                        targets,
+                        runtime,
+                        RuntimeAnnotation {
+                            descriptor: "Ljava/lang/annotation/Repeatable;".into(),
+                            elements: [(
+                                "value".into(),
+                                AnnotationValue::Class(format!("L{container};")),
+                            )]
+                            .into(),
+                        },
+                    ]);
+                }
+                DataSourceDefinitions => return Some(vec![target(&["TYPE"]), runtime]),
+                Resources | DeclareRoles | RunAs => {
+                    return Some(vec![documented, runtime, target(&["TYPE"])]);
+                }
+                RolesAllowed | DenyAll | PermitAll => {
+                    return Some(vec![documented, runtime, target(&["TYPE", "METHOD"])]);
+                }
+                Inject => {
+                    return Some(vec![
+                        target(&["METHOD", "CONSTRUCTOR", "FIELD"]),
+                        runtime,
+                        documented,
+                    ]);
+                }
+                Qualifier | Scope => {
+                    return Some(vec![target(&["ANNOTATION_TYPE"]), runtime, documented]);
+                }
+                Nonbinding => return Some(vec![runtime, target(&["METHOD"])]),
+                Vetoed => return Some(vec![target(&["TYPE", "PACKAGE"]), runtime, documented]),
+                CdiDefault | CdiAny => {
+                    let qualifier = RuntimeAnnotation {
+                        descriptor: format!("L{};", Qualifier.name()),
+                        elements: Default::default(),
+                    };
+                    return Some(if class == CdiDefault {
+                        vec![
+                            target(&["TYPE", "METHOD", "PARAMETER", "FIELD"]),
+                            runtime,
+                            documented,
+                            qualifier,
+                        ]
+                    } else {
+                        vec![
+                            qualifier,
+                            runtime,
+                            target(&["TYPE", "METHOD", "FIELD", "PARAMETER"]),
+                            documented,
+                        ]
+                    });
+                }
+                Named | Singleton => {
+                    let meta = if class == Named { Qualifier } else { Scope };
+                    return Some(vec![
+                        RuntimeAnnotation {
+                            descriptor: format!("L{};", meta.name()),
+                            elements: Default::default(),
+                        },
+                        documented,
+                        runtime,
+                    ]);
+                }
+                _ => {}
+            }
+            let retention = runtime;
             let target = target(&["TYPE"]);
             match class {
                 HandlesTypes | MultipartConfig => vec![target, retention],

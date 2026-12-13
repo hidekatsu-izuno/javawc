@@ -26,13 +26,13 @@ pub(super) struct Overloads {
 
 impl Overloads {
     pub(super) fn find(self, name: &str, descriptor: &str) -> Option<Method> {
-        let descriptors = if name == "sort" {
+        let descriptors = if matches!(name, "sort" | "parallelSort") {
             self.sort
         } else {
             self.search
         };
         let range = descriptors.iter().position(|&item| item == descriptor)? == 1;
-        Some(if name == "sort" {
+        Some(if matches!(name, "sort" | "parallelSort") {
             Method::Sort(range)
         } else {
             Method::Search {
@@ -45,7 +45,7 @@ impl Overloads {
     pub(super) fn signatures(self) -> impl Iterator<Item = (&'static str, &'static str)> {
         self.sort
             .into_iter()
-            .map(|descriptor| ("sort", descriptor))
+            .flat_map(|descriptor| [("sort", descriptor), ("parallelSort", descriptor)])
             .chain(
                 self.search
                     .into_iter()

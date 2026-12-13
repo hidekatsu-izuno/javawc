@@ -1218,7 +1218,8 @@ fn send<R: Read + Seek>(
             abi::HTTP_ENFORCE_RETRY_LIMIT
                 | abi::HTTP_ENFORCE_INTERIM_LIMIT
                 | abi::HTTP_REPLAY_EMPTY_HEAD
-                | abi::HTTP_OBSERVE_CHUNK_CONTROL,
+                | abi::HTTP_OBSERVE_CHUNK_CONTROL
+                | abi::HTTP_RETRY_CONNECT,
         ),
         W::I32Or,
     ]);
@@ -1364,15 +1365,19 @@ fn send<R: Read + Seek>(
     ]);
     code.extend(request_timeout(linker));
     code.extend([W::Throw(exceptions::TAG), W::End]);
+    code.extend([
+        W::LocalGet(STATUS),
+        W::I32Const(abi::HTTP_CONNECT_TIMEOUT),
+        W::I32Eq,
+        W::If(BlockType::Empty),
+    ]);
+    connect_timeout(linker, code, true);
+    code.extend([W::Throw(exceptions::TAG), W::End]);
     for (error, exception) in [
         (abi::HTTP_IO_ERROR, Builtin::IOException),
         (
             abi::HTTP_TLS_FAILURE,
             Builtin::Crypto(crypto::Class::HandshakeException),
-        ),
-        (
-            abi::HTTP_CONNECT_TIMEOUT,
-            Builtin::Http(Class::ConnectTimeout),
         ),
     ] {
         code.extend([W::LocalGet(STATUS), W::I32Const(error), W::I32Ne]);
@@ -1380,6 +1385,30 @@ fn send<R: Read + Seek>(
     }
     code.push(W::LocalGet(SCRATCH));
     Ok(())
+}
+
+pub(in crate::wasm::bytecode) fn connect_timeout<R: Read + Seek>(
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+    synchronous: bool,
+) {
+    let detail = concat::word("HTTP connect timed out", linker);
+    let connect = linker.exception(Builtin::Crypto(crypto::Class::ConnectException));
+    code.extend(exceptions::new_throwable(
+        connect,
+        W::RefNull(NULL_REF),
+        W::Call(detail),
+        false,
+    ));
+    let timeout = linker.exception(Builtin::Http(Class::ConnectTimeout));
+    // send() wraps the asynchronous failure in a second exception of the same type.
+    for _ in 0..=usize::from(synchronous) {
+        code.extend(
+            exceptions::new_throwable(timeout, W::Nop, W::Call(detail), true)
+                .into_iter()
+                .skip(1),
+        );
+    }
 }
 
 pub(in crate::wasm::bytecode) fn request_timeout<R: Read + Seek>(
@@ -1390,7 +1419,10 @@ pub(in crate::wasm::bytecode) fn request_timeout<R: Read + Seek>(
     exceptions::new_throwable(timeout, W::RefNull(NULL_REF), W::Call(detail), false)
 }
 
-pub(in crate::wasm::bytecode) const EXCHANGE_FAILURES: [i32; 6] = [
+pub(in crate::wasm::bytecode) const EXCHANGE_FAILURES: [i32; 9] = [
+    abi::HTTP_CONNECT_REFUSED,
+    abi::HTTP_CONNECT_CLOSED,
+    abi::HTTP_CONNECT_RETRY_LIMIT,
     abi::HTTP_NO_RESPONSE_HEAD,
     abi::HTTP_NO_HEAD_RETRY_LIMIT,
     abi::HTTP_MISSING_LOCATION,
@@ -1405,6 +1437,43 @@ pub(in crate::wasm::bytecode) fn exchange_failure<R: Read + Seek>(
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<()> {
+    if matches!(
+        status,
+        abi::HTTP_CONNECT_REFUSED | abi::HTTP_CONNECT_CLOSED | abi::HTTP_CONNECT_RETRY_LIMIT
+    ) {
+        let closed = status == abi::HTTP_CONNECT_CLOSED
+            || (status == abi::HTTP_CONNECT_RETRY_LIMIT && linker.classes.target_release() >= 17);
+        let detail = if closed {
+            let channel =
+                linker.exception(Builtin::IoException(exceptions::io::Class::ClosedChannel));
+            code.extend(exceptions::new_throwable(
+                channel,
+                W::RefNull(NULL_REF),
+                W::RefNull(NULL_REF),
+                false,
+            ));
+            W::RefNull(NULL_REF)
+        } else {
+            code.push(W::RefNull(NULL_REF));
+            W::Call(concat::word("Connection refused", linker))
+        };
+        let connect = linker.exception(Builtin::Crypto(crypto::Class::ConnectException));
+        code.extend(
+            exceptions::new_throwable(connect, W::Nop, detail, closed)
+                .into_iter()
+                .skip(1),
+        );
+        if status == abi::HTTP_CONNECT_RETRY_LIMIT {
+            let io = linker.exception(Builtin::IOException);
+            let message = concat::word("Too many retries", linker);
+            code.extend(
+                exceptions::new_throwable(io, W::Nop, W::Call(message), true)
+                    .into_iter()
+                    .skip(1),
+            );
+        }
+        return Ok(());
+    }
     if status == abi::HTTP_INVALID_ENDPOINT {
         code.extend(exceptions::new_throwable(
             linker.exception(Builtin::IllegalArgumentException),

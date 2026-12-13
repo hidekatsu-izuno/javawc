@@ -819,3 +819,5 @@ java/util/function/Function	compose	(Ljava/util/function/Function;)Ljava/util/fu
 java/util/function/Function	identity	()Ljava/util/function/Function;	<T:Ljava/lang/Object;>()Ljava/util/function/Function<TT;TT;>;	8	25
 java/util/function/UnaryOperator	-	-	<T:Ljava/lang/Object;>Ljava/lang/Object;Ljava/util/function/Function<TT;TT;>;	8	25
 java/util/function/UnaryOperator	identity	()Ljava/util/function/UnaryOperator;	<T:Ljava/lang/Object;>()Ljava/util/function/UnaryOperator<TT;>;	8	25
+java/util/regex/Pattern	asMatchPredicate	()Ljava/util/function/Predicate;	()Ljava/util/function/Predicate<Ljava/lang/String;>;	11	25
+java/util/regex/Pattern	asPredicate	()Ljava/util/function/Predicate;	()Ljava/util/function/Predicate<Ljava/lang/String;>;	8	25

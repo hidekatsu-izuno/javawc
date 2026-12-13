@@ -6,6 +6,9 @@ import java.util.Set;
 public class ModuleFinderProbe {
     public static void main(String[] args) throws Exception {
         ModuleFinder finder = ModuleFinder.ofSystem();
+        var constructor = ModuleReference.class.getDeclaredConstructor(
+                java.lang.module.ModuleDescriptor.class, java.net.URI.class);
+        System.out.println(java.lang.reflect.Modifier.isProtected(constructor.getModifiers()));
         Set<ModuleReference> modules = finder.findAll();
         ModuleReference base = finder.find("java.base").get();
         System.out.println(modules.contains(base));

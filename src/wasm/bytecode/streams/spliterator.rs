@@ -1,12 +1,16 @@
 //! Bridges a Spliterator to the stream pipeline without eagerly consuming it.
 
+mod buffered;
+mod distinct;
 mod fork;
+pub(super) mod unordered;
+pub(super) mod unordered_while;
 
 use super::*;
 use long_split::concat::{self, Kind};
 use pipeline::{ARGUMENT, FENCE, KIND, LONG_FENCE, POSITION, Stage, any_stage};
 
-pub(super) use fork::split_pipeline;
+pub(super) use fork::{prepare_split, split_pipeline};
 
 const SOURCE: u32 = 0;
 const VALUE: u32 = 1;
@@ -17,11 +21,12 @@ const SORTED: i32 = 4;
 const SIZED: i32 = 0x40;
 const ORDERED: i32 = 0x10;
 const VIEW_STREAM: u32 = 0;
-const CAN_SPLIT: u32 = 1;
-const TRAVERSED: u32 = 2;
+const PARALLEL: u32 = 1;
+const RAW_SOURCE: u32 = 2;
+const CACHE: u32 = 3;
 
 pub(super) const FIELDS: &[ValType] = &[PAYLOAD, PAYLOAD, ValType::I32];
-pub(super) const VIEW_FIELDS: &[ValType] = &[PAYLOAD, ValType::I32, ValType::I32];
+pub(super) const VIEW_FIELDS: &[ValType] = &[PAYLOAD, ValType::I32, ValType::I32, PAYLOAD];
 
 #[derive(Clone, Copy)]
 pub(in crate::wasm::bytecode) enum Method {
@@ -197,9 +202,10 @@ impl Method {
                 code.extend(write(cursor, 0, VALUE, W::LocalGet(1)));
                 Vec::new()
             }
-            Self::Advance(each) => advance(each, linker, code)?,
+            Self::Advance(each) => advance(ReferenceSplit, each, linker, code)?,
             Self::Estimate | Self::Flags | Self::Comparator => {
                 let view = instance(ReferenceSplit, linker);
+                prepare_view(view, linker, code);
                 code.extend(field(view, 0, VIEW_STREAM));
                 let helper = if matches!(self, Self::Estimate) {
                     Helper::LongSplitEstimate
@@ -221,7 +227,7 @@ impl Method {
                 }
                 Vec::new()
             }
-            Self::Split => split_view(linker, code),
+            Self::Split => split_view(ReferenceSplit, linker, code),
             Self::Concat => concat::create(Kind::Reference, linker, code)?,
             Self::ConcatAdvance(each) => concat::advance(Kind::Reference, each, linker, code)?,
             Self::ConcatEstimate => concat::estimate(Kind::Reference, linker, code)?,
@@ -261,8 +267,23 @@ pub(super) fn unordered<R: Read + Seek>(
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Vec<ValType> {
+    return_if_unordered(Pipeline, linker, code);
+    pipeline::append(Stage::Unordered, linker, code)
+}
+
+// unordered() is a no-op for an already unordered stream. Preserve the
+// original wrapper so the caller can still consume that same instance.
+pub(super) fn return_if_unordered<R: Read + Seek>(
+    owner: Class,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) {
+    if owner == Pipeline {
+        code.push(W::LocalGet(0));
+    } else {
+        code.extend(field(instance(owner, linker), 0, 0));
+    }
     code.extend([
-        W::LocalGet(0),
         W::Call(linker.stream_helper(Helper::LongSplitFlags)),
         W::I32Const(ORDERED),
         W::I32And,
@@ -272,7 +293,6 @@ pub(super) fn unordered<R: Read + Seek>(
         W::Return,
         W::End,
     ]);
-    pipeline::append(Stage::Unordered, linker, code)
 }
 
 fn view<R: Read + Seek>(
@@ -300,29 +320,88 @@ fn view<R: Read + Seek>(
         code.extend(field(stream, 0, index));
     }
     code.extend([W::I32WrapI64, W::Call(array_factory), W::Return, W::End]);
-    code.push(W::LocalGet(0));
-    pipeline::is_parallel(linker, code);
-    code.extend([
-        W::LocalGet(1),
-        W::I32Const(Stage::Generate as i32),
-        W::I32Eq,
-        W::I32Or,
-        W::I32Const(0),
-        W::StructNew(instance(ReferenceSplit, linker)),
-    ]);
+    new_view(ReferenceSplit, linker, code);
     Ok(vec![ValType::I32])
 }
 
-fn advance<R: Read + Seek>(
+// Capture the source shape before a blocking operation can replace its
+// input with a buffer. A prefix of a wrapping spliterator is still wrapped.
+pub(super) fn new_view<R: Read + Seek>(
+    owner: Class,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) {
+    code.push(W::LocalGet(0));
+    pipeline::is_parallel(linker, code);
+    code.extend(field(instance(Pipeline, linker), 0, pipeline::PARENT));
+    code.extend([
+        W::RefIsNull,
+        W::RefNull(NULL_REF),
+        W::StructNew(instance(owner, linker)),
+    ]);
+}
+
+pub(super) fn prepare_view<R: Read + Seek>(
+    view: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) {
+    code.extend(field(view, 0, VIEW_STREAM));
+    code.push(W::Call(linker.stream_helper(Helper::PrepareSplit)));
+}
+
+// Keep the original pipeline for sizing and splitting. Only traversal
+// uses the lazy batch cursor. A view pointing to itself has been drained.
+pub(super) fn advance<R: Read + Seek>(
+    owner: Class,
     each: bool,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
-    let view = instance(ReferenceSplit, linker);
+    let view = instance(owner, linker);
     let stream = instance(Pipeline, linker);
+    let (output, consumer, signature) = match owner {
+        ReferenceSplit => (Stream, CONSUMER, "(Ljava/lang/Object;)V"),
+        IntSplit => (IntStream, "java/util/function/IntConsumer", "(I)V"),
+        LongSplit => (LongStream, "java/util/function/LongConsumer", "(J)V"),
+        DoubleSplit => (DoubleStream, "java/util/function/DoubleConsumer", "(D)V"),
+        _ => unreachable!(),
+    };
     nonnull(1, linker, code);
-    code.extend(write(view, 0, TRAVERSED, W::I32Const(1)));
-    code.extend(field(view, 0, VIEW_STREAM));
+    code.extend(field(view, 0, CACHE));
+    code.extend([W::LocalGet(0), W::RefEq, W::If(BlockType::Empty)]);
+    if !each {
+        code.push(W::I32Const(0));
+    }
+    code.extend([W::Return, W::End]);
+    code.extend(field(view, 0, CACHE));
+    code.extend([W::RefIsNull, W::If(BlockType::Empty)]);
+    prepare_view(view, linker, code);
+    let mut locals = Vec::new();
+    if each {
+        // A fresh forEachRemaining passes the action directly to the mapper.
+        // Save the view across the optional fast path, which uses local 0.
+        code.extend(write(view, 0, CACHE, W::LocalGet(0)));
+        code.push(W::LocalGet(0));
+        code.extend(field(view, 0, VIEW_STREAM));
+        code.push(W::LocalSet(0));
+        locals = long::multi::DirectTerminal::ForEach.emit(output, linker, code)?;
+        code.push(W::LocalSet(0));
+        code.extend(field(view, 0, VIEW_STREAM));
+        code.push(W::LocalSet(2));
+    } else {
+        code.extend(field(view, 0, VIEW_STREAM));
+        code.extend([
+            W::Call(linker.stream_helper(Helper::Batch(output))),
+            W::LocalSet(2),
+        ]);
+    }
+    if locals.is_empty() {
+        locals.push(PAYLOAD);
+    }
+    code.extend(write(view, 0, CACHE, W::LocalGet(2)));
+    code.push(W::End);
+    code.extend(field(view, 0, CACHE));
     code.push(W::LocalSet(2));
     if each {
         code.extend([W::Block(BlockType::Empty), W::Loop(BlockType::Empty)]);
@@ -331,43 +410,68 @@ fn advance<R: Read + Seek>(
         W::LocalGet(2),
         W::Call(linker.stream_helper(Helper::Take)),
         W::I32Eqz,
+        W::If(BlockType::Empty),
     ]);
-    if each {
-        code.push(W::BrIf(1));
-    } else {
-        pipeline::return_if_exhausted(code);
+    code.extend(write(view, 0, CACHE, W::LocalGet(0)));
+    if owner != ReferenceSplit {
+        code.extend(field(view, 0, VIEW_STREAM));
+        code.extend([
+            W::RefNull(NULL_REF),
+            W::I32Const(1),
+            W::Call(linker.stream_helper(Helper::ReleaseNested)),
+        ]);
     }
-    code.extend([W::LocalGet(1), W::LocalGet(2)]);
-    code.extend(pipeline::current(stream));
-    code.push(W::Call(call(
-        CONSUMER,
-        "accept",
-        "(Ljava/lang/Object;)V",
-        linker,
-    )?));
+    if !each {
+        code.push(W::I32Const(0));
+    }
+    code.extend([W::Return, W::End, W::LocalGet(1)]);
+    if owner == ReferenceSplit {
+        code.push(W::LocalGet(2));
+        code.extend(pipeline::current(stream));
+    } else {
+        code.extend(field(stream, 2, pipeline::LONG_VALUE));
+        match owner {
+            IntSplit => code.push(W::I32WrapI64),
+            DoubleSplit => code.push(W::F64ReinterpretI64),
+            _ => {}
+        }
+    }
+    code.push(W::Call(call(consumer, "accept", signature, linker)?));
     if each {
         code.extend([W::Br(0), W::End, W::End]);
     } else {
         code.push(W::I32Const(1));
     }
-    Ok(vec![PAYLOAD])
+    Ok(locals)
 }
 
-fn split_view<R: Read + Seek>(linker: &mut Linker<R>, code: &mut Vec<W<'static>>) -> Vec<ValType> {
-    let view = instance(ReferenceSplit, linker);
-    code.extend(field(view, 0, CAN_SPLIT));
-    code.extend(field(view, 0, TRAVERSED));
-    code.extend([W::I32Eqz, W::I32And, W::If(BlockType::Empty)]);
+pub(super) fn split_view<R: Read + Seek>(
+    owner: Class,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Vec<ValType> {
+    let view = instance(owner, linker);
+    prepare_view(view, linker, code);
+    code.extend(field(view, 0, PARALLEL));
+    if linker.classes.target_release() >= 11 {
+        code.extend(field(view, 0, CACHE));
+        code.extend([W::RefIsNull, W::I32And]);
+    }
+    code.extend(field(view, 0, RAW_SOURCE));
+    code.extend([W::I32Or, W::If(BlockType::Empty)]);
     code.extend(field(view, 0, VIEW_STREAM));
     code.extend([
-        W::Call(linker.stream_helper(Helper::SplitReference)),
+        W::Call(linker.stream_helper(Helper::SplitPipeline)),
         W::LocalTee(1),
         W::RefIsNull,
         W::I32Eqz,
         W::If(BlockType::Empty),
         W::LocalGet(1),
-        W::I32Const(1),
-        W::I32Const(0),
+    ]);
+    code.extend(field(view, 0, PARALLEL));
+    code.extend(field(view, 0, RAW_SOURCE));
+    code.extend([
+        W::RefNull(NULL_REF),
         W::StructNew(view),
         W::Return,
         W::End,

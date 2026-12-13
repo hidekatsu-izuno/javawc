@@ -19,6 +19,7 @@ pub mod math;
 pub mod method_metadata;
 pub mod module_access;
 pub mod nio_socket;
+pub mod resources;
 pub mod stream_tokenizer;
 pub mod symbol;
 pub mod native_library {
@@ -131,8 +132,15 @@ pub mod zip_codec {
 }
 
 pub mod zip_file {
+    // Timed ZIP imports originally exchanged epoch milliseconds. New modules
+    // retain local DOS fields until a caller requests an instant.
+    pub const RAW_DOS: i32 = 2;
+    pub const LEGACY: i32 = 1;
+
     pub const OPEN_READ: i32 = 1;
     pub const OPEN_DELETE: i32 = 4;
+    pub const LOOKUP_ENCODED: i32 = 2;
+    pub const LOOKUP_UNMAPPABLE: i32 = -2;
 
     pub const OPEN_MISSING: i32 = -1;
     pub const OPEN_DENIED: i32 = -2;
@@ -156,6 +164,18 @@ pub mod zip_file {
     pub const SIGNED_METADATA: i32 = -8;
     pub const SIGNED_MANIFEST: i32 = -9;
     pub const SIGNED_ENTRY: i32 = -10;
+}
+
+/// Runtime counterpart of the classfile namespace mapping. Class resources
+/// are looked up by internal name while reflection accepts binary names.
+pub fn jakarta_alias(name: &str, resource: bool) -> Option<String> {
+    let (base, separator, tail) = if resource {
+        (name.strip_suffix(".class")?, '/', ".class")
+    } else {
+        (name, '.', "")
+    };
+    let suffix = crate::java::classfile::jakarta_suffix(base, separator)?;
+    Some(format!("jakarta{separator}{suffix}{tail}"))
 }
 
 pub fn valid_binary_class_name(name: &[u16]) -> bool {
@@ -1183,6 +1203,8 @@ pub mod regex {
     pub const FIND_AT: i32 = 1;
     pub const MATCHES: i32 = 2;
     pub const LOOKING_AT: i32 = 3;
+    // RegexStep only. Older images pass the unflagged operation.
+    pub const STRING_INPUT: i32 = 4;
 
     pub const RESET: i32 = 0;
     pub const REGION: i32 = 1;
@@ -1275,6 +1297,10 @@ pub enum Import {
     NioTemporaryName,
     FileTemporaryCreate,
     NioCreateEntry,
+    StringIndent,
+    StringEscapes,
+    StringLines,
+    StringOffset,
     StringIntern,
     SystemInputRead,
     SystemInputClose,
@@ -1334,6 +1360,7 @@ pub enum Import {
     SqlDateTimeParts,
     SqlDateTimeText,
     SqlDateTimeParse,
+    JakartaAlias,
     ClassNameParts,
     PrepareDefinedClass,
     BeginDefinedClass,
@@ -1515,6 +1542,11 @@ pub enum Import {
     BreakEqual,
     AvailableLocales,
     BreakLocales,
+    ResourceIndex,
+    ResourceBytes,
+    ResourceCopy,
+    ResourceWindow,
+    ResourceZipOpen,
     DirectoryListing,
     CollatorProfile,
     CollatorCompare,
@@ -1708,7 +1740,11 @@ pub enum Import {
     CurrencyText,
     CurrencyCodes,
     LocaleHash,
+    BundleName,
+    AlternateBundleName,
+    BundleCandidates8,
     BundleCandidates,
+    InitializePropertyBundle,
     PropertyBundleEntries,
     PropertyLoadChunk,
     PropertyStoreText,
@@ -2201,6 +2237,7 @@ pub enum Import {
     ServletSetContextResponseEncoding,
     ServletContextConfigure,
     ServletDeclareRole,
+    ServletRegister,
     ServletRegistrationMappings,
     ServletFilterMappingAdd,
     ServletStartupOrder,
@@ -2260,15 +2297,24 @@ pub enum Import {
     FindLegacyDeadlockedThreads,
     TrackSynchronizer,
     OwnedSynchronizers,
+    ZipDecodeText,
+    ZipEncodeText,
     ZipLocalHeader,
     ZipLocalTime,
+    ZipPackTime,
+    ZipUnpackTime,
+    ZipExtraTimes,
+    ZipOutputEntryTimed,
     JarUrlParts,
     ZipFileOpen,
+    ZipFileOpenCharset,
     ZipFileOpenBytes,
     ZipFileArchiveSize,
     ZipFileLookup,
     JarFileInfo,
     JarFileLookup,
+    JarNames,
+    JarNextName,
     ZipFileEntry,
     ZipFileEntryTimed,
     ZipFileComment,
@@ -2289,9 +2335,12 @@ pub enum Import {
     ZipOutputOpen,
     ZipOutputEntry,
     ZipOutputEndEntry,
+    ZipOutputFinishEntry,
     ZipOutputFinish,
     ZipLocalSizes,
     ZipEntryCrc,
+    ZipAdler32,
+    ZipCrc32c,
     ZipInflateOpen,
     ZipInflateStep,
     ZipInflateClose,
@@ -2315,6 +2364,33 @@ pub enum Import {
 }
 
 impl Import {
+    /// OpenJDK 8 and 11 treat the reversed UTF-16 mark as malformed.
+    /// Select the decoder at link time without changing existing signatures.
+    pub fn legacy_utf16_name(self) -> Option<&'static str> {
+        Some(match self {
+            Self::TextDecode => "text-decode-legacy-utf16",
+            Self::StreamBufferText => "stream-buffer-text-legacy-utf16",
+            Self::CharsetDecoderDecode => "charset-decoder-decode-legacy-utf16",
+            Self::CharsetDecoderStep => "charset-decoder-step-legacy-utf16",
+            Self::CharsetEncoderLegalReplacement => {
+                "charset-encoder-legal-replacement-legacy-utf16"
+            }
+            Self::InputReaderOpen => "input-reader-open-legacy-utf16",
+            Self::TextDecoderNew => "text-decoder-new-legacy-utf16",
+            _ => return None,
+        })
+    }
+
+    pub fn utf16_bindings(self) -> [(&'static str, bool); 2] {
+        [
+            (self.name(), false),
+            (
+                self.legacy_utf16_name().expect("UTF-16 decoder import"),
+                true,
+            ),
+        ]
+    }
+
     pub fn name(self) -> &'static str {
         match self {
             Self::ProcessEnvironment => "process-environment",
@@ -2381,6 +2457,7 @@ impl Import {
             Self::SqlDateTimeParts => "sql-date-time-parts",
             Self::SqlDateTimeText => "sql-date-time-text",
             Self::SqlDateTimeParse => "sql-date-time-parse",
+            Self::JakartaAlias => "jakarta-alias",
             Self::ClassNameParts => "class-name-parts",
             Self::PrepareDefinedClass => "prepare-defined-class",
             Self::BeginDefinedClass => "begin-defined-class",
@@ -2564,6 +2641,11 @@ impl Import {
             Self::BreakEqual => "break-equal",
             Self::AvailableLocales => "available-locales",
             Self::BreakLocales => "break-locales",
+            Self::ResourceIndex => "resource-index",
+            Self::ResourceBytes => "resource-bytes",
+            Self::ResourceCopy => "resource-copy",
+            Self::ResourceWindow => "resource-window",
+            Self::ResourceZipOpen => "resource-zip-open",
             Self::DirectoryListing => "directory-listing",
             Self::CollatorProfile => "collator-profile",
             Self::CollatorCompare => "collator-compare",
@@ -2768,7 +2850,11 @@ impl Import {
             Self::CurrencyText => "currency-text",
             Self::CurrencyCodes => "currency-codes",
             Self::LocaleHash => "locale-hash",
+            Self::BundleName => "bundle-name",
+            Self::AlternateBundleName => "alternate-bundle-name",
+            Self::BundleCandidates8 => "bundle-candidates-8",
             Self::BundleCandidates => "bundle-candidates",
+            Self::InitializePropertyBundle => "initialize-property-bundle",
             Self::PropertyBundleEntries => "property-bundle-entries",
             Self::PropertyLoadChunk => "property-load-chunk",
             Self::PropertyStoreText => "property-store-text",
@@ -2868,6 +2954,10 @@ impl Import {
             Self::TextDefaultCharset => "text-default-charset",
             Self::TextDecode => "text-decode",
             Self::TextEncode => "text-encode",
+            Self::StringIndent => "string-indent",
+            Self::StringEscapes => "string-escapes",
+            Self::StringLines => "string-lines",
+            Self::StringOffset => "string-offset",
             Self::StringIntern => "string-intern",
             Self::SystemInputRead => "system-input-read",
             Self::SystemInputClose => "system-input-close",
@@ -3264,6 +3354,7 @@ impl Import {
             Self::ServletSetContextResponseEncoding => "servlet-set-context-response-encoding",
             Self::ServletContextConfigure => "servlet-context-configure",
             Self::ServletDeclareRole => "servlet-declare-role",
+            Self::ServletRegister => "servlet-register",
             Self::ServletRegistrationMappings => "servlet-registration-mappings",
             Self::ServletFilterMappingAdd => "servlet-filter-mapping-add",
             Self::ServletStartupOrder => "servlet-startup-order",
@@ -3323,15 +3414,24 @@ impl Import {
             Self::FindLegacyDeadlockedThreads => "find-legacy-deadlocked-threads",
             Self::TrackSynchronizer => "track-synchronizer",
             Self::OwnedSynchronizers => "owned-synchronizers",
+            Self::ZipDecodeText => "zip-decode-text",
+            Self::ZipEncodeText => "zip-encode-text",
             Self::ZipLocalHeader => "zip-local-header",
             Self::ZipLocalTime => "zip-local-time",
+            Self::ZipPackTime => "zip-pack-time",
+            Self::ZipUnpackTime => "zip-unpack-time",
+            Self::ZipExtraTimes => "zip-extra-times",
+            Self::ZipOutputEntryTimed => "zip-output-entry-timed",
             Self::JarUrlParts => "jar-url-parts",
             Self::ZipFileOpen => "zip-file-open",
+            Self::ZipFileOpenCharset => "zip-file-open-charset",
             Self::ZipFileOpenBytes => "zip-file-open-bytes",
             Self::ZipFileArchiveSize => "zip-file-archive-size",
             Self::ZipFileLookup => "zip-file-lookup",
             Self::JarFileInfo => "jar-file-info",
             Self::JarFileLookup => "jar-file-lookup",
+            Self::JarNames => "jar-names",
+            Self::JarNextName => "jar-next-name",
             Self::ZipFileEntry => "zip-file-entry",
             Self::ZipFileEntryTimed => "zip-file-entry-timed",
             Self::ZipFileComment => "zip-file-comment",
@@ -3352,9 +3452,12 @@ impl Import {
             Self::ZipOutputOpen => "zip-output-open",
             Self::ZipOutputEntry => "zip-output-entry",
             Self::ZipOutputEndEntry => "zip-output-end-entry",
+            Self::ZipOutputFinishEntry => "zip-output-finish-entry",
             Self::ZipOutputFinish => "zip-output-finish",
             Self::ZipLocalSizes => "zip-local-sizes",
             Self::ZipEntryCrc => "zip-entry-crc",
+            Self::ZipAdler32 => "zip-adler32",
+            Self::ZipCrc32c => "zip-crc32c",
             Self::ZipInflateOpen => "zip-inflate-open",
             Self::ZipInflateStep => "zip-inflate-step",
             Self::ZipInflateClose => "zip-inflate-close",
@@ -3535,6 +3638,7 @@ impl Import {
             Self::SqlDateTimeParts => (&[I64], &[I32, I32, I32, I32, I32, I32]),
             Self::SqlDateTimeText => (&[ARRAY_REF, I64, I32, I32], &[ARRAY_REF]),
             Self::SqlDateTimeParse => (&[ARRAY_REF, I32, I32], &[I64, I32, I32, NULLABLE_ARRAY]),
+            Self::JakartaAlias => (&[ARRAY_REF, I32], &[NULLABLE_ARRAY]),
             Self::ClassNameParts => (&[ARRAY_REF], &[I32, I32, NULLABLE_ARRAY]),
             Self::PrepareDefinedClass => (
                 &[
@@ -3947,6 +4051,12 @@ impl Import {
                 &[STRUCT_REF, STRUCT_REF, ARRAY_REF, ARRAY_REF, I32],
                 &[ARRAY_REF],
             ),
+            Self::ResourceBytes | Self::ResourceIndex => {
+                (&[I32, I32, I64, ARRAY_REF], &[ARRAY_REF])
+            }
+            Self::ResourceCopy => (&[ARRAY_REF, I32, I32, I32, I64], &[]),
+            Self::ResourceWindow => (&[ARRAY_REF, I32, I32, I64], &[I32]),
+            Self::ResourceZipOpen => (&[I64], &[EXTERN, I32]),
             Self::DirectoryListing => (&[ARRAY_REF, STRUCT_REF, I32], &[ARRAY_REF]),
             Self::CollatorProfile => (&[STRUCT_REF, I32], &[I32, I32, I32]),
             Self::CollatorCompare => (&[ARRAY_REF, ARRAY_REF, I32, I32, I32, I32], &[I32]),
@@ -4068,10 +4178,13 @@ impl Import {
             Self::CurrencyText => (&[ARRAY_REF, STRUCT_REF, I32, I32], &[ARRAY_REF]),
             Self::CurrencyCodes => (&[ARRAY_REF, I32], &[ARRAY_REF]),
             Self::LocaleHash => (&[STRUCT_REF, I32], &[I32]),
-            Self::BundleCandidates => (
+            Self::BundleName => (&[ARRAY_REF, STRUCT_REF], &[ARRAY_REF]),
+            Self::AlternateBundleName => (&[ARRAY_REF, ARRAY_REF, STRUCT_REF], &[NULLABLE_ARRAY]),
+            Self::BundleCandidates8 | Self::BundleCandidates => (
                 &[ARRAY_REF, STRUCT_REF, STRUCT_REF, ARRAY_REF],
                 &[ARRAY_REF],
             ),
+            Self::InitializePropertyBundle => (&[], &[]),
             Self::PropertyBundleEntries => (
                 &[EXTERN_REF, ARRAY_REF, STRUCT_REF, ARRAY_REF, I32, I32],
                 &[I32, NULLABLE_ARRAY],
@@ -4620,6 +4733,10 @@ impl Import {
                 &[NULLABLE_ARRAY],
             ),
             Self::TextEncode => (&[ARRAY_REF, NULLABLE_ARRAY, ARRAY_REF], &[NULLABLE_ARRAY]),
+            Self::StringIndent => (&[ARRAY_REF, I32, I32], &[NULLABLE_ARRAY]),
+            Self::StringEscapes => (&[ARRAY_REF], &[NULLABLE_ARRAY]),
+            Self::StringLines => (&[ARRAY_REF, ARRAY_REF, STRUCT_REF], &[ARRAY_REF]),
+            Self::StringOffset => (&[ARRAY_REF, I32, I32], &[I32]),
             Self::StringIntern => (&[STRUCT_REF, ARRAY_REF], &[STRUCT_REF]),
             Self::SystemInputRead => (&[NULLABLE_ARRAY, I32, I32], &[I32]),
             Self::SystemInputClose => (&[], &[]),
@@ -5523,6 +5640,7 @@ impl Import {
             }
             Self::ServletContextConfigure => (&[I32, I32], &[I32]),
             Self::ServletDeclareRole => (&[ARRAY_REF], &[]),
+            Self::ServletRegister => (&[I32, ARRAY_REF], &[I32]),
             Self::ServletRegistrationMappings => (
                 &[I32, I32, ARRAY_REF, STRUCT_REF, ARRAY_REF],
                 &[I32, NULLABLE_ARRAY],
@@ -5621,7 +5739,33 @@ impl Import {
             Self::TrackSynchronizer => (&[Ref(RefType::EQREF), I64, I64], &[]),
             Self::OwnedSynchronizers => (&[I64, ARRAY_REF], &[ARRAY_REF]),
             Self::OperatingSystemLoad => (&[I32], &[F64]),
+            Self::ZipDecodeText | Self::ZipEncodeText => {
+                (&[ARRAY_REF, ARRAY_REF, ARRAY_REF], &[NULLABLE_ARRAY])
+            }
             Self::ZipLocalHeader => (&[ARRAY_REF], &[I32, I32, I64, I64, I64, I32, I32]),
+            Self::ZipExtraTimes => (&[ARRAY_REF, I32], &[I64, I64, I64]),
+            Self::ZipOutputEntryTimed => (
+                &[
+                    EXTERN_REF,
+                    ARRAY_REF,
+                    ARRAY_REF,
+                    NULLABLE_ARRAY,
+                    NULLABLE_ARRAY,
+                    I32,
+                    I64,
+                    I64,
+                    I64,
+                    I64,
+                    I64,
+                    I64,
+                    I64,
+                    I32,
+                    ARRAY_REF,
+                ],
+                &[NULLABLE_ARRAY, NULLABLE_ARRAY],
+            ),
+            Self::ZipPackTime => (&[I64], &[I64, I32]),
+            Self::ZipUnpackTime => (&[I64, I32], &[I64]),
             Self::ZipLocalTime => (&[ARRAY_REF, NULLABLE_ARRAY, I32], &[I64]),
             Self::JarUrlParts => (
                 &[ARRAY_REF, I32],
@@ -5633,10 +5777,13 @@ impl Import {
                 ],
             ),
             Self::ZipFileOpen => (&[ARRAY_REF, I32, I32], &[EXTERN, I32]),
+            Self::ZipFileOpenCharset => (&[ARRAY_REF, I32, I32, ARRAY_REF], &[EXTERN, I32]),
             Self::ZipFileOpenBytes => (&[ARRAY_REF], &[EXTERN, I32]),
             Self::ZipFileArchiveSize => (&[EXTERN_REF], &[I64]),
             Self::ZipFileLookup => (&[EXTERN_REF, ARRAY_REF, I32], &[I32]),
             Self::JarFileInfo => (&[EXTERN_REF], &[I32, I32]),
+            Self::JarNames => (&[I32], &[EXTERN_REF]),
+            Self::JarNextName => (&[EXTERN_REF, EXTERN_REF, ARRAY_REF], &[NULLABLE_ARRAY]),
             Self::JarFileLookup => (&[EXTERN_REF, ARRAY_REF, I32, I32], &[I32]),
             Self::ZipFileEntry => (
                 &[EXTERN_REF, I32, ARRAY_REF, ARRAY_REF],
@@ -5708,9 +5855,14 @@ impl Import {
                 &[EXTERN_REF, I64, I64, I64, ARRAY_REF, ARRAY_REF],
                 &[NULLABLE_ARRAY, NULLABLE_ARRAY],
             ),
+            Self::ZipOutputFinishEntry => {
+                (&[EXTERN_REF, NULLABLE_ARRAY, ARRAY_REF], &[NULLABLE_ARRAY])
+            }
             Self::ZipOutputFinish => (&[EXTERN_REF, NULLABLE_ARRAY, ARRAY_REF], &[NULLABLE_ARRAY]),
             Self::ZipLocalSizes => (&[ARRAY_REF, I64, I64], &[I64, I64, I32]),
-            Self::ZipEntryCrc => (&[I32, ARRAY_REF, I32, I32], &[I32]),
+            Self::ZipEntryCrc | Self::ZipAdler32 | Self::ZipCrc32c => {
+                (&[I32, ARRAY_REF, I32, I32], &[I32])
+            }
             Self::ZipInflateOpen => (&[], &[I64]),
             Self::ZipInflateStep => (
                 &[I64, ARRAY_REF, I32, I32, ARRAY_REF, I32, I32, I32],
@@ -5841,6 +5993,9 @@ pub const HTTP_MISSING_LOCATION: i32 = -15;
 pub const HTTP_MALFORMED_LOCATION: i32 = -16;
 pub const HTTP_MISSING_REDIRECT_AUTHORITY: i32 = -17;
 pub const HTTP_INVALID_ENDPOINT: i32 = -18;
+pub const HTTP_CONNECT_REFUSED: i32 = -19;
+pub const HTTP_CONNECT_CLOSED: i32 = -20;
+pub const HTTP_CONNECT_RETRY_LIMIT: i32 = -21;
 pub const HTTP_VERSION_UNSPECIFIED: i32 = 0;
 pub const HTTP_VERSION_1_1: i32 = 1;
 pub const HTTP_VERSION_2: i32 = 2;
@@ -5937,6 +6092,7 @@ pub const HTTP_ENFORCE_RETRY_LIMIT: i32 = 4;
 pub const HTTP_ENFORCE_INTERIM_LIMIT: i32 = 8;
 pub const HTTP_REPLAY_EMPTY_HEAD: i32 = 16;
 pub const HTTP_OBSERVE_CHUNK_CONTROL: i32 = 32;
+pub const HTTP_RETRY_CONNECT: i32 = 64;
 pub const HTTP_PENDING: i32 = 1;
 pub const HTTP_EXECUTOR_DEFERRED: i32 = 1;
 pub const HTTP_EXECUTOR_IMMEDIATE: i32 = 2;
@@ -5970,10 +6126,16 @@ pub mod sax {
     pub const END_CDATA: i32 = 12;
     pub const VALIDITY_ERROR: i32 = 13;
     pub const IGNORABLE_WHITESPACE: i32 = 14;
+    pub const MALFORMED_BYTES: i32 = 15;
+    pub const LEGACY_BYTE_ERRORS: i32 = 64;
 }
 
 /// XMLStreamReader event types, cursor operations and query selectors.
 pub mod stax {
+    // StaxOpen input flags. Older modules pass 0 (bytes) or 1 (characters).
+    pub const CHARACTER_INPUT: i32 = 1;
+    pub const ACTIVE_PREFIXES_ONLY: i32 = 2;
+
     pub const START_ELEMENT: i32 = 1;
     pub const END_ELEMENT: i32 = 2;
     pub const PROCESSING_INSTRUCTION: i32 = 3;
@@ -6223,6 +6385,9 @@ pub const SERVLET_STATIC_LENGTH: i32 = 2;
 pub const SERVLET_STATIC_TEXT: i32 = 4;
 pub const SERVLET_STATIC_WRITER_LENGTH: i32 = 8;
 pub const SERVLET_STATIC_MULTIPART: i32 = 16;
+/// Guest path of the private, writable directory owned by a Servlet deployment.
+pub const SERVLET_TEMP_MOUNT: &str = "/.javawc-tmp";
+pub const SERVLET_TEMP_ATTRIBUTE: &str = "jakarta.servlet.context.tempdir";
 pub const SERVLET_ERROR_ATTRIBUTES: [&str; 8] = [
     "status_code",
     "exception_type",
@@ -6372,6 +6537,9 @@ pub mod servlet_registration_mappings {
     pub const ADD: i32 = 1;
     pub const READ_FILTER_SERVLET_NAMES: i32 = 2;
     pub const READ_FILTER_URL_PATTERNS: i32 = 3;
+    // Object[][] rows contain method name (null for the default), empty role
+    // semantic, transport guarantee and String[] roles. Return conflicting URLs.
+    pub const SET_SECURITY: i32 = 4;
     pub const OK: i32 = 0;
     pub const INVALID: i32 = 1;
     pub const INITIALIZED: i32 = 2;
@@ -6409,6 +6577,7 @@ pub mod servlet_multipart {
     pub const OPEN: i32 = 1;
     pub const DELETE: i32 = 2;
     pub const WRITE: i32 = 3;
+    pub const CLOSE: i32 = 4;
 }
 pub const SERVLET_FILTER_END: i32 = -1;
 pub const SERVLET_FILTER_INACTIVE: i32 = -2;

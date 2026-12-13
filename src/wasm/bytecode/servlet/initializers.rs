@@ -54,12 +54,13 @@ impl Plan {
             .load_builtin(Builtin::Servlet(Class::Initializer));
         let mut entries = Vec::with_capacity(registrations.len());
         for registration in registrations {
-            let instance = GuestInstance::new(&registration.class, linker).with_context(|| {
-                format!(
-                    "{}: creating ServletContainerInitializer {}",
-                    registration.location, registration.class
-                )
-            })?;
+            let instance =
+                GuestInstance::new(&registration.class, None, linker).with_context(|| {
+                    format!(
+                        "{}: creating ServletContainerInitializer {}",
+                        registration.location, registration.class
+                    )
+                })?;
             ensure!(
                 linker.classes.is_assignable(instance.class, api),
                 "{}: {} does not implement jakarta.servlet.ServletContainerInitializer",

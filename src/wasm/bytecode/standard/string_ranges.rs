@@ -276,6 +276,7 @@ pub(super) fn is_blank<R: Read + Seek>(
 pub(super) fn get_chars<R: Read + Seek>(
     string: u32,
     chars: u32,
+    destination: u32,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> [ValType; 5] {
@@ -373,7 +374,7 @@ pub(super) fn get_chars<R: Read + Seek>(
     code.extend([
         W::End,
         W::LocalGet(DESTINATION),
-        W::RefCastNonNull(array),
+        W::RefCastNonNull(HeapType::Concrete(destination)),
         W::ArrayLen,
         W::LocalSet(DESTINATION_LENGTH),
         W::LocalGet(OFFSET),
@@ -413,20 +414,42 @@ pub(super) fn get_chars<R: Read + Seek>(
             code,
         ),
     }
-    code.extend([
-        W::End,
-        W::LocalGet(DESTINATION),
-        W::RefCastNonNull(array),
-        W::LocalGet(OFFSET),
-        W::LocalGet(SOURCE),
-        W::RefCastNonNull(array),
-        W::LocalGet(BEGIN),
-        W::LocalGet(COUNT),
-        W::ArrayCopy {
-            array_type_index_dst: chars,
-            array_type_index_src: chars,
-        },
-    ]);
+    code.push(W::End);
+    if destination != chars {
+        // Deprecated getBytes drops the high eight bits of each UTF-16 unit.
+        let index = SOURCE_LENGTH;
+        code.extend([W::I32Const(0), W::LocalSet(index)]);
+        super::begin_string_loop(COUNT, index, code);
+        code.extend([
+            W::LocalGet(DESTINATION),
+            W::RefCastNonNull(HeapType::Concrete(destination)),
+            W::LocalGet(OFFSET),
+            W::LocalGet(index),
+            W::I32Add,
+            W::LocalGet(SOURCE),
+            W::RefCastNonNull(array),
+            W::LocalGet(BEGIN),
+            W::LocalGet(index),
+            W::I32Add,
+            W::ArrayGetU(chars),
+            W::ArraySet(destination),
+        ]);
+        super::end_string_loop(index, code);
+    } else {
+        code.extend([
+            W::LocalGet(DESTINATION),
+            W::RefCastNonNull(array),
+            W::LocalGet(OFFSET),
+            W::LocalGet(SOURCE),
+            W::RefCastNonNull(array),
+            W::LocalGet(BEGIN),
+            W::LocalGet(COUNT),
+            W::ArrayCopy {
+                array_type_index_dst: chars,
+                array_type_index_src: chars,
+            },
+        ]);
+    }
     [
         PAYLOAD,
         ValType::I32,

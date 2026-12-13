@@ -15,6 +15,7 @@ static SIGNATURES: LazyLock<HashMap<Key, Vec<Entry>>> = LazyLock::new(|| {
     let mut table = HashMap::<Key, Vec<Entry>>::new();
     for row in include_str!("../../../runtime_data/collection-signatures.tsv")
         .lines()
+        .chain(include_str!("../../../runtime_data/field-signatures.tsv").lines())
         .chain(include_str!("../../../runtime_data/http-signatures.tsv").lines())
         .chain(include_str!("../../../runtime_data/structured-signatures.tsv").lines())
         .filter(|row| !row.starts_with('#'))
@@ -63,6 +64,10 @@ fn registered_signatures_parse_for_each_profile() {
             if name == "-" {
                 assert_eq!(descriptor, "-");
                 assert!(signatures::class(signature).is_some(), "{owner}");
+            } else if !descriptor.starts_with('(') {
+                assert!(signatures::field(signature).is_some(), "{owner}.{name}");
+                assert!(signatures::field(descriptor).is_some(), "{owner}.{name}");
+                continue;
             } else {
                 let parsed = signatures::method(signature).expect(signature);
                 let erased = signatures::method(descriptor).expect(descriptor);

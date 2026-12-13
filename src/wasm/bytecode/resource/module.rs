@@ -416,11 +416,9 @@ impl Table {
         self.int(self.records, ROW, 0, &mut code);
         code.extend([W::I32Const(2), W::I32Mul]);
         self.int(self.records, ROW, 1, &mut code);
+        code.extend([W::I32Const(2), W::I32Mul]);
+        self.names.read_range(self.chars, &mut code);
         code.extend([
-            W::ArrayNewData {
-                array_type_index: self.chars,
-                array_data_index: self.names.id,
-            },
             W::StructNew(self.string),
             W::ArraySet(array),
             W::LocalGet(INDEX),

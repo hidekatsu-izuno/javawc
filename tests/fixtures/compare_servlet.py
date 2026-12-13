@@ -15,9 +15,9 @@ import time
 
 
 @contextlib.contextmanager
-def server(command):
+def server(command, env=None):
     with tempfile.TemporaryFile() as log:
-        process = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT)
+        process = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT, env=env)
         try:
             deadline = time.monotonic() + 90
             while time.monotonic() < deadline and process.poll() is None:
@@ -36,6 +36,31 @@ def server(command):
             except subprocess.TimeoutExpired:
                 process.kill()
                 process.wait()
+            if dynamic_availability and sys.exc_info()[0] is None:
+                log.seek(0)
+                events = re.findall(rb"unavailable-((?:supplied-)?(?:destroy|release))", log.read())
+                if events != [b"destroy", b"release", b"supplied-destroy"]:
+                    raise RuntimeError(f"Unexpected permanent servlet cleanup: {events}")
+            if servlet_probe and sys.exc_info()[0] is None:
+                log.seek(0)
+                output = log.read()
+                for action in (b"destroy", b"release"):
+                    names = re.findall(rb"servlet-" + action + rb" (\w+)", output)
+                    if sorted(names) != [b"eager", b"lazy", b"supplied"]:
+                        raise RuntimeError(f"Servlet shutdown failed: {output[-1500:]}")
+            if filter_probe and sys.exc_info()[0] is None:
+                log.seek(0)
+                output = log.read()
+                for action in (b"destroy", b"release"):
+                    names = re.findall(rb"filter-" + action + rb" (\w+):", output)
+                    if sorted(names) != [b"declared", b"instance", b"named", b"type"]:
+                        raise RuntimeError(f"Filter shutdown failed: {output[-1500:]}")
+            if listener_probe and sys.exc_info()[0] is None:
+                log.seek(0)
+                output = log.read()
+                stopped = re.findall(rb"listener-stop (\w+)", output)
+                if stopped != [b"context", b"named"]:
+                    raise RuntimeError(f"Listener shutdown failed: {output[-1500:]}")
 
 
 def request(port, method, path):
@@ -44,7 +69,9 @@ def request(port, method, path):
         if path == "/temporary/resume":
             time.sleep(1.1)
             path = "/temporary"
-        if roles_probe:
+        if pages_probe:
+            connection.request(method, path, headers={"X-Test": "example"}, body=b"")
+        elif roles_probe or security_probe:
             target, user = path
             headers = {}
             if user is not None:
@@ -57,6 +84,11 @@ def request(port, method, path):
             for field in fields:
                 connection.putheader("Accept-Language", field)
             connection.endheaders()
+        elif upload_probe and method == "POST":
+            body = (b'--upload-boundary\r\nContent-Disposition: form-data; name="upload"; filename="data.bin"\r\n'
+                    b'Content-Type: application/octet-stream\r\n\r\n\x00\x7f\xff\r\n--upload-boundary--\r\n')
+            connection.request(method, path, body=body,
+                               headers={"Content-Type": "multipart/form-data; boundary=upload-boundary"})
         elif options == ["--parameters"]:
             connection.request(method, path + "?first=1&item=query&item=%C3%A9",
                                body=b"item=form&third=3&item=%C3%A9",
@@ -76,7 +108,11 @@ def request(port, method, path):
         except http.client.IncompleteRead as error:
             body = error.partial
             complete = False
-        if roles_probe:
+        if pages_probe:
+            return (reply.status, reply.getheader("Content-Type"), body, reply.getheader("Allow"))
+        if security_probe and reply.status == 302:
+            return (reply.status, reply.getheader("Location"))
+        if roles_probe or lifecycle_probe or security_probe or listener_probe or filter_probe or servlet_probe:
             # Compare custom success bodies, not container-specific error pages.
             return (reply.status, body if reply.status == 200 else None)
         reusable = False
@@ -89,7 +125,7 @@ def request(port, method, path):
             except (OSError, http.client.IncompleteRead):
                 pass
         retry = reply.getheader("Retry-After")
-        if retry and options == ["--unavailable"]:
+        if retry and availability_probe:
             remaining = parsedate_to_datetime(retry).timestamp() - time.time()
             seconds = {"/temporary": 1, "/retry": 1, "/lazy": 30}[path]
             if not seconds - 5 <= remaining <= seconds + 1:
@@ -102,7 +138,16 @@ def request(port, method, path):
 
 
 work, classpath, cli, *options = sys.argv[1:]
+pages_probe = options in (["--jsp-pages"], ["--jsp-only"])
+jsp_file_probe = options in (["--dynamic-jsp-file"], ["--legacy-jsp-file"])
+dynamic_availability = options in (["--dynamic-unavailable"], ["--legacy-unavailable"])
+availability_probe = dynamic_availability or options == ["--unavailable"]
+servlet_probe = options in (["--dynamic-servlets"], ["--legacy-servlets"], ["--startup-servlets"])
+filter_probe = options in (["--dynamic-filters"], ["--legacy-filters"])
+listener_probe = options in (["--dynamic-listeners"], ["--legacy-listeners"])
+security_probe = options in (["--dynamic-security"], ["--legacy-security"])
 roles_probe = options in (["--declare-roles"], ["--legacy-roles"])
+lifecycle_probe = options in (["--lifecycle"], ["--lifecycle-complete"], ["--lifecycle-xml"])
 private_paths = ()
 root = pathlib.Path(work)
 paths = ["/servlet/" + variant for variant in [
@@ -149,6 +194,29 @@ if options == ["--libraries"]:
         "/assets/a%20b.txt", "/assets/literal%2520.txt", *private_paths,
     )]
 
+distributed = options in (["--distributable"], ["--shared-fragment"],
+                          ["--excluded-fragment"], ["--complete-fragment"])
+session_probe = distributed or options in (["--local-fragment"], ["--local-session"])
+if session_probe:
+    cases = [("GET", "/session")] * 2
+
+if pages_probe:
+    private_paths = ("/WEB-INF/view.jsp",)
+    cases = [("GET", "/hello.jsp" + query) for query in
+             ("", "?name=", "?name=A&name=B", "?name=%E6%97%A5%F0%9F%92%BB")]
+    cases += [("POST", "/hello.jsp?name=posted"), ("HEAD", "/hello.jsp"),
+              ("GET", "/named?name=alias"), ("GET", "/report.jspx?name=xml"),
+              ("GET", "/WEB-INF/view.jsp"), ("GET", "/include.jsp?name=include"),
+              ("GET", "/send.jsp?view=/hello.jsp&name=forward"),
+              ("GET", "/send.jsp?view=/WEB-INF/view.jsp&name=internal"),
+              ("GET", "/welcome/?name=welcome"), ("GET", "/name.page?name=custom"),
+              ("GET", "/library.jsp?name=jar"), ("OPTIONS", "/hello.jsp")]
+    if options == ["--jsp-pages"]:
+        cases += [("GET", "/go?name=forward"), ("GET", "/embed?name=include")]
+
+if jsp_file_probe:
+    cases = [("GET", path) for path in ("/page", "/second", "/original")]
+
 if options == ["--jsp-descriptor"]:
     cases = [("GET", "/descriptors")] * 2
 
@@ -159,16 +227,36 @@ if options == ["--filter-bases"]:
     cases = [("GET", "/filters/run"), ("POST", "/filters/run"),
              ("GET", "/filters/stop"), ("GET", "/filters/invalid")]
 
-if options == ["--unavailable"]:
+upload_probe = options in (["--uploads"], ["--legacy-uploads"])
+if upload_probe:
+    cases = [(method, path) for path in ("/disk", "/memory", "/relative", "/absolute", "/external", "/retry")
+             for method in ("POST", "GET")]
+    cases.extend([("POST", "/delete"), ("POST", "/missing")])
+tempdir_probe = options in (["--tempdir"], ["--legacy-tempdir"])
+if tempdir_probe:
+    cases = [("GET", "/write"), ("GET", "/read")]
+if options in (["--ordered"], ["--legacy-ordered"]):
+    cases = [("GET", "/ordered")]
+if options == ["--legacy-api"]:
+    cases = [("GET", "/legacy")]
+if options == ["--servlet-api"]:
+    cases = [("GET", "/api")]
+if availability_probe:
     cases = [("GET", path) for path in (
         "/info", "/startup", "/lazy", "/lazy", "/permanent", "/permanent",
         "/retry", "/retry", "/temporary", "/temporary", "/info", "/temporary/resume",
         "/retry", "/info",
     )]
 
-reference_options = []
-runtime_options = []
-if roles_probe:
+if dynamic_availability:
+    cases.insert(9, ("GET", "/other"))
+    cases[6:6] = [("GET", "/supplied")] * 2
+reference_options = ["--listeners"] if dynamic_availability else []
+runtime_options = ["--dir", root / "external"] if upload_probe else []
+if lifecycle_probe:
+    reference_options = ["--lifecycle"]
+    cases = [("GET", path) for path in ("/report", "/work", "/report", "/work", "/report")]
+if roles_probe or security_probe:
     reference_options = ["--declare-roles"]
     users = []
     for role in ("reader", "writer", "after", "base", "**", "annotated", "listener"):
@@ -183,9 +271,106 @@ if roles_probe:
              ("/roles/all", "/roles/any", "/roles/static", "/roles/method") for user in users]
     cases.append(("GET", ("/roles/all", None)))
 
+if security_probe:
+    runtime_options += ["--https-redirect-origin", "https://127.0.0.1"]
+    cases = [(method, (path, user)) for path in ("/rules", "/alias")
+             for method, user in (("GET", None), ("POST", None), ("POST", "reader"),
+                                  ("POST", "writer"), ("PUT", None), ("DELETE", None),
+                                  ("PATCH", None), ("PATCH", "reader"), ("PATCH", "stars"))]
+    cases.extend([("GET", ("/fixed", None)), ("GET", ("/locked", None))])
+
+if listener_probe:
+    reference_options = ["--listeners"]
+    cases = [("GET", "/events")] * 2
+
+if filter_probe:
+    reference_options = ["--listeners"]
+    cases = [("GET", "/filtered/one"), ("GET", "/filtered/two"), ("GET", "/other")]
+
+if servlet_probe:
+    reference_options = ["--listeners"]
+    cases = [("GET", path) for path in ("/fixed", "/eager/test", "/supplied", "/lazy",
+                                        "/fixed", "/sample.txt")]
+    cases.append(("POST", "/eager/test"))
+
 with server(["java", "-Djava.awt.headless=true", "-cp", classpath,
              "ServletReferenceServer", root / "tomcat", root / "app.war", *reference_options]) as port:
     expected = [request(port, *case) for case in cases]
+    if pages_probe:
+        if any(item[0] != (404 if path in private_paths else 200)
+               for (_, path), item in zip(cases, expected)) or expected[2][2] != "こんにちは\nname=A / example\n".encode():
+            raise RuntimeError(f"Tomcat JSP rendering failed: {[(x[0], x[2][:200] if len(x)>1 else None) for x in expected]}")
+    if jsp_file_probe:
+        pages = (b"page /WEB-INF/page.jsp inherited local", b"second /another.jsp inherited null",
+                 b"jsp /original.jsp inherited null")
+        for result, page in zip(expected, pages):
+            if result[0] != 200 or result[6].splitlines() != [
+                    b"relative missing ServletJspFileProbe true false true", page, b"closed"]:
+                raise RuntimeError(f"Tomcat JSP registration failed: {expected}")
+    if servlet_probe:
+        if ([status for status, _ in expected] != [200] * 6 + [403]
+                or b"filtered eager:new+:two:1" not in expected[1][1]
+                or b"eager fixed supplied true true true true true rejected closed" not in expected[0][1]
+                or b"lazy:new+:three:1" not in expected[0][1]
+                or b"supplied:kept:one:1" not in expected[2][1]
+                or b"lazy:new+:three:2" not in expected[3][1]
+                or expected[5][1] != b"asset\n"):
+            raise RuntimeError(f"Tomcat servlet registration failed: {expected}")
+    if filter_probe:
+        if (any(status != 200 for status, _ in expected)
+                or b"instance:first:kept+:1 declared:xml:new+:1 type:middle:new+:1 named:last:new+:1" not in expected[0][1]
+                or b"true true 4 rejected closed" not in expected[0][1]
+                or b"instance:" in expected[2][1]):
+            raise RuntimeError(f"Tomcat filter registration failed: {expected}")
+    if listener_probe:
+        if (any(status != 200 for status, _ in expected)
+                or b"ready constructor invalid missing" not in expected[0][1]
+                or b"+instance1 +class1 +named1 +late1" not in expected[0][1]
+                or b"-late -named -class -instance" not in expected[1][1]
+                or b"create session-attr rotate destroy closed" not in expected[0][1]):
+            raise RuntimeError(f"Tomcat listener probe failed: {expected}")
+    if security_probe:
+        if ([status for status, _ in expected] != [200, 401, 403, 200, 302, 403, 401, 200, 200] * 2 + [403, 403]
+                or expected[0][1] != b"true 1 true closed GET\n"):
+            raise RuntimeError(f"Tomcat dynamic security probe failed: {expected}")
+    if upload_probe:
+        for (method, path), result in zip(cases, expected):
+            if path == "/missing":
+                markers = [b"unavailable"]
+            elif path == "/delete":
+                markers = [b"deleted=-2:127:0"]
+            elif method == "GET":
+                markers = [b"bytes=0:127:255:-1\ndeleted=true"]
+            else:
+                markers = [b"size=3 name=data.bin", b"saved=true", b"retained=127:0", b"second=127:255"]
+                if path == "/retry":
+                    markers.append(b"retry=0")
+            if result[0] != 200 or any(marker not in result[6] for marker in markers):
+                raise RuntimeError(f"Tomcat upload probe failed for {path}: {result}")
+    if tempdir_probe:
+        for result, marker in zip(expected, (b"new=true", b"read=123:-1\ndeleted=true\nleft=true")):
+            if (result[0] != 200 or marker not in result[6]
+                    or b"directory=true:true:true:true:true" not in result[6]
+                    or b"binding=true:true:true" not in result[6]):
+                raise RuntimeError(f"Tomcat temporary directory probe failed: {expected}")
+    if options in (["--ordered"], ["--legacy-ordered"]):
+        markers = (b"libraries=[Beta.jar, Alpha.jar]", b"enumerated=true", b"identity=true:true",
+                   b"scis=true:true:null", b"params=present:present:null", b"live-list=true",
+                   b"replaced=true", b"removed=true:true")
+        if expected[0][0] != 200 or any(marker not in expected[0][6] for marker in markers):
+            raise RuntimeError(f"Tomcat ordered libraries probe failed: {expected}")
+    if options == ["--legacy-api"] and (expected[0][0] != 202 or b"present 1" not in expected[0][6]):
+        raise RuntimeError(f"Tomcat legacy API probe failed: {expected}")
+    if options == ["--servlet-api"] and (expected[0][0] != 200 or b"1 2 2 3 4 5 6" not in expected[0][6]):
+        raise RuntimeError(f"Tomcat Servlet API probe failed: {expected}")
+    if lifecycle_probe:
+        start, end = (b"context gate", b"new init service destroy") if options == ["--lifecycle-complete"] else (
+            b"listener context filter gate", b"new base worker init service destroy base-end worker-end")
+        if options == ["--lifecycle-xml"]:
+            end = b"new base xml init service destroy base-end xml-end"
+        done = start + b" " + end + b"\n"
+        if expected != [(200, start + b"\n"), (404, None), (200, done), (404, None), (200, done)]:
+            raise RuntimeError(f"Tomcat lifecycle probe failed: {expected}")
     if roles_probe:
         legacy = options == ["--legacy-roles"]
         wildcard = [200, 200, 403, 200, 200] + ([403, 403] if legacy else [200, 200])
@@ -216,9 +401,14 @@ with server(["java", "-Djava.awt.headless=true", "-cp", classpath,
         for (_, path), result in zip(cases, expected):
             if result[0] != 200 or markers.get(path, b"first ") not in result[6]:
                 raise RuntimeError(f"Tomcat parameter probe failed for {path}: {result}")
-    if options == ["--unavailable"]:
-        if ([item[0] for item in expected] != [200, 404, 503, 404, 404, 404, 503, 404,
-                                             503, 404, 200, 200, 200, 200]
+    if availability_probe:
+        statuses = [200, 404, 503, 404, 404, 404, 503, 404, 503, 404, 200, 200, 200, 200]
+        if dynamic_availability:
+            statuses.insert(9, 200)
+            statuses[6:6] = [404, 404]
+            if b"independent" not in expected[11][6]:
+                raise RuntimeError("Second registration incorrectly suspended")
+        if ([item[0] for item in expected] != statuses
                 or b"attempt 2" not in expected[-3][6] or b"init 2" not in expected[-2][6]
                 or b"starts 1 attempts 2 destroyed 1" not in expected[-1][6]):
             raise RuntimeError(f"Tomcat availability probe failed: {expected}")
@@ -230,6 +420,14 @@ with server(["java", "-Djava.awt.headless=true", "-cp", classpath,
                 or b"application class true true true" not in expected[0][6]
                 or b"dependency class true true" not in expected[0][6]):
             raise RuntimeError(f"Tomcat library probe did not run successfully: {expected}")
+    if session_probe:
+        markers = [b"other true 42 hello", b"local true true true", b"name parameter cannot be null"]
+        if distributed:
+            markers.extend([b"Non-serializable attribute [item]", b"before true 1 0 0", b"after true 1 0"])
+        else:
+            markers.extend([b"accepted", b"before false 1 1 1", b"after true 1 1"])
+        if any(item[0] != 200 or any(m not in item[6] for m in markers) for item in expected):
+            raise RuntimeError(f"Tomcat session probe failed: {expected}")
     if options == ["--jsp-descriptor"]:
         markers = [b"shared true", b"urn:example:tags", b"patterns [*.jspx]",
                    b"patterns [/views/*]", b"sizes 1 2"]
@@ -252,12 +450,25 @@ with server(["java", "-Djava.awt.headless=true", "-cp", classpath,
 failed = False
 for artifact in ("app.wasm", "app.component.wasm"):
     mismatches = 0
-    with server([cli, "serve", "--addr", "127.0.0.1:0", *runtime_options, root / artifact]) as port:
+    env = None
+    if tempdir_probe:
+        temporary = root / (artifact + ".tmp")
+        temporary.mkdir()
+        env = dict(os.environ, TMPDIR=str(temporary))
+    with server([cli, "serve", "--addr", "127.0.0.1:0", *runtime_options, root / artifact], env=env) as port:
         for case, reference in zip(cases, expected):
             actual = request(port, *case)
             if reference != actual:
                 print(artifact, case, "Tomcat", reference, "javawc", actual, sep="\n")
                 mismatches += 1
+        if tempdir_probe:
+            live = list(temporary.glob("javawc-upload-*"))
+            if len(live) != 1 or not (live[0] / "cleanup.bin").is_file():
+                raise RuntimeError(f"Missing deployment file in {temporary}")
+            if os.name == "posix" and live[0].stat().st_mode & 0o077:
+                raise RuntimeError(f"Deployment directory permissions are too broad: {live[0]}")
+    if tempdir_probe and list(temporary.glob("javawc-upload-*")):
+        raise RuntimeError(f"Servlet temporary directory survived shutdown: {temporary}")
     if mismatches:
         failed = True
     else:

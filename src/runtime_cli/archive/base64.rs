@@ -19,12 +19,61 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
     Ok(())
 }
 
-fn read(mut store: impl AsContextMut, array: &GuestArray) -> Result<Vec<u8>> {
-    let length = i32::try_from(array.len(&store)?)?;
-    let input = GuestBytes::new(&store, array, 0, length)?;
-    let mut bytes = vec![0; input.len()];
-    input.copy_to(&mut store, 0, &mut bytes)?;
-    Ok(bytes)
+const BLOCK: usize = 4096;
+
+fn bytes<'a>(store: &impl AsContextMut, array: &'a GuestArray) -> Result<GuestBytes<'a>> {
+    GuestBytes::new(store, array, 0, i32::try_from(array.len(store)?)?)
+}
+
+// A caller-provided destination needs just one block of staging space.
+// Fresh Java arrays use Wasmtime's packed slice constructor at the end.
+struct Destination<'a> {
+    array: Option<GuestBytes<'a>>,
+    buffer: Vec<u8>,
+    written: usize,
+}
+
+impl<'a> Destination<'a> {
+    fn new(array: Option<GuestBytes<'a>>, length: usize, block: usize) -> Result<Self, i32> {
+        if array.as_ref().is_some_and(|a| a.len() < length) {
+            return Err(abi::TOO_SMALL);
+        }
+        let mut buffer = Vec::new();
+        let capacity = if array.is_some() {
+            length.min(block)
+        } else {
+            length
+        };
+        buffer
+            .try_reserve_exact(capacity)
+            .map_err(|_| abi::OUT_OF_MEMORY)?;
+        Ok(Self {
+            array,
+            buffer,
+            written: 0,
+        })
+    }
+
+    fn flush(&mut self, store: &mut impl AsContextMut) -> Result<()> {
+        if let Some(array) = &self.array {
+            array.copy_from(store, self.written, &self.buffer)?;
+            self.written += self.buffer.len();
+            self.buffer.clear();
+        }
+        Ok(())
+    }
+
+    fn finish(
+        self,
+        store: &mut impl AsContextMut,
+        template: &GuestArray,
+    ) -> Result<Option<GuestArray>> {
+        if self.array.is_some() {
+            Ok(None)
+        } else {
+            bytes_array(store, template, &self.buffer).map(Some)
+        }
+    }
 }
 
 fn encode<T: 'static>(
@@ -39,18 +88,12 @@ fn encode<T: 'static>(
     let line_length = usize::try_from(line_length)?;
     wasmtime::ensure!(line_length % 4 == 0, "invalid Base64 line length");
     let padding = padding != 0;
-    let newline = newline
-        .as_ref()
-        .map(|array| read(&mut caller, array))
-        .transpose()?
-        .unwrap_or_default();
-    let Some(length) = codec::encoded_length(
-        input.len(&caller)? as usize,
-        padding,
-        line_length,
-        newline.len(),
-    )
-    .and_then(|length| i32::try_from(length).ok()) else {
+    let source = bytes(&caller, &input)?;
+    let newline = newline.as_ref().map(|a| bytes(&caller, a)).transpose()?;
+    let separator_len = newline.as_ref().map_or(0, GuestBytes::len);
+    let Some(length) = codec::encoded_length(source.len(), padding, line_length, separator_len)
+        .and_then(|length| i32::try_from(length).ok())
+    else {
         return Ok((
             if output.is_some() {
                 abi::TOO_SMALL
@@ -60,26 +103,73 @@ fn encode<T: 'static>(
             None,
         ));
     };
-    if let Some(output) = &output
-        && output.len(&caller)? < length as u32
+    let array = output.as_ref().map(|a| bytes(&caller, a)).transpose()?;
+    let mut dest = match Destination::new(array, length as usize, BLOCK + 128) {
+        Ok(dest) => dest,
+        Err(status) => return Ok((status, None)),
+    };
+    // A nonempty encoded result is longer than its input, so capacity
+    // validation has already ruled out an aliased input and destination.
+    let width = if separator_len == 0 { 0 } else { line_length };
+    let line_bytes = width / 4 * 3;
+    // Cache small separators for batching. Larger separators occur only
+    // between batches, so copy them in bounded ranges as needed.
+    let mut cached = [0; 128];
+    let separator = if let Some(newline) = &newline
+        && width != 0
+        && source.len() > line_bytes
+        && separator_len <= cached.len()
     {
-        return Ok((abi::TOO_SMALL, None));
+        newline.copy_to(&mut caller, 0, &mut cached[..separator_len])?;
+        &cached[..separator_len]
+    } else {
+        &[]
+    };
+    let mut buffer = [0; BLOCK / 4 * 3];
+    // Batch complete MIME lines where possible. Split wider lines only
+    // at a triplet boundary and do not insert a separator mid-line.
+    let batch = if width == 0 || width > BLOCK {
+        buffer.len()
+    } else if separator.is_empty() {
+        line_bytes
+    } else {
+        line_bytes * (BLOCK / (width + separator_len)).max(1)
+    };
+    let mut offset = 0;
+    while offset < source.len() {
+        let mut n = batch.min(source.len() - offset);
+        if width != 0 {
+            let column = offset % line_bytes;
+            if column == 0 && offset != 0 {
+                if separator.is_empty() {
+                    let newline = newline.as_ref().expect("nonempty MIME separator");
+                    for start in (0..separator_len).step_by(buffer.len()) {
+                        let len = buffer.len().min(separator_len - start);
+                        newline.copy_to(&mut caller, start, &mut buffer[..len])?;
+                        dest.buffer.extend_from_slice(&buffer[..len]);
+                        dest.flush(&mut caller)?;
+                    }
+                } else {
+                    dest.buffer.extend_from_slice(separator);
+                }
+            }
+            if width > BLOCK {
+                n = n.min(line_bytes - column);
+            }
+        }
+        source.copy_to(&mut caller, offset, &mut buffer[..n])?;
+        codec::encode(
+            &buffer[..n],
+            dialect == abi::URL,
+            padding,
+            width,
+            separator,
+            &mut dest.buffer,
+        );
+        dest.flush(&mut caller)?;
+        offset += n;
     }
-    let bytes = read(&mut caller, &input)?;
-    let mut encoded = Vec::new();
-    if encoded.try_reserve_exact(length as usize).is_err() {
-        return Ok((abi::OUT_OF_MEMORY, None));
-    }
-    codec::encode(
-        &bytes,
-        dialect == abi::URL,
-        padding,
-        line_length,
-        &newline,
-        &mut encoded,
-    );
-    let array = write(&mut caller, &input, output.as_ref(), &encoded)?;
-    Ok((length, array))
+    Ok((length, dest.finish(&mut caller, &input)?))
 }
 
 fn decode<T: 'static>(
@@ -92,43 +182,63 @@ fn decode<T: 'static>(
 ) -> Result<DecodeResult> {
     let base = usize::try_from(base)?;
     let mime = dialect == abi::MIME;
-    let bytes = read(&mut caller, &input)?;
-    let length = match codec::decoded_length(&bytes, mime) {
-        Ok(length) => length,
-        Err(error) => return invalid(&mut caller, &chars, error),
-    };
-    if let Some(output) = &output
-        && (output.len(&caller)? as usize) < length
-    {
-        return Ok((abi::TOO_SMALL, None, None));
-    }
-    let mut decoded = Vec::new();
-    if decoded.try_reserve_exact(length).is_err() {
-        return Ok((abi::OUT_OF_MEMORY, None, None));
-    }
-    if let Err(error) = codec::decode(&bytes, dialect == abi::URL, mime, base, &mut decoded) {
-        if let Some(output) = output.as_ref() {
-            write(&mut caller, &input, Some(output), &decoded)?;
+    let source = bytes(&caller, &input)?;
+    let mut buffer = [0; BLOCK];
+    // Match the JDK capacity check before reporting malformed input. MIME
+    // ignores non-alphabet bytes and stops counting at the first padding.
+    let length = if mime {
+        let mut digits = 0;
+        for offset in (0..source.len()).step_by(BLOCK) {
+            let chunk = &mut buffer[..BLOCK.min(source.len() - offset)];
+            source.copy_to(&mut caller, offset, chunk)?;
+            let end = chunk.iter().position(|&b| b == b'=').unwrap_or(chunk.len());
+            digits += chunk[..end]
+                .iter()
+                .filter(|&&b| codec::digit(b, false).is_some())
+                .count();
+            if end != chunk.len() {
+                break;
+            }
         }
+        codec::decoded_length(digits, 0)
+    } else if source.len() == 1 {
+        return invalid(&mut caller, &chars, codec::DecodeError::TooShort);
+    } else if source.len() == 0 {
+        0
+    } else {
+        let mut tail = [0; 2];
+        source.copy_to(&mut caller, source.len() - 2, &mut tail)?;
+        let padding = tail.iter().rev().take_while(|&&b| b == b'=').count();
+        codec::decoded_length(source.len(), padding)
+    };
+    let array = output.as_ref().map(|a| bytes(&caller, a)).transpose()?;
+    let mut dest = match Destination::new(array, length, BLOCK / 4 * 3 + 3) {
+        Ok(dest) => dest,
+        Err(status) => return Ok((status, None, None)),
+    };
+    let mut decoder = codec::Decoder::default();
+    for offset in (0..source.len()).step_by(BLOCK) {
+        let chunk = &mut buffer[..BLOCK.min(source.len() - offset)];
+        // An in-place decode is safe: output never overtakes consumed input.
+        source.copy_to(&mut caller, offset, chunk)?;
+        let status = decoder.push(
+            chunk,
+            dialect == abi::URL,
+            mime,
+            base + offset,
+            &mut dest.buffer,
+        );
+        dest.flush(&mut caller)?;
+        if let Err(error) = status {
+            return invalid(&mut caller, &chars, error);
+        }
+    }
+    if let Err(error) = decoder.end(&mut dest.buffer) {
         return invalid(&mut caller, &chars, error);
     }
-    let array = write(&mut caller, &input, output.as_ref(), &decoded)?;
-    Ok((i32::try_from(decoded.len())?, array, None))
-}
-
-fn write(
-    mut store: impl AsContextMut,
-    template: &GuestArray,
-    output: Option<&GuestArray>,
-    bytes: &[u8],
-) -> Result<Option<GuestArray>> {
-    if let Some(output) = output {
-        let target = GuestBytes::new(&store, output, 0, i32::try_from(bytes.len())?)?;
-        target.copy_from(&mut store, 0, bytes)?;
-        Ok(None)
-    } else {
-        bytes_array(store, template, bytes).map(Some)
-    }
+    dest.flush(&mut caller)?;
+    let actual = i32::try_from(dest.written + dest.buffer.len())?;
+    Ok((actual, dest.finish(&mut caller, &input)?, None))
 }
 
 fn invalid(
@@ -145,11 +255,15 @@ fn separator<T: 'static>(
     separator: GuestArray,
     chars: GuestArray,
 ) -> Result<Option<GuestArray>> {
-    let bytes = read(&mut caller, &separator)?;
-    codec::invalid_separator(&bytes)
-        .map(|byte| {
+    let source = bytes(&caller, &separator)?;
+    let mut buffer = [0; BLOCK];
+    for offset in (0..source.len()).step_by(BLOCK) {
+        let chunk = &mut buffer[..BLOCK.min(source.len() - offset)];
+        source.copy_to(&mut caller, offset, chunk)?;
+        if let Some(byte) = codec::invalid_separator(chunk) {
             let message = format!("Illegal base64 line separator character 0x{byte:x}");
-            char_array(&mut caller, &chars, message.encode_utf16())
-        })
-        .transpose()
+            return char_array(&mut caller, &chars, message.encode_utf16()).map(Some);
+        }
+    }
+    Ok(None)
 }

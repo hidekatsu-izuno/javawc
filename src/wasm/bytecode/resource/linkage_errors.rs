@@ -12,6 +12,7 @@ use super::super::{
     exceptions::{self, Builtin, PAYLOAD},
     link::{Linker, NULL_REF},
     reflection::Kind,
+    stack_trace,
 };
 
 pub(in crate::wasm::bytecode) fn construct<R: Read + Seek>(
@@ -23,6 +24,10 @@ pub(in crate::wasm::bytecode) fn construct<R: Read + Seek>(
     const CAUSE: u32 = 1;
     const INSTANCE: u32 = 2;
 
+    // The host recreates a cached resolution error and its cause in a
+    // separate Wasm module. Capture the current Java caller on each replay,
+    // even though this module never reads the stack trace itself.
+    linker.enable_stack_traces()?;
     let chars = linker.classes.load("[C")?;
     let throwable = linker.exception(Builtin::Throwable);
     let signature = Signature {
@@ -97,6 +102,7 @@ pub(in crate::wasm::bytecode) fn construct<R: Read + Seek>(
             W::Call(detail),
             false,
         ));
+        code.push(W::Call(linker.stack_capture(stack_trace::Capture::Ensure)));
     }
     code.extend([
         W::LocalSet(INSTANCE),

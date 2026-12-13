@@ -3,6 +3,7 @@
 use std::{collections::HashMap, sync::LazyLock};
 
 use javawc::wasm::archive_runtime::regex as abi;
+use memchr::memmem::Finder;
 use regex::Regex;
 
 use super::{
@@ -13,7 +14,9 @@ use super::{
 };
 
 pub(super) struct Program {
+    pub ascii: Option<std::sync::Arc<super::ascii::Key>>,
     code: Code,
+    prefix: Option<Box<Finder<'static>>>,
     pub groups: usize,
     pub names: HashMap<String, usize>,
     pub flags: i32,
@@ -68,8 +71,12 @@ impl Program {
             message: "Unsupported Java release",
             index: -1,
         })?;
+        let code = Code::compile(parsed.node);
+        let prefix = code.literal_prefix();
         Ok(Self {
-            code: Code::compile(parsed.node),
+            code,
+            ascii: super::ascii::Key::new(source, flags, release),
+            prefix,
             groups: parsed.groups,
             names: parsed.names,
             flags: parsed.flags,
@@ -117,7 +124,15 @@ impl Program {
         };
         let mut start = at;
         let initial = vec![-1; 2 * (self.groups + 1)];
+        let prefix = self.prefix.as_deref().filter(|_| search);
         loop {
+            if let Some(prefix) = prefix {
+                let Some(offset) = find_prefix(prefix, &text[start..bounds.to]) else {
+                    ends.hit = true;
+                    return None;
+                };
+                start += offset;
+            }
             if let Some((end, mut groups)) =
                 context.run(&self.code, start, anchored_end, &initial, ends)
             {
@@ -137,7 +152,41 @@ impl Program {
     }
 }
 
+// Search native-endian UTF-16 bytes. A byte match spanning two adjacent
+// units is not a candidate. Resume at the next aligned position, preserving
+// overlapping occurrences even if an earlier occurrence failed its suffix.
+fn find_prefix(prefix: &Finder<'_>, text: &[u16]) -> Option<usize> {
+    // SAFETY: u16 has no padding or uninitialized bytes. The read-only view
+    // has the same extent and lifetime as the slice and u8 needs no alignment.
+    let bytes = unsafe {
+        std::slice::from_raw_parts(text.as_ptr().cast::<u8>(), std::mem::size_of_val(text))
+    };
+    let mut pos = 0;
+    loop {
+        pos += prefix.find(&bytes[pos..])?;
+        if pos % 2 == 0 {
+            return Some(pos / 2);
+        }
+        pos += 1;
+    }
+}
+
 impl Code {
+    fn literal_prefix(&self) -> Option<Box<Finder<'static>>> {
+        let mut bytes = Vec::new();
+        // A shorter mandatory prefix remains sound for very long patterns.
+        for op in self.ops.iter().take(128) {
+            let Op::Rune(Atom::Rune(classes::Set::Range(start, end, flags))) = op else {
+                break;
+            };
+            if start != end || *start > 0x7f || flags & abi::CASE_INSENSITIVE != 0 {
+                break;
+            }
+            bytes.extend((*start as u16).to_ne_bytes());
+        }
+        (!bytes.is_empty()).then(|| Box::new(Finder::new(&bytes).into_owned()))
+    }
+
     fn compile(node: Node) -> Self {
         let mut code = Self::default();
         code.emit(node);

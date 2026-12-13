@@ -104,6 +104,8 @@ pub(super) const COMPARATOR: Sam = Sam {
 pub(super) const CONSUMER: Sam = function!("Consumer", "accept", "(Ljava/lang/Object;)V");
 pub(super) const PREDICATE: Sam = function!("Predicate", "test", "(Ljava/lang/Object;)Z");
 pub(super) const LONG_SUPPLIER: Sam = function!("LongSupplier", "getAsLong", "()J");
+pub(super) const INT_CONSUMER: Sam = function!("IntConsumer", "accept", "(I)V");
+pub(super) const DOUBLE_CONSUMER: Sam = function!("DoubleConsumer", "accept", "(D)V");
 pub(super) const LONG_CONSUMER: Sam = function!("LongConsumer", "accept", "(J)V");
 pub(super) const INT_FUNCTION: Sam = function!("IntFunction", "apply", "(I)Ljava/lang/Object;");
 pub(super) const FUNCTION: Sam = function!(
@@ -163,7 +165,7 @@ const INTERFACES: &[Sam] = &[
     function!("BooleanSupplier", "getAsBoolean", "()Z"),
     CONSUMER,
     function!("DoubleBinaryOperator", "applyAsDouble", "(DD)D"),
-    function!("DoubleConsumer", "accept", "(D)V"),
+    DOUBLE_CONSUMER,
     function!("DoubleFunction", "apply", "(D)Ljava/lang/Object;"),
     function!("DoublePredicate", "test", "(D)Z"),
     function!("DoubleSupplier", "getAsDouble", "()D"),
@@ -172,7 +174,7 @@ const INTERFACES: &[Sam] = &[
     function!("DoubleUnaryOperator", "applyAsDouble", "(D)D"),
     FUNCTION,
     function!("IntBinaryOperator", "applyAsInt", "(II)I"),
-    function!("IntConsumer", "accept", "(I)V"),
+    INT_CONSUMER,
     INT_FUNCTION,
     function!("IntPredicate", "test", "(I)Z"),
     function!("IntSupplier", "getAsInt", "()I"),

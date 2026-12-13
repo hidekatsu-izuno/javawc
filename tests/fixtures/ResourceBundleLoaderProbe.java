@@ -27,6 +27,7 @@ public final class ResourceBundleLoaderProbe {
         private int streams;
         private int closed;
         private int urls;
+        private int lookups;
 
         MemoryLoader(String root) {
             super(null);
@@ -49,6 +50,7 @@ public final class ResourceBundleLoaderProbe {
 
         @Override
         public Class<?> loadClass(String name) throws ClassNotFoundException {
+            if (name.startsWith("fixtures.Messages")) lookups++;
             if (name.equals("fixtures.Messages_fr")) {
                 return French.class;
             }
@@ -110,6 +112,29 @@ public final class ResourceBundleLoaderProbe {
                 throw new AssertionError("null loader");
             } catch (NullPointerException expected) {
                 System.out.println("null loader");
+            }
+            int lookups = first.lookups;
+            ResourceBundle.getBundle(base, Locale.FRANCE, first);
+            System.out.println("cached misses " + (first.lookups - lookups));
+            ResourceBundle.clearCache(first);
+            ResourceBundle fresh = ResourceBundle.getBundle(base, Locale.FRANCE, first);
+            System.out.println("clear first " + (fresh != french) + " " + fresh.getString("base")
+                    + " " + (other == ResourceBundle.getBundle(base, Locale.FRANCE, second))
+                    + " " + (implicit == ResourceBundle.getBundle(name, Locale.ROOT)));
+            ResourceBundle.clearCache(application);
+            ResourceBundle after = ResourceBundle.getBundle(name, Locale.ROOT);
+            System.out.println("clear app " + (after != implicit)
+                    + " " + (after == ResourceBundle.getBundle(name, Locale.ROOT, application))
+                    + " " + (fresh == ResourceBundle.getBundle(base, Locale.FRANCE, first)));
+            ResourceBundle.clearCache();
+            System.out.println("clear caller " + (after != ResourceBundle.getBundle(name, Locale.ROOT))
+                    + " " + (fresh == ResourceBundle.getBundle(base, Locale.FRANCE, first))
+                    + " " + (other == ResourceBundle.getBundle(base, Locale.FRANCE, second)));
+            try {
+                ResourceBundle.clearCache(null);
+                throw new AssertionError("clear null");
+            } catch (NullPointerException expected) {
+                System.out.println("clear null");
             }
         } finally {
             Locale.setDefault(original);

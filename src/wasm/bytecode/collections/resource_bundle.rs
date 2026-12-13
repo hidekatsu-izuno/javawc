@@ -1,9 +1,12 @@
 //! Class-backed resource bundle data and lookup.
 
+pub(in crate::wasm::bytecode) mod control;
 mod keys;
 mod list_bundle;
 pub(in crate::wasm::bytecode) mod load;
 mod properties;
+mod provider;
+use control::NEEDS_RELOAD;
 
 use std::io::{Read, Seek};
 
@@ -40,6 +43,8 @@ const ENUM_INIT: &str = "(Ljava/util/Set;Ljava/util/Enumeration;)V";
 
 #[derive(Clone, Copy)]
 pub(in crate::wasm::bytecode) enum Method {
+    Control(control::Method),
+    Provider(provider::Method),
     Constructor,
     SetParent,
     Abstract(u16),
@@ -62,6 +67,23 @@ pub(in crate::wasm::bytecode) enum Method {
 impl Method {
     runtime_methods! {
         class, name, descriptor => Self;
+        (AbstractBundleProvider, "<init>", "()V") => Self::Provider(provider::Method::Init(false)),
+        (AbstractBundleProvider, "<init>", "([Ljava/lang/String;)V") => Self::Provider(provider::Method::Init(true)),
+        (AbstractBundleProvider, "toBundleName", "(Ljava/lang/String;Ljava/util/Locale;)Ljava/lang/String;") => Self::Provider(provider::Method::Name),
+        (AbstractBundleProvider, "getBundle", "(Ljava/lang/String;Ljava/util/Locale;)Ljava/util/ResourceBundle;") => Self::Provider(provider::Method::Get),
+        (BundleControlProvider, "getControl", "(Ljava/lang/String;)Ljava/util/ResourceBundle$Control;") => Self::Abstract(PUBLIC),
+        (BundleProvider, "getBundle", "(Ljava/lang/String;Ljava/util/Locale;)Ljava/util/ResourceBundle;") => Self::Abstract(PUBLIC),
+        (BundleControl, "<init>", "()V") => Self::Control(control::Method::Init),
+        (BundleControl, "getControl", "(Ljava/util/List;)Ljava/util/ResourceBundle$Control;") => Self::Control(control::Method::Factory(false)),
+        (BundleControl, "getNoFallbackControl", "(Ljava/util/List;)Ljava/util/ResourceBundle$Control;") => Self::Control(control::Method::Factory(true)),
+        (BundleControl, "getFormats", "(Ljava/lang/String;)Ljava/util/List;") => Self::Control(control::Method::Formats),
+        (BundleControl, "getCandidateLocales", "(Ljava/lang/String;Ljava/util/Locale;)Ljava/util/List;") => Self::Control(control::Method::Candidates),
+        (BundleControl, "getFallbackLocale", "(Ljava/lang/String;Ljava/util/Locale;)Ljava/util/Locale;") => Self::Control(control::Method::Fallback),
+        (BundleControl, "getTimeToLive", "(Ljava/lang/String;Ljava/util/Locale;)J") => Self::Control(control::Method::Ttl),
+        (BundleControl, "toBundleName", "(Ljava/lang/String;Ljava/util/Locale;)Ljava/lang/String;") => Self::Control(control::Method::BundleName),
+        (BundleControl, "toResourceName", "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;") => Self::Control(control::Method::ResourceName),
+        (BundleControl, "needsReload", NEEDS_RELOAD) => Self::Control(control::Method::NeedsReload),
+        (BundleControl, "newBundle", "(Ljava/lang/String;Ljava/util/Locale;Ljava/lang/String;Ljava/lang/ClassLoader;Z)Ljava/util/ResourceBundle;") => Self::Control(control::Method::NewBundle),
         (ResourceBundle | ListResourceBundle, "<init>", "()V") => Self::Constructor,
         (ResourceBundle, "setParent", "(Ljava/util/ResourceBundle;)V") => Self::SetParent,
         (ResourceBundle, "handleGetObject", GET_OBJECT) => Self::Abstract(PROTECTED),
@@ -77,6 +99,12 @@ impl Method {
         (ResourceBundle, "getBundle", "(Ljava/lang/String;)Ljava/util/ResourceBundle;") => Self::Load(load::Request::Default),
         (ResourceBundle, "getBundle", "(Ljava/lang/String;Ljava/util/Locale;)Ljava/util/ResourceBundle;") => Self::Load(load::Request::Explicit),
         (ResourceBundle, "getBundle", "(Ljava/lang/String;Ljava/util/Locale;Ljava/lang/ClassLoader;)Ljava/util/ResourceBundle;") => Self::Load(load::Request::ExplicitLoader),
+        (ResourceBundle, "getBundle", "(Ljava/lang/String;Ljava/lang/Module;)Ljava/util/ResourceBundle;") => Self::Load(load::Request::Module),
+        (ResourceBundle, "getBundle", "(Ljava/lang/String;Ljava/util/Locale;Ljava/lang/Module;)Ljava/util/ResourceBundle;") => Self::Load(load::Request::LocaleModule),
+        (ResourceBundle, "getBundle", "(Ljava/lang/String;Ljava/util/ResourceBundle$Control;)Ljava/util/ResourceBundle;") => Self::Load(load::Request::Control),
+        (ResourceBundle, "getBundle", "(Ljava/lang/String;Ljava/util/Locale;Ljava/util/ResourceBundle$Control;)Ljava/util/ResourceBundle;") => Self::Load(load::Request::LocaleControl),
+        (ResourceBundle, "getBundle", "(Ljava/lang/String;Ljava/util/Locale;Ljava/lang/ClassLoader;Ljava/util/ResourceBundle$Control;)Ljava/util/ResourceBundle;") => Self::Load(load::Request::LoaderControl),
+        (ResourceBundle, "clearCache", "(Ljava/lang/ClassLoader;)V") => Self::Load(load::Request::ClearLoader),
         (ResourceBundle, "clearCache", "()V") => Self::Load(load::Request::Clear),
         (ListResourceBundle, "getContents", CONTENTS) => Self::Abstract(PROTECTED),
         (ListResourceBundle, "handleGetObject", GET_OBJECT) => Self::ListGet,
@@ -99,6 +127,8 @@ impl Method {
 
     pub fn access(self) -> u16 {
         match self {
+            Self::Control(method) => method.access(),
+            Self::Provider(method) => method.access(),
             Self::Abstract(access) => access | ABSTRACT,
             Self::LoadLookup => PRIVATE,
             Self::SetParent | Self::HandleKeySet | Self::ListKeys(false) => PROTECTED,
@@ -115,6 +145,8 @@ impl Method {
         mut code: Vec<W<'static>>,
     ) -> Result<Body> {
         let locals = match self {
+            Self::Control(method) => method.emit(class, linker, &mut code)?,
+            Self::Provider(method) => method.emit(class, linker, &mut code)?,
             Self::Constructor => Vec::new(),
             Self::Abstract(_) => {
                 code.push(W::Unreachable);

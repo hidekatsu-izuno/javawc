@@ -14,6 +14,7 @@ use super::super::{
     exceptions::{self, PAYLOAD, TAG},
     link::{Linker, NULL_REF},
     resource::filter::IN,
+    standard,
 };
 use super::{Builtin, Class, entry, set};
 
@@ -27,7 +28,6 @@ const ENTRY: &str = "()Ljava/util/zip/ZipEntry;";
 const CREATE: &str = "(Ljava/lang/String;)Ljava/util/zip/ZipEntry;";
 const INIT: &str = "(Ljava/io/InputStream;)V";
 const INIT_CHARSET: &str = "(Ljava/io/InputStream;Ljava/nio/charset/Charset;)V";
-const NAME_STRING: &str = "([BLjava/nio/charset/Charset;)V";
 const UTF8: &str = "UTF_8";
 const HEADER_SIZE: i32 = 30;
 const BUFFER_SIZE: i32 = 512;
@@ -287,12 +287,12 @@ fn next<R: Read + Seek>(
         W::LocalSet(RAW_NAME),
     ]);
     read_bytes(class, RAW_NAME, W::LocalGet(NAME_LENGTH), read_fully, code);
-    let (string, string_init) = constructor(Builtin::String, NAME_STRING, class, linker)?;
+    let string = linker.runtime_string();
+    let chars = linker.classes.load("[C")?;
     let (charset_init, utf8) = utf8(linker);
     code.extend([
-        W::StructNewDefault(string),
-        W::LocalTee(NAME),
         W::LocalGet(RAW_NAME),
+        cast(bytes),
         W::LocalGet(LOCAL_FLAGS),
         W::I32Const(UTF8_FLAG),
         W::I32And,
@@ -302,7 +302,35 @@ fn next<R: Read + Seek>(
         W::Else,
     ]);
     field(class, CHARSET, 0, code);
-    code.extend([W::End, W::Call(string_init)]);
+    code.push(W::End);
+    charset_label(string, chars, linker, code)?;
+    code.extend([
+        W::I32Const(0),
+        W::ArrayNewDefault(chars),
+        W::Call(linker.import(Import::ZipDecodeText)),
+        W::LocalTee(NAME),
+        W::RefIsNull,
+        W::If(BlockType::Empty),
+    ]);
+    let invalid = linker.exception(Builtin::IllegalArgumentException);
+    if linker.classes.target_release() >= 25 {
+        code.extend(exceptions::new_throwable(
+            linker.exception(ZIP_ERROR),
+            W::StructNewDefault(invalid),
+            W::Call(word("invalid LOC header (bad entry name)", linker)),
+            true,
+        ));
+        code.push(W::Throw(TAG));
+    } else {
+        code.extend(exceptions::throw_new(invalid));
+    }
+    code.extend([
+        W::End,
+        W::LocalGet(NAME),
+        cast(chars),
+        W::StructNew(string),
+        W::LocalSet(NAME),
+    ]);
     let create = MethodRef {
         class: STREAM.name().into(),
         name: "createZipEntry".into(),
@@ -391,20 +419,24 @@ fn next<R: Read + Seek>(
     ] {
         set(entry, CURRENT_ENTRY, slot, [W::LocalGet(local)], code);
     }
-    set(
-        entry,
-        CURRENT_ENTRY,
-        entry::TIME,
-        [
+    // The local header stores an unsigned little-endian DOS time at offset 10.
+    code.extend([W::LocalGet(CURRENT_ENTRY), cast(entry), W::I64Const(0)]);
+    for i in 0..4 {
+        code.extend([
             W::LocalGet(HEADER),
             cast(bytes),
-            W::LocalGet(EXTRA),
-            W::RefCastNullable(HeapType::Concrete(bytes)),
-            W::I32Const(i32::from(linker.classes.target_release() == 8)),
-            W::Call(linker.import(Import::ZipLocalTime)),
-        ],
-        code,
-    );
+            W::I32Const(10 + i),
+            W::ArrayGetU(bytes),
+            W::I64ExtendI32U,
+            W::I64Const(i64::from(i * 8)),
+            W::I64Shl,
+            W::I64Or,
+        ]);
+    }
+    code.push(W::StructSet {
+        struct_type_index: entry,
+        field_index: entry::TIME,
+    });
     set(class, 0, REMAINING, [W::LocalGet(SIZE)], code);
     set(class, 0, FLAGS, [W::LocalGet(LOCAL_FLAGS)], code);
     set(class, 0, ZIP64_DESCRIPTOR, [W::LocalGet(WIDE)], code);
@@ -414,6 +446,7 @@ fn next<R: Read + Seek>(
     for slot in [INFLATED, COMPRESSED] {
         set(class, 0, slot, [W::I64Const(0)], code);
     }
+    entry::times::decode(entry, CURRENT_ENTRY, EXTRA, CRC, linker, code)?;
     set(class, 0, CURRENT, [W::LocalGet(CURRENT_ENTRY)], code);
     code.push(W::LocalGet(CURRENT_ENTRY));
     Ok(vec![
@@ -754,6 +787,23 @@ fn raise<R: Read + Seek>(
     } else {
         exceptions::throw_new_with_message(exception, W::Call(word(message, linker)), code);
     }
+}
+
+pub(super) fn charset_label<R: Read + Seek>(
+    string: u32,
+    chars: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let charset = Builtin::Document(super::super::documents::Class::Charset);
+    code.push(W::Call(virtual_call(
+        charset,
+        "name",
+        "()Ljava/lang/String;",
+        linker,
+    )?));
+    code.extend(standard::backing(string, chars));
+    Ok(())
 }
 
 pub(super) fn utf8<R: Read + Seek>(linker: &mut Linker<R>) -> (u32, u32) {

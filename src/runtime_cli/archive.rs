@@ -17,7 +17,6 @@ mod break_iterator;
 mod calendar;
 mod chrono;
 mod class_file;
-mod symbol;
 mod class_name;
 mod collator;
 mod command_line;
@@ -27,6 +26,7 @@ mod crypto;
 mod date_format;
 mod decoder;
 mod dynamic_classes;
+mod symbol;
 pub(super) use dynamic_classes::bind_module as bind_class_linkage;
 pub(super) mod filesystem;
 mod floating_parse;
@@ -58,6 +58,7 @@ mod stream_tokenizer;
 mod string_case;
 mod string_intern;
 mod string_replace;
+mod string_text;
 mod string_tokenizer;
 mod structured;
 mod uri;
@@ -75,7 +76,7 @@ type WasiAccess<T> = Option<fn(&mut T) -> &mut wasmtime_wasi::p1::WasiP1Ctx>;
 
 use javawc::wasm::archive_runtime::{self as abi, Import};
 use wasmtime::{
-    ArrayRef, ArrayRefPre, Caller, Func, Global, GlobalType, Linker, Result, Rooted, StorageType,
+    ArrayRef, Caller, Func, Global, GlobalType, Linker, Result, Rooted, StorageType,
     StoreContextMut, StructRef, Val, bail, ensure, error::Context,
 };
 use wasmtime_wasi::I32Exit;
@@ -85,6 +86,7 @@ pub(super) struct Runtime {
     arguments: Vec<Vec<u16>>,
     assertions: assertions::Launch,
     properties: HashMap<String, String>,
+    bundle_encoding: std::sync::OnceLock<Option<String>>,
     property_overrides: HashMap<Vec<u16>, Option<Vec<u16>>>,
     system_properties: Option<wasmtime::OwnedRooted<wasmtime::EqRef>>,
     startup_charset: Option<structured::Encoding>,
@@ -110,8 +112,12 @@ pub(super) struct Runtime {
     stages: stages::Stages,
     uploads: http::upload::Uploads,
     http_headers: http::request_headers::Settings,
+    strict_post_redirect: std::sync::Arc<std::sync::atomic::AtomicBool>,
     http_retry_limit: Option<usize>,
+    http_retry_all_methods: Option<bool>,
+    http_retry_connect: Option<bool>,
     http_interim_limit: Option<u32>,
+    http_header_limit: Option<usize>,
     responses: http::response::Responses,
     handshakes: http::handshake::Handshakes,
     cookies: http::cookies::Cookies,
@@ -207,6 +213,10 @@ impl Runtime {
 
     pub(super) fn share_command_streams(&mut self, sockets: &super::datagrams::Datagrams) {
         self.nio_sockets.share_command_streams(sockets);
+    }
+
+    pub(super) fn resources(&mut self) -> &mut abi::resources::Store {
+        self.defined_classes.resources()
     }
 
     pub fn register_module_metadata(
@@ -362,6 +372,7 @@ pub(super) fn link<T: 'static>(
     url::link(linker, runtime)?;
     locale::link(linker, runtime)?;
     string_case::link(linker)?;
+    string_text::link(linker)?;
     string_intern::link(linker, runtime)?;
     string_replace::link(linker)?;
     string_tokenizer::link(linker)?;
@@ -438,10 +449,7 @@ pub(super) fn link<T: 'static>(
                     && array.len(&caller)? as usize == units.len(),
                 "argument destination must be a char array of the requested length"
             );
-            for (index, unit) in units.into_iter().enumerate() {
-                array.set(&mut caller, index as u32, Val::I32(i32::from(unit)))?;
-            }
-            Ok(())
+            array.copy_i16_range_from_slice(&mut caller, 0, &units)
         },
     )?;
     linker.func_wrap(
@@ -509,14 +517,7 @@ pub(super) fn link<T: 'static>(
               mode: i32|
               -> Result<()> {
             let units = if let Some(array) = array {
-                ensure!(
-                    matches!(array.ty(&caller)?.element_type(), StorageType::I16),
-                    "text must be stored in a char array"
-                );
-                array
-                    .elems(&mut caller)?
-                    .map(|value| value.unwrap_i32() as u16)
-                    .collect()
+                http::units(&mut caller, &array)?
             } else if mode == abi::LINE {
                 Vec::new()
             } else {
@@ -565,17 +566,11 @@ pub(super) fn link<T: 'static>(
             abi::MODULE,
             import.name(),
             move |mut caller: Caller<'_, T>, template: Rooted<ArrayRef>, bits: i64, double: i32| {
-                let ty = template.ty(&caller)?;
-                ensure!(
-                    matches!(ty.element_type(), StorageType::I16),
-                    "format destination must be a char array"
-                );
-                let allocator = ArrayRefPre::new(&mut caller, ty);
-                let values = convert(bits, double != 0)
-                    .encode_utf16()
-                    .map(|unit| Val::I32(i32::from(unit)))
-                    .collect::<Vec<_>>();
-                ArrayRef::new_fixed(&mut caller, &allocator, &values)
+                http::char_array(
+                    &mut caller,
+                    &template,
+                    convert(bits, double != 0).encode_utf16(),
+                )
             },
         )?;
     }

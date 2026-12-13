@@ -29,6 +29,7 @@ pub(in crate::wasm::bytecode) enum Method {
     Abstract,
     One(bool),
     Array(bool),
+    ArrayRange,
     Stage(Stage),
     Parallel(bool),
     IsParallel,
@@ -52,7 +53,12 @@ impl Method {
         (DoubleStream, "empty", DOUBLE) => Self::One(false),
         (DoubleStream, "of", "(D)Ljava/util/stream/DoubleStream;") => Self::One(true),
         (DoubleStream, "of", DOUBLE_ARRAY) => Self::Array(true),
+        (Arrays, "stream", "([DII)Ljava/util/stream/DoubleStream;") => Self::ArrayRange,
         (Arrays, "stream", DOUBLE_ARRAY) => Self::Array(false),
+        (Stream, "flatMapToDouble", "(Ljava/util/function/Function;)Ljava/util/stream/DoubleStream;") => Self::Abstract,
+        (Pipeline, "flatMapToDouble", "(Ljava/util/function/Function;)Ljava/util/stream/DoubleStream;") => Self::Stage(Stage::FlatMapToDouble),
+        (DoubleStream, "flatMap", "(Ljava/util/function/DoubleFunction;)Ljava/util/stream/DoubleStream;") => Self::Abstract,
+        (DoublePipeline, "flatMap", "(Ljava/util/function/DoubleFunction;)Ljava/util/stream/DoubleStream;") => Self::Stage(Stage::DoubleFlatMap),
         (Stream, "mapToDouble", MAP_TO_DOUBLE) => Self::Abstract,
         (Pipeline, "mapToDouble", MAP_TO_DOUBLE) => Self::Stage(Stage::ObjectToDouble),
         (DoubleStream, "filter", FILTER) => Self::Abstract,
@@ -70,7 +76,7 @@ impl Method {
         (DoublePipeline, "mapToObj", MAP_TO_OBJECT) => Self::Stage(Stage::DoubleToObject),
         (DoubleStream, "limit" | "skip", SLICE) => Self::Abstract,
         (DoublePipeline, "limit" | "skip", SLICE) =>
-            Self::Stage(if name == "limit" { Stage::LongLimit } else { Stage::LongSkip }),
+            Self::Stage(if name == "limit" { Stage::DoubleLimit } else { Stage::DoubleSkip }),
         (DoublePipeline, "unordered", BASE) => Self::Stage(Stage::LongUnordered),
         (DoubleStream, "parallel" | "sequential", DOUBLE) => Self::Abstract,
         (DoublePipeline, "parallel" | "sequential", DOUBLE | BASE) => Self::Parallel(name == "parallel"),
@@ -102,7 +108,7 @@ impl Method {
         match self {
             Self::Abstract => ABSTRACT,
             Self::Array(true) => STATIC | VARARGS,
-            Self::One(_) | Self::Array(false) => STATIC,
+            Self::One(_) | Self::ArrayRange | Self::Array(false) => STATIC,
             _ => 0,
         }
     }
@@ -139,15 +145,19 @@ impl Method {
                 wrap(linker, &mut code);
                 if present { vec![ValType::I64] } else { vec![] }
             }
-            Self::Array(_) => {
-                nonnull(0, linker, &mut code);
+            Self::Array(_) | Self::ArrayRange => {
+                let range = matches!(self, Self::ArrayRange);
                 let array = linker.classes.load("[D")?;
-                code.extend([W::LocalGet(0), cast(array), W::ArrayLen, W::LocalSet(1)]);
+                let length = pipeline::array_bounds(array, range, linker, &mut code);
                 source(
                     Stage::DoubleArray,
                     W::LocalGet(0),
-                    W::I32Const(0),
-                    W::LocalGet(1),
+                    if range {
+                        W::LocalGet(1)
+                    } else {
+                        W::I32Const(0)
+                    },
+                    W::LocalGet(if range { 2 } else { length }),
                     linker,
                     &mut code,
                 );
@@ -155,7 +165,10 @@ impl Method {
                 vec![ValType::I32]
             }
             Self::Stage(stage) => {
-                if stage == Stage::LongSkip {
+                if stage == Stage::LongUnordered {
+                    super::spliterator::return_if_unordered(DoublePipeline, linker, &mut code);
+                }
+                if stage == Stage::DoubleSkip {
                     code.extend([
                         W::LocalGet(1),
                         W::I64Eqz,
@@ -165,7 +178,7 @@ impl Method {
                         W::End,
                     ]);
                 }
-                if stage != Stage::ObjectToDouble {
+                if !matches!(stage, Stage::ObjectToDouble | Stage::FlatMapToDouble) {
                     backing(linker, &mut code);
                     code.push(W::LocalSet(0));
                 }
@@ -247,6 +260,18 @@ impl Method {
         }
         code.extend([W::LocalGet(0), W::Call(claim)]);
         let start = code.len();
+        use long::multi::DirectTerminal;
+        let direct = match self {
+            Self::ForEach => Some(DirectTerminal::ForEach),
+            Self::Find => Some(DirectTerminal::Find),
+            Self::Reduce(identity) => Some(DirectTerminal::Reduce(identity)),
+            Self::Match { stop, matched } => Some(DirectTerminal::Match(!stop, matched)),
+            _ => None,
+        };
+        let scratch = match direct {
+            Some(terminal) => terminal.emit(DoubleStream, linker, code)?,
+            None => Vec::new(),
+        };
         let (result, mut locals) = match self {
             Self::Count => (Some(ValType::I64), count(linker, code)),
             Self::ArrayResult => {
@@ -261,12 +286,28 @@ impl Method {
             Self::Average => (Some(PAYLOAD), compensated(true, linker, code)),
             Self::Reduce(identity) => (
                 Some(if identity { ValType::F64 } else { PAYLOAD }),
-                reduce(identity, linker, code)?,
+                primitive_reduce(DoublePipeline, identity, linker, code)?,
             ),
             Self::Statistics => (Some(PAYLOAD), statistics(linker, code)?),
             Self::ForEach | Self::Match { .. } => (self.consume(linker, code)?, vec![]),
             _ => unreachable!("double terminal"),
         };
+        debug_assert!(
+            scratch.is_empty() || locals.is_empty() || matches!(self, Self::Reduce(false))
+        );
+        locals.extend(scratch);
+        use long::multi::Numeric;
+        let numeric = match self {
+            Self::Count => Some(Numeric::Count),
+            Self::Sum => Some(Numeric::Sum),
+            Self::Extremum(max) => Some(Numeric::Extremum(max)),
+            Self::Average => Some(Numeric::Average),
+            Self::Statistics => Some(Numeric::Statistics),
+            _ => None,
+        };
+        if let Some(op) = numeric {
+            op.prepend(DoubleStream, start, &mut locals, linker, code)?;
+        }
         terminals::finish_traversal(start, args, result, &mut locals, linker, code);
         Ok(locals)
     }
@@ -379,48 +420,6 @@ fn count<R: Read + Seek>(linker: &mut Linker<R>, code: &mut Vec<W<'static>>) -> 
     });
     code.push(W::LocalGet(COUNT));
     vec![ValType::I64]
-}
-
-fn reduce<R: Read + Seek>(
-    identity: bool,
-    linker: &mut Linker<R>,
-    code: &mut Vec<W<'static>>,
-) -> Result<Vec<ValType>> {
-    let (operator, total) = if identity { (2, 1) } else { (1, 2) };
-    let stream = instance(Pipeline, linker);
-    let optional = instance(OptionalDouble, linker);
-    let take = linker.stream_helper(Helper::Take);
-    let operation = call(
-        "java/util/function/DoubleBinaryOperator",
-        "applyAsDouble",
-        "(DD)D",
-        linker,
-    )?;
-    if !identity {
-        code.extend([
-            W::LocalGet(0),
-            W::Call(take),
-            W::I32Eqz,
-            W::If(BlockType::Empty),
-            W::StructNewDefault(optional),
-            W::Return,
-            W::End,
-        ]);
-        value(stream, code);
-        code.push(W::LocalSet(total));
-    }
-    each(0, take, code, |code| {
-        code.extend([W::LocalGet(operator), W::LocalGet(total)]);
-        value(stream, code);
-        code.extend([W::Call(operation), W::LocalSet(total)]);
-    });
-    if identity {
-        code.push(W::LocalGet(total));
-        Ok(vec![])
-    } else {
-        code.extend([W::I32Const(1), W::LocalGet(total), W::StructNew(optional)]);
-        Ok(vec![ValType::F64])
-    }
 }
 
 fn statistics<R: Read + Seek>(

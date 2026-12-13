@@ -9,6 +9,7 @@ use anyhow::{Context, Result};
 use wasm_encoder::{BlockType, HeapType, Instruction as W, ValType};
 
 use super::super::{Value, link::Linker, standard};
+use super::resolution::Failures;
 use super::{
     Classes, Kind, Layout, Operation, PAYLOAD, Registry, method_object_with_id, preferred,
 };
@@ -184,6 +185,7 @@ impl Table {
         layout: Layout,
         kind: Kind,
         classes: &Classes<R>,
+        failures: &Failures,
         code: &mut Vec<W<'static>>,
     ) {
         let requested = if kind == Kind::Method { 3 } else { 2 };
@@ -208,7 +210,9 @@ impl Table {
         self.open_row(requested, &row, code);
         row.open_loop(code);
         self.word(row.table, [W::LocalGet(row.start)], code);
-        code.extend([W::LocalSet(record), W::Block(BlockType::Empty)]);
+        code.push(W::LocalSet(record));
+        failures.emit(record, actual, code);
+        code.push(W::Block(BlockType::Empty));
         if kind != Kind::Field {
             self.word(
                 row.table,
@@ -267,6 +271,9 @@ impl Table {
         }
         self.word(row.table, [W::LocalGet(record)], code);
         code.push(W::LocalSet(record));
+        if kind == Kind::Method {
+            failures.emit(record, actual, code);
+        }
         method_object_with_id(
             kind,
             member_class,
@@ -279,7 +286,13 @@ impl Table {
         code.push(W::End);
     }
 
-    pub(super) fn enumerate(self, layout: Layout, kind: Kind, code: &mut Vec<W<'static>>) {
+    pub(super) fn enumerate(
+        self,
+        layout: Layout,
+        kind: Kind,
+        failures: &Failures,
+        code: &mut Vec<W<'static>>,
+    ) {
         let (owner, result, index, id) = (1, 2, 6, 7);
         let row = Row {
             table: 3,
@@ -290,6 +303,18 @@ impl Table {
         layout.class_index(0, code);
         code.push(W::LocalSet(owner));
         self.open_row(owner, &row, code);
+        if !failures.is_empty() {
+            code.extend([
+                W::LocalGet(row.start),
+                W::LocalGet(row.end),
+                W::I32LtU,
+                W::If(BlockType::Empty),
+            ]);
+            self.word(row.table, [W::LocalGet(row.start)], code);
+            code.push(W::LocalSet(id));
+            failures.emit(id, result, code);
+            code.push(W::End);
+        }
         code.extend([
             W::LocalGet(row.end),
             W::LocalGet(row.start),
@@ -378,32 +403,87 @@ impl Row {
     }
 }
 
-pub(in crate::wasm::bytecode) fn pack<R>(
+pub(in crate::wasm::bytecode) fn pack<R: Read + Seek>(
     query: Query,
     registry: &Registry,
     classes: &Classes<R>,
 ) -> Vec<u32> {
     let owners = classes.count();
+    let member_count = registry.members.len();
+    // Java 8 getMethods visits interfaces before its superclass, whereas
+    // getMethod checks the superclass first. Field lookup always visits interfaces first.
+    let interfaces_first =
+        query.kind == Kind::Field || (!query.search && classes.target_release() == 8);
+    // Keys with a different failure from the row default need a matching
+    // signature record whose result is a failure marker, not a member ID.
+    let mut redirects = Vec::new();
+    let mut redirect_ids = HashMap::new();
     let mut words = owner_rows(owners, |owner| {
-        let ids = registry.ids(owner, query.kind, query.public, query.declared, classes);
+        let mut ids = registry.ids(owner, query.kind, query.public, query.declared, classes);
         if query.search && query.kind == Kind::Method {
-            preferred(&ids, &registry.members, classes)
-        } else {
-            ids
+            ids = preferred(&ids, &registry.members, classes);
         }
+        if let Some((reachable, marker)) = registry.resolution.boundary(
+            owner,
+            query.kind,
+            query.public,
+            query.declared,
+            interfaces_first,
+            classes,
+        ) {
+            if !query.search {
+                return vec![marker];
+            }
+            if query.kind == Kind::Method && query.public {
+                ids.retain_mut(|id| {
+                    let Some(error) = registry
+                        .resolution
+                        .method_failure(owner, *id, registry, classes)
+                    else {
+                        return true;
+                    };
+                    if error == marker {
+                        return false;
+                    }
+                    *id = *redirect_ids
+                        .entry((*id, error))
+                        .or_insert_with_key(|&entry| {
+                            let slot = member_count + redirects.len();
+                            redirects.push(entry);
+                            slot as u32
+                        });
+                    true
+                });
+            } else {
+                ids.retain(|&id| reachable.contains(&registry.members[id as usize].owner));
+            }
+            ids.push(marker);
+        }
+        ids
     });
     if query.search {
         let mut names = HashMap::new();
-        append_records(&mut words, owners, registry.members.len(), |id, words| {
-            let member = &registry.members[id as usize];
-            words.push(member.params.len() as u32);
-            words.extend(member.params.iter().map(|parameter| parameter.id() as u32));
-            if query.kind != Kind::Constructor {
-                let slot = words.len();
-                words.push(0);
-                words[slot] = text_offset(words, &mut names, &member.reference.name);
-            }
-        });
+        append_records(
+            &mut words,
+            owners,
+            member_count + redirects.len(),
+            |id, words| {
+                let member = if (id as usize) < member_count {
+                    &registry.members[id as usize]
+                } else {
+                    let (source, marker) = redirects[id as usize - member_count];
+                    *words.last_mut().unwrap() = marker;
+                    &registry.members[source as usize]
+                };
+                words.push(member.params.len() as u32);
+                words.extend(member.params.iter().map(|parameter| parameter.id() as u32));
+                if query.kind != Kind::Constructor {
+                    let slot = words.len();
+                    words.push(0);
+                    words[slot] = text_offset(words, &mut names, &member.reference.name);
+                }
+            },
+        );
     }
     words
 }
@@ -430,6 +510,10 @@ pub(super) fn append_records(
     let mut offsets = vec![0; members];
     for index in owners as usize + 1..words.len() {
         let id = words[index];
+        // Negative entries are deferred linkage failures, never member IDs.
+        if (id as i32) < 0 {
+            continue;
+        }
         let offset = &mut offsets[id as usize];
         if *offset == 0 {
             *offset = words.len() as u32;

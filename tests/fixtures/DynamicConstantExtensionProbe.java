@@ -57,7 +57,7 @@ public class DynamicConstantExtensionProbe {
                     default -> ExtensionValues.wrongInterface();
                 }
             } catch (BootstrapMethodError expected) {
-                System.out.println("cast failure " + i + " " + (expected.getCause() instanceof ClassCastException));
+                System.out.println("cast failure " + i + " " + expected.getCause());
             }
         }
 

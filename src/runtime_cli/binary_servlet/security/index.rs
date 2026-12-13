@@ -27,6 +27,7 @@ pub(super) struct Index {
 
 enum Policy {
     Annotation {
+        transport: Option<ServletTransportPolicy>,
         policy: ServletSecurityPolicy,
         uncovered_default: bool,
     },
@@ -71,6 +72,7 @@ impl Index {
         for (servlet, policy) in annotations {
             let uncovered_default = annotation_leaves_default_uncovered(&policy);
             let slot = index.push(Policy::Annotation {
+                transport: None,
                 policy,
                 uncovered_default,
             })?;
@@ -121,6 +123,46 @@ impl Index {
         }
     }
 
+    pub(super) fn install(
+        &mut self,
+        servlet: i32,
+        policy: ServletSecurityPolicy,
+        transport: ServletTransportPolicy,
+        routes: &[(i32, String)],
+    ) -> Result<Vec<String>> {
+        let protected =
+            transport.default_access || transport.methods.iter().any(|(_, secure)| *secure);
+        let uncovered_default = !transport.default_access
+            && policy.default_access.is_unrestricted()
+            && (protected || annotation_leaves_default_uncovered(&policy));
+        let rule = Policy::Annotation {
+            policy,
+            uncovered_default,
+            transport: protected.then_some(transport),
+        };
+        // URL mappings reference stable slots. Replace an earlier registration
+        // or annotation in place so all aliases observe the same policy.
+        if let Some(slot) = self.by_servlet.get(&servlet) {
+            self.policies[*slot as usize] = rule;
+        } else {
+            let slot = self.push(rule)?;
+            self.by_servlet.insert(servlet, slot);
+        }
+        let mut conflicts = Vec::new();
+        for (owner, pattern) in routes {
+            if *owner != servlet {
+                continue;
+            }
+            let units: Vec<_> = pattern.encode_utf16().collect();
+            if self.descriptor_patterns.contains(units.as_slice()) {
+                conflicts.push(pattern.clone());
+            } else {
+                self.add_mapping(servlet, &units);
+            }
+        }
+        Ok(conflicts)
+    }
+
     pub(super) fn add_mapping(&mut self, servlet: i32, pattern: &[u16]) {
         if let Some(&slot) = self.by_servlet.get(&servlet) {
             if self.descriptor_patterns.contains(pattern) {
@@ -130,6 +172,7 @@ impl Index {
             if let Some(Policy::Annotation {
                 policy,
                 uncovered_default: true,
+                ..
             }) = self.policies.get(slot as usize)
             {
                 Uncovered::for_annotation(policy)
@@ -148,6 +191,7 @@ impl Index {
             Policy::Annotation {
                 policy,
                 uncovered_default: true,
+                ..
             } => policy
                 .methods
                 .iter()
@@ -156,12 +200,13 @@ impl Index {
             Policy::Annotation {
                 policy,
                 uncovered_default: false,
+                ..
             } => Some(policy.access(method)),
             Policy::Descriptor { access, .. } => access.access(method).as_ref(),
         };
         if let Some(access) = access {
             let protected_transport = matches!(
-                policy, Policy::Descriptor { transport: Some(transport), .. }
+                policy, Policy::Descriptor { transport: Some(transport), .. } | Policy::Annotation {transport:Some(transport), ..}
                     if *transport.access(method)
             );
             Some(Selected {

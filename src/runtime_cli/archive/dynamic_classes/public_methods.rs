@@ -20,7 +20,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
          owner: Object,
          name: Option<GuestArray>,
          parameters: Option<GuestArray>,
-         public: i32,
+         flags: i32,
          template: GuestArray,
          declared: Option<Func>,
          superclass: Option<Func>,
@@ -28,6 +28,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
          metadata: Option<Func>,
          subtype: Option<Func>| {
             let callbacks = Callbacks {
+                java8_lookup: flags & dynamic_class::JAVA8_PUBLIC_LOOKUP != 0,
                 declared: declared
                     .context("missing declared methods callback")?
                     .typed(&caller)?,
@@ -56,7 +57,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                 }
                 None => None,
             };
-            let methods = callbacks.collect(&mut caller, owner, public != 0, key.as_ref())?;
+            let methods = callbacks.collect(&mut caller, owner, flags & 1 != 0, key.as_ref())?;
             if let Some(key) = key {
                 let candidates = methods.get(&key).map_or(&[][..], Vec::as_slice);
                 let candidate = callbacks.most_specific(&mut caller, candidates)?;
@@ -74,6 +75,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
 }
 
 struct Callbacks {
+    java8_lookup: bool,
     declared: ReadReference,
     superclass: ReadReference,
     interfaces: ReadReference,
@@ -109,10 +111,12 @@ impl Callbacks {
         public: bool,
         search: Option<&MethodKey>,
     ) -> Result<IndexMap<MethodKey, Vec<Method>>> {
-        let mut pending = vec![(owner, true)];
+        let mut pending = vec![(owner, true, 0)];
         let mut visited = HashSet::new();
         let mut methods = IndexMap::<_, Vec<Method>>::new();
-        while let Some((owner, include_static)) = pending.pop() {
+        let mut floor = 0;
+        while pending.len() > floor {
+            let (owner, include_static, interface_base) = pending.pop().unwrap();
             let id = owner
                 .payload_field(&mut *caller, dynamic_class::MIRROR_ID as usize)?
                 .unwrap_i32();
@@ -169,20 +173,34 @@ impl Callbacks {
                 matched = true;
                 self.merge(caller, methods.entry(key).or_default(), method)?;
             }
+            if self.java8_lookup && search.is_some() && matched {
+                if !interface {
+                    break;
+                }
+                // Finish merging interfaces of the matching superclass only.
+                floor = interface_base;
+            }
             // Lookup stops at the first declaration along each inheritance path.
             if !public || search.is_some() && matched {
                 continue;
             }
+            let siblings = pending.len();
+            let base = if interface { interface_base } else { siblings };
             let interfaces = read_array(caller, &self.interfaces, owner_ref)?;
             for value in elements(caller, &interfaces)?.into_iter().rev() {
                 let interface = structure(caller, value)?.context("missing superinterface")?;
-                pending.push((interface, false));
+                pending.push((interface, false, base));
             }
             if let Some(superclass) = self.superclass.call(&mut *caller, owner_ref)? {
                 let superclass = superclass
                     .as_struct(&*caller)?
                     .context("invalid superclass mirror")?;
-                pending.push((superclass, include_static));
+                if self.java8_lookup && search.is_none() {
+                    // The Java 8 enumeration visits all direct superinterfaces first.
+                    pending.insert(siblings, (superclass, include_static, 0));
+                } else {
+                    pending.push((superclass, include_static, 0));
+                }
             }
         }
         Ok(methods)

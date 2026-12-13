@@ -524,3 +524,127 @@ pub(super) fn dispatch<R: Read + Seek>(
     }
     Ok(())
 }
+
+// Keep the first skip parameters. The rest must match the slice of newTypes
+// starting at pos. The permutation is private, so it needs no defensive copy.
+pub(super) fn drop_to_match<R: Read + Seek>(
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    let handle = linker.builtin_instance(HANDLE);
+    let array = linker.classes.load("[Ljava/lang/Object;")?;
+    let ints = linker.classes.load("[I")?;
+    let count = virtual_call(method_type::BUILTIN, "parameterCount", "()I", linker)?;
+    let parameter = virtual_call(
+        method_type::BUILTIN,
+        "parameterType",
+        "(I)Ljava/lang/Class;",
+        linker,
+    )?;
+    let (old, arity, new_ty, new_arity, map, index, source) = (4, 5, 6, 7, 8, 9, 10);
+    nonnull(0, linker, code);
+    nonnull(2, linker, code);
+    field(handle, TYPE, 0, code);
+    code.extend([
+        W::LocalTee(old),
+        W::Call(count),
+        W::LocalSet(arity),
+        W::LocalGet(1),
+        W::LocalGet(arity),
+        W::I32GtU,
+    ]);
+    reject(linker, code);
+    code.extend([
+        W::LocalGet(old),
+        W::LocalGet(1),
+        W::LocalGet(arity),
+        W::Call(virtual_call(
+            method_type::BUILTIN,
+            "dropParameterTypes",
+            "(II)Ljava/lang/invoke/MethodType;",
+            linker,
+        )?),
+        W::LocalGet(2),
+        W::Call(virtual_call(
+            method_type::BUILTIN,
+            "appendParameterTypes",
+            "(Ljava/util/List;)Ljava/lang/invoke/MethodType;",
+            linker,
+        )?),
+        W::LocalTee(new_ty),
+        W::Call(count),
+        W::LocalTee(new_arity),
+        W::LocalGet(arity),
+        W::I32LtU,
+        W::LocalGet(3),
+        W::LocalGet(new_arity),
+        W::LocalGet(arity),
+        W::I32Sub,
+        W::I32GtU,
+        W::I32Or,
+    ]);
+    reject(linker, code);
+    // Equal interned types imply pos == 0 after the bounds check.
+    code.extend([
+        W::LocalGet(new_ty),
+        W::LocalGet(old),
+        W::RefEq,
+        W::If(BlockType::Empty),
+        W::LocalGet(0),
+        W::Return,
+        W::End,
+        W::LocalGet(arity),
+        W::ArrayNewDefault(ints),
+        W::LocalSet(map),
+        W::Block(BlockType::Empty),
+        W::Loop(BlockType::Empty),
+        W::LocalGet(index),
+        W::LocalGet(arity),
+        W::I32GeU,
+        W::BrIf(1),
+        W::LocalGet(map),
+        cast(ints),
+        W::LocalGet(index),
+        W::LocalGet(index),
+        W::LocalGet(3),
+        W::I32Const(0),
+        W::LocalGet(index),
+        W::LocalGet(1),
+        W::I32GeU,
+        W::Select,
+        W::I32Add,
+        W::LocalTee(source),
+        W::ArraySet(ints),
+        W::LocalGet(old),
+        W::LocalGet(index),
+        W::Call(parameter),
+        W::LocalGet(new_ty),
+        W::LocalGet(source),
+        W::Call(parameter),
+        W::RefEq,
+        W::I32Eqz,
+    ]);
+    reject(linker, code);
+    code.extend([
+        W::LocalGet(index),
+        W::I32Const(1),
+        W::I32Add,
+        W::LocalSet(index),
+        W::Br(0),
+        W::End,
+        W::End,
+        W::LocalGet(new_ty),
+    ]);
+    varargs::fixed(handle, code);
+    code.push(W::LocalGet(map));
+    finish(handle, array, PERMUTE, 2, code);
+    Ok(vec![
+        PAYLOAD,
+        ValType::I32,
+        PAYLOAD,
+        ValType::I32,
+        PAYLOAD,
+        ValType::I32,
+        ValType::I32,
+    ])
+}

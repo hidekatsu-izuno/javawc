@@ -22,7 +22,8 @@ pub(in crate::wasm::bytecode) fn enumerate<R: Read + Seek>(
     const METHOD_NAME: u32 = 14;
     const RETURN: u32 = 15;
     let methods = kind == Kind::Method;
-    let header = if methods { 2 } else { 0 };
+    let throws_slot = if methods { 2 } else { 0 };
+    let header = throws_slot + 1;
 
     let class = linker.builtin_instance(Builtin::Class);
     let classes = linker.classes.load("[Ljava/lang/Class;")?;
@@ -50,7 +51,7 @@ pub(in crate::wasm::bytecode) fn enumerate<R: Read + Seek>(
     ]);
     documents::field(class, CLASS_ID, OWNER, &mut code);
     code.extend([
-        W::I32Const(i32::from(public)),
+        W::I32Const(i32::from(public) | dynamic_class::INCLUDE_THROWS),
         W::I32Const(0),
         W::ArrayNewDefault(integers),
         W::I32Const(0),
@@ -110,6 +111,7 @@ pub(in crate::wasm::bytecode) fn enumerate<R: Read + Seek>(
         value: TYPE,
         kind: PARAMETER_KIND,
         cause: CAUSE,
+        field: false,
         chars,
         string,
     };
@@ -134,6 +136,38 @@ pub(in crate::wasm::bytecode) fn enumerate<R: Read + Seek>(
         resolve.emit(linker, &mut code)?;
         code.push(W::LocalSet(RETURN));
     }
+
+    // Declared exceptions are resolved by the defining loader after
+    // parameter and return types, even if getExceptionTypes is never called.
+    code.extend([
+        W::LocalGet(SIGNATURE),
+        W::RefCastNonNull(HeapType::Concrete(refs)),
+        W::I32Const(throws_slot),
+        W::ArrayGet(refs),
+        W::LocalTee(SIGNATURE),
+        W::RefIsNull,
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+        W::I32Const(0),
+        W::LocalSet(PARAMETER_INDEX),
+        W::Block(BlockType::Empty),
+        W::Loop(BlockType::Empty),
+        W::LocalGet(PARAMETER_INDEX),
+        W::LocalGet(SIGNATURE),
+        W::RefCastNonNull(HeapType::Concrete(integers)),
+        W::ArrayLen,
+        W::I32GeU,
+        W::BrIf(1),
+    ]);
+    code.extend([
+        W::LocalGet(OWNER),
+        W::RefCastNonNull(HeapType::Concrete(class)),
+    ]);
+    references::read_element(SIGNATURE, PARAMETER_INDEX, integers, &mut code);
+    linker.resolve_class_constant(&mut code)?;
+    code.push(W::Drop);
+    references::advance(PARAMETER_INDEX, &mut code);
+    code.push(W::End);
 
     // The host returns member id and modifiers together for each signature.
     for (offset, local) in [(0, MEMBER), (1, FLAGS)] {
@@ -189,6 +223,7 @@ pub(super) struct TypeResolution {
     pub value: u32,
     pub kind: u32,
     pub cause: u32,
+    pub field: bool,
     pub chars: u32,
     pub string: u32,
 }
@@ -216,7 +251,7 @@ impl TypeResolution {
             W::StructNew(self.string),
             W::LocalSet(self.value),
         ]);
-        resolve_type(self.owner, self.value, self.cause, linker, code)?;
+        resolve_type(self.owner, self.value, self.cause, self.field, linker, code)?;
         code.push(W::End);
         Ok(())
     }
@@ -226,6 +261,7 @@ fn resolve_type<R: Read + Seek>(
     owner: u32,
     name: u32,
     cause: u32,
+    field: bool,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<()> {
@@ -249,6 +285,23 @@ fn resolve_type<R: Read + Seek>(
         W::Call(replace),
         W::LocalSet(name),
     ]);
+    if field && linker.classes.target_release() <= 11 {
+        let char_at = documents::virtual_call(Builtin::String, "charAt", "(I)C", linker)?;
+        code.extend([
+            W::LocalGet(name),
+            W::I32Const(0),
+            W::Call(char_at),
+            W::I32Const(i32::from(b'[')),
+            W::I32Ne,
+            W::If(BlockType::Empty),
+            W::Call(super::super::super::concat::word("L", linker)),
+            W::LocalGet(name),
+            W::Call(super::super::super::concat::word(";", linker)),
+            W::Call(linker.concatenate_strings(3)),
+            W::LocalSet(name),
+            W::End,
+        ]);
+    }
     code.extend(exceptions::new_throwable(
         no_definition,
         W::LocalGet(cause),

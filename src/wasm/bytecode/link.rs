@@ -83,6 +83,8 @@ struct PackageKey {
     location: PackageLocation,
 }
 
+use deployment::injection::Bean;
+
 #[derive(Clone, Eq, Hash, PartialEq)]
 enum Task {
     Method(MethodRef),
@@ -132,6 +134,8 @@ enum Task {
     DrainTaskScopes,
     Virtual(VirtualCall),
     HandleInvoke(u32, MethodRef),
+    BeanFactory(Bean),
+    ProviderTarget(Bean),
     DirectHandleAdapter(usize),
     DirectHandlePage(usize),
     SpecialLookupPage(usize),
@@ -169,6 +173,7 @@ enum Task {
     DynamicConstant(u32, u16),
     MethodHandleLiteral(u32, u16),
     CopyConstantFailure,
+    BuiltinClassStream,
     ResourceSearch,
     ResourceUrlByAddress,
     NativeUrlConstructor,
@@ -181,7 +186,7 @@ enum Task {
     Mirror(u32),
     ProxyOriginMirror(u32),
     ClassPackage,
-    Package(PackageKey, Option<usize>),
+    Package(PackageKey, Option<usize>, Option<usize>),
     LoaderPackageMap,
     RegisterLoaderPackage,
     RegisterPackageName(String, u8, bool),
@@ -215,7 +220,7 @@ enum Task {
     GuestExit,
     ResolveClass,
     ResolveClassPage(u32),
-    ArchiveClassMissingDependency(String),
+    ArchiveClassMissingDependency(String, exceptions::DefinitionDepth, u8),
     ResolveLinkageClass,
     VerifyHandlerType,
     LoadVerificationClass,
@@ -224,6 +229,7 @@ enum Task {
     ForName(u8),
     ReflectForName(u32),
     LoaderStep(resource::delegation::Step),
+    LookupInitialization(super::language::lookup::initialization::Step),
     ForNameLookup,
     ForNameWithoutInitialization {
         public_call: bool,
@@ -252,6 +258,7 @@ enum Task {
     ObjectOutputDescriptor(resource::serialization::Target),
     ObjectOutputFields(u32),
     ObjectOutputDefaultFields(u32),
+    CastDetail,
     ClassAssignable,
     DefinedClassAssignable,
     RawClassInterfaces,
@@ -375,9 +382,10 @@ enum Task {
     MapHelper(collections::map::Helper),
     EnumMapNull,
     BundleRequest(bundles::Scope, bundles::Request),
+    ClearBundleEntries(Option<bundles::Scope>),
     BundleCandidate(bundles::Scope),
     BundlePath(bundles::Scope),
-    BundleFactory(bundles::Source, u32),
+    BundleFactory(bundles::Source),
     Services(services::Helper),
     StackCapture(stack_trace::Capture),
     StackPrint(stack_trace::Sink),
@@ -451,6 +459,10 @@ pub(super) struct Linker<R> {
     queue: Vec<Task>,
     indices: HashMap<Task, u32>,
     hint_sets: Vec<Vec<u32>>,
+    bean_factories: HashMap<Bean, Body>,
+    pub(super) bean_path: Vec<Bean>,
+    pub(super) bean_bindings: HashMap<deployment::injection::Request, Bean>,
+    pub(super) servlet_singletons: Vec<(u32, Vec<u32>)>,
     handle_adapters: Vec<Option<Body>>,
     // Resolved non-virtual function and complete handle type, including receiver.
     pub(super) special_adapters: HashMap<(u32, u32), u32>,
@@ -480,6 +492,7 @@ pub(super) struct Linker<R> {
     checked_verification: HashSet<u32>,
     deferred_archive_verification: BTreeSet<u32>,
     data: PassiveData,
+    pub(super) resources: archive_runtime::resources::Builder,
     streams: [Option<u32>; 2],
     streams_initialized: [Option<u32>; 2],
     standard_input: Option<resource::buffered::InputField>,
@@ -499,9 +512,13 @@ pub(super) struct Linker<R> {
     display_locale: Option<u32>,
     filesystem_singletons: [Option<u32>; super::filesystem::path::system::SINGLETON_COUNT],
     loading_filesystem_providers: Option<u32>,
+    module_bundle_caches: HashMap<bundles::Scope, u32>,
+    loader_bundle_cache: Option<u32>,
+    bundle_sources: Option<Vec<(String, bundles::Source)>>,
     bundle_catalogues: HashMap<bundles::Scope, Vec<bundles::Entry>>,
     resource_table: Option<Table>,
-    pub(super) web_payload: Option<u32>,
+    pub(super) stream_ranges: HashMap<Vec<u16>, [i32; 3]>,
+    pub(super) web_payload: Option<i64>,
     service_catalogue: Option<services::Catalogue>,
     trace_layout: Option<stack_trace::CaptureLayout>,
     monitor_snapshots: bool,
@@ -541,6 +558,7 @@ pub(super) struct Linker<R> {
     package_registrations: BTreeMap<u32, Option<u32>>,
     generic_queries: generic::Plan,
     lambdas: HashMap<u32, lambda::Lambda>,
+    pub(super) servlet_lifecycle_flags: HashMap<u32, u32>,
     servlet: Option<deployment::Plan>,
     servlet_default_locale: Option<(u32, u32)>,
 }
@@ -552,6 +570,10 @@ impl<R: Read + Seek> Linker<R> {
             queue: Vec::new(),
             indices: HashMap::new(),
             hint_sets: Vec::new(),
+            bean_factories: HashMap::new(),
+            bean_path: Vec::new(),
+            bean_bindings: HashMap::new(),
+            servlet_singletons: Vec::new(),
             handle_adapters: Vec::new(),
             special_adapters: HashMap::new(),
             handle_features: Default::default(),
@@ -580,6 +602,7 @@ impl<R: Read + Seek> Linker<R> {
             checked_verification: HashSet::new(),
             deferred_archive_verification: BTreeSet::new(),
             data: PassiveData::default(),
+            resources: Default::default(),
             streams: [None; 2],
             streams_initialized: [None; 2],
             standard_input: None,
@@ -599,8 +622,12 @@ impl<R: Read + Seek> Linker<R> {
             display_locale: None,
             filesystem_singletons: [None; super::filesystem::path::system::SINGLETON_COUNT],
             loading_filesystem_providers: None,
+            module_bundle_caches: HashMap::new(),
+            loader_bundle_cache: None,
+            bundle_sources: None,
             bundle_catalogues: HashMap::new(),
             resource_table: None,
+            stream_ranges: HashMap::new(),
             web_payload: None,
             service_catalogue: None,
             trace_layout: None,
@@ -641,6 +668,7 @@ impl<R: Read + Seek> Linker<R> {
             package_registrations: BTreeMap::new(),
             generic_queries: generic::Plan::default(),
             lambdas: HashMap::new(),
+            servlet_lifecycle_flags: HashMap::new(),
             servlet: None,
             servlet_default_locale: None,
         }
@@ -1039,6 +1067,10 @@ impl<R: Read + Seek> Linker<R> {
         Ok(global)
     }
 
+    pub(super) fn servlet_deployment(&mut self) -> Option<&mut deployment::Plan> {
+        self.servlet.as_mut()
+    }
+
     pub fn has_servlet_error_pages(&self) -> bool {
         self.servlet
             .as_ref()
@@ -1050,6 +1082,10 @@ impl<R: Read + Seek> Linker<R> {
             .as_ref()
             .is_some_and(|plan| plan.has_attribute_listeners(scope))
             .then(|| self.servlet_phase(deployment::Phase::AttributeChange(scope)))
+    }
+
+    pub fn distributable_sessions(&self) -> bool {
+        self.servlet.as_ref().is_some_and(|plan| plan.distributable)
     }
 
     pub fn session_event(&mut self, phase: deployment::Phase) -> Option<u32> {
@@ -1551,6 +1587,30 @@ impl<R: Read + Seek> Linker<R> {
         global
     }
 
+    pub fn bundle_cache(&mut self, scope: bundles::Scope, entry: u32) -> u32 {
+        if !matches!(
+            scope,
+            bundles::Scope::Module { .. } | bundles::Scope::Named(_)
+        ) {
+            return self.loader_bundle_cache(entry);
+        }
+        if let Some(&global) = self.module_bundle_caches.get(&scope) {
+            return global;
+        }
+        let global = self.global(Value::Ref(entry));
+        self.module_bundle_caches.insert(scope, global);
+        global
+    }
+
+    pub fn loader_bundle_cache(&mut self, entry: u32) -> u32 {
+        if let Some(global) = self.loader_bundle_cache {
+            return global;
+        }
+        let global = self.global(Value::Ref(entry));
+        self.loader_bundle_cache = Some(global);
+        global
+    }
+
     pub fn bundle_candidate(&mut self, scope: bundles::Scope) -> u32 {
         self.request(Task::BundleCandidate(scope))
     }
@@ -1559,31 +1619,44 @@ impl<R: Read + Seek> Linker<R> {
         self.request(Task::BundlePath(scope))
     }
 
-    pub fn bundle_factory(&mut self, source: bundles::Source, cache: u32) -> u32 {
-        self.request(Task::BundleFactory(source, cache))
+    pub fn bundle_factory(&mut self, source: bundles::Source) -> u32 {
+        self.request(Task::BundleFactory(source))
     }
 
-    pub fn bundle_entries(&mut self, scope: bundles::Scope) -> Result<Vec<bundles::Entry>> {
-        if let Some(entries) = self.bundle_catalogues.get(&scope) {
-            return Ok(entries.clone());
+    pub fn clear_bundle_entries(&mut self, caller: Option<bundles::Scope>) -> u32 {
+        self.request(Task::ClearBundleEntries(caller))
+    }
+
+    // Emit after reachability analysis. Clearing the loader must not create
+    // a cache for every hypothetical caller/target pair in the module graph.
+    fn clear_bundle_body(&self, caller: Option<bundles::Scope>) -> Body {
+        let mut globals: Vec<_> = self.module_bundle_caches.iter()
+            .filter(|(scope, _)| caller.is_none_or(|origin| {
+                **scope == origin || matches!(scope, bundles::Scope::Module {caller,..} if *caller == origin.caller())
+            }))
+            .map(|(_, &cache)| cache)
+            .collect();
+        globals.sort_unstable();
+        let mut code = Vec::with_capacity(2 * globals.len() + 1);
+        for cache in globals {
+            code.extend([W::RefNull(NULL_REF), W::GlobalSet(cache)]);
         }
-        let entry_type = self
-            .classes
-            .load_builtin(Builtin::Collections(collections::Class::BundleCacheEntry));
-        let names = if scope.module_name().is_some() {
-            Vec::new()
-        } else {
-            self.classes.bundle_class_names()
-        };
-        let mut entries = Vec::new();
-        for name in names {
+        code.push(W::End);
+        Body::new([], code)
+    }
+
+    pub fn bundle_request(&mut self, scope: bundles::Scope, request: bundles::Request) -> u32 {
+        self.request(Task::BundleRequest(scope, request))
+    }
+
+    fn index_bundles(&mut self) -> Result<Vec<(String, bundles::Source)>> {
+        let mut sources = Vec::new();
+        for name in self.classes.bundle_class_names() {
             let class = self
                 .classes
                 .load(&name)
                 .with_context(|| format!("loading resource bundle {name}"))?;
-            let module = self.class_scope(Some(class)).1;
-            if module.map(|module| module.name) == scope.module_name()
-                && self.classes.access(class) & ABSTRACT == 0
+            if self.classes.access(class) & ABSTRACT == 0
                 && self.classes.file(class).is_some_and(|file| {
                     file.methods.iter().any(|method| {
                         method.name == CONSTRUCTOR
@@ -1592,29 +1665,103 @@ impl<R: Read + Seek> Linker<R> {
                     })
                 })
             {
-                entries.push(bundles::Entry {
-                    name: name.replace('/', "."),
-                    source: bundles::Source::Class(class),
-                    cache: self.global(Value::Ref(entry_type)),
-                });
+                sources.push((name.replace('/', "."), bundles::Source::Class(class)));
             }
         }
-        if scope == bundles::Scope::Archive {
-            for (name, resource) in self.classes.resource_names() {
-                let Ok(name) = String::from_utf16(&name) else {
-                    continue;
-                };
-                if let Some(stem) = name.strip_suffix(".properties")
-                    && !stem.contains('.')
-                    && let Some(entry) = resource.entries.first()
-                {
-                    entries.push(bundles::Entry {
-                        name: stem.replace('/', "."),
-                        source: bundles::Source::Properties(*entry),
-                        cache: self.global(Value::Ref(entry_type)),
-                    });
+        for (name, resource) in self.classes.resource_names() {
+            let Ok(name) = String::from_utf16(&name) else {
+                continue;
+            };
+            if let Some(stem) = name.strip_suffix(".properties")
+                && !stem.contains('.')
+            {
+                for entry in resource.entries {
+                    sources.push((stem.replace('/', "."), bundles::Source::Properties(entry)));
                 }
             }
+        }
+        Ok(sources)
+    }
+
+    // An SPI provider looks up bundles only in its own module. Keep all
+    // deployment sources here, including private packages and duplicate paths.
+    pub fn provider_bundles(&mut self) -> Result<Vec<(String, bundles::Source, Option<String>)>> {
+        if self.bundle_sources.is_none() {
+            self.bundle_sources = Some(self.index_bundles()?);
+        }
+        Ok(self
+            .bundle_sources
+            .as_ref()
+            .unwrap()
+            .iter()
+            .map(|(name, source)| {
+                let owner = match *source {
+                    bundles::Source::Class(class) => self
+                        .classes
+                        .archive_module(class)
+                        .map(|id| &self.classes.archive_modules()[&id]),
+                    bundles::Source::Properties(entry) => self.classes.resource_module(entry),
+                };
+                (
+                    name.clone(),
+                    *source,
+                    owner.map(|module| module.name.clone()),
+                )
+            })
+            .collect())
+    }
+
+    pub fn bundle_entries(&mut self, scope: bundles::Scope) -> Result<Vec<bundles::Entry>> {
+        if let Some(entries) = self.bundle_catalogues.get(&scope) {
+            return Ok(entries.clone());
+        }
+        if matches!(scope, bundles::Scope::Named(_)) {
+            return Ok(Vec::new());
+        }
+        if self.bundle_sources.is_none() {
+            self.bundle_sources = Some(self.index_bundles()?);
+        }
+        let mut entries = Vec::new();
+        let mut properties = HashSet::new();
+        let caller = scope
+            .caller()
+            .map(|unit| self.classes.archive_modules()[&unit].name.clone());
+        for (name, source) in self.bundle_sources.as_ref().unwrap() {
+            let source = *source;
+            let owner = match source {
+                bundles::Source::Class(class) => self
+                    .classes
+                    .archive_module(class)
+                    .map(|id| &self.classes.archive_modules()[&id]),
+                bundles::Source::Properties(entry) => self.classes.resource_module(entry),
+            };
+            if let Some(module) = owner {
+                let package = name.rsplit_once('.').map_or("", |(pkg, _)| pkg);
+                let direct = matches!(scope, bundles::Scope::Module { target, .. }
+                    if self.classes.archive_modules()[&target].name == module.name);
+                // A direct module lookup checks qualified opens against the caller.
+                // Loader fallback can find classes via loadClass, but getResource
+                // can only see properties in unconditionally open packages.
+                let recipient = if direct || matches!(source, bundles::Source::Class(_)) {
+                    caller.as_deref()
+                } else {
+                    None
+                };
+                if module.packages.contains(package)
+                    && !self
+                        .classes
+                        .module_package_access(&module.name, package, recipient, true)
+                {
+                    continue;
+                }
+            }
+            if matches!(source, bundles::Source::Properties(_)) && !properties.insert(name) {
+                continue;
+            }
+            entries.push(bundles::Entry {
+                name: name.clone(),
+                source,
+            });
         }
         self.bundle_catalogues.insert(scope, entries.clone());
         Ok(entries)
@@ -1673,6 +1820,13 @@ impl<R: Read + Seek> Linker<R> {
         self.request(Task::BootPhase(launch, phase))
     }
 
+    pub(super) fn lookup_initialization(
+        &mut self,
+        step: super::language::lookup::initialization::Step,
+    ) -> u32 {
+        self.request(Task::LookupInitialization(step))
+    }
+
     pub(super) fn loader_step(&mut self, step: resource::delegation::Step) -> u32 {
         self.request(Task::LoaderStep(step))
     }
@@ -1717,6 +1871,19 @@ impl<R: Read + Seek> Linker<R> {
             self.special_lookup.query(caller, owner, None);
         }
         self.request(Task::HandleFindSpecial)
+    }
+
+    pub(super) fn provider_target(&mut self, bean: Bean) -> u32 {
+        self.request(Task::ProviderTarget(bean))
+    }
+
+    pub(super) fn bean_factory(&self, bean: &Bean) -> Option<u32> {
+        self.indices.get(&Task::BeanFactory(bean.clone())).copied()
+    }
+
+    pub(super) fn register_bean_factory(&mut self, bean: Bean, body: Body) -> u32 {
+        self.bean_factories.insert(bean.clone(), body);
+        self.request(Task::BeanFactory(bean))
     }
 
     pub(super) fn direct_handle_adapter(&mut self, body: Body) -> u32 {
@@ -1785,6 +1952,60 @@ impl<R: Read + Seek> Linker<R> {
 
     pub fn module_resource_names(&mut self) -> u32 {
         self.request(Task::ModuleResourceNames)
+    }
+
+    // A literal mirror of a class in the ordinary unnamed application archive
+    // has a known defining loader. No virtual URL / JarURLConnection fallback
+    // needs to be linked solely for this call.
+    pub(super) fn builtin_stream(
+        &mut self,
+        owner: u32,
+        literal: Option<u32>,
+        code: &mut Vec<W<'static>>,
+    ) -> Result<bool> {
+        if self.classes.archive_unit(owner).is_none()
+            || self.classes.separate_application_loader()
+            || !self.classes.archive_modules().is_empty()
+            || self.classes.defined_identity(owner).is_some()
+            || self.verifies_references_at_runtime(owner)
+            || self.caller_loader_scope(owner) != resource::SYSTEM
+        {
+            return Ok(false);
+        }
+        let class = self.classes.name(owner);
+        let prefix = class.rfind('/').map(|n| class[..=n].to_owned());
+        if let Some(id) = literal
+            && let Task::Literal(path) = &self.queue[id as usize]
+        {
+            let name = if let Some(rest) = path.strip_prefix(&[u16::from(b'/')]) {
+                rest.to_vec()
+            } else {
+                prefix
+                    .as_deref()
+                    .unwrap_or("")
+                    .encode_utf16()
+                    .chain(path.iter().copied())
+                    .collect()
+            };
+            let table = self.resource_table()?;
+            let remap = self.classes.servlet_namespace_remapped()
+                && name.iter().copied().take(6).eq("javax/".encode_utf16());
+            if !remap && let Some(&[start, length, flags]) = self.stream_ranges.get(&name) {
+                code.extend([
+                    W::Drop,
+                    W::Drop,
+                    W::I32Const(start),
+                    W::I32Const(start),
+                    W::I32Const(start + length),
+                    W::I32Const(flags),
+                    W::I64Const(table.payload),
+                    W::StructNew(table.stream),
+                ]);
+                return Ok(true);
+            }
+        }
+        code.push(W::Call(self.request(Task::BuiltinClassStream)));
+        Ok(true)
     }
 
     pub fn resource_table(&mut self) -> Result<Table> {
@@ -2009,7 +2230,15 @@ impl<R: Read + Seek> Linker<R> {
             let global = self.global(Value::Ref(class));
             self.package_objects.insert(key.clone(), global);
         }
-        Some(self.request(Task::Package(key, origin)))
+        let predefine = if key.loader == resource::APPLICATION
+            && key.location == PackageLocation::ClassPath
+            && self.classes.split_package(&key.name)
+        {
+            origin.and_then(|unit| self.classes.boot_package_predefinition(owner, unit))
+        } else {
+            None
+        };
+        Some(self.request(Task::Package(key, origin, predefine)))
     }
 
     fn split_package_registration(&mut self, class: u32) -> Option<u32> {
@@ -2050,7 +2279,12 @@ impl<R: Read + Seek> Linker<R> {
         })
     }
 
-    fn package_definition(&mut self, key: PackageKey, origin: Option<usize>) -> Definition {
+    fn package_definition(
+        &mut self,
+        key: PackageKey,
+        origin: Option<usize>,
+        predefine: Option<usize>,
+    ) -> Definition {
         use super::language::{Class, package};
 
         let section = format!("{}/", key.name);
@@ -2085,14 +2319,32 @@ impl<R: Read + Seek> Linker<R> {
             location.as_deref(),
             self,
         );
-        let validation = if let Some(unit) = origin
+        let mut validation = Vec::new();
+        if let Some(unit) = predefine {
+            let define = self.request(Task::Package(key.clone(), Some(unit), None));
+            validation.extend([
+                W::GlobalGet(global),
+                W::RefIsNull,
+                W::If(BlockType::Empty),
+                W::Call(define),
+                W::Drop,
+                W::End,
+            ]);
+        }
+        if let Some(unit) = origin
             && key.location == PackageLocation::ClassPath
             && self.classes.split_package(&key.name)
         {
-            package::verify_origin(class, global, unit, &name, location.is_some(), self)
-        } else {
-            Vec::new()
-        };
+            validation.extend(package::verify_origin(
+                class,
+                global,
+                unit,
+                &name,
+                location.is_some(),
+                key.loader,
+                self,
+            ));
+        }
         Definition::Package {
             class,
             global,
@@ -2207,12 +2459,20 @@ impl<R: Read + Seek> Linker<R> {
         let Value::Ref(class) = kind else {
             unreachable!("invalid Class mirror type")
         };
-        let chars = self.classes.load("[C")?;
-        let [access, cache] = self.class_resolution_checks();
         code.extend([
             W::Call(mirror),
             W::RefCastNonNull(HeapType::Concrete(class)),
             W::I32Const(i32::from(index)),
+        ]);
+        self.resolve_class_constant(code)?;
+        Ok(kind)
+    }
+
+    // The declaring mirror and its CONSTANT_Class index are on the stack.
+    pub(super) fn resolve_class_constant(&mut self, code: &mut Vec<W<'static>>) -> Result<()> {
+        let chars = self.classes.load("[C")?;
+        let [access, cache] = self.class_resolution_checks();
+        code.extend([
             W::I32Const(0),
             W::ArrayNewDefault(chars),
             W::RefFunc(self.load_verification_class()),
@@ -2220,7 +2480,7 @@ impl<R: Read + Seek> Linker<R> {
             W::RefFunc(cache),
             W::Call(self.import(Import::ResolveClassConstant)),
         ]);
-        Ok(kind)
+        Ok(())
     }
 
     pub(super) fn emit_symbolic_field(
@@ -2974,6 +3234,18 @@ impl<R: Read + Seek> Linker<R> {
             return None;
         }
         let name = String::from_utf16(units).ok()?.replace('.', "/");
+        // An alias names a different binary mirror. The general lookup path
+        // normalizes it before checking the loader's initiating-class table.
+        if self.classes.servlet_namespace_remapped()
+            && (crate::java::classfile::jakarta_suffix(&name, '/').is_some()
+                || self
+                    .classes
+                    .jakarta_aliases
+                    .as_ref()
+                    .is_some_and(|a| a.contains_key(&name)))
+        {
+            return None;
+        }
         if name.starts_with("javawc/internal/") {
             return None;
         }
@@ -3909,21 +4181,41 @@ impl<R: Read + Seek> Linker<R> {
             let application = self.application_loader();
             for name in self.classes.classpath_class_names() {
                 if let Err(error) = self.classes.load(&name) {
-                    let dependency = error
-                        .downcast_ref::<LinkageFailure>()
-                        .filter(|failure| failure.class == Builtin::NoClassDefFoundError)
-                        .and_then(|failure| failure.message.as_deref())
-                        .filter(|missing| *missing != name);
-                    // Loading the archive entry failed while resolving a different
-                    // class. Preserve that dependency and its loader exception.
-                    let mirror = dependency.map(|missing| {
-                        self.request(Task::ArchiveClassMissingDependency(missing.into()))
-                    });
                     let scope = if self.classes.launcher_class(&name) {
                         resource::SYSTEM
                     } else {
                         application
                     };
+                    let dependency = error
+                        .downcast_ref::<LinkageFailure>()
+                        .filter(|failure| failure.class == Builtin::NoClassDefFoundError)
+                        .and_then(|failure| {
+                            Some((failure.message.as_deref()?, failure.definitions))
+                        })
+                        .filter(|(missing, _)| *missing != name);
+                    let mirror = dependency.map(|(missing, mut depth)| {
+                        // A regular JAR is defined by the system loader.
+                        if application == resource::SYSTEM {
+                            depth.system += depth.application;
+                            depth.application = 0;
+                        }
+                        if scope == resource::SYSTEM && application != scope {
+                            // Match the delegated lookup before the parent-only record.
+                            let delegated = self.request(Task::ArchiveClassMissingDependency(
+                                missing.into(),
+                                depth,
+                                application,
+                            ));
+                            let record =
+                                self.class_name_record(&name, application, Some(delegated));
+                            self.unlinked_class_names.push(record);
+                        }
+                        self.request(Task::ArchiveClassMissingDependency(
+                            missing.into(),
+                            depth,
+                            scope,
+                        ))
+                    });
                     let record = self.class_name_record(&name, scope, mirror);
                     self.unlinked_class_names.push(record);
                 }
@@ -4321,6 +4613,34 @@ impl<R: Read + Seek> Linker<R> {
     }
 
     pub fn checked_cast(&mut self, class: u32, temporary: u32, code: &mut Vec<W<'static>>) {
+        self.checked_cast_impl(class, temporary, false, code);
+    }
+
+    pub fn bytecode_cast(&mut self, class: u32, temporary: u32, code: &mut Vec<W<'static>>) {
+        self.checked_cast_impl(class, temporary, true, code);
+    }
+
+    pub fn cast_failure(&mut self, source: u32, target: W<'static>, code: &mut Vec<W<'static>>) {
+        code.extend([
+            W::LocalGet(source),
+            target,
+            W::Call(self.request(Task::CastDetail)),
+            W::LocalSet(source),
+        ]);
+        exceptions::throw_new_with_message(
+            self.exception(Builtin::ClassCastException),
+            W::LocalGet(source),
+            code,
+        );
+    }
+
+    fn checked_cast_impl(
+        &mut self,
+        class: u32,
+        temporary: u32,
+        detailed: bool,
+        code: &mut Vec<W<'static>>,
+    ) {
         if class == OBJECT {
             return;
         }
@@ -4333,9 +4653,14 @@ impl<R: Read + Seek> Linker<R> {
         ]);
         self.type_test(class, code);
         code.extend([W::I32Eqz, W::If(BlockType::Empty)]);
-        code.extend(exceptions::throw_new(
-            self.exception(Builtin::ClassCastException),
-        ));
+        if detailed {
+            let target = self.class_mirror(class).1;
+            self.cast_failure(temporary, W::Call(target), code);
+        } else {
+            code.extend(exceptions::throw_new(
+                self.exception(Builtin::ClassCastException),
+            ));
+        }
         code.extend([W::End, W::End, W::LocalGet(temporary)]);
     }
 
@@ -4430,9 +4755,16 @@ impl<R: Read + Seek> Linker<R> {
             .classes
             .builtin_method(method.owner, &target.name, &target.descriptor)
         {
-            let scope = match self.class_scope(Some(from)).1 {
-                Some(module) => bundles::Scope::Named(module),
-                None => bundles::Scope::Archive,
+            let scope = match (
+                self.classes.archive_module(from),
+                self.class_scope(Some(from)).1,
+            ) {
+                (Some(unit), _) => bundles::Scope::Module {
+                    target: unit,
+                    caller: Some(unit),
+                },
+                (_, Some(module)) => bundles::Scope::Named(module),
+                _ => bundles::Scope::Archive,
             };
             return Ok(self.request(Task::BundleRequest(scope, operation)));
         }
@@ -4980,6 +5312,13 @@ impl<R: Read + Seek> Linker<R> {
 
     pub(super) fn reflect_missing_executable(&mut self) -> u32 {
         self.request(Task::ReflectMissingExecutable)
+    }
+
+    pub(super) fn defined_constructors(&mut self, public: bool) -> u32 {
+        self.request(Task::EnumerateDefinedMembers(
+            MemberKind::Constructor,
+            public,
+        ))
     }
 
     pub(super) fn declared_public_methods(&mut self) -> u32 {
@@ -5718,6 +6057,40 @@ impl<R: Read + Seek> Linker<R> {
                     PROTECTED,
                 )
             }
+            (
+                Builtin::ZipReader(super::zip_reader::Class::DeflaterInput),
+                "def",
+                "Ljava/util/zip/Deflater;",
+            ) => (
+                super::zip_reader::inflating::DEF,
+                Value::Ref(
+                    self.classes
+                        .load_builtin(Builtin::ZipReader(super::zip_reader::Class::Deflater)),
+                ),
+                PROTECTED | FINAL,
+            ),
+            (Builtin::ZipReader(super::zip_reader::Class::DeflaterInput), "buf", "[B") => (
+                super::zip_reader::inflating::BUFFER,
+                Value::Ref(self.classes.load("[B").ok()?),
+                PROTECTED | FINAL,
+            ),
+            (
+                Builtin::ZipReader(super::zip_reader::Class::InflaterOutput),
+                "inf",
+                "Ljava/util/zip/Inflater;",
+            ) => (
+                super::zip_reader::output::DEF,
+                Value::Ref(
+                    self.classes
+                        .load_builtin(Builtin::ZipReader(super::zip_reader::Class::Inflater)),
+                ),
+                PROTECTED | FINAL,
+            ),
+            (Builtin::ZipReader(super::zip_reader::Class::InflaterOutput), "buf", "[B") => (
+                super::zip_reader::output::BUFFER,
+                Value::Ref(self.classes.load("[B").ok()?),
+                PROTECTED | FINAL,
+            ),
             (
                 Builtin::ZipReader(super::zip_reader::Class::Deflating),
                 "def",
@@ -6691,6 +7064,26 @@ impl<R: Read + Seek> Linker<R> {
                 failure: None,
             });
         }
+        if self.classes.target_release() >= 9
+            && self.classes.builtin(class)
+                == Some(Builtin::Collections(
+                    collections::Class::PropertyResourceBundle,
+                ))
+        {
+            return Ok(Definition::Method(
+                Signature {
+                    params: Vec::new(),
+                    result: None,
+                },
+                Body::new(
+                    [],
+                    vec![
+                        W::Call(self.import(Import::InitializePropertyBundle)),
+                        W::End,
+                    ],
+                ),
+            ));
+        }
         if self.classes.builtin(class) == Some(Builtin::System) {
             return Ok(Definition::System(
                 self.classes.load_builtin(Builtin::PrintStream),
@@ -6712,7 +7105,9 @@ impl<R: Read + Seek> Linker<R> {
                     continue;
                 }
                 let field = self.object_constant(builtin, name).index;
-                if builtin == Builtin::Language(super::language::Class::FormatProcessor) {
+                if builtin == Builtin::Collections(collections::Class::BundleControl) {
+                    collections::resource_bundle::control::format_list(name, self, &mut code)?;
+                } else if builtin == Builtin::Language(super::language::Class::FormatProcessor) {
                     let locale = Builtin::Collections(collections::Class::Locale);
                     let root = self.object_constant(locale, "ROOT");
                     let locale_class = self.classes.load_builtin(locale);
@@ -7204,7 +7599,11 @@ impl<R: Read + Seek> Linker<R> {
         Ok(Body::new(locals, code))
     }
 
-    fn virtual_cases(&self, call: &VirtualCall) -> impl Iterator<Item = (u32, DispatchTarget)> {
+    fn virtual_cases(
+        &self,
+        call: &VirtualCall,
+        summaries: &simple_methods::Summaries,
+    ) -> impl Iterator<Item = (u32, DispatchTarget)> {
         // Class indices are assigned parent-first, so a subtype case must
         // be tried before a match for any of its supertypes.
         self.implementations
@@ -7212,13 +7611,15 @@ impl<R: Read + Seek> Linker<R> {
             .into_iter()
             .flat_map(move |targets| {
                 targets.iter().rev().filter_map(move |(&class, &target)| {
+                    let target = summaries.canonical(target);
                     let inherited = self.classes.component(class).is_none()
                         && self
                             .classes
                             .ancestors(class)
                             .skip(1)
                             .find_map(|ancestor| targets.get(&ancestor))
-                            == Some(&target);
+                            .map(|&parent| summaries.canonical(parent))
+                            == Some(target);
                     (!inherited).then_some((class, target))
                 })
             })
@@ -7249,11 +7650,11 @@ impl<R: Read + Seek> Linker<R> {
         if open.is_none()
             && builtin.is_none()
             && synthetic.is_none()
-            && let Some(summary) = summaries.common(self.virtual_cases(call))
+            && let Some(summary) = summaries.common(self.virtual_cases(call, summaries))
         {
             if let Some(error) = incompatible {
                 code.push(W::Block(BlockType::Empty));
-                for (class, _) in self.virtual_cases(call) {
+                for (class, _) in self.virtual_cases(call, summaries) {
                     code.extend([
                         W::LocalGet(0),
                         W::RefTestNonNull(HeapType::Concrete(class)),
@@ -7341,15 +7742,21 @@ impl<R: Read + Seek> Linker<R> {
         // in the submitting image. A final local type cannot be overridden.
         // Keep its callbacks in this image, where the nested subscription and
         // application subscriber are both known to the virtual dispatcher.
-        let local_http = |class| {
+        // An archive stream carries its own immutable payload key, including
+        // when passed from a different image. Its final type lets read() avoid
+        // a host receiver lookup on every byte.
+        let local_final = |class| {
             builtin.is_some()
-                && matches!(self.classes.builtin(class), Some(Builtin::Http(_)))
+                && matches!(
+                    self.classes.builtin(class),
+                    Some(Builtin::Http(_) | Builtin::ArchiveInputStream)
+                )
                 && self.classes.access(class) & FINAL != 0
         };
         if builtin.is_some() {
             for (class, target) in self
-                .virtual_cases(call)
-                .filter(|&(class, _)| local_http(class))
+                .virtual_cases(call, summaries)
+                .filter(|&(class, _)| local_final(class))
             {
                 emit_case(&mut code, class, target);
             }
@@ -7381,8 +7788,8 @@ impl<R: Read + Seek> Linker<R> {
             }
         }
         for (class, target) in self
-            .virtual_cases(call)
-            .filter(|&(class, _)| !local_http(class))
+            .virtual_cases(call, summaries)
+            .filter(|&(class, _)| !local_final(class))
         {
             emit_case(&mut code, class, target);
         }
@@ -7516,6 +7923,7 @@ impl VerificationFailure {
 }
 
 enum Definition {
+    ClearBundleEntries(Option<bundles::Scope>),
     HandleFindSpecial(Signature, Vec<W<'static>>, [u32; 2]),
     Method(Signature, Body),
     RegisterFinalizable(super::finalization::Registration),
@@ -7530,12 +7938,14 @@ enum Definition {
     EnumCompare(Signature, Vec<W<'static>>, u32, u32, u32),
     EnumLookup(Signature, enums::Query),
     ServletStart,
+    ServletDispatch,
     ServletStop,
     ServletAllow(servlet::methods::Allow),
     StackCapture(stack_trace::Capture, u32),
     MonitorAcquisitionDepth,
     LinkedClassCount,
     CopyConstantFailure {
+        missing: Vec<W<'static>>,
         throwable: u32,
         string: u32,
         function: u32,
@@ -7686,7 +8096,9 @@ pub fn compile_binary_entry<R: Read + Seek>(
     let mut linker = Linker::new(archive, target, preview);
     linker.classes.remap_servlet_namespace(remap);
     let reference = MethodRef {
-        class: class.replace('.', "/"),
+        class: linker
+            .classes
+            .canonical_archive_name(class.replace('.', "/")),
         name: name.into(),
         descriptor: format!("({descriptor}"),
     };
@@ -8362,6 +8774,7 @@ pub fn compile_binary_command_with_namespace<R: Read + Seek>(
         .set_builtin_abi(dynamic_class::BuiltinAbi::SharedState);
     linker.classes.remap_servlet_namespace(remap);
     linker.classes.enable_archive_linkage()?;
+    let class = linker.classes.canonical_archive_name(class);
     let launch = command_launch(&mut linker, class, boot, target, preview)?;
     let root = linker.request(Task::Start(launch));
     emit_archive(
@@ -8384,10 +8797,10 @@ fn command_launch<R: Read + Seek>(
         Err(error) => {
             // Only a missing archive class is a deferred loader failure.
             // Preserve diagnostics for malformed files and unavailable runtime APIs.
-            let Some(missing) = error
+            let Some((missing, definitions)) = error
                 .downcast_ref::<LinkageFailure>()
                 .filter(|failure| failure.class == Builtin::NoClassDefFoundError)
-                .and_then(|failure| failure.message.as_deref())
+                .and_then(|failure| Some((failure.message.as_deref()?, failure.definitions)))
             else {
                 return Err(error);
             };
@@ -8397,6 +8810,8 @@ fn command_launch<R: Read + Seek>(
             return Ok(Launch::Unresolved {
                 binary_name: concat::word(&missing.replace('/', "."), linker),
                 dependency: (missing != class).then(|| concat::word(missing, linker)),
+                signature_loader: None,
+                definitions,
             });
         }
     };
@@ -8406,32 +8821,48 @@ fn command_launch<R: Read + Seek>(
         "main class {class} is outside the root module"
     );
     let no_args = boot && command::boot::supports_no_args(&mut linker.classes);
+    let preview21 = target == JavaVersion::Java21 && preview;
     let entry = if boot {
+        // Boot calls getDeclaredMethod before invoking the entry point. This
+        // resolves even private declarations, but does not visit ancestors.
+        if let Some(file) = linker.classes.file(initial) {
+            for method in &file.methods {
+                if !method.name.starts_with('<')
+                    && let Some((missing, _, definitions)) =
+                        super::signature_resolution::missing_signature(&mut linker.classes, method)?
+                {
+                    let name = super::signature_resolution::missing_binary_name(&missing);
+                    return Ok(Launch::Unresolved {
+                        binary_name: concat::word(&name, linker),
+                        dependency: Some(concat::word(&missing, linker)),
+                        signature_loader: Some(linker.caller_loader_scope(initial)),
+                        definitions,
+                    });
+                }
+            }
+        }
         linker.boot_main(initial, no_args)
-    } else if target == JavaVersion::Java21 && preview {
-        linker.preview_main_21(initial)
     } else {
-        let modern = target == JavaVersion::Java25;
-        [command::MAIN_DESCRIPTOR, "()V"]
-            .into_iter()
-            .take(if modern { 2 } else { 1 })
-            .find_map(|descriptor| {
-                let method = MethodRef {
-                    class: class.clone(),
+        match command::lookup_main(&mut linker.classes, initial, preview21)? {
+            command::MainLookup::MissingType(missing) => {
+                return Ok(Failure::Signature(&missing).launch(&class, linker));
+            }
+            _ if preview21 => linker.preview_main_21(initial),
+            command::MainLookup::Absent => None,
+            command::MainLookup::Found {
+                owner,
+                descriptor,
+                access,
+            } => Some(MethodSlot {
+                owner,
+                access,
+                method: MethodRef {
+                    class: linker.classes.name(owner).into(),
                     name: "main".into(),
-                    descriptor: descriptor.into(),
-                };
-                linker
-                    .find_method(initial, &method, false)
-                    .ok()
-                    .filter(|slot| {
-                        if modern {
-                            slot.access & PRIVATE == 0
-                        } else {
-                            slot.access & PUBLIC != 0
-                        }
-                    })
-            })
+                    descriptor,
+                },
+            }),
+        }
     };
     let launch = match entry {
         None if boot => Launch::Missing {
@@ -8442,46 +8873,20 @@ fn command_launch<R: Read + Seek>(
             initialize: linker.initialize(initial),
             args: entry.method.descriptor.starts_with("([Ljava/lang/String;)"),
         },
-        None => {
-            // Traditional launchers look up the public method by parameter
-            // types first. A non-void return has its own diagnostic.
-            let mut failure = Failure::Missing;
-            if target != JavaVersion::Java25 && !(target == JavaVersion::Java21 && preview) {
-                let candidate = linker.classes.ancestors(initial).find_map(|owner| {
-                    linker
-                        .classes
-                        .file(owner)?
-                        .methods
-                        .iter()
-                        .find(|method| {
-                            method.name == "main"
-                                && method.access & PUBLIC != 0
-                                && method.descriptor.starts_with("([Ljava/lang/String;)")
-                        })
-                        .map(|method| method.access)
-                });
-                if let Some(access) = candidate {
-                    failure = if access & STATIC == 0 {
-                        Failure::NotStatic
-                    } else {
-                        Failure::ReturnType
-                    };
-                }
-            }
-            failure.launch(&class, linker)
+        None => return Ok(Failure::Missing.launch(&class, linker)),
+        Some(entry)
+            if target != JavaVersion::Java25 && !preview21 && entry.access & STATIC == 0 =>
+        {
+            return Ok(Failure::NotStatic.launch(&entry.method.class, linker));
         }
         Some(entry) if !boot && !entry.method.descriptor.ends_with(")V") => {
-            Failure::ReturnType.launch(&class, linker)
+            Failure::ReturnType.launch(&entry.method.class, linker)
         }
         Some(entry) => {
             let receiver = if entry.access & STATIC == 0 {
-                let preview_instance = target == JavaVersion::Java21 && preview;
-                if target != JavaVersion::Java25 && !preview_instance {
-                    return Ok(Failure::NotStatic.launch(&class, linker));
-                }
                 let abstract_class = linker.classes.access(initial) & ABSTRACT != 0;
-                if abstract_class && !preview_instance {
-                    return Ok(Failure::Abstract.launch(&class, linker));
+                if abstract_class && !preview21 {
+                    return Ok(Failure::Abstract.launch(&entry.method.class, linker));
                 }
                 let constructor = MethodRef {
                     class: class.clone(),
@@ -8489,10 +8894,12 @@ fn command_launch<R: Read + Seek>(
                     descriptor: "()V".into(),
                 };
                 let Ok(constructor) = linker.find_method(initial, &constructor, true) else {
-                    return Ok(Failure::Constructor.launch(&class, linker));
+                    return Ok(Failure::Constructor.launch(&entry.method.class, linker));
                 };
-                if constructor.access & PRIVATE != 0 {
-                    return Ok(Failure::Constructor.launch(&class, linker));
+                if constructor.access & PRIVATE != 0
+                    || command::missing_constructor_type(&mut linker.classes, initial)?
+                {
+                    return Ok(Failure::Constructor.launch(&entry.method.class, linker));
                 }
                 if abstract_class {
                     return Ok(Launch::AbstractInstance {
@@ -8506,11 +8913,19 @@ fn command_launch<R: Read + Seek>(
             } else {
                 None
             };
+            // The launcher validates a reflected declaration, then resolves
+            // the selected signature on the class being launched. A private
+            // superclass method can precede an interface default here.
+            let invoked = if !boot && target == JavaVersion::Java25 && receiver.is_some() {
+                linker.find_method(initial, &entry.method, false)?.method
+            } else {
+                entry.method.clone()
+            };
             Launch::Run(command::Entry {
                 boot,
                 args: entry.method.descriptor.starts_with("([Ljava/lang/String;)"),
                 discard_result: !entry.method.descriptor.ends_with(")V"),
-                main: linker.request(Task::Method(entry.method)),
+                main: linker.request(Task::Method(invoked)),
                 initialize: linker.initialize(initial),
                 receiver,
             })
@@ -8532,7 +8947,7 @@ pub fn compile_binary_servlet<R: Read + Seek>(
 
 /// Compiles a web deployment whose registrations come from its archive.
 pub fn compile_binary_web_archive<R: Read + Seek>(
-    mut archive: BinaryArchive<R>,
+    archive: BinaryArchive<R>,
     target: JavaVersion,
     preview: bool,
     servlet: Option<&str>,
@@ -8554,20 +8969,19 @@ pub fn compile_binary_web_archive<R: Read + Seek>(
                 .any(|entry| entry.name.ends_with(".java")),
         "archive contains no compiled Java classes"
     );
-    let mut registrations =
-        deployment::registrations(&mut archive, servlet, remap, target.release())?;
-    let asynchronous = registrations.may_dispatch_async();
     let mut linker = Linker::new(archive, target, preview);
     linker
         .classes
         .set_builtin_abi(dynamic_class::BuiltinAbi::SharedState);
     linker.classes.remap_servlet_namespace(remap);
+    let mut registrations = linker.classes.servlet_registrations(servlet)?;
+    let asynchronous = registrations.may_dispatch_async();
     linker.classes.enable_archive_linkage()?;
     deployment::collect_security(&mut registrations, &mut linker)?;
     let mappings = registrations.mappings.encode()?;
     let web_data = std::mem::take(&mut registrations.web);
-    let (web, payload) = web_data.encode(linker.data.len())?;
-    linker.web_payload = Some(linker.passive_data(payload));
+    let (web, key) = web_data.encode_packed(&mut linker.resources)?;
+    linker.web_payload = Some(key);
     linker.servlet = Some(deployment::Plan::new(registrations, &mut linker)?);
     let mut exports = [
         (SERVLET_START, Phase::Start),
@@ -8769,6 +9183,29 @@ fn emit_archive<R: Read + Seek>(
                 }
                 Task::HandleConstruct => Definition::HandleConstruct,
                 Task::DirectHandleDispatch => Definition::DirectHandleDispatch,
+                // Resolve lazy edges after the enclosing eager graph has linked.
+                // A -> Provider<B> -> A is valid even though A -> B -> A is not.
+                Task::ProviderTarget(bean) => {
+                    let class = bean.class;
+                    let factory = deployment::injection::build(bean, &mut linker)?;
+                    Definition::Method(
+                        Signature {
+                            params: vec![],
+                            result: Some(Value::Ref(class)),
+                        },
+                        Body::new([], vec![W::Call(factory), W::End]),
+                    )
+                }
+                Task::BeanFactory(bean) => Definition::Method(
+                    Signature {
+                        params: vec![],
+                        result: Some(Value::Ref(bean.class)),
+                    },
+                    linker
+                        .bean_factories
+                        .remove(&bean)
+                        .context("missing bean factory")?,
+                ),
                 Task::DirectHandleAdapter(index) => {
                     let body = linker.handle_adapters[index]
                         .take()
@@ -9530,6 +9967,8 @@ fn emit_archive<R: Read + Seek>(
                 }
 
                 Task::Servlet(Phase::Start) => Definition::ServletStart,
+                // The dynamic servlet factory is discovered while linking startup code.
+                Task::Servlet(Phase::Dispatch) => Definition::ServletDispatch,
                 Task::Servlet(Phase::Stop) => Definition::ServletStop,
                 Task::Servlet(Phase::SessionExpire) => {
                     let (signature, body) = servlet::session_expiry(&mut linker);
@@ -9566,6 +10005,20 @@ fn emit_archive<R: Read + Seek>(
                         global,
                         data,
                     }
+                }
+                Task::BuiltinClassStream => {
+                    let mirror = linker.builtin_instance(Builtin::Class);
+                    let string = linker.runtime_string();
+                    let result = linker
+                        .classes
+                        .load_builtin(resource::Lookup::Stream.result());
+                    Definition::Method(
+                        Signature {
+                            params: vec![Value::Ref(mirror), Value::Ref(string)],
+                            result: Some(Value::Ref(result)),
+                        },
+                        resource::loader::builtin_class_stream(mirror, &mut linker)?,
+                    )
                 }
                 Task::ResourceSearch => {
                     let table = linker.resource_table()?;
@@ -9761,7 +10214,9 @@ fn emit_archive<R: Read + Seek>(
                         super::language::Class::Package,
                     )))),
                 }),
-                Task::Package(key, origin) => linker.package_definition(key, origin),
+                Task::Package(key, origin, predefine) => {
+                    linker.package_definition(key, origin, predefine)
+                }
                 Task::LoaderPackageMap => {
                     let (signature, body) = resource::packages::map(&mut linker)?;
                     Definition::Method(signature, body)
@@ -10162,6 +10617,10 @@ fn emit_archive<R: Read + Seek>(
                         ),
                     )
                 }
+                Task::LookupInitialization(step) => {
+                    let (signature, body) = step.emit(&mut linker)?;
+                    Definition::Method(signature, body)
+                }
                 Task::LoaderStep(step) => {
                     let (signature, body) = step.emit(&mut linker)?;
                     Definition::Method(signature, body)
@@ -10213,6 +10672,9 @@ fn emit_archive<R: Read + Seek>(
                     })
                 }
                 Task::ResolveClass => {
+                    for scope in resource::delegation::archive_scopes(&linker) {
+                        linker.loader_step(resource::delegation::Step::NotFound(scope));
+                    }
                     let string = linker.runtime_string();
                     let class = linker.builtin_instance(Builtin::Class);
                     let equals = linker.string_equals();
@@ -10234,18 +10696,20 @@ fn emit_archive<R: Read + Seek>(
                         linker.exception(Builtin::NoClassDefFoundError),
                     )
                 }
-                Task::ArchiveClassMissingDependency(missing) => {
+                Task::ArchiveClassMissingDependency(missing, depth, scope) => {
                     let class = linker.builtin_instance(Builtin::Class);
-                    let error = linker.exception(Builtin::NoClassDefFoundError);
-                    let cause = linker.request(Task::MissingClassCause {
-                        legacy_symbol: None,
-                        missing: missing.clone(),
-                    });
+                    let binary = concat::word(&missing.replace('/', "."), &mut linker);
                     let detail = concat::word(&missing, &mut linker);
-                    let mut code =
-                        exceptions::new_throwable(error, W::Call(cause), W::Call(detail), true)
-                            .to_vec();
-                    code.extend([W::Throw(TAG), W::End]);
+                    let mut code = Vec::new();
+                    command::boot::throw_missing(
+                        &mut linker,
+                        &mut code,
+                        binary,
+                        Some(detail),
+                        scope,
+                        depth,
+                    );
+                    code.push(W::End);
                     Definition::Method(
                         Signature {
                             params: Vec::new(),
@@ -10253,6 +10717,10 @@ fn emit_archive<R: Read + Seek>(
                         },
                         Body::new([], code),
                     )
+                }
+                Task::CastDetail => {
+                    let (signature, body) = resource::class_type::cast_detail::emit(&mut linker)?;
+                    Definition::Method(signature, body)
                 }
                 Task::ClassAssignable => {
                     linker.classes.load("[I")?;
@@ -10381,6 +10849,7 @@ fn emit_archive<R: Read + Seek>(
                     Definition::Method(signature, body)
                 }
                 Task::CopyConstantFailure => Definition::CopyConstantFailure {
+                    missing: super::constant_dynamic::missing_failure(&mut linker)?,
                     throwable: linker.classes.load_builtin(Builtin::Throwable),
                     string: linker.runtime_string(),
                     function: definitions.len() as u32,
@@ -10790,6 +11259,7 @@ fn emit_archive<R: Read + Seek>(
                     Definition::Method(signature, body)
                 }
                 Task::EnumMapNull => linker.singleton(Builtin::Object, []),
+                Task::ClearBundleEntries(scope) => Definition::ClearBundleEntries(scope),
                 Task::BundleRequest(scope, request) => {
                     let (signature, body) = request.emit(scope, &mut linker)?;
                     Definition::Method(signature, body)
@@ -10802,8 +11272,8 @@ fn emit_archive<R: Read + Seek>(
                     let (signature, body) = bundles::path(scope, &mut linker)?;
                     Definition::Method(signature, body)
                 }
-                Task::BundleFactory(source, cache) => {
-                    let (signature, body) = bundles::factory(source, cache, &mut linker)?;
+                Task::BundleFactory(source) => {
+                    let (signature, body) = bundles::factory(source, &mut linker)?;
                     Definition::Method(signature, body)
                 }
                 Task::Services(helper) => {
@@ -12036,7 +12506,8 @@ fn emit_archive<R: Read + Seek>(
         .copied();
     let mut function_references = BTreeSet::new();
     let mut imports = ImportSection::new();
-    let (targets, mut batches) = Batches::plan(&definitions, &linker);
+    let summaries = simple_methods::Summaries::collect(&linker.queue, &definitions);
+    let (targets, mut batches) = Batches::plan(&definitions, &linker, &summaries);
     let type_base = linker.classes.count() + extra_types;
     let mut metadata_functions = reflection::metadata::Functions::default();
     let member_metadata = if linker.reflection.members.is_empty() {
@@ -12156,7 +12627,6 @@ fn emit_archive<R: Read + Seek>(
                 _ => None,
             }),
     );
-    let summaries = simple_methods::Summaries::collect(&linker.queue, &definitions);
     for (index, definition) in definitions.into_iter().enumerate() {
         let type_index = type_base + imports.len() + functions.len();
         let optional = if let Definition::ReflectAdapter(adapter) = &definition {
@@ -12192,7 +12662,11 @@ fn emit_archive<R: Read + Seek>(
                     .function(params.iter().copied(), result.iter().copied());
                 imports.import(
                     archive_runtime::MODULE,
-                    import.name(),
+                    if linker.classes.target_release() <= 11 {
+                        import.legacy_utf16_name().unwrap_or_else(|| import.name())
+                    } else {
+                        import.name()
+                    },
                     EntityType::Function(type_index),
                 );
                 if let Some(dependencies) = &mut dependencies {
@@ -12255,12 +12729,17 @@ fn emit_archive<R: Read + Seek>(
                     .emit(query),
             ),
             Definition::CopyConstantFailure {
+                missing,
                 throwable,
                 string,
                 function,
-            } => {
-                super::constant_dynamic::copy_failure(&linker.classes, throwable, string, function)
-            }
+            } => super::constant_dynamic::copy_failure(
+                &linker.classes,
+                throwable,
+                string,
+                function,
+                &missing,
+            ),
             Definition::StackCapture(capture, throwable) => {
                 capture.emit(throwable, linker.trace_layout)
             }
@@ -12291,7 +12770,12 @@ fn emit_archive<R: Read + Seek>(
                 }
                 (signature, body)
             }
-            Definition::ServletStop => linker.servlet.as_ref().unwrap().stop(close_sessions),
+            Definition::ServletDispatch => linker.servlet.as_ref().unwrap().emit(Phase::Dispatch),
+            Definition::ServletStop => linker
+                .servlet
+                .as_ref()
+                .unwrap()
+                .stop(close_sessions, &linker.servlet_singletons),
             Definition::ServletAllow(allow) => allow.emit(&linker.classes),
             Definition::Start { main, status, exit } => {
                 let entry = linker
@@ -12341,6 +12825,13 @@ fn emit_archive<R: Read + Seek>(
                     .copied();
                 shutdown::exit(globals, current, host_exit, drive, delete)
             }
+            Definition::ClearBundleEntries(caller) => (
+                Signature {
+                    params: Vec::new(),
+                    result: None,
+                },
+                linker.clear_bundle_body(caller),
+            ),
             Definition::LinkedClassCount => (
                 Signature {
                     params: Vec::new(),
@@ -13078,6 +13569,9 @@ fn emit_archive<R: Read + Seek>(
                 )
         );
         for instruction in body.linkage_instructions() {
+            if let W::I64Const(key) = *instruction {
+                linker.resources.reference_index(key);
+            }
             if let W::RefFunc(function) = *instruction {
                 function_references.insert(targets[function as usize].direct());
             }
@@ -13164,12 +13658,20 @@ fn emit_archive<R: Read + Seek>(
             } else {
                 match &linker.queue[index] {
                     Task::BootPhase(launch, phase) => phase.frames(*launch, &mut linker.classes),
+                    Task::LookupInitialization(step) => step.frames(release),
+                    Task::ArchiveClassMissingDependency(_, depth, scope) => {
+                        let mut frames =
+                            command::boot::definition_frames(&mut linker.classes, *depth, *scope);
+                        // The caller supplies the public ClassLoader.loadClass frame.
+                        frames.pop();
+                        frames
+                    }
                     Task::LoaderStep(step) => {
                         use resource::delegation::Step;
                         let mut frames = Vec::new();
                         if matches!(
                             step,
-                            Step::Archive(resource::APPLICATION)
+                            Step::NotFound(resource::APPLICATION)
                                 | Step::Absent(resource::APPLICATION)
                         ) && linker.classes.separate_application_loader()
                         {
@@ -13249,11 +13751,11 @@ fn emit_archive<R: Read + Seek>(
             data: data.into(),
         });
     }
-    if let Some(classes) = linker.classes.linkage_archive()? {
-        module.section(&CustomSection {
-            name: crate::wasm::dynamic_class::ARCHIVE_CLASSES_SECTION.into(),
-            data: classes.into(),
-        });
+    if linker
+        .indices
+        .contains_key(&Task::Import(Import::RegisterArchiveClass))
+    {
+        linker.classes.pack_linkage(&mut linker.resources)?;
     }
     if linker.runtime_class_definition
         && !linker.shared_type_layout
@@ -13268,13 +13770,13 @@ fn emit_archive<R: Read + Seek>(
             data: serde_json::to_vec(&linker.classes.module_readability())?.into(),
         });
     }
-    if linker.runtime_class_definition
-        && linker.resource_table.is_some()
-        && let Some(bindings) = linker.classes.binding_archive()?
-    {
+    if linker.runtime_class_definition && linker.resource_table.is_some() {
+        linker.classes.pack_bindings(&mut linker.resources)?;
+    }
+    if let Some(data) = linker.resources.finish()? {
         module.section(&CustomSection {
-            name: archive_runtime::CLASS_BINDINGS_SECTION.into(),
-            data: bindings.into(),
+            name: archive_runtime::resources::SECTION.into(),
+            data: data.into(),
         });
     }
     if trace_on_throw.is_some() {

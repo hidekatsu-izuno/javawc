@@ -1,5 +1,6 @@
 //! Servlet container initializer registrations in WARs.
 
+use crate::java::classfile::JakartaNamespace;
 use std::{
     collections::{BTreeMap, HashSet},
     io::{Read, Seek},
@@ -11,7 +12,7 @@ use crate::java::{
         ANNOTATION, AnnotationValue, ClassDeclarations, class_declarations, runtime_annotations,
     },
 };
-use crate::wasm::{CompileError, Result, archive::Resource, package_name};
+use crate::wasm::{CompileError, Result, archive::Resource};
 
 const FILE: &str = "META-INF/services/jakarta.servlet.ServletContainerInitializer";
 const LEGACY_FILE: &str = "META-INF/services/javax.servlet.ServletContainerInitializer";
@@ -82,7 +83,7 @@ pub(super) fn binary<R: Read + Seek>(
     archive: &mut BinaryArchive<R>,
     libraries: &super::fragments::Libraries,
     providers: &[Provider],
-    remap: bool,
+    namespace: JakartaNamespace<'_>,
     platform_parents: impl Fn(&str) -> Vec<String>,
 ) -> Result<Vec<BinaryInitializer>> {
     if providers.is_empty() {
@@ -92,7 +93,7 @@ pub(super) fn binary<R: Read + Seek>(
         .included()
         .map(|library| library.path.as_str())
         .collect();
-    let candidates = candidate_classes(archive, &included_libraries);
+    let candidates = candidate_classes(archive, &included_libraries, namespace);
     let mut initializers = Vec::with_capacity(providers.len());
     let mut handled_types = HashSet::new();
     for provider in providers {
@@ -106,7 +107,7 @@ pub(super) fn binary<R: Read + Seek>(
                 .map_err(|error| {
                     provider.error(&format!("reading initializer class: {error:#}"))
                 })?;
-            handles_types(&bytes, remap)
+            handles_types(&bytes, namespace)
                 .map_err(|error| provider.error(&format!("reading @HandlesTypes: {error:#}")))?
         } else {
             Vec::new()
@@ -141,7 +142,7 @@ pub(super) fn binary<R: Read + Seek>(
         let bytes = archive
             .read_entry(candidate.unit, candidate.entry)
             .map_err(|error| candidate_error(archive, candidate, error))?;
-        let declarations_for_class = class_declarations(&bytes, remap, |descriptor| {
+        let declarations_for_class = class_declarations(&bytes, namespace, |descriptor| {
             candidate.included
                 && reference_name(descriptor).is_some_and(|name| handled_types.contains(name))
         })
@@ -198,6 +199,7 @@ pub(super) fn binary<R: Read + Seek>(
 fn candidate_classes<R: Read + Seek>(
     archive: &BinaryArchive<R>,
     included: &HashSet<&str>,
+    namespace: JakartaNamespace<'_>,
 ) -> BTreeMap<String, Candidate> {
     let mut candidates = BTreeMap::new();
     for unit in archive.unit_order() {
@@ -214,7 +216,14 @@ fn candidate_classes<R: Read + Seek>(
             }
             let name = item.name.strip_suffix(".class").expect("class entry");
             if name != "module-info" && !name.ends_with("/package-info") && name != "package-info" {
-                candidates.entry(name.into()).or_insert(Candidate {
+                let name = if name.starts_with("javax/") {
+                    namespace
+                        .binary_name(&name.replace('/', "."))
+                        .replace('.', "/")
+                } else {
+                    name.to_owned()
+                };
+                candidates.entry(name).or_insert(Candidate {
                     unit,
                     entry,
                     included,
@@ -239,8 +248,8 @@ fn candidate_error<R: Read + Seek>(
     }
 }
 
-fn handles_types(bytes: &[u8], remap: bool) -> anyhow::Result<Vec<String>> {
-    let annotations = runtime_annotations(bytes, remap, |name| name == HANDLES_TYPES)?;
+fn handles_types(bytes: &[u8], namespace: JakartaNamespace<'_>) -> anyhow::Result<Vec<String>> {
+    let annotations = runtime_annotations(bytes, namespace, |name| name == HANDLES_TYPES)?;
     let Some(annotation) = annotations.first() else {
         return Ok(Vec::new());
     };
@@ -284,13 +293,13 @@ fn ancestors(
 
 pub(super) fn providers<'a>(
     resources: impl IntoIterator<Item = (Option<&'a str>, &'a Resource)>,
-    remap: bool,
+    namespace: JakartaNamespace<'_>,
 ) -> Result<Vec<Provider>> {
     let mut providers = Vec::new();
     let mut seen = HashSet::new();
     for (jar, resource) in resources
         .into_iter()
-        .filter(|(_, resource)| service_file(&resource.path, remap))
+        .filter(|(_, resource)| service_file(&resource.path, namespace.enabled))
     {
         let path = jar.map_or_else(
             || resource.path.clone(),
@@ -306,7 +315,7 @@ pub(super) fn providers<'a>(
                 continue;
             }
             let provider = Provider {
-                name: package_name(entry, remap).into_owned(),
+                name: namespace.binary_name(entry),
                 file: path.clone(),
                 line: line + 1,
             };

@@ -1,0 +1,20 @@
+<web-app xmlns="https://jakarta.ee/xml/ns/jakartaee" version="6.1">
+  <filter>
+    <filter-name>declared</filter-name>
+    <filter-class>ServletDynamicFilterProbe$Trace</filter-class>
+    <init-param><param-name>tag</param-name><param-value>xml</param-value></init-param>
+  </filter>
+  <filter-mapping>
+    <filter-name>declared</filter-name>
+    <url-pattern>/filtered/*</url-pattern>
+  </filter-mapping>
+  <servlet>
+    <servlet-name>endpoint</servlet-name>
+    <servlet-class>ServletDynamicFilterProbe</servlet-class>
+  </servlet>
+  <servlet-mapping>
+    <servlet-name>endpoint</servlet-name>
+    <url-pattern>/filtered/*</url-pattern>
+    <url-pattern>/other</url-pattern>
+  </servlet-mapping>
+</web-app>

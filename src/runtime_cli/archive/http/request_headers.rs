@@ -19,6 +19,7 @@ const RESTRICTED: &[&str] = &["connection", "content-length", "expect", "host", 
 pub(in crate::runtime_cli::archive) struct Settings {
     restrictions: Option<u8>,
     agent: Option<HeaderValue>,
+    url_agent: Option<HeaderValue>,
 }
 
 #[derive(Clone, Copy)]
@@ -57,7 +58,7 @@ pub(super) fn link<T: 'static>(
                 let text = units(&mut caller, &value)?;
                 if parse_value(&text).is_some() {
                     let trimmed = trim(&text);
-                    let value = char_array(&mut caller, &value, trimmed.iter().copied())?;
+                    let value = super::char_array_from_slice(&mut caller, &value, trimmed)?;
                     return Ok((
                         Some(add(
                             &mut caller,
@@ -96,7 +97,7 @@ fn trim(text: &[u16]) -> &[u16] {
     &text[start..end]
 }
 
-fn restrictions(runtime: &mut Runtime) -> u8 {
+pub(super) fn restrictions(runtime: &mut Runtime) -> u8 {
     *runtime.http_headers.restrictions.get_or_insert_with(|| {
         let allow = runtime
             .properties
@@ -117,7 +118,7 @@ fn restrictions(runtime: &mut Runtime) -> u8 {
     })
 }
 
-fn restricted(key: &HeaderName, mask: u8) -> bool {
+pub(super) fn restricted(key: &HeaderName, mask: u8) -> bool {
     RESTRICTED
         .iter()
         .enumerate()
@@ -137,6 +138,29 @@ pub(super) fn user_agent(runtime: &mut Runtime, release: i32) -> HeaderValue {
             HeaderValue::from_str(&format!("Java-http-client/{version}")).unwrap_or_else(|_| {
                 HeaderValue::from_str(&format!("Java-http-client/{release}"))
                     .expect("HTTP user agent")
+            })
+        })
+        .clone()
+}
+
+// HttpURLConnection initializes its own default when the first connection
+// is opened. The HttpClient implementation has a separate class and cache.
+pub(super) fn url_user_agent(runtime: &mut Runtime, release: i32) -> HeaderValue {
+    runtime
+        .http_headers
+        .url_agent
+        .get_or_insert_with(|| {
+            let fallback = release.to_string();
+            let version = runtime.properties.get("java.version").unwrap_or(&fallback);
+            let mut value = String::new();
+            if let Some(prefix) = runtime.properties.get("http.agent") {
+                value.push_str(prefix);
+                value.push(' ');
+            }
+            value.push_str("Java/");
+            value.push_str(version);
+            HeaderValue::from_str(&value).unwrap_or_else(|_| {
+                HeaderValue::from_str(&format!("Java/{release}")).expect("URL user agent")
             })
         })
         .clone()
@@ -199,7 +223,7 @@ pub(super) fn parse(
     Ok(parse_value(&units(caller, value)?).map(|value| (name, value)))
 }
 
-fn parse_value(value: &[u16]) -> Option<HeaderValue> {
+pub(super) fn parse_value(value: &[u16]) -> Option<HeaderValue> {
     let bytes = value
         .iter()
         .copied()
@@ -252,7 +276,7 @@ pub(in crate::runtime_cli) fn prepare_http1<B>(
     Ok(())
 }
 
-fn ascii_value(value: &mut HeaderValue) {
+pub(super) fn ascii_value(value: &mut HeaderValue) {
     if value.as_bytes().is_ascii() {
         return;
     }

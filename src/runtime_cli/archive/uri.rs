@@ -257,9 +257,40 @@ pub(super) fn http_target(
     text: &str,
     redirect_from: Option<&str>,
 ) -> Result<(String, TargetForm), TargetError> {
-    use std::fmt::Write;
     let parsed = parse(text).map_err(|_| TargetError::Invalid)?;
     let scheme = parsed.scheme.ok_or(TargetError::Invalid)?;
+    transport_target(&parsed, scheme, redirect_from)
+}
+
+/// Validate the Java URI before formatting the HTTP/1.1 upgrade request.
+/// Preserve the source URI for the proxy selector and handshake response.
+pub(super) fn websocket_target(text: &str) -> Result<(String, String), String> {
+    let parsed = parse(text).map_err(|_| format!("invalid URI: {text}"))?;
+    let scheme = parsed.scheme.unwrap_or("null");
+    let http = if scheme.eq_ignore_ascii_case("ws") {
+        "http"
+    } else if scheme.eq_ignore_ascii_case("wss") {
+        "https"
+    } else {
+        return Err(format!("invalid URI scheme: {scheme}"));
+    };
+    if parsed.server.is_none() {
+        return Err(format!("URI must contain a host: {text}"));
+    }
+    if parsed.fragment.is_some() {
+        return Err(format!("URI must not contain a fragment: {text}"));
+    }
+    let (target, _) =
+        transport_target(&parsed, http, None).map_err(|_| format!("invalid URI: {text}"))?;
+    Ok((format!("{http}{}", &text[scheme.len()..]), target))
+}
+
+fn transport_target(
+    parsed: &Uri<'_>,
+    scheme: &str,
+    redirect_from: Option<&str>,
+) -> Result<(String, TargetForm), TargetError> {
+    use std::fmt::Write;
     // The redirect filter compares raw authorities only for matching schemes.
     // Endpoint validation happens later, when constructing the next exchange.
     if let Some(previous) = redirect_from
@@ -269,7 +300,7 @@ pub(super) fn http_target(
         return Err(TargetError::MissingAuthority);
     }
     let server = parsed.server.ok_or(TargetError::MissingHost)?;
-    let mut target = String::with_capacity(text.len());
+    let mut target = String::with_capacity(parsed.specific.len() + scheme.len() + 2);
     write!(target, "{scheme}://{}", server.host).expect("writing to String");
     if server.port >= 0 {
         write!(target, ":{}", server.port).expect("writing to String");

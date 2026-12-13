@@ -18,7 +18,7 @@ pub use options::ModuleOptions;
 
 struct ModuleJar {
     path: String,
-    archive: BinaryArchive<Cursor<Vec<u8>>>,
+    archive: BinaryArchive<Cursor<Bytes>>,
 }
 
 pub struct ModulePathJar {
@@ -165,8 +165,9 @@ impl<R: Read + Seek> BinaryArchive<R> {
                 path,
                 bytes,
             } = jar?;
-            let mut archive = BinaryArchive::open_class_path(Cursor::new(bytes), target)
-                .with_context(|| path.clone())?;
+            let mut archive =
+                BinaryArchive::open_class_path(Cursor::new(Bytes::from(bytes)), target)
+                    .with_context(|| path.clone())?;
             let file = Path::new(&path)
                 .file_name()
                 .context("missing module JAR name")?
@@ -188,6 +189,11 @@ impl<R: Read + Seek> BinaryArchive<R> {
 
         let system = platform::system_modules(target.release())
             .expect("module path target has system modules");
+        if remap {
+            let units = std::iter::once(&self.units[0])
+                .chain(dependencies.iter().map(|jar| &jar.archive.units[0]));
+            remap_module_services(&mut descriptors, units, system);
+        }
         let resolved = resolve(&descriptors, system, &options.roots)?;
         let mut packages = HashMap::<String, &str>::new();
         for (_, module) in descriptors
@@ -263,9 +269,9 @@ impl<R: Read + Seek> BinaryArchive<R> {
             ClassFile::read_with_servlet_namespace(&bytes, target, preview, remap)?
                 .module
                 .context("module-info.class has no module descriptor")?;
-        descriptor
-            .packages
-            .extend(module_packages(&self.units[0], target)?);
+        let (packages, migrated) = module_packages(&self.units[0], target, remap)?;
+        remap_package_access(&mut descriptor, &packages, migrated);
+        descriptor.packages.extend(packages);
         Ok(descriptor)
     }
 
@@ -291,7 +297,7 @@ impl<R: Read + Seek> BinaryArchive<R> {
             valid_name(&name, target),
             "invalid automatic module name {name:?}"
         );
-        let packages = module_packages(&self.units[0], target)?;
+        let (packages, _) = module_packages(&self.units[0], target, remap)?;
         let mut provides = Vec::new();
         for index in 0..self.units[0].entries.len() {
             let entry = &self.units[0].entries[index].name;
@@ -307,16 +313,33 @@ impl<R: Read + Seek> BinaryArchive<R> {
             let text = String::from_utf8_lossy(&bytes);
             let mut providers = Vec::new();
             for provider in configuration_lines(&text).filter(|line| !line.is_empty()) {
-                let package = provider.rsplit_once('.').map_or("", |(package, _)| package);
+                let mut mapped = binary_name(provider, remap);
+                // Automatic modules validate the provider package before
+                // service binding. Resolve local implementation aliases here.
+                if remap
+                    && mapped.starts_with("javax/")
+                    && let Some(system) = platform::system_modules(target.release())
+                {
+                    infer_service_alias(&mut mapped, system, |name| {
+                        self.units[0]
+                            .entries
+                            .iter()
+                            .any(|entry| entry.name.strip_suffix(".class") == Some(name))
+                    });
+                }
+                let package = mapped
+                    .rsplit_once('/')
+                    .map_or("", |(package, _)| package)
+                    .replace('/', ".");
                 ensure!(
-                    packages.contains(package),
+                    packages.contains(&package),
                     "provider class {provider} not in module {name}"
                 );
                 ensure!(
                     valid_name(provider, target),
                     "invalid provider class name {provider:?} in module {name}"
                 );
-                providers.push(binary_name(provider, remap));
+                providers.push(mapped);
             }
             if !providers.is_empty() {
                 ensure!(
@@ -468,7 +491,98 @@ fn binary_name(name: &str, remap: bool) -> String {
     }
 }
 
-fn module_packages(unit: &Unit, target: JavaVersion) -> Result<BTreeSet<String>> {
+// Service binding selects additional modules, so inferred aliases must be
+// applied before resolution, while the provider JARs are still candidates.
+fn remap_module_services<'a>(
+    descriptors: &mut [ModuleDescriptor],
+    units: impl Iterator<Item = &'a Unit>,
+    system: &SystemModules,
+) {
+    let mut classes = HashSet::new();
+    for entry in units.flat_map(|unit| &unit.entries) {
+        if let Some(name) = entry.name.strip_suffix(".class")
+            && (name.starts_with("jakarta/") || name.starts_with("javax/"))
+        {
+            classes.insert(name);
+        }
+    }
+    let translate = |name: &mut String| {
+        infer_service_alias(name, system, |candidate| classes.contains(candidate));
+    };
+    for module in descriptors {
+        for service in &mut module.uses {
+            translate(service);
+        }
+        for (service, providers) in &mut module.provides {
+            translate(service);
+            for provider in providers {
+                translate(provider);
+            }
+        }
+    }
+}
+
+fn infer_service_alias(name: &mut String, system: &SystemModules, contains: impl Fn(&str) -> bool) {
+    let Some(suffix) = name.strip_prefix("javax/") else {
+        return;
+    };
+    let modern = format!("jakarta/{suffix}");
+    if !contains(modern.as_str()) || contains(name.as_str()) {
+        return;
+    }
+    let package = name.rsplit_once('/').unwrap().0.replace('/', ".");
+    if !system
+        .descriptors
+        .values()
+        .any(|module| module.packages.contains(&package))
+    {
+        *name = modern;
+    }
+}
+
+// Base access rules on the selected classes. A package such as javax.annotation
+// can contain both migrated annotations and unrelated types that stay in place.
+fn remap_package_access(
+    descriptor: &mut ModuleDescriptor,
+    packages: &BTreeSet<String>,
+    migrated: Vec<String>,
+) {
+    for legacy in migrated {
+        let package = legacy.replacen("javax.", "jakarta.", 1);
+        let split = packages.contains(&legacy);
+        if !split {
+            descriptor.packages.remove(&legacy);
+        }
+        for (rules, flags) in [
+            (&mut descriptor.exports, &mut descriptor.file.exports_flags),
+            (&mut descriptor.opens, &mut descriptor.file.opens_flags),
+        ] {
+            if rules.iter().any(|(name, _)| name == &package) {
+                continue;
+            }
+            if let Some((name, targets)) = rules.iter_mut().find(|(name, _)| name == &legacy) {
+                if split {
+                    let targets = targets.clone();
+                    rules.push((package.clone(), targets));
+                } else {
+                    *name = package.clone();
+                }
+                if let Some(&value) = flags.get(&legacy) {
+                    flags.insert(package.clone(), value);
+                    if !split {
+                        flags.remove(&legacy);
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn module_packages(
+    unit: &Unit,
+    target: JavaVersion,
+    remap: bool,
+) -> Result<(BTreeSet<String>, Vec<String>)> {
     let mut packages = BTreeSet::new();
     for entry in unit.entries.iter().filter(|entry| {
         entry.is_class()
@@ -479,13 +593,25 @@ fn module_packages(unit: &Unit, target: JavaVersion) -> Result<BTreeSet<String>>
             .name
             .rsplit_once('/')
             .with_context(|| format!("{} is in an unnamed package", entry.name))?;
-        packages.insert(package);
+        let class = entry.name.strip_suffix(".class").unwrap();
+        let mapped = remap && jakarta_suffix(class, '/').is_some();
+        packages.insert((package, mapped));
     }
-    Ok(packages
-        .into_iter()
-        .map(|package| package.replace('/', "."))
-        .filter(|package| valid_name(package, target))
-        .collect())
+    let mut selected = BTreeSet::new();
+    let mut migrated = Vec::new();
+    for (package, mapped) in packages {
+        let name = package.replace('/', ".");
+        if !valid_name(&name, target) {
+            continue;
+        }
+        if mapped {
+            selected.insert(name.replacen("javax.", "jakarta.", 1));
+            migrated.push(name);
+        } else {
+            selected.insert(name);
+        }
+    }
+    Ok((selected, migrated))
 }
 
 #[derive(Debug)]

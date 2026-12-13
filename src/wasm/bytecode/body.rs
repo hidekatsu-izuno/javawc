@@ -256,6 +256,7 @@ fn retains_instruction(instruction: &W<'_>) -> bool {
         // a Java throw that may need a stack trace call.
         W::Call(_)
         | W::RefFunc(_)
+        | W::I64Const(_) // Includes the table keys emitted by resource::Segment.
         | W::GlobalGet(_)
         | W::GlobalSet(_)
         | W::StructNew(_)

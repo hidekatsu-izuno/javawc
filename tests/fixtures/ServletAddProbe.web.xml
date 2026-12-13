@@ -1,0 +1,11 @@
+<web-app xmlns="https://jakarta.ee/xml/ns/jakartaee" version="6.1">
+  <servlet>
+    <servlet-name>fixed</servlet-name>
+    <servlet-class>ServletAddProbe</servlet-class>
+    <load-on-startup>2</load-on-startup>
+  </servlet>
+  <servlet-mapping>
+    <servlet-name>fixed</servlet-name>
+    <url-pattern>/fixed</url-pattern>
+  </servlet-mapping>
+</web-app>

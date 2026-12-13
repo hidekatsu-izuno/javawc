@@ -15,12 +15,14 @@ use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use wasmtime_wasi_http::WasiBody;
 
 use super::chunk_control::Recording;
+use super::header_size::{Counter, Limit};
 use crate::runtime_cli::archive::http::continue_upload::{Expectation, Permit};
 
 #[derive(Clone, Default)]
 pub(in crate::runtime_cli) struct Attempt(Arc<AtomicU8>);
 
-const WAITING: u8 = 0;
+const CONNECTING: u8 = 0;
+const WAITING: u8 = 5;
 const AFTER_CONTINUE: u8 = 1;
 const RECEIVING: u8 = 2;
 const CLOSED_WITHOUT_RESPONSE: u8 = 3;
@@ -32,6 +34,17 @@ pub(in crate::runtime_cli) enum Closure {
 }
 
 impl Attempt {
+    pub(in crate::runtime_cli) fn connecting(&self) -> bool {
+        self.0.load(Ordering::Relaxed) == CONNECTING
+    }
+
+    // HTTP/1 and HTTP/2 reach this point after TCP, proxy and TLS setup.
+    pub(in crate::runtime_cli) fn connected(request: &Request<WasiBody>) {
+        if let Some(attempt) = request.extensions().get::<Self>() {
+            attempt.0.store(WAITING, Ordering::Relaxed);
+        }
+    }
+
     pub(in crate::runtime_cli) fn closure(&self) -> Option<Closure> {
         match self.0.load(Ordering::Relaxed) {
             CLOSED_WITHOUT_RESPONSE => Some(Closure::NoResponse),
@@ -63,15 +76,21 @@ impl Attempt {
 
 #[derive(Clone)]
 pub(in crate::runtime_cli) struct Settings {
+    header_limit: Option<Limit>,
     head: Option<Head>,
     attempt: Option<Attempt>,
     chunks: Option<Recording>,
 }
 
 impl Settings {
+    pub(in crate::runtime_cli) fn header_limit(&self) -> Option<u32> {
+        self.header_limit.as_ref().map(Limit::maximum)
+    }
+
     pub(in crate::runtime_cli) fn for_request(request: &Request<WasiBody>) -> Self {
         Self {
             head: Head::for_request(request),
+            header_limit: request.extensions().get::<Limit>().cloned(),
             attempt: request.extensions().get::<Attempt>().cloned(),
             chunks: request.extensions().get::<Recording>().cloned(),
         }
@@ -110,6 +129,7 @@ impl Head {
 }
 
 pub(in crate::runtime_cli) struct Io<T> {
+    header_size: Option<Counter>,
     inner: T,
     rewrite: Option<Rewrite>,
     attempt: Option<Attempt>,
@@ -121,6 +141,7 @@ impl<T> Io<T> {
         Self {
             inner,
             rewrite: settings.head.map(Rewrite::new),
+            header_size: settings.header_limit.map(Counter::new),
             attempt: settings.attempt,
             chunks: settings.chunks,
         }
@@ -142,6 +163,16 @@ impl<T: AsyncRead + Unpin> AsyncRead for Io<T> {
             None => observe_read(io, cx, output, attempt),
         };
         let observed = &output.filled()[start..];
+        if let Some(counter) = &mut this.header_size {
+            match counter.observe(observed) {
+                Ok(true) => this.header_size = None,
+                Ok(false) => {}
+                Err(error) => {
+                    output.set_filled(start);
+                    return Poll::Ready(Err(error));
+                }
+            }
+        }
         if !observed.is_empty()
             && let Some(chunks) = &this.chunks
             && chunks.record(observed)

@@ -6,11 +6,144 @@ cli=${JAVAWC_CLI:-target/debug/javawc-cli}
 repo=${MAVEN_REPO_LOCAL:-$HOME/.m2/repository}
 tomcat="$repo/org/apache/tomcat/embed/tomcat-embed-core/11.0.27/tomcat-embed-core-11.0.27.jar"
 annotations="$repo/jakarta/annotation/jakarta.annotation-api/3.0.0/jakarta.annotation-api-3.0.0.jar"
+if [[ ${1:-} == --legacy-@(uploads|tempdir|ordered|api|security|listeners|filters|servlets|jsp-file|unavailable) ]]; then
+    tomcat=${JAVAWC_TOMCAT9:-$repo/org/apache/tomcat/embed/tomcat-embed-core/9.0.118/tomcat-embed-core-9.0.118.jar}
+    annotations="$repo/javax/annotation/javax.annotation-api/1.2/javax.annotation-api-1.2.jar"
+fi
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 mkdir -p "$work/app/WEB-INF/classes" "$work/server" "$work/tomcat/webapps"
 javac --release 17 -cp "$tomcat" -d "$work/server" tests/fixtures/ServletReferenceServer.java
-if [[ ${1:-} == --libraries ]]; then
+if [[ ${1:-} == --distributable || ${1:-} == --local-session ||
+      ${1:-} == --@(local|shared|excluded|complete)-fragment ]]; then
+    javac --release 17 -cp "$tomcat" -d "$work/app/WEB-INF/classes" tests/fixtures/ServletDistributableProbe.java
+    flag='<distributable/>'
+    complete=false
+    ordering=
+    case $1 in
+        --local-session) flag= ;;
+        --complete-fragment) complete=true ;;
+        --excluded-fragment) ordering='<absolute-ordering/>' ;;
+    esac
+    cat >"$work/app/WEB-INF/web.xml" <<XML
+<web-app xmlns="https://jakarta.ee/xml/ns/jakartaee" version="6.1" metadata-complete="$complete">
+  $flag
+  $ordering
+  <servlet><servlet-name>session</servlet-name><servlet-class>ServletDistributableProbe</servlet-class></servlet>
+  <servlet-mapping><servlet-name>session</servlet-name><url-pattern>/*</url-pattern></servlet-mapping>
+</web-app>
+XML
+    if [[ $1 == *-fragment ]]; then
+        mkdir -p "$work/app/WEB-INF/lib" "$work/fragment/META-INF"
+        if [[ $1 != --shared-fragment ]]; then flag=; fi
+        cat >"$work/fragment/META-INF/web-fragment.xml" <<XML
+<web-fragment xmlns="https://jakarta.ee/xml/ns/jakartaee" version="6.1">$flag</web-fragment>
+XML
+        jar cf "$work/app/WEB-INF/lib/fragment.jar" -C "$work/fragment" .
+    fi
+elif [[ ${1:-} == --legacy-api || ${1:-} == --servlet-api ]]; then
+    probe=ServletApiProbe
+    if [[ $1 == --legacy-api ]]; then probe=ServletLegacyApiProbe; fi
+    javac --release 17 -cp "$tomcat" -d "$work/app/WEB-INF/classes" "tests/fixtures/$probe.java"
+elif [[ ${1:-} == --@(lifecycle|lifecycle-complete|lifecycle-xml|legacy-lifecycle) ]]; then
+    javac --release 17 -cp "$tomcat:$annotations" -d "$work/app/WEB-INF/classes" tests/fixtures/ServletLifecycleProbe.java
+    complete=false
+    if [[ $1 == --lifecycle-complete ]]; then complete=true; fi
+    sed "s/metadata-complete=\"false\"/metadata-complete=\"$complete\"/" \
+        tests/fixtures/ServletLifecycleProbe.web.xml >"$work/app/WEB-INF/web.xml"
+    if [[ $1 == --lifecycle-xml ]]; then
+        sed -i '/<\/web-app>/d' "$work/app/WEB-INF/web.xml"
+        cat >>"$work/app/WEB-INF/web.xml" <<'XML'
+  <post-construct>
+    <lifecycle-callback-class>ServletLifecycleProbe$Worker</lifecycle-callback-class>
+    <lifecycle-callback-method>configure</lifecycle-callback-method>
+  </post-construct>
+  <pre-destroy>
+    <lifecycle-callback-class>ServletLifecycleProbe$Worker</lifecycle-callback-class>
+    <lifecycle-callback-method>cleanup</lifecycle-callback-method>
+  </pre-destroy>
+</web-app>
+XML
+    fi
+elif [[ ${1:-} == --@(uploads|legacy-uploads) ]]; then
+    probe=ServletUploadDirectoryProbe
+    ns=jakarta
+    if [[ $1 == --legacy-uploads ]]; then ns=javax; fi
+    sed "s/^import jakarta[.]/import $ns./" "tests/fixtures/$probe.java" >"$work/$probe.java"
+    javac --release 17 -cp "$tomcat" -d "$work/app/WEB-INF/classes" "$work/$probe.java"
+    {
+        echo '<web-app xmlns="http://xmlns.jcp.org/xml/ns/javaee" version="4.0">'
+        mkdir -p "$work/external"
+        for name in disk memory relative absolute external retry delete missing; do
+            parameter=
+            location=
+            threshold=0
+            case $name in
+                memory) threshold=1024 ;;
+                external)
+                    location="<location>$work/external</location>"
+                    parameter="<init-param><param-name>directory</param-name><param-value>$work/external</param-value></init-param>"
+                    ;;
+                relative) location='<location>uploads</location>' ;;
+                missing) location='<location>absent</location>' ;;
+            esac
+            cat <<XML
+  <servlet>
+    <servlet-name>$name</servlet-name><servlet-class>$probe</servlet-class>
+    $parameter
+    <load-on-startup>1</load-on-startup>
+    <multipart-config>$location<file-size-threshold>$threshold</file-size-threshold></multipart-config>
+  </servlet>
+  <servlet-mapping><servlet-name>$name</servlet-name><url-pattern>/$name</url-pattern></servlet-mapping>
+XML
+        done
+        echo '</web-app>'
+    } >"$work/app/WEB-INF/web.xml"
+elif [[ ${1:-} == --@(tempdir|legacy-tempdir) ]]; then
+    probe=ServletTempDirectoryProbe
+    ns=jakarta
+    if [[ $1 == --legacy-tempdir ]]; then ns=javax; fi
+    sed "s/^import jakarta[.]/import $ns./" "tests/fixtures/$probe.java" >"$work/$probe.java"
+    javac --release 17 -cp "$tomcat" -d "$work/app/WEB-INF/classes" "$work/$probe.java"
+    cat >"$work/app/WEB-INF/web.xml" <<XML
+<web-app xmlns="http://xmlns.jcp.org/xml/ns/javaee" version="4.0">
+  <listener><listener-class>$probe\$Listener</listener-class></listener>
+  <servlet><servlet-name>probe</servlet-name><servlet-class>$probe</servlet-class></servlet>
+  <servlet-mapping><servlet-name>probe</servlet-name><url-pattern>/write</url-pattern><url-pattern>/read</url-pattern></servlet-mapping>
+</web-app>
+XML
+elif [[ ${1:-} == --@(ordered|legacy-ordered|mixed-ordered) ]]; then
+    probe=ServletOrderedLibrariesProbe
+    ns=jakarta
+    if [[ $1 == --legacy-ordered ]]; then ns=javax; fi
+    sed "s/^import jakarta[.]/import $ns./" "tests/fixtures/$probe.java" >"$work/$probe.java"
+    classes="$work/app/WEB-INF/classes"
+    javac --release 17 -cp "$tomcat" -d "$classes" "$work/$probe.java"
+    mkdir -p "$classes/META-INF/services" "$work/app/WEB-INF/lib"
+    service="$ns.servlet.ServletContainerInitializer"
+    echo "$probe\$Bootstrap" >"$classes/META-INF/services/$service"
+    for name in Alpha Beta Excluded; do
+        dir="$work/$name"
+        mkdir -p "$dir/META-INF/services"
+        mv "$classes/$probe\$$name.class" "$dir/"
+        echo "$probe\$$name" >"$dir/META-INF/services/$service"
+        cat >"$dir/META-INF/web-fragment.xml" <<XML
+<web-fragment xmlns="http://xmlns.jcp.org/xml/ns/javaee" version="4.0">
+  <name>$name</name>
+  <context-param><param-name>$name</param-name><param-value>present</param-value></context-param>
+</web-fragment>
+XML
+        jar cf "$work/app/WEB-INF/lib/$name.jar" -C "$dir" .
+    done
+    cat >"$work/app/WEB-INF/web.xml" <<XML
+<web-app xmlns="http://xmlns.jcp.org/xml/ns/javaee" version="4.0">
+  <absolute-ordering><name>Beta</name><name>Alpha</name></absolute-ordering>
+  <listener><listener-class>$probe\$Listener</listener-class></listener>
+  <servlet><servlet-name>probe</servlet-name><servlet-class>$probe</servlet-class></servlet>
+  <servlet-mapping><servlet-name>probe</servlet-name><url-pattern>/ordered</url-pattern></servlet-mapping>
+</web-app>
+XML
+elif [[ ${1:-} == --libraries ]]; then
     javac --release 17 -cp "$tomcat" -d "$work/app/WEB-INF/classes" tests/fixtures/ServletLibraryProbe.java
     mkdir -p "$work/app/WEB-INF/lib/sub" "$work/app/WEB-INF/lib-provided"
     names=(Direct Nested Upper Provided Other Second)
@@ -47,12 +180,101 @@ elif [[ ${1:-} == --locales ]]; then
     javac --release 17 -cp "$tomcat" -d "$work/app/WEB-INF/classes" tests/fixtures/ServletRequestLocaleProbe.java
 elif [[ ${1:-} == --parameters ]]; then
     javac --release 17 -cp "$tomcat" -d "$work/app/WEB-INF/classes" tests/fixtures/ServletParameterProbe.java
-elif [[ ${1:-} == --unavailable ]]; then
-    javac --release 17 -cp "$tomcat" -d "$work/app/WEB-INF/classes" tests/fixtures/ServletUnavailableProbe.java
+elif [[ ${1:-} == --unavailable || ${1:-} == --@(dynamic|legacy)-unavailable ]]; then
+    classes="$work/app/WEB-INF/classes"
+    source=tests/fixtures/ServletUnavailableProbe.java
+    if [[ $1 != --unavailable ]]; then
+        ns=jakarta
+        if [[ $1 == --legacy-unavailable ]]; then ns=javax; fi
+        sed -e '/^    @WebServlet/d' -e "s/^import jakarta\./import $ns./" "$source" >"$work/ServletUnavailableProbe.java"
+        source="$work/ServletUnavailableProbe.java"
+        mkdir -p "$classes/META-INF/services"
+        echo 'ServletUnavailableProbe$Bootstrap' >"$classes/META-INF/services/$ns.servlet.ServletContainerInitializer"
+    fi
+    javac --release 17 -cp "$tomcat:$annotations" -d "$classes" "$source"
     cp tests/fixtures/ServletUnavailableProbe.web.xml "$work/app/WEB-INF/web.xml"
+elif [[ ${1:-} == --@(dynamic|legacy)-@(listeners|filters|servlets|jsp-file) || ${1:-} == --startup-servlets ]]; then
+    ns=jakarta
+    if [[ $1 == --legacy-* ]]; then ns=javax; fi
+    probe=ServletDynamicListenerProbe
+    if [[ $1 == *-jsp-file ]]; then probe=ServletJspFileProbe; fi
+    if [[ $1 == *-filters ]]; then probe=ServletDynamicFilterProbe; fi
+    if [[ $1 == *-servlets ]]; then
+        probe=ServletAddProbe
+        echo asset >"$work/app/sample.txt"
+    fi
+    sed "s/^import jakarta\./import $ns./" "tests/fixtures/$probe.java" >"$work/$probe.java"
+    classes="$work/app/WEB-INF/classes"
+    javac --release 17 -cp "$tomcat:$annotations" -d "$classes" "$work/$probe.java"
+    mkdir -p "$classes/META-INF/services"
+    echo "$probe"'$Bootstrap' >"$classes/META-INF/services/$ns.servlet.ServletContainerInitializer"
+    if [[ $1 != --startup-servlets ]]; then
+        cp "tests/fixtures/$probe.web.xml" "$work/app/WEB-INF/web.xml"
+    fi
+elif [[ ${1:-} == --dynamic-security || ${1:-} == --legacy-security ]]; then
+    ns=jakarta
+    if [[ $1 == --legacy-security ]]; then ns=javax; fi
+    sed "s/^import jakarta\./import $ns./" tests/fixtures/ServletDynamicSecurityProbe.java >"$work/ServletDynamicSecurityProbe.java"
+    javac --release 17 -cp "$tomcat" -d "$work/app/WEB-INF/classes" "$work/ServletDynamicSecurityProbe.java"
+    cp tests/fixtures/ServletDynamicSecurityProbe.web.xml "$work/app/WEB-INF/web.xml"
 elif [[ ${1:-} == --declare-roles || ${1:-} == --legacy-roles ]]; then
     javac --release 17 -cp "$tomcat:$annotations" -d "$work/app/WEB-INF/classes" tests/fixtures/ServletDeclareRolesProbe.java
     cp tests/fixtures/ServletDeclareRolesProbe.web.xml "$work/app/WEB-INF/web.xml"
+elif [[ ${1:-} == --jsp-pages || ${1:-} == --jsp-only ]]; then
+    jasper=${JAVAWC_JASPER:-$repo/org/apache/tomcat/embed/tomcat-embed-jasper/11.0.27/tomcat-embed-jasper-11.0.27.jar}
+    ecj=${JAVAWC_ECJ:-$repo/org/eclipse/jdt/ecj/3.46.100/ecj-3.46.100.jar}
+    el="$repo/org/apache/tomcat/embed/tomcat-embed-el/11.0.27/tomcat-embed-el-11.0.27.jar"
+    annotations="$annotations:$jasper:$el:$ecj"
+    mkdir -p "$work/app/WEB-INF/parts"
+    cat >"$work/app/WEB-INF/parts/banner.jspf" <<'JSP'
+<%@ page pageEncoding="UTF-8" %>こんにちは
+JSP
+    cat >"$work/app/hello.jsp" <<'JSP'
+<%@ page pageEncoding="UTF-8" contentType="text/plain;charset=UTF-8" session="false" %><%@ include file="/WEB-INF/parts/banner.jspf" %>name=${param.name} / ${header['X-Test']}
+JSP
+    cat >"$work/app/WEB-INF/view.jsp" <<'JSP'
+<%@ page pageEncoding="UTF-8" contentType="text/plain;charset=UTF-8" session="false" %><%@ include file="parts/banner.jspf" %>${requestScope.title}:${param.name}
+JSP
+    cat >"$work/app/report.jspx" <<'JSP'
+<jsp:root xmlns:jsp="http://java.sun.com/JSP/Page" version="2.3"><jsp:directive.page contentType="text/plain;charset=UTF-8" session="false"/><jsp:text>XML &amp; ${param.name}</jsp:text></jsp:root>
+JSP
+    cat >"$work/app/include.jsp" <<'JSP'
+<%@ page contentType="text/plain;charset=UTF-8" session="false" %>prefix(<jsp:include page="/WEB-INF/view.jsp" flush="false"/>)suffix
+JSP
+    cat >"$work/app/send.jsp" <<'JSP'
+<%@ page contentType="text/plain;charset=UTF-8" session="false" %>discard<jsp:forward page="${param.view}"/>unreachable
+JSP
+    mkdir -p "$work/library/META-INF/resources" "$work/app/WEB-INF/lib"
+    cat >"$work/library/META-INF/resources/library.jsp" <<'JSP'
+<%@ page contentType="text/plain;charset=UTF-8" session="false" %><%@ include file="/WEB-INF/parts/banner.jspf" %>library=${param.name}
+JSP
+    jar cf "$work/app/WEB-INF/lib/pages.jar" -C "$work/library" .
+    printf 'start:' >"$work/app/WEB-INF/start.jspf"
+    printf ':end' >"$work/app/WEB-INF/end.jspf"
+    mkdir -p "$work/app/welcome"
+    cp "$work/app/hello.jsp" "$work/app/welcome/index.jsp"
+    printf 'custom=${param.name}' >"$work/app/name.page"
+    cat >"$work/app/WEB-INF/web.xml" <<'XML'
+<web-app xmlns="https://jakarta.ee/xml/ns/jakartaee" version="6.1">
+  <jsp-config><jsp-property-group>
+    <url-pattern>*.page</url-pattern>
+    <page-encoding>UTF-8</page-encoding>
+    <include-prelude>/WEB-INF/start.jspf</include-prelude>
+    <include-coda>/WEB-INF/end.jspf</include-coda>
+    <default-content-type>text/plain</default-content-type>
+  </jsp-property-group></jsp-config>
+  <welcome-file-list><welcome-file>index.jsp</welcome-file></welcome-file-list>
+  <servlet><servlet-name>named</servlet-name><jsp-file>/WEB-INF/view.jsp</jsp-file></servlet>
+  <servlet-mapping><servlet-name>named</servlet-name><url-pattern>/named</url-pattern></servlet-mapping>
+XML
+    if [[ $1 == --jsp-pages ]]; then
+        javac --release 17 -cp "$tomcat" -d "$work/app/WEB-INF/classes" tests/fixtures/ServletPageController.java
+        cat >>"$work/app/WEB-INF/web.xml" <<'XML'
+  <servlet><servlet-name>mvc</servlet-name><servlet-class>ServletPageController</servlet-class></servlet>
+  <servlet-mapping><servlet-name>mvc</servlet-name><url-pattern>/go</url-pattern><url-pattern>/embed</url-pattern></servlet-mapping>
+XML
+    fi
+    echo '</web-app>' >>"$work/app/WEB-INF/web.xml"
 elif [[ ${1:-} == --jsp-descriptor ]]; then
     javac --release 17 -cp "$tomcat" -d "$work/app/WEB-INF/classes" tests/fixtures/ServletJspDescriptorProbe.java
     cp tests/fixtures/ServletJspDescriptorProbe.web.xml "$work/app/WEB-INF/web.xml"
@@ -91,6 +313,27 @@ compare_war() {
     "$cli" compile "${flags[@]}" --wasi-http-component "$war" -o "$work/app.component.wasm"
     python3 tests/fixtures/compare_servlet.py "$work" "$work/server:$tomcat:$annotations" "$cli" "$@"
 }
+
+if [[ ${1:-} == --mixed-ordered ]]; then
+    # Tomcat uses its own API spelling. Exercise mixed keys against that same
+    # behavior in javawc without changing the WAR used by the reference server.
+    sed -i 's/WRITE_KEY = ServletContext.ORDERED_LIBS/WRITE_KEY = "javax.servlet.context.orderedLibs"/' "$work/$probe.java"
+    javac --release 17 -cp "$tomcat" -d "$work/mixed" "$work/$probe.java"
+    cp "$work/mixed/$probe.class" "$classes/"
+    jar cf "$work/mixed.war" -C "$work/app" .
+    compare_war "$work/mixed.war" --ordered
+    exit 0
+fi
+
+if [[ ${1:-} == --legacy-lifecycle ]]; then
+    legacy="$repo/javax/annotation/javax.annotation-api/1.2/javax.annotation-api-1.2.jar"
+    servlet="$repo/javax/servlet/servlet-api/2.5/servlet-api-2.5.jar"
+    sed 's/^import jakarta\./import javax./' tests/fixtures/ServletLifecycleProbe.java >"$work/ServletLifecycleProbe.java"
+    javac --release 17 -cp "$servlet:$legacy" -d "$work/app/WEB-INF/classes" "$work/ServletLifecycleProbe.java"
+    jar cf "$work/legacy.war" -C "$work/app" .
+    compare_war "$work/legacy.war" --lifecycle
+    exit 0
+fi
 
 if [[ ${1:-} == --legacy-roles ]]; then
     legacy="$repo/javax/annotation/javax.annotation-api/1.2/javax.annotation-api-1.2.jar"

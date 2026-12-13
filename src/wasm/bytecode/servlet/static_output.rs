@@ -325,7 +325,7 @@ fn set_content_type<R: Read + Seek>(
 }
 
 fn write_parts<R: Read + Seek>(
-    segment: u32,
+    segment: i64,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<()> {
@@ -408,7 +408,7 @@ fn write_text<R: Read + Seek>(
 }
 
 fn write_bytes<R: Read + Seek>(
-    segment: u32,
+    segment: i64,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<()> {
@@ -430,10 +430,8 @@ fn write_bytes<R: Read + Seek>(
         W::I32Const(0),
         W::LocalGet(POSITION),
         W::LocalGet(CHUNK),
-        W::ArrayInitData {
-            array_type_index: bytes,
-            array_data_index: segment,
-        },
+        W::I64Const(segment),
+        W::Call(linker.import(Import::ResourceCopy)),
         W::LocalGet(STREAM),
         W::LocalGet(BUFFER),
         W::I32Const(0),

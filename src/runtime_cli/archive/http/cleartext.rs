@@ -3,7 +3,6 @@
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex},
-    time::Duration,
 };
 
 use h2::client;
@@ -16,12 +15,12 @@ use hyper::{
     http::uri::Authority,
 };
 use hyper_util::rt::TokioIo;
-use tokio::time::{self, Instant};
+use tokio::time::Instant;
 use wasmtime_wasi::runtime::{self, AbortOnDropJoinHandle};
 use wasmtime_wasi_http::{Error, RequestOptions, WasiBody};
 
 use crate::runtime_cli::{
-    http_tls::{ConnectionLabel, Driver, expect, timed_response},
+    http_tls::{ConnectionLabel, Driver, deadline_after, expect, timed_response, until},
     tls,
 };
 
@@ -30,7 +29,6 @@ use super::interim::Tracker;
 use super::local_address::{self, LocalAddress};
 use crate::runtime_cli::http_tls::prepare_http1;
 
-const DEFAULT_TIMEOUT: Duration = Duration::from_secs(600);
 const SETTINGS: &str = "http2-settings";
 // Base64url of SETTINGS_ENABLE_PUSH=0, matching the h2 client's initial SETTINGS.
 const NO_PUSH_SETTINGS: &str = "AAIAAAAA";
@@ -97,7 +95,7 @@ pub(in crate::runtime_cli) async fn send(
         .ok_or(Error::HttpRequestUriInvalid)?
         .clone();
     let origin = (origin, h2_exchange::wants_push(&request));
-    let head_deadline = Instant::now() + options.first_byte_timeout.unwrap_or(DEFAULT_TIMEOUT);
+    let head_deadline = deadline_after(options.first_byte_timeout);
     if let Some(pool) = pool
         && let Some(connection) = pool.get(&origin)
     {
@@ -116,22 +114,21 @@ async fn upgrade(
     mut request: Request<WasiBody>,
     origin: Origin,
     pool: Option<&Pool>,
-    head_deadline: Instant,
+    head_deadline: Option<Instant>,
     options: RequestOptions,
 ) -> Result<(Response<WasiBody>, Option<Driver>), Error> {
     let host = tls::host_name(origin.0.host());
     let port = origin.0.port_u16().unwrap_or(80);
     let local = LocalAddress::for_request(&request);
     let expect = expect::Settings::for_request(&request);
-    let (mut sender, connection) =
-        time::timeout(options.connect_timeout.unwrap_or(DEFAULT_TIMEOUT), async {
-            let tcp = local_address::connect(host, port, local).await?;
-            http1::handshake(TokioIo::new(expect::Io::new(tcp, expect.clone())))
-                .await
-                .map_err(Error::from)
-        })
-        .await
-        .map_err(|_| Error::ConnectionTimeout)??;
+    let (mut sender, connection) = until(deadline_after(options.connect_timeout), async {
+        let tcp = local_address::connect(host, port, local).await?;
+        http1::handshake(TokioIo::new(expect::Io::new(tcp, expect.clone())))
+            .await
+            .map_err(Error::from)
+    })
+    .await
+    .map_err(|_| Error::ConnectionTimeout)??;
     let worker = runtime::spawn(connection.with_upgrades());
     let method = request.method().clone();
     prepare_http1(&mut request, false)?;
@@ -143,14 +140,27 @@ async fn upgrade(
         .headers_mut()
         .entry(header::UPGRADE)
         .or_insert(HeaderValue::from_static("h2c"));
-    request
-        .headers_mut()
-        .entry(SETTINGS)
-        .or_insert(HeaderValue::from_static(if origin.1 {
+    let header_limit = request
+        .extensions()
+        .get::<crate::runtime_cli::http_tls::header_size::Limit>()
+        .cloned();
+    let settings = if let Some(limit) = &header_limit {
+        // SETTINGS_ENABLE_PUSH and SETTINGS_MAX_HEADER_LIST_SIZE must agree
+        // with the binary preface after the HTTP/1.1 upgrade.
+        let mut bytes = [0, 2, 0, 0, 0, u8::from(origin.1), 0, 6, 0, 0, 0, 0];
+        bytes[8..].copy_from_slice(&limit.maximum().to_be_bytes());
+        let encoded = openssl::base64::encode_block(&bytes)
+            .replace('+', "-")
+            .replace('/', "_");
+        HeaderValue::from_str(&encoded).expect("base64url SETTINGS")
+    } else {
+        HeaderValue::from_static(if origin.1 {
             PUSH_SETTINGS
         } else {
             NO_PUSH_SETTINGS
-        }));
+        })
+    };
+    request.headers_mut().entry(SETTINGS).or_insert(settings);
     let handler = request
         .extensions_mut()
         .remove::<h2_exchange::PushHandler>();
@@ -171,6 +181,9 @@ async fn upgrade(
     let socket = by_deadline(head_deadline, hyper::upgrade::on(&mut response)).await??;
     worker.await?;
     let mut builder = client::Builder::new();
+    if let Some(limit) = &header_limit {
+        builder.inclusive_max_header_list_size(limit.maximum());
+    }
     // Keep connection credit available while Java holds an unread stream.
     // Each stream still uses the default receive window.
     builder
@@ -192,6 +205,7 @@ async fn upgrade(
             response,
             None,
             tracker.as_ref(),
+            header_limit.as_ref(),
             h2_exchange::push_context(handler, options, connection.clone(), label, None),
         ),
     )
@@ -215,7 +229,7 @@ async fn send_again(
     request: Request<WasiBody>,
     sender: client::SendRequest<Bytes>,
     connection: Arc<Connection>,
-    deadline: Instant,
+    deadline: Option<Instant>,
     options: RequestOptions,
 ) -> Result<(Response<WasiBody>, Option<Driver>), Error> {
     let (response, driver) = h2_exchange::send(

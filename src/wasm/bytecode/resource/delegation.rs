@@ -6,7 +6,7 @@ use crate::wasm::archive_runtime::stack_trace::PlatformFrame;
 pub(in crate::wasm::bytecode) enum Step {
     Parent,
     Find,
-    Archive(u8),
+    NotFound(u8),
     Absent(u8),
 }
 
@@ -32,12 +32,8 @@ impl Step {
                 };
                 code.push(W::Call(loader_method(linker, loader, method, desc)?));
             }
-            Self::Archive(scope) => {
-                code.extend([W::I32Const(scope.into()), W::Call(linker.resolve_class())])
-            }
-            Self::Absent(_) => {
-                // The linker already ruled out an archive match. A dynamic
-                // definition was checked by the caller before reaching here.
+            // A public loadClass call already supplies its own outer frame.
+            Self::NotFound(_) | Self::Absent(_) => {
                 code.clear();
                 lookup::missing(0, linker, &mut code);
             }
@@ -58,7 +54,7 @@ impl Step {
         match self {
             Self::Parent => add("java.lang.ClassLoader", "loadClass", [405, 581, 580, 544]),
             Self::Find => add("java.lang.ClassLoader", "loadClass", [418, 594, 593, 557]),
-            Self::Archive(scope) | Self::Absent(scope) => {
+            Self::NotFound(scope) | Self::Absent(scope) => {
                 if scope == PLATFORM || scope == SYSTEM {
                     if release == 8 {
                         add("java.net.URLClassLoader", "findClass", [387, 0, 0, 0]);
@@ -92,6 +88,33 @@ impl Step {
         }
         frames
     }
+}
+
+pub(in crate::wasm::bytecode) fn system_definition_frames(release: u16) -> Vec<PlatformFrame> {
+    let mut frames = define_frames(release);
+    if release == 8 {
+        frames.extend(url_define_frames(release));
+        frames.extend(Step::Find.frames(release));
+    } else {
+        let loader = "jdk.internal.loader.BuiltinClassLoader";
+        for (method, lines) in [
+            ("defineClass", [0, 800, 862, 776]),
+            ("findClassOnClassPathOrNull", [0, 698, 760, 691]),
+            ("loadClassOrNull", [0, 621, 681, 620]),
+            ("loadClass", [0, 579, 639, 578]),
+        ] {
+            frames.push(frame(release, loader, method, lines));
+        }
+    }
+    if release < 25 {
+        let loader = if release == 8 {
+            "sun.misc.Launcher$AppClassLoader"
+        } else {
+            "jdk.internal.loader.ClassLoaders$AppClassLoader"
+        };
+        frames.push(frame(release, loader, "loadClass", [352, 178, 188, 0]));
+    }
+    frames
 }
 
 const PUBLIC_LOAD: [i32; 4] = [351, 527, 526, 490];
@@ -184,5 +207,16 @@ fn frame(release: u16, class: &str, method: &str, lines: [i32; 4]) -> PlatformFr
         method,
         (line > 0).then(|| format!("{outer}.java")),
         line,
+    )
+}
+
+pub(in crate::wasm::bytecode) fn archive_scopes<R: Read + Seek>(
+    linker: &Linker<R>,
+) -> impl Iterator<Item = u8> + use<R> {
+    [SYSTEM, PLATFORM].into_iter().chain(
+        linker
+            .classes
+            .separate_application_loader()
+            .then_some(APPLICATION),
     )
 }

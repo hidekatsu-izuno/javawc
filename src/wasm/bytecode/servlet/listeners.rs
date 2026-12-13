@@ -1,4 +1,7 @@
-//! Descriptor-registered listeners and their guest event objects.
+//! Deployment listeners and listeners added during context startup.
+mod dynamic;
+use dynamic::DynamicListeners;
+pub(super) use dynamic::Source;
 
 use std::io::{Read, Seek};
 
@@ -29,6 +32,8 @@ pub(super) enum AttributeChange {
 
 #[derive(Default)]
 pub(super) struct Plan {
+    pub(super) dynamic: Option<DynamicListeners>,
+    candidates: Option<std::rc::Rc<Vec<GuestInstance>>>,
     entries: Vec<Listener>,
     callbacks: [Callbacks; 3],
     context_started: Option<u32>,
@@ -114,9 +119,14 @@ pub(super) fn check_created_listener<R: Read + Seek>(
 }
 
 impl Plan {
-    pub fn new<R: Read + Seek>(registrations: Vec<String>, linker: &mut Linker<R>) -> Result<Self> {
+    pub fn new<R: Read + Seek>(
+        registrations: Vec<String>,
+        callbacks: Option<&crate::wasm::http::LifecycleMethods>,
+        has_initializers: bool,
+        linker: &mut Linker<R>,
+    ) -> Result<Self> {
         let mut plan = Self::default();
-        if registrations.is_empty() {
+        if registrations.is_empty() && !has_initializers {
             return Ok(plan);
         }
         let mut builtin = |api| linker.classes.load_builtin(Builtin::Servlet(api));
@@ -124,7 +134,7 @@ impl Plan {
         let attribute_interfaces = Scope::ALL.map(|scope| builtin(scope.attribute_listener()));
         let id_interface = builtin(Class::SessionIdListener);
         for name in registrations {
-            let instance = GuestInstance::new(&name, linker)?;
+            let instance = GuestInstance::new(&name, callbacks, linker)?;
             let implements = |api| linker.classes.is_assignable(instance.class, api);
             let lifecycle = lifecycle_interfaces.map(implements);
             let attributes = attribute_interfaces.map(implements);
@@ -144,19 +154,31 @@ impl Plan {
                 session_ids,
             });
         }
+        let dynamic = has_initializers
+            || plan
+                .entries
+                .iter()
+                .any(|entry| entry.lifecycle[Scope::Context as usize]);
+        if dynamic {
+            plan.dynamic = Some(DynamicListeners::new(linker)?);
+        }
         for scope in Scope::ALL {
             let index = scope as usize;
-            if plan.entries.iter().any(|entry| entry.lifecycle[index]) {
+            if dynamic || plan.entries.iter().any(|entry| entry.lifecycle[index]) {
                 plan.callbacks[index].lifecycle = Some(Lifecycle::new(scope, linker)?);
             }
-            if plan.entries.iter().any(|entry| entry.attributes[index]) {
+            if dynamic || plan.entries.iter().any(|entry| entry.attributes[index]) {
                 plan.callbacks[index].attributes = Some(Attributes::new(scope, linker)?);
             }
         }
         if plan.callbacks[Scope::Context as usize].lifecycle.is_some() {
-            plan.context_started = Some(linker.global(Value::Int));
+            plan.context_started = Some(if let Some(d) = plan.dynamic {
+                d.started
+            } else {
+                linker.global(Value::Int)
+            });
         }
-        if plan.entries.iter().any(|entry| entry.session_ids) {
+        if dynamic || plan.entries.iter().any(|entry| entry.session_ids) {
             plan.session_ids = Some((
                 linker.builtin_instance(Builtin::Servlet(Class::SessionEvent)),
                 emit::virtual_method(
@@ -221,8 +243,24 @@ impl Plan {
             self.context_event(context, true, code);
             code.push(W::End);
         }
-        for entry in &self.entries {
-            code.extend([W::RefNull(NULL_REF), W::GlobalSet(entry.instance.global)]);
+        if let Some(dynamic) = self.dynamic {
+            if let Some(candidates) = &self.candidates {
+                dynamic.release(candidates, code);
+            }
+            dynamic.clear(code);
+        }
+        for entry in self.entries.iter().rev() {
+            code.extend([
+                W::GlobalGet(entry.instance.global),
+                W::LocalTee(0),
+                W::RefIsNull,
+                W::I32Eqz,
+                W::If(BlockType::Empty),
+                W::RefNull(NULL_REF),
+                W::GlobalSet(entry.instance.global),
+            ]);
+            entry.instance.before_release(0, code);
+            code.push(W::End);
         }
     }
 
@@ -237,6 +275,9 @@ impl Plan {
             W::StructNew(callbacks.event),
             W::LocalSet(EVENT),
         ]);
+        if destroy && let Some(dynamic) = self.dynamic {
+            dynamic.lifecycle(Scope::Context, EVENT, 5, callbacks.destroy, true, code);
+        }
         let mut notify = |entry: &Listener, function| {
             if entry.lifecycle[Scope::Context as usize] {
                 remember_failure(
@@ -257,6 +298,9 @@ impl Plan {
             for entry in &self.entries {
                 notify(entry, callbacks.initialize);
             }
+            if let Some(dynamic) = self.dynamic {
+                dynamic.lifecycle(Scope::Context, EVENT, 5, callbacks.initialize, false, code);
+            }
         }
     }
 
@@ -276,6 +320,9 @@ impl Plan {
             W::StructNew(callbacks.event),
             W::LocalSet(event),
         ]);
+        if destroy && let Some(dynamic) = self.dynamic {
+            dynamic.lifecycle(scope, event, event + 1, callbacks.destroy, true, &mut code);
+        }
         let mut notify = |entry: &Listener, function| {
             if entry.lifecycle[scope as usize] {
                 let call = [
@@ -299,6 +346,16 @@ impl Plan {
                 notify(entry, callbacks.initialize);
             }
         }
+        if !destroy && let Some(dynamic) = self.dynamic {
+            dynamic.lifecycle(
+                scope,
+                event,
+                event + 1,
+                callbacks.initialize,
+                false,
+                &mut code,
+            );
+        }
         if collect_failures {
             throw_failure(&mut code);
         }
@@ -308,7 +365,13 @@ impl Plan {
                 params: vec![Value::Ref(OBJECT)],
                 result: None,
             },
-            Body::new([PAYLOAD; 3].into_iter().take(event as usize), code),
+            Body::new(
+                [PAYLOAD; 3]
+                    .into_iter()
+                    .take(event as usize)
+                    .chain([wasm_encoder::ValType::I32, wasm_encoder::ValType::I32]),
+                code,
+            ),
         )
     }
 
@@ -323,13 +386,23 @@ impl Plan {
                 W::Call(method),
             ]);
         }
+        if let Some(dynamic) = self.dynamic {
+            dynamic.session_id(method, &mut code);
+        }
         code.push(W::End);
         (
             Signature {
                 params: vec![Value::Ref(OBJECT); 2],
                 result: None,
             },
-            Body::new([PAYLOAD], code),
+            Body::new(
+                [
+                    PAYLOAD,
+                    wasm_encoder::ValType::I32,
+                    wasm_encoder::ValType::I32,
+                ],
+                code,
+            ),
         )
     }
 
@@ -367,6 +440,9 @@ impl Plan {
                     W::Call(function),
                 ]);
             }
+            if let Some(dynamic) = self.dynamic {
+                dynamic.attribute(scope, function, &mut code);
+            }
             code.extend([W::Return, W::End]);
         }
         code.extend([W::Unreachable, W::End]);
@@ -380,7 +456,14 @@ impl Plan {
                 ],
                 result: None,
             },
-            Body::new([PAYLOAD], code),
+            Body::new(
+                [
+                    PAYLOAD,
+                    wasm_encoder::ValType::I32,
+                    wasm_encoder::ValType::I32,
+                ],
+                code,
+            ),
         )
     }
 }

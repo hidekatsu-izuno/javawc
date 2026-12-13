@@ -15,6 +15,7 @@ pub(in crate::wasm::bytecode) enum Terminal {
     TypedArray,
     ToList,
     Reduce(bool),
+    ReduceWithCombiner,
     Collect(bool),
 }
 
@@ -26,10 +27,38 @@ impl Terminal {
     ) -> Result<Body> {
         let stream = instance(Pipeline, linker);
         match self {
-            Self::Match(_, _) | Self::ForEach | Self::Reduce(false) | Self::Collect(true) => {
+            Self::Match(_, _) | Self::ForEach | Self::Reduce(false) => {
                 nonnull(1, linker, &mut code);
             }
+            Self::ReduceWithCombiner => {
+                nonnull(2, linker, &mut code);
+                nonnull(3, linker, &mut code);
+            }
             Self::Reduce(true) => nonnull(2, linker, &mut code),
+            Self::Collect(true) => {
+                nonnull(1, linker, &mut code);
+                // Resolve the callbacks before claiming the stream. A failed
+                // accessor leaves the pipeline available for another terminal.
+                for (name, descriptor, save) in [
+                    (
+                        "supplier",
+                        "()Ljava/util/function/Supplier;",
+                        W::LocalSet(2),
+                    ),
+                    (
+                        "accumulator",
+                        "()Ljava/util/function/BiConsumer;",
+                        W::LocalSet(3),
+                    ),
+                    ("combiner", "()Ljava/util/function/BinaryOperator;", W::Drop),
+                ] {
+                    code.extend([
+                        W::LocalGet(1),
+                        W::Call(call(Collector.name(), name, descriptor, linker)?),
+                        save,
+                    ]);
+                }
+            }
             Self::Collect(false) => {
                 for local in 1..=3 {
                     nonnull(local, linker, &mut code);
@@ -43,6 +72,7 @@ impl Terminal {
             stream,
             take: linker.stream_helper(Helper::Take),
         };
+        use long::multi::DirectTerminal;
         let mut locals = match self {
             Self::Count => {
                 const COUNT: u32 = 1;
@@ -73,6 +103,7 @@ impl Terminal {
                 vec![ValType::I64]
             }
             Self::Find => {
+                let mut direct = DirectTerminal::Find.emit(Stream, linker, &mut code)?;
                 let optional = optional(linker);
                 code.extend([
                     W::LocalGet(0),
@@ -90,9 +121,11 @@ impl Terminal {
                     linker.exception(Builtin::NullPointerException),
                 );
                 code.push(W::StructNew(optional));
-                vec![PAYLOAD]
+                direct.resize(direct.len().max(1), PAYLOAD);
+                direct
             }
             Self::Match(all, any) => {
+                let direct = DirectTerminal::Match(all, any).emit(Stream, linker, &mut code)?;
                 let predicate = call(PREDICATE, "test", "(Ljava/lang/Object;)Z", linker)?;
                 traversal.each(&mut code, |code| {
                     code.push(W::LocalGet(1));
@@ -109,32 +142,60 @@ impl Terminal {
                     ]);
                 });
                 code.push(W::I32Const(i32::from(!any)));
-                Vec::new()
+                direct
             }
             Self::ForEach => {
+                let direct = DirectTerminal::ForEach.emit(Stream, linker, &mut code)?;
                 let consume = call(CONSUMER, "accept", "(Ljava/lang/Object;)V", linker)?;
                 traversal.each(&mut code, |code| {
                     code.push(W::LocalGet(1));
                     traversal.element(code);
                     code.push(W::Call(consume));
                 });
-                Vec::new()
+                direct
             }
             Self::ToArray | Self::ToList => {
-                const LIST: u32 = 1;
-                collect_list(&traversal, LIST, linker, &mut code)?;
-                let copy = call("java/util/ArrayList", "toArray", ARRAY, linker)?;
-                code.extend([W::LocalGet(LIST), W::Call(copy)]);
+                code.extend([
+                    W::LocalGet(0),
+                    W::Call(linker.stream_helper(Helper::CollectReference)),
+                ]);
                 if matches!(self, Self::ToList) {
+                    const LIST: u32 = 1;
                     code.push(W::LocalSet(LIST));
                     collections::stream_list(linker, &mut code, LIST)?;
+                    vec![PAYLOAD]
+                } else {
+                    vec![]
                 }
-                vec![PAYLOAD]
             }
             Self::TypedArray => typed_array::emit(&traversal, linker, &mut code)?,
-            Self::Reduce(identity) => reduce(identity, traversal, linker, &mut code)?,
+            Self::Reduce(_) | Self::ReduceWithCombiner => {
+                // Sequential reduction validates the combiner but never calls it.
+                let direct = match self {
+                    Self::Reduce(identity) => DirectTerminal::Reduce(identity),
+                    _ => DirectTerminal::ReduceWithCombiner,
+                };
+                let scratch = direct.emit(Stream, linker, &mut code)?;
+                let mut locals = reduce(
+                    !matches!(self, Self::Reduce(false)),
+                    traversal,
+                    linker,
+                    &mut code,
+                )?;
+                locals.extend(scratch);
+                locals
+            }
             Self::Collect(collector) => collect(collector, traversal, linker, &mut code)?,
         };
+        if matches!(self, Self::Count) {
+            long::multi::Numeric::Count.prepend(
+                Stream,
+                body_start,
+                &mut locals,
+                linker,
+                &mut code,
+            )?;
+        }
         self.finish(body_start, &mut locals, linker, &mut code);
         code.push(W::End);
         Ok(Body::new(locals, code))
@@ -149,7 +210,7 @@ impl Terminal {
     ) {
         let params = match self {
             Self::Count | Self::Find | Self::ToArray | Self::ToList => 1,
-            Self::Collect(false) => 4,
+            Self::Collect(false) | Self::ReduceWithCombiner => 4,
             Self::Reduce(true) => 3,
             _ => 2,
         };
@@ -241,12 +302,41 @@ impl Traversal {
     }
 }
 
+// A blocking sort and an array terminal both drain the same upstream
+// pipeline. The enclosing terminal owns the claim and nested-stream cleanup.
+pub(super) fn collect_array<R: Read + Seek>(
+    linker: &mut Linker<R>,
+) -> Result<(super::super::Signature, Body)> {
+    use super::super::{Signature, Value};
+    const LIST: u32 = 1;
+    let stream = instance(Pipeline, linker);
+    let traversal = Traversal {
+        stream,
+        take: linker.stream_helper(Helper::Take),
+    };
+    let array = linker.classes.load("[Ljava/lang/Object;")?;
+    let mut code = Vec::new();
+    let direct = collect_list(&traversal, LIST, LIST + 1, linker, &mut code)?;
+    let copy = call("java/util/ArrayList", "toArray", ARRAY, linker)?;
+    code.extend([W::LocalGet(LIST), W::Call(copy), W::End]);
+    let mut locals = vec![PAYLOAD];
+    locals.extend(direct);
+    Ok((
+        Signature {
+            params: vec![Value::Ref(stream)],
+            result: Some(Value::Ref(array)),
+        },
+        Body::new(locals, code),
+    ))
+}
+
 fn collect_list<R: Read + Seek>(
     traversal: &Traversal,
     list: u32,
+    first: u32,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
-) -> Result<()> {
+) -> Result<Vec<ValType>> {
     collector::new_collection(collections::Class::ArrayList, list, linker, code)?;
     let add = call(
         "java/util/ArrayList",
@@ -254,12 +344,15 @@ fn collect_list<R: Read + Seek>(
         "(Ljava/lang/Object;)Z",
         linker,
     )?;
+    code.push(W::Block(BlockType::Empty));
+    let direct = long::multi::DirectTerminal::List { list, first }.emit(Stream, linker, code)?;
     traversal.each(code, |code| {
         code.push(W::LocalGet(list));
         traversal.element(code);
         code.extend([W::Call(add), W::Drop]);
     });
-    Ok(())
+    code.push(W::End);
+    Ok(direct)
 }
 
 fn optional<R: Read + Seek>(linker: &mut Linker<R>) -> u32 {
@@ -313,6 +406,30 @@ fn reduce<R: Read + Seek>(
     }
 }
 
+fn has_characteristic<R: Read + Seek>(
+    name: &'static str,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    code.extend([
+        W::LocalGet(1),
+        W::Call(call(
+            Collector.name(),
+            "characteristics",
+            "()Ljava/util/Set;",
+            linker,
+        )?),
+    ]);
+    super::collector::characteristic(name, linker, code);
+    code.push(W::Call(call(
+        "java/util/Set",
+        "contains",
+        "(Ljava/lang/Object;)Z",
+        linker,
+    )?));
+    Ok(())
+}
+
 fn collect<R: Read + Seek>(
     collector: bool,
     traversal: Traversal,
@@ -327,51 +444,32 @@ fn collect<R: Read + Seek>(
         "(Ljava/lang/Object;Ljava/lang/Object;)V",
         linker,
     )?;
-    code.push(W::LocalGet(1));
     if collector {
-        code.push(W::Call(call(
-            Collector.name(),
-            "supplier",
-            "()Ljava/util/function/Supplier;",
-            linker,
-        )?));
+        // The sequential pipeline queries ordering even though it never splits.
+        has_characteristic("UNORDERED", linker, code)?;
+        code.extend([W::Drop, W::LocalGet(result)]);
+    } else {
+        code.push(W::LocalGet(1));
     }
-    code.extend([W::Call(supplier), W::LocalSet(result)]);
-    if collector {
-        code.extend([
-            W::LocalGet(1),
-            W::Call(call(
-                Collector.name(),
-                "accumulator",
-                "()Ljava/util/function/BiConsumer;",
-                linker,
-            )?),
-            W::LocalSet(accumulator),
-        ]);
+    code.extend([
+        W::Call(supplier),
+        W::LocalSet(result),
+        W::Block(BlockType::Empty),
+    ]);
+    let direct = long::multi::DirectTerminal::Collect {
+        result,
+        accumulator,
     }
+    .emit(Stream, linker, code)?;
     traversal.each(code, |code| {
         code.extend([W::LocalGet(accumulator), W::LocalGet(result)]);
         traversal.element(code);
         code.push(W::Call(accumulate));
     });
+    code.push(W::End);
     if collector {
+        has_characteristic(super::collector::IDENTITY_FINISH, linker, code)?;
         code.extend([
-            W::LocalGet(1),
-            W::Call(call(
-                Collector.name(),
-                "characteristics",
-                "()Ljava/util/Set;",
-                linker,
-            )?),
-        ]);
-        super::collector::characteristic(super::collector::IDENTITY_FINISH, linker, code);
-        code.extend([
-            W::Call(call(
-                "java/util/Set",
-                "contains",
-                "(Ljava/lang/Object;)Z",
-                linker,
-            )?),
             W::I32Eqz,
             W::If(BlockType::Empty),
             W::LocalGet(1),
@@ -393,5 +491,7 @@ fn collect<R: Read + Seek>(
         ]);
     }
     code.push(W::LocalGet(result));
-    Ok(vec![PAYLOAD; if collector { 2 } else { 1 }])
+    let mut locals = vec![PAYLOAD; if collector { 2 } else { 1 }];
+    locals.extend(direct);
+    Ok(locals)
 }

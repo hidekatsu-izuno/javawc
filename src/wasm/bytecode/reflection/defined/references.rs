@@ -6,65 +6,6 @@ use crate::wasm::bytecode::instant::static_call;
 const FOR_NAME: &str = "(Ljava/lang/String;ZLjava/lang/ClassLoader;)Ljava/lang/Class;";
 const GET_LOADER: &str = "()Ljava/lang/ClassLoader;";
 
-pub(super) fn verify_parameters<R: Read + Seek>(
-    parameters: u32,
-    member: u32,
-    index: u32,
-    parameter: u32,
-    linker: &mut Linker<R>,
-    code: &mut Vec<W<'static>>,
-) -> Result<()> {
-    let array = linker
-        .classes
-        .reference_array()
-        .expect("reference array storage");
-    let (primitive, name) = (
-        documents::virtual_call(Builtin::Class, "isPrimitive", "()Z", linker)?,
-        documents::virtual_call(Builtin::Class, "getName", "()Ljava/lang/String;", linker)?,
-    );
-    code.extend([
-        W::LocalGet(member),
-        W::I32Eqz,
-        W::LocalGet(parameters),
-        W::RefIsNull,
-        W::I32Or,
-        W::I32Eqz,
-        W::If(BlockType::Empty),
-        W::Block(BlockType::Empty),
-        W::Loop(BlockType::Empty),
-        W::LocalGet(index),
-        W::LocalGet(parameters),
-        W::RefCastNonNull(HeapType::Concrete(array)),
-        W::ArrayLen,
-        W::I32GeU,
-        W::BrIf(1),
-    ]);
-    read_element(parameters, index, array, code);
-    code.extend([
-        W::LocalTee(parameter),
-        W::Call(primitive),
-        W::I32Eqz,
-        W::If(BlockType::Empty),
-        W::LocalGet(parameter),
-        W::Call(name),
-    ]);
-    resolve(0, linker, code)?;
-    code.extend([
-        W::LocalGet(parameter),
-        W::RefEq,
-        W::I32Eqz,
-        W::If(BlockType::Empty),
-        W::I32Const(0),
-        W::LocalSet(member),
-        W::Br(3),
-        W::End,
-        W::End,
-    ]);
-    advance(index, code);
-    code.push(W::End);
-    Ok(())
-}
-
 pub(super) fn check_arguments<R: Read + Seek>(
     method: u32,
     linker: &mut Linker<R>,

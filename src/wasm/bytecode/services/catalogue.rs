@@ -7,7 +7,7 @@ use anyhow::Result;
 use wasm_encoder::{BlockType, Instruction as W};
 
 use crate::java::{
-    classfile::{ABSTRACT, INTERFACE, MethodRef, PUBLIC, STATIC, jakarta_suffix},
+    classfile::{ABSTRACT, INTERFACE, JakartaAliases, MethodRef, PUBLIC, STATIC},
     identifier::identifier_flags,
     services::{CONFIGURATIONS, configuration_lines},
 };
@@ -22,6 +22,7 @@ use super::super::{
     resource::{APPLICATION, PLATFORM, SYSTEM},
 };
 use super::BOOT_LAYER;
+use crate::java::classfile::JakartaNamespace;
 
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
 pub(in crate::wasm::bytecode) enum Helper {
@@ -124,13 +125,8 @@ impl Catalogue {
             let Ok(name) = String::from_utf16(name) else {
                 continue;
             };
-            let name = match (
-                linker.classes.servlet_namespace_remapped(),
-                jakarta_suffix(&name, '.'),
-            ) {
-                (true, Some(suffix)) => format!("jakarta.{suffix}"),
-                _ => name,
-            };
+            let remap = linker.classes.servlet_namespace_remapped();
+            let name = service_name(&name, remap, linker.classes.jakarta_aliases.as_ref());
             let Ok(service) = linker.classes.load(&name.replace('.', "/")) else {
                 continue;
             };
@@ -173,8 +169,13 @@ impl Catalogue {
                         continue;
                     }
                 };
-                match parse_configuration(&bytes, seen, i32::from(linker.classes.target_release()))
-                {
+                match parse_configuration(
+                    &bytes,
+                    seen,
+                    i32::from(linker.classes.target_release()),
+                    remap,
+                    linker.classes.jakarta_aliases.as_ref(),
+                ) {
                     Ok(names) => {
                         for provider_name in names {
                             if let Some(provider) = Provider::resolve(
@@ -721,10 +722,20 @@ struct SyntaxError {
     message: String,
 }
 
+fn service_name(name: &str, remap: bool, aliases: Option<&JakartaAliases>) -> String {
+    JakartaNamespace {
+        enabled: remap,
+        aliases,
+    }
+    .binary_name(name)
+}
+
 fn parse_configuration(
     bytes: &[u8],
     seen: &mut HashSet<String>,
     release: i32,
+    remap: bool,
+    aliases: Option<&JakartaAliases>,
 ) -> std::result::Result<Vec<String>, SyntaxError> {
     let text = String::from_utf8_lossy(bytes);
     let mut names = Vec::new();
@@ -748,8 +759,10 @@ fn parse_configuration(
                 message,
             });
         }
-        if seen.insert(name.into()) {
-            names.push(name.into());
+        // A provider listed under both namespaces must be instantiated only once.
+        let name = service_name(name, remap, aliases);
+        if seen.insert(name.clone()) {
+            names.push(name);
         }
     }
     Ok(names)

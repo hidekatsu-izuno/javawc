@@ -11,7 +11,7 @@ use hyper::{
     header::{self, HeaderMap},
 };
 use javawc::wasm::archive_runtime::web::File;
-use openssl::{rand::rand_bytes, sha::sha256};
+use openssl::rand::rand_bytes;
 
 const MAX_RANGES: usize = 16;
 
@@ -22,7 +22,7 @@ pub(in crate::runtime_cli::binary_servlet) struct Validators {
 
 impl Validators {
     pub fn new(file: &File) -> Self {
-        let hash = sha256(&file.bytes);
+        let hash = file.digest();
         let mut etag = String::from("\"");
         for byte in hash {
             write!(etag, "{byte:02x}").unwrap();
@@ -82,7 +82,7 @@ impl Plan {
         request: &HeaderMap,
         byte_output: bool,
     ) -> wasmtime::Result<Self> {
-        let length = file.bytes.len();
+        let length = file.len();
         let mut plan = Self::full(length);
         let modified = validators.modified();
         if byte_output {
@@ -154,7 +154,7 @@ impl Plan {
             write!(
                 prefix,
                 "Content-Range: {}\r\n\r\n",
-                content_range(&range, file.bytes.len())
+                content_range(&range, file.len())
             )
             .unwrap();
             self.parts.push(Part::Framing(prefix.into_bytes()));
@@ -343,6 +343,7 @@ mod tests {
 
     fn file() -> File {
         File {
+            packed: None,
             content_type: "text/plain".into(),
             bytes: b"0123456789".to_vec(),
             static_file: true,

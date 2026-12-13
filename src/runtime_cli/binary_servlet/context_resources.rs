@@ -29,7 +29,7 @@ impl Catalogue {
         let mut catalogue = Self::default();
         let mut offset = 0_i32;
         for (path, file) in &web.files {
-            let length = i32::try_from(file.bytes.len())?;
+            let length = i32::try_from(file.len())?;
             let validators = file.static_file.then(|| Validators::new(file));
             catalogue.insert(path.clone(), (offset, length), validators)?;
             offset = offset

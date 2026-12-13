@@ -1,4 +1,4 @@
-//! java.util.LongSummaryStatistics over four WasmGC i64 fields.
+//! IntSummaryStatistics and LongSummaryStatistics share signed i64 storage.
 
 use super::*;
 use crate::wasm::bytecode::concat;
@@ -7,14 +7,20 @@ pub(super) const COUNT: u32 = 0;
 pub(super) const SUM: u32 = 1;
 pub(super) const MIN: u32 = 2;
 pub(super) const MAX: u32 = 3;
-pub(super) const EMPTY_MIN: i64 = i64::MAX;
-pub(super) const EMPTY_MAX: i64 = i64::MIN;
+
+pub(super) fn empty_extrema(owner: Class) -> (i64, i64) {
+    match owner {
+        IntSummaryStatistics => (i64::from(i32::MAX), i64::from(i32::MIN)),
+        LongSummaryStatistics => (i64::MAX, i64::MIN),
+        _ => unreachable!(),
+    }
+}
 
 #[derive(Clone, Copy)]
 pub(in crate::wasm::bytecode) enum Method {
     Init(bool),
     AcceptInt,
-    AcceptLong,
+    Accept,
     Combine,
     Field(u32),
     Average,
@@ -24,17 +30,22 @@ pub(in crate::wasm::bytecode) enum Method {
 impl Method {
     runtime_methods! {
         [pub(super) fn] class, name, descriptor => Self;
-        (LongSummaryStatistics, "<init>", "()V") => Self::Init(false),
+        (IntSummaryStatistics | LongSummaryStatistics, "<init>", "()V") => Self::Init(false),
+        (IntSummaryStatistics, "<init>", "(JIIJ)V") => Self::Init(true),
+        (IntSummaryStatistics, "accept", "(I)V") => Self::Accept,
+        (IntSummaryStatistics, "combine", "(Ljava/util/IntSummaryStatistics;)V") => Self::Combine,
+        (IntSummaryStatistics, "getMin", "()I") => Self::Field(MIN),
+        (IntSummaryStatistics, "getMax", "()I") => Self::Field(MAX),
         (LongSummaryStatistics, "<init>", "(JJJJ)V") => Self::Init(true),
         (LongSummaryStatistics, "accept", "(I)V") => Self::AcceptInt,
-        (LongSummaryStatistics, "accept", "(J)V") => Self::AcceptLong,
+        (LongSummaryStatistics, "accept", "(J)V") => Self::Accept,
         (LongSummaryStatistics, "combine", "(Ljava/util/LongSummaryStatistics;)V") => Self::Combine,
-        (LongSummaryStatistics, "getCount", "()J") => Self::Field(COUNT),
-        (LongSummaryStatistics, "getSum", "()J") => Self::Field(SUM),
+        (IntSummaryStatistics | LongSummaryStatistics, "getCount", "()J") => Self::Field(COUNT),
+        (IntSummaryStatistics | LongSummaryStatistics, "getSum", "()J") => Self::Field(SUM),
         (LongSummaryStatistics, "getMin", "()J") => Self::Field(MIN),
         (LongSummaryStatistics, "getMax", "()J") => Self::Field(MAX),
-        (LongSummaryStatistics, "getAverage", "()D") => Self::Average,
-        (LongSummaryStatistics, "toString", "()Ljava/lang/String;") => Self::Text,
+        (IntSummaryStatistics | LongSummaryStatistics, "getAverage", "()D") => Self::Average,
+        (IntSummaryStatistics | LongSummaryStatistics, "toString", "()Ljava/lang/String;") => Self::Text,
     }
 
     pub(super) fn flags(self) -> u16 {
@@ -55,15 +66,16 @@ impl Method {
 
     pub(super) fn emit<R: Read + Seek>(
         self,
+        owner: Class,
         linker: &mut Linker<R>,
         mut code: Vec<W<'static>>,
     ) -> Result<Body> {
-        let class = linker
-            .classes
-            .load_builtin(Builtin::Streams(LongSummaryStatistics));
+        let class = linker.classes.load_builtin(Builtin::Streams(owner));
+        let narrow = owner == IntSummaryStatistics;
+        let (minimum, maximum) = empty_extrema(owner);
         match self {
             Self::Init(explicit) => {
-                for (slot, value) in [(COUNT, 0), (SUM, 0), (MIN, EMPTY_MIN), (MAX, EMPTY_MAX)] {
+                for (slot, value) in [(COUNT, 0), (SUM, 0), (MIN, minimum), (MAX, maximum)] {
                     code.extend(write(class, 0, slot, W::I64Const(value)));
                 }
                 if explicit {
@@ -88,7 +100,7 @@ impl Method {
                         W::End,
                         W::LocalGet(2),
                         W::LocalGet(3),
-                        W::I64GtS,
+                        if narrow { W::I32GtS } else { W::I64GtS },
                         W::If(BlockType::Empty),
                     ]);
                     exceptions::throw_new_with_message(
@@ -98,7 +110,14 @@ impl Method {
                     );
                     code.push(W::End);
                     for (slot, parameter) in [(COUNT, 1), (SUM, 4), (MIN, 2), (MAX, 3)] {
-                        code.extend(write(class, 0, slot, W::LocalGet(parameter)));
+                        code.extend([W::LocalGet(0), cast(class), W::LocalGet(parameter)]);
+                        if narrow && matches!(slot, MIN | MAX) {
+                            code.push(W::I64ExtendI32S);
+                        }
+                        code.push(W::StructSet {
+                            struct_type_index: class,
+                            field_index: slot,
+                        });
                     }
                 }
             }
@@ -111,7 +130,7 @@ impl Method {
                     W::Call(accept),
                 ]);
             }
-            Self::AcceptLong | Self::Combine => {
+            Self::Accept | Self::Combine => {
                 let combine = matches!(self, Self::Combine);
                 if combine {
                     nonnull(1, linker, &mut code);
@@ -122,6 +141,8 @@ impl Method {
                         field(class, 1, slot).to_vec()
                     } else if slot == COUNT {
                         vec![W::I64Const(1)]
+                    } else if narrow {
+                        vec![W::LocalGet(1), W::I64ExtendI32S]
                     } else {
                         vec![W::LocalGet(1)]
                     };
@@ -142,7 +163,12 @@ impl Method {
                     });
                 }
             }
-            Self::Field(slot) => code.extend(field(class, 0, slot)),
+            Self::Field(slot) => {
+                code.extend(field(class, 0, slot));
+                if narrow && matches!(slot, MIN | MAX) {
+                    code.push(W::I32WrapI64);
+                }
+            }
             Self::Average => average(class, &mut code),
             Self::Text => text(class, linker, &mut code)?,
         }

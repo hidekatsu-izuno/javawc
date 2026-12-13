@@ -237,7 +237,7 @@ fn finish<R: Read + Seek>(
         }
     };
     let body = if cache {
-        cached(kind, &site.name, resolution, linker)
+        cached(kind, &site, resolution, linker)
     } else {
         resolution.code.push(W::End);
         Body::new([], resolution.code)
@@ -592,15 +592,20 @@ fn invoke<R: Read + Seek>(
         Err(error) => return Err(error),
     };
     let loaded = stage_arguments(caller, file, arguments, linker, resolution)?;
-    if !call.check_arity(loaded.len(), linker, &mut resolution.code) {
-        return Ok(());
-    }
     let result = call.result;
-    let Some(to) = check_result(site, result, linker, &mut resolution.code)? else {
+    let Some(to) = check_result(site, &call, linker, &mut resolution.code)? else {
         return Ok(());
     };
+    if !call.check_arity(loaded.len(), &[], linker, &mut resolution.code) {
+        return Ok(());
+    }
     call.emit(&loaded, linker, resolution)?;
     adapt_result(result, to, linker, &mut resolution.code)
+}
+
+enum RequestedType {
+    Result(Type),
+    Arguments(Vec<&'static str>),
 }
 
 struct MethodCall {
@@ -665,18 +670,55 @@ impl MethodCall {
         self.parameters.len() - usize::from(self.collector.is_some())
     }
 
+    fn wrong_type<R: Read + Seek>(
+        &self,
+        target: RequestedType,
+        linker: &mut Linker<R>,
+        code: &mut Vec<W<'static>>,
+    ) {
+        let name = |ty: Type| match ty {
+            Type::Primitive(p) => p.name().to_owned(),
+            Type::Reference(id) => linker.classes.simple_name(id),
+        };
+        let message = if matches!(target, RequestedType::Arguments(_)) && self.collector.is_some() {
+            "cannot build collector".to_owned()
+        } else {
+            let params = self
+                .parameters
+                .iter()
+                .copied()
+                .map(name)
+                .collect::<Vec<_>>()
+                .join(",");
+            let requested = match target {
+                RequestedType::Result(to) => format!("({params}){}", name(to)),
+                RequestedType::Arguments(args) => format!("({})Object", args.join(",")),
+            };
+            format!(
+                "cannot convert MethodHandle({params}){} to {requested}",
+                name(self.result)
+            )
+        };
+        exceptions::throw_new_with_message(
+            linker.exception(Builtin::WrongMethodTypeException),
+            W::Call(super::concat::word(&message, linker)),
+            code,
+        );
+    }
+
     fn check_arity<R: Read + Seek>(
         &self,
         count: usize,
+        prefix: &[&'static str],
         linker: &mut Linker<R>,
         code: &mut Vec<W<'static>>,
     ) -> bool {
         let valid =
             count == self.fixed_count() || self.collector.is_some() && count > self.fixed_count();
         if !valid {
-            code.extend(exceptions::throw_new(
-                linker.exception(Builtin::WrongMethodTypeException),
-            ));
+            let mut args = vec!["Object"; count];
+            args[..prefix.len()].copy_from_slice(prefix);
+            self.wrong_type(RequestedType::Arguments(args), linker, code);
         }
         valid
     }
@@ -688,14 +730,24 @@ impl MethodCall {
         resolution: &mut Resolution,
     ) -> Result<()> {
         let (fixed, tail) = loaded.split_at(self.fixed_count());
-        for (&(local, found), &expected) in fixed.iter().zip(&self.parameters) {
-            resolution.code.push(W::LocalGet(local));
-            adapt_argument(found, expected, linker, &mut resolution.code)?;
-        }
+        // Constants resolve in pool argument order. The method handle adapter
+        // then applies argument filters from right to left before invocation.
+        let mut converted = Vec::with_capacity(self.parameters.len());
         if let Some(collector) = self.collector.take() {
-            // invokeWithArguments supplies Object-typed arguments to a varargs handle.
-            collector.emit(tail, linker, resolution)?;
+            converted.push(collector.emit(tail, linker, resolution)?);
         }
+        for (&(local, found), &expected) in fixed.iter().zip(&self.parameters).rev() {
+            if found == expected {
+                converted.push(local);
+            } else {
+                resolution.code.push(W::LocalGet(local));
+                adapt_argument(found, expected, linker, &mut resolution.code)?;
+                converted.push(resolution.save(expected));
+            }
+        }
+        resolution
+            .code
+            .extend(converted.into_iter().rev().map(W::LocalGet));
         self.emit_target(linker, resolution);
         Ok(())
     }
@@ -811,7 +863,17 @@ fn adapt_argument<R: Read + Seek>(
                 Type::Reference(from) => from,
             };
             if !linker.classes.is_assignable(from, to) {
-                linker.checked_cast(to, TEMPORARY, code);
+                code.extend([
+                    W::LocalSet(TEMPORARY),
+                    W::Call(linker.class_mirror(to).1),
+                    W::LocalGet(TEMPORARY),
+                    W::Call(super::documents::virtual_call(
+                        Builtin::Class,
+                        "cast",
+                        "(Ljava/lang/Object;)Ljava/lang/Object;",
+                        linker,
+                    )?),
+                ]);
             }
             Ok(())
         }
@@ -895,10 +957,11 @@ fn argument<R: Read + Seek>(
 
 fn check_result<R: Read + Seek>(
     site: &DynamicCall<'_>,
-    from: Type,
+    call: &MethodCall,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<Option<Type>> {
+    let from = call.result;
     let mut descriptor = site.descriptor.as_str();
     let to = Type::parse(&mut descriptor, linker)?;
     ensure!(
@@ -922,9 +985,7 @@ fn check_result<R: Read + Seek>(
         }
     };
     if !valid {
-        code.extend(exceptions::throw_new(
-            linker.exception(Builtin::WrongMethodTypeException),
-        ));
+        call.wrong_type(RequestedType::Result(to), linker, code);
     }
     Ok(valid.then_some(to))
 }
@@ -956,7 +1017,7 @@ fn zero(kind: Value) -> W<'static> {
 
 fn cached<R: Read + Seek>(
     kind: Value,
-    name: &str,
+    site: &DynamicCall<'_>,
     resolution: Resolution,
     linker: &mut Linker<R>,
 ) -> Body {
@@ -967,11 +1028,26 @@ fn cached<R: Read + Seek>(
     let error = linker.classes.load_builtin(Builtin::Error);
     let linkage = linker.classes.load_builtin(Builtin::LinkageError);
     let bootstrap = linker.exception(Builtin::BootstrapMethodError);
-    let message = super::concat::word("bootstrap method initialization exception", linker);
-    let name = super::concat::word(name, linker);
+    let invocation = site.descriptor.starts_with('(');
+    let release = linker.classes.target_release();
+    let legacy = invocation && release == 8;
+    let message = super::concat::word(
+        if legacy {
+            "call site initialization exception"
+        } else {
+            "bootstrap method initialization exception"
+        },
+        linker,
+    );
     let copy_failure = linker.copy_constant_failure();
-    // OpenJDK 11 replays the error's class and message without its cause.
-    let replay_cause = i32::from(linker.classes.target_release() >= 17);
+    // HotSpot records only the error type and detail for invokedynamic.
+    // Dynamic constants also retain the direct cause on newer releases.
+    let replay_cause = i32::from(!invocation && release >= 17);
+    let fallback = if invocation {
+        W::RefNull(NULL_REF)
+    } else {
+        W::Call(super::concat::word(&site.name, linker))
+    };
     let cached = [
         W::GlobalGet(ready),
         W::If(BlockType::Empty),
@@ -1008,7 +1084,7 @@ fn cached<R: Read + Seek>(
     code.extend(cached);
     code.extend([
         W::LocalGet(TEMPORARY),
-        W::RefTestNonNull(HeapType::Concrete(error)),
+        W::RefTestNonNull(HeapType::Concrete(if legacy { bootstrap } else { error })),
         W::If(BlockType::Result(PAYLOAD)),
         W::LocalGet(TEMPORARY),
         W::Else,
@@ -1021,14 +1097,14 @@ fn cached<R: Read + Seek>(
     ));
     code.extend([W::End, W::LocalSet(TEMPORARY)]);
     // Java 8 retries a failed invokedynamic bootstrap at the next execution.
-    if linker.classes.target_release() >= 11 {
+    if release >= 11 {
         code.extend([
             W::LocalGet(TEMPORARY),
             W::RefTestNonNull(HeapType::Concrete(linkage)),
             W::If(BlockType::Empty),
             W::LocalGet(TEMPORARY),
-            W::I32Const(1),
-            W::Call(name),
+            W::I32Const(replay_cause),
+            fallback,
             W::Call(copy_failure),
             W::GlobalSet(failure),
             W::I32Const(1),
@@ -1043,12 +1119,44 @@ fn cached<R: Read + Seek>(
     )
 }
 
+// HotSpot resolves a recorded exception by name through the bootstrap
+// loader. An application-defined exception is not visible to that loader.
+pub(super) fn missing_failure<R: Read + Seek>(linker: &mut Linker<R>) -> Result<Vec<W<'static>>> {
+    let mut code = vec![
+        W::LocalGet(0),
+        W::Call(linker.object_class_function()),
+        W::Call(documents::virtual_call(
+            Builtin::Class,
+            "getName",
+            "()Ljava/lang/String;",
+            linker,
+        )?),
+        W::I32Const('.' as i32),
+        W::I32Const('/' as i32),
+        W::Call(documents::virtual_call(
+            Builtin::String,
+            "replace",
+            "(CC)Ljava/lang/String;",
+            linker,
+        )?),
+        W::LocalSet(4),
+    ];
+    code.extend(exceptions::new_throwable(
+        linker.exception(Builtin::NoClassDefFoundError),
+        W::RefNull(NULL_REF),
+        W::LocalGet(4),
+        true,
+    ));
+    Ok(code)
+}
+
 /// HotSpot replays cached linkage failures from their types and messages.
 pub(super) fn copy_failure<R>(
     classes: &Classes<R>,
     throwable: u32,
     string: u32,
     copy: u32,
+    missing: &[W<'static>],
 ) -> (Signature, Body) {
     const SOURCE: u32 = 0;
     const INCLUDE_CAUSE: u32 = 1;
@@ -1077,8 +1185,20 @@ pub(super) fn copy_failure<R>(
         W::RefCastNonNull(HeapType::Concrete(throwable)),
         W::StructGet {
             struct_type_index: throwable,
+            field_index: exceptions::FLAGS_FIELD,
+        },
+        W::I32Const(exceptions::IMPLICIT_NPE),
+        W::I32And,
+        W::If(BlockType::Result(PAYLOAD)),
+        W::RefNull(NULL_REF),
+        W::Else,
+        W::LocalGet(SOURCE),
+        W::RefCastNonNull(HeapType::Concrete(throwable)),
+        W::StructGet {
+            struct_type_index: throwable,
             field_index: exceptions::DETAIL_FIELD,
         },
+        W::End,
         W::LocalTee(MESSAGE),
         W::RefIsNull,
         W::If(BlockType::Empty),
@@ -1095,9 +1215,9 @@ pub(super) fn copy_failure<R>(
             W::RefTestNonNull(HeapType::Concrete(class)),
             W::If(BlockType::Empty),
         ]);
-        if classes.builtin(class).is_some()
-            && classes.field_types(class).count() == exceptions::THROWABLE_FIELDS.len()
-        {
+        if classes.builtin(class).is_none() {
+            code.extend_from_slice(missing);
+        } else if classes.field_types(class).count() == exceptions::THROWABLE_FIELDS.len() {
             code.extend(exceptions::new_throwable(
                 class,
                 W::LocalGet(CAUSE),

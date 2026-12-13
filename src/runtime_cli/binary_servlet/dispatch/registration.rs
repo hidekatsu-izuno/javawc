@@ -16,6 +16,7 @@ use crate::runtime_cli::{
 };
 
 pub(super) fn link(linker: &mut Linker<Host>) -> Result<()> {
+    linker.func_wrap(MODULE, Import::ServletRegister.name(), register_servlet)?;
     linker.func_wrap(
         MODULE,
         Import::ServletRegistrationMappings.name(),
@@ -29,6 +30,8 @@ pub(super) fn link(linker: &mut Linker<Host>) -> Result<()> {
     linker.func_wrap(MODULE, Import::ServletStartupOrder.name(), startup_order)?;
     Ok(())
 }
+
+mod security;
 
 fn startup_order(mut caller: Caller<'_, Host>, priorities: GuestArray) -> Result<i32> {
     wasmtime::ensure!(
@@ -53,6 +56,24 @@ fn startup_order(mut caller: Caller<'_, Host>, priorities: GuestArray) -> Result
     Ok(eager.len() as i32)
 }
 
+// Registration slots index both the guest catalog and the host URL table.
+// Only publish the next slot, so a guest cannot replace a descriptor entry.
+fn register_servlet(mut caller: Caller<'_, Host>, slot: i32, name: GuestArray) -> Result<i32> {
+    if !caller.data().starting {
+        return Ok(abi::INITIALIZED);
+    }
+    let units = crate::runtime_cli::archive::http::units(&mut caller, &name)?;
+    let Ok(name) = String::from_utf16(&units) else {
+        return Ok(abi::INVALID);
+    };
+    let names = &mut caller.data_mut().routing.deployment.names;
+    if slot as usize != names.len() || name.is_empty() || names.contains(&name) {
+        return Ok(abi::INVALID);
+    }
+    names.push(name);
+    Ok(abi::OK)
+}
+
 fn registration_mappings(
     mut caller: Caller<'_, Host>,
     operation: i32,
@@ -62,7 +83,7 @@ fn registration_mappings(
     chars: GuestArray,
 ) -> Result<(i32, Option<GuestArray>)> {
     if slot < 0
-        || matches!(operation, abi::READ | abi::ADD)
+        || matches!(operation, abi::READ | abi::ADD | abi::SET_SECURITY)
             && caller
                 .data()
                 .routing
@@ -87,6 +108,19 @@ fn registration_mappings(
             .data()
             .routing
             .filter_mappings(slot, operation == abi::READ_FILTER_SERVLET_NAMES),
+        abi::SET_SECURITY => {
+            if !caller.data().starting {
+                return Ok((abi::INITIALIZED, None));
+            }
+            let Some((policy, transport)) = security::decode(&mut caller, input)? else {
+                return Ok((abi::INVALID, None));
+            };
+            let routing = &mut caller.data_mut().routing;
+            routing
+                .security
+                .install(slot, policy, transport, &routing.deployment.routes)
+                .map_err(|error| wasmtime::Error::msg(error.to_string()))?
+        }
         abi::ADD => {
             let values: Vec<_> = input.elems(&mut caller)?.collect();
             if values.is_empty() {

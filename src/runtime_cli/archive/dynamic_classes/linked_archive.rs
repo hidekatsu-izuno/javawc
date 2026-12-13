@@ -23,6 +23,7 @@ use super::{
 
 #[derive(Default)]
 pub(super) struct ArchiveClasses {
+    pub(super) resources: javawc::wasm::archive_runtime::resources::Store,
     archives: Vec<zip::ZipArchive<Cursor<Vec<u8>>>>,
     mirrors: HashMap<i32, Vec<i32>>,
     issued: i32,
@@ -46,6 +47,9 @@ impl ArchiveClasses {
         for payload in wasmparser::Parser::new(0).parse_all(wasm) {
             if let wasmparser::Payload::CustomSection(section) = payload? {
                 match section.name() {
+                    javawc::wasm::archive_runtime::resources::SECTION => {
+                        self.resources.register(section.data())?
+                    }
                     dynamic_class::ARCHIVE_CLASSES_SECTION => self
                         .archives
                         .push(zip::ZipArchive::new(Cursor::new(section.data().to_vec()))?),
@@ -67,6 +71,9 @@ impl ArchiveClasses {
     }
 
     fn class_file(&mut self, key: &[u8; 32]) -> anyhow::Result<Vec<u8>> {
+        if let Some(bytes) = self.resources.class(key, false)? {
+            return Ok(bytes);
+        }
         let name = dynamic_class::binding_member(key);
         for archive in &mut self.archives {
             let mut entry = match archive.by_name(&name) {

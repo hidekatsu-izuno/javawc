@@ -1,11 +1,16 @@
 //! Java regex pattern programs and per-matcher state owned by the Rust runtime.
 
+mod ascii;
 mod classes;
 mod engine;
 mod parse;
 mod scanner;
 
-use std::{ops::Range, sync::Arc};
+use regex::bytes::{CaptureLocations, Regex};
+use std::{
+    ops::Range,
+    sync::{Arc, OnceLock, Weak},
+};
 
 use javawc::wasm::archive_runtime::{Import, MODULE, regex as abi};
 use wasmtime::{
@@ -14,7 +19,7 @@ use wasmtime::{
 };
 
 use super::{
-    http::{GuestArray, char_array, units},
+    http::{GuestArray, char_array, char_array_from_slice, units},
     object::PayloadAllocator,
     string_case::point_at,
 };
@@ -36,12 +41,42 @@ impl CompleteMatch {
     }
 
     pub fn matches(&self, text: &[u16]) -> bool {
+        if let Some(regex) = self
+            .0
+            .ascii
+            .as_ref()
+            .and_then(|key| key.get(ascii::Mode::Full, text.len()))
+        {
+            return regex.is_match(&ascii::project(text));
+        }
         Matcher::new(text.len()).search(&self.0, text, abi::MATCHES, 0) == 1
     }
 }
 
+// Retain at most 128 KiB of UTF-16 plus a lazy 64 KiB ASCII view. Large inputs and mutable
+// CharSequences continue to use a temporary bulk transfer for every step.
+const MAX_CACHED_UNITS: usize = 64 * 1024;
+
+struct Input {
+    units: Vec<u16>,
+    ascii: OnceLock<Vec<u8>>,
+}
+
+// End flags describe failed alternatives as well as the winning match.
+// Retain the immutable inputs for the most recent operation until queried.
+#[derive(Clone)]
+struct Replay {
+    program: Arc<Program>,
+    input: Arc<Input>,
+    at: usize,
+    search: bool,
+}
+
 #[derive(Clone)]
 struct Matcher {
+    input: Option<Arc<Input>>,
+    replay: Option<Replay>,
+    captures: Option<(Weak<Regex>, CaptureLocations)>,
     first: i32,
     last: usize,
     previous: Option<usize>,
@@ -57,6 +92,9 @@ struct Matcher {
 impl Matcher {
     fn new(length: usize) -> Self {
         Self {
+            input: None,
+            replay: None,
+            captures: None,
             first: -1,
             last: 0,
             previous: None,
@@ -78,6 +116,103 @@ impl Matcher {
         self.groups.clear();
         self.from = 0;
         self.to = length;
+    }
+
+    fn step(
+        &mut self,
+        program: &Arc<Program>,
+        input: &Arc<Input>,
+        operation: i32,
+        index: i32,
+    ) -> i32 {
+        let text = &input.units;
+        let search = operation == abi::FIND;
+        let at = if search {
+            self.last + usize::from(self.first == self.last as i32)
+        } else {
+            0
+        };
+        let mode = if search {
+            ascii::Mode::Search
+        } else {
+            ascii::Mode::Full
+        };
+        if (search || operation == abi::MATCHES)
+            && self.from == 0
+            && self.to == text.len()
+            && at <= self.to
+            && self.anchoring
+            && !self.transparent
+            && let Some(regex) = program
+                .ascii
+                .as_ref()
+                .and_then(|key| key.get(mode, text.len()))
+        {
+            let bytes = input.ascii.get_or_init(|| ascii::project(text));
+            self.replay = Some(Replay {
+                program: program.clone(),
+                input: input.clone(),
+                at,
+                search,
+            });
+            self.ends = EndState::default();
+            self.groups.clear();
+            if program.groups == 0 {
+                if search {
+                    if let Some(hit) = regex.find_at(bytes, at) {
+                        self.groups.extend([hit.start() as i32, hit.end() as i32]);
+                    }
+                } else if regex.is_match(bytes) {
+                    self.groups.extend([0, bytes.len() as i32]);
+                }
+            } else {
+                let key = Arc::downgrade(&regex);
+                if self
+                    .captures
+                    .as_ref()
+                    .is_none_or(|(old, _)| !old.ptr_eq(&key))
+                {
+                    self.captures = Some((key, regex.capture_locations()));
+                }
+                let (_, locations) = self.captures.as_mut().unwrap();
+                if regex.captures_read_at(locations, bytes, at).is_some() {
+                    for i in 0..=program.groups {
+                        self.groups.extend(
+                            locations
+                                .get(i)
+                                .map_or([-1, -1], |(a, b)| [a as i32, b as i32]),
+                        );
+                    }
+                }
+            }
+            self.first = self.groups.first().copied().unwrap_or(-1);
+            if self.first >= 0 {
+                self.last = self.groups[1] as usize;
+            }
+            self.previous = Some(self.last);
+            return i32::from(self.first >= 0);
+        }
+        self.search(program, text, operation, index)
+    }
+
+    fn resolve_ends(&mut self) {
+        if let Some(replay) = self.replay.take() {
+            let bounds = Bounds {
+                from: 0,
+                to: replay.input.units.len(),
+                anchoring: true,
+                transparent: false,
+                previous: replay.at,
+            };
+            replay.program.find(
+                &replay.input.units,
+                bounds,
+                replay.at,
+                replay.search,
+                !replay.search,
+                &mut self.ends,
+            );
+        }
     }
 
     fn search(&mut self, program: &Program, text: &[u16], operation: i32, index: i32) -> i32 {
@@ -103,6 +238,7 @@ impl Matcher {
         if self.to > text.len() {
             return abi::BAD_INDEX;
         }
+        self.replay = None;
         self.ends = EndState::default();
         let bounds = Bounds {
             from: self.from,
@@ -171,7 +307,11 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
         MODULE,
         Import::RegexSnapshot.name(),
         |mut caller: Caller<'_, T>, state: Handle| {
-            let copy = matcher(&caller, &state)?.clone();
+            let mut copy = matcher(&caller, &state)?.clone();
+            // MatchResult owns its own Java snapshot and cannot search again.
+            copy.input = None;
+            copy.replay = None;
+            copy.captures = None;
             ExternRef::new(&mut caller, copy)
         },
     )?;
@@ -185,9 +325,28 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
          operation: i32,
          index: i32|
          -> Result<i32> {
-            let text = units(&mut caller, &input)?;
             let program = program(&caller, &pattern)?;
-            Ok(matcher_mut(&mut caller, &state)?.search(&program, &text, operation, index))
+            let immutable = operation & abi::STRING_INPUT != 0;
+            let operation = operation & !abi::STRING_INPUT;
+            let cached = matcher_mut(&mut caller, &state)?.input.take();
+            let input = if immutable && let Some(input) = cached {
+                input
+            } else {
+                let text = units(&mut caller, &input)?;
+                if !immutable || text.len() > MAX_CACHED_UNITS {
+                    return Ok(
+                        matcher_mut(&mut caller, &state)?.search(&program, &text, operation, index)
+                    );
+                }
+                Arc::new(Input {
+                    units: text,
+                    ascii: OnceLock::new(),
+                })
+            };
+            let state = matcher_mut(&mut caller, &state)?;
+            let status = state.step(&program, &input, operation, index);
+            state.input = Some(input);
+            Ok(status)
         },
     )?;
     linker.func_wrap(
@@ -202,7 +361,12 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
          -> Result<i32> {
             let state = matcher_mut(&mut caller, &state)?;
             match operation {
-                abi::RESET => state.reset(length as usize),
+                abi::RESET => {
+                    if a != 0 {
+                        state.input = None;
+                    }
+                    state.reset(length as usize);
+                }
                 abi::REGION if a < 0 || b < a || b > length => return Ok(abi::BAD_INDEX),
                 abi::REGION => {
                     state.reset(length as usize);
@@ -221,7 +385,14 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
     linker.func_wrap(
         MODULE,
         Import::RegexProperty.name(),
-        |caller: Caller<'_, T>, pattern: Handle, state: Handle, operation: i32| -> Result<i32> {
+        |mut caller: Caller<'_, T>,
+         pattern: Handle,
+         state: Handle,
+         operation: i32|
+         -> Result<i32> {
+            if matches!(operation, abi::HIT_END | abi::REQUIRE_END) {
+                matcher_mut(&mut caller, &state)?.resolve_ends();
+            }
             let state = matcher(&caller, &state)?;
             Ok(match operation {
                 abi::REGION_START => state.from as i32,
@@ -334,10 +505,7 @@ fn replace<T: 'static>(
         let Some(tail) = text.get(state.append_position..) else {
             return Ok((None, abi::BAD_INDEX));
         };
-        return Ok((
-            Some(char_array(&mut caller, &input, tail.iter().copied())?),
-            0,
-        ));
+        return Ok((Some(char_array_from_slice(&mut caller, &input, tail)?), 0));
     }
     let mut result = Vec::new();
     if operation == abi::APPEND_REPLACEMENT {
@@ -501,6 +669,18 @@ fn split<T>(
             .enumerate()
             .filter_map(|(index, &unit)| (unit == delimiter).then_some(index..index + 1));
         split_ranges(text.len(), matches, limit, delimiters != 0)
+    } else if let Some(fast) = regex
+        .ascii
+        .as_ref()
+        .and_then(|key| key.get(ascii::Mode::Search, text.len()))
+    {
+        let bytes = ascii::project(&text);
+        split_ranges(
+            text.len(),
+            fast.find_iter(&bytes).map(|m| m.range()),
+            limit,
+            delimiters != 0,
+        )
     } else {
         let mut matcher = Matcher::new(text.len());
         let matches = std::iter::from_fn(|| {
@@ -513,7 +693,7 @@ fn split<T>(
     let allocator = PayloadAllocator::new(&mut caller, string_type);
     let mut results = Vec::with_capacity(ranges.len());
     for range in ranges {
-        let units = char_array(&mut caller, &input, text[range].iter().copied())?;
+        let units = char_array_from_slice(&mut caller, &input, &text[range])?;
         let string = PayloadAllocator::allocate(
             &mut caller,
             &allocator,

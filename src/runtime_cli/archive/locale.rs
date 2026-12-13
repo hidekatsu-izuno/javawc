@@ -164,40 +164,98 @@ pub(super) fn link<T: 'static>(
     )?;
     linker.func_wrap(
         abi::MODULE,
-        Import::BundleCandidates.name(),
-        |mut caller: Caller<'_, T>, base: Array, locale: Object, string: Object, array: Array| {
+        Import::BundleName.name(),
+        |mut caller: Caller<'_, T>, base: Array, locale: Object| {
             let name = units(&mut caller, &base)?;
             let parts = read_locale(&mut caller, &locale)?;
-            let string = allocator(&mut caller, &string)?;
-            let extended = has_extension_slot(&mut caller, &locale)?;
-            let locale = allocator(&mut caller, &locale)?;
-            let mut values = Vec::new();
-            // The least specific bundle is loaded first so children can retain their parent.
-            for parts in parts.candidates().into_iter().rev() {
-                let primary = parts.bundle_name(&name);
-                values.push(java_string(&mut caller, &string, &base, primary)?);
-                let alias = if let Some(alternate) = alternate_language(&parts.language) {
-                    let mut alternate_parts = parts.clone();
-                    alternate_parts.language = alternate.encode_utf16().collect();
-                    java_string(
-                        &mut caller,
-                        &string,
-                        &base,
-                        alternate_parts.bundle_name(&name),
-                    )?
-                } else {
-                    Val::AnyRef(None)
-                };
-                values.push(alias);
-                let fields = field_values(&mut caller, &string, &base, parts, extended)?;
-                let instance = PayloadAllocator::allocate(&mut caller, &locale, &fields)?;
-                values.push(Val::AnyRef(Some(instance.to_anyref())));
-            }
-            let ty = array.ty(&caller)?;
-            let array = ArrayRefPre::new(&mut caller, ty);
-            ArrayRef::new_fixed(&mut caller, &array, &values)
+            char_array(&mut caller, &base, parts.bundle_name(&name))
         },
     )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::AlternateBundleName.name(),
+        |mut caller: Caller<'_, T>,
+         base: Array,
+         bundle: Array,
+         locale: Object|
+         -> Result<Option<Array>> {
+            let language = read_locale(&mut caller, &locale)?.language;
+            let Some(other) = alternate_language(&language) else {
+                return Ok(None);
+            };
+            let base = units(&mut caller, &base)?;
+            let mut name = units(&mut caller, &bundle)?;
+            // A provider may have moved the bundle into a different package.
+            // Change only the language part following the simple bundle name.
+            let simple = base.rsplit(|c| *c == u16::from(b'.')).next().unwrap();
+            if simple.is_empty() {
+                return Ok(None);
+            }
+            let Some(start) = name
+                .windows(simple.len())
+                .rposition(|window| window == simple)
+            else {
+                return Ok(None);
+            };
+            let suffix = &mut name[start + simple.len()..];
+            if suffix.first() != Some(&UNDERSCORE)
+                || suffix.get(1..3) != Some(language.as_slice())
+                || suffix.get(3).is_some_and(|c| *c != UNDERSCORE)
+            {
+                return Ok(None);
+            }
+            for (unit, byte) in suffix[1..3].iter_mut().zip(other.bytes()) {
+                *unit = u16::from(byte);
+            }
+            char_array(&mut caller, &bundle, name).map(Some)
+        },
+    )?;
+    for import in [Import::BundleCandidates8, Import::BundleCandidates] {
+        linker.func_wrap(
+            abi::MODULE,
+            import.name(),
+            move |mut caller: Caller<'_, T>,
+                  base: Array,
+                  locale: Object,
+                  string: Object,
+                  array: Array| {
+                let name = units(&mut caller, &base)?;
+                let parts = read_locale(&mut caller, &locale)?;
+                let string = allocator(&mut caller, &string)?;
+                let extended = has_extension_slot(&mut caller, &locale)?;
+                let locale = allocator(&mut caller, &locale)?;
+                let mut values = Vec::new();
+                // The least specific bundle is loaded first so children can retain their parent.
+                for parts in parts
+                    .candidates(import == Import::BundleCandidates8)
+                    .into_iter()
+                    .rev()
+                {
+                    let primary = parts.bundle_name(&name);
+                    values.push(java_string(&mut caller, &string, &base, primary)?);
+                    let alias = if let Some(alternate) = alternate_language(&parts.language) {
+                        let mut alternate_parts = parts.clone();
+                        alternate_parts.language = alternate.encode_utf16().collect();
+                        java_string(
+                            &mut caller,
+                            &string,
+                            &base,
+                            alternate_parts.bundle_name(&name),
+                        )?
+                    } else {
+                        Val::AnyRef(None)
+                    };
+                    values.push(alias);
+                    let fields = field_values(&mut caller, &string, &base, parts, extended)?;
+                    let instance = PayloadAllocator::allocate(&mut caller, &locale, &fields)?;
+                    values.push(Val::AnyRef(Some(instance.to_anyref())));
+                }
+                let ty = array.ty(&caller)?;
+                let array = ArrayRefPre::new(&mut caller, ty);
+                ArrayRef::new_fixed(&mut caller, &array, &values)
+            },
+        )?;
+    }
     Ok(())
 }
 
@@ -598,7 +656,7 @@ impl Locale {
         name
     }
 
-    fn candidates(mut self) -> Vec<Self> {
+    fn candidates(mut self, legacy: bool) -> Vec<Self> {
         self.extensions = None;
         let mut language = String::from_utf16_lossy(&self.language);
         let country = String::from_utf16_lossy(&self.country);
@@ -622,17 +680,23 @@ impl Locale {
         }
         let mut candidates = Vec::new();
         if !self.script.is_empty() {
-            Self::region_candidates(&self, &mut candidates);
-            self.script.clear();
-            if language == "zh" && self.country.is_empty() {
-                // With an explicit script but no region, the scriptless fallback has a region.
-                let script = &candidates.last().expect("script candidate").script;
-                let region = match String::from_utf16_lossy(script).as_str() {
+            // Java 8 infers the region before generating script-specific candidates.
+            let inferred = if language == "zh" && self.country.is_empty() {
+                match String::from_utf16_lossy(&self.script).as_str() {
                     "Hans" => "CN",
                     "Hant" => "TW",
                     _ => "",
-                };
-                self.country = region.encode_utf16().collect();
+                }
+            } else {
+                ""
+            };
+            if legacy {
+                self.country.extend(inferred.encode_utf16());
+            }
+            Self::region_candidates(&self, &mut candidates);
+            self.script.clear();
+            if !legacy {
+                self.country.extend(inferred.encode_utf16());
             }
         }
         Self::region_candidates(&self, &mut candidates);

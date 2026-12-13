@@ -7,6 +7,7 @@ mod body;
 mod bridges;
 mod classfile;
 mod enum_class;
+pub(crate) mod jsp;
 mod module_class;
 mod nesting;
 mod platform_class;

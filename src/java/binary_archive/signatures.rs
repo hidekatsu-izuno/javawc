@@ -60,6 +60,9 @@ impl<R: Read + Seek> BinaryArchive<R> {
                 .transpose(),
             Some(index) => match self.dependencies.get_mut(index) {
                 Some(Dependency::Jar(jar)) => Plan::load(jar, release).map(Some),
+                Some(Dependency::ExternalPrefix { archive, .. }) => {
+                    Plan::load(archive, release).map(Some)
+                }
                 _ => Ok(None),
             },
         }

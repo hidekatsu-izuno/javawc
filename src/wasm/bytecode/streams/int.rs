@@ -23,10 +23,12 @@ pub(in crate::wasm::bytecode) enum Method {
     Abstract,
     One(bool),
     Array(bool),
+    ArrayRange,
     Range(bool),
     ForEach,
     Count,
     Sum,
+    Fold(bool),
     ToArray,
     Extremum(bool),
     Find,
@@ -44,8 +46,13 @@ impl Method {
         (IntStream, "empty", INT) => Self::One(false),
         (IntStream, "of", "(I)Ljava/util/stream/IntStream;") => Self::One(true),
         (IntStream, "of", INT_ARRAY) => Self::Array(true),
+        (Arrays, "stream", "([III)Ljava/util/stream/IntStream;") => Self::ArrayRange,
         (Arrays, "stream", INT_ARRAY) => Self::Array(false),
         (IntStream, "range" | "rangeClosed", INT_RANGE) => Self::Range(name == "rangeClosed"),
+        (Stream, "flatMapToInt", "(Ljava/util/function/Function;)Ljava/util/stream/IntStream;") => Self::Abstract,
+        (Pipeline, "flatMapToInt", "(Ljava/util/function/Function;)Ljava/util/stream/IntStream;") => Self::Stage(Stage::FlatMapToInt),
+        (IntStream, "flatMap", "(Ljava/util/function/IntFunction;)Ljava/util/stream/IntStream;") => Self::Abstract,
+        (IntPipeline, "flatMap", "(Ljava/util/function/IntFunction;)Ljava/util/stream/IntStream;") => Self::Stage(Stage::IntFlatMap),
         (Stream, "mapToInt", MAP_TO_INT) => Self::Abstract,
         (Pipeline, "mapToInt", MAP_TO_INT) => Self::Stage(Stage::ObjectToInt),
         (IntStream, "filter", FILTER) => Self::Abstract,
@@ -62,6 +69,8 @@ impl Method {
         (IntPipeline, "forEach" | "forEachOrdered", EACH) => Self::ForEach,
         (IntStream, "count", "()J") => Self::Abstract,
         (IntPipeline, "count", "()J") => Self::Count,
+        (IntStream, "reduce", "(ILjava/util/function/IntBinaryOperator;)I" | "(Ljava/util/function/IntBinaryOperator;)Ljava/util/OptionalInt;") => Self::Abstract,
+        (IntPipeline, "reduce", "(ILjava/util/function/IntBinaryOperator;)I" | "(Ljava/util/function/IntBinaryOperator;)Ljava/util/OptionalInt;") => Self::Fold(descriptor.starts_with("(I")),
         (IntStream, "sum", "()I") => Self::Abstract,
         (IntPipeline, "sum", "()I") => Self::Sum,
         (IntStream, "toArray", "()[I") => Self::Abstract,
@@ -74,12 +83,13 @@ impl Method {
             Self::Match { stop: name != "allMatch", matched: name == "anyMatch" },
         (IntStream, "limit" | "skip", "(J)Ljava/util/stream/IntStream;") => Self::Abstract,
         (IntPipeline, "limit" | "skip", "(J)Ljava/util/stream/IntStream;") =>
-            Self::Stage(if name == "limit" { Stage::LongLimit } else { Stage::LongSkip }),
+            Self::Stage(if name == "limit" { Stage::IntLimit } else { Stage::IntSkip }),
         (IntStream, "sorted" | "distinct", INT) => Self::Abstract,
         (IntPipeline, "sorted" | "distinct", INT) =>
-            Self::Stage(if name == "sorted" { Stage::LongSort } else { Stage::LongDistinct }),
+            Self::Stage(if name == "sorted" { Stage::IntSort } else { Stage::IntDistinct }),
         (IntStream, "parallel" | "sequential", INT) => Self::Abstract,
         (IntPipeline, "parallel" | "sequential", INT | BASE) => Self::Parallel(name == "parallel"),
+        (IntPipeline, "unordered", BASE) => Self::Stage(Stage::LongUnordered),
         (IntPipeline, "isParallel", "()Z") => Self::IsParallel,
         (IntPipeline, "onClose", ON_CLOSE) => Self::OnClose,
         (IntPipeline, "close", "()V") => Self::Close,
@@ -89,7 +99,7 @@ impl Method {
         match self {
             Self::Abstract => ABSTRACT,
             Self::Array(true) => STATIC | VARARGS,
-            Self::Array(false) | Self::One(_) | Self::Range(_) => STATIC,
+            Self::ArrayRange | Self::Array(false) | Self::One(_) | Self::Range(_) => STATIC,
             _ => 0,
         }
     }
@@ -126,15 +136,19 @@ impl Method {
                 wrap(linker, &mut code);
                 if present { vec![ValType::I64] } else { vec![] }
             }
-            Self::Array(_) => {
-                nonnull(0, linker, &mut code);
+            Self::Array(_) | Self::ArrayRange => {
+                let range = matches!(self, Self::ArrayRange);
                 let array = linker.classes.load("[I")?;
-                code.extend([W::LocalGet(0), cast(array), W::ArrayLen, W::LocalSet(1)]);
+                let length = pipeline::array_bounds(array, range, linker, &mut code);
                 source(
                     Stage::IntArray,
                     W::LocalGet(0),
-                    W::I32Const(0),
-                    W::LocalGet(1),
+                    if range {
+                        W::LocalGet(1)
+                    } else {
+                        W::I32Const(0)
+                    },
+                    W::LocalGet(if range { 2 } else { length }),
                     linker,
                     &mut code,
                 );
@@ -180,7 +194,10 @@ impl Method {
                 vec![ValType::I64; 2]
             }
             Self::Stage(stage) => {
-                if stage == Stage::LongSkip {
+                if stage == Stage::LongUnordered {
+                    super::spliterator::return_if_unordered(IntPipeline, linker, &mut code);
+                }
+                if stage == Stage::IntSkip {
                     code.extend([
                         W::LocalGet(1),
                         W::I64Eqz,
@@ -190,7 +207,7 @@ impl Method {
                         W::End,
                     ]);
                 }
-                if stage != Stage::ObjectToInt {
+                if !matches!(stage, Stage::ObjectToInt | Stage::FlatMapToInt) {
                     backing(0, linker, &mut code);
                     code.push(W::LocalSet(0));
                 }
@@ -233,6 +250,7 @@ impl Method {
             Self::ForEach
             | Self::Count
             | Self::Sum
+            | Self::Fold(_)
             | Self::ToArray
             | Self::Extremum(_)
             | Self::Find
@@ -247,26 +265,57 @@ impl Method {
         linker: &mut Linker<R>,
         code: &mut Vec<W<'static>>,
     ) -> Result<Vec<ValType>> {
-        let callback = matches!(self, Self::ForEach | Self::Match { .. });
-        if callback {
-            nonnull(1, linker, code);
+        let args = match self {
+            Self::Fold(true) => 3,
+            Self::Fold(false) | Self::ForEach | Self::Match { .. } => 2,
+            _ => 1,
+        };
+        if args > 1 {
+            nonnull(args - 1, linker, code);
         }
         backing(0, linker, code);
         code.extend([W::LocalTee(0), W::Call(linker.stream_helper(Helper::Claim))]);
         let start = code.len();
+        use long::multi::DirectTerminal;
+        let direct = match self {
+            Self::ForEach => Some(DirectTerminal::ForEach),
+            Self::Find => Some(DirectTerminal::Find),
+            Self::Fold(identity) => Some(DirectTerminal::Reduce(identity)),
+            Self::Match { stop, matched } => Some(DirectTerminal::Match(!stop, matched)),
+            _ => None,
+        };
+        let scratch = match direct {
+            Some(terminal) => terminal.emit(IntStream, linker, code)?,
+            None => Vec::new(),
+        };
         let (result, mut locals) = match self {
-            Self::ToArray => (Some(PAYLOAD), to_array(linker, code)?),
+            Self::Fold(identity) => (
+                Some(if identity { ValType::I32 } else { PAYLOAD }),
+                primitive_reduce(IntPipeline, identity, linker, code)?,
+            ),
+            Self::ToArray => {
+                code.extend([
+                    W::LocalGet(0),
+                    W::Call(linker.stream_helper(Helper::CollectInt)),
+                ]);
+                (Some(PAYLOAD), vec![])
+            }
             Self::Find | Self::Extremum(_) => (Some(PAYLOAD), self.optional(linker, code)),
             _ => self.reduce(linker, code)?,
         };
-        terminals::finish_traversal(
-            start,
-            if callback { 2 } else { 1 },
-            result,
-            &mut locals,
-            linker,
-            code,
-        );
+        debug_assert!(scratch.is_empty() || locals.is_empty() || matches!(self, Self::Fold(false)));
+        locals.extend(scratch);
+        use long::multi::Numeric;
+        let numeric = match self {
+            Self::Count => Some(Numeric::Count),
+            Self::Sum => Some(Numeric::Sum),
+            Self::Extremum(max) => Some(Numeric::Extremum(max)),
+            _ => None,
+        };
+        if let Some(op) = numeric {
+            op.prepend(IntStream, start, &mut locals, linker, code)?;
+        }
+        terminals::finish_traversal(start, args, result, &mut locals, linker, code);
         Ok(locals)
     }
 
@@ -503,49 +552,6 @@ fn step(stream: u32, code: &mut Vec<W<'static>>) {
             field_index: POSITION,
         },
     ]);
-}
-
-fn to_array<R: Read + Seek>(
-    linker: &mut Linker<R>,
-    code: &mut Vec<W<'static>>,
-) -> Result<Vec<ValType>> {
-    let long = linker.classes.load("[J")?;
-    let int = linker.classes.load("[I")?;
-    let (values, output, length, offset) = (1, 2, 3, 4);
-    code.extend([
-        W::LocalGet(0),
-        W::Call(linker.stream_helper(Helper::CollectLong)),
-        W::LocalTee(values),
-        cast(long),
-        W::ArrayLen,
-        W::LocalTee(length),
-        W::ArrayNewDefault(int),
-        W::LocalSet(output),
-        W::Block(BlockType::Empty),
-        W::Loop(BlockType::Empty),
-        W::LocalGet(offset),
-        W::LocalGet(length),
-        W::I32GeU,
-        W::BrIf(1),
-        W::LocalGet(output),
-        cast(int),
-        W::LocalGet(offset),
-        W::LocalGet(values),
-        cast(long),
-        W::LocalGet(offset),
-        W::ArrayGet(long),
-        W::I32WrapI64,
-        W::ArraySet(int),
-        W::LocalGet(offset),
-        W::I32Const(1),
-        W::I32Add,
-        W::LocalSet(offset),
-        W::Br(0),
-        W::End,
-        W::End,
-        W::LocalGet(output),
-    ]);
-    Ok(vec![PAYLOAD, PAYLOAD, ValType::I32, ValType::I32])
 }
 
 fn backing<R: Read + Seek>(local: u32, linker: &mut Linker<R>, code: &mut Vec<W<'static>>) {

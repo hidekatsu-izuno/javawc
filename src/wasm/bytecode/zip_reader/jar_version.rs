@@ -237,7 +237,7 @@ fn initialize<R: Read + Seek>(
         FileMode => (4, true, Some(3), W::LocalGet(2)),
         FileVersion => (5, true, Some(3), W::LocalGet(2)),
     };
-    let locals = file::open(class, file, mode, first_local, linker, code)?;
+    let locals = file::open(class, file, mode, None, first_local, linker, code)?;
     set(class, 0, VERIFY, [verify], code);
     if linker.classes.target_release() == 8 {
         return Ok(locals);

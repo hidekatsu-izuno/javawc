@@ -1,7 +1,7 @@
-//! Reference spliterators with lazy collection binding and batched splits.
+//! Reference and primitive spliterators with lazy collection binding and batched splits.
 
-mod long_iterator;
-pub(super) use long_iterator::FIELDS as LONG_ADAPTER_FIELDS;
+mod primitive;
+mod primitive_iterator;
 
 use std::io::{Read, Seek};
 
@@ -11,6 +11,7 @@ use wasm_encoder::{BlockType, HeapType, Instruction as W, ValType};
 use crate::java::classfile::{PUBLIC, STATIC};
 use crate::wasm::bytecode::{
     Body, Value,
+    boxing::Primitive,
     documents::{field, nonnull, virtual_call},
     exceptions::{self, Builtin, PAYLOAD},
     link::{Linker, NULL_REF},
@@ -35,7 +36,7 @@ const SOURCE: u32 = 0;
 const CURSOR: u32 = 1;
 const SIZE: u32 = 2;
 const FLAGS: u32 = 3;
-const BATCH: u32 = 4;
+pub(in crate::wasm::bytecode) const BATCH: u32 = 4;
 pub(super) const ITERATOR_FIELDS: &[ValType] =
     &[PAYLOAD, PAYLOAD, ValType::I64, ValType::I32, ValType::I32];
 
@@ -64,9 +65,14 @@ pub(in crate::wasm::bytecode) enum Method {
     DefaultSortedSet,
     SortedSetComparator,
     CollectionFactory,
-    IteratorFactory(bool),
-    ArrayFactory(bool),
-    EmptyFactory,
+    IteratorFactory(Class, bool),
+    ArrayFactory(Class, bool),
+    PrimitiveAdvance(Class, bool),
+    ErasedAdvance(Class, bool),
+    ErasedSplit,
+    Primitive(primitive::Method),
+    EmptyFactory(Class),
+    EmptyBridge,
     EmptyAdvance(bool),
     EmptySplit,
     EmptyEstimate,
@@ -76,10 +82,13 @@ pub(in crate::wasm::bytecode) enum Method {
     AdapterHasNext,
     AdapterNext,
     AdapterRemaining,
-    LongAdapter(long_iterator::Method),
-    IteratorAdvance(bool),
+    PrimitiveAdapter(Class, primitive_iterator::Method),
+    IteratorAdvance(Class, bool),
+    IteratorBridge(Class, bool),
     IteratorEstimate,
-    IteratorSplit,
+    IteratorSplit(Class),
+    PrimitiveEstimate,
+    IteratorSplitBridge(Class),
     ArrayAdvance(bool),
     ArrayEstimate,
     ArraySplit,
@@ -97,11 +106,43 @@ impl Method {
         (SortedSet, "spliterator", SPLIT) => Self::DefaultSortedSet,
         (SortedSetSpliterator, "getComparator", COMPARATOR) => Self::SortedSetComparator,
         (Spliterators, "spliterator", "(Ljava/util/Collection;I)Ljava/util/Spliterator;") => Self::CollectionFactory,
-        (Spliterators, "spliterator", "(Ljava/util/Iterator;JI)Ljava/util/Spliterator;") => Self::IteratorFactory(true),
-        (Spliterators, "spliteratorUnknownSize", "(Ljava/util/Iterator;I)Ljava/util/Spliterator;") => Self::IteratorFactory(false),
-        (Spliterators, "spliterator", "([Ljava/lang/Object;I)Ljava/util/Spliterator;") => Self::ArrayFactory(false),
-        (Spliterators, "spliterator", "([Ljava/lang/Object;III)Ljava/util/Spliterator;") => Self::ArrayFactory(true),
-        (Spliterators, "emptySpliterator", SPLIT) => Self::EmptyFactory,
+        (Spliterators, "spliterator", "(Ljava/util/Iterator;JI)Ljava/util/Spliterator;") => Self::IteratorFactory(IteratorSpliterator,true),
+        (Spliterators, "spliteratorUnknownSize", "(Ljava/util/Iterator;I)Ljava/util/Spliterator;") => Self::IteratorFactory(IteratorSpliterator,false),
+        (Spliterators, "spliterator", "([Ljava/lang/Object;I)Ljava/util/Spliterator;") => Self::ArrayFactory(ArraySpliterator, false),
+        (Spliterators, "spliterator", "([Ljava/lang/Object;III)Ljava/util/Spliterator;") => Self::ArrayFactory(ArraySpliterator, true),
+        (Spliterators, "emptyIntSpliterator", "()Ljava/util/Spliterator$OfInt;") => Self::EmptyFactory(EmptyIntSpliterator),
+        (Spliterators, "spliterator", "(Ljava/util/PrimitiveIterator$OfInt;JI)Ljava/util/Spliterator$OfInt;") => Self::IteratorFactory(IntIteratorSpliterator,true),
+        (Spliterators, "spliteratorUnknownSize", "(Ljava/util/PrimitiveIterator$OfInt;I)Ljava/util/Spliterator$OfInt;") => Self::IteratorFactory(IntIteratorSpliterator,false),
+        (IntIteratorSpliterator, "trySplit", "()Ljava/util/Spliterator$OfInt;") => Self::IteratorSplit(class),
+        (EmptyIntSpliterator, "trySplit", "()Ljava/util/Spliterator$OfInt;") => Self::EmptySplit,
+        (IntIteratorSpliterator, "tryAdvance", "(Ljava/util/function/IntConsumer;)Z") => Self::IteratorAdvance(class,false),
+        (EmptyIntSpliterator, "tryAdvance", "(Ljava/util/function/IntConsumer;)Z") => Self::EmptyAdvance(false),
+        (IntIteratorSpliterator, "forEachRemaining", "(Ljava/util/function/IntConsumer;)V") => Self::IteratorAdvance(class,true),
+        (EmptyIntSpliterator, "forEachRemaining", "(Ljava/util/function/IntConsumer;)V") => Self::EmptyAdvance(true),
+        (Spliterators, "emptyLongSpliterator", "()Ljava/util/Spliterator$OfLong;") => Self::EmptyFactory(EmptyLongSpliterator),
+        (Spliterators, "spliterator", "(Ljava/util/PrimitiveIterator$OfLong;JI)Ljava/util/Spliterator$OfLong;") => Self::IteratorFactory(LongIteratorSpliterator,true),
+        (Spliterators, "spliteratorUnknownSize", "(Ljava/util/PrimitiveIterator$OfLong;I)Ljava/util/Spliterator$OfLong;") => Self::IteratorFactory(LongIteratorSpliterator,false),
+        (LongIteratorSpliterator, "trySplit", "()Ljava/util/Spliterator$OfLong;") => Self::IteratorSplit(class),
+        (EmptyLongSpliterator, "trySplit", "()Ljava/util/Spliterator$OfLong;") => Self::EmptySplit,
+        (LongIteratorSpliterator, "tryAdvance", "(Ljava/util/function/LongConsumer;)Z") => Self::IteratorAdvance(class,false),
+        (EmptyLongSpliterator, "tryAdvance", "(Ljava/util/function/LongConsumer;)Z") => Self::EmptyAdvance(false),
+        (LongIteratorSpliterator, "forEachRemaining", "(Ljava/util/function/LongConsumer;)V") => Self::IteratorAdvance(class,true),
+        (EmptyLongSpliterator, "forEachRemaining", "(Ljava/util/function/LongConsumer;)V") => Self::EmptyAdvance(true),
+        (Spliterators, "emptyDoubleSpliterator", "()Ljava/util/Spliterator$OfDouble;") => Self::EmptyFactory(EmptyDoubleSpliterator),
+        (Spliterators, "spliterator", "(Ljava/util/PrimitiveIterator$OfDouble;JI)Ljava/util/Spliterator$OfDouble;") => Self::IteratorFactory(DoubleIteratorSpliterator,true),
+        (Spliterators, "spliteratorUnknownSize", "(Ljava/util/PrimitiveIterator$OfDouble;I)Ljava/util/Spliterator$OfDouble;") => Self::IteratorFactory(DoubleIteratorSpliterator,false),
+        (DoubleIteratorSpliterator, "trySplit", "()Ljava/util/Spliterator$OfDouble;") => Self::IteratorSplit(class),
+        (EmptyDoubleSpliterator, "trySplit", "()Ljava/util/Spliterator$OfDouble;") => Self::EmptySplit,
+        (DoubleIteratorSpliterator, "tryAdvance", "(Ljava/util/function/DoubleConsumer;)Z") => Self::IteratorAdvance(class,false),
+        (EmptyDoubleSpliterator, "tryAdvance", "(Ljava/util/function/DoubleConsumer;)Z") => Self::EmptyAdvance(false),
+        (DoubleIteratorSpliterator, "forEachRemaining", "(Ljava/util/function/DoubleConsumer;)V") => Self::IteratorAdvance(class,true),
+        (EmptyDoubleSpliterator, "forEachRemaining", "(Ljava/util/function/DoubleConsumer;)V") => Self::EmptyAdvance(true),
+        (EmptyIntSpliterator | EmptyLongSpliterator | EmptyDoubleSpliterator, "trySplit", "()Ljava/util/Spliterator$OfPrimitive;") => Self::EmptyBridge,
+        (IntIteratorSpliterator | LongIteratorSpliterator | DoubleIteratorSpliterator, "estimateSize", "()J") => Self::PrimitiveEstimate,
+        (IntIteratorSpliterator | LongIteratorSpliterator | DoubleIteratorSpliterator, "tryAdvance", "(Ljava/lang/Object;)Z") => Self::IteratorBridge(class,false),
+        (IntIteratorSpliterator | LongIteratorSpliterator | DoubleIteratorSpliterator, "forEachRemaining", ACCEPT) => Self::IteratorBridge(class,true),
+        (IntIteratorSpliterator | LongIteratorSpliterator | DoubleIteratorSpliterator, "trySplit", "()Ljava/util/Spliterator$OfPrimitive;" | SPLIT) => Self::IteratorSplitBridge(class),
+        (Spliterators, "emptySpliterator", SPLIT) => Self::EmptyFactory(EmptyReferenceSpliterator),
         (EmptySpliterator, "tryAdvance", "(Ljava/lang/Object;)Z") => Self::EmptyAdvance(false),
         (EmptySpliterator, "forEachRemaining", ACCEPT) => Self::EmptyAdvance(true),
         (EmptyReferenceSpliterator, "tryAdvance", ADVANCE) => Self::EmptyAdvance(false),
@@ -114,41 +155,77 @@ impl Method {
         (SpliteratorIterator, "hasNext", HAS_NEXT) => Self::AdapterHasNext,
         (SpliteratorIterator, "next", NEXT) => Self::AdapterNext,
         (SpliteratorIterator, "forEachRemaining", EACH) => Self::AdapterRemaining,
-        (IteratorSpliterator, "tryAdvance", ADVANCE) => Self::IteratorAdvance(false),
-        (IteratorSpliterator, "forEachRemaining", EACH) => Self::IteratorAdvance(true),
+        (IteratorSpliterator, "tryAdvance", ADVANCE) => Self::IteratorAdvance(IteratorSpliterator,false),
+        (IteratorSpliterator, "forEachRemaining", EACH) => Self::IteratorAdvance(IteratorSpliterator,true),
         (IteratorSpliterator, "estimateSize", "()J") => Self::IteratorEstimate,
-        (IteratorSpliterator, "trySplit", SPLIT) => Self::IteratorSplit,
+        (IteratorSpliterator, "trySplit", SPLIT) => Self::IteratorSplit(IteratorSpliterator),
+        (Spliterators, "spliterator", "([II)Ljava/util/Spliterator$OfInt;") => Self::ArrayFactory(IntArraySpliterator, false),
+        (Spliterators, "spliterator", "([IIII)Ljava/util/Spliterator$OfInt;") => Self::ArrayFactory(IntArraySpliterator, true),
+        (IntArraySpliterator, "trySplit", "()Ljava/util/Spliterator$OfInt;") => Self::ArraySplit,
+        (IntArraySpliterator, "tryAdvance", "(Ljava/util/function/IntConsumer;)Z") => Self::PrimitiveAdvance(IntArraySpliterator, false),
+        (IntArraySpliterator, "forEachRemaining", "(Ljava/util/function/IntConsumer;)V") => Self::PrimitiveAdvance(IntArraySpliterator, true),
+        (Spliterators, "spliterator", "([JI)Ljava/util/Spliterator$OfLong;") => Self::ArrayFactory(LongArraySpliterator, false),
+        (Spliterators, "spliterator", "([JIII)Ljava/util/Spliterator$OfLong;") => Self::ArrayFactory(LongArraySpliterator, true),
+        (LongArraySpliterator, "trySplit", "()Ljava/util/Spliterator$OfLong;") => Self::ArraySplit,
+        (LongArraySpliterator, "tryAdvance", "(Ljava/util/function/LongConsumer;)Z") => Self::PrimitiveAdvance(LongArraySpliterator, false),
+        (LongArraySpliterator, "forEachRemaining", "(Ljava/util/function/LongConsumer;)V") => Self::PrimitiveAdvance(LongArraySpliterator, true),
+        (Spliterators, "spliterator", "([DI)Ljava/util/Spliterator$OfDouble;") => Self::ArrayFactory(DoubleArraySpliterator, false),
+        (Spliterators, "spliterator", "([DIII)Ljava/util/Spliterator$OfDouble;") => Self::ArrayFactory(DoubleArraySpliterator, true),
+        (DoubleArraySpliterator, "trySplit", "()Ljava/util/Spliterator$OfDouble;") => Self::ArraySplit,
+        (DoubleArraySpliterator, "tryAdvance", "(Ljava/util/function/DoubleConsumer;)Z") => Self::PrimitiveAdvance(DoubleArraySpliterator, false),
+        (DoubleArraySpliterator, "forEachRemaining", "(Ljava/util/function/DoubleConsumer;)V") => Self::PrimitiveAdvance(DoubleArraySpliterator, true),
+        (IntArraySpliterator | LongArraySpliterator | DoubleArraySpliterator, "trySplit", "()Ljava/util/Spliterator$OfPrimitive;" | SPLIT) => Self::ErasedSplit,
+        (IntArraySpliterator | LongArraySpliterator | DoubleArraySpliterator, "tryAdvance", "(Ljava/lang/Object;)Z") => Self::ErasedAdvance(class, false),
+        (IntArraySpliterator | LongArraySpliterator | DoubleArraySpliterator, "forEachRemaining", "(Ljava/lang/Object;)V") => Self::ErasedAdvance(class, true),
         (ArraySpliterator, "tryAdvance", ADVANCE) => Self::ArrayAdvance(false),
         (ArraySpliterator, "forEachRemaining", EACH) => Self::ArrayAdvance(true),
-        (ArraySpliterator, "estimateSize", "()J") => Self::ArrayEstimate,
+        (ArraySpliterator | IntArraySpliterator | LongArraySpliterator | DoubleArraySpliterator, "estimateSize", "()J") => Self::ArrayEstimate,
         (ArraySpliterator, "trySplit", SPLIT) => Self::ArraySplit,
-        (IteratorSpliterator | ArraySpliterator, "characteristics", "()I") => Self::Characteristics,
-        (IteratorSpliterator | ArraySpliterator, "getComparator", "()Ljava/util/Comparator;") => Self::Comparator,
+        (IteratorSpliterator | IntIteratorSpliterator | LongIteratorSpliterator | DoubleIteratorSpliterator | ArraySpliterator | IntArraySpliterator | LongArraySpliterator | DoubleArraySpliterator, "characteristics", "()I") => Self::Characteristics,
+        (IteratorSpliterator | IntIteratorSpliterator | LongIteratorSpliterator | DoubleIteratorSpliterator | ArraySpliterator | IntArraySpliterator | LongArraySpliterator | DoubleArraySpliterator, "getComparator", "()Ljava/util/Comparator;") => Self::Comparator,
     }
 
     pub(super) fn find(class: Class, name: &str, descriptor: &str) -> Option<Self> {
-        Self::operation(class, name, descriptor).or_else(|| {
-            long_iterator::Method::operation(class, name, descriptor).map(Self::LongAdapter)
-        })
+        Self::operation(class, name, descriptor)
+            .or_else(|| primitive::Method::operation(class, name, descriptor).map(Self::Primitive))
+            .or_else(|| {
+                primitive_iterator::Method::operation(class, name, descriptor)
+                    .map(|method| Self::PrimitiveAdapter(class, method))
+            })
     }
 
     pub(super) fn signatures(
         class: Class,
     ) -> impl std::iter::Iterator<Item = (&'static str, &'static str)> {
-        Self::operation_signatures(class).chain(long_iterator::Method::operation_signatures(class))
+        Self::operation_signatures(class)
+            .chain(primitive::Method::operation_signatures(class))
+            .chain(primitive_iterator::Method::operation_signatures(class))
     }
 
     pub fn access(self) -> u16 {
-        if let Self::LongAdapter(method) = self {
+        if matches!(
+            self,
+            Self::ErasedAdvance(..)
+                | Self::ErasedSplit
+                | Self::EmptyBridge
+                | Self::IteratorBridge(..)
+                | Self::IteratorSplitBridge(_)
+        ) {
+            return PUBLIC | crate::java::classfile::BRIDGE | crate::java::classfile::SYNTHETIC;
+        }
+        if let Self::Primitive(method) = self {
+            return method.access();
+        }
+        if let Self::PrimitiveAdapter(_, method) = self {
             return method.access();
         }
         PUBLIC
             | if matches!(
                 self,
                 Self::CollectionFactory
-                    | Self::IteratorFactory(_)
-                    | Self::ArrayFactory(_)
-                    | Self::EmptyFactory
+                    | Self::IteratorFactory(..)
+                    | Self::ArrayFactory(..)
+                    | Self::EmptyFactory(_)
                     | Self::IteratorAdapter
             ) {
                 STATIC
@@ -160,7 +237,7 @@ impl Method {
     pub fn since(self) -> u16 {
         match self {
             Self::AdapterRemaining => 17,
-            Self::LongAdapter(method) => method.since(),
+            Self::PrimitiveAdapter(_, method) => method.since(),
             _ => 8,
         }
     }
@@ -172,7 +249,9 @@ impl Method {
         mut code: Vec<W<'static>>,
     ) -> Result<Body> {
         let locals = match self {
-            Self::LongAdapter(method) => return method.emit(class, linker, code),
+            Self::PrimitiveAdapter(owner, method) => {
+                return method.emit(owner, class, linker, code);
+            }
             Self::DefaultIterator => {
                 code.extend([
                     W::RefNull(NULL_REF),
@@ -221,7 +300,7 @@ impl Method {
                 )?));
                 Vec::new()
             }
-            Self::IteratorFactory(known) => {
+            Self::IteratorFactory(kind, known) => {
                 nonnull(0, linker, &mut code);
                 code.extend([W::RefNull(NULL_REF), W::LocalGet(0)]);
                 if known {
@@ -235,14 +314,11 @@ impl Method {
                         W::I32And,
                     ]);
                 }
-                code.extend([
-                    W::I32Const(0),
-                    W::StructNew(instance(IteratorSpliterator, linker)),
-                ]);
+                code.extend([W::I32Const(0), W::StructNew(instance(kind, linker))]);
                 Vec::new()
             }
-            Self::EmptyFactory => {
-                let empty = instance(EmptyReferenceSpliterator, linker);
+            Self::EmptyFactory(kind) => {
+                let empty = instance(kind, linker);
                 let global = linker.global(Value::Ref(empty));
                 code.extend(
                     super::super::resource::singleton(empty, global, []).into_instructions(),
@@ -256,7 +332,7 @@ impl Method {
                 }
                 Vec::new()
             }
-            Self::EmptySplit => {
+            Self::EmptySplit | Self::EmptyBridge => {
                 code.push(W::RefNull(NULL_REF));
                 Vec::new()
             }
@@ -311,52 +387,52 @@ impl Method {
                 ]);
                 Vec::new()
             }
-            Self::ArrayFactory(range) => {
-                nonnull(0, linker, &mut code);
-                let heap = reference_storage(linker)?;
-                let length = [
-                    W::LocalGet(0),
-                    W::RefCastNonNull(HeapType::Concrete(heap)),
-                    W::ArrayLen,
-                ];
-                if range {
-                    code.extend([W::LocalGet(1), W::LocalGet(2), W::I32GtU]);
-                    code.extend(length.clone());
-                    code.extend([W::LocalGet(2), W::I32LtU, W::I32Or, W::If(BlockType::Empty)]);
-                    code.extend(exceptions::throw_new(
-                        linker.exception(Builtin::ArrayIndexOutOfBoundsException),
-                    ));
-                    code.push(W::End);
-                }
-                code.push(W::LocalGet(0));
-                if range {
-                    code.extend([W::LocalGet(1), W::LocalGet(2), W::LocalGet(3)]);
-                } else {
-                    code.push(W::I32Const(0));
-                    code.extend(length);
+            Self::Primitive(method) => return method.emit(class, linker, code),
+            Self::ArrayFactory(kind, range) => {
+                array_factory(kind, range, None, linker, &mut code)?;
+                vec![]
+            }
+            Self::PrimitiveAdvance(kind, all) | Self::ErasedAdvance(kind, all) => {
+                if matches!(self, Self::ErasedAdvance(..)) {
+                    // The compiler-generated bridge checks the callback before
+                    // the typed implementation reads or advances its cursor.
+                    let (_, name) = array_type(kind).unwrap();
+                    let callback = linker.classes.load(name)?;
                     code.push(W::LocalGet(1));
+                    linker.checked_cast(callback, 1, &mut code);
+                    code.push(W::LocalSet(1));
                 }
-                code.extend([
-                    W::I32Const(SIZED),
-                    W::I32Or,
-                    W::I64Const(-1),
-                    W::StructNew(instance(ArraySpliterator, linker)),
-                ]);
-                Vec::new()
+                array_advance(class, kind, all, linker, &mut code)?
             }
             Self::IteratorEstimate => {
                 bind(class, 1, linker, &mut code)?;
                 field(class, SIZE, 0, &mut code);
                 vec![PAYLOAD]
             }
-            Self::IteratorAdvance(all) => {
+            Self::PrimitiveEstimate => {
+                field(class, SIZE, 0, &mut code);
+                vec![]
+            }
+            Self::IteratorAdvance(kind, all) | Self::IteratorBridge(kind, all) => {
+                let source = IteratorSource::new(kind);
+                if matches!(self, Self::IteratorBridge(..)) {
+                    let callback = linker.classes.load_builtin(Builtin::Sam(source.callback));
+                    code.push(W::LocalGet(1));
+                    linker.checked_cast(callback, 1, &mut code);
+                    code.push(W::LocalSet(1));
+                }
                 nonnull(1, linker, &mut code);
-                bind(class, 2, linker, &mut code)?;
+                source.bind(class, 2, linker, &mut code)?;
                 if all {
                     code.extend([
                         W::LocalGet(2),
                         W::LocalGet(1),
-                        W::Call(method(Iterator, "forEachRemaining", EACH, linker)?),
+                        W::Call(virtual_call(
+                            source.iterator,
+                            "forEachRemaining",
+                            source.each,
+                            linker,
+                        )?),
                     ]);
                 } else {
                     code.extend([
@@ -365,8 +441,13 @@ impl Method {
                         W::If(BlockType::Result(ValType::I32)),
                         W::LocalGet(1),
                         W::LocalGet(2),
-                        W::Call(method(Iterator, "next", NEXT, linker)?),
-                        W::Call(consumer(linker)?),
+                        W::Call(source.next(linker)?),
+                        W::Call(virtual_call(
+                            Builtin::Sam(source.callback),
+                            "accept",
+                            source.callback.descriptor,
+                            linker,
+                        )?),
                         W::I32Const(1),
                         W::Else,
                         W::I32Const(0),
@@ -375,7 +456,9 @@ impl Method {
                 }
                 vec![PAYLOAD]
             }
-            Self::IteratorSplit => iterator_split(class, linker, &mut code)?,
+            Self::IteratorSplit(kind) | Self::IteratorSplitBridge(kind) => {
+                iterator_split(class, IteratorSource::new(kind), linker, &mut code)?
+            }
             Self::ArrayEstimate => {
                 field(class, ESTIMATE, 0, &mut code);
                 code.extend([
@@ -389,8 +472,10 @@ impl Method {
                 code.extend([W::I32Sub, W::I64ExtendI32U, W::Else, W::LocalGet(1), W::End]);
                 vec![ValType::I64]
             }
-            Self::ArrayAdvance(all) => array_advance(class, all, linker, &mut code)?,
-            Self::ArraySplit => array_split(class, linker, &mut code),
+            Self::ArrayAdvance(all) => {
+                array_advance(class, ArraySpliterator, all, linker, &mut code)?
+            }
+            Self::ArraySplit | Self::ErasedSplit => array_split(class, &mut code),
             Self::Characteristics => {
                 field(class, FLAGS, 0, &mut code);
                 Vec::new()
@@ -489,8 +574,79 @@ fn bind<R: Read + Seek>(
     Ok(())
 }
 
+struct IteratorSource {
+    iterator: Builtin,
+    callback: sam::Sam,
+    next_name: &'static str,
+    next_sig: &'static str,
+    each: &'static str,
+    array: Class,
+}
+
+impl IteratorSource {
+    fn new(class: Class) -> Self {
+        use crate::wasm::bytecode::streams;
+        match class {
+            IteratorSpliterator => Self {
+                iterator: Builtin::Collections(Iterator),
+                callback: sam::CONSUMER,
+                next_name: "next",
+                next_sig: NEXT,
+                each: EACH,
+                array: ArraySpliterator,
+            },
+            IntIteratorSpliterator => Self {
+                iterator: Builtin::Streams(streams::Class::IntIterator),
+                callback: sam::INT_CONSUMER,
+                next_name: "nextInt",
+                next_sig: "()I",
+                each: "(Ljava/util/function/IntConsumer;)V",
+                array: IntArraySpliterator,
+            },
+            LongIteratorSpliterator => Self {
+                iterator: Builtin::Streams(streams::Class::LongIterator),
+                callback: sam::LONG_CONSUMER,
+                next_name: "nextLong",
+                next_sig: "()J",
+                each: "(Ljava/util/function/LongConsumer;)V",
+                array: LongArraySpliterator,
+            },
+            DoubleIteratorSpliterator => Self {
+                iterator: Builtin::Streams(streams::Class::DoubleIterator),
+                callback: sam::DOUBLE_CONSUMER,
+                next_name: "nextDouble",
+                next_sig: "()D",
+                each: "(Ljava/util/function/DoubleConsumer;)V",
+                array: DoubleArraySpliterator,
+            },
+            _ => unreachable!(),
+        }
+    }
+
+    fn next<R: Read + Seek>(&self, linker: &mut Linker<R>) -> Result<u32> {
+        virtual_call(self.iterator, self.next_name, self.next_sig, linker)
+    }
+
+    fn bind<R: Read + Seek>(
+        &self,
+        class: u32,
+        cursor: u32,
+        linker: &mut Linker<R>,
+        code: &mut Vec<W<'static>>,
+    ) -> Result<()> {
+        if self.array == ArraySpliterator {
+            return bind(class, cursor, linker, code);
+        }
+        // Only collection-backed reference sources can be lazily bound.
+        field(class, CURSOR, 0, code);
+        code.push(W::LocalSet(cursor));
+        Ok(())
+    }
+}
+
 fn iterator_split<R: Read + Seek>(
     class: u32,
+    source: IteratorSource,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
@@ -500,11 +656,15 @@ fn iterator_split<R: Read + Seek>(
     const ARRAY: u32 = 4;
     const COUNT: u32 = 5;
     const SIZE_HINT: u32 = 6;
-    let array = linker.classes.load("[Ljava/lang/Object;")?;
-    let storage = reference_storage(linker)?;
+    let storage = storage_type(source.array, linker)?;
+    let array = if source.array == ArraySpliterator {
+        linker.classes.load("[Ljava/lang/Object;")?
+    } else {
+        storage
+    };
     let has_next = method(Iterator, "hasNext", HAS_NEXT, linker)?;
-    let next = method(Iterator, "next", NEXT, linker)?;
-    bind(class, ITER, linker, code)?;
+    let next = source.next(linker)?;
+    source.bind(class, ITER, linker, code)?;
     field(class, SIZE, 0, code);
     code.extend([
         W::LocalTee(REMAINING),
@@ -608,7 +768,7 @@ fn iterator_split<R: Read + Seek>(
         W::I32And,
         W::End,
         W::LocalGet(SIZE_HINT),
-        W::StructNew(instance(ArraySpliterator, linker)),
+        W::StructNew(instance(source.array, linker)),
     ]);
     Ok(vec![
         PAYLOAD,
@@ -620,11 +780,66 @@ fn iterator_split<R: Read + Seek>(
     ])
 }
 
-fn array_split<R: Read + Seek>(
-    class: u32,
+fn array_type(kind: Class) -> Option<(Primitive, &'static str)> {
+    match kind {
+        ArraySpliterator => None,
+        IntArraySpliterator => Some((Primitive::Int, "java/util/function/IntConsumer")),
+        LongArraySpliterator => Some((Primitive::Long, "java/util/function/LongConsumer")),
+        DoubleArraySpliterator => Some((Primitive::Double, "java/util/function/DoubleConsumer")),
+        _ => unreachable!(),
+    }
+}
+
+fn storage_type<R: Read + Seek>(kind: Class, linker: &mut Linker<R>) -> Result<u32> {
+    match array_type(kind) {
+        None => reference_storage(linker),
+        Some((primitive, _)) => linker.classes.load(&format!("[{}", primitive.descriptor())),
+    }
+}
+
+pub(in crate::wasm::bytecode) fn array_factory<R: Read + Seek>(
+    kind: Class,
+    range: bool,
+    flags: Option<i32>,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
-) -> Vec<ValType> {
+) -> Result<()> {
+    nonnull(0, linker, code);
+    let heap = storage_type(kind, linker)?;
+    let length = [
+        W::LocalGet(0),
+        W::RefCastNonNull(HeapType::Concrete(heap)),
+        W::ArrayLen,
+    ];
+    if range {
+        code.extend([W::LocalGet(1), W::LocalGet(2), W::I32GtU]);
+        code.extend(length.clone());
+        code.extend([W::LocalGet(2), W::I32LtU, W::I32Or, W::If(BlockType::Empty)]);
+        code.extend(exceptions::throw_new(
+            linker.exception(Builtin::ArrayIndexOutOfBoundsException),
+        ));
+        code.push(W::End);
+    }
+    code.push(W::LocalGet(0));
+    if range {
+        code.extend([W::LocalGet(1), W::LocalGet(2)]);
+    } else {
+        code.push(W::I32Const(0));
+        code.extend(length);
+    }
+    code.extend([
+        flags
+            .map(W::I32Const)
+            .unwrap_or(W::LocalGet(if range { 3 } else { 1 })),
+        W::I32Const(SIZED),
+        W::I32Or,
+        W::I64Const(-1),
+        W::StructNew(instance(kind, linker)),
+    ]);
+    Ok(())
+}
+
+fn array_split(class: u32, code: &mut Vec<W<'static>>) -> Vec<ValType> {
     const LO: u32 = 1;
     const MID: u32 = 2;
     const PREFIX_SIZE: u32 = 3;
@@ -666,23 +881,31 @@ fn array_split<R: Read + Seek>(
     field(class, STORAGE, 0, code);
     code.extend([W::LocalGet(LO), W::LocalGet(MID)]);
     field(class, FLAGS, 0, code);
-    code.extend([
-        W::LocalGet(PREFIX_SIZE),
-        W::StructNew(instance(ArraySpliterator, linker)),
-    ]);
+    code.extend([W::LocalGet(PREFIX_SIZE), W::StructNew(class)]);
     vec![ValType::I32, ValType::I32, ValType::I64]
 }
 
 fn array_advance<R: Read + Seek>(
     class: u32,
+    kind: Class,
     all: bool,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
     const POSITION: u32 = 2;
     const LIMIT: u32 = 3;
-    let storage = reference_storage(linker)?;
-    let accept = consumer(linker)?;
+    let storage = storage_type(kind, linker)?;
+    let accept = if let Some((_, name)) = array_type(kind) {
+        let callback = sam::Sam::by_name(name).unwrap();
+        virtual_call(
+            Builtin::Sam(callback),
+            callback.method,
+            callback.descriptor,
+            linker,
+        )?
+    } else {
+        consumer(linker)?
+    };
     nonnull(1, linker, code);
     field(class, INDEX, 0, code);
     code.push(W::LocalTee(POSITION));
@@ -708,8 +931,8 @@ fn array_advance<R: Read + Seek>(
         W::RefCastNonNull(HeapType::Concrete(storage)),
         W::LocalGet(POSITION),
         W::ArrayGet(storage),
-        W::Call(accept),
     ]);
+    code.push(W::Call(accept));
     if all {
         code.extend([
             W::LocalGet(POSITION),

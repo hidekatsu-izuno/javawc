@@ -7,7 +7,7 @@ use crate::java::classfile::{ABSTRACT, MethodRef, PUBLIC};
 use crate::wasm::archive_runtime::Import;
 
 use super::super::{
-    Body,
+    Body, Value,
     arrays::ARRAY_HEAP,
     exceptions::{self, Builtin, PAYLOAD, TAG},
     link::Linker,
@@ -20,6 +20,7 @@ const START: u32 = 0;
 const POSITION: u32 = 1;
 const END: u32 = 2;
 const FLAGS: u32 = 3;
+const PAYLOAD_KEY: u32 = 4;
 const STORED: i32 = 1;
 const CLOSED: i32 = 2;
 pub(super) const WEB: i32 = 4;
@@ -148,7 +149,7 @@ impl StreamMethod {
                 match self {
                     Self::ReadAll | Self::ReadN => return generic_read_all(self, linker, code),
                     Self::ReadNInto => return generic_read_n_into(linker, code),
-                    Self::Skip => return generic_skip(linker, code),
+                    Self::Skip => return generic_skip(linker, code, 2048),
                     Self::SkipN => return generic_skip_exact(linker, code),
                     _ => {}
                 }
@@ -168,8 +169,8 @@ impl StreamMethod {
         let io = linker.exception(Builtin::IOException);
         let locals = match self {
             Self::Read => {
-                stream.read_byte(linker.resource_table()?, io, &mut code);
-                vec![ValType::I32]
+                stream.read_byte(linker.resource_table()?, io, linker, &mut code);
+                vec![ValType::I32, ValType::I64, ValType::I32, ValType::I32]
             }
             Self::ReadArray | Self::ReadRange | Self::ReadNInto => {
                 let null = linker.exception(Builtin::NullPointerException);
@@ -227,8 +228,11 @@ fn range_reader<R: Read + Seek>(linker: &mut Linker<R>) -> Result<u32> {
     Ok(linker.virtual_call(0, &method, false)?.0)
 }
 
-fn generic_skip<R: Read + Seek>(linker: &mut Linker<R>, mut code: Vec<W<'static>>) -> Result<Body> {
-    const MAX_BUFFER: i64 = 2048;
+pub(in crate::wasm::bytecode) fn generic_skip<R: Read + Seek>(
+    linker: &mut Linker<R>,
+    mut code: Vec<W<'static>>,
+    max_buffer: i64,
+) -> Result<Body> {
     const BUFFER: u32 = 2;
     const REMAINING: u32 = 3;
     const COUNT: u32 = 4;
@@ -236,9 +240,9 @@ fn generic_skip<R: Read + Seek>(linker: &mut Linker<R>, mut code: Vec<W<'static>
     let read = range_reader(linker)?;
     let limit = [
         W::LocalGet(REMAINING),
-        W::I64Const(MAX_BUFFER),
+        W::I64Const(max_buffer),
         W::LocalGet(REMAINING),
-        W::I64Const(MAX_BUFFER),
+        W::I64Const(max_buffer),
         W::I64LtU,
         W::Select,
         W::I32WrapI64,
@@ -739,7 +743,32 @@ impl Stream {
         code.push(W::End);
     }
 
-    fn read_byte(&self, table: Table, io: u32, code: &mut Vec<W<'static>>) {
+    fn read_byte<R: Read + Seek>(
+        &self,
+        table: Table,
+        io: u32,
+        linker: &mut Linker<R>,
+        code: &mut Vec<W<'static>>,
+    ) {
+        // Cache immutable bytes by payload key and absolute range, never by
+        // stream. No stream is retained, and its cursor only advances by one.
+        const WINDOW: i32 = 4096;
+        const POS: u32 = 1;
+        const KEY: u32 = 2;
+        const INDEX: u32 = 3;
+        const COUNT: u32 = 4;
+        let scratch = linker.global(Value::Ref(table.byte_array));
+        let cached_key = linker.global(Value::Long);
+        let base = linker.global(Value::Int);
+        let valid = linker.global(Value::Int);
+        let fill = linker.import(Import::ResourceWindow);
+        let array = || {
+            [
+                W::GlobalGet(scratch),
+                W::RefCastNonNull(HeapType::Concrete(table.byte_array)),
+            ]
+        };
+
         self.check_open(io, code);
         self.remaining(code);
         code.extend([
@@ -749,33 +778,88 @@ impl Stream {
             W::Return,
             W::End,
         ]);
+        self.get(PAYLOAD_KEY, code);
+        code.extend([W::LocalSet(KEY)]);
+        self.get(POSITION, code);
         code.extend([
-            W::GlobalGet(table.scratch),
-            W::RefIsNull,
+            W::LocalTee(POS),
+            W::GlobalGet(base),
+            W::I32Sub,
+            W::LocalTee(INDEX),
+            W::GlobalGet(valid),
+            W::I32GeU,
+            W::LocalGet(KEY),
+            W::GlobalGet(cached_key),
+            W::I64Ne,
+            W::I32Or,
             W::If(BlockType::Empty),
+        ]);
+        // A first or nonconsecutive read requests just one byte. Grow the
+        // scratch array once the next contiguous byte is actually requested.
+        code.extend([
+            W::LocalGet(INDEX),
+            W::GlobalGet(valid),
+            W::I32Eq,
+            W::LocalGet(KEY),
+            W::GlobalGet(cached_key),
+            W::I64Eq,
+            W::I32And,
+            W::LocalGet(POS),
+        ]);
+        self.get(START, code);
+        code.extend([W::I32GtU, W::I32And, W::If(BlockType::Result(ValType::I32))]);
+        self.remaining(code);
+        code.extend([
+            W::LocalTee(COUNT),
+            W::I32Const(WINDOW),
+            W::LocalGet(COUNT),
+            W::I32Const(WINDOW),
+            W::I32LtU,
+            W::Select,
+            W::Else,
             W::I32Const(1),
+            W::End,
+            W::LocalSet(COUNT),
+            W::I32Const(0),
+            W::GlobalSet(valid),
+            W::GlobalGet(scratch),
+            W::RefIsNull,
+            W::If(BlockType::Result(ValType::I32)),
+            W::I32Const(1),
+            W::Else,
+        ]);
+        code.extend(array());
+        code.extend([
+            W::ArrayLen,
+            W::LocalGet(COUNT),
+            W::I32LtU,
+            W::End,
+            W::If(BlockType::Empty),
+            W::LocalGet(COUNT),
             W::ArrayNewDefault(table.byte_array),
-            W::GlobalSet(table.scratch),
+            W::GlobalSet(scratch),
             W::End,
         ]);
-        self.copy_bytes(
-            table,
-            [
-                W::GlobalGet(table.scratch),
-                W::RefCastNonNull(HeapType::Concrete(table.byte_array)),
-                W::I32Const(0),
-            ],
-            W::I32Const(1),
-            code,
-        );
-        code.extend([W::I32Const(1), W::LocalSet(1)]);
-        self.advance(1, code);
+        code.extend(array());
         code.extend([
-            W::GlobalGet(table.scratch),
-            W::RefCastNonNull(HeapType::Concrete(table.byte_array)),
+            W::LocalGet(POS),
+            W::LocalGet(COUNT),
+            W::LocalGet(KEY),
+            W::Call(fill),
+            W::GlobalSet(valid),
+            W::LocalGet(POS),
+            W::GlobalSet(base),
+            W::LocalGet(KEY),
+            W::GlobalSet(cached_key),
             W::I32Const(0),
-            W::ArrayGetU(table.byte_array),
+            W::LocalSet(INDEX),
+            W::End,
+            W::I32Const(1),
+            W::LocalSet(COUNT),
         ]);
+        self.advance(COUNT, code);
+        code.extend(array());
+        code.extend([W::LocalGet(INDEX), W::ArrayGetU(table.byte_array)]);
     }
 
     fn read_buffer(
@@ -881,21 +965,10 @@ impl Stream {
             self.remaining(code);
             code.push(W::LocalSet(amount));
         }
-        self.from_payload(
-            table,
-            BlockType::Result(super::super::exceptions::PAYLOAD),
-            code,
-            |payload, code| {
-                self.get(POSITION, code);
-                code.extend([
-                    W::LocalGet(amount),
-                    W::ArrayNewData {
-                        array_type_index: table.byte_array,
-                        array_data_index: payload,
-                    },
-                ]);
-            },
-        );
+        self.get(POSITION, code);
+        code.push(W::LocalGet(amount));
+        self.get(PAYLOAD_KEY, code);
+        table.read_bytes(code);
         self.advance(amount, code);
         vec![ValType::I32]
     }
@@ -907,36 +980,11 @@ impl Stream {
         count: W<'static>,
         code: &mut Vec<W<'static>>,
     ) {
-        self.from_payload(table, BlockType::Empty, code, |payload, code| {
-            code.extend(destination.clone());
-            self.get(POSITION, code);
-            code.extend([
-                count.clone(),
-                W::ArrayInitData {
-                    array_type_index: table.byte_array,
-                    array_data_index: payload,
-                },
-            ]);
-        });
-    }
-
-    fn from_payload(
-        &self,
-        table: Table,
-        block: BlockType,
-        code: &mut Vec<W<'static>>,
-        emit: impl Fn(u32, &mut Vec<W<'static>>),
-    ) {
-        if let Some(web) = table.web_payload {
-            self.get(FLAGS, code);
-            code.extend([W::I32Const(WEB), W::I32And, W::If(block)]);
-            emit(web, code);
-            code.push(W::Else);
-            emit(table.payload, code);
-            code.push(W::End);
-        } else {
-            emit(table.payload, code);
-        }
+        code.extend(destination);
+        self.get(POSITION, code);
+        code.push(count);
+        self.get(PAYLOAD_KEY, code);
+        code.push(W::Call(table.copy));
     }
 
     fn skip(&self, exact: bool, io: u32, illegal: u32, eof: u32, code: &mut Vec<W<'static>>) {

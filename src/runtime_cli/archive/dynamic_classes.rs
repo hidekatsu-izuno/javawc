@@ -160,7 +160,14 @@ impl DefinedClasses {
         Ok(())
     }
 
+    pub(super) fn resources(&mut self) -> &mut javawc::wasm::archive_runtime::resources::Store {
+        &mut self.archive_classes.resources
+    }
+
     fn binding(&mut self, digest: &[u8; 32]) -> anyhow::Result<Option<Vec<u8>>> {
+        if let Some(bytes) = self.archive_classes.resources.class(digest, true)? {
+            return Ok(Some(bytes));
+        }
         let member = dynamic_class::binding_member(digest);
         for archive in &mut self.bindings {
             let mut entry = match archive.by_name(&member) {
@@ -971,10 +978,11 @@ pub(super) fn link<T: 'static>(
             operation.name(),
             move |mut caller: Caller<'_, T>,
                   id: i32,
-                  public: i32,
+                  flags: i32,
                   integers: GuestArray,
                   refs: GuestArray,
                   chars: GuestArray| {
+                let include_throws = flags & javawc::wasm::dynamic_class::INCLUDE_THROWS != 0;
                 let class;
                 let members: Vec<_> = {
                     let definitions = &state(caller.data_mut()).defined_classes.classes;
@@ -987,7 +995,7 @@ pub(super) fn link<T: 'static>(
                         .zip(definition.method_ids.iter().copied())
                         .filter(|(method, _)| {
                             method.is_constructor() == constructors
-                                && (public == 0 || method.is_public())
+                                && (flags & 1 == 0 || method.is_public())
                         })
                         .collect()
                 };
@@ -997,12 +1005,27 @@ pub(super) fn link<T: 'static>(
                     metadata.push(Val::I32(id));
                     metadata.push(Val::I32(class.reflected_method_flags(method.access)));
                     let mut signature = Vec::with_capacity(
-                        method.parameters.len() + 2 * usize::from(!constructors),
+                        method.parameters.len()
+                            + 2 * usize::from(!constructors)
+                            + usize::from(include_throws),
                     );
                     if !constructors {
                         let name = char_array(&mut caller, &chars, method.name.encode_utf16())?;
                         signature.push(Val::AnyRef(Some(name.into())));
                         signature.push(encoded_type(&mut caller, &chars, method.result)?);
+                    }
+                    if include_throws {
+                        let exceptions = if method.exception_indices.is_empty() {
+                            None
+                        } else {
+                            let indices: Vec<_> = method
+                                .exception_indices
+                                .iter()
+                                .map(|&i| Val::I32(i32::from(i)))
+                                .collect();
+                            Some(array(&mut caller, &integers, &indices)?.into())
+                        };
+                        signature.push(Val::AnyRef(exceptions));
                     }
                     for descriptor in method.parameters {
                         signature.push(encoded_type(&mut caller, &chars, descriptor)?);

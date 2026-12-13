@@ -14,7 +14,7 @@ use hyper_util::rt::TokioIo;
 use javawc::wasm::archive_runtime::{self as abi, Import, websocket as status};
 use tokio::{
     io::{AsyncRead, AsyncWrite, AsyncWriteExt},
-    sync::{Notify, mpsc},
+    sync::{Notify, mpsc, oneshot},
 };
 use wasmtime::{
     ArrayRef, Caller, EqRef, Extern, ExternRef, Linker, OwnedRooted, Result, RootScope, Rooted,
@@ -71,6 +71,7 @@ enum Event {
 enum Command {
     Frame(Outbound),
     AutomaticPong,
+    ProtocolClose(u16, oneshot::Sender<()>),
     Finish,
 }
 
@@ -117,7 +118,7 @@ impl Drop for Outbound {
 }
 
 impl Socket {
-    pub(super) fn new(stream: Upgraded, ready: Arc<Notify>) -> Arc<Self> {
+    pub(super) fn new(stream: Upgraded, ready: Arc<Notify>, reply_on_error: bool) -> Arc<Self> {
         let (reader, writer) = tokio::io::split(TokioIo::new(stream));
         let (requests, writes) = mpsc::unbounded_channel();
         let state = Arc::new(State {
@@ -126,7 +127,7 @@ impl Socket {
             ready,
             writer: requests,
         });
-        let input = runtime::spawn(read_frames(reader, Arc::clone(&state)));
+        let input = runtime::spawn(read_frames(reader, Arc::clone(&state), reply_on_error));
         let output = runtime::spawn(write_frames(writer, writes, Arc::clone(&state)));
         Arc::new(Self {
             state,
@@ -222,7 +223,13 @@ impl Socket {
         if status.aborted {
             return;
         }
-        if !status.output_closed && code != wire::ABNORMAL {
+        // 1005 and 1006 describe local observations, never wire statuses.
+        // The listener sees the original value, the peer gets normal closure.
+        let code = match code {
+            wire::NO_STATUS | wire::ABNORMAL => 1000,
+            other => other,
+        };
+        if !status.output_closed {
             let _ = self.state.writer.send(Command::Frame(Outbound {
                 opcode: wire::CLOSE,
                 last: true,
@@ -303,6 +310,21 @@ impl State {
         self.ready.notify_waiters();
     }
 
+    // onError aborts the transport. Flush the close frame first, but do
+    // not block the Java callback indefinitely behind pending application data.
+    async fn protocol_close(&self, code: u16) {
+        let (sent, done) = oneshot::channel();
+        {
+            let mut status = self.status.lock().expect("WebSocket state");
+            if status.output_closed {
+                return;
+            }
+            status.output_closed = true;
+            let _ = self.writer.send(Command::ProtocolClose(code, sent));
+        }
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(1), done).await;
+    }
+
     fn automatic_pong(&self, payload: &[u8]) {
         let mut status = self.status.lock().expect("WebSocket state");
         if status.output_closed {
@@ -314,7 +336,7 @@ impl State {
     }
 }
 
-async fn read_frames(mut stream: impl AsyncRead + Unpin, state: Arc<State>) {
+async fn read_frames(mut stream: impl AsyncRead + Unpin, state: Arc<State>, reply_on_error: bool) {
     let mut decoder = wire::Decoder::default();
     while state.read_allowed().await {
         let event = match decoder.next(&mut stream).await {
@@ -326,6 +348,9 @@ async fn read_frames(mut stream: impl AsyncRead + Unpin, state: Arc<State>) {
             Ok(None) => Event::Message(Incoming::Close(wire::ABNORMAL, String::new())),
             Err(error) => {
                 let code = if error.kind() == io::ErrorKind::InvalidData {
+                    if reply_on_error {
+                        state.protocol_close(decoder.failure_status()).await;
+                    }
                     status::FRAME_PROTOCOL
                 } else {
                     status::FRAME_IO
@@ -364,6 +389,12 @@ async fn write_frames(
                     data: false,
                     task: None,
                 }
+            }
+            Command::ProtocolClose(code, sent) => {
+                let mut payload = code.to_be_bytes();
+                let _ = wire::write(&mut stream, wire::CLOSE, true, &mut payload).await;
+                let _ = sent.send(());
+                break;
             }
             Command::Finish => {
                 let _ = stream.shutdown().await;

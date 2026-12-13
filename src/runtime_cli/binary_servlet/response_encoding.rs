@@ -83,6 +83,9 @@ impl ResponseEncoding {
 
     pub(super) fn encode<'a>(&mut self, text: &'a str) -> Cow<'a, [u8]> {
         match self.writer.unwrap_or(TextEncoding::Latin1) {
+            TextEncoding::Utf32(order) => {
+                Cow::Owned(text.chars().flat_map(|ch| order.encode(ch)).collect())
+            }
             TextEncoding::Utf8 => Cow::Borrowed(text.as_bytes()),
             encoding @ (TextEncoding::Ascii | TextEncoding::Latin1) => {
                 let max = if matches!(encoding, TextEncoding::Latin1) {

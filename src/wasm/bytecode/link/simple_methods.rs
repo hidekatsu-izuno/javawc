@@ -6,9 +6,40 @@ use super::{
     BlockType, Body, Definition, DispatchTarget, HashMap, HeapType, NULL_REF, TAG, Task, W, narrow,
 };
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Summary {
-    Empty,
+// Keep the allowlist and its inverse together. Only non-trapping operations
+// on the operand stack are safe here. In particular integer division and
+// remainder must retain their Java exception paths and stack frames.
+macro_rules! arithmetic {
+    ($($op:ident),+ $(,)?) => {
+        #[derive(Clone, Copy, PartialEq, Eq, Hash)]
+        enum Arithmetic { $($op),+ }
+        impl Arithmetic {
+            fn recognize(op: &W<'_>) -> Option<Self> {
+                match op {
+                    $(W::$op => Some(Self::$op),)+
+                    _ => None,
+                }
+            }
+
+            fn instruction(self) -> W<'static> {
+                match self { $(Self::$op => W::$op,)+ }
+            }
+        }
+    };
+}
+
+arithmetic! {
+    I32Add, I32Sub, I32Mul, I32And, I32Or, I32Xor, I32Shl, I32ShrS, I32ShrU,
+    I64Add, I64Sub, I64Mul, I64And, I64Or, I64Xor, I64Shl, I64ShrS, I64ShrU,
+    I32Extend8S, I32Extend16S, I32WrapI64, I64ExtendI32S, I64ExtendI32U,
+    F32Add, F32Sub, F32Mul, F32Div, F32Neg, F64Add, F64Sub, F64Mul, F64Div, F64Neg,
+    F32ConvertI32S, F32ConvertI64S, F64ConvertI32S, F64ConvertI64S,
+    F32DemoteF64, F64PromoteF32, I32TruncSatF32S, I32TruncSatF64S,
+    I64TruncSatF32S, I64TruncSatF64S,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Term {
     Int(i32),
     Long(i64),
     Float(u32),
@@ -16,6 +47,17 @@ pub(super) enum Summary {
     Null,
     Parameter(u32),
     Read(u32, u32),
+    Arithmetic(Arithmetic),
+}
+
+#[derive(PartialEq, Eq, Hash)]
+pub(super) struct Summary(Effect);
+
+#[derive(PartialEq, Eq, Hash)]
+enum Effect {
+    Empty,
+    Single(Term),
+    Expression(Box<[Term]>),
     Write(u32, u32, &'static str),
 }
 
@@ -40,83 +82,91 @@ impl Summary {
         if body.trace.as_ref()?.entry != 6 || !body.loop_entries.is_empty() {
             return None;
         }
-        match operations {
-            [] => Some(Self::Empty),
-            [W::I32Const(n)] => Some(Self::Int(*n)),
-            [W::I64Const(n)] => Some(Self::Long(*n)),
-            [W::F32Const(n)] => Some(Self::Float(n.bits())),
-            [W::F64Const(n)] => Some(Self::Double(n.bits())),
-            [W::RefNull(NULL_REF)] => Some(Self::Null),
-            [W::LocalGet(index)] if (*index as usize) < arity => Some(Self::Parameter(*index)),
-            [W::LocalGet(0), operations @ ..] => {
-                let cast = operations
-                    .iter()
-                    .position(|op| matches!(op, W::RefCastNonNull(_)))?;
-                let (before, rest) = operations.split_at(cast);
-                let [W::RefCastNonNull(HeapType::Concrete(owner)), after @ ..] = rest else {
-                    return None;
-                };
-                match (before, after) {
-                    (
-                        [],
-                        [
-                            W::StructGet {
-                                struct_type_index,
-                                field_index,
-                            },
-                        ],
-                    ) if owner == struct_type_index => Some(Self::Read(*owner, *field_index)),
-                    (
-                        [W::LocalGet(1), conversion @ .., W::LocalSet(value)],
-                        [
-                            W::LocalGet(source),
-                            W::StructSet {
-                                struct_type_index,
-                                field_index,
-                            },
-                        ],
-                    ) if arity == 2
-                        && owner == struct_type_index
-                        && value == source
-                        && *value >= arity as u32 =>
-                    {
-                        let descriptor = match conversion {
-                            [] => "",
-                            [W::I32Const(1), W::I32And] => "Z",
-                            [W::I32Extend8S] => "B",
-                            [W::I32Const(0xffff), W::I32And] => "C",
-                            [W::I32Extend16S] => "S",
-                            _ => return None,
-                        };
-                        Some(Self::Write(*owner, *field_index, descriptor))
-                    }
-                    _ => None,
-                }
-            }
-            _ => None,
+        if operations.is_empty() {
+            return Some(Self(Effect::Empty));
         }
+        if let [
+            W::LocalGet(0),
+            W::LocalGet(1),
+            conversion @ ..,
+            W::LocalSet(value),
+            W::RefCastNonNull(HeapType::Concrete(owner)),
+            W::LocalGet(source),
+            W::StructSet {
+                struct_type_index,
+                field_index,
+            },
+        ] = operations
+            && arity == 2
+            && owner == struct_type_index
+            && value == source
+            && *value >= 2
+        {
+            let descriptor = match conversion {
+                [] => "",
+                [W::I32Const(1), W::I32And] => "Z",
+                [W::I32Extend8S] => "B",
+                [W::I32Const(0xffff), W::I32And] => "C",
+                [W::I32Extend16S] => "S",
+                _ => return None,
+            };
+            return Some(Self(Effect::Write(*owner, *field_index, descriptor)));
+        }
+        // Limit duplication in polymorphic dispatchers. A receiver read costs
+        // three instructions and may only cast the already checked receiver.
+        const LIMIT: usize = 8;
+        if operations.len() > LIMIT {
+            return None;
+        }
+        let mut rest = operations;
+        let mut terms = [Term::Null; LIMIT];
+        let mut count = 0;
+        while let [first, tail @ ..] = rest {
+            rest = tail;
+            terms[count] = match first {
+                W::I32Const(n) => Term::Int(*n),
+                W::I64Const(n) => Term::Long(*n),
+                W::F32Const(n) => Term::Float(n.bits()),
+                W::F64Const(n) => Term::Double(n.bits()),
+                W::RefNull(NULL_REF) => Term::Null,
+                W::LocalGet(0)
+                    if let [
+                        W::RefCastNonNull(HeapType::Concrete(owner)),
+                        W::StructGet {
+                            struct_type_index,
+                            field_index,
+                        },
+                        next @ ..,
+                    ] = tail
+                        && owner == struct_type_index =>
+                {
+                    rest = next;
+                    Term::Read(*owner, *field_index)
+                }
+                W::LocalGet(index) if (*index as usize) < arity => Term::Parameter(*index),
+                op => Term::Arithmetic(Arithmetic::recognize(op)?),
+            };
+            count += 1;
+        }
+        Some(Self(if count == 1 {
+            Effect::Single(terms[0])
+        } else {
+            Effect::Expression(terms[..count].into())
+        }))
     }
 
     /// The dispatcher already checked the receiver for null. All arguments
     /// were evaluated by its caller, including parameters that are unused.
-    pub fn emit(self, code: &mut Vec<W<'static>>) {
-        match self {
-            Self::Empty => {}
-            Self::Int(n) => code.push(W::I32Const(n)),
-            Self::Long(n) => code.push(W::I64Const(n)),
-            Self::Float(n) => code.push(W::F32Const(f32::from_bits(n).into())),
-            Self::Double(n) => code.push(W::F64Const(f64::from_bits(n).into())),
-            Self::Null => code.push(W::RefNull(NULL_REF)),
-            Self::Parameter(index) => code.push(W::LocalGet(index)),
-            Self::Read(owner, index) => code.extend([
-                W::LocalGet(0),
-                W::RefCastNonNull(HeapType::Concrete(owner)),
-                W::StructGet {
-                    struct_type_index: owner,
-                    field_index: index,
-                },
-            ]),
-            Self::Write(owner, index, descriptor) => {
+    pub fn emit(&self, code: &mut Vec<W<'static>>) {
+        match &self.0 {
+            Effect::Empty => {}
+            Effect::Single(term) => term.emit(code),
+            Effect::Expression(terms) => {
+                for term in terms {
+                    term.emit(code);
+                }
+            }
+            &Effect::Write(owner, index, descriptor) => {
                 code.extend([
                     W::LocalGet(0),
                     W::RefCastNonNull(HeapType::Concrete(owner)),
@@ -132,24 +182,72 @@ impl Summary {
     }
 }
 
-pub(super) struct Summaries(HashMap<u32, Summary>);
+impl Term {
+    fn emit(self, code: &mut Vec<W<'static>>) {
+        match self {
+            Self::Arithmetic(op) => code.push(op.instruction()),
+            Self::Int(n) => code.push(W::I32Const(n)),
+            Self::Long(n) => code.push(W::I64Const(n)),
+            Self::Float(n) => code.push(W::F32Const(f32::from_bits(n).into())),
+            Self::Double(n) => code.push(W::F64Const(f64::from_bits(n).into())),
+            Self::Null => code.push(W::RefNull(NULL_REF)),
+            Self::Parameter(index) => code.push(W::LocalGet(index)),
+            Self::Read(owner, index) => code.extend([
+                W::LocalGet(0),
+                W::RefCastNonNull(HeapType::Concrete(owner)),
+                W::StructGet {
+                    struct_type_index: owner,
+                    field_index: index,
+                },
+            ]),
+        }
+    }
+}
+
+// Redirect only dispatch cases, never direct calls or reflection. The
+// representative is always expanded in place, so its class and stack
+// trace metadata are never substituted for the original method's.
+pub(super) struct Summaries {
+    representatives: HashMap<u32, u32>,
+    bodies: HashMap<u32, Summary>,
+}
 
 impl Summaries {
     pub fn collect(queue: &[Task], definitions: &[Definition]) -> Self {
-        let mut methods = HashMap::new();
+        let mut representatives = HashMap::new();
+        let mut unique = HashMap::new();
         for (index, (task, definition)) in queue.iter().zip(definitions).enumerate() {
             if let (Task::Method(_), Definition::Method(signature, body)) = (task, definition)
                 && let Some(summary) = Summary::recognize(body, signature.params.len())
             {
-                methods.insert(index as u32, summary);
+                let index = index as u32;
+                let representative = *unique.entry(summary).or_insert(index);
+                if representative != index {
+                    representatives.insert(index, representative);
+                }
             }
         }
-        Self(methods)
+        Self {
+            representatives,
+            bodies: unique
+                .into_iter()
+                .map(|(body, index)| (index, body))
+                .collect(),
+        }
     }
 
-    pub fn get(&self, target: DispatchTarget) -> Option<Summary> {
+    pub fn canonical(&self, target: DispatchTarget) -> DispatchTarget {
+        if let DispatchTarget::Method(index) = target
+            && let Some(&shared) = self.representatives.get(&index)
+        {
+            return DispatchTarget::Method(shared);
+        }
+        target
+    }
+
+    pub fn get(&self, target: DispatchTarget) -> Option<&Summary> {
         match target {
-            DispatchTarget::Method(index) => self.0.get(&index).copied(),
+            DispatchTarget::Method(index) => self.bodies.get(&index),
             DispatchTarget::Exception(_) => None,
         }
     }
@@ -157,10 +255,9 @@ impl Summaries {
     pub fn common(
         &self,
         mut cases: impl Iterator<Item = (u32, DispatchTarget)>,
-    ) -> Option<Summary> {
-        let first = self.get(cases.next()?.1)?;
-        cases
-            .all(|(_, target)| self.get(target) == Some(first))
-            .then_some(first)
+    ) -> Option<&Summary> {
+        let first = cases.next()?.1;
+        let summary = self.get(first)?;
+        cases.all(|(_, target)| target == first).then_some(summary)
     }
 }

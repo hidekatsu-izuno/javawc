@@ -252,7 +252,10 @@ impl Plan {
                     linker,
                 );
             }
-            let ty = erased_type(member.result, linker)?;
+            let ty = match Self::platform_field_signature(member, linker) {
+                Some(signature) => signatures::field(signature).ok_or(Failure::Format)?,
+                None => erased_type(member.result, linker)?,
+            };
             return self.annotated_type(&ty, scope, Site::empty(), &[], linker);
         }
         let annotations =

@@ -333,6 +333,7 @@ pub struct Builder {
 
     /// Initial `Settings` frame to send as part of the handshake.
     settings: Settings,
+    inclusive_header_limit: bool,
 
     /// The stream ID of the first (lowest) stream. Subsequent streams will use
     /// monotonically increasing stream IDs.
@@ -682,6 +683,7 @@ impl Builder {
             initial_target_connection_window_size: None,
             initial_max_send_streams: usize::MAX,
             settings: Default::default(),
+            inclusive_header_limit: false,
             stream_id: 1.into(),
             local_max_error_reset_streams: Some(proto::DEFAULT_LOCAL_RESET_COUNT_MAX),
             data_frame_budget: proto::DataFrameBudget::Auto,
@@ -828,7 +830,16 @@ impl Builder {
     /// # pub fn main() {}
     /// ```
     pub fn max_header_list_size(&mut self, max: u32) -> &mut Self {
+        self.inclusive_header_limit = false;
         self.settings.set_max_header_list_size(Some(max));
+        self
+    }
+
+    /// Advertise the exact limit and accept a decoded block equal to it.
+    /// The decoder uses an exclusive threshold internally.
+    pub fn inclusive_max_header_list_size(&mut self, max: u32) -> &mut Self {
+        self.settings.set_max_header_list_size(Some(max));
+        self.inclusive_header_limit = true;
         self
     }
 
@@ -1367,13 +1378,17 @@ where
             codec.set_max_recv_frame_size(max as usize);
         }
 
+        let mut local_settings = builder.settings.clone();
         if let Some(max) = builder.settings.max_header_list_size() {
-            codec.set_max_recv_header_list_size(max as usize);
+            let threshold = max.saturating_add(u32::from(builder.inclusive_header_limit));
+            // SETTINGS acknowledgment reapplies the local decoder threshold.
+            local_settings.set_max_header_list_size(Some(threshold));
+            codec.set_max_recv_header_list_size(threshold as usize);
         }
 
         // Send initial settings frame
         codec
-            .buffer(builder.settings.clone().into())
+            .buffer(builder.settings.into())
             .expect("invalid SETTINGS frame");
 
         let inner = proto::Connection::new(
@@ -1386,7 +1401,7 @@ where
                 reset_stream_max: builder.reset_stream_max,
                 remote_reset_stream_max: builder.pending_accept_reset_stream_max,
                 local_error_reset_streams_max: builder.local_max_error_reset_streams,
-                settings: builder.settings,
+                settings: local_settings,
                 data_frame_budget: builder.data_frame_budget,
             },
         );
@@ -1535,6 +1550,11 @@ impl Future for ResponseFuture {
 }
 
 impl ResponseFuture {
+    /// Decoded size at the first header which exceeded the receive limit.
+    pub fn oversized_header_list_size(&self) -> Option<usize> {
+        self.inner.oversized_header_list_size()
+    }
+
     /// Returns the stream ID of the response stream.
     ///
     /// # Panics

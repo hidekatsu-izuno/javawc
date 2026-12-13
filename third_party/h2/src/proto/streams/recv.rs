@@ -164,6 +164,9 @@ impl Recv {
         counts: &mut Counts,
     ) -> Result<(), RecvHeaderBlockError> {
         tracing::trace!("opening stream; init_window={}", self.init_window_sz);
+        if let Some(size) = frame.oversized_header_list_size() {
+            stream.oversized_header_list_size = Some(size);
+        }
         let is_initial = stream.state.recv_open(&frame)?;
 
         // Informational responses do not transition a remotely reserved stream

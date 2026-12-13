@@ -1,5 +1,6 @@
 //! Type queries on Java class mirrors.
 
+pub(in crate::wasm::bytecode) mod cast_detail;
 mod interfaces;
 pub(in crate::wasm::bytecode) mod member_classes;
 pub(in crate::wasm::bytecode) mod nest;

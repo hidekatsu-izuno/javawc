@@ -8,7 +8,7 @@ use std::{
 
 use fastxml::{Parser, event::XmlEvent};
 
-use super::super::xml_input::Input;
+use super::super::xml_input::{Input, Mode};
 use super::position::{Position, Positioned, Tracker};
 
 pub(super) struct Document {
@@ -124,7 +124,7 @@ fn parse(
         resume()
     };
     resume()?;
-    let source = Input::new(characters, label, || {
+    let source = Input::new(Mode::Stax, characters, label, || {
         output.send(Message::Read).map_err(|_| disconnected())?;
         match input.recv() {
             Ok(Command::Bytes(bytes)) => Ok(bytes),

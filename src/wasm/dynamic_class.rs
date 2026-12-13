@@ -258,6 +258,11 @@ pub const FIELD_ID_LIMIT: i32 = -(1 << 30);
 // A transient Field with this ID accesses storage in its originating Wasm image.
 pub const BUILTIN_FIELD_ID: i32 = FIELD_ID_LIMIT;
 pub const BUILTIN_METHOD_ID: i32 = i32::MAX;
+// ReadDefinedMethods/Constructors flags. Older Wasm images request only
+// parameter and return types and use bit zero for the visibility filter.
+pub const INCLUDE_THROWS: i32 = 2;
+// QueryDefinedMethods uses bit zero for public lookup.
+pub const JAVA8_PUBLIC_LOOKUP: i32 = 2;
 pub const METHOD_OWNER: u32 = 3;
 pub const METHOD_NAME: u32 = 4;
 pub const METHOD_PARAMETERS: u32 = 5;
@@ -789,6 +794,7 @@ impl Class {
             self.preview,
             self.remap,
             None,
+            None,
             Some(&hidden_name),
         )?;
         self.nominal_name = Some(nominal_name);
@@ -1013,6 +1019,7 @@ impl Class {
                 descriptor: &method.descriptor,
                 parameters,
                 result,
+                exception_indices: &method.exception_indices,
                 access: method.access,
             })
         })
@@ -1199,6 +1206,7 @@ pub struct Method<'a> {
     pub name: &'a str,
     pub descriptor: &'a str,
     pub parameters: Vec<&'a str>,
+    pub exception_indices: &'a [u16],
     pub result: &'a str,
     pub access: u16,
 }

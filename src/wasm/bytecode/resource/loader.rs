@@ -345,6 +345,25 @@ pub(super) fn unnamed_module_resource<R: Read + Seek>(
     open_url(loader, Builtin::SecurityException, linker, code)
 }
 
+// Use the same normalization as Class before the built-in loader applies
+// namespace aliases. No custom loader or URL dispatch is needed here.
+pub(in crate::wasm::bytecode) fn builtin_class_stream<R: Read + Seek>(
+    mirror: u32,
+    linker: &mut Linker<R>,
+) -> Result<Body> {
+    let mut code = Vec::new();
+    nonnull(1, linker, &mut code);
+    resource_name(Some(mirror), linker, &mut code)?;
+    code.extend([
+        W::RefNull(NULL_REF),
+        W::I32Const(i32::from(SYSTEM)),
+        W::I32Const(0),
+        W::Call(linker.resources(Lookup::Stream)),
+        W::End,
+    ]);
+    Ok(Body::new([], code))
+}
+
 fn resource_name<R: Read + Seek>(
     mirror: Option<u32>,
     linker: &mut Linker<R>,

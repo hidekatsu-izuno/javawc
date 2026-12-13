@@ -38,7 +38,7 @@ public class ExplicitCastHandleProbe {
             try {
                 System.out.println((int) h.invokeExact((Object) "wrong"));
             } catch (ClassCastException expected) {
-                System.out.println("bad wrapper");
+                System.out.println("bad wrapper " + expected.getMessage());
             }
         }
         Object token = "token";
@@ -48,7 +48,7 @@ public class ExplicitCastHandleProbe {
         try {
             System.out.println((Number) adapt(Object.class, Number.class, Object.class).invokeExact(token));
         } catch (ClassCastException expected) {
-            System.out.println("bad reference");
+            System.out.println("bad reference " + expected.getMessage());
         }
         MethodHandles.Lookup lookup = MethodHandles.lookup();
         MethodHandle touch = lookup.findStatic(ExplicitCastHandleProbe.class, "touch",

@@ -47,6 +47,7 @@ fn prepare_plan(
     direct: i32,
 ) -> wasmtime::Result<Prepared> {
     let Host {
+        archive,
         routing,
         exchange,
         resources,
@@ -78,7 +79,7 @@ fn prepare_plan(
             byte_output,
         )?
     } else {
-        Plan::full(file.bytes.len())
+        Plan::full(file.len())
     };
     let length = plan.len();
     if direct != 0 && (head || length == 0 || byte_output) {
@@ -91,7 +92,13 @@ fn prepare_plan(
         }
         return Ok((0, 0, 0, 0, None));
     }
-    let flags = response_flags(file, exchange, head, fresh && plan.has_representation());
+    let flags = response_flags(
+        file,
+        exchange,
+        head,
+        fresh && plan.has_representation(),
+        archive.resources(),
+    )?;
     let flags = if plan.status == Some(StatusCode::PARTIAL_CONTENT) {
         (flags & !(abi::SERVLET_STATIC_TEXT | abi::SERVLET_STATIC_WRITER_LENGTH))
             | if plan.multipart_type.is_some() {
@@ -224,6 +231,7 @@ fn write_plan(
         for start in (0..part.len()).step_by(COPY_SIZE) {
             let end = (start + COPY_SIZE).min(part.len());
             let Host {
+                archive,
                 routing,
                 exchange,
                 resources,
@@ -245,11 +253,12 @@ fn write_plan(
                         .as_ref()
                         .and_then(|web| web.static_file(path))
                         .context("missing static file data")?;
-                    &file.bytes[range.start + start..range.start + end]
+                    file.range(archive.resources(), range.start + start..range.start + end)
+                        .map_err(|e| wasmtime::format_err!("{e:#}"))?
                 }
-                Part::Framing(bytes) => &bytes[start..end],
+                Part::Framing(bytes) => bytes::Bytes::copy_from_slice(&bytes[start..end]),
             };
-            exchange.write_bytes(bytes);
+            exchange.write_bytes(&bytes);
             if !flush_pending(caller, token)? {
                 return Ok(());
             }
@@ -260,13 +269,16 @@ fn write_plan(
 
 fn service(mut caller: Caller<'_, Host>, token: i64) -> wasmtime::Result<()> {
     let Host {
-        routing, exchange, ..
+        routing,
+        exchange,
+        archive,
+        ..
     } = caller.data_mut();
     if let (Some(web), Some(exchange)) = (routing.web.as_ref(), exchange.as_mut())
         && exchange.token == token
     {
         if let Some((_, file, head)) = select(web, exchange) {
-            serve_direct(file, head, exchange);
+            serve_direct(file, head, exchange, archive.resources())?;
         }
     }
     flush_pending(&mut caller, token)?;
@@ -275,6 +287,7 @@ fn service(mut caller: Caller<'_, Host>, token: i64) -> wasmtime::Result<()> {
 
 fn prepare(mut caller: Caller<'_, Host>, token: i64, direct: i32) -> wasmtime::Result<(i32, i32)> {
     let Host {
+        archive,
         routing,
         exchange,
         resources,
@@ -289,22 +302,28 @@ fn prepare(mut caller: Caller<'_, Host>, token: i64, direct: i32) -> wasmtime::R
     let Some((path, file, head)) = select(web, exchange) else {
         return Ok((0, 0));
     };
-    if direct != 0 && (head || file.bytes.is_empty() || exchange.output != Mode::Writer) {
-        if !head && !file.bytes.is_empty() {
+    if direct != 0 && (head || file.is_empty() || exchange.output != Mode::Writer) {
+        if !head && !file.is_empty() {
             exchange.output = Mode::Stream;
         }
-        serve_direct(file, head, exchange);
+        serve_direct(file, head, exchange, archive.resources())?;
         flush_pending(&mut caller, token)?;
         return Ok((0, 0));
     }
     let length = exchange.body.is_empty() && !exchange.including() && !exchange.is_committed();
     Ok((
         resources.id(path).unwrap_or(0),
-        response_flags(file, exchange, head, length),
+        response_flags(file, exchange, head, length, archive.resources())?,
     ))
 }
 
-fn response_flags(file: &File, exchange: &Exchange, head: bool, length: bool) -> i32 {
+fn response_flags(
+    file: &File,
+    exchange: &Exchange,
+    head: bool,
+    length: bool,
+    store: &mut abi::resources::Store,
+) -> wasmtime::Result<i32> {
     let mut flags = if head { abi::SERVLET_STATIC_HEAD } else { 0 };
     if length {
         flags |= abi::SERVLET_STATIC_LENGTH;
@@ -318,12 +337,18 @@ fn response_flags(file: &File, exchange: &Exchange, head: bool, length: bool) ->
         flags |= abi::SERVLET_STATIC_TEXT;
         if flags & abi::SERVLET_STATIC_LENGTH != 0
             && exchange.output == Mode::Writer
-            && writer_preserves_length(&file.bytes, exchange.encoding.writer())
+            && !head
+            && writer_preserves_length(
+                &file
+                    .range(store, 0..file.len())
+                    .map_err(|e| wasmtime::format_err!("{e:#}"))?,
+                exchange.encoding.writer(),
+            )
         {
             flags |= abi::SERVLET_STATIC_WRITER_LENGTH;
         }
     }
-    flags
+    Ok(flags)
 }
 
 fn writer_preserves_length(bytes: &[u8], encoding: Option<TextEncoding>) -> bool {
@@ -340,7 +365,7 @@ fn text(
     id: i32,
     template: GuestArray,
 ) -> wasmtime::Result<Option<GuestArray>> {
-    let data = caller.data();
+    let data = caller.data_mut();
     let Some(file) = data
         .routing
         .web
@@ -349,7 +374,10 @@ fn text(
     else {
         return Ok(None);
     };
-    let bytes = file.bytes.strip_prefix(&UTF8_BOM).unwrap_or(&file.bytes);
+    let content = file
+        .range(data.archive.resources(), 0..file.len())
+        .map_err(|e| wasmtime::format_err!("{e:#}"))?;
+    let bytes = content.strip_prefix(&UTF8_BOM).unwrap_or(&content);
     let text = String::from_utf8_lossy(bytes).into_owned();
     char_array(&mut caller, &template, text.encode_utf16()).map(Some)
 }
@@ -395,7 +423,12 @@ fn select<'a>(web: &'a Resources, exchange: &mut Exchange) -> Option<(&'a str, &
     Some((path.as_str(), file, *method == Method::HEAD))
 }
 
-fn serve_direct(file: &File, head: bool, exchange: &mut Exchange) {
+fn serve_direct(
+    file: &File,
+    head: bool,
+    exchange: &mut Exchange,
+    store: &mut abi::resources::Store,
+) -> wasmtime::Result<()> {
     if !exchange.including() && !exchange.is_committed() {
         if !exchange.headers.contains_key(header::CONTENT_TYPE)
             && !file.content_type.is_empty()
@@ -406,10 +439,14 @@ fn serve_direct(file: &File, head: bool, exchange: &mut Exchange) {
         if exchange.body.is_empty() {
             exchange
                 .headers
-                .insert(header::CONTENT_LENGTH, HeaderValue::from(file.bytes.len()));
+                .insert(header::CONTENT_LENGTH, HeaderValue::from(file.len()));
         }
     }
-    if !head && !file.bytes.is_empty() {
-        exchange.write_bytes(&file.bytes);
+    if !head && !file.is_empty() {
+        let content = file
+            .range(store, 0..file.len())
+            .map_err(|e| wasmtime::format_err!("{e:#}"))?;
+        exchange.write_bytes(&content);
     }
+    Ok(())
 }

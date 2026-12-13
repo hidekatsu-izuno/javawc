@@ -6,6 +6,10 @@ public class InstrumentationProbe {
     public static void main(String[] args) throws Exception {
         byte[] bytes = {1, 2};
         ClassDefinition def = new ClassDefinition(String.class, bytes);
+        Constructor<ClassDefinition> constructor = ClassDefinition.class.getConstructor(Class.class, byte[].class);
+        ClassDefinition reflected = constructor.newInstance(Integer.class, bytes);
+        System.out.println(reflected.getDefinitionClass() == Integer.class);
+        System.out.println(reflected.getDefinitionClassFile() == bytes);
         System.out.println(def.getDefinitionClass() == String.class);
         System.out.println(def.getDefinitionClassFile() == bytes);
         try { new ClassDefinition(null, bytes); }

@@ -23,35 +23,37 @@ pub(super) fn link<T: 'static>(
     linker: &mut Linker<T>,
     runtime: fn(&mut T) -> &mut Runtime,
 ) -> Result<()> {
-    linker.func_wrap(
-        MODULE,
-        Import::InputReaderOpen.name(),
-        move |mut caller: Caller<'_, T>,
-              label: Option<GuestArray>,
-              template: GuestArray|
-              -> Result<(Option<Handle>, Option<GuestArray>)> {
-            let encoding = match label {
-                Some(label) => Encoding::open(&string(&mut caller, &label)?),
-                None => Some(
-                    runtime(caller.data_mut())
-                        .properties
-                        .get("file.encoding")
-                        .and_then(|label| Encoding::open(label))
-                        .unwrap_or(Encoding::Utf8),
-                ),
-            };
-            let Some(encoding) = encoding else {
-                return Ok((None, None));
-            };
-            let name = char_array(
-                &mut caller,
-                &template,
-                historical_name(encoding).encode_utf16(),
-            )?;
-            let state = Arc::new(Mutex::new(Reader::new(encoding)));
-            Ok((Some(ExternRef::new(&mut caller, state)?), Some(name)))
-        },
-    )?;
+    for (name, legacy) in Import::InputReaderOpen.utf16_bindings() {
+        linker.func_wrap(
+            MODULE,
+            name,
+            move |mut caller: Caller<'_, T>,
+                  label: Option<GuestArray>,
+                  template: GuestArray|
+                  -> Result<(Option<Handle>, Option<GuestArray>)> {
+                let encoding = match label {
+                    Some(label) => Encoding::open(&string(&mut caller, &label)?),
+                    None => Some(
+                        runtime(caller.data_mut())
+                            .properties
+                            .get("file.encoding")
+                            .and_then(|label| Encoding::open(label))
+                            .unwrap_or(Encoding::Utf8),
+                    ),
+                };
+                let Some(encoding) = encoding else {
+                    return Ok((None, None));
+                };
+                let name = char_array(
+                    &mut caller,
+                    &template,
+                    historical_name(encoding).encode_utf16(),
+                )?;
+                let state = Arc::new(Mutex::new(Reader::new(encoding, legacy)));
+                Ok((Some(ExternRef::new(&mut caller, state)?), Some(name)))
+            },
+        )?;
+    }
     linker.func_wrap(
         MODULE,
         Import::InputReaderPrepare.name(),
@@ -168,6 +170,7 @@ struct Options {
 }
 
 struct Reader {
+    legacy: bool,
     encoding: Encoding,
     kind: Option<i32>,
     other: Option<charset::Decoder>,
@@ -184,9 +187,10 @@ struct Reader {
 }
 
 impl Reader {
-    fn new(encoding: Encoding) -> Self {
+    fn new(encoding: Encoding, legacy: bool) -> Self {
         let kind = charset::kind(encoding);
         Self {
+            legacy,
             encoding,
             kind,
             other: kind.is_none().then(|| charset::Decoder::new(encoding)),
@@ -290,7 +294,14 @@ impl Reader {
         self.output_position = 0;
         let input = &self.input[self.input_position..];
         if let Some(kind) = self.kind {
-            match charset::decode_prefix(kind, input, self.eof, &mut self.order, &mut self.output) {
+            match charset::decode_prefix(
+                self.legacy,
+                kind,
+                input,
+                self.eof,
+                &mut self.order,
+                &mut self.output,
+            ) {
                 Ok(consumed) => self.input_position += consumed,
                 Err(fault) => {
                     self.input_position += fault.offset;
@@ -310,12 +321,26 @@ impl Reader {
         self.bad_end = false;
         self.eof = false;
         self.fault = None;
-        self.order = charset::initial_order(self.kind);
-        if self.kind == Some(action::UTF16) {
+        if matches!(self.kind, Some(action::UTF32..=action::UTF32_LE)) {
+            // Two adjacent surrogate code units can come from one or two
+            // UTF-32 words. Rewind by inspecting the actual input words.
+            let mut unread = self.output.len() - self.output_position;
+            while unread != 0 {
+                let end = self.input_position;
+                self.input_position -= 4;
+                let word = self.input[self.input_position..end].try_into().unwrap();
+                let (_, width) = charset::utf32_units(self.order.unwrap(), word)
+                    .expect("previously decoded UTF-32 word");
+                unread -= width;
+            }
+            self.output.clear();
+            self.output_position = 0;
+        } else if self.kind == Some(action::UTF16) {
             // A reset must inspect any unread UTF-16 bytes for a new byte-order mark.
             self.input_position -= (self.output.len() - self.output_position) * 2;
             self.output.clear();
             self.output_position = 0;
         }
+        self.order = charset::initial_order(self.kind);
     }
 }

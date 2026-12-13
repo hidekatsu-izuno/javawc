@@ -146,6 +146,16 @@ impl Policies {
         self.index.configured()
     }
 
+    pub(super) fn install(
+        &mut self,
+        slot: i32,
+        policy: ServletSecurityPolicy,
+        transport: ServletTransportPolicy,
+        routes: &[(i32, String)],
+    ) -> anyhow::Result<Vec<String>> {
+        self.index.install(slot, policy, transport, routes)
+    }
+
     pub(super) fn add_mapping(&mut self, slot: i32, pattern: &[u16]) {
         self.index.add_mapping(slot, pattern)
     }

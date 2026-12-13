@@ -15,10 +15,30 @@ use super::{
     structured,
 };
 
+// A missing property at class initialization is itself a cached choice.
+fn bundle_encoding(state: &Runtime) -> Option<&str> {
+    state
+        .bundle_encoding
+        .get_or_init(|| {
+            state
+                .properties
+                .get("java.util.PropertyResourceBundle.encoding")
+                .cloned()
+        })
+        .as_deref()
+}
+
 pub(super) fn link<T: 'static>(
     linker: &mut Linker<T>,
     runtime: fn(&mut T) -> &mut Runtime,
 ) -> Result<()> {
+    linker.func_wrap(
+        abi::MODULE,
+        Import::InitializePropertyBundle.name(),
+        move |mut caller: Caller<'_, T>| {
+            bundle_encoding(runtime(caller.data_mut()));
+        },
+    )?;
     linker.func_wrap(
         abi::MODULE,
         Import::PropertyBundleEntries.name(),
@@ -33,10 +53,8 @@ pub(super) fn link<T: 'static>(
                 structured::take_chars(&caller, &input)?
             } else {
                 let bytes = structured::take_bytes(&caller, &input)?;
-                let encoding = runtime(caller.data_mut())
-                    .properties
-                    .get("java.util.PropertyResourceBundle.encoding");
-                match decode(&bytes, release, encoding.map(String::as_str)) {
+                let encoding = bundle_encoding(runtime(caller.data_mut()));
+                match decode(&bytes, release, encoding) {
                     Ok(text) => text,
                     Err(length) => return Ok((length, None)),
                 }
@@ -171,7 +189,10 @@ pub(super) fn as_guest<T>(
     ArrayRef::new_fixed(caller, &result, &fields)
 }
 
-pub(super) fn string_units<T>(caller: &mut Caller<'_, T>, value: &wasmtime::Val) -> Result<Vec<u16>> {
+pub(super) fn string_units<T>(
+    caller: &mut Caller<'_, T>,
+    value: &wasmtime::Val,
+) -> Result<Vec<u16>> {
     let string = value
         .unwrap_anyref()
         .context("null stored property")?

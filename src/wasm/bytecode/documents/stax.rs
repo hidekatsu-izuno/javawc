@@ -393,7 +393,12 @@ fn create<R: Read + Seek>(
         3
     };
     let array = linker.classes.load(if characters { "[C" } else { "[B" })?;
-    code.push(W::I32Const(i32::from(characters)));
+    let mut flags = if characters { abi::CHARACTER_INPUT } else { 0 };
+    // The Java 17 reference filters declarations shadowed by inner elements.
+    if linker.classes.target_release() == 17 {
+        flags |= abi::ACTIVE_PREFIXES_ONLY;
+    }
+    code.push(W::I32Const(flags));
     text_argument(
         matches!(info, SourceInfo::Encoding).then_some(2),
         linker,

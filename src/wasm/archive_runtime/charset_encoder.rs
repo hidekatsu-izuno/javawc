@@ -1,7 +1,7 @@
 //! Incremental encoding of Java UTF-16 code units within a byte-buffer window.
 
 use super::charset_decoder::{
-    ASCII, IGNORE, LATIN1, UTF8, UTF16, UTF16_BE, UTF16_LE, WINDOWS_1252,
+    ASCII, IGNORE, LATIN1, UTF8, UTF16, UTF16_BE, UTF16_LE, UTF32, UTF32_BE, UTF32_LE, WINDOWS_1252,
 };
 
 pub const UNDERFLOW: i32 = 0;
@@ -20,6 +20,7 @@ pub const BOM_WRITTEN: i32 = 2;
 pub fn widths(kind: i32) -> (f32, f32) {
     match kind {
         UTF8 => (1.1, 3.0),
+        UTF32 | UTF32_BE | UTF32_LE => (4.0, 4.0),
         UTF16 => (2.0, 4.0),
         UTF16_BE | UTF16_LE => (2.0, 2.0),
         _ => (1.0, 1.0),
@@ -30,6 +31,8 @@ pub fn replacement(kind: i32) -> &'static [u8] {
     match kind {
         UTF16 | UTF16_BE => &[0xff, 0xfd],
         UTF16_LE => &[0xfd, 0xff],
+        UTF32 | UTF32_BE => &[0, 0, 0xff, 0xfd],
+        UTF32_LE => &[0xfd, 0xff, 0, 0],
         _ => b"?",
     }
 }
@@ -51,9 +54,15 @@ pub struct Step {
 }
 
 pub fn encode(input: &[u16], capacity: usize, options: Options<'_>) -> Step {
+    let estimate = match options.kind {
+        ASCII | LATIN1 | WINDOWS_1252 => input.len(),
+        UTF16 | UTF16_BE | UTF16_LE => input.len().saturating_mul(2).saturating_add(2),
+        UTF32 | UTF32_BE | UTF32_LE => input.len().saturating_mul(4),
+        _ => input.len().saturating_mul(3),
+    };
     let mut step = Step {
         consumed: 0,
-        bytes: Vec::with_capacity(capacity.min(input.len().saturating_mul(3).saturating_add(2))),
+        bytes: Vec::with_capacity(capacity.min(estimate)),
         status: UNDERFLOW,
         error_len: 0,
         bom_written: options.flags & BOM_WRITTEN != 0,
@@ -66,6 +75,45 @@ pub fn encode(input: &[u16], capacity: usize, options: Options<'_>) -> Step {
         step.bytes.extend([0xfe, 0xff]);
         step.bom_written = true;
     }
+    // Only bypass the scalar loop for a complete, representable window.
+    // Invalid surrogates and partial writes need Java's error and position rules.
+    let available = capacity - step.bytes.len();
+    if available >= input.len() {
+        use encoding_rs::mem;
+        match options.kind {
+            UTF8 | ASCII | WINDOWS_1252 if mem::is_basic_latin(input) => {
+                step.bytes.extend(input.iter().map(|&u| u as u8));
+            }
+            LATIN1 if mem::is_utf16_latin1(input) => {
+                step.bytes.extend(input.iter().map(|&u| u as u8));
+            }
+            UTF8 if available / 3 >= input.len()
+                && mem::utf16_valid_up_to(input) == input.len() =>
+            {
+                step.bytes.resize(input.len() * 3, 0);
+                let written = mem::convert_utf16_to_utf8(input, &mut step.bytes);
+                step.bytes.truncate(written);
+            }
+            UTF16 | UTF16_BE | UTF16_LE
+                if available / 2 >= input.len() && mem::utf16_valid_up_to(input) == input.len() =>
+            {
+                if options.kind == UTF16_LE {
+                    step.bytes
+                        .extend(input.iter().flat_map(|u| u.to_le_bytes()));
+                } else {
+                    step.bytes
+                        .extend(input.iter().flat_map(|u| u.to_be_bytes()));
+                }
+            }
+            _ => return encode_remaining(input, capacity, options, step),
+        }
+        step.consumed = input.len();
+        return step;
+    }
+    encode_remaining(input, capacity, options, step)
+}
+
+fn encode_remaining(input: &[u16], capacity: usize, options: Options<'_>, mut step: Step) -> Step {
     let mut storage = [0_u8; 4];
     while step.consumed < input.len() {
         let remaining = &input[step.consumed..];
@@ -138,6 +186,14 @@ fn encode_scalar(kind: i32, scalar: char, output: &mut [u8; 4]) -> Option<usize>
     let value = u32::from(scalar);
     match kind {
         UTF8 => return Some(scalar.encode_utf8(output).len()),
+        UTF32 | UTF32_BE | UTF32_LE => {
+            *output = if kind == UTF32_LE {
+                value.to_le_bytes()
+            } else {
+                value.to_be_bytes()
+            };
+            return Some(4);
+        }
         UTF16 | UTF16_BE | UTF16_LE => {
             let mut units = [0_u16; 2];
             let encoded = scalar.encode_utf16(&mut units);

@@ -353,6 +353,8 @@ java/util/Spliterator	ORDERED	I	19	00000010	8,11,17,21,25
 java/util/Spliterator	SIZED	I	19	00000040	8,11,17,21,25
 java/util/Spliterator	SORTED	I	19	00000004	8,11,17,21,25
 java/util/Spliterator	SUBSIZED	I	19	00004000	8,11,17,21,25
+java/util/ResourceBundle$Control	TTL_DONT_CACHE	J	19	ffffffffffffffff	8,11,17,21,25
+java/util/ResourceBundle$Control	TTL_NO_EXPIRATION_CONTROL	J	19	fffffffffffffffe	8,11,17,21,25
 java/util/concurrent/atomic/AtomicInteger	serialVersionUID	J	1a	563f5ecc8c6c168a	8,11,17,21,25
 java/util/concurrent/atomic/AtomicLong	serialVersionUID	J	1a	1ac0fab477001718	8,11,17,21,25
 java/util/regex/Pattern	CANON_EQ	I	19	00000080	8,11,17,21,25

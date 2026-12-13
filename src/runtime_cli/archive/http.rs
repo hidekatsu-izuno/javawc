@@ -64,7 +64,7 @@ pub(super) fn link<T: 'static>(
     asynchronous::link(linker, runtime)?;
     websocket::link(linker, runtime)?;
     incoming::link(linker, runtime)?;
-    url_input::link(linker)?;
+    url_input::link(linker, runtime)?;
     url_connection::link(linker, runtime)?;
     response::link(linker, runtime)?;
     inet_address::link(linker, runtime)?;
@@ -270,9 +270,11 @@ fn send<T>(
             connect_timeout,
             redirect: abi::HTTP_REDIRECT_NEVER,
             retry_limit: None,
-            replay_empty_head: false,
+            replay: Replay::Disabled,
+            retry_connect: None,
             observe_chunk_control: false,
             interim_limit: 0,
+            header_limit: 0,
             version: abi::HTTP_VERSION_1_1,
             tls: ClientTls::default(),
             local_address: None,
@@ -336,8 +338,18 @@ fn send_with_policy<T: 'static>(
                 redirect::retry_limit(runtime(caller.data_mut()), release)
             })
         }),
-        replay_empty_head: features & abi::HTTP_REPLAY_EMPTY_HEAD != 0,
+        retry_connect: connect_policy(
+            features,
+            runtime_state.map(|runtime| runtime(caller.data_mut())),
+        ),
+        replay: Replay::policy(
+            features,
+            runtime_state.map(|runtime| runtime(caller.data_mut())),
+        ),
         observe_chunk_control: features & abi::HTTP_OBSERVE_CHUNK_CONTROL != 0,
+        header_limit: runtime_state.map_or(DEFAULT_HEADER_LIMIT, |runtime| {
+            header_limit(runtime(caller.data_mut()), release)
+        }),
         interim_limit: if features & abi::HTTP_ENFORCE_INTERIM_LIMIT != 0 {
             runtime_state.map_or(interim::DEFAULT_LIMIT, |runtime| {
                 interim::limit(runtime(caller.data_mut()), release)
@@ -580,6 +592,8 @@ fn finish_transfer<T>(
                 | TransferError::MissingAuthority
                 | TransferError::MissingLocation
                 | TransferError::RetryLimit
+                | TransferError::RetryLimitAfterConnect
+                | TransferError::Refused { .. }
                 | TransferError::RetryLimitAfterNoHead
                 | TransferError::NoResponseHead(_) => None,
             };
@@ -742,7 +756,8 @@ fn decode_policy(encoded: i32) -> Result<(i32, i32)> {
         & (abi::HTTP_ENFORCE_RETRY_LIMIT
             | abi::HTTP_ENFORCE_INTERIM_LIMIT
             | abi::HTTP_REPLAY_EMPTY_HEAD
-            | abi::HTTP_OBSERVE_CHUNK_CONTROL);
+            | abi::HTTP_OBSERVE_CHUNK_CONTROL
+            | abi::HTTP_RETRY_CONNECT);
     let policy = encoded & !features;
     ensure!(
         matches!(
@@ -903,6 +918,8 @@ enum TransferError {
     MalformedLocation(String),
     RetryLimit,
     RetryLimitAfterNoHead,
+    RetryLimitAfterConnect,
+    Refused { closed_channel: bool },
     NoResponseHead(expect::Closure),
     Protocol(String),
 }
@@ -973,6 +990,68 @@ struct Hop {
     peer: Option<std::net::IpAddr>,
 }
 
+const DEFAULT_HEADER_LIMIT: usize = 384 * 1024;
+
+fn header_limit(runtime: &mut super::Runtime, release: i32) -> usize {
+    *runtime.http_header_limit.get_or_insert_with(|| {
+        runtime
+            .properties
+            .get("jdk.http.maxHeaderSize")
+            .and_then(|text| proxy::decode_number(text, release))
+            .map_or(DEFAULT_HEADER_LIMIT, |value| value.max(0) as usize)
+    })
+}
+
+#[derive(Clone, Copy)]
+enum Replay {
+    Disabled,
+    GetAndHead,
+    AllMethods,
+}
+
+impl Replay {
+    fn policy(features: i32, runtime: Option<&mut super::Runtime>) -> Self {
+        if features & abi::HTTP_REPLAY_EMPTY_HEAD == 0 {
+            return Self::Disabled;
+        }
+        // MultiExchange captures the property once, across clients and sends.
+        if runtime.is_some_and(|runtime| {
+            *runtime.http_retry_all_methods.get_or_insert_with(|| {
+                runtime
+                    .properties
+                    .get("jdk.httpclient.enableAllMethodRetry")
+                    .is_some_and(|value| value.is_empty() || value.eq_ignore_ascii_case("true"))
+            })
+        }) {
+            Self::AllMethods
+        } else {
+            Self::GetAndHead
+        }
+    }
+
+    fn permits(self, method: &Method) -> bool {
+        match self {
+            Self::Disabled => false,
+            Self::GetAndHead => matches!(*method, Method::GET | Method::HEAD),
+            Self::AllMethods => true,
+        }
+    }
+}
+
+// Older guests cannot decode the dedicated ConnectException statuses.
+fn connect_policy(features: i32, runtime: Option<&mut super::Runtime>) -> Option<bool> {
+    (features & abi::HTTP_RETRY_CONNECT != 0).then(|| {
+        runtime.is_none_or(|runtime| {
+            *runtime.http_retry_connect.get_or_insert_with(|| {
+                !runtime
+                    .properties
+                    .get("jdk.httpclient.disableRetryConnect")
+                    .is_some_and(|value| value.is_empty() || value.eq_ignore_ascii_case("true"))
+            })
+        })
+    })
+}
+
 struct TransferOptions {
     push: Option<h2_exchange::PushHandler>,
     mode: i32,
@@ -981,9 +1060,11 @@ struct TransferOptions {
     connect_timeout: i64,
     redirect: i32,
     retry_limit: Option<usize>,
-    replay_empty_head: bool,
+    replay: Replay,
+    retry_connect: Option<bool>,
     observe_chunk_control: bool,
     interim_limit: u32,
+    header_limit: usize,
     version: i32,
     tls: ClientTls,
     local_address: Option<LocalAddress>,
@@ -1006,9 +1087,11 @@ async fn transfer(
         connect_timeout,
         redirect,
         retry_limit,
-        replay_empty_head,
+        replay,
+        retry_connect,
         observe_chunk_control,
         interim_limit,
+        header_limit,
         version,
         tls,
         local_address,
@@ -1052,15 +1135,12 @@ async fn transfer(
     let mut attempts = 0;
     let mut replayed = false;
     let mut cookie_replayed = false;
-    let mut had_replay_failure = false;
+    let mut exhausted = TransferError::RetryLimit;
+    let mut connect_started = None;
     let mut filtered_headers: Option<HeaderMap> = None;
     loop {
         if retry_limit.is_some_and(|limit| attempts >= limit) {
-            return Err(if had_replay_failure {
-                TransferError::RetryLimitAfterNoHead
-            } else {
-                TransferError::RetryLimit
-            });
+            return Err(exhausted);
         }
         attempts += 1;
         let deadline = request_timeout.map(|duration| tokio::time::Instant::now() + duration);
@@ -1069,6 +1149,7 @@ async fn transfer(
                 && source.replays_legacy_response(&request.method)
                 && !matches!(request.body, Some(RequestBody::UrlStream(_)))
         });
+        let head = (!matches!(replay, Replay::Disabled)).then(expect::Attempt::default);
         let exchange = async {
             let cookie_headers = if let Some(source) = &cookies
                 && filtered_headers.is_none()
@@ -1150,11 +1231,14 @@ async fn transfer(
                         .headers_mut()
                         .retain(|name, _| !name.as_str().starts_with("proxy-"));
                 }
-                if replay_empty_head || retry_cookie_response {
+                if !matches!(replay, Replay::Disabled) || retry_cookie_response {
                     filtered_headers = Some(outgoing.headers().clone());
                 }
             }
-            let head = replay_empty_head.then(expect::Attempt::default);
+            let response_limit = http_tls::header_size::Limit::new(header_limit);
+            if let Some(limit) = &response_limit {
+                outgoing.extensions_mut().insert(limit.clone());
+            }
             if let Some(head) = &head {
                 outgoing.extensions_mut().insert(head.clone());
             }
@@ -1166,6 +1250,17 @@ async fn transfer(
             let prefer_http2 = request.prefers_http2(version);
             let mut read_timeout = None;
             let mut peer = None;
+            // A TCP retry shares the original connect timeout. A new HTTP
+            // exchange after a response or a premature EOF gets a fresh one.
+            let mut options = options;
+            if let Some(timeout) = options.connect_timeout {
+                let start = connect_started.get_or_insert_with(tokio::time::Instant::now);
+                options.connect_timeout = Some(
+                    timeout
+                        .checked_sub(start.elapsed())
+                        .ok_or(Error::ConnectionTimeout)?,
+                );
+            }
             let transport = async {
                 let response = if let Some(legacy) = &mut legacy {
                     let connection = match legacy.prepared.take() {
@@ -1217,6 +1312,12 @@ async fn transfer(
                 Some(tracker) => tracker.await_head(transport).await,
                 None => transport.await.map_err(TransferError::from),
             };
+            if let Some(message) = response_limit
+                .as_ref()
+                .and_then(http_tls::header_size::Limit::failure)
+            {
+                return Err(TransferError::Protocol(message));
+            }
             let (response, connection, session) = result.map_err(|error| {
                 if let TransferError::Transport(Error::Hyper(failure)) = &error
                     && !failure.is_user()
@@ -1277,6 +1378,9 @@ async fn transfer(
                     &parts.headers,
                     header_text,
                     redirect,
+                    legacy.as_ref().is_some_and(|url| {
+                        url.strict_post.load(std::sync::atomic::Ordering::Relaxed)
+                    }),
                     redirects,
                     redirect_limit,
                 )
@@ -1348,7 +1452,13 @@ async fn transfer(
         let result = if let Some(deadline) = deadline {
             tokio::time::timeout_at(deadline, exchange)
                 .await
-                .map_err(|_| Error::HttpResponseTimeout)?
+                .map_err(|_| {
+                    if head.as_ref().is_some_and(expect::Attempt::connecting) {
+                        Error::ConnectionTimeout
+                    } else {
+                        Error::HttpResponseTimeout
+                    }
+                })?
         } else {
             exchange.await
         };
@@ -1358,13 +1468,30 @@ async fn transfer(
                 cookie_replayed = true;
                 continue;
             }
+            Err(TransferError::Transport(Error::Connect(error)))
+                if retry_connect.is_some()
+                    && error.kind() == std::io::ErrorKind::ConnectionRefused =>
+            {
+                // No request bytes were sent. This retry is independent of
+                // method idempotency but shares MultiExchange's retry budget.
+                let enabled = retry_connect == Some(true);
+                if enabled && !replayed {
+                    replayed = true;
+                    exhausted = TransferError::RetryLimitAfterConnect;
+                    continue;
+                }
+                return Err(TransferError::Refused {
+                    closed_channel: enabled && release >= 17,
+                });
+            }
             Err(TransferError::NoResponseHead(expect::Closure::NoResponse))
-                if !replayed && matches!(request.method, Method::GET | Method::HEAD) =>
+                if !replayed && replay.permits(&request.method) =>
             {
                 // Repeat the filtered request on a fresh connection. A redirect
                 // or authentication response establishes a new logical request.
                 replayed = true;
-                had_replay_failure = true;
+                exhausted = TransferError::RetryLimitAfterNoHead;
+                connect_started = None;
                 continue;
             }
             result => result?,
@@ -1372,6 +1499,7 @@ async fn transfer(
         hops.push(hop);
         match next {
             Some(mut next) => {
+                connect_started = None;
                 replayed = false;
                 cookie_replayed = false;
                 filtered_headers = None;
@@ -1461,6 +1589,13 @@ fn error_status(error: TransferError, ssl_exception: bool) -> i32 {
         TransferError::MissingLocation => abi::HTTP_MISSING_LOCATION,
         TransferError::MissingAuthority => abi::HTTP_MISSING_REDIRECT_AUTHORITY,
         TransferError::RetryLimit => abi::HTTP_RETRY_LIMIT,
+        TransferError::RetryLimitAfterConnect => abi::HTTP_CONNECT_RETRY_LIMIT,
+        TransferError::Refused {
+            closed_channel: true,
+        } => abi::HTTP_CONNECT_CLOSED,
+        TransferError::Refused {
+            closed_channel: false,
+        } => abi::HTTP_CONNECT_REFUSED,
         TransferError::RetryLimitAfterNoHead => abi::HTTP_NO_HEAD_RETRY_LIMIT,
         TransferError::NoResponseHead(_) => abi::HTTP_NO_RESPONSE_HEAD,
         TransferError::Protocol(_) => abi::HTTP_PROTOCOL_FAILURE,
@@ -1892,10 +2027,9 @@ pub(in crate::runtime_cli) fn units(
         ),
         "HTTP text must be a character array"
     );
-    Ok(text
-        .elems(caller.as_context_mut())?
-        .map(|unit| unit.unwrap_i32() as u16)
-        .collect())
+    let mut units = vec![0; text.len(caller.as_context())? as usize];
+    text.copy_i16_range_to_slice(caller, 0, &mut units)?;
+    Ok(units)
 }
 
 pub(in crate::runtime_cli) fn string(
@@ -1920,9 +2054,93 @@ pub(in crate::runtime_cli) fn char_array(
     template: &GuestArray,
     units: impl IntoIterator<Item = u16>,
 ) -> Result<GuestArray> {
-    let values: Vec<_> = units
-        .into_iter()
-        .map(|unit| Val::I32(i32::from(unit)))
-        .collect();
-    array(caller, template, &values)
+    let units: Vec<u16> = units.into_iter().collect();
+    char_array_from_slice(caller, template, &units)
+}
+
+pub(in crate::runtime_cli) fn char_array_from_slice(
+    caller: &mut impl AsContextMut,
+    template: &GuestArray,
+    units: &[u16],
+) -> Result<GuestArray> {
+    let ty = template.ty(caller.as_context())?;
+    let allocator = ArrayRefPre::new(caller.as_context_mut(), ty);
+    ArrayRef::new_from_i16_slice(caller, &allocator, units)
+}
+
+#[cfg(test)]
+mod utf16_tests {
+    use super::*;
+    use wasmtime::{ArrayType, Collector, Config, Engine, FieldType, Mutability, Store};
+
+    #[test]
+    fn packed_units_preserve_code_units_and_check_ranges() -> Result<()> {
+        for collector in [Collector::Auto, Collector::DeferredReferenceCounting] {
+            let engine = Engine::new(Config::new().wasm_gc(true).collector(collector))?;
+            let mut store = Store::new(&engine, ());
+            let allocator = |store: &mut Store<()>, mutability, ty| {
+                let ty = ArrayType::new(&engine, FieldType::new(mutability, ty));
+                ArrayRefPre::new(store, ty)
+            };
+            let mutable = allocator(&mut store, Mutability::Var, StorageType::I16);
+            let immutable = allocator(&mut store, Mutability::Const, StorageType::I16);
+            let bytes = allocator(&mut store, Mutability::Var, StorageType::I8);
+            let input = [0, 0xd800, 0x65e5, 0xdc00, 0xd83d, 0xde00, 0xffff];
+            let array = ArrayRef::new_from_i16_slice(&mut store, &mutable, &input)?;
+            for (index, &value) in input.iter().enumerate() {
+                assert_eq!(
+                    array.get(&mut store, index as u32)?.unwrap_i32() as u16,
+                    value
+                );
+            }
+            let frozen = ArrayRef::new_from_i16_slice(&mut store, &immutable, &input)?;
+            assert!(
+                frozen
+                    .copy_i16_range_from_slice(&mut store, 0, &[1])
+                    .is_err()
+            );
+            let copy = char_array(&mut store, &frozen, input)?;
+            store.gc(None)?;
+            assert_eq!(units(&mut store, &copy)?, input);
+            assert_eq!(units(&mut store, &frozen)?, input);
+            let mut middle = [0; 3];
+            array.copy_i16_range_to_slice(&mut store, 1, &mut middle)?;
+            assert_eq!(middle, input[1..4]);
+            array.copy_i16_range_from_slice(&mut store, 2, &[0x1234, 0x8000])?;
+            let mut expected = input;
+            expected[2..4].copy_from_slice(&[0x1234, 0x8000]);
+            let end = input.len() as u32;
+            array.copy_i16_range_to_slice(&mut store, end, &mut [])?;
+            array.copy_i16_range_from_slice(&mut store, end, &[])?;
+            for start in [end - 1, end, u32::MAX] {
+                assert!(
+                    array
+                        .copy_i16_range_to_slice(&mut store, start, &mut middle)
+                        .is_err()
+                );
+                assert!(
+                    array
+                        .copy_i16_range_from_slice(&mut store, start, &middle)
+                        .is_err()
+                );
+            }
+            assert_eq!(units(&mut store, &array)?, expected);
+            assert!(ArrayRef::new_from_i16_slice(&mut store, &bytes, &input).is_err());
+            assert!(ArrayRef::new_from_i8_slice(&mut store, &mutable, &[0]).is_err());
+            let wrong = ArrayRef::new_from_i8_slice(&mut store, &bytes, &[0; 8])?;
+            assert!(
+                wrong
+                    .copy_i16_range_to_slice(&mut store, 0, &mut middle)
+                    .is_err()
+            );
+            assert!(
+                wrong
+                    .copy_i16_range_from_slice(&mut store, 0, &middle)
+                    .is_err()
+            );
+            let empty = char_array_from_slice(&mut store, &array, &[])?;
+            assert!(units(&mut store, &empty)?.is_empty());
+        }
+        Ok(())
+    }
 }

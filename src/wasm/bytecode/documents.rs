@@ -18,6 +18,7 @@ mod json_patch;
 mod json_pointer;
 mod json_provider;
 mod json_references;
+mod json_values;
 mod line_number_reader;
 mod object_io;
 pub(super) mod pipe;
@@ -129,6 +130,7 @@ pub(super) enum Class {
     CharsetProvider,
     StandardCharsets,
     UnsupportedEncoding,
+    MalformedByteSequence,
     TransformFactory,
     TransformFactoryImpl,
     Transformer,
@@ -299,6 +301,7 @@ impl Class {
         CharsetProvider,
         StandardCharsets,
         UnsupportedEncoding,
+        MalformedByteSequence,
         TransformFactory,
         TransformFactoryImpl,
         Transformer,
@@ -467,6 +470,9 @@ impl Class {
             CharsetProvider => "java/nio/charset/spi/CharsetProvider",
             StandardCharsets => "java/nio/charset/StandardCharsets",
             UnsupportedEncoding => "java/io/UnsupportedEncodingException",
+            MalformedByteSequence => {
+                "com/sun/org/apache/xerces/internal/impl/io/MalformedByteSequenceException"
+            }
             TransformFactory => "javax/xml/transform/TransformerFactory",
             TransformFactoryImpl => "javawc/internal/XmlTransformerFactory",
             Transformer => "javax/xml/transform/Transformer",
@@ -683,8 +689,8 @@ impl Class {
             | XmlLocation
             | XmlNamespaceContext
             | ProcessingInstruction => PUBLIC | ABSTRACT | INTERFACE,
-            Json | JsonBackend | JsonConfig | ValueType => PUBLIC | FINAL,
-            PatchOperation | JsonParserEvent | JsonKeyStrategy => PUBLIC | FINAL | ENUM,
+            Json | JsonBackend | JsonConfig => PUBLIC | FINAL,
+            ValueType | PatchOperation | JsonParserEvent | JsonKeyStrategy => PUBLIC | FINAL | ENUM,
             CharacterReader | Transformer | TransformFactory | Charset | SaxFactory | SaxParser => {
                 PUBLIC | ABSTRACT
             }
@@ -697,6 +703,7 @@ impl Class {
             | StreamResult
             | InputSource
             | UnsupportedEncoding
+            | MalformedByteSequence
             | TransformError
             | TransformConfigurationError
             | TransformFactoryError => PUBLIC,
@@ -742,6 +749,7 @@ impl Class {
             ByteArrayOutput => Builtin::OutputStream,
             JsonWriterOutput => Builtin::FilterOutputStream,
             UnsupportedEncoding => Builtin::IOException,
+            MalformedByteSequence => Builtin::CharConversionException,
             TransformError => Builtin::Exception,
             TransformConfigurationError => Builtin::Document(TransformError),
             TransformFactoryError => Builtin::Error,
@@ -955,6 +963,9 @@ enum Op {
     Integral,
     IntValue,
     ConvertNumber(i32),
+    JsonValues(bool),
+    JsonStringCompare(bool),
+    JsonAtPointer,
     BigJsonNumber(json_numbers::Value),
     JsonNumberMethod(json_numbers::Method),
     Sub(i32, i32),
@@ -1031,6 +1042,15 @@ impl Method {
         (Array | ArrayImpl, "getInt", "(II)I") => Op::Scalar(doc::ITEM, doc::NUMBER, true),
         (Array | ArrayImpl, "getBoolean", "(IZ)Z") => Op::Scalar(doc::ITEM, doc::TRUE, true),
         (Array | ArrayImpl, "isNull", "(I)Z") => Op::Scalar(doc::ITEM, doc::NULL, false),
+        (Structure, "getValue", "(Ljava/lang/String;)Ljakarta/json/JsonValue;") => Op::JsonAtPointer,
+        (Array | ArrayImpl, "getValuesAs", "(Ljava/lang/Class;)Ljava/util/List;") => Op::JsonValues(false),
+        (Array, "getValuesAs", "(Ljava/util/function/Function;)Ljava/util/List;") => Op::JsonValues(true),
+        (String | StringImpl, "getChars", "()Ljava/lang/CharSequence;") => Op::Text(doc::STRING_VALUE, false),
+        (String | Number, "equals", "(Ljava/lang/Object;)Z") => Op::Abstract,
+        (String | Number, "hashCode", "()I") => Op::Abstract,
+        (Value | Number, "toString", STRING) => Op::Abstract,
+        (StringImpl, "equals", "(Ljava/lang/Object;)Z") => Op::JsonStringCompare(true),
+        (StringImpl, "hashCode", "()I") => Op::JsonStringCompare(false),
         (String | StringImpl, "getString", STRING) => Op::Text(doc::STRING_VALUE, false),
         (Number | NumberImpl, "intValue", "()I") => Op::IntValue,
         (Number | NumberImpl, "intValueExact", "()I") => Op::ConvertNumber(doc::INT_EXACT),
@@ -1188,7 +1208,7 @@ impl Method {
                     json_parser::Method::find(class, name, descriptor).map(Op::JsonParser)
                 })?,
         };
-        let default = matches!(op, Op::As(_))
+        let default = matches!(op, Op::As(_) | Op::JsonAtPointer | Op::JsonValues(true))
             || matches!(op, Op::JsonParser(method) if method.is_default())
             || matches!(op, Op::JsonDocument(method) if method.is_default())
             || matches!(op, Op::JsonBuilderFactory(method) if method.is_default())
@@ -1295,6 +1315,11 @@ impl Method {
                 operation.emit_default(linker, &mut code)?;
             }
             Op::BuildJson(operation) => locals.extend(operation.emit(class, linker, &mut code)?),
+            Op::JsonAtPointer => json_values::pointer(linker, &mut code)?,
+            Op::JsonValues(map) => locals.extend(json_values::values(map, linker, &mut code)?),
+            Op::JsonStringCompare(equals) => {
+                json_values::string_compare(equals, linker, &mut code)?
+            }
             Op::JsonPointer(method) => locals.extend(method.emit(class, linker, &mut code)?),
             Op::JsonMergePatch(method) => locals.extend(method.emit(class, linker, &mut code)?),
             Op::JsonPatch(method) => locals.extend(method.emit(class, linker, &mut code)?),

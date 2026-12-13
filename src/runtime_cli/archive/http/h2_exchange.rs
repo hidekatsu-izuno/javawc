@@ -13,13 +13,16 @@ use hyper::{
     Request, Response, StatusCode, Version,
     body::{Body, Bytes, Frame},
 };
-use tokio::time::{self, Instant};
+use tokio::time::Instant;
 use wasmtime_wasi_http::{Error, RequestOptions, WasiBody};
 
 use super::continue_upload::Permit;
 use super::interim::Tracker;
 use super::request_headers;
-use crate::runtime_cli::http_tls::{ConnectionLabel, Driver, Session, timed_response};
+use crate::runtime_cli::http_tls::header_size::Limit;
+use crate::runtime_cli::http_tls::{
+    ConnectionLabel, Driver, Session, deadline_after, timed_response, until,
+};
 
 const UPLOAD_CHUNK: usize = 16 * 1024;
 
@@ -73,10 +76,7 @@ impl Promises {
             let label = self.context.label;
             let session = self.context.session.clone();
             let connection = self.context.connection.clone();
-            let deadline = Instant::now()
-                + options
-                    .first_byte_timeout
-                    .unwrap_or(std::time::Duration::from_secs(600));
+            let deadline = deadline_after(options.first_byte_timeout);
             let pushed = Box::pin(async move {
                 let response = by_deadline(deadline, response).await?.map_err(h2_error)?;
                 let mut response = label.attach(response);
@@ -124,12 +124,13 @@ impl PromiseWatch {
 pub(in crate::runtime_cli) async fn send(
     request: Request<WasiBody>,
     mut sender: client::SendRequest<Bytes>,
-    deadline: Instant,
+    deadline: Option<Instant>,
     options: RequestOptions,
     connection: Arc<dyn Send + Sync>,
     label: ConnectionLabel,
     session: Option<&Session>,
 ) -> Result<(Response<ReceiveBody>, Option<Driver>), Error> {
+    crate::runtime_cli::http_tls::expect::Attempt::connected(&request);
     let (mut head, body) = request.into_parts();
     let push = push_context(
         head.extensions.remove::<PushHandler>(),
@@ -140,13 +141,20 @@ pub(in crate::runtime_cli) async fn send(
     );
     let permit = head.extensions.remove::<Permit>();
     let tracker = head.extensions.remove::<Tracker>();
+    let limit = head.extensions.remove::<Limit>();
     head.version = Version::HTTP_2;
     request_headers::prepare_http2(&mut head)?;
     let end_stream = body.is_end_stream();
     let (receive, stream) = sender
         .send_request(Request::from_parts(head, ()), end_stream)
         .map_err(h2_error)?;
-    let response = final_response(receive, permit.as_ref(), tracker.as_ref(), push);
+    let response = final_response(
+        receive,
+        permit.as_ref(),
+        tracker.as_ref(),
+        limit.as_ref(),
+        push,
+    );
     let receive = by_deadline(deadline, response);
     let (response, driver) = if end_stream {
         (receive.await?, None)
@@ -172,6 +180,7 @@ pub(super) async fn final_response(
     mut receive: client::ResponseFuture,
     permit: Option<&Permit>,
     tracker: Option<&Tracker>,
+    limit: Option<&Limit>,
     push: Option<PushContext>,
 ) -> Result<Response<ReceiveBody>, Error> {
     let mut promises = push.map(|context| Promises {
@@ -179,7 +188,7 @@ pub(super) async fn final_response(
         context,
     });
     let stream = receive.stream_id().as_u32();
-    poll_fn(|cx| {
+    let result = poll_fn(|cx| {
         if permit.is_some() || tracker.is_some() {
             while let Poll::Ready(Some(info)) = receive.poll_informational(cx) {
                 let info = info.map_err(h2_error)?;
@@ -210,7 +219,14 @@ pub(super) async fn final_response(
             })
             .map_err(h2_error)
     })
-    .await
+    .await;
+    if result.is_err()
+        && let Some(limit) = limit
+        && let Some(size) = receive.oversized_header_list_size()
+    {
+        limit.http2_exceeded(size);
+    }
+    result
 }
 
 async fn send_body(mut body: WasiBody, mut stream: SendStream<Bytes>) -> Result<(), Error> {
@@ -247,10 +263,10 @@ pub(in crate::runtime_cli) fn wrap(
 }
 
 pub(super) async fn by_deadline<T>(
-    deadline: Instant,
+    deadline: Option<Instant>,
     future: impl Future<Output = T>,
 ) -> Result<T, Error> {
-    time::timeout_at(deadline, future)
+    until(deadline, future)
         .await
         .map_err(|_| Error::ConnectionReadTimeout)
 }
@@ -328,6 +344,7 @@ mod tests {
     use http_body_util::Empty;
     use std::time::Duration;
     use tokio::sync::{mpsc, oneshot};
+    use tokio::time;
     use wasmtime_wasi::runtime;
 
     #[tokio::test]
@@ -377,7 +394,7 @@ mod tests {
             let (parent, upload) = send(
                 request,
                 sender.ready().await.unwrap(),
-                Instant::now() + Duration::from_secs(3),
+                Some(Instant::now() + Duration::from_secs(3)),
                 RequestOptions::default(),
                 connection.clone(),
                 ConnectionLabel::new(),

@@ -1,6 +1,7 @@
 //! Structural classfile decoding shared by the bytecode linker and verifier.
 
 mod annotations;
+pub(crate) mod image;
 pub(super) mod module;
 pub(crate) mod signatures;
 
@@ -11,7 +12,11 @@ pub(crate) use annotations::{TypeAnnotation, TypeAnnotationTarget, TypePathStep}
 pub(crate) use module::ModuleDescriptor;
 pub(crate) use module::{MANDATED, STATIC_PHASE, TRANSITIVE};
 
-use std::{borrow::Cow, collections::HashMap, sync::Arc};
+use std::{
+    borrow::Cow,
+    collections::{BTreeMap, HashMap},
+    sync::Arc,
+};
 
 use anyhow::{Context, Result, bail, ensure};
 
@@ -214,6 +219,7 @@ pub(crate) struct Method {
     pub descriptor: String,
     pub signature: Option<String>,
     pub exceptions: Vec<String>,
+    pub exception_indices: Vec<u16>,
     pub code: Option<Code>,
     parameters: Option<Vec<(u16, u16)>>,
     parameter_annotations: Option<Vec<u8>>,
@@ -318,7 +324,7 @@ impl ClassFile {
         preview: bool,
         remap_servlet: bool,
     ) -> Result<Self> {
-        Self::read_linked(bytes, target, preview, remap_servlet, None, None)
+        Self::read_linked(bytes, target, preview, remap_servlet, None, None, None)
     }
 
     pub(crate) fn read_linked(
@@ -326,6 +332,7 @@ impl ClassFile {
         target: JavaVersion,
         preview: bool,
         remap_servlet: bool,
+        aliases: Option<JakartaAliases>,
         names: Option<Arc<HashMap<String, String>>>,
         hidden_name: Option<&str>,
     ) -> Result<Self> {
@@ -333,6 +340,7 @@ impl ClassFile {
             bytes,
             Some((target, preview)),
             remap_servlet,
+            aliases,
             names,
             hidden_name,
             None,
@@ -357,13 +365,14 @@ impl ClassFile {
             None,
             None,
             None,
+            None,
         )
     }
 
     pub(crate) fn read_model(bytes: &[u8]) -> Result<(Self, ModelAttributes)> {
         let mut attributes = ModelAttributes::default();
         let (model, _) =
-            Self::read_structure(bytes, None, false, None, None, Some(&mut attributes))?;
+            Self::read_structure(bytes, None, false, None, None, None, Some(&mut attributes))?;
         Ok((model, attributes))
     }
 
@@ -371,6 +380,7 @@ impl ClassFile {
         bytes: &[u8],
         target: Option<(JavaVersion, bool)>,
         remap_servlet: bool,
+        aliases: Option<JakartaAliases>,
         names: Option<Arc<HashMap<String, String>>>,
         hidden_name: Option<&str>,
         mut model: Option<&mut ModelAttributes>,
@@ -401,6 +411,7 @@ impl ClassFile {
         }
         let mut pool = Pool::read(&mut input)?;
         pool.remap_servlet = remap_servlet;
+        pool.aliases = aliases;
         pool.linked_names = names;
         let access = input.u16()?;
         let is_interface = access & INTERFACE != 0;
@@ -495,6 +506,7 @@ impl ClassFile {
             let mut code = None;
             let mut signature = None;
             let mut exceptions = None;
+            let mut exception_indices = Vec::new();
             let mut parameters = None;
             let mut parameter_annotations = None;
             let mut annotation_default = None;
@@ -519,8 +531,10 @@ impl ClassFile {
                     let mut attribute = Reader::new(bytes);
                     let classes = (0..attribute.u16()?)
                         .map(|_| {
-                            let class = pool.class(attribute.u16()?)?;
+                            let index = attribute.u16()?;
+                            let class = pool.class(index)?;
                             ensure!(!class.starts_with('['), "invalid exception class {class}");
+                            exception_indices.push(index);
                             Ok(class)
                         })
                         .collect::<Result<_>>()?;
@@ -564,6 +578,7 @@ impl ClassFile {
                 descriptor,
                 signature,
                 exceptions: exceptions.unwrap_or_default(),
+                exception_indices,
                 code,
                 // Java 8 synthesizes parameters for an empty table.
                 parameters: parameters.filter(|entries| {
@@ -1134,7 +1149,12 @@ impl ClassFile {
 fn read_signature(pool: &Pool, signature: &mut Option<String>, bytes: &[u8]) -> Result<()> {
     ensure!(signature.is_none(), "duplicate Signature attribute");
     let mut input = Reader::new(bytes);
-    *signature = Some(pool.text(input.u16()?)?);
+    let text = pool.text(input.u16()?)?;
+    *signature = Some(if pool.remap_servlet {
+        map_jakarta_types(text, pool.aliases.as_ref())
+    } else {
+        text
+    });
     input.finish()
 }
 
@@ -1408,7 +1428,31 @@ impl Constant {
     }
 }
 
+pub(crate) type JakartaAliases = Arc<BTreeMap<String, String>>;
+
+/// Binary names in deployment metadata bypass the class file constant pool.
+#[derive(Clone, Copy)]
+pub(crate) struct JakartaNamespace<'a> {
+    pub(crate) enabled: bool,
+    pub(crate) aliases: Option<&'a JakartaAliases>,
+}
+
+impl JakartaNamespace<'_> {
+    pub(crate) fn binary_name(self, name: &str) -> String {
+        if self.enabled && name.starts_with("javax.") {
+            if let Some(suffix) = jakarta_suffix(name, '.') {
+                return format!("jakarta.{suffix}");
+            }
+            if let Some(mapped) = self.aliases.and_then(|a| a.get(&name.replace('.', "/"))) {
+                return mapped.replace('/', ".");
+            }
+        }
+        name.to_owned()
+    }
+}
+
 struct Pool {
+    aliases: Option<JakartaAliases>,
     entries: Vec<Constant>,
     remap_servlet: bool,
     linked_names: Option<Arc<HashMap<String, String>>>,
@@ -1460,6 +1504,7 @@ impl Pool {
         Ok(Self {
             entries: pool,
             remap_servlet: false,
+            aliases: None,
             linked_names: None,
             hidden_this: None,
         })
@@ -1495,8 +1540,11 @@ impl Pool {
             if let Some(suffix) = jakarta_suffix(&name, '/') {
                 return Ok(format!("jakarta/{suffix}"));
             }
+            if let Some(mapped) = self.aliases.as_ref().and_then(|a| a.get(&name)) {
+                return Ok(mapped.clone());
+            }
             if name.starts_with('[') {
-                return Ok(remap_servlet_descriptor(name));
+                return Ok(map_jakarta_types(name, self.aliases.as_ref()));
             }
         }
         Ok(name)
@@ -1523,7 +1571,7 @@ impl Pool {
     fn descriptor(&self, index: u16) -> Result<String> {
         let mut descriptor = self.text(index)?;
         if self.remap_servlet {
-            descriptor = remap_servlet_descriptor(descriptor);
+            descriptor = map_jakarta_types(descriptor, self.aliases.as_ref());
         }
         Ok(if let Some(names) = &self.linked_names {
             map_descriptor_names(&descriptor, names)
@@ -1550,37 +1598,89 @@ pub(crate) fn map_descriptor_names(descriptor: &str, names: &HashMap<String, Str
     mapped
 }
 
-fn remap_servlet_descriptor(descriptor: String) -> String {
-    if !descriptor.contains("Ljavax/servlet/")
-        && !descriptor.contains("Ljavax/json/")
-        && !descriptor.contains("Ljavax/annotation/security/")
-    {
-        return descriptor;
+// Descriptors and Signature attributes also contain nested type arguments.
+// Rewrite only class-type tokens, never UTF-8 constants shared with literals.
+#[cfg(test)]
+fn remap_jakarta_types(text: String) -> String {
+    map_jakarta_types(text, None)
+}
+
+fn map_jakarta_types(text: String, aliases: Option<&JakartaAliases>) -> String {
+    if !text.contains("Ljavax/") {
+        return text;
     }
-    let mut mapped = String::with_capacity(descriptor.len());
-    for part in descriptor.split_inclusive(';') {
-        if let Some((prefix, class)) = part.split_once('L')
-            && let Some(suffix) = jakarta_suffix(class, '/')
+    let mut mapped = String::with_capacity(text.len());
+    let mut start = 0;
+    for (pos, _) in text.match_indices("Ljavax/") {
+        // Class types start after a signature delimiter or a primitive
+        // parameter, never inside a package segment such as app/Ljavax/.
+        if pos != 0 && !b"()[;<>:+-*^BCDFIJSZ".contains(&text.as_bytes()[pos - 1]) {
+            continue;
+        }
+        let candidate = text[pos + 1..].split([';', '<', '.']).next().unwrap();
+        if jakarta_suffix(candidate, '/').is_some()
+            || aliases.is_some_and(|a| a.contains_key(candidate))
         {
-            mapped.push_str(prefix);
-            mapped.push_str("Ljakarta/");
-            mapped.push_str(suffix);
-        } else {
-            mapped.push_str(part);
+            mapped.push_str(&text[start..pos + 1]);
+            mapped.push_str("jakarta");
+            start = pos + 1 + "javax".len();
         }
     }
+    if start == 0 {
+        return text;
+    }
+    mapped.push_str(&text[start..]);
     mapped
 }
 
 pub(crate) fn jakarta_suffix(name: &str, separator: char) -> Option<&str> {
     let suffix = name.strip_prefix("javax")?.strip_prefix(separator)?;
     let (package, rest) = suffix.split_once(separator)?;
-    // javax.annotation.processing belongs to java.compiler and must stay intact.
-    (matches!(package, "servlet" | "json")
+    // Keep java.compiler's javax.annotation.processing and unrelated JSR-305 types.
+    let annotation = rest.strip_suffix(';').unwrap_or(rest);
+    let subpackage = rest.split_once(separator).map(|(p, _)| p);
+    // Jakarta EE namespaces only. In particular javax.transaction.xa,
+    // javax.security.auth and Java SE XML APIs retain their JVM names.
+    (matches!(
+        package,
+        "servlet"
+            | "json"
+            | "inject"
+            | "enterprise"
+            | "interceptor"
+            | "activation"
+            | "batch"
+            | "decorator"
+            | "ejb"
+            | "el"
+            | "faces"
+            | "jms"
+            | "mail"
+            | "persistence"
+            | "resource"
+            | "validation"
+            | "websocket"
+            | "jws"
+    ) || package == "ws" && subpackage == Some("rs")
+        || package == "transaction" && subpackage.is_none()
+        || package == "xml" && matches!(subpackage, Some("bind" | "soap" | "ws"))
+        || package == "security" && matches!(subpackage, Some("enterprise" | "jacc"))
+        || package == "security" && rest.split(separator).take(2).eq(["auth", "message"])
         || package == "annotation"
-            && rest
+            && (matches!(
+                annotation,
+                "Generated"
+                    | "Nonnull"
+                    | "Nullable"
+                    | "PostConstruct"
+                    | "PreDestroy"
+                    | "Priority"
+                    | "Resource"
+                    | "Resource$AuthenticationType"
+                    | "Resources"
+            ) || rest
                 .split_once(separator)
-                .is_some_and(|(part, _)| part == "security"))
+                .is_some_and(|(part, _)| matches!(part, "security" | "sql"))))
     .then_some(suffix)
 }
 
@@ -1658,6 +1758,27 @@ mod constant_pool_tests {
 
     #[test]
     fn remaps_type_descriptors_while_preserving_string_constants() {
+        assert_eq!(
+            super::remap_jakarta_types("<T:Ljavax/enterprise/context/RequestScoped;>(ILjavax/ws/rs/Path;Ljava/util/List<+Ljavax/interceptor/Interceptor;>;)Ljavax/json/bind/Jsonb;".into()),
+            "<T:Ljakarta/enterprise/context/RequestScoped;>(ILjakarta/ws/rs/Path;Ljava/util/List<+Ljakarta/interceptor/Interceptor;>;)Ljakarta/json/bind/Jsonb;"
+        );
+        for name in [
+            "javax.transaction.xa.XAResource",
+            "javax.xml.parsers.DocumentBuilder",
+            "javax.annotation.processing.Processor",
+            "javax.net.ssl.SSLContext",
+            "javax.security.auth.Subject",
+            "javax.crypto.Cipher",
+            "javax.sql.DataSource",
+        ] {
+            assert_eq!(super::jakarta_suffix(name, '.'), None, "{name}");
+        }
+        assert_eq!(
+            super::remap_jakarta_types(
+                "(Ljavax/annotation/Resource;Ljavax/annotation/processing/Processor;Ljavax/annotation/CheckForNull;)Ljavax/inject/Provider;".into()
+            ),
+            "(Ljakarta/annotation/Resource;Ljavax/annotation/processing/Processor;Ljavax/annotation/CheckForNull;)Ljakarta/inject/Provider;"
+        );
         let descriptor = "([Ljavax/servlet/ServletRequest;Ljavax/json/JsonReader;Ljavax/xml/parsers/DocumentBuilder;Ljavax/tools/JavaCompiler;Lapp/Ljavax/servlet/Marker;)Ljavax/servlet/ServletResponse;";
         let mut pool = Pool {
             entries: vec![
@@ -1666,6 +1787,7 @@ mod constant_pool_tests {
                 Constant::String(1),
             ],
             remap_servlet: true,
+            aliases: None,
             linked_names: None,
             hidden_this: None,
         };
@@ -1689,6 +1811,7 @@ mod constant_pool_tests {
                 Constant::AsciiText("([Ltest/Body;)Ltest/Body;".into()),
             ],
             remap_servlet: false,
+            aliases: None,
             linked_names: Some(Arc::new(HashMap::from([(
                 "test/Body".into(),
                 "test/Body.javawc.1".into(),

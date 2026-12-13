@@ -26,9 +26,9 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
     linker.func_wrap(
         MODULE,
         Import::StaxOpen.name(),
-        |mut caller: Caller<'_, T>, characters: i32, label: Option<GuestArray>, coalescing: i32| {
+        |mut caller: Caller<'_, T>, flags: i32, label: Option<GuestArray>, coalescing: i32| {
             let label = label.map(|label| string(&mut caller, &label)).transpose()?;
-            let cursor = Cursor::new(characters != 0, label, coalescing != 0);
+            let cursor = Cursor::new(flags, label, coalescing != 0);
             ExternRef::new(&mut caller, Arc::new(Mutex::new(cursor)))
         },
     )?;

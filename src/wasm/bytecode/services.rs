@@ -363,6 +363,48 @@ pub(super) fn access<R: Read + Seek>(caller: u32, classes: &Classes<R>) -> (Sign
     (signature, Body::new([], code))
 }
 
+// For a service already checked against the deployment's module descriptors.
+pub(super) fn module_loader<R: Read + Seek>(
+    service: u32,
+    scratch: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) {
+    let class = linker.builtin_instance(Builtin::Services(Loader));
+    let mirror = linker.classes.load_builtin(Builtin::Class);
+    code.extend([
+        W::Call(linker.class_mirror(service).1),
+        W::LocalSet(scratch),
+    ]);
+    code.extend(get(mirror, CLASS_NAME, scratch));
+    code.extend(get(mirror, CLASS_ID, scratch));
+    code.push(W::I32Const(i32::from(SYSTEM)));
+    finish_loader(scratch, class, linker, code);
+}
+
+fn finish_loader<R: Read + Seek>(
+    service: u32,
+    class: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) {
+    let cache = linker.builtin_instance(Builtin::Collections(collections::Class::ArrayList));
+    code.extend([
+        W::Call(linker.service_helper(Helper::Providers)),
+        W::StructNewDefault(cache),
+        W::I32Const(0),
+        W::I32Const(0),
+        if linker.classes.target_release() >= 9 {
+            W::StructNewDefault(cache)
+        } else {
+            W::RefNull(NULL_REF)
+        },
+        W::I32Const(0),
+        W::LocalGet(service),
+        W::StructNew(class),
+    ]);
+}
+
 fn load<R: Read + Seek>(
     choice: LoaderChoice,
     class: u32,
@@ -374,7 +416,6 @@ fn load<R: Read + Seek>(
     let scratch = choice.parameters();
     let service = u32::from(choice == LoaderChoice::Layer);
     let mirror = linker.classes.load_builtin(Builtin::Class);
-    let cache = linker.builtin_instance(Builtin::Collections(collections::Class::ArrayList));
     if choice == LoaderChoice::Layer {
         nonnull(0, linker, code);
     }
@@ -460,20 +501,7 @@ fn load<R: Read + Seek>(
             code.push(W::End);
         }
     }
-    code.extend([
-        W::Call(linker.service_helper(Helper::Providers)),
-        W::StructNewDefault(cache),
-        W::I32Const(0),
-        W::I32Const(0),
-        if linker.classes.target_release() >= 9 {
-            W::StructNewDefault(cache)
-        } else {
-            W::RefNull(NULL_REF)
-        },
-        W::I32Const(0),
-        W::LocalGet(service),
-        W::StructNew(class),
-    ]);
+    finish_loader(service, class, linker, code);
     if caller.is_some() || matches!(choice, LoaderChoice::Context | LoaderChoice::Explicit) {
         Ok(vec![PAYLOAD])
     } else {

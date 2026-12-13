@@ -41,15 +41,20 @@ fn sort_range<T>(
     let storage = array.ty(&*caller)?.element_type().clone();
     let kind = u8::try_from(descriptor)?;
     match (kind, storage) {
-        (b'B', I8) => write_sorted(caller, &array, range, Val::unwrap_i32, Val::I32, |items| {
-            items.sort_unstable_by_key(|&value| value as i8);
-        }),
-        (b'S', I16) => write_sorted(caller, &array, range, Val::unwrap_i32, Val::I32, |items| {
-            items.sort_unstable_by_key(|&value| value as i16);
-        }),
-        (b'C', I16) => write_sorted(caller, &array, range, Val::unwrap_i32, Val::I32, |items| {
-            items.sort_unstable_by_key(|&value| value as u16);
-        }),
+        (b'B', I8) => sort_bytes(caller, &array, range),
+        (b'S' | b'C', I16) => {
+            if range.len() < 2 {
+                return Ok(());
+            }
+            let mut items = vec![0; range.len()];
+            array.copy_i16_range_to_slice(&mut *caller, range.start, &mut items)?;
+            if kind == b'S' {
+                items.sort_unstable_by_key(|&n| n as i16);
+            } else {
+                items.sort_unstable();
+            }
+            array.copy_i16_range_from_slice(caller, range.start, &items)
+        }
         (b'I', Storage(ValType::I32)) => write_sorted(
             caller,
             &array,
@@ -87,6 +92,58 @@ fn sort_range<T>(
         ),
         _ => bail!("invalid primitive sort array type"),
     }
+}
+
+fn sort_bytes<T>(
+    caller: &mut Caller<'_, T>,
+    array: &Rooted<ArrayRef>,
+    range: Range<u32>,
+) -> Result<()> {
+    const SMALL: usize = 128;
+    if range.len() < 2 {
+        return Ok(());
+    }
+    if range.len() <= SMALL {
+        let mut buffer = [0; SMALL];
+        let bytes = &mut buffer[..range.len()];
+        array.copy_i8_range_to_slice(&mut *caller, range.start, bytes)?;
+        bytes.sort_unstable_by_key(|&n| n as i8);
+        return array.copy_i8_range_from_slice(caller, range.start, bytes);
+    }
+
+    // A Java array has at most i32::MAX elements, so every count fits u32.
+    // Finish reading before reusing the same buffer for the output runs.
+    let mut buffer = [0; 4096];
+    let mut counts = [0u32; 256];
+    let mut offset = range.start;
+    while offset < range.end {
+        let len = buffer.len().min((range.end - offset) as usize);
+        array.copy_i8_range_to_slice(&mut *caller, offset, &mut buffer[..len])?;
+        for &byte in &buffer[..len] {
+            counts[byte as usize] += 1;
+        }
+        offset += len as u32;
+    }
+    offset = range.start;
+    let mut used = 0;
+    for value in i8::MIN..=i8::MAX {
+        let mut remaining = counts[value as u8 as usize] as usize;
+        while remaining != 0 {
+            let n = remaining.min(buffer.len() - used);
+            buffer[used..used + n].fill(value as u8);
+            used += n;
+            remaining -= n;
+            if used == buffer.len() {
+                array.copy_i8_range_from_slice(&mut *caller, offset, &buffer)?;
+                offset += used as u32;
+                used = 0;
+            }
+        }
+    }
+    if used != 0 {
+        array.copy_i8_range_from_slice(caller, offset, &buffer[..used])?;
+    }
+    Ok(())
 }
 
 fn write_sorted<T, E>(

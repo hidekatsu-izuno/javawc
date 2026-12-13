@@ -1,6 +1,10 @@
 //! Servlet registration and WasmGC lifecycle entry points for binary archives.
 
 mod availability;
+mod dynamic;
+pub(super) use dynamic::prepare_components;
+pub(in crate::wasm::bytecode) mod injection;
+mod lifecycle;
 mod security;
 
 pub(in crate::wasm::bytecode) use security::collect as collect_security;
@@ -18,7 +22,10 @@ use crate::{
     wasm::{
         archive::Resource,
         archive_runtime::{self as abi, Import},
-        http::{BinaryContext, BinaryDeployment, BinaryRegistration, binary_registrations},
+        http::{
+            BinaryContext, BinaryDeployment, BinaryRegistration, LifecycleMethods,
+            binary_registrations,
+        },
     },
 };
 
@@ -63,7 +70,15 @@ pub(in crate::wasm::bytecode) enum Phase {
     Stop,
 }
 
-const DEPLOYMENT_LOCALS: &[ValType] = &[PAYLOAD; 4];
+const DEPLOYMENT_LOCALS: &[ValType] = &[
+    PAYLOAD,
+    PAYLOAD,
+    PAYLOAD,
+    PAYLOAD,
+    PAYLOAD,
+    ValType::I32,
+    ValType::I32,
+];
 const START_LOCALS: &[ValType] = &[
     PAYLOAD,
     PAYLOAD,
@@ -74,6 +89,7 @@ const START_LOCALS: &[ValType] = &[
     ValType::I32,
     ValType::I32,
     ValType::I32,
+    PAYLOAD,
 ];
 const FIRST_FAILURE: u32 = 1;
 const CAUGHT_FAILURE: u32 = 2;
@@ -81,7 +97,7 @@ const CAUGHT_FAILURE: u32 = 2;
 pub(in crate::wasm::bytecode) fn registrations<R: Read + Seek>(
     archive: &mut BinaryArchive<R>,
     entry: Option<&str>,
-    remap: bool,
+    namespace: crate::java::classfile::JakartaNamespace<'_>,
     release: u16,
 ) -> Result<BinaryDeployment> {
     const WEB_XML: &str = "WEB-INF/web.xml";
@@ -120,7 +136,7 @@ pub(in crate::wasm::bytecode) fn registrations<R: Read + Seek>(
     for path in libraries {
         resources.push(Resource::new(path.clone(), archive.read_member(0, &path)?));
     }
-    binary_registrations(archive, resources, entry, remap, |name| {
+    binary_registrations(archive, resources, entry, namespace, |name| {
         let Some(class) = Builtin::by_name(name).filter(|class| class.available(release)) else {
             return Vec::new();
         };
@@ -137,6 +153,7 @@ pub(in crate::wasm::bytecode) fn registrations<R: Read + Seek>(
 }
 
 pub(in crate::wasm::bytecode) struct Plan {
+    pub(in crate::wasm::bytecode) distributable: bool,
     servlets: Components,
     require_security: Option<u32>,
     require_descriptor_security: Option<u32>,
@@ -149,7 +166,8 @@ pub(in crate::wasm::bytecode) struct Plan {
     filters: Option<Filters>,
     context: Context,
     initializers: initializers::Plan,
-    listeners: listeners::Plan,
+    pub(super) listeners: listeners::Plan,
+    pub(super) listener_callbacks: Option<std::rc::Rc<LifecycleMethods>>,
     request_callbacks: Option<RequestCallbacks>,
     request: u32,
     response: u32,
@@ -197,6 +215,10 @@ struct Context {
     params: Vec<u32>,
     version: (u8, u8),
     ordered_libraries: Option<OrderedLibraries>,
+    temp_name: u32,
+    temp_path: u32,
+    file: u32,
+    attribute: u32,
     session_timeout: i32,
     session_tracking_modes: i32,
     session_cookie: u32,
@@ -210,7 +232,6 @@ struct OrderedLibraries {
     entries: Vec<u32>,
     objects: u32,
     list: u32,
-    attribute: u32,
 }
 
 struct Filters {
@@ -223,6 +244,9 @@ struct Filters {
 }
 
 struct Components {
+    dynamic: Option<dynamic::Factory>,
+    registration: u32,
+    pairs: u32,
     entries: Vec<Instance>,
     config: u32,
     init: u32,
@@ -242,6 +266,7 @@ pub(super) struct GuestInstance {
     pub global: u32,
     initializer: u32,
     constructor: u32,
+    lifecycle: lifecycle::Callbacks,
 }
 
 impl Plan {
@@ -270,7 +295,10 @@ impl Plan {
             .basic
             .is_some()
             .then(|| linker.import(Import::ServletAuthentication));
-        let startup = if deployment.servlets.is_empty() {
+        let startup = if deployment.servlets.is_empty()
+            && deployment.initializers.is_empty()
+            && deployment.listeners.is_empty()
+        {
             None
         } else {
             Some(StartupOrder {
@@ -279,6 +307,7 @@ impl Plan {
             })
         };
         let registrations = registration::Plan::new(&deployment, linker)?;
+        let has_initializers = !deployment.initializers.is_empty();
         let initializers = initializers::Plan::new(deployment.initializers, linker)?;
         if !deployment.annotated_servlets.is_empty() {
             let servlet = linker.classes.load_builtin(Builtin::Servlet(Class::Http));
@@ -290,7 +319,11 @@ impl Plan {
                 );
             }
         }
-        let listeners = listeners::Plan::new(deployment.listeners, linker)?;
+        let callbacks = deployment
+            .deployment_annotations
+            .then_some(&deployment.lifecycle);
+        let listeners =
+            listeners::Plan::new(deployment.listeners, callbacks, has_initializers, linker)?;
         let request_callbacks = if listeners.has_request() {
             Some(RequestCallbacks {
                 initialize: linker.servlet_phase(Phase::RequestInitialize),
@@ -307,7 +340,7 @@ impl Plan {
         } else {
             None
         };
-        let filters = if deployment.filters.is_empty() {
+        let filters = if deployment.filters.is_empty() && listeners.dynamic.is_none() {
             None
         } else {
             Some(Filters {
@@ -316,6 +349,7 @@ impl Plan {
                     Class::Filter,
                     Class::FilterConfigImpl,
                     FILTER_INIT,
+                    callbacks,
                     linker,
                 )?,
                 chain: linker.builtin_instance(Builtin::Servlet(Class::FilterChainImpl)),
@@ -420,11 +454,13 @@ impl Plan {
             errors = Some((linker.servlet_phase(Phase::Error), plan));
         }
         Ok(Self {
+            distributable: deployment.distributable,
             servlets: Components::new(
                 deployment.servlets,
                 Class::Servlet,
                 Class::ConfigImpl,
                 INIT,
+                callbacks,
                 linker,
             )?,
             require_security,
@@ -439,6 +475,9 @@ impl Plan {
             context: Context::new(deployment.context, registrations, linker)?,
             initializers,
             listeners,
+            listener_callbacks: deployment
+                .deployment_annotations
+                .then(|| std::rc::Rc::new(deployment.lifecycle)),
             request_callbacks,
             request,
             response,
@@ -523,6 +562,7 @@ impl Plan {
                             .components
                             .activate(filter, &self.context, 0, &mut code);
                     }
+                    filters.components.start_dynamic(&self.context, &mut code);
                 }
                 if let Some(order) = &self.startup {
                     self.servlets
@@ -676,10 +716,22 @@ impl Plan {
                         W::Return,
                     ]);
                     exceptions::close_catch(&mut code);
-                    plan.record(4, 5, &mut code);
+                    plan.record(availability::DISPATCH_ENTRY, 4, 5, &mut code);
                     plan.respond(&mut code);
-                    plan.unload(servlet.instance.global, self.servlets.destroy, &mut code);
+                    plan.unload(&servlet.instance, self.servlets.destroy, 4, &mut code);
                     code.extend([W::Return, W::End]);
+                }
+                if self.servlets.dynamic.is_some() {
+                    let filters = self.filters.as_ref().expect("registration during startup");
+                    code.extend([
+                        W::LocalGet(0),
+                        W::I32Const(abi::web::DEFAULT_SERVLET),
+                        W::I32Ne,
+                        W::If(BlockType::Empty),
+                    ]);
+                    self.servlets
+                        .dispatch_dynamic(&self.context, filters, &mut code);
+                    code.push(W::End);
                 }
                 code.extend([
                     W::LocalGet(0),
@@ -712,7 +764,7 @@ impl Plan {
                         Value::Ref(self.request),
                         Value::Ref(self.response),
                     ],
-                    &[PAYLOAD, ValType::I32],
+                    &[PAYLOAD, ValType::I32, PAYLOAD],
                 )
             }
             Phase::RequestInitialize => {
@@ -742,7 +794,7 @@ impl Plan {
             }
             Phase::Continue => {
                 let filters = self.filters.as_ref().expect("linked filter chain");
-                filters.advance(self.service, &mut code);
+                filters.advance(&self.context, self.service, &mut code);
                 (vec![Value::Ref(OBJECT); 3], &[ValType::I32])
             }
             Phase::Stop
@@ -762,16 +814,35 @@ impl Plan {
         )
     }
 
-    pub fn stop(&self, close_sessions: Option<u32>) -> (Signature, Body) {
+    pub fn stop(
+        &self,
+        close_sessions: Option<u32>,
+        singletons: &[(u32, Vec<u32>)],
+    ) -> (Signature, Body) {
         let mut code = Vec::new();
+        self.servlets.stop_dynamic(&self.context, &mut code);
         self.servlets.destroy(&mut code);
         if let Some(filters) = &self.filters {
+            filters.components.stop_dynamic(&self.context, &mut code);
             filters.components.destroy(&mut code);
         }
         if let Some(close) = close_sessions {
             code.push(W::Call(close));
         }
         self.listeners.stop(self.context.global, &mut code);
+        // Factories are linked dependency-first. Release their consumers first.
+        for (global, callbacks) in singletons.iter().rev() {
+            code.extend([
+                W::GlobalGet(*global),
+                W::RefIsNull,
+                W::I32Eqz,
+                W::If(BlockType::Empty),
+            ]);
+            for &callback in callbacks {
+                remember_failure([W::GlobalGet(*global), W::Call(callback)], &mut code);
+            }
+            code.extend([W::RefNull(NULL_REF), W::GlobalSet(*global), W::End]);
+        }
         code.extend([W::RefNull(NULL_REF), W::GlobalSet(self.context.global)]);
         throw_failure(&mut code);
         code.push(W::End);
@@ -1040,6 +1111,10 @@ impl Context {
             name: context.name.as_deref().map(|name| text(name, linker)),
             params: parameters(context.params, linker),
             version: context.effective_version,
+            temp_name: text(abi::SERVLET_TEMP_ATTRIBUTE, linker),
+            temp_path: text(abi::SERVLET_TEMP_MOUNT, linker),
+            file: linker.builtin_instance(Builtin::File),
+            attribute: linker.builtin_instance(Builtin::Servlet(Class::AttributeEntry)),
             ordered_libraries: context
                 .ordered_libraries
                 .map(|libraries| OrderedLibraries::new(libraries, linker))
@@ -1069,11 +1144,20 @@ impl Context {
             W::I32Const(i32::from(self.version.0)),
             W::I32Const(i32::from(self.version.1)),
         ]);
+        // Seed the context before initializers run. File stores its normalized
+        // path and a lazily initialized Path reference.
+        code.extend([
+            W::Call(self.temp_name),
+            W::Call(self.temp_path),
+            W::RefNull(NULL_REF),
+            W::StructNew(self.file),
+        ]);
         if let Some(libraries) = &self.ordered_libraries {
-            libraries.emit(code);
+            libraries.emit(self.attribute, code);
         } else {
             code.push(W::RefNull(NULL_REF));
         }
+        code.push(W::StructNew(self.attribute));
         code.push(W::I32Const(self.session_timeout));
         self.registrations.emit(code);
         code.push(
@@ -1095,24 +1179,23 @@ impl OrderedLibraries {
             entries: libraries.iter().map(|name| text(name, linker)).collect(),
             objects: linker.classes.load("[Ljava/lang/Object;")?,
             list: linker.builtin_instance(Builtin::Collections(collections::Class::ArrayList)),
-            attribute: linker.builtin_instance(Builtin::Servlet(Class::AttributeEntry)),
         })
     }
 
-    fn emit(&self, code: &mut Vec<W<'static>>) {
+    fn emit(&self, attribute: u32, code: &mut Vec<W<'static>>) {
         code.extend([W::Call(self.name), W::I32Const(0)]);
         emit_text_array(&self.entries, self.objects, code);
         code.extend([
             W::I32Const(self.entries.len() as i32),
             W::StructNew(self.list),
             W::RefNull(NULL_REF),
-            W::StructNew(self.attribute),
+            W::StructNew(attribute),
         ]);
     }
 }
 
 impl Filters {
-    fn advance(&self, service: u32, code: &mut Vec<W<'static>>) {
+    fn advance(&self, context: &Context, service: u32, code: &mut Vec<W<'static>>) {
         const SLOT: u32 = 3;
         code.extend(emit::get(self.chain, 0, 0));
         code.extend(emit::get(self.chain, 1, 0));
@@ -1158,7 +1241,18 @@ impl Filters {
                 W::End,
             ]);
         }
-        code.push(W::Unreachable);
+        // Slots following the static registrations are assigned at startup.
+        self.components.registration_at(context, SLOT, code);
+        code.extend([
+            W::StructGet {
+                struct_type_index: self.components.registration,
+                field_index: registration::ACTIVE,
+            },
+            W::LocalGet(1),
+            W::LocalGet(2),
+            W::LocalGet(0),
+            W::Call(self.do_filter),
+        ]);
     }
 }
 
@@ -1168,12 +1262,13 @@ impl Components {
         api: Class,
         config: Class,
         init: &str,
+        callbacks: Option<&LifecycleMethods>,
         linker: &mut Linker<R>,
     ) -> Result<Self> {
         let interface = linker.classes.load_builtin(Builtin::Servlet(api));
         let mut entries = Vec::new();
         for (slot, registration) in registrations.into_iter().enumerate() {
-            let instance = GuestInstance::new(&registration.class, linker)?;
+            let instance = GuestInstance::new(&registration.class, callbacks, linker)?;
             ensure!(
                 linker.classes.is_assignable(instance.class, interface),
                 "{} does not implement {}",
@@ -1191,6 +1286,13 @@ impl Components {
         }
         Ok(Self {
             entries,
+            dynamic: None,
+            registration: linker.builtin_instance(Builtin::Servlet(if api == Class::Filter {
+                Class::FilterRegistrationImpl
+            } else {
+                Class::ServletRegistrationImpl
+            })),
+            pairs: linker.classes.load("[Ljava/lang/Object;")?,
             config: linker.builtin_instance(Builtin::Servlet(config)),
             init: emit::virtual_method(OBJECT, api, "init", init, linker)?,
             destroy: emit::virtual_method(OBJECT, api, "destroy", "()V", linker)?,
@@ -1203,17 +1305,45 @@ impl Components {
         const COUNT: u32 = 5;
         const INDEX: u32 = 6;
         const SLOT: u32 = 7;
-        for entry in &self.entries {
-            context
-                .registrations
-                .startup_priority(context.class, context.global, entry.slot, code);
-        }
+        // Materialize priorities after all startup listeners have registered
+        // their servlets so one stable sort covers both groups.
+        self.catalog(context, code);
         code.extend([
-            W::ArrayNewFixed {
-                array_type_index: order.array,
-                array_size: self.entries.len() as u32,
+            W::ArrayLen,
+            W::I32Const(1),
+            W::I32ShrU,
+            W::LocalTee(COUNT),
+            W::ArrayNewDefault(order.array),
+            W::LocalSet(ORDER),
+            W::I32Const(0),
+            W::LocalSet(INDEX),
+            W::Block(BlockType::Empty),
+            W::Loop(BlockType::Empty),
+            W::LocalGet(INDEX),
+            W::LocalGet(COUNT),
+            W::I32GeU,
+            W::BrIf(1),
+            W::LocalGet(ORDER),
+            emit::cast(order.array),
+            W::LocalGet(INDEX),
+        ]);
+        self.registration_at(context, INDEX, code);
+        code.extend([
+            W::StructGet {
+                struct_type_index: self.registration,
+                field_index: registration::LOAD_ON_STARTUP,
             },
-            W::LocalTee(ORDER),
+            W::ArraySet(order.array),
+            W::LocalGet(INDEX),
+            W::I32Const(1),
+            W::I32Add,
+            W::LocalSet(INDEX),
+            W::Br(0),
+            W::End,
+            W::End,
+            W::I32Const(0),
+            W::LocalSet(INDEX),
+            W::LocalGet(ORDER),
             emit::cast(order.array),
             W::Call(order.sort),
             W::LocalSet(COUNT),
@@ -1245,8 +1375,18 @@ impl Components {
                 .availability
                 .as_ref()
                 .expect("servlet registration")
-                .record(0, 8, code);
+                .record(9, 0, 8, code);
             code.extend([W::End, W::End]);
+        }
+        if self.dynamic.is_some() {
+            code.extend([
+                W::LocalGet(SLOT),
+                W::I32Const(self.entries.len() as i32),
+                W::I32GeU,
+                W::If(BlockType::Empty),
+            ]);
+            self.activate_eager_slot(context, SLOT, code);
+            code.push(W::End);
         }
         code.extend([
             W::LocalGet(INDEX),
@@ -1303,13 +1443,18 @@ impl Components {
                 W::GlobalSet(entry.instance.global),
             ]);
             remember_failure([W::LocalGet(INSTANCE), W::Call(self.destroy)], code);
+            entry.instance.before_release(INSTANCE, code);
             code.push(W::End);
         }
     }
 }
 
 impl GuestInstance {
-    pub fn new<R: Read + Seek>(name: &str, linker: &mut Linker<R>) -> Result<Self> {
+    pub fn new<R: Read + Seek>(
+        name: &str,
+        callbacks: Option<&LifecycleMethods>,
+        linker: &mut Linker<R>,
+    ) -> Result<Self> {
         let name = name.replace('.', "/");
         let class = linker.allocate(OBJECT, &name)?;
         let constructor = MethodRef {
@@ -1325,6 +1470,11 @@ impl GuestInstance {
             global: linker.global(Value::Ref(class)),
             initializer: linker.initialize(class),
             constructor,
+            lifecycle: if let Some(methods) = callbacks {
+                lifecycle::Callbacks::link(class, &[], methods, linker)?
+            } else {
+                Default::default()
+            },
         })
     }
 
@@ -1334,8 +1484,15 @@ impl GuestInstance {
             W::StructNewDefault(self.class),
             W::LocalTee(local),
             W::Call(self.constructor),
-            W::LocalGet(local),
         ]);
+        code.extend(self.lifecycle.post_construct(local));
+        code.push(W::LocalGet(local));
+    }
+
+    pub fn before_release(&self, local: u32, code: &mut Vec<W<'static>>) {
+        if self.lifecycle.has_pre_destroy() {
+            remember_failure(self.lifecycle.pre_destroy(local), code);
+        }
     }
 }
 

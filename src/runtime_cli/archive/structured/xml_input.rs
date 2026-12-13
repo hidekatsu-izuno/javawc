@@ -4,7 +4,7 @@ use std::io::{self, Read};
 
 use encoding_rs::{DecoderResult, UTF_8, UTF_16BE, UTF_16LE};
 use fastxml::{Parser, event::XmlEvent};
-use javawc::wasm::archive_runtime::sax as abi;
+use javawc::wasm::archive_runtime::{charset_decoder::Utf32, sax as abi};
 use wasmtime::{AsContextMut, EqRef, OwnedRooted, Result, RootScope, Rooted, StructRef, TypedFunc};
 
 use super::{Encoding, GuestArray};
@@ -16,9 +16,27 @@ use crate::runtime_cli::{
 type GuestRef = Option<Rooted<EqRef>>;
 pub(super) type ReadGuest = TypedFunc<(GuestRef, GuestRef, i32), GuestRef>;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Mode {
+    Sax,
+    Stax,
+    Properties,
+}
+
+#[derive(Debug)]
+pub(super) struct MalformedBytes;
+
+impl std::fmt::Display for MalformedBytes {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Invalid byte 1 of 1-byte UTF-8 sequence.")
+    }
+}
+
+impl std::error::Error for MalformedBytes {}
+
 pub(super) struct Input<F> {
     read_chunk: F,
-    encoding: Encoding,
+    encoding: &'static str,
     decoder: Decoder,
     output: Vec<u8>,
     position: usize,
@@ -27,6 +45,7 @@ pub(super) struct Input<F> {
 
 impl<F: FnMut() -> io::Result<Vec<u8>>> Input<F> {
     pub(super) fn new(
+        mode: Mode,
         characters: bool,
         label: Option<&str>,
         mut read_chunk: F,
@@ -41,6 +60,7 @@ impl<F: FnMut() -> io::Result<Vec<u8>>> Input<F> {
             }
             Ok(!eof)
         };
+        let mut ucs4 = false;
         let encoding = match (characters, label) {
             (true, _) => Encoding::Utf16Le,
             (false, Some(label)) => match open_encoding(label)? {
@@ -54,12 +74,67 @@ impl<F: FnMut() -> io::Result<Vec<u8>>> Input<F> {
                 }
                 encoding => encoding,
             },
-            (false, None) => detect_encoding(&mut raw, read_more)?,
+            (false, None) => {
+                let encoding = detect_encoding(&mut raw, &mut read_more)?;
+                if let Encoding::Utf32(order) = encoding
+                    && mode != Mode::Properties
+                {
+                    // Xerces infers UCS-4 only from the initial '<' pattern.
+                    // A four-byte BOM does not select its Java UTF-32 decoder.
+                    if order.start(&raw).1 != 0 {
+                        // The BE prefix falls through to UTF-8. The LE prefix
+                        // selects UTF-16LE and leaves a NUL in the prolog.
+                        return Err(match order {
+                            Utf32::Big => {
+                                io::Error::new(io::ErrorKind::InvalidData, MalformedBytes)
+                            }
+                            _ => io::Error::new(
+                                io::ErrorKind::InvalidData,
+                                "Content is not allowed in prolog.",
+                            ),
+                        });
+                    }
+                    let declared = ucs4_declaration(order, &mut raw, read_more)?;
+                    match declared.filter(|name| !name.eq_ignore_ascii_case("ISO-10646-UCS-4")) {
+                        None => {
+                            ucs4 = true;
+                            encoding
+                        }
+                        Some(name) if mode == Mode::Stax => {
+                            return Err(io::Error::new(
+                                io::ErrorKind::InvalidData,
+                                format!("Invalid encoding name \"{name}\"."),
+                            ));
+                        }
+                        Some(name) => {
+                            let declared = open_encoding(&name)?;
+                            let compatible = match declared {
+                                Encoding::Utf32(Utf32::Auto) => order == Utf32::Big,
+                                Encoding::Utf32(fixed) => fixed == order,
+                                _ => false,
+                            };
+                            if !compatible {
+                                return Err(io::Error::new(
+                                    io::ErrorKind::InvalidData,
+                                    "XML encoding conflicts with byte order",
+                                ));
+                            }
+                            declared
+                        }
+                    }
+                } else {
+                    encoding
+                }
+            }
         };
         let mut input = Self {
             read_chunk,
-            encoding,
-            decoder: Decoder::new(encoding),
+            encoding: if ucs4 {
+                "ISO-10646-UCS-4"
+            } else {
+                encoding.name()
+            },
+            decoder: Decoder::new(encoding, ucs4),
             output: Vec::new(),
             position: 0,
             eof,
@@ -71,7 +146,7 @@ impl<F: FnMut() -> io::Result<Vec<u8>>> Input<F> {
     }
 
     pub(super) fn encoding(&self) -> &'static str {
-        self.encoding.name()
+        self.encoding
     }
 
     fn next(&mut self) -> io::Result<()> {
@@ -92,6 +167,12 @@ fn detect_encoding(
     mut read_more: impl FnMut(&mut Vec<u8>) -> io::Result<bool>,
 ) -> io::Result<Encoding> {
     while raw.len() < 4 && read_more(raw)? {}
+    if raw.starts_with(&[0, 0, 0xfe, 0xff]) || raw.starts_with(&[0, 0, 0, b'<']) {
+        return Ok(Encoding::Utf32(Utf32::Big));
+    }
+    if raw.starts_with(&[0xff, 0xfe, 0, 0]) || raw.starts_with(&[b'<', 0, 0, 0]) {
+        return Ok(Encoding::Utf32(Utf32::Little));
+    }
     if raw.starts_with(b"\xfe\xff") || raw.starts_with(b"\0<\0?") {
         return Ok(Encoding::Utf16Be);
     }
@@ -110,7 +191,9 @@ fn detect_encoding(
         let mut start = PREFIX.len();
         loop {
             if let Some(end) = raw[start..].windows(2).position(|pair| pair == b"?>") {
-                return declaration_encoding(&raw[..start + end + 2]);
+                return declaration_label(&raw[..start + end + 2])?
+                    .as_deref()
+                    .map_or(Ok(Encoding::Utf8), open_encoding);
             }
             start = raw.len() - 1;
             if !read_more(raw)? {
@@ -121,7 +204,41 @@ fn detect_encoding(
     Ok(Encoding::Utf8)
 }
 
-fn declaration_encoding(declaration: &[u8]) -> io::Result<Encoding> {
+// Inspect only the XML declaration. Leave all bytes available for fastxml
+// so the declaration event and source positions are preserved.
+fn ucs4_declaration(
+    order: Utf32,
+    raw: &mut Vec<u8>,
+    mut read_more: impl FnMut(&mut Vec<u8>) -> io::Result<bool>,
+) -> io::Result<Option<String>> {
+    let mut declaration = Vec::new();
+    let mut offset = 0;
+    const PREFIX: &[u8] = b"<?xml";
+    loop {
+        while raw.len() - offset < 4 {
+            if !read_more(raw)? {
+                return Ok(None);
+            }
+        }
+        let word = raw[offset..offset + 4].try_into().unwrap();
+        offset += 4;
+        let Ok(byte) = u8::try_from(order.read(word)) else {
+            return Ok(None);
+        };
+        let index = declaration.len();
+        if index < PREFIX.len() && byte != PREFIX[index]
+            || index == PREFIX.len() && !matches!(byte, b' ' | b'\t' | b'\r' | b'\n')
+        {
+            return Ok(None);
+        }
+        declaration.push(byte);
+        if declaration.ends_with(b"?>") {
+            return declaration_label(&declaration);
+        }
+    }
+}
+
+fn declaration_label(declaration: &[u8]) -> io::Result<Option<String>> {
     let mut label = None;
     let mut scanned = false;
     let result = Parser::from_reader(declaration).for_each_event(|event| {
@@ -136,18 +253,32 @@ fn declaration_encoding(declaration: &[u8]) -> io::Result<Encoding> {
     if !scanned {
         result.map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error.to_string()))?;
     }
-    label.as_deref().map_or(Ok(Encoding::Utf8), open_encoding)
+    Ok(label)
 }
 
 enum Decoder {
+    Utf32 {
+        order: Utf32,
+        started: bool,
+        ucs4: bool,
+        pending: Vec<u8>,
+    },
     SingleByte(Encoding),
     Multibyte(encoding_rs::Decoder),
 }
 
 impl Decoder {
-    fn new(encoding: Encoding) -> Self {
+    fn new(encoding: Encoding, ucs4: bool) -> Self {
         let codec = match encoding {
             Encoding::Ascii | Encoding::Latin1 => return Self::SingleByte(encoding),
+            Encoding::Utf32(order) => {
+                return Self::Utf32 {
+                    order,
+                    started: false,
+                    ucs4,
+                    pending: Vec::new(),
+                };
+            }
             Encoding::Utf8 => UTF_8,
             Encoding::Utf16 | Encoding::Utf16Be => UTF_16BE,
             Encoding::Utf16Le => UTF_16LE,
@@ -164,6 +295,33 @@ impl Decoder {
             )
         };
         match self {
+            Self::Utf32 {
+                order,
+                started,
+                ucs4,
+                pending,
+            } => {
+                output.clear();
+                pending.extend_from_slice(raw);
+                let mut skip = 0;
+                if !*started && pending.len() >= 4 {
+                    (*order, skip) = order.start(pending);
+                    *started = true;
+                }
+                let (words, tail) = pending[skip..].as_chunks::<4>();
+                for &word in words {
+                    let value = order.read(word);
+                    // The JDK UCSReader writes one Java char per word. A named
+                    // UTF-32 decoder instead emits both halves of a surrogate pair.
+                    let value = if *ucs4 { value & 0xffff } else { value };
+                    let scalar = char::from_u32(value).ok_or_else(malformed)?;
+                    output.extend_from_slice(scalar.encode_utf8(&mut [0; 4]).as_bytes());
+                }
+                if eof && !tail.is_empty() {
+                    return Err(malformed());
+                }
+                pending.drain(..pending.len() - tail.len());
+            }
             Self::SingleByte(encoding) => {
                 let text = encoding.decode_strict(raw).ok_or_else(malformed)?;
                 output.clear();

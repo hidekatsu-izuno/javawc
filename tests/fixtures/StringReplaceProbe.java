@@ -20,6 +20,11 @@ public class StringReplaceProbe {
         System.out.println(original.replace('/', '/') == original);
         System.out.println(original.replace('?', '!') == original);
         System.out.println("万🦀λ".replace('\ud83e', 'X').charAt(1) == 'X');
+        System.out.println("aaabaaaab".replace("aaab", "expanded"));
+        System.out.println("aaaa".replace("aa", "").length());
+        System.out.println("aaaa".replace("a", "1234567890123456"));
+        System.out.println("xx🦀xx".replace("x\ud83e", "q").length());
+        System.out.println("xx🦀xx".replace("\udd80x", "q").length());
         System.out.println("abcabcab".replace("abcab", "X"));
         System.out.println("aaaaaa".replace("aaa", "aa"));
         System.out.println("abababa".replace("aba", "!"));
@@ -36,6 +41,15 @@ public class StringReplaceProbe {
             original.replace(new Text("pay"), (CharSequence) null);
         } catch (NullPointerException ex) {
             System.out.println(Text.order);
+        }
+
+        for (int n : new int[] {65536, 65537}) {
+            char[] data = new char[n];
+            java.util.Arrays.fill(data, 'a');
+            String run = new String(data);
+            System.out.println(run.replace("aaaa", "abcdef").hashCode());
+            System.out.println(run.replace("aa", "").length());
+            System.out.println(run.replace("abc", "xyz") == run);
         }
 
         FixedHash value = new FixedHash();

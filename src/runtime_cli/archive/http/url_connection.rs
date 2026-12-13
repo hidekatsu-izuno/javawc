@@ -26,6 +26,7 @@ struct Fetch {
     headers: HeaderMap,
     release: i32,
     follow: bool,
+    user_agent: HeaderValue,
     legacy: Legacy,
 }
 
@@ -40,6 +41,7 @@ impl Fetch {
             &self.method,
             self.headers,
             self.follow,
+            self.user_agent,
             Some(self.legacy),
             cookies,
         )
@@ -48,6 +50,7 @@ impl Fetch {
 }
 
 struct Connection {
+    strict_post: Arc<std::sync::atomic::AtomicBool>,
     address: String,
     release: i32,
     method: Method,
@@ -55,6 +58,7 @@ struct Connection {
     if_modified_since: i64,
     request_header_names: HashMap<header::HeaderName, String>,
     follow: bool,
+    user_agent: HeaderValue,
     connected: bool,
     redirect_location: Option<String>,
     response: Option<std::result::Result<Received, i32>>,
@@ -160,6 +164,8 @@ impl Connection {
                 let release = self.release;
                 let method = self.method.clone();
                 let follow = self.follow;
+                let user_agent = self.user_agent.clone();
+                let strict_post = self.strict_post.clone();
                 let mut headers = self.outgoing_headers();
                 self.auth.apply(&address, &mut headers);
                 if let Some((source, cookie_headers)) = cookie_headers {
@@ -175,7 +181,9 @@ impl Connection {
                             &method,
                             headers,
                             follow,
+                            user_agent,
                             Some(Legacy {
+                                strict_post,
                                 timeouts,
                                 prepared,
                                 body: Some(body),
@@ -282,7 +290,9 @@ impl Connection {
             method: self.method.clone(),
             headers,
             follow: self.follow,
+            user_agent: self.user_agent.clone(),
             legacy: Legacy {
+                strict_post: self.strict_post.clone(),
                 timeouts: self.timeouts(),
                 prepared: self.prepared.take(),
                 body,
@@ -498,11 +508,16 @@ pub(super) fn link<T: 'static>(
     linker.func_wrap(
         abi::MODULE,
         Import::NewHttpUrlConnection.name(),
-        |mut caller: Caller<'_, T>, source: GuestArray, release: i32| {
+        move |mut caller: Caller<'_, T>, source: GuestArray, release: i32| {
             let address = string(&mut caller, &source)?;
+            let state = runtime(caller.data_mut());
+            let user_agent = request_headers::url_user_agent(state, release);
+            state.refresh_post_redirect();
+            let strict_post = state.strict_post_redirect.clone();
             ExternRef::new(
                 &mut caller,
                 Mutex::new(Connection {
+                    strict_post,
                     address,
                     release,
                     method: Method::GET,
@@ -510,6 +525,7 @@ pub(super) fn link<T: 'static>(
                     if_modified_since: 0,
                     request_header_names: HashMap::new(),
                     follow: true,
+                    user_agent,
                     connected: false,
                     redirect_location: None,
                     response: None,

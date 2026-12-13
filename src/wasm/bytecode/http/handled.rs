@@ -487,6 +487,37 @@ pub(super) fn await_response<R: Read + Seek>(
     code.extend([W::RefIsNull, W::I32Eqz, W::If(BlockType::Empty)]);
     code.extend(get(completion, exchange, exceptions::CAUSE_FIELD));
     code.extend([W::LocalSet(exchange), W::End, W::End]);
+    let get_message = virtual_call(
+        linker,
+        Builtin::Throwable.name(),
+        "getMessage",
+        "()Ljava/lang/String;",
+        false,
+    )?;
+    for exception in [
+        Builtin::Http(ConnectTimeout),
+        Builtin::Crypto(super::super::crypto::Class::ConnectException),
+    ] {
+        let connect = linker.exception(exception);
+        code.extend([
+            W::LocalGet(exchange),
+            W::RefTestNonNull(HeapType::Concrete(connect)),
+            W::If(BlockType::Empty),
+        ]);
+        let [cause, suppressed, detail, flags, trace, create] =
+            exceptions::new_throwable(connect, W::LocalGet(exchange), W::LocalGet(exchange), true);
+        code.extend([
+            cause,
+            suppressed,
+            detail,
+            W::Call(get_message),
+            flags,
+            trace,
+            create,
+            W::Throw(TAG),
+            W::End,
+        ]);
+    }
     for exception in [Builtin::Http(Timeout), Builtin::InterruptedException] {
         code.extend([
             W::LocalGet(exchange),
@@ -497,34 +528,6 @@ pub(super) fn await_response<R: Read + Seek>(
             W::End,
         ]);
     }
-    let connect = linker.exception(Builtin::Crypto(
-        super::super::crypto::Class::ConnectException,
-    ));
-    code.extend([
-        W::LocalGet(exchange),
-        W::RefTestNonNull(HeapType::Concrete(connect)),
-        W::If(BlockType::Empty),
-    ]);
-    let get_message = virtual_call(
-        linker,
-        Builtin::Throwable.name(),
-        "getMessage",
-        "()Ljava/lang/String;",
-        false,
-    )?;
-    let [cause, suppressed, detail, flags, trace, create] =
-        exceptions::new_throwable(connect, W::LocalGet(exchange), W::LocalGet(exchange), true);
-    code.extend([
-        cause,
-        suppressed,
-        detail,
-        W::Call(get_message),
-        flags,
-        trace,
-        create,
-        W::Throw(TAG),
-        W::End,
-    ]);
     super::upload::sync_failure(exchange, linker, code)?;
     code.push(W::Throw(TAG));
     Ok(())

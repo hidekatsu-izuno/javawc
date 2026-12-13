@@ -145,6 +145,7 @@ pub(in crate::wasm::bytecode) fn declared<R: Read + Seek>(
                 value: RESOLVED,
                 kind: PRIMITIVE,
                 cause: CAUSE,
+                field: true,
                 chars,
                 string,
             }

@@ -202,6 +202,7 @@ pub(super) fn link<T: 'static>(
                     })
                     .collect();
                 canonical.property_overrides.clear();
+                canonical.refresh_post_redirect();
             }
             Ok(replacement)
         },
@@ -360,6 +361,21 @@ fn property(runtime: &Runtime, key: &[u16], release: i32) -> Option<Vec<u16>> {
     system_property(&key, release).map(|value| value.encode_utf16().collect())
 }
 
+const STRICT_POST_REDIRECT: &str = "http.strictPostRedirect";
+
+impl Runtime {
+    // A CookieHandler may change the property while the transport is waiting
+    // for a response callback. Publish it independently of the Wasm store.
+    pub(super) fn refresh_post_redirect(&self) {
+        let enabled = self
+            .properties
+            .get(STRICT_POST_REDIRECT)
+            .is_some_and(|value| value.eq_ignore_ascii_case("true"));
+        self.strict_post_redirect
+            .store(enabled, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 fn replace_property(runtime: &mut Runtime, key: Vec<u16>, value: Option<Vec<u16>>, release: i32) {
     runtime.property_overrides.remove(&key);
     let Ok(name) = String::from_utf16(&key) else {
@@ -372,10 +388,17 @@ fn replace_property(runtime: &mut Runtime, key: Vec<u16>, value: Option<Vec<u16>
         .as_deref()
         .and_then(|value| String::from_utf16(value).ok())
     {
+        let refresh = name == STRICT_POST_REDIRECT;
         runtime.properties.insert(name, text);
+        if refresh {
+            runtime.refresh_post_redirect();
+        }
         return;
     }
     runtime.properties.remove(&name);
+    if name == STRICT_POST_REDIRECT {
+        runtime.refresh_post_redirect();
+    }
     // Keep the original UTF-16 when it cannot be represented by a Rust string,
     // and remember when a property supplied by the runtime was removed.
     if value.is_some() || system_property(&name, release).is_some() {

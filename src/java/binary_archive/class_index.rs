@@ -32,6 +32,10 @@ pub struct ClassIndex {
 impl<R: Read + Seek> BinaryArchive<R> {
     /// Snapshot the selected release after resolving class path dependencies.
     pub fn class_index(&self) -> ClassIndex {
+        self.class_index_with_namespace(false)
+    }
+
+    pub(crate) fn class_index_with_namespace(&self, remap: bool) -> ClassIndex {
         let mut classes = HashMap::new();
         for id in self.class_unit_order() {
             let unit = &self.units()[id];
@@ -43,8 +47,15 @@ impl<R: Read + Seek> BinaryArchive<R> {
                     continue;
                 };
                 let location = (id, offset);
+                let key = if remap
+                    && let Some(suffix) = crate::java::classfile::jakarta_suffix(name, '/')
+                {
+                    format!("jakarta/{suffix}").into_boxed_str()
+                } else {
+                    Box::<str>::from(name)
+                };
                 classes
-                    .entry(Box::<str>::from(name))
+                    .entry(key)
                     .and_modify(|locations: &mut Locations| locations.push(location))
                     .or_insert(Locations::One(location));
             }

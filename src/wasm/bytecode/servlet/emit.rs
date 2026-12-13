@@ -77,6 +77,39 @@ impl Method {
             }
             Op::Noop => {}
             Op::Null => code.push(W::RefNull(NULL_REF)),
+            Op::EmptyEnumeration => {
+                let array = linker.classes.load("[Ljava/lang/Object;")?;
+                code.extend([W::I32Const(0), W::ArrayNewDefault(array)]);
+                collections::enumerate(1, linker, &mut code);
+            }
+            Op::LegacySessionContext => {
+                let empty =
+                    linker.builtin_instance(Builtin::Servlet(Class::LegacySessionContextImpl));
+                let global = linker.global(crate::wasm::bytecode::Value::Ref(empty));
+                code.extend([
+                    W::GlobalGet(global),
+                    W::RefIsNull,
+                    W::If(BlockType::Empty),
+                    W::StructNewDefault(empty),
+                    W::GlobalSet(global),
+                    W::End,
+                    W::GlobalGet(global),
+                ]);
+            }
+            Op::LegacyLog => {
+                let log =
+                    virtual_method(class, Class::Context, "log", super::LOG_THROWABLE, linker)?;
+                code.extend([W::LocalGet(0), W::LocalGet(2), W::LocalGet(1), W::Call(log)]);
+            }
+            Op::Super(owner) => {
+                let target = MethodRef {
+                    class: owner.parent().name().into(),
+                    name: declaration.name.clone(),
+                    descriptor: declaration.descriptor.clone(),
+                };
+                code.extend((0..signature.params.len() as u32).map(W::LocalGet));
+                code.push(W::Call(linker.special_call(class, &target, false)?.0));
+            }
             Op::DescriptorList(slot) => {
                 // Each getter returns a fresh mutable copy, preserving item identity.
                 let objects = linker.classes.load("[Ljava/lang/Object;")?;
@@ -159,6 +192,7 @@ impl Method {
             }
             Op::SessionCookie(method) => return method.emit(class, linker, code),
             Op::SessionTracking(method) => locals.extend(method.emit(class, linker, &mut code)?),
+            Op::AddListener(source) => locals = source.emit(linker, &mut code)?,
             Op::CreateComponent(component) => {
                 super::asynchronous::create_component(component, true, linker, &mut code)?;
                 if component == Class::EventListener {
@@ -262,6 +296,9 @@ impl Method {
             Op::Dispatch(operation) => return operation.emit(class, linker, code),
             Op::Async(operation) => return operation.emit(class, linker, code),
             Op::Upgrade(operation) => return operation.emit(class, linker, code),
+            Op::Constraint(operation) => {
+                locals = operation.emit(class, signature.params.len() as u32, linker, &mut code)?
+            }
             Op::Multipart(operation) => return operation.emit(class, signature, linker, code),
             Op::ContinueFilter => {
                 code.extend([

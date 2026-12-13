@@ -31,19 +31,24 @@ pub(super) fn link<T: 'static>(
             ExternRef::new(&mut caller, Mutex::new(Decoder::new(Encoding::Utf8)))
         },
     )?;
-    linker.func_wrap(
-        abi::MODULE,
-        Import::TextDecoderNew.name(),
-        |mut caller: Caller<'_, T>, label: Option<Rooted<ArrayRef>>| {
-            let encoding = match label {
-                Some(label) => {
-                    Encoding::open(&string(&mut caller, &label)?).unwrap_or(Encoding::Utf8)
-                }
-                None => Encoding::Utf8,
-            };
-            ExternRef::new(&mut caller, Mutex::new(Decoder::new(encoding)))
-        },
-    )?;
+    for (name, legacy) in Import::TextDecoderNew.utf16_bindings() {
+        linker.func_wrap(
+            abi::MODULE,
+            name,
+            move |mut caller: Caller<'_, T>, label: Option<Rooted<ArrayRef>>| {
+                let encoding = match label {
+                    Some(label) => {
+                        Encoding::open(&string(&mut caller, &label)?).unwrap_or(Encoding::Utf8)
+                    }
+                    None => Encoding::Utf8,
+                };
+                ExternRef::new(
+                    &mut caller,
+                    Mutex::new(Decoder::with_policy(encoding, legacy)),
+                )
+            },
+        )?;
+    }
     linker.func_wrap(
         abi::MODULE,
         Import::Utf8DecoderPush.name(),
@@ -115,67 +120,95 @@ pub(super) fn link<T: 'static>(
                 .unwrap_or(-1))
         },
     )?;
-    linker.func_wrap(
-        abi::MODULE,
-        Import::CharsetDecoderDecode.name(),
-        |mut caller: Caller<'_, T>,
-         bytes: Rooted<ArrayRef>,
-         start: i32,
-         length: i32,
-         kind: i32,
-         template: Rooted<ArrayRef>,
-         malformed: i32,
-         unmappable: i32|
-         -> Result<(Option<Rooted<ArrayRef>>, i32, i32, i32)> {
-            ensure!(
-                (charset_decoder::UTF8..=charset_decoder::WINDOWS_1252).contains(&kind),
-                "invalid charset decoder kind"
-            );
-            let source = GuestBytes::new(&caller, &bytes, start, length)?;
-            let mut input = vec![0; source.len()];
-            source.copy_to(&mut caller, 0, &mut input)?;
-            let replacement = if malformed == charset_decoder::REPLACE
-                || unmappable == charset_decoder::REPLACE
-            {
-                units(&mut caller, &template)?
-            } else {
-                Vec::new()
-            };
-            let mut capacity = (length as f32 * charset_decoder::average(kind)) as usize;
-            let mut output = Vec::with_capacity(capacity);
-            match charset::decode_complete(
-                kind,
-                &input,
-                &replacement,
-                malformed,
-                unmappable,
-                &mut output,
-            ) {
-                Ok(()) => {
-                    let written = i32::try_from(output.len())?;
-                    while capacity < output.len() {
-                        capacity = capacity * 2 + 1;
+    for (name, legacy) in Import::CharsetDecoderDecode.utf16_bindings() {
+        linker.func_wrap(
+            abi::MODULE,
+            name,
+            move |mut caller: Caller<'_, T>,
+                  bytes: Rooted<ArrayRef>,
+                  start: i32,
+                  length: i32,
+                  kind: i32,
+                  template: Rooted<ArrayRef>,
+                  malformed: i32,
+                  unmappable: i32|
+                  -> Result<(Option<Rooted<ArrayRef>>, i32, i32, i32)> {
+                ensure!(
+                    (charset_decoder::UTF8..=charset_decoder::UTF32_LE).contains(&kind),
+                    "invalid charset decoder kind"
+                );
+                let source = GuestBytes::new(&caller, &bytes, start, length)?;
+                let mut input = vec![0; source.len()];
+                source.copy_to(&mut caller, 0, &mut input)?;
+                let replacement = if malformed == charset_decoder::REPLACE
+                    || unmappable == charset_decoder::REPLACE
+                {
+                    units(&mut caller, &template)?
+                } else {
+                    Vec::new()
+                };
+                let mut capacity = (length as f32 * charset_decoder::average(kind)) as usize;
+                let mut output = Vec::with_capacity(capacity);
+                match charset::decode_complete(
+                    legacy,
+                    kind,
+                    &input,
+                    &replacement,
+                    malformed,
+                    unmappable,
+                    &mut output,
+                ) {
+                    Ok(()) => {
+                        let written = i32::try_from(output.len())?;
+                        while capacity < output.len() {
+                            capacity = capacity * 2 + 1;
+                        }
+                        output.resize(capacity, 0);
+                        let array = char_array(&mut caller, &template, output)?;
+                        Ok((Some(array), length, 0, written))
                     }
-                    output.resize(capacity, 0);
-                    let array = char_array(&mut caller, &template, output)?;
-                    Ok((Some(array), length, 0, written))
+                    Err(invalid) => {
+                        let width = invalid.length as i32;
+                        let status = if invalid.unmappable { -width } else { width };
+                        Ok((None, invalid.offset as i32, status, 0))
+                    }
                 }
-                Err(invalid) => {
-                    let width = invalid.length as i32;
-                    let status = if invalid.unmappable { -width } else { width };
-                    Ok((None, invalid.offset as i32, status, 0))
-                }
-            }
-        },
-    )?;
+            },
+        )?;
+    }
     encoder::link(linker)?;
     step::link(linker)?;
     input_reader::link(linker, runtime)
 }
 
-pub(super) fn decode_replacing(encoding: Encoding, bytes: &[u8], out: &mut Vec<u16>) -> Result<()> {
+pub(super) fn encode_replacing(encoding: Encoding, units: &[u16]) -> Option<Vec<u8>> {
+    use abi::charset_encoder as encoder;
+
+    let kind = charset::kind(encoding)?;
+    let step = encoder::encode(
+        units,
+        usize::MAX,
+        encoder::Options {
+            kind,
+            flags: encoder::END_OF_INPUT,
+            malformed: charset_decoder::REPLACE,
+            unmappable: charset_decoder::REPLACE,
+            replacement: encoder::replacement(kind),
+        },
+    );
+    debug_assert_eq!(step.consumed, units.len());
+    Some(step.bytes)
+}
+
+pub(super) fn decode_replacing(
+    encoding: Encoding,
+    bytes: &[u8],
+    legacy: bool,
+    out: &mut Vec<u16>,
+) -> Result<()> {
     if let Some(kind) = charset::kind(encoding) {
         charset::decode_complete(
+            legacy,
             kind,
             bytes,
             &[0xfffd],
@@ -217,8 +250,11 @@ enum Line {
 
 impl Decoder {
     fn new(encoding: Encoding) -> Self {
+        Self::with_policy(encoding, false)
+    }
+    fn with_policy(encoding: Encoding, legacy: bool) -> Self {
         Self {
-            inner: charset::Decoder::new(encoding),
+            inner: charset::Decoder::with_policy(encoding, legacy),
             output: Vec::new(),
             cursor: 0,
             eof: false,

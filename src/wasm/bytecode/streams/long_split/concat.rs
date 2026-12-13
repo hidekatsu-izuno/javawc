@@ -7,7 +7,9 @@ pub(super) const RIGHT: u32 = 1;
 const UNSIZED: u32 = 2;
 
 #[derive(Clone, Copy)]
-pub(in crate::wasm::bytecode::streams) enum Kind {
+pub(in crate::wasm::bytecode) enum Kind {
+    Int,
+    Double,
     Long,
     Reference,
 }
@@ -16,6 +18,8 @@ impl Kind {
     fn class(self) -> Class {
         match self {
             Self::Long => LongConcatSplit,
+            Self::Double => DoubleConcatSplit,
+            Self::Int => IntConcatSplit,
             Self::Reference => ReferenceConcatSplit,
         }
     }
@@ -23,6 +27,8 @@ impl Kind {
     fn spliterator(self) -> (&'static str, &'static str) {
         match self {
             Self::Long => (LongSpliterator.name(), LONG_SPLIT),
+            Self::Double => ("java/util/Spliterator$OfDouble", DOUBLE_SPLIT),
+            Self::Int => ("java/util/Spliterator$OfInt", INT_SPLIT),
             Self::Reference => (SPLITERATOR, GENERIC_SPLIT),
         }
     }
@@ -40,6 +46,8 @@ pub(in crate::wasm::bytecode::streams) fn create<R: Read + Seek>(
     nonnull(1, linker, code);
     let (stream, factory_name, factory_sig) = match kind {
         Kind::Long => (LongStream, "longStream", SUPPORT),
+        Kind::Double => (DoubleStream, "doubleStream", DOUBLE_SUPPORT),
+        Kind::Int => (IntStream, "intStream", INT_SUPPORT),
         Kind::Reference => (
             Stream,
             "stream",
@@ -93,7 +101,7 @@ pub(in crate::wasm::bytecode::streams) fn create<R: Read + Seek>(
         W::LocalSet(COMBINED),
     ]);
     match kind {
-        Kind::Long => {
+        Kind::Int | Kind::Long | Kind::Double => {
             let close = instance(LongInputClose, linker);
             for input in 0..=1 {
                 code.extend([
@@ -134,7 +142,11 @@ pub(in crate::wasm::bytecode::streams) fn advance<R: Read + Seek>(
     };
     let descriptor = match (kind, each) {
         (Kind::Long, true) => EACH,
+        (Kind::Double, true) => "(Ljava/util/function/DoubleConsumer;)V",
+        (Kind::Int, true) => "(Ljava/util/function/IntConsumer;)V",
         (Kind::Long, false) => ADVANCE,
+        (Kind::Double, false) => "(Ljava/util/function/DoubleConsumer;)Z",
+        (Kind::Int, false) => "(Ljava/util/function/IntConsumer;)Z",
         (Kind::Reference, true) => "(Ljava/util/function/Consumer;)V",
         (Kind::Reference, false) => "(Ljava/util/function/Consumer;)Z",
     };
@@ -152,10 +164,10 @@ pub(in crate::wasm::bytecode::streams) fn advance<R: Read + Seek>(
     ]);
     if !each {
         code.extend([W::If(BlockType::Empty), W::I32Const(1), W::Return, W::End]);
-        if matches!(kind, Kind::Long) {
+        if !matches!(kind, Kind::Reference) {
             code.extend([
                 W::LocalGet(2),
-                W::Call(linker.stream_helper(Helper::ReleaseLongSplit)),
+                W::Call(linker.stream_helper(Helper::ReleasePrimitiveSplit)),
             ]);
         }
         code.extend(write(class, 0, LEFT, W::RefNull(NULL_REF)));

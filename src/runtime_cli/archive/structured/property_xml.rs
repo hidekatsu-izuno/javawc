@@ -13,7 +13,7 @@ use wasmtime::{Caller, EqRef, Func, Linker, OwnedRooted, Result, Rooted, StructR
 
 use super::{
     Encoding, GuestArray, char_array,
-    xml_input::{self, Input, ReadGuest},
+    xml_input::{self, Input, Mode, ReadGuest},
 };
 use crate::runtime_cli::{
     archive::properties::{as_guest, string_units},
@@ -56,7 +56,8 @@ fn load<T: 'static>(
     };
     let mut properties = Properties::new(release);
     let result = (|| {
-        let mut input = BufReader::new(Input::new(false, None, || reader.read())?);
+        let mut input =
+            BufReader::new(Input::new(Mode::Properties, false, None, || reader.read())?);
         let prefix = prologue(&mut input, release)?;
         if matches!(release, 11 | 17) {
             properties.parse(prefix, legacy::References::new(input))

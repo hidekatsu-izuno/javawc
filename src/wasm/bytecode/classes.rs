@@ -3,7 +3,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     fmt,
-    io::{Cursor, Read, Seek, Write},
+    io::{Read, Seek},
     rc::Rc,
     sync::LazyLock,
 };
@@ -18,14 +18,15 @@ use crate::java::{
     JavaVersion,
     binary_archive::{BinaryArchive, ClassIndex, Kind, ResourceEntry, ResourceNames, Scope},
     classfile::{
-        ABSTRACT, ClassFile, ClassNesting, FINAL, INTERFACE, ModuleDescriptor, PRIVATE, PROTECTED,
-        PUBLIC, RuntimeAnnotation, STATIC, map_descriptor_names,
+        ABSTRACT, ClassFile, ClassNesting, FINAL, INTERFACE, JakartaAliases, ModuleDescriptor,
+        PRIVATE, PROTECTED, PUBLIC, RuntimeAnnotation, STATIC, jakarta_suffix,
+        map_descriptor_names,
     },
     platform::system_modules,
 };
 use crate::wasm::dynamic_class::{
     BuiltinAbi, CLASS_ID_BASE, LinkedClass, LinkedNames, ResolutionRequests, SHARED_MIRROR_BASE,
-    TypeIdentity, binding_member,
+    TypeIdentity,
 };
 
 use super::{
@@ -115,6 +116,7 @@ pub(super) struct Classes<R> {
     target: JavaVersion,
     preview: bool,
     remap_servlet: bool,
+    pub(super) jakarta_aliases: Option<JakartaAliases>,
     json_provider_declared: Option<bool>,
     json_provider_possible: Option<bool>,
     indices: HashMap<String, u32>,
@@ -186,6 +188,7 @@ impl<R: Read + Seek> Classes<R> {
             target,
             preview,
             remap_servlet: false,
+            jakarta_aliases: None,
             json_provider_declared: None,
             json_provider_possible: None,
             indices: HashMap::from([(OBJECT_NAME.to_owned(), OBJECT)]),
@@ -323,23 +326,19 @@ impl<R: Read + Seek> Classes<R> {
         self.archive_keys.get(self.name(class)).copied()
     }
 
-    pub fn linkage_archive(&mut self) -> Result<Option<Vec<u8>>> {
-        if self.archive_keys.is_empty() {
-            return Ok(None);
-        }
-        let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
-        let options = zip::write::SimpleFileOptions::default()
-            .compression_method(zip::CompressionMethod::Deflated);
+    pub fn pack_linkage(
+        &mut self,
+        pack: &mut crate::wasm::archive_runtime::resources::Builder,
+    ) -> Result<()> {
         for (name, key) in &self.archive_keys {
             let &(unit, entry) = self
                 .origins
                 .get(name)
                 .context("archive class source missing")?;
             let bytes = self.archive.read_entry(unit, entry)?;
-            zip.start_file(binding_member(key), options)?;
-            zip.write_all(&bytes)?;
+            pack.link(key, &bytes, false)?;
         }
-        Ok(Some(zip.finish()?.into_inner()))
+        Ok(())
     }
 
     pub fn has_defined_types(&self) -> bool {
@@ -374,7 +373,7 @@ impl<R: Read + Seek> Classes<R> {
     pub(super) fn launcher_file(&mut self, name: &str) -> Option<ClassFile> {
         let &(unit, index) = self
             .class_sources
-            .get_or_insert_with(|| self.archive.class_index())
+            .get_or_insert_with(|| self.archive.class_index_with_namespace(self.remap_servlet))
             .candidates(name)
             .first()?;
         if self.archive.units()[unit].scope != Scope::Launcher {
@@ -425,6 +424,57 @@ impl<R: Read + Seek> Classes<R> {
             .package_attribute(section, name)
     }
 
+    fn packaged_boot_loader(&mut self) -> bool {
+        // A BOOT-INF layout alone is also accepted as an explicit compiler
+        // input. Only apply the packaged loader's rules if it is present.
+        const LOADER: &str = "org/springframework/boot/loader/net/protocol/jar/JarUrlClassLoader$NestedOnlyOptimizedLoader";
+        self.separate_application_loader()
+            && self
+                .archive
+                .main_class()
+                .is_some_and(|name| name.starts_with("org.springframework.boot.loader."))
+            && self
+                .class_sources
+                .get_or_insert_with(|| self.archive.class_index_with_namespace(self.remap_servlet))
+                .candidates(LOADER)
+                .first()
+                .is_some_and(|&(id, _)| self.archive.units()[id].scope == Scope::Launcher)
+    }
+
+    pub(super) fn boot_nested_package(&mut self, unit: usize) -> bool {
+        use crate::wasm::archive_runtime::web::boot_nested_archive;
+
+        let source = &self.archive.units()[unit];
+        source.scope != Scope::Launcher
+            && boot_nested_archive(&source.path)
+            && self.packaged_boot_loader()
+    }
+
+    pub(super) fn boot_package_predefinition(&mut self, class: u32, unit: usize) -> Option<usize> {
+        use crate::wasm::archive_runtime::web::boot_nested_archive;
+
+        // With mixed file and nested URLs, JarUrlClassLoader first scans
+        // jar: URLs for the requested class and its package manifest. An
+        // earlier file URL can then supply the actual bytecode.
+        if !self.has_external_boot_paths()
+            || boot_nested_archive(&self.archive.units()[unit].path)
+            || !self.packaged_boot_loader()
+        {
+            return None;
+        }
+        let sources = self.class_sources.as_ref()?;
+        sources
+            .candidates(self.name(class))
+            .iter()
+            .find_map(|&(id, _)| {
+                let candidate = &self.archive.units()[id];
+                (candidate.scope != Scope::Launcher
+                    && boot_nested_archive(&candidate.path)
+                    && candidate.manifest.get("Manifest-Version").is_some())
+                .then_some(id)
+            })
+    }
+
     pub fn archive_location(&self, unit: usize) -> String {
         crate::wasm::archive_runtime::web::deployment_address(Some(
             &self.archive.units()[unit].path,
@@ -464,11 +514,14 @@ impl<R: Read + Seek> Classes<R> {
             return Ok(None);
         };
         let bytes = self.archive.read_entry(unit, entry)?;
-        let file = ClassFile::read_with_servlet_namespace(
+        let file = ClassFile::read_linked(
             &bytes,
             self.target,
             self.preview,
             self.remap_servlet,
+            self.jakarta_aliases.clone(),
+            None,
+            None,
         )?;
         ensure!(file.name == class, "{name} declares class {}", file.name);
         Ok(Some(file.runtime_annotations(|_| true)?))
@@ -911,13 +964,93 @@ impl<R: Read + Seek> Classes<R> {
     }
 
     pub fn remap_servlet_namespace(&mut self, remap: bool) {
+        if self.remap_servlet != remap {
+            self.class_sources = None;
+        }
         self.remap_servlet = remap;
+        self.jakarta_aliases = if remap {
+            // Discover additional Jakarta APIs from the selected deployment.
+            // Never shadow a real javax class or a Java SE package.
+            let mut aliases = BTreeMap::new();
+            let release = self.target.release().max(11);
+            for unit in self.archive.class_unit_order() {
+                let unit = &self.archive.units()[unit];
+                if unit.scope == Scope::WebRoot {
+                    continue;
+                }
+                for entry in &unit.entries {
+                    let Some(name) = entry.name.strip_suffix(".class") else {
+                        continue;
+                    };
+                    let Some(suffix) = name.strip_prefix("jakarta/") else {
+                        continue;
+                    };
+                    let legacy = format!("javax/{suffix}");
+                    if jakarta_suffix(&legacy, '/').is_some()
+                        || super::platform::module_of(release, package(&legacy)).is_some()
+                    {
+                        continue;
+                    }
+                    aliases.insert(legacy, name.to_owned());
+                }
+            }
+            if !aliases.is_empty() {
+                let index = self
+                    .class_sources
+                    .get_or_insert_with(|| self.archive.class_index_with_namespace(true));
+                aliases.retain(|legacy, _| index.candidates(legacy).is_empty());
+            }
+            (!aliases.is_empty()).then(|| aliases.into())
+        } else {
+            None
+        };
         self.json_provider_declared = None;
         self.json_provider_possible = None;
     }
 
+    // Entry points and proxy metadata do not pass through the class file reader.
+    pub fn canonical_archive_name(&self, name: String) -> String {
+        if self.remap_servlet && name.starts_with("javax/") {
+            if let Some(suffix) = jakarta_suffix(&name, '/') {
+                return format!("jakarta/{suffix}");
+            }
+            if let Some(mapped) = self.jakarta_aliases.as_ref().and_then(|a| a.get(&name)) {
+                return mapped.clone();
+            }
+        }
+        name
+    }
+
+    pub(super) fn servlet_registrations(
+        &mut self,
+        entry: Option<&str>,
+    ) -> anyhow::Result<crate::wasm::http::BinaryDeployment> {
+        // JSP translation can append classes after alias discovery built the index.
+        self.class_sources = None;
+        super::servlet::deployment::registrations(
+            &mut self.archive,
+            entry,
+            crate::java::classfile::JakartaNamespace {
+                enabled: self.remap_servlet,
+                aliases: self.jakarta_aliases.as_ref(),
+            },
+            self.target.release(),
+        )
+    }
+
     pub fn servlet_namespace_remapped(&self) -> bool {
         self.remap_servlet
+    }
+
+    pub(super) fn declares_bundle_control_provider(&self) -> bool {
+        self.archive
+            .has_classpath_resource("META-INF/services/java.util.spi.ResourceBundleControlProvider")
+            || self.archive.named_modules().values().any(|module| {
+                module
+                    .provides
+                    .iter()
+                    .any(|(name, _)| name == "java/util/spi/ResourceBundleControlProvider")
+            })
     }
 
     pub(super) fn declares_charset_provider(&self) -> bool {
@@ -981,7 +1114,7 @@ impl<R: Read + Seek> Classes<R> {
 
     pub fn classpath_class_names(&mut self) -> Vec<String> {
         self.class_sources
-            .get_or_insert_with(|| self.archive.class_index())
+            .get_or_insert_with(|| self.archive.class_index_with_namespace(self.remap_servlet))
             .names()
     }
 
@@ -1024,7 +1157,12 @@ impl<R: Read + Seek> Classes<R> {
     }
 
     pub fn resource_names(&self) -> std::collections::BTreeMap<Vec<u16>, ResourceNames> {
-        self.archive.resource_names()
+        self.archive
+            .resource_names_with_namespace(self.remap_servlet)
+    }
+
+    pub fn resource_is_multi_release(&self, entry: ResourceEntry) -> bool {
+        self.archive.resource_is_multi_release(entry)
     }
 
     pub fn resource_is_zip(&self, entry: ResourceEntry) -> bool {
@@ -1047,12 +1185,18 @@ impl<R: Read + Seek> Classes<R> {
         self.archive.read_resource(entry)
     }
 
-    pub(super) fn resource_archives(&mut self) -> Result<Vec<(Option<String>, Vec<u8>)>> {
-        self.archive.resource_archives()
+    pub(super) fn resource_archives(
+        &mut self,
+        pack: &mut crate::wasm::archive_runtime::resources::Builder,
+    ) -> Result<Vec<(Option<String>, i64)>> {
+        self.archive.resource_archives(pack)
     }
 
-    pub(super) fn binding_archive(&mut self) -> Result<Option<Vec<u8>>> {
-        self.archive.binding_archive()
+    pub(super) fn pack_bindings(
+        &mut self,
+        pack: &mut crate::wasm::archive_runtime::resources::Builder,
+    ) -> Result<()> {
+        self.archive.pack_bindings(pack)
     }
 
     pub fn load(&mut self, class: &str) -> Result<u32> {
@@ -1123,7 +1267,21 @@ impl<R: Read + Seek> Classes<R> {
                         !name.starts_with('[') && visiting.insert(name.clone()),
                         "invalid or cyclic class hierarchy at {name}"
                     );
-                    let file = self.read(&name)?;
+                    let file = self.read(&name).map_err(|mut error| {
+                        if let Some(failure) = error.downcast_mut::<LinkageFailure>() {
+                            // Pending visits are siblings, not callers of the failed load.
+                            for step in &pending {
+                                if let Load::Define(file) = step {
+                                    if self.launcher_class(&file.name) {
+                                        failure.definitions.system += 1;
+                                    } else {
+                                        failure.definitions.application += 1;
+                                    }
+                                }
+                            }
+                        }
+                        error
+                    })?;
                     let parent = file.super_class.clone().context("missing superclass")?;
                     ensure!(
                         file.access & INTERFACE == 0 || parent == OBJECT_NAME,
@@ -1552,7 +1710,7 @@ impl<R: Read + Seek> Classes<R> {
         );
         let selected = self
             .class_sources
-            .get_or_insert_with(|| self.archive.class_index())
+            .get_or_insert_with(|| self.archive.class_index_with_namespace(self.remap_servlet))
             .candidates(class);
         let mut declarations: Vec<ClassFile> = Vec::new();
         for &(unit, index) in selected {
@@ -1567,6 +1725,7 @@ impl<R: Read + Seek> Classes<R> {
                 self.target,
                 self.preview,
                 self.remap_servlet,
+                self.jakarta_aliases.clone(),
                 self.linked_names.sources.get(class).cloned(),
                 hidden_name,
             )
@@ -2038,7 +2197,13 @@ impl<R> Classes<R> {
                 &[ValType::Ref(wasm_encoder::RefType::EXTERNREF)]
             }
             Builtin::FileUrlConnection => &[PAYLOAD],
-            Builtin::ArchiveInputStream => &[ValType::I32; 4],
+            Builtin::ArchiveInputStream => &[
+                ValType::I32,
+                ValType::I32,
+                ValType::I32,
+                ValType::I32,
+                ValType::I64,
+            ],
             Builtin::ByteArrayInputStream => &[PAYLOAD, ValType::I32, ValType::I32, ValType::I32],
             Builtin::FilterInputStream => &[PAYLOAD],
             Builtin::SequenceInputStream => super::resource::sequence::FIELDS,

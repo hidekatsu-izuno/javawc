@@ -52,6 +52,7 @@ pub(super) enum Class {
     CollationKey,
     RuleBasedCollationKey,
     RegexPattern,
+    RegexPredicate,
     RegexMatcher,
     MatchResult,
     ImmutableMatchResult,
@@ -74,7 +75,7 @@ pub(super) enum Class {
 use Class::*;
 
 impl Class {
-    pub const ALL: [Self; 28] = [
+    pub const ALL: [Self; 29] = [
         BreakIterator,
         RuleBreakIterator,
         DictionaryBreakIterator,
@@ -86,6 +87,7 @@ impl Class {
         CollationKey,
         RuleBasedCollationKey,
         RegexPattern,
+        RegexPredicate,
         RegexMatcher,
         MatchResult,
         ImmutableMatchResult,
@@ -124,6 +126,7 @@ impl Class {
             CollationKey => "java/text/CollationKey",
             RuleBasedCollationKey => "java/text/RuleBasedCollationKey",
             RegexPattern => "java/util/regex/Pattern",
+            RegexPredicate => "javawc/internal/RegexPredicate",
             RegexMatcher => "java/util/regex/Matcher",
             MatchResult => "java/util/regex/MatchResult",
             ImmutableMatchResult => "java/util/regex/Matcher$ImmutableMatchResult",
@@ -151,7 +154,10 @@ impl Class {
             }
             CharacterIterator | MatchResult => PUBLIC | ABSTRACT | INTERFACE,
             StringCharacterIterator | RegexPattern | RegexMatcher => PUBLIC | FINAL,
-            GraphemeBreakIterator | ImmutableMatchResult | RuleBasedCollationKey => FINAL,
+            GraphemeBreakIterator
+            | ImmutableMatchResult
+            | RuleBasedCollationKey
+            | RegexPredicate => FINAL,
             _ => PUBLIC,
         }
     }
@@ -181,6 +187,7 @@ impl Class {
             RuleBasedCollator => &[],
             CollationKey | RuleBasedCollationKey => &[PAYLOAD],
             RegexPattern => regular::PATTERN_FIELDS,
+            RegexPredicate => &[PAYLOAD, ValType::I32],
             RegexMatcher | ImmutableMatchResult => regular::MATCHER_FIELDS,
             MatchResult => &[],
             Format => &[],

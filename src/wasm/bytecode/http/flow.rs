@@ -108,21 +108,12 @@ impl Method {
                 code.extend([W::LocalGet(1), W::Call(subscribe(linker)?)]);
             }
             Self::SubscribeBytes => {
-                nonnull(1, linker, &mut code);
-                let subscription = linker.builtin_instance(Builtin::Http(Class::ByteSubscription));
-                let on_subscribe = downstream(linker, "onSubscribe", ON_SUBSCRIBE)?;
-                code.extend([
-                    W::LocalGet(1),
-                    W::LocalGet(1),
-                    W::LocalGet(0),
-                    W::I32Const(0),
-                    W::StructNew(subscription),
-                    W::Call(on_subscribe),
-                ]);
+                subscribe_bytes(class, linker, &mut code)?;
+                locals.extend([PAYLOAD, ValType::I32, ValType::I32, ValType::I32, PAYLOAD]);
             }
             Self::ByteDemand => {
                 byte_demand(class, linker, &mut code)?;
-                locals.extend([PAYLOAD, ValType::I32, PAYLOAD]);
+                locals.extend([ValType::I32, ValType::I64]);
             }
             Self::ByteCancel => byte_phase(class, BYTE_ENDED, &mut code),
             Self::OnSubscribe => {
@@ -199,6 +190,98 @@ impl Method {
     }
 }
 
+// ByteSubscription stores the subscriber, its private chunks, the drain
+// phase, the next chunk index, and the exclusive index requested so far.
+const CHUNKS: u32 = 1;
+const PHASE: u32 = 2;
+const CURSOR: u32 = 3;
+const LIMIT: u32 = 4;
+const CHUNK_SIZE: i32 = 16 * 1024;
+
+fn subscribe_bytes<R: Read + Seek>(
+    class: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    const SNAPSHOT: u32 = 2;
+    const OFFSET: u32 = 3;
+    const LEFT: u32 = 4;
+    const SIZE: u32 = 5;
+    const COPY: u32 = 6;
+    nonnull(1, linker, code);
+    let bytes = linker.classes.load("[B")?;
+    let chunks = linker.classes.load("[[B")?;
+    let subscription = linker.builtin_instance(Builtin::Http(Class::ByteSubscription));
+    let on_subscribe = downstream(linker, "onSubscribe", ON_SUBSCRIBE)?;
+    // Copy the selected range before any subscriber code can mutate the source.
+    // Each ByteBuffer must expose only its own backing array.
+    code.extend(field(class, 2));
+    code.extend([
+        W::LocalTee(LEFT),
+        W::I32Const(CHUNK_SIZE - 1),
+        W::I32Add,
+        W::I32Const(CHUNK_SIZE),
+        W::I32DivU,
+        W::ArrayNewDefault(chunks),
+        W::LocalSet(SNAPSHOT),
+        W::Block(BlockType::Empty),
+        W::Loop(BlockType::Empty),
+        W::LocalGet(LEFT),
+        W::I32Eqz,
+        W::BrIf(1),
+        W::LocalGet(LEFT),
+        W::I32Const(CHUNK_SIZE),
+        W::LocalGet(LEFT),
+        W::I32Const(CHUNK_SIZE),
+        W::I32LtU,
+        W::Select,
+        W::LocalTee(SIZE),
+        W::ArrayNewDefault(bytes),
+        W::LocalTee(COPY),
+        cast(bytes),
+        W::I32Const(0),
+    ]);
+    code.extend(field(class, 0));
+    code.push(cast(bytes));
+    code.extend(field(class, 1));
+    code.extend([
+        W::LocalGet(OFFSET),
+        W::I32Add,
+        W::LocalGet(SIZE),
+        W::ArrayCopy {
+            array_type_index_dst: bytes,
+            array_type_index_src: bytes,
+        },
+        W::LocalGet(SNAPSHOT),
+        cast(chunks),
+        W::LocalGet(OFFSET),
+        W::I32Const(CHUNK_SIZE),
+        W::I32DivU,
+        W::LocalGet(COPY),
+        W::ArraySet(chunks),
+        W::LocalGet(OFFSET),
+        W::LocalGet(SIZE),
+        W::I32Add,
+        W::LocalSet(OFFSET),
+        W::LocalGet(LEFT),
+        W::LocalGet(SIZE),
+        W::I32Sub,
+        W::LocalSet(LEFT),
+        W::Br(0),
+        W::End,
+        W::End,
+        W::LocalGet(1),
+        W::LocalGet(1),
+        W::LocalGet(SNAPSHOT),
+        W::I32Const(0),
+        W::I32Const(0),
+        W::I32Const(0),
+        W::StructNew(subscription),
+        W::Call(on_subscribe),
+    ]);
+    Ok(())
+}
+
 const BYTE_DELIVERING: i32 = 1;
 const BYTE_ENDED: i32 = 2;
 const BYTE_BAD_DEMAND: i32 = 3;
@@ -210,9 +293,22 @@ fn byte_phase(class: u32, value: i32, code: &mut Vec<W<'static>>) {
         W::I32Const(value),
         W::StructSet {
             struct_type_index: class,
-            field_index: 2,
+            field_index: PHASE,
         },
     ]);
+    if value == BYTE_ENDED {
+        // A cancelled subscription can outlive its publisher. Drop all
+        // undelivered arrays immediately, including on invalid demand.
+        code.extend([
+            W::LocalGet(0),
+            cast(class),
+            W::RefNull(NULL_REF),
+            W::StructSet {
+                struct_type_index: class,
+                field_index: CHUNKS,
+            },
+        ]);
+    }
 }
 
 fn byte_demand<R: Read + Seek>(
@@ -220,10 +316,9 @@ fn byte_demand<R: Read + Seek>(
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<()> {
-    const PUBLISHER: u32 = 2;
-    const LENGTH: u32 = 3;
-    const COPY: u32 = 4;
-    let publisher = linker.builtin_instance(Builtin::Http(Class::BytePublisher));
+    const COUNT: u32 = 2;
+    const REQUESTED: u32 = 3;
+    let chunks = linker.classes.load("[[B")?;
     let bytes = linker.classes.load("[B")?;
     let complete = downstream(linker, "onComplete", "()V")?;
     let next = downstream(linker, "onNext", "(Ljava/lang/Object;)V")?;
@@ -238,7 +333,7 @@ fn byte_demand<R: Read + Seek>(
         },
         false,
     )?;
-    code.extend(field(class, 2));
+    code.extend(field(class, PHASE));
     code.extend([
         W::I32Const(BYTE_ENDED),
         W::I32GeU,
@@ -252,7 +347,7 @@ fn byte_demand<R: Read + Seek>(
         W::I64LeS,
         W::If(BlockType::Empty),
     ]);
-    code.extend(field(class, 2));
+    code.extend(field(class, PHASE));
     code.extend([W::If(BlockType::Empty)]);
     byte_phase(class, BYTE_BAD_DEMAND, code);
     code.push(W::Else);
@@ -265,47 +360,65 @@ fn byte_demand<R: Read + Seek>(
         W::Return,
         W::End,
     ]);
-    code.extend(field(class, 2));
+    // Add demand to the previous limit, including during onNext. Compare as
+    // unsigned so Long.MAX_VALUE plus any previous limit saturates at COUNT.
+    code.extend(field(class, CHUNKS));
+    code.extend([cast(chunks), W::ArrayLen, W::LocalSet(COUNT)]);
+    code.extend([W::LocalGet(0), cast(class)]);
+    code.extend(field(class, LIMIT));
+    code.extend([
+        W::I64ExtendI32U,
+        W::LocalGet(1),
+        W::I64Add,
+        W::LocalTee(REQUESTED),
+        W::I32WrapI64,
+        W::LocalGet(COUNT),
+        W::LocalGet(REQUESTED),
+        W::LocalGet(COUNT),
+        W::I64ExtendI32U,
+        W::I64LtU,
+        W::Select,
+        W::StructSet {
+            struct_type_index: class,
+            field_index: LIMIT,
+        },
+    ]);
+    code.extend(field(class, PHASE));
     code.extend([W::If(BlockType::Empty), W::Return, W::End]);
     byte_phase(class, BYTE_DELIVERING, code);
-    code.extend(field(class, 1));
-    code.extend([W::LocalSet(PUBLISHER)]);
-    let data = |index| {
-        [
-            W::LocalGet(PUBLISHER),
-            cast(publisher),
-            W::StructGet {
-                struct_type_index: publisher,
-                field_index: index,
-            },
-        ]
-    };
-    code.extend(data(2));
-    code.extend([W::LocalTee(LENGTH), W::If(BlockType::Empty)]);
+    code.extend([W::Block(BlockType::Empty), W::Loop(BlockType::Empty)]);
+    code.extend(field(class, CURSOR));
+    code.extend(field(class, LIMIT));
+    code.extend([W::I32GeU, W::BrIf(1)]);
     code.extend(field(class, 0));
+    code.extend(field(class, CHUNKS));
+    code.push(cast(chunks));
+    code.extend(field(class, CURSOR));
+    code.extend([W::ArrayGet(chunks), cast(bytes), W::Call(wrap)]);
+    code.extend(field(class, CHUNKS));
+    code.push(cast(chunks));
+    code.extend(field(class, CURSOR));
+    code.extend([W::RefNull(NULL_REF), W::ArraySet(chunks)]);
+    code.extend([W::LocalGet(0), cast(class)]);
+    code.extend(field(class, CURSOR));
     code.extend([
-        W::LocalGet(LENGTH),
-        W::ArrayNewDefault(bytes),
-        W::LocalTee(COPY),
-        cast(bytes),
-        W::I32Const(0),
-    ]);
-    code.extend(data(0));
-    code.push(cast(bytes));
-    code.extend(data(1));
-    code.extend([
-        W::LocalGet(LENGTH),
-        W::ArrayCopy {
-            array_type_index_dst: bytes,
-            array_type_index_src: bytes,
+        W::I32Const(1),
+        W::I32Add,
+        W::StructSet {
+            struct_type_index: class,
+            field_index: CURSOR,
         },
-        W::LocalGet(COPY),
-        cast(bytes),
-        W::Call(wrap),
         W::Call(next),
+    ]);
+    code.extend(field(class, PHASE));
+    code.extend([
+        W::I32Const(BYTE_DELIVERING),
+        W::I32Eq,
+        W::BrIf(0),
+        W::End,
         W::End,
     ]);
-    code.extend(field(class, 2));
+    code.extend(field(class, PHASE));
     code.extend([
         W::I32Const(BYTE_BAD_DEMAND),
         W::I32Eq,
@@ -319,15 +432,19 @@ fn byte_demand<R: Read + Seek>(
         W::Return,
         W::End,
     ]);
-    code.extend(field(class, 2));
+    code.extend(field(class, PHASE));
     code.extend([
         W::I32Const(BYTE_DELIVERING),
         W::I32Eq,
         W::If(BlockType::Empty),
     ]);
+    code.extend(field(class, CURSOR));
+    code.extend([W::LocalGet(COUNT), W::I32Eq, W::If(BlockType::Empty)]);
     byte_phase(class, BYTE_ENDED, code);
     code.extend(field(class, 0));
-    code.extend([W::Call(complete), W::End]);
+    code.extend([W::Call(complete), W::Else]);
+    byte_phase(class, 0, code);
+    code.extend([W::End, W::End]);
     Ok(())
 }
 

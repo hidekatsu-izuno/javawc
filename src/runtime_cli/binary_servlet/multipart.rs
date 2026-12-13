@@ -8,7 +8,9 @@ pub(super) use registration::RegisteredConfig;
 use std::io::{self, Read, Seek};
 
 use hyper::header;
-use javawc::wasm::archive_runtime::{Import, MODULE, MultipartConfig, servlet_multipart as abi};
+use javawc::wasm::archive_runtime::{
+    Import, MODULE, MultipartConfig, SERVLET_TEMP_MOUNT, servlet_multipart as abi,
+};
 use wasmtime::{
     ArrayRef, ArrayRefPre, Caller, EqRef, Linker, OwnedRooted, Result, Rooted, StructRef, Val,
 };
@@ -45,8 +47,24 @@ struct Parts {
 
 struct Part {
     field: form::Field,
+    readers: usize,
+    detached: bool,
     size: u64,
     object: Option<OwnedRooted<StructRef>>,
+}
+
+impl Part {
+    // A successful write moves a disk-backed part out of temporary storage.
+    // Existing input streams keep reading the anonymous file until closed.
+    // An in-memory part has no temporary file to remove.
+    fn detach_file(&mut self) {
+        if matches!(self.field.content, form::Content::File(..)) {
+            self.detached = true;
+            if self.readers == 0 {
+                self.field.content = form::Content::Deleted;
+            }
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -167,7 +185,15 @@ pub(super) fn parse(caller: &mut Caller<'_, Host>, token: i64) -> Result<()> {
     let Some(exchange) = active(caller, token) else {
         return Ok(());
     };
-    let config = exchange.multipart.config.as_ref().unwrap().clone();
+    // Resolve once per request, after dynamic registration callbacks. Both
+    // threshold spills and Part.write must use this same guest directory.
+    let config = exchange.multipart.config.as_mut().unwrap();
+    if config.location.is_empty() {
+        config.location = SERVLET_TEMP_MOUNT.to_owned();
+    } else if !config.location.starts_with('/') {
+        config.location = format!("{SERVLET_TEMP_MOUNT}/{}", config.location);
+    }
+    let config = config.clone();
     let charset = exchange.parameters_state.form_encoding();
     let multipart = is_multipart(exchange);
     let headers = &exchange.request_headers;
@@ -183,9 +209,7 @@ pub(super) fn parse(caller: &mut Caller<'_, Host>, token: i64) -> Result<()> {
             (key.eq_ignore_ascii_case("boundary") && form::valid_boundary(&value)).then_some(value)
         })
     })();
-    let directory = (!config.location.is_empty())
-        .then(|| filesystem::TemporaryDirectory::open(&caller.data().archive, &config.location))
-        .transpose();
+    let directory = filesystem::TemporaryDirectory::open(&caller.data().archive, &config.location);
     let prepared = directory.map_err(Failure::from).and_then(|directory| {
         if !multipart {
             return Err(Failure::Invalid);
@@ -203,12 +227,7 @@ pub(super) fn parse(caller: &mut Caller<'_, Host>, token: i64) -> Result<()> {
         Err(error) => Err(error),
         Ok((directory, boundary)) => {
             let mut trap = None;
-            let spill = || {
-                directory.as_ref().map_or_else(
-                    tempfile::tempfile,
-                    filesystem::TemporaryDirectory::create_file,
-                )
-            };
+            let spill = || directory.create_file();
             let data = form::read(boundary.as_bytes(), &config, spill, || {
                 match read_chunk(caller, token, COPY_SIZE) {
                     Ok(Ok(chunk)) => Ok(chunk),
@@ -247,6 +266,8 @@ pub(super) fn parse(caller: &mut Caller<'_, Host>, token: i64) -> Result<()> {
                     }
                     parts.push(Part {
                         field,
+                        readers: 0,
+                        detached: false,
                         size,
                         object: None,
                     });
@@ -408,36 +429,40 @@ fn action(
     else {
         return Ok(-1);
     };
-    let location = exchange
-        .multipart
-        .config
-        .as_ref()
-        .map(|config| config.location.clone());
+    let path = path.and_then(|path| {
+        if path.is_empty() || path.starts_with('/') {
+            return Some(path);
+        }
+        let location = &exchange.multipart.config.as_ref()?.location;
+        Some(format!("{}/{path}", location.trim_end_matches('/')))
+    });
     let Some(part) = exchange.multipart.part(index) else {
         return Ok(-1);
     };
     let status = match op {
         abi::SIZE => i64::try_from(part.size).unwrap_or(i64::MAX),
+        abi::OPEN | abi::WRITE if part.detached => -1,
         abi::OPEN => {
-            if matches!(part.field.content, form::Content::Deleted) {
-                -1
-            } else {
-                0
+            if matches!(part.field.content, form::Content::File(..)) {
+                part.readers += 1;
             }
+            0
+        }
+        abi::CLOSE if matches!(part.field.content, form::Content::Memory(_)) => 1,
+        abi::CLOSE => {
+            part.readers = part.readers.saturating_sub(1);
+            if part.detached {
+                part.detach_file();
+            }
+            0
         }
         abi::DELETE => {
-            part.field.content = form::Content::Deleted;
+            part.detach_file();
             0
         }
         abi::WRITE => {
             let Some(path) = path.filter(|path| !path.is_empty()) else {
                 return Ok(-1);
-            };
-            let location = location.unwrap_or_default();
-            let path = if path.starts_with('/') || location.is_empty() {
-                path
-            } else {
-                format!("{}/{path}", location.trim_end_matches('/'))
             };
             let output = match &mut part.field.content {
                 form::Content::Memory(bytes) => {
@@ -449,7 +474,12 @@ fn action(
                 }
                 form::Content::Deleted => false,
             };
-            if output { 0 } else { -1 }
+            if output {
+                part.detach_file();
+                0
+            } else {
+                -1
+            }
         }
         _ => wasmtime::bail!("unknown multipart part operation"),
     };

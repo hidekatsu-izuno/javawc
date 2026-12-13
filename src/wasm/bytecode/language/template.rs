@@ -25,7 +25,7 @@ pub(in crate::wasm::bytecode) fn is_bootstrap(site: &DynamicCall<'_>) -> bool {
     site.bootstrap.class == "java/lang/runtime/TemplateRuntime"
         && matches!(
             site.bootstrap.name.as_str(),
-            "newStringTemplate" | "processStringTemplate"
+            "newStringTemplate" | "newLargeStringTemplate" | "processStringTemplate"
         )
 }
 
@@ -35,6 +35,40 @@ pub(in crate::wasm::bytecode) fn compile<R: Read + Seek>(
     site: &DynamicCall<'_>,
     linker: &mut Linker<R>,
 ) -> Result<(Signature, Body)> {
+    ensure!(
+        linker.classes.target_release() == 21 && site.handle_kind == 6 && !site.interface,
+        "invalid Java 21 string template bootstrap"
+    );
+    // javac packs oversized sites into two arrays, boxing each value itself.
+    if site.bootstrap.name == "newLargeStringTemplate" {
+        ensure!(
+            site.arguments.is_empty()
+                && site.bootstrap.descriptor
+                    == "(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;)Ljava/lang/invoke/CallSite;"
+                && site.descriptor
+                    == "([Ljava/lang/String;[Ljava/lang/Object;)Ljava/lang/StringTemplate;",
+            "invalid large string template bootstrap"
+        );
+        let signature = linker.signature(&site.descriptor)?;
+        let mut code = vec![
+            W::LocalGet(0),
+            W::Call(static_call(
+                owner,
+                LIST,
+                "of",
+                "([Ljava/lang/Object;)Ljava/util/List;",
+                linker,
+            )?),
+            W::I32Const(0),
+            W::LocalGet(1),
+        ];
+        wrap_values(linker, &mut code);
+        code.extend([
+            W::StructNew(linker.builtin_instance(Builtin::Language(Class::SimpleTemplate))),
+            W::End,
+        ]);
+        return Ok((signature, Body::new([], code)));
+    }
     let format = site.bootstrap.name == "processStringTemplate";
     let (fragments, bootstrap) = if format {
         let (&index, rest) = site
@@ -64,10 +98,7 @@ pub(in crate::wasm::bytecode) fn compile<R: Read + Seek>(
         )
     };
     ensure!(
-        linker.classes.target_release() == 21
-            && site.handle_kind == 6
-            && !site.interface
-            && site.bootstrap.descriptor == bootstrap,
+        site.bootstrap.descriptor == bootstrap,
         "invalid Java 21 string template bootstrap"
     );
     let signature = linker.signature(&site.descriptor)?;

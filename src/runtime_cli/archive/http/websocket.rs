@@ -38,7 +38,7 @@ use super::{
     GuestArray, RequestData, asynchronous, authentication, char_array, cookies, decode, handshake,
     header_arrays, local_address,
     proxy::{AuthenticationRules, Endpoint},
-    string,
+    request_headers, string,
 };
 use crate::runtime_cli::{
     archive::{
@@ -67,7 +67,11 @@ type Poll = (
 );
 
 enum Outcome {
-    Open(Upgraded, String),
+    Open {
+        stream: Upgraded,
+        protocol: String,
+        reply_on_error: bool,
+    },
     Rejected {
         status: u16,
         address: String,
@@ -293,8 +297,15 @@ fn start<T: 'static>(
     let address = string(caller, &input.address)?;
     let headers = strings(caller, &input.headers)?;
     let protocols = strings(caller, &input.protocols)?;
-    let options = Options::parse(&address, &headers, &protocols, input.timeout, input.release)
-        .and_then(|options| options.route(&input, runtime(caller.data_mut()), client.is_some()));
+    let options = Options::parse(
+        &address,
+        &headers,
+        &protocols,
+        input.timeout,
+        input.release,
+        request_headers::restrictions(runtime(caller.data_mut())),
+    )
+    .and_then(|options| options.route(&input, runtime(caller.data_mut()), client.is_some()));
     let opening = match options {
         Ok((options, default_proxy)) => {
             let mut opening = Opening {
@@ -429,14 +440,18 @@ fn poll<T>(
     };
     let mut ssl = None;
     let result = match outcome {
-        Outcome::Open(stream, protocol) => {
+        Outcome::Open {
+            stream,
+            protocol,
+            reply_on_error,
+        } => {
             let ready = Arc::clone(&runtime(caller.data_mut()).stages.ready);
             (
                 status::OPEN,
                 0,
                 Some(ExternRef::new(
                     &mut *caller,
-                    frames::Socket::new(stream, ready),
+                    frames::Socket::new(stream, ready, reply_on_error),
                 )?),
                 Some(char_array(caller, chars, protocol.encode_utf16())?),
                 None,
@@ -502,23 +517,17 @@ impl Options {
         protocols: &[Option<String>],
         timeout: i64,
         release: i32,
+        restrictions: u8,
     ) -> std::result::Result<Self, (i32, String)> {
         let invalid = |message| (status::ARGUMENT, message);
-        let uri: Uri = address
+        let (address, target) = super::super::uri::websocket_target(address).map_err(invalid)?;
+        let uri: Uri = target
             .parse()
             .map_err(|_| invalid(format!("invalid URI: {address}")))?;
-        let scheme = uri.scheme_str();
-        let Some(scheme) = scheme.filter(|scheme| {
-            scheme.eq_ignore_ascii_case("ws") || scheme.eq_ignore_ascii_case("wss")
-        }) else {
-            return Err(invalid(format!("invalid URI scheme: {address}")));
-        };
-        let Some(authority) = uri.authority() else {
-            return Err(invalid(format!("unsupported URI {address}")));
-        };
-        if address.contains('#') || authority.as_str().contains('@') {
-            return Err(invalid(format!("invalid URI: {address}")));
-        }
+        let authority = uri
+            .authority()
+            .ok_or_else(|| invalid(format!("unsupported URI {address}")))?;
+        let secure = uri.scheme_str() == Some("https");
         if timeout < 0 {
             return Err(invalid("Invalid duration".into()));
         }
@@ -533,16 +542,21 @@ impl Options {
             ) {
                 return Err(invalid(format!("Illegal header: {raw}")));
             }
-            if matches!(
-                name.as_str(),
-                "connection" | "content-length" | "expect" | "host" | "upgrade"
-            ) {
+            if request_headers::restricted(&name, restrictions) {
                 return Err(invalid(format!("restricted header name: \"{raw}\"")));
             }
             let value = pair[1].as_deref().unwrap_or("");
-            let trimmed = value.trim_matches([' ', '\t']);
-            let value = HeaderValue::from_str(trimmed)
-                .map_err(|_| invalid(format!("invalid header value: \"{value}\"")))?;
+            // Validate before trimming so a leading line break is rejected.
+            let mut value = request_headers::parse_value(&value.encode_utf16().collect::<Vec<_>>())
+                .ok_or_else(|| invalid(format!("invalid header value: \"{value}\"")))?;
+            request_headers::ascii_value(&mut value);
+            let value = HeaderValue::from_str(
+                value
+                    .to_str()
+                    .expect("ASCII header")
+                    .trim_matches([' ', '\t']),
+            )
+            .expect("validated HTTP header");
             fields.append(name, value);
         }
         let mut seen = HashSet::new();
@@ -557,14 +571,12 @@ impl Options {
             }
             offered.push(name.to_owned());
         }
-        let secure = scheme.eq_ignore_ascii_case("wss");
-        let http_scheme = if secure { "https" } else { "http" };
         Ok(Self {
             release,
             host: crate::runtime_cli::tls::host_name(authority.host()).to_owned(),
             tunnel_host: authority.host().to_owned(),
             authority: authority.as_str().to_owned(),
-            address: format!("{http_scheme}{}", &address[scheme.len()..]),
+            address,
             target: uri
                 .path_and_query()
                 .map_or("/", |path| path.as_str())
@@ -817,7 +829,8 @@ where
     let worker = runtime::spawn(connection.with_upgrades());
     options
         .headers
-        .insert(header::HOST, options.authority.parse()?);
+        .entry(header::HOST)
+        .or_insert(options.authority.parse()?);
     options
         .headers
         .insert(header::CONNECTION, HeaderValue::from_static("Upgrade"));
@@ -842,7 +855,13 @@ where
         if let Some(protocol) = accepted(response.headers(), &expected, &options.protocols) {
             let upgraded = hyper::upgrade::on(&mut response).await?;
             worker.await?;
-            return Ok(Outcome::Open(upgraded, protocol));
+            // TLS can flush a protocol close before aborting the upgraded
+            // transport. Plain connections close directly on decoder failure.
+            return Ok(Outcome::Open {
+                stream: upgraded,
+                protocol,
+                reply_on_error: options.secure,
+            });
         }
     }
     let (parts, body) = response.into_parts();

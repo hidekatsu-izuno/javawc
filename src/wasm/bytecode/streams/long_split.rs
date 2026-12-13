@@ -1,4 +1,4 @@
-//! Primitive spliterators, lazy source binding, and concatenation for LongStream.
+//! Primitive spliterators, lazy source binding, and concatenation for primitive streams.
 
 pub(super) mod concat;
 mod split;
@@ -9,15 +9,26 @@ use crate::{
     wasm::bytecode::{Signature, Value, exceptions::TAG},
 };
 
-use pipeline::{ARGUMENT, KIND, LONG_VALUE};
+use concat::Kind;
+use pipeline::{ARGUMENT, KIND};
 pub(super) use split::{estimate, flags};
+
+pub(super) const SOURCES: [(Stage, Helper); 3] = [
+    (Stage::LongSpliterator, Helper::ResolveLongSplit),
+    (Stage::IntSpliterator, Helper::ResolveIntSplit),
+    (Stage::DoubleSpliterator, Helper::ResolveDoubleSplit),
+];
 
 const SPLITERATOR: &str = "java/util/Spliterator";
 const LONG_CONSUMER: &str = "java/util/function/LongConsumer";
+const INT_SUPPORT: &str = "(Ljava/util/Spliterator$OfInt;Z)Ljava/util/stream/IntStream;";
+const DOUBLE_SUPPORT: &str = "(Ljava/util/Spliterator$OfDouble;Z)Ljava/util/stream/DoubleStream;";
 const SUPPORT: &str = "(Ljava/util/Spliterator$OfLong;Z)Ljava/util/stream/LongStream;";
 const DEFERRED_SUPPORT: &str = "(Ljava/util/function/Supplier;IZ)Ljava/util/stream/LongStream;";
 pub(super) const CONCAT: &str =
     "(Ljava/util/stream/LongStream;Ljava/util/stream/LongStream;)Ljava/util/stream/LongStream;";
+const INT_SPLIT: &str = "()Ljava/util/Spliterator$OfInt;";
+const DOUBLE_SPLIT: &str = "()Ljava/util/Spliterator$OfDouble;";
 const LONG_SPLIT: &str = "()Ljava/util/Spliterator$OfLong;";
 const PRIMITIVE_SPLIT: &str = "()Ljava/util/Spliterator$OfPrimitive;";
 const GENERIC_SPLIT: &str = "()Ljava/util/Spliterator;";
@@ -25,7 +36,7 @@ const ADVANCE: &str = "(Ljava/util/function/LongConsumer;)Z";
 const EACH: &str = "(Ljava/util/function/LongConsumer;)V";
 const COMPARATOR: &str = "()Ljava/util/Comparator;";
 
-const DISTINCT: i32 = 0x1;
+pub(super) const DISTINCT: i32 = 0x1;
 const SORTED: i32 = 0x4;
 const ORDERED: i32 = 0x10;
 pub(super) const SIZED: i32 = 0x40;
@@ -41,25 +52,25 @@ const RESOLVED_SPLIT: u32 = 1;
 #[derive(Clone, Copy)]
 pub(in crate::wasm::bytecode) enum Method {
     Abstract,
-    View,
-    Support(bool),
-    Concat,
-    Advance,
-    ConcatAdvance(bool),
+    View(Class),
+    Support(Stage, bool),
+    Concat(Kind),
+    Advance(Class, bool),
+    ConcatAdvance(Kind, bool),
     Each,
     PrimitiveEach,
     ConsumerBridge { boxed: bool, each: bool },
     SplitBridge(Class),
-    TrySplit,
-    ConcatSplit,
-    Estimate,
-    ConcatEstimate,
-    Flags,
-    ConcatFlags,
-    Comparator,
-    ConcatComparator,
+    TrySplit(Class),
+    ConcatSplit(Kind),
+    Estimate(Class),
+    ConcatEstimate(Kind),
+    Flags(Class),
+    ConcatFlags(Kind),
+    Comparator(Class),
+    ConcatComparator(Kind),
     Delegate(&'static str, &'static str),
-    Capture,
+    Capture(Class),
     Box,
     CloseInput,
 }
@@ -68,10 +79,16 @@ impl Method {
     runtime_methods! {
         [pub(super) fn] class, name, descriptor => Self;
         (LongStream, "spliterator", LONG_SPLIT) => Self::Abstract,
-        (LongPipeline, "spliterator", LONG_SPLIT | GENERIC_SPLIT) => Self::View,
-        (StreamSupport, "longStream", SUPPORT) => Self::Support(false),
-        (StreamSupport, "longStream", DEFERRED_SUPPORT) => Self::Support(true),
-        (LongStream, "concat", CONCAT) => Self::Concat,
+        (LongPipeline, "spliterator", LONG_SPLIT | GENERIC_SPLIT) => Self::View(LongSplit),
+        (IntStream, "spliterator", INT_SPLIT) => Self::Abstract,
+        (DoubleStream, "spliterator", DOUBLE_SPLIT) => Self::Abstract,
+        (IntPipeline, "spliterator", INT_SPLIT | GENERIC_SPLIT) => Self::View(IntSplit),
+        (DoublePipeline, "spliterator", DOUBLE_SPLIT | GENERIC_SPLIT) => Self::View(DoubleSplit),
+        (StreamSupport, "longStream", SUPPORT) => Self::Support(Stage::LongSpliterator,false),
+        (StreamSupport, "longStream", DEFERRED_SUPPORT) => Self::Support(Stage::LongSpliterator,true),
+        (LongStream, "concat", CONCAT) => Self::Concat(Kind::Long),
+        (IntStream, "concat", "(Ljava/util/stream/IntStream;Ljava/util/stream/IntStream;)Ljava/util/stream/IntStream;") => Self::Concat(Kind::Int),
+        (DoubleStream, "concat", "(Ljava/util/stream/DoubleStream;Ljava/util/stream/DoubleStream;)Ljava/util/stream/DoubleStream;") => Self::Concat(Kind::Double),
         (PrimitiveSpliterator, "trySplit", PRIMITIVE_SPLIT) => Self::Abstract,
         (PrimitiveSpliterator, "tryAdvance", "(Ljava/lang/Object;)Z") => Self::Abstract,
         (PrimitiveSpliterator, "forEachRemaining", "(Ljava/lang/Object;)V") => Self::PrimitiveEach,
@@ -79,22 +96,41 @@ impl Method {
         (LongSpliterator, "trySplit", LONG_SPLIT) => Self::Abstract,
         (LongSpliterator, "trySplit", PRIMITIVE_SPLIT | GENERIC_SPLIT) => Self::SplitBridge(LongSpliterator),
         (LongSpliterator, "tryAdvance", ADVANCE) => Self::Abstract,
-        (LongSpliterator | LongSplit, "forEachRemaining", EACH) => Self::Each,
+        (LongSpliterator, "forEachRemaining", EACH) => Self::Each,
         (LongSpliterator, "tryAdvance", "(Ljava/lang/Object;)Z") => Self::ConsumerBridge { boxed: false, each: false },
         (LongSpliterator, "tryAdvance", "(Ljava/util/function/Consumer;)Z") => Self::ConsumerBridge { boxed: true, each: false },
         (LongSpliterator, "forEachRemaining", "(Ljava/lang/Object;)V") => Self::ConsumerBridge { boxed: false, each: true },
         (LongSpliterator, "forEachRemaining", "(Ljava/util/function/Consumer;)V") => Self::ConsumerBridge { boxed: true, each: true },
-        (LongSplit, "tryAdvance", ADVANCE) => Self::Advance,
-        (LongSplit, "trySplit", LONG_SPLIT) => Self::TrySplit,
-        (LongSplit, "estimateSize", "()J") => Self::Estimate,
-        (LongSplit, "characteristics", "()I") => Self::Flags,
-        (LongSplit, "getComparator", COMPARATOR) => Self::Comparator,
-        (LongConcatSplit, "tryAdvance", ADVANCE) => Self::ConcatAdvance(false),
-        (LongConcatSplit, "forEachRemaining", EACH) => Self::ConcatAdvance(true),
-        (LongConcatSplit, "trySplit", LONG_SPLIT) => Self::ConcatSplit,
-        (LongConcatSplit, "estimateSize", "()J") => Self::ConcatEstimate,
-        (LongConcatSplit, "characteristics", "()I") => Self::ConcatFlags,
-        (LongConcatSplit, "getComparator", COMPARATOR) => Self::ConcatComparator,
+        (LongSplit, "tryAdvance", ADVANCE) => Self::Advance(class,false),
+        (IntSplit, "tryAdvance", "(Ljava/util/function/IntConsumer;)Z") => Self::Advance(class,false),
+        (DoubleSplit, "tryAdvance", "(Ljava/util/function/DoubleConsumer;)Z") => Self::Advance(class,false),
+        (LongSplit, "forEachRemaining", EACH) => Self::Advance(class,true),
+        (IntSplit, "forEachRemaining", "(Ljava/util/function/IntConsumer;)V") => Self::Advance(class,true),
+        (DoubleSplit, "forEachRemaining", "(Ljava/util/function/DoubleConsumer;)V") => Self::Advance(class,true),
+        (LongSplit, "trySplit", LONG_SPLIT) => Self::TrySplit(class),
+        (IntSplit, "trySplit", INT_SPLIT) => Self::TrySplit(class),
+        (DoubleSplit, "trySplit", DOUBLE_SPLIT) => Self::TrySplit(class),
+        (IntSplit | LongSplit | DoubleSplit, "estimateSize", "()J") => Self::Estimate(class),
+        (IntSplit | LongSplit | DoubleSplit, "characteristics", "()I") => Self::Flags(class),
+        (IntSplit | LongSplit | DoubleSplit, "getComparator", COMPARATOR) => Self::Comparator(class),
+        (LongConcatSplit, "tryAdvance", ADVANCE) => Self::ConcatAdvance(Kind::Long, false),
+        (IntConcatSplit, "tryAdvance", "(Ljava/util/function/IntConsumer;)Z") => Self::ConcatAdvance(Kind::Int, false),
+        (DoubleConcatSplit, "tryAdvance", "(Ljava/util/function/DoubleConsumer;)Z") => Self::ConcatAdvance(Kind::Double, false),
+        (LongConcatSplit, "forEachRemaining", EACH) => Self::ConcatAdvance(Kind::Long, true),
+        (IntConcatSplit, "forEachRemaining", "(Ljava/util/function/IntConsumer;)V") => Self::ConcatAdvance(Kind::Int, true),
+        (DoubleConcatSplit, "forEachRemaining", "(Ljava/util/function/DoubleConsumer;)V") => Self::ConcatAdvance(Kind::Double, true),
+        (LongConcatSplit, "trySplit", LONG_SPLIT) => Self::ConcatSplit(Kind::Long),
+        (IntConcatSplit, "trySplit", INT_SPLIT) => Self::ConcatSplit(Kind::Int),
+        (DoubleConcatSplit, "trySplit", DOUBLE_SPLIT) => Self::ConcatSplit(Kind::Double),
+        (LongConcatSplit, "estimateSize", "()J") => Self::ConcatEstimate(Kind::Long),
+        (IntConcatSplit, "estimateSize", "()J") => Self::ConcatEstimate(Kind::Int),
+        (DoubleConcatSplit, "estimateSize", "()J") => Self::ConcatEstimate(Kind::Double),
+        (LongConcatSplit, "characteristics", "()I") => Self::ConcatFlags(Kind::Long),
+        (IntConcatSplit, "characteristics", "()I") => Self::ConcatFlags(Kind::Int),
+        (DoubleConcatSplit, "characteristics", "()I") => Self::ConcatFlags(Kind::Double),
+        (LongConcatSplit, "getComparator", COMPARATOR) => Self::ConcatComparator(Kind::Long),
+        (IntConcatSplit, "getComparator", COMPARATOR) => Self::ConcatComparator(Kind::Int),
+        (DoubleConcatSplit, "getComparator", COMPARATOR) => Self::ConcatComparator(Kind::Double),
         (DeferredLongSplit, "tryAdvance", ADVANCE) => Self::Delegate("tryAdvance", ADVANCE),
         (DeferredLongSplit, "forEachRemaining", EACH) => Self::Delegate("forEachRemaining", EACH),
         (DeferredLongSplit, "trySplit", LONG_SPLIT) => Self::Delegate("trySplit", LONG_SPLIT),
@@ -102,7 +138,13 @@ impl Method {
         (DeferredLongSplit, "estimateSize", "()J") => Self::Delegate("estimateSize", "()J"),
         (DeferredLongSplit, "characteristics", "()I") => Self::Delegate("characteristics", "()I"),
         (DeferredLongSplit, "getComparator", COMPARATOR) => Self::Delegate("getComparator", COMPARATOR),
-        (LongSplitCapture, "accept", "(J)V") => Self::Capture,
+        (LongSplitCapture, "accept", "(J)V") => Self::Capture(class),
+        (DoubleSplitCapture, "accept", "(D)V") => Self::Capture(class),
+        (StreamSupport, "doubleStream", DOUBLE_SUPPORT) => Self::Support(Stage::DoubleSpliterator,false),
+        (StreamSupport, "doubleStream", "(Ljava/util/function/Supplier;IZ)Ljava/util/stream/DoubleStream;") => Self::Support(Stage::DoubleSpliterator,true),
+        (IntSplitCapture, "accept", "(I)V") => Self::Capture(class),
+        (StreamSupport, "intStream", INT_SUPPORT) => Self::Support(Stage::IntSpliterator,false),
+        (StreamSupport, "intStream", "(Ljava/util/function/Supplier;IZ)Ljava/util/stream/IntStream;") => Self::Support(Stage::IntSpliterator,true),
         (LongBoxedConsumer, "accept", "(J)V") => Self::Box,
         (LongInputClose, "run", "()V") => Self::CloseInput,
     }
@@ -110,7 +152,7 @@ impl Method {
     pub(super) fn flags(self) -> u16 {
         match self {
             Self::Abstract => ABSTRACT,
-            Self::Support(_) | Self::Concat => STATIC,
+            Self::Support(..) | Self::Concat(_) => STATIC,
             Self::SplitBridge(_) | Self::ConsumerBridge { boxed: false, .. } => BRIDGE | SYNTHETIC,
             _ => 0,
         }
@@ -124,29 +166,33 @@ impl Method {
         let mut locals = Vec::new();
         match self {
             Self::Abstract => code.push(W::Unreachable),
-            Self::View => {
+            Self::View(view) => {
+                let (wrapper, source) = match view {
+                    IntSplit => (IntPipeline, Stage::IntSpliterator),
+                    LongSplit => (LongPipeline, Stage::LongSpliterator),
+                    DoubleSplit => (DoublePipeline, Stage::DoubleSpliterator),
+                    _ => unreachable!(),
+                };
                 let stream = instance(Pipeline, linker);
-                code.extend(long::backing(0, linker));
+                code.extend(field(instance(wrapper, linker), 0, 0));
                 code.extend([W::LocalTee(0), W::Call(linker.stream_helper(Helper::Claim))]);
                 code.extend(field(stream, 0, KIND));
                 code.extend([
-                    W::I32Const(Stage::LongSpliterator as i32),
+                    W::I32Const(source as i32),
                     W::I32Eq,
                     W::If(BlockType::Empty),
                 ]);
                 code.extend(field(stream, 0, ARGUMENT));
-                code.extend([
-                    W::Return,
-                    W::End,
-                    W::LocalGet(0),
-                    W::StructNew(instance(LongSplit, linker)),
-                ]);
+                code.extend([W::Return, W::End]);
+                super::spliterator::new_view(view, linker, &mut code);
             }
-            Self::Support(deferred) => locals = support(deferred, linker, &mut code)?,
-            Self::Concat => locals = concat::create(concat::Kind::Long, linker, &mut code)?,
-            Self::Advance => advance(linker, &mut code)?,
-            Self::ConcatAdvance(each) => {
-                locals = concat::advance(concat::Kind::Long, each, linker, &mut code)?;
+            Self::Support(stage, deferred) => locals = support(stage, deferred, linker, &mut code)?,
+            Self::Concat(kind) => locals = concat::create(kind, linker, &mut code)?,
+            Self::Advance(view, each) => {
+                locals = super::spliterator::advance(view, each, linker, &mut code)?
+            }
+            Self::ConcatAdvance(kind, each) => {
+                locals = concat::advance(kind, each, linker, &mut code)?;
             }
             Self::Each | Self::PrimitiveEach => {
                 nonnull(1, linker, &mut code);
@@ -177,18 +223,22 @@ impl Method {
                     W::Call(call(owner.name(), "trySplit", descriptor, linker)?),
                 ]);
             }
-            Self::TrySplit => locals = split::split(linker, &mut code)?,
-            Self::ConcatSplit => locals = concat::split(concat::Kind::Long, linker, &mut code)?,
-            Self::Estimate | Self::Flags | Self::Comparator => {
-                code.extend(field(instance(LongSplit, linker), 0, 0));
+            Self::TrySplit(view) => {
+                locals = super::spliterator::split_view(view, linker, &mut code)
+            }
+            Self::ConcatSplit(kind) => locals = concat::split(kind, linker, &mut code)?,
+            Self::Estimate(view) | Self::Flags(view) | Self::Comparator(view) => {
+                let view = instance(view, linker);
+                super::spliterator::prepare_view(view, linker, &mut code);
+                code.extend(field(view, 0, 0));
                 code.push(W::Call(linker.stream_helper(
-                    if matches!(self, Self::Estimate) {
+                    if matches!(self, Self::Estimate(_)) {
                         Helper::LongSplitEstimate
                     } else {
                         Helper::LongSplitFlags
                     },
                 )));
-                if matches!(self, Self::Comparator) {
+                if matches!(self, Self::Comparator(_)) {
                     code.extend([
                         W::I32Const(SORTED),
                         W::I32And,
@@ -201,12 +251,12 @@ impl Method {
                     code.extend([W::End, W::RefNull(NULL_REF)]);
                 }
             }
-            Self::ConcatEstimate => {
-                locals = concat::estimate(concat::Kind::Long, linker, &mut code)?;
+            Self::ConcatEstimate(kind) => {
+                locals = concat::estimate(kind, linker, &mut code)?;
             }
-            Self::ConcatFlags => concat::flags(concat::Kind::Long, linker, &mut code)?,
-            Self::ConcatComparator => {
-                concat::comparator(concat::Kind::Long, linker, &mut code)?;
+            Self::ConcatFlags(kind) => concat::flags(kind, linker, &mut code)?,
+            Self::ConcatComparator(kind) => {
+                concat::comparator(kind, linker, &mut code)?;
             }
             Self::Delegate(name, descriptor) => {
                 code.extend([
@@ -223,12 +273,9 @@ impl Method {
                     linker,
                 )?));
             }
-            Self::Capture => code.extend(write(
-                instance(LongSplitCapture, linker),
-                0,
-                0,
-                W::LocalGet(1),
-            )),
+            Self::Capture(owner) => {
+                code.extend(write(instance(owner, linker), 0, 0, W::LocalGet(1)))
+            }
             Self::Box => {
                 code.extend(field(instance(LongBoxedConsumer, linker), 0, 0));
                 code.extend([
@@ -248,6 +295,7 @@ impl Method {
 }
 
 fn support<R: Read + Seek>(
+    stage: Stage,
     deferred: bool,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
@@ -257,7 +305,15 @@ fn support<R: Read + Seek>(
         code.extend([
             W::LocalGet(0),
             W::RefNull(NULL_REF),
-            W::StructNew(instance(DeferredLongSplit, linker)),
+            W::StructNew(instance(
+                match stage {
+                    Stage::LongSpliterator => DeferredLongSplit,
+                    Stage::IntSpliterator => DeferredIntSplit,
+                    Stage::DoubleSpliterator => DeferredDoubleSplit,
+                    _ => unreachable!(),
+                },
+                linker,
+            )),
             W::LocalSet(3),
         ]);
         (3, 1, 2, 3, vec![PAYLOAD])
@@ -286,7 +342,7 @@ fn support<R: Read + Seek>(
     };
     // The source has no positional fence. Keep its stream flags in that slot.
     pipeline::source(
-        Stage::LongSpliterator,
+        stage,
         W::LocalGet(split),
         W::I32Const(0),
         W::LocalGet(flags),
@@ -296,41 +352,13 @@ fn support<R: Read + Seek>(
     code.push(W::LocalSet(stream));
     pipeline::set_parallel(stream, W::LocalGet(parallel), linker, code);
     code.push(W::LocalGet(stream));
-    long::wrap(linker, code);
+    match stage {
+        Stage::LongSpliterator => long::wrap(linker, code),
+        Stage::IntSpliterator => int::wrap(linker, code),
+        Stage::DoubleSpliterator => double::wrap(linker, code),
+        _ => unreachable!(),
+    }
     Ok(locals)
-}
-
-fn advance<R: Read + Seek>(linker: &mut Linker<R>, code: &mut Vec<W<'static>>) -> Result<()> {
-    nonnull(1, linker, code);
-    let view = instance(LongSplit, linker);
-    let stream = instance(Pipeline, linker);
-    code.extend(field(view, 0, 0));
-    code.extend([
-        W::Call(linker.stream_helper(Helper::Take)),
-        W::I32Eqz,
-        W::If(BlockType::Empty),
-    ]);
-    code.extend(field(view, 0, 0));
-    code.extend([
-        W::RefNull(NULL_REF),
-        W::I32Const(1),
-        W::Call(linker.stream_helper(Helper::ReleaseNested)),
-        W::I32Const(0),
-        W::Return,
-        W::End,
-        W::LocalGet(1),
-    ]);
-    code.extend(field(view, 0, 0));
-    code.extend([
-        cast(stream),
-        W::StructGet {
-            struct_type_index: stream,
-            field_index: LONG_VALUE,
-        },
-        W::Call(call(LONG_CONSUMER, "accept", "(J)V", linker)?),
-        W::I32Const(1),
-    ]);
-    Ok(())
 }
 
 fn bridge<R: Read + Seek>(
@@ -370,6 +398,8 @@ fn bridge<R: Read + Seek>(
 }
 
 pub(super) fn pull<R: Read + Seek>(
+    stage: Stage,
+    resolve: Helper,
     stream: u32,
     temporary: u32,
     value: u32,
@@ -377,7 +407,21 @@ pub(super) fn pull<R: Read + Seek>(
     code: &mut Vec<W<'static>>,
 ) -> Result<()> {
     use pipeline::STORAGE;
-    let receiver = instance(LongSplitCapture, linker);
+    let (capture, interface, descriptor) = match stage {
+        Stage::LongSpliterator => (LongSplitCapture, LongSpliterator.name(), ADVANCE),
+        Stage::IntSpliterator => (
+            IntSplitCapture,
+            "java/util/Spliterator$OfInt",
+            "(Ljava/util/function/IntConsumer;)Z",
+        ),
+        Stage::DoubleSpliterator => (
+            DoubleSplitCapture,
+            "java/util/Spliterator$OfDouble",
+            "(Ljava/util/function/DoubleConsumer;)Z",
+        ),
+        _ => unreachable!(),
+    };
+    let receiver = instance(capture, linker);
     code.extend(field(stream, 0, STORAGE));
     code.extend([
         W::LocalTee(temporary),
@@ -390,73 +434,87 @@ pub(super) fn pull<R: Read + Seek>(
     code.push(W::End);
     code.extend(field(stream, 0, ARGUMENT));
     code.extend([
+        W::Call(linker.stream_helper(resolve)),
         W::LocalGet(temporary),
-        W::Call(call(LongSpliterator.name(), "tryAdvance", ADVANCE, linker)?),
+        W::Call(call(interface, "tryAdvance", descriptor, linker)?),
         W::I32Eqz,
     ]);
     pipeline::return_if_exhausted(code);
     code.extend(field(receiver, temporary, 0));
+    match stage {
+        Stage::IntSpliterator => code.push(W::I64ExtendI32S),
+        Stage::DoubleSpliterator => code.push(W::I64ReinterpretF64),
+        _ => {}
+    }
     code.push(W::LocalSet(value));
     long::finish(stream, value, code);
     Ok(())
 }
 
 pub(super) fn release<R: Read + Seek>(linker: &mut Linker<R>) -> Result<(Signature, Body)> {
-    let view = instance(LongSplit, linker);
-    let concat = instance(LongConcatSplit, linker);
-    let deferred = instance(DeferredLongSplit, linker);
     let release_nested = linker.stream_helper(Helper::ReleaseNested);
-    let inner = linker.stream_helper(Helper::ReleaseLongSplit);
-    let mut code = vec![
-        W::LocalGet(0),
-        W::RefTestNonNull(HeapType::Concrete(view)),
-        W::If(BlockType::Empty),
-    ];
-    code.extend(field(view, 0, 0));
-    code.extend([
-        W::RefNull(NULL_REF),
-        W::I32Const(1),
-        W::Call(release_nested),
-        W::Return,
-        W::End,
-        W::LocalGet(0),
-        W::RefTestNonNull(HeapType::Concrete(deferred)),
-        W::If(BlockType::Empty),
-    ]);
-    code.extend(field(deferred, 0, RESOLVED_SPLIT));
-    code.extend([
-        W::Call(inner),
-        W::Return,
-        W::End,
-        W::LocalGet(0),
-        W::RefTestNonNull(HeapType::Concrete(concat)),
-        W::If(BlockType::Empty),
-    ]);
+    let inner = linker.stream_helper(Helper::ReleasePrimitiveSplit);
     let suppress = call(
         "java/lang/Throwable",
         "addSuppressed",
         "(Ljava/lang/Throwable;)V",
         linker,
     )?;
-    for input in [concat::LEFT, concat::RIGHT] {
-        let mut release = field(concat, 0, input).to_vec();
-        release.push(W::Call(inner));
-        pipeline::catch_close(release, 1, 2, suppress, &mut code);
+    let mut code = Vec::new();
+    for (view, deferred, concat) in [
+        (IntSplit, DeferredIntSplit, IntConcatSplit),
+        (LongSplit, DeferredLongSplit, LongConcatSplit),
+        (DoubleSplit, DeferredDoubleSplit, DoubleConcatSplit),
+    ] {
+        let view = instance(view, linker);
+        let deferred = instance(deferred, linker);
+        let concat = instance(concat, linker);
+        code.extend([
+            W::LocalGet(0),
+            W::RefTestNonNull(HeapType::Concrete(view)),
+            W::If(BlockType::Empty),
+        ]);
+        code.extend(field(view, 0, 0));
+        code.extend([
+            W::RefNull(NULL_REF),
+            W::I32Const(1),
+            W::Call(release_nested),
+            W::Return,
+            W::End,
+            W::LocalGet(0),
+            W::RefTestNonNull(HeapType::Concrete(deferred)),
+            W::If(BlockType::Empty),
+        ]);
+        code.extend(field(deferred, 0, RESOLVED_SPLIT));
+        code.extend([
+            W::Call(inner),
+            W::Return,
+            W::End,
+            W::LocalGet(0),
+            W::RefTestNonNull(HeapType::Concrete(concat)),
+            W::If(BlockType::Empty),
+        ]);
+        for input in [concat::LEFT, concat::RIGHT] {
+            let mut release = field(concat, 0, input).to_vec();
+            release.push(W::Call(inner));
+            pipeline::catch_close(release, 1, 2, suppress, &mut code);
+        }
+        code.extend([
+            W::LocalGet(1),
+            W::RefIsNull,
+            W::I32Eqz,
+            W::If(BlockType::Empty),
+            W::LocalGet(1),
+            W::Throw(TAG),
+            W::End,
+            W::Return,
+            W::End,
+        ]);
     }
-    code.extend([
-        W::LocalGet(1),
-        W::RefIsNull,
-        W::I32Eqz,
-        W::If(BlockType::Empty),
-        W::LocalGet(1),
-        W::Throw(TAG),
-        W::End,
-        W::End,
-        W::End,
-    ]);
+    code.push(W::End);
     let split = linker
         .classes
-        .load_builtin(Builtin::Streams(LongSpliterator));
+        .load_builtin(Builtin::Streams(PrimitiveSpliterator));
     Ok((
         Signature {
             params: vec![Value::Ref(split)],
@@ -472,6 +530,8 @@ pub(super) fn resolve<R: Read + Seek>(
 ) -> Result<(Signature, Body)> {
     let class = instance(deferred, linker);
     let split = linker.classes.load_builtin(match deferred {
+        DeferredIntSplit => Builtin::Collections(collections::Class::IntSpliterator),
+        DeferredDoubleSplit => Builtin::Collections(collections::Class::DoubleSpliterator),
         DeferredLongSplit => Builtin::Streams(LongSpliterator),
         DeferredReferenceSplit => Builtin::Collections(collections::Class::Spliterator),
         _ => unreachable!(),

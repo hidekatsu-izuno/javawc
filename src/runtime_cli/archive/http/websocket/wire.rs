@@ -19,10 +19,12 @@ pub(super) struct Decoder {
     current: Option<Header>,
     message: Option<u8>,
     incomplete_text: Vec<u8>,
+    invalid_text: bool,
 }
 
 struct Header {
     opcode: u8,
+    continuation: bool,
     remaining: u64,
     last: bool,
 }
@@ -36,6 +38,10 @@ pub(super) enum Incoming {
 }
 
 impl Decoder {
+    pub(super) fn failure_status(&self) -> u16 {
+        if self.invalid_text { 1007 } else { 1002 }
+    }
+
     pub(super) async fn next(
         &mut self,
         reader: &mut (impl AsyncRead + Unpin),
@@ -47,9 +53,12 @@ impl Decoder {
                 };
                 match header.opcode {
                     CONTINUATION => {
-                        header.opcode = self
-                            .message
-                            .ok_or_else(|| invalid("Unexpected continuation frame"))?;
+                        header.opcode = self.message.ok_or_else(|| {
+                            invalid(&format!(
+                                "Unexpected frame CONTINUATION (fin={})",
+                                header.last
+                            ))
+                        })?;
                         if header.last {
                             self.message = None;
                         }
@@ -72,13 +81,17 @@ impl Decoder {
             reader.read_exact(&mut payload).await?;
             header.remaining -= length as u64;
             let opcode = header.opcode;
+            let continuation = header.continuation;
             let last = header.last && header.remaining == 0;
             if header.remaining == 0 {
                 self.current = None;
             }
             match opcode {
                 TEXT => {
-                    if let Some(text) = self.text(payload, last)? {
+                    let text = self.text(payload, last, continuation).inspect_err(|_| {
+                        self.invalid_text = true;
+                    })?;
+                    if let Some(text) = text {
                         return Ok(Some(Incoming::Text(text, last)));
                     }
                 }
@@ -91,7 +104,19 @@ impl Decoder {
         }
     }
 
-    fn text(&mut self, data: Vec<u8>, last: bool) -> io::Result<Option<String>> {
+    fn text(
+        &mut self,
+        data: Vec<u8>,
+        last: bool,
+        continuation: bool,
+    ) -> io::Result<Option<String>> {
+        let malformed = || {
+            invalid(if continuation {
+                "Invalid UTF-8 in frame CONTINUATION"
+            } else {
+                "Invalid UTF-8 in frame TEXT"
+            })
+        };
         let bytes = if self.incomplete_text.is_empty() {
             data
         } else {
@@ -104,16 +129,14 @@ impl Decoder {
             Err(error) => {
                 let failure = error.utf8_error();
                 if last || failure.error_len().is_some() {
-                    return Err(invalid("Invalid UTF-8 in a WebSocket text message"));
+                    return Err(malformed());
                 }
                 let mut valid = error.into_bytes();
                 self.incomplete_text = valid.split_off(failure.valid_up_to());
                 if valid.is_empty() {
                     Ok(None)
                 } else {
-                    String::from_utf8(valid)
-                        .map(Some)
-                        .map_err(|_| invalid("Invalid UTF-8 in a WebSocket text message"))
+                    String::from_utf8(valid).map(Some).map_err(|_| malformed())
                 }
             }
         }
@@ -161,6 +184,7 @@ async fn read_header(reader: &mut (impl AsyncRead + Unpin)) -> io::Result<Option
     };
     Ok(Some(Header {
         opcode,
+        continuation: opcode == CONTINUATION,
         remaining,
         last,
     }))

@@ -193,6 +193,7 @@ pub(super) enum Builtin {
     CharConversionException,
     MalformedURLException,
     ProtocolException,
+    FailWebSocketException,
     HttpRetryException,
     UnknownServiceException,
     FileNotFoundException,
@@ -428,6 +429,9 @@ impl Builtin {
             Self::CharConversionException => "java/io/CharConversionException",
             Self::MalformedURLException => "java/net/MalformedURLException",
             Self::ProtocolException => "java/net/ProtocolException",
+            Self::FailWebSocketException => {
+                "jdk/internal/net/http/websocket/FailWebSocketException"
+            }
             Self::HttpRetryException => "java/net/HttpRetryException",
             Self::UnknownServiceException => "java/net/UnknownServiceException",
             Self::FileNotFoundException => "java/io/FileNotFoundException",
@@ -622,6 +626,7 @@ impl Builtin {
         Self::CharConversionException,
         Self::MalformedURLException,
         Self::ProtocolException,
+        Self::FailWebSocketException,
         Self::HttpRetryException,
         Self::UnknownServiceException,
         Self::FileNotFoundException,
@@ -711,10 +716,10 @@ impl Builtin {
             )
             .chain(annotation::Class::ALL.iter().copied().map(Self::Annotation))
             .chain(
-                annotation::servlet::Class::ALL
+                annotation::jakarta::Class::ALL
                     .iter()
                     .copied()
-                    .map(|class| Self::Annotation(annotation::Class::Servlet(class))),
+                    .map(|class| Self::Annotation(annotation::Class::Jakarta(class))),
             )
             .chain(generic::Class::ALL.iter().copied().map(Self::Generic))
             .chain(compiler::Class::ALL.into_iter().map(Self::Compiler))
@@ -838,6 +843,12 @@ impl Builtin {
         )
     }
     pub fn since(self) -> u16 {
+        if self == Self::FailWebSocketException {
+            return 11;
+        }
+        if self == Self::ZipReader(super::zip_reader::Class::Crc32c) {
+            return 9;
+        }
         if self.is_template() {
             return 21;
         }
@@ -987,6 +998,8 @@ impl Builtin {
             Self::Record
                 | Self::RecordComponent
                 | Self::Streams(streams::Class::LongMapMultiConsumer)
+                | Self::Streams(streams::Class::IntMapMultiConsumer)
+                | Self::Streams(streams::Class::DoubleMapMultiConsumer)
                 | Self::FormatError(crate::wasm::archive_runtime::formatter::Error::ArgumentIndex)
         ) {
             16
@@ -1245,6 +1258,7 @@ impl Builtin {
             | Self::ConcurrentModificationException
             | Self::IndexOutOfBoundsException
             | Self::ArrayStoreException
+            | Self::FailWebSocketException
             | Self::NegativeArraySizeException => Some(Self::RuntimeException),
             Self::ArrayIndexOutOfBoundsException | Self::StringIndexOutOfBoundsException => {
                 Some(Self::IndexOutOfBoundsException)
@@ -1934,11 +1948,20 @@ impl Builtin {
     }
 }
 
+/// Definitions still waiting for a supertype, grouped by defining loader.
+/// Delegation can only go from a Boot application to its parent.
+#[derive(Clone, Copy, Default, Eq, Hash, PartialEq)]
+pub(super) struct DefinitionDepth {
+    pub application: u32,
+    pub system: u32,
+}
+
 /// A resolution error known from the closed archive classpath.
 pub(super) struct LinkageFailure {
     pub class: Builtin,
     pub message: Option<String>,
     pub loader_owner: Option<u32>,
+    pub definitions: DefinitionDepth,
     detail: String,
 }
 
@@ -1948,6 +1971,7 @@ impl LinkageFailure {
             class,
             message: None,
             loader_owner: None,
+            definitions: DefinitionDepth::default(),
             detail: detail.to_string(),
         }
     }
@@ -1963,6 +1987,7 @@ impl LinkageFailure {
             class: Builtin::NoClassDefFoundError,
             message: Some(name.to_owned()),
             loader_owner: None,
+            definitions: DefinitionDepth::default(),
             detail: format!("class {name} is absent from this archive's classpath"),
         }
     }

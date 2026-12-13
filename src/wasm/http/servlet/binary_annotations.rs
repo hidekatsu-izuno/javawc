@@ -1,5 +1,6 @@
 //! Servlet deployment annotations on classfiles in a WAR.
 
+use crate::java::classfile::JakartaNamespace;
 use std::{
     collections::HashSet,
     io::{Read, Seek},
@@ -31,7 +32,7 @@ const DISPATCHER: &str = "Ljakarta/servlet/DispatcherType;";
 pub(super) fn scan<R: Read + Seek>(
     archive: &mut BinaryArchive<R>,
     libraries: &Libraries,
-    remap: bool,
+    namespace: JakartaNamespace<'_>,
 ) -> crate::wasm::Result<DeploymentAnnotations> {
     let mut deployment = DeploymentAnnotations::default();
     let (mut servlets, mut filters, mut listeners) =
@@ -40,7 +41,7 @@ pub(super) fn scan<R: Read + Seek>(
         for entry in entries {
             let result = (|| -> Result<()> {
                 let bytes = archive.read_entry(unit, entry)?;
-                let annotations = runtime_annotations(&bytes, remap, |descriptor| {
+                let annotations = runtime_annotations(&bytes, namespace, |descriptor| {
                     matches!(
                         descriptor,
                         SERVLET | FILTER | LISTENER | MULTIPART | DECLARE_ROLES | RUN_AS
@@ -50,7 +51,8 @@ pub(super) fn scan<R: Read + Seek>(
                     return Ok(());
                 }
                 let path = &archive.units()[unit].entries[entry].name;
-                let class = path.strip_suffix(".class").unwrap().replace('/', ".");
+                let class =
+                    namespace.binary_name(&path.strip_suffix(".class").unwrap().replace('/', "."));
                 for annotation in annotations {
                     let values = Values(&annotation);
                     match annotation.descriptor.as_str() {

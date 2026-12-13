@@ -27,9 +27,9 @@ pub(in crate::wasm::bytecode) const DEF: u32 = IN + 1;
 pub(in crate::wasm::bytecode) const BUFFER: u32 = IN + 2;
 pub(in crate::wasm::bytecode) const BUFFER_LEN: u32 = IN + 3;
 pub(super) const CLOSED: u32 = IN + 4;
-const OWNED: u32 = IN + 5;
-const EOF: u32 = IN + 6;
-const SINGLE: u32 = IN + 7;
+pub(super) const OWNED: u32 = IN + 5;
+pub(super) const EOF: u32 = IN + 6;
+pub(super) const SINGLE: u32 = IN + 7;
 pub(super) const FIELDS: &[ValType] = &[
     PAYLOAD,
     PAYLOAD,
@@ -95,27 +95,7 @@ impl Method {
             }
             Self::One => {
                 require_open(class, linker, code);
-                let read = virtual_call(OWNER, "read", RANGE, linker)?;
-                code.push(W::LocalGet(0));
-                field(class, SINGLE, 0, code);
-                code.extend([
-                    W::LocalTee(1),
-                    W::I32Const(0),
-                    W::I32Const(1),
-                    W::Call(read),
-                    W::LocalTee(2),
-                    W::I32Const(-1),
-                    W::I32Eq,
-                    W::If(BlockType::Result(ValType::I32)),
-                    W::LocalGet(2),
-                    W::Else,
-                    W::LocalGet(1),
-                    cast(bytes),
-                    W::I32Const(0),
-                    W::ArrayGetU(bytes),
-                    W::End,
-                ]);
-                Ok(vec![PAYLOAD, ValType::I32])
+                one(class, bytes, OWNER, linker, code)
             }
             Self::Read => read_range(class, bytes, linker, code),
             Self::Available => {
@@ -128,7 +108,7 @@ impl Method {
                 code.push(W::I32Eqz);
                 Ok(vec![])
             }
-            Self::Skip => skip(class, bytes, linker, code),
+            Self::Skip => skip(class, bytes, OWNER, linker, code),
             Self::Fill => fill(class, bytes, linker, code),
             Self::Close => {
                 field(class, CLOSED, 0, code);
@@ -303,32 +283,7 @@ fn read_range<R: Read + Seek>(
         W::Unreachable,
     ]);
     exceptions::close_catch(code);
-    let format = linker.classes.load_builtin(FORMAT_ERROR);
-    code.extend([
-        W::LocalTee(ERROR),
-        W::RefTestNonNull(wasm_encoder::HeapType::Concrete(format)),
-        W::I32Eqz,
-        W::If(BlockType::Empty),
-        W::LocalGet(ERROR),
-        W::Throw(TAG),
-        W::End,
-    ]);
-    code.extend([
-        W::LocalGet(ERROR),
-        W::Call(virtual_call(
-            Builtin::Throwable,
-            "getMessage",
-            "()Ljava/lang/String;",
-            linker,
-        )?),
-        W::LocalTee(ERROR),
-        W::RefIsNull,
-        W::If(BlockType::Empty),
-        W::Call(word("Invalid ZLIB data format", linker)),
-        W::LocalSet(ERROR),
-        W::End,
-    ]);
-    exceptions::throw_new_with_message(linker.exception(ZIP_ERROR), W::LocalGet(ERROR), code);
+    format_error(ERROR, linker, code)?;
     Ok(vec![ValType::I32, PAYLOAD])
 }
 
@@ -376,9 +331,10 @@ fn fill<R: Read + Seek>(
     Ok(vec![PAYLOAD, ValType::I32])
 }
 
-fn skip<R: Read + Seek>(
+pub(super) fn skip<R: Read + Seek>(
     class: u32,
     bytes: u32,
+    owner: Builtin,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
@@ -429,7 +385,7 @@ fn skip<R: Read + Seek>(
         W::I32Const(512),
         W::I32LtS,
         W::Select,
-        W::Call(virtual_call(OWNER, "read", RANGE, linker)?),
+        W::Call(virtual_call(owner, "read", RANGE, linker)?),
         W::LocalTee(COUNT),
         W::I32Const(-1),
         W::I32Eq,
@@ -481,4 +437,68 @@ pub(super) fn raise<R: Read + Seek>(
         W::Call(word(message, linker)),
         code,
     );
+}
+
+pub(super) fn one<R: Read + Seek>(
+    class: u32,
+    bytes: u32,
+    owner: Builtin,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    let read = virtual_call(owner, "read", RANGE, linker)?;
+    code.push(W::LocalGet(0));
+    field(class, SINGLE, 0, code);
+    code.extend([
+        W::LocalTee(1),
+        W::I32Const(0),
+        W::I32Const(1),
+        W::Call(read),
+        W::LocalTee(2),
+        W::I32Const(-1),
+        W::I32Eq,
+        W::If(BlockType::Result(ValType::I32)),
+        W::LocalGet(2),
+        W::Else,
+        W::LocalGet(1),
+        cast(bytes),
+        W::I32Const(0),
+        W::ArrayGetU(bytes),
+        W::End,
+    ]);
+    Ok(vec![PAYLOAD, ValType::I32])
+}
+
+pub(super) fn format_error<R: Read + Seek>(
+    error: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let format = linker.classes.load_builtin(FORMAT_ERROR);
+    code.extend([
+        W::LocalTee(error),
+        W::RefTestNonNull(wasm_encoder::HeapType::Concrete(format)),
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+        W::LocalGet(error),
+        W::Throw(TAG),
+        W::End,
+    ]);
+    code.extend([
+        W::LocalGet(error),
+        W::Call(virtual_call(
+            Builtin::Throwable,
+            "getMessage",
+            "()Ljava/lang/String;",
+            linker,
+        )?),
+        W::LocalTee(error),
+        W::RefIsNull,
+        W::If(BlockType::Empty),
+        W::Call(word("Invalid ZLIB data format", linker)),
+        W::LocalSet(error),
+        W::End,
+    ]);
+    exceptions::throw_new_with_message(linker.exception(ZIP_ERROR), W::LocalGet(error), code);
+    Ok(())
 }

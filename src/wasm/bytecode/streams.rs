@@ -5,11 +5,11 @@ mod double;
 mod double_statistics;
 mod int;
 mod long;
-mod long_iterator_defaults;
 mod long_split;
 mod long_statistics;
 mod optional;
 mod pipeline;
+mod primitive_iterator;
 mod sort;
 mod spliterator;
 mod terminals;
@@ -51,8 +51,8 @@ const BI_FUNCTION: &str = "java/util/function/BiFunction";
 const COLLECTION: &str = "java/util/Collection";
 const ITER: &str = "java/util/Iterator";
 
-#[derive(Clone, Copy, Eq, PartialEq)]
-pub(super) enum Class {
+#[derive(Clone, Copy, Eq, Hash, PartialEq)]
+pub(in crate::wasm::bytecode) enum Class {
     Base,
     Stream,
     LongStream,
@@ -61,27 +61,57 @@ pub(super) enum Class {
     IntPipeline,
     DoublePipeline,
     LongPipeline,
+    ReferenceBuilder,
+    ReferenceBuilderImpl,
+    IntBuilder,
+    IntBuilderImpl,
+    DoubleBuilder,
+    DoubleBuilderImpl,
     LongBuilder,
     LongBuilderImpl,
+    IntMapMultiConsumer,
+    DoubleMapMultiConsumer,
+    ReferenceMultiMapper,
+    ReferenceToIntMultiMapper,
+    ReferenceToLongMultiMapper,
+    ReferenceToDoubleMultiMapper,
+    IntMultiMapper,
+    DoubleMultiMapper,
     LongMapMultiConsumer,
     LongOutputBuffer,
     LongMultiFlatMapper,
+    ReferenceMultiTerminal,
+    IntMultiTerminal,
+    DoubleMultiTerminal,
     LongMultiTerminal,
     PrimitiveIterator,
     LongIterator,
+    DoubleIterator,
+    DoubleCursor,
+    IntIterator,
+    IntCursor,
     LongCursor,
     PrimitiveSpliterator,
     LongSpliterator,
+    IntSplit,
+    DoubleSplit,
     LongSplit,
     LongConcatSplit,
+    DoubleConcatSplit,
+    IntConcatSplit,
     DeferredReferenceSplit,
     DeferredLongSplit,
+    DeferredDoubleSplit,
+    DeferredIntSplit,
     LongSplitCapture,
+    DoubleSplitCapture,
+    IntSplitCapture,
     LongBoxedConsumer,
     LongInputClose,
     OptionalInt,
     OptionalLong,
     OptionalDouble,
+    IntSummaryStatistics,
     LongSummaryStatistics,
     DoubleSummaryStatistics,
     StreamSupport,
@@ -103,6 +133,20 @@ pub(super) enum Class {
     CollectionCombiner,
     IdentityFinisher,
     ChainedFunction,
+    JsonCollectors,
+    JsonArraySupplier,
+    JsonObjectSupplier,
+    JsonArrayAccumulator,
+    JsonEntryAccumulator,
+    JsonMappedAccumulator,
+    JsonGroupAccumulator,
+    JsonGroupEntry,
+    JsonArrayCombiner,
+    JsonObjectCombiner,
+    JsonGroupCombiner,
+    JsonArrayFinish,
+    JsonObjectFinish,
+    JsonGroupFinish,
     JoinSupplier,
     JoinAccumulator,
     JoinCombiner,
@@ -130,27 +174,57 @@ impl Class {
         Self::IntPipeline,
         Self::DoublePipeline,
         Self::LongPipeline,
+        Self::ReferenceBuilder,
+        Self::ReferenceBuilderImpl,
+        Self::IntBuilder,
+        Self::IntBuilderImpl,
+        Self::DoubleBuilder,
+        Self::DoubleBuilderImpl,
         Self::LongBuilder,
         Self::LongBuilderImpl,
+        Self::IntMapMultiConsumer,
+        Self::DoubleMapMultiConsumer,
+        Self::ReferenceMultiMapper,
+        Self::ReferenceToIntMultiMapper,
+        Self::ReferenceToLongMultiMapper,
+        Self::ReferenceToDoubleMultiMapper,
+        Self::IntMultiMapper,
+        Self::DoubleMultiMapper,
         Self::LongMapMultiConsumer,
         Self::LongOutputBuffer,
         Self::LongMultiFlatMapper,
+        Self::ReferenceMultiTerminal,
+        Self::IntMultiTerminal,
+        Self::DoubleMultiTerminal,
         Self::LongMultiTerminal,
         Self::PrimitiveIterator,
         Self::LongIterator,
+        Self::DoubleIterator,
+        Self::DoubleCursor,
+        Self::IntIterator,
+        Self::IntCursor,
         Self::LongCursor,
         Self::PrimitiveSpliterator,
         Self::LongSpliterator,
+        Self::IntSplit,
+        Self::DoubleSplit,
         Self::LongSplit,
         Self::LongConcatSplit,
+        Self::DoubleConcatSplit,
+        Self::IntConcatSplit,
         Self::DeferredReferenceSplit,
         Self::DeferredLongSplit,
+        Self::DeferredDoubleSplit,
+        Self::DeferredIntSplit,
         Self::LongSplitCapture,
+        Self::DoubleSplitCapture,
+        Self::IntSplitCapture,
         Self::LongBoxedConsumer,
         Self::LongInputClose,
         Self::OptionalInt,
         Self::OptionalLong,
         Self::OptionalDouble,
+        Self::IntSummaryStatistics,
         Self::LongSummaryStatistics,
         Self::DoubleSummaryStatistics,
         Self::StreamSupport,
@@ -172,6 +246,20 @@ impl Class {
         Self::CollectionCombiner,
         Self::IdentityFinisher,
         Self::ChainedFunction,
+        Self::JsonCollectors,
+        Self::JsonArraySupplier,
+        Self::JsonObjectSupplier,
+        Self::JsonArrayAccumulator,
+        Self::JsonEntryAccumulator,
+        Self::JsonMappedAccumulator,
+        Self::JsonGroupAccumulator,
+        Self::JsonGroupEntry,
+        Self::JsonArrayCombiner,
+        Self::JsonObjectCombiner,
+        Self::JsonGroupCombiner,
+        Self::JsonArrayFinish,
+        Self::JsonObjectFinish,
+        Self::JsonGroupFinish,
         Self::JoinSupplier,
         Self::JoinAccumulator,
         Self::JoinCombiner,
@@ -199,19 +287,44 @@ impl Class {
             Self::IntPipeline => "javawc/internal/IntStream",
             Self::DoublePipeline => "javawc/internal/DoubleStream",
             Self::LongPipeline => "javawc/internal/LongStream",
+            Self::ReferenceBuilder => "java/util/stream/Stream$Builder",
+            Self::ReferenceBuilderImpl => "javawc/internal/StreamBuilder",
+            Self::IntBuilder => "java/util/stream/IntStream$Builder",
+            Self::IntBuilderImpl => "javawc/internal/IntStreamBuilder",
+            Self::DoubleBuilder => "java/util/stream/DoubleStream$Builder",
+            Self::DoubleBuilderImpl => "javawc/internal/DoubleStreamBuilder",
             Self::LongBuilder => "java/util/stream/LongStream$Builder",
             Self::LongBuilderImpl => "javawc/internal/LongStreamBuilder",
+            Self::IntMapMultiConsumer => "java/util/stream/IntStream$IntMapMultiConsumer",
+            Self::DoubleMapMultiConsumer => "java/util/stream/DoubleStream$DoubleMapMultiConsumer",
+            Self::ReferenceMultiMapper => "javawc/internal/ReferenceMultiMapper",
+            Self::ReferenceToIntMultiMapper => "javawc/internal/ReferenceToIntMultiMapper",
+            Self::ReferenceToLongMultiMapper => "javawc/internal/ReferenceToLongMultiMapper",
+            Self::ReferenceToDoubleMultiMapper => "javawc/internal/ReferenceToDoubleMultiMapper",
+            Self::IntMultiMapper => "javawc/internal/IntMultiMapper",
+            Self::DoubleMultiMapper => "javawc/internal/DoubleMultiMapper",
             Self::LongMapMultiConsumer => "java/util/stream/LongStream$LongMapMultiConsumer",
             Self::LongOutputBuffer => "javawc/internal/LongStreamOutputBuffer",
             Self::LongMultiFlatMapper => "javawc/internal/LongMapMultiFlatMapper",
+            Self::ReferenceMultiTerminal => "javawc/internal/ReferenceMapMultiTerminal",
+            Self::IntMultiTerminal => "javawc/internal/IntMapMultiTerminal",
+            Self::DoubleMultiTerminal => "javawc/internal/DoubleMapMultiTerminal",
             Self::LongMultiTerminal => "javawc/internal/LongMapMultiTerminal",
             Self::PrimitiveIterator => "java/util/PrimitiveIterator",
             Self::LongIterator => "java/util/PrimitiveIterator$OfLong",
+            Self::IntIterator => "java/util/PrimitiveIterator$OfInt",
+            Self::IntCursor => "javawc/internal/IntStreamIterator",
+            Self::DoubleIterator => "java/util/PrimitiveIterator$OfDouble",
+            Self::DoubleCursor => "javawc/internal/DoubleStreamIterator",
             Self::LongCursor => "javawc/internal/LongStreamIterator",
             Self::PrimitiveSpliterator => "java/util/Spliterator$OfPrimitive",
             Self::LongSpliterator => "java/util/Spliterator$OfLong",
+            Self::IntSplit => "javawc/internal/IntStreamSpliterator",
+            Self::DoubleSplit => "javawc/internal/DoubleStreamSpliterator",
             Self::LongSplit => "javawc/internal/LongStreamSpliterator",
             Self::LongConcatSplit => "java/util/stream/Streams$ConcatSpliterator$OfLong",
+            Self::DoubleConcatSplit => "java/util/stream/Streams$ConcatSpliterator$OfDouble",
+            Self::IntConcatSplit => "java/util/stream/Streams$ConcatSpliterator$OfInt",
             Self::DeferredReferenceSplit => {
                 "java/util/stream/StreamSpliterators$DelegatingSpliterator"
             }
@@ -219,11 +332,20 @@ impl Class {
                 "java/util/stream/StreamSpliterators$DelegatingSpliterator$OfLong"
             }
             Self::LongSplitCapture => "javawc/internal/LongSpliteratorCapture",
+            Self::DoubleSplitCapture => "javawc/internal/DoubleSpliteratorCapture",
+            Self::DeferredDoubleSplit => {
+                "java/util/stream/StreamSpliterators$DelegatingSpliterator$OfDouble"
+            }
+            Self::IntSplitCapture => "javawc/internal/IntSpliteratorCapture",
+            Self::DeferredIntSplit => {
+                "java/util/stream/StreamSpliterators$DelegatingSpliterator$OfInt"
+            }
             Self::LongBoxedConsumer => "javawc/internal/LongBoxedConsumer",
             Self::LongInputClose => "javawc/internal/LongStreamCloseHandler",
             Self::OptionalInt => "java/util/OptionalInt",
             Self::OptionalLong => "java/util/OptionalLong",
             Self::OptionalDouble => "java/util/OptionalDouble",
+            Self::IntSummaryStatistics => "java/util/IntSummaryStatistics",
             Self::LongSummaryStatistics => "java/util/LongSummaryStatistics",
             Self::DoubleSummaryStatistics => "java/util/DoubleSummaryStatistics",
             Self::StreamSupport => "java/util/stream/StreamSupport",
@@ -245,6 +367,20 @@ impl Class {
             Self::CollectionCombiner => "javawc/internal/CollectorCollectionCombiner",
             Self::IdentityFinisher => "javawc/internal/CollectorIdentityFinisher",
             Self::ChainedFunction => "javawc/internal/ChainedFunction",
+            Self::JsonCollectors => "jakarta/json/stream/JsonCollectors",
+            Self::JsonArraySupplier => "javawc/internal/JsonArraySupplier",
+            Self::JsonObjectSupplier => "javawc/internal/JsonObjectSupplier",
+            Self::JsonArrayAccumulator => "javawc/internal/JsonArrayAccumulator",
+            Self::JsonEntryAccumulator => "javawc/internal/JsonEntryAccumulator",
+            Self::JsonMappedAccumulator => "javawc/internal/JsonMappedAccumulator",
+            Self::JsonGroupAccumulator => "javawc/internal/JsonGroupAccumulator",
+            Self::JsonGroupEntry => "javawc/internal/JsonGroupEntry",
+            Self::JsonArrayCombiner => "javawc/internal/JsonArrayCombiner",
+            Self::JsonObjectCombiner => "javawc/internal/JsonObjectCombiner",
+            Self::JsonGroupCombiner => "javawc/internal/JsonGroupCombiner",
+            Self::JsonArrayFinish => "javawc/internal/JsonArrayFinish",
+            Self::JsonObjectFinish => "javawc/internal/JsonObjectFinish",
+            Self::JsonGroupFinish => "javawc/internal/JsonGroupFinish",
             Self::JoinSupplier => "javawc/internal/CollectorJoinSupplier",
             Self::JoinAccumulator => "javawc/internal/CollectorJoinAccumulator",
             Self::JoinCombiner => "javawc/internal/CollectorJoinCombiner",
@@ -271,9 +407,16 @@ impl Class {
                 | Self::LongStream
                 | Self::IntStream
                 | Self::DoubleStream
+                | Self::ReferenceBuilder
+                | Self::IntBuilder
+                | Self::DoubleBuilder
                 | Self::LongBuilder
                 | Self::LongMapMultiConsumer
+                | Self::IntMapMultiConsumer
+                | Self::DoubleMapMultiConsumer
                 | Self::PrimitiveIterator
+                | Self::IntIterator
+                | Self::DoubleIterator
                 | Self::LongIterator
                 | Self::PrimitiveSpliterator
                 | Self::LongSpliterator
@@ -288,21 +431,31 @@ impl Class {
             | Self::LongStream
             | Self::IntStream
             | Self::DoubleStream
+            | Self::ReferenceBuilder
+            | Self::IntBuilder
+            | Self::DoubleBuilder
             | Self::LongBuilder
             | Self::LongMapMultiConsumer
+            | Self::IntMapMultiConsumer
+            | Self::DoubleMapMultiConsumer
             | Self::PrimitiveIterator
+            | Self::IntIterator
+            | Self::DoubleIterator
             | Self::LongIterator
             | Self::PrimitiveSpliterator
             | Self::LongSpliterator
             | Self::Collector => PUBLIC | ABSTRACT | INTERFACE,
             Self::Arrays
             | Self::Collectors
+            | Self::IntSummaryStatistics
             | Self::LongSummaryStatistics
             | Self::DoubleSummaryStatistics => PUBLIC,
             Self::Characteristics => PUBLIC | FINAL | crate::java::classfile::ENUM,
-            Self::StreamSupport | Self::OptionalInt | Self::OptionalLong | Self::OptionalDouble => {
-                PUBLIC | FINAL
-            }
+            Self::JsonCollectors
+            | Self::StreamSupport
+            | Self::OptionalInt
+            | Self::OptionalLong
+            | Self::OptionalDouble => PUBLIC | FINAL,
             _ => FINAL,
         }
     }
@@ -324,8 +477,18 @@ impl Class {
             Self::IntPipeline => Builtin::Streams(Self::IntStream),
             Self::DoublePipeline => Builtin::Streams(Self::DoubleStream),
             Self::LongPipeline => Builtin::Streams(Self::LongStream),
+            Self::ReferenceBuilderImpl => Builtin::Streams(Self::ReferenceBuilder),
+            Self::ReferenceBuilder => Builtin::Sam(super::sam::CONSUMER),
+            Self::IntBuilderImpl => Builtin::Streams(Self::IntBuilder),
+            Self::IntBuilder => Builtin::Sam(super::sam::INT_CONSUMER),
+            Self::DoubleBuilderImpl => Builtin::Streams(Self::DoubleBuilder),
+            Self::DoubleBuilder => Builtin::Sam(super::sam::DOUBLE_CONSUMER),
             Self::LongBuilderImpl => Builtin::Streams(Self::LongBuilder),
             Self::PrimitiveIterator => Builtin::Collections(collections::Class::Iterator),
+            Self::IntCursor => Builtin::Streams(Self::IntIterator),
+            Self::IntIterator => Builtin::Streams(Self::PrimitiveIterator),
+            Self::DoubleCursor => Builtin::Streams(Self::DoubleIterator),
+            Self::DoubleIterator => Builtin::Streams(Self::PrimitiveIterator),
             Self::LongIterator => Builtin::Streams(Self::PrimitiveIterator),
             Self::LongCursor => Builtin::Streams(Self::LongIterator),
             Self::PrimitiveSpliterator => Builtin::Collections(collections::Class::Spliterator),
@@ -336,6 +499,14 @@ impl Class {
             Self::LongSplit | Self::LongConcatSplit | Self::DeferredLongSplit => {
                 Builtin::Streams(Self::LongSpliterator)
             }
+            Self::IntSplit | Self::IntConcatSplit | Self::DeferredIntSplit => {
+                Builtin::Collections(collections::Class::IntSpliterator)
+            }
+            Self::IntSplitCapture => Builtin::Sam(super::sam::INT_CONSUMER),
+            Self::DoubleSplit | Self::DoubleConcatSplit | Self::DeferredDoubleSplit => {
+                Builtin::Collections(collections::Class::DoubleSpliterator)
+            }
+            Self::DoubleSplitCapture => Builtin::Sam(super::sam::DOUBLE_CONSUMER),
             Self::LongSplitCapture
             | Self::LongBoxedConsumer
             | Self::LongBuilder
@@ -343,10 +514,22 @@ impl Class {
             | Self::LongMultiTerminal => {
                 Builtin::Sam(super::sam::Sam::by_name("java/util/function/LongConsumer").unwrap())
             }
+            Self::ReferenceMultiMapper
+            | Self::ReferenceToIntMultiMapper
+            | Self::ReferenceToLongMultiMapper
+            | Self::ReferenceToDoubleMultiMapper => Builtin::Sam(super::sam::FUNCTION),
+            Self::IntMultiMapper => Builtin::Sam(super::sam::INT_FUNCTION),
+            Self::DoubleMultiMapper => {
+                Builtin::Sam(super::sam::Sam::by_name("java/util/function/DoubleFunction").unwrap())
+            }
+            Self::ReferenceMultiTerminal => Builtin::Sam(super::sam::CONSUMER),
+            Self::IntMultiTerminal => Builtin::Sam(super::sam::INT_CONSUMER),
+            Self::DoubleMultiTerminal => Builtin::Sam(super::sam::DOUBLE_CONSUMER),
             Self::LongMultiFlatMapper => {
                 Builtin::Sam(super::sam::Sam::by_name("java/util/function/LongFunction").unwrap())
             }
             Self::LongInputClose | Self::ReferenceConcatClose => Builtin::Sam(super::sam::RUNNABLE),
+            Self::IntSummaryStatistics => Builtin::Sam(super::sam::INT_CONSUMER),
             Self::LongSummaryStatistics => {
                 return [
                     "java/util/function/LongConsumer",
@@ -368,11 +551,18 @@ impl Class {
                 ];
             }
             Self::CollectorImpl => Builtin::Streams(Self::Collector),
-            Self::CollectionSupplier | Self::JoinSupplier | Self::GroupMapSupplier => {
-                Builtin::Sam(super::sam::Sam::by_name(SUPPLIER).unwrap())
-            }
+            Self::CollectionSupplier
+            | Self::JoinSupplier
+            | Self::JsonArraySupplier
+            | Self::JsonObjectSupplier
+            | Self::GroupMapSupplier => Builtin::Sam(super::sam::Sam::by_name(SUPPLIER).unwrap()),
             Self::CollectionAccumulator
             | Self::JoinAccumulator
+            | Self::JsonArrayAccumulator
+            | Self::JsonEntryAccumulator
+            | Self::JsonMappedAccumulator
+            | Self::JsonGroupAccumulator
+            | Self::JsonGroupEntry
             | Self::GroupAccumulator
             | Self::AdaptedAccumulator
             | Self::UniqueMapAccumulator
@@ -381,6 +571,9 @@ impl Class {
             }
             Self::CollectionCombiner
             | Self::JoinCombiner
+            | Self::JsonArrayCombiner
+            | Self::JsonObjectCombiner
+            | Self::JsonGroupCombiner
             | Self::GroupCombiner
             | Self::UniqueMapCombiner
             | Self::DuplicateMapValueMerger => {
@@ -389,6 +582,9 @@ impl Class {
             Self::IdentityFinisher
             | Self::ChainedFunction
             | Self::JoinFinisher
+            | Self::JsonArrayFinish
+            | Self::JsonObjectFinish
+            | Self::JsonGroupFinish
             | Self::GroupContainerFactory
             | Self::GroupFinisher => Builtin::Sam(super::sam::Sam::by_name(FUNCTION).unwrap()),
             Self::GroupValueFinisher => {
@@ -406,26 +602,91 @@ impl Class {
             Self::CloseHandler | Self::ReferenceConcatClose => &[PAYLOAD, PAYLOAD],
             Self::Cursor
             | Self::LongPipeline
+            | Self::IntCursor
+            | Self::DoubleCursor
             | Self::LongCursor
             | Self::IntPipeline
             | Self::DoublePipeline => &[PAYLOAD],
-            Self::LongSplit | Self::LongBoxedConsumer | Self::LongInputClose => &[PAYLOAD],
-            Self::LongConcatSplit | Self::ReferenceConcatSplit => &[PAYLOAD, PAYLOAD, ValType::I32],
-            Self::ReferenceSplit => spliterator::VIEW_FIELDS,
-            Self::LongBuilderImpl | Self::LongOutputBuffer => &[PAYLOAD, ValType::I32],
-            Self::LongMultiFlatMapper => &[PAYLOAD],
-            Self::LongMultiTerminal => &[PAYLOAD, ValType::I32, ValType::I32, ValType::I64],
-            Self::DeferredLongSplit | Self::DeferredReferenceSplit => &[PAYLOAD; 2],
+            Self::LongBoxedConsumer | Self::LongInputClose => &[PAYLOAD],
+            Self::IntConcatSplit
+            | Self::DoubleConcatSplit
+            | Self::LongConcatSplit
+            | Self::ReferenceConcatSplit => &[PAYLOAD, PAYLOAD, ValType::I32],
+            Self::ReferenceSplit | Self::IntSplit | Self::LongSplit | Self::DoubleSplit => {
+                spliterator::VIEW_FIELDS
+            }
+            Self::ReferenceBuilderImpl
+            | Self::IntBuilderImpl
+            | Self::DoubleBuilderImpl
+            | Self::LongBuilderImpl
+            | Self::LongOutputBuffer => &[PAYLOAD, ValType::I32],
+            Self::ReferenceMultiMapper
+            | Self::ReferenceToIntMultiMapper
+            | Self::ReferenceToLongMultiMapper
+            | Self::ReferenceToDoubleMultiMapper
+            | Self::IntMultiMapper
+            | Self::DoubleMultiMapper
+            | Self::LongMultiFlatMapper => &[PAYLOAD],
+            Self::ReferenceMultiTerminal => &[
+                PAYLOAD,
+                ValType::I32,
+                ValType::I32,
+                PAYLOAD,
+                PAYLOAD,
+                PAYLOAD,
+                PAYLOAD,
+                ValType::I64,
+            ],
+            Self::IntMultiTerminal => &[
+                PAYLOAD,
+                ValType::I32,
+                ValType::I32,
+                ValType::I32,
+                PAYLOAD,
+                PAYLOAD,
+                PAYLOAD,
+                ValType::I64,
+            ],
+            Self::DoubleMultiTerminal => &[
+                PAYLOAD,
+                ValType::I32,
+                ValType::I32,
+                ValType::F64,
+                PAYLOAD,
+                PAYLOAD,
+                PAYLOAD,
+                ValType::I64,
+            ],
+            Self::LongMultiTerminal => &[
+                PAYLOAD,
+                ValType::I32,
+                ValType::I32,
+                ValType::I64,
+                PAYLOAD,
+                PAYLOAD,
+                PAYLOAD,
+                ValType::I64,
+            ],
+            Self::DeferredIntSplit
+            | Self::DeferredDoubleSplit
+            | Self::DeferredLongSplit
+            | Self::DeferredReferenceSplit => &[PAYLOAD; 2],
             Self::LongSplitCapture => &[ValType::I64],
+            Self::DoubleSplitCapture => &[ValType::F64],
+            Self::IntSplitCapture => &[ValType::I32],
             Self::OptionalInt => &[ValType::I32, ValType::I32],
             Self::OptionalLong => &[ValType::I32, ValType::I64],
             Self::OptionalDouble => &[ValType::I32, ValType::F64],
-            Self::LongSummaryStatistics => &[ValType::I64; 4],
+            Self::IntSummaryStatistics | Self::LongSummaryStatistics => &[ValType::I64; 4],
             Self::DoubleSummaryStatistics => double_statistics::FIELDS,
             Self::SpliteratorCursor => spliterator::FIELDS,
             Self::CollectorImpl => &[PAYLOAD; 5],
             Self::ChainedFunction => &[PAYLOAD; 2],
             Self::CollectionSupplier => &[ValType::I32],
+            Self::JsonMappedAccumulator | Self::JsonGroupAccumulator | Self::JsonGroupEntry => {
+                &[PAYLOAD; 2]
+            }
+            Self::JsonGroupFinish => &[PAYLOAD],
             Self::JoinSupplier => &[ValType::I32, PAYLOAD, PAYLOAD, PAYLOAD],
             Self::JoinAccumulator | Self::JoinCombiner | Self::JoinFinisher => &[ValType::I32],
             Self::GroupAccumulator | Self::MergingMapAccumulator => &[PAYLOAD; 3],
@@ -445,6 +706,7 @@ pub(super) enum Method {
     Abstract(u16),
     ArrayList,
     ArraySource(bool),
+    ArraySplit(collections::Class, bool),
     DeepArrayText,
     ArrayToString(Option<Primitive>),
     ArrayCopy(arrays::resize::Method),
@@ -452,7 +714,9 @@ pub(super) enum Method {
     Empty,
     One(bool),
     Generate,
+    Iterate(bool),
     Stage(pipeline::Stage),
+    Convert(Class, Stage, Class),
     SetParallel(bool),
     Unordered,
     IsParallel,
@@ -467,10 +731,10 @@ pub(super) enum Method {
     Long(long::Method),
     Int(int::Method),
     Double(double::Method),
-    LongIterator(long_iterator_defaults::Method),
+    IteratorMethod(Class, primitive_iterator::Method),
     LongSplit(long_split::Method),
     Optional(optional::Method),
-    LongStatistics(long_statistics::Method),
+    IntegralStatistics(Class, long_statistics::Method),
     DoubleStatistics(double_statistics::Method),
 }
 
@@ -481,6 +745,23 @@ use terminals::Terminal;
 impl Method {
     runtime_methods! {
         class, name, descriptor => Self;
+        (IntStream | IntPipeline, "mapToLong", "(Ljava/util/function/IntToLongFunction;)Ljava/util/stream/LongStream;") => Self::Convert(class, Stage::IntToLong, LongPipeline),
+        (IntStream | IntPipeline, "mapToDouble", "(Ljava/util/function/IntToDoubleFunction;)Ljava/util/stream/DoubleStream;") => Self::Convert(class, Stage::IntToDouble, DoublePipeline),
+        (LongStream | LongPipeline, "mapToInt", "(Ljava/util/function/LongToIntFunction;)Ljava/util/stream/IntStream;") => Self::Convert(class, Stage::LongToInt, IntPipeline),
+        (LongStream | LongPipeline, "mapToDouble", "(Ljava/util/function/LongToDoubleFunction;)Ljava/util/stream/DoubleStream;") => Self::Convert(class, Stage::LongToDouble, DoublePipeline),
+        (DoubleStream | DoublePipeline, "mapToInt", "(Ljava/util/function/DoubleToIntFunction;)Ljava/util/stream/IntStream;") => Self::Convert(class, Stage::DoubleToInt, IntPipeline),
+        (DoubleStream | DoublePipeline, "mapToLong", "(Ljava/util/function/DoubleToLongFunction;)Ljava/util/stream/LongStream;") => Self::Convert(class, Stage::DoubleToLong, LongPipeline),
+        (IntStream | IntPipeline, "asLongStream", "()Ljava/util/stream/LongStream;") => Self::Convert(class, Stage::WidenIntToLong, LongPipeline),
+        (IntStream | IntPipeline, "asDoubleStream", "()Ljava/util/stream/DoubleStream;") => Self::Convert(class, Stage::WidenIntToDouble, DoublePipeline),
+        (LongStream | LongPipeline, "asDoubleStream", "()Ljava/util/stream/DoubleStream;") => Self::Convert(class, Stage::WidenLongToDouble, DoublePipeline),
+        (Arrays, "spliterator", "([I)Ljava/util/Spliterator$OfInt;") => Self::ArraySplit(collections::Class::IntArraySpliterator, false),
+        (Arrays, "spliterator", "([III)Ljava/util/Spliterator$OfInt;") => Self::ArraySplit(collections::Class::IntArraySpliterator, true),
+        (Arrays, "spliterator", "([J)Ljava/util/Spliterator$OfLong;") => Self::ArraySplit(collections::Class::LongArraySpliterator, false),
+        (Arrays, "spliterator", "([JII)Ljava/util/Spliterator$OfLong;") => Self::ArraySplit(collections::Class::LongArraySpliterator, true),
+        (Arrays, "spliterator", "([D)Ljava/util/Spliterator$OfDouble;") => Self::ArraySplit(collections::Class::DoubleArraySpliterator, false),
+        (Arrays, "spliterator", "([DII)Ljava/util/Spliterator$OfDouble;") => Self::ArraySplit(collections::Class::DoubleArraySpliterator, true),
+        (Arrays, "spliterator", "([Ljava/lang/Object;)Ljava/util/Spliterator;") => Self::ArraySplit(collections::Class::ArraySpliterator, false),
+        (Arrays, "spliterator", "([Ljava/lang/Object;II)Ljava/util/Spliterator;") => Self::ArraySplit(collections::Class::ArraySpliterator, true),
         (Arrays, "asList", "([Ljava/lang/Object;)Ljava/util/List;") => Self::ArrayList,
         (Arrays, "stream", "([Ljava/lang/Object;)Ljava/util/stream/Stream;") => Self::ArraySource(false),
         (Arrays, "stream", "([Ljava/lang/Object;II)Ljava/util/stream/Stream;") => Self::ArraySource(true),
@@ -498,6 +779,8 @@ impl Method {
         (Stream, "of", "(Ljava/lang/Object;)Ljava/util/stream/Stream;") => Self::One(false),
         (Stream, "of", "([Ljava/lang/Object;)Ljava/util/stream/Stream;") => Self::ArraySource(false),
         (Stream, "ofNullable", "(Ljava/lang/Object;)Ljava/util/stream/Stream;") => Self::One(true),
+        (Stream, "iterate", "(Ljava/lang/Object;Ljava/util/function/UnaryOperator;)Ljava/util/stream/Stream;") => Self::Iterate(false),
+        (Stream, "iterate", "(Ljava/lang/Object;Ljava/util/function/Predicate;Ljava/util/function/UnaryOperator;)Ljava/util/stream/Stream;") => Self::Iterate(true),
         (Stream, "generate", "(Ljava/util/function/Supplier;)Ljava/util/stream/Stream;") => Self::Generate,
         (Stream, "concat", "(Ljava/util/stream/Stream;Ljava/util/stream/Stream;)Ljava/util/stream/Stream;") => Self::Spliterator(spliterator::Method::Concat),
         (StreamSupport, "stream", SUPPLIED_STREAM) => Self::Spliterator(spliterator::Method::Supplied),
@@ -559,6 +842,7 @@ impl Method {
         (Stream | Pipeline, "toArray", ARRAY) => Self::Terminal(Terminal::ToArray),
         (Stream | Pipeline, "toArray", "(Ljava/util/function/IntFunction;)[Ljava/lang/Object;") => Self::Terminal(Terminal::TypedArray),
         (Stream | Pipeline, "toList", "()Ljava/util/List;") => Self::Terminal(Terminal::ToList),
+        (Stream | Pipeline, "reduce", "(Ljava/lang/Object;Ljava/util/function/BiFunction;Ljava/util/function/BinaryOperator;)Ljava/lang/Object;") => Self::Terminal(Terminal::ReduceWithCombiner),
         (Stream | Pipeline, "reduce", "(Ljava/util/function/BinaryOperator;)Ljava/util/Optional;") => Self::Terminal(Terminal::Reduce(false)),
         (Stream | Pipeline, "reduce", "(Ljava/lang/Object;Ljava/util/function/BinaryOperator;)Ljava/lang/Object;") => Self::Terminal(Terminal::Reduce(true)),
         (Stream | Pipeline, "collect", "(Ljava/util/stream/Collector;)Ljava/lang/Object;") => Self::Terminal(Terminal::Collect(true)),
@@ -583,21 +867,24 @@ impl Method {
             .or_else(|| int::Method::operation(class, name, descriptor).map(Self::Int))
             .or_else(|| double::Method::operation(class, name, descriptor).map(Self::Double))
             .or_else(|| {
-                long_iterator_defaults::Method::operation(class, name, descriptor)
-                    .map(Self::LongIterator)
+                primitive_iterator::Method::operation(class, name, descriptor)
+                    .map(|method| Self::IteratorMethod(class, method))
             })
             .or_else(|| long_split::Method::operation(class, name, descriptor).map(Self::LongSplit))
             .or_else(|| optional::Method::find(class, name, descriptor).map(Self::Optional))
             .or_else(|| {
                 long_statistics::Method::operation(class, name, descriptor)
-                    .map(Self::LongStatistics)
+                    .map(|method| Self::IntegralStatistics(class, method))
             })
             .or_else(|| {
                 double_statistics::Method::operation(class, name, descriptor)
                     .map(Self::DoubleStatistics)
             })?;
         Some(
-            if class == Stream && matches!(method, Self::Stage(_) | Self::Terminal(_)) {
+            if class == Stream && matches!(method, Self::Stage(_) | Self::Terminal(_))
+                || matches!(class, IntStream | LongStream | DoubleStream)
+                    && matches!(method, Self::Convert(..))
+            {
                 Self::Abstract(method.since())
             } else {
                 method
@@ -611,7 +898,7 @@ impl Method {
             .chain(long::Method::operation_signatures(class))
             .chain(int::Method::operation_signatures(class))
             .chain(double::Method::operation_signatures(class))
-            .chain(long_iterator_defaults::Method::operation_signatures(class))
+            .chain(primitive_iterator::Method::operation_signatures(class))
             .chain(long_split::Method::operation_signatures(class))
             .chain(optional::Method::operation_signatures(class))
             .chain(long_statistics::Method::operation_signatures(class))
@@ -636,6 +923,7 @@ impl Method {
                 Self::Abstract(_) => ABSTRACT,
                 Self::ArrayList => STATIC | VARARGS,
                 Self::ArraySource(_)
+                | Self::ArraySplit(..)
                 | Self::DeepArrayText
                 | Self::ArrayToString(_)
                 | Self::ArrayCopy(_)
@@ -647,15 +935,16 @@ impl Method {
                     | spliterator::Method::Supplied
                     | spliterator::Method::Concat,
                 )
+                | Self::Iterate(_)
                 | Self::Generate => STATIC,
                 Self::Collector(method) => method.flags(),
                 Self::Long(method) => method.flags(),
                 Self::Int(method) => method.flags(),
                 Self::Double(method) => method.flags(),
-                Self::LongIterator(method) => method.flags(),
+                Self::IteratorMethod(_, method) => method.flags(),
                 Self::LongSplit(method) => method.flags(),
                 Self::Optional(method) => method.flags(),
-                Self::LongStatistics(method) => method.flags(),
+                Self::IntegralStatistics(_, method) => method.flags(),
                 Self::DoubleStatistics(method) => method.flags(),
                 _ => 0,
             }
@@ -664,12 +953,14 @@ impl Method {
     pub fn since(self) -> u16 {
         match self {
             Self::Abstract(release) => release,
-            Self::One(true) | Self::Stage(Stage::TakeWhile | Stage::DropWhile) => 9,
+            Self::One(true)
+            | Self::Iterate(true)
+            | Self::Stage(Stage::TakeWhile | Stage::DropWhile) => 9,
             Self::Terminal(Terminal::ToList) => 16,
             Self::Collector(method) => method.since(),
             Self::Long(method) => method.since(),
             Self::Optional(method) => method.since(),
-            Self::LongStatistics(method) => method.since(),
+            Self::IntegralStatistics(_, method) => method.since(),
             Self::DoubleStatistics(method) => method.since(),
             Self::ArrayContent(method) => method.since(),
             _ => 8,
@@ -690,6 +981,16 @@ impl Method {
                 collections::array_list(linker, &mut code);
                 Vec::new()
             }
+            Self::ArraySplit(class, range) => {
+                collections::spliterators::array_factory(
+                    class,
+                    range,
+                    Some(long_split::ARRAY_FLAGS),
+                    linker,
+                    &mut code,
+                )?;
+                vec![]
+            }
             Self::ArraySource(range) => pipeline::array_source(range, linker, &mut code)?,
             Self::DeepArrayText => {
                 code.extend([
@@ -703,6 +1004,7 @@ impl Method {
             Self::ArrayCopy(operation) => operation.emit(linker, &mut code)?,
             Self::ArrayContent(operation) => operation.emit(linker, &mut code)?,
             Self::Empty | Self::One(_) => pipeline::stream_of(self, linker, &mut code)?,
+            Self::Iterate(guarded) => pipeline::iterate(guarded, linker, &mut code),
             Self::Generate => {
                 nonnull(0, linker, &mut code);
                 pipeline::source_with_longs(
@@ -716,15 +1018,22 @@ impl Method {
                 Vec::new()
             }
             Self::Stage(stage) => pipeline::append(stage, linker, &mut code),
+            Self::Convert(source, stage, target) => {
+                code.extend(field(instance(source, linker), 0, 0));
+                code.push(W::LocalSet(0));
+                let locals = pipeline::append(stage, linker, &mut code);
+                code.push(W::StructNew(instance(target, linker)));
+                locals
+            }
             Self::Terminal(terminal) => return terminal.emit(linker, code),
             Self::Collector(method) => return method.emit(linker, code),
             Self::Long(method) => return method.emit(linker, code),
             Self::Int(method) => return method.emit(linker, code),
             Self::Double(method) => return method.emit(linker, code),
-            Self::LongIterator(method) => return method.emit(linker, code),
+            Self::IteratorMethod(class, method) => return method.emit(class, linker, code),
             Self::LongSplit(method) => return method.emit(linker, code),
             Self::Optional(method) => return method.emit(linker, code),
-            Self::LongStatistics(method) => return method.emit(linker, code),
+            Self::IntegralStatistics(owner, method) => return method.emit(owner, linker, code),
             Self::DoubleStatistics(method) => return method.emit(linker, code),
             Self::SetParallel(parallel) => {
                 pipeline::set_parallel(0, W::I32Const(i32::from(parallel)), linker, &mut code);
@@ -742,15 +1051,7 @@ impl Method {
                 Vec::new()
             }
             Self::OnClose => pipeline::on_close(linker, &mut code),
-            Self::Iterator => {
-                code.extend([
-                    W::LocalGet(0),
-                    W::Call(linker.stream_helper(Helper::Claim)),
-                    W::LocalGet(0),
-                ]);
-                code.push(W::StructNew(instance(Cursor, linker)));
-                Vec::new()
-            }
+            Self::Iterator => long::multi::cursor::create(Stream, linker, &mut code)?,
             Self::HasNext | Self::Next => {
                 code.extend(field(instance(Cursor, linker), 0, 0));
                 let helper = if matches!(self, Self::Next) {
@@ -864,7 +1165,10 @@ pub(super) fn random_source<R: Read + Seek>(
         },
         W::LocalGet(supplier),
         (W::I32Const(0), W::I32Const(0)),
-        (size.unwrap_or(W::I64Const(0)), W::I64Const(0)),
+        match size {
+            Some(length) => (length, W::I64Const(0)),
+            None => (W::I64Const(0), W::I64Const(i64::MAX)),
+        },
         linker,
         code,
     );
@@ -872,5 +1176,68 @@ pub(super) fn random_source<R: Read + Seek>(
         Kind::Int => int::wrap(linker, code),
         Kind::Long => long::wrap(linker, code),
         Kind::Double => double::wrap(linker, code),
+    }
+}
+
+fn primitive_reduce<R: Read + Seek>(
+    wrapper: Class,
+    identity: bool,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    let (operator, total) = if identity { (2, 1) } else { (1, 2) };
+    let stream = instance(Pipeline, linker);
+    let (class, ty, interface, method, signature) = match wrapper {
+        IntPipeline => (
+            OptionalInt,
+            ValType::I32,
+            "java/util/function/IntBinaryOperator",
+            "applyAsInt",
+            "(II)I",
+        ),
+        DoublePipeline => (
+            OptionalDouble,
+            ValType::F64,
+            "java/util/function/DoubleBinaryOperator",
+            "applyAsDouble",
+            "(DD)D",
+        ),
+        _ => unreachable!(),
+    };
+    let optional = instance(class, linker);
+    let take = linker.stream_helper(Helper::Take);
+    let operation = call(interface, method, signature, linker)?;
+    let value = |code: &mut Vec<W<'static>>| {
+        code.extend(field(stream, 0, pipeline::LONG_VALUE));
+        code.push(if wrapper == IntPipeline {
+            W::I32WrapI64
+        } else {
+            W::F64ReinterpretI64
+        });
+    };
+    if !identity {
+        code.extend([
+            W::LocalGet(0),
+            W::Call(take),
+            W::I32Eqz,
+            W::If(BlockType::Empty),
+            W::StructNewDefault(optional),
+            W::Return,
+            W::End,
+        ]);
+        value(code);
+        code.push(W::LocalSet(total));
+    }
+    pipeline::each(0, take, code, |code| {
+        code.extend([W::LocalGet(operator), W::LocalGet(total)]);
+        value(code);
+        code.extend([W::Call(operation), W::LocalSet(total)]);
+    });
+    if identity {
+        code.push(W::LocalGet(total));
+        Ok(vec![])
+    } else {
+        code.extend([W::I32Const(1), W::LocalGet(total), W::StructNew(optional)]);
+        Ok(vec![ty])
     }
 }

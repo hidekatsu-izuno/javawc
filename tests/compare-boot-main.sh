@@ -17,6 +17,7 @@ if [[ -f "$work/org/springframework/boot/loader/launch/JarLauncher.class" ]]; th
 fi
 javac -Xlint:-options --release "$version" -d "$work/mains" tests/fixtures/boot/BootMainProbe.java
 javac -Xlint:-options --release "$version" -d "$work/interfaces" tests/fixtures/boot/BootInterfaceProbe.java
+javac -Xlint:-options --release "$version" -d "$work/linkage" tests/fixtures/LaunchLinkageProbe.java
 cd "$work"
 for main in BootMainProbe 'BootMainProbe$NoArgs' 'BootMainProbe$Instance' 'BootMainProbe$Inherited' 'BootMainProbe$Broken'; do
     printf 'Main-Class: %s.JarLauncher\nStart-Class: %s\n' "$prefix" "$main" >manifest
@@ -86,4 +87,54 @@ for failure in absent superclass interface; do
     diff -u reference.err actual.err
     [[ $actual == "$expected" ]]
     echo "PASS Boot launch class lookup $failure (Java $version)"
+done
+
+# getDeclaredMethod resolves all erased method types before initialization.
+# The declaring loader determines which ClassNotFoundException is chained.
+mkdir -p BOOT-INF/classes/launch
+cp linkage/launch/{MissingSignature,MissingArray,MissingThrows,Unused,Declared,SignatureBase,TransitiveSignature,Intermediate,DeepSignature}.class BOOT-INF/classes/launch/
+mkdir -p extra/BOOT-INF/classes/launch
+cp linkage/launch/MissingParent.class extra/BOOT-INF/classes/launch/
+for probe in MissingSignature MissingArray MissingThrows Unused Declared ParentArray \
+        Delegated DeepDelegated TransitiveSignature DeepSignature ParentTransitive DeepStart; do
+    contents=(BOOT-INF)
+    main=launch.$probe
+    case $probe in
+        ParentArray)
+            main=launch.MissingArray
+            contents=(-C BOOT-INF/classes launch)
+            ;;
+        Delegated|DeepDelegated)
+            main=launch.TransitiveSignature
+            if [[ $probe == DeepDelegated ]]; then main=launch.DeepSignature; fi
+            contents=(BOOT-INF -C linkage launch/MissingParent.class)
+            ;;
+        TransitiveSignature|DeepSignature|DeepStart)
+            if [[ $probe == DeepStart ]]; then main=launch.Intermediate; fi
+            contents=(BOOT-INF -C extra BOOT-INF/classes/launch/MissingParent.class)
+            ;;
+        ParentTransitive)
+            main=launch.TransitiveSignature
+            contents=(-C linkage launch/TransitiveSignature.class -C linkage launch/MissingParent.class)
+            ;;
+    esac
+    printf 'Main-Class: %s.JarLauncher\nStart-Class: %s\n' "$prefix" "$main" >manifest
+    jar c0fm app.jar manifest org META-INF "${contents[@]}"
+    expected=0 actual=0
+    "$reference_java" -jar app.jar >reference 2>reference.err || expected=$?
+    if [[ $probe == Declared ]]; then
+        [[ $expected == 0 ]]
+        grep -Fxq declared reference
+    else
+        [[ $expected == 1 && ! -s reference ]]
+        grep -Fq 'java.lang.NoClassDefFoundError:' reference.err
+        grep -Fq 'Caused by: java.lang.ClassNotFoundException: launch.Missing' reference.err
+    fi
+    "$cli" compile --java-version "$version" app.jar -o app.wasm
+    mv app.jar "$probe.jar"
+    "$cli" run app.wasm -- >actual 2>actual.err || actual=$?
+    diff -u reference actual
+    diff -u reference.err actual.err
+    [[ $actual == "$expected" ]]
+    echo "PASS Boot declared signature $probe (Java $version)"
 done

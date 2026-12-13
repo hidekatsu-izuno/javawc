@@ -1095,8 +1095,25 @@ fn emit<'a, R: Read + Seek>(
                     "invokeinterface count does not match its descriptor"
                 );
             }
+            let fixed_stream = matches!(kind, CallKind::Virtual)
+                && !*interface
+                && method.class == "java/lang/Class"
+                && method.name == "getResourceAsStream"
+                && method.descriptor == "(Ljava/lang/String;)Ljava/io/InputStream;"
+                && matches!(receiver_hint, Some(Hint::ClassLiteral(class)) if class == owner)
+                && frame.facts.known(frame.stack.len().saturating_sub(1));
+            let path = match first_argument {
+                Some(Hint::StringLiteral(id)) if frame.facts.known(frame.stack.len()) => Some(id),
+                _ => None,
+            };
             for &param in call.params.iter().rev() {
                 frame.pop_verified(owner, param, link)?;
+            }
+            if fixed_stream && link.builtin_stream(owner, path, code)? {
+                let class = link.classes.load_builtin(Builtin::Class);
+                frame.pop_verified(owner, Value::Ref(class), link)?;
+                frame.push(call.result.unwrap())?;
+                return Ok(Flow::Next);
             }
             if method.name != CONSTRUCTOR
                 && (link.classes.archive_key(owner).is_some()
@@ -1446,6 +1463,10 @@ fn emit<'a, R: Read + Seek>(
                     W::Else,
                 ]);
                 link.emit_class_constant(owner, index, code)?;
+                let target = locals.index(Location::Temporary(1), Value::Ref(OBJECT));
+                if !test {
+                    code.push(W::LocalTee(target));
+                }
                 code.extend([
                     W::LocalGet(reference),
                     W::Call(super::documents::virtual_call(
@@ -1457,9 +1478,7 @@ fn emit<'a, R: Read + Seek>(
                 ]);
                 if !test {
                     code.extend([W::I32Eqz, W::If(BlockType::Empty)]);
-                    code.extend(exceptions::throw_new(
-                        link.exception(Builtin::ClassCastException),
-                    ));
+                    link.cast_failure(reference, W::LocalGet(target), code);
                     code.extend([W::End, W::LocalGet(reference)]);
                 }
                 code.push(W::End);
@@ -1484,7 +1503,7 @@ fn emit<'a, R: Read + Seek>(
                 link.type_test(class, code);
             } else {
                 let temporary = locals.index(Location::Temporary(0), Value::Ref(class));
-                link.checked_cast(class, temporary, code);
+                link.bytecode_cast(class, temporary, code);
             }
         }
         Op::Jump(target) => return Ok(Flow::Jump(*target)),

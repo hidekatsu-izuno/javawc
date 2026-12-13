@@ -188,6 +188,7 @@ impl Constructor {
                 | RuntimeException
                 | DateTimeException
                 | Error
+                | BootstrapMethodError
                 | ReflectiveOperationException
                 | IOException
                 | IllegalArgumentException

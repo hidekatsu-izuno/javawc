@@ -31,7 +31,8 @@ mod zip_stream;
 
 pub(crate) use bytecode::declarations::{
     PlatformClass, platform_class, platform_class_names, platform_class_signature,
-    platform_classes, platform_method_exceptions, platform_method_signature,
+    platform_classes, platform_field_signature, platform_method_exceptions,
+    platform_method_signature, platform_resource_names,
 };
 pub use bytecode::{
     compile_binary_archive, compile_binary_archive_with_namespace, compile_binary_command,
@@ -68,13 +69,6 @@ impl std::fmt::Display for CompileError {
 impl std::error::Error for CompileError {}
 
 type Result<T> = std::result::Result<T, CompileError>;
-
-fn package_name(name: &str, remap_javax: bool) -> std::borrow::Cow<'_, str> {
-    if remap_javax && let Some(suffix) = crate::java::classfile::jakarta_suffix(name, '.') {
-        return format!("jakarta.{suffix}").into();
-    }
-    name.into()
-}
 
 /// Reports whether a compiled module or component needs Wasm stack switching.
 pub fn uses_thread_scheduler(bytes: &[u8]) -> bool {

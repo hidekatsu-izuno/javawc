@@ -15,17 +15,23 @@ use super::{ConnectionLabel, Driver};
 pub(super) async fn handshake<S>(
     stream: S,
     push: bool,
+    header_limit: Option<u32>,
 ) -> Result<(SendRequest<Bytes>, Driver), Error>
 where
     S: AsyncRead + AsyncWrite + Send + Unpin + 'static,
 {
-    let (sender, connection) = client::Builder::new()
+    let mut builder = client::Builder::new();
+    if let Some(max) = header_limit {
+        builder.inclusive_max_header_list_size(max);
+    } else {
+        builder.max_header_list_size(16 * 1024);
+    }
+    let (sender, connection) = builder
         // Keep the previous TLS HTTP/2 stream settings.
         .initial_max_send_streams(100)
         .initial_window_size(2 * 1024 * 1024)
         .initial_connection_window_size(5 * 1024 * 1024)
         .max_frame_size(16 * 1024)
-        .max_header_list_size(16 * 1024)
         .max_send_buffer_size(1024 * 1024)
         .max_local_error_reset_streams(Some(1024))
         .enable_push(push)
@@ -39,7 +45,7 @@ where
 pub(super) async fn response<C>(
     mut request: Request<WasiBody>,
     sender: SendRequest<Bytes>,
-    deadline: Instant,
+    deadline: Option<Instant>,
     options: RequestOptions,
     label: ConnectionLabel,
     session: &super::Session,

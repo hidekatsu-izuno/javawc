@@ -1631,6 +1631,12 @@ impl OpaqueStreamRef {
             .clear_recv_buffer(&mut stream, &mut me.actions.task, &mut me.counts);
     }
 
+    pub fn oversized_header_list_size(&self) -> Option<usize> {
+        self.inner.lock().unwrap().store[self.key]
+            .oversized_header_list_size
+            .map(std::num::NonZeroUsize::get)
+    }
+
     pub fn stream_id(&self) -> StreamId {
         self.inner.lock().unwrap().store[self.key].id
     }

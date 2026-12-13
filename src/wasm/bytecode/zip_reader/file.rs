@@ -14,7 +14,7 @@ use crate::{
             documents::{cast, field, nonnull, throw, virtual_call},
             exceptions::{self, PAYLOAD, TAG, io},
             link::{Linker, NULL_REF},
-            writers,
+            streams, writers,
         },
     },
 };
@@ -39,15 +39,24 @@ const EXTERN: ValType = ValType::Ref(RefType::EXTERNREF);
 
 pub(super) const FILE_FIELDS: &[ValType] = &[PAYLOAD, EXTERN, ValType::I32];
 pub(super) const ENUM_FIELDS: &[ValType] = &[PAYLOAD, ValType::I32];
+pub(super) const VERSIONED_FIELDS: &[ValType] = &[PAYLOAD, EXTERN, PAYLOAD, ValType::I32];
 pub(super) const STREAM_FIELDS: &[ValType] = &[EXTERN, PAYLOAD];
 
 #[derive(Clone, Copy)]
 pub(in crate::wasm::bytecode) enum Method {
-    Init { file: bool, mode: bool },
+    Init {
+        file: bool,
+        mode: bool,
+        charset: bool,
+    },
     Name,
     Comment,
     Size,
     Entries,
+    EntryStream,
+    VersionedStream,
+    HasVersioned,
+    NextVersioned,
     GetEntry,
     Stream,
     Close,
@@ -60,20 +69,27 @@ pub(in crate::wasm::bytecode) enum Method {
 impl Method {
     runtime_methods! {
         [pub(super) fn] class, name, descriptor => Self;
-        (Class::File, "<init>", "(Ljava/lang/String;)V") => Self::Init { file: false, mode: false },
-        (Class::File, "<init>", "(Ljava/io/File;)V") => Self::Init { file: true, mode: false },
-        (Class::File, "<init>", "(Ljava/io/File;I)V") => Self::Init { file: true, mode: true },
+        (Class::File, "<init>", "(Ljava/lang/String;)V") => Self::Init { file: false, mode: false, charset: false },
+        (Class::File, "<init>", "(Ljava/lang/String;Ljava/nio/charset/Charset;)V") => Self::Init { file: false, mode: false, charset: true },
+        (Class::File, "<init>", "(Ljava/io/File;)V") => Self::Init { file: true, mode: false, charset: false },
+        (Class::File, "<init>", "(Ljava/io/File;Ljava/nio/charset/Charset;)V") => Self::Init { file: true, mode: false, charset: true },
+        (Class::File, "<init>", "(Ljava/io/File;I)V") => Self::Init { file: true, mode: true, charset: false },
+        (Class::File, "<init>", "(Ljava/io/File;ILjava/nio/charset/Charset;)V") => Self::Init { file: true, mode: true, charset: true },
         (Class::File, "getName", "()Ljava/lang/String;") => Self::Name,
         (Class::File, "getComment", "()Ljava/lang/String;") => Self::Comment,
         (Class::File, "size", "()I") => Self::Size,
+        (Class::File | Class::JarFile, "stream", "()Ljava/util/stream/Stream;") => Self::EntryStream,
+        (Class::JarFile, "versionedStream", "()Ljava/util/stream/Stream;") => Self::VersionedStream,
+        (Class::VersionedEntries, "hasNext", "()Z") => Self::HasVersioned,
+        (Class::VersionedEntries, "next", "()Ljava/lang/Object;") => Self::NextVersioned,
         (Class::File | Class::JarFile, "entries", ENUMERATION) => Self::Entries,
         (Class::File | Class::JarFile, "getEntry", FIND_ENTRY) => Self::GetEntry,
         (Class::File, "getInputStream", STREAM) => Self::Stream,
         (Class::File, "close", "()V") => Self::Close,
-        (Class::FileEntries | Class::JarEntries, "hasMoreElements", "()Z") => Self::HasMore,
+        (Class::FileEntries | Class::JarEntries, "hasMoreElements" | "hasNext", "()Z") => Self::HasMore,
         (Class::FileEntries, "nextElement", ENTRY) => Self::Next(false),
         (Class::JarEntries, "nextElement", "()Ljava/util/jar/JarEntry;") => Self::Next(false),
-        (Class::FileEntries | Class::JarEntries, "nextElement", "()Ljava/lang/Object;") => Self::Next(true),
+        (Class::FileEntries | Class::JarEntries, "nextElement" | "next", "()Ljava/lang/Object;") => Self::Next(true),
         (Class::FileInput, "read", "()I") => Self::Read(false),
         (Class::FileInput, "read", "([BII)I") => Self::Read(true),
         (Class::FileInput, "available", "()I") => Self::InputState(abi::AVAILABLE),
@@ -101,12 +117,17 @@ impl Method {
             Some(Builtin::ZipReader(Class::JarFile | Class::JarEntries))
         );
         match self {
-            Self::Init { file, mode } => {
+            Self::Init {
+                file,
+                mode,
+                charset,
+            } => {
                 return open(
                     class,
                     file,
                     mode.then_some(2),
-                    if mode { 3 } else { 2 },
+                    charset.then_some(2 + u32::from(mode)),
+                    2 + u32::from(mode) + u32::from(charset),
                     linker,
                     code,
                 );
@@ -130,7 +151,28 @@ impl Method {
                 ensure_open(class, 0, linker, code);
                 field(class, COUNT, 0, code);
             }
-            Self::Entries => {
+            Self::VersionedStream => return versioned_stream(class, linker, code),
+            Self::HasVersioned => return prepare_versioned(class, linker, code),
+            Self::NextVersioned => {
+                let has = virtual_call(
+                    Builtin::ZipReader(Class::VersionedEntries),
+                    "hasNext",
+                    "()Z",
+                    linker,
+                )?;
+                code.extend([
+                    W::LocalGet(0),
+                    W::Call(has),
+                    W::I32Eqz,
+                    W::If(BlockType::Empty),
+                ]);
+                throw(Builtin::NoSuchElementException, linker, code);
+                code.push(W::End);
+                field(class, PENDING, 0, code);
+                set(class, 0, PENDING, [W::RefNull(NULL_REF)], code);
+                set(class, 0, READY, [W::I32Const(0)], code);
+            }
+            Self::Entries | Self::EntryStream => {
                 ensure_open(class, 0, linker, code);
                 let enumeration = linker.builtin_instance(Builtin::ZipReader(if jar {
                     Class::JarEntries
@@ -138,6 +180,11 @@ impl Method {
                     Class::FileEntries
                 }));
                 code.extend([W::LocalGet(0), W::I32Const(0), W::StructNew(enumeration)]);
+                if matches!(self, Self::EntryStream) {
+                    code.push(W::LocalSet(1));
+                    streams::iterator_stream(1, linker, code);
+                    return Ok(vec![PAYLOAD]);
+                }
             }
             Self::GetEntry | Self::Stream => {
                 let stream = matches!(self, Self::Stream);
@@ -178,11 +225,25 @@ impl Method {
                         field_index: 0,
                     },
                     cast(chars),
-                    W::I32Const(i32::from(!stream)),
+                    W::I32Const(if !stream && linker.classes.target_release() <= 11 {
+                        abi::LOOKUP_ENCODED
+                    } else {
+                        i32::from(!stream)
+                    }),
                     W::Call(linker.import(Import::ZipFileLookup)),
                     W::LocalSet(2),
                 ]);
                 if versioned {
+                    code.push(W::End);
+                }
+                if !stream && linker.classes.target_release() <= 11 {
+                    code.extend([
+                        W::LocalGet(2),
+                        W::I32Const(abi::LOOKUP_UNMAPPABLE),
+                        W::I32Eq,
+                        W::If(BlockType::Empty),
+                    ]);
+                    throw(Builtin::IllegalArgumentException, linker, code);
                     code.push(W::End);
                 }
                 code.extend([
@@ -355,6 +416,7 @@ pub(super) fn open<R: Read + Seek>(
     class: u32,
     file: bool,
     mode: Option<u32>,
+    charset: Option<u32>,
     name: u32,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
@@ -434,8 +496,24 @@ pub(super) fn open<R: Read + Seek>(
     } else {
         code.push(W::I32Const(0));
     }
+    let import = if let Some(local) = charset {
+        nonnull(local, linker, code);
+        let ty = linker.classes.load("java/nio/charset/Charset")?;
+        field(ty, 0, local, code);
+        code.extend([
+            cast(string),
+            W::StructGet {
+                struct_type_index: string,
+                field_index: 0,
+            },
+            cast(chars),
+        ]);
+        Import::ZipFileOpenCharset
+    } else {
+        Import::ZipFileOpen
+    };
     code.extend([
-        W::Call(linker.import(Import::ZipFileOpen)),
+        W::Call(linker.import(import)),
         W::LocalSet(result),
         W::LocalSet(handle),
     ]);
@@ -577,7 +655,7 @@ pub(super) fn metadata<R: Read + Seek>(
         W::ArrayNewDefault(chars),
         W::I32Const(0),
         W::ArrayNewDefault(bytes),
-        W::I32Const(i32::from(linker.classes.target_release())),
+        W::I32Const(0), // Keep the raw DOS time, including DST gaps.
         W::Call(linker.import(Import::ZipFileEntryTimed)),
         W::LocalSet(time),
         W::LocalSet(comment),
@@ -595,12 +673,19 @@ pub(super) fn metadata<R: Read + Seek>(
     ]);
     nullable_string(comment, string, chars, code);
     code.extend([W::LocalGet(time), W::I32Const(0)]);
+    code.extend([
+        W::RefNull(NULL_REF),
+        W::RefNull(NULL_REF),
+        W::RefNull(NULL_REF),
+    ]);
     if jar {
         code.push(W::LocalGet(file));
         code.push(logical_name.map_or(W::RefNull(NULL_REF), W::LocalGet));
         code.extend([W::RefNull(NULL_REF), W::RefNull(NULL_REF)]);
     }
-    code.push(W::StructNew(entry));
+    code.extend([W::StructNew(entry), W::LocalSet(comment)]);
+    entry::times::decode(entry, comment, extra, time, linker, code)?;
+    code.push(W::LocalGet(comment));
     Ok(vec![
         ValType::I64,
         ValType::I64,
@@ -617,7 +702,11 @@ fn input_error<R: Read + Seek>(status: u32, linker: &mut Linker<R>, code: &mut V
         (abi::STREAM_CLOSED, Builtin::IOException, "Stream closed"),
         (abi::ZIP_CLOSED, ZIP_ERROR, "ZipFile closed"),
         (abi::BAD_ENTRY, ZIP_ERROR, "invalid ZIP entry data"),
-        (abi::SIGNED_ENTRY, Builtin::SecurityException, "invalid signed JAR entry digest"),
+        (
+            abi::SIGNED_ENTRY,
+            Builtin::SecurityException,
+            "invalid signed JAR entry digest",
+        ),
         (
             abi::OFFSET,
             ZIP_ERROR,
@@ -718,4 +807,103 @@ fn throw_message<R: Read + Seek>(
         W::Call(concat::word(message, linker)),
         code,
     );
+}
+
+const JAR: Builtin = Builtin::ZipReader(Class::JarFile);
+const CURSOR: u32 = 1;
+const PENDING: u32 = 2;
+const READY: u32 = 3;
+
+fn versioned_stream<R: Read + Seek>(
+    class: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    ensure_open(class, 0, linker, code);
+    let version = Builtin::Language(crate::wasm::bytecode::language::Class::RuntimeVersion);
+    let iterator = linker.builtin_instance(Builtin::ZipReader(Class::VersionedEntries));
+    code.extend([
+        W::LocalGet(0),
+        W::Call(virtual_call(JAR, "isMultiRelease", "()Z", linker)?),
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+        W::LocalGet(0),
+        W::Call(virtual_call(
+            JAR,
+            "stream",
+            "()Ljava/util/stream/Stream;",
+            linker,
+        )?),
+        W::Return,
+        W::End,
+        W::LocalGet(0),
+        W::LocalGet(0),
+        W::Call(virtual_call(
+            JAR,
+            "getVersion",
+            "()Ljava/lang/Runtime$Version;",
+            linker,
+        )?),
+        W::Call(virtual_call(version, "feature", "()I", linker)?),
+        W::Call(linker.import(Import::JarNames)),
+        W::RefNull(NULL_REF),
+        W::I32Const(0),
+        W::StructNew(iterator),
+        W::LocalSet(1),
+    ]);
+    streams::iterator_stream(1, linker, code);
+    Ok(vec![PAYLOAD])
+}
+
+// Hold one resolved entry across repeated hasNext calls. Going through
+// getJarEntry keeps lookup, signatures and real names consistent with direct reads.
+fn prepare_versioned<R: Read + Seek>(
+    class: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    let zip = linker.classes.load_builtin(ZIP);
+    let chars = linker.classes.load("[C")?;
+    let string = linker.classes.load_builtin(Builtin::String);
+    let lookup = virtual_call(
+        JAR,
+        "getJarEntry",
+        "(Ljava/lang/String;)Ljava/util/jar/JarEntry;",
+        linker,
+    )?;
+    field(class, READY, 0, code);
+    code.extend([W::If(BlockType::Empty), W::I32Const(1), W::Return, W::End]);
+    field(class, ZIP_FILE, 0, code);
+    code.extend([W::LocalSet(1), W::Loop(BlockType::Empty)]);
+    ensure_open(zip, 1, linker, code);
+    zip_handle(zip, 1, code);
+    field(class, CURSOR, 0, code);
+    code.extend([
+        W::RefAsNonNull,
+        W::I32Const(0),
+        W::ArrayNewDefault(chars),
+        W::Call(linker.import(Import::JarNextName)),
+        W::LocalTee(2),
+        W::RefIsNull,
+        W::If(BlockType::Empty),
+        W::I32Const(0),
+        W::Return,
+        W::End,
+        W::LocalGet(1),
+        W::LocalGet(2),
+        cast(chars),
+        W::StructNew(string),
+        W::Call(lookup),
+        W::LocalSet(2),
+    ]);
+    // JDK 11 maps unresolved basenames to a null element. Later targets
+    // filter them out. A separate flag distinguishes that element from EOF.
+    if linker.classes.target_release() > 11 {
+        code.extend([W::LocalGet(2), W::RefIsNull, W::BrIf(0)]);
+    }
+    code.push(W::End);
+    set(class, 0, PENDING, [W::LocalGet(2)], code);
+    set(class, 0, READY, [W::I32Const(1)], code);
+    code.push(W::I32Const(1));
+    Ok(vec![PAYLOAD, PAYLOAD])
 }

@@ -15,28 +15,58 @@ pub(super) struct Launch {
 
 pub(super) fn load<R: Read + Seek>(
     archive: &mut ZipArchive<R>,
+    outer_resources: &[Entry],
+    parents: &mut [(Unit, Dependency)],
     manifest: &Manifest,
     release: u16,
     mut system: HashMap<String, String>,
     env: &HashMap<String, String>,
     local_config: bool,
 ) -> Result<Launch> {
-    let home = setting("loader.home", &system, env)
-        .map(PathBuf::from)
-        .or_else(|| {
-            manifest
-                .get("Loader-Home")
-                .filter(|name| relative(name))
-                .map(PathBuf::from)
-        });
+    // Resolve the home before consulting its own manifest or properties.
+    // Only caller-supplied settings can select an absolute home directory.
+    let explicit_home = setting("loader.home", &system, env);
+    let home = explicit_home
+        .or_else(|| manifest.get("Loader-Home"))
+        .map(|value| bootstrap_value(value, &system, env))
+        .transpose()?
+        .filter(|value| explicit_home.is_some() || relative(value))
+        .or_else(|| system.get("user.dir").cloned())
+        .map(PathBuf::from);
+    let home_dir = home.as_deref().unwrap_or_else(|| Path::new("."));
+    let home_manifest = if local_config {
+        let path = home_dir.join("META-INF/MANIFEST.MF");
+        if path.is_file() {
+            let bytes = fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
+            Some(Manifest::parse(&bytes))
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    // The fallback is per attribute. Home settings never replace the
+    // executable archive's Main-Class, Class-Path or package metadata.
+    let attribute = |name: &str| {
+        home_manifest
+            .as_ref()
+            .and_then(|m| m.get(name))
+            .or_else(|| manifest.get(name))
+    };
     let mut properties = BTreeMap::new();
-    for location in locations(manifest, &system, env, home.as_deref()) {
+    for location in locations(&attribute, &system, env, home_dir)? {
         let (name, bytes) = match location {
             Location::Archive(path) => {
-                let Some(index) = archive.index_for_name(&path) else {
+                // PropertiesLauncher uses Class.getResourceAsStream on the
+                // parent loader. Reuse its release-selected resource index.
+                if let Ok(index) = outer_resources.binary_search_by(|entry| entry.name.cmp(&path)) {
+                    let entry = &outer_resources[index];
+                    (entry.archive_name.clone(), read(archive, entry.index)?)
+                } else if let Some(resource) = parent_resource(parents, &path)? {
+                    resource
+                } else {
                     continue;
-                };
-                (path, read(archive, index)?)
+                }
             }
             Location::Local(path) => {
                 if !local_config || !path.is_file() {
@@ -53,36 +83,45 @@ pub(super) fn load<R: Read + Seek>(
     }
     let config = Command {
         properties,
-        args: manifest.get("Loader-Args").map(str::to_owned),
-        system: manifest.get("Loader-System").map(str::to_owned),
+        args: attribute("Loader-Args").map(str::to_owned),
+        system: attribute("Loader-System").map(str::to_owned),
     };
     let explicit_paths = setting("loader.path", &system, env).is_some();
     config.publish(&mut system, env)?;
     let lookup = |key: &str| config.lookup(key, &system, env);
     let resolve = |value: &str| expand(value, &lookup, &mut Vec::new());
     let main = lookup("loader.main")
-        .or_else(|| manifest.get("Start-Class"))
+        .or_else(|| attribute("Start-Class"))
         .map(resolve)
         .transpose()?;
-    let paths = lookup("loader.path")
-        .or_else(|| manifest.get("Loader-Path"))
+    let configured = lookup("loader.path")
+        .or_else(|| attribute("Loader-Path"))
         .map(resolve)
         .transpose()?
-        .unwrap_or_default()
-        .split(',')
-        .map(str::trim)
-        .filter(|s| !s.is_empty() && !s.contains(':'))
-        .map(|s| {
-            let s = s.strip_prefix("./").unwrap_or(s);
-            if archive_name(s) || s.ends_with('/') {
-                s.to_owned()
-            } else if let Some(directory) = s.strip_suffix("/*") {
-                format!("{directory}/")
-            } else {
-                format!("{s}/")
-            }
-        })
-        .collect();
+        .unwrap_or_default();
+    let mut paths = Vec::new();
+    // Split before decoding so an encoded comma belongs to the filename.
+    for part in configured.split(',') {
+        let part = part.trim();
+        let part = if part.starts_with("jar:file:") && part.contains('!') {
+            &part[4..]
+        } else {
+            part
+        };
+        let path = file_path(part)?;
+        let path = path.trim();
+        let path = path.strip_prefix("./").unwrap_or(path);
+        if path.is_empty() || path.contains(':') {
+            continue;
+        }
+        paths.push(if archive_name(path) || path.ends_with('/') {
+            path.to_owned()
+        } else if let Some(directory) = path.strip_suffix("/*") {
+            format!("{directory}/")
+        } else {
+            format!("{path}/")
+        });
+    }
     // Keep runtime overrides out of the compiled code and AOT cache key.
     let command = serde_json::to_vec(&config)?;
     Ok(Launch {
@@ -93,6 +132,36 @@ pub(super) fn load<R: Read + Seek>(
         explicit_paths,
         external: Vec::new(),
     })
+}
+
+// A classpath location searches every parent URL before the next
+// location is tried. Only use members of the indexed deployment.
+fn parent_resource(
+    parents: &mut [(Unit, Dependency)],
+    path: &str,
+) -> Result<Option<(String, Vec<u8>)>> {
+    for (unit, dependency) in parents {
+        let entries =
+            if path.starts_with("META-INF/versions/") && matches!(dependency, Dependency::Jar(_)) {
+                &unit.version_resources
+            } else {
+                &unit.entries
+            };
+        let Ok(index) = entries.binary_search_by(|entry| entry.name.as_str().cmp(path)) else {
+            continue;
+        };
+        let entry = &entries[index];
+        let bytes = match dependency {
+            Dependency::Jar(archive) => read(archive, entry.index)?,
+            Dependency::Directory(directory) => fs::read(directory.member(&entry.archive_name))?,
+            _ => continue,
+        };
+        return Ok(Some((
+            format!("{}!/{}", unit.path, entry.archive_name),
+            bytes,
+        )));
+    }
+    Ok(None)
 }
 
 enum Location {
@@ -109,32 +178,72 @@ fn relative(name: &str) -> bool {
     })
 }
 
-fn locations(
-    manifest: &Manifest,
+// PropertiesLauncher uses URLDecoder for file: locations, including relative
+// ones. Plain paths keep literal plus signs and percent escapes.
+fn file_path(value: &str) -> Result<Cow<'_, str>> {
+    let Some(path) = value.strip_prefix("file:") else {
+        return Ok(Cow::Borrowed(value));
+    };
+    let mut bytes = path.bytes();
+    let mut decoded = Vec::with_capacity(path.len());
+    while let Some(byte) = bytes.next() {
+        decoded.push(match byte {
+            b'+' => b' ',
+            b'%' => {
+                let mut digit = || {
+                    bytes
+                        .next()
+                        .and_then(|b| char::from(b).to_digit(16))
+                        .context("invalid percent escape in Boot file URL")
+                };
+                (digit()? * 16 + digit()?) as u8
+            }
+            other => other,
+        });
+    }
+    let decoded = String::from_utf8_lossy(&decoded);
+    Ok(Cow::Owned(
+        decoded.strip_prefix("//").unwrap_or(&decoded).to_owned(),
+    ))
+}
+
+// These values select the properties file, so placeholders here only
+// have access to launch properties and explicit environment entries.
+fn bootstrap_value(
+    value: &str,
     system: &HashMap<String, String>,
     env: &HashMap<String, String>,
-    home: Option<&Path>,
-) -> Vec<Location> {
+) -> Result<String> {
+    expand(value, &|name| setting(name, system, env), &mut Vec::new())
+}
+
+fn locations<'a>(
+    attribute: &impl Fn(&str) -> Option<&'a str>,
+    system: &HashMap<String, String>,
+    env: &HashMap<String, String>,
+    home: &Path,
+) -> Result<Vec<Location>> {
     let explicit = setting("loader.config.location", system, env);
-    if let Some(location) = explicit.or_else(|| manifest.get("Loader-Config-Location")) {
+    if let Some(location) = explicit.or_else(|| attribute("Loader-Config-Location")) {
+        let location = bootstrap_value(location, system, env)?;
         if let Some(name) = location.strip_prefix("classpath:") {
-            return vec![Location::Archive(name.trim_start_matches('/').to_owned())];
+            return Ok(vec![Location::Archive(
+                name.trim_start_matches('/').to_owned(),
+            )]);
         }
         // An explicit file location is relative to the working directory,
         // whereas the default search begins under loader.home.
-        let path = location.strip_prefix("file:").unwrap_or(location);
-        if !path.contains(':') && (explicit.is_some() || relative(path)) {
-            return vec![Location::Local(path.into())];
+        let path = file_path(&location)?;
+        if !path.contains(':') && (explicit.is_some() || relative(&path)) {
+            return Ok(vec![Location::Local(PathBuf::from(path.as_ref()))]);
         }
-        return Vec::new();
+        return Ok(Vec::new());
     }
-    let home = home.unwrap_or_else(|| Path::new("."));
     let mut locations = Vec::new();
-    for name in setting("loader.config.name", system, env)
-        .or_else(|| manifest.get("Loader-Config-Name"))
-        .unwrap_or("loader")
-        .split(',')
-    {
+    let names = setting("loader.config.name", system, env)
+        .or_else(|| attribute("Loader-Config-Name"))
+        .unwrap_or("loader");
+    for name in bootstrap_value(names, system, env)?.split(',') {
         let file = format!("{name}.properties");
         if relative(&file) {
             locations.push(Location::Local(home.join(&file)));
@@ -142,7 +251,7 @@ fn locations(
         locations.push(Location::Archive(file.clone()));
         locations.push(Location::Archive(format!("BOOT-INF/classes/{file}")));
     }
-    locations
+    Ok(locations)
 }
 
 fn parse(bytes: &[u8], release: u16) -> Result<BTreeMap<String, String>> {
@@ -314,11 +423,23 @@ impl Launch {
     }
 }
 
+// Indexed names use '/' between components. A separator sorts before
+// every possible filename unit, just as a shorter sibling sorts first.
+// Filesystem names cannot contain NUL.
+fn directory_order(name: &str) -> impl Iterator<Item = u16> + '_ {
+    name.encode_utf16()
+        .map(|unit| if unit == u16::from(b'/') { 0 } else { unit })
+}
+
 // Resolve filesystem roots only when the caller requests local dependencies.
 // The child loader searches external entries before the corresponding nested
 // prefix, while the outer manifest class path remains on the parent loader.
 impl<R: Read + Seek> BinaryArchive<R> {
-    pub(super) fn resolve_boot_path(&mut self, target: JavaVersion) -> Result<()> {
+    pub(super) fn resolve_boot_path(
+        &mut self,
+        target: JavaVersion,
+        archives: &mut class_path::Archives,
+    ) -> Result<()> {
         if self.launch.paths.is_empty() {
             return Ok(());
         }
@@ -333,17 +454,27 @@ impl<R: Read + Seek> BinaryArchive<R> {
             .unwrap_or_else(|| Path::new("."));
         let home = fs::canonicalize(home).unwrap_or_else(|_| home.to_owned());
         let mut seen = HashSet::new();
+        let mut jar_roots = HashSet::new();
         // getURLs lists explicit paths, but class lookup expands manifests
         // immediately. A later explicit URL can already be in the lookup path.
         let mut indexed = HashMap::<Url, String>::new();
         let mut additions = Vec::new();
+        let mut nested_paths = NestedPaths {
+            archives,
+            expanded_roots: HashSet::new(),
+            seen: HashSet::new(),
+        };
         let app_priority = self
             .launch
             .priority(&self.units[0].path)
             .unwrap_or(usize::MAX);
 
         for (priority, configured) in self.launch.paths.iter().enumerate() {
-            let path = Path::new(configured);
+            let (outer, prefix) = match configured.split_once('!') {
+                Some((file, prefix)) => (file, Some(prefix.trim_start_matches('/'))),
+                None => (configured.as_str(), None),
+            };
+            let path = Path::new(outer);
             // Archive-supplied names stay below the launcher home. Absolute
             // locations can be explicitly supplied by the CLI caller.
             if !self.launch.explicit_paths && path.is_absolute() {
@@ -354,26 +485,61 @@ impl<R: Read + Seek> BinaryArchive<R> {
             if !self.launch.explicit_paths && !path.starts_with(&home) {
                 continue;
             }
-            if path.parent().is_none() || !seen.insert(path.clone()) {
+            if let Some(prefix) = prefix {
+                nested_paths.expand(
+                    &path,
+                    prefix,
+                    priority,
+                    target,
+                    &mut self.launch.external,
+                    &mut additions,
+                )?;
+                // Boot's jar:file:...!/ root is a distinct classpath URL
+                // from file:... even when they share the same ZIP snapshot.
+                if matches!(prefix, "" | "." | "./")
+                    && jar_roots.insert(path.clone())
+                    && let Some(name) = path.file_name()
+                    && let Some((mut unit, dependency)) =
+                        nested_paths
+                            .archives
+                            .open_local(path.clone(), false, target, None)
+                {
+                    unit.path = format!(
+                        "@external/nested/root/{}/{}",
+                        jar_roots.len(),
+                        name.to_string_lossy()
+                    );
+                    self.launch.external.push((priority, unit.path.clone()));
+                    additions.push((priority, unit, dependency));
+                }
                 continue;
             }
+            if path.parent().is_none() {
+                continue;
+            }
+            // A directory scan contributes its JAR URLs, but only an
+            // explicit archive path also contributes the JAR's nested URLs.
+            let first_url = seen.insert(path.clone());
             let mut entries = Vec::new();
-            if path.is_dir() {
+            if first_url && path.is_dir() {
                 let (files, directory) = class_path::index_directory(path.clone());
                 let mut jars: Vec<_> = files
                     .iter()
                     .filter(|file| archive_name(&file.name))
-                    .map(|file| path.join(&file.name))
+                    .map(|file| file.name.as_str())
                     .collect();
-                jars.sort();
-                entries.push((path, Some((files, directory))));
+                // ExplodedArchive sorts siblings by Java String order and
+                // descends into each directory before its next sibling.
+                jars.sort_unstable_by(|a, b| directory_order(a).cmp(directory_order(b)));
+                let jars: Vec<_> = jars.into_iter().map(|name| path.join(name)).collect();
+                entries.push((path.clone(), Some((files, directory))));
                 entries.extend(
                     jars.into_iter()
                         .filter(|jar| seen.insert(jar.clone()))
                         .map(|jar| (jar, None)),
                 );
-            } else if archive_name(configured) {
-                entries.push((path, None));
+            } else if first_url && archive_name(outer) {
+                entries.push((path.clone(), None));
             }
             for (path, mut scanned) in entries {
                 let url = if scanned.is_some() {
@@ -413,7 +579,9 @@ impl<R: Read + Seek> BinaryArchive<R> {
                         continue;
                     }
                     let Some((mut unit, dependency)) =
-                        class_path::open_local(file, directory, target, scanned.take())
+                        nested_paths
+                            .archives
+                            .open_local(file, directory, target, scanned.take())
                     else {
                         continue;
                     };
@@ -425,6 +593,18 @@ impl<R: Read + Seek> BinaryArchive<R> {
                 if let Some(origin) = indexed.get(&url) {
                     self.launch.external.push((priority, origin.clone()));
                 }
+            }
+            // A relative archive on loader.path also exposes its embedded
+            // libraries, following the explicit file URL.
+            if prefix.is_none() && !Path::new(outer).is_absolute() && archive_name(outer) {
+                nested_paths.expand(
+                    &path,
+                    "",
+                    priority,
+                    target,
+                    &mut self.launch.external,
+                    &mut additions,
+                )?;
             }
         }
         if additions.is_empty() {
@@ -464,4 +644,121 @@ impl<R: Read + Seek> BinaryArchive<R> {
         self.signing.retain(|library, _| library.is_none());
         Ok(())
     }
+}
+
+// One immutable backing store per external archive. Directory views retain
+// physical entry names for signature checks and expose prefix-relative names
+// to the application loader.
+struct NestedPaths<'a> {
+    archives: &'a mut class_path::Archives,
+    expanded_roots: HashSet<PathBuf>,
+    seen: HashSet<(PathBuf, String)>,
+}
+
+impl NestedPaths<'_> {
+    fn expand(
+        &mut self,
+        path: &Path,
+        prefix: &str,
+        priority: usize,
+        target: JavaVersion,
+        urls: &mut Vec<(usize, String)>,
+        additions: &mut Vec<(usize, Unit, Dependency)>,
+    ) -> Result<()> {
+        if self.expanded_roots.contains(path) {
+            // A full scan already contributed all JARs, but an explicit
+            // directory prefix can still expose its loose entries.
+            if matches!(prefix, "" | "." | "./") || archive_name(prefix) {
+                return Ok(());
+            }
+        }
+        let Some(mut archive) = self.archives.library(path)? else {
+            return Ok(());
+        };
+        let prefix = if matches!(prefix, "." | "./") {
+            ""
+        } else {
+            prefix
+        };
+        if prefix.is_empty() {
+            self.expanded_roots.insert(path.to_owned());
+        }
+        for i in 0..archive.len() {
+            let member = archive.by_index_data(i)?;
+            let name = member.name()?.into_owned();
+            let directory = name.ends_with('/') && name == prefix;
+            if !(directory || archive_name(&name) && name.starts_with(prefix))
+                || !self.seen.insert((path.to_owned(), name.clone()))
+            {
+                continue;
+            }
+            let origin = format!("@external/nested/{}/{}", self.seen.len(), name);
+            urls.push((priority, origin.clone()));
+            let (mut unit, dependency) = if directory {
+                let (entries, version_resources) =
+                    index(&archive, u32::from(target.release()), false, |entry| {
+                        entry.strip_prefix(&name)
+                    })?;
+                (
+                    Unit {
+                        path: String::new(),
+                        entries,
+                        version_resources,
+                        scope: Scope::Dependency,
+                        library: None,
+                        manifest: Manifest::default(),
+                        jar_fragment: false,
+                    },
+                    Dependency::ExternalPrefix {
+                        prefix: name,
+                        archive: archive.clone(),
+                    },
+                )
+            } else {
+                if member.compression() != zip::CompressionMethod::Stored {
+                    continue;
+                }
+                let bytes =
+                    stored_member(&mut archive, i).with_context(|| format!("reading {origin}"))?;
+                let Ok(library) = self.archives.open_bytes(bytes) else {
+                    continue;
+                };
+                let Ok(inner) = BinaryArchive::from_class_path(library, target) else {
+                    continue;
+                };
+                (
+                    inner.units.into_iter().next().expect("class path unit"),
+                    Dependency::Jar(inner.root.expect("class path archive")),
+                )
+            };
+            unit.scope = Scope::Dependency;
+            unit.path = origin;
+            additions.push((priority, unit, dependency));
+        }
+        Ok(())
+    }
+}
+
+// Boot only loads STORED members. Use the local-header offset from the ZIP
+// reader, retaining the bounds and CRC checks of a complete entry read.
+fn stored_member(archive: &mut Library, index: usize) -> Result<Bytes> {
+    let data = archive.clone().into_inner().into_inner();
+    let member = archive.by_index(index)?;
+    ensure!(
+        member.compression() == zip::CompressionMethod::Stored
+            && member.size() == member.compressed_size(),
+        "invalid stored ZIP member"
+    );
+    let start = usize::try_from(member.data_start().context("missing ZIP data offset")?)?;
+    let length = usize::try_from(member.size())?;
+    let end = start
+        .checked_add(length)
+        .filter(|end| *end <= data.len())
+        .context("truncated stored ZIP member")?;
+    let bytes = data.slice(start..end);
+    ensure!(
+        zlib_rs::crc32::crc32(0, &bytes) == member.crc32(),
+        "invalid stored ZIP member checksum"
+    );
+    Ok(bytes)
 }

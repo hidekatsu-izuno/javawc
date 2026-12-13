@@ -11,7 +11,8 @@ use std::sync::OnceLock;
 
 pub use binary::{BINARY_SERVLET_RUNTIME, binary_servlet_component, binary_servlet_component_core};
 pub(super) use servlet::{
-    BinaryContext, BinaryDeployment, BinaryInitializer, BinaryRegistration, binary_registrations,
+    BinaryContext, BinaryDeployment, BinaryInitializer, BinaryRegistration, LifecycleMethods,
+    binary_registrations,
 };
 
 use wasm_compose::graph::{Component, CompositionGraph, InstanceId};

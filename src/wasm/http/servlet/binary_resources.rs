@@ -87,7 +87,7 @@ pub(super) fn collect<R: Read + Seek>(
                     add_file(
                         &mut web,
                         path,
-                        resource.bytes.clone(),
+                        resource_bytes(&resource.path, resource.bytes.clone())?,
                         static_file,
                         resource.modified,
                         Some(&origin),
@@ -164,6 +164,7 @@ fn add_file(
     web.files.insert(
         path,
         File {
+            packed: None,
             content_type,
             bytes,
             static_file,

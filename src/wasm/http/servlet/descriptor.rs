@@ -1,7 +1,9 @@
 //! Effective Servlet deployment metadata from web.xml and source annotations.
 
+mod pages;
 mod security_constraints;
 
+use crate::java::classfile::JakartaNamespace;
 use std::collections::{HashMap, HashSet};
 use std::io::{Read, Seek};
 
@@ -12,7 +14,6 @@ use crate::wasm::{
     CompileError, Result,
     archive::Resource,
     archive_runtime::{self, MultipartConfig, ServletMappings, web},
-    package_name,
 };
 
 use super::fragments::{self, Libraries};
@@ -499,6 +500,7 @@ enum ErrorMatch {
 }
 
 pub(super) struct Deployment {
+    distributable: bool,
     servlets: Vec<Registration>,
     servlet_mappings: Vec<(usize, String)>,
     context_name: Option<String>,
@@ -522,6 +524,44 @@ pub(super) struct Deployment {
     filter_mappings: Vec<FilterMapping>,
     error_pages: Vec<(ErrorMatch, String)>,
     listeners: Vec<String>,
+    lifecycle: LifecycleMethods,
+}
+
+#[derive(Default)]
+pub(in crate::wasm) struct LifecycleMethods {
+    pub post: HashMap<String, String>,
+    pub pre: HashMap<String, String>,
+}
+
+fn lifecycle_methods(
+    layers: &[Layer<'_, '_>],
+    tag: &str,
+    namespace: JakartaNamespace<'_>,
+) -> Result<HashMap<String, String>> {
+    let mut parts = Vec::new();
+    for &(path, root) in layers {
+        let mut callbacks = HashMap::new();
+        for node in children(root, tag) {
+            let read = |name| required(node, name).map_err(|e| fragments::in_fragment(path, e));
+            let class = read("lifecycle-callback-class")?;
+            let method = read("lifecycle-callback-method")?;
+            if !class.split('.').all(super::java_identifier) || !super::java_identifier(&method) {
+                return Err(fragments::input(
+                    path,
+                    format!("invalid {tag} callback {class}.{method}"),
+                ));
+            }
+            let key = namespace.binary_name(&class).replace('.', "/");
+            if callbacks.insert(key, method).is_some() {
+                return Err(fragments::input(
+                    path,
+                    format!("duplicate {tag} callback for {class}"),
+                ));
+            }
+        }
+        parts.push((path, callbacks.into_iter().collect()));
+    }
+    Ok(merged_parameters(tag, parts)?.into_iter().collect())
 }
 
 pub(in crate::wasm) struct BinaryRegistration {
@@ -533,12 +573,14 @@ pub(in crate::wasm) struct BinaryRegistration {
 }
 
 pub(in crate::wasm) struct BinaryDeployment {
+    pub distributable: bool,
     pub servlets: Vec<BinaryRegistration>,
     pub annotated_servlets: Vec<String>,
     pub deployment_annotations: bool,
     pub filters: Vec<BinaryRegistration>,
     pub initializers: Vec<initializers::BinaryInitializer>,
     pub listeners: Vec<String>,
+    pub lifecycle: LifecycleMethods,
     pub exception_pages: Vec<(String, String)>,
     pub context: BinaryContext,
     pub mappings: ServletMappings,
@@ -575,9 +617,12 @@ pub(in crate::wasm) fn binary_registrations<R: Read + Seek>(
     archive: &mut BinaryArchive<R>,
     mut resources: Vec<Resource>,
     entry: Option<&str>,
-    remap: bool,
+    namespace: JakartaNamespace<'_>,
     platform_parents: impl Fn(&str) -> Vec<String>,
 ) -> Result<BinaryDeployment> {
+    let remap = namespace.enabled;
+    let entry = entry.map(|name| namespace.binary_name(name));
+    let entry = entry.as_deref();
     resources.extend(initializers::application_services(archive, remap)?);
     let libraries = Libraries::read(&resources, archive.target_release())?;
     let mut annotated_servlets = Vec::new();
@@ -588,15 +633,15 @@ pub(in crate::wasm) fn binary_registrations<R: Read + Seek>(
         &libraries,
         entry,
         Some(web::DEFAULT_SERVLET as usize),
-        remap,
+        namespace,
         |deploy_annotations, providers| {
             initializers =
-                initializers::binary(archive, &libraries, providers, remap, platform_parents)?;
+                initializers::binary(archive, &libraries, providers, namespace, platform_parents)?;
             if !deploy_annotations {
                 return Ok(DeploymentAnnotations::default());
             }
             deployment_annotations = true;
-            let annotations = super::binary_annotations::scan(archive, &libraries, remap)?;
+            let annotations = super::binary_annotations::scan(archive, &libraries, namespace)?;
             annotated_servlets.extend(
                 annotations
                     .servlets
@@ -611,6 +656,23 @@ pub(in crate::wasm) fn binary_registrations<R: Read + Seek>(
             "the binary Servlet runtime cannot apply this deployment's security rules",
         ));
     }
+    let mut web = binary_resources::collect(
+        archive,
+        &libraries,
+        std::mem::take(&mut settings.mime_types),
+        std::mem::take(&mut settings.welcome_files),
+        |path| {
+            settings.jsp_config.groups.iter().any(|group| {
+                group
+                    .patterns
+                    .iter()
+                    .any(|pattern| archive_runtime::matches_servlet_path(pattern, path))
+            })
+        },
+    )
+    .map_err(|error| invalid(format!("reading web resources: {error:#}")))?;
+    pages::translate(archive, &mut settings, &mut web)
+        .map_err(|error| invalid(format!("translating JSP: {error:#}")))?;
     let descriptor_security = security_constraints::policies(
         &settings.security_constraints,
         &settings.security_roles,
@@ -720,28 +782,15 @@ pub(in crate::wasm) fn binary_registrations<R: Read + Seek>(
             ErrorMatch::Exception(class) => exception_pages.push((class, location)),
         }
     }
-    let web = binary_resources::collect(
-        archive,
-        &libraries,
-        settings.mime_types,
-        settings.welcome_files,
-        |path| {
-            settings.jsp_config.groups.iter().any(|group| {
-                group
-                    .patterns
-                    .iter()
-                    .any(|pattern| archive_runtime::matches_servlet_path(pattern, path))
-            })
-        },
-    )
-    .map_err(|error| invalid(format!("reading web resources: {error:#}")))?;
     Ok(BinaryDeployment {
+        distributable: settings.distributable,
         servlets: settings.servlets.into_iter().map(registration).collect(),
         annotated_servlets,
         deployment_annotations,
         filters: settings.filters.into_iter().map(registration).collect(),
         initializers,
         listeners: settings.listeners,
+        lifecycle: settings.lifecycle,
         exception_pages,
         context: BinaryContext {
             jsp: settings.jsp_config,
@@ -789,7 +838,7 @@ impl Deployment {
         libraries: &Libraries,
         class: Option<&str>,
         default_servlet: Option<usize>,
-        remap: bool,
+        namespace: JakartaNamespace<'_>,
         scan_annotations: impl FnOnce(bool, &[Provider]) -> Result<DeploymentAnnotations>,
     ) -> Result<Self> {
         let document = web_document(resources)?;
@@ -811,6 +860,7 @@ impl Deployment {
             servlet_mappings: Vec::new(),
             context_name: None,
             effective_version: servlet_version(web)?,
+            distributable: single_element(web, "distributable")?.is_some(),
             context_params: Vec::new(),
             request_encoding: None,
             response_encoding: None,
@@ -829,6 +879,7 @@ impl Deployment {
             filter_mappings: Vec::new(),
             error_pages: Vec::new(),
             listeners: Vec::new(),
+            lifecycle: LifecycleMethods::default(),
         };
         deployment.deny_uncovered_methods =
             single_element(web, "deny-uncovered-http-methods")?.is_some();
@@ -839,6 +890,10 @@ impl Deployment {
                 if let Some(fragment) = library.fragment() {
                     let path = format!("{}!/{}", library.path, fragment.path);
                     let fragment = fragments::fragment_document(&path, &fragment.bytes)?;
+                    // An included fragment can opt out of distribution. A library
+                    // with no descriptor contributes no restriction.
+                    deployment.distributable &=
+                        single_element(fragment.root_element(), "distributable")?.is_some();
                     fragment_documents.push((path, fragment));
                 }
             }
@@ -861,7 +916,7 @@ impl Deployment {
                         .iter()
                         .map(|resource| (Some(library.path.as_str()), resource))
                 }));
-        let providers = initializers::providers(services, remap)?;
+        let providers = initializers::providers(services, namespace)?;
         let annotations = scan_annotations(deploy_annotations, &providers)?;
 
         deployment.context_name = field(web, "display-name")?.map(|value| value.trim().to_owned());
@@ -906,6 +961,10 @@ impl Deployment {
         deployment.mime_types = merged_parameters("MIME mapping", mime_types)?;
         deployment.jsp_config = JspConfig::merge(&layers)?;
         deployment.session_config = SessionConfig::merge(&layers)?;
+        deployment.lifecycle = LifecycleMethods {
+            post: lifecycle_methods(&layers, "post-construct", namespace)?,
+            pre: lifecycle_methods(&layers, "pre-destroy", namespace)?,
+        };
         let mut listener_classes = HashSet::new();
         for &(path, root) in &layers {
             for element in children(root, "listener") {
@@ -917,7 +976,7 @@ impl Deployment {
                         format!("invalid listener class name {class:?}"),
                     ));
                 }
-                let class = package_name(&class, remap).into_owned();
+                let class = namespace.binary_name(&class);
                 if listener_classes.insert(class.clone()) {
                     deployment.listeners.push(class);
                 }
@@ -936,7 +995,7 @@ impl Deployment {
                 &definitions,
                 name,
                 "servlet",
-                remap,
+                namespace,
                 annotations.servlets.iter().map(|item| &item.registration),
             )?;
             let name = registration.name.clone();
@@ -1020,7 +1079,7 @@ impl Deployment {
                 &definitions,
                 name,
                 "filter",
-                remap,
+                namespace,
                 annotations.filters.iter().map(|item| &item.registration),
             )?;
             if filters
@@ -1132,7 +1191,7 @@ impl Deployment {
         for &(path, root) in &layers {
             let mut local = HashSet::new();
             for element in children(root, "error-page") {
-                let (key, location) = error_page(element, remap)
+                let (key, location) = error_page(element, namespace)
                     .map_err(|error| fragments::in_fragment(path, error))?;
                 if !local.insert(key.clone()) {
                     return Err(fragments::input(path, "duplicate error-page mapping"));
@@ -1240,7 +1299,7 @@ fn registration<'a>(
     layers: &[Layer<'_, '_>],
     name: String,
     kind: &str,
-    remap: bool,
+    namespace: JakartaNamespace<'_>,
     mut annotations: impl Iterator<Item = &'a Registration>,
 ) -> Result<Registration> {
     let key = format!("{kind}-class");
@@ -1251,21 +1310,26 @@ fn registration<'a>(
                 if !class.split('.').all(super::java_identifier) {
                     return Err(invalid(format!("invalid {kind} class name {class:?}")));
                 }
-                Ok(package_name(class, remap).into_owned())
+                Ok(namespace.binary_name(class))
             })
             .transpose()
     })? {
         Some(class) => class,
         None => {
             if kind == "servlet"
-                && select_field(layers, "jsp-file", |element| field(element, "jsp-file"))?.is_some()
+                && let Some(path) =
+                    select_field(layers, "jsp-file", |element| field(element, "jsp-file"))?
             {
-                return Err(invalid("jsp-file requires a JSP engine"));
+                if !path.starts_with('/') || !fragments::web_resource_path(&path[1..]) {
+                    return Err(invalid(format!("invalid jsp-file path {path:?}")));
+                }
+                format!("jsp:{path}")
+            } else {
+                annotations
+                    .find(|registration| registration.name == name)
+                    .map(|registration| registration.class.clone())
+                    .ok_or_else(|| invalid(format!("missing {kind}-class for {name:?}")))?
             }
-            annotations
-                .find(|registration| registration.name == name)
-                .map(|registration| registration.class.clone())
-                .ok_or_else(|| invalid(format!("missing {kind}-class for {name:?}")))?
         }
     };
     let load_on_startup = if kind == "servlet" {
@@ -1386,7 +1450,10 @@ fn multipart_config(layers: &[Layer<'_, '_>]) -> Result<MultipartConfig> {
     })
 }
 
-fn error_page(element: Node<'_, '_>, remap: bool) -> Result<(ErrorMatch, String)> {
+fn error_page(
+    element: Node<'_, '_>,
+    namespace: JakartaNamespace<'_>,
+) -> Result<(ErrorMatch, String)> {
     let location = required(element, "location")?;
     if !location.starts_with('/') {
         return Err(invalid("error-page location must begin with '/'"));
@@ -1412,7 +1479,7 @@ fn error_page(element: Node<'_, '_>, remap: bool) -> Result<(ErrorMatch, String)
             if !exception.split('.').all(super::java_identifier) {
                 return Err(invalid(format!("invalid exception-type {exception:?}")));
             }
-            ErrorMatch::Exception(package_name(exception, remap).into_owned())
+            ErrorMatch::Exception(namespace.binary_name(exception))
         }
         (None, None) => ErrorMatch::Default,
     };

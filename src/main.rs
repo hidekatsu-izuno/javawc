@@ -137,12 +137,13 @@ fn run(args: impl Iterator<Item = OsString>) -> Result<ExitCode, String> {
     }
     let context = |error: anyhow::Error| format!("{}: {error:#}", path.display());
     let input = fs::File::open(&path).map_err(|error| context(error.into()))?;
-    let mut archive = BinaryArchive::open_with_launcher(
+    let mut archive = BinaryArchive::open_deployment(
         input,
         version,
         war,
         Default::default(),
         &Default::default(),
+        module_path.is_none().then_some(path.as_path()),
     )
     .map_err(context)?;
     configure_modules(
@@ -217,7 +218,6 @@ fn configure_modules(
     use anyhow::Context;
 
     let Some(paths) = module_path else {
-        archive.resolve_manifest_class_path(application, version)?;
         for warning in archive.configure_class_path_modules(version, options)? {
             eprintln!("WARNING: {warning}");
         }
@@ -326,22 +326,18 @@ fn inspect_archive(mut args: impl Iterator<Item = OsString>) -> Result<ExitCode,
     let context = |error: &dyn std::fmt::Display| format!("{}: {error:#}", path.display());
     let file = fs::File::open(&path).map_err(|error| context(&error))?;
     let mut archive = if resolve {
-        BinaryArchive::open_with_launcher(
+        BinaryArchive::open_deployment(
             file,
             version,
             war,
             Default::default(),
             &Default::default(),
+            Some(&path),
         )
     } else {
         BinaryArchive::open(file, version, war)
     }
     .map_err(|error| context(&error))?;
-    if resolve {
-        archive
-            .resolve_manifest_class_path(&path, version)
-            .map_err(|error| context(&error))?;
-    }
     let mut report = format!("{}\n", archive.kind());
     use std::fmt::Write as _;
     for (name, value) in [

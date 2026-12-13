@@ -345,6 +345,7 @@ pub(super) fn sync_failure<R: Read + Seek>(
     for exception in [
         Builtin::IllegalArgumentException,
         Builtin::ProtocolException,
+        Builtin::Crypto(super::super::crypto::Class::ConnectException),
         Builtin::IOException,
     ] {
         let specialized = exception != Builtin::IOException;
@@ -374,6 +375,6 @@ pub(super) fn sync_failure<R: Read + Seek>(
             code.push(W::Else);
         }
     }
-    code.extend([W::End, W::End]);
+    code.extend([W::End, W::End, W::End]);
     Ok(())
 }

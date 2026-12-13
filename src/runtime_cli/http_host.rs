@@ -191,7 +191,12 @@ impl WasiHttpHooks for Routing {
         let secure_pool = self.secure_pool.clone();
         let clear_pool = self.clear_pool.clone();
         Box::new(async move {
-            let options = options.unwrap_or_default();
+            // WASI HTTP supplies transport defaults. Java archive clients
+            // share the transport but use their own request deadline.
+            let mut options = options.unwrap_or_default();
+            options.connect_timeout.get_or_insert(DEFAULT_TIMEOUT);
+            options.first_byte_timeout.get_or_insert(DEFAULT_TIMEOUT);
+            options.between_bytes_timeout.get_or_insert(DEFAULT_TIMEOUT);
             let authority = request
                 .uri()
                 .authority()
@@ -281,7 +286,7 @@ async fn send_via_proxy(
         request,
         options,
         TokioIo::new(stream),
-        deadline,
+        Some(deadline),
         tls,
         prefer_h2,
         None,

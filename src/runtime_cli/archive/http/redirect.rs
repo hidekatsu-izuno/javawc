@@ -44,6 +44,7 @@ pub(super) fn next(
     headers: &HeaderMap,
     header_text: HeaderText,
     policy: i32,
+    strict_post: bool,
     attempts: usize,
     limit: usize,
 ) -> Result<Option<RequestData>, Failure> {
@@ -128,7 +129,7 @@ pub(super) fn next(
         }
     }
     let as_get = if url_connection {
-        status != 307 && request.method == Method::POST
+        !strict_post && status != 307 && request.method == Method::POST
     } else {
         status == 303 || matches!(status, 301 | 302) && request.method == Method::POST
     };
@@ -293,6 +294,7 @@ mod tests {
                 &response,
                 HeaderText::Latin1,
                 abi::HTTP_REDIRECT_NORMAL,
+                false,
                 1,
                 DEFAULT_ATTEMPTS
             )
@@ -305,6 +307,7 @@ mod tests {
             &response,
             HeaderText::Latin1,
             abi::HTTP_REDIRECT_ALWAYS,
+            false,
             1,
             DEFAULT_ATTEMPTS,
         )
@@ -324,6 +327,7 @@ mod tests {
                 &response,
                 HeaderText::Latin1,
                 abi::HTTP_REDIRECT_ALWAYS,
+                false,
                 DEFAULT_ATTEMPTS,
                 DEFAULT_ATTEMPTS,
             )

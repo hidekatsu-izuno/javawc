@@ -18,6 +18,7 @@ pub(super) struct Cursor {
     pub characters: bool,
     pub position: Position,
     coalescing: bool,
+    active_prefixes_only: bool,
     worker: Option<Worker>,
     event: Event,
     document: Option<Document>,
@@ -55,7 +56,8 @@ struct Element {
 }
 
 impl Cursor {
-    pub(super) fn new(characters: bool, label: Option<String>, coalescing: bool) -> Self {
+    pub(super) fn new(flags: i32, label: Option<String>, coalescing: bool) -> Self {
+        let characters = flags & abi::CHARACTER_INPUT != 0;
         let (worker, result) = match Worker::spawn(characters, label, coalescing) {
             Ok(worker) => (Some(worker), None),
             Err(error) => (None, Some(error.to_string())),
@@ -64,6 +66,7 @@ impl Cursor {
             characters,
             position: Position::UNKNOWN,
             coalescing,
+            active_prefixes_only: flags & abi::ACTIVE_PREFIXES_ONLY != 0,
             worker,
             event: Event::Initial,
             document: None,
@@ -291,6 +294,7 @@ impl Cursor {
     pub(super) fn prefixes(&self, uri: &str) -> Vec<&str> {
         let mut seen = HashSet::new();
         self.prefix_candidates(uri)
+            .filter(|prefix| !self.active_prefixes_only || self.namespace_uri(prefix) == Some(uri))
             .filter(|prefix| seen.insert(*prefix))
             .collect()
     }

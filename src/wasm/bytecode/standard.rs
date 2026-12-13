@@ -122,6 +122,17 @@ pub(super) enum StringMethod {
     Length,
     IsEmpty,
     IsBlank,
+    Lines,
+    FromHighByte(bool),
+    GetLowBytes,
+    FromBuilder(bool),
+    Indent,
+    StripIndent,
+    TranslateEscapes,
+    OffsetByCodePoints,
+    Transform,
+    DescribeConstable,
+    ResolveConstant,
     Concat,
     Repeat,
     Contains,
@@ -320,6 +331,43 @@ impl StringMethod {
             Self::Search(Search::new(true, true, Start::Offset)),
         ),
         ("charAt", "(I)C", Self::CharAt),
+        (
+            "<init>",
+            "(Ljava/lang/StringBuilder;)V",
+            Self::FromBuilder(false),
+        ),
+        (
+            "<init>",
+            "(Ljava/lang/StringBuffer;)V",
+            Self::FromBuilder(true),
+        ),
+        ("indent", "(I)Ljava/lang/String;", Self::Indent),
+        ("stripIndent", "()Ljava/lang/String;", Self::StripIndent),
+        (
+            "translateEscapes",
+            "()Ljava/lang/String;",
+            Self::TranslateEscapes,
+        ),
+        ("offsetByCodePoints", "(II)I", Self::OffsetByCodePoints),
+        (
+            "transform",
+            "(Ljava/util/function/Function;)Ljava/lang/Object;",
+            Self::Transform,
+        ),
+        (
+            "describeConstable",
+            "()Ljava/util/Optional;",
+            Self::DescribeConstable,
+        ),
+        (
+            "resolveConstantDesc",
+            "(Ljava/lang/invoke/MethodHandles$Lookup;)Ljava/lang/String;",
+            Self::ResolveConstant,
+        ),
+        ("lines", "()Ljava/util/stream/Stream;", Self::Lines),
+        ("<init>", "([BI)V", Self::FromHighByte(false)),
+        ("<init>", "([BIII)V", Self::FromHighByte(true)),
+        ("getBytes", "(II[BI)V", Self::GetLowBytes),
         ("isBlank", "()Z", Self::IsBlank),
         ("getChars", "(II[CI)V", Self::GetChars),
         ("codePointAt", "(I)I", Self::CodePointAt),
@@ -592,10 +640,22 @@ impl StringMethod {
     }
 
     pub fn since(&self) -> u16 {
-        if matches!(self, Self::IsBlank | Self::Repeat | Self::Strip { .. }) {
+        if matches!(
+            self,
+            Self::Lines | Self::IsBlank | Self::Repeat | Self::Strip { .. }
+        ) {
             return 11;
         }
-        if matches!(self, Self::Formatted) {
+        if matches!(
+            self,
+            Self::Indent | Self::Transform | Self::DescribeConstable | Self::ResolveConstant
+        ) {
+            return 12;
+        }
+        if matches!(
+            self,
+            Self::Formatted | Self::TranslateEscapes | Self::StripIndent
+        ) {
             return 15;
         }
         if let Self::Regex(operation) = self {
@@ -688,8 +748,35 @@ impl StringMethod {
                     field_index: VALUE,
                 });
             }
+            Self::Lines => {
+                let strings = linker.classes.load("[Ljava/lang/String;")?;
+                let stream = linker.call(
+                    OBJECT,
+                    &MethodRef {
+                        class: "java/util/Arrays".into(),
+                        name: "stream".into(),
+                        descriptor: "([Ljava/lang/Object;)Ljava/util/stream/Stream;".into(),
+                    },
+                    false,
+                )?;
+                code.extend(text(0, string, chars));
+                code.extend([
+                    W::I32Const(0),
+                    W::ArrayNewDefault(strings),
+                    W::LocalGet(0),
+                    W::RefCastNonNull(HeapType::Concrete(string)),
+                    W::Call(linker.import(Import::StringLines)),
+                    W::RefCastNonNull(HeapType::Concrete(strings)),
+                    W::Call(stream),
+                ]);
+            }
+            Self::FromHighByte(range) => {
+                let bytes = linker.classes.load("[B")?;
+                copy_chars(string, chars, range, Some(bytes), linker, &mut code);
+                locals.extend([ValType::I32, PAYLOAD, ValType::I32]);
+            }
             Self::FromChars { range } => {
-                copy_chars(string, chars, range, linker, &mut code);
+                copy_chars(string, chars, range, None, linker, &mut code);
                 locals.extend([ValType::I32, PAYLOAD]);
             }
             Self::FromCodePoints => locals.extend(string_code_points::construct(
@@ -755,8 +842,19 @@ impl StringMethod {
                 )?);
             }
             Self::CompareCase(comparison) => comparison.emit(string, chars, linker, &mut code),
-            Self::GetChars => {
-                locals.extend(string_ranges::get_chars(string, chars, linker, &mut code))
+            Self::GetChars | Self::GetLowBytes => {
+                let destination = if matches!(self, Self::GetLowBytes) {
+                    linker.classes.load("[B")?
+                } else {
+                    chars
+                };
+                locals.extend(string_ranges::get_chars(
+                    string,
+                    chars,
+                    destination,
+                    linker,
+                    &mut code,
+                ))
             }
             Self::CodePointCount => {
                 locals.extend(string_code_points::count(string, chars, linker, &mut code));
@@ -911,7 +1009,114 @@ impl StringMethod {
                 hash_code(string, chars, &mut code);
                 locals.extend([PAYLOAD, ValType::I32, ValType::I32, ValType::I32]);
             }
-            Self::ToString => code.push(W::LocalGet(0)),
+            Self::ToString | Self::ResolveConstant => code.push(W::LocalGet(0)),
+            Self::DescribeConstable => {
+                let of = linker.call(
+                    OBJECT,
+                    &MethodRef {
+                        class: "java/util/Optional".into(),
+                        name: "of".into(),
+                        descriptor: "(Ljava/lang/Object;)Ljava/util/Optional;".into(),
+                    },
+                    false,
+                )?;
+                code.extend([W::LocalGet(0), W::Call(of)]);
+            }
+            Self::Transform => {
+                super::documents::nonnull(1, linker, &mut code);
+                let apply = linker
+                    .virtual_call(
+                        string,
+                        &MethodRef {
+                            class: "java/util/function/Function".into(),
+                            name: "apply".into(),
+                            descriptor: "(Ljava/lang/Object;)Ljava/lang/Object;".into(),
+                        },
+                        true,
+                    )?
+                    .0;
+                code.extend([W::LocalGet(1), W::LocalGet(0), W::Call(apply)]);
+            }
+            Self::FromBuilder(buffer) => {
+                super::documents::nonnull(1, linker, &mut code);
+                let owner = if buffer {
+                    Builtin::StringBuffer
+                } else {
+                    Builtin::StringBuilder
+                };
+                let snapshot = super::documents::virtual_call(
+                    owner,
+                    "toString",
+                    "()Ljava/lang/String;",
+                    linker,
+                )?;
+                code.extend([
+                    W::LocalGet(0),
+                    W::RefCastNonNull(HeapType::Concrete(string)),
+                    W::LocalGet(1),
+                    W::Call(snapshot),
+                ]);
+                code.extend(backing(string, chars));
+                code.push(W::StructSet {
+                    struct_type_index: string,
+                    field_index: VALUE,
+                });
+            }
+            Self::OffsetByCodePoints => {
+                code.extend(text(0, string, chars));
+                code.extend([
+                    W::LocalGet(1),
+                    W::LocalGet(2),
+                    W::Call(linker.import(Import::StringOffset)),
+                    W::LocalTee(1),
+                    W::I32Const(0),
+                    W::I32LtS,
+                    W::If(BlockType::Empty),
+                ]);
+                code.extend(exceptions::throw_new(
+                    linker.exception(Builtin::IndexOutOfBoundsException),
+                ));
+                code.extend([W::End, W::LocalGet(1)]);
+            }
+            Self::Indent | Self::StripIndent | Self::TranslateEscapes => {
+                let result = if matches!(self, Self::Indent) { 2 } else { 1 };
+                locals.push(PAYLOAD);
+                code.extend(text(0, string, chars));
+                code.extend([
+                    W::ArrayLen,
+                    W::I32Eqz,
+                    W::If(BlockType::Empty),
+                    W::Call(linker.string_literal(&[]).1),
+                    W::Return,
+                    W::End,
+                ]);
+                code.extend(text(0, string, chars));
+                let (import, error) = if matches!(self, Self::TranslateEscapes) {
+                    (Import::StringEscapes, Builtin::IllegalArgumentException)
+                } else {
+                    let strip = matches!(self, Self::StripIndent);
+                    code.push(if strip {
+                        W::I32Const(0)
+                    } else {
+                        W::LocalGet(1)
+                    });
+                    code.push(W::I32Const(i32::from(strip)));
+                    (Import::StringIndent, Builtin::OutOfMemoryError)
+                };
+                code.extend([
+                    W::Call(linker.import(import)),
+                    W::LocalTee(result),
+                    W::RefIsNull,
+                    W::If(BlockType::Empty),
+                ]);
+                code.extend(exceptions::throw_new(linker.exception(error)));
+                code.extend([
+                    W::End,
+                    W::LocalGet(result),
+                    W::RefCastNonNull(HeapType::Concrete(chars)),
+                    W::StructNew(string),
+                ]);
+            }
             Self::ValueOf(Argument::Object) => {
                 concat::object_string(0, linker, &mut code)?;
             }
@@ -1123,21 +1328,23 @@ fn copy_chars<R: Read + Seek>(
     string: u32,
     chars: u32,
     range: bool,
+    bytes: Option<u32>,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) {
-    let length = if range { 4 } else { 2 };
+    let start = 2 + u32::from(bytes.is_some());
+    let length = if range { start + 2 } else { start };
     let copy = length + 1;
-    let count = if range { 3 } else { length };
+    let count = if range { start + 1 } else { length };
     let offset = if range {
-        W::LocalGet(2)
+        W::LocalGet(start)
     } else {
         W::I32Const(0)
     };
     code.push(W::LocalGet(1));
     exceptions::check_nonnull(code, 1, linker.exception(Builtin::NullPointerException));
     code.extend([
-        W::RefCastNonNull(HeapType::Concrete(chars)),
+        W::RefCastNonNull(HeapType::Concrete(bytes.unwrap_or(chars))),
         W::ArrayLen,
         W::LocalSet(length),
     ]);
@@ -1162,17 +1369,44 @@ fn copy_chars<R: Read + Seek>(
     code.extend([
         W::LocalGet(count),
         W::ArrayNewDefault(chars),
-        W::LocalTee(copy),
-        W::RefCastNonNull(HeapType::Concrete(chars)),
-        W::I32Const(0),
-        W::LocalGet(1),
-        W::RefCastNonNull(HeapType::Concrete(chars)),
-        offset,
-        W::LocalGet(count),
-        W::ArrayCopy {
-            array_type_index_dst: chars,
-            array_type_index_src: chars,
-        },
+        W::LocalSet(copy),
+    ]);
+    if let Some(bytes) = bytes {
+        let index = copy + 1;
+        begin_string_loop(count, index, code);
+        code.extend([
+            W::LocalGet(copy),
+            W::RefCastNonNull(HeapType::Concrete(chars)),
+            W::LocalGet(index),
+            W::LocalGet(2),
+            W::I32Const(8),
+            W::I32Shl,
+            W::LocalGet(1),
+            W::RefCastNonNull(HeapType::Concrete(bytes)),
+            offset,
+            W::LocalGet(index),
+            W::I32Add,
+            W::ArrayGetU(bytes),
+            W::I32Or,
+            W::ArraySet(chars),
+        ]);
+        end_string_loop(index, code);
+    } else {
+        code.extend([
+            W::LocalGet(copy),
+            W::RefCastNonNull(HeapType::Concrete(chars)),
+            W::I32Const(0),
+            W::LocalGet(1),
+            W::RefCastNonNull(HeapType::Concrete(chars)),
+            offset,
+            W::LocalGet(count),
+            W::ArrayCopy {
+                array_type_index_dst: chars,
+                array_type_index_src: chars,
+            },
+        ]);
+    }
+    code.extend([
         W::LocalGet(0),
         W::RefCastNonNull(HeapType::Concrete(string)),
         W::LocalGet(copy),

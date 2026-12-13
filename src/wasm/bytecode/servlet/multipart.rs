@@ -239,11 +239,28 @@ impl Method {
                 vec![ValType::I32]
             }
             Self::Close => {
+                // Closing an in-memory stream has no effect. Only release the
+                // host's file reference once for each disk-backed stream.
+                code.extend(emit::get(class, POSITION, 0));
                 code.extend([
+                    W::I64Const(0),
+                    W::I64LtS,
+                    W::If(BlockType::Empty),
+                    W::Return,
+                    W::End,
+                ]);
+                part_fields(class, &mut code);
+                code.extend([
+                    W::I32Const(abi::CLOSE),
+                    W::RefNull(ARRAY_HEAP),
+                    W::Call(linker.import(Import::ServletPartAction)),
+                    W::I64Eqz,
+                    W::If(BlockType::Empty),
                     W::LocalGet(0),
                     emit::cast(class),
                     W::I64Const(-1),
                     emit::set(class, POSITION),
+                    W::End,
                 ]);
                 vec![]
             }

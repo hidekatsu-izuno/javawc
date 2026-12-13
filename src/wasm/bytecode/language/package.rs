@@ -101,6 +101,7 @@ pub(in crate::wasm::bytecode) fn verify_origin<R: Read + Seek>(
     origin: usize,
     name: &str,
     sealed: bool,
+    loader: u8,
     linker: &mut Linker<R>,
 ) -> Vec<W<'static>> {
     let mut code = vec![
@@ -134,10 +135,10 @@ pub(in crate::wasm::bytecode) fn verify_origin<R: Read + Seek>(
     );
     throw_new_with_message(error, W::Call(message), &mut code);
     code.push(W::End);
-    if sealed {
-        let suffix = if linker.classes.target_release() < 9
-            || linker.classes.separate_application_loader()
-        {
+    // Boot's nested loader retains an existing unsealed package. The
+    // check above still rejects a different origin for a sealed package.
+    if sealed && !linker.classes.boot_nested_package(origin) {
+        let suffix = if linker.classes.target_release() < 9 || loader == resource::APPLICATION {
             "already loaded"
         } else {
             "already defined"

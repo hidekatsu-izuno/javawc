@@ -33,7 +33,7 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             release.set()
             return
-        if self.path == "/again":
+        if self.path in ("/again", "/size/over"):
             # The second request must reuse the upgraded connection.
             self.send_error(409, "expected stream 3")
             return
@@ -51,7 +51,7 @@ class Handler(BaseHTTPRequestHandler):
         assert self.rfile.read(24) == b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"
         head = self.rfile.read(9)
         assert head[3] == 4
-        self.rfile.read(int.from_bytes(head[:3], "big"))
+        settings = self.rfile.read(int.from_bytes(head[:3], "big"))
         self.wfile.write(frame(4, 1, 0))
         if tls:
             # The TLS preface has no HTTP/1.1 request to adopt as stream 1.
@@ -70,7 +70,17 @@ class Handler(BaseHTTPRequestHandler):
                        + b"\x04" + bytes([len(path)]) + path)
             return frame(5, 4, parent, stream_id.to_bytes(4, "big") + headers)
 
-        if self.path in ("/late", "/late-publisher"):
+        if self.path.startswith("/size/"):
+            advertised = {int.from_bytes(settings[i:i+2], "big"):
+                          int.from_bytes(settings[i+2:i+6], "big")
+                          for i in range(0, len(settings), 6)}
+            def field(length):
+                return b"\x00\x01x" + bytes([length]) + b"a" * length
+            # :status 200 costs 42, each x field costs 33 + its value length.
+            headers = b"\x88" + field(74) + field(74)
+            data = str(advertised.get(6)).encode()
+            self.wfile.write(frame(1, 4, 1, headers) + frame(0, 1, 1, data))
+        elif self.path in ("/late", "/late-publisher"):
             self.wfile.write(frame(1, 4, 1, b"\x88"))
             if self.path == "/late-publisher":
                 self.wfile.write(frame(0, 0, 1, b"first "))
@@ -90,6 +100,10 @@ class Handler(BaseHTTPRequestHandler):
             while head := self.rfile.read(9):
                 self.rfile.read(int.from_bytes(head[:3], "big"))
                 if head[3] == 1 and int.from_bytes(head[5:], "big") == 3:
+                    if self.path.startswith("/size/"):
+                        headers = b"\x88" + field(74) + field(75)
+                        self.wfile.write(frame(1, 5, 3, headers))
+                        continue
                     self.wfile.write(promise(6, b"/second", parent=3)
                                      + frame(1, 4, 6, b"\x88")
                                      + frame(0, 1, 6, b"second push")
@@ -106,6 +120,7 @@ with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
         mode, cert, key, probe, *command = command
         server.initial_path = {
             "Http2PushProbe": "/push",
+            "Http2HeaderSizeProbe": "/size/exact",
             "Http2LatePushProbe": "/late",
             "Http2PublisherPushProbe": "/late-publisher",
         }[probe]

@@ -1,0 +1,8 @@
+<web-app xmlns="https://jakarta.ee/xml/ns/jakartaee" version="6.1">
+  <listener><listener-class>ServletDynamicListenerProbe$Declared</listener-class></listener>
+  <servlet>
+    <servlet-name>probe</servlet-name>
+    <servlet-class>ServletDynamicListenerProbe</servlet-class>
+  </servlet>
+  <servlet-mapping><servlet-name>probe</servlet-name><url-pattern>/events</url-pattern></servlet-mapping>
+</web-app>

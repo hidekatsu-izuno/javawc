@@ -29,7 +29,9 @@ pub(super) mod upload;
 pub(super) mod uri;
 pub(super) mod websocket;
 
-pub(super) use emit::{EXCHANGE_FAILURES, exchange_failure, protocol_failure, request_timeout};
+pub(super) use emit::{
+    EXCHANGE_FAILURES, connect_timeout, exchange_failure, protocol_failure, request_timeout,
+};
 
 use wasm_encoder::{RefType, ValType};
 
@@ -632,7 +634,7 @@ impl Class {
             Self::ExecutorCompletion => &[PAYLOAD, PAYLOAD, ValType::I32],
             Self::Duration => &[ValType::I64, ValType::I32],
             Self::BytePublisher => &[PAYLOAD, ValType::I32, ValType::I32],
-            Self::ByteSubscription => &[PAYLOAD, PAYLOAD, ValType::I32],
+            Self::ByteSubscription => &[PAYLOAD, PAYLOAD, ValType::I32, ValType::I32, ValType::I32],
             Self::StreamPublisher => &[PAYLOAD],
             Self::StreamSubscription => stream_publisher::SUBSCRIPTION_FIELDS,
             Self::AggregatePublisher => &[PAYLOAD],

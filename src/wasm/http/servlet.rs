@@ -5,7 +5,7 @@ mod binary_annotations;
 mod binary_resources;
 mod descriptor;
 pub(in crate::wasm) use descriptor::{
-    BinaryContext, BinaryDeployment, BinaryRegistration, binary_registrations,
+    BinaryContext, BinaryDeployment, BinaryRegistration, LifecycleMethods, binary_registrations,
 };
 mod fragments;
 pub(super) mod initializers;

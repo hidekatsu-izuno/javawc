@@ -7,7 +7,6 @@ import java.lang.constant.DirectMethodHandleDesc.Kind;
 import java.lang.constant.DynamicConstantDesc;
 import java.lang.constant.MethodHandleDesc;
 import java.lang.constant.MethodTypeDesc;
-import java.lang.invoke.WrongMethodTypeException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
@@ -26,6 +25,7 @@ public class DynamicConstantVarargsProbe {
         return base;
     }
 
+    static long pair(long a, long b) { return a + b; }
     static Object boxed() { return Integer.valueOf(9); }
     static int tick() { return ++effects; }
     static String[] array() { return new String[] { "seed" }; }
@@ -66,23 +66,29 @@ public class DynamicConstantVarargsProbe {
             try {
                 VarargsValues.badPrimitive();
             } catch (BootstrapMethodError expected) {
-                System.out.println("bad primitive " + (expected.getCause() instanceof ClassCastException) + " " + effects);
+                System.out.println("bad primitive " + expected.getCause() + " " + effects);
             }
         }
-        try {
-            VarargsValues.nullPrimitive();
-        } catch (BootstrapMethodError expected) {
-            System.out.println("null primitive " + (expected.getCause() instanceof NullPointerException));
-        }
-        try {
-            VarargsValues.badArray();
-        } catch (BootstrapMethodError expected) {
-            System.out.println("bad array " + (expected.getCause() instanceof ClassCastException));
-        }
-        try {
-            VarargsValues.badArity();
-        } catch (BootstrapMethodError expected) {
-            System.out.println("bad arity " + (expected.getCause() instanceof WrongMethodTypeException));
+        for (int index = 0; index < 12; index++) {
+            try {
+                switch (index) {
+                    case 0 -> VarargsValues.nullPrimitive();
+                    case 1 -> VarargsValues.badArray();
+                    case 2 -> VarargsValues.missing();
+                    case 3 -> VarargsValues.fixedArity();
+                    case 4 -> VarargsValues.counterArity();
+                    case 5 -> VarargsValues.badResult();
+                    case 6 -> VarargsValues.bothWrong();
+                    case 7 -> VarargsValues.badFixed();
+                    case 8 -> VarargsValues.badTwo();
+                    case 9 -> VarargsValues.twoTail();
+                    case 10 -> VarargsValues.twoFixed();
+                    case 11 -> VarargsValues.badArity();
+                }
+                throw new AssertionError("accepted invalid invocation " + index);
+            } catch (BootstrapMethodError expected) {
+                System.out.println("failure " + index + " " + expected.getCause());
+            }
         }
     }
 }
@@ -102,6 +108,15 @@ class VarargsValues {
     static long badPrimitive() { throw new AssertionError(); }
     static long nullPrimitive() { throw new AssertionError(); }
     static String badArray() { throw new AssertionError(); }
+    static String missing() { throw new AssertionError(); }
+    static String[] fixedArity() { throw new AssertionError(); }
+    static String counterArity() { throw new AssertionError(); }
+    static String badResult() { throw new AssertionError(); }
+    static String bothWrong() { throw new AssertionError(); }
+    static long badFixed() { throw new AssertionError(); }
+    static long badTwo() { throw new AssertionError(); }
+    static long twoTail() { throw new AssertionError(); }
+    static long twoFixed() { throw new AssertionError(); }
     static long badArity() { throw new AssertionError(); }
 }
 
@@ -165,6 +180,15 @@ class WriteVarargsValues {
             getter(builder, "badPrimitive", invoke("badPrimitive", CD_long, sum, 0L, 2.0, tick));
             getter(builder, "nullPrimitive", invoke("nullPrimitive", CD_long, sum, 0L, nullObject));
             getter(builder, "badArray", invoke("badArray", CD_String, labels, "bad", array));
+            getter(builder, "missing", invoke("missing", CD_String, labels));
+            getter(builder, "fixedArity", invoke("fixedArity", stringArray, fixed, array, array));
+            getter(builder, "counterArity", invoke("counterArity", CD_String, report));
+            getter(builder, "badResult", invoke("badResult", CD_String, sum, 3L));
+            getter(builder, "bothWrong", invoke("bothWrong", CD_String, sum));
+            getter(builder, "badFixed", invoke("badFixed", CD_long, sum, 3.5, 8));
+            getter(builder, "badTwo", invoke("badTwo", CD_long, sum, 3.5, "wrong"));
+            getter(builder, "twoTail", invoke("twoTail", CD_long, sum, 0L, 3.5, "wrong"));
+            getter(builder, "twoFixed", invoke("twoFixed", CD_long, handle("pair", CD_long, CD_long, CD_long), 3.5, "wrong"));
             getter(builder, "badArity", invoke("badArity", CD_long, sum));
         });
         Files.write(Path.of(args[0], "VarargsValues.class"), classfile);

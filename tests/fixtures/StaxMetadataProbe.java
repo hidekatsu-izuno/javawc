@@ -61,6 +61,18 @@ public final class StaxMetadataProbe {
         }
         reader.close();
 
+        XMLStreamReader nested = factory.createXMLStreamReader(new StringReader(
+                "<r xmlns:p='urn:a'><s xmlns:p='urn:b'><p:t xmlns:p='urn:a'/></s><p:u/></r>"));
+        NamespaceContext live = nested.getNamespaceContext();
+        while (nested.hasNext()) {
+            nested.next();
+            if (nested.isStartElement() || nested.isEndElement()) {
+                System.out.println("bindings " + nested.getLocalName() + " " + live.getNamespaceURI("p")
+                    + " a=" + prefixes(live, "urn:a") + " b=" + prefixes(live, "urn:b"));
+            }
+        }
+        nested.close();
+
         QName alias = new QName("urn:y", "child", "another");
         QName simple = new QName(null, "simple");
         QName value = QName.valueOf(child.toString());

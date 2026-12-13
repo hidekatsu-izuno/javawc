@@ -39,7 +39,7 @@ public class ApplicationBootstrapProbe {
         System.out.println(ApplicationValues.fromInterface());
         System.out.println("void " + ApplicationValues.voidReference());
 
-        for (int i = 0; i < 7; i++) {
+        for (int i = 0; i < 10; i++) {
             try {
                 switch (i) {
                     case 0: ApplicationValues.badPrefix(); break;
@@ -47,12 +47,15 @@ public class ApplicationBootstrapProbe {
                     case 2: ApplicationValues.badResult(); break;
                     case 3: case 5: ApplicationValues.throwing(); break;
                     case 4: ApplicationValues.voidPrimitive(); break;
-                    default: ApplicationValues.inaccessible();
+                    case 6: ApplicationValues.inaccessible(); break;
+                    case 7: ApplicationValues.six(); break;
+                    case 8: ApplicationValues.seven(); break;
+                    default: ApplicationValues.badGather();
                 }
             } catch (LinkageError expected) {
                 Throwable cause = expected.getCause();
                 System.out.println("failure " + i + " " + expected.getClass().getSimpleName() + " "
-                        + (cause == null ? "-" : cause.getClass().getSimpleName())
+                        + (cause == null ? "-" : cause.toString())
                         + " " + arguments + " " + executions + " " + failures);
             }
         }
@@ -127,6 +130,9 @@ class ApplicationValues {
     static String pack() { throw new AssertionError(); }
     static String fromInterface() { throw new AssertionError(); }
     static Object voidReference() { throw new AssertionError(); }
+    static String six() { throw new AssertionError(); }
+    static String seven() { throw new AssertionError(); }
+    static String badGather() { throw new AssertionError(); }
     static String badPrefix() { throw new AssertionError(); }
     static String badArity() { throw new AssertionError(); }
     static String badResult() { throw new AssertionError(); }
@@ -195,6 +201,12 @@ class WriteApplicationValues {
             load(builder, "voidReference", DynamicConstantDesc.ofNamed(bootstrap("voidValue", CD_void), "voidRef", CD_Object));
             load(builder, "badPrefix", DynamicConstantDesc.ofNamed(invalid, "badPrefix", CD_String, badNested));
             load(builder, "badArity", DynamicConstantDesc.ofNamed(bootstrap("fresh", CD_Object), "badArity", CD_String, 1));
+            load(builder, "six", DynamicConstantDesc.ofNamed(bootstrap("fresh", CD_Object),
+                    "six", CD_String, 1, 2, 3, 4, 5, 6));
+            load(builder, "seven", DynamicConstantDesc.ofNamed(bootstrap("fresh", CD_Object),
+                    "seven", CD_String, 1, 2, 3, 4, 5, 6, 7));
+            load(builder, "badGather", DynamicConstantDesc.ofNamed(bootstrap("gather", CD_String, CD_long.arrayType()),
+                    "badGather", CD_String, 2.5, 3L));
             load(builder, "badResult", DynamicConstantDesc.ofNamed(bootstrap("badResult", CD_int), "badResult", CD_String));
             load(builder, "throwing", DynamicConstantDesc.ofNamed(bootstrap("throwing", CD_Object), "throwing", CD_Object));
             load(builder, "voidPrimitive", DynamicConstantDesc.ofNamed(bootstrap("voidValue", CD_void), "voidPrim", CD_int));

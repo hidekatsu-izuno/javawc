@@ -25,15 +25,22 @@ use super::{
     parameters::map_from_pairs,
 };
 
+mod dynamic;
+pub(super) use dynamic::Source;
 mod init_parameters;
 mod mappings;
 
-const SERVLETS: u32 = 6;
-const FILTERS: u32 = 7;
+pub(super) const SERVLETS: u32 = 6;
+pub(super) const FILTERS: u32 = 7;
+pub(super) const SERVLET_SUPPLIED: u32 = 6;
+pub(super) const SERVLET_ACTIVE: u32 = 7;
+pub(super) const UNAVAILABLE_UNTIL: u32 = 8;
+pub(super) const SUPPLIED: u32 = 4;
+pub(super) const ACTIVE: u32 = 5;
 const PARAMETERS: u32 = 1;
 pub(super) const SERVLET_SLOT: u32 = 3;
 const FILTER_SLOT: u32 = 3;
-const LOAD_ON_STARTUP: u32 = 5;
+pub(super) const LOAD_ON_STARTUP: u32 = 5;
 
 pub(super) struct Plan {
     pairs: u32,
@@ -133,9 +140,18 @@ impl Plan {
                     } => {
                         code.push(W::I32Const(*slot));
                         code.push(run_as.map_or(W::RefNull(NULL_REF), W::Call));
-                        code.push(W::I32Const(*startup));
+                        code.extend([
+                            W::I32Const(*startup),
+                            W::RefNull(NULL_REF),
+                            W::RefNull(NULL_REF),
+                            W::I64Const(0),
+                        ]);
                     }
-                    Extra::Filter { slot } => code.push(W::I32Const(*slot)),
+                    Extra::Filter { slot } => code.extend([
+                        W::I32Const(*slot),
+                        W::RefNull(NULL_REF),
+                        W::RefNull(NULL_REF),
+                    ]),
                 }
                 code.push(W::StructNew(catalogue.class));
             }
@@ -158,20 +174,6 @@ impl Plan {
         code.push(W::StructGet {
             struct_type_index: class,
             field_index: PARAMETERS,
-        });
-    }
-
-    pub(super) fn startup_priority(
-        &self,
-        context: u32,
-        global: u32,
-        slot: usize,
-        code: &mut Vec<W<'static>>,
-    ) {
-        let class = self.entry(context, global, false, slot, code);
-        code.push(W::StructGet {
-            struct_type_index: class,
-            field_index: LOAD_ON_STARTUP,
         });
     }
 
@@ -225,6 +227,8 @@ impl Entry {
 
 #[derive(Clone, Copy)]
 pub(super) enum Method {
+    AddServlet(Source),
+    AddFilter(Source),
     Lookup(bool),
     Catalog(bool),
     Parameters,
@@ -234,6 +238,8 @@ pub(super) enum Method {
     SetParameters,
     AsyncSupported(bool),
     LoadOnStartup,
+    RunAs,
+    SetSecurity,
     ServletMappings(bool),
     FilterMappings(bool),
     AddFilterMappings(bool),
@@ -247,6 +253,8 @@ impl Method {
         code: &mut Vec<W<'static>>,
     ) -> Result<Vec<ValType>> {
         let locals = match self {
+            Self::AddFilter(source) => source.add(true, class, linker, code)?,
+            Self::AddServlet(source) => source.add(false, class, linker, code)?,
             Self::Lookup(filter) => {
                 let array = linker.classes.load("[Ljava/lang/Object;")?;
                 lookup_pairs(class, catalogue_field(filter), array, linker, code);
@@ -288,6 +296,10 @@ impl Method {
                 context_settings::configure_after_arguments(linker, code);
                 Vec::new()
             }
+            Self::RunAs => {
+                code.extend([W::LocalGet(0), cast(class), W::LocalGet(1), set(class, 4)]);
+                Vec::new()
+            }
             Self::LoadOnStartup => {
                 context_settings::check_starting(linker, code);
                 code.extend([
@@ -298,6 +310,7 @@ impl Method {
                 ]);
                 Vec::new()
             }
+            Self::SetSecurity => mappings::set_security(class, linker, code)?,
             Self::ServletMappings(add) => mappings::servlet_mappings(class, add, linker, code)?,
             Self::FilterMappings(servlet_names) => {
                 mappings::filter_mappings(class, servlet_names, linker, code)?
@@ -316,12 +329,12 @@ fn catalogue_field(filter: bool) -> u32 {
 
 fn mapping_set<R: Read + Seek>(
     class: u32,
+    array: u32,
     patterns: u32,
     result: u32,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<()> {
-    let array = linker.classes.load("[Ljava/lang/String;")?;
     let list = linker.builtin_instance(Builtin::Collections(collections::Class::ArrayList));
     let set = Builtin::Collections(collections::Class::LinkedHashSet);
     let set_class = linker.classes.load_builtin(set);

@@ -27,7 +27,7 @@ use wasmtime::{
 };
 
 use super::{
-    http::{GuestArray, char_array, units},
+    http::{GuestArray, char_array, char_array_from_slice, units},
     locale,
 };
 
@@ -93,11 +93,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
         MODULE,
         Import::CollatorRules.name(),
         |mut caller: Caller<'_, T>, template: GuestArray, id: i32, release: i32| {
-            char_array(
-                &mut caller,
-                &template,
-                table(id, release)?.rules.iter().copied(),
-            )
+            char_array_from_slice(&mut caller, &template, &table(id, release)?.rules)
         },
     )?;
     linker.func_wrap(

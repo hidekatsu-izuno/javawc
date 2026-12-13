@@ -8,6 +8,18 @@ use super::http::{GuestArray, char_array, units};
 pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
     linker.func_wrap(
         MODULE,
+        Import::JakartaAlias.name(),
+        |mut caller: Caller<'_, T>, text: GuestArray, resource: i32| {
+            let name = units(&mut caller, &text)?;
+            String::from_utf16(&name)
+                .ok()
+                .and_then(|s| javawc::wasm::archive_runtime::jakarta_alias(&s, resource != 0))
+                .map(|s| char_array(&mut caller, &text, s.encode_utf16()))
+                .transpose()
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
         Import::ClassNameParts.name(),
         |mut caller: Caller<'_, T>, text: GuestArray| -> Result<(i32, i32, Option<GuestArray>)> {
             let name = units(&mut caller, &text)?;

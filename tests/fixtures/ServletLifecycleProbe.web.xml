@@ -1,0 +1,9 @@
+<web-app xmlns="https://jakarta.ee/xml/ns/jakartaee" version="6.1" metadata-complete="false">
+  <listener><listener-class>ServletLifecycleProbe$Listener</listener-class></listener>
+  <filter><filter-name>gate</filter-name><filter-class>ServletLifecycleProbe$Gate</filter-class></filter>
+  <filter-mapping><filter-name>gate</filter-name><url-pattern>/*</url-pattern></filter-mapping>
+  <servlet><servlet-name>worker</servlet-name><servlet-class>ServletLifecycleProbe$Worker</servlet-class></servlet>
+  <servlet><servlet-name>report</servlet-name><servlet-class>ServletLifecycleProbe$Report</servlet-class></servlet>
+  <servlet-mapping><servlet-name>worker</servlet-name><url-pattern>/work</url-pattern></servlet-mapping>
+  <servlet-mapping><servlet-name>report</servlet-name><url-pattern>/report</url-pattern></servlet-mapping>
+</web-app>

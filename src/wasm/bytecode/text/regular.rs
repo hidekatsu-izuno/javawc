@@ -25,6 +25,8 @@ const COMPILE_FLAGS: &str = "(Ljava/lang/String;I)Ljava/util/regex/Pattern;";
 const PATTERN_REF: &str = "()Ljava/util/regex/Pattern;";
 const NEW_MATCHER: &str = "(Ljava/lang/CharSequence;)Ljava/util/regex/Matcher;";
 const NEW_RESULT: &str = "()Ljava/util/regex/MatchResult;";
+const PREDICATE: &str = "()Ljava/util/function/Predicate;";
+const TEST: &str = "(Ljava/lang/Object;)Z";
 const STATIC_MATCH: &str = "(Ljava/lang/String;Ljava/lang/CharSequence;)Z";
 const SPLIT: &str = "(Ljava/lang/CharSequence;)[Ljava/lang/String;";
 const SPLIT_LIMIT: &str = "(Ljava/lang/CharSequence;I)[Ljava/lang/String;";
@@ -45,6 +47,8 @@ const CHAR_SEQUENCE: Builtin = Builtin::Language(language::Class::CharSequence);
 pub(in crate::wasm::bytecode) enum Method {
     Compile(bool),
     StaticMatch,
+    Predicate(bool),
+    Test,
     Source,
     Flags,
     NewMatcher,
@@ -67,6 +71,8 @@ impl Method {
         [pub(super) fn] class, name, descriptor => Self;
         (RegexPattern, "compile", COMPILE | COMPILE_FLAGS) => Self::Compile(descriptor == COMPILE_FLAGS),
         (RegexPattern, "matches", STATIC_MATCH) => Self::StaticMatch,
+        (RegexPattern, "asPredicate" | "asMatchPredicate", PREDICATE) => Self::Predicate(name == "asMatchPredicate"),
+        (RegexPredicate, "test", TEST) => Self::Test,
         (RegexPattern, "pattern" | "toString", STRING) => Self::Source,
         (RegexPattern, "flags", INT) => Self::Flags,
         (RegexPattern, "matcher", NEW_MATCHER) => Self::NewMatcher,
@@ -114,6 +120,7 @@ impl Method {
     pub(super) fn since(self) -> u16 {
         match self {
             Self::Split(_, true) => 21,
+            Self::Predicate(true) => 11,
             Self::DefaultUnsupported | Self::Property(abi::HAS_MATCH) => 20,
             Self::Append { builder: true, .. } => 9,
             _ => 8,
@@ -137,6 +144,12 @@ impl Method {
         match self {
             Self::Compile(flags) => return compile(flags, linker, code),
             Self::StaticMatch => static_match(class, linker, code)?,
+            Self::Predicate(full) => code.extend([
+                W::LocalGet(0),
+                W::I32Const(i32::from(full)),
+                W::StructNew(linker.builtin_instance(RegexPredicate.builtin())),
+            ]),
+            Self::Test => predicate_test(class, linker, code)?,
             Self::Source => read(class, 0, SOURCE, code),
             Self::Flags => read(class, 0, FLAGS, code),
             Self::NewMatcher => new_matcher(linker, code)?,
@@ -255,6 +268,40 @@ fn new_matcher<R: Read + Seek>(linker: &mut Linker<R>, code: &mut Vec<W<'static>
     Ok(())
 }
 
+fn predicate_test<R: Read + Seek>(
+    class: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    // Predicate.test erases String to Object. The adapter's cast precedes
+    // matcher creation, so a non-String CharSequence must also be rejected.
+    let string = linker.classes.load_builtin(Builtin::String);
+    code.extend([
+        W::LocalGet(1),
+        W::RefTestNullable(HeapType::Concrete(string)),
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+    ]);
+    code.extend(exceptions::throw_new(
+        linker.exception(Builtin::ClassCastException),
+    ));
+    code.push(W::End);
+    let matcher = call_virtual(RegexPattern.builtin(), "matcher", NEW_MATCHER, linker)?;
+    let matches = call_virtual(RegexMatcher.builtin(), "matches", BOOL, linker)?;
+    let find = call_virtual(RegexMatcher.builtin(), "find", BOOL, linker)?;
+    read(class, 0, 1, code);
+    code.push(W::If(BlockType::Result(ValType::I32)));
+    for (i, method) in [matches, find].into_iter().enumerate() {
+        if i != 0 {
+            code.push(W::Else);
+        }
+        read(class, 0, 0, code);
+        code.extend([W::LocalGet(1), W::Call(matcher), W::Call(method)]);
+    }
+    code.push(W::End);
+    Ok(())
+}
+
 fn static_match<R: Read + Seek>(
     class: u32,
     linker: &mut Linker<R>,
@@ -334,7 +381,14 @@ fn step<R: Read + Seek>(
     let chars = linker.classes.load("[C")?;
     code.extend([
         cast(chars),
+        W::LocalGet(input),
+        W::RefTestNonNull(HeapType::Concrete(
+            linker.classes.load_builtin(Builtin::String),
+        )),
+        W::I32Const(abi::STRING_INPUT),
+        W::I32Mul,
         W::I32Const(operation),
+        W::I32Or,
         if operation == abi::FIND_AT {
             W::LocalGet(1)
         } else {
@@ -383,7 +437,8 @@ fn control<R: Read + Seek>(
         ) {
             W::LocalGet(1)
         } else {
-            W::I32Const(0)
+            // reset(CharSequence) replaces the input even when its length is unchanged.
+            W::I32Const(i32::from(new_input))
         },
         if operation == abi::REGION {
             W::LocalGet(2)

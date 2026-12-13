@@ -90,6 +90,8 @@ pub(super) struct Deployment {
     asynchronous: Option<asynchronous::Exports>,
     stream_callbacks: asynchronous::StreamCallbacks,
     upgrade: Option<upgrade::Exports>,
+    // Drop the store and its open descriptors before removing the directory.
+    _temporary: super::servlet_host::ServletDirectory,
 }
 
 struct Host {
@@ -131,7 +133,7 @@ impl Deployment {
             response_locale::Charsets::new(std::mem::take(&mut mappings.locale_encodings));
         let sessions = sessions::Sessions::new(&mappings.sessions)?;
         let web = section(bytes, abi::web::SECTION)
-            .map(|metadata| abi::web::Resources::decode(metadata, bytes))
+            .map(|metadata| abi::web::Resources::decode_index(metadata, bytes))
             .or_else(|| {
                 section(bytes, abi::web::LEGACY_SECTION).map(abi::web::Resources::decode_legacy)
             })
@@ -163,6 +165,7 @@ impl Deployment {
         response_trailers::link(&mut linker)?;
         upgrade::link(&mut linker)?;
         let mut wasi = WasiCtx::builder();
+        let temporary = super::servlet_host::ServletDirectory::mount(&mut wasi)?;
         for (host, guest) in directories {
             wasi.preopened_dir(host, guest, FsPerms::ReadWrite)
                 .map_err(|error| {
@@ -237,6 +240,7 @@ impl Deployment {
             asynchronous,
             stream_callbacks,
             upgrade,
+            _temporary: temporary,
         })
     }
 

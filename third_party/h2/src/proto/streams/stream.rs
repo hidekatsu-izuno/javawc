@@ -20,6 +20,7 @@ use std::time::Instant;
 pub(super) struct Stream {
     /// The h2 stream identifier
     pub id: StreamId,
+    pub oversized_header_list_size: Option<std::num::NonZeroUsize>,
 
     /// Current state of the stream
     pub state: State,
@@ -166,6 +167,7 @@ impl Stream {
 
         Stream {
             id,
+            oversized_header_list_size: None,
             state: State::default(),
             ref_count: 0,
             is_counted: false,

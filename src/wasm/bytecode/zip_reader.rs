@@ -13,6 +13,7 @@ mod jar_input;
 mod jar_version;
 pub(super) mod manifest;
 pub(super) mod output;
+mod reverse;
 
 use std::io::{Read, Seek};
 
@@ -28,6 +29,8 @@ pub(super) use file::STREAM_OWNER;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Class {
     Inflating,
+    DeflaterInput,
+    InflaterOutput,
     Input,
     GzipInput,
     Entry,
@@ -38,14 +41,20 @@ pub(super) enum Class {
     JarEntry,
     JarInput,
     JarEntries,
+    VersionedEntries,
     Error,
     Inflater,
     Deflater,
     Deflating,
     ArchiveOutput,
+    JarOutput,
     GzipOutput,
     Checksum,
     Crc,
+    Crc32c,
+    Adler,
+    CheckedInput,
+    CheckedOutput,
     DataFormat,
     Manifest,
     Attributes,
@@ -53,8 +62,10 @@ pub(super) enum Class {
 }
 
 impl Class {
-    pub const ALL: [Self; 23] = [
+    pub const ALL: [Self; 31] = [
         Self::Inflating,
+        Self::DeflaterInput,
+        Self::InflaterOutput,
         Self::Input,
         Self::GzipInput,
         Self::Entry,
@@ -65,14 +76,20 @@ impl Class {
         Self::JarEntry,
         Self::JarInput,
         Self::JarEntries,
+        Self::VersionedEntries,
         Self::Error,
         Self::Inflater,
         Self::Deflater,
         Self::Deflating,
         Self::ArchiveOutput,
+        Self::JarOutput,
         Self::GzipOutput,
         Self::Checksum,
         Self::Crc,
+        Self::Crc32c,
+        Self::Adler,
+        Self::CheckedInput,
+        Self::CheckedOutput,
         Self::DataFormat,
         Self::Manifest,
         Self::Attributes,
@@ -81,6 +98,8 @@ impl Class {
 
     pub fn name(self) -> &'static str {
         match self {
+            Self::DeflaterInput => "java/util/zip/DeflaterInputStream",
+            Self::InflaterOutput => "java/util/zip/InflaterOutputStream",
             Self::Inflating => "java/util/zip/InflaterInputStream",
             Self::Input => "java/util/zip/ZipInputStream",
             Self::GzipInput => "java/util/zip/GZIPInputStream",
@@ -91,14 +110,20 @@ impl Class {
             Self::JarFile => "java/util/jar/JarFile",
             Self::JarEntry => "java/util/jar/JarEntry",
             Self::JarInput => "java/util/jar/JarInputStream",
+            Self::VersionedEntries => "javawc/internal/VersionedJarIterator",
             Self::JarEntries => "javawc/internal/JarFileEntryIterator",
             Self::Error => "java/util/zip/ZipException",
             Self::Inflater => "java/util/zip/Inflater",
             Self::Deflater => "java/util/zip/Deflater",
             Self::Deflating => "java/util/zip/DeflaterOutputStream",
+            Self::JarOutput => "java/util/jar/JarOutputStream",
             Self::ArchiveOutput => "java/util/zip/ZipOutputStream",
             Self::GzipOutput => "java/util/zip/GZIPOutputStream",
             Self::Checksum => "java/util/zip/Checksum",
+            Self::Crc32c => "java/util/zip/CRC32C",
+            Self::Adler => "java/util/zip/Adler32",
+            Self::CheckedInput => "java/util/zip/CheckedInputStream",
+            Self::CheckedOutput => "java/util/zip/CheckedOutputStream",
             Self::Crc => "java/util/zip/CRC32",
             Self::DataFormat => "java/util/zip/DataFormatException",
             Self::Manifest => "java/util/jar/Manifest",
@@ -109,8 +134,13 @@ impl Class {
 
     pub fn parent(self) -> Builtin {
         match self {
-            Self::Inflating => Builtin::FilterInputStream,
-            Self::Deflating => Builtin::FilterOutputStream,
+            Self::DeflaterInput | Self::Inflating | Self::CheckedInput => {
+                Builtin::FilterInputStream
+            }
+            Self::InflaterOutput | Self::Deflating | Self::CheckedOutput => {
+                Builtin::FilterOutputStream
+            }
+            Self::JarOutput => Builtin::ZipReader(Self::ArchiveOutput),
             Self::ArchiveOutput | Self::GzipOutput => Builtin::ZipReader(Self::Deflating),
             Self::Input | Self::GzipInput => Builtin::ZipReader(Self::Inflating),
             Self::JarInput => Builtin::ZipReader(Self::Input),
@@ -118,9 +148,12 @@ impl Class {
             | Self::File
             | Self::FileEntries
             | Self::JarEntries
+            | Self::VersionedEntries
             | Self::Inflater
             | Self::Checksum
             | Self::Crc
+            | Self::Crc32c
+            | Self::Adler
             | Self::Deflater => Builtin::Object,
             Self::JarFile => Builtin::ZipReader(Self::File),
             Self::JarEntry => Builtin::ZipReader(Self::Entry),
@@ -133,21 +166,25 @@ impl Class {
 
     pub fn fields(self) -> &'static [ValType] {
         match self {
-            Self::Inflating => inflating::FIELDS,
+            Self::Inflating | Self::DeflaterInput => inflating::FIELDS,
+            Self::InflaterOutput => reverse::OUTPUT_FIELDS,
             Self::Input => input::FIELDS,
             Self::GzipInput => gzip_input::FIELDS,
             Self::Entry => entry::FIELDS,
             Self::File => file::FILE_FIELDS,
             Self::FileEntries | Self::JarEntries => file::ENUM_FIELDS,
+            Self::VersionedEntries => file::VERSIONED_FIELDS,
             Self::FileInput => file::STREAM_FIELDS,
             Self::JarFile => jar::FILE_FIELDS,
             Self::JarEntry => jar::ENTRY_FIELDS,
             Self::JarInput => jar_input::FIELDS,
             Self::Inflater | Self::Deflater => codec::FIELDS,
             Self::Deflating => output::FIELDS,
+            Self::JarOutput => &[ValType::I32],
             Self::ArchiveOutput => archive_output::FIELDS,
             Self::GzipOutput => output::GZIP_FIELDS,
-            Self::Crc => checksum::FIELDS,
+            Self::Crc | Self::Crc32c | Self::Adler => checksum::FIELDS,
+            Self::CheckedInput | Self::CheckedOutput => &[super::exceptions::PAYLOAD],
             Self::Checksum => &[],
             Self::Error | Self::DataFormat => &[],
             Self::Manifest => manifest::FIELDS,
@@ -161,6 +198,7 @@ impl Class {
 pub(super) enum Method {
     Input(input::Method),
     Inflating(inflating::Method),
+    Reverse(reverse::Method),
     GzipInput(gzip_input::Method),
     Entry(entry::Method),
     File(file::Method),
@@ -179,6 +217,9 @@ impl Method {
     pub fn find(class: Class, name: &str, descriptor: &str) -> Option<Self> {
         match class {
             Class::Input => input::Method::operation(class, name, descriptor).map(Self::Input),
+            Class::DeflaterInput | Class::InflaterOutput => {
+                reverse::Method::operation(class, name, descriptor).map(Self::Reverse)
+            }
             Class::Inflating => {
                 inflating::Method::operation(class, name, descriptor).map(Self::Inflating)
             }
@@ -186,7 +227,7 @@ impl Method {
                 gzip_input::Method::operation(class, name, descriptor).map(Self::GzipInput)
             }
             Class::Entry => entry::Method::operation(class, name, descriptor).map(Self::Entry),
-            Class::File | Class::FileEntries | Class::FileInput => {
+            Class::File | Class::FileEntries | Class::FileInput | Class::VersionedEntries => {
                 file::Method::operation(class, name, descriptor).map(Self::File)
             }
             Class::JarFile | Class::JarEntries => file::Method::operation(class, name, descriptor)
@@ -209,10 +250,15 @@ impl Method {
             Class::Deflating | Class::GzipOutput => {
                 output::Method::operation(class, name, descriptor).map(Self::Output)
             }
-            Class::ArchiveOutput => {
+            Class::ArchiveOutput | Class::JarOutput => {
                 archive_output::Method::operation(class, name, descriptor).map(Self::ArchiveOutput)
             }
-            Class::Checksum | Class::Crc => {
+            Class::Checksum
+            | Class::Crc
+            | Class::Crc32c
+            | Class::Adler
+            | Class::CheckedInput
+            | Class::CheckedOutput => {
                 checksum::Method::operation(class, name, descriptor).map(Self::Checksum)
             }
             Class::Error | Class::DataFormat => None,
@@ -229,6 +275,7 @@ impl Method {
     pub fn signatures(class: Class) -> impl Iterator<Item = (&'static str, &'static str)> {
         input::Method::operation_signatures(class)
             .chain(inflating::Method::operation_signatures(class))
+            .chain(reverse::Method::operation_signatures(class))
             .chain(gzip_input::Method::operation_signatures(class))
             .chain(entry::Method::operation_signatures(class))
             .chain(file::Method::operation_signatures(class))
@@ -245,6 +292,8 @@ impl Method {
 
     pub fn since(self) -> u16 {
         match self {
+            Self::Entry(entry::Method::GetLocal | entry::Method::SetLocal) => 9,
+            Self::File(file::Method::VersionedStream) => 10,
             Self::Codec(method, _) => method.since(),
             Self::Checksum(method) => method.since(),
             Self::JarVersion(method) => method.since(),
@@ -275,6 +324,7 @@ impl Method {
     ) -> Result<Body> {
         let locals = match self {
             Self::Input(method) => method.emit(class, linker, &mut code)?,
+            Self::Reverse(method) => method.emit(class, linker, &mut code)?,
             Self::Inflating(method) => method.emit(class, linker, &mut code)?,
             Self::GzipInput(method) => method.emit(class, linker, &mut code)?,
             Self::Entry(method) => method.emit(class, linker, &mut code)?,
@@ -285,6 +335,9 @@ impl Method {
             Self::Codec(method, inflate) => method.emit(class, inflate, linker, &mut code)?,
             Self::Output(method) => method.emit(class, linker, &mut code)?,
             Self::ArchiveOutput(method) => method.emit(class, linker, &mut code)?,
+            Self::Checksum(checksum::Method::Skip) => {
+                return super::resource::generic_skip(linker, code, 512);
+            }
             Self::Checksum(method) => method.emit(class, linker, &mut code)?,
             Self::Manifest(method) => method.emit(class, linker, &mut code)?,
             Self::Attributes(method) => method.emit(class, linker, &mut code)?,
@@ -300,11 +353,16 @@ pub(super) fn checked_exceptions(
     descriptor: &str,
 ) -> Option<&'static [&'static str]> {
     let class = match owner {
+        "java/util/zip/CheckedInputStream" => Class::CheckedInput,
+        "java/util/zip/CheckedOutputStream" => Class::CheckedOutput,
         "java/util/zip/ZipInputStream" => Class::Input,
+        "java/util/zip/DeflaterInputStream" => Class::DeflaterInput,
+        "java/util/zip/InflaterOutputStream" => Class::InflaterOutput,
         "java/util/zip/InflaterInputStream" => Class::Inflating,
         "java/util/zip/GZIPInputStream" => Class::GzipInput,
         "java/util/zip/Inflater" => Class::Inflater,
         "java/util/zip/DeflaterOutputStream" => Class::Deflating,
+        "java/util/jar/JarOutputStream" => Class::JarOutput,
         "java/util/zip/ZipOutputStream" => Class::ArchiveOutput,
         "java/util/zip/GZIPOutputStream" => Class::GzipOutput,
         "java/util/zip/ZipFile" => Class::File,
@@ -315,6 +373,9 @@ pub(super) fn checked_exceptions(
         _ => return None,
     };
     match Method::find(class, name, descriptor)? {
+        Method::Checksum(
+            checksum::Method::Read(_) | checksum::Method::Write(_) | checksum::Method::Skip,
+        ) => Some(&["java/io/IOException"]),
         Method::Output(output::Method::Init { gzip: false, .. }) => None,
         Method::Output(_) => Some(&["java/io/IOException"]),
         Method::ArchiveOutput(method) if method.throws_io() => Some(&["java/io/IOException"]),
@@ -338,6 +399,7 @@ pub(super) fn checked_exceptions(
             | input::Method::Skip
             | input::Method::Close,
         ) => Some(&["java/io/IOException"]),
+        Method::Reverse(method) if method.throws_io() => Some(&["java/io/IOException"]),
         Method::Inflating(method) if method.throws_io() => Some(&["java/io/IOException"]),
         Method::GzipInput(_) => Some(&["java/io/IOException"]),
         Method::Codec(

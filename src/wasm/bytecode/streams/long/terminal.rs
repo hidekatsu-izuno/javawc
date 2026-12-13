@@ -9,15 +9,15 @@ use crate::wasm::bytecode::{Signature, Value};
 pub(in crate::wasm::bytecode) enum Method {
     Count,
     Sum,
-    Average,
-    Statistics,
+    Average(Class),
+    Statistics(Class),
     Extremum(bool),
     Find,
     ForEach,
     Match(bool, bool),
     Array,
     Reduce(bool),
-    Collect,
+    Collect(Class),
 }
 
 impl Method {
@@ -29,8 +29,8 @@ impl Method {
         let args = match self {
             Self::Count
             | Self::Sum
-            | Self::Average
-            | Self::Statistics
+            | Self::Average(_)
+            | Self::Statistics(_)
             | Self::Extremum(_)
             | Self::Find
             | Self::Array => 1,
@@ -42,7 +42,7 @@ impl Method {
                 nonnull(2, linker, &mut code);
                 3
             }
-            Self::Collect => {
+            Self::Collect(_) => {
                 for local in 1..=3 {
                     nonnull(local, linker, &mut code);
                 }
@@ -56,7 +56,11 @@ impl Method {
             _ => Some(PAYLOAD),
         };
 
-        code.extend(backing(0, linker));
+        let wrapper = match self {
+            Self::Average(wrapper) | Self::Statistics(wrapper) | Self::Collect(wrapper) => wrapper,
+            _ => LongPipeline,
+        };
+        code.extend(field(instance(wrapper, linker), 0, 0));
         code.extend([W::LocalTee(0), W::Call(linker.stream_helper(Helper::Claim))]);
         let start = code.len();
         let stream = instance(Pipeline, linker);
@@ -92,18 +96,25 @@ impl Method {
                 code.push(W::LocalGet(TOTAL));
                 vec![ValType::I64]
             }
-            Self::Average | Self::Statistics => summary(
-                matches!(self, Self::Statistics),
+            Self::Average(_) | Self::Statistics(_) => summary(
+                match self {
+                    Self::Statistics(IntPipeline) => Some(IntSummaryStatistics),
+                    Self::Statistics(_) => Some(LongSummaryStatistics),
+                    _ => None,
+                },
                 stream,
                 take,
                 linker,
                 &mut code,
             ),
             Self::Find | Self::Extremum(_) | Self::Reduce(false) => {
-                let direct = if matches!(self, Self::Find) {
-                    super::multi::DirectTerminal::Find.emit(stream, take, linker, &mut code)?
-                } else {
-                    Vec::new()
+                use super::multi::DirectTerminal;
+                let direct = match self {
+                    Self::Find => DirectTerminal::Find.emit(LongStream, linker, &mut code)?,
+                    Self::Reduce(false) => {
+                        DirectTerminal::Reduce(false).emit(LongStream, linker, &mut code)?
+                    }
+                    _ => Vec::new(),
                 };
                 let optional = instance(OptionalLong, linker);
                 code.extend([
@@ -141,7 +152,9 @@ impl Method {
                         _ => unreachable!("long optional terminal"),
                     }
                     code.extend([W::I32Const(1), W::LocalGet(total), W::StructNew(optional)]);
-                    vec![ValType::I64]
+                    let mut locals = vec![ValType::I64];
+                    locals.extend(direct);
+                    locals
                 }
             }
             Self::ForEach | Self::Match(_, _) => {
@@ -149,7 +162,7 @@ impl Method {
                     Self::Match(all, any) => super::multi::DirectTerminal::Match(all, any),
                     _ => super::multi::DirectTerminal::ForEach,
                 }
-                .emit(stream, take, linker, &mut code)?;
+                .emit(LongStream, linker, &mut code)?;
                 let method = if matches!(self, Self::ForEach) {
                     call(LONG_CONSUMER, "accept", "(J)V", linker)?
                 } else {
@@ -184,29 +197,77 @@ impl Method {
                 vec![]
             }
             Self::Reduce(true) => {
+                let direct = super::multi::DirectTerminal::Reduce(true)
+                    .emit(LongStream, linker, &mut code)?;
                 reduce(2, 1, stream, take, linker, &mut code)?;
                 code.push(W::LocalGet(1));
-                vec![]
+                direct
             }
-            Self::Collect => {
+            Self::Collect(_) => {
                 const RESULT: u32 = 4;
                 let supply = call(SUPPLIER, "get", OBJECT, linker)?;
-                let accumulate = call(
-                    "java/util/function/ObjLongConsumer",
-                    "accept",
-                    "(Ljava/lang/Object;J)V",
-                    linker,
-                )?;
+                let (consumer, signature) = match wrapper {
+                    IntPipeline => (
+                        "java/util/function/ObjIntConsumer",
+                        "(Ljava/lang/Object;I)V",
+                    ),
+                    LongPipeline => (
+                        "java/util/function/ObjLongConsumer",
+                        "(Ljava/lang/Object;J)V",
+                    ),
+                    DoublePipeline => (
+                        "java/util/function/ObjDoubleConsumer",
+                        "(Ljava/lang/Object;D)V",
+                    ),
+                    _ => unreachable!(),
+                };
+                let accumulate = call(consumer, "accept", signature, linker)?;
                 code.extend([W::LocalGet(1), W::Call(supply), W::LocalSet(RESULT)]);
+                let output = match wrapper {
+                    IntPipeline => IntStream,
+                    LongPipeline => LongStream,
+                    DoublePipeline => DoubleStream,
+                    _ => unreachable!(),
+                };
+                code.push(W::Block(BlockType::Empty));
+                let direct = super::multi::DirectTerminal::Collect {
+                    result: RESULT,
+                    accumulator: 2,
+                }
+                .emit(output, linker, &mut code)?;
                 each(0, take, &mut code, |code| {
                     code.extend([W::LocalGet(2), W::LocalGet(RESULT)]);
                     code.extend(field(stream, 0, LONG_VALUE));
+                    match wrapper {
+                        IntPipeline => code.push(W::I32WrapI64),
+                        DoublePipeline => code.push(W::F64ReinterpretI64),
+                        _ => {}
+                    }
                     code.push(W::Call(accumulate));
                 });
-                code.push(W::LocalGet(RESULT));
-                vec![PAYLOAD]
+                code.extend([W::End, W::LocalGet(RESULT)]);
+                let mut locals = vec![PAYLOAD];
+                locals.extend(direct);
+                locals
             }
         };
+        use super::multi::Numeric;
+        let numeric = match self {
+            Self::Count => Some(Numeric::Count),
+            Self::Sum => Some(Numeric::Sum),
+            Self::Extremum(max) => Some(Numeric::Extremum(max)),
+            Self::Average(_) => Some(Numeric::Average),
+            Self::Statistics(_) => Some(Numeric::Statistics),
+            _ => None,
+        };
+        if let Some(op) = numeric {
+            let output = if wrapper == IntPipeline {
+                IntStream
+            } else {
+                LongStream
+            };
+            op.prepend(output, start, &mut locals, linker, &mut code)?;
+        }
         super::super::terminals::finish_traversal(
             start,
             args,
@@ -221,7 +282,7 @@ impl Method {
 }
 
 fn summary<R: Read + Seek>(
-    statistics: bool,
+    statistics: Option<Class>,
     stream: u32,
     take: u32,
     linker: &mut Linker<R>,
@@ -232,11 +293,12 @@ fn summary<R: Read + Seek>(
     const MIN: u32 = 3;
     const MAX: u32 = 4;
     const VALUE: u32 = 5;
-    if statistics {
+    if let Some(owner) = statistics {
+        let (minimum, maximum) = long_statistics::empty_extrema(owner);
         code.extend([
-            W::I64Const(long_statistics::EMPTY_MIN),
+            W::I64Const(minimum),
             W::LocalSet(MIN),
-            W::I64Const(long_statistics::EMPTY_MAX),
+            W::I64Const(maximum),
             W::LocalSet(MAX),
         ]);
     }
@@ -249,11 +311,11 @@ fn summary<R: Read + Seek>(
             W::LocalGet(SUM),
         ]);
         code.extend(field(stream, 0, LONG_VALUE));
-        if statistics {
+        if statistics.is_some() {
             code.push(W::LocalTee(VALUE));
         }
         code.extend([W::I64Add, W::LocalSet(SUM)]);
-        if statistics {
+        if statistics.is_some() {
             for (local, comparison) in [(MIN, W::I64LtS), (MAX, W::I64GtS)] {
                 code.extend([
                     W::LocalGet(local),
@@ -267,9 +329,9 @@ fn summary<R: Read + Seek>(
             }
         }
     });
-    if statistics {
+    if let Some(owner) = statistics {
         code.extend((COUNT..=MAX).map(W::LocalGet));
-        code.push(W::StructNew(instance(LongSummaryStatistics, linker)));
+        code.push(W::StructNew(instance(owner, linker)));
         vec![ValType::I64; 5]
     } else {
         let optional = instance(OptionalDouble, linker);
@@ -314,7 +376,7 @@ fn reduce<R: Read + Seek>(
 }
 
 pub(in crate::wasm::bytecode::streams) fn collect_array<R: Read + Seek>(
-    floating: bool,
+    output: Class,
     linker: &mut Linker<R>,
 ) -> Result<(Signature, Body)> {
     const BUFFER: u32 = 1;
@@ -322,17 +384,25 @@ pub(in crate::wasm::bytecode::streams) fn collect_array<R: Read + Seek>(
     const CAPACITY: u32 = 3;
     const NEW: u32 = 4;
     let stream = instance(Pipeline, linker);
-    let array = linker
-        .classes
-        .load(if floating { "[D" } else { LONG_ARRAY })?;
+    let array = linker.classes.load(match output {
+        IntStream => "[I",
+        LongStream => LONG_ARRAY,
+        DoubleStream => "[D",
+        _ => unreachable!(),
+    })?;
     let take = linker.stream_helper(Helper::Take);
     let exhaustion = linker.exception(Builtin::OutOfMemoryError);
-    let mut code = vec![
+    let mut code = Vec::new();
+    let mut locals = vec![PAYLOAD, ValType::I32, ValType::I32, PAYLOAD];
+    locals.extend(
+        super::multi::DirectTerminal::Array { first: NEW + 1 }.emit(output, linker, &mut code)?,
+    );
+    code.extend([
         W::I32Const(8),
         W::LocalTee(CAPACITY),
         W::ArrayNewDefault(array),
         W::LocalSet(BUFFER),
-    ];
+    ]);
     each(0, take, &mut code, |code| {
         code.extend([
             W::LocalGet(COUNT),
@@ -364,8 +434,10 @@ pub(in crate::wasm::bytecode::streams) fn collect_array<R: Read + Seek>(
             W::LocalGet(COUNT),
         ]);
         code.extend(field(stream, 0, LONG_VALUE));
-        if floating {
-            code.push(W::F64ReinterpretI64);
+        match output {
+            IntStream => code.push(W::I32WrapI64),
+            DoubleStream => code.push(W::F64ReinterpretI64),
+            _ => {}
         }
         code.extend([
             W::ArraySet(array),
@@ -397,11 +469,11 @@ pub(in crate::wasm::bytecode::streams) fn collect_array<R: Read + Seek>(
             params: vec![Value::Ref(stream)],
             result: Some(Value::Ref(array)),
         },
-        Body::new([PAYLOAD, ValType::I32, ValType::I32, PAYLOAD], code),
+        Body::new(locals, code),
     ))
 }
 
-fn copy(array: u32, source: u32, dest: u32, count: u32, code: &mut Vec<W<'static>>) {
+pub(super) fn copy(array: u32, source: u32, dest: u32, count: u32, code: &mut Vec<W<'static>>) {
     code.extend([
         W::LocalGet(dest),
         cast(array),
