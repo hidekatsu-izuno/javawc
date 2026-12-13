@@ -4,13 +4,13 @@ mod lexer;
 mod model;
 mod tree;
 
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use javawc::wasm::archive_runtime::{Import, MODULE, document as doc, json_parser as abi};
 use wasmtime::{Caller, ExternRef, Linker, Result, bail, ensure};
 
 use super::{GuestArray, Handle, Json, Node, data, number, stored, string};
-use crate::runtime_cli::{archive::http::char_array, http_io::GuestBytes};
+use crate::runtime_cli::archive::{http::char_array, structured::output::append_chars};
 
 use lexer::{Kind, Lexer, Position, Step, Token};
 
@@ -45,6 +45,8 @@ enum Input {
     Bytes(bytes::Input),
     Model(model::Cursor),
 }
+
+type SharedParser = Arc<Mutex<Parser>>;
 
 struct Parser {
     lexer: Lexer,
@@ -265,7 +267,10 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
         MODULE,
         Import::JsonParserOpen.name(),
         |mut caller: Caller<'_, T>, characters: i32| {
-            ExternRef::new(&mut caller, Mutex::new(Parser::new(characters != 0)))
+            ExternRef::new(
+                &mut caller,
+                Arc::new(Mutex::new(Parser::new(characters != 0))),
+            )
         },
     )?;
     linker.func_wrap(
@@ -288,7 +293,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
             );
             let mut parser = Parser::new(true);
             parser.input = Input::Model(model::Cursor::new(value));
-            ExternRef::new(&mut caller, Mutex::new(parser))
+            ExternRef::new(&mut caller, Arc::new(Mutex::new(parser)))
         },
     )?;
     linker.func_wrap(
@@ -296,7 +301,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
         Import::JsonParserModelNext.name(),
         |mut caller: Caller<'_, T>, state: Handle, cells: Option<GuestArray>| {
             let mut next = {
-                let mut parser = data::<Mutex<Parser>, _>(&caller, &state)?
+                let mut parser = data::<SharedParser, _>(&caller, &state)?
                     .lock()
                     .expect("JSON parser");
                 let Input::Model(model) = &mut parser.input else {
@@ -306,7 +311,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
             };
             // Resolve carried values without holding a borrow on the Wasmtime caller.
             let original = next.resolve(&mut caller, cells)?;
-            let mut parser = data::<Mutex<Parser>, _>(&caller, &state)?
+            let mut parser = data::<SharedParser, _>(&caller, &state)?
                 .lock()
                 .expect("JSON parser");
             let Input::Model(model) = &mut parser.input else {
@@ -324,43 +329,25 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
         MODULE,
         Import::JsonParserFeed.name(),
         |mut caller: Caller<'_, T>, state: Handle, array: GuestArray, count: i32| {
-            let characters = matches!(
-                data::<Mutex<Parser>, _>(&caller, &state)?
-                    .lock()
-                    .expect("JSON parser")
-                    .input,
-                Input::Characters
-            );
-            let mut chars = Vec::new();
-            let mut bytes = Vec::new();
-            if count >= 0 {
-                if characters {
-                    let length = u32::try_from(count)?;
-                    ensure!(
-                        length <= array.len(&caller)?,
-                        "invalid JSON parser input length"
-                    );
-                    for index in 0..length {
-                        chars.push(array.get(&mut caller, index)?.unwrap_i32() as u16);
-                    }
-                } else {
-                    let read = GuestBytes::new(&caller, &array, 0, count)?;
-                    bytes.resize(read.len(), 0);
-                    read.copy_to(&mut caller, 0, &mut bytes)?;
-                }
-            }
-            let mut parser = data::<Mutex<Parser>, _>(&caller, &state)?
-                .lock()
-                .expect("JSON parser");
+            let shared = data::<SharedParser, _>(&caller, &state)?.clone();
+            let mut parser = shared.lock().expect("JSON parser");
             let Parser { lexer, input, .. } = &mut *parser;
             ensure!(!lexer.eof, "JSON parser already received end of input");
             lexer.compact();
             lexer.eof = count < 0;
             match input {
-                Input::Characters => lexer.input.extend(chars),
-                Input::Bytes(input) => input.feed(&bytes, lexer.eof, &mut lexer.input),
+                Input::Characters if !lexer.eof => {
+                    append_chars(&mut caller, &array, 0, count, &mut lexer.input)?
+                }
+                Input::Characters => {}
+                Input::Bytes(input) if lexer.eof => input.feed(&[], true, &mut lexer.input),
+                Input::Bytes(input) => {
+                    array.with_i8_range(&mut caller, 0, count as usize, |bytes| {
+                        input.feed(bytes, false, &mut lexer.input)
+                    })?
+                }
                 Input::Model(_) => bail!("cannot feed an object model parser"),
-            };
+            }
             Ok(())
         },
     )?;
@@ -368,7 +355,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
         MODULE,
         Import::JsonParserStep.name(),
         |caller: Caller<'_, T>, state: Handle, operation: i32| {
-            let mut parser = data::<Mutex<Parser>, _>(&caller, &state)?
+            let mut parser = data::<SharedParser, _>(&caller, &state)?
                 .lock()
                 .expect("JSON parser");
             if let Input::Model(model) = &mut parser.input {
@@ -416,7 +403,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
         Import::JsonParserText.name(),
         |mut caller: Caller<'_, T>, state: Handle, numeric: i32, template: GuestArray| {
             let value = {
-                let parser = data::<Mutex<Parser>, _>(&caller, &state)?
+                let parser = data::<SharedParser, _>(&caller, &state)?
                     .lock()
                     .expect("JSON parser");
                 if numeric == abi::ERROR_TEXT {
@@ -444,7 +431,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
         MODULE,
         Import::JsonParserNumber.name(),
         |caller: Caller<'_, T>, state: Handle, integral: i32| {
-            let parser = data::<Mutex<Parser>, _>(&caller, &state)?
+            let parser = data::<SharedParser, _>(&caller, &state)?
                 .lock()
                 .expect("JSON parser");
             if parser.current != abi::VALUE_NUMBER {
@@ -463,7 +450,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
         MODULE,
         Import::JsonParserLocation.name(),
         |caller: Caller<'_, T>, state: Handle, failure: i32| {
-            let parser = data::<Mutex<Parser>, _>(&caller, &state)?
+            let parser = data::<SharedParser, _>(&caller, &state)?
                 .lock()
                 .expect("JSON parser");
             if matches!(parser.input, Input::Model(_)) {
@@ -481,7 +468,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
         MODULE,
         Import::JsonParserValue.name(),
         |mut caller: Caller<'_, T>, state: Handle, requested: i32| {
-            let result = data::<Mutex<Parser>, _>(&caller, &state)?
+            let result = data::<SharedParser, _>(&caller, &state)?
                 .lock()
                 .expect("JSON parser")
                 .materialize(requested);
@@ -499,7 +486,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
         MODULE,
         Import::JsonParserContext.name(),
         |caller: Caller<'_, T>, state: Handle| {
-            Ok(data::<Mutex<Parser>, _>(&caller, &state)?
+            Ok(data::<SharedParser, _>(&caller, &state)?
                 .lock()
                 .expect("JSON parser")
                 .context())
@@ -513,7 +500,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                 matches!(strategy, abi::KEY_LAST | abi::KEY_FIRST | abi::KEY_NONE),
                 "invalid JSON reader key strategy"
             );
-            data::<Mutex<Parser>, _>(&caller, &state)?
+            data::<SharedParser, _>(&caller, &state)?
                 .lock()
                 .expect("JSON parser")
                 .key_strategy = strategy;
@@ -528,7 +515,9 @@ mod bytes {
 
     #[derive(Default)]
     pub(super) struct Input {
-        pending: Vec<u8>,
+        // Only encoding detection and an incomplete UTF-32 unit span reads.
+        pending: [u8; 4],
+        filled: usize,
         decoder: Option<Codec>,
     }
 
@@ -538,31 +527,57 @@ mod bytes {
     }
 
     impl Input {
-        pub fn feed(&mut self, bytes: &[u8], eof: bool, target: &mut Vec<u16>) {
-            self.pending.extend_from_slice(bytes);
-            if self.decoder.is_none() {
-                if self.pending.len() < 4 && !eof {
+        pub fn feed(&mut self, mut bytes: &[u8], eof: bool, target: &mut Vec<u16>) {
+            if self.decoder.is_none() || self.filled != 0 {
+                let n = (4 - self.filled).min(bytes.len());
+                self.pending[self.filled..self.filled + n].copy_from_slice(&bytes[..n]);
+                self.filled += n;
+                bytes = &bytes[n..];
+                if self.filled < 4 && !eof {
                     return;
                 }
-                let (codec, mark) = match self.pending.as_slice() {
-                    [0, 0, 0xfe, 0xff, ..] => (Codec::Utf32(false), 4),
-                    [0xff, 0xfe, 0, 0, ..] => (Codec::Utf32(true), 4),
-                    [0xef, 0xbb, 0xbf, ..] => (common(UTF_8), 3),
-                    [0xfe, 0xff, ..] => (common(UTF_16BE), 2),
-                    [0xff, 0xfe, ..] => (common(UTF_16LE), 2),
-                    [0, 0, 0, _, ..] => (Codec::Utf32(false), 0),
-                    [_, 0, 0, 0, ..] => (Codec::Utf32(true), 0),
-                    [0, _, 0, _, ..] => (common(UTF_16BE), 0),
-                    [_, 0, _, 0, ..] => (common(UTF_16LE), 0),
-                    _ => (common(UTF_8), 0),
+                let prefix = &self.pending[..self.filled];
+                let skip = if self.decoder.is_none() {
+                    let (codec, mark) = match prefix {
+                        [0, 0, 0xfe, 0xff, ..] => (Codec::Utf32(false), 4),
+                        [0xff, 0xfe, 0, 0, ..] => (Codec::Utf32(true), 4),
+                        [0xef, 0xbb, 0xbf, ..] => (common(UTF_8), 3),
+                        [0xfe, 0xff, ..] => (common(UTF_16BE), 2),
+                        [0xff, 0xfe, ..] => (common(UTF_16LE), 2),
+                        [0, 0, 0, _, ..] => (Codec::Utf32(false), 0),
+                        [_, 0, 0, 0, ..] => (Codec::Utf32(true), 0),
+                        [0, _, 0, _, ..] => (common(UTF_16BE), 0),
+                        [_, 0, _, 0, ..] => (common(UTF_16LE), 0),
+                        _ => (common(UTF_8), 0),
+                    };
+                    self.decoder = Some(codec);
+                    mark
+                } else {
+                    0
                 };
-                self.decoder = Some(codec);
-                self.pending.drain(..mark);
+                let decoder = self.decoder.as_mut().unwrap();
+                decoder.decode(&prefix[skip..], eof && bytes.is_empty(), target);
+                self.filled = 0;
+                if bytes.is_empty() {
+                    return;
+                }
             }
-            match self.decoder.as_mut().expect("JSON byte decoder") {
+            let decoder = self.decoder.as_mut().unwrap();
+            if matches!(decoder, Codec::Utf32(_)) && !eof {
+                self.filled = bytes.len() % 4;
+                let (whole, tail) = bytes.split_at(bytes.len() - self.filled);
+                self.pending[..self.filled].copy_from_slice(tail);
+                bytes = whole;
+            }
+            decoder.decode(bytes, eof, target);
+        }
+    }
+
+    impl Codec {
+        fn decode(&mut self, mut input: &[u8], eof: bool, target: &mut Vec<u16>) {
+            match self {
                 Codec::Common(decoder) => {
                     let mut output = [0; 2048];
-                    let mut input = self.pending.as_slice();
                     loop {
                         let (result, read, written, _) =
                             decoder.decode_to_utf16(input, &mut output, eof);
@@ -572,11 +587,10 @@ mod bytes {
                             break;
                         }
                     }
-                    self.pending.clear();
                 }
                 Codec::Utf32(little_endian) => {
                     let mut output = [0; 2];
-                    let mut chunks = self.pending.chunks_exact(4);
+                    let mut chunks = input.chunks_exact(4);
                     for chunk in &mut chunks {
                         let bytes: [u8; 4] = chunk.try_into().expect("fixed UTF-32 unit");
                         let unit = if *little_endian {
@@ -587,12 +601,8 @@ mod bytes {
                         let decoded = char::from_u32(unit).unwrap_or(char::REPLACEMENT_CHARACTER);
                         target.extend_from_slice(decoded.encode_utf16(&mut output));
                     }
-                    let remainder = chunks.remainder().len();
-                    let consumed = self.pending.len() - remainder;
-                    self.pending.drain(..consumed);
-                    if eof && remainder != 0 {
+                    if eof && !chunks.remainder().is_empty() {
                         target.push(0xfffd);
-                        self.pending.clear();
                     }
                 }
             }
@@ -601,5 +611,68 @@ mod bytes {
 
     fn common(encoding: &'static encoding_rs::Encoding) -> Codec {
         Codec::Common(Box::new(encoding.new_decoder_without_bom_handling()))
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::Input;
+
+        fn check_reads(bytes: &[u8], expected: &str) {
+            let units: Vec<_> = expected.encode_utf16().collect();
+            for size in 1..=bytes.len().max(1) {
+                let mut decoder = Input::default();
+                let mut output = Vec::new();
+                for part in bytes.chunks(size) {
+                    decoder.feed(part, false, &mut output);
+                    assert!(decoder.filled < 4);
+                }
+                decoder.feed(&[], true, &mut output);
+                assert_eq!(output, units, "read size {size}");
+            }
+        }
+
+        #[test]
+        fn split_bom_and_supplementary_characters() {
+            let text = "[\"猫😀\"]";
+            for prefix in ["", "\u{feff}"] {
+                let input = format!("{prefix}{text}");
+                check_reads(input.as_bytes(), text);
+                for little in [false, true] {
+                    let utf16: Vec<_> = input
+                        .encode_utf16()
+                        .flat_map(|unit| {
+                            if little {
+                                unit.to_le_bytes()
+                            } else {
+                                unit.to_be_bytes()
+                            }
+                        })
+                        .collect();
+                    let utf32: Vec<_> = input
+                        .chars()
+                        .flat_map(|ch| {
+                            if little {
+                                (ch as u32).to_le_bytes()
+                            } else {
+                                (ch as u32).to_be_bytes()
+                            }
+                        })
+                        .collect();
+                    check_reads(&utf16, text);
+                    check_reads(&utf32, text);
+                }
+            }
+        }
+
+        #[test]
+        fn short_and_truncated_input_flush_once() {
+            check_reads(b"", "");
+            check_reads(b"[]", "[]");
+            check_reads(&[0xef, 0xbb, 0xbf], "");
+            check_reads(&[0xf0, 0x9f, 0x98], "�");
+            check_reads(&[0xfe, 0xff, 0, 91, 0], "[�");
+            check_reads(&[0, 0, 0, 91, 0, 0, 0], "[�");
+            check_reads(&[91, 0, 0, 0, 93], "[�");
+        }
     }
 }

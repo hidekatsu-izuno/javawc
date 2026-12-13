@@ -1017,15 +1017,24 @@ pub(super) fn remember_failure(
     body: impl IntoIterator<Item = W<'static>>,
     code: &mut Vec<W<'static>>,
 ) {
+    remember_failure_at(body, FIRST_FAILURE, CAUGHT_FAILURE, code);
+}
+
+fn remember_failure_at(
+    body: impl IntoIterator<Item = W<'static>>,
+    first: u32,
+    caught: u32,
+    code: &mut Vec<W<'static>>,
+) {
     run_and_catch(
         body,
         [
-            W::LocalSet(CAUGHT_FAILURE),
-            W::LocalGet(FIRST_FAILURE),
+            W::LocalSet(caught),
+            W::LocalGet(first),
             W::RefIsNull,
             W::If(BlockType::Empty),
-            W::LocalGet(CAUGHT_FAILURE),
-            W::LocalSet(FIRST_FAILURE),
+            W::LocalGet(caught),
+            W::LocalSet(first),
             W::End,
         ],
         code,

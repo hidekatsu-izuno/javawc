@@ -99,14 +99,19 @@ pub(in crate::wasm::bytecode) enum Relation {
 #[derive(Clone, Copy)]
 pub(super) enum Method {
     Now(bool),
+    ClockNow,
+    Query,
+    Format,
     Of(u32),
     OfDay(bool),
     OfInstant,
+    EpochSecond,
     Get(Unit),
     Nanos,
     Seconds,
     Shift(Unit, bool),
     With(Unit),
+    Truncate,
     AtDate,
     AtOffset,
     From,
@@ -121,12 +126,16 @@ pub(super) enum Method {
 impl Method {
     runtime_methods! {
         [pub(super) fn] class, name, descriptor => Self;
+        (LocalTime, "now", "(Ljava/time/Clock;)Ljava/time/LocalTime;") => Self::ClockNow,
+        (LocalTime, "query", "(Ljava/time/temporal/TemporalQuery;)Ljava/lang/Object;") => Self::Query,
+        (LocalTime, "format", "(Ljava/time/format/DateTimeFormatter;)Ljava/lang/String;") => Self::Format,
         (LocalTime, "now", TIME | "(Ljava/time/ZoneId;)Ljava/time/LocalTime;") => Self::Now(descriptor != TIME),
         (LocalTime, "of", "(II)Ljava/time/LocalTime;") => Self::Of(2),
         (LocalTime, "of", "(III)Ljava/time/LocalTime;") => Self::Of(3),
         (LocalTime, "of", "(IIII)Ljava/time/LocalTime;") => Self::Of(4),
         (LocalTime, "ofSecondOfDay", CHANGE) => Self::OfDay(false),
         (LocalTime, "ofNanoOfDay", CHANGE) => Self::OfDay(true),
+        (LocalTime, "toEpochSecond", "(Ljava/time/LocalDate;Ljava/time/ZoneOffset;)J") => Self::EpochSecond,
         (LocalTime, "ofInstant", "(Ljava/time/Instant;Ljava/time/ZoneId;)Ljava/time/LocalTime;") => Self::OfInstant,
         (LocalTime, "getHour", "()I") => Self::Get(Unit::Hours),
         (LocalTime, "getMinute", "()I") => Self::Get(Unit::Minutes),
@@ -138,6 +147,7 @@ impl Method {
         (LocalTime, "plusMinutes" | "minusMinutes", CHANGE) => Self::Shift(Unit::Minutes, name == "minusMinutes"),
         (LocalTime, "plusSeconds" | "minusSeconds", CHANGE) => Self::Shift(Unit::Seconds, name == "minusSeconds"),
         (LocalTime, "plusNanos" | "minusNanos", CHANGE) => Self::Shift(Unit::Nanos, name == "minusNanos"),
+        (LocalTime, "truncatedTo", "(Ljava/time/temporal/TemporalUnit;)Ljava/time/LocalTime;") => Self::Truncate,
         (LocalTime, "withHour", ADJUST) => Self::With(Unit::Hours),
         (LocalTime, "withMinute", ADJUST) => Self::With(Unit::Minutes),
         (LocalTime, "withSecond", ADJUST) => Self::With(Unit::Seconds),
@@ -157,7 +167,7 @@ impl Method {
     }
 
     pub fn since(self) -> u16 {
-        if matches!(self, Self::OfInstant) {
+        if matches!(self, Self::OfInstant | Self::EpochSecond) {
             9
         } else {
             8
@@ -168,6 +178,7 @@ impl Method {
         PUBLIC
             | match self {
                 Self::Now(_)
+                | Self::ClockNow
                 | Self::Of(_)
                 | Self::OfDay(_)
                 | Self::OfInstant
@@ -189,6 +200,7 @@ impl Method {
         if matches!(
             self,
             Self::Now(_)
+                | Self::ClockNow
                 | Self::Of(_)
                 | Self::OfDay(_)
                 | Self::OfInstant
@@ -199,11 +211,23 @@ impl Method {
             linker.builtin_instance(LocalTime);
         }
         match self {
+            Self::ClockNow => {
+                clock_parts(linker, &mut code)?;
+                locals.extend([PAYLOAD; 2]);
+                locals.extend(INSTANT_LOCALS);
+                time_from_parts(class, 3, 4, &mut code);
+            }
+            Self::Format => format_with(linker, &mut code)?,
+            Self::Query => zoned_date_time::default_query(linker, &mut code)?,
             Self::Now(zone) => {
                 let first = u32::from(zone);
                 instant_parts(None, zone.then_some(0), first, linker, &mut code)?;
                 locals.extend(INSTANT_LOCALS);
                 time_from_parts(class, first, first + 1, &mut code);
+            }
+            Self::EpochSecond => {
+                require(1, "date", linker, &mut code);
+                epoch_second(1, 0, 2, linker, &mut code)?;
             }
             Self::OfInstant => {
                 instant_parts(Some(0), Some(1), 2, linker, &mut code)?;
@@ -236,6 +260,31 @@ impl Method {
                 }
                 code.push(W::StructNew(class));
                 locals.push(PAYLOAD);
+            }
+            Self::Truncate => {
+                instant::unit_nonnull(1, "getDuration()", linker, &mut code);
+                let nanos = linker.object_constant(Builtin::ChronoUnit, "NANOS");
+                code.extend([
+                    W::Call(linker.initialize(nanos.owner)),
+                    W::GlobalGet(nanos.index),
+                    W::LocalGet(1),
+                    W::RefEq,
+                    W::If(BlockType::Empty),
+                    W::LocalGet(0),
+                    W::Return,
+                    W::End,
+                ]);
+                instant::truncation_unit(linker, &mut code)?;
+                field(class, 0, 0, &mut code);
+                code.extend([
+                    W::LocalGet(2),
+                    W::I64DivS,
+                    W::LocalGet(2),
+                    W::I64Mul,
+                    W::StructNew(class),
+                ]);
+                locals.push(ValType::I64);
+                linker.builtin_instance(LocalTime);
             }
             Self::OfDay(nanos) => {
                 let (label, maximum, unit) = if nanos {
@@ -507,6 +556,77 @@ pub(super) fn time_from_parts(class: u32, seconds: u32, nanos: u32, code: &mut V
 
 pub(super) const INSTANT_LOCALS: [ValType; 3] = [ValType::I64, ValType::I32, PAYLOAD];
 
+// Both overloads check their date/time argument before checking the offset.
+// Compute directly from the immutable payloads without allocating a LocalDateTime.
+pub(super) fn epoch_second<R: Read + Seek>(
+    date: u32,
+    time: u32,
+    offset: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    require(offset, "offset", linker, code);
+    let date_class = linker
+        .classes
+        .load_builtin(super::local_date::Class::Date.builtin());
+    let time_class = linker.classes.load_builtin(LocalTime);
+    let seconds = virtual_call(
+        zoned_date_time::Class::ZoneOffset.builtin(),
+        "getTotalSeconds",
+        "()I",
+        linker,
+    )?;
+    field(date_class, 0, date, code);
+    code.extend([W::I64Const(abi::DAY_SECONDS), W::I64Mul]);
+    field(time_class, 0, time, code);
+    code.extend([
+        W::I64Const(NANO),
+        W::I64DivU,
+        W::I64Add,
+        W::LocalGet(offset),
+        W::Call(seconds),
+        W::I64ExtendI32S,
+        W::I64Sub,
+    ]);
+    Ok(())
+}
+
+pub(super) fn format_with<R: Read + Seek>(
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    require(1, "formatter", linker, code);
+    let format = virtual_call(
+        zoned_date_time::Class::Formatter.builtin(),
+        "format",
+        "(Ljava/time/temporal/TemporalAccessor;)Ljava/lang/String;",
+        linker,
+    )?;
+    code.extend([W::LocalGet(1), W::LocalGet(0), W::Call(format)]);
+    Ok(())
+}
+
+// Read a user-supplied clock once, in the order specified by the JDK.
+// Use the same conversion on Java 8, where LocalTime.ofInstant is not public.
+pub(super) fn clock_parts<R: Read + Seek>(
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    require(0, "clock", linker, code);
+    let clock = zoned_date_time::Class::Clock.builtin();
+    let instant = virtual_call(clock, "instant", "()Ljava/time/Instant;", linker)?;
+    let zone = virtual_call(clock, "getZone", "()Ljava/time/ZoneId;", linker)?;
+    code.extend([
+        W::LocalGet(0),
+        W::Call(instant),
+        W::LocalSet(1),
+        W::LocalGet(0),
+        W::Call(zone),
+        W::LocalSet(2),
+    ]);
+    instant_parts(Some(1), Some(2), 3, linker, code)
+}
+
 pub(super) fn instant_parts<R: Read + Seek>(
     source: Option<u32>,
     zone: Option<u32>,
@@ -673,10 +793,11 @@ pub(super) fn from_temporal<R: Read + Seek>(
         return date_time_from_temporal(linker, code);
     }
 
-    let name = if result == Builtin::LocalTime {
-        "localTime"
-    } else {
-        "localDate"
+    let name = match result {
+        Builtin::LocalTime => "localTime",
+        Builtin::ZonedDateTime(zoned_date_time::Class::ZoneId) => "zone",
+        Builtin::ZonedDateTime(zoned_date_time::Class::ZoneOffset) => "offset",
+        _ => "localDate",
     };
     let factory = instant::static_call(
         class,
@@ -743,6 +864,16 @@ fn date_time_from_temporal<R: Read + Seek>(
         W::Call(compose),
         W::Return,
     ]);
+    close_from_catch(result, linker, code)
+}
+
+// The failed conversion no longer needs the first two reference locals.
+// Keep the original DateTimeException as the cause and propagate other throws.
+pub(super) fn close_from_catch<R: Read + Seek>(
+    result: Builtin,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
     exceptions::close_catch(code);
     let exception = linker.exception(Builtin::DateTimeException);
     code.extend([

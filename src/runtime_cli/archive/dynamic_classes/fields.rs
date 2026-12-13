@@ -6,7 +6,6 @@ use javawc::wasm::{
     archive_runtime::{
         MODULE,
         method_metadata::{Owner as ReflectionOwner, Query},
-        module_access,
     },
     dynamic_class::{self, ReflectionMetadata},
 };
@@ -51,43 +50,15 @@ pub(super) fn link<T: 'static>(
               accessor: Object,
               package: Object,
               open: i32| {
-            if let Some(allowed) = super::proxy_modules::package_access(
+            let allowed = super::proxy_modules::package_access(
                 &mut caller,
                 state,
                 owner,
                 Some(accessor),
                 package,
                 open != 0,
-            )? {
-                return Ok(i32::from(allowed));
-            }
-            let name = owner.payload_field(&mut caller, module_access::MODULE_NAME)?;
-            let Some(name) = string_units(&mut caller, name)? else {
-                return Ok(1);
-            };
-            let accessor = accessor.payload_field(&mut caller, module_access::MODULE_NAME)?;
-            let accessor =
-                string_units(&mut caller, accessor)?.map(|name| String::from_utf16_lossy(&name));
-            let package = string_units(&mut caller, Val::AnyRef(Some(package.to_anyref())))?
-                .context("missing module package name")?;
-            let name = String::from_utf16_lossy(&name);
-            let package = String::from_utf16_lossy(&package);
-            let catalogue = &state(caller.data_mut())
-                .defined_classes
-                .archive_classes
-                .module_access;
-            let allowed = catalogue
-                .get(&name)
-                .and_then(|packages| packages.get(&package))
-                .is_some_and(|access| {
-                    let targets = if open == 0 {
-                        &access.exports
-                    } else {
-                        &access.opens
-                    };
-                    targets.allows(accessor.as_deref())
-                });
-            Ok(i32::from(allowed))
+            )?;
+            Ok(i32::from(allowed.unwrap_or(false)))
         },
     )?;
     linker.func_wrap(

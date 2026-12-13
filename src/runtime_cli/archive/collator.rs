@@ -16,15 +16,13 @@
 
 //! Guest bindings for the shared Java collation implementation.
 
-use crate::runtime_cli::http_io::GuestBytes;
+use crate::runtime_cli::http_io::{GuestBytes, bytes_array};
 use javawc::java::{
     JavaVersion,
     collation::{self, Data, Table, compare, key},
 };
 use javawc::wasm::archive_runtime::{Import, MODULE};
-use wasmtime::{
-    ArrayRef, ArrayRefPre, Caller, Linker, Result, Rooted, StructRef, Val, error::Context,
-};
+use wasmtime::{Caller, Linker, Result, Rooted, StructRef, error::Context};
 
 use super::{
     http::{GuestArray, char_array, char_array_from_slice, units},
@@ -50,8 +48,10 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                 let data = data(release)?;
                 let profile = data.profile(&parts);
                 let table = &data.tables[profile.table as usize];
+                let mut text = Vec::new();
                 names.sort_by_cached_key(|name| {
-                    let text: Vec<_> = name.encode_utf16().collect();
+                    text.clear();
+                    text.extend(name.encode_utf16());
                     key(table, &text, profile.strength, profile.decomposition)
                 });
             }
@@ -123,14 +123,12 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
         MODULE,
         Import::CollationKeyBytes.name(),
         |mut caller: Caller<'_, T>, key: GuestArray, template: GuestArray| {
-            let values: Vec<_> = units(&mut caller, &key)?
-                .into_iter()
-                .flat_map(u16::to_be_bytes)
-                .map(|byte| Val::I32(i32::from(byte)))
-                .collect();
-            let ty = template.ty(&caller)?;
-            let allocator = ArrayRefPre::new(&mut caller, ty);
-            ArrayRef::new_fixed(&mut caller, &allocator, &values)
+            let units = units(&mut caller, &key)?;
+            let mut bytes = Vec::with_capacity(units.len() * 2);
+            for unit in units {
+                bytes.extend_from_slice(&unit.to_be_bytes());
+            }
+            bytes_array(&mut caller, &template, &bytes)
         },
     )?;
     linker.func_wrap(

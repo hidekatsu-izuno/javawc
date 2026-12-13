@@ -516,6 +516,7 @@ impl DefinitionInput {
         ));
         code.push(W::End);
         if let Some(name) = name {
+            super::lookup::remap_name(name, false, linker, code)?;
             super::optional_chars(name, string, chars, code);
         } else {
             code.push(W::RefNull(HeapType::Concrete(chars)));

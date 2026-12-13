@@ -259,7 +259,7 @@ impl Parts {
     }
 }
 
-fn normalize_relative(mut path: JavaText) -> JavaText {
+pub(super) fn normalize_relative(mut path: JavaText) -> JavaText {
     while let Some(index) = path.windows(3).position(|part| part == [47, 46, 47]) {
         path.drain(index..index + 2);
     }

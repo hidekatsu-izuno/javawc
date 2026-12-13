@@ -199,6 +199,11 @@ mod tests {
                 };
                 count += 1;
                 let legacy = format!("javax/{suffix}");
+                assert!(crate::wasm::runtime_jakarta_alias(&legacy), "{legacy}");
+                assert!(
+                    crate::wasm::runtime_jakarta_alias(&legacy.replace('/', ".")),
+                    "{legacy}"
+                );
                 assert_eq!(
                     crate::java::classfile::jakarta_suffix(&legacy, '/'),
                     Some(suffix),

@@ -11,6 +11,7 @@ const CANDIDATES: u32 = 4;
 const PREFIX: u32 = 5;
 const SEEN: u32 = 6;
 const EXHAUSTED: u32 = 7;
+const CLASS_BYTES: u32 = 8;
 const PEEK: &str = "()Ljava/net/URL;";
 
 pub(in crate::wasm::bytecode) const FIELDS: &[ValType] = &[
@@ -21,6 +22,7 @@ pub(in crate::wasm::bytecode) const FIELDS: &[ValType] = &[
     PAYLOAD,
     PAYLOAD,
     PAYLOAD,
+    ValType::I32,
     ValType::I32,
 ];
 
@@ -81,12 +83,13 @@ impl Method {
 pub(super) fn create<R: Read + Seek>(
     loader: u32,
     many: bool,
+    class_entry: Option<u32>,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
     code.extend([
         W::LocalGet(0),
-        W::LocalGet(1),
+        W::LocalGet(class_entry.unwrap_or(1)),
         W::I32Const(0),
         W::RefNull(NULL_REF),
         W::RefNull(NULL_REF),
@@ -105,7 +108,11 @@ pub(super) fn create<R: Read + Seek>(
         code.push(W::RefNull(NULL_REF));
     }
     let cursor = linker.builtin_instance(CURSOR);
-    code.extend([W::I32Const(0), W::StructNew(cursor)]);
+    code.extend([
+        W::I32Const(0),
+        W::I32Const(i32::from(class_entry.is_some())),
+        W::StructNew(cursor),
+    ]);
     if !many {
         code.push(W::Call(peek_method(linker)?));
     }
@@ -186,30 +193,17 @@ fn peek<R: Read + Seek>(
     ]);
     field(class, PREFIX, 0, code);
     code.extend([W::Call(starts_with), W::If(BlockType::Empty)]);
-    field(class, SEEN, 0, code);
-    code.extend([W::RefIsNull, W::If(BlockType::Empty)]);
+    apply_jar_handler(
+        class,
+        LOADER_LOCAL,
+        CANDIDATE,
+        BASE_ADDRESS,
+        NAME_LOCAL,
+        linker,
+        code,
+    )?;
     publish(class, CANDIDATE, INDEX, linker, code)?;
-    code.push(W::End);
-    field(class, SEEN, 0, code);
-    code.extend([
-        W::LocalGet(CANDIDATE),
-        W::Call(virtual_call(
-            LIST,
-            "contains",
-            "(Ljava/lang/Object;)Z",
-            linker,
-        )?),
-        W::I32Eqz,
-        W::If(BlockType::Empty),
-    ]);
-    field(class, SEEN, 0, code);
-    code.extend([
-        W::LocalGet(CANDIDATE),
-        W::Call(virtual_call(LIST, "add", "(Ljava/lang/Object;)Z", linker)?),
-        W::Drop,
-    ]);
-    publish(class, CANDIDATE, INDEX, linker, code)?;
-    code.extend([W::End, W::End, W::Br(0), W::End, W::End, W::End]);
+    code.extend([W::End, W::Br(0), W::End, W::End, W::End]);
 
     field(loader, URL_PATH, LOADER_LOCAL, code);
     code.push(W::LocalSet(URLS_LOCAL));
@@ -237,6 +231,28 @@ fn peek<R: Read + Seek>(
         W::LocalTee(CANDIDATE),
         W::RefIsNull,
         W::BrIf(0),
+    ]);
+    // URLClassPath visits each search root once. Distinct roots may
+    // legitimately resolve a relative name to the same entry.
+    field(class, SEEN, 0, code);
+    code.extend([W::RefIsNull, W::I32Eqz, W::If(BlockType::Empty)]);
+    field(class, SEEN, 0, code);
+    code.extend([
+        W::LocalGet(CANDIDATE),
+        W::Call(virtual_call(
+            LIST,
+            "contains",
+            "(Ljava/lang/Object;)Z",
+            linker,
+        )?),
+        W::BrIf(1),
+    ]);
+    field(class, SEEN, 0, code);
+    code.extend([
+        W::LocalGet(CANDIDATE),
+        W::Call(virtual_call(LIST, "add", "(Ljava/lang/Object;)Z", linker)?),
+        W::Drop,
+        W::End,
         W::LocalGet(CANDIDATE),
         W::Call(address),
         W::LocalSet(BASE_ADDRESS),
@@ -245,10 +261,8 @@ fn peek<R: Read + Seek>(
     code.push(W::LocalSet(NAME_LOCAL));
     nonnull(NAME_LOCAL, linker, code);
 
-    // The resource index uses decoded entry names. Parse only the loader
-    // URL, so a literal percent escape in the requested name stays intact.
-    // Match the archive separately since equivalent URLs can escape the
-    // directory differently from the canonical addresses in the index.
+    // Resolve against the encoded JAR directory, then look up the
+    // decoded entry name within that archive only.
     let ends_with = virtual_call(Builtin::String, "endsWith", "(Ljava/lang/String;)Z", linker)?;
     let chars = linker.classes.load("[C")?;
     let string = linker.runtime_string();
@@ -263,35 +277,79 @@ fn peek<R: Read + Seek>(
         W::Call(ends_with),
         W::I32And,
         W::If(BlockType::Result(PAYLOAD)),
-        W::LocalGet(BASE_ADDRESS),
     ]);
-    code.extend(standard::backing(string, chars));
+    let table = linker.resource_table()?;
+    if table.directory.is_some() {
+        // A URL returned by a lookup already carries its table index.
+        // A URL constructed relative to it may only have an address.
+        let url = linker.classes.load_builtin(Builtin::Url);
+        field(url, 0, CANDIDATE, code);
+        code.extend([
+            W::LocalTee(INDEX),
+            W::I32Const(0),
+            W::I32LtS,
+            W::If(BlockType::Empty),
+            W::LocalGet(BASE_ADDRESS),
+            W::Call(linker.resource_url_by_address()),
+            W::LocalTee(CANDIDATE),
+            W::RefIsNull,
+            W::I32Eqz,
+            W::If(BlockType::Empty),
+        ]);
+        field(url, 0, CANDIDATE, code);
+        code.extend([
+            W::LocalSet(INDEX),
+            W::End,
+            W::End,
+            W::LocalGet(INDEX),
+            W::I32Const(0),
+            W::I32GeS,
+            W::If(BlockType::Result(ValType::I32)),
+        ]);
+        table.entries.init(table.ints, code);
+        table.int(table.entries, INDEX, ENTRY_FLAGS, code);
+        code.extend([
+            W::I32Const(DIRECTORY_LISTING),
+            W::I32And,
+            W::Else,
+            W::I32Const(0),
+            W::End,
+            W::If(BlockType::Empty),
+        ]);
+        resolve_directory(
+            Import::DirectoryLoaderResource,
+            BASE_ADDRESS,
+            NAME_LOCAL,
+            string,
+            chars,
+            linker,
+            code,
+        );
+        code.push(W::Else);
+    }
+    resolve_directory(
+        Import::JarLoaderResource,
+        BASE_ADDRESS,
+        NAME_LOCAL,
+        string,
+        chars,
+        linker,
+        code,
+    );
+    if table.directory.is_some() {
+        code.push(W::End);
+    }
     code.extend([
-        W::I32Const(i32::from(linker.classes.target_release())),
-        W::Call(linker.import(Import::JarUrlParts)),
-        W::LocalSet(CANDIDATE), // decoded directory, null at the archive root
-        W::Drop,                // archive path
-        W::Drop,                // protocol
-        W::LocalTee(BASE_ADDRESS),
+        W::LocalGet(BASE_ADDRESS),
         W::RefIsNull,
-        W::BrIf(1), // malformed URL, try the next class path entry
-        W::LocalGet(CANDIDATE),
-        W::RefIsNull,
-        W::I32Eqz,
-        W::If(BlockType::Empty),
-        W::LocalGet(CANDIDATE),
+        W::BrIf(1),
+        W::LocalGet(NAME_LOCAL),
         cast(chars),
         W::StructNew(string),
-        W::LocalGet(NAME_LOCAL),
-        W::Call(linker.concatenate_strings(2)),
         W::LocalSet(NAME_LOCAL),
-        W::End,
-        W::Call(concat::word("jar:", linker)),
         W::LocalGet(BASE_ADDRESS),
         cast(chars),
         W::StructNew(string),
-        W::Call(concat::word("!/", linker)),
-        W::Call(linker.concatenate_strings(3)),
         W::Else,
     ]);
     archive_prefix(BASE_ADDRESS, linker, code);
@@ -328,7 +386,28 @@ fn peek<R: Read + Seek>(
         ValType::I32,
         PAYLOAD,
         PAYLOAD,
+        PAYLOAD,
     ])
+}
+
+fn resolve_directory<R: Read + Seek>(
+    import: Import,
+    base: u32,
+    name: u32,
+    string: u32,
+    chars: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) {
+    code.push(W::LocalGet(base));
+    code.extend(standard::backing(string, chars));
+    code.push(W::LocalGet(name));
+    code.extend(standard::backing(string, chars));
+    code.extend([
+        W::Call(linker.import(import)),
+        W::LocalSet(name),
+        W::LocalSet(base),
+    ]);
 }
 
 fn publish<R: Read + Seek>(
@@ -341,5 +420,112 @@ fn publish<R: Read + Seek>(
     super::super::url::mark_zip_resource(candidate, scratch, linker, code)?;
     store(class, PENDING, W::LocalGet(candidate), code);
     code.extend([W::LocalGet(candidate), W::Return]);
+    Ok(())
+}
+
+// JarLoader creates its base URL from components, then resolves each encoded
+// entry through the supplied handler. Directory URLs retain their own handler.
+fn apply_jar_handler<R: Read + Seek>(
+    cursor: u32,
+    owner: u32,
+    candidate: u32,
+    root: u32,
+    handler: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    const ENTRY_URL: u32 = 8;
+    let loader = linker.classes.load_builtin(LOADER);
+    let url = linker.builtin_instance(Builtin::Url);
+    let base_init = constructor(
+        cursor,
+        Builtin::Url,
+        "(Ljava/lang/String;Ljava/lang/String;ILjava/lang/String;Ljava/net/URLStreamHandler;)V",
+        url,
+        linker,
+    )?;
+    let relative_init = constructor(
+        cursor,
+        Builtin::Url,
+        "(Ljava/net/URL;Ljava/lang/String;Ljava/net/URLStreamHandler;)V",
+        url,
+        linker,
+    )?;
+    let substring = virtual_call(
+        Builtin::String,
+        "substring",
+        "(I)Ljava/lang/String;",
+        linker,
+    )?;
+    code.push(W::Block(BlockType::Empty));
+    field(loader, JAR_HANDLER, owner, code);
+    code.extend([W::LocalTee(handler), W::RefIsNull, W::BrIf(0)]);
+    for (method, text) in [("startsWith", "jar:"), ("endsWith", "!/")] {
+        field(cursor, PREFIX, 0, code);
+        code.extend([
+            W::Call(concat::word(text, linker)),
+            W::Call(virtual_call(
+                Builtin::String,
+                method,
+                "(Ljava/lang/String;)Z",
+                linker,
+            )?),
+            W::I32Eqz,
+            W::BrIf(0),
+        ]);
+    }
+    exceptions::open_catch(code);
+    code.extend([
+        W::StructNewDefault(url),
+        W::LocalTee(root),
+        W::Call(concat::word("jar", linker)),
+        W::Call(concat::word("", linker)),
+        W::I32Const(-1),
+    ]);
+    field(cursor, PREFIX, 0, code);
+    code.extend([
+        W::I32Const(4),
+        W::Call(substring),
+        W::LocalGet(handler),
+        W::Call(base_init),
+        W::StructNewDefault(url),
+        W::LocalTee(ENTRY_URL),
+        W::LocalGet(root),
+        W::LocalGet(candidate),
+        W::Call(virtual_call(
+            Builtin::Url,
+            "toExternalForm",
+            STRING,
+            linker,
+        )?),
+    ]);
+    field(cursor, PREFIX, 0, code);
+    code.extend([
+        W::Call(virtual_call(Builtin::String, "length", "()I", linker)?),
+        W::Call(substring),
+        W::LocalGet(handler),
+        W::Call(relative_init),
+    ]);
+    // Class loading constructs the URL too, but obtains the class bytes
+    // and manifest directly from the original archive entry.
+    field(cursor, CLASS_BYTES, 0, code);
+    code.extend([
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+        W::LocalGet(ENTRY_URL),
+        W::LocalSet(candidate),
+        W::End,
+        W::Br(2),
+    ]);
+    exceptions::close_catch(code);
+    // URLClassPath skips entries whose resource URL could not be built.
+    code.extend([
+        W::LocalTee(ENTRY_URL),
+        W::RefTestNonNull(HeapType::Concrete(linker.exception(Builtin::IOException))),
+        W::BrIf(1),
+        W::LocalGet(ENTRY_URL),
+        W::Throw(exceptions::TAG),
+        W::End,
+    ]);
     Ok(())
 }

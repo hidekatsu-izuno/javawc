@@ -169,7 +169,7 @@ fn normalized(raw: &[u16]) -> impl Iterator<Item = u16> + '_ {
     })
 }
 
-fn equal_raw(first: &[u16], second: &[u16]) -> bool {
+pub(super) fn equal_raw(first: &[u16], second: &[u16]) -> bool {
     first == second || (first.len() == second.len() && normalized(first).eq(normalized(second)))
 }
 
@@ -213,4 +213,82 @@ pub(super) fn operation_derived(
         (Some(second), None) => Ok(i32::from(first.matches(&Parts::from_units(second)?))),
         (None, None) => Ok(first.hash()),
     }
+}
+
+// Java exposes the signed difference of UTF-16 units, not just its sign.
+fn compare_part(a: Part<'_>, b: Part<'_>, insensitive: bool, escapes: bool) -> i32 {
+    let (a, b) = match (a, b) {
+        (Some(a), Some(b)) => (a, b),
+        (a, b) => return i32::from(a.is_some()) - i32::from(b.is_some()),
+    };
+    let mut digits = 0;
+    for (&left, &right) in a.iter().zip(b) {
+        let diff = if insensitive || digits > 0 {
+            i32::from(ascii_lower(left)) - i32::from(ascii_lower(right))
+        } else {
+            i32::from(left) - i32::from(right)
+        };
+        if diff != 0 {
+            return diff;
+        }
+        if escapes && left == u16::from(b'%') {
+            digits = 2;
+        } else if digits > 0 {
+            digits -= 1;
+        }
+    }
+    a.len() as i32 - b.len() as i32
+}
+
+pub(super) fn compare(
+    first: &[u16],
+    first_fields: Option<&Fields<Vec<u16>>>,
+    second: &[u16],
+    second_fields: Option<&Fields<Vec<u16>>>,
+    release: i32,
+) -> Result<i32> {
+    fn parts<'a>(text: &'a [u16], fields: Option<&'a Fields<Vec<u16>>>) -> Result<Parts<'a>> {
+        match fields {
+            Some(fields) => Parts::from_metadata(fields),
+            None => Parts::from_units(text),
+        }
+    }
+    let a = parts(first, first_fields)?;
+    let b = parts(second, second_fields)?;
+    let raw = |a, b| compare_part(a, b, false, release >= 17);
+    let scheme = compare_part(a.scheme, b.scheme, true, false);
+    if scheme != 0 {
+        return Ok(scheme);
+    }
+    let mut diff = match (a.path, b.path) {
+        (None, Some(_)) => return Ok(1),
+        (Some(_), None) => return Ok(-1),
+        (None, None) => raw(Some(a.specific), Some(b.specific)),
+        (Some(_), Some(_)) => {
+            let mut authority = match (a.server, b.server) {
+                (Some(left), Some(right)) => {
+                    let mut result = raw(left.user_info, right.user_info);
+                    if result == 0 {
+                        result = compare_part(Some(left.host), Some(right.host), true, false);
+                    }
+                    if result == 0 {
+                        result = left.port.wrapping_sub(right.port);
+                    }
+                    result
+                }
+                _ => raw(a.authority, b.authority),
+            };
+            if authority == 0 {
+                authority = raw(a.path, b.path);
+            }
+            if authority == 0 {
+                authority = raw(a.query, b.query);
+            }
+            authority
+        }
+    };
+    if diff == 0 {
+        diff = raw(a.fragment, b.fragment);
+    }
+    Ok(diff)
 }

@@ -193,6 +193,8 @@ impl Constructor {
                 | IOException
                 | IllegalArgumentException
                 | IllegalStateException
+                | InjectionException
+                | IllegalProductException
                 | ContextException
                 | ContextNotActiveException
                 | BusyConversationException
@@ -891,8 +893,25 @@ pub(in crate::wasm::bytecode) fn initialization_error<R: Read + Seek>(
         W::Call(linker.concatenate_strings(3)),
         W::End,
         W::Call(linker.current_thread()),
+        W::LocalSet(SAVED),
+    ]);
+    if linker.classes.target_release() >= 21 {
+        threads::builder::is_virtual(SAVED, linker, &mut code);
+        code.extend([
+            W::If(BlockType::Result(PAYLOAD)),
+            W::Call(concat::word(threads::CARRIER_NAME, linker)),
+            W::Else,
+        ]);
+    }
+    code.extend([
+        W::LocalGet(SAVED),
         W::RefCastNonNull(HeapType::Concrete(thread)),
         field(thread, threads::NAME),
+    ]);
+    if linker.classes.target_release() >= 21 {
+        code.push(W::End);
+    }
+    code.extend([
         W::Call(concat::word("\"]", linker)),
         W::Call(linker.concatenate_strings(3)),
     ]);

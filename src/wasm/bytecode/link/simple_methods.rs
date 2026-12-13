@@ -248,7 +248,7 @@ impl Summaries {
     pub fn get(&self, target: DispatchTarget) -> Option<&Summary> {
         match target {
             DispatchTarget::Method(index) => self.bodies.get(&index),
-            DispatchTarget::Exception(_) => None,
+            DispatchTarget::Exception(..) | DispatchTarget::ThrowingMethod(..) => None,
         }
     }
 

@@ -24,7 +24,8 @@ pub(in crate::wasm::bytecode) enum Method {
     Init,
     Insensitive(bool),
     Append { pattern: bool, character: bool },
-    Compose,
+    Compose(bool),
+    Optional(bool),
     Number(Number),
     Offset,
     Formatter(bool),
@@ -35,6 +36,8 @@ pub(in crate::wasm::bytecode) enum Number {
     Value,
     Fixed,
     Fraction,
+    Text(bool),
+    Lookup,
 }
 
 impl Method {
@@ -45,7 +48,10 @@ impl Method {
         (FormatterBuilder, "parseCaseSensitive", BUILDER) => Self::Insensitive(false),
         (FormatterBuilder, "appendPattern", PATTERN) => Self::Append { pattern: true, character: false },
         (FormatterBuilder, "appendLiteral", PATTERN | CHAR) => Self::Append { pattern: false, character: descriptor == CHAR },
-        (FormatterBuilder, "append", COMPOSE) => Self::Compose,
+        (FormatterBuilder, "append" | "appendOptional", COMPOSE) => Self::Compose(name=="appendOptional"),
+        (FormatterBuilder, "optionalStart" | "optionalEnd", BUILDER) => Self::Optional(name=="optionalStart"),
+        (FormatterBuilder, "appendText", "(Ljava/time/temporal/TemporalField;Ljava/util/Map;)Ljava/time/format/DateTimeFormatterBuilder;") => Self::Number(Number::Lookup),
+        (FormatterBuilder, "appendText", VALUE | "(Ljava/time/temporal/TemporalField;Ljava/time/format/TextStyle;)Ljava/time/format/DateTimeFormatterBuilder;") => Self::Number(Number::Text(descriptor != VALUE)),
         (FormatterBuilder, "appendValue", VALUE | FIXED) => Self::Number(if descriptor == VALUE { Number::Value } else { Number::Fixed }),
         (FormatterBuilder, "appendFraction", FRACTION) => Self::Number(Number::Fraction),
         (FormatterBuilder, "appendOffsetId", BUILDER) => Self::Offset,
@@ -79,16 +85,24 @@ impl Method {
             Self::Append { pattern, character } => {
                 return append(class, pattern, character, linker, code);
             }
-            Self::Compose => {
+            Self::Optional(start) => {
+                optional(class, start, linker, code);
+                code.push(W::LocalGet(0));
+            }
+            Self::Compose(optional_child) => {
                 require_nonnull(1, "formatter", linker, code);
+                if optional_child {
+                    optional(class, true, linker, code);
+                }
                 state(class, code);
                 let formatter = linker.builtin_instance(Formatter.builtin());
                 field(formatter, super::formatters::PROGRAM, 1, code);
                 field(formatter, STYLE, 1, code);
-                code.extend([
-                    W::Call(linker.import(Import::ZonedBuilderCompose)),
-                    W::LocalGet(0),
-                ]);
+                code.push(W::Call(linker.import(Import::ZonedBuilderCompose)));
+                if optional_child {
+                    optional(class, false, linker, code);
+                }
+                code.push(W::LocalGet(0));
             }
             Self::Number(operation) => return number(class, operation, linker, code),
             Self::Offset => {
@@ -102,6 +116,31 @@ impl Method {
         }
         Ok(vec![])
     }
+}
+
+fn optional<R: Read + Seek>(
+    class: u32,
+    start: bool,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) {
+    state(class, code);
+    code.extend([
+        W::I32Const(i32::from(start)),
+        W::Call(linker.import(Import::ZonedBuilderOptional)),
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+    ]);
+    throw_message(
+        Builtin::IllegalStateException,
+        concat::word(
+            "Cannot call optionalEnd() as there was no previous call to optionalStart()",
+            linker,
+        ),
+        linker,
+        code,
+    );
+    code.push(W::End);
 }
 
 fn state(class: u32, code: &mut Vec<W<'static>>) {
@@ -159,12 +198,27 @@ fn number<R: Read + Seek>(
         code,
     );
     code.push(W::End);
+    if matches!(operation, Number::Lookup) {
+        return lookup(class, chrono_field, linker, code);
+    }
     state(class, code);
     field(chrono_field, 1, 1, code);
     let error = match operation {
+        Number::Lookup => unreachable!(),
         Number::Value => {
             code.extend([W::I32Const(0), W::I32Const(0), W::I32Const(0)]);
             2
+        }
+        Number::Text(explicit) => {
+            code.push(W::I32Const(4));
+            if explicit {
+                require_nonnull(2, "textStyle", linker, code);
+                field(linker.classes.load_builtin(TextStyle.builtin()), 1, 2, code);
+            } else {
+                code.push(W::I32Const(0));
+            }
+            code.push(W::I32Const(0));
+            if explicit { 3 } else { 2 }
         }
         Number::Fixed => {
             code.extend([W::I32Const(1), W::LocalGet(2), W::I32Const(0)]);
@@ -194,6 +248,136 @@ fn number<R: Read + Seek>(
     ]);
     append_result(error, chars, linker, code);
     Ok(vec![PAYLOAD])
+}
+
+// Copy entries via the guest interfaces. Do not change the builder until
+// iteration has completed, since a Map implementation can throw or reenter.
+fn lookup<R: Read + Seek>(
+    class: u32,
+    chrono_field: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    use crate::wasm::bytecode::{boxing::Primitive, collections::Class as Collection, standard};
+    let (table, iter, item, key, label) = (3, 4, 5, 6, 7);
+    let iterator = Builtin::Collections(Collection::Iterator);
+    let entry = Builtin::Collections(Collection::MapEntry);
+    let long = Builtin::Wrapper(Primitive::Long);
+    let string = linker.runtime_string();
+    let chars = linker.classes.load("[C")?;
+    require_nonnull(2, "textLookup", linker, code);
+    code.extend([
+        W::Call(linker.import(Import::ZonedLookupNew)),
+        W::LocalSet(table),
+        W::LocalGet(2),
+        W::Call(virtual_call(
+            Builtin::Collections(Collection::Map),
+            "entrySet",
+            "()Ljava/util/Set;",
+            linker,
+        )?),
+        W::Call(virtual_call(
+            Builtin::Collections(Collection::Set),
+            "iterator",
+            "()Ljava/util/Iterator;",
+            linker,
+        )?),
+        W::LocalSet(iter),
+        W::Block(BlockType::Empty),
+        W::Loop(BlockType::Empty),
+        W::LocalGet(iter),
+        W::Call(virtual_call(iterator, "hasNext", "()Z", linker)?),
+        W::I32Eqz,
+        W::BrIf(1),
+        W::LocalGet(iter),
+        W::Call(virtual_call(
+            iterator,
+            "next",
+            "()Ljava/lang/Object;",
+            linker,
+        )?),
+        W::LocalTee(item),
+        W::Call(virtual_call(
+            entry,
+            "getKey",
+            "()Ljava/lang/Object;",
+            linker,
+        )?),
+    ]);
+    let long_class = linker.classes.load_builtin(long);
+    linker.bytecode_cast(long_class, key, code);
+    code.extend([
+        W::Drop,
+        W::LocalGet(item),
+        W::Call(virtual_call(
+            entry,
+            "getValue",
+            "()Ljava/lang/Object;",
+            linker,
+        )?),
+    ]);
+    linker.bytecode_cast(string, label, code);
+    code.push(W::Drop);
+
+    code.extend([
+        W::LocalGet(table),
+        W::RefAsNonNull,
+        W::LocalGet(key),
+        W::RefIsNull,
+        W::LocalGet(key),
+        W::RefIsNull,
+        W::If(BlockType::Result(ValType::I64)),
+        W::I64Const(0),
+        W::Else,
+        W::LocalGet(key),
+        W::Call(virtual_call(long, "longValue", "()J", linker)?),
+        W::End,
+        W::LocalGet(label),
+        W::RefIsNull,
+        W::If(BlockType::Result(ValType::Ref(RefType::ARRAYREF))),
+        W::RefNull(ARRAY_HEAP),
+        W::Else,
+    ]);
+    code.extend(standard::text(label, string, chars));
+    code.extend([
+        W::End,
+        W::Call(linker.import(Import::ZonedLookupPut)),
+        W::Br(0),
+        W::End,
+        W::End,
+    ]);
+    state(class, code);
+    field(chrono_field, 1, 1, code);
+    code.extend([
+        W::LocalGet(table),
+        W::RefAsNonNull,
+        W::Call(linker.import(Import::ZonedBuilderLookup)),
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+    ]);
+    if linker.classes.target_release() <= 11 {
+        code.extend(exceptions::throw_new(
+            linker.exception(Builtin::NullPointerException),
+        ));
+    } else {
+        throw_message(
+            Builtin::NullPointerException,
+            concat::word(
+                r#"Cannot invoke "String.length()" because the return value of "java.util.Map$Entry.getKey()" is null"#,
+                linker,
+            ),
+            linker,
+            code,
+        );
+    }
+    code.extend([W::End, W::LocalGet(0)]);
+    Ok(vec![
+        ValType::Ref(RefType::EXTERNREF),
+        PAYLOAD,
+        PAYLOAD,
+        PAYLOAD,
+        PAYLOAD,
+    ])
 }
 
 fn append_result<R: Read + Seek>(

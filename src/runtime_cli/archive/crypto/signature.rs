@@ -519,14 +519,13 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                 })
             } else if let Some(encoded) = encoded {
                 let len = encoded.len(&caller)? as i32;
-                let encoded = read_bytes(&mut caller, &encoded, 0, len)?;
-                if direction == sig::SIGN {
-                    PKey::private_key_from_pkcs8(&encoded)
-                        .ok()
-                        .map(Key::Private)
-                } else {
-                    PKey::public_key_from_der(&encoded).ok().map(Key::Public)
-                }
+                with_bytes(&mut caller, &encoded, 0, len, |bytes| {
+                    if direction == sig::SIGN {
+                        PKey::private_key_from_pkcs8(bytes).ok().map(Key::Private)
+                    } else {
+                        PKey::public_key_from_der(bytes).ok().map(Key::Public)
+                    }
+                })?
             } else {
                 None
             };
@@ -578,21 +577,9 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
             let Some(input) = input else {
                 return Ok(state.update(&[start as u8]).err().unwrap_or(OK));
             };
-            let input = GuestBytes::new(&caller, &input, start, count)?;
-            if input.len() == 0 {
-                return Ok(state.update(&[]).err().unwrap_or(OK));
-            }
-            let mut chunk = Zeroizing::new([0; 8192]);
-            let mut offset = 0;
-            while offset < input.len() {
-                let len = (input.len() - offset).min(chunk.len());
-                input.copy_to(&mut caller, offset, &mut chunk[..len])?;
-                if let Err(error) = state.update(&chunk[..len]) {
-                    return Ok(error);
-                }
-                offset += len;
-            }
-            Ok(OK)
+            with_bytes(&mut caller, &input, start, count, |bytes| {
+                state.update(bytes).err().unwrap_or(OK)
+            })
         },
     )?;
     linker.func_wrap(
@@ -611,8 +598,9 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                 let Some(array) = array else {
                     return Ok((sig::FAILED, 0, None));
                 };
-                let data = read_bytes(&mut caller, &array, start, size)?;
-                return Ok(match state.verify(&data) {
+                let verified =
+                    with_bytes(&mut caller, &array, start, size, |data| state.verify(data))?;
+                return Ok(match verified {
                     Ok(valid) => (OK, i32::from(valid), None),
                     Err(status) => (status, 0, None),
                 });

@@ -13,16 +13,22 @@ const OFFSET_DATE: Builtin = Builtin::ZonedDateTime(OffsetDateTime);
 const OFFSET_NOW: &str = "()Ljava/time/OffsetDateTime;";
 const OFFSET_ZONED_NOW: &str = "(Ljava/time/ZoneId;)Ljava/time/OffsetDateTime;";
 const OFFSET_CLOCK_NOW: &str = "(Ljava/time/Clock;)Ljava/time/OffsetDateTime;";
-const OFFSET_AT_INSTANT: &str = "(Ljava/time/Instant;Ljava/time/ZoneId;)Ljava/time/OffsetDateTime;";
+pub(super) const OFFSET_AT_INSTANT: &str =
+    "(Ljava/time/Instant;Ljava/time/ZoneId;)Ljava/time/OffsetDateTime;";
+const TIME_INSTANT: &str = "(Ljava/time/Instant;Ljava/time/ZoneId;)Ljava/time/OffsetTime;";
+const TIME_CLOCK: &str = "(Ljava/time/Clock;)Ljava/time/OffsetTime;";
 const OFFSET_TIME: Builtin = Builtin::ZonedDateTime(OffsetTime);
-const DATE_FACTORY: &str =
+pub(super) const DATE_FACTORY: &str =
     "(Ljava/time/LocalDateTime;Ljava/time/ZoneOffset;)Ljava/time/OffsetDateTime;";
-const TIME_FACTORY: &str = "(Ljava/time/LocalTime;Ljava/time/ZoneOffset;)Ljava/time/OffsetTime;";
+pub(super) const TIME_FACTORY: &str =
+    "(Ljava/time/LocalTime;Ljava/time/ZoneOffset;)Ljava/time/OffsetTime;";
 const DATE_PARTS: &str = "(Ljava/time/LocalDate;Ljava/time/LocalTime;)Ljava/time/LocalDateTime;";
 
 #[derive(Clone, Copy)]
 pub(in crate::wasm::bytecode) enum Method {
     Now(u8),
+    TimeInstant,
+    TimeEpoch,
     Date,
     DateParts(bool),
     Time,
@@ -54,6 +60,11 @@ impl Method {
         (OffsetDateTime, "of", DATE_FACTORY) => Self::Date,
         (OffsetDateTime, "of", "(Ljava/time/LocalDate;Ljava/time/LocalTime;Ljava/time/ZoneOffset;)Ljava/time/OffsetDateTime;") => Self::DateParts(false),
         (OffsetDateTime, "of", "(IIIIIIILjava/time/ZoneOffset;)Ljava/time/OffsetDateTime;") => Self::DateParts(true),
+        (OffsetTime, "now", "()Ljava/time/OffsetTime;") => Self::Now(0),
+        (OffsetTime, "now", "(Ljava/time/ZoneId;)Ljava/time/OffsetTime;") => Self::Now(1),
+        (OffsetTime, "now", TIME_CLOCK) => Self::Now(2),
+        (OffsetTime, "ofInstant", TIME_INSTANT) => Self::TimeInstant,
+        (OffsetTime, "toEpochSecond", "(Ljava/time/LocalDate;)J") => Self::TimeEpoch,
         (OffsetTime, "of", TIME_FACTORY) => Self::Time,
         (OffsetTime, "of", "(IIIILjava/time/ZoneOffset;)Ljava/time/OffsetTime;") => Self::TimeParts,
         (OffsetTime, "toLocalTime", "()Ljava/time/LocalTime;") => Self::Read(CLOCK_TIME),
@@ -64,8 +75,8 @@ impl Method {
         (OffsetTime, "getNano", "()I") => Self::ReadTime("getNano"),
         (OffsetTime, "withOffsetSameInstant" | "withOffsetSameLocal", "(Ljava/time/ZoneOffset;)Ljava/time/OffsetTime;") =>
             Self::WithTimeOffset(name == "withOffsetSameInstant"),
-        (OffsetDateTime, "getMonth", "()Ljava/time/Month;") => Self::ReadDate("getMonth", "()Ljava/time/Month;"),
-        (OffsetDateTime, "getDayOfWeek", "()Ljava/time/DayOfWeek;") => Self::ReadDate("getDayOfWeek", "()Ljava/time/DayOfWeek;"),
+        (Zoned | OffsetDateTime, "getMonth", "()Ljava/time/Month;") => Self::ReadDate("getMonth", "()Ljava/time/Month;"),
+        (Zoned | OffsetDateTime, "getDayOfWeek", "()Ljava/time/DayOfWeek;") => Self::ReadDate("getDayOfWeek", "()Ljava/time/DayOfWeek;"),
         (OffsetDateTime, "toOffsetTime", "()Ljava/time/OffsetTime;") => Self::ToTime,
         (OffsetDateTime, "toZonedDateTime", "()Ljava/time/ZonedDateTime;") => Self::ToZoned,
         (OffsetDateTime, "atZoneSameInstant" | "atZoneSimilarLocal", "(Ljava/time/ZoneId;)Ljava/time/ZonedDateTime;") =>
@@ -91,6 +102,7 @@ impl Method {
             | match self {
                 Self::Date
                 | Self::Now(_)
+                | Self::TimeInstant
                 | Self::DateParts(_)
                 | Self::Time
                 | Self::TimeParts
@@ -108,6 +120,56 @@ impl Method {
     ) -> Result<Vec<ValType>> {
         match self {
             Self::Now(source) => return now(class, source, linker, code),
+            Self::TimeInstant => {
+                require_nonnull(0, "instant", linker, code);
+                require_nonnull(1, "zone", linker, code);
+                let rules = virtual_call(ZoneId.builtin(), "getRules", GET_RULES, linker)?;
+                let offset = virtual_call(
+                    ZoneRules.builtin(),
+                    "getOffset",
+                    "(Ljava/time/Instant;)Ljava/time/ZoneOffset;",
+                    linker,
+                )?;
+                let seconds = virtual_call(OFFSET_CLASS, "getTotalSeconds", "()I", linker)?;
+                let source = linker.classes.load_builtin(Builtin::Instant);
+                field(source, instant::SECONDS, 0, code);
+                code.extend([
+                    W::LocalGet(1),
+                    W::Call(rules),
+                    W::LocalGet(0),
+                    W::Call(offset),
+                    W::LocalTee(1),
+                    W::Call(seconds),
+                    W::I64ExtendI32S,
+                    W::I64Add,
+                    W::LocalSet(2),
+                ]);
+                field(source, instant::NANOS, 0, code);
+                code.push(W::LocalSet(3));
+                local_time::time_from_parts(linker.builtin_instance(TIME_CLASS), 2, 3, code);
+                code.extend([
+                    W::LocalGet(1),
+                    W::StructNew(linker.builtin_instance(OFFSET_TIME)),
+                ]);
+                return Ok(vec![ValType::I64, ValType::I32]);
+            }
+            Self::TimeEpoch => {
+                nonnull(1, linker, code);
+                code.extend([
+                    W::LocalGet(1),
+                    W::Call(virtual_call(DATE_CLASS, "toEpochDay", "()J", linker)?),
+                    W::I64Const(86400),
+                    W::I64Mul,
+                ]);
+                field(class, CLOCK_TIME, 0, code);
+                code.extend([
+                    W::Call(virtual_call(TIME_CLASS, "toSecondOfDay", "()I", linker)?),
+                    W::I64ExtendI32S,
+                    W::I64Add,
+                ]);
+                offset_seconds(class, CLOCK_OFFSET, 0, linker, code);
+                code.extend([W::I64ExtendI32S, W::I64Sub]);
+            }
             Self::Date => {
                 require_nonnull(0, "dateTime", linker, code);
                 require_nonnull(1, "offset", linker, code);
@@ -203,7 +265,7 @@ impl Method {
             }
             Self::ReadDate(name, descriptor) => {
                 let date = virtual_call(
-                    OFFSET_DATE,
+                    linker.classes.builtin(class).unwrap(),
                     "toLocalDate",
                     "()Ljava/time/LocalDate;",
                     linker,
@@ -526,7 +588,7 @@ fn compare_local<R: Read + Seek>(
     Ok(())
 }
 
-fn clock_nanos<R: Read + Seek>(
+pub(super) fn clock_nanos<R: Read + Seek>(
     class: u32,
     local: u32,
     linker: &mut Linker<R>,
@@ -550,6 +612,12 @@ fn now<R: Read + Seek>(
     code: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
     let clock = Clock.builtin();
+    let owner = linker.classes.builtin(class).unwrap();
+    let (clock_desc, instant_desc) = if owner == OFFSET_TIME {
+        (TIME_CLOCK, TIME_INSTANT)
+    } else {
+        (OFFSET_CLOCK_NOW, OFFSET_AT_INSTANT)
+    };
     if source != 2 {
         let factory = if source == 0 {
             instant::static_call(
@@ -569,7 +637,7 @@ fn now<R: Read + Seek>(
                 linker,
             )?
         };
-        let now = instant::static_call(class, OFFSET_DATE, "now", OFFSET_CLOCK_NOW, linker)?;
+        let now = instant::static_call(class, owner, "now", clock_desc, linker)?;
         code.extend([W::Call(factory), W::Call(now)]);
         return Ok(vec![]);
     }
@@ -577,7 +645,7 @@ fn now<R: Read + Seek>(
     require_nonnull(0, "clock", linker, code);
     let instant = virtual_call(clock, "instant", TO_INSTANT, linker)?;
     let zone = virtual_call(clock, "getZone", GET_ZONE, linker)?;
-    let factory = instant::static_call(class, OFFSET_DATE, "ofInstant", OFFSET_AT_INSTANT, linker)?;
+    let factory = instant::static_call(class, owner, "ofInstant", instant_desc, linker)?;
     code.extend([
         W::LocalGet(0),
         W::Call(instant),
@@ -588,7 +656,7 @@ fn now<R: Read + Seek>(
     Ok(vec![])
 }
 
-fn offset_seconds<R: Read + Seek>(
+pub(super) fn offset_seconds<R: Read + Seek>(
     class: u32,
     slot: u32,
     local: u32,

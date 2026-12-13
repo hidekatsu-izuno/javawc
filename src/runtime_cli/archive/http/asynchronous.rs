@@ -584,6 +584,10 @@ fn start<T>(
     let tasks = get_or_create(&mut caller, &client)?;
     let wake_stages = Arc::clone(&runtime(caller.data_mut()).stages.ready);
     let release = client_release(&mut caller, Some(&client))?;
+    tasks
+        .cleartext
+        .http1
+        .configure(runtime(caller.data_mut()), release);
     let pushes = pushes
         .map(|(handler, template)| {
             push::Dispatch::new(

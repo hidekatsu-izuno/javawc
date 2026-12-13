@@ -184,10 +184,18 @@ pub(super) fn bind<T: 'static>(
         }
         let call = Call::parse(&key).context("invalid builtin dispatch name")?;
         let application = import.module() == dynamic_class::APPLICATION_BUILTIN_DISPATCH_MODULE;
+        let loader_slot = dynamic_class::LOADER_CALLBACKS.iter().position(|op| {
+            call.dispatch.name == op.name && call.dispatch.descriptor == op.descriptor
+        });
         let func = Func::new(&mut store, ty, move |mut caller, args, results| {
             let object = *args[0]
                 .unwrap_anyref()
                 .context("missing builtin receiver")?;
+            if let Some(slot) = loader_slot
+                && array_classes::call_loader(&mut caller, state, object, slot, args, results)?
+            {
+                return Ok(());
+            }
             if application {
                 let receiver = object
                     .as_struct(&caller)?

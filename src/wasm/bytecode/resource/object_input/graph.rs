@@ -454,6 +454,13 @@ fn descriptor<R: Read + Seek>(stream: u32, wire: u32, linker: &mut Linker<R>) ->
     code.push(W::End);
 
     utf(linker, &mut code);
+    // Both the filter and the allocation dispatch use this descriptor.
+    // Only translate class names, never field names or TC_STRING values.
+    if linker.classes.servlet_namespace_remapped() {
+        code.push(W::LocalSet(store));
+        super::super::lookup::remap_name(store, false, linker, &mut code)?;
+        code.push(W::LocalGet(store));
+    }
     raw(stream, 8, linker, &mut code)?;
     code.extend([
         W::I32Const(0),

@@ -1,3 +1,6 @@
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.OutputStream;
 import java.util.Arrays;
 import java.util.Base64;
 
@@ -37,7 +40,24 @@ public class Base64RangeProbe {
         System.out.println(Arrays.hashCode(dest));
     }
 
-    public static void main(String[] args) {
+    private static void streamRanges(Base64.Encoder encoder) throws IOException {
+        byte[] data = new byte[32773];
+        for (int i = 0; i < data.length; i++) data[i] = (byte) (i * 73 + i / 17);
+        ByteArrayOutputStream sink = new ByteArrayOutputStream();
+        try (OutputStream wrapped = encoder.wrap(sink)) {
+            wrapped.write(data, 2, 5);
+            wrapped.write(data, 7, data.length - 9);
+        }
+        byte[] expected = encoder.encode(Arrays.copyOfRange(data, 2, data.length - 2));
+        byte[] actual = sink.toByteArray();
+        if (!Arrays.equals(expected, actual)) throw new AssertionError();
+        System.out.println("stream " + actual.length + "/" + Arrays.hashCode(actual));
+    }
+
+    public static void main(String[] args) throws IOException {
+        streamRanges(Base64.getEncoder());
+        streamRanges(Base64.getUrlEncoder().withoutPadding());
+        streamRanges(Base64.getMimeEncoder());
         Base64.Decoder basic = Base64.getDecoder(), mime = Base64.getMimeDecoder();
         for (int n : new int[] {0, 1, 2, 3071, 3072, 3073, 6145, 65536}) {
             roundTrip(Base64.getEncoder(), basic, n);
@@ -48,6 +68,22 @@ public class Base64RangeProbe {
             roundTrip(Base64.getMimeEncoder(width, new byte[]{'!', '\n'}).withoutPadding(), mime, 12347);
         }
         roundTrip(Base64.getMimeEncoder(4, new byte[7000]), mime, 10);
+        for (int length : new int[]{128, 129, 4096, 4097}) {
+            byte[] separator = new byte[length];
+            Arrays.fill(separator, (byte)'!');
+            roundTrip(Base64.getMimeEncoder(76, separator), mime, 172);
+            separator[length - 1] = '=';
+            try {
+                Base64.getMimeEncoder(76, separator);
+                throw new AssertionError();
+            } catch (IllegalArgumentException ex) {
+                System.out.println(ex.getMessage());
+            }
+        }
+        for (String tail : new String[]{"!!YQ==", "!!!YQ=!=", "!!YQ==!!A", "!Y!W!J!j!!ZGVm!!Zg=="}) {
+            decode(mime, 4092, tail, -1);
+            decode(mime, 4092, tail, 4096);
+        }
         for (int offset : new int[] {4095, 4096, 4097, 8191, 8192}) {
             decode(basic, offset, "?AA=", 10000);
             decode(basic, offset, "?AA=", -1);

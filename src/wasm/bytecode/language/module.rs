@@ -96,6 +96,41 @@ impl Query {
             W::Return,
             W::End,
         ]);
+        // Shared images query the command's resolved graph. Do not also
+        // emit a comparison chain for every known package in every image.
+        if linker.classes.shared_builtin_state() {
+            if matches!(self, Self::Package { .. }) {
+                crate::wasm::bytecode::resource::packages::remap_package(linker, code);
+            }
+            code.extend([W::LocalGet(0), W::RefCastNonNull(STRUCT)]);
+            let import = match self {
+                Self::Read => {
+                    code.extend([W::LocalGet(1), W::RefCastNonNull(STRUCT)]);
+                    Import::ReadProxyModule
+                }
+                Self::Use => {
+                    let mirror = linker.classes.load_builtin(Builtin::Class);
+                    field(mirror, NAME, 1, code);
+                    code.push(W::RefCastNonNull(STRUCT));
+                    Import::ModuleCanUse
+                }
+                Self::Package { open, qualified } => {
+                    if qualified {
+                        code.extend([W::LocalGet(2), W::RefCastNonNull(STRUCT)]);
+                    } else {
+                        code.push(W::RefNull(STRUCT));
+                    }
+                    code.extend([
+                        W::LocalGet(1),
+                        W::RefCastNonNull(STRUCT),
+                        W::I32Const(i32::from(open)),
+                    ]);
+                    Import::CheckProxyModulePackage
+                }
+            };
+            code.extend([W::Call(linker.import(import)), W::I32Const(0), W::I32GtS]);
+            return vec![ValType::I32];
+        }
         let modules: Vec<_> = linker
             .classes
             .boot_module_names()
@@ -112,22 +147,6 @@ impl Query {
                     W::Return,
                     W::End,
                 ]);
-                if linker.classes.shared_builtin_state() {
-                    code.extend([
-                        W::LocalGet(0),
-                        W::RefCastNonNull(STRUCT),
-                        W::LocalGet(1),
-                        W::RefCastNonNull(STRUCT),
-                        W::Call(linker.import(Import::ReadProxyModule)),
-                        W::LocalTee(from + 1),
-                        W::I32Const(0),
-                        W::I32GeS,
-                        W::If(BlockType::Empty),
-                        W::LocalGet(from + 1),
-                        W::Return,
-                        W::End,
-                    ]);
-                }
                 field(class, ID, 1, code);
                 code.push(W::LocalSet(from + 1));
                 for name in &modules {
@@ -183,28 +202,6 @@ impl Query {
             Self::Package { open, qualified } => {
                 crate::wasm::bytecode::resource::packages::remap_package(linker, code);
                 let other = from + 1;
-                let proxy_modules = linker.classes.shared_builtin_state();
-                if proxy_modules {
-                    code.extend([W::LocalGet(0), W::RefCastNonNull(STRUCT)]);
-                    if qualified {
-                        code.extend([W::LocalGet(2), W::RefCastNonNull(STRUCT)]);
-                    } else {
-                        code.push(W::RefNull(STRUCT));
-                    }
-                    code.extend([
-                        W::LocalGet(1),
-                        W::RefCastNonNull(STRUCT),
-                        W::I32Const(i32::from(open)),
-                        W::Call(linker.import(Import::CheckProxyModulePackage)),
-                        W::LocalTee(other),
-                        W::I32Const(0),
-                        W::I32GeS,
-                        W::If(BlockType::Empty),
-                        W::LocalGet(other),
-                        W::Return,
-                        W::End,
-                    ]);
-                }
                 if qualified {
                     field(class, ID, 2, code);
                     code.push(W::LocalSet(other));
@@ -261,7 +258,7 @@ impl Query {
                     }
                     code.push(W::End);
                 }
-                vec![ValType::I32; 1 + usize::from(qualified || proxy_modules)]
+                vec![ValType::I32; 1 + usize::from(qualified)]
             }
         };
         code.push(W::I32Const(0));
@@ -292,6 +289,39 @@ fn when_module(local: u32, id: i32, code: &mut Vec<W<'static>>) {
         W::I32Eq,
         W::If(BlockType::Empty),
     ]);
+}
+
+pub(super) fn native_access<R: Read + Seek>(
+    class: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) {
+    nonnull(0, linker, code);
+    if linker.uses_runtime_modules() {
+        // The defining loader compiles a separate image without the command's
+        // module graph. Look up the original grant by name in the Java runtime.
+        code.extend([
+            W::LocalGet(0),
+            W::RefCastNonNull(STRUCT),
+            W::Call(linker.import(Import::ReadModuleNativeAccess)),
+            W::LocalTee(1),
+            W::I32Const(0),
+            W::I32GeS,
+            W::If(BlockType::Empty),
+            W::LocalGet(1),
+            W::Return,
+            W::End,
+        ]);
+    }
+    let classes = &linker.classes;
+    let ids: Vec<_> = std::iter::once(None)
+        .chain(classes.boot_module_names().map(Some))
+        .filter(|&name| classes.module_native_access(name))
+        .map(|name| name.map_or(UNNAMED_ID, |n| classes.module_id(n)))
+        .collect();
+    field(class, ID, 0, code);
+    code.push(W::LocalSet(1));
+    matching_ids(1, &ids, code);
 }
 
 fn matching_ids(local: u32, ids: &[i32], code: &mut Vec<W<'static>>) {

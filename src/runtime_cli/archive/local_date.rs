@@ -24,6 +24,25 @@ pub(super) fn link<T: 'static>(
     )?;
     linker.func_wrap(
         MODULE,
+        Import::DatesUntil.name(),
+        |mut caller: Caller<'_, T>,
+         start: i64,
+         end: i64,
+         months: i64,
+         days: i64,
+         template: GuestArray|
+         -> Result<(i64, Option<GuestArray>)> {
+            match abi::dates_until(start, end, months, days) {
+                Ok(size) => Ok((size, None)),
+                Err(message) => Ok((
+                    0,
+                    Some(char_array(&mut caller, &template, message.encode_utf16())?),
+                )),
+            }
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
         Import::PeriodBetween.name(),
         |start: i64, end: i64| {
             abi::period_between(start, end)

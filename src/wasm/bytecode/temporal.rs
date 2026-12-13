@@ -1,3 +1,6 @@
+mod defaults;
+pub(super) use defaults::{DefaultMethod, get_int, subtract_unit};
+
 use std::io::{Read, Seek};
 
 use anyhow::Result;
@@ -111,8 +114,35 @@ impl Class {
                     "(Ljava/time/temporal/Temporal;)Ljava/time/temporal/Temporal;",
                 ),
             ],
-            Self::ChronoPeriod => &[("isZero", "()Z"), ("isNegative", "()Z")],
+            Self::ChronoPeriod => &[
+                ("get", "(Ljava/time/temporal/TemporalUnit;)J"),
+                ("getUnits", "()Ljava/util/List;"),
+                ("getChronology", "()Ljava/time/chrono/Chronology;"),
+                (
+                    "plus",
+                    "(Ljava/time/temporal/TemporalAmount;)Ljava/time/chrono/ChronoPeriod;",
+                ),
+                (
+                    "minus",
+                    "(Ljava/time/temporal/TemporalAmount;)Ljava/time/chrono/ChronoPeriod;",
+                ),
+                ("multipliedBy", "(I)Ljava/time/chrono/ChronoPeriod;"),
+                ("normalized", "()Ljava/time/chrono/ChronoPeriod;"),
+                (
+                    "addTo",
+                    "(Ljava/time/temporal/Temporal;)Ljava/time/temporal/Temporal;",
+                ),
+                (
+                    "subtractFrom",
+                    "(Ljava/time/temporal/Temporal;)Ljava/time/temporal/Temporal;",
+                ),
+                ("equals", "(Ljava/lang/Object;)Z"),
+                ("hashCode", "()I"),
+                ("toString", "()Ljava/lang/String;"),
+            ],
             Self::Field => &[
+                ("getDisplayName", "(Ljava/util/Locale;)Ljava/lang/String;"),
+                ("toString", "()Ljava/lang/String;"),
                 ("getBaseUnit", "()Ljava/time/temporal/TemporalUnit;"),
                 ("getRangeUnit", "()Ljava/time/temporal/TemporalUnit;"),
                 ("range", "()Ljava/time/temporal/ValueRange;"),
@@ -130,6 +160,7 @@ impl Class {
                 ),
             ],
             Self::Unit => &[
+                ("toString", "()Ljava/lang/String;"),
                 ("getDuration", "()Ljava/time/Duration;"),
                 ("isDurationEstimated", "()Z"),
                 ("isDateBased", "()Z"),
@@ -152,40 +183,7 @@ impl Class {
     }
 }
 
-pub(super) const QUERY: &str = "(Ljava/time/temporal/TemporalQuery;)Ljava/lang/Object;";
-
-pub(super) fn default_query<R: Read + Seek>(
-    linker: &mut Linker<R>,
-    code: &mut Vec<W<'static>>,
-) -> Result<()> {
-    let zone_id = super::instant::static_call(
-        0,
-        super::zoned_date_time::Class::Queries.builtin(),
-        "zoneId",
-        "()Ljava/time/temporal/TemporalQuery;",
-        linker,
-    )?;
-    let query_from = virtual_call(
-        Builtin::Temporal(Class::Query),
-        "queryFrom",
-        "(Ljava/time/temporal/TemporalAccessor;)Ljava/lang/Object;",
-        linker,
-    )?;
-    nonnull(1, linker, code);
-    code.extend([
-        W::LocalGet(1),
-        W::Call(zone_id),
-        W::RefEq,
-        W::If(BlockType::Result(PAYLOAD)),
-        W::RefNull(super::link::NULL_REF),
-        W::Else,
-        W::LocalGet(1),
-        W::LocalGet(0),
-        W::Call(query_from),
-        W::End,
-    ]);
-    Ok(())
-}
+pub(super) use super::zoned_date_time::default_query;
 
 pub(super) const PARSED_TEXT: u32 = exceptions::THROWABLE_FIELDS.len() as u32;
 pub(super) const ERROR_INDEX: u32 = PARSED_TEXT + 1;

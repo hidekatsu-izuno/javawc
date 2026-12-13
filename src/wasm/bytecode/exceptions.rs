@@ -235,6 +235,8 @@ pub(super) enum Builtin {
     SecurityException,
     NumberFormatException,
     IllegalStateException,
+    InjectionException,
+    IllegalProductException,
     ContextException,
     ContextNotActiveException,
     BusyConversationException,
@@ -477,6 +479,8 @@ impl Builtin {
             Self::SecurityException => "java/lang/SecurityException",
             Self::NumberFormatException => "java/lang/NumberFormatException",
             Self::IllegalStateException => "java/lang/IllegalStateException",
+            Self::InjectionException => "jakarta/enterprise/inject/InjectionException",
+            Self::IllegalProductException => "jakarta/enterprise/inject/IllegalProductException",
             Self::ContextException => "jakarta/enterprise/context/ContextException",
             Self::ContextNotActiveException => {
                 "jakarta/enterprise/context/ContextNotActiveException"
@@ -681,6 +685,8 @@ impl Builtin {
         Self::SecurityException,
         Self::NumberFormatException,
         Self::IllegalStateException,
+        Self::InjectionException,
+        Self::IllegalProductException,
         Self::ContextException,
         Self::ContextNotActiveException,
         Self::BusyConversationException,
@@ -1230,6 +1236,7 @@ impl Builtin {
             Self::ContextNotActiveException
             | Self::BusyConversationException
             | Self::NonexistentConversationException => Some(Self::ContextException),
+            Self::IllegalProductException => Some(Self::InjectionException),
             Self::InvalidMarkException => Some(Self::IllegalStateException),
             Self::InputMismatchException => Some(Self::NoSuchElementException),
             Self::BufferOverflowException | Self::BufferUnderflowException => {
@@ -1267,6 +1274,7 @@ impl Builtin {
             | Self::IllegalArgumentException
             | Self::SecurityException
             | Self::IllegalStateException
+            | Self::InjectionException
             | Self::ContextException
             | Self::IllegalCallerException
             | Self::InaccessibleObjectException
@@ -1306,9 +1314,20 @@ impl Builtin {
         if self == Self::Instant {
             return super::instant::Method::find(name, descriptor).map(BuiltinMethod::Instant);
         }
-        if self == Self::Period {
-            return super::period::Method::operation(self, name, descriptor)
-                .map(BuiltinMethod::Period);
+        if matches!(
+            self,
+            Self::Period
+                | Self::ZonedDateTime(super::zoned_date_time::Class::PeriodImpl)
+                | Self::Temporal(super::temporal::Class::ChronoPeriod)
+                | Self::LocalDate(
+                    super::local_date::Class::Date | super::local_date::Class::Chrono
+                )
+                | Self::LocalDateTime
+                | Self::ChronoLocalDateTime
+                | Self::LocalTime
+        ) && let Some(method) = super::period::Method::operation(self, name, descriptor)
+        {
+            return Some(BuiltinMethod::Period(method));
         }
         if matches!(
             self,
@@ -1352,14 +1371,9 @@ impl Builtin {
             && class.methods().contains(&(name, descriptor))
         {
             return Some(
-                if class == super::temporal::Class::Accessor
-                    && name == "query"
-                    && descriptor == super::temporal::QUERY
-                {
-                    BuiltinMethod::TemporalQueryDefault
-                } else {
-                    BuiltinMethod::Abstract
-                },
+                super::temporal::DefaultMethod::find(class, name, descriptor)
+                    .map(BuiltinMethod::TemporalDefault)
+                    .unwrap_or(BuiltinMethod::Abstract),
             );
         }
         if matches!(self, Self::FilterInputStream | Self::DigestInputStream) {
@@ -1929,7 +1943,10 @@ impl Builtin {
             )
             || matches!(self, Self::Language(language::Class::Management(class))
                 if class.flags() & crate::java::classfile::INTERFACE != 0)
-            || matches!(self, Self::LocalDate(super::local_date::Class::Chrono))
+            || matches!(
+                self,
+                Self::LocalDate(super::local_date::Class::Chrono | super::local_date::Class::Era)
+            )
             || self == Self::ChronoLocalDateTime
             || matches!(
                 self,
@@ -1970,10 +1987,35 @@ impl Builtin {
     }
 }
 
+#[derive(Clone, Copy, Eq, Hash, PartialEq)]
+pub(super) enum DefinitionError {
+    Version,
+    Access,
+    WrongName,
+    Circular,
+    Incompatible,
+    Verify,
+}
+
+impl DefinitionError {
+    pub fn builtin(self) -> Builtin {
+        match self {
+            Self::Version => Builtin::UnsupportedClassVersionError,
+            Self::Access => Builtin::IllegalAccessError,
+            Self::WrongName => Builtin::NoClassDefFoundError,
+            Self::Circular => Builtin::ClassCircularityError,
+            Self::Incompatible => Builtin::IncompatibleClassChangeError,
+            Self::Verify => Builtin::VerifyError,
+        }
+    }
+}
+
 /// Definitions still waiting for a supertype, grouped by defining loader.
 /// Delegation can only go from a Boot application to its parent.
 #[derive(Clone, Copy, Default, Eq, Hash, PartialEq)]
-pub(super) struct DefinitionDepth {
+pub(super) struct DefinitionTrace {
+    /// defineClass failed directly, without a ClassNotFoundException cause.
+    pub direct: Option<DefinitionError>,
     pub application: u32,
     pub system: u32,
 }
@@ -1983,7 +2025,7 @@ pub(super) struct LinkageFailure {
     pub class: Builtin,
     pub message: Option<String>,
     pub loader_owner: Option<u32>,
-    pub definitions: DefinitionDepth,
+    pub definitions: DefinitionTrace,
     detail: String,
 }
 
@@ -1993,7 +2035,7 @@ impl LinkageFailure {
             class,
             message: None,
             loader_owner: None,
-            definitions: DefinitionDepth::default(),
+            definitions: DefinitionTrace::default(),
             detail: detail.to_string(),
         }
     }
@@ -2004,12 +2046,18 @@ impl LinkageFailure {
         failure
     }
 
+    pub fn definition(kind: DefinitionError, detail: fmt::Arguments<'_>) -> Self {
+        let mut failure = Self::with_message(kind.builtin(), detail);
+        failure.definitions.direct = Some(kind);
+        failure
+    }
+
     pub fn missing_class(name: &str) -> Self {
         Self {
             class: Builtin::NoClassDefFoundError,
             message: Some(name.to_owned()),
             loader_owner: None,
-            definitions: DefinitionDepth::default(),
+            definitions: DefinitionTrace::default(),
             detail: format!("class {name} is absent from this archive's classpath"),
         }
     }
@@ -2100,7 +2148,7 @@ pub(super) enum BuiltinMethod {
     Chrono(Builtin, super::chrono::Method),
     LocalChrono(Builtin, super::chrono::local::Method),
     TemporalAdjuster(Builtin, super::chrono::adjusters::Method),
-    TemporalQueryDefault,
+    TemporalDefault(super::temporal::DefaultMethod),
     WeekFields(super::chrono::week_fields::Method),
     ComputedWeekField(super::chrono::week_field::Method),
     IsoDateUnit(super::chrono::week_unit::Method),
@@ -2169,8 +2217,10 @@ impl BuiltinMethod {
                 crate::wasm::archive_runtime::symbol::INTERNAL,
             )) => 20,
             Self::InvokeProxyDefault => 16,
+            Self::ZonedDateTime(_, method) => method.since(),
             Self::Instant(method) => method.since(),
             Self::Boxing(method) => method.since(),
+            Self::LocalDate(kind, method) => method.since(*kind),
             Self::LocalTime(method) => method.since(),
             Self::Collections(method) => method.since(),
             Self::Annotation(_, method) => method.since(),
@@ -2272,7 +2322,7 @@ impl BuiltinMethod {
             return method.access();
         }
         if let Self::LocalDate(_, method) = self {
-            return method.access();
+            return method.access(release);
         }
         if let Self::LocalTime(method) = self {
             return method.access();
@@ -2283,8 +2333,8 @@ impl BuiltinMethod {
         if let Self::Chrono(_, method) = self {
             return method.access();
         }
-        if let Self::LocalChrono(_, method) = self {
-            return method.access();
+        if let Self::LocalChrono(owner, method) = self {
+            return method.access(*owner);
         }
         if let Self::TemporalAdjuster(_, method) = self {
             return method.access();

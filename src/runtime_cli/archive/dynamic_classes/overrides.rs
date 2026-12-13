@@ -47,14 +47,13 @@ pub(super) fn link<T: 'static>(
                     if let Some(package_only) = owner.final_method(name, descriptor)
                         && (!package_only || *same_loader && package == self::package(owner.name()))
                     {
-                        let child = class.name().replace('/', ".");
-                        let method = if class.release() == 8 {
-                            format!("{name}.{descriptor}")
-                        } else {
-                            let owner = owner.name().replace('/', ".");
-                            format!("{owner}.{name}{descriptor}")
-                        };
-                        let message = format!("class {child} overrides final method {method}");
+                        let message = javawc::wasm::dynamic_class::final_override_message(
+                            class.release(),
+                            class.name(),
+                            owner.name(),
+                            name,
+                            descriptor,
+                        );
                         return Ok(Some(char_array(
                             &mut caller,
                             &chars,

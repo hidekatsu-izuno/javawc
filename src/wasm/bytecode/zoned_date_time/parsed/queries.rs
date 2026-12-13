@@ -10,6 +10,8 @@ pub(in crate::wasm::bytecode) enum Kind {
     Offset,
     LocalDate,
     LocalTime,
+    Precision,
+    Chronology,
 }
 
 pub(super) fn factory<R: Read + Seek>(
@@ -31,36 +33,268 @@ pub(super) fn factory<R: Read + Seek>(
     ]);
 }
 
+// The interface defaults must dispatch to the application's accessors, even
+// when the implementation does not expose the corresponding ChronoFields.
+pub(super) fn chrono_zoned<R: Read + Seek>(
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let query = linker.classes.load_builtin(QueryValue.builtin());
+    guard(query, code);
+    for (kind, name, descriptor) in [
+        (Kind::ZoneId, "getZone", GET_ZONE),
+        (Kind::Zone, "getZone", GET_ZONE),
+        (Kind::Offset, "getOffset", GET_OFFSET),
+        (Kind::LocalTime, "toLocalTime", "()Ljava/time/LocalTime;"),
+        (
+            Kind::Chronology,
+            "getChronology",
+            "()Ljava/time/chrono/Chronology;",
+        ),
+    ] {
+        field(query, 0, 1, code);
+        code.extend([
+            W::I32Const(kind as i32),
+            W::I32Eq,
+            W::If(BlockType::Empty),
+            W::LocalGet(0),
+            W::Call(virtual_call(Chrono.builtin(), name, descriptor, linker)?),
+            W::Return,
+            W::End,
+        ]);
+    }
+    field(query, 0, 1, code);
+    let nanos = linker.object_constant(Builtin::ChronoUnit, "NANOS");
+    code.extend([
+        W::I32Const(Kind::Precision as i32),
+        W::I32Eq,
+        W::If(BlockType::Empty),
+        W::Call(linker.initialize(nanos.owner)),
+        W::GlobalGet(nanos.index),
+        W::Return,
+        W::End,
+        W::End,
+    ]);
+    query_from(linker, code)
+}
+
+// Chronology interfaces must consult the implementation's accessors, even
+// when it exposes no standard time fields through getLong.
+pub(in crate::wasm::bytecode) fn chrono_local_query<R: Read + Seek>(
+    time: bool,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    crate::wasm::bytecode::documents::nonnull(1, linker, code);
+    let query = linker.classes.load_builtin(QueryValue.builtin());
+    let owner = if time {
+        Builtin::ChronoLocalDateTime
+    } else {
+        local_date::Class::Chrono.builtin()
+    };
+    guard(query, code);
+    for kind in [
+        Kind::ZoneId,
+        Kind::Zone,
+        Kind::Offset,
+        Kind::LocalTime,
+        Kind::Chronology,
+        Kind::Precision,
+    ] {
+        field(query, 0, 1, code);
+        code.extend([W::I32Const(kind as i32), W::I32Eq, W::If(BlockType::Empty)]);
+        match kind {
+            Kind::LocalTime if time => code.extend([
+                W::LocalGet(0),
+                W::Call(virtual_call(
+                    owner,
+                    "toLocalTime",
+                    "()Ljava/time/LocalTime;",
+                    linker,
+                )?),
+            ]),
+            Kind::Chronology => code.extend([
+                W::LocalGet(0),
+                W::Call(virtual_call(
+                    owner,
+                    "getChronology",
+                    "()Ljava/time/chrono/Chronology;",
+                    linker,
+                )?),
+            ]),
+            Kind::Precision => {
+                let unit = linker
+                    .object_constant(Builtin::ChronoUnit, if time { "NANOS" } else { "DAYS" });
+                code.extend([
+                    W::Call(linker.initialize(unit.owner)),
+                    W::GlobalGet(unit.index),
+                ]);
+            }
+            _ => code.push(W::RefNull(NULL_REF)),
+        }
+        code.extend([W::Return, W::End]);
+    }
+    code.push(W::End);
+    query_from(linker, code)
+}
+
+// zoneId, chronology and precision delegate back to TemporalAccessor.query.
+// Handle them before queryFrom so the default implementation terminates.
+pub(in crate::wasm::bytecode) fn default_query<R: Read + Seek>(
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    crate::wasm::bytecode::documents::nonnull(1, linker, code);
+    let query = linker.classes.load_builtin(QueryValue.builtin());
+    guard(query, code);
+    for kind in [
+        Kind::ZoneId,
+        Kind::Chronology,
+        Kind::Precision,
+        Kind::LocalDate,
+        Kind::LocalTime,
+    ] {
+        field(query, 0, 1, code);
+        code.extend([W::I32Const(kind as i32), W::I32Eq, W::If(BlockType::Empty)]);
+        let date = local_date::Class::Date.builtin();
+        match kind {
+            Kind::ZoneId => {
+                receiver(Parsed.builtin(), linker, code);
+                field(
+                    linker.classes.load_builtin(Parsed.builtin()),
+                    ZONE_ID,
+                    0,
+                    code,
+                );
+                code.extend([W::Return, W::End]);
+                receiver(Zoned.builtin(), linker, code);
+                code.extend([
+                    W::LocalGet(0),
+                    W::Call(virtual_call(Zoned.builtin(), "getZone", GET_ZONE, linker)?),
+                    W::Return,
+                    W::End,
+                ]);
+            }
+            Kind::Chronology => {
+                for owner in [
+                    date,
+                    Builtin::LocalDateTime,
+                    Zoned.builtin(),
+                    OffsetDateTime.builtin(),
+                    Parsed.builtin(),
+                ] {
+                    receiver(owner, linker, code);
+                    iso(linker, code);
+                    code.extend([W::Return, W::End]);
+                }
+            }
+            Kind::Precision => {
+                for owner in [
+                    date,
+                    Builtin::Instant,
+                    Builtin::LocalTime,
+                    Builtin::LocalDateTime,
+                    Zoned.builtin(),
+                    OffsetTime.builtin(),
+                    OffsetDateTime.builtin(),
+                ] {
+                    receiver(owner, linker, code);
+                    let unit = linker.object_constant(
+                        Builtin::ChronoUnit,
+                        if owner == date { "DAYS" } else { "NANOS" },
+                    );
+                    code.extend([
+                        W::Call(linker.initialize(unit.owner)),
+                        W::GlobalGet(unit.index),
+                        W::Return,
+                        W::End,
+                    ]);
+                }
+            }
+            Kind::LocalDate | Kind::LocalTime => {
+                receiver(
+                    if matches!(kind, Kind::LocalDate) {
+                        date
+                    } else {
+                        Builtin::LocalTime
+                    },
+                    linker,
+                    code,
+                );
+                code.extend([W::LocalGet(0), W::Return, W::End, W::End]);
+                continue;
+            }
+            _ => unreachable!(),
+        }
+        code.extend([W::RefNull(NULL_REF), W::Return, W::End]);
+    }
+    code.push(W::End);
+    query_from(linker, code)
+}
+
+fn query_from<R: Read + Seek>(linker: &mut Linker<R>, code: &mut Vec<W<'static>>) -> Result<()> {
+    code.extend([
+        W::LocalGet(1),
+        W::LocalGet(0),
+        W::Call(virtual_call(
+            TEMPORAL_QUERY,
+            "queryFrom",
+            QUERY_FROM,
+            linker,
+        )?),
+    ]);
+    Ok(())
+}
+
+fn receiver<R: Read + Seek>(owner: Builtin, linker: &mut Linker<R>, code: &mut Vec<W<'static>>) {
+    let class = linker.classes.load_builtin(owner);
+    code.extend([
+        W::LocalGet(0),
+        W::RefTestNonNull(HeapType::Concrete(class)),
+        W::If(BlockType::Empty),
+    ]);
+}
+
 pub(super) fn from<R: Read + Seek>(
     class: u32,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
     require_nonnull(1, "temporal", linker, code);
-    for kind in [
-        Kind::ZoneId,
-        Kind::Zone,
-        Kind::Offset,
-        Kind::LocalDate,
-        Kind::LocalTime,
-    ] {
+    let query = virtual_call(ACCESSOR, "query", QUERY, linker)?;
+    for kind in [Kind::Zone, Kind::Offset, Kind::LocalDate, Kind::LocalTime] {
         field(class, 0, 0, code);
         code.extend([W::I32Const(kind as i32), W::I32Eq, W::If(BlockType::Empty)]);
         match kind {
-            Kind::ZoneId => known_zone(false, linker, code)?,
             Kind::Zone => {
-                known_zone(true, linker, code)?;
-                offset(linker, code)?;
+                for name in ["zoneId", "offset"] {
+                    let factory =
+                        instant::static_call(class, Queries.builtin(), name, FACTORY, linker)?;
+                    code.extend([
+                        W::LocalGet(1),
+                        W::Call(factory),
+                        W::Call(query),
+                        W::LocalTee(2),
+                        W::RefIsNull,
+                        W::I32Eqz,
+                        W::If(BlockType::Empty),
+                        W::LocalGet(2),
+                        W::Return,
+                        W::End,
+                    ]);
+                }
+                code.extend([W::RefNull(NULL_REF), W::Return]);
             }
             Kind::Offset => offset(linker, code)?,
             Kind::LocalDate | Kind::LocalTime => {
-                local(matches!(kind, Kind::LocalDate), linker, code)?;
+                local(matches!(kind, Kind::LocalDate), linker, code)?
             }
+            _ => unreachable!(),
         }
-        code.push(W::End);
+        code.extend([W::RefNull(NULL_REF), W::Return, W::End]);
     }
-    code.push(W::RefNull(NULL_REF));
-    Ok(Vec::new())
+    code.extend([W::LocalGet(1), W::LocalGet(0), W::Call(query)]);
+    Ok(vec![PAYLOAD])
 }
 
 pub(super) fn offset_time<R: Read + Seek>(
@@ -77,27 +311,35 @@ pub(super) fn offset_time<R: Read + Seek>(
         W::Return,
         W::End,
     ]);
-    let query_from = virtual_call(TEMPORAL_QUERY, "queryFrom", QUERY_FROM, linker)?;
-    for (query, local) in [("localTime", 1), ("offset", 2)] {
-        let factory = instant::static_call(class, Queries.builtin(), query, FACTORY, linker)?;
-        code.extend([
-            W::Call(factory),
-            W::LocalGet(0),
-            W::Call(query_from),
-            W::LocalTee(local),
-            W::RefIsNull,
-            W::If(BlockType::Empty),
-        ]);
-        let message = concat::word("Unable to obtain OffsetTime from TemporalAccessor", linker);
-        throw_message(Builtin::DateTimeException, message, linker, code);
-        code.push(W::End);
-    }
+    exceptions::open_catch(code);
+    let time = instant::static_call(
+        class,
+        Builtin::LocalTime,
+        "from",
+        "(Ljava/time/temporal/TemporalAccessor;)Ljava/time/LocalTime;",
+        linker,
+    )?;
+    let offset = offset_from(class, linker)?;
     code.extend([
-        W::LocalGet(1),
-        W::LocalGet(2),
+        W::LocalGet(0),
+        W::Call(time),
+        W::LocalGet(0),
+        W::Call(offset),
         W::StructNew(linker.builtin_instance(OffsetTime.builtin())),
+        W::Return,
     ]);
+    local_time::close_from_catch(OffsetTime.builtin(), linker, code)?;
     Ok(vec![PAYLOAD; 2])
+}
+
+fn offset_from<R: Read + Seek>(class: u32, linker: &mut Linker<R>) -> Result<u32> {
+    instant::static_call(
+        class,
+        ZoneOffset.builtin(),
+        "from",
+        "(Ljava/time/temporal/TemporalAccessor;)Ljava/time/ZoneOffset;",
+        linker,
+    )
 }
 
 pub(super) fn offset_date_time<R: Read + Seek>(
@@ -114,21 +356,22 @@ pub(super) fn offset_date_time<R: Read + Seek>(
         W::Return,
         W::End,
     ]);
-    let query_from = virtual_call(TEMPORAL_QUERY, "queryFrom", QUERY_FROM, linker)?;
-    for (query, local) in [("offset", 1), ("localDate", 2), ("localTime", 3)] {
+    exceptions::open_catch(code);
+    code.extend([
+        W::LocalGet(0),
+        W::Call(offset_from(class, linker)?),
+        W::LocalSet(1),
+    ]);
+    let accessor_query = virtual_call(ACCESSOR, "query", QUERY, linker)?;
+    for (query, result, local) in [
+        ("localDate", local_date::Class::Date.builtin(), 2),
+        ("localTime", Builtin::LocalTime, 3),
+    ] {
         let factory = instant::static_call(class, Queries.builtin(), query, FACTORY, linker)?;
-        code.extend([
-            W::Call(factory),
-            W::LocalGet(0),
-            W::Call(query_from),
-            W::LocalSet(local),
-        ]);
-        if local == 1 {
-            code.extend([W::LocalGet(local), W::RefIsNull, W::If(BlockType::Empty)]);
-            let message = concat::word("Unable to obtain ZoneOffset from TemporalAccessor", linker);
-            throw_message(Builtin::DateTimeException, message, linker, code);
-            code.push(W::End);
-        }
+        code.extend([W::LocalGet(0), W::Call(factory), W::Call(accessor_query)]);
+        let ty = linker.classes.load_builtin(result);
+        linker.checked_cast(ty, local, code);
+        code.push(W::LocalSet(local));
     }
     let factory = instant::static_call(
         class,
@@ -168,32 +411,10 @@ pub(super) fn offset_date_time<R: Read + Seek>(
         W::LocalGet(3),
         W::LocalGet(1),
         W::Call(factory),
+        W::Return,
     ]);
+    local_time::close_from_catch(OffsetDateTime.builtin(), linker, code)?;
     Ok(vec![PAYLOAD; 3])
-}
-
-fn known_zone<R: Read + Seek>(
-    fallback: bool,
-    linker: &mut Linker<R>,
-    code: &mut Vec<W<'static>>,
-) -> Result<()> {
-    let parsed = linker.classes.load_builtin(Parsed.builtin());
-    let zoned = linker.classes.load_builtin(Zoned.builtin());
-    guard(parsed, code);
-    if fallback {
-        field(parsed, ZONE_ID, 1, code);
-        code.extend([W::RefIsNull, W::I32Eqz, W::If(BlockType::Empty)]);
-    }
-    field(parsed, ZONE_ID, 1, code);
-    code.push(W::Return);
-    if fallback {
-        code.push(W::End);
-    }
-    code.push(W::End);
-    guard(zoned, code);
-    let zone = virtual_call(Zoned.builtin(), "getZone", GET_ZONE, linker)?;
-    code.extend([W::LocalGet(1), W::Call(zone), W::Return, W::End]);
-    Ok(())
 }
 
 fn offset<R: Read + Seek>(linker: &mut Linker<R>, code: &mut Vec<W<'static>>) -> Result<()> {
@@ -218,7 +439,7 @@ fn offset<R: Read + Seek>(linker: &mut Linker<R>, code: &mut Vec<W<'static>>) ->
         "(I)Ljava/time/ZoneOffset;",
         linker,
     )?;
-    code.extend([W::I32WrapI64, W::Call(factory), W::Return, W::End]);
+    code.extend([W::Call(factory), W::Return, W::End]);
     Ok(())
 }
 
@@ -247,12 +468,24 @@ fn local<R: Read + Seek>(
         code.extend([W::LocalGet(1), W::Call(getter), W::Return, W::End]);
     }
     by_field(field, linker, code)?;
-    let class = if date {
-        linker.builtin_instance(Builtin::LocalDate(local_date::Class::Date))
+    let factory = if date {
+        instant::static_call(
+            0,
+            local_date::Class::Date.builtin(),
+            "ofEpochDay",
+            "(J)Ljava/time/LocalDate;",
+            linker,
+        )?
     } else {
-        linker.builtin_instance(Builtin::LocalTime)
+        instant::static_call(
+            0,
+            Builtin::LocalTime,
+            "ofNanoOfDay",
+            "(J)Ljava/time/LocalTime;",
+            linker,
+        )?
     };
-    code.extend([W::StructNew(class), W::Return, W::End]);
+    code.extend([W::Call(factory), W::Return, W::End]);
     Ok(())
 }
 
@@ -262,7 +495,16 @@ fn by_field<R: Read + Seek>(
     code: &mut Vec<W<'static>>,
 ) -> Result<()> {
     let supports = virtual_call(ACCESSOR, "isSupported", SUPPORTS, linker)?;
-    let get = virtual_call(ACCESSOR, "getLong", LONG, linker)?;
+    let get = if matches!(field, Field::OffsetSeconds) {
+        virtual_call(
+            ACCESSOR,
+            "get",
+            "(Ljava/time/temporal/TemporalField;)I",
+            linker,
+        )?
+    } else {
+        virtual_call(ACCESSOR, "getLong", LONG, linker)?
+    };
     code.push(W::LocalGet(1));
     chrono_field(field, linker, code);
     code.extend([W::Call(supports), W::If(BlockType::Empty), W::LocalGet(1)]);

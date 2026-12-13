@@ -77,12 +77,18 @@ pub(in crate::wasm::bytecode) enum Relation {
 #[derive(Clone, Copy)]
 pub(super) enum Method {
     Now(bool),
+    ClockNow,
+    Query(bool),
+    Format,
     Compose,
     Components(bool, u32),
     OfInstant,
     OfEpoch,
     AtZone(bool),
+    AtOffset,
+    Timeline,
     From,
+    ChronoFrom,
     Date(bool),
     Time,
     ReadDate(&'static str, &'static str),
@@ -91,6 +97,7 @@ pub(super) enum Method {
     ShiftTime(Unit, bool),
     WithDate(&'static str),
     WithTime(&'static str),
+    Truncate,
     Epoch(bool),
     Parse,
     ParseFormatted,
@@ -105,6 +112,9 @@ pub(super) enum Method {
 impl Method {
     runtime_methods! {
         [pub(super) fn] class, name, descriptor => Self;
+        (LocalDateTime, "now", "(Ljava/time/Clock;)Ljava/time/LocalDateTime;") => Self::ClockNow,
+        (LocalDateTime | ChronoLocalDateTime, "query", "(Ljava/time/temporal/TemporalQuery;)Ljava/lang/Object;") => Self::Query(class == ChronoLocalDateTime),
+        (LocalDateTime | ChronoLocalDateTime, "format", "(Ljava/time/format/DateTimeFormatter;)Ljava/lang/String;") => Self::Format,
         (LocalDateTime, "now", DATE_TIME | "(Ljava/time/ZoneId;)Ljava/time/LocalDateTime;") => Self::Now(descriptor != DATE_TIME),
         (LocalDateTime, "of", COMPOSE) => Self::Compose,
         (LocalDateTime, "of", "(IIIII)Ljava/time/LocalDateTime;") => Self::Components(false, 2),
@@ -115,9 +125,12 @@ impl Method {
         (LocalDateTime, "of", "(ILjava/time/Month;IIIII)Ljava/time/LocalDateTime;") => Self::Components(true, 4),
         (LocalDateTime, "ofInstant", "(Ljava/time/Instant;Ljava/time/ZoneId;)Ljava/time/LocalDateTime;") => Self::OfInstant,
         (LocalDateTime, "ofEpochSecond", "(JILjava/time/ZoneOffset;)Ljava/time/LocalDateTime;") => Self::OfEpoch,
+        (LocalDateTime, "atOffset", "(Ljava/time/ZoneOffset;)Ljava/time/OffsetDateTime;") => Self::AtOffset,
         (LocalDateTime, "atZone", "(Ljava/time/ZoneId;)Ljava/time/ZonedDateTime;" | "(Ljava/time/ZoneId;)Ljava/time/chrono/ChronoZonedDateTime;") =>
             Self::AtZone(descriptor.ends_with("/ChronoZonedDateTime;")),
         (ChronoLocalDateTime, "atZone", "(Ljava/time/ZoneId;)Ljava/time/chrono/ChronoZonedDateTime;") => Self::Abstract,
+        (ChronoLocalDateTime, "timeLineOrder","()Ljava/util/Comparator;") => Self::Timeline,
+        (ChronoLocalDateTime, "from", "(Ljava/time/temporal/TemporalAccessor;)Ljava/time/chrono/ChronoLocalDateTime;") => Self::ChronoFrom,
         (LocalDateTime, "from", "(Ljava/time/temporal/TemporalAccessor;)Ljava/time/LocalDateTime;") => Self::From,
         (LocalDateTime, "parse", "(Ljava/lang/CharSequence;Ljava/time/format/DateTimeFormatter;)Ljava/time/LocalDateTime;") => Self::ParseFormatted,
         (LocalDateTime, "parse", "(Ljava/lang/CharSequence;)Ljava/time/LocalDateTime;") => Self::Parse,
@@ -153,6 +166,7 @@ impl Method {
         (LocalDateTime, "withMonth", ADJUST) => Self::WithDate("withMonth"),
         (LocalDateTime, "withDayOfMonth", ADJUST) => Self::WithDate("withDayOfMonth"),
         (LocalDateTime, "withDayOfYear", ADJUST) => Self::WithDate("withDayOfYear"),
+        (LocalDateTime, "truncatedTo", "(Ljava/time/temporal/TemporalUnit;)Ljava/time/LocalDateTime;") => Self::Truncate,
         (LocalDateTime, "withHour", ADJUST) => Self::WithTime("withHour"),
         (LocalDateTime, "withMinute", ADJUST) => Self::WithTime("withMinute"),
         (LocalDateTime, "withSecond", ADJUST) => Self::WithTime("withSecond"),
@@ -172,10 +186,13 @@ impl Method {
         PUBLIC
             | match self {
                 Self::Now(_)
+                | Self::ClockNow
                 | Self::Compose
                 | Self::Components(_, _)
                 | Self::OfInstant
                 | Self::OfEpoch
+                | Self::ChronoFrom
+                | Self::Timeline
                 | Self::From
                 | Self::ParseFormatted
                 | Self::Parse => STATIC,
@@ -197,6 +214,7 @@ impl Method {
         if matches!(
             self,
             Self::Now(_)
+                | Self::ClockNow
                 | Self::Compose
                 | Self::Components(_, _)
                 | Self::OfInstant
@@ -204,12 +222,22 @@ impl Method {
                 | Self::ShiftDate(_)
                 | Self::ShiftTime(_, _)
                 | Self::WithDate(_)
+                | Self::Truncate
                 | Self::WithTime(_)
                 | Self::Parse
         ) {
             linker.builtin_instance(LocalDateTime);
         }
         match self {
+            Self::ClockNow => {
+                clock::clock_parts(linker, &mut code)?;
+                locals.extend([PAYLOAD; 2]);
+                locals.extend(clock::INSTANT_LOCALS);
+                from_parts(class, 3, 4, linker, &mut code)?;
+            }
+            Self::Format => clock::format_with(linker, &mut code)?,
+            Self::Query(true) => zoned_date_time::chrono_local_query(true, linker, &mut code)?,
+            Self::Query(false) => zoned_date_time::default_query(linker, &mut code)?,
             Self::Now(zone) => {
                 let first = u32::from(zone);
                 clock::instant_parts(None, zone.then_some(0), first, linker, &mut code)?;
@@ -272,12 +300,31 @@ impl Method {
                 from_parts(class, 0, 1, linker, &mut code)?;
                 locals.push(PAYLOAD);
             }
+            Self::ChronoFrom => {
+                zoned_date_time::chrono_from(ChronoLocalDateTime, linker, &mut code)?;
+                locals.push(PAYLOAD);
+            }
+            Self::Timeline => super::zoned_date_time::ordering::factory(
+                super::zoned_date_time::Class::StampOrder,
+                linker,
+                &mut code,
+            ),
             Self::From => {
                 clock::from_temporal(LocalDateTime, linker, &mut code)?;
                 locals.extend([PAYLOAD; 2]);
             }
             Self::Date(_) => field(class, DATE_SLOT, 0, &mut code),
             Self::Time => field(class, TIME_SLOT, 0, &mut code),
+            Self::AtOffset => {
+                let of = instant::static_call(
+                    class,
+                    zoned_date_time::Class::OffsetDateTime.builtin(),
+                    "of",
+                    "(Ljava/time/LocalDateTime;Ljava/time/ZoneOffset;)Ljava/time/OffsetDateTime;",
+                    linker,
+                )?;
+                code.extend([W::LocalGet(0), W::LocalGet(1), W::Call(of)]);
+            }
             Self::AtZone(_) => {
                 let resolve = instant::static_call(
                     class,
@@ -309,6 +356,29 @@ impl Method {
                 ]);
                 field(class, TIME_SLOT, 0, &mut code);
                 code.push(W::StructNew(class));
+            }
+            Self::Truncate => {
+                field(class, TIME_SLOT, 0, &mut code);
+                code.extend([
+                    W::LocalGet(1),
+                    W::Call(virtual_call(
+                        LocalTime,
+                        "truncatedTo",
+                        "(Ljava/time/temporal/TemporalUnit;)Ljava/time/LocalTime;",
+                        linker,
+                    )?),
+                    W::LocalTee(1),
+                ]);
+                field(class, TIME_SLOT, 0, &mut code);
+                code.extend([
+                    W::RefEq,
+                    W::If(BlockType::Empty),
+                    W::LocalGet(0),
+                    W::Return,
+                    W::End,
+                ]);
+                field(class, DATE_SLOT, 0, &mut code);
+                code.extend([W::LocalGet(1), W::StructNew(class)]);
             }
             Self::WithTime(method) => {
                 field(class, DATE_SLOT, 0, &mut code);
@@ -533,33 +603,37 @@ fn comparison<R: Read + Seek>(
         linker.checked_cast(chrono, 1, code);
         code.push(W::Drop);
     }
-    let date = virtual_call(ChronoLocalDateTime, "toLocalDate", CHRONO_DATE, linker)?;
-    let time = virtual_call(ChronoLocalDateTime, "toLocalTime", clock::TIME, linker)?;
-    let date_order = virtual_call(
-        local_date::Class::Chrono.builtin(),
-        "compareTo",
-        "(Ljava/time/chrono/ChronoLocalDate;)I",
-        linker,
-    )?;
-    let time_order = virtual_call(LocalTime, "compareTo", "(Ljava/time/LocalTime;)I", linker)?;
-    code.extend([
-        W::LocalGet(0),
-        W::Call(date),
-        W::LocalGet(1),
-        W::Call(date),
-        W::Call(date_order),
-        W::LocalTee(2),
-        W::I32Eqz,
-        W::If(BlockType::Result(ValType::I32)),
-        W::LocalGet(0),
-        W::Call(time),
-        W::LocalGet(1),
-        W::Call(time),
-        W::Call(time_order),
-        W::Else,
-        W::LocalGet(2),
-        W::End,
-    ]);
+    if matches!(relation, Relation::Compare | Relation::Bridge) {
+        let date = virtual_call(ChronoLocalDateTime, "toLocalDate", CHRONO_DATE, linker)?;
+        let time = virtual_call(ChronoLocalDateTime, "toLocalTime", clock::TIME, linker)?;
+        let date_order = virtual_call(
+            local_date::Class::Chrono.builtin(),
+            "compareTo",
+            "(Ljava/time/chrono/ChronoLocalDate;)I",
+            linker,
+        )?;
+        let time_order = virtual_call(LocalTime, "compareTo", "(Ljava/time/LocalTime;)I", linker)?;
+        code.extend([
+            W::LocalGet(0),
+            W::Call(date),
+            W::LocalGet(1),
+            W::Call(date),
+            W::Call(date_order),
+            W::LocalTee(2),
+            W::I32Eqz,
+            W::If(BlockType::Result(ValType::I32)),
+            W::LocalGet(0),
+            W::Call(time),
+            W::LocalGet(1),
+            W::Call(time),
+            W::Call(time_order),
+            W::Else,
+            W::LocalGet(2),
+            W::End,
+        ]);
+        return zoned_date_time::ordering::break_tie(ChronoLocalDateTime, linker, code);
+    }
+    zoned_date_time::ordering::timeline(true, 0, linker, code)?;
     match relation {
         Relation::Before => code.extend([W::I32Const(0), W::I32LtS]),
         Relation::After => code.extend([W::I32Const(0), W::I32GtS]),

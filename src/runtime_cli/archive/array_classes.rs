@@ -11,9 +11,10 @@ use std::{collections::HashMap, hash::DefaultHasher, hash::Hasher, mem};
 use javawc::wasm::{
     archive_runtime::{Import, MODULE},
     dynamic_class::{
-        CLASS_ID_BASE, MIRROR_ID, MIRROR_KIND, OBJECT_CLASS, PROXY_CLASS_KIND, PROXY_MIRROR_BASE,
-        PROXY_ORIGIN, SHARED_MIRROR_BASE, STANDARD_STREAM_DELEGATE, SYNTHETIC_INVOKE_MODULE,
-        SYNTHETIC_PROBE_MODULE, SYNTHETIC_TRANSFERS,
+        CLASS_ID_BASE, LOADER_CALLBACKS, MIRROR_ID, MIRROR_KIND, OBJECT_CLASS,
+        PLATFORM_LOADER_GLOBAL, PROXY_CLASS_KIND, PROXY_MIRROR_BASE, PROXY_ORIGIN,
+        ResourceReceiver, SHARED_MIRROR_BASE, STANDARD_STREAM_DELEGATE, SYNTHETIC_INVOKE_MODULE,
+        SYNTHETIC_PROBE_MODULE, SYNTHETIC_TRANSFERS, SYSTEM_LOADER_GLOBAL,
     },
 };
 use wasmtime::{
@@ -28,6 +29,7 @@ struct Entry {
     object: WeakGcRef,
     mirror: OwnedRooted<StructRef>,
     origin: Option<OwnedRooted<StructRef>>,
+    loader: Option<(ResourceReceiver, usize)>,
 }
 
 #[derive(Default)]
@@ -36,6 +38,7 @@ pub(super) struct ClassMirrors {
     array_hashes: HashMap<u64, Vec<(WeakGcRef, i32)>>,
     next_array_hash: u32,
     classifiers: HashMap<usize, Func>,
+    loader_callbacks: HashMap<usize, LoaderCallbacks>,
     recovered: Vec<(wasmtime::StructType, i32)>,
     interned: HashMap<i32, OwnedRooted<StructRef>>,
     proxies: proxies::ProxyClasses,
@@ -118,6 +121,7 @@ impl ClassMirrors {
             object,
             mirror,
             origin,
+            loader: None,
         });
         Ok(())
     }
@@ -163,6 +167,136 @@ pub(super) fn defined_object_class<T>(
     with_classes(caller, runtime, |classes, caller| {
         classes.lookup(caller, object.to_anyref())
     })
+}
+
+struct LoaderCallbacks {
+    classifier: Func,
+    methods: Vec<Option<Func>>,
+}
+
+// The classifier identifies a deployment within this store. Resolve the
+// exports once, even if multiple defining loaders share that deployment.
+// Weak receiver entries only retain the key, never the Java loader itself.
+pub(super) fn register_loader<T>(
+    caller: &mut Caller<'_, T>,
+    runtime: Runtime<T>,
+    object: Rooted<AnyRef>,
+    classifier: Func,
+    custom: bool,
+) -> Result<()> {
+    let image = classifier.to_raw(&mut *caller) as usize;
+    let mut has_callbacks = runtime(caller.data_mut())
+        .class_mirrors
+        .loader_callbacks
+        .contains_key(&image);
+    if !has_callbacks {
+        let methods: Vec<_> = LOADER_CALLBACKS
+            .iter()
+            .map(|op| caller.get_export(op.export).and_then(Extern::into_func))
+            .collect();
+        has_callbacks = methods.iter().any(Option::is_some);
+        if has_callbacks {
+            runtime(caller.data_mut())
+                .class_mirrors
+                .loader_callbacks
+                .insert(
+                    image,
+                    LoaderCallbacks {
+                        classifier,
+                        methods,
+                    },
+                );
+            // These loaders are shared via globals rather than function
+            // arguments. They can differ from the receiver of defineClass.
+            for name in [SYSTEM_LOADER_GLOBAL, PLATFORM_LOADER_GLOBAL] {
+                let global = runtime(caller.data_mut())
+                    .builtin_globals
+                    .get(name)
+                    .copied();
+                if let Some(global) = global
+                    && let Some(&shared) = global.get(&mut *caller).unwrap_anyref()
+                    && !Rooted::ref_eq(&*caller, &object, &shared)?
+                {
+                    record_transfer(caller, runtime, classifier, &Val::AnyRef(Some(shared)))?;
+                    attach_loader(caller, runtime, shared, ResourceReceiver::Loader, image)?;
+                }
+            }
+        }
+    }
+    // A later image may see the loader only through a Class mirror. Preserve
+    // custom subtypes even for older archives with no callback exports.
+    if custom || has_callbacks {
+        record_transfer(caller, runtime, classifier, &Val::AnyRef(Some(object)))?;
+    }
+    // Lookup.defineClass and defineHiddenClass use the anchor's existing
+    // loader, which may be the system or Spring Boot application loader.
+    if has_callbacks {
+        attach_loader(caller, runtime, object, ResourceReceiver::Loader, image)?;
+    }
+    Ok(())
+}
+
+fn attach_loader<T>(
+    caller: &mut Caller<'_, T>,
+    runtime: Runtime<T>,
+    object: Rooted<AnyRef>,
+    receiver: ResourceReceiver,
+    image: usize,
+) -> Result<()> {
+    with_classes(caller, runtime, |classes, caller| {
+        let hash = key(&*caller, &object)?;
+        for entry in classes.entries.get_mut(&hash).into_iter().flatten() {
+            if let Some(candidate) = entry.object.upgrade(&mut *caller)?
+                && Rooted::ref_eq(&*caller, &object, &candidate)?
+            {
+                entry.loader.get_or_insert((receiver, image));
+                break;
+            }
+        }
+        Ok(())
+    })
+}
+
+pub(super) fn call_loader<T>(
+    caller: &mut Caller<'_, T>,
+    runtime: Runtime<T>,
+    object: Rooted<AnyRef>,
+    slot: usize,
+    arguments: &[Val],
+    results: &mut [Val],
+) -> Result<bool> {
+    let target = with_classes(caller, runtime, |classes, caller| {
+        Ok(classes.entry(caller, object)?.and_then(|entry| {
+            let (receiver, image) = entry.loader?;
+            if receiver != LOADER_CALLBACKS[slot].receiver {
+                return None;
+            }
+            let loader = classes.loader_callbacks.get(&image)?;
+            Some((image, loader.classifier, loader.methods[slot]?))
+        }))
+    })?;
+    let Some((image, classifier, method)) = target else {
+        return Ok(false);
+    };
+    if let Some(local) = object_classifier(caller)
+        && local.to_raw(&mut *caller) as usize == image
+    {
+        return Ok(false);
+    }
+    call_classified(
+        caller,
+        runtime,
+        Some(classifier),
+        method,
+        arguments,
+        results,
+    )?;
+    if let Some(receiver) = LOADER_CALLBACKS[slot].result
+        && let Some(&value) = results[0].unwrap_anyref()
+    {
+        attach_loader(caller, runtime, value, receiver, image)?;
+    }
+    Ok(true)
 }
 
 pub(super) fn has_synthetic_dispatch<T>(

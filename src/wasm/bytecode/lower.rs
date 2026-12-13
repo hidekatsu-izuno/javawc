@@ -686,6 +686,7 @@ fn emit_linkage_throw<R: Read + Seek>(
         let mut detail = message.as_str();
         if let Some((owner, symbol)) = class_symbol
             && failure.class == Builtin::NoClassDefFoundError
+            && failure.definitions.direct.is_none()
         {
             cause = W::Call(link.missing_class_cause(owner, symbol, message));
             // If the array's leaf itself is absent, HotSpot names the
@@ -1074,6 +1075,13 @@ fn emit<'a, R: Read + Seek>(
             index,
             class_index,
         } => {
+            use crate::wasm::dynamic_class::InvocationKind;
+            let invocation = match kind {
+                CallKind::Static => InvocationKind::Static,
+                CallKind::Special => InvocationKind::Special,
+                CallKind::Virtual => InvocationKind::Virtual,
+                CallKind::Interface(_) => InvocationKind::Interface,
+            };
             let call = link.signature(&method.descriptor)?;
             let require_non_null = matches!(kind, CallKind::Static)
                 && method.class == "java/util/Objects"
@@ -1125,13 +1133,6 @@ fn emit<'a, R: Read + Seek>(
                     .missing_verification_dependency(nominal)
                     .is_some()
                 {
-                    use crate::wasm::dynamic_class::InvocationKind;
-                    let invocation = match kind {
-                        CallKind::Static => InvocationKind::Static,
-                        CallKind::Special => InvocationKind::Special,
-                        CallKind::Virtual => InvocationKind::Virtual,
-                        CallKind::Interface(_) => InvocationKind::Interface,
-                    };
                     if !invocation.is_static() {
                         let receiver = match invocation {
                             InvocationKind::Special => owner,
@@ -1256,13 +1257,16 @@ fn emit<'a, R: Read + Seek>(
             match target {
                 Ok(Some(function)) => code.push(W::Call(function)),
                 Ok(None) => code.push(W::Drop), // java.lang.Object constructor
-                Err(error) => linkage_throw(
-                    link,
-                    error,
-                    call.params.len() + usize::from(!matches!(kind, CallKind::Static)),
-                    call.result,
-                    code,
-                )?,
+                Err(mut error) => {
+                    link.invocation_error_message(method, invocation, *interface, &mut error);
+                    linkage_throw(
+                        link,
+                        error,
+                        call.params.len() + usize::from(!invocation.is_static()),
+                        call.result,
+                        code,
+                    )?;
+                }
             }
         }
         Op::Field {

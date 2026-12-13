@@ -57,8 +57,14 @@ pub(super) fn next(
     if policy == abi::HTTP_REDIRECT_NEVER || !follows {
         return Ok(None);
     }
-    let location: String = headers
-        .get(header::LOCATION)
+    // HttpURLConnection uses getHeaderField, HttpClient uses firstValue.
+    let locations = headers.get_all(header::LOCATION);
+    let location = if url_connection {
+        locations.iter().next_back()
+    } else {
+        locations.iter().next()
+    };
+    let location: String = location
         .ok_or(Failure::MissingLocation)?
         .as_bytes()
         .iter()
@@ -69,7 +75,8 @@ pub(super) fn next(
     if !url_connection && !super::super::uri::valid_reference(&location) {
         return Err(Failure::MalformedLocation(location));
     }
-    let address = resolve(&request.address, &location).ok_or(Error::HttpRequestUriInvalid)?;
+    let address =
+        resolve(&request.address, &location, url_connection).ok_or(Error::HttpRequestUriInvalid)?;
     let (scheme, _) = address
         .split_once(':')
         .ok_or(Error::HttpRequestUriInvalid)?;
@@ -183,7 +190,7 @@ fn same_origin(left: &str, right: &str) -> bool {
     }
 }
 
-fn resolve(base: &str, location: &str) -> Option<String> {
+fn resolve(base: &str, location: &str, url_connection: bool) -> Option<String> {
     if !valid_location(location) {
         return None;
     }
@@ -215,15 +222,21 @@ fn resolve(base: &str, location: &str) -> Option<String> {
     let path = rest[authority_end..].split(['?', '#']).next()?;
     let directory = path.rsplit_once('/').map_or("", |(dir, _)| dir);
     let boundary = location.find(['?', '#']).unwrap_or(location.len());
-    if path.is_empty() && boundary == 0 {
+    if url_connection && location.is_empty() {
+        return Some(base.to_owned());
+    }
+    if !url_connection && path.is_empty() && boundary == 0 {
         return Some(format!("{origin}{location}"));
     }
-    let path = format!("{directory}/{}", &location[..boundary]);
-    Some(format!(
-        "{origin}{}{}",
-        normalize(&path),
-        &location[boundary..]
-    ))
+    let joined = format!("{directory}/{}", &location[..boundary]);
+    let resolved = if !url_connection {
+        normalize(&joined)
+    } else if path.is_empty() || boundary == 0 {
+        joined
+    } else {
+        super::super::url::normalize_relative_path(&joined)
+    };
+    Some(format!("{origin}{resolved}{}", &location[boundary..]))
 }
 
 pub(super) fn normalize(path: &str) -> String {
@@ -347,12 +360,12 @@ mod tests {
             ("///new", "https://example.test/new"),
             ("./%2e/new", "https://example.test/a/b/%2e/new"),
         ] {
-            assert_eq!(resolve(base, location).as_deref(), Some(expected));
+            assert_eq!(resolve(base, location, false).as_deref(), Some(expected));
         }
-        assert!(resolve(base, "/new%Q0").is_none());
-        assert!(resolve(base, "bad scheme:other").is_none());
+        assert!(resolve(base, "/new%Q0", false).is_none());
+        assert!(resolve(base, "bad scheme:other", false).is_none());
         assert_eq!(
-            resolve("http://example.test", "?q=1").as_deref(),
+            resolve("http://example.test", "?q=1", false).as_deref(),
             Some("http://example.test?q=1")
         );
     }

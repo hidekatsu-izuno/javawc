@@ -107,7 +107,7 @@ impl Method {
         (LocalTime, "with", TIME_WITH) => Self::With(false),
         (LocalDateTime, "with", DATE_TIME_WITH | CHRONO_DATE_TIME_WITH) => Self::With(descriptor != DATE_TIME_WITH),
         (ChronoLocalDateTime, "with", CHRONO_DATE_TIME_WITH) => Self::With(false),
-        (DATE | LocalTime | LocalDateTime, "adjustInto", APPLY) => Self::ApplyThis,
+        (DATE | CHRONO_DATE | ChronoLocalDateTime | LocalTime | LocalDateTime, "adjustInto", APPLY) => Self::ApplyThis,
     }
 
     pub(in crate::wasm::bytecode) fn signatures(
@@ -479,7 +479,23 @@ fn apply_this<R: Read + Seek>(
     code.push(W::LocalGet(1));
     if builtin != LocalTime {
         chrono_field("EPOCH_DAY", linker, code);
-        if builtin == DATE {
+        if matches!(builtin, CHRONO_DATE | ChronoLocalDateTime) {
+            code.push(W::LocalGet(0));
+            if builtin == ChronoLocalDateTime {
+                code.push(W::Call(virtual_call(
+                    builtin,
+                    "toLocalDate",
+                    "()Ljava/time/chrono/ChronoLocalDate;",
+                    linker,
+                )?));
+            }
+            code.push(W::Call(virtual_call(
+                CHRONO_DATE,
+                "toEpochDay",
+                "()J",
+                linker,
+            )?));
+        } else if builtin == DATE {
             field(class, 0, 0, code);
         } else {
             field(class, 0, 0, code);
@@ -487,12 +503,24 @@ fn apply_this<R: Read + Seek>(
         }
         code.push(W::Call(with));
     }
-    if builtin != DATE {
+    if !matches!(builtin, DATE | CHRONO_DATE) {
         chrono_field("NANO_OF_DAY", linker, code);
         if builtin == LocalTime {
             field(class, 0, 0, code);
         } else {
-            field(class, 1, 0, code);
+            if builtin == ChronoLocalDateTime {
+                code.extend([
+                    W::LocalGet(0),
+                    W::Call(virtual_call(
+                        builtin,
+                        "toLocalTime",
+                        "()Ljava/time/LocalTime;",
+                        linker,
+                    )?),
+                ]);
+            } else {
+                field(class, 1, 0, code);
+            }
             code.push(W::Call(virtual_call(
                 LocalTime,
                 "toNanoOfDay",

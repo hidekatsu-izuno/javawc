@@ -8,9 +8,10 @@ use std::{
 use wasm_encoder::{BlockType, Instruction as W};
 
 use super::super::{
-    field_type,
+    concat::word,
+    exceptions, field_type,
     link::Linker,
-    signature_resolution::{MethodSearch, missing_signature, missing_type},
+    signature_resolution::{MethodSearch, SignatureFailure, signature_failure, type_failure},
 };
 use super::{Classes, Kind, PUBLIC, Registry, declared_ids, records::MissingType};
 use crate::java::classfile::STATIC;
@@ -41,24 +42,23 @@ impl Failures {
             for field in &file.fields {
                 let mut error = None;
                 field_type(&field.descriptor, |name| {
-                    error = missing_type(&mut linker.classes, name);
+                    error = type_failure(&mut linker.classes, name);
                     Ok(0)
                 })?;
-                if let Some(name) = error {
+                if let Some(mut failure) = error {
                     // The Java 8 and 11 reflection paths report a reference
                     // field's descriptor, including the leading L and trailing ;.
-                    let name = if linker.classes.target_release() <= 11
+                    if failure.definitions.direct.is_none()
+                        && linker.classes.target_release() <= 11
                         && field
                             .descriptor
                             .strip_prefix('L')
                             .and_then(|d| d.strip_suffix(';'))
-                            == Some(name.as_str())
+                            == Some(failure.detail.as_str())
                     {
-                        field.descriptor.clone()
-                    } else {
-                        name
-                    };
-                    self.register(owner, kind, field.access, name, None, linker)?;
+                        failure.detail = field.descriptor.clone();
+                    }
+                    self.register(owner, kind, field.access, failure, linker)?;
                     if field.access & PUBLIC != 0 {
                         break;
                     }
@@ -71,8 +71,8 @@ impl Failures {
                 {
                     continue;
                 }
-                if let Some((name, index, _)) = missing_signature(&mut linker.classes, method)? {
-                    self.register(owner, kind, method.access, name, index, linker)?;
+                if let Some(failure) = signature_failure(&mut linker.classes, method)? {
+                    self.register(owner, kind, method.access, failure, linker)?;
                     if method.access & PUBLIC != 0 {
                         break;
                     }
@@ -87,11 +87,10 @@ impl Failures {
         owner: u32,
         kind: Kind,
         access: u16,
-        name: String,
-        index: Option<u16>,
+        failure: SignatureFailure,
         linker: &mut Linker<R>,
     ) -> Result<()> {
-        let marker = if let Some(index) = index
+        let marker = if let Some(index) = failure.exception_index
             && (linker.classes.archive_key(owner).is_some()
                 || linker.classes.defined_identity(owner).is_some())
         {
@@ -103,8 +102,18 @@ impl Failures {
             let id = self.errors.len() as u32;
             self.errors.push(Failure::Constant(code));
             !id
+        } else if let Some(error) = failure.definitions.direct {
+            let mut code = Vec::new();
+            exceptions::throw_new_with_message(
+                linker.exception(error.builtin()),
+                W::Call(word(&failure.detail, linker)),
+                &mut code,
+            );
+            let id = self.errors.len() as u32;
+            self.errors.push(Failure::Constant(code));
+            !id
         } else {
-            *self.names.entry(name).or_insert_with_key(|name| {
+            *self.names.entry(failure.detail).or_insert_with_key(|name| {
                 let id = self.errors.len() as u32;
                 self.errors
                     .push(Failure::Descriptor(MissingType::new(name, linker)));

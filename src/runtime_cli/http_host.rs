@@ -219,7 +219,7 @@ impl WasiHttpHooks for Routing {
                         .await?;
                 (response, driver)
             } else if prefer_h2 {
-                cleartext::send(request, options, Some(&clear_pool)).await?
+                cleartext::send(request, options, Some(&clear_pool), true).await?
             } else {
                 let (response, driver) = http_tls::send_cleartext(request, options).await?;
                 (response, Some(driver))

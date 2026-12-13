@@ -11,6 +11,11 @@ const COLLECTIONS: Builtin = Builtin::Collections(collections::Class::Collection
 pub(super) const RULES_SLOT: u32 = 1;
 pub(super) const RULE_ZONE: u32 = 0;
 const LOCAL_DATE_TIME: &str = "Ljava/time/LocalDateTime;";
+pub(super) const DATE_TIME_ZONE: &str =
+    "(Ljava/time/LocalDate;Ljava/time/LocalTime;Ljava/time/ZoneId;)Ljava/time/ZonedDateTime;";
+const COMPONENTS: &str = "(IIIIIIILjava/time/ZoneId;)Ljava/time/ZonedDateTime;";
+pub(super) const LOCAL_OFFSET_ZONE: &str =
+    "(Ljava/time/LocalDateTime;Ljava/time/ZoneOffset;Ljava/time/ZoneId;)Ljava/time/ZonedDateTime;";
 const AT_LOCAL: &str = "(Ljava/time/LocalDateTime;Ljava/time/ZoneId;)Ljava/time/ZonedDateTime;";
 pub(super) const OF_LOCAL: &str =
     "(Ljava/time/LocalDateTime;Ljava/time/ZoneId;Ljava/time/ZoneOffset;)Ljava/time/ZonedDateTime;";
@@ -26,6 +31,8 @@ pub(in crate::wasm::bytecode) enum Method {
     ValidOffsets,
     IsValidOffset,
     AtLocal(bool),
+    Parts(bool),
+    AtOffset(bool),
     AdjustLocal(bool),
     ToOffset,
     Text,
@@ -42,6 +49,8 @@ impl Method {
             Self::Offset(descriptor.contains(LOCAL_DATE_TIME)),
         (ZoneRules, "getValidOffsets", VALID_OFFSETS) => Self::ValidOffsets,
         (ZoneRules, "isValidOffset", "(Ljava/time/LocalDateTime;Ljava/time/ZoneOffset;)Z") => Self::IsValidOffset,
+        (Zoned, "of", DATE_TIME_ZONE | COMPONENTS) => Self::Parts(descriptor==COMPONENTS),
+        (Zoned, "ofStrict" | "ofInstant", LOCAL_OFFSET_ZONE) => Self::AtOffset(name=="ofStrict"),
         (Zoned, "of", AT_LOCAL) => Self::AtLocal(false),
         (Zoned, "ofLocal", OF_LOCAL) => Self::AtLocal(true),
         (Zoned, "with", "(Ljava/time/temporal/TemporalAdjuster;)Ljava/time/ZonedDateTime;" |
@@ -54,7 +63,11 @@ impl Method {
     pub(super) fn access(self) -> u16 {
         PUBLIC
             | match self {
-                Self::FixedRules | Self::AtLocal(_) | Self::SystemDefault => STATIC,
+                Self::FixedRules
+                | Self::AtLocal(_)
+                | Self::SystemDefault
+                | Self::Parts(_)
+                | Self::AtOffset(_) => STATIC,
                 Self::AdjustLocal(true) => BRIDGE | SYNTHETIC,
                 _ => 0,
             }
@@ -129,6 +142,36 @@ impl Method {
                 ]);
                 Ok(Vec::new())
             }
+            Self::Parts(components) => {
+                let (count, compose) = if components {
+                    (
+                        7,
+                        instant::static_call(
+                            class,
+                            Builtin::LocalDateTime,
+                            "of",
+                            "(IIIIIII)Ljava/time/LocalDateTime;",
+                            linker,
+                        )?,
+                    )
+                } else {
+                    (2, local_date_time::compose(linker)?)
+                };
+                code.extend((0..count).map(W::LocalGet));
+                code.extend([
+                    W::Call(compose),
+                    W::LocalGet(count),
+                    W::Call(instant::static_call(
+                        class,
+                        Zoned.builtin(),
+                        "of",
+                        AT_LOCAL,
+                        linker,
+                    )?),
+                ]);
+                Ok(vec![])
+            }
+            Self::AtOffset(strict) => at_offset(strict, class, linker, code),
             Self::AtLocal(true) => {
                 linker.builtin_instance(Zoned.builtin());
                 at_local(class, linker, code)
@@ -576,5 +619,126 @@ fn adjust_local<R: Read + Seek>(
     )?;
     code.extend([W::LocalGet(1), W::LocalGet(0), W::Call(adjust)]);
     linker.checked_cast(class, 2, code);
+    Ok(vec![PAYLOAD])
+}
+
+// A valid explicit offset disambiguates the two sides of a fold. Unlike
+// ofLocal, ofInstant keeps the instant even when the offset is invalid.
+fn at_offset<R: Read + Seek>(
+    strict: bool,
+    class: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    for (i, label) in ["localDateTime", "offset", "zone"].into_iter().enumerate() {
+        require_nonnull(i as u32, label, linker, code);
+    }
+    code.extend([
+        W::LocalGet(2),
+        W::Call(virtual_call(
+            ZoneId.builtin(),
+            "getRules",
+            GET_RULES,
+            linker,
+        )?),
+        W::LocalGet(0),
+        W::Call(virtual_call(
+            RULES_CLASS,
+            "getValidOffsets",
+            VALID_OFFSETS,
+            linker,
+        )?),
+        W::LocalTee(3),
+        W::LocalGet(1),
+        W::Call(virtual_call(
+            LIST,
+            "contains",
+            "(Ljava/lang/Object;)Z",
+            linker,
+        )?),
+        W::If(BlockType::Empty),
+    ]);
+    let epoch = virtual_call(
+        Builtin::LocalDateTime,
+        "toEpochSecond",
+        "(Ljava/time/ZoneOffset;)J",
+        linker,
+    )?;
+    let nano = virtual_call(Builtin::LocalDateTime, "getNano", "()I", linker)?;
+    code.extend([
+        W::LocalGet(0),
+        W::LocalGet(1),
+        W::Call(epoch),
+        W::LocalGet(0),
+        W::Call(nano),
+        W::LocalGet(1),
+        W::LocalGet(2),
+        W::StructNew(class),
+        W::Return,
+        W::End,
+    ]);
+    if strict {
+        code.extend([
+            W::LocalGet(3),
+            W::Call(virtual_call(LIST, "isEmpty", "()Z", linker)?),
+            W::If(BlockType::Result(PAYLOAD)),
+        ]);
+        code.push(W::Call(concat::word("LocalDateTime '", linker)));
+        concat::object_string(0, linker, code)?;
+        code.push(W::Call(concat::word("' does not exist in zone '", linker)));
+        concat::object_string(2, linker, code)?;
+        code.extend([
+            W::Call(concat::word(
+                "' due to a gap in the local time-line, typically caused by daylight savings",
+                linker,
+            )),
+            W::Call(linker.concatenate_strings(5)),
+            W::Else,
+        ]);
+        code.push(W::Call(concat::word("ZoneOffset '", linker)));
+        concat::object_string(1, linker, code)?;
+        code.push(W::Call(concat::word(
+            "' is not valid for LocalDateTime '",
+            linker,
+        )));
+        concat::object_string(0, linker, code)?;
+        code.push(W::Call(concat::word("' in zone '", linker)));
+        concat::object_string(2, linker, code)?;
+        code.extend([
+            W::Call(concat::word("'", linker)),
+            W::Call(linker.concatenate_strings(7)),
+            W::End,
+            W::LocalSet(3),
+        ]);
+        exceptions::throw_new_with_message(
+            linker.exception(Builtin::DateTimeException),
+            W::LocalGet(3),
+            code,
+        );
+    } else {
+        code.extend([
+            W::LocalGet(0),
+            W::LocalGet(1),
+            W::Call(epoch),
+            W::LocalGet(0),
+            W::Call(nano),
+            W::I64ExtendI32S,
+            W::Call(instant::static_call(
+                class,
+                Builtin::Instant,
+                "ofEpochSecond",
+                "(JJ)Ljava/time/Instant;",
+                linker,
+            )?),
+            W::LocalGet(2),
+            W::Call(instant::static_call(
+                class,
+                Zoned.builtin(),
+                "ofInstant",
+                AT_INSTANT,
+                linker,
+            )?),
+        ]);
+    }
     Ok(vec![PAYLOAD])
 }

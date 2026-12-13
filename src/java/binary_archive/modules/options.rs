@@ -6,6 +6,7 @@ const ALL_UNNAMED: &str = "ALL-UNNAMED";
 pub struct ModuleOptions {
     pub(super) roots: Vec<String>,
     access: Vec<AccessOverride>,
+    native: std::collections::BTreeSet<String>,
 }
 
 #[cfg(test)]
@@ -42,19 +43,68 @@ struct AccessOverride {
 }
 
 impl ModuleOptions {
+    /// The JAR launcher grants access to all unnamed modules. Unlike command
+    /// line overrides, unknown module/package pairs are silently ignored.
+    pub(super) fn add_manifest_access(
+        &mut self,
+        manifest: &crate::java::manifest::Manifest,
+        resolved: &std::collections::HashSet<&str>,
+        system: &crate::java::platform::SystemModules,
+    ) {
+        for (attribute, option) in [
+            ("Add-Exports", "--add-exports"),
+            ("Add-Opens", "--add-opens"),
+        ] {
+            let Some(value) = manifest.get(attribute) else {
+                continue;
+            };
+            for token in value.split(' ') {
+                let Some((source, package)) = token.split_once('/') else {
+                    continue;
+                };
+                if resolved.contains(source)
+                    && system
+                        .descriptors
+                        .get(source)
+                        .is_some_and(|m| m.packages.contains(package))
+                    && !self.package_access(source, package, None, option == "--add-opens")
+                {
+                    self.access.push(AccessOverride {
+                        option,
+                        source: source.to_owned(),
+                        package: Some(package.to_owned()),
+                        targets: vec![ALL_UNNAMED.to_owned()],
+                    });
+                }
+            }
+        }
+    }
+
     pub fn recognizes(option: &str) -> bool {
         matches!(
             option,
-            "--add-modules" | "--add-reads" | "--add-exports" | "--add-opens"
+            "--add-modules"
+                | "--add-reads"
+                | "--add-exports"
+                | "--add-opens"
+                | "--enable-native-access"
         )
     }
 
     pub fn is_empty(&self) -> bool {
-        self.roots.is_empty() && self.access.is_empty()
+        self.roots.is_empty() && self.access.is_empty() && self.native.is_empty()
+    }
+
+    pub(super) fn has_native_access_option(&self) -> bool {
+        !self.native.is_empty()
+    }
+
+    pub(crate) fn native_access(&self, name: Option<&str>) -> bool {
+        self.native.contains(name.unwrap_or(ALL_UNNAMED))
     }
 
     pub(super) fn has_access_overrides(&self) -> bool {
-        !self.access.is_empty()
+        !self.access.is_empty() || !self.native.is_empty()
     }
 
     pub fn add(&mut self, option: &str, value: &str) -> Result<()> {
@@ -63,6 +113,14 @@ impl ModuleOptions {
                 .split(',')
                 .all(|name| !name.is_empty() && !name.contains('='))
         };
+        if option == "--enable-native-access" {
+            ensure!(
+                active(value),
+                "{option} requires a comma-separated module list"
+            );
+            self.native.extend(value.split(',').map(str::to_owned));
+            return Ok(());
+        }
         if option == "--add-modules" {
             ensure!(
                 active(value),
@@ -167,6 +225,13 @@ impl ModuleOptions {
                         rule.option
                     ));
                 }
+            }
+        }
+        for name in &self.native {
+            if name != ALL_UNNAMED && !module_exists(name) {
+                warnings.push(format!(
+                    "Unknown module: {name} specified to --enable-native-access"
+                ));
             }
         }
         warnings

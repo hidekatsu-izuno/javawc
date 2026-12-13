@@ -352,16 +352,27 @@ fn initialize_tls<T>(
     Ok(status(result))
 }
 
+// Synchronous operations may read directly from the packed guest array.
+// Only owned results can survive the borrow or a subsequent guest call.
+fn with_bytes<T, R>(
+    caller: &mut Caller<'_, T>,
+    array: &GuestArray,
+    start: i32,
+    len: i32,
+    read: impl FnOnce(&[u8]) -> R,
+) -> Result<R> {
+    array.with_i8_range(caller, u32::try_from(start)?, usize::try_from(len)?, read)
+}
+
 fn read_bytes<T>(
     caller: &mut Caller<'_, T>,
     array: &GuestArray,
     start: i32,
     len: i32,
 ) -> Result<Zeroizing<Vec<u8>>> {
-    let source = GuestBytes::new(&*caller, array, start, len)?;
-    let mut output = Zeroizing::new(vec![0; source.len()]);
-    source.copy_to(caller, 0, &mut output)?;
-    Ok(output)
+    with_bytes(caller, array, start, len, |bytes| {
+        Zeroizing::new(bytes.to_vec())
+    })
 }
 
 pub(super) fn link<T: 'static>(
@@ -386,11 +397,9 @@ pub(super) fn link<T: 'static>(
         |mut caller: Caller<'_, T>, handle: Handle, key: GuestArray| {
             let state = state::<Digest, _>(&caller, &handle)?;
             let length = key.len(&caller)? as i32;
-            let key = GuestBytes::new(&caller, &key, 0, length)?;
-            let mut bytes = Zeroizing::new(vec![0; key.len()]);
-            key.copy_to(&mut caller, 0, &mut bytes)?;
-            let result = state.lock().expect("digest state").init(&bytes);
-            Ok(result)
+            with_bytes(&mut caller, &key, 0, length, |bytes| {
+                state.lock().expect("digest state").init(bytes)
+            })
         },
     )?;
     linker.func_wrap(
@@ -406,23 +415,9 @@ pub(super) fn link<T: 'static>(
             let Some(array) = array else {
                 return Ok(digest.update(&[offset as u8]));
             };
-            let input = GuestBytes::new(&caller, &array, offset, length)?;
-            if input.len() == 0 {
-                return Ok(digest.update(&[]));
-            }
-            let mut scratch = [0; 8192];
-            let mut copied = 0;
-            while copied < input.len() {
-                let count = (input.len() - copied).min(scratch.len());
-                let chunk = &mut scratch[..count];
-                input.copy_to(&mut caller, copied, chunk)?;
-                let status = digest.update(chunk);
-                if status != jca::OK {
-                    return Ok(status);
-                }
-                copied += count;
-            }
-            Ok(jca::OK)
+            with_bytes(&mut caller, &array, offset, length, |bytes| {
+                digest.update(bytes)
+            })
         },
     )?;
     linker.func_wrap(

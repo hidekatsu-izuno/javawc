@@ -31,17 +31,6 @@ pub(super) fn find<R: Read + Seek>(
     let bytes = linker.classes.load("[B")?;
     let input = linker.builtin_instance(Builtin::DataInputStream);
     let replace = virtual_call(Builtin::String, "replace", "(CC)Ljava/lang/String;", linker)?;
-    let find = linker
-        .special_call(
-            class,
-            &MethodRef {
-                class: LOADER.name().into(),
-                name: "findResource".into(),
-                descriptor: RESOURCE.into(),
-            },
-            false,
-        )?
-        .0;
     let define = linker
         .special_call(
             class,
@@ -55,15 +44,19 @@ pub(super) fn find<R: Read + Seek>(
         .0;
     let close = virtual_call(Builtin::InputStream, "close", "()V", linker)?;
     nonnull(NAME, linker, code);
+    // Use the defining package for manifest and sealing checks as well.
+    lookup::remap_name(NAME, false, linker, code)?;
     code.extend([
-        W::LocalGet(0),
         W::LocalGet(NAME),
         W::I32Const(i32::from(b'.')),
         W::I32Const(i32::from(b'/')),
         W::Call(replace),
         W::Call(concat::word(".class", linker)),
         W::Call(linker.concatenate_strings(2)),
-        W::Call(find),
+        W::LocalSet(RESOURCE_URL),
+    ]);
+    resource_cursor::create(class, false, Some(RESOURCE_URL), linker, code)?;
+    code.extend([
         W::LocalTee(RESOURCE_URL),
         W::RefIsNull,
         W::If(BlockType::Empty),

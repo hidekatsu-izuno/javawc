@@ -2,21 +2,25 @@
 use super::{
     Signature,
     classes::{Classes, package},
-    exceptions::{Builtin, DefinitionDepth, LinkageFailure},
+    exceptions::{Builtin, DefinitionTrace, LinkageFailure},
     platform,
 };
 use crate::java::classfile::Method;
 use anyhow::Result;
 use std::io::{Read, Seek};
 
-pub(super) fn missing_type<R: Read + Seek>(classes: &mut Classes<R>, name: &str) -> Option<String> {
-    missing_type_detail(classes, name).map(|(name, _)| name)
+/// A descriptor may refer to an absent class or to a class whose definition
+/// failed. Only the former has a ClassNotFoundException cause.
+pub(super) struct SignatureFailure {
+    pub detail: String,
+    pub definitions: DefinitionTrace,
+    pub exception_index: Option<u16>,
 }
 
-fn missing_type_detail<R: Read + Seek>(
+pub(super) fn type_failure<R: Read + Seek>(
     classes: &mut Classes<R>,
     name: &str,
-) -> Option<(String, DefinitionDepth)> {
+) -> Option<SignatureFailure> {
     let component = if name.starts_with('[') {
         name.trim_start_matches('[')
             .strip_prefix('L')?
@@ -33,39 +37,44 @@ fn missing_type_detail<R: Read + Seek>(
     }
     let error = classes.load(component).err()?;
     let failure = error.downcast_ref::<LinkageFailure>()?;
-    if failure.class != Builtin::NoClassDefFoundError {
+    if failure.class != Builtin::NoClassDefFoundError && failure.definitions.direct.is_none() {
         return None;
     }
     let missing = failure.message.as_deref()?;
-    Some((
-        if missing == component { name } else { missing }.to_owned(),
-        failure.definitions,
-    ))
+    Some(SignatureFailure {
+        detail: if failure.definitions.direct.is_none() && missing == component {
+            name
+        } else {
+            missing
+        }
+        .to_owned(),
+        definitions: failure.definitions,
+        exception_index: None,
+    })
 }
 
-pub(super) fn missing_signature<R: Read + Seek>(
+pub(super) fn signature_failure<R: Read + Seek>(
     classes: &mut Classes<R>,
     method: &Method,
-) -> Result<Option<(String, Option<u16>, DefinitionDepth)>> {
-    let mut missing = None;
+) -> Result<Option<SignatureFailure>> {
+    let mut failure = None;
     Signature::parse(&method.descriptor, |name| {
-        if missing.is_none() {
-            missing = missing_type_detail(classes, name);
+        if failure.is_none() {
+            failure = type_failure(classes, name);
         }
         Ok(0)
     })?;
-    Ok(missing
-        .map(|(name, depth)| (name, None, depth))
-        .or_else(|| {
-            method
-                .exceptions
-                .iter()
-                .zip(&method.exception_indices)
-                .find_map(|(name, &index)| {
-                    missing_type_detail(classes, name)
-                        .map(|(missing, depth)| (missing, Some(index), depth))
-                })
-        }))
+    Ok(failure.or_else(|| {
+        method
+            .exceptions
+            .iter()
+            .zip(&method.exception_indices)
+            .find_map(|(name, &index)| {
+                let mut failure = type_failure(classes, name)?;
+                failure.exception_index = Some(index);
+                Some(failure)
+            })
+    }))
 }
 
 /// Class.getMethod searches the superclass first. Java 8 returns its result

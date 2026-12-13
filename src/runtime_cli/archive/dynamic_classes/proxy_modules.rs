@@ -117,6 +117,35 @@ pub(super) fn link<T: 'static>(
     )?;
     linker.func_wrap(
         MODULE,
+        Import::ModuleCanUse.name(),
+        move |mut caller: Caller<'_, T>, owner: Object, service: Object| -> Result<i32> {
+            let Some(name) = text(&mut caller, owner, MODULE_NAME)? else {
+                return Ok(1);
+            };
+            let service = string_units(&mut caller, Val::AnyRef(Some(service.to_anyref())))?
+                .context("missing service name")?;
+            let service = String::from_utf16_lossy(&service);
+            let classes = &state(caller.data_mut()).defined_classes.archive_classes;
+            Ok(i32::from(classes.module_uses.get(&name).is_some_and(
+                |uses| uses.automatic || uses.services.contains(&service),
+            )))
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
+        Import::ReadModuleNativeAccess.name(),
+        move |mut caller: Caller<'_, T>, module: Object| -> Result<i32> {
+            let name = text(&mut caller, module, MODULE_NAME)?;
+            let archives = &state(caller.data_mut()).defined_classes.archive_classes;
+            // Older command images have no grant catalogue.
+            Ok(archives
+                .native_access
+                .as_ref()
+                .map_or(-1, |access| i32::from(access.allows(name.as_deref()))))
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
         Import::ReadProxyModule.name(),
         move |mut caller: Caller<'_, T>, owner: Object, target: Object| {
             let owner = Module::read(&mut caller, owner)?;
@@ -293,8 +322,8 @@ pub(super) fn package_access<T>(
     open: bool,
 ) -> Result<Option<bool>> {
     let owner_id = module_id(caller, owner)?;
-    if owner_id >= 0 && accessor.is_none() {
-        return Ok(None);
+    if owner_id == 0 {
+        return Ok(Some(true));
     }
     let accessor = accessor
         .map(|module| Module::read(caller, module))
@@ -318,27 +347,49 @@ pub(super) fn package_access<T>(
             .is_some_and(|module| module.id == owner_id || module.is_base() && (!legacy || !open));
         return Ok(Some(contained && (qualified || !open && unconditional)));
     }
-    if let Some(accessor) = accessor {
-        if accessor.is_base() {
-            let owner = Module::read(caller, owner)?;
-            let opened = with_modules(caller, state, |modules, caller| {
+    let owner = Module::read(caller, owner)?;
+    if let Some(target) = &accessor {
+        if target.is_base()
+            && with_modules(caller, state, |modules, caller| {
                 modules.is_private_open(caller, &owner, &package)
-            })?;
-            if opened {
-                return Ok(Some(true));
-            }
+            })?
+        {
+            return Ok(Some(true));
         }
-        if accessor.id < 0 && !open {
-            let owner = Module::read(caller, owner)?;
-            let granted = with_modules(caller, state, |modules, caller| {
-                modules.has_access(caller, accessor.id, &owner, Some(&package))
-            })?;
-            if granted {
-                return Ok(Some(true));
-            }
+        if target.id < 0
+            && !open
+            && with_modules(caller, state, |modules, caller| {
+                modules.has_access(caller, target.id, &owner, Some(&package))
+            })?
+        {
+            return Ok(Some(true));
         }
     }
-    Ok(None)
+    // Module IDs are local to a compiled image. Resolve grants against
+    // the command's catalogue by name, after dynamic proxy adjustments.
+    let same = match &accessor {
+        Some(target) => owner.same(caller, target)?,
+        None => false,
+    };
+    let Some(name) = owner.name.as_deref() else {
+        return Ok(Some(true));
+    };
+    let archives = &state(caller.data_mut()).defined_classes.archive_classes;
+    let Some(packages) = archives.module_access.get(name) else {
+        return Ok(None);
+    };
+    let Some(access) = packages.get(&package) else {
+        // Older images omit packages without external grants. Let their
+        // compiled membership check decide self-access in that case.
+        return Ok((!same).then_some(false));
+    };
+    let targets = if open { &access.opens } else { &access.exports };
+    // An unqualified query differs from one targeting an unnamed module.
+    Ok(Some(
+        same || accessor
+            .as_ref()
+            .map_or(targets.all, |target| targets.allows(target.name.as_deref())),
+    ))
 }
 
 fn configure<T>(

@@ -5,6 +5,8 @@ use crate::wasm::archive_runtime::chrono::Field;
 use wasm_encoder::RefType;
 
 mod queries;
+mod zoned;
+pub(in crate::wasm::bytecode) use queries::{chrono_local_query, default_query};
 
 const ACCESSOR: Builtin = Builtin::Temporal(temporal::Class::Accessor);
 const TEMPORAL_FIELD: Builtin = Builtin::Temporal(temporal::Class::Field);
@@ -30,10 +32,13 @@ pub(in crate::wasm::bytecode) enum Access {
 #[derive(Clone, Copy)]
 pub(in crate::wasm::bytecode) enum Method {
     Parse(bool),
-    Access(Access),
-    Query,
+    Access(Class, Access),
+    SupportsUnit(Class),
+    ZonedFrom,
+    Query(Class),
     Factory(queries::Kind),
     QueryFrom,
+    ZoneFrom(Class),
     OffsetFrom,
     TimeFrom,
     OffsetParse(Class, bool),
@@ -46,17 +51,23 @@ impl Method {
             Self::Parse(false),
         (Formatter, "parse", "(Ljava/lang/CharSequence;Ljava/time/temporal/TemporalQuery;)Ljava/lang/Object;") =>
             Self::Parse(true),
-        (Parsed, "isSupported", SUPPORTS) => Self::Access(Access::Supports),
-        (Parsed, "get", "(Ljava/time/temporal/TemporalField;)I") => Self::Access(Access::Int),
-        (Parsed, "getLong", LONG) => Self::Access(Access::Long),
-        (Parsed, "range", RANGE) => Self::Access(Access::Range),
-        (Parsed, "query", QUERY) => Self::Query,
+        (Parsed | Zoned | OffsetDateTime | OffsetTime | ZoneOffset, "isSupported", SUPPORTS) => Self::Access(class,Access::Supports),
+        (Parsed | Zoned | OffsetDateTime | OffsetTime | ZoneOffset | Chrono, "get", "(Ljava/time/temporal/TemporalField;)I") => Self::Access(class,Access::Int),
+        (Parsed | Zoned | OffsetDateTime | OffsetTime | ZoneOffset | Chrono, "getLong", LONG) => Self::Access(class,Access::Long),
+        (Parsed | Zoned | OffsetDateTime | OffsetTime | ZoneOffset | Chrono, "range", RANGE) => Self::Access(class,Access::Range),
+        (Parsed | Zoned | OffsetDateTime | OffsetTime | ZoneOffset | Chrono, "query", QUERY) => Self::Query(class),
+        (Chrono | Zoned | OffsetDateTime | OffsetTime,"isSupported","(Ljava/time/temporal/TemporalUnit;)Z") => Self::SupportsUnit(class),
+        (Zoned,"from","(Ljava/time/temporal/TemporalAccessor;)Ljava/time/ZonedDateTime;") => Self::ZonedFrom,
+        (Queries, "chronology", FACTORY) => Self::Factory(queries::Kind::Chronology),
+        (Queries, "precision", FACTORY) => Self::Factory(queries::Kind::Precision),
         (Queries, "zoneId", FACTORY) => Self::Factory(queries::Kind::ZoneId),
         (Queries, "zone", FACTORY) => Self::Factory(queries::Kind::Zone),
         (Queries, "offset", FACTORY) => Self::Factory(queries::Kind::Offset),
         (Queries, "localDate", FACTORY) => Self::Factory(queries::Kind::LocalDate),
         (Queries, "localTime", FACTORY) => Self::Factory(queries::Kind::LocalTime),
         (QueryValue, "queryFrom", QUERY_FROM) => Self::QueryFrom,
+        (ZoneId, "from", "(Ljava/time/temporal/TemporalAccessor;)Ljava/time/ZoneId;") => Self::ZoneFrom(class),
+        (ZoneOffset, "from", "(Ljava/time/temporal/TemporalAccessor;)Ljava/time/ZoneOffset;") => Self::ZoneFrom(class),
         (OffsetTime, "from", "(Ljava/time/temporal/TemporalAccessor;)Ljava/time/OffsetTime;") => Self::TimeFrom,
         (OffsetDateTime, "parse", "(Ljava/lang/CharSequence;)Ljava/time/OffsetDateTime;") => Self::OffsetParse(class,false),
         (OffsetDateTime, "parse", "(Ljava/lang/CharSequence;Ljava/time/format/DateTimeFormatter;)Ljava/time/OffsetDateTime;") => Self::OffsetParse(class,true),
@@ -69,7 +80,12 @@ impl Method {
         PUBLIC
             | if matches!(
                 self,
-                Self::Factory(_) | Self::OffsetFrom | Self::TimeFrom | Self::OffsetParse(..)
+                Self::Factory(_)
+                    | Self::ZonedFrom
+                    | Self::ZoneFrom(_)
+                    | Self::OffsetFrom
+                    | Self::TimeFrom
+                    | Self::OffsetParse(..)
             ) {
                 STATIC
             } else {
@@ -85,11 +101,16 @@ impl Method {
     ) -> Result<Vec<ValType>> {
         match self {
             Self::Parse(query) => parse(query, class, linker, code),
-            Self::Access(access) => get(access, class, linker, code),
-            Self::Query => {
+            Self::Access(owner, access) => get(owner, access, class, linker, code),
+            Self::SupportsUnit(owner) => zoned::supports_unit(owner, linker, code),
+            Self::ZonedFrom => zoned::from(class, linker, code),
+            Self::Query(owner) => {
                 require_nonnull(1, "query", linker, code);
-                let query = virtual_call(TEMPORAL_QUERY, "queryFrom", QUERY_FROM, linker)?;
-                code.extend([W::LocalGet(1), W::LocalGet(0), W::Call(query)]);
+                if owner == Chrono {
+                    queries::chrono_zoned(linker, code)?;
+                } else {
+                    default_query(linker, code)?;
+                }
                 Ok(Vec::new())
             }
             Self::Factory(kind) => {
@@ -97,6 +118,10 @@ impl Method {
                 Ok(Vec::new())
             }
             Self::QueryFrom => queries::from(class, linker, code),
+            Self::ZoneFrom(owner) => {
+                local_time::from_temporal(owner.builtin(), linker, code)?;
+                Ok(vec![PAYLOAD])
+            }
             Self::OffsetFrom => queries::offset_date_time(class, linker, code),
             Self::TimeFrom => queries::offset_time(class, linker, code),
             Self::OffsetParse(kind, explicit) => {
@@ -237,6 +262,7 @@ fn parse<R: Read + Seek>(
 }
 
 fn get<R: Read + Seek>(
+    owner: Class,
     access: Access,
     class: u32,
     linker: &mut Linker<R>,
@@ -255,6 +281,10 @@ fn get<R: Read + Seek>(
     } else {
         super::super::documents::nonnull(1, linker, code);
     }
+    if owner == OffsetTime && matches!(access, Access::Int) {
+        temporal::get_int(linker, code, 2)?;
+        return Ok(vec![PAYLOAD]);
+    }
     let (method, descriptor) = match access {
         Access::Supports => ("isSupportedBy", "(Ljava/time/temporal/TemporalAccessor;)Z"),
         Access::Range => (
@@ -269,14 +299,16 @@ fn get<R: Read + Seek>(
         W::RefTestNonNull(HeapType::Concrete(chrono)),
         W::I32Eqz,
         W::If(BlockType::Empty),
-        W::LocalGet(1),
-        W::LocalGet(0),
-        W::Call(fallback),
     ]);
     if matches!(access, Access::Int) {
-        code.push(W::I32WrapI64);
+        temporal::get_int(linker, code, if owner == Parsed { 3 } else { 2 })?;
+    } else {
+        code.extend([W::LocalGet(1), W::LocalGet(0), W::Call(fallback)]);
     }
     code.extend([W::Return, W::End]);
+    if owner != Parsed {
+        return zoned::access(owner, access, class, linker, code);
+    }
     field(class, 0, 0, code);
     code.push(W::RefAsNonNull);
     field(chrono, 1, 1, code);

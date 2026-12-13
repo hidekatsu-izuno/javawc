@@ -5,6 +5,9 @@ import jakarta.annotation.Priority;
 import jakarta.enterprise.inject.Alternative;
 import jakarta.enterprise.inject.Stereotype;
 import jakarta.enterprise.inject.Typed;
+import jakarta.enterprise.inject.Produces;
+import jakarta.enterprise.inject.Disposes;
+import jakarta.enterprise.inject.IllegalProductException;
 import java.lang.annotation.ElementType;
 import java.lang.annotation.Target;
 import jakarta.annotation.PostConstruct;
@@ -59,9 +62,11 @@ public class ServletCdiProbe extends HttpServlet {
     }
 
     @Alternative
+    @Dependent
     public static class Disabled extends Regular {}
 
     @Alternative @Priority(20)
+    @Dependent
     public static class Fallback extends Regular {}
 
     @Preferred @Priority(20)
@@ -74,6 +79,7 @@ public class ServletCdiProbe extends HttpServlet {
     }
 
     @Typed(Limited.class) @Alternative @Priority(100)
+    @Dependent
     public static class Restricted extends Regular implements Limited {
         public String run() { return "limited"; }
     }
@@ -82,24 +88,188 @@ public class ServletCdiProbe extends HttpServlet {
     @Inject Provider<Regular> implementation;
     @Inject Limited limited;
 
+    @Dependent
+    public static class Scalars {
+        @Produces @Region("counter") static int counter = 17;
+        static void disposeCounter(@Disposes @Region("counter") int n) { disposedFields += n; }
+        @Produces static boolean enabled = true;
+        @Produces private byte small = -117;
+        @Produces static char letter() { return '\uff21'; }
+        @Produces short delta() { return -23001; }
+        @Produces static int size(byte small, short delta) { return small + delta; }
+        @Produces static long wide = 4294967301L;
+        @Produces float ratio() { return -1.25f; }
+        @Produces static double scale(float ratio) { return ratio / 2; }
+        @Produces @Region("nullable") static Long nothing() { return null; }
+        @Produces @Region("boxed") static Integer limit() { return 12; }
+    }
+
+    @Dependent
+    public static class ScalarSites {
+        final int size;
+        final Long wide;
+        final Provider<Integer> sizes;
+        @Inject boolean enabled;
+        @Inject Byte small;
+        @Inject char letter;
+        @Inject short delta;
+        @Inject double scale;
+        @Inject @Region("nullable") long zero;
+        @Inject @Region("nullable") Provider<Long> nullable;
+        @Inject @Region("boxed") int limit;
+        private String details;
+        @Inject ScalarSites(int size, Long wide, Provider<Integer> sizes) {
+            this.size = size;
+            this.wide = wide;
+            this.sizes = sizes;
+        }
+        @Inject void configure(long wide, float ratio, Character letter, Double scale) {
+            details = wide + ":" + ratio + ":" + (int) letter + ":" + scale;
+        }
+        String result() {
+            return enabled + ":" + small + ":" + (int) letter + ":" + delta + ":" + size
+                    + ":" + wide + ":" + scale + ":" + sizes.get() + ":" + limit
+                    + ":" + zero + ":" + (nullable.get() == null) + ":" + details;
+        }
+    }
+
+    @Inject ScalarSites scalars;
+
+    public static class Product<T> {
+        private final String text;
+        Product(String text) { this.text = text; }
+        public String text() { return text; }
+    }
+
+    @Dependent
+    public static class Ingredients {
+        static int destroyed;
+        @Produces @Region("base") private String base = "base";
+        @Produces @Region("prefix") static final String PREFIX = "prefix";
+        static void disposeInteger(@Disposes Product<Integer> product) {
+            if (product.text().equals("prefix-integer")) ++disposedIntegers;
+        }
+        @Produces static Product<Integer> integer(@Region("prefix") String prefix) {
+            return new Product<>(prefix + "-integer");
+        }
+        @PreDestroy void close() { ++destroyed; }
+    }
+
+    public interface Meter { int next(); }
+    public static class StandardMeter implements Meter, java.io.Serializable {
+        private int count;
+        public int next() { return ++count; }
+    }
+    public static class NonSerializableMeter implements Meter {
+        public int next() { return 0; }
+    }
+    public static class StepMeter extends StandardMeter {
+        @Override public int next() { return 10 * super.next(); }
+    }
+
+    @Dependent
+    public static class MeterPart {
+        static int destroyed;
+        @PreDestroy void stop() { ++destroyed; }
+    }
+
+    static int disposedRequests, disposedSessions, disposedIntegers, disposedFields;
+
+    @Dependent public static class Cleanup {
+        static int closed;
+        @PreDestroy void close() { ++closed; }
+    }
+
+    @Dependent public static class RequestMeters {
+        private void dispose(Cleanup cleanup, @Disposes @Region("request-meter") Meter meter) {
+            if (meter.next() == 3) ++disposedRequests;
+        }
+        @Produces @RequestScoped @Region("request-meter")
+        Meter requestMeter(MeterPart part) { return new StandardMeter(); }
+    }
+
+    @ApplicationScoped
+    public static class Products {
+        @Produces @ApplicationScoped @Region("app-meter")
+        static StandardMeter shared = new StepMeter();
+
+        @Produces @SessionScoped @Region("session-meter")
+        Meter sessionMeter() { return new StepMeter(); }
+        static void disposeSession(@Disposes @Region("session-meter") Meter meter) { ++disposedSessions; }
+
+        @Produces @SessionScoped @Region("invalid-meter")
+        Meter invalid() { return new NonSerializableMeter(); }
+
+        @Produces @RequestScoped @Region("null-meter")
+        Meter missing() { return null; }
+
+        private int count;
+        @Inject @Region("base") String base;
+        @Produces @Region("label") private String label(@Region("west") Service service) {
+            return base + "-" + service.id() + "-" + ++count;
+        }
+        @Produces Product<String> text(@Region("label") String label) {
+            return new Product<>(label);
+        }
+    }
+
+    @Inject @Region("app-meter") StandardMeter sharedMeter;
+    @Inject @Region("request-meter") Meter requestMeter;
+    @Inject @Region("request-meter") Provider<Meter> requestMeters;
+    @Inject @Region("session-meter") Meter sessionMeter;
+    @Inject @Region("null-meter") Meter missingMeter;
+    @Inject @Region("invalid-meter") Meter invalidMeter;
+
+    private String meters() {
+        String counters = sharedMeter.next() + ":" + requestMeter.next() + ":"
+                + requestMeters.get().next() + ":" + sessionMeter.next() + ":" + MeterPart.destroyed;
+        try {
+            invalidMeter.next();
+            return counters + ":nonserializable";
+        } catch (IllegalProductException expected) {
+            // The session producer declares an interface and returns an invalid instance.
+        }
+        try {
+            missingMeter.next();
+            return counters + ":accepted";
+        } catch (IllegalProductException e) {
+            return counters + ":rejected";
+        }
+    }
+
+    @Inject Product<Integer> integer;
+    @Inject Product<String> text;
+    @Inject Provider<Product<String>> texts;
+    @Inject @Region("base") Provider<String> bases;
+
+    private String products() {
+        return meters() + "/" + scalars.result() + "/" + integer.text() + "/" + text.text() + "/" + texts.get().text()
+                + "/" + bases.get() + "/" + Ingredients.destroyed + "/" + disposedRequests + ":" + Cleanup.closed
+                + ":" + disposedSessions + ":" + disposedIntegers + ":" + disposedFields;
+    }
+
     public interface Service { String id(); }
     public interface Special { String id(); }
 
+    @Dependent
     public static class Plain implements Service {
         public String id() { return "plain"; }
     }
 
     @Region(value = "east", note = "implementation")
+    @Dependent
     public static class East implements Service, Special {
         public String id() { return "east"; }
     }
 
     @Region("west")
+    @Dependent
     public static class West implements Service {
         public String id() { return "west"; }
     }
 
     @Vetoed
+    @Dependent
     public static class Hidden implements Service {
         public String id() { return "hidden"; }
     }
@@ -132,7 +302,10 @@ public class ServletCdiProbe extends HttpServlet {
         static int destroyed;
         private int value;
         private int id;
-        @PostConstruct void open() { id = ++created; }
+        @Inject Product<Integer> direct;
+        @Inject Provider<Product<Integer>> provider;
+        @Inject @Region("counter") int counter;
+        @PostConstruct void open() { id = ++created; provider.get(); }
         public int id() { return id; }
         public int advance(int amount) { return value += amount; }
         @PreDestroy void close() { ++destroyed; }
@@ -273,7 +446,7 @@ public class ServletCdiProbe extends HttpServlet {
     }
 
     public String result() {
-        return action.run() + "/" + implementation.get().run() + "/" + limited.run() + "/"
+        return products() + "/" + action.run() + "/" + implementation.get().run() + "/" + limited.run() + "/"
                 + Restricted.class.getAnnotation(Typed.class).value()[0].getSimpleName() + "/"
                 + implicit.id() + "/" + explicit.get().id() + "/" + east.id() + "/"
                 + any.get().id() + "/" + west.get().id() + "/"

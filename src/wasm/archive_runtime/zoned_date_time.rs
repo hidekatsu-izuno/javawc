@@ -244,6 +244,7 @@ pub fn offset_id(seconds: i32) -> String {
     }
 }
 
+#[derive(Clone)]
 pub struct Zone {
     pub id: String,
     pub fixed: Option<i32>,
@@ -664,6 +665,18 @@ pub fn parse_temporal(
     ))
 }
 
+pub const TEXT_STYLES: &[&str] = &[
+    "FULL",
+    "FULL_STANDALONE",
+    "SHORT",
+    "SHORT_STANDALONE",
+    "NARROW",
+    "NARROW_STANDALONE",
+];
+pub const TEXT_ERA: i32 = 0;
+pub const TEXT_MONTH: i32 = 1;
+pub const TEXT_DAY: i32 = 2;
+pub const TEXT_ISO: i32 = 3;
 pub const FORMAT_STYLES: &[&str] = &["FULL", "LONG", "MEDIUM", "SHORT"];
 pub const RESOLVERS: &[&str] = &["STRICT", "SMART", "LENIENT"];
 #[derive(Clone, Copy, PartialEq, Eq)]

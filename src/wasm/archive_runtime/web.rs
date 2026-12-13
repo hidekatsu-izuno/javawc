@@ -21,7 +21,7 @@ pub fn resource_address(archive: Option<&str>, member: &str) -> String {
     let mut address = String::from("jar:");
     address.push_str(&deployment_address(archive));
     address.push_str("!/");
-    encode_path(&mut address, member);
+    encode_member(&mut address, member);
     address
 }
 
@@ -39,7 +39,7 @@ pub fn nested_address(archive: &str) -> String {
 
 pub fn nested_resource_address(archive: &str, member: &str) -> String {
     let mut address = format!("jar:{}!/", nested_address(archive));
-    encode_path(&mut address, member);
+    encode_member(&mut address, member);
     address
 }
 
@@ -56,6 +56,16 @@ pub fn context_path(path: &str) -> String {
     let mut encoded = String::with_capacity(path.len());
     encode_path(&mut encoded, path);
     encoded
+}
+
+// JAR handlers receive a literal '$' in nested class names.
+fn encode_member(output: &mut String, member: &str) {
+    for (i, part) in member.split('$').enumerate() {
+        if i != 0 {
+            output.push('$');
+        }
+        encode_path(output, part);
+    }
 }
 
 fn encode_path(output: &mut String, path: &str) {

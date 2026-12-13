@@ -90,47 +90,70 @@ fn weight(table: &Table, text: &[u16], code_point: u32, width: usize) -> (u32, u
     (weight, width)
 }
 
-fn append_weight(table: &Table, text: &[u16], weight: u32, mask: u32, result: &mut Vec<u32>) {
-    match weight {
-        UNMAPPED => {
-            result.push(UNMAPPED_WEIGHT);
-            result.extend(text.iter().map(|&unit| u32::from(unit) << 16));
-        }
-        EXPANSION..CONTRACTION => {
-            let expansion = &table.expansions[(weight - EXPANSION) as usize];
-            result.extend(expansion.iter().map(|entry| entry & mask));
-        }
-        _ => result.push(weight & mask),
-    }
-}
-
-fn elements(table: &Table, mut text: &[u16], strength: i32) -> Vec<u32> {
+// Borrow expansions and unmapped UTF-16 spans so comparison can stop at
+// the first decisive primary weight without materializing either sequence.
+fn elements<'a>(
+    table: &'a Table,
+    mut text: &'a [u16],
+    strength: i32,
+) -> impl Iterator<Item = u32> + 'a {
     let mask = match strength {
         PRIMARY => 0xffff_0000,
         SECONDARY => 0xffff_ff00,
         _ => u32::MAX,
     };
-    let mut result = Vec::with_capacity(text.len());
-    while !text.is_empty() {
-        let (code_point, width) = character(text);
-        let (order, length) = weight(table, text, code_point, width);
-        let (prefix, mut rest) = text.split_at(length);
-        if table.reorder && order != UNMAPPED && !rest.is_empty() {
-            let (next, width) = character(rest);
-            if matches!(
-                (code_point, next),
-                (0x0e40..=0x0e44, 0x0e01..=0x0e2e) | (0x0ec0..=0x0ec4, 0x0e81..=0x0eae)
-            ) {
-                let (primary, length) = weight(table, rest, next, width);
-                let (consonant, remaining) = rest.split_at(length);
-                append_weight(table, consonant, primary, mask, &mut result);
-                rest = remaining;
+    let mut expansion: &[u32] = &[];
+    let mut unmapped: &[u16] = &[];
+    let mut deferred = None;
+    std::iter::from_fn(move || {
+        loop {
+            if let Some((&entry, rest)) = expansion.split_first() {
+                expansion = rest;
+                return Some(entry & mask);
+            }
+            if let Some((&unit, rest)) = unmapped.split_first() {
+                unmapped = rest;
+                return Some(u32::from(unit) << 16);
+            }
+            let (prefix, order) = if let Some(vowel) = deferred.take() {
+                vowel
+            } else {
+                if text.is_empty() {
+                    return None;
+                }
+                let (code_point, width) = character(text);
+                let (order, length) = weight(table, text, code_point, width);
+                let (prefix, rest) = text.split_at(length);
+                let mut current = (prefix, order);
+                text = rest;
+                // Thai and Lao preposed vowels follow the entire consonant expansion.
+                if table.reorder && order != UNMAPPED && !rest.is_empty() {
+                    let (next, width) = character(rest);
+                    if matches!(
+                        (code_point, next),
+                        (0x0e40..=0x0e44, 0x0e01..=0x0e2e) | (0x0ec0..=0x0ec4, 0x0e81..=0x0eae)
+                    ) {
+                        let (primary, length) = weight(table, rest, next, width);
+                        let (consonant, remaining) = rest.split_at(length);
+                        text = remaining;
+                        deferred = Some(current);
+                        current = (consonant, primary);
+                    }
+                }
+                current
+            };
+            match order {
+                UNMAPPED => {
+                    unmapped = prefix;
+                    return Some(UNMAPPED_WEIGHT);
+                }
+                EXPANSION..CONTRACTION => {
+                    expansion = &table.expansions[(order - EXPANSION) as usize];
+                }
+                _ => return Some(order & mask),
             }
         }
-        append_weight(table, prefix, order, mask, &mut result);
-        text = rest;
-    }
-    result
+    })
 }
 
 fn primary(order: u32) -> u16 {
@@ -161,14 +184,12 @@ pub fn compare(table: &Table, left: &[u16], right: &[u16], strength: i32, mode: 
     }
     let left = normalize(left, mode);
     let right = normalize(right, mode);
-    let left_orders = elements(table, &left, strength);
-    let right_orders = elements(table, &right, strength);
-    let mut a = 0;
-    let mut b = 0;
+    let mut left_orders = elements(table, &left, strength).peekable();
+    let mut right_orders = elements(table, &right, strength).peekable();
     let mut result = 0;
     let mut check_secondary = strength >= SECONDARY;
     let mut check_tertiary = strength >= TERTIARY;
-    while let (Some(&x), Some(&y)) = (left_orders.get(a), right_orders.get(b)) {
+    while let (Some(&x), Some(&y)) = (left_orders.peek(), right_orders.peek()) {
         let px = primary(x);
         let py = primary(y);
         if x == y {
@@ -178,21 +199,25 @@ pub fn compare(table: &Table, left: &[u16], right: &[u16], strength: i32, mode: 
             }
         } else if px != py {
             match (x, y, px, py) {
-                (0, _, _, _) => a += 1,
-                (_, 0, _, _) => b += 1,
+                (0, _, _, _) => {
+                    left_orders.next();
+                }
+                (_, 0, _, _) => {
+                    right_orders.next();
+                }
                 (_, _, 0, _) => {
                     if check_secondary {
                         result = 1;
                         check_secondary = false;
                     }
-                    a += 1;
+                    left_orders.next();
                 }
                 (_, _, _, 0) => {
                     if check_secondary {
                         result = -1;
                         check_secondary = false;
                     }
-                    b += 1;
+                    right_orders.next();
                 }
                 _ => return sign(px.cmp(&py)),
             }
@@ -210,15 +235,15 @@ pub fn compare(table: &Table, left: &[u16], right: &[u16], strength: i32, mode: 
                 }
             }
         }
-        a += 1;
-        b += 1;
+        left_orders.next();
+        right_orders.next();
     }
-    let (remaining, difference) = if a < left_orders.len() {
-        (&left_orders[a..], 1)
+    let (remaining, difference) = if left_orders.peek().is_some() {
+        (left_orders, 1)
     } else {
-        (&right_orders[b..], -1)
+        (right_orders, -1)
     };
-    for &order in remaining {
+    for order in remaining {
         if primary(order) != 0 {
             return difference;
         }

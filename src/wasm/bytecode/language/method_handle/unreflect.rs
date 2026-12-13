@@ -164,6 +164,7 @@ impl Operation {
                     Self::Invoke => member::finish_method(is_static, linker, code)?,
                     Self::Field(Access::Variable) => {
                         if is_static {
+                            field_lookup::initialize_static(OWNER, true, linker, code);
                             code.extend([W::RefNull(NULL_REF), W::LocalSet(RECEIVER)]);
                         }
                         field_lookup::variable(MEMBER, RECEIVER, FLAGS, linker, code);

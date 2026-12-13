@@ -18,7 +18,7 @@ use wasmtime::{Caller, ExternRef, Linker, Result, Rooted, StorageType, ensure, e
 
 use self::{dom::Xml, json::Json};
 use super::http::{GuestArray, char_array, string, units};
-use crate::runtime_cli::http_io::{GuestBytes, bytes_array};
+use crate::runtime_cli::http_io::bytes_array;
 
 type Handle = Rooted<ExternRef>;
 type Input = Arc<Mutex<InputData>>;
@@ -26,6 +26,32 @@ type Input = Arc<Mutex<InputData>>;
 enum InputData {
     Bytes(Vec<u8>),
     Chars(Vec<u16>),
+}
+
+impl InputData {
+    fn append(
+        &mut self,
+        caller: &mut impl wasmtime::AsContextMut,
+        array: &GuestArray,
+        offset: i32,
+        length: i32,
+    ) -> Result<()> {
+        match self {
+            Self::Bytes(buffer) => array.with_i8_range(
+                caller,
+                u32::try_from(offset)?,
+                usize::try_from(length)?,
+                |bytes| {
+                    buffer
+                        .try_reserve(bytes.len())
+                        .context("growing byte stream")?;
+                    buffer.extend_from_slice(bytes);
+                    Ok(())
+                },
+            )?,
+            Self::Chars(buffer) => output::append_chars(caller, array, offset, length, buffer),
+        }
+    }
 }
 
 pub(super) fn take_bytes<T>(caller: &Caller<'_, T>, handle: &Handle) -> Result<Vec<u8>> {
@@ -75,32 +101,10 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
         Import::DocumentAppend.name(),
         |mut caller: Caller<'_, T>, buffer: Handle, array: GuestArray, length: i32| -> Result<()> {
             let storage = data::<Input, _>(&caller, &buffer)?.clone();
-            match &mut *storage.lock().expect("document buffer") {
-                InputData::Bytes(buffer) => {
-                    let bytes = GuestBytes::new(&caller, &array, 0, length)?;
-                    let start = buffer.len();
-                    buffer
-                        .try_reserve(bytes.len())
-                        .context("allocating document input")?;
-                    buffer.resize(start + bytes.len(), 0);
-                    bytes.copy_to(&mut caller, 0, &mut buffer[start..])
-                }
-                InputData::Chars(buffer) => {
-                    let length = u32::try_from(length)?;
-                    ensure!(
-                        matches!(array.ty(&caller)?.element_type(), StorageType::I16)
-                            && length <= array.len(&caller)?,
-                        "invalid document character array range"
-                    );
-                    buffer
-                        .try_reserve(length as usize)
-                        .context("allocating document input")?;
-                    for index in 0..length {
-                        buffer.push(array.get(&mut caller, index)?.unwrap_i32() as u16);
-                    }
-                    Ok(())
-                }
-            }
+            storage
+                .lock()
+                .expect("document buffer")
+                .append(&mut caller, &array, 0, length)
         },
     )?;
     linker.func_wrap(
@@ -321,6 +325,42 @@ fn json_text(value: &Json, op: i32) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stream_append_checks_ranges_and_preserves_raw_units() -> Result<()> {
+        use wasmtime::{
+            ArrayRef, ArrayRefPre, ArrayType, Config, Engine, FieldType, Mutability, Store,
+        };
+
+        let engine = Engine::new(Config::new().wasm_gc(true))?;
+        let mut store = Store::new(&engine, ());
+        let ty = ArrayType::new(&engine, FieldType::new(Mutability::Const, StorageType::I16));
+        let pre = ArrayRefPre::new(&mut store, ty);
+        let src = ArrayRef::new_from_i16_slice(&mut store, &pre, &[1, 0xd800, 0, 0xffff, 2])?;
+        let mut chars = InputData::Chars(vec![42]);
+        chars.append(&mut store, &src, 1, 3)?;
+        chars.append(&mut store, &src, 5, 0)?;
+        for (offset, length) in [(-1, 0), (0, -1), (4, 2), (i32::MAX, 1)] {
+            assert!(chars.append(&mut store, &src, offset, length).is_err());
+        }
+        let InputData::Chars(units) = chars else {
+            unreachable!()
+        };
+        assert_eq!(units, [42, 0xd800, 0, 0xffff]);
+
+        let ty = ArrayType::new(&engine, FieldType::new(Mutability::Var, StorageType::I8));
+        let pre = ArrayRefPre::new(&mut store, ty);
+        let input = ArrayRef::new_from_i8_slice(&mut store, &pre, &[9, 255, 0, 1])?;
+        let mut bytes = InputData::Bytes(vec![42]);
+        bytes.append(&mut store, &input, 1, 2)?;
+        assert!(bytes.append(&mut store, &input, 3, 2).is_err());
+        assert!(bytes.append(&mut store, &src, 0, 1).is_err());
+        let InputData::Bytes(bytes) = bytes else {
+            unreachable!()
+        };
+        assert_eq!(bytes, [42, 255, 0]);
+        Ok(())
+    }
 
     fn text(node: &Node, op: i32) -> Option<String> {
         match node {

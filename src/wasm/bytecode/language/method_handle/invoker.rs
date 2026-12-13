@@ -1,5 +1,8 @@
 //! MethodHandles invokers take the actual target as their first argument.
+use super::super::var_handle;
 use super::*;
+
+pub(super) const VAR_DESC: &str = "(Ljava/lang/invoke/VarHandle$AccessMode;Ljava/lang/invoke/MethodType;)Ljava/lang/invoke/MethodHandle;";
 use crate::wasm::bytecode::classes::OBJECT;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -8,8 +11,10 @@ pub(in crate::wasm::bytecode) enum Mode {
     Exact = UNINITIALIZED + 1,
     Generic,
     Spread,
+    VarExact,
+    VarGeneric,
 }
-pub(super) const END: i32 = Mode::Spread as i32 + 1;
+pub(super) const END: i32 = Mode::VarGeneric as i32 + 1;
 
 fn reject<R: Read + Seek>(linker: &mut Linker<R>, code: &mut Vec<W<'static>>) {
     code.push(W::If(BlockType::Empty));
@@ -36,6 +41,9 @@ impl Mode {
             Self::Exact => Some(method_type::EXACT_INVOKER),
             Self::Generic => Some(method_type::INVOKER),
             Self::Spread => None,
+            Self::VarExact | Self::VarGeneric => {
+                return self.create_variable(ty, handle, classes, insert, linker, code);
+            }
         };
         nonnull(0, linker, code);
         let (prefix, expected, rest) = (2, 3, 4);
@@ -176,6 +184,61 @@ pub(super) fn dispatch<R: Read + Seek>(
         W::LocalSet(target),
     ]);
     nonnull(target, linker, code);
+    if linker.handle_features.var_invoker {
+        // A variable invoker stores [access mode, requested MethodType].
+        // Resolve its first argument to a bound accessor, then share the
+        // ordinary invoker's adaptation and argument forwarding.
+        code.extend([
+            W::LocalGet(kind),
+            W::I32Const(Mode::VarExact as i32),
+            W::I32GeU,
+            W::If(BlockType::Empty),
+            W::LocalGet(expected),
+            cast(array),
+            W::I32Const(0),
+            W::ArrayGet(array),
+            W::LocalSet(values),
+            W::LocalGet(expected),
+            cast(array),
+            W::I32Const(1),
+            W::ArrayGet(array),
+            W::LocalSet(expected),
+            W::LocalGet(kind),
+            W::I32Const(Mode::VarExact as i32),
+            W::I32Eq,
+        ]);
+        if linker.classes.target_release() >= 16 {
+            let exact = virtual_call(var_handle::HANDLE, "hasInvokeExactBehavior", "()Z", linker)?;
+            code.extend([W::LocalGet(target), W::Call(exact), W::I32Or]);
+        }
+        let accessor = virtual_call(
+            var_handle::HANDLE,
+            "toMethodHandle",
+            "(Ljava/lang/invoke/VarHandle$AccessMode;)Ljava/lang/invoke/MethodHandle;",
+            linker,
+        )?;
+        code.extend([
+            W::If(BlockType::Result(ValType::I32)),
+            W::I32Const(Mode::Exact as i32),
+            W::Else,
+            W::I32Const(Mode::Generic as i32),
+            W::End,
+            W::LocalSet(kind),
+            W::LocalGet(target),
+            W::LocalGet(values),
+            W::Call(accessor),
+            W::LocalSet(target),
+        ]);
+        // Unsupported operations take precedence over adapting the requested type.
+        field(class, KIND, target, code);
+        code.extend([
+            W::I32Const(variable::UNSUPPORTED),
+            W::I32Eq,
+            W::If(BlockType::Empty),
+        ]);
+        variable::unsupported(values, linker, code)?;
+        code.extend([W::End, W::End]);
+    }
     code.extend([
         W::LocalGet(kind),
         W::I32Const(Mode::Exact as i32),
@@ -254,4 +317,96 @@ pub(super) fn dispatch<R: Read + Seek>(
         W::End,
     ]);
     Ok(())
+}
+
+impl Mode {
+    fn create_variable<R: Read + Seek>(
+        self,
+        ty: u32,
+        handle: u32,
+        classes: u32,
+        insert: u32,
+        linker: &mut Linker<R>,
+        code: &mut Vec<W<'static>>,
+    ) -> Result<Vec<ValType>> {
+        let array = linker.classes.load("[Ljava/lang/Object;")?;
+        let mode = linker.classes.load_builtin(var_handle::MODE);
+        let receiver = linker.classes.load_builtin(var_handle::HANDLE);
+        let (cache, index, result) = (2, 3, 4);
+        let modes = var_handle::modes::NAMES.len() as i32;
+        nonnull(0, linker, code);
+        nonnull(1, linker, code);
+        field(ty, method_type::PARAMETER_SLOTS, 1, code);
+        code.extend([W::I32Const(253), W::I32GtU]);
+        reject(linker, code);
+        // OpenJDK 11 creates a fresh invoker even for repeated requests.
+        let cached = linker.classes.target_release() >= 17;
+        if cached {
+            // Interned MethodTypes own a lazily allocated cache. Keep exact
+            // and adapting invokers distinct for every AccessMode ordinal.
+            field(ty, method_type::VAR_INVOKERS, 1, code);
+            code.extend([
+                W::LocalTee(cache),
+                W::RefIsNull,
+                W::If(BlockType::Empty),
+                W::LocalGet(1),
+                cast(ty),
+                W::I32Const(2 * modes),
+                W::ArrayNewDefault(array),
+                W::LocalTee(cache),
+                W::StructSet {
+                    struct_type_index: ty,
+                    field_index: method_type::VAR_INVOKERS,
+                },
+                W::End,
+            ]);
+            field(mode, 1, 0, code);
+            if self == Self::VarGeneric {
+                code.extend([W::I32Const(modes), W::I32Add]);
+            }
+            code.extend([
+                W::LocalSet(index),
+                W::LocalGet(cache),
+                cast(array),
+                W::LocalGet(index),
+                W::ArrayGet(array),
+                W::LocalTee(result),
+                W::RefIsNull,
+                W::If(BlockType::Empty),
+                W::LocalGet(cache),
+                cast(array),
+                W::LocalGet(index),
+            ]);
+        }
+        code.extend([
+            W::LocalGet(1),
+            W::I32Const(0),
+            W::Call(linker.class_mirror(receiver).1),
+            W::ArrayNewFixed {
+                array_type_index: classes,
+                array_size: 1,
+            },
+            W::Call(insert),
+            W::LocalGet(0),
+            W::LocalGet(1),
+            W::ArrayNewFixed {
+                array_type_index: array,
+                array_size: 2,
+            },
+            W::I32Const(self as i32),
+            W::I32Const(0),
+            W::RefNull(NULL_REF),
+            W::StructNew(handle),
+        ]);
+        if !cached {
+            return Ok(vec![]);
+        }
+        code.extend([
+            W::LocalTee(result),
+            W::ArraySet(array),
+            W::End,
+            W::LocalGet(result),
+        ]);
+        Ok(vec![PAYLOAD, ValType::I32, PAYLOAD])
+    }
 }

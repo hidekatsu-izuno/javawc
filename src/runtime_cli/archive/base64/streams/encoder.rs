@@ -158,6 +158,9 @@ impl Encoder {
         let tail = (input.len() - offset) % 3;
         let complete = input.len() - tail;
         self.tail[0] = tail as u8;
+        // Keep one scratch buffer per write. Borrow each input range only
+        // after wrap_line and release it before emit can call guest code.
+        let mut encoded = Vec::new();
         while offset < complete {
             self.wrap_line(caller, output)?;
             let remaining = complete - offset;
@@ -169,10 +172,11 @@ impl Encoder {
                 };
                 let length = (room / 4 * 3).min(remaining);
                 wasmtime::ensure!(length != 0, "invalid Base64 stream buffer");
-                let mut source = vec![0; length];
-                input.copy_to(&mut *caller, offset, &mut source)?;
-                let mut encoded = Vec::with_capacity(length / 3 * 4);
-                codec::encode(&source, self.url, true, 0, &[], &mut encoded);
+                encoded.clear();
+                encoded.reserve(length / 3 * 4);
+                input.with_range(&mut *caller, offset, length, |source| {
+                    codec::encode(source, self.url, true, 0, &[], &mut encoded);
+                })?;
                 self.emit(caller, output, &encoded)?;
                 offset += length;
             } else {

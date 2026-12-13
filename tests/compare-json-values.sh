@@ -8,10 +8,25 @@ case ${1:-} in
     "") ;;
     --collectors) probe=JsonCollectorsProbe ;;
     --config) probe=JsonNamespaceProbe ;;
-    *) echo "usage: $0 [--collectors|--config]" >&2; exit 2 ;;
+    --parser) probe=JsonParserProbe ;;
+    *) echo "usage: $0 [--collectors|--config|--parser]" >&2; exit 2 ;;
 esac
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
+if [[ $probe == JsonParserProbe ]]; then
+    # currentEvent() and the stream probes use Jakarta JSON-P 2.1.
+    api="$repo/jakarta/json/jakarta.json-api/2.1.3/jakarta.json-api-2.1.3.jar"
+    provider="$repo/org/eclipse/parsson/parsson/1.1.7/parsson-1.1.7.jar"
+    for parser in JsonParserProbe JsonParserStreamProbe; do
+        javac --release 17 -encoding UTF-8 -cp "$api" -d "$work/$parser" "tests/fixtures/$parser.java"
+        jar cfe "$work/app.jar" "$parser" -C "$work/$parser" .
+        java -cp "$work/app.jar:$api:$provider" "$parser" >"$work/reference"
+        "$cli" run "$work/app.jar" >"$work/actual"
+        diff -u "$work/reference" "$work/actual"
+        echo "PASS $parser (jakarta)"
+    done
+    exit 0
+fi
 if [[ $probe == JsonNamespaceProbe ]]; then
     # JSON-P configuration strings are looked up at runtime, including inlined keys.
     api="$repo/jakarta/json/jakarta.json-api/2.1.3/jakarta.json-api-2.1.3.jar"

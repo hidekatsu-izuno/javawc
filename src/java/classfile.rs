@@ -392,22 +392,7 @@ impl ClassFile {
             major: input.u16()?,
         };
         if let Some((target, preview)) = target {
-            let target_major = target.release() + 44;
-            ensure!(
-                (45..=target_major).contains(&version.major),
-                "classfile version {}.{} is unsupported for Java {}",
-                version.major,
-                version.minor,
-                target.release(),
-            );
-            ensure!(
-                version.major < 56
-                    || version.minor == 0
-                    || preview && version.major == target_major && version.minor == u16::MAX,
-                "classfile version {}.{} requires a matching release with preview enabled",
-                version.major,
-                version.minor,
-            );
+            version.validate(target, preview)?;
         }
         let mut pool = Pool::read(&mut input)?;
         pool.remap_servlet = remap_servlet;
@@ -854,6 +839,32 @@ impl ClassFile {
         )
     }
 
+    /// Enumerate annotated members without repeated name and descriptor searches.
+    pub(crate) fn annotated_members(&self, annotation: &str) -> Result<Vec<MethodRef>> {
+        let fields = self
+            .fields
+            .iter()
+            .map(|f| (&f.name, &f.descriptor, f.access, &f.visible_annotations));
+        let methods = self
+            .methods
+            .iter()
+            .map(|m| (&m.name, &m.descriptor, m.access, &m.visible_annotations));
+        let mut members = Vec::new();
+        for (name, descriptor, access, attribute) in fields.chain(methods) {
+            if let Some(bytes) = attribute
+                && access & SYNTHETIC == 0
+                && !annotations::read_attribute(&self.pool, bytes, |d| d == annotation)?.is_empty()
+            {
+                members.push(MethodRef {
+                    class: self.name.clone(),
+                    name: name.clone(),
+                    descriptor: descriptor.clone(),
+                });
+            }
+        }
+        Ok(members)
+    }
+
     pub(crate) fn runtime_member_annotations(
         &self,
         name: &str,
@@ -885,6 +896,29 @@ impl ClassFile {
             || Ok(Vec::new()),
             |bytes| annotations::read_attribute(&self.pool, bytes, |_| true),
         )
+    }
+
+    pub(crate) fn methods_with_parameter_annotation(
+        &self,
+        descriptor: &str,
+    ) -> Result<Vec<MethodRef>> {
+        let mut result = Vec::new();
+        for method in &self.methods {
+            if method.access & SYNTHETIC == 0
+                && let Some(bytes) = method.parameter_annotations.as_deref()
+                && annotations::read_parameters(&self.pool, bytes)?
+                    .iter()
+                    .flatten()
+                    .any(|a| a.descriptor == descriptor)
+            {
+                result.push(MethodRef {
+                    class: self.name.clone(),
+                    name: method.name.clone(),
+                    descriptor: method.descriptor.clone(),
+                });
+            }
+        }
+        Ok(result)
     }
 
     pub(crate) fn runtime_parameter_annotations(
@@ -1612,9 +1646,13 @@ fn map_jakarta_types(text: String, aliases: Option<&JakartaAliases>) -> String {
     let mut mapped = String::with_capacity(text.len());
     let mut start = 0;
     for (pos, _) in text.match_indices("Ljavax/") {
-        // Class types start after a signature delimiter or a primitive
-        // parameter, never inside a package segment such as app/Ljavax/.
-        if pos != 0 && !b"()[;<>:+-*^BCDFIJSZ".contains(&text.as_bytes()[pos - 1]) {
+        // Skip preceding primitive parameters back to a type boundary.
+        // A single tag can also be part of a name such as app/ILjavax/.
+        let prefix = text.as_bytes()[..pos]
+            .iter()
+            .rev()
+            .find(|byte| !b"BCDFIJSZ".contains(byte));
+        if prefix.is_some_and(|byte| !b"()[;<>:+-*^".contains(byte)) {
             continue;
         }
         let candidate = text[pos + 1..].split([';', '<', '.']).next().unwrap();
@@ -1637,7 +1675,6 @@ pub(crate) fn jakarta_suffix(name: &str, separator: char) -> Option<&str> {
     let suffix = name.strip_prefix("javax")?.strip_prefix(separator)?;
     let (package, rest) = suffix.split_once(separator)?;
     // Keep java.compiler's javax.annotation.processing and unrelated JSR-305 types.
-    let annotation = rest.strip_suffix(';').unwrap_or(rest);
     let subpackage = rest.split_once(separator).map(|(p, _)| p);
     // Jakarta EE namespaces only. In particular javax.transaction.xa,
     // javax.security.auth and Java SE XML APIs retain their JVM names.
@@ -1666,21 +1703,8 @@ pub(crate) fn jakarta_suffix(name: &str, separator: char) -> Option<&str> {
         || package == "xml" && matches!(subpackage, Some("bind" | "soap" | "ws"))
         || package == "security" && matches!(subpackage, Some("enterprise" | "jacc"))
         || package == "security" && rest.split(separator).take(2).eq(["auth", "message"])
-        || package == "annotation"
-            && (matches!(
-                annotation,
-                "Generated"
-                    | "Nonnull"
-                    | "Nullable"
-                    | "PostConstruct"
-                    | "PreDestroy"
-                    | "Priority"
-                    | "Resource"
-                    | "Resource$AuthenticationType"
-                    | "Resources"
-            ) || rest
-                .split_once(separator)
-                .is_some_and(|(part, _)| matches!(part, "security" | "sql"))))
+        || package == "annotation" && matches!(subpackage, Some("security" | "sql"))
+        || crate::wasm::runtime_jakarta_alias(name.strip_suffix(';').unwrap_or(name)))
     .then_some(suffix)
 }
 
@@ -1761,6 +1785,12 @@ mod constant_pool_tests {
         assert_eq!(
             super::remap_jakarta_types("<T:Ljavax/enterprise/context/RequestScoped;>(ILjavax/ws/rs/Path;Ljava/util/List<+Ljavax/interceptor/Interceptor;>;)Ljavax/json/bind/Jsonb;".into()),
             "<T:Ljakarta/enterprise/context/RequestScoped;>(ILjakarta/ws/rs/Path;Ljava/util/List<+Ljakarta/interceptor/Interceptor;>;)Ljakarta/json/bind/Jsonb;"
+        );
+        assert_eq!(
+            super::remap_jakarta_types(
+                "(Lapp/ILjavax/servlet/Marker;IJZLjavax/json/JsonValue;)V".into()
+            ),
+            "(Lapp/ILjavax/servlet/Marker;IJZLjakarta/json/JsonValue;)V"
         );
         for name in [
             "javax.transaction.xa.XAResource",

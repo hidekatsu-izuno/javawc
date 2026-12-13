@@ -10,7 +10,6 @@ use http_body_util::BodyExt;
 use hyper::{
     Request, Response, StatusCode,
     body::Bytes,
-    client::conn::http1,
     header::{self, HeaderMap, HeaderValue},
     http::uri::Authority,
 };
@@ -19,14 +18,13 @@ use tokio::time::Instant;
 use wasmtime_wasi::runtime::{self, AbortOnDropJoinHandle};
 use wasmtime_wasi_http::{Error, RequestOptions, WasiBody};
 
-use crate::runtime_cli::{
-    http_tls::{ConnectionLabel, Driver, deadline_after, expect, timed_response, until},
-    tls,
+use crate::runtime_cli::http_tls::{
+    ConnectionLabel, Driver, deadline_after, expect, timed_response,
 };
 
 use super::h2_exchange::{self, by_deadline, h2_error, wrap};
 use super::interim::Tracker;
-use super::local_address::{self, LocalAddress};
+use super::keep_alive;
 use crate::runtime_cli::http_tls::prepare_http1;
 
 const SETTINGS: &str = "http2-settings";
@@ -38,6 +36,7 @@ const CONNECTION_RECEIVE_WINDOW: u32 = 8 * 1024 * 1024;
 
 #[derive(Default)]
 pub(in crate::runtime_cli) struct Pool {
+    pub(super) http1: Arc<keep_alive::Pool>,
     origins: Mutex<HashMap<Origin, Arc<Connection>>>,
 }
 
@@ -71,6 +70,7 @@ impl Pool {
     }
 
     pub(super) fn clear(&self) {
+        self.http1.clear();
         self.origins
             .lock()
             .expect("cleartext HTTP/2 connections")
@@ -88,6 +88,7 @@ pub(in crate::runtime_cli) async fn send(
     request: Request<WasiBody>,
     options: RequestOptions,
     pool: Option<&Pool>,
+    prefer_http2: bool,
 ) -> Result<(Response<WasiBody>, Option<Driver>), Error> {
     let origin = request
         .uri()
@@ -96,7 +97,8 @@ pub(in crate::runtime_cli) async fn send(
         .clone();
     let origin = (origin, h2_exchange::wants_push(&request));
     let head_deadline = deadline_after(options.first_byte_timeout);
-    if let Some(pool) = pool
+    if prefer_http2
+        && let Some(pool) = pool
         && let Some(connection) = pool.get(&origin)
     {
         match by_deadline(head_deadline, connection.sender.clone().ready()).await? {
@@ -107,70 +109,69 @@ pub(in crate::runtime_cli) async fn send(
             Err(_) => pool.remove(&origin, &connection),
         }
     }
-    upgrade(request, origin, pool, head_deadline, options).await
+    exchange(request, origin, pool, head_deadline, options, prefer_http2).await
 }
 
-async fn upgrade(
+async fn exchange(
     mut request: Request<WasiBody>,
     origin: Origin,
     pool: Option<&Pool>,
     head_deadline: Option<Instant>,
     options: RequestOptions,
+    prefer_http2: bool,
 ) -> Result<(Response<WasiBody>, Option<Driver>), Error> {
-    let host = tls::host_name(origin.0.host());
-    let port = origin.0.port_u16().unwrap_or(80);
-    let local = LocalAddress::for_request(&request);
     let expect = expect::Settings::for_request(&request);
-    let (mut sender, connection) = until(deadline_after(options.connect_timeout), async {
-        let tcp = local_address::connect(host, port, local).await?;
-        http1::handshake(TokioIo::new(expect::Io::new(tcp, expect.clone())))
-            .await
-            .map_err(Error::from)
-    })
-    .await
-    .map_err(|_| Error::ConnectionTimeout)??;
-    let worker = runtime::spawn(connection.with_upgrades());
+    let temporary = keep_alive::Pool::default();
+    let http1 = pool.map_or(&temporary, |pool| pool.http1.as_ref());
+    let local = super::local_address::LocalAddress::for_request(&request);
+    let mut socket = http1.acquire(&origin.0, local, options, &expect).await?;
     let method = request.method().clone();
     prepare_http1(&mut request, false)?;
-    request
-        .headers_mut()
-        .entry(header::CONNECTION)
-        .or_insert(HeaderValue::from_static("Upgrade, HTTP2-Settings"));
-    request
-        .headers_mut()
-        .entry(header::UPGRADE)
-        .or_insert(HeaderValue::from_static("h2c"));
     let header_limit = request
         .extensions()
         .get::<crate::runtime_cli::http_tls::header_size::Limit>()
         .cloned();
-    let settings = if let Some(limit) = &header_limit {
-        // SETTINGS_ENABLE_PUSH and SETTINGS_MAX_HEADER_LIST_SIZE must agree
-        // with the binary preface after the HTTP/1.1 upgrade.
-        let mut bytes = [0, 2, 0, 0, 0, u8::from(origin.1), 0, 6, 0, 0, 0, 0];
-        bytes[8..].copy_from_slice(&limit.maximum().to_be_bytes());
-        let encoded = openssl::base64::encode_block(&bytes)
-            .replace('+', "-")
-            .replace('/', "_");
-        HeaderValue::from_str(&encoded).expect("base64url SETTINGS")
-    } else {
-        HeaderValue::from_static(if origin.1 {
-            PUSH_SETTINGS
+    if prefer_http2 {
+        request
+            .headers_mut()
+            .entry(header::CONNECTION)
+            .or_insert(HeaderValue::from_static("Upgrade, HTTP2-Settings"));
+        request
+            .headers_mut()
+            .entry(header::UPGRADE)
+            .or_insert(HeaderValue::from_static("h2c"));
+        let settings = if let Some(limit) = &header_limit {
+            // SETTINGS_ENABLE_PUSH and SETTINGS_MAX_HEADER_LIST_SIZE must agree
+            // with the binary preface after the HTTP/1.1 upgrade.
+            let mut bytes = [0, 2, 0, 0, 0, u8::from(origin.1), 0, 6, 0, 0, 0, 0];
+            bytes[8..].copy_from_slice(&limit.maximum().to_be_bytes());
+            let encoded = openssl::base64::encode_block(&bytes)
+                .replace('+', "-")
+                .replace('/', "_");
+            HeaderValue::from_str(&encoded).expect("base64url SETTINGS")
         } else {
-            NO_PUSH_SETTINGS
-        })
-    };
-    request.headers_mut().entry(SETTINGS).or_insert(settings);
+            HeaderValue::from_static(if origin.1 {
+                PUSH_SETTINGS
+            } else {
+                NO_PUSH_SETTINGS
+            })
+        };
+        request.headers_mut().entry(SETTINGS).or_insert(settings);
+    }
     let handler = request
         .extensions_mut()
         .remove::<h2_exchange::PushHandler>();
     let tracker = request.extensions().get::<Tracker>().cloned();
-    let mut response = by_deadline(head_deadline, sender.send_request(request)).await??;
+    let reusable = !keep_alive::close(request.headers());
+    let mut response = by_deadline(head_deadline, socket.sender.send_request(request)).await??;
     expect.restore(&mut response);
-    let label = ConnectionLabel::new();
-    if response.status() != StatusCode::SWITCHING_PROTOCOLS {
+    let label = socket.label;
+    if !prefer_http2 || response.status() != StatusCode::SWITCHING_PROTOCOLS {
+        if pool.is_some_and(|pool| pool.http1.configured()) {
+            return Ok((http1.response(socket, response, options, reusable), None));
+        }
         let response = label.attach(response).map(|body| body.map_err(Error::from));
-        let driver: Driver = Box::pin(async move { worker.await.map_err(Error::from) });
+        let driver: Driver = Box::pin(async move { socket.driver.await });
         return Ok((timed_response(response, options, ()), Some(driver)));
     }
     if !has_token(response.headers(), header::CONNECTION, "upgrade")
@@ -178,6 +179,7 @@ async fn upgrade(
     {
         return Err(Error::HttpUpgradeFailed);
     }
+    let worker = socket.driver;
     let socket = by_deadline(head_deadline, hyper::upgrade::on(&mut response)).await??;
     worker.await?;
     let mut builder = client::Builder::new();

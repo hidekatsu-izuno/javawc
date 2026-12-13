@@ -18,6 +18,21 @@ public class GenerateHandleConstants {
     }
 
     public static void main(String[] args) throws Exception {
+        if (args.length == 2 && args[1].equals("initialization")) {
+            String prefix = "HandleInitializationTraceProbe$";
+            byte[] bytes = ClassFile.of().build(ClassDesc.of("HandleConstants"), builder -> {
+                builder.withVersion(52, 0).withFlags(ClassFile.ACC_PUBLIC | ClassFile.ACC_SUPER);
+                add(builder, "read", MethodHandleDesc.ofField(STATIC_GETTER,
+                        ClassDesc.of(prefix + "ConstantRead"), "n", CD_int));
+                add(builder, "write", MethodHandleDesc.ofField(STATIC_SETTER,
+                        ClassDesc.of(prefix + "ConstantWrite"), "n", CD_int));
+                add(builder, "call", MethodHandleDesc.ofMethod(STATIC,
+                        ClassDesc.of(prefix + "ConstantAction"), "call", MethodTypeDesc.of(CD_void)));
+                add(builder, "create", MethodHandleDesc.ofConstructor(ClassDesc.of(prefix + "ConstantConstruct")));
+            });
+            Files.write(Path.of(args[0], "HandleConstants.class"), bytes);
+            return;
+        }
         var target = ClassDesc.of("HandleConstantProbe$Target");
         var face = ClassDesc.of("HandleConstantProbe$Reader");
         var reader = MethodTypeDesc.of(CD_int);

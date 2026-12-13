@@ -154,6 +154,17 @@ impl Qualifiers {
             return Ok(false);
         };
         let annotations = file.runtime_annotations(|_| true)?;
+        if !Self::included(class, &annotations, linker)? {
+            return Ok(false);
+        }
+        self.accepts(&annotations, linker)
+    }
+
+    pub(super) fn included<R: Read + Seek>(
+        class: u32,
+        annotations: &[RuntimeAnnotation],
+        linker: &mut Linker<R>,
+    ) -> Result<bool> {
         if annotations.iter().any(|a| a.descriptor == VETOED) {
             return Ok(false);
         }
@@ -170,9 +181,17 @@ impl Qualifiers {
             return Ok(false);
         }
 
+        Ok(true)
+    }
+
+    pub(super) fn accepts<R: Read + Seek>(
+        &self,
+        annotations: &[RuntimeAnnotation],
+        linker: &mut Linker<R>,
+    ) -> Result<bool> {
         // Every bean has @Any. A bean with no other qualifiers besides
         // @Named and @Any also has @Default, unless already explicit.
-        let provided = Self::read(&annotations, linker)?;
+        let provided = Self::read(annotations, linker)?;
         let has_default = provided.0.contains_key(DEFAULT)
             || provided.0.keys().all(|d| matches!(d.as_str(), NAMED | ANY));
         if self.is_empty() {

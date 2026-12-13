@@ -12,21 +12,56 @@ pub(super) use resolution::request_address;
 
 pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
     resolution::link(linker)?;
+    // Keep the original import available for previously compiled archives.
     linker.func_wrap(
         abi::MODULE,
         Import::UriCheck.name(),
+        |caller: Caller<'_, T>, input: GuestArray| check_uri(caller, input, 25),
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::UriCheckVersioned.name(),
+        check_uri::<T>,
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::UriCheckServer.name(),
         |mut caller: Caller<'_, T>, input: GuestArray| {
             let text = read(&mut caller, &input)?;
-            match parse(&text) {
-                Ok(_) => Ok((-1, None)),
-                Err((reason, offset)) => {
-                    let index = text[..offset].encode_utf16().count() as i32;
-                    Ok((
-                        index,
-                        Some(char_array(&mut caller, &input, reason.encode_utf16())?),
-                    ))
-                }
+            match construct::server_error(&text) {
+                None => Ok((-1, None)),
+                Some((reason, index)) => Ok((
+                    index,
+                    Some(char_array(&mut caller, &input, reason.encode_utf16())?),
+                )),
             }
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::UriAuthorityParts.name(),
+        |mut caller: Caller<'_, T>,
+         scheme: Option<GuestArray>,
+         authority: Option<GuestArray>,
+         path: Option<GuestArray>,
+         query: Option<GuestArray>,
+         fragment: Option<GuestArray>,
+         release: i32,
+         template: GuestArray| {
+            let scheme = read_optional(&mut caller, scheme)?;
+            let authority = read_optional(&mut caller, authority)?;
+            let path = read_optional(&mut caller, path)?;
+            let query = read_optional(&mut caller, query)?;
+            let fragment = read_optional(&mut caller, fragment)?;
+            let value = construct::Components {
+                scheme: scheme.as_deref(),
+                authority: construct::Authority::Registry(authority.as_deref()),
+                path: path.as_deref(),
+                query: query.as_deref(),
+                fragment: fragment.as_deref(),
+            }
+            .construct(release);
+            constructed_parts(&mut caller, &template, value)
         },
     )?;
     linker.func_wrap(
@@ -50,9 +85,11 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
             let fragment = read_optional(&mut caller, fragment)?;
             let value = construct::Components {
                 scheme: scheme.as_deref(),
-                user_info: user_info.as_deref(),
-                host: host.as_deref(),
-                port,
+                authority: construct::Authority::Server {
+                    user_info: user_info.as_deref(),
+                    host: host.as_deref(),
+                    port,
+                },
                 path: path.as_deref(),
                 query: query.as_deref(),
                 fragment: fragment.as_deref(),
@@ -150,6 +187,24 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
         },
     )?;
     Ok(())
+}
+
+fn check_uri<T>(
+    mut caller: Caller<'_, T>,
+    input: GuestArray,
+    release: i32,
+) -> Result<(i32, Option<GuestArray>)> {
+    let text = read(&mut caller, &input)?;
+    match construct::validate(&text, release, false) {
+        Ok(()) => Ok((-1, None)),
+        Err((reason, offset)) => {
+            let index = offset.map_or(-1, |i| text[..i].encode_utf16().count() as i32);
+            Ok((
+                index,
+                Some(char_array(&mut caller, &input, reason.encode_utf16())?),
+            ))
+        }
+    }
 }
 
 fn read<T>(caller: &mut Caller<'_, T>, input: &GuestArray) -> Result<String> {

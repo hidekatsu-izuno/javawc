@@ -9,6 +9,7 @@ mod combine;
 pub(in crate::wasm::bytecode) mod direct;
 pub(in crate::wasm::bytecode) mod explicit;
 pub(in crate::wasm::bytecode) mod fields;
+pub(in crate::wasm::bytecode) mod initialization;
 mod invoker;
 mod loops;
 pub(in crate::wasm::bytecode) mod member;
@@ -17,6 +18,7 @@ pub(in crate::wasm::bytecode) mod special;
 mod unreflect;
 mod unwind;
 pub(in crate::wasm::bytecode) mod varargs;
+pub(super) mod variable;
 use super::var_handle::fields::{self as field_lookup, Access};
 use super::{Class, method_type};
 use crate::java::classfile::{FINAL, MethodRef, NATIVE, STATIC, VARARGS};
@@ -60,6 +62,8 @@ pub(in crate::wasm::bytecode) struct Features {
     switch_point: bool,
     table_switch: bool,
     invoker: bool,
+    var_invoker: bool,
+    variable: bool,
     combine: bool,
     thrower: bool,
     catching: bool,
@@ -368,6 +372,18 @@ impl Method {
         ),
         (
             FACTORY,
+            "varHandleInvoker",
+            invoker::VAR_DESC,
+            Self::Invoker(invoker::Mode::VarGeneric),
+        ),
+        (
+            FACTORY,
+            "varHandleExactInvoker",
+            invoker::VAR_DESC,
+            Self::Invoker(invoker::Mode::VarExact),
+        ),
+        (
+            FACTORY,
             "spreadInvoker",
             "(Ljava/lang/invoke/MethodType;I)Ljava/lang/invoke/MethodHandle;",
             Self::Invoker(invoker::Mode::Spread),
@@ -458,6 +474,7 @@ impl Method {
     }
     pub(super) fn since(self) -> u16 {
         match self {
+            Self::Invoker(invoker::Mode::VarGeneric | invoker::Mode::VarExact) => 9,
             Self::TableSwitch => 17,
             Self::DropReturn => 16,
             Self::Clauses | Self::Loop(_) | Self::CountFromZero | Self::DropToMatch => 9,
@@ -524,7 +541,11 @@ impl Method {
             Self::Loop(_) => features.loops = true,
             Self::Guard => features.guard = true,
             Self::TableSwitch => features.table_switch = true,
-            Self::Invoker(_) => features.invoker = true,
+            Self::Invoker(mode) => {
+                features.invoker = true;
+                features.var_invoker |=
+                    matches!(mode, invoker::Mode::VarGeneric | invoker::Mode::VarExact);
+            }
             Self::Throw => features.thrower = true,
             Self::Catch => features.catching = true,
             Self::Finally => features.cleanup = true,
@@ -852,6 +873,9 @@ pub(in crate::wasm::bytecode) fn dispatch<R: Read + Seek>(
     }
     if features.array_factories != 0 {
         array_factory::dispatch(features.array_factories, class, linker, code)?;
+    }
+    if features.variable {
+        variable::dispatch(class, array, linker, code)?;
     }
     fields::dispatch(class, array, linker, code)?;
     direct::invoke(class, linker, code);

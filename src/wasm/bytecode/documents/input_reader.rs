@@ -276,11 +276,7 @@ fn read_range<R: Read + Seek>(
     code.extend([W::LocalGet(1), W::RefIsNull, W::If(BlockType::Empty)]);
     let release = linker.classes.target_release();
     if release >= 17 {
-        let name = if release <= 21 {
-            "<parameter1>"
-        } else {
-            "cbuf"
-        };
+        let name = if release < 21 { "<parameter1>" } else { "cbuf" };
         throw_message(
             Builtin::NullPointerException,
             &format!("Cannot read the array length because \"{name}\" is null"),

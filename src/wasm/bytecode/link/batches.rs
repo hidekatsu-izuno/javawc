@@ -51,6 +51,7 @@ impl Batches {
         definitions: &[Definition],
         linker: &Linker<R>,
         summaries: &super::simple_methods::Summaries,
+        resolved_interfaces: &HashMap<usize, u32>,
     ) -> (Vec<FunctionTarget>, Self) {
         let imports = definitions
             .iter()
@@ -73,6 +74,8 @@ impl Batches {
                 builtin,
                 synthetic,
             ) = definition
+                // Callers with a mutable resolution flag must not share it.
+                && !resolved_interfaces.contains_key(&index)
             {
                 let dispatch = Dispatch {
                     params: signature.params.iter().copied().map(Value::wasm).collect(),

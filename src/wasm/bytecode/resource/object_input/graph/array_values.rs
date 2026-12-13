@@ -90,6 +90,11 @@ pub(super) fn resolve<R: Read + Seek>(linker: &mut Linker<R>) -> Result<(Signatu
         W::LocalGet(component),
         cast(chars),
         W::StructNew(string),
+        W::LocalSet(component),
+    ]);
+    lookup::remap_name(component, false, linker, &mut code)?;
+    code.extend([
+        W::LocalGet(component),
         W::Call(linker.object_graph(Helper::LinkedClass)),
         W::Else,
         W::Block(BlockType::Result(PAYLOAD)),

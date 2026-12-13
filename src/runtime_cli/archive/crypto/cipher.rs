@@ -247,7 +247,9 @@ impl Operation {
         config: &Configuration,
     ) -> CipherResult<Bytes> {
         let auth = transformation.mode == Mode::Gcm;
-        let mut output = Bytes::default();
+        // transfer checked the combined length. Leave room for EVP's final
+        // block or the GCM tag without growing a nearly full output buffer.
+        let mut output = Bytes::new(Vec::with_capacity(self.buffered + input.len() + AES_BLOCK));
         if auth && !config.encrypting() {
             self.tail.extend_from_slice(input);
             let end = self
@@ -532,7 +534,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
             let iv = iv
                 .map(|iv| {
                     let len = iv.len(&caller)? as i32;
-                    Ok::<_, wasmtime::Error>(read_bytes(&mut caller, &iv, 0, len)?.to_vec())
+                    with_bytes(&mut caller, &iv, 0, len, <[u8]>::to_vec)
                 })
                 .transpose()?;
             let result = state
@@ -603,20 +605,54 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
          nio: i32,
          template: GuestArray| {
             let state = state::<State, _>(&caller, &handle)?;
-            let input = input
-                .map(|input| read_bytes(&mut caller, &input, start, len))
-                .transpose()?
-                .unwrap_or_default();
             let capacity = if target.is_some() {
                 capacity as usize
             } else {
                 i32::MAX as usize
             };
-            let result =
-                state
-                    .lock()
-                    .expect("cipher state")
-                    .transfer(action, &input, capacity, nio != 0);
+            // transfer owns its output. Release the input before writing back,
+            // including when the Java input and output ranges overlap.
+            let transfer = |bytes: &[u8]| {
+                let mut state = state.lock().expect("cipher state");
+                let result = state.transfer(action, bytes, capacity, nio != 0);
+                // On a failed final, buffered still counts only prior updates.
+                // The tail may already include this input, so do not count it twice.
+                let clear = match (&result, &state.active, &state.config) {
+                    (Err(jce::BAD_TAG), Some(active), Some(config)) if action == jce::FINAL => {
+                        (active.buffered + bytes.len()).checked_sub(config.tag_size)
+                    }
+                    _ => None,
+                };
+                (result, clear)
+            };
+            let (result, clear) = match &input {
+                Some(array) => with_bytes(&mut caller, array, start, len, transfer)?,
+                None => transfer(&[]),
+            };
+            // SunJCE uses a temporary destination for read-only heap input
+            // with heap output (NIO mode 2). Never publish tentative plaintext
+            // or erase ciphertext when the same array backs both ranges.
+            if let (Some(clear), Some(dest)) = (clear, &target)
+                && nio != 2
+            {
+                let aliased = match &input {
+                    Some(src) => Rooted::ref_eq(&caller, src, dest)?,
+                    None => false,
+                };
+                if !aliased {
+                    // SunJCE wipes direct buffers from the start of the view,
+                    // including the prefix before position, but not before a slice.
+                    let prefix = if nio < 0 { !nio } else { 0 };
+                    let begin = offset.checked_sub(prefix).context("GCM output offset")?;
+                    let count = i32::try_from(clear + prefix as usize)?;
+                    let range = GuestBytes::new(&caller, dest, begin, count)?;
+                    static ZEROES: [u8; 4096] = [0; 4096];
+                    for pos in (0..range.len()).step_by(ZEROES.len()) {
+                        let n = (range.len() - pos).min(ZEROES.len());
+                        range.copy_from(&mut caller, pos, &ZEROES[..n])?;
+                    }
+                }
+            }
             let output = match result {
                 Ok(output) => output,
                 Err(jce::BLOCK | jce::BAD_PADDING | jce::BAD_TAG) if action == jce::UNWRAP => {
@@ -702,6 +738,26 @@ mod tests {
                 .unwrap(),
             &input
         );
+    }
+
+    #[test]
+    fn final_buffer_fits_large_stream_and_gcm_outputs() {
+        let data = vec![3; 65_536];
+        for (name, spec, iv) in [
+            ("AES/CTR/NoPadding", jce::SPEC_IV, &[0; 16][..]),
+            ("AES/GCM/NoPadding", jce::SPEC_GCM, &[0; 12][..]),
+        ] {
+            let mut encrypt = initialized(name, 1, spec, iv);
+            let limit = data.len() + AES_BLOCK;
+            let ciphertext = encrypt.transfer(jce::FINAL, &data, limit, false).unwrap();
+            assert!(ciphertext.capacity() <= limit);
+            let mut decrypt = initialized(name, 2, spec, iv);
+            let plaintext = decrypt
+                .transfer(jce::FINAL, &ciphertext, data.len(), false)
+                .unwrap();
+            assert_eq!(*plaintext, data);
+            assert!(plaintext.capacity() <= ciphertext.len() + AES_BLOCK);
+        }
     }
 
     #[test]

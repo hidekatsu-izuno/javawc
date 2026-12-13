@@ -310,7 +310,15 @@ pub(super) fn guest_resolver<T>(
     let class_annotations = caller
         .get_export(dynamic_class::ARCHIVE_CLASS_ANNOTATIONS)
         .and_then(Extern::into_func);
-    if function.is_none() && load_verification_class.is_none() && class_annotations.is_none() {
+    // A small archive can export the portable builtin layout without any
+    // class-loading callbacks. Its linked methods still need the same ABI.
+    let builtin_abi = builtin_abi(caller);
+    if builtin_abi == BuiltinAbi::Legacy
+        && function.is_none()
+        && load_verification_class.is_none()
+        && load_symbolic_class.is_none()
+        && class_annotations.is_none()
+    {
         return Ok(None);
     }
     Ok(Some(Resolver {
@@ -322,7 +330,7 @@ pub(super) fn guest_resolver<T>(
         load_verification_class,
         load_symbolic_class,
         chars: template.ty(&*caller)?,
-        builtin_abi: builtin_abi(caller),
+        builtin_abi,
     }))
 }
 

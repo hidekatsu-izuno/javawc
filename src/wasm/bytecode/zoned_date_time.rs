@@ -1,12 +1,19 @@
 //! WasmGC values for zoned date-times, their zones, and standard formatters.
 
+mod adjust;
+mod arithmetic;
+pub(super) use arithmetic::validate_chronology;
 mod builder;
+mod chronology;
+pub(super) use chronology::from_temporal as chrono_from;
 mod clock;
+pub(super) mod custom;
 mod formatters;
 mod offset_factory;
 mod offset_values;
+pub(super) mod ordering;
 mod parsed;
-pub(super) use parsed::instant_from;
+pub(super) use parsed::{chrono_local_query, default_query, instant_from};
 mod rules;
 mod short_ids;
 mod transitions;
@@ -57,6 +64,8 @@ pub(super) enum Class {
     OffsetDateTime,
     OffsetTime,
     Chrono,
+    ChronoImpl,
+    PeriodImpl,
     ZoneId,
     ZoneRegion,
     ZoneOffset,
@@ -71,6 +80,7 @@ pub(super) enum Class {
     Chronology,
     AbstractChronology,
     IsoChronology,
+    TextStyle,
     FormatStyle,
     ResolverStyle,
     Formatter,
@@ -78,16 +88,22 @@ pub(super) enum Class {
     Parsed,
     Queries,
     QueryValue,
+    DateOrder,
+    StampOrder,
+    OffsetOrder,
+    ChronoOrder,
     RulesError,
     UnsupportedField,
 }
 
 impl Class {
-    pub const ALL: [Self; 27] = [
+    pub const ALL: [Self; 34] = [
         Self::Zoned,
         Self::OffsetDateTime,
         Self::OffsetTime,
         Self::Chrono,
+        Self::ChronoImpl,
+        Self::PeriodImpl,
         Self::ZoneId,
         Self::ZoneRegion,
         Self::ZoneOffset,
@@ -102,6 +118,7 @@ impl Class {
         Self::Chronology,
         Self::AbstractChronology,
         Self::IsoChronology,
+        Self::TextStyle,
         Self::FormatStyle,
         Self::ResolverStyle,
         Self::Formatter,
@@ -109,6 +126,10 @@ impl Class {
         Self::Parsed,
         Self::Queries,
         Self::QueryValue,
+        Self::DateOrder,
+        Self::StampOrder,
+        Self::OffsetOrder,
+        Self::ChronoOrder,
         Self::RulesError,
         Self::UnsupportedField,
     ];
@@ -123,6 +144,8 @@ impl Class {
             Self::OffsetDateTime => "java/time/OffsetDateTime",
             Self::OffsetTime => "java/time/OffsetTime",
             Self::Chrono => "java/time/chrono/ChronoZonedDateTime",
+            Self::PeriodImpl => "java/time/chrono/ChronoPeriodImpl",
+            Self::ChronoImpl => "java/time/chrono/ChronoZonedDateTimeImpl",
             Self::ZoneId => "java/time/ZoneId",
             Self::ZoneRegion => "java/time/ZoneRegion",
             Self::ZoneOffset => "java/time/ZoneOffset",
@@ -137,12 +160,17 @@ impl Class {
             Self::Chronology => "java/time/chrono/Chronology",
             Self::AbstractChronology => "java/time/chrono/AbstractChronology",
             Self::IsoChronology => "java/time/chrono/IsoChronology",
+            Self::TextStyle => "java/time/format/TextStyle",
             Self::FormatStyle => "java/time/format/FormatStyle",
             Self::ResolverStyle => "java/time/format/ResolverStyle",
             Self::Formatter => "java/time/format/DateTimeFormatter",
             Self::FormatterBuilder => "java/time/format/DateTimeFormatterBuilder",
             Self::Parsed => "java/time/format/Parsed",
             Self::Queries => "java/time/temporal/TemporalQueries",
+            Self::DateOrder => "java/time/chrono/ChronoLocalDate$TimeLineOrder",
+            Self::StampOrder => "java/time/chrono/ChronoLocalDateTime$TimeLineOrder",
+            Self::OffsetOrder => "java/time/OffsetDateTime$TimeLineOrder",
+            Self::ChronoOrder => "java/time/chrono/ChronoZonedDateTime$TimeLineOrder",
             Self::QueryValue => "javawc/internal/TemporalQuery",
             Self::RulesError => "java/time/zone/ZoneRulesException",
             Self::UnsupportedField => "java/time/temporal/UnsupportedTemporalTypeException",
@@ -151,7 +179,7 @@ impl Class {
 
     pub fn parent(self) -> Builtin {
         match self {
-            Self::FormatStyle | Self::ResolverStyle => Builtin::Enum,
+            Self::TextStyle | Self::FormatStyle | Self::ResolverStyle => Builtin::Enum,
             Self::IsoChronology => Self::AbstractChronology.builtin(),
             Self::ZoneRegion | Self::ZoneOffset => Self::ZoneId.builtin(),
             Self::SystemClock | Self::FixedClock | Self::SourceClock => Self::Clock.builtin(),
@@ -163,7 +191,7 @@ impl Class {
     pub fn access(self) -> u16 {
         match self {
             Self::Chrono | Self::Chronology | Self::InstantSource => PUBLIC | ABSTRACT | INTERFACE,
-            Self::FormatStyle | Self::ResolverStyle => {
+            Self::TextStyle | Self::FormatStyle | Self::ResolverStyle => {
                 PUBLIC | FINAL | crate::java::classfile::ENUM
             }
             Self::ZoneId | Self::AbstractChronology | Self::Clock => PUBLIC | ABSTRACT,
@@ -173,6 +201,12 @@ impl Class {
             | Self::SystemInstantSource
             | Self::SourceClock
             | Self::Parsed
+            | Self::DateOrder
+            | Self::StampOrder
+            | Self::OffsetOrder
+            | Self::PeriodImpl
+            | Self::ChronoImpl
+            | Self::ChronoOrder
             | Self::QueryValue => FINAL,
             Self::RulesError | Self::UnsupportedField => PUBLIC,
             _ => PUBLIC | FINAL,
@@ -188,6 +222,8 @@ impl Class {
 
     pub fn fields(self) -> &'static [ValType] {
         match self {
+            Self::ChronoImpl => &[PAYLOAD; 3],
+            Self::PeriodImpl => &[ValType::I32, ValType::I32, ValType::I32, PAYLOAD],
             Self::Zoned => &[ValType::I64, ValType::I32, PAYLOAD, PAYLOAD],
             Self::OffsetDateTime => &[ValType::I64, ValType::I32, PAYLOAD],
             Self::OffsetTime => &[PAYLOAD, PAYLOAD],
@@ -212,12 +248,20 @@ impl Class {
             Self::AbstractChronology => vec![Self::Chronology.builtin()],
             Self::IsoChronology => vec![Builtin::Serializable],
             Self::Parsed => vec![Builtin::Temporal(Accessor)],
+            Self::DateOrder | Self::StampOrder | Self::OffsetOrder | Self::ChronoOrder => {
+                vec![Builtin::Sam(super::sam::COMPARATOR), Builtin::Serializable]
+            }
             Self::QueryValue => vec![Builtin::Temporal(temporal::Class::Query)],
             Self::Zoned => vec![
                 Builtin::Temporal(Temporal),
                 Self::Chrono.builtin(),
                 Builtin::Serializable,
             ],
+            Self::PeriodImpl => vec![
+                Builtin::Temporal(temporal::Class::ChronoPeriod),
+                Builtin::Serializable,
+            ],
+            Self::ChronoImpl => vec![Self::Chrono.builtin(), Builtin::Serializable],
             Self::Chrono => vec![
                 Builtin::Temporal(Temporal),
                 Builtin::Sam(super::sam::COMPARABLE),
@@ -248,6 +292,7 @@ impl Class {
 
     pub fn constants(self) -> Option<&'static [&'static str]> {
         match self {
+            Self::TextStyle => Some(abi::TEXT_STYLES),
             Self::FormatStyle => Some(abi::FORMAT_STYLES),
             Self::ResolverStyle => Some(abi::RESOLVERS),
             Self::IsoChronology => Some(&["INSTANCE"]),
@@ -360,6 +405,9 @@ pub(super) enum Method {
     FormatZone(bool),
     Localized(formatters::Localized),
     Resolver(bool),
+    Standalone,
+    TextVariant(bool),
+    Display,
     EnumValues,
     EnumValueOf,
     FormatChronology(bool),
@@ -368,6 +416,10 @@ pub(super) enum Method {
     IsoLeap,
     WithLocale,
     FormatLocale,
+    Ordering(ordering::Method),
+    Calendar(chronology::Method),
+    Adjust(adjust::Method),
+    Arithmetic(arithmetic::Method),
     Parsed(parsed::Method),
     Builder(builder::Method),
     FormatWith,
@@ -392,6 +444,7 @@ pub(super) enum Method {
     Equals,
     Hash,
     Timeline(i32),
+    Custom(custom::Op),
     Rules(rules::Method),
     Transition(transitions::Method),
     OffsetValue(offset_values::Method),
@@ -399,6 +452,7 @@ pub(super) enum Method {
 }
 
 use Class::*;
+use custom::{ADD as CUSTOM_ADD, UNTIL as CUSTOM_UNTIL, WITH as CUSTOM_WITH};
 use formatters::FACTORY as LOCALIZED_FACTORY;
 use offset_factory::{
     HOURS_MINUTES as OFFSET_HM, HOURS_MINUTES_SECONDS as OFFSET_HMS, TOTAL as OFFSET_TOTAL,
@@ -414,11 +468,11 @@ impl Method {
         (Zoned, "ofInstant", AT_INSTANT) => Self::AtInstant(false),
         (OffsetDateTime, "ofInstant", "(Ljava/time/Instant;Ljava/time/ZoneId;)Ljava/time/OffsetDateTime;") => Self::AtInstant(false),
         (Zoned, "withZoneSameInstant", "(Ljava/time/ZoneId;)Ljava/time/ZonedDateTime;") => Self::AtInstant(true),
-        (Zoned | OffsetDateTime | OffsetTime, "format", ZONED_FORMAT) => Self::FormatWith,
+        (Chrono | Zoned | OffsetDateTime | OffsetTime, "format", ZONED_FORMAT) => Self::FormatWith,
         (Zoned, "toString", GET_ID) => Self::Text,
         (Zoned | OffsetDateTime, "hashCode", "()I") => Self::Hash,
         (Zoned | OffsetDateTime, "equals", "(Ljava/lang/Object;)Z") => Self::Equals,
-        (Zoned | OffsetDateTime, "toEpochSecond", TO_EPOCH) => Self::Read(SECONDS),
+        (OffsetDateTime, "toEpochSecond", TO_EPOCH) => Self::Read(SECONDS),
         (Zoned, "getZone", GET_ZONE) => Self::Read(ZONE),
         (Zoned | OffsetDateTime, "getOffset", GET_OFFSET) => Self::Read(OFFSET),
         (Zoned | OffsetDateTime, "getNano", "()I") => Self::Read(NANOS),
@@ -434,13 +488,22 @@ impl Method {
         (Zoned | OffsetDateTime, "toLocalTime", "()Ljava/time/LocalTime;") => Self::ToTime,
         (Zoned | OffsetDateTime, "toLocalDateTime", "()Ljava/time/LocalDateTime;") => Self::ToDateTime(false),
         (Zoned, "toLocalDateTime", "()Ljava/time/chrono/ChronoLocalDateTime;") => Self::ToDateTime(true),
-        (Zoned | OffsetDateTime, "toInstant", TO_INSTANT) => Self::ToInstant,
+        (OffsetDateTime, "toInstant", TO_INSTANT) => Self::ToInstant,
+        (ChronoImpl, "plus", CUSTOM_ADD) => Self::Custom(custom::Op::Add),
+        (ChronoImpl, "with", CUSTOM_WITH) => Self::Custom(custom::Op::With),
+        (ChronoImpl, "until", CUSTOM_UNTIL) => Self::Custom(custom::Op::Until),
+        (ChronoImpl, "toLocalDateTime", "()Ljava/time/chrono/ChronoLocalDateTime;") => Self::Read(0),
+        (ChronoImpl, "getOffset", GET_OFFSET) => Self::Read(1),
+        (ChronoImpl, "getZone", GET_ZONE) => Self::Read(2),
+        (ChronoImpl, "withZoneSameInstant", "(Ljava/time/ZoneId;)Ljava/time/chrono/ChronoZonedDateTime;") => Self::Custom(custom::Op::Instant),
+        (ChronoImpl, "withZoneSameLocal", "(Ljava/time/ZoneId;)Ljava/time/chrono/ChronoZonedDateTime;") => Self::Custom(custom::Op::Local),
+        (ChronoImpl, "withEarlierOffsetAtOverlap" | "withLaterOffsetAtOverlap", "()Ljava/time/chrono/ChronoZonedDateTime;") => Self::Custom(custom::Op::Overlap(name == "withLaterOffsetAtOverlap")),
+        (ChronoImpl, "isSupported", "(Ljava/time/temporal/TemporalField;)Z") => Self::Custom(custom::Op::Supports),
+        (ChronoImpl, "toString", GET_ID) => Self::Custom(custom::Op::Text),
+        (ChronoImpl, "hashCode", "()I") => Self::Custom(custom::Op::Hash),
+        (ChronoImpl, "equals", "(Ljava/lang/Object;)Z") => Self::Custom(custom::Op::Equals),
         (Chrono, "getZone", GET_ZONE) => Self::Abstract,
         (Chrono, "getOffset", GET_OFFSET) => Self::Abstract,
-        (Chrono, "toEpochSecond", TO_EPOCH) => Self::Abstract,
-        (Chrono, "toInstant", TO_INSTANT) => Self::Abstract,
-        (Chrono, "toLocalDate", "()Ljava/time/chrono/ChronoLocalDate;") => Self::Abstract,
-        (Chrono, "toLocalTime", "()Ljava/time/LocalTime;") => Self::Abstract,
         (Chrono, "toLocalDateTime", "()Ljava/time/chrono/ChronoLocalDateTime;") => Self::Abstract,
         (Chrono, "isEqual", CHRONO_COMPARE) => Self::Timeline(0),
         (Chrono, "isBefore", CHRONO_COMPARE) => Self::Timeline(-1),
@@ -454,6 +517,11 @@ impl Method {
         (IsoChronology, "getCalendarType", GET_ID) => Self::IsoName("iso8601"),
         (IsoChronology, "isLeapYear", "(J)Z") => Self::IsoLeap,
         (Chrono, "getChronology", "()Ljava/time/chrono/Chronology;") => Self::DateChronology,
+        (Chronology, "getDisplayName", DISPLAY_NAME) => Self::Display,
+        (TextStyle, "values", "()[Ljava/time/format/TextStyle;") => Self::EnumValues,
+        (TextStyle, "valueOf", "(Ljava/lang/String;)Ljava/time/format/TextStyle;") => Self::EnumValueOf,
+        (TextStyle, "isStandalone", "()Z") => Self::Standalone,
+        (TextStyle, "asNormal" | "asStandalone", "()Ljava/time/format/TextStyle;") => Self::TextVariant(name=="asStandalone"),
         (FormatStyle, "values", "()[Ljava/time/format/FormatStyle;") => Self::EnumValues,
         (FormatStyle, "valueOf", "(Ljava/lang/String;)Ljava/time/format/FormatStyle;") => Self::EnumValueOf,
         (Formatter, "ofLocalizedDate", LOCALIZED_FACTORY) => Self::Localized(formatters::Localized::Date),
@@ -491,6 +559,12 @@ impl Method {
 
     pub(super) fn find(class: Class, name: &str, descriptor: &str) -> Option<Self> {
         Self::operation(class, name, descriptor)
+            .or_else(|| chronology::Method::find(class, name, descriptor).map(Self::Calendar))
+            .or_else(|| ordering::Method::operation(class, name, descriptor).map(Self::Ordering))
+            .or_else(|| adjust::Method::operation(class, name, descriptor).map(Self::Adjust))
+            .or_else(|| {
+                arithmetic::Method::operation(class, name, descriptor).map(Self::Arithmetic)
+            })
             .or_else(|| rules::Method::operation(class, name, descriptor).map(Self::Rules))
             .or_else(|| {
                 transitions::Method::operation(class, name, descriptor).map(Self::Transition)
@@ -505,6 +579,10 @@ impl Method {
 
     pub(super) fn signatures(class: Class) -> impl Iterator<Item = (&'static str, &'static str)> {
         Self::operation_signatures(class)
+            .chain(chronology::Method::signatures(class))
+            .chain(ordering::Method::operation_signatures(class))
+            .chain(adjust::Method::operation_signatures(class))
+            .chain(arithmetic::Method::operation_signatures(class))
             .chain(rules::Method::operation_signatures(class))
             .chain(transitions::Method::operation_signatures(class))
             .chain(offset_values::Method::operation_signatures(class))
@@ -513,7 +591,33 @@ impl Method {
             .chain(builder::Method::operation_signatures(class))
     }
 
+    pub fn since(self) -> u16 {
+        if matches!(self, Self::Calendar(chronology::Method::IsoBased)) {
+            19
+        } else if matches!(
+            self,
+            Self::OffsetValue(offset_values::Method::TimeEpoch)
+                | Self::Calendar(chronology::Method::Epoch | chronology::Method::EraEpoch)
+        ) {
+            9
+        } else {
+            8
+        }
+    }
+
     pub fn access(self) -> u16 {
+        if let Self::Calendar(method) = self {
+            return method.access();
+        }
+        if let Self::Ordering(method) = self {
+            return method.access();
+        }
+        if let Self::Adjust(method) = self {
+            return method.access();
+        }
+        if let Self::Arithmetic(method) = self {
+            return method.access();
+        }
         if let Self::Rules(method) = self {
             return method.access();
         }
@@ -560,6 +664,11 @@ impl Method {
     ) -> Result<Body> {
         let mut locals = Vec::new();
         match self {
+            Self::Calendar(method) => method.emit(kind, class, linker, &mut locals, &mut code)?,
+            Self::Custom(op) => locals = custom::emit(op, class, linker, &mut code)?,
+            Self::Ordering(method) => locals = method.emit(kind, class, linker, &mut code)?,
+            Self::Adjust(method) => locals = method.emit(kind, class, linker, &mut code)?,
+            Self::Arithmetic(method) => locals = method.emit(kind, class, linker, &mut code)?,
             Self::Rules(method) => locals = method.emit(class, linker, &mut code)?,
             Self::Transition(method) => locals = method.emit(class, linker, &mut code)?,
             Self::OffsetValue(method) => locals = method.emit(class, linker, &mut code)?,
@@ -623,6 +732,44 @@ impl Method {
                 formatters::override_value(false, set, class, linker, &mut code)?
             }
             Self::Localized(style) => locals = style.emit(linker, &mut code)?,
+            Self::Display => {
+                code.extend([
+                    W::LocalGet(0),
+                    W::RefTestNonNull(HeapType::Concrete(
+                        linker.classes.load_builtin(IsoChronology.builtin()),
+                    )),
+                    W::I32Eqz,
+                    W::If(BlockType::Empty),
+                    W::LocalGet(0),
+                    W::Call(virtual_call(Chronology.builtin(), "getId", GET_ID, linker)?),
+                    W::Return,
+                    W::End,
+                ]);
+                display_name(Chronology.builtin(), linker, &mut code)?;
+            }
+            Self::Standalone => {
+                field(class, 1, 0, &mut code);
+                code.extend([W::I32Const(1), W::I32And]);
+            }
+            Self::TextVariant(standalone) => {
+                code.push(W::Call(linker.initialize(class)));
+                for (i, pair) in abi::TEXT_STYLES.chunks_exact(2).enumerate() {
+                    let target =
+                        linker.object_constant(TextStyle.builtin(), pair[usize::from(standalone)]);
+                    field(class, 1, 0, &mut code);
+                    code.extend([
+                        W::I32Const(1),
+                        W::I32ShrU,
+                        W::I32Const(i as i32),
+                        W::I32Eq,
+                        W::If(BlockType::Empty),
+                        W::GlobalGet(target.index),
+                        W::Return,
+                        W::End,
+                    ]);
+                }
+                code.push(W::Unreachable);
+            }
             Self::EnumValues => super::enums::values(kind.builtin(), linker, &mut code)?,
             Self::EnumValueOf => super::enums::value_of(kind.builtin(), linker, &mut code),
             Self::Resolver(set) => formatters::resolver(set, class, linker, &mut code),
@@ -757,6 +904,47 @@ impl Method {
         code.push(W::End);
         Ok(Body::new(locals, code))
     }
+}
+
+pub(super) const DISPLAY_NAME: &str =
+    "(Ljava/time/format/TextStyle;Ljava/util/Locale;)Ljava/lang/String;";
+
+pub(super) fn display_name<R: Read + Seek>(
+    owner: Builtin,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let kind = match owner {
+        Builtin::LocalDate(local_date::Class::Era) => abi::TEXT_ERA,
+        Builtin::LocalDate(local_date::Class::Month) => abi::TEXT_MONTH,
+        Builtin::LocalDate(local_date::Class::DayOfWeek) => abi::TEXT_DAY,
+        _ => abi::TEXT_ISO,
+    };
+    require_nonnull(1, "textStyle", linker, code);
+    require_nonnull(2, "locale", linker, code);
+    let locale = linker
+        .classes
+        .load_builtin(Builtin::Collections(super::collections::Class::Locale));
+    code.extend([W::LocalGet(2), cast(locale)]);
+    empty_chars(linker, code)?;
+    code.extend([
+        W::I32Const(i32::from(linker.classes.target_release())),
+        W::I32Const(kind),
+    ]);
+    field(linker.classes.load_builtin(TextStyle.builtin()), 1, 1, code);
+    if kind == abi::TEXT_ISO {
+        code.push(W::I32Const(0));
+    } else {
+        code.extend([
+            W::LocalGet(0),
+            W::Call(virtual_call(owner, "getValue", "()I", linker)?),
+        ]);
+    }
+    code.extend([
+        W::Call(linker.import(Import::TimeDisplayName)),
+        W::StructNew(linker.runtime_string()),
+    ]);
+    Ok(())
 }
 
 fn require_nonnull<R: Read + Seek>(
@@ -909,10 +1097,9 @@ fn timeline<R: Read + Seek>(
 ) -> Result<()> {
     require_nonnull(1, "other", linker, code);
     let epoch = virtual_call(Chrono.builtin(), "toEpochSecond", TO_EPOCH, linker)?;
-    let instant = virtual_call(Chrono.builtin(), "toInstant", TO_INSTANT, linker)?;
     let a = 2;
     let b = 3;
-    locals.extend([ValType::I64, ValType::I64, PAYLOAD, PAYLOAD]);
+    locals.extend([ValType::I64, ValType::I64]);
     code.extend([
         W::LocalGet(0),
         W::Call(epoch),
@@ -922,16 +1109,9 @@ fn timeline<R: Read + Seek>(
         W::LocalTee(b),
         W::I64Eq,
         W::If(BlockType::Result(ValType::I32)),
-        W::LocalGet(0),
-        W::Call(instant),
-        W::LocalSet(4),
-        W::LocalGet(1),
-        W::Call(instant),
-        W::LocalSet(5),
     ]);
-    let instant = linker.classes.load_builtin(Builtin::Instant);
-    field(instant, instant::NANOS, 4, code);
-    field(instant, instant::NANOS, 5, code);
+    ordering::nano(Chrono.builtin(), 0, linker, code)?;
+    ordering::nano(Chrono.builtin(), 1, linker, code)?;
     code.extend([
         if order == 0 {
             W::I32Eq

@@ -1,6 +1,6 @@
 //! Source locations for Java functions in a binary archive artifact.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::Result;
 
@@ -34,7 +34,22 @@ pub struct PlatformFrame {
 
 pub type PlatformFrames = BTreeMap<u32, Vec<PlatformFrame>>;
 
+/// Batches share adapters between callers. Record the actual entry point
+/// separately so ordinary target exceptions never acquire initializer frames.
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+pub struct InitializationFrames {
+    pub initializers: BTreeSet<u32>,
+    pub accessors: BTreeMap<u32, usize>,
+    /// Reflection functions shared with other runtime services are only
+    /// handle accessors when called by the specified dispatcher.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub handles: BTreeMap<u32, (u32, usize)>,
+    pub class_new: BTreeMap<u32, usize>,
+    pub chains: Vec<Vec<PlatformFrame>>,
+}
+
 pub struct TraceMap {
+    pub initialization: InitializationFrames,
     pub platform: PlatformFrames,
     pub loader: Option<String>,
     pub frames: Frames,
@@ -52,6 +67,7 @@ pub(crate) fn encode(
     frames: &Frames,
     loader: Option<&str>,
     platform: &PlatformFrames,
+    initialization: &InitializationFrames,
 ) -> Result<Vec<u8>> {
     let entries: BTreeMap<_, _> = frames
         .iter()
@@ -69,6 +85,16 @@ pub(crate) fn encode(
             )
         })
         .collect();
+    if (!initialization.accessors.is_empty() || !initialization.handles.is_empty())
+        && !initialization.initializers.is_empty()
+    {
+        return Ok(serde_json::to_vec(&(
+            loader,
+            entries,
+            platform,
+            initialization,
+        ))?);
+    }
     if platform.is_empty() {
         return Ok(serde_json::to_vec(&(loader, entries))?);
     }
@@ -81,8 +107,9 @@ pub fn decode(bytes: &[u8]) -> Result<TraceMap> {
         Option<String>,
         BTreeMap<u32, EncodedFrame>,
         #[serde(default)] PlatformFrames,
+        #[serde(default)] InitializationFrames,
     );
-    let EncodedMap(loader, entries, platform) = serde_json::from_slice(bytes)?;
+    let EncodedMap(loader, entries, platform, initialization) = serde_json::from_slice(bytes)?;
     let frames = entries
         .into_iter()
         .map(
@@ -102,6 +129,7 @@ pub fn decode(bytes: &[u8]) -> Result<TraceMap> {
         )
         .collect();
     Ok(TraceMap {
+        initialization,
         loader,
         frames,
         platform,

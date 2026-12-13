@@ -358,6 +358,7 @@ if [[ ${1:-} == --manifest-directory ]]; then
     touch "$work/first dir/settings/"{Alpha,alpha,Beta,cat,café,éclair,space\ name,zoo,åland,ä,ö}
     # A newline in a single file name must survive collation as part of that name.
     touch "$work/first dir/settings/"$'bravo\nzero'
+    printf 'outside' >"$work/first dir/outside.txt"
     printf 'first' >"$work/first dir/settings/shared.txt"
     printf 'second' >"$work/second/settings/shared.txt"
     printf 'test' >"$work/first dir/settings/nested/value.txt"
@@ -366,6 +367,14 @@ if [[ ${1:-} == --manifest-directory ]]; then
     printf 'library' >"$work/lib/settings/shared.txt"
     printf '%s\n' 'Class-Path: second/ app.jar' >"$work/library-manifest"
     jar cfm "$work/library.jar" "$work/library-manifest" -C "$work/lib" settings
+    # A literal ZIP match must appear between the two normalized directory
+    # matches. The JAR URL handler also resolves dot segments on open.
+    python3 - "$work/library.jar" <<'PYZIP'
+import sys, zipfile
+with zipfile.ZipFile(sys.argv[1], "a") as jar:
+    jar.writestr("settings//shared.txt", "double")
+    jar.writestr("settings/./shared.txt", "dot")
+PYZIP
     printf '%s\n' 'Class-Path: first%20dir/ library.jar second/ first%20dir/' >"$work/manifest"
     jar cefm ManifestDirectoryResourcesProbe "$work/app.jar" "$work/manifest" -C "$work/classes" .
     "$cli" inspect --java-version "$version" "$work/app.jar" >"$work/contents"
@@ -394,7 +403,22 @@ compare_probe() {
     local dir="$work/$name"
     local -a runner=() vm_options=() compiler_options=()
     mkdir -p "$dir/classes"
-    if [[ $name == MapMultiCollectProbe ]]; then
+    if [[ $name == VarHandleModeInitializationProbe ]]; then
+        java tests/fixtures/GenerateVarHandleModes.java "$dir/$name.java"
+        javac --release "$release" -d "$dir/classes" "$dir/$name.java"
+    elif [[ $name == ChronoPeriodProbe ]]; then
+        javac --release "$release" -d "$dir/classes" tests/fixtures/{ChronoUntilProbe,ChronoPeriodProbe}.java
+    elif [[ $name == ChronoZoneMathProbe ]]; then
+        javac --release "$release" -d "$dir/classes" tests/fixtures/{ChronoArithmeticProbe,ChronoUntilProbe,ChronoZoneProbe,ChronoZoneMathProbe}.java
+    elif [[ $name == ChronoZoneProbe ]]; then
+        javac --release "$release" -d "$dir/classes" tests/fixtures/{ChronoUntilProbe,ChronoZoneProbe}.java
+    elif [[ $name == ChronoOrderProbe ]]; then
+        javac --release "$release" -d "$dir/classes" tests/fixtures/{ChronoUntilProbe,ChronoZonedDefaultsProbe,ChronoOrderProbe}.java
+    elif [[ $name == ChronologyEpochProbe ]]; then
+        javac --release "$release" -d "$dir/classes" tests/fixtures/{ChronologyDispatchProbe,ChronologyEpochProbe}.java
+    elif [[ $name == VirtualInitializationWaitProbe ]]; then
+        javac --release "$release" -d "$dir/classes" tests/fixtures/{ClassInitializationThreadsProbe,VirtualInitializationWaitProbe}.java
+    elif [[ $name == MapMultiCollectProbe ]]; then
         javac --release "$release" -d "$dir/classes" tests/fixtures/{CollectorOrderProbe,MapMultiCollectProbe}.java
     elif [[ $name == CharsetOutputProbe || $name == CustomWriterProbe ]]; then
         javac --release "$release" -d "$dir/classes" tests/fixtures/CustomCoderProbe.java "tests/fixtures/$name.java"
@@ -449,6 +473,9 @@ compare_probe() {
             echo '}'
         } >"$dir/PageBase.java"
         javac --release "$release" -d "$dir/classes" "$dir/PageBase.java" "tests/fixtures/$name.java"
+    elif [[ $name == HandleInitializationTraceProbe ]]; then
+        java tests/fixtures/GenerateHandleConstants.java "$dir/classes" initialization
+        javac --release "$release" -Xlint:-options -cp "$dir/classes" -d "$dir/classes" "tests/fixtures/$name.java"
     elif [[ $name == HandleConstantProbe ]]; then
         java tests/fixtures/GenerateHandleConstants.java "$dir/classes"
         javac --release "$release" -cp "$dir/classes" -d "$dir/classes" "tests/fixtures/$name.java"
@@ -469,6 +496,18 @@ compare_probe() {
     fi
     if [[ $name == BootstrapFailureProbe ]]; then
         java tests/fixtures/WriteFailureSites.java "$dir/classes" "$site_kind"
+    fi
+    if [[ $name == ConstantCycleProbe ]]; then
+        java tests/fixtures/WriteConstantCycles.java "$dir/classes"
+    fi
+    if [[ $name == BootstrapLinkageProbe ]]; then
+        java tests/fixtures/WriteLinkageSites.java "$dir/classes"
+    fi
+    if [[ $name == ComputedFieldProbe ]]; then
+        java tests/fixtures/WriteComputedFields.java "$dir/classes"
+    fi
+    if [[ $name == ComputedHandleProbe ]]; then
+        java tests/fixtures/WriteComputedHandles.java "$dir/classes"
     fi
     if [[ $name == InvokeDynamicProbe ]]; then
         java tests/fixtures/WriteInvokeDynamicSites.java "$dir/classes"
@@ -531,6 +570,9 @@ compare_probe() {
         printf '%s\n' 'CharsetProviderProbe$First' 'CharsetProviderProbe$Second' \
             >"$dir/classes/META-INF/services/java.nio.charset.spi.CharsetProvider"
     fi
+    if [[ $name == SelfLoaderProbe ]]; then
+        printf Z >"$dir/classes/marker.txt"
+    fi
     if [[ $name == UrlLoaderPathProbe ]]; then
         for folder in "space + 日本" "space%20" "plus+" "space "; do
             mkdir -p "$dir/classes/$folder"
@@ -566,7 +608,11 @@ PYZIP
     fi
     if [[ $name == WebSocketFramesProbe ]]; then
         runner=(python3 tests/fixtures/websocket_frames.py)
-    elif [[ $name == WebSocketTargetProbe || $name == HttpByteUploadProbe || $name == HttpHeaderSizeProbe || $name == HttpTargetProbe || $name == HttpResponseHistoryProbe || $name == HttpContentTypeProbe || $name == UrlStrictPostRedirectProbe || $name == UrlUserAgentProbe || $name == HttpUserAgentProbe || $name == UrlConditionalRequestProbe || $name == CrossImageHttpProbe || $name == HttpBothProbe || $name == HttpPushPromiseProbe || $name == HttpMethodWireProbe || $name == HttpRedirectFailureProbe ]]; then
+    elif [[ $name == HttpRoutePoolProbe ]]; then
+        runner=(python3 tests/fixtures/http_route_pool.py)
+    elif [[ $name == HttpKeepAliveProbe ]]; then
+        runner=(python3 tests/fixtures/http_keep_alive.py)
+    elif [[ $name == WebSocketTargetProbe || $name == HttpByteUploadProbe || $name == HttpHeaderSizeProbe || $name == HttpTargetProbe || $name == HttpResponseHistoryProbe || $name == HttpContentTypeProbe || $name == UrlStrictPostRedirectProbe || $name == UrlUserAgentProbe || $name == HttpUserAgentProbe || $name == UrlConditionalRequestProbe || $name == CrossImageHttpProbe || $name == HttpBothProbe || $name == HttpPushPromiseProbe || $name == HttpMethodWireProbe || $name == HttpRedirectFailureProbe || $name == HttpRedirectTargetProbe || $name == UrlRedirectTargetProbe ]]; then
         runner=(python3 tests/fixtures/cross_image_http.py)
     elif [[ $name == Http2HeaderSizeProbe || $name == Http2TargetProbe || $name == Http2PushProbe || $name == Http2LatePushProbe || $name == Http2PublisherPushProbe ]]; then
         runner=(python3 tests/fixtures/http2_push.py)
@@ -616,6 +662,10 @@ PYZIP
         local allow=-Djdk.httpclient.allowRestrictedHeaders=host,connection
         "${runner[@]}" "$reference_java" "$allow" -Dfile.encoding=UTF-8 -jar "$dir/app.jar" >>"$dir/reference"
         "${runner[@]}" "$cli" run "$allow" "$dir/app.wasm" -- >>"$dir/actual"
+    fi
+    if [[ $name == DurationInventoryProbe || $name == InstantInventoryProbe || $name == PeriodInventoryProbe || $name == ZonedInventoryProbe || $name == LocalInventoryProbe ]]; then
+        # Reflection does not guarantee a declaration order.
+        for file in "$dir/reference" "$dir/actual"; do LC_ALL=C sort -o "$file" "$file"; done
     fi
     diff -u "$dir/reference" "$dir/actual"
     if [[ ${probe_tls:-false} == true ]]; then
@@ -960,6 +1010,28 @@ if [[ ${1:-} == --isolated-class ]]; then
     exit 0
 fi
 
+if [[ ${1:-} == --url-loader-close ]]; then
+    release=8 compare_probe UrlLoaderCloseProbe
+    release=8 compare_probe UrlLoaderOverrideProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --url-loader-initializer ]]; then
+    release=8 compare_probe SelfLoaderProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --url-loader-class-handler ]]; then
+    release=8 compare_probe UrlLoaderClassHandlerProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --url-loader-handler ]]; then
+    release=8 compare_probe UrlLoaderHandlerProbe
+    if (( version >= 11 )); then release=11 compare_probe NamedUrlLoaderHandlerProbe; fi
+    exit 0
+fi
+
 if [[ ${1:-} == --url-loader-factory ]]; then
     release=8 compare_probe UrlLoaderFactoryProbe
     release=8 compare_probe UrlLoaderPathProbe
@@ -1026,8 +1098,48 @@ if [[ ${1:-} == --reflect-linkage || ${1:-} == --defined-reflect-linkage ]]; the
     exit 0
 fi
 
+if [[ ${1:-} == --var-handle-invoker ]]; then
+    release=11 compare_probe VarHandleInvokerProbe
+    if (( version >= 17 )); then
+        release=17 compare_probe ExactVarHandleInvokerProbe
+    fi
+    exit 0
+fi
+
+if [[ ${1:-} == --var-handle-method ]]; then
+    release=11 compare_probe VarHandleToMethodProbe
+    if (( version >= 17 )); then
+        release=17 compare_probe ExactVarHandleToMethodProbe
+    fi
+    exit 0
+fi
+
+if [[ ${1:-} == --var-handle-fence ]]; then
+    release=11 compare_probe VarHandleFenceProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --var-handle-initialization ]]; then
+    if (( version < 11 )); then
+        echo "VarHandle requires Java 11 or later among the supported profiles" >&2
+        exit 1
+    fi
+    release=11 compare_probe VarHandleInitializationProbe
+    release=11 compare_probe VarHandleDeniedProbe
+    if (( version == 25 )); then
+        release=25 compare_probe VarHandleModeInitializationProbe
+    fi
+    exit 0
+fi
+
+if [[ ${1:-} == --handle-initialization ]]; then
+    release=8 compare_probe HandleInitializationTraceProbe
+    exit 0
+fi
+
 if [[ ${1:-} == --reflect-initialization ]]; then
     release=8 compare_probe ReflectInitializationProbe
+    release=8 compare_probe ReflectInitializationTraceProbe
     release=8 compare_probe MemberLiteralLookupProbe 'MemberLiteralLookupProbe$Missing' missing
     exit 0
 fi
@@ -1116,6 +1228,24 @@ fi
 if [[ ${1:-} == --initialization-traces ]]; then
     release=8 compare_probe InitializationTraceProbe
     if (( version >= 11 )); then release=11 compare_probe PlatformFrameProbe; fi
+    exit 0
+fi
+
+if [[ ${1:-} == --initialization-wait ]]; then
+    release=8 compare_probe ClassInitializationThreadsProbe
+    release=8 compare_probe InitializationCycleProbe
+    if (( version >= 21 )); then
+        release=21 compare_probe VirtualInitializationWaitProbe
+    fi
+    release=8 compare_probe ThreadInfoProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --thread-text ]]; then
+    release=8 compare_probe ThreadTextProbe
+    if (( version >= 21 )); then
+        release=21 compare_probe VirtualInitializationProbe
+    fi
     exit 0
 fi
 
@@ -1459,6 +1589,28 @@ if [[ ${1:-} == --websocket-opening ]]; then
     exit 0
 fi
 
+if [[ ${1:-} == --uri-authority ]]; then
+    release=8 compare_probe UriAuthorityProbe
+    release=8 compare_probe UriServerPartsProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --uri-ordering ]]; then
+    release=8 compare_probe UriOrderingProbe
+    release=8 compare_probe UriResolutionProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --http-route-pool ]]; then
+    release=11 probe_tls=true compare_probe HttpRoutePoolProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --http-keep-alive ]]; then
+    release=11 compare_probe HttpKeepAliveProbe
+    exit 0
+fi
+
 if [[ ${1:-} == --http-target ]]; then
     release=11 compare_probe HttpTargetProbe
     exit 0
@@ -1471,6 +1623,17 @@ fi
 
 if [[ ${1:-} == --http-port ]]; then
     release=11 compare_probe HttpPortProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --final-override ]]; then
+    release=8 compare_probe FinalOverrideProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --http-redirect-target ]]; then
+    release=8 compare_probe UrlRedirectTargetProbe
+    if (( version >= 11 )); then release=11 compare_probe HttpRedirectTargetProbe; fi
     exit 0
 fi
 
@@ -1702,6 +1865,26 @@ if [[ ${1:-} == --bootstrap-arguments ]]; then
     exit 0
 fi
 
+if [[ ${1:-} == --constant-cycles ]]; then
+    release=11 compare_probe ConstantCycleProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --bootstrap-linkage ]]; then
+    release=11 compare_probe BootstrapLinkageProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --computed-field ]]; then
+    release=11 compare_probe ComputedFieldProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --computed-handle ]]; then
+    release=11 compare_probe ComputedHandleProbe
+    exit 0
+fi
+
 if [[ ${1:-} == --dynamic-handle ]]; then
     release=25
     compare_probe DynamicConstantFieldProbe
@@ -1820,6 +2003,230 @@ if [[ ${1:-} == --date-styles ]]; then
     exit 0
 fi
 
+if [[ ${1:-} == --chrono-zone-math ]]; then
+    release=8
+    compare_probe ChronoZoneMathProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --chrono-zone ]]; then
+    release=8
+    compare_probe ChronoZoneProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --chrono-order ]]; then
+    release=8
+    compare_probe ChronoOrderProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --chrono-until ]]; then
+    release=8
+    compare_probe ChronoUntilProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --chrono-arithmetic ]]; then
+    release=8
+    compare_probe ChronoArithmeticProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --chrono-at-time ]]; then
+    release=8
+    compare_probe ChronoAtTimeProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --local-access ]]; then
+    release=8
+    compare_probe LocalInventoryProbe
+    compare_probe LocalAccessProbe
+    compare_probe ChronoLocalQueryProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --dates-until ]]; then
+    release=8
+    compare_probe DatesUntilApiProbe
+    if (( version >= 11 )); then
+        release=11
+        compare_probe DatesUntilProbe
+    fi
+    exit 0
+fi
+
+if [[ ${1:-} == --local-epoch ]]; then
+    release=8
+    compare_probe LocalEpochApiProbe
+    if (( version >= 11 )); then
+        release=11
+        compare_probe LocalEpochProbe
+    fi
+    exit 0
+fi
+
+if [[ ${1:-} == --local-zone-composition ]]; then
+    release=8
+    compare_probe LocalZoneCompositionProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --optional-date-parts ]]; then
+    release=8
+    compare_probe OptionalDatePartsProbe
+    compare_probe BuilderOptionalProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --formatter-text-map ]]; then
+    release=8
+    compare_probe FormatterTextMapProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --era-patterns ]]; then
+    release=8
+    compare_probe EraPatternProbe
+    compare_probe EraBuilderProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --time-display-names ]]; then
+    release=8
+    compare_probe TimeDisplayNameProbe
+    compare_probe NarrowDateTextProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --iso-era ]]; then
+    release=8
+    compare_probe IsoEraProbe
+    if (( version >= 9 )); then
+        release=9
+        compare_probe IsoEraEpochProbe
+    fi
+    exit 0
+fi
+
+if [[ ${1:-} == --iso-chronology ]]; then
+    release=8
+    compare_probe IsoChronologyProbe
+    compare_probe ChronologyDispatchProbe
+    if (( version >= 9 )); then
+        release=9
+        compare_probe ChronologyEpochProbe
+    fi
+    exit 0
+fi
+
+if [[ ${1:-} == --chrono-zoned-defaults ]]; then
+    release=8
+    compare_probe ChronoZonedDefaultsProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --zoned-order ]]; then
+    release=8
+    compare_probe ZonedInventoryProbe
+    compare_probe ZonedOrderProbe
+    if (( version >= 9 )); then
+        release=9
+        compare_probe OffsetTimeEpochProbe
+    fi
+    exit 0
+fi
+
+if [[ ${1:-} == --zoned-adjust ]]; then
+    release=8
+    compare_probe ZonedAdjustProbe
+    compare_probe LocalTruncateProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --zoned-arithmetic ]]; then
+    release=8
+    compare_probe ZonedArithmeticProbe
+    compare_probe ZonedOverlapProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --zoned-from ]]; then
+    release=8
+    compare_probe ZonedFromProbe
+    compare_probe ZonedAccessProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --temporal-queries ]]; then
+    release=8
+    compare_probe TemporalQueriesProbe
+    compare_probe LocalTemporalFromProbe
+    compare_probe TemporalFormatterParseProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --temporal-defaults ]]; then
+    release=8
+    compare_probe TemporalDefaultsProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --chrono-period ]]; then
+    release=8
+    compare_probe ChronoPeriodProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --period-amount ]]; then
+    release=8
+    compare_probe PeriodAmountProbe
+    compare_probe PeriodInventoryProbe
+    compare_probe PeriodProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --instant-fields ]]; then
+    release=8
+    compare_probe InstantFieldsProbe
+    compare_probe InstantInventoryProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --instant-until ]]; then
+    release=8
+    compare_probe InstantUntilProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --duration-shift ]]; then
+    release=8
+    compare_probe DurationInventoryProbe
+    compare_probe DurationShiftProbe
+    compare_probe DurationAmountProbe
+    compare_probe InstantUnitShiftProbe
+    if (( version >= 9 )); then
+        release=9
+        compare_probe DurationTruncateProbe
+    fi
+    if (( version >= 18 )); then
+        release=18
+        compare_probe DurationPositiveProbe
+    fi
+    exit 0
+fi
+
+if [[ ${1:-} == --duration-scale ]]; then
+    release=8
+    compare_probe DurationScaleProbe
+    if (( version >= 9 )); then
+        release=9
+        compare_probe DurationRatioProbe
+    fi
+    exit 0
+fi
+
 if [[ ${1:-} == --duration-arithmetic ]]; then
     release=8
     compare_probe DurationArithmeticProbe
@@ -1852,6 +2259,12 @@ fi
 if [[ ${1:-} == --property-editor ]]; then
     release=8
     compare_probe PropertyEditorProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --crypto-ranges ]]; then
+    release=8
+    compare_probe CryptoRangeProbe
     exit 0
 fi
 

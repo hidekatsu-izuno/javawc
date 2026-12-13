@@ -39,6 +39,14 @@ public class JakartaCoreProbe {
                 DataSourceDefinition.class, DataSourceDefinitions.class, Inject.class, Named.class,
                 Provider.class, Qualifier.class, Scope.class, Singleton.class}) {
             System.out.println(type.isAnnotation() + " " + type.isEnum() + " " + type.isInterface());
+            // On javawc the legacy caller sees a canonical Jakarta Class. Rebuild
+            // the requested name at runtime to exercise lookup outside the pool.
+            String name = type.getName();
+            String requested = (args.length == 0 ? "jakarta" : "javax") + name.substring(name.indexOf('.'));
+            ClassLoader loader = JakartaCoreProbe.class.getClassLoader();
+            System.out.println(loader.loadClass(requested) == type);
+            System.out.println(Class.forName("[L" + requested + ";").getComponentType() == type);
+            System.out.println(loader.getResource(requested.replace('.', '/') + ".class") != null);
         }
         Class<?> c = JakartaCoreProbe.class;
         System.out.println(c.getAnnotation(Priority.class).value());

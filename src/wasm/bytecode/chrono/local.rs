@@ -1,3 +1,5 @@
+mod calendar;
+
 use std::io::{Read, Seek};
 
 use anyhow::Result;
@@ -22,7 +24,9 @@ use crate::wasm::bytecode::{
 };
 
 const DATE: Builtin = Builtin::LocalDate(local_date::Class::Date);
-use Builtin::{LocalDateTime, LocalTime};
+const CHRONO_DATE: Builtin = Builtin::LocalDate(local_date::Class::Chrono);
+const STAMP: Builtin = Builtin::LocalDate(local_date::Class::ChronoStamp);
+use Builtin::{ChronoLocalDateTime, LocalDateTime, LocalTime};
 type Class = Builtin;
 
 const FIELD_INT: &str = "(Ljava/time/temporal/TemporalField;)I";
@@ -41,6 +45,10 @@ const CHRONO_DATE_ADD: &str =
 const CHRONO_DATE_TIME_ADD: &str =
     "(JLjava/time/temporal/TemporalUnit;)Ljava/time/chrono/ChronoLocalDateTime;";
 
+const STAMP_ADD: &str =
+    "(JLjava/time/temporal/TemporalUnit;)Ljava/time/chrono/ChronoLocalDateTimeImpl;";
+const STAMP_WITH: &str =
+    "(Ljava/time/temporal/TemporalField;J)Ljava/time/chrono/ChronoLocalDateTimeImpl;";
 use super::{PLUS, UNTIL, WITH};
 
 #[derive(Clone, Copy)]
@@ -56,7 +64,17 @@ pub(in crate::wasm::bytecode) enum Method {
 impl Method {
     runtime_methods! {
         [pub(in crate::wasm::bytecode) fn] class, name, descriptor => Self;
-        (DATE | LocalTime | LocalDateTime, "isSupported", FIELD_ARG | UNIT_ARG) => Self::Supported(descriptor == UNIT_ARG),
+        (ChronoLocalDateTime, "isSupported", FIELD_ARG | UNIT_ARG) => Self::Supported(descriptor == UNIT_ARG),
+        (CHRONO_DATE | ChronoLocalDateTime | STAMP, "with", WITH) => Self::With(true),
+        (CHRONO_DATE, "with", CHRONO_DATE_WITH) => Self::With(false),
+        (ChronoLocalDateTime, "with", CHRONO_DATE_TIME_WITH) => Self::With(false),
+        (STAMP, "with", CHRONO_DATE_TIME_WITH | STAMP_WITH) => Self::With(descriptor != STAMP_WITH),
+        (CHRONO_DATE | ChronoLocalDateTime, "plus" | "minus", PLUS) => Self::Plus(name == "minus", true),
+        (CHRONO_DATE, "plus" | "minus", CHRONO_DATE_ADD) => Self::Plus(name == "minus", false),
+        (ChronoLocalDateTime, "plus" | "minus", CHRONO_DATE_TIME_ADD) => Self::Plus(name == "minus", false),
+        (STAMP, "plus", PLUS | CHRONO_DATE_TIME_ADD | STAMP_ADD) => Self::Plus(false, descriptor != STAMP_ADD),
+        (STAMP, "isSupported", FIELD_ARG) => Self::Supported(false),
+        (DATE | CHRONO_DATE | LocalTime | LocalDateTime, "isSupported", FIELD_ARG | UNIT_ARG) => Self::Supported(descriptor == UNIT_ARG),
         (DATE | LocalTime | LocalDateTime, "get", FIELD_INT) => Self::Get(true),
         (DATE | LocalTime | LocalDateTime, "getLong", GET_LONG) => Self::Get(false),
         (DATE | LocalTime | LocalDateTime, "range", FIELD_RANGE) => Self::Range,
@@ -68,7 +86,7 @@ impl Method {
         (DATE, "plus" | "minus", DATE_ADD | CHRONO_DATE_ADD) => Self::Plus(name == "minus", descriptor != DATE_ADD),
         (LocalTime, "plus" | "minus", TIME_ADD) => Self::Plus(name == "minus", false),
         (LocalDateTime, "plus" | "minus", DATE_TIME_ADD | CHRONO_DATE_TIME_ADD) => Self::Plus(name == "minus", descriptor != DATE_TIME_ADD),
-        (DATE | LocalTime | LocalDateTime, "until", UNTIL) => Self::Until,
+        (DATE | LocalTime | LocalDateTime | STAMP | CHRONO_DATE, "until", UNTIL) => Self::Until,
     }
 
     pub(in crate::wasm::bytecode) fn signatures(
@@ -77,7 +95,19 @@ impl Method {
         Self::operation_signatures(builtin)
     }
 
-    pub(in crate::wasm::bytecode) fn access(self) -> u16 {
+    fn is_abstract(self, owner: Builtin) -> bool {
+        owner == CHRONO_DATE && matches!(self, Self::Until)
+            || owner == ChronoLocalDateTime
+                && matches!(
+                    self,
+                    Self::With(false) | Self::Plus(false, false) | Self::Supported(false)
+                )
+    }
+
+    pub(in crate::wasm::bytecode) fn access(self, owner: Builtin) -> u16 {
+        if self.is_abstract(owner) {
+            return PUBLIC | crate::java::classfile::ABSTRACT;
+        }
         PUBLIC
             | if matches!(self, Self::With(true) | Self::Plus(_, true)) {
                 BRIDGE | SYNTHETIC
@@ -166,7 +196,7 @@ fn local_result<R: Read + Seek>(
     code.push(W::StructNew(linker.builtin_instance(builtin)));
 }
 
-fn custom<R: Read + Seek>(
+pub(in crate::wasm::bytecode) fn custom<R: Read + Seek>(
     method: Method,
     selector: u32,
     linker: &mut Linker<R>,
@@ -245,13 +275,13 @@ fn support_interval(builtin: Builtin, unit: bool) -> (i32, i32) {
     use abi::{Field, Unit};
     if unit {
         match builtin {
-            DATE => (Unit::Days as i32, Unit::Eras as i32),
+            DATE | CHRONO_DATE => (Unit::Days as i32, Unit::Eras as i32),
             LocalTime => (0, Unit::HalfDays as i32),
             _ => (0, Unit::Eras as i32),
         }
     } else {
         match builtin {
-            DATE => (Field::DayOfWeek as i32, Field::Era as i32),
+            DATE | CHRONO_DATE => (Field::DayOfWeek as i32, Field::Era as i32),
             LocalTime => (0, Field::AmPmOfDay as i32),
             _ => (0, Field::Era as i32),
         }
@@ -264,6 +294,17 @@ pub(in crate::wasm::bytecode) fn emit<R: Read + Seek>(
     linker: &mut Linker<R>,
 ) -> Result<Body> {
     use ValType::{I32, I64};
+    if builtin == STAMP && matches!(method, Method::Until) {
+        return calendar::until(linker);
+    }
+    if method.is_abstract(builtin) {
+        return Ok(Body::new([], vec![W::Unreachable, W::End]));
+    }
+    if matches!(builtin, CHRONO_DATE | ChronoLocalDateTime | STAMP)
+        && matches!(method, Method::With(_) | Method::Plus(..))
+    {
+        return calendar::emit(builtin, method, linker);
+    }
     let selector = method.selector();
     let mut code = Vec::new();
     if matches!(method, Method::Supported(_)) {

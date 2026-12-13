@@ -20,16 +20,9 @@ pub(super) fn alphabet(url: bool) -> &'static [u8; 64] {
 }
 
 pub(super) fn digit(byte: u8, url: bool) -> Option<u8> {
-    Some(match byte {
-        b'A'..=b'Z' => byte - b'A',
-        b'a'..=b'z' => byte - b'a' + 26,
-        b'0'..=b'9' => byte - b'0' + 52,
-        b'+' if !url => 62,
-        b'/' if !url => 63,
-        b'-' if url => 62,
-        b'_' if url => 63,
-        _ => return None,
-    })
+    let table = if url { &URL_DIGITS } else { &BASIC_DIGITS };
+    let value = table[byte as usize];
+    (value != u8::MAX).then_some(value)
 }
 
 pub(super) fn invalid_separator(bytes: &[u8]) -> Option<u8> {
@@ -183,12 +176,18 @@ impl Decoder {
         base: usize,
         output: &mut Vec<u8>,
     ) -> Result<(), DecodeError> {
-        let prefix = if self.digits == 0 && matches!(self.padding, Padding::None) {
-            decode_prefix(bytes, url, output)
-        } else {
-            0
-        };
-        for (index, &byte) in bytes.iter().enumerate().skip(prefix) {
+        let mut next = 0;
+        while next < bytes.len() {
+            // Resume full quanta after MIME separators or a split group.
+            if self.digits == 0 && matches!(self.padding, Padding::None) {
+                next += decode_prefix(&bytes[next..], url, output);
+                if next == bytes.len() {
+                    break;
+                }
+            }
+            let index = next;
+            let byte = bytes[index];
+            next += 1;
             match self.padding {
                 Padding::SecondRequired => {
                     if byte != b'=' {
@@ -221,6 +220,13 @@ impl Decoder {
                 }
             } else if !mime {
                 return Err(DecodeError::Byte(byte));
+            } else {
+                // Skip a MIME separator in one pass. Padding must still go
+                // through the state machine, even within an incomplete group.
+                while next < bytes.len() && bytes[next] != b'=' && digit(bytes[next], url).is_none()
+                {
+                    next += 1;
+                }
             }
         }
         Ok(())

@@ -49,6 +49,7 @@ impl Operation {
 
 struct Update<'a> {
     args: &'a [Type],
+    mode: &'a str,
     result: Type,
     operation: Operation,
     target: Target,
@@ -92,6 +93,7 @@ pub(in crate::wasm::bytecode::language::var_handle) fn emit<R: Read + Seek>(
     };
     let array = matches!(target, Target::Element { .. });
     let op = Update {
+        mode: name,
         args,
         result,
         operation,
@@ -137,9 +139,7 @@ pub(in crate::wasm::bytecode::language::var_handle) fn emit<R: Read + Seek>(
     ]);
     reject(WRONG_TYPE, linker, &mut code);
     if !array {
-        field(op.class, MODIFIERS, 0, &mut code);
-        code.extend([W::I32Const(i32::from(FINAL)), W::I32And]);
-        reject(Builtin::UnsupportedOperationException, linker, &mut code);
+        reject_final_write(op.class, name, linker, &mut code);
     }
     let variable = if array { ARRAY_VARIABLE } else { VARIABLE };
     field(op.class, EXACT, 0, &mut code);
@@ -209,7 +209,7 @@ impl Update<'_> {
     ) -> bool {
         let n = self.args.len();
         if !self.operation.supports(p, false) {
-            throw(Builtin::UnsupportedOperationException, linker, code);
+            unsupported_mode(self.mode, linker, code);
             return false;
         }
         if self.operation.conditional() && !can_unbox(self.args[n - 2], p, linker)
@@ -303,6 +303,21 @@ impl Update<'_> {
         code.push(W::Return);
     }
 
+    fn initialization(&self, primitive: Option<Primitive>, release: u16) -> Option<lazy::Path> {
+        if release < 25 || !matches!(self.target, Target::Static) {
+            return None;
+        }
+        let witness = self.operation != Operation::CompareSet;
+        Some(lazy::Path::select(
+            self.mode,
+            primitive,
+            self.args
+                .iter()
+                .copied()
+                .chain(witness.then_some(self.result)),
+        ))
+    }
+
     fn primitive<R: Read + Seek>(
         &self,
         p: Primitive,
@@ -324,7 +339,15 @@ impl Update<'_> {
             code.push(W::ArraySet(heap));
         } else {
             let locals = [self.coordinate, self.update, self.cast];
-            access_member(self.class, self.target, false, locals, linker, code)?;
+            access_member(
+                self.class,
+                self.target,
+                false,
+                self.initialization(Some(p), linker.classes.target_release()),
+                locals,
+                linker,
+                code,
+            )?;
             code.push(W::LocalSet(self.old));
             field(wrapper(p, linker), 0, self.old, code);
             kind.to_bits(code);
@@ -332,7 +355,7 @@ impl Update<'_> {
             code.push(W::LocalGet(self.update_bits));
             kind.from_bits(code);
             code.extend([W::Call(linker.wrapper_factory(p)), W::LocalSet(self.update)]);
-            access_member(self.class, self.target, true, locals, linker, code)?;
+            access_member(self.class, self.target, true, None, locals, linker, code)?;
         }
         self.finish(Some(p), linker, code);
         Ok(())
@@ -345,7 +368,7 @@ impl Update<'_> {
         code: &mut Vec<W<'static>>,
     ) -> Result<()> {
         if !self.operation.conditional() && self.operation != Operation::Set {
-            throw(Builtin::UnsupportedOperationException, linker, code);
+            unsupported_mode(self.mode, linker, code);
             return Ok(());
         }
         if self.operation != Operation::CompareSet {
@@ -386,9 +409,17 @@ impl Update<'_> {
             code.extend([W::LocalGet(self.update), W::ArraySet(heap)]);
         } else {
             let locals = [self.coordinate, self.update, self.cast];
-            access_member(self.class, self.target, false, locals, linker, code)?;
+            access_member(
+                self.class,
+                self.target,
+                false,
+                self.initialization(None, linker.classes.target_release()),
+                locals,
+                linker,
+                code,
+            )?;
             self.match_reference(code);
-            access_member(self.class, self.target, true, locals, linker, code)?;
+            access_member(self.class, self.target, true, None, locals, linker, code)?;
         }
         self.finish(None, linker, code);
         Ok(())
@@ -471,7 +502,7 @@ impl Update<'_> {
                     code.push(W::End);
                 }
             }
-            throw(Builtin::UnsupportedOperationException, linker, code);
+            unsupported_mode(self.mode, linker, code);
             code.push(W::End);
         }
         Ok(())

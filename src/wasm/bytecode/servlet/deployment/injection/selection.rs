@@ -7,7 +7,7 @@ const PRIORITY: &str = "Ljakarta/annotation/Priority;";
 const STEREOTYPE: &str = "Ljakarta/enterprise/inject/Stereotype;";
 const TYPED: &str = "Ljakarta/enterprise/inject/Typed;";
 
-fn stereotypes<R: Read + Seek>(
+pub(super) fn stereotypes<R: Read + Seek>(
     annotations: &[RuntimeAnnotation],
     linker: &mut Linker<R>,
 ) -> Result<Vec<RuntimeAnnotation>> {
@@ -70,7 +70,7 @@ fn priority(annotations: &[RuntimeAnnotation]) -> Result<Option<i32>> {
 }
 
 #[derive(PartialEq, Eq, PartialOrd, Ord, Clone, Copy)]
-enum Rank {
+pub(super) enum Rank {
     Ordinary,
     Alternative(i32),
 }
@@ -80,6 +80,23 @@ fn rank<R: Read + Seek>(class: u32, ty: u32, linker: &mut Linker<R>) -> Result<O
         return Ok(None);
     };
     let annotations = file.runtime_annotations(|_| true)?;
+    let meta = stereotypes(&annotations, linker)?;
+    if !linker
+        .bean_discovery
+        .accepts(class, &annotations, &meta, linker)?
+    {
+        return Ok(None);
+    }
+    member_rank(class, ty, &annotations, &meta, linker)
+}
+
+pub(super) fn member_rank<R: Read + Seek>(
+    class: u32,
+    ty: u32,
+    annotations: &[RuntimeAnnotation],
+    meta: &[RuntimeAnnotation],
+    linker: &mut Linker<R>,
+) -> Result<Option<Rank>> {
     if let Some(typed) = annotations.iter().find(|a| a.descriptor == TYPED) {
         let mut exposed = ty == OBJECT;
         if let Some(AnnotationValue::Array(types)) = typed.elements.get("value") {
@@ -95,7 +112,7 @@ fn rank<R: Read + Seek>(class: u32, ty: u32, linker: &mut Linker<R>) -> Result<O
                 ensure!(
                     linker.classes.is_assignable(class, declared),
                     "invalid @Typed type {name} on {}",
-                    file.name
+                    linker.classes.name(class)
                 );
                 exposed |= ty == declared;
             }
@@ -104,28 +121,36 @@ fn rank<R: Read + Seek>(class: u32, ty: u32, linker: &mut Linker<R>) -> Result<O
             return Ok(None);
         }
     }
-    let meta = stereotypes(&annotations, linker)?;
     if !annotations
         .iter()
-        .chain(&meta)
+        .chain(meta)
         .any(|a| a.descriptor == ALTERNATIVE)
     {
         return Ok(Some(Rank::Ordinary));
     }
     // A class-level priority overrides values contributed by stereotypes.
-    let enabled = match priority(&annotations)? {
+    let enabled = match priority(annotations)? {
         Some(value) => Some(value),
-        None => priority(&meta)?,
+        None => priority(meta)?,
     };
     Ok(enabled.map(Rank::Alternative))
 }
 
-pub(super) fn select<R: Read + Seek>(request: &Request, linker: &mut Linker<R>) -> Result<u32> {
+pub(super) fn select<R: Read + Seek>(
+    request: &Request,
+    linker: &mut Linker<R>,
+) -> Result<(u32, Option<MethodRef>)> {
     let ty = request.ty;
     let name = linker.classes.name(ty).to_owned();
-    let subtypes = linker
-        .bean_subtypes
-        .get_or_insert_with(|| linker.classes.bean_subtypes());
+    if linker.bean_subtypes.is_none() {
+        linker.bean_subtypes = Some(
+            linker
+                .classes
+                .bean_subtypes(|file| linker.bean_discovery.observe(file)),
+        );
+        disposer::resolve(linker)?;
+    }
+    let subtypes = linker.bean_subtypes.as_ref().unwrap();
     let mut pending = vec![name.clone()];
     let mut seen = HashSet::new();
     let mut candidates = Vec::new();
@@ -139,13 +164,15 @@ pub(super) fn select<R: Read + Seek>(request: &Request, linker: &mut Linker<R>) 
         candidates.push(next);
     }
 
-    let mut best = None;
-    let mut tied = false;
+    let mut eligible = Vec::new();
     for candidate in candidates {
         let Ok(class) = linker.classes.load(&candidate) else {
             continue;
         };
-        if linker.classes.access(class) & (INTERFACE | ABSTRACT) != 0
+        if linker
+            .bean_discovery
+            .excluded(linker.classes.archive_unit(class))
+            || linker.classes.access(class) & (INTERFACE | ABSTRACT) != 0
             || !linker.classes.is_assignable(class, ty)
         {
             continue;
@@ -166,17 +193,20 @@ pub(super) fn select<R: Read + Seek>(request: &Request, linker: &mut Linker<R>) 
         let Some(rank) = rank(class, ty, linker)? else {
             continue;
         };
-        // A later higher-priority alternative can break an earlier tie.
-        match best {
-            Some((previous, _)) if previous > rank => {}
-            Some((previous, _)) if previous == rank => tied = true,
-            _ => {
-                best = Some((rank, class));
-                tied = false;
-            }
+        eligible.push((rank, class, None));
+    }
+    for target in linker.bean_discovery.producers.clone() {
+        if let Some((rank, class)) = producer::candidate(&target, request, linker)? {
+            eligible.push((rank, class, Some(target)));
         }
     }
-    ensure!(!tied, "ambiguous injection for {name}");
-    best.map(|(_, class)| class)
-        .with_context(|| format!("unsatisfied injection for {name}"))
+    let best = eligible
+        .iter()
+        .map(|x| x.0)
+        .max()
+        .with_context(|| format!("unsatisfied injection for {name}"))?;
+    let mut winners = eligible.into_iter().filter(|x| x.0 == best);
+    let (_, class, producer) = winners.next().unwrap();
+    ensure!(winners.next().is_none(), "ambiguous injection for {name}");
+    Ok((class, producer))
 }

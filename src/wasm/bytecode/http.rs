@@ -467,7 +467,8 @@ impl Class {
             Self::PushAcceptor => &[Builtin::Sam(super::sam::FUNCTION)],
             Self::PushMap => &[Http(Self::PushPromiseHandler)],
             Self::Client if release >= 21 => &[Builtin::AutoCloseable],
-            Self::Uri | Self::InetAddress => &[Builtin::Serializable],
+            Self::Uri => &[Builtin::Sam(super::sam::COMPARABLE), Builtin::Serializable],
+            Self::InetAddress => &[Builtin::Serializable],
             Self::Duration => &[
                 Builtin::Temporal(super::temporal::Class::Amount),
                 Builtin::Sam(super::sam::COMPARABLE),
@@ -776,7 +777,17 @@ const HANDLER: &str = "()Ljava/net/http/HttpResponse$BodyHandler;";
 pub(super) enum Operation {
     Uri(uri::Method),
     DurationUnit,
+    DurationValue(super::instant::Method),
+    DurationGet,
+    DurationUnits,
+    DurationPositive,
+    DurationWith(bool),
+    DurationShift(i64, bool),
+    DurationAdjust(bool),
+    DurationFrom,
+    DurationTruncate,
     DurationParse,
+    DurationArithmetic(i32),
     DurationNegate(bool),
     DurationAdd(bool),
     DurationOf(i64),
@@ -917,10 +928,15 @@ impl Method {
             Op::Shutdown(_) | Op::Terminated | Op::AwaitTermination | Op::DefaultLifecycle(_) => 21,
             Op::SetClientLocalAddress => 19,
             Op::ResponseConnectionLabel => 25,
+            Op::DurationPositive => 18,
+            Op::DurationTruncate => 9,
             Op::InetAddress(method) => method.since(),
             Op::NetworkInterface(method) => method.since(),
             Op::Incoming(method) => method.since(),
-            Op::DurationPart(..) | Op::DurationTotal(1) | Op::OptionalStream => 9,
+            Op::DurationArithmetic(crate::wasm::archive_runtime::instant::DURATION_RATIO)
+            | Op::DurationPart(..)
+            | Op::DurationTotal(1)
+            | Op::OptionalStream => 9,
             Op::Optional(method) => method.since(),
             Op::OptionalPresent(false) => 11,
             Op::RequestFrom => 16,
@@ -936,10 +952,32 @@ impl Method {
     runtime_methods! {
         class, name, descriptor => Operation;
             (Uri, "toString", STRING) => Op::Field(0),
+            (Duration, "from", "(Ljava/time/temporal/TemporalAmount;)Ljava/time/Duration;") => Op::DurationFrom,
+            (Duration, "get", "(Ljava/time/temporal/TemporalUnit;)J") => Op::DurationGet,
+            (Duration, "getUnits", "()Ljava/util/List;") => Op::DurationUnits,
+            (Duration, "isPositive", "()Z") => Op::DurationPositive,
+            (Duration, "withSeconds", "(J)Ljava/time/Duration;") => Op::DurationWith(false),
+            (Duration, "withNanos", "(I)Ljava/time/Duration;") => Op::DurationWith(true),
+            (Duration, "plus" | "minus", "(JLjava/time/temporal/TemporalUnit;)Ljava/time/Duration;") => Op::DurationShift(0, name == "minus"),
+            (Duration, "plusDays" | "minusDays", "(J)Ljava/time/Duration;") => Op::DurationShift(86_400, name.starts_with("minus")),
+            (Duration, "plusHours" | "minusHours", "(J)Ljava/time/Duration;") => Op::DurationShift(3_600, name.starts_with("minus")),
+            (Duration, "plusMinutes" | "minusMinutes", "(J)Ljava/time/Duration;") => Op::DurationShift(60, name.starts_with("minus")),
+            (Duration, "plusSeconds" | "minusSeconds", "(J)Ljava/time/Duration;") => Op::DurationShift(1, name.starts_with("minus")),
+            (Duration, "plusMillis" | "minusMillis", "(J)Ljava/time/Duration;") => Op::DurationShift(-1_000, name.starts_with("minus")),
+            (Duration, "plusNanos" | "minusNanos", "(J)Ljava/time/Duration;") => Op::DurationShift(-1_000_000_000, name.starts_with("minus")),
+            (Duration, "addTo" | "subtractFrom", "(Ljava/time/temporal/Temporal;)Ljava/time/temporal/Temporal;") => Op::DurationAdjust(name == "subtractFrom"),
+            (Duration, "truncatedTo", "(Ljava/time/temporal/TemporalUnit;)Ljava/time/Duration;") => Op::DurationTruncate,
+            (Duration, "equals", "(Ljava/lang/Object;)Z") => Op::DurationValue(super::instant::Method::Equals),
+            (Duration, "hashCode", "()I") => Op::DurationValue(super::instant::Method::Hash),
+            (Duration, "compareTo", "(Ljava/time/Duration;)I") => Op::DurationValue(super::instant::Method::Compare(false)),
+            (Duration, "compareTo", "(Ljava/lang/Object;)I") => Op::DurationValue(super::instant::Method::Compare(true)),
             (Duration, "of", "(JLjava/time/temporal/TemporalUnit;)Ljava/time/Duration;") => Op::DurationUnit,
             (Duration, "parse", "(Ljava/lang/CharSequence;)Ljava/time/Duration;") => Op::DurationParse,
             (Duration, "negated" | "abs", "()Ljava/time/Duration;") => Op::DurationNegate(name=="abs"),
             (Duration, "plus" | "minus", "(Ljava/time/Duration;)Ljava/time/Duration;") => Op::DurationAdd(name=="minus"),
+            (Duration, "multipliedBy", "(J)Ljava/time/Duration;") => Op::DurationArithmetic(crate::wasm::archive_runtime::instant::DURATION_MULTIPLY),
+            (Duration, "dividedBy", "(J)Ljava/time/Duration;") => Op::DurationArithmetic(crate::wasm::archive_runtime::instant::DURATION_DIVIDE),
+            (Duration, "dividedBy", "(Ljava/time/Duration;)J") => Op::DurationArithmetic(crate::wasm::archive_runtime::instant::DURATION_RATIO),
             (Duration, "between", "(Ljava/time/temporal/Temporal;Ljava/time/temporal/Temporal;)Ljava/time/Duration;") => Op::DurationBetween,
             (Duration, "ofDays", "(J)Ljava/time/Duration;") => Op::DurationWhole(86_400),
             (Duration, "ofHours", "(J)Ljava/time/Duration;") => Op::DurationWhole(3_600),
@@ -1163,6 +1201,7 @@ impl Method {
             Op::Uri(uri::Method::Create)
                 | Op::PushFactory
                 | Op::DurationUnit
+                | Op::DurationFrom
                 | Op::DurationParse
                 | Op::DurationWhole(_)
                 | Op::DurationOf(_)
@@ -1232,6 +1271,8 @@ impl Method {
             } else if matches!(
                 operation,
                 Op::WebSocket(websocket::Method::HandshakeCause { bridge: true })
+                    | Op::Uri(uri::Method::Compare(true))
+                    | Op::DurationValue(super::instant::Method::Compare(true))
             ) {
                 PUBLIC | BRIDGE | SYNTHETIC
             } else if matches!(operation, Op::ProtectedConstructor) {

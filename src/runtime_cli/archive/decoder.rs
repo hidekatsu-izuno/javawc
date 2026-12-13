@@ -5,7 +5,10 @@ mod encoder;
 mod input_reader;
 mod step;
 
-use std::sync::Mutex;
+use std::{
+    borrow::Cow,
+    sync::{Arc, Mutex},
+};
 
 use javawc::wasm::archive_runtime::{
     self as abi, Import, charset_decoder, text_decoder::NEED_BYTES,
@@ -16,7 +19,7 @@ use crate::runtime_cli::http_io::GuestBytes;
 
 use super::{
     Runtime,
-    http::{char_array, string, units},
+    http::{char_array, char_array_from_slice, string, units},
     structured::Encoding,
 };
 
@@ -28,7 +31,10 @@ pub(super) fn link<T: 'static>(
         abi::MODULE,
         Import::Utf8DecoderNew.name(),
         |mut caller: Caller<'_, T>| {
-            ExternRef::new(&mut caller, Mutex::new(Decoder::new(Encoding::Utf8)))
+            ExternRef::new(
+                &mut caller,
+                Arc::new(Mutex::new(Decoder::new(Encoding::Utf8))),
+            )
         },
     )?;
     for (name, legacy) in Import::TextDecoderNew.utf16_bindings() {
@@ -44,7 +50,7 @@ pub(super) fn link<T: 'static>(
                 };
                 ExternRef::new(
                     &mut caller,
-                    Mutex::new(Decoder::with_policy(encoding, legacy)),
+                    Arc::new(Mutex::new(Decoder::with_policy(encoding, legacy))),
                 )
             },
         )?;
@@ -56,15 +62,18 @@ pub(super) fn link<T: 'static>(
          state: Rooted<ExternRef>,
          array: Rooted<ArrayRef>,
          count: i32| {
-            let eof = count == -1;
-            let mut bytes = Vec::new();
-            if !eof {
-                let source = GuestBytes::new(&caller, &array, 0, count)?;
-                bytes.resize(source.len(), 0);
-                source.copy_to(&mut caller, 0, &mut bytes)?;
+            if count == -1 {
+                return decoder(&caller, &state)?
+                    .lock()
+                    .expect("text decoder")
+                    .push(&[], true);
             }
-            let mut state = decoder(&caller, &state)?.lock().expect("text decoder");
-            state.push(&bytes, eof)
+            let source = GuestBytes::new(&caller, &array, 0, count)?;
+            // Keep the decoder alive independently of the store while borrowing guest bytes.
+            let state = Arc::clone(decoder(&caller, &state)?);
+            source.with_range(&mut caller, 0, source.len(), |bytes| {
+                state.lock().expect("text decoder").push(bytes, false)
+            })?
         },
     )?;
     linker.func_wrap(
@@ -86,14 +95,11 @@ pub(super) fn link<T: 'static>(
         abi::MODULE,
         Import::TextDecoderLine.name(),
         |mut caller: Caller<'_, T>, state: Rooted<ExternRef>, template: Rooted<ArrayRef>| {
-            let result = decoder(&caller, &state)?
-                .lock()
-                .expect("text decoder")
-                .line();
-            match result {
-                Line::Complete(units) => {
-                    char_array(&mut caller, &template, units).map(|line| (0, Some(line)))
-                }
+            let state = Arc::clone(decoder(&caller, &state)?);
+            let mut state = state.lock().expect("text decoder");
+            match state.line() {
+                Line::Complete(units) => char_array_from_slice(&mut caller, &template, &units)
+                    .map(|line| (0, Some(line))),
                 Line::End => Ok((-1, None)),
                 Line::NeedsInput => Ok((NEED_BYTES, None)),
             }
@@ -233,7 +239,7 @@ pub(super) fn decode_replacing(
 fn decoder<'a, T>(
     caller: &'a Caller<'_, T>,
     state: &Rooted<ExternRef>,
-) -> Result<&'a Mutex<Decoder>> {
+) -> Result<&'a Arc<Mutex<Decoder>>> {
     state
         .data(caller)?
         .and_then(|state| state.downcast_ref())
@@ -249,8 +255,8 @@ struct Decoder {
     skip_lf: bool,
 }
 
-enum Line {
-    Complete(Vec<u16>),
+enum Line<'a> {
+    Complete(Cow<'a, [u16]>),
     End,
     NeedsInput,
 }
@@ -282,7 +288,7 @@ impl Decoder {
         Ok(())
     }
 
-    fn line(&mut self) -> Line {
+    fn line(&mut self) -> Line<'_> {
         const CR: u16 = 13;
         const LF: u16 = 10;
         if self.skip_lf
@@ -292,20 +298,26 @@ impl Decoder {
             self.skip_lf = false;
         }
         let input = &self.output[self.cursor..];
-        if let Some(separator) = input.iter().position(|&unit| matches!(unit, CR | LF)) {
-            self.partial_line.extend_from_slice(&input[..separator]);
+        let line = if let Some(separator) = input.iter().position(|&unit| matches!(unit, CR | LF)) {
             self.skip_lf = input[separator] == CR;
             self.cursor += separator + 1;
-            return Line::Complete(std::mem::take(&mut self.partial_line));
-        }
-        self.partial_line.extend_from_slice(input);
-        self.cursor = self.output.len();
-        if !self.eof {
-            Line::NeedsInput
-        } else if self.partial_line.is_empty() {
-            Line::End
+            &input[..separator]
         } else {
-            Line::Complete(std::mem::take(&mut self.partial_line))
+            self.cursor = self.output.len();
+            if !self.eof {
+                self.partial_line.extend_from_slice(input);
+                return Line::NeedsInput;
+            }
+            if self.partial_line.is_empty() && input.is_empty() {
+                return Line::End;
+            }
+            input
+        };
+        if self.partial_line.is_empty() {
+            Line::Complete(Cow::Borrowed(line))
+        } else {
+            self.partial_line.extend_from_slice(line);
+            Line::Complete(Cow::Owned(std::mem::take(&mut self.partial_line)))
         }
     }
 }
@@ -319,6 +331,31 @@ mod tests {
             panic!("expected a decoded line");
         };
         String::from_utf16(&units).unwrap()
+    }
+
+    #[test]
+    fn only_assembles_lines_spanning_multiple_buffers() {
+        let mut decoder = Decoder::new(Encoding::Utf8);
+        decoder.push(b"ab\r", false).unwrap();
+        assert!(matches!(
+            decoder.line(),
+            Line::Complete(Cow::Borrowed([97, 98]))
+        ));
+        assert!(matches!(decoder.line(), Line::NeedsInput));
+        decoder.push(b"", false).unwrap();
+        assert!(matches!(decoder.line(), Line::NeedsInput));
+        decoder.push(b"\n\nx", false).unwrap();
+        assert!(matches!(decoder.line(), Line::Complete(Cow::Borrowed([]))));
+        assert!(matches!(decoder.line(), Line::NeedsInput));
+        decoder.push(b"y\nz", true).unwrap();
+        assert!(
+            matches!(decoder.line(), Line::Complete(Cow::Owned(ref line)) if line == &[120, 121])
+        );
+        assert!(matches!(
+            decoder.line(),
+            Line::Complete(Cow::Borrowed([122]))
+        ));
+        assert!(matches!(decoder.line(), Line::End));
     }
 
     #[test]

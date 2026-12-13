@@ -28,6 +28,8 @@ pub(super) struct ArchiveClasses {
     mirrors: HashMap<i32, Vec<i32>>,
     issued: i32,
     pub(super) module_access: module_access::Catalogue,
+    pub(super) module_uses: std::collections::BTreeMap<String, module_access::ServiceUses>,
+    pub(super) native_access: Option<module_access::Targets>,
     pub(super) module_readability: module_access::Readability,
 }
 
@@ -53,10 +55,20 @@ impl ArchiveClasses {
                     dynamic_class::ARCHIVE_CLASSES_SECTION => self
                         .archives
                         .push(zip::ZipArchive::new(Cursor::new(section.data().to_vec()))?),
+                    module_access::GRAPH_SECTION => {
+                        let graph = module_access::Graph::decode(section.data())?;
+                        self.module_access.extend(graph.packages);
+                        self.module_readability.extend(graph.reads);
+                        self.module_uses.extend(graph.uses);
+                    }
+                    // Older images store the relations as separate JSON sections.
                     module_access::SECTION => {
                         self.module_access.extend(
                             serde_json::from_slice::<module_access::Catalogue>(section.data())?,
                         )
+                    }
+                    module_access::NATIVE_SECTION => {
+                        self.native_access = Some(serde_json::from_slice(section.data())?);
                     }
                     module_access::READABILITY_SECTION => {
                         self.module_readability.extend(serde_json::from_slice::<

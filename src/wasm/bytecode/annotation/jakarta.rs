@@ -31,10 +31,12 @@ pub(in crate::wasm::bytecode) enum Class {
     CdiDefault,
     CdiAny,
     Nonbinding,
+    Produces,
     Alternative,
     Stereotype,
     Typed,
     Vetoed,
+    Disposes,
     TransientReference,
     Dependent,
     NormalScope,
@@ -109,10 +111,12 @@ impl Class {
         CdiDefault,
         CdiAny,
         Nonbinding,
+        Produces,
         Alternative,
         Stereotype,
         Typed,
         Vetoed,
+        Disposes,
         TransientReference,
         Dependent,
         NormalScope,
@@ -159,7 +163,9 @@ impl Class {
             CdiDefault => "jakarta/enterprise/inject/Default",
             CdiAny => "jakarta/enterprise/inject/Any",
             Nonbinding => "jakarta/enterprise/util/Nonbinding",
+            Disposes => "jakarta/enterprise/inject/Disposes",
             TransientReference => "jakarta/enterprise/inject/TransientReference",
+            Produces => "jakarta/enterprise/inject/Produces",
             Alternative => "jakarta/enterprise/inject/Alternative",
             Stereotype => "jakarta/enterprise/inject/Stereotype",
             Typed => "jakarta/enterprise/inject/Typed",
@@ -209,8 +215,9 @@ impl Class {
             ],
             Nonnull | Nullable | PostConstruct | PreDestroy | DenyAll | PermitAll
             | AuthenticationType | Inject | Scope | Qualifier | Singleton | CdiDefault | CdiAny
-            | Nonbinding | Alternative | Stereotype | Vetoed | TransientReference | Dependent
-            | ApplicationScoped | RequestScoped | SessionScoped => &[],
+            | Nonbinding | Produces | Alternative | Stereotype | Vetoed | Disposes
+            | TransientReference | Dependent | ApplicationScoped | RequestScoped
+            | SessionScoped => &[],
             Typed => &[("value", "()[Ljava/lang/Class;", EmptyArray)],
             NormalScope => &[("passivating", "()Z", False)],
             Named => &[("value", STRING, EmptyString)],

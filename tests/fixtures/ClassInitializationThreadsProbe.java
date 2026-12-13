@@ -1,3 +1,7 @@
+import java.lang.management.ManagementFactory;
+import java.lang.management.ThreadInfo;
+import java.util.concurrent.ThreadFactory;
+
 public class ClassInitializationThreadsProbe {
     private static final class Gate {
         volatile boolean entered;
@@ -66,14 +70,29 @@ public class ClassInitializationThreadsProbe {
         static int value = 99;
     }
 
-    private static void successfulInitialization() throws InterruptedException {
+    private static void inspect(Thread thread) {
+        System.out.println(thread.getState());
+        ThreadInfo info = ManagementFactory.getThreadMXBean().getThreadInfo(thread.getId());
+        if (info == null) {
+            // ThreadMXBean excludes virtual threads.
+            System.out.println(thread.toString().contains("]/runnable@ForkJoinPool-"));
+            return;
+        }
+        System.out.println(info.getThreadState());
+        System.out.println(info.getLockInfo() == null);
+        System.out.println(info.getLockOwnerId());
+        System.out.println(info.getBlockedCount());
+        System.out.println(info.getWaitedCount());
+    }
+
+    private static void successfulInitialization(ThreadFactory factory) throws InterruptedException {
         int[] values = new int[2];
         boolean[] interrupted = new boolean[1];
         Thread initializer = new Thread(() -> values[0] = Lazy.read());
         initializer.start();
         READY.waitUntilEntered();
 
-        Thread observer = new Thread(() -> {
+        Thread observer = factory.newThread(() -> {
             Thread.currentThread().interrupt();
             READY.attempting = true;
             values[1] = Lazy.read();
@@ -81,6 +100,7 @@ public class ClassInitializationThreadsProbe {
         });
         observer.start();
         READY.waitUntilAttempting();
+        inspect(observer);
         synchronized (Lazy.class) {
             READY.release();
             initializer.join();
@@ -91,7 +111,7 @@ public class ClassInitializationThreadsProbe {
         System.out.println(interrupted[0]);
     }
 
-    private static void failedInitialization() throws InterruptedException {
+    private static void failedInitialization(ThreadFactory factory) throws InterruptedException {
         String[] failures = new String[2];
         Throwable[] observerCause = new Throwable[1];
         Thread initializer = new Thread(() -> {
@@ -104,7 +124,7 @@ public class ClassInitializationThreadsProbe {
         initializer.start();
         BROKEN.waitUntilEntered();
 
-        Thread observer = new Thread(() -> {
+        Thread observer = factory.newThread(() -> {
             BROKEN.attempting = true;
             try {
                 failures[1] = "unexpected value: " + BrokenChild.value;
@@ -115,6 +135,7 @@ public class ClassInitializationThreadsProbe {
         });
         observer.start();
         BROKEN.waitUntilAttempting();
+        inspect(observer);
         BROKEN.release();
         initializer.join();
         observer.join();
@@ -144,7 +165,11 @@ public class ClassInitializationThreadsProbe {
     }
 
     public static void main(String[] args) throws InterruptedException {
-        successfulInitialization();
-        failedInitialization();
+        run(Thread::new);
+    }
+
+    static void run(ThreadFactory factory) throws InterruptedException {
+        successfulInitialization(factory);
+        failedInitialization(factory);
     }
 }

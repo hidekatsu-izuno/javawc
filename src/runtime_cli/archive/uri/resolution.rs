@@ -139,6 +139,48 @@ fn transform<'a>(base: Uri<'a>, child: Option<Uri<'a>>, release: i32) -> Resolut
     })
 }
 
+fn relativize<'a>(base: Uri<'a>, child: Uri<'a>) -> Resolution<'a> {
+    let (Some(base_path), Some(child_path)) = (base.path, child.path) else {
+        return Resolution::Child;
+    };
+    let same_scheme = match (base.scheme, child.scheme) {
+        (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
+        (a, b) => a == b,
+    };
+    // Relativization compares the raw authority, not the parsed host and port.
+    let same_authority = match (base.authority, child.authority) {
+        (Some(a), Some(b)) => {
+            a == b
+                || value::equal_raw(
+                    &a.encode_utf16().collect::<Vec<_>>(),
+                    &b.encode_utf16().collect::<Vec<_>>(),
+                )
+        }
+        (a, b) => a == b,
+    };
+    if !same_scheme || !same_authority {
+        return Resolution::Child;
+    }
+    let base_path = normalize(base_path);
+    let child_path = normalize(child_path);
+    let Some(mut tail) = child_path.strip_prefix(base_path.as_ref()) else {
+        return Resolution::Child;
+    };
+    if !tail.is_empty() && !base_path.ends_with('/') {
+        let Some(relative) = tail.strip_prefix('/') else {
+            return Resolution::Child;
+        };
+        tail = relative;
+    }
+    Resolution::Derived(Hierarchical {
+        scheme: None,
+        authority: None,
+        path: Cow::Owned(tail.to_owned()),
+        query: child.query,
+        fragment: child.fragment,
+    })
+}
+
 impl Hierarchical<'_> {
     fn render(&self, release: i32) -> (String, Fields<String>) {
         let server = self.authority.and_then(server);
@@ -305,49 +347,78 @@ pub(in crate::runtime_cli::archive) fn request_address<T>(
 
 pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
     use abi::Import;
+    for (import, relative) in [(Import::UriTransform, false), (Import::UriRelativize, true)] {
+        linker.func_wrap(
+            abi::MODULE,
+            import.name(),
+            move |mut caller: Caller<'_, T>,
+                  base: GuestArray,
+                  base_fields: Option<GuestArray>,
+                  child: Option<GuestArray>,
+                  child_fields: Option<GuestArray>,
+                  release: i32,
+                  witness: GuestArray| {
+                let base_text = super::read(&mut caller, &base)?;
+                let metadata = |fields: Option<Fields<Vec<u16>>>| {
+                    fields.map(|fields| {
+                        fields.map(|field| field.map(|units| String::from_utf16_lossy(&units)))
+                    })
+                };
+                let base_fields = metadata(read_metadata(&mut caller, base_fields)?);
+                let base_uri = parse_metadata(&base_text, base_fields.as_ref())?;
+                let child_text = child
+                    .map(|text| super::read(&mut caller, &text))
+                    .transpose()?;
+                let child_fields = metadata(read_metadata(&mut caller, child_fields)?);
+                let child_uri = child_text
+                    .as_deref()
+                    .map(|text| parse_metadata(text, child_fields.as_ref()))
+                    .transpose()?;
+                let result = if relative {
+                    relativize(base_uri, child_uri.context("missing URI to relativize")?)
+                } else {
+                    transform(base_uri, child_uri, release)
+                };
+                match result {
+                    Resolution::Base => Ok((part::REUSE_BASE, None, None)),
+                    Resolution::Child => Ok((part::REUSE_CHILD, None, None)),
+                    Resolution::Derived(uri) => {
+                        let (text, fields) = uri.render(release);
+                        let text = char_array(&mut caller, &base, text.encode_utf16())?;
+                        let mut metadata = Vec::with_capacity(COUNT);
+                        for field in fields {
+                            let chars = field
+                                .map(|field| char_array(&mut caller, &base, field.encode_utf16()))
+                                .transpose()?;
+                            metadata.push(Val::AnyRef(chars.map(Into::into)));
+                        }
+                        let metadata = array(&mut caller, &witness, &metadata)?;
+                        Ok((part::DERIVED, Some(text), Some(metadata)))
+                    }
+                }
+            },
+        )?;
+    }
     linker.func_wrap(
         abi::MODULE,
-        Import::UriTransform.name(),
+        Import::UriCompare.name(),
         |mut caller: Caller<'_, T>,
-         base: GuestArray,
-         base_fields: Option<GuestArray>,
-         child: Option<GuestArray>,
-         child_fields: Option<GuestArray>,
-         release: i32,
-         witness: GuestArray| {
-            let base_text = super::read(&mut caller, &base)?;
-            let metadata = |fields: Option<Fields<Vec<u16>>>| {
-                fields.map(|fields| {
-                    fields.map(|field| field.map(|units| String::from_utf16_lossy(&units)))
-                })
-            };
-            let base_fields = metadata(read_metadata(&mut caller, base_fields)?);
-            let base_uri = parse_metadata(&base_text, base_fields.as_ref())?;
-            let child_text = child
-                .map(|text| super::read(&mut caller, &text))
-                .transpose()?;
-            let child_fields = metadata(read_metadata(&mut caller, child_fields)?);
-            let child_uri = child_text
-                .as_deref()
-                .map(|text| parse_metadata(text, child_fields.as_ref()))
-                .transpose()?;
-            match transform(base_uri, child_uri, release) {
-                Resolution::Base => Ok((part::REUSE_BASE, None, None)),
-                Resolution::Child => Ok((part::REUSE_CHILD, None, None)),
-                Resolution::Derived(uri) => {
-                    let (text, fields) = uri.render(release);
-                    let text = char_array(&mut caller, &base, text.encode_utf16())?;
-                    let mut metadata = Vec::with_capacity(COUNT);
-                    for field in fields {
-                        let chars = field
-                            .map(|field| char_array(&mut caller, &base, field.encode_utf16()))
-                            .transpose()?;
-                        metadata.push(Val::AnyRef(chars.map(Into::into)));
-                    }
-                    let metadata = array(&mut caller, &witness, &metadata)?;
-                    Ok((part::DERIVED, Some(text), Some(metadata)))
-                }
-            }
+         first: GuestArray,
+         first_parts: Option<GuestArray>,
+         second: GuestArray,
+         second_parts: Option<GuestArray>,
+         release: i32| {
+            let first = units(&mut caller, &first)?;
+            let second = units(&mut caller, &second)?;
+            let first_parts = read_metadata(&mut caller, first_parts)?;
+            let second_parts = read_metadata(&mut caller, second_parts)?;
+            value::compare(
+                &first,
+                first_parts.as_ref(),
+                &second,
+                second_parts.as_ref(),
+                release,
+            )
         },
     )?;
     linker.func_wrap(

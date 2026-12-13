@@ -231,6 +231,51 @@ fn plus(release: i32, date: i64, amount: i64, unit: i64) -> DateResult {
     }
 }
 
+/// Number of dates strictly before the exclusive endpoint in the step direction.
+/// The caller rejects Period.ZERO separately. A negative result denotes division
+/// by zero for cancelling components such as P1Y-12M.
+pub fn dates_until(start: i64, end: i64, months: i64, days: i64) -> Result<i64, String> {
+    if !(MIN_DAY..=MAX_DAY).contains(&start) || !(MIN_DAY..=MAX_DAY).contains(&end) {
+        return Err("invalid epoch day".into());
+    }
+    if months.signum() * days.signum() < 0 {
+        return Err("period months and days are of opposite sign".into());
+    }
+    if start == end {
+        return Ok(0);
+    }
+    let forward = months > 0 || days > 0;
+    if forward != (end > start) {
+        let relation = if forward { "<" } else { ">" };
+        return Err(format!("{} {relation} {}", format(end), format(start)));
+    }
+    let distance = (end - start).abs();
+    if months == 0 {
+        return Ok(if days == 0 {
+            -1
+        } else {
+            1 + (distance - 1) / days.saturating_abs()
+        });
+    }
+    // Determine the first excluded index. Months are applied to the original
+    // date before adding the days, so clipping in February never accumulates.
+    let mut low = 0;
+    let mut high = distance;
+    while high - low > 1 {
+        let i = low + (high - low) / 2;
+        let candidate = months
+            .checked_mul(i)
+            .and_then(|delta| plus(9, start, delta, MONTHS).ok())
+            .and_then(|date| date.checked_add(days.checked_mul(i)?));
+        if candidate.is_some_and(|date| if forward { date < end } else { date > end }) {
+            low = i;
+        } else {
+            high = i;
+        }
+    }
+    Ok(high)
+}
+
 pub fn execute(release: i32, operation: i32, a: i64, b: i64, c: i64) -> DateResult {
     match operation {
         OF => return of(a, b, c),

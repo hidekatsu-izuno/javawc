@@ -523,6 +523,7 @@ pub(super) enum Method {
     VarHandle(var_handle::Method),
     ModuleName,
     ModuleIsNamed,
+    ModuleNativeAccess,
     ModuleLoader,
     ModuleToString,
     ModuleResource,
@@ -934,6 +935,12 @@ impl Method {
             "isNamed",
             "()Z",
             Self::ModuleIsNamed,
+        ),
+        (
+            Builtin::Language(Class::Module),
+            "isNativeAccessEnabled",
+            "()Z",
+            Self::ModuleNativeAccess,
         ),
         (
             Builtin::Language(Class::Module),
@@ -2161,7 +2168,7 @@ impl Method {
             Self::Management(method) => method.since(),
             Self::ModuleMetadata(module_metadata::Method::AccessFlags)
             | Self::ModuleDirective(module_metadata::DirectiveMethod::AccessFlags(_)) => 20,
-            Self::Template(_) => 21,
+            Self::Template(_) | Self::ModuleNativeAccess => 21,
             Self::Scoped(method) => method.since(),
             Self::Objects(method) => method.since(),
             Self::Functional(_) => 8,
@@ -2268,6 +2275,7 @@ impl Method {
                 | Self::Package(_)
                 | Self::ModuleName
                 | Self::ModuleIsNamed
+                | Self::ModuleNativeAccess
                 | Self::ModuleLoader
                 | Self::ModuleToString
                 | Self::ModuleResource
@@ -2444,6 +2452,10 @@ impl Method {
             Self::MethodHandle(method) => locals = method.emit(class, linker, &mut code)?,
             Self::VarHandle(method) => locals = method.emit(class, linker, &mut code)?,
             Self::Objects(method) => locals = method.emit(class, linker, &mut code)?,
+            Self::ModuleNativeAccess => {
+                module::native_access(class, linker, &mut code);
+                locals = vec![ValType::I32];
+            }
             Self::ModuleQuery(query) => locals = query.emit(class, linker, &mut code),
             Self::ModuleLayer(method) => locals = method.emit(class, linker, &mut code)?,
             Self::ResolvedModule(method) => locals = method.emit(class, linker, &mut code)?,

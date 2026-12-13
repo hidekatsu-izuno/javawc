@@ -7,7 +7,7 @@ use crate::wasm::bytecode::{
     exceptions::{self, LinkageFailure},
 };
 
-const BASE: i32 = array_factory::END;
+const BASE: i32 = variable::END;
 
 pub(in crate::wasm::bytecode) fn literal<R: Read + Seek>(
     owner: u32,

@@ -539,15 +539,16 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                 let Some(encoding) = encoding(&mut caller, charset)? else {
                     return Ok(None);
                 };
-                let input = GuestBytes::new(&caller, &array, offset, length)?;
-                let mut bytes = vec![0; input.len()];
-                input.copy_to(&mut caller, 0, &mut bytes)?;
-                Ok(Some(decode_chars(
+                let chars = array.with_i8_range(
+                    &mut caller,
+                    u32::try_from(offset)?,
+                    usize::try_from(length)?,
+                    |bytes| decode_chars(encoding, bytes, legacy),
+                )??;
+                Ok(Some(super::super::http::char_array_from_slice(
                     &mut caller,
                     &template,
-                    encoding,
-                    &bytes,
-                    legacy,
+                    &chars,
                 )?))
             },
         )?;
@@ -561,42 +562,13 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
          offset: i32,
          length: i32| {
             let buffer = data::<Input, _>(&caller, &handle)?.clone();
-            match &mut *buffer.lock().expect("stream buffer") {
-                InputData::Bytes(buffer) => {
-                    if let Some(input) = input {
-                        let input = GuestBytes::new(&caller, &input, offset, length)?;
-                        let start = buffer.len();
-                        buffer
-                            .try_reserve(input.len())
-                            .context("growing byte stream")?;
-                        buffer.resize(start + input.len(), 0);
-                        input.copy_to(&mut caller, 0, &mut buffer[start..])?;
-                    } else {
-                        buffer.push(offset as u8);
-                    }
-                }
-                InputData::Chars(buffer) => {
-                    if let Some(input) = input {
-                        let start = u32::try_from(offset)?;
-                        let length = u32::try_from(length)?;
-                        let end = start
-                            .checked_add(length)
-                            .context("character stream range")?;
-                        ensure!(
-                            matches!(input.ty(&caller)?.element_type(), StorageType::I16)
-                                && end <= input.len(&caller)?,
-                            "invalid character stream range"
-                        );
-                        buffer
-                            .try_reserve(length as usize)
-                            .context("growing character stream")?;
-                        for index in start..end {
-                            buffer.push(input.get(&mut caller, index)?.unwrap_i32() as u16);
-                        }
-                    } else {
-                        buffer.push(offset as u16);
-                    }
-                }
+            let mut buffer = buffer.lock().expect("stream buffer");
+            if let Some(input) = input {
+                return buffer.append(&mut caller, &input, offset, length);
+            }
+            match &mut *buffer {
+                InputData::Bytes(bytes) => bytes.push(offset as u8),
+                InputData::Chars(chars) => chars.push(offset as u16),
             }
             Ok(())
         },
@@ -656,7 +628,8 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                 let lock = buffer.lock().expect("stream buffer");
                 let chars = match &*lock {
                     InputData::Bytes(bytes) => {
-                        decode_chars(&mut caller, &template, encoding, bytes, legacy)?
+                        let chars = decode_chars(encoding, bytes, legacy)?;
+                        super::super::http::char_array_from_slice(&mut caller, &template, &chars)?
                     }
                     InputData::Chars(chars) => {
                         super::super::http::char_array_from_slice(&mut caller, &template, chars)?
@@ -675,6 +648,18 @@ pub(in crate::runtime_cli) fn char_range(
     offset: i32,
     length: i32,
 ) -> Result<Vec<u16>> {
+    let mut out = Vec::new();
+    append_chars(caller, input, offset, length, &mut out)?;
+    Ok(out)
+}
+
+pub(super) fn append_chars(
+    caller: &mut impl AsContextMut,
+    input: &GuestArray,
+    offset: i32,
+    length: i32,
+    out: &mut Vec<u16>,
+) -> Result<()> {
     let start = u32::try_from(offset)?;
     let end = start
         .checked_add(u32::try_from(length)?)
@@ -686,23 +671,23 @@ pub(in crate::runtime_cli) fn char_range(
         ) && end <= input.len(caller.as_context())?,
         "invalid character stream range"
     );
-    let mut out = vec![0; (end - start) as usize];
-    input.copy_i16_range_to_slice(caller, start, &mut out)?;
-    Ok(out)
+    let old = out.len();
+    let count = (end - start) as usize;
+    out.try_reserve(count).context("growing character stream")?;
+    out.resize(old + count, 0);
+    if let Err(error) = input.copy_i16_range_to_slice(caller, start, &mut out[old..]) {
+        out.truncate(old);
+        return Err(error);
+    }
+    Ok(())
 }
 
-fn decode_chars(
-    caller: &mut impl AsContextMut,
-    template: &GuestArray,
-    encoding: Encoding,
-    bytes: &[u8],
-    legacy: bool,
-) -> Result<GuestArray> {
+fn decode_chars(encoding: Encoding, bytes: &[u8], legacy: bool) -> Result<Vec<u16>> {
     let capacity = match encoding {
         Encoding::Utf16 | Encoding::Utf16Be | Encoding::Utf16Le => bytes.len().div_ceil(2),
         _ => bytes.len(),
     };
     let mut out = Vec::with_capacity(capacity);
     super::super::decoder::decode_replacing(encoding, bytes, legacy, &mut out)?;
-    super::super::http::char_array_from_slice(caller, template, &out)
+    Ok(out)
 }

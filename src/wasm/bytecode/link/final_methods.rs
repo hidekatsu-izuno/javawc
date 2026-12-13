@@ -5,9 +5,9 @@ use std::io::{Read, Seek};
 use anyhow::{Context, Result};
 use wasm_encoder::BlockType;
 
-use crate::wasm::dynamic_class::{FinalMethodClass, LinkedFinalMethods, required_override_package};
+use crate::wasm::dynamic_class::{FinalMethodClass, LinkedFinalMethods};
 
-use super::{Body, Builtin, Definition, FINAL, Linker, Signature, Task, Value, W, reflection};
+use super::{Body, Definition, FINAL, Linker, Signature, Task, Value, W};
 
 pub(super) fn finalize<R: Read + Seek>(
     linker: &mut Linker<R>,
@@ -16,48 +16,15 @@ pub(super) fn finalize<R: Read + Seek>(
     let Some(&task) = linker.indices.get(&Task::LinkedFinalMethods) else {
         return Ok(());
     };
-    let release = linker.classes.target_release();
     let mut table = LinkedFinalMethods::new();
     for owner in linker.classes.java_types() {
         if linker.classes.access(owner) & FINAL != 0 {
             continue;
         }
-        let methods = if let Some(file) = linker.classes.file(owner) {
-            file.methods
-                .iter()
-                .filter_map(|method| {
-                    let package = required_override_package(method.access, &method.name)?;
-                    Some((method.name.clone(), method.descriptor.clone(), package))
-                })
-                .collect::<Vec<_>>()
-        } else if let Some(builtin) = linker.classes.builtin(owner) {
-            let mut signatures = reflection::builtin_signatures(builtin);
-            if builtin == Builtin::Object {
-                signatures.extend(
-                    [
-                        ("notify", "()V"),
-                        ("notifyAll", "()V"),
-                        ("wait", "()V"),
-                        ("wait", "(J)V"),
-                        ("wait", "(JI)V"),
-                    ]
-                    .map(|(name, descriptor)| (name.to_owned(), descriptor.to_owned())),
-                );
-            }
-            signatures
-                .into_iter()
-                .filter_map(|(name, descriptor)| {
-                    let method = linker.classes.builtin_method(owner, &name, &descriptor)?;
-                    let package = required_override_package(method.access(release), &name)?;
-                    Some((name, descriptor, package))
-                })
-                .collect()
-        } else {
-            continue;
-        };
+        let methods = linker.classes.declared_final_methods(owner);
         if !methods.is_empty() {
             table.insert(
-                owner as i32,
+                linker.classes.mirror_id(owner),
                 FinalMethodClass {
                     name: linker.classes.name(owner).to_owned(),
                     methods,

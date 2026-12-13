@@ -28,6 +28,9 @@ class Reference {
     }
     public static void main(String[] args) {
         Weld weld = new Weld().disableDiscovery().addBeanClasses(ServletCdiProbe.class,
+                ServletCdiProbe.Scalars.class, ServletCdiProbe.ScalarSites.class,
+                ServletCdiProbe.Cleanup.class, ServletCdiProbe.MeterPart.class, ServletCdiProbe.RequestMeters.class,
+                ServletCdiProbe.Ingredients.class, ServletCdiProbe.Products.class,
                 ServletCdiProbe.Preferred.class, ServletCdiProbe.Regional.class,
                 ServletCdiProbe.Regular.class, ServletCdiProbe.Disabled.class,
                 ServletCdiProbe.Fallback.class, ServletCdiProbe.Lower.class,
@@ -67,12 +70,6 @@ class Reference {
     }
 }
 JAVA
-cat >"$work/Hidden.java" <<'JAVA'
-package excluded;
-public class Hidden implements probe.ServletCdiProbe.Service {
-    public String id() { return "vetoed package"; }
-}
-JAVA
 for namespace in jakarta javax mixed; do
     classes="$work/$namespace/WEB-INF/classes"
     cp="$tomcat:$weld"
@@ -87,6 +84,13 @@ for namespace in jakarta javax mixed; do
         if [[ $namespace == javax ]]; then cp=$legacy; fi
         sed "s/^import jakarta\./import $namespace./" tests/fixtures/ServletCdiProbe.java >"$work/ServletCdiProbe.java"
     fi
+    cat >"$work/Hidden.java" <<JAVA
+package excluded;
+@$api.enterprise.context.Dependent
+public class Hidden implements probe.ServletCdiProbe.Service {
+    public String id() { return "vetoed package"; }
+}
+JAVA
     echo "@$api.enterprise.inject.Vetoed package excluded;" >"$work/package-info.java"
     javac --release 17 -cp "$cp" -d "$classes" "$work/ServletCdiProbe.java" "$work/Hidden.java" "$work/package-info.java"
     if [[ $namespace == jakarta ]]; then
@@ -105,6 +109,20 @@ for namespace in jakarta javax mixed; do
     done
 done
 
+# The dependent argument belongs to the request product even when its
+# declaring bean outlives it. Weld SE 6.0.3.Final retains this argument for
+# an application-scoped declaring bean, so assert the lifecycle directly.
+classes="$work/jakarta/WEB-INF/classes"
+sed 's/@Dependent public static class RequestMeters/@ApplicationScoped public static class RequestMeters/' \
+    tests/fixtures/ServletCdiProbe.java >"$work/ServletCdiProbe.java"
+javac --release 17 -cp "$tomcat:$weld" -d "$classes" "$work/ServletCdiProbe.java"
+jar cf "$work/lifetime.war" -C "$work/jakarta" .
+"$cli" compile "$work/lifetime.war" -o "$work/lifetime.wasm"
+python3 tests/fixtures/serve_injection.py "$cli" "$work/lifetime.wasm" a=/ a=/ >"$work/actual"
+sed -n '1,2p' "$work/actual" | cut -d/ -f1 >"$work/counters"
+printf '%s\n' '10:1:2:10:0:rejected' '20:1:2:20:1:rejected' | diff -u - "$work/counters"
+echo "PASS request product cleanup with application-scoped declaring bean"
+
 # A single bean cannot declare both scopes.
 sed '/public static class Tool/i\    @jakarta.inject.Singleton' \
     tests/fixtures/ServletCdiProbe.java >"$work/ServletCdiProbe.java"
@@ -118,7 +136,7 @@ fi
 grep -F 'conflicting injection scopes on probe/ServletCdiProbe$Tool' "$work/error"
 
 # Compare deployment errors before serving requests.
-for point in bean field constructor initializer tied disabled; do
+for point in bean field constructor initializer tied disabled duplicate-producer missing-producer boxed-duplicate number orphan-disposer duplicate-disposer multiple-disposed; do
     case "$point" in
         bean)
             edit='s/class SessionState implements java.io.Serializable/class SessionState/'
@@ -127,6 +145,34 @@ for point in bean field constructor initializer tied disabled; do
         field) edit='s/transient Temporary retained/Temporary retained/' ;;
         constructor) edit='/@Inject SessionState(/s/@TransientReference //' ;;
         initializer) edit='/@Inject void configure(/s/@TransientReference //' ;;
+        orphan-disposer)
+            edit='s/@Disposes @Region("counter")/@Disposes @Region("missing")/'
+            expected='unmatched disposer probe/ServletCdiProbe$Scalars.disposeCounter'
+            weld_error=WELD-001424 ;;
+        duplicate-disposer)
+            edit='/static void disposeCounter/a\        static void duplicate(@Disposes @Region("counter") int n) {}'
+            expected='multiple disposers for probe/ServletCdiProbe$Scalars.counter'
+            weld_error=WELD-000077 ;;
+        multiple-disposed)
+            edit='s/dispose(Cleanup cleanup/dispose(@Disposes Cleanup cleanup/'
+            expected='multiple @Disposes parameters in probe/ServletCdiProbe$RequestMeters.dispose'
+            weld_error=WELD-000066 ;;
+        boxed-duplicate)
+            edit='/@Produces static int size/a\        @Produces static Integer sizeToo() { return 7; }'
+            expected='ambiguous injection for java/lang/Integer'
+            weld_error=WELD-001409 ;;
+        number)
+            edit='/@Inject ScalarSites scalars;/a\    @Inject Number unsupported;'
+            expected='unsatisfied injection for java/lang/Number'
+            weld_error=WELD-001408 ;;
+        duplicate-producer)
+            edit='/static final String PREFIX/a\        @Produces @Region("base") static String duplicate() { return "duplicate"; }'
+            expected='ambiguous injection for java/lang/String'
+            weld_error=WELD-001409 ;;
+        missing-producer)
+            edit='s/@Region("label") String label/@Region("missing") String label/'
+            expected='unsatisfied injection for java/lang/String'
+            weld_error=WELD-001408 ;;
         tied)
             edit='s/@Preferred @Priority(20)/@Preferred @Priority(80)/'
             expected='ambiguous injection for probe/ServletCdiProbe$Action'

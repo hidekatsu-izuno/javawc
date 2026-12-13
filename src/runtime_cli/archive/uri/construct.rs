@@ -6,12 +6,19 @@ use super::{Uri, broad, escape, parse, parse_ipv4, parse_ipv6, path_char, scope_
 
 pub(super) struct Components<'a> {
     pub scheme: Option<&'a str>,
-    pub user_info: Option<&'a str>,
-    pub host: Option<&'a str>,
-    pub port: i32,
+    pub authority: Authority<'a>,
     pub path: Option<&'a str>,
     pub query: Option<&'a str>,
     pub fragment: Option<&'a str>,
+}
+
+pub(super) enum Authority<'a> {
+    Registry(Option<&'a str>),
+    Server {
+        user_info: Option<&'a str>,
+        host: Option<&'a str>,
+        port: i32,
+    },
 }
 
 pub(super) struct Constructed {
@@ -24,22 +31,45 @@ type Failure = (&'static str, Option<usize>);
 impl Components<'_> {
     pub(super) fn construct(self, release: i32) -> Constructed {
         let mut text = scheme_prefix(self.scheme);
-        if let Some(host) = self.host {
-            text.push_str("//");
-            if let Some(user_info) = self.user_info {
-                quote(&mut text, user_info, |byte| {
-                    path_char(byte) && !matches!(byte, b'@' | b'/')
+        let server_required = matches!(self.authority, Authority::Server { .. });
+        match self.authority {
+            Authority::Registry(Some(authority)) => {
+                text.push_str("//");
+                // Preserve a bracketed IPv6 literal including its scope delimiter.
+                let mut tail = authority;
+                if authority.starts_with('[')
+                    && authority.contains(':')
+                    && let Some(end) = authority.find(']')
+                {
+                    text.push_str(&authority[..=end]);
+                    tail = &authority[end + 1..];
+                }
+                quote(&mut text, tail, |byte| {
+                    broad(byte) && !matches!(byte, b'/' | b'?')
                 });
-                text.push('@');
             }
-            if host.contains(':') && !host.starts_with('[') && !host.ends_with(']') {
-                write!(text, "[{host}]").expect("write URI host to a String");
-            } else {
-                text.push_str(host);
+            Authority::Server {
+                user_info,
+                host: Some(host),
+                port,
+            } => {
+                text.push_str("//");
+                if let Some(user_info) = user_info {
+                    quote(&mut text, user_info, |byte| {
+                        path_char(byte) && !matches!(byte, b'@' | b'/')
+                    });
+                    text.push('@');
+                }
+                if host.contains(':') && !host.starts_with('[') && !host.ends_with(']') {
+                    write!(text, "[{host}]").expect("write URI host to a String");
+                } else {
+                    text.push_str(host);
+                }
+                if port != -1 {
+                    write!(text, ":{port}").expect("write URI port to a String");
+                }
             }
-            if self.port != -1 {
-                write!(text, ":{}", self.port).expect("write URI port to a String");
-            }
+            _ => {}
         }
         if let Some(path) = self.path {
             quote(&mut text, path, path_char);
@@ -57,7 +87,7 @@ impl Components<'_> {
         {
             Err(("Relative path in absolute URI", None))
         } else {
-            validate(&text, release, true)
+            validate(&text, release, server_required)
         };
         Constructed::new(text, result)
     }
@@ -128,7 +158,7 @@ pub(super) fn quote(output: &mut String, value: &str, permit: impl Fn(u8) -> boo
     }
 }
 
-fn validate(text: &str, release: i32, server_required: bool) -> Result<(), Failure> {
+pub(super) fn validate(text: &str, release: i32, server_required: bool) -> Result<(), Failure> {
     match parse(text) {
         Ok(Uri {
             authority: Some(authority),
@@ -139,10 +169,13 @@ fn validate(text: &str, release: i32, server_required: bool) -> Result<(), Failu
         }
         Ok(_) => Ok(()),
         Err(("Malformed IPv6 address", position)) => {
-            let end = text[position..]
+            // A bracket in the middle of a hostname is not an IPv6 prefix.
+            // Validate from the authority boundary, including any user info.
+            let start = text.find("//").expect("URI authority delimiter") + 2;
+            let end = text[start..]
                 .find(['/', '?', '#'])
-                .map_or(text.len(), |end| position + end);
-            authority_valid(&text[position..end], position)
+                .map_or(text.len(), |end| start + end);
+            authority_valid(&text[start..end], start)
                 .and(Err(("Malformed IPv6 address", Some(position))))
         }
         Err((reason @ "Illegal character in authority", _)) if release < 21 => {
@@ -150,6 +183,22 @@ fn validate(text: &str, release: i32, server_required: bool) -> Result<(), Failu
         }
         Err((reason, position)) => Err((reason, Some(position))),
     }
+}
+
+pub(super) fn server_error(text: &str) -> Option<(&'static str, i32)> {
+    // A derived relative path can look like an opaque URI when serialized.
+    // Only a registry authority needs to be rechecked as a server.
+    let uri = parse(text).ok()?;
+    if uri.server.is_some() {
+        return None;
+    }
+    let authority = uri.authority?;
+    let start = text.find("//")? + 2;
+    let (reason, index) = authority_valid(authority, start).err()?;
+    Some((
+        reason,
+        index.map_or(-1, |i| text[..i].encode_utf16().count() as i32),
+    ))
 }
 
 fn authority_valid(authority: &str, start: usize) -> Result<(), Failure> {

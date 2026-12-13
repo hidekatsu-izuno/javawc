@@ -17,7 +17,7 @@ exception declarations, annotations or compatibility with headless execution.
 
 | Module | Types | Methods and constructors | Fields |
 |---|---:|---:|---:|
-| java.base | 1042/1635 | 9051/15229 | 770/2271 |
+| java.base | 1066/1635 | 9643/15229 | 790/2271 |
 | java.compiler | 24/146 | 128/687 | 113/134 |
 | java.datatransfer | 0/12 | 0/84 | 0/12 |
 | java.desktop | 54/1692 | 390/17788 | 64/4543 |
@@ -37,14 +37,14 @@ exception declarations, annotations or compatibility with headless execution.
 | java.transaction.xa | 2/3 | 13/16 | 13/39 |
 | java.xml | 56/194 | 413/1494 | 52/220 |
 | java.xml.crypto | 36/58 | 106/253 | 64/72 |
-| Total | 1383/4293 | 11910/40500 | 1224/7819 |
+| Total | 1407/4293 | 12502/40500 | 1244/7819 |
 
 ## java.base
 
 | Package | Types | Methods and constructors | Fields |
 |---|---:|---:|---:|
 | java.io | 71/86 | 699/833 | 26/89 |
-| java.lang | 113/129 | 1187/1553 | 144/666 |
+| java.lang | 113/129 | 1193/1553 | 144/666 |
 | java.lang.annotation | 11/12 | 14/20 | 15/15 |
 | java.lang.classfile | 34/102 | 111/674 | 0/429 |
 | java.lang.classfile.attribute | 38/55 | 17/246 | 0/16 |
@@ -52,18 +52,18 @@ exception declarations, annotations or compatibility with headless execution.
 | java.lang.classfile.instruction | 0/37 | 0/125 | 0/9 |
 | java.lang.constant | 4/12 | 20/91 | 0/77 |
 | java.lang.foreign | 0/25 | 0/244 | 0/17 |
-| java.lang.invoke | 15/25 | 198/279 | 33/52 |
+| java.lang.invoke | 15/25 | 214/279 | 33/52 |
 | java.lang.module | 16/19 | 86/136 | 12/12 |
 | java.lang.ref | 7/7 | 22/22 | 0/0 |
 | java.lang.reflect | 33/34 | 234/273 | 72/73 |
 | java.lang.runtime | 1/3 | 21/24 | 0/0 |
 | java.math | 4/4 | 121/147 | 28/28 |
-| java.net | 44/66 | 401/667 | 25/98 |
+| java.net | 44/66 | 407/667 | 25/98 |
 | java.net.spi | 0/5 | 0/10 | 0/4 |
 | java.nio | 11/14 | 233/362 | 2/2 |
 | java.nio.channels | 49/56 | 196/269 | 3/7 |
 | java.nio.channels.spi | 4/6 | 14/47 | 0/0 |
-| java.nio.charset | 12/12 | 84/92 | 11/14 |
+| java.nio.charset | 12/12 | 84/92 | 14/14 |
 | java.nio.charset.spi | 1/1 | 3/3 | 0/0 |
 | java.nio.file | 37/47 | 183/226 | 22/26 |
 | java.nio.file.attribute | 18/25 | 47/86 | 9/34 |
@@ -74,22 +74,22 @@ exception declarations, annotations or compatibility with headless execution.
 | java.security.spec | 11/35 | 22/146 | 17/26 |
 | java.text | 19/35 | 264/471 | 34/88 |
 | java.text.spi | 0/6 | 0/21 | 0/0 |
-| java.time | 19/19 | 451/748 | 37/43 |
-| java.time.chrono | 7/21 | 40/375 | 1/17 |
-| java.time.format | 5/8 | 38/107 | 18/34 |
-| java.time.temporal | 15/16 | 106/115 | 51/58 |
+| java.time | 19/19 | 659/748 | 37/43 |
+| java.time.chrono | 9/21 | 146/375 | 3/17 |
+| java.time.format | 6/8 | 49/107 | 24/34 |
+| java.time.temporal | 15/16 | 111/115 | 51/58 |
 | java.time.zone | 3/6 | 25/62 | 0/3 |
-| java.util | 111/134 | 1595/2108 | 98/126 |
+| java.util | 117/134 | 1699/2108 | 103/126 |
 | java.util.concurrent | 68/81 | 776/1183 | 15/15 |
 | java.util.concurrent.atomic | 11/16 | 271/319 | 0/0 |
 | java.util.concurrent.locks | 11/14 | 114/201 | 0/0 |
 | java.util.function | 43/43 | 79/79 | 0/0 |
-| java.util.jar | 6/8 | 66/73 | 19/20 |
+| java.util.jar | 7/8 | 71/73 | 19/20 |
 | java.util.random | 1/7 | 26/90 | 0/0 |
-| java.util.regex | 4/4 | 63/73 | 9/9 |
-| java.util.spi | 0/10 | 0/33 | 0/0 |
-| java.util.stream | 11/21 | 177/297 | 3/3 |
-| java.util.zip | 14/21 | 149/210 | 21/30 |
+| java.util.regex | 4/4 | 65/73 | 9/9 |
+| java.util.spi | 3/10 | 6/33 | 0/0 |
+| java.util.stream | 16/21 | 240/297 | 3/3 |
+| java.util.zip | 20/21 | 203/210 | 25/30 |
 | javax.crypto | 8/35 | 53/258 | 8/9 |
 | javax.crypto.interfaces | 0/4 | 0/8 | 0/3 |
 | javax.crypto.spec | 3/22 | 12/97 | 0/4 |

@@ -135,6 +135,18 @@ impl<'a> GuestBytes<'a> {
         self.range.len()
     }
 
+    /// Borrow a checked subrange only until the next call into the guest.
+    pub(super) fn with_range<R>(
+        &self,
+        store: impl AsContextMut,
+        offset: usize,
+        length: usize,
+        read: impl FnOnce(&[u8]) -> R,
+    ) -> Result<R> {
+        let start = self.chunk_start(offset, length)?;
+        self.array.with_i8_range(store, start, length, read)
+    }
+
     pub(super) fn copy_to(
         &self,
         store: impl AsContextMut,
@@ -299,6 +311,15 @@ mod tests {
         let mut bytes = [0; 2];
         range.copy_to(&mut store, 1, &mut bytes)?;
         assert_eq!(bytes, [254, 255]);
+        assert_eq!(
+            range.with_range(&mut store, 1, 2, |bytes| [bytes[0], bytes[1]])?,
+            bytes
+        );
+        assert!(
+            range
+                .with_range(&mut store, 2, 2, |_| unreachable!())
+                .is_err()
+        );
         assert!(range.copy_from(&mut store, 2, &[7, 8]).is_err());
         let mut all = [0; 5];
         mutable.copy_to_i8_slice(&mut store, &mut all)?;

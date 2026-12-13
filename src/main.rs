@@ -23,7 +23,7 @@ Usage: javawc-cli compile [--java-version 8|11|17|21|25] [--enable-preview] [--n
        javawc-cli serve [--no-aot-cache] [-Dkey=value] [--env NAME=VALUE] [--dir HOST[::GUEST]] [--addr ADDRESS] [--handler EXPORT] [--realm PATH] <deployment.wasm>
 
 Runtime assertion switches are -ea[:SELECTOR], -da[:SELECTOR], -esa, and -dsa.
-Module launch options are --add-modules, --add-reads, --add-exports, and --add-opens.
+Module launch options are --add-modules, --add-reads, --add-exports, --add-opens, and --enable-native-access.
 Servlet components produced by --wasi-http-component require the JavaWC Servlet runtime.
 Package JVM class files in a JAR or WAR before running archive commands.";
 

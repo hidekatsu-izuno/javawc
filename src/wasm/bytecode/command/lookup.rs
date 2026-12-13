@@ -5,7 +5,7 @@ use anyhow::Result;
 
 use super::super::{
     classes::Classes,
-    signature_resolution::{MethodSearch, missing_signature},
+    signature_resolution::{MethodSearch, SignatureFailure, signature_failure},
 };
 use crate::java::classfile::{PRIVATE, PUBLIC, STATIC};
 
@@ -15,7 +15,7 @@ pub fn missing_constructor_type<R: Read + Seek>(
 ) -> Result<bool> {
     if let Some(file) = classes.file(initial) {
         for method in &file.methods {
-            if method.name == "<init>" && missing_signature(classes, method)?.is_some() {
+            if method.name == "<init>" && signature_failure(classes, method)?.is_some() {
                 return Ok(true);
             }
         }
@@ -24,7 +24,7 @@ pub fn missing_constructor_type<R: Read + Seek>(
 }
 
 pub(in crate::wasm::bytecode) enum MainLookup {
-    MissingType(String),
+    Unresolved(SignatureFailure),
     Absent,
     Found {
         owner: u32,
@@ -66,8 +66,8 @@ pub(in crate::wasm::bytecode) fn lookup_main<R: Read + Seek>(
                 {
                     continue;
                 }
-                if let Some((name, _, _)) = missing_signature(classes, method)? {
-                    return Ok(MainLookup::MissingType(name));
+                if let Some(failure) = signature_failure(classes, method)? {
+                    return Ok(MainLookup::Unresolved(failure));
                 }
                 if method.name == "main"
                     && method.descriptor.starts_with(params)

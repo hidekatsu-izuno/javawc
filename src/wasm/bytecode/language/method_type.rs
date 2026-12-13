@@ -18,7 +18,7 @@ use crate::wasm::bytecode::{
 };
 
 pub(in crate::wasm::bytecode) const BUILTIN: Builtin = Builtin::Language(Class::MethodType);
-pub(in crate::wasm::bytecode) const FIELDS: [ValType; 10] = [
+pub(in crate::wasm::bytecode) const FIELDS: [ValType; 11] = [
     PAYLOAD,
     PAYLOAD,
     PAYLOAD,
@@ -26,6 +26,7 @@ pub(in crate::wasm::bytecode) const FIELDS: [ValType; 10] = [
     ValType::I32,
     ValType::I32,
     ValType::I32,
+    PAYLOAD,
     PAYLOAD,
     PAYLOAD,
     PAYLOAD,
@@ -41,6 +42,7 @@ pub(super) const EXACT_INVOKER: u32 = 7;
 pub(super) const INVOKER: u32 = 8;
 // Array getters, setters and length handles have disjoint signatures.
 pub(super) const ARRAY_ACCESSOR: u32 = 9;
+pub(super) const VAR_INVOKERS: u32 = 10;
 const VOID: Type = Type::Primitive(Primitive::Void);
 
 #[derive(Clone, Eq, Hash, PartialEq)]
@@ -157,6 +159,7 @@ impl Constant {
                     .map(|p| p.value().unwrap().slots() as i32)
                     .sum(),
             ),
+            W::RefNull(super::super::link::NULL_REF),
             W::RefNull(super::super::link::NULL_REF),
             W::RefNull(super::super::link::NULL_REF),
             W::RefNull(super::super::link::NULL_REF),

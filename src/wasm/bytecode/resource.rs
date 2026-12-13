@@ -802,6 +802,7 @@ impl LoaderMethod {
             Self::DefineClass(overload) => return overload.emit(linker, code),
             Self::Packages(method) => locals = method.emit(linker, &mut code)?,
             Self::FindLoadedClass => {
+                lookup::remap_name(1, false, linker, &mut code)?;
                 let get = class_map_call(linker, "get", "(Ljava/lang/Object;)Ljava/lang/Object;")?;
                 super::documents::field(class, LOADER_INITIATED, 0, &mut code);
                 code.extend([
@@ -816,6 +817,26 @@ impl LoaderMethod {
                     W::End,
                 ]);
                 locals.push(PAYLOAD);
+            }
+            Self::SystemResources(lookup) if linker.uses_runtime_modules() => {
+                // A runtime-defined class has no archive of its own. Dispatch
+                // through the shared system loader, even under a Boot loader.
+                let (name, descriptor) = match lookup {
+                    Lookup::Stream => (
+                        "getResourceAsStream",
+                        "(Ljava/lang/String;)Ljava/io/InputStream;",
+                    ),
+                    Lookup::Url => ("getResource", "(Ljava/lang/String;)Ljava/net/URL;"),
+                    Lookup::All => (
+                        "getResources",
+                        "(Ljava/lang/String;)Ljava/util/Enumeration;",
+                    ),
+                };
+                code.extend([
+                    W::Call(linker.loader(SYSTEM)),
+                    W::LocalGet(0),
+                    W::Call(loader_method(linker, class, name, descriptor)?),
+                ]);
             }
             Self::SystemResources(lookup) => {
                 code.extend([
@@ -1248,6 +1269,9 @@ pub(super) fn registered_singleton(
 
 #[derive(Clone, Copy)]
 struct DirectoryStream {
+    normalize: u32,
+    row_start: i32,
+    row_count: i32,
     stream: u32,
     locale: u32,
     default_locale: u32,
@@ -1520,7 +1544,21 @@ impl Table {
             let jakarta = "jakarta/".encode_utf16().collect::<Vec<_>>();
             let javax = "javax/".encode_utf16().collect::<Vec<_>>();
             let services = "META-INF/services/".encode_utf16().collect::<Vec<_>>();
-            for name in resources.keys() {
+            // Relative lookup starts with the translated class's package, even
+            // when its data files are still stored under the legacy name.
+            let translated_packages = Builtin::all()
+                .filter_map(|ty| ty.name().strip_prefix("jakarta/"))
+                .chain(
+                    linker
+                        .classes
+                        .jakarta_aliases
+                        .iter()
+                        .flat_map(|aliases| aliases.values())
+                        .filter_map(|name| name.strip_prefix("jakarta/")),
+                )
+                .map(super::classes::package)
+                .collect::<std::collections::HashSet<_>>();
+            for (name, (archive, _)) in &resources {
                 if !name.starts_with(&jakarta)
                     && !name.starts_with(&javax)
                     && !name.starts_with(&services)
@@ -1528,9 +1566,13 @@ impl Table {
                     continue;
                 }
                 let path = String::from_utf16(name)?;
-                if path.ends_with(".class") || path.ends_with('/') {
+                if path.ends_with(".class") || path == "jakarta/" || path == "javax/" {
                     continue;
                 }
+                // A JAR directory has two lookup keys, with and without the
+                // trailing slash. Both denote the package itself.
+                let directory = path.ends_with('/')
+                    || archive.entries.iter().any(|entry| entry.directory_alias);
                 let alternate = if let Some(service) = path.strip_prefix("META-INF/services/") {
                     // Only alias service types the linker resolves to the same class.
                     // Direct resource reads must preserve the original provider text.
@@ -1557,13 +1599,33 @@ impl Table {
                     format!("META-INF/services/{alternate}")
                 } else if let Some(suffix) = path.strip_prefix("jakarta/") {
                     let legacy = format!("javax/{suffix}");
-                    if platform::module_of(release.max(11), super::classes::package(&legacy))
-                        .is_some()
-                    {
+                    let package = if directory {
+                        legacy.trim_end_matches('/')
+                    } else {
+                        super::classes::package(&legacy)
+                    };
+                    if platform::module_of(release.max(11), package).is_some() {
                         continue;
                     }
                     legacy
-                } else if let Some(suffix) = crate::java::classfile::jakarta_suffix(&path, '/') {
+                } else if let Some(suffix) = path.strip_prefix("javax/") {
+                    let directory_path;
+                    let lookup = if directory && !path.ends_with('/') {
+                        directory_path = format!("{path}/");
+                        &directory_path
+                    } else {
+                        &path
+                    };
+                    let package = if directory {
+                        suffix.trim_end_matches('/')
+                    } else {
+                        super::classes::package(suffix)
+                    };
+                    if crate::java::classfile::jakarta_suffix(lookup, '/').is_none()
+                        && !translated_packages.contains(package)
+                    {
+                        continue;
+                    }
                     format!("jakarta/{suffix}")
                 } else {
                     continue;
@@ -1586,6 +1648,10 @@ impl Table {
             .context("too many classpath resources")?;
         let mut names = Vec::new();
         let mut records = Vec::new();
+        // The normalized lookup only sees directory dependencies. Reuse
+        // name and payload offsets, keeping the original loader order.
+        let mut directory_rows = Vec::new();
+        let mut directory_matches = Vec::new();
         let mut matches = Vec::new();
         let mut data = ResourceData::default();
         let mut offsets = HashMap::new();
@@ -1647,6 +1713,8 @@ impl Table {
                 system_count += i32::from(loader != APPLICATION);
                 visible_count += 1;
             }
+            let directory_start = directory_matches.len();
+            let mut directory_system = 0;
             let mut hidden = Vec::new();
             for (position, entry) in resources.entries.into_iter().enumerate() {
                 let descriptor = linker.classes.resource_module(entry);
@@ -1727,11 +1795,29 @@ impl Table {
                 // still check the caller against the original requested name.
                 if access == UNRESTRICTED || entry.directory_alias {
                     matches.push(index);
+                    if !linker.classes.resource_is_zip(entry) {
+                        directory_matches.push(index);
+                        directory_system += i32::from(position < resources.system_count);
+                    }
                     system_count += i32::from(position < resources.system_count);
                     visible_count += 1;
                 } else {
                     hidden.push(index);
                 }
+            }
+            if directory_matches.len() > directory_start {
+                let count = i32::try_from(directory_matches.len() - directory_start)?;
+                directory_rows.extend([
+                    records[row as usize],
+                    records[row as usize + 1],
+                    i32::try_from(directory_start)?,
+                    0,
+                    0,
+                    directory_system,
+                    count,
+                    count,
+                    0,
+                ]);
             }
             records[row as usize + RECORD_SYSTEM_COUNT as usize] = system_count;
             records[row as usize + RECORD_APPLICATION_COUNT as usize] = visible_count;
@@ -1758,6 +1844,17 @@ impl Table {
             );
         }
         records.extend(matches);
+        let row_start = i32::try_from(records.len())?;
+        let row_count = i32::try_from(directory_rows.len())? / RECORD_WIDTH;
+        let directory_offset = i32::try_from(records.len() + directory_rows.len())?;
+        for row in directory_rows.chunks_exact_mut(RECORD_WIDTH as usize) {
+            let offset = &mut row[RECORD_MATCHES as usize];
+            *offset = offset
+                .checked_add(directory_offset)
+                .context("too many directory resources")?;
+        }
+        records.extend(directory_rows);
+        records.extend(directory_matches);
         // A module ID indexes its [start, count] range of resource name rows.
         let module_index = i32::try_from(records.len())?;
         if let Some((&last, _)) = modules.last_key_value() {
@@ -1810,6 +1907,9 @@ impl Table {
         let directory = if has_listings {
             let locale = Builtin::Collections(super::collections::Class::Locale);
             Some(DirectoryStream {
+                normalize: linker.import(Import::DirectoryLookupName),
+                row_start,
+                row_count,
                 stream: linker.builtin_instance(Builtin::ByteArrayInputStream),
                 locale: linker.classes.load_builtin(locale),
                 default_locale: super::instant::static_call(
@@ -1868,7 +1968,29 @@ impl Table {
         self.names.init(self.chars, &mut code);
         self.records.init(self.ints, &mut code);
         self.path(&mut code);
-        self.search(&mut code);
+        self.search(0, self.rows, &mut code);
+        if let Some(directory) = self.directory {
+            code.extend([
+                W::LocalGet(PATH),
+                W::RefCastNonNull(HeapType::Concrete(self.chars)),
+                W::LocalGet(PATH_OFFSET),
+                W::Call(directory.normalize),
+                W::LocalTee(PATH),
+                W::RefIsNull,
+                W::I32Eqz,
+                W::If(BlockType::Empty),
+                W::LocalGet(PATH),
+                W::RefCastNonNull(HeapType::Concrete(self.chars)),
+                W::ArrayLen,
+                W::LocalSet(PATH_LENGTH),
+                W::I32Const(0),
+                W::LocalSet(PATH_OFFSET),
+                W::I32Const(0),
+                W::LocalSet(LOW),
+            ]);
+            self.search(directory.row_start, directory.row_count, &mut code);
+            code.push(W::End);
+        }
         code.extend([W::I32Const(-1), W::End]);
         Body::new(
             [PAYLOAD, PAYLOAD, PAYLOAD]
@@ -1954,9 +2076,9 @@ impl Table {
         ]);
     }
 
-    fn search(self, code: &mut Vec<W<'static>>) {
+    fn search(self, start: i32, rows: i32, code: &mut Vec<W<'static>>) {
         code.extend([
-            W::I32Const(self.rows),
+            W::I32Const(rows),
             W::LocalSet(HIGH),
             W::Block(BlockType::Empty),
             W::Loop(BlockType::Empty),
@@ -1972,6 +2094,8 @@ impl Table {
             W::LocalTee(MID),
             W::I32Const(RECORD_WIDTH),
             W::I32Mul,
+            W::I32Const(start),
+            W::I32Add,
             W::LocalSet(RECORD),
         ]);
         self.int(self.records, RECORD, 0, code);

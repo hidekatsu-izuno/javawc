@@ -60,6 +60,42 @@ pub(in crate::wasm::bytecode::language) fn create<R: Read + Seek>(
     Ok(())
 }
 
+/// ConstantBootstraps.getStaticFinal checks the resolved member before
+/// invoking its getter. Field.get initializes only the declaring class.
+pub(in crate::wasm::bytecode) fn read_final<R: Read + Seek>(
+    handle: u32,
+    name: &str,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let class = linker.classes.load_builtin(HANDLE);
+    field(class, TARGET, handle, code);
+    code.extend([
+        W::Call(virtual_call(Builtin::Field, "getModifiers", "()I", linker)?),
+        W::I32Const(i32::from(FINAL)),
+        W::I32And,
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+    ]);
+    crate::wasm::bytecode::exceptions::throw_new_with_message(
+        linker.exception(Builtin::IncompatibleClassChangeError),
+        W::Call(concat::word(&format!("not a final field: {name}"), linker)),
+        code,
+    );
+    code.push(W::End);
+    field(class, TARGET, handle, code);
+    code.extend([
+        W::RefNull(NULL_REF),
+        W::Call(virtual_call(
+            Builtin::Field,
+            "get",
+            "(Ljava/lang/Object;)Ljava/lang/Object;",
+            linker,
+        )?),
+    ]);
+    Ok(())
+}
+
 pub(super) fn dispatch<R: Read + Seek>(
     class: u32,
     array: u32,

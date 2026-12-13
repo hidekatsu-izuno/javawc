@@ -50,6 +50,7 @@ use super::{
         continue_upload::Permit,
         h2_exchange,
         handshake::{HttpEngine, Source as HandshakeCallbacks},
+        keep_alive,
         local_address::{self, LocalAddress},
         proxy::Endpoint,
         request_headers::{self, ArchiveRequest},
@@ -117,7 +118,7 @@ pub(super) struct ClientTls {
 pub(super) type Session = Arc<tls::Session>;
 
 impl ClientTls {
-    fn matches(&self, other: &Self) -> bool {
+    pub(super) fn matches(&self, other: &Self) -> bool {
         self.protocols == other.protocols
             && self.ciphers == other.ciphers
             && self.server_names == other.server_names
@@ -442,6 +443,13 @@ pub(super) async fn send_proxy(
         .await
         .map_err(|_| Error::ConnectionTimeout)??;
     if request.uri().scheme_str() != Some("https") {
+        if let Some(route) = request.extensions().get::<keep_alive::Route>() {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let stream = expect::Io::reusable(stream, expect, rx);
+            let (sender, connection) = http1::handshake(TokioIo::new(stream)).await?;
+            let socket = keep_alive::Connection::new(route, sender, drive(connection), tx, None);
+            return Ok((socket.exchange(request, options).await?, None, None));
+        }
         let (mut sender, connection) =
             http1::handshake(TokioIo::new(expect::Io::new(stream, expect.clone()))).await?;
         prepare_http1(&mut request, true)?;
@@ -615,9 +623,10 @@ where
         let (sender, driver) = native_h2::handshake(stream, push, expect.header_limit()).await?;
         Ok((Sender::Http2(sender), driver))
     } else {
-        let (sender, connection) =
-            http1::handshake(TokioIo::new(expect::Io::new(stream, expect.clone()))).await?;
-        Ok((Sender::Http1(sender, expect), drive(connection)))
+        let (tx, rx) = std::sync::mpsc::channel();
+        let stream = expect::Io::reusable(stream, expect.clone(), rx);
+        let (sender, connection) = http1::handshake(TokioIo::new(stream)).await?;
+        Ok((Sender::Http1(sender, expect, tx), drive(connection)))
     }
 }
 
@@ -741,7 +750,12 @@ async fn send_on(
     options: RequestOptions,
 ) -> Result<(Response<WasiBody>, Option<Driver>, Session), Error> {
     let (response, driver) = match sender {
-        Sender::Http1(mut sender, expect) => {
+        Sender::Http1(mut sender, expect, tx) => {
+            if let Some(route) = request.extensions().get::<keep_alive::Route>() {
+                let socket =
+                    keep_alive::Connection::new(route, sender, driver, tx, Some(session.clone()));
+                return Ok((socket.exchange(request, options).await?, None, session));
+            }
             prepare_http1(&mut request, false)?;
             let (mut response, driver) =
                 send_request(sender.send_request(request), driver, options).await?;
@@ -804,7 +818,11 @@ enum Dispatch {
 }
 
 enum Sender {
-    Http1(http1::SendRequest<WasiBody>, expect::Settings),
+    Http1(
+        http1::SendRequest<WasiBody>,
+        expect::Settings,
+        std::sync::mpsc::Sender<expect::Settings>,
+    ),
     Http2(h2::client::SendRequest<Bytes>),
 }
 

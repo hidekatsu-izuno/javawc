@@ -33,6 +33,21 @@ public class UrlLoaderPathProbe {
             while (matches.hasMoreElements()) read(matches.nextElement());
             read(loader.findResource("literal%20.txt"));
             read(loader.findResource("absent"));
+            read(loader.findResource("./" + FILE));
+            read(loader.findResource("child/../" + FILE));
+            read(loader.findResource("../plus+/literal%20.txt"));
+            read(loader.findResource("/plus+/literal%20.txt"));
+            read(loader.findResource("../../plus+/literal%20.txt"));
+            read(loader.findResource("../space + 日本/" + FILE));
+            read(loader.findResource("../space%20/" + FILE));
+            read(loader.findResource("../plus+/missing.txt"));
+            try (InputStream input = loader.getResourceAsStream("../plus+/literal%20.txt")) {
+                System.out.println(input.read());
+            }
+            // Different roots resolve to the same entry. The repeated first
+            // root is searched only once.
+            Enumeration<URL> relative = loader.findResources("../plus+/" + FILE);
+            while (relative.hasMoreElements()) read(relative.nextElement());
         }
     }
 }

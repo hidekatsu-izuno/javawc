@@ -58,6 +58,13 @@ pub(crate) fn platform_class_signature(owner: &str, release: u16) -> Option<&'st
         .or_else(|| super::concurrent::thread_pool::class_signature(owner))
         .or_else(|| super::language::predicate::class_signature(owner))
         .or_else(|| match owner {
+            "java/time/Instant" => Some("Ljava/lang/Object;Ljava/time/temporal/Temporal;Ljava/time/temporal/TemporalAdjuster;Ljava/lang/Comparable<Ljava/time/Instant;>;Ljava/io/Serializable;"),
+            "java/time/Duration" => Some(
+                "Ljava/lang/Object;Ljava/time/temporal/TemporalAmount;Ljava/lang/Comparable<Ljava/time/Duration;>;Ljava/io/Serializable;",
+            ),
+            "java/net/URI" => Some(
+                "Ljava/lang/Object;Ljava/lang/Comparable<Ljava/net/URI;>;Ljava/io/Serializable;",
+            ),
             "java/io/BufferedReader$1" => {
                 Some("Ljava/lang/Object;Ljava/util/Iterator<Ljava/lang/String;>;")
             }
@@ -106,6 +113,38 @@ pub(crate) fn platform_method_signature(
         return Some(signature);
     }
     match (owner, name, descriptor) {
+        (
+            "java/time/LocalDate",
+            "datesUntil",
+            "(Ljava/time/LocalDate;)Ljava/util/stream/Stream;",
+        ) if release >= 9 => {
+            return Some("(Ljava/time/LocalDate;)Ljava/util/stream/Stream<Ljava/time/LocalDate;>;");
+        }
+        (
+            "java/time/LocalDate",
+            "datesUntil",
+            "(Ljava/time/LocalDate;Ljava/time/Period;)Ljava/util/stream/Stream;",
+        ) if release >= 9 => {
+            return Some(
+                "(Ljava/time/LocalDate;Ljava/time/Period;)Ljava/util/stream/Stream<Ljava/time/LocalDate;>;",
+            );
+        }
+        (
+            "java/time/format/DateTimeFormatterBuilder",
+            "appendText",
+            "(Ljava/time/temporal/TemporalField;Ljava/util/Map;)Ljava/time/format/DateTimeFormatterBuilder;",
+        ) => {
+            return Some(
+                "(Ljava/time/temporal/TemporalField;Ljava/util/Map<Ljava/lang/Long;Ljava/lang/String;>;)Ljava/time/format/DateTimeFormatterBuilder;",
+            );
+        }
+        (
+            "java/time/chrono/Chronology" | "java/time/chrono/IsoChronology",
+            "eras",
+            "()Ljava/util/List;",
+        ) => {
+            return Some("()Ljava/util/List<Ljava/time/chrono/Era;>;");
+        }
         ("java/util/ResourceBundle$Control", "getControl" | "getNoFallbackControl", _) => {
             return Some(
                 "(Ljava/util/List<Ljava/lang/String;>;)Ljava/util/ResourceBundle$Control;",
@@ -540,7 +579,74 @@ pub(crate) fn platform_method_signature(
     {
         return Some("()Ljava/util/Set<Ljava/util/Currency;>;");
     }
-    if owner == "java/time/Period" && name == "getUnits" && descriptor == "()Ljava/util/List;" {
+    if matches!(
+        owner,
+        "java/time/Instant"
+            | "java/time/temporal/TemporalAccessor"
+            | "java/time/LocalDate"
+            | "java/time/LocalTime"
+            | "java/time/LocalDateTime"
+            | "java/time/chrono/ChronoLocalDate"
+            | "java/time/chrono/ChronoLocalDateTime"
+            | "java/time/ZonedDateTime"
+            | "java/time/chrono/ChronoZonedDateTime"
+            | "java/time/OffsetDateTime"
+            | "java/time/OffsetTime"
+            | "java/time/ZoneOffset"
+    ) && name == "query"
+        && descriptor == "(Ljava/time/temporal/TemporalQuery;)Ljava/lang/Object;"
+    {
+        return Some("<R:Ljava/lang/Object;>(Ljava/time/temporal/TemporalQuery<TR;>;)TR;");
+    }
+    if matches!(
+        (owner, name),
+        ("java/time/temporal/TemporalField", "adjustInto")
+            | ("java/time/temporal/TemporalUnit", "addTo")
+    ) && descriptor == "(Ljava/time/temporal/Temporal;J)Ljava/time/temporal/Temporal;"
+    {
+        return Some("<R::Ljava/time/temporal/Temporal;>(TR;J)TR;");
+    }
+    if name == "timeLineOrder" && descriptor == "()Ljava/util/Comparator;" {
+        match owner {
+            "java/time/OffsetDateTime" => {
+                return Some("()Ljava/util/Comparator<Ljava/time/OffsetDateTime;>;");
+            }
+            "java/time/chrono/ChronoLocalDate" => {
+                return Some("()Ljava/util/Comparator<Ljava/time/chrono/ChronoLocalDate;>;");
+            }
+            "java/time/chrono/ChronoLocalDateTime" => {
+                return Some("()Ljava/util/Comparator<Ljava/time/chrono/ChronoLocalDateTime<*>;>;");
+            }
+            "java/time/chrono/ChronoZonedDateTime" => {
+                return Some("()Ljava/util/Comparator<Ljava/time/chrono/ChronoZonedDateTime<*>;>;");
+            }
+            _ => {}
+        }
+    }
+    if owner == "java/time/temporal/TemporalQueries"
+        && descriptor == "()Ljava/time/temporal/TemporalQuery;"
+    {
+        return Some(match name {
+            "chronology" => "()Ljava/time/temporal/TemporalQuery<Ljava/time/chrono/Chronology;>;",
+            "precision" => {
+                "()Ljava/time/temporal/TemporalQuery<Ljava/time/temporal/TemporalUnit;>;"
+            }
+            "zoneId" | "zone" => "()Ljava/time/temporal/TemporalQuery<Ljava/time/ZoneId;>;",
+            "offset" => "()Ljava/time/temporal/TemporalQuery<Ljava/time/ZoneOffset;>;",
+            "localDate" => "()Ljava/time/temporal/TemporalQuery<Ljava/time/LocalDate;>;",
+            "localTime" => "()Ljava/time/temporal/TemporalQuery<Ljava/time/LocalTime;>;",
+            _ => return None,
+        });
+    }
+    if matches!(
+        owner,
+        "java/time/Period"
+            | "java/time/chrono/ChronoPeriod"
+            | "java/time/Duration"
+            | "java/time/temporal/TemporalAmount"
+    ) && name == "getUnits"
+        && descriptor == "()Ljava/util/List;"
+    {
         return Some("()Ljava/util/List<Ljava/time/temporal/TemporalUnit;>;");
     }
     if owner == "java/lang/management/ManagementFactory" && descriptor == "()Ljava/util/List;" {
@@ -1072,6 +1178,9 @@ pub(crate) fn platform_method_exceptions(
             _ => (),
         }
     }
+    if (owner, name, descriptor) == ("java/net/URI", "parseServerAuthority", "()Ljava/net/URI;") {
+        return &["java/net/URISyntaxException"];
+    }
     if owner == "java/net/URI"
         && name == CONSTRUCTOR
         && matches!(
@@ -1079,6 +1188,7 @@ pub(crate) fn platform_method_exceptions(
             "(Ljava/lang/String;)V"
                 | "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V"
                 | "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V"
+                | "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V"
                 | "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ILjava/lang/String;Ljava/lang/String;Ljava/lang/String;)V"
         )
     {
@@ -1694,6 +1804,30 @@ pub(crate) fn platform_method_exceptions(
 pub(super) fn application_class(builtin: Builtin) -> bool {
     let name = builtin.name();
     name.starts_with("jakarta/")
+}
+
+/// Derive both classfile and binary spellings from the runtime type table.
+/// Exact matches matter for mixed namespaces such as javax.annotation.
+pub(crate) fn runtime_jakarta_alias(name: &str) -> bool {
+    use std::{collections::HashSet, sync::LazyLock};
+
+    static LEGACY: LazyLock<HashSet<String>> = LazyLock::new(|| {
+        let mut names = HashSet::new();
+        for suffix in Builtin::all().filter_map(|ty| ty.name().strip_prefix("jakarta/")) {
+            let legacy = format!("javax/{suffix}");
+            let package = super::classes::package(&legacy);
+            if [11, 17, 21, 25]
+                .iter()
+                .any(|&release| super::platform::module_of(release, package).is_some())
+            {
+                continue;
+            }
+            names.insert(legacy.replace('/', "."));
+            names.insert(legacy);
+        }
+        names
+    });
+    LEGACY.contains(name)
 }
 
 pub(crate) fn platform_classes(release: u16) -> impl Iterator<Item = PlatformClass> {

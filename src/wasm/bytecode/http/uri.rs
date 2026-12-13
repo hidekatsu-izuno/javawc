@@ -33,6 +33,8 @@ const INPUT: u32 = THROWABLE_FIELDS.len() as u32;
 const INDEX: u32 = INPUT + 1;
 const CHECKED: Builtin = Builtin::Http(UriSyntax);
 const INIT: &str = "(Ljava/lang/String;Ljava/lang/String;I)V";
+const AUTHORITY_INIT: &str =
+    "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V";
 const SERVER_INIT: &str = "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ILjava/lang/String;Ljava/lang/String;Ljava/lang/String;)V";
 const SPECIFIC_INIT: &str = "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V";
 const HOST_INIT: &str =
@@ -50,6 +52,8 @@ pub(in crate::wasm::bytecode) fn from_text<R: Read + Seek>(
 pub(in crate::wasm::bytecode) enum Method {
     Create,
     Construct,
+    ConstructAuthority,
+    ParseServer,
     ConstructServer,
     ConstructSpecific,
     ConstructHost,
@@ -59,6 +63,8 @@ pub(in crate::wasm::bytecode) enum Method {
     Opaque,
     Normalize,
     Resolve(bool),
+    Relativize,
+    Compare(bool),
     Equals,
     Hash,
     ToUrl,
@@ -71,6 +77,8 @@ impl Method {
     runtime_methods! {
         class, name, descriptor => Self;
         (Uri, "<init>", "(Ljava/lang/String;)V") => Self::Construct,
+        (Uri, "<init>", AUTHORITY_INIT) => Self::ConstructAuthority,
+        (Uri, "parseServerAuthority", URI) => Self::ParseServer,
         (Uri, "<init>", SERVER_INIT) => Self::ConstructServer,
         (Uri, "<init>", SPECIFIC_INIT) => Self::ConstructSpecific,
         (Uri, "<init>", HOST_INIT) => Self::ConstructHost,
@@ -96,6 +104,9 @@ impl Method {
         (Uri, "normalize", URI) => Self::Normalize,
         (Uri, "resolve", WITH_URI) => Self::Resolve(false),
         (Uri, "resolve", WITH_STRING) => Self::Resolve(true),
+        (Uri, "relativize", WITH_URI) => Self::Relativize,
+        (Uri, "compareTo", "(Ljava/net/URI;)I") => Self::Compare(false),
+        (Uri, "compareTo", "(Ljava/lang/Object;)I") => Self::Compare(true),
         (Uri, "equals", "(Ljava/lang/Object;)Z") => Self::Equals,
         (Uri, "hashCode", "()I") => Self::Hash,
         (Uri, "toURL", "()Ljava/net/URL;") => Self::ToUrl,
@@ -121,8 +132,31 @@ impl Method {
             Self::Create | Self::Construct => {
                 parse(matches!(self, Self::Create), class, linker, code)?
             }
-            Self::ConstructServer | Self::ConstructSpecific => {
-                construct_parts(class, matches!(self, Self::ConstructServer), linker, code)?
+            Self::ConstructServer => {
+                construct_parts(class, 7, Import::UriServerParts, linker, code)?
+            }
+            Self::ConstructAuthority => {
+                construct_parts(class, 5, Import::UriAuthorityParts, linker, code)?
+            }
+            Self::ConstructSpecific => {
+                construct_parts(class, 3, Import::UriSpecificParts, linker, code)?
+            }
+            Self::ParseServer => {
+                field_value(class, 0, 0, code);
+                code.push(W::LocalSet(1));
+                read_text(0, linker, code)?;
+                code.extend([
+                    W::Call(linker.import(Import::UriCheckServer)),
+                    W::LocalSet(3),
+                    W::LocalSet(2),
+                    W::LocalGet(3),
+                    W::RefIsNull,
+                    W::I32Eqz,
+                    W::If(BlockType::Empty),
+                ]);
+                syntax_error(class, 1, 2, 3, 4, linker, code)?;
+                code.extend([W::LocalGet(4), W::Throw(TAG), W::End, W::LocalGet(0)]);
+                vec![PAYLOAD, ValType::I32, PAYLOAD, PAYLOAD]
             }
             Self::ConstructHost => {
                 let initializer = linker
@@ -198,8 +232,53 @@ impl Method {
                 }
                 Vec::new()
             }
-            Self::Normalize => transform(class, None, linker, code)?,
-            Self::Resolve(string) => transform(class, Some(string), linker, code)?,
+            Self::Normalize | Self::Resolve(_) | Self::Relativize => {
+                transform(class, self, linker, code)?
+            }
+            Self::Compare(bridge) => {
+                let release = linker.classes.target_release();
+                if release >= 17 {
+                    code.extend([W::LocalGet(1), W::RefIsNull, W::If(BlockType::Empty)]);
+                    let name = if release == 17 {
+                        "<parameter1>"
+                    } else {
+                        "that"
+                    };
+                    let message = concat::word(
+                        &format!("Cannot read field \"scheme\" because \"{name}\" is null"),
+                        linker,
+                    );
+                    exceptions::throw_new_with_message(
+                        linker.exception(Builtin::NullPointerException),
+                        W::Call(message),
+                        code,
+                    );
+                    code.push(W::End);
+                } else {
+                    nonnull(1, linker, code);
+                }
+                if bridge {
+                    code.extend([
+                        W::LocalGet(1),
+                        W::RefTestNonNull(HeapType::Concrete(class)),
+                        W::I32Eqz,
+                        W::If(BlockType::Empty),
+                    ]);
+                    code.extend(exceptions::throw_new(
+                        linker.exception(Builtin::ClassCastException),
+                    ));
+                    code.push(W::End);
+                }
+                for local in [0, 1] {
+                    read_text(local, linker, code)?;
+                    metadata(class, local, linker, code)?;
+                }
+                code.extend([
+                    W::I32Const(i32::from(release)),
+                    W::Call(linker.import(Import::UriCompare)),
+                ]);
+                Vec::new()
+            }
             Self::Equals | Self::Hash => {
                 let equal = matches!(self, Self::Equals);
                 if equal {
@@ -361,7 +440,8 @@ fn parse<R: Read + Seek>(
     let chars = linker.classes.load("[C")?;
     code.extend(standard::text(input, string, chars));
     code.extend([
-        W::Call(linker.import(Import::UriCheck)),
+        W::I32Const(i32::from(linker.classes.target_release())),
+        W::Call(linker.import(Import::UriCheckVersioned)),
         W::LocalSet(reason),
         W::LocalSet(index),
         W::LocalGet(reason),
@@ -397,11 +477,11 @@ fn parse<R: Read + Seek>(
 
 fn construct_parts<R: Read + Seek>(
     class: u32,
-    server: bool,
+    parameters: u32,
+    operation: Import,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
-    let parameters = if server { 7 } else { 3 };
     let input = parameters + 1;
     let index = input + 1;
     let reason = index + 1;
@@ -410,7 +490,7 @@ fn construct_parts<R: Read + Seek>(
     let chars = linker.classes.load("[C")?;
     for local in 1..=parameters {
         code.push(W::LocalGet(local));
-        if server && local == 4 {
+        if matches!(operation, Import::UriServerParts) && local == 4 {
             continue;
         }
         code.extend([
@@ -429,11 +509,7 @@ fn construct_parts<R: Read + Seek>(
         W::I32Const(i32::from(linker.classes.target_release())),
         W::I32Const(0),
         W::ArrayNewDefault(chars),
-        W::Call(linker.import(if server {
-            Import::UriServerParts
-        } else {
-            Import::UriSpecificParts
-        })),
+        W::Call(linker.import(operation)),
         W::LocalSet(reason),
         W::LocalSet(index),
         W::StructNew(string),
@@ -488,12 +564,14 @@ fn syntax_error<R: Read + Seek>(
 
 fn transform<R: Read + Seek>(
     class: u32,
-    reference: Option<bool>,
+    operation: Method,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
     let release = linker.classes.target_release();
-    if let Some(string) = reference {
+    let reference = !matches!(operation, Method::Normalize);
+    if reference {
+        let string = matches!(operation, Method::Resolve(true));
         if release >= 17 {
             let message = if string {
                 "Cannot invoke \"String.length()\" because \"this.input\" is null"
@@ -526,7 +604,7 @@ fn transform<R: Read + Seek>(
             code.extend([W::LocalGet(1), W::Call(create), W::LocalSet(1)]);
         }
     }
-    let action = if reference.is_some() { 2 } else { 1 };
+    let action = if reference { 2 } else { 1 };
     let text = action + 1;
     let parts = action + 2;
     let chars = linker.classes.load("[C")?;
@@ -535,7 +613,7 @@ fn transform<R: Read + Seek>(
 
     read_text(0, linker, code)?;
     metadata(class, 0, linker, code)?;
-    if reference.is_some() {
+    if reference {
         read_text(1, linker, code)?;
         metadata(class, 1, linker, code)?;
     } else {
@@ -547,7 +625,11 @@ fn transform<R: Read + Seek>(
             array_type_index: pairs,
             array_size: 0,
         },
-        W::Call(linker.import(Import::UriTransform)),
+        W::Call(linker.import(if matches!(operation, Method::Relativize) {
+            Import::UriRelativize
+        } else {
+            Import::UriTransform
+        })),
         W::LocalSet(parts),
         W::LocalSet(text),
         W::LocalTee(action),
@@ -558,7 +640,7 @@ fn transform<R: Read + Seek>(
         W::Return,
         W::End,
     ]);
-    if reference.is_some() {
+    if reference {
         code.extend([
             W::LocalGet(action),
             W::I32Const(part::REUSE_CHILD),

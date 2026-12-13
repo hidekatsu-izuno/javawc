@@ -11,6 +11,42 @@ pub(super) struct NamedModule {
 }
 
 impl NamedModule {
+    // OpenJDK 21 grants access to boot and platform loader modules.
+    // The Java 25 image records a smaller set, observable by querying
+    // Module.isNativeAccessEnabled with --add-modules ALL-SYSTEM.
+    pub fn native_access(self, release: u16) -> bool {
+        match release {
+            21 => self.loader != SYSTEM,
+            25 => matches!(
+                self.name,
+                "java.base"
+                    | "java.desktop"
+                    | "java.instrument"
+                    | "java.management"
+                    | "java.prefs"
+                    | "java.rmi"
+                    | "java.security.jgss"
+                    | "java.smartcardio"
+                    | "jdk.accessibility"
+                    | "jdk.attach"
+                    | "jdk.compiler"
+                    | "jdk.crypto.cryptoki"
+                    | "jdk.hotspot.agent"
+                    | "jdk.internal.le"
+                    | "jdk.internal.vm.ci"
+                    | "jdk.jdi"
+                    | "jdk.jfr"
+                    | "jdk.jpackage"
+                    | "jdk.management"
+                    | "jdk.management.agent"
+                    | "jdk.net"
+                    | "jdk.sctp"
+                    | "jdk.security.auth"
+            ),
+            _ => false,
+        }
+    }
+
     pub const BASE: Self = Self {
         name: "java.base",
         loader: 0,

@@ -634,8 +634,10 @@ pub(in crate::wasm::bytecode) fn snapshot<R: Read + Seek>(
     code.push(W::LocalSet(HELD_MONITORS));
     field(thread, threads::WAIT_TARGET, 0, &mut code);
     code.extend([
+        // Only Java objects have a lock identity. An i31 is a private
+        // class initialization key, never a LockInfo or a Java owner edge.
         W::LocalTee(WAITING_ON),
-        W::RefIsNull,
+        W::RefTestNullable(HeapType::I31),
         W::I32Eqz,
         W::If(BlockType::Empty),
     ]);

@@ -10,6 +10,8 @@ pub(in crate::wasm::bytecode) enum Step {
     Array,
     Access,
     Initialize,
+    StaticVarHandle,
+    UnreflectVarHandle,
 }
 
 pub(super) fn call<R: Read + Seek>(linker: &mut Linker<R>, code: &mut Vec<W<'static>>) {
@@ -70,7 +72,7 @@ impl Step {
                     lookup, 1, 3, linker, &mut code,
                 )?;
             }
-            Self::Initialize => {
+            Self::Initialize | Self::StaticVarHandle | Self::UnreflectVarHandle => {
                 code.extend([W::LocalGet(0), W::Call(linker.initialize_mirror())]);
             }
         }
@@ -107,6 +109,70 @@ impl Step {
                     line(2934, 2770),
                 ));
                 line(2907, 2744)
+            }
+            Self::StaticVarHandle | Self::UnreflectVarHandle => {
+                let line = |eleven, twenty_one| match release {
+                    11 => eleven,
+                    21 => twenty_one,
+                    _ => -1,
+                };
+                let mut add = |class: &str, method: &str, source: &str, number| {
+                    frames.push(platform_frame(
+                        release,
+                        class,
+                        method,
+                        (release != 17).then(|| source.to_owned()),
+                        number,
+                    ));
+                };
+                let unsafe_class = "jdk.internal.misc.Unsafe";
+                add(unsafe_class, "ensureClassInitialized0", "Unsafe.java", -2);
+                add(
+                    unsafe_class,
+                    "ensureClassInitialized",
+                    "Unsafe.java",
+                    line(1042, 1160),
+                );
+                add(
+                    "java.lang.invoke.VarHandles",
+                    "makeFieldHandle",
+                    "VarHandles.java",
+                    line(92, 116),
+                );
+                add(
+                    lookup,
+                    "getFieldVarHandleCommon",
+                    "MethodHandles.java",
+                    line(2416, 4210),
+                );
+                if self == Self::UnreflectVarHandle {
+                    add(
+                        lookup,
+                        "getFieldVarHandleNoSecurityManager",
+                        "MethodHandles.java",
+                        line(2382, 4176),
+                    );
+                    add(
+                        lookup,
+                        "unreflectVarHandle",
+                        "MethodHandles.java",
+                        line(1960, 3682),
+                    );
+                } else {
+                    add(
+                        lookup,
+                        "getFieldVarHandle",
+                        "MethodHandles.java",
+                        line(2376, 4170),
+                    );
+                    add(
+                        lookup,
+                        "findStaticVarHandle",
+                        "MethodHandles.java",
+                        line(1640, 3344),
+                    );
+                }
+                return frames;
             }
             Self::Initialize => {
                 let class = "jdk.internal.misc.Unsafe";

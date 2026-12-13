@@ -1,0 +1,49 @@
+pt,pt-BR,pt-PT	Antes de Cristo	Ano do Senhor	ISO	0	1	ISO	a.C.	d.C.	ISO	0	1	ISO	B	A	ISO	0	1	ISO	J	F	M	A	M	J	J	A	S	O	N	D	S	T	Q	Q	S	S	D	1	2	3	4	5	6	7	8	9	10	11	12	1	2	3	4	5	6	7
+hi,und	BC	AD	ISO	0	1	ISO	BC	AD	ISO	0	1	ISO	B	A	ISO	0	1	ISO	1	2	3	4	5	6	7	8	9	10	11	12	M	T	W	T	F	S	S	1	2	3	4	5	6	7	8	9	10	11	12	1	2	3	4	5	6	7
+ca,ca-ES	BC	AD	ISO	0	1	ISO	aC	dC	ISO	0	1	ISO	B	A	ISO	0	1	ISO	G	F	M	A	M	J	G	A	S	O	N	D	L	T	C	J	V	S	G	g	f	m	a	m	j	j	a	s	o	n	d	l	t	c	j	v	s	g
+is,is-IS	BC	AD	ISO	0	1	ISO	fyrir Krist	eftir Krist	ISO	0	1	ISO	B	A	ISO	0	1	ISO	J	F	M	A	M	J	J	Á	L	O	N	D	M	Þ	M	F	F	L	S	j	f	m	a	m	j	j	á	s	o	n	d	m	þ	m	f	f	l	s
+el,el-GR	BC	AD	ISO	0	1	ISO	π.Χ.	μ.Χ.	ISO	0	1	ISO	B	A	ISO	0	1	ISO	Ι	Φ	Μ	Α	Μ	Ι	Ι	Α	Σ	Ο	Ν	Δ	Δ	Τ	Τ	Π	Π	Σ	Κ	Ι	Φ	Μ	Α	Μ	Ι	Ι	Α	Σ	Ο	Ν	Δ	Δ	Τ	Τ	Π	Π	Σ	Κ
+ms,ms-MY	BCE	CE	ISO	0	1	ISO	BCE	CE	ISO	0	1	ISO	B	A	ISO	0	1	ISO	J	F	M	A	M	J	J	O	S	O	N	D	I	S	R	K	J	S	A	J	F	M	A	M	J	J	O	S	O	N	D	I	S	R	K	J	S	A
+en,en-AU,en-CA,en-GB,en-IE,en-IN,en-MT,en-NZ,en-PH,en-SG,en-US,en-ZA	Before Christ	Anno Domini	ISO	0	1	ISO	BC	AD	ISO	0	1	ISO	B	A	ISO	0	1	ISO	J	F	M	A	M	J	J	A	S	O	N	D	M	T	W	T	F	S	S	1	2	3	4	5	6	7	8	9	10	11	12	1	2	3	4	5	6	7
+tr,tr-TR	Milattan Önce	Milattan Sonra	ISO	0	1	ISO	MÖ	MS	ISO	0	1	ISO	B	A	ISO	0	1	ISO	O	Ş	M	N	M	H	T	A	E	E	K	A	P	S	Ç	P	C	C	P	O	Ş	M	N	M	H	T	A	E	E	K	A	P	S	Ç	P	C	C	P
+sr-Latn,sr-Latn-BA,sr-Latn-ME,sr-Latn-RS	Pre nove ere	Nove ere	ISO	0	1	ISO	p. n. e.	n. e	ISO	0	1	ISO	п.н.е.	н.е.	ISO	0	1	ISO	j	f	m	a	m	j	j	a	s	o	n	d	p	u	s	č	p	s	n	1	2	3	4	5	6	7	8	9	10	11	12	1	2	3	4	5	6	7
+hr,hr-HR	Prije Krista	Poslije Krista	ISO	0	1	ISO	Prije Krista	Poslije Krista	ISO	0	1	ISO	B	A	ISO	0	1	ISO	1.	2.	3.	4.	5.	6.	7.	8.	9.	10.	11.	12.	P	U	S	Č	P	S	N	1.	2.	3.	4.	5.	6.	7.	8.	9.	10.	11.	12.	p	u	s	č	p	s	n
+mt,mt-MT	Qabel Kristu	Wara Kristu	ISO	0	1	ISO	QK	WK	ISO	0	1	ISO	B	A	ISO	0	1	ISO	J	F	M	A	M	Ġ	L	A	S	O	N	D	T	T	E	Ħ	Ġ	S	Ħ	1	2	3	4	5	6	7	8	9	10	11	12	1	2	3	4	5	6	7
+ga,ga-IE	RC	AD	ISO	0	1	ISO	RC	AD	ISO	0	1	ISO	B	A	ISO	0	1	ISO	E	F	M	A	B	M	I	L	M	D	S	N	M	T	W	T	F	S	S	1	2	3	4	5	6	7	8	9	10	11	12	1	2	3	4	5	6	7
+id,id-ID	Sebelum Masehi	M	ISO	0	1	ISO	BCE	CE	ISO	0	1	ISO	B	A	ISO	0	1	ISO	1	2	3	4	5	6	7	8	9	10	11	12	M	T	W	T	F	S	S	1	2	3	4	5	6	7	8	9	10	11	12	1	2	3	4	5	6	7
+nl,nl-BE,nl-NL	Voor Christus	na Christus	ISO	0	1	ISO	v. Chr.	n. Chr.	ISO	0	1	ISO	B	A	ISO	0	1	ISO	J	F	M	A	M	J	J	A	S	O	N	D	M	D	W	D	V	Z	Z	1	2	3	4	5	6	7	8	9	10	11	12	1	2	3	4	5	6	7
+it,it-CH,it-IT	a.C.	d.C	ISO	0	1	ISO	BC	dopo Cristo	ISO	0	1	ISO	B	A	ISO	0	1	ISO	G	F	M	A	M	G	L	A	S	O	N	D	L	M	M	G	V	S	D	G	F	M	A	M	G	L	A	S	O	N	D	1	2	3	4	5	6	7
+es,es-AR,es-BO,es-CL,es-CO,es-CR,es-CU,es-DO,es-EC,es-ES,es-GT,es-HN,es-MX,es-NI,es-PA,es-PE,es-PR,es-PY,es-SV,es-US,es-UY,es-VE	antes de Cristo	anno Dómini	ISO	0	1	ISO	antes de Cristo	anno Dómini	ISO	0	1	ISO	B	A	ISO	0	1	ISO	E	F	M	A	M	J	J	A	S	O	N	D	L	M	X	J	V	S	D	1	2	3	4	5	6	7	8	9	10	11	12	1	2	3	4	5	6	7
+fr,fr-BE,fr-CA,fr-CH,fr-FR,fr-LU	avant Jésus-Christ	après Jésus-Christ	ISO	0	1	ISO	BC	ap. J.-C.	ISO	0	1	ISO	B	A	ISO	0	1	ISO	J	F	M	A	M	J	J	A	S	O	N	D	L	M	M	J	V	S	D	1	2	3	4	5	6	7	8	9	10	11	12	1	2	3	4	5	6	7
+et,et-EE	enne meie aega	meie aja järgi	ISO	0	1	ISO	e.m.a.	m.a.j.	ISO	0	1	ISO	B	A	ISO	0	1	ISO	J	V	M	A	M	J	J	A	S	O	N	D	E	T	K	N	R	L	P	1	2	3	4	5	6	7	8	9	10	11	12	1	2	3	4	5	6	7
+fi,fi-FI	ennen Kristuksen syntymää	jälkeen Kristuksen syntymän	ISO	0	1	ISO	eKr.	jKr.	ISO	0	1	ISO	eK	jK	ISO	0	1	ISO	T	H	M	H	T	K	H	E	S	L	M	J	M	T	K	T	P	L	S	T	H	M	H	T	K	H	E	S	L	M	J	M	T	K	T	P	L	S
+da,da-DK	f.Kr.	e.Kr.	ISO	0	1	ISO	f.Kr.	e.Kr.	ISO	0	1	ISO	B	A	ISO	0	1	ISO	J	F	M	A	M	J	J	A	S	O	N	D	M	T	O	T	F	L	S	1	2	3	4	5	6	7	8	9	10	11	12	1	2	3	4	5	6	7
+nn-NO,no,no-NO	f.Kr.	e.Kr.	ISO	0	1	ISO	f.Kr.	e.Kr.	ISO	0	1	ISO	B	A	ISO	0	1	ISO	J	F	M	A	M	J	J	A	S	O	N	D	M	T	O	T	F	L	S	J	F	M	A	M	J	J	A	S	O	N	D	M	T	O	T	F	L	S
+sv,sv-SE	före Kristus	efter Kristus	ISO	0	1	ISO	före Kristus	efter Kristus	ISO	0	1	ISO	f.Kr.	e.Kr.	ISO	0	1	ISO	J	F	M	A	M	J	J	A	S	O	N	D	M	T	O	T	F	L	S	J	F	M	A	M	J	J	A	S	O	N	D	M	T	O	T	F	L	S
+hu,hu-HU	időszámításunk előtt	időszámításunk szerint	ISO	0	1	ISO	i.e.	i.u.	ISO	0	1	ISO	B	A	ISO	0	1	ISO	J	F	M	Á	M	J	J	A	Sz	O	N	D	H	K	Sz	Cs	P	Sz	V	J	F	M	Á	M	J	J	A	Sz	O	N	D	H	K	Sz	Cs	P	Sz	V
+sq,sq-AL	p.e.r.	n.e.r.	ISO	0	1	ISO	p.e.r.	n.e.r.	ISO	0	1	ISO	B	A	ISO	0	1	ISO	J	S	M	P	M	Q	K	G	S	T	N	D	H	M	M	E	P	S	D	1	2	3	4	5	6	7	8	9	10	11	12	1	2	3	4	5	6	7
+pl,pl-PL	p.n.e.	n.e.	ISO	0	1	ISO	p.n.e.	n.e.	ISO	0	1	ISO	B	A	ISO	0	1	ISO	s	l	m	k	m	c	l	s	w	p	l	g	P	W	Ś	C	P	S	N	s	l	m	k	m	c	l	s	w	p	l	g	P	W	Ś	C	P	S	N
+lv,lv-LV	pirms mūsu ēras	mūsu ērā	ISO	0	1	ISO	pmē	mē	ISO	0	1	ISO	B	A	ISO	0	1	ISO	J	F	M	A	M	J	J	A	S	O	N	D	P	O	T	C	P	S	S	1	2	3	4	5	6	7	8	9	10	11	12	1	2	3	4	5	6	7
+sk,sk-SK	pred n.l.	n.l.	ISO	0	1	ISO	pred n.l.	n.l.	ISO	0	1	ISO	B	A	ISO	0	1	ISO	j	f	m	a	m	j	j	a	s	o	n	d	P	U	S	Š	P	S	N	1	2	3	4	5	6	7	8	9	10	11	12	P	U	S	Š	P	S	N
+sl,sl-SI	pred našim štetjem	naše štetje	ISO	0	1	ISO	pr.n.š.	po Kr.	ISO	0	1	ISO	B	A	ISO	0	1	ISO	j	f	m	a	m	j	j	a	s	o	n	d	p	t	s	č	p	s	n	1	2	3	4	5	6	7	8	9	10	11	12	1	2	3	4	5	6	7
+lt,lt-LT	prieš Kristų	po Kristaus	ISO	0	1	ISO	pr.Kr.	po.Kr.	ISO	0	1	ISO	B	A	ISO	0	1	ISO	S	V	K	B	G	B	L	R	R	S	L	G	P	A	T	K	P	Š	S	S	V	K	B	G	B	L	R	R	S	L	G	P	A	T	K	P	Š	S
+cs,cs-CZ	př. n. l.	n. l.	ISO	0	1	ISO	př.Kr.	po Kr.	ISO	0	1	ISO	př.n.l.	n. l.	ISO	0	1	ISO	l	ú	b	d	k	č	č	s	z	ř	l	p	P	Ú	S	Č	P	S	N	l	ú	b	d	k	č	č	s	z	ř	l	p	P	Ú	S	Č	P	S	N
+vi,vi-VN	tr. CN	sau CN	ISO	0	1	ISO	tr. CN	sau CN	ISO	0	1	ISO	B	A	ISO	0	1	ISO	1	2	3	4	5	6	7	8	9	10	11	12	T2	T3	T4	T5	T6	T7	CN	1	2	3	4	5	6	7	8	9	10	11	12	T2	T3	T4	T5	T6	T7	CN
+de,de-AT,de-CH,de-DE,de-GR,de-LU	v. Chr.	n. Chr.	ISO	0	1	ISO	v. Chr.	n. Chr.	ISO	0	1	ISO	B	A	ISO	0	1	ISO	J	F	M	A	M	J	J	A	S	O	N	D	M	D	M	D	F	S	S	1	2	3	4	5	6	7	8	9	10	11	12	1	2	3	4	5	6	7
+ro,ro-RO	înainte de Hristos	după Hristos	ISO	0	1	ISO	d.C.	î.d.C.	ISO	0	1	ISO	B	A	ISO	0	1	ISO	I	F	M	A	M	I	I	A	S	O	N	D	L	M	M	J	V	S	D	I	F	M	A	M	I	I	A	S	O	N	D	L	M	M	J	V	S	D
+el-CY	π.Χ.	μ.Χ.	ISO	0	1	ISO	π.Χ.	μ.Χ.	ISO	0	1	ISO	B	A	ISO	0	1	ISO	Ι	Φ	Μ	Α	Μ	Ι	Ι	Α	Σ	Ο	Ν	Δ	Δ	Τ	Τ	Π	Π	Σ	Κ	Ι	Φ	Μ	Α	Μ	Ι	Ι	Α	Σ	Ο	Ν	Δ	Δ	Τ	Τ	Π	Π	Σ	Κ
+sr,sr-BA,sr-CS,sr-ME,sr-RS	Пре нове ере	Нове ере	ISO	0	1	ISO	п. н. е.	н. е	ISO	0	1	ISO	п.н.е.	н.е.	ISO	0	1	ISO	ј	ф	м	а	м	ј	ј	а	с	о	н	д	п	у	с	ч	п	с	н	1	2	3	4	5	6	7	8	9	10	11	12	1	2	3	4	5	6	7
+be,be-BY	да н.е.	н.е.	ISO	0	1	ISO	да н.е.	н.е.	ISO	0	1	ISO	B	A	ISO	0	1	ISO	1	2	3	4	5	6	7	8	9	10	11	12	п	а	с	ч	п	с	н	с	л	с	к	м	ч	л	ж	в	к	л	с	1	2	3	4	5	6	7
+ru,ru-RU	до н.э.	н.э.	ISO	0	1	ISO	до н.э.	н.э.	ISO	0	1	ISO	B	A	ISO	0	1	ISO	Я	Ф	М	А	М	И	И	А	С	О	Н	Д	Пн	Вт	С	Ч	П	С	В	Я	Ф	М	А	М	И	И	А	С	О	Н	Д	П	В	С	Ч	П	С	В
+uk,uk-UA	до нашої ери	нашої ери	ISO	0	1	ISO	до н.е.	після н.е.	ISO	0	1	ISO	B	A	ISO	0	1	ISO	С	Л	Б	К	Т	Ч	Л	С	В	Ж	Л	Г	П	В	С	Ч	П	С	Н	1	2	3	4	5	6	7	8	9	10	11	12	1	2	3	4	5	6	7
+bg,bg-BG	пр.Хр.	сл.Хр.	ISO	0	1	ISO	пр.н.е.	н.е.	ISO	0	1	ISO	B	A	ISO	0	1	ISO	я	ф	м	а	м	ю	ю	а	с	о	н	д	п	в	с	ч	п	с	н	1	2	3	4	5	6	7	8	9	10	11	12	1	2	3	4	5	6	7
+mk,mk-MK	пр.н.е.	ае.	ISO	0	1	ISO	пр.н.е.	ае.	ISO	0	1	ISO	B	A	ISO	0	1	ISO	ј	ф	м	а	м	ј	ј	а	с	о	н	д	п	в	с	ч	п	с	н	1	2	3	4	5	6	7	8	9	10	11	12	1	2	3	4	5	6	7
+he	לפני הספירה	לספירה	ISO	0	1	ISO	לסה"נ	לפסה"נ	ISO	0	1	ISO	B	A	ISO	0	1	ISO	1	2	3	4	5	6	7	8	9	10	11	12	ב	ג	ד	ה	ו	ש	א	1	2	3	4	5	6	7	8	9	10	11	12	ב	ג	ד	ה	ו	ש	א
+he-IL	לפני הספירה	לספירה	ISO	0	1	ISO	לפנה״ס	לסה״נ	ISO	0	1	ISO	B	A	ISO	0	1	ISO	1	2	3	4	5	6	7	8	9	10	11	12	ב	ג	ד	ה	ו	ש	א	1	2	3	4	5	6	7	8	9	10	11	12	ב	ג	ד	ה	ו	ש	א
+ar,ar-AE,ar-BH,ar-DZ,ar-EG,ar-IQ,ar-JO,ar-KW,ar-LB,ar-LY,ar-MA,ar-OM,ar-QA,ar-SA,ar-SD,ar-SY,ar-TN,ar-YE	قبل الميلاد	ميلادي	ISO	0	1	ISO	ق.م	م	ISO	0	1	ISO	B	A	ISO	0	1	ISO	ي	ف	م	أ	و	ن	ل	غ	س	ك	ب	د	ن	ث	ر	خ	ج	س	ح	1	2	3	4	5	6	7	8	9	10	11	12	1	2	3	4	5	6	7
+hi-IN	ईसापूर्व	सन	ISO	0	1	ISO	ईसापूर्व	सन	ISO	0	1	ISO	B	A	ISO	0	1	ISO	ज	फ़	मा	अ	म	जू	जु	अ	सि	अ	न	दि	सो	मं	बु	गु	शु	श	र	1	2	3	4	5	6	7	8	9	10	11	12	1	2	3	4	5	6	7
+th,th-TH,th-TH-u-nu-thai-x-lvariant-TH	ปีก่อนคริสต์ศักราช	คริสต์ศักราช	ISO	0	1	ISO	ปีก่อนคริสต์กาลที่	ค.ศ.	ISO	0	1	ISO	ก่อน ค.ศ.	ค.ศ.	ISO	0	1	ISO	ม.ค.	ก.พ.	มี.ค.	เม.ย.	พ.ค.	มิ.ย	ก.ค.	ส.ค.	ก.ย.	ต.ค.	พ.ย.	ธ.ค.	จ	อ	พ	พ	ศ	ส	อ	ม.ค.	ก.พ.	มี.ค.	เม.ย.	พ.ค.	มิ.ย.	ก.ค.	ส.ค.	ก.ย.	ต.ค.	พ.ย.	ธ.ค.	1	2	3	4	5	6	7
+zh,zh-CN,zh-SG	公元前	公元	ISO	0	1	ISO	公元前	公元	ISO	0	1	ISO	B	A	ISO	0	1	ISO	1	2	3	4	5	6	7	8	9	10	11	12	一	二	三	四	五	六	日	1月	2月	3月	4月	5月	6月	7月	8月	9月	10月	11月	12月	一	二	三	四	五	六	日
+ja,ja-JP,ja-JP-u-ca-japanese-x-lvariant-JP	紀元前	西暦	ISO	0	1	ISO	紀元前	西暦	ISO	0	1	ISO	B	A	ISO	0	1	ISO	1	2	3	4	5	6	7	8	9	10	11	12	月	火	水	木	金	土	日	1	2	3	4	5	6	7	8	9	10	11	12	1	2	3	4	5	6	7
+zh-HK,zh-TW	西元前	西元	ISO	0	1	ISO	西元前	西元	ISO	0	1	ISO	B	A	ISO	0	1	ISO	1	2	3	4	5	6	7	8	9	10	11	12	一	二	三	四	五	六	日	1月	2月	3月	4月	5月	6月	7月	8月	9月	10月	11月	12月	一	二	三	四	五	六	日
+ko,ko-KR	서력기원전	서력기원	ISO	0	1	ISO	기원전	서기	ISO	0	1	ISO	B	A	ISO	0	1	ISO	1월	2월	3월	4월	5월	6월	7월	8월	9월	10월	11월	12월	월	화	수	목	금	토	일	1	2	3	4	5	6	7	8	9	10	11	12	1	2	3	4	5	6	7

@@ -1,5 +1,7 @@
 //! Immutable java.time.Instant objects and their archive runtime operations.
 
+mod fields;
+use super::chrono::local::Method as FieldMethod;
 use std::io::{Read, Seek};
 
 use anyhow::Result;
@@ -27,6 +29,8 @@ pub(super) const NANOS: u32 = 1;
 const INSTANT: &str = "()Ljava/time/Instant;";
 const FACTORY: &str = "(J)Ljava/time/Instant;";
 const ADJUSTER: &str = "(Ljava/time/temporal/TemporalAdjuster;)Ljava/time/Instant;";
+const UNIT_SHIFT: &str = "(JLjava/time/temporal/TemporalUnit;)Ljava/time/Instant;";
+const UNIT_BRIDGE: &str = "(JLjava/time/temporal/TemporalUnit;)Ljava/time/temporal/Temporal;";
 const AMOUNT: &str = "(Ljava/time/temporal/TemporalAmount;)Ljava/time/Instant;";
 const AMOUNT_BRIDGE: &str = "(Ljava/time/temporal/TemporalAmount;)Ljava/time/temporal/Temporal;";
 
@@ -34,12 +38,20 @@ const AMOUNT_BRIDGE: &str = "(Ljava/time/temporal/TemporalAmount;)Ljava/time/tem
 pub(super) enum Method {
     Construct,
     Now,
+    Clock,
+    Access(FieldMethod),
+    AdjustInto,
+    Query,
     OfSeconds(bool),
     OfMillis,
     Shift(i32, i32),
+    ShiftUnit(bool, bool),
     Adjust(bool),
     Amount(bool, bool),
     UntilDuration,
+    Until,
+    SupportedUnit,
+    Truncate,
     AtZone(bool),
     Parse,
     From,
@@ -57,6 +69,47 @@ impl Method {
     const OPERATIONS: &[(&str, &str, Self)] = &[
         ("<init>", "(JI)V", Self::Construct),
         ("now", INSTANT, Self::Now),
+        ("now", "(Ljava/time/Clock;)Ljava/time/Instant;", Self::Clock),
+        (
+            "isSupported",
+            "(Ljava/time/temporal/TemporalField;)Z",
+            Self::Access(FieldMethod::Supported(false)),
+        ),
+        (
+            "get",
+            "(Ljava/time/temporal/TemporalField;)I",
+            Self::Access(FieldMethod::Get(true)),
+        ),
+        (
+            "getLong",
+            "(Ljava/time/temporal/TemporalField;)J",
+            Self::Access(FieldMethod::Get(false)),
+        ),
+        (
+            "range",
+            "(Ljava/time/temporal/TemporalField;)Ljava/time/temporal/ValueRange;",
+            Self::Access(FieldMethod::Range),
+        ),
+        (
+            "with",
+            "(Ljava/time/temporal/TemporalField;J)Ljava/time/Instant;",
+            Self::Access(FieldMethod::With(false)),
+        ),
+        (
+            "with",
+            "(Ljava/time/temporal/TemporalField;J)Ljava/time/temporal/Temporal;",
+            Self::Access(FieldMethod::With(true)),
+        ),
+        (
+            "adjustInto",
+            "(Ljava/time/temporal/Temporal;)Ljava/time/temporal/Temporal;",
+            Self::AdjustInto,
+        ),
+        (
+            "query",
+            "(Ljava/time/temporal/TemporalQuery;)Ljava/lang/Object;",
+            Self::Query,
+        ),
         ("ofEpochSecond", FACTORY, Self::OfSeconds(false)),
         (
             "ofEpochSecond",
@@ -88,6 +141,25 @@ impl Method {
             "(Ljava/time/temporal/TemporalAdjuster;)Ljava/time/temporal/Temporal;",
             Self::Adjust(true),
         ),
+        (
+            "until",
+            "(Ljava/time/temporal/Temporal;Ljava/time/temporal/TemporalUnit;)J",
+            Self::Until,
+        ),
+        (
+            "isSupported",
+            "(Ljava/time/temporal/TemporalUnit;)Z",
+            Self::SupportedUnit,
+        ),
+        (
+            "truncatedTo",
+            "(Ljava/time/temporal/TemporalUnit;)Ljava/time/Instant;",
+            Self::Truncate,
+        ),
+        ("plus", UNIT_SHIFT, Self::ShiftUnit(false, false)),
+        ("plus", UNIT_BRIDGE, Self::ShiftUnit(false, true)),
+        ("minus", UNIT_SHIFT, Self::ShiftUnit(true, false)),
+        ("minus", UNIT_BRIDGE, Self::ShiftUnit(true, true)),
         ("plus", AMOUNT, Self::Amount(false, false)),
         ("plus", AMOUNT_BRIDGE, Self::Amount(false, true)),
         ("minus", AMOUNT, Self::Amount(true, false)),
@@ -152,12 +224,17 @@ impl Method {
     pub fn access(self) -> u16 {
         match self {
             Self::Construct => PRIVATE,
-            Self::Now | Self::OfSeconds(_) | Self::OfMillis | Self::Parse | Self::From => {
-                PUBLIC | STATIC
-            }
-            Self::Compare(true) | Self::Adjust(true) | Self::Amount(_, true) => {
-                PUBLIC | BRIDGE | SYNTHETIC
-            }
+            Self::Access(method) => method.access(Builtin::Instant),
+            Self::Clock
+            | Self::Now
+            | Self::OfSeconds(_)
+            | Self::OfMillis
+            | Self::Parse
+            | Self::From => PUBLIC | STATIC,
+            Self::Compare(true)
+            | Self::ShiftUnit(_, true)
+            | Self::Adjust(true)
+            | Self::Amount(_, true) => PUBLIC | BRIDGE | SYNTHETIC,
             _ => PUBLIC,
         }
     }
@@ -172,6 +249,31 @@ impl Method {
             Self::Construct => {
                 store(class, SECONDS, 1, &mut code);
                 store(class, NANOS, 2, &mut code);
+                Vec::new()
+            }
+            Self::Clock => {
+                require_nonnull(0, "clock", linker, &mut code);
+                code.extend([
+                    W::LocalGet(0),
+                    W::Call(virtual_call(
+                        super::zoned_date_time::Class::Clock.builtin(),
+                        "instant",
+                        INSTANT,
+                        linker,
+                    )?),
+                ]);
+                Vec::new()
+            }
+            Self::Access(method) => {
+                fields::access(class, method, linker, &mut code)?;
+                Vec::new()
+            }
+            Self::AdjustInto => {
+                fields::adjust_into(class, linker, &mut code)?;
+                Vec::new()
+            }
+            Self::Query => {
+                temporal::default_query(linker, &mut code)?;
                 Vec::new()
             }
             Self::Now => {
@@ -216,6 +318,7 @@ impl Method {
                 ]);
                 math_result(class, 1, linker, &mut code)
             }
+            Self::ShiftUnit(minus, _) => shift_unit(class, minus, linker, &mut code)?,
             Self::Shift(operation, unit) => {
                 code.extend([
                     W::LocalGet(1),
@@ -250,6 +353,12 @@ impl Method {
                 amount(class, subtract, linker, &mut code)?;
                 vec![PAYLOAD]
             }
+            Self::Until => until(class, linker, &mut code)?,
+            Self::SupportedUnit => {
+                supported_unit(linker, &mut code)?;
+                Vec::new()
+            }
+            Self::Truncate => truncate(class, true, linker, &mut code)?,
             Self::UntilDuration => {
                 require_nonnull(1, "endExclusive", linker, &mut code);
                 let duration = static_call(
@@ -651,4 +760,364 @@ pub(super) fn static_call<R: Read + Seek>(
         },
         owner.is_interface(),
     )
+}
+
+fn shift_unit<R: Read + Seek>(
+    class: u32,
+    minus: bool,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    let chrono = linker.classes.load_builtin(Builtin::ChronoUnit);
+    nonnull(2, linker, code);
+    code.extend([
+        W::LocalGet(2),
+        W::RefTestNonNull(HeapType::Concrete(chrono)),
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+    ]);
+    if minus {
+        let plus = virtual_call(Builtin::Instant, "plus", UNIT_SHIFT, linker)?;
+        code.extend([
+            W::LocalGet(1),
+            W::I64Const(i64::MIN),
+            W::I64Eq,
+            W::If(BlockType::Empty),
+            W::LocalGet(0),
+            W::I64Const(i64::MAX),
+            W::LocalGet(2),
+            W::Call(plus),
+            W::I64Const(1),
+            W::LocalGet(2),
+            W::Call(plus),
+            W::Return,
+            W::End,
+            W::LocalGet(0),
+            W::I64Const(0),
+            W::LocalGet(1),
+            W::I64Sub,
+            W::LocalGet(2),
+            W::Call(plus),
+        ]);
+    } else {
+        let add = virtual_call(
+            Builtin::Temporal(temporal::Class::Unit),
+            "addTo",
+            "(Ljava/time/temporal/Temporal;J)Ljava/time/temporal/Temporal;",
+            linker,
+        )?;
+        code.extend([W::LocalGet(2), W::LocalGet(0), W::LocalGet(1), W::Call(add)]);
+        linker.checked_cast(class, 2, code);
+    }
+    code.extend([W::Return, W::End]);
+    check_unit(chrono, linker, code)?;
+    code.extend([
+        W::LocalGet(1),
+        W::I64Eqz,
+        W::If(BlockType::Empty),
+        W::LocalGet(0),
+        W::Return,
+        W::End,
+        W::I32Const(if minus { abi::SUBTRACT } else { abi::ADD }),
+    ]);
+    instant_fields(class, 0, code);
+    code.push(W::LocalGet(1));
+    field(chrono, 1, 2, code);
+    code.extend([
+        W::I32Const(abi::CHRONO_BASE),
+        W::I32Add,
+        W::Call(linker.import(Import::InstantMath)),
+    ]);
+    Ok(math_result(class, 3, linker, code))
+}
+
+fn check_unit<R: Read + Seek>(
+    chrono: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    use crate::wasm::archive_runtime::chrono::Unit;
+    field(chrono, 1, 2, code);
+    code.extend([
+        W::I32Const(Unit::Days as i32),
+        W::I32GtU,
+        W::If(BlockType::Empty),
+        W::Call(word("Unsupported unit: ", linker)),
+    ]);
+    super::concat::object_string(2, linker, code)?;
+    code.extend([W::Call(linker.concatenate_strings(2)), W::LocalSet(2)]);
+    exceptions::throw_new_with_message(
+        linker.exception(Builtin::ZonedDateTime(
+            super::zoned_date_time::Class::UnsupportedField,
+        )),
+        W::LocalGet(2),
+        code,
+    );
+    code.push(W::End);
+    Ok(())
+}
+
+fn supported_unit<R: Read + Seek>(
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    use crate::wasm::archive_runtime::chrono::Unit;
+    let chrono = linker.classes.load_builtin(Builtin::ChronoUnit);
+    code.extend([
+        W::LocalGet(1),
+        W::RefIsNull,
+        W::If(BlockType::Empty),
+        W::I32Const(0),
+        W::Return,
+        W::End,
+        W::LocalGet(1),
+        W::RefTestNonNull(HeapType::Concrete(chrono)),
+        W::If(BlockType::Empty),
+    ]);
+    field(chrono, 1, 1, code);
+    code.extend([
+        W::I32Const(Unit::Days as i32),
+        W::I32LeU,
+        W::Return,
+        W::End,
+        W::LocalGet(1),
+        W::LocalGet(0),
+        W::Call(virtual_call(
+            Builtin::Temporal(temporal::Class::Unit),
+            "isSupportedBy",
+            "(Ljava/time/temporal/Temporal;)Z",
+            linker,
+        )?),
+    ]);
+    Ok(())
+}
+
+pub(super) fn unit_nonnull<R: Read + Seek>(
+    local: u32,
+    method: &str,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) {
+    let release = linker.classes.target_release();
+    if release < 17 {
+        nonnull(local, linker, code);
+    } else {
+        let parameter = if release == 17 {
+            format!("<parameter{local}>")
+        } else {
+            "unit".to_owned()
+        };
+        require_nonnull(
+            local,
+            &format!(
+                "Cannot invoke \"java.time.temporal.TemporalUnit.{method}\" because \"{parameter}\" is null"
+            ),
+            linker,
+            code,
+        );
+    }
+}
+
+fn until<R: Read + Seek>(
+    class: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    let chrono = linker.classes.load_builtin(Builtin::ChronoUnit);
+    let from = static_call(
+        class,
+        Builtin::Instant,
+        "from",
+        "(Ljava/time/temporal/TemporalAccessor;)Ljava/time/Instant;",
+        linker,
+    )?;
+    code.extend([W::LocalGet(1), W::Call(from), W::LocalSet(1)]);
+    unit_nonnull(
+        2,
+        "between(java.time.temporal.Temporal, java.time.temporal.Temporal)",
+        linker,
+        code,
+    );
+    code.extend([
+        W::LocalGet(2),
+        W::RefTestNonNull(HeapType::Concrete(chrono)),
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+        W::LocalGet(2),
+        W::LocalGet(0),
+        W::LocalGet(1),
+        W::Call(virtual_call(
+            Builtin::Temporal(temporal::Class::Unit),
+            "between",
+            "(Ljava/time/temporal/Temporal;Ljava/time/temporal/Temporal;)J",
+            linker,
+        )?),
+        W::Return,
+        W::End,
+    ]);
+    check_unit(chrono, linker, code)?;
+    instant_fields(class, 0, code);
+    instant_fields(class, 1, code);
+    field(chrono, 1, 2, code);
+    code.extend([
+        W::I32Const(i32::from(linker.classes.target_release())),
+        W::Call(linker.import(Import::InstantUntil)),
+        W::LocalSet(3),
+        W::If(BlockType::Empty),
+    ]);
+    arithmetic_error(linker, code);
+    code.extend([W::End, W::LocalGet(3)]);
+    Ok(vec![ValType::I64])
+}
+
+pub(super) fn truncate<R: Read + Seek>(
+    class: u32,
+    instant: bool,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    const BILLION: i64 = abi::NANOS_PER_SECOND;
+    const DURATION: Builtin = Builtin::Http(http::Class::Duration);
+    if instant {
+        unit_nonnull(1, "getDuration()", linker, code);
+    } else {
+        require_nonnull(1, "unit", linker, code);
+    }
+    let nanos = linker.object_constant(Builtin::ChronoUnit, "NANOS");
+    code.extend([
+        W::Call(linker.initialize(nanos.owner)),
+        W::GlobalGet(nanos.index),
+    ]);
+    code.extend([
+        W::LocalGet(1),
+        W::RefEq,
+        W::If(BlockType::Empty),
+        W::LocalGet(0),
+        W::Return,
+        W::End,
+    ]);
+    if !instant {
+        code.push(W::GlobalGet(
+            linker.object_constant(Builtin::ChronoUnit, "SECONDS").index,
+        ));
+        code.extend([W::LocalGet(1), W::RefEq]);
+        field(class, 0, 0, code);
+        code.extend([W::I64Const(0), W::I64GeS]);
+        field(class, 1, 0, code);
+        code.extend([W::I32Eqz, W::I32Or, W::I32And, W::If(BlockType::Empty)]);
+        field(class, 0, 0, code);
+        code.extend([W::I32Const(0), W::StructNew(class), W::Return, W::End]);
+    }
+    truncation_unit(linker, code)?;
+    // Reduce modulo a day before scaling to avoid overflowing a long.
+    code.extend([W::LocalGet(0), W::I64Const(0)]);
+    field(class, 0, 0, code);
+    code.extend([
+        W::I64Const(86400),
+        W::I64RemS,
+        W::I64Const(BILLION),
+        W::I64Mul,
+    ]);
+    field(class, 1, 0, code);
+    code.extend([W::I64ExtendI32S, W::I64Add, W::LocalGet(2), W::I64RemS]);
+    // Duration truncates toward zero. Instant uses floor division after Java 8.
+    if instant && linker.classes.target_release() >= 9 {
+        code.extend([
+            W::LocalTee(3),
+            W::I64Eqz,
+            W::I32Eqz,
+            W::LocalGet(3),
+            W::LocalGet(2),
+            W::I64Xor,
+            W::I64Const(0),
+            W::I64LtS,
+            W::I32And,
+            W::If(BlockType::Result(ValType::I64)),
+            W::LocalGet(3),
+            W::LocalGet(2),
+            W::I64Add,
+            W::Else,
+            W::LocalGet(3),
+            W::End,
+        ]);
+    }
+    let (owner, descriptor) = if instant {
+        (Builtin::Instant, FACTORY)
+    } else {
+        (DURATION, "(J)Ljava/time/Duration;")
+    };
+    code.extend([
+        W::I64Sub,
+        W::Call(virtual_call(owner, "plusNanos", descriptor, linker)?),
+    ]);
+    Ok(vec![
+        ValType::I64;
+        if instant && linker.classes.target_release() >= 9 {
+            2
+        } else {
+            1
+        }
+    ])
+}
+
+// Consume the unit in local 1 and store its validated length in local 2.
+pub(super) fn truncation_unit<R: Read + Seek>(
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    const DAY: i64 = super::local_time::DAY;
+    const DURATION: Builtin = Builtin::Http(http::Class::Duration);
+    const UNSUPPORTED: Builtin =
+        Builtin::ZonedDateTime(super::zoned_date_time::Class::UnsupportedField);
+    let duration = linker.classes.load_builtin(DURATION);
+    code.extend([
+        W::LocalGet(1),
+        W::Call(virtual_call(
+            Builtin::Temporal(temporal::Class::Unit),
+            "getDuration",
+            "()Ljava/time/Duration;",
+            linker,
+        )?),
+        W::LocalSet(1),
+    ]);
+    nonnull(1, linker, code);
+    field(duration, 0, 1, code);
+    code.extend([W::I64Const(86400), W::I64GtS, W::If(BlockType::Empty)]);
+    exceptions::throw_new_with_message(
+        linker.exception(UNSUPPORTED),
+        W::Call(word("Unit is too large to be used for truncation", linker)),
+        code,
+    );
+    code.extend([
+        W::End,
+        W::LocalGet(1),
+        W::Call(virtual_call(DURATION, "toNanos", "()J", linker)?),
+        W::LocalTee(2),
+        W::I64Eqz,
+        W::If(BlockType::Empty),
+    ]);
+    exceptions::throw_new_with_message(
+        linker.exception(Builtin::ArithmeticException),
+        W::Call(word("/ by zero", linker)),
+        code,
+    );
+    code.extend([
+        W::End,
+        W::I64Const(DAY),
+        W::LocalGet(2),
+        W::I64RemS,
+        W::I64Eqz,
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+    ]);
+    exceptions::throw_new_with_message(
+        linker.exception(UNSUPPORTED),
+        W::Call(word(
+            "Unit must divide into a standard day without remainder",
+            linker,
+        )),
+        code,
+    );
+    code.push(W::End);
+    Ok(())
 }

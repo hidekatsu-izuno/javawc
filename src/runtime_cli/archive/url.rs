@@ -5,6 +5,7 @@ mod parts;
 
 use std::net::Ipv6Addr;
 
+use javawc::java::binary_archive::directory_entry;
 use javawc::wasm::archive_runtime::{Import, MODULE, url as abi};
 use wasmtime::{Caller, Linker, Result, error::Context};
 
@@ -62,6 +63,42 @@ pub(super) fn link<T: 'static>(
             char_array(&mut caller, &file, address.encode_utf16())
         },
     )?;
+    linker.func_wrap(
+        MODULE,
+        Import::DirectoryLookupName.name(),
+        |mut caller: Caller<'_, T>, path: GuestArray, offset: i32| {
+            let text = string(&mut caller, &path)?;
+            // Class.getResource strips one leading slash before lookup.
+            let name = text.get(offset as usize..).unwrap_or_default();
+            let Some(entry) = directory_entry("", name).filter(|entry| entry != name) else {
+                return Ok(None);
+            };
+            Ok(Some(char_array(&mut caller, &path, entry.encode_utf16())?))
+        },
+    )?;
+    for (import, resolve) in [
+        (
+            Import::JarLoaderResource,
+            loader_resource as fn(&str, &str) -> Option<(String, String)>,
+        ),
+        (Import::DirectoryLoaderResource, directory_resource),
+    ] {
+        linker.func_wrap(
+            MODULE,
+            import.name(),
+            move |mut caller: Caller<'_, T>, base: GuestArray, name: GuestArray| {
+                let address = string(&mut caller, &base)?;
+                let name = string(&mut caller, &name)?;
+                let Some((prefix, entry)) = resolve(&address, &name) else {
+                    return Ok((None, None));
+                };
+                Ok((
+                    Some(char_array(&mut caller, &base, prefix.encode_utf16())?),
+                    Some(char_array(&mut caller, &base, entry.encode_utf16())?),
+                ))
+            },
+        )?;
+    }
     linker.func_wrap(
         MODULE,
         Import::JarUrlParts.name(),
@@ -255,6 +292,12 @@ impl<'a> Url<'a> {
     }
 }
 
+/// Apply URLStreamHandler's dot segment rules to an already joined URL path.
+pub(super) fn normalize_relative_path(path: &str) -> String {
+    let units = handler::normalize_relative(path.encode_utf16().collect());
+    String::from_utf16(&units).expect("removing ASCII path segments preserves UTF-16")
+}
+
 fn valid_scheme(scheme: &str) -> bool {
     let mut bytes = scheme.bytes();
     bytes.next().is_some_and(|byte| byte.is_ascii_alphabetic())
@@ -315,6 +358,26 @@ fn parse_authority(
         return Err(format!("Invalid port number :{port}"));
     }
     Ok((user_info, host, port))
+}
+
+// Manifest directories share the virtual JAR address format, but their
+// loader is scoped to the chosen directory. Resolve only embedded names,
+// never paths on the machine executing the Wasm.
+fn directory_resource(address: &str, name: &str) -> Option<(String, String)> {
+    let (archive, path) = address.split_once("!/")?;
+    let entry = directory_entry(&decode_path(path)?, name)?;
+    Some((format!("{archive}!/"), entry))
+}
+
+// A loader name is a literal entry path, while the directory in its
+// search URL is already escaped. Resolve dots before decoding the directory:
+// a removed parent can even contain an invalid percent escape.
+fn loader_resource(address: &str, name: &str) -> Option<(String, String)> {
+    let base = address.strip_prefix("jar:")?;
+    let name = name.replace('%', "%25").replace('#', "%23");
+    let resolved = resolve_jar(base, &name);
+    let (archive, entry) = resolved.split_once("!/")?;
+    Some((format!("{archive}!/"), decode_path(entry)?))
 }
 
 // Resolve only the entry. The enclosing archive may itself contain slashes

@@ -166,6 +166,12 @@ pub(super) fn close<R: Read + Seek>(
         W::End,
     ]);
     store(class, CLOSEABLES, W::RefNull(NULL_REF), code);
+    // close() can be compiled in a separate dispatch image from the one
+    // that populated CLOSEABLES. Keep the map and both possible key types
+    // reachable even when that image never calls getResourceAsStream().
+    linker.builtin_instance(WEAK);
+    linker.builtin_instance(Builtin::ZipReader(zip_reader::Class::JarFile));
+    linker.builtin_instance(Builtin::ArchiveInputStream);
     let zip = linker.classes.load_builtin(ZIP);
     code.extend([
         W::LocalGet(ITER),

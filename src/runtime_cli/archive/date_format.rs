@@ -513,11 +513,18 @@ pub(super) fn fixed_offset(setting: &str) -> Option<Offset> {
         .flatten()
 }
 
+struct TimeText {
+    era_and_calendar: [&'static str; 18],
+    months: [[&'static str; 12]; 2],
+    weekdays: [[&'static str; 8]; 2],
+}
+
 pub(super) struct Symbols {
     pub(super) first_day: i64,
     pub(super) min_days: i64,
     pub(super) calendar: &'static str,
     pattern: &'static str,
+    time_text: std::sync::Arc<TimeText>,
     time_names: Option<Box<[Option<Vec<&'static str>>; 9]>>,
     pub(super) time_styles: std::sync::Arc<[&'static str; 24]>,
     styles: std::sync::Arc<[&'static str; 24]>,
@@ -545,6 +552,12 @@ impl Symbols {
                 .unwrap_or(base)
         };
         javawc::wasm::archive_runtime::zoned_date_time::pattern::Names {
+            eras: std::array::from_fn(|style| {
+                let start = style * 3;
+                &self.time_text.era_and_calendar[start..start + 2]
+            }),
+            narrow_months: [&self.time_text.months[0], &self.time_text.months[1]],
+            narrow_weekdays: [&self.time_text.weekdays[0], &self.time_text.weekdays[1]],
             months: names(0, &self.months),
             short_months: names(1, &self.short_months),
             standalone_months: names(2, &self.standalone),
@@ -621,6 +634,36 @@ fn locales(release: i32) -> &'static Locales {
                 .or_insert_with(|| Box::new(std::array::from_fn(|_| None)));
             data[slot] = Some(fields.next().unwrap().split('\u{1f}').collect());
         }
+        // Each row shares a set of localized labels across equivalent locales.
+        let text = [
+            include_str!("../../runtime_data/time-text-8.tsv"),
+            include_str!("../../runtime_data/time-text-11.tsv"),
+            include_str!("../../runtime_data/time-text-17.tsv"),
+            include_str!("../../runtime_data/time-text-21.tsv"),
+            include_str!("../../runtime_data/time-text-25.tsv"),
+        ][index];
+        let mut time_text = HashMap::new();
+        for row in text.lines() {
+            let mut fields = row.split('\t');
+            let tags = fields.next().unwrap();
+            let mut next = || fields.next().expect("time display name");
+            let mut data = TimeText {
+                era_and_calendar: std::array::from_fn(|_| next()),
+                months: [[""; 12]; 2],
+                weekdays: [[""; 8]; 2],
+            };
+            for style in 0..2 {
+                data.months[style] = std::array::from_fn(|_| next());
+                // Convert ISO Monday-first data to DateFormatSymbols' Sunday-first indexing.
+                for day in 1..=7 {
+                    data.weekdays[style][day % 7 + 1] = next();
+                }
+            }
+            let labels = std::sync::Arc::new(data);
+            for tag in tags.split(',') {
+                time_text.insert(tag, labels.clone());
+            }
+        }
         let offsets = [
             "",
             "",
@@ -644,6 +687,7 @@ fn locales(release: i32) -> &'static Locales {
                         min_days: next().parse().unwrap(),
                         calendar: next(),
                         pattern: next(),
+                        time_text: time_text[tag].clone(),
                         time_names: time_names.remove(tag),
                         time_styles: overrides.get(tag).unwrap_or(&by_tag[tag]).clone(),
                         styles: by_tag[tag].clone(),

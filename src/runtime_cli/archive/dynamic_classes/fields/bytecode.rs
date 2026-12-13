@@ -350,16 +350,12 @@ fn resolve<T: 'static>(
         }
         return Ok(Binding::Failed(Failure {
             kind: FieldError::Missing,
-            detail: Some(if from.target().release() < 21 {
-                name.into()
-            } else {
-                format!(
-                    "Class {} does not have member field '{} {}'",
-                    symbolic_name.replace('/', "."),
-                    dynamic_class::descriptor_type_name(descriptor),
-                    name
-                )
-            }),
+            detail: Some(dynamic_class::missing_field_message(
+                from.target().release(),
+                &symbolic_name.replace('/', "."),
+                name,
+                descriptor,
+            )),
         }));
     };
     let to = definitions.classes[&declaring].class.clone();

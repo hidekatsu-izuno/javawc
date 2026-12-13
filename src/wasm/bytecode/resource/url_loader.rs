@@ -29,13 +29,15 @@ const LIST: Builtin = Builtin::Collections(collections::Class::ArrayList);
 const BASE: u32 = (super::LOADER_FIELDS.len() + SECURE_FIELDS.len()) as u32;
 const URL_PATH: u32 = BASE;
 const CLOSED: u32 = BASE + 1;
+const JAR_HANDLER: u32 = BASE + 3;
 
-pub(in crate::wasm::bytecode) const FIELDS: &[ValType] = &[PAYLOAD, ValType::I32, PAYLOAD];
+pub(in crate::wasm::bytecode) const FIELDS: &[ValType] = &[PAYLOAD, ValType::I32, PAYLOAD, PAYLOAD];
 
 #[derive(Clone, Copy)]
 pub(in crate::wasm::bytecode) enum Method {
     SecureInit(u8),
     Init(u8),
+    InitWithFactory(bool),
     Factory(bool),
     Urls,
     Add,
@@ -64,6 +66,18 @@ impl Method {
             "<init>",
             "(Ljava/lang/String;[Ljava/net/URL;Ljava/lang/ClassLoader;)V",
             Self::Init(2),
+        ),
+        (
+            LOADER,
+            "<init>",
+            "([Ljava/net/URL;Ljava/lang/ClassLoader;Ljava/net/URLStreamHandlerFactory;)V",
+            Self::InitWithFactory(false),
+        ),
+        (
+            LOADER,
+            "<init>",
+            "(Ljava/lang/String;[Ljava/net/URL;Ljava/lang/ClassLoader;Ljava/net/URLStreamHandlerFactory;)V",
+            Self::InitWithFactory(true),
         ),
         (
             LOADER,
@@ -128,7 +142,10 @@ impl Method {
     }
 
     pub(super) fn since(self) -> u16 {
-        if matches!(self, Self::Init(2) | Self::SecureInit(2)) {
+        if matches!(
+            self,
+            Self::Init(2) | Self::InitWithFactory(true) | Self::SecureInit(2)
+        ) {
             9
         } else {
             8
@@ -159,7 +176,10 @@ impl Method {
                 security::initialize(class, u32::from(arguments) + 1, linker, code)?;
                 Ok(vec![PAYLOAD])
             }
-            Self::Init(arguments) => construct(class, arguments, linker, code),
+            Self::Init(arguments) => construct(class, arguments, false, linker, code),
+            Self::InitWithFactory(named) => {
+                construct(class, if named { 2 } else { 1 }, true, linker, code)
+            }
             Self::Factory(explicit_parent) => {
                 // Before the removal of the security manager, the factory
                 // allocated a package-private subclass for package checks.
@@ -200,7 +220,7 @@ impl Method {
             Self::Add => add(class, linker, code),
             Self::Close => archive_streams::close(class, linker, code),
             Self::ResourceStream => archive_streams::get(class, linker, code),
-            Self::Find(many) => resource_cursor::create(class, many, linker, code),
+            Self::Find(many) => resource_cursor::create(class, many, None, linker, code),
             Self::Cursor(method) => method.emit(class, linker, code),
             Self::FindClass => class_file::find(class, linker, code),
             Self::Security(method) => method.emit(class, linker, code),
@@ -229,12 +249,13 @@ fn constructor<R: Read + Seek>(
 fn construct<R: Read + Seek>(
     class: u32,
     overload: u8,
+    factory: bool,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
     let named = overload == 2;
     let urls = if named { 2 } else { 1 };
-    let copy = 2 + u32::from(overload);
+    let copy = 2 + u32::from(overload) + u32::from(factory);
     let index = copy + 1;
     let array = linker.classes.load(URLS)?;
     let descriptor = ["()V", PARENT, NAMED_PARENT][usize::from(overload)];
@@ -272,6 +293,29 @@ fn construct<R: Read + Seek>(
         next(index, code);
     }
     store(class, URL_PATH, W::LocalGet(copy), code);
+    if factory {
+        // URLClassPath asks once for the jar protocol after validating the path.
+        // Keep the result on this loader, independent of URL's global cache.
+        let factory = urls + 2;
+        let create = virtual_call(
+            Builtin::UrlStreamHandlerFactory,
+            "createURLStreamHandler",
+            "(Ljava/lang/String;)Ljava/net/URLStreamHandler;",
+            linker,
+        )?;
+        code.extend([
+            W::LocalGet(factory),
+            W::RefIsNull,
+            W::I32Eqz,
+            W::If(BlockType::Empty),
+            W::LocalGet(factory),
+            W::Call(concat::word("jar", linker)),
+            W::Call(create),
+            W::LocalSet(copy),
+        ]);
+        store(class, JAR_HANDLER, W::LocalGet(copy), code);
+        code.push(W::End);
+    }
     Ok(vec![PAYLOAD, ValType::I32])
 }
 

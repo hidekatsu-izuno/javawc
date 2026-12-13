@@ -58,7 +58,7 @@ Usage: javawc-cli run [--no-aot-cache] [-Dkey=value] [--env NAME=VALUE] [--dir H
        javawc-cli serve [--no-aot-cache] [-Dkey=value] [--env NAME=VALUE] [--dir HOST[::GUEST]] [--addr ADDRESS] [--handler EXPORT] [--realm PATH] [--https-redirect-origin https://HOST[:PORT]] [--tls-cert PEM_CHAIN --tls-key PEM_KEY] <deployment.wasm>
 
 Assertion switches are -ea[:SELECTOR], -da[:SELECTOR], -esa, and -dsa.
-Module launch options are --add-modules, --add-reads, --add-exports, and --add-opens.
+Module launch options are --add-modules, --add-reads, --add-exports, --add-opens, and --enable-native-access.
 For embedded run, --allow-process NAME=ABSOLUTE_PATH maps a Java command to a host executable.
 Set JAVAWC_WASMTIME to select the external Wasmtime executable. Binary archive commands, Servlet, HTTP proxy, Unix filesystem, GC heap, native memory, network, and thread scheduler services use embedded Wasmtime. Core --invoke also uses embedded Wasmtime if the default executable is missing.";
 

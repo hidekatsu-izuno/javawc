@@ -16,7 +16,7 @@ use super::{
     Builtin, Class, Class::*, EXTERN, Layout, Linker, PAYLOAD, array_length, cast, clone_array,
     copy, fail_if, field, instance, native, nonnull, nonnull_with, set_field, throw, virtual_call,
 };
-use crate::wasm::bytecode::nio::{LIMIT, POSITION};
+use crate::wasm::bytecode::nio::{DIRECT, LIMIT, POSITION};
 
 const NULL: W<'static> = W::RefNull(HeapType::Abstract {
     shared: false,
@@ -768,7 +768,20 @@ fn buffers<R: Read + Seek>(
         layout.positioned_contents(2, code);
         layout.remaining(2, code);
     }
-    code.push(W::I32Const(1));
+    if action == jce::FINAL {
+        // CipherTransfer uses 1 for regular NIO, 2 for SunJCE's temporary
+        // heap output, and !position for a direct destination (always negative).
+        layout.get(2, POSITION, code);
+        code.extend([W::I32Const(-1), W::I32Xor]);
+        code.extend([W::I32Const(2), W::I32Const(1)]);
+        layout.read_only(1, code);
+        layout.flag(1, DIRECT, code);
+        code.extend([W::I32Eqz, W::I32And, W::Select]);
+        layout.flag(2, DIRECT, code);
+        code.push(W::Select);
+    } else {
+        code.push(W::I32Const(1));
+    }
     finish_transfer(layout.array, status, result, count, linker, code);
     layout.set(1, POSITION, code, |code| layout.get(1, LIMIT, code));
     if !aad {

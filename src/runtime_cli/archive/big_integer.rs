@@ -1,11 +1,13 @@
 //! Signed Java BigInteger values backed by OpenSSL BIGNUMs.
 
+use std::borrow::Cow;
+
 use javawc::wasm::archive_runtime::{self as abi, Import, big_integer as op};
 use openssl::bn::{BigNum, BigNumContext, BigNumRef};
 use wasmtime::{Caller, ExternRef, Linker, Result, Rooted, error::Context};
 
 use super::http::{GuestArray, char_array, units};
-use crate::runtime_cli::http_io::{GuestBytes, bytes_array};
+use crate::runtime_cli::http_io::bytes_array;
 
 type Handle = Rooted<ExternRef>;
 
@@ -102,20 +104,22 @@ pub(super) fn render(value: &BigNumRef, radix: i32) -> Option<String> {
 }
 
 fn complement(bytes: &mut [u8]) {
-    let mut carry = true;
-    for byte in bytes.iter_mut().rev() {
-        let (value, next) = (!*byte).overflowing_add(u8::from(carry));
-        *byte = value;
-        carry = next;
+    // Trailing zeroes stay zero. Only the first nonzero byte from the
+    // right needs the carry; the more significant bytes simply invert.
+    if let Some(index) = bytes.iter().rposition(|&byte| byte != 0) {
+        bytes[index] = bytes[index].wrapping_neg();
+        for byte in &mut bytes[..index] {
+            *byte = !*byte;
+        }
     }
 }
 
-fn from_bytes(mut bytes: Vec<u8>, sign: i32) -> Option<BigNum> {
+fn from_bytes(mut bytes: Cow<'_, [u8]>, sign: i32) -> Option<BigNum> {
     let negative = match sign {
         op::TWOS_COMPLEMENT => {
             let negative = bytes.first()? & 0x80 != 0;
             if negative {
-                complement(&mut bytes);
+                complement(bytes.to_mut());
             }
             negative
         }
@@ -246,7 +250,7 @@ fn bit_binary(left: &BigNumRef, right: &BigNumRef, operation: i32) -> Option<Big
         })
         .collect();
     bytes.reverse();
-    from_bytes(bytes, op::TWOS_COMPLEMENT)
+    from_bytes(Cow::Owned(bytes), op::TWOS_COMPLEMENT)
 }
 
 pub(super) fn binary(left: &BigNumRef, right: &BigNumRef, operation: i32) -> Option<BigNum> {
@@ -362,7 +366,7 @@ pub(super) fn unary(input: &BigNumRef, operation: i32, arg: i32) -> Option<BigNu
         }
         op::NOT => {
             let bytes = to_bytes(input).into_iter().map(|byte| !byte).collect();
-            from_bytes(bytes, op::TWOS_COMPLEMENT)
+            from_bytes(Cow::Owned(bytes), op::TWOS_COMPLEMENT)
         }
         op::SET_BIT | op::CLEAR_BIT | op::FLIP_BIT => {
             let index = usize::try_from(arg).ok()?;
@@ -381,7 +385,7 @@ pub(super) fn unary(input: &BigNumRef, operation: i32, arg: i32) -> Option<BigNu
                 op::CLEAR_BIT => bytes[byte] &= !bit,
                 _ => bytes[byte] ^= bit,
             }
-            from_bytes(bytes, op::TWOS_COMPLEMENT)
+            from_bytes(Cow::Owned(bytes), op::TWOS_COMPLEMENT)
         }
         _ => None,
     }
@@ -434,10 +438,13 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
         abi::MODULE,
         Import::BigIntegerFromBytes.name(),
         |mut caller: Caller<'_, T>, sign: i32, array: GuestArray, start: i32, length: i32| {
-            let input = GuestBytes::new(&caller, &array, start, length)?;
-            let mut data = vec![0; input.len()];
-            input.copy_to(&mut caller, 0, &mut data)?;
-            from_bytes(data, sign)
+            array
+                .with_i8_range(
+                    &mut caller,
+                    u32::try_from(start)?,
+                    usize::try_from(length)?,
+                    |bytes| from_bytes(Cow::Borrowed(bytes), sign),
+                )?
                 .map(|value| ExternRef::new(&mut caller, value))
                 .transpose()
         },
@@ -545,7 +552,7 @@ mod tests {
             let value = decimal(value).unwrap();
             assert_eq!(to_bytes(&value), encoded);
             assert_eq!(
-                from_bytes(encoded.to_vec(), op::TWOS_COMPLEMENT).unwrap(),
+                from_bytes(Cow::Borrowed(encoded), op::TWOS_COMPLEMENT).unwrap(),
                 value
             );
         }
@@ -555,6 +562,32 @@ mod tests {
             "-2"
         );
         assert!(read(&negative, op::TEST_BIT, 2048).unwrap() != 0);
+    }
+
+    #[test]
+    fn byte_magnitudes_and_signed_inputs() {
+        assert!(from_bytes(Cow::Borrowed(&[]), op::TWOS_COMPLEMENT).is_none());
+        assert!(from_bytes(Cow::Borrowed(&[0, 1]), 0).is_none());
+        for sign in -1..=1 {
+            for bytes in [&[][..], &[0], &[0, 0]] {
+                let value = from_bytes(Cow::Borrowed(bytes), sign).unwrap();
+                assert_eq!(to_bytes(&value), [0]);
+            }
+        }
+        let data = [0xff, 0x80, 0, 0];
+        for (sign, expected) in [
+            (1, "4286578688"),
+            (-1, "-4286578688"),
+            (op::TWOS_COMPLEMENT, "-8388608"),
+        ] {
+            let value = from_bytes(Cow::Borrowed(&data), sign).unwrap();
+            assert_eq!(value, decimal(expected).unwrap());
+        }
+        for n in -1024_i32..=1024 {
+            let mut bytes = n.to_be_bytes();
+            complement(&mut bytes);
+            assert_eq!(bytes, (-n).to_be_bytes());
+        }
     }
 
     #[test]

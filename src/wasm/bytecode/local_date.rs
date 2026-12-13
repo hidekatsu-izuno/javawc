@@ -1,5 +1,9 @@
 //! Immutable guest storage and bytecode entry points for java.time.LocalDate.
 
+mod chrono_stamp;
+mod era;
+mod ranges;
+
 use std::io::{Read, Seek};
 
 use anyhow::Result;
@@ -25,19 +29,25 @@ pub(super) enum Class {
     MonthDay,
     YearMonth,
     Chrono,
+    ChronoStamp,
     Month,
     DayOfWeek,
+    Era,
+    IsoEra,
 }
 
 impl Class {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 10] = [
         Self::Year,
         Self::MonthDay,
         Self::Date,
         Self::YearMonth,
         Self::Chrono,
+        Self::ChronoStamp,
         Self::Month,
         Self::DayOfWeek,
+        Self::Era,
+        Self::IsoEra,
     ];
 
     pub fn name(self) -> &'static str {
@@ -47,8 +57,11 @@ impl Class {
             Self::MonthDay => "java/time/MonthDay",
             Self::YearMonth => "java/time/YearMonth",
             Self::Chrono => "java/time/chrono/ChronoLocalDate",
+            Self::ChronoStamp => "java/time/chrono/ChronoLocalDateTimeImpl",
             Self::Month => "java/time/Month",
             Self::DayOfWeek => "java/time/DayOfWeek",
+            Self::Era => "java/time/chrono/Era",
+            Self::IsoEra => "java/time/chrono/IsoEra",
         }
     }
 
@@ -58,7 +71,7 @@ impl Class {
 
     pub fn parent(self) -> Builtin {
         match self {
-            Self::Month | Self::DayOfWeek => Builtin::Enum,
+            Self::Month | Self::DayOfWeek | Self::IsoEra => Builtin::Enum,
             _ => Builtin::Object,
         }
     }
@@ -66,12 +79,16 @@ impl Class {
     pub fn access(self) -> u16 {
         match self {
             Self::Date | Self::Year | Self::MonthDay | Self::YearMonth => PUBLIC | FINAL,
-            Self::Chrono => PUBLIC | ABSTRACT | INTERFACE,
-            Self::Month | Self::DayOfWeek => PUBLIC | FINAL | ENUM,
+            Self::ChronoStamp => FINAL,
+            Self::Chrono | Self::Era => PUBLIC | ABSTRACT | INTERFACE,
+            Self::Month | Self::DayOfWeek | Self::IsoEra => PUBLIC | FINAL | ENUM,
         }
     }
 
     pub fn fields(self) -> &'static [ValType] {
+        if self == Self::ChronoStamp {
+            return &[PAYLOAD, PAYLOAD];
+        }
         if matches!(
             self,
             Self::Date | Self::YearMonth | Self::Year | Self::MonthDay
@@ -103,12 +120,19 @@ impl Class {
                 Self::Chrono.builtin(),
                 Builtin::Serializable,
             ],
+            Self::ChronoStamp => vec![
+                Builtin::ChronoLocalDateTime,
+                Builtin::Temporal(Temporal),
+                Builtin::Temporal(Adjuster),
+                Builtin::Serializable,
+            ],
             Self::Chrono => vec![
                 Builtin::Temporal(Temporal),
                 Builtin::Temporal(Adjuster),
                 Builtin::Sam(super::sam::COMPARABLE),
             ],
-            Self::Month | Self::DayOfWeek => {
+            Self::IsoEra => vec![Self::Era.builtin()],
+            Self::Month | Self::DayOfWeek | Self::Era => {
                 vec![Builtin::Temporal(Accessor), Builtin::Temporal(Adjuster)]
             }
         }
@@ -116,6 +140,7 @@ impl Class {
 
     pub fn enum_names(self) -> Option<&'static [&'static str]> {
         match self {
+            Self::IsoEra => Some(&["BCE", "CE"]),
             Self::Month => Some(&abi::MONTH_NAMES),
             Self::DayOfWeek => Some(&abi::WEEKDAY_NAMES),
             _ => None,
@@ -137,6 +162,9 @@ impl Class {
             Self::YearMonth => Method::YEAR_MONTH,
             Self::Date => Method::DATE,
             Self::Chrono => Method::CHRONO,
+            Self::ChronoStamp => chrono_stamp::METHODS,
+            Self::Era => era::API,
+            Self::IsoEra => era::ISO,
             Self::Month => Method::MONTH,
             Self::DayOfWeek => Method::WEEKDAY,
         }
@@ -156,22 +184,36 @@ pub(super) fn emit_constant(class: u32, name: &str, code: &mut Vec<W<'static>>) 
 #[derive(Clone, Copy)]
 pub(super) enum Method {
     Now,
+    NowAt(bool),
     Of(bool),
     OfYearDay,
     OfEpochDay,
+    OfInstant,
+    EpochSecond,
+    DatesUntil(bool),
     EpochDay,
+    BindZone,
+    Timeline,
     From,
     Parse,
     ParseFormatted,
     Text,
     Integer(i32),
     GetEnum(Class, i32),
+    Era(era::Operation),
+    Stamp(chrono_stamp::Op),
+    Display,
     EnumOf,
     EnumValue,
     EnumValues,
     EnumValueOf,
     Change(i32, i64),
     AtTime(u32),
+    AtTimeBridge,
+    Query,
+    Format,
+    AtOffsetTime,
+    ZonedStart,
     AtDay(bool),
     ValidDay,
     ValidYear,
@@ -404,7 +446,42 @@ impl Method {
         ("toString", "()Ljava/lang/String;", Self::Text),
     ];
     const DATE: &[(&str, &str, Self)] = &[
+        (
+            "format",
+            "(Ljava/time/format/DateTimeFormatter;)Ljava/lang/String;",
+            Self::Format,
+        ),
+        (
+            "query",
+            "(Ljava/time/temporal/TemporalQuery;)Ljava/lang/Object;",
+            Self::Query,
+        ),
+        (
+            "atTime",
+            "(Ljava/time/LocalTime;)Ljava/time/chrono/ChronoLocalDateTime;",
+            Self::AtTimeBridge,
+        ),
+        (
+            "getEra",
+            "()Ljava/time/chrono/IsoEra;",
+            Self::Era(era::Operation::Date),
+        ),
+        (
+            "getEra",
+            "()Ljava/time/chrono/Era;",
+            Self::Era(era::Operation::Bridge),
+        ),
         ("now", "()Ljava/time/LocalDate;", Self::Now),
+        (
+            "now",
+            "(Ljava/time/Clock;)Ljava/time/LocalDate;",
+            Self::NowAt(true),
+        ),
+        (
+            "now",
+            "(Ljava/time/ZoneId;)Ljava/time/LocalDate;",
+            Self::NowAt(false),
+        ),
         ("of", "(III)Ljava/time/LocalDate;", Self::Of(false)),
         (
             "of",
@@ -412,6 +489,26 @@ impl Method {
             Self::Of(true),
         ),
         ("ofYearDay", "(II)Ljava/time/LocalDate;", Self::OfYearDay),
+        (
+            "ofInstant",
+            "(Ljava/time/Instant;Ljava/time/ZoneId;)Ljava/time/LocalDate;",
+            Self::OfInstant,
+        ),
+        (
+            "toEpochSecond",
+            "(Ljava/time/LocalTime;Ljava/time/ZoneOffset;)J",
+            Self::EpochSecond,
+        ),
+        (
+            "datesUntil",
+            "(Ljava/time/LocalDate;)Ljava/util/stream/Stream;",
+            Self::DatesUntil(false),
+        ),
+        (
+            "datesUntil",
+            "(Ljava/time/LocalDate;Ljava/time/Period;)Ljava/util/stream/Stream;",
+            Self::DatesUntil(true),
+        ),
         ("ofEpochDay", "(J)Ljava/time/LocalDate;", Self::OfEpochDay),
         (
             "from",
@@ -449,6 +546,16 @@ impl Method {
             "atTime",
             "(Ljava/time/LocalTime;)Ljava/time/LocalDateTime;",
             Self::AtTime(1),
+        ),
+        (
+            "atTime",
+            "(Ljava/time/OffsetTime;)Ljava/time/OffsetDateTime;",
+            Self::AtOffsetTime,
+        ),
+        (
+            "atStartOfDay",
+            "(Ljava/time/ZoneId;)Ljava/time/ZonedDateTime;",
+            Self::ZonedStart,
         ),
         ("atTime", "(II)Ljava/time/LocalDateTime;", Self::AtTime(2)),
         ("atTime", "(III)Ljava/time/LocalDateTime;", Self::AtTime(3)),
@@ -559,15 +666,46 @@ impl Method {
         ),
     ];
     const CHRONO: &[(&str, &str, Self)] = &[
+        ("timeLineOrder", "()Ljava/util/Comparator;", Self::Timeline),
+        (
+            "from",
+            "(Ljava/time/temporal/TemporalAccessor;)Ljava/time/chrono/ChronoLocalDate;",
+            Self::From,
+        ),
+        (
+            "format",
+            "(Ljava/time/format/DateTimeFormatter;)Ljava/lang/String;",
+            Self::Format,
+        ),
+        (
+            "query",
+            "(Ljava/time/temporal/TemporalQuery;)Ljava/lang/Object;",
+            Self::Query,
+        ),
+        (
+            "atTime",
+            "(Ljava/time/LocalTime;)Ljava/time/chrono/ChronoLocalDateTime;",
+            Self::Stamp(chrono_stamp::Op::AtTime),
+        ),
+        (
+            "getEra",
+            "()Ljava/time/chrono/Era;",
+            Self::Era(era::Operation::Date),
+        ),
+        (
+            "until",
+            "(Ljava/time/chrono/ChronoLocalDate;)Ljava/time/chrono/ChronoPeriod;",
+            Self::Abstract,
+        ),
         (
             "getChronology",
             "()Ljava/time/chrono/Chronology;",
             Self::Abstract,
         ),
-        ("toEpochDay", "()J", Self::Abstract),
+        ("toEpochDay", "()J", Self::Stamp(chrono_stamp::Op::Epoch)),
         ("lengthOfMonth", "()I", Self::Abstract),
-        ("lengthOfYear", "()I", Self::Abstract),
-        ("isLeapYear", "()Z", Self::Abstract),
+        ("lengthOfYear", "()I", Self::Stamp(chrono_stamp::Op::Length)),
+        ("isLeapYear", "()Z", Self::Stamp(chrono_stamp::Op::Leap)),
         (
             "isAfter",
             "(Ljava/time/chrono/ChronoLocalDate;)Z",
@@ -595,6 +733,11 @@ impl Method {
         ),
     ];
     const MONTH: &[(&str, &str, Self)] = &[
+        (
+            "getDisplayName",
+            super::zoned_date_time::DISPLAY_NAME,
+            Self::Display,
+        ),
         ("of", "(I)Ljava/time/Month;", Self::EnumOf),
         ("getValue", "()I", Self::EnumValue),
         ("values", "()[Ljava/time/Month;", Self::EnumValues),
@@ -605,6 +748,11 @@ impl Method {
         ),
     ];
     const WEEKDAY: &[(&str, &str, Self)] = &[
+        (
+            "getDisplayName",
+            super::zoned_date_time::DISPLAY_NAME,
+            Self::Display,
+        ),
         ("of", "(I)Ljava/time/DayOfWeek;", Self::EnumOf),
         ("getValue", "()I", Self::EnumValue),
         ("values", "()[Ljava/time/DayOfWeek;", Self::EnumValues),
@@ -629,13 +777,24 @@ impl Method {
             .map(|&(name, descriptor, _)| (name, descriptor))
     }
 
-    pub fn access(self) -> u16 {
+    pub fn since(self, kind: Class) -> u16 {
+        match self {
+            Self::Era(era::Operation::Date) if kind == Class::Date => 9,
+            Self::OfInstant | Self::EpochSecond | Self::DatesUntil(_) => 9,
+            _ => 8,
+        }
+    }
+
+    pub fn access(self, release: u16) -> u16 {
         PUBLIC
             | match self {
                 Self::Now
+                | Self::NowAt(_)
                 | Self::Of(_)
                 | Self::OfYearDay
+                | Self::OfInstant
                 | Self::OfEpochDay
+                | Self::Timeline
                 | Self::From
                 | Self::ParseFormatted
                 | Self::Parse
@@ -643,9 +802,11 @@ impl Method {
                 | Self::EnumValues
                 | Self::YearLeap
                 | Self::EnumValueOf => STATIC,
-                Self::Iso(true) => BRIDGE | SYNTHETIC,
+                Self::Era(era::Operation::Of) => STATIC,
+                Self::Era(era::Operation::Bridge) if release == 8 => 0,
+                Self::Era(era::Operation::Bridge) | Self::Iso(true) => BRIDGE | SYNTHETIC,
                 Self::Abstract => ABSTRACT,
-                Self::Relation(Relation::Bridge) => BRIDGE | SYNTHETIC,
+                Self::AtTimeBridge | Self::Relation(Relation::Bridge) => BRIDGE | SYNTHETIC,
                 _ => 0,
             }
     }
@@ -672,6 +833,28 @@ impl Method {
         match self {
             Self::Iso(_) => super::zoned_date_time::iso(linker, &mut code),
             Self::Abstract => code.push(W::Unreachable),
+            Self::OfInstant => {
+                let of_day = super::instant::static_call(
+                    class,
+                    kind.builtin(),
+                    "ofEpochDay",
+                    "(J)Ljava/time/LocalDate;",
+                    linker,
+                )?;
+                super::local_time::instant_parts(Some(0), Some(1), 2, linker, &mut code)?;
+                locals.extend(super::local_time::INSTANT_LOCALS);
+                super::local_time::floor_div(
+                    2,
+                    crate::wasm::archive_runtime::zoned_date_time::DAY_SECONDS,
+                    &mut code,
+                );
+                code.push(W::Call(of_day));
+            }
+            Self::DatesUntil(step) => locals = ranges::emit(step, class, linker, &mut code)?,
+            Self::EpochSecond => {
+                super::local_time::require(1, "time", linker, &mut code);
+                super::local_time::epoch_second(0, 1, 2, linker, &mut code)?;
+            }
             Self::EpochDay => field(class, 0, 0, &mut code),
             Self::Combine(op, target) => {
                 let mut date = vec![];
@@ -737,6 +920,90 @@ impl Method {
                     W::I32LtU,
                 ]);
             }
+            Self::AtOffsetTime => {
+                nonnull(1, linker, &mut code);
+                let at_date = virtual_call(
+                    super::zoned_date_time::Class::OffsetTime.builtin(),
+                    "atDate",
+                    "(Ljava/time/LocalDate;)Ljava/time/OffsetDateTime;",
+                    linker,
+                )?;
+                code.extend([W::LocalGet(1), W::LocalGet(0), W::Call(at_date)]);
+            }
+            Self::ZonedStart => {
+                use super::zoned_date_time::Class::{ZoneId, ZoneOffsetTransition, ZoneRules};
+                super::local_time::require(1, "zone", linker, &mut code);
+                locals.extend([PAYLOAD; 2]);
+                let midnight = virtual_call(
+                    kind.builtin(),
+                    "atStartOfDay",
+                    "()Ljava/time/LocalDateTime;",
+                    linker,
+                )?;
+                let rules = virtual_call(
+                    ZoneId.builtin(),
+                    "getRules",
+                    "()Ljava/time/zone/ZoneRules;",
+                    linker,
+                )?;
+                let transition = virtual_call(
+                    ZoneRules.builtin(),
+                    "getTransition",
+                    "(Ljava/time/LocalDateTime;)Ljava/time/zone/ZoneOffsetTransition;",
+                    linker,
+                )?;
+                let gap = virtual_call(ZoneOffsetTransition.builtin(), "isGap", "()Z", linker)?;
+                let after = virtual_call(
+                    ZoneOffsetTransition.builtin(),
+                    "getDateTimeAfter",
+                    "()Ljava/time/LocalDateTime;",
+                    linker,
+                )?;
+                let resolve = virtual_call(
+                    Builtin::LocalDateTime,
+                    "atZone",
+                    "(Ljava/time/ZoneId;)Ljava/time/ZonedDateTime;",
+                    linker,
+                )?;
+                // A gap can begin before midnight. Pick its end instead of adding
+                // the full gap duration to midnight as ordinary atZone would.
+                code.extend([
+                    W::LocalGet(0),
+                    W::Call(midnight),
+                    W::LocalSet(2),
+                    W::LocalGet(1),
+                    W::Call(rules),
+                    W::LocalGet(2),
+                    W::Call(transition),
+                    W::LocalTee(3),
+                    W::RefIsNull,
+                    W::I32Eqz,
+                    W::If(BlockType::Empty),
+                    W::LocalGet(3),
+                    W::Call(gap),
+                    W::If(BlockType::Empty),
+                    W::LocalGet(3),
+                    W::Call(after),
+                    W::LocalSet(2),
+                    W::End,
+                    W::End,
+                    W::LocalGet(2),
+                    W::LocalGet(1),
+                    W::Call(resolve),
+                ]);
+            }
+            Self::Query if kind == Class::Chrono => {
+                super::zoned_date_time::chrono_local_query(false, linker, &mut code)?
+            }
+            Self::Query => super::zoned_date_time::default_query(linker, &mut code)?,
+            Self::Format => super::local_time::format_with(linker, &mut code)?,
+            Self::AtTimeBridge => {
+                code.extend([
+                    W::LocalGet(0),
+                    W::LocalGet(1),
+                    W::Call(super::local_date_time::compose(linker)?),
+                ]);
+            }
             Self::AtTime(count) => {
                 code.push(W::LocalGet(0));
                 match count {
@@ -763,6 +1030,26 @@ impl Method {
                     }
                 }
                 code.push(W::Call(super::local_date_time::compose(linker)?));
+            }
+            Self::NowAt(clock) => {
+                let zoned = super::zoned_date_time::Class::Zoned.builtin();
+                let desc = if clock {
+                    "(Ljava/time/Clock;)Ljava/time/ZonedDateTime;"
+                } else {
+                    "(Ljava/time/ZoneId;)Ljava/time/ZonedDateTime;"
+                };
+                code.extend([
+                    W::LocalGet(0),
+                    W::Call(super::instant::static_call(
+                        class, zoned, "now", desc, linker,
+                    )?),
+                    W::Call(virtual_call(
+                        zoned,
+                        "toLocalDate",
+                        "()Ljava/time/LocalDate;",
+                        linker,
+                    )?),
+                ]);
             }
             Self::Now => {
                 operation(abi::NOW, linker, &mut code);
@@ -862,6 +1149,12 @@ impl Method {
                     enum_at(kind, 1, linker, &mut code);
                 }
             }
+            Self::BindZone => locals = super::zoned_date_time::custom::bind(linker, &mut code)?,
+            Self::Stamp(op) => chrono_stamp::emit(op, class, linker, &mut code)?,
+            Self::Era(op) => return era::emit(op, kind, class, linker, code),
+            Self::Display => {
+                super::zoned_date_time::display_name(kind.builtin(), linker, &mut code)?
+            }
             Self::EnumValue => {
                 field(class, 1, 0, &mut code);
                 code.extend([W::I32Const(1), W::I32Add]);
@@ -869,6 +1162,15 @@ impl Method {
             Self::EnumOf => enum_at(kind, 0, linker, &mut code),
             Self::EnumValues => super::enums::values(kind.builtin(), linker, &mut code)?,
             Self::EnumValueOf => super::enums::value_of(kind.builtin(), linker, &mut code),
+            Self::From if kind == Class::Chrono => {
+                super::zoned_date_time::chrono_from(kind.builtin(), linker, &mut code)?;
+                locals.push(PAYLOAD);
+            }
+            Self::Timeline => super::zoned_date_time::ordering::factory(
+                super::zoned_date_time::Class::DateOrder,
+                linker,
+                &mut code,
+            ),
             Self::From => {
                 super::local_time::from_temporal(kind.builtin(), linker, &mut code)?;
                 locals.push(PAYLOAD);
@@ -887,7 +1189,14 @@ impl Method {
                 field(class, 0, 1, &mut code);
                 code.push(W::I64Eq);
             }
-            Self::Relation(relation) => compare(kind, class, relation, linker, &mut code)?,
+            Self::Relation(relation) => {
+                if matches!(kind, Class::Date | Class::Chrono)
+                    && matches!(relation, Relation::Compare | Relation::Bridge)
+                {
+                    locals.push(ValType::I32);
+                }
+                compare(kind, class, relation, linker, &mut code)?;
+            }
             Self::Text => {
                 field(class, 0, 0, &mut code);
                 empty_chars(linker, &mut code)?;
@@ -1107,24 +1416,22 @@ fn compare<R: Read + Seek>(
         ]);
     }
     let epoch = virtual_call(Class::Chrono.builtin(), "toEpochDay", "()J", linker)?;
-    let mut operands = Vec::new();
-    if kind == Class::Date {
-        field(class, 0, 0, &mut operands);
-    } else {
-        operands.extend([W::LocalGet(0), W::Call(epoch)]);
+    if matches!(relation, Relation::Compare | Relation::Bridge) {
+        super::zoned_date_time::ordering::timeline(false, 0, linker, code)?;
+        return super::zoned_date_time::ordering::break_tie(Class::Chrono.builtin(), linker, code);
     }
-    operands.extend([W::LocalGet(1), W::Call(epoch)]);
-    code.extend(operands.iter().cloned());
-    match relation {
-        Relation::After => code.push(W::I64GtS),
-        Relation::Before => code.push(W::I64LtS),
-        Relation::Equal => code.push(W::I64Eq),
-        Relation::Compare | Relation::Bridge => {
-            code.push(W::I64GtS);
-            code.extend(operands);
-            code.extend([W::I64LtS, W::I32Sub]);
-        }
-    }
+    code.extend([
+        W::LocalGet(0),
+        W::Call(epoch),
+        W::LocalGet(1),
+        W::Call(epoch),
+        match relation {
+            Relation::After => W::I64GtS,
+            Relation::Before => W::I64LtS,
+            Relation::Equal => W::I64Eq,
+            _ => unreachable!(),
+        },
+    ]);
     Ok(())
 }
 

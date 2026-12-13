@@ -177,6 +177,9 @@ pub(super) fn constants(builtin: Builtin, release: u16) -> Option<&'static [&'st
             Some(super::collections::locale::CATEGORIES)
         }
         Builtin::ChronoField => Some(crate::wasm::archive_runtime::chrono::Field::NAMES),
+        Builtin::ZonedDateTime(super::zoned_date_time::Class::TextStyle) => {
+            Some(crate::wasm::archive_runtime::zoned_date_time::TEXT_STYLES)
+        }
         Builtin::ZonedDateTime(super::zoned_date_time::Class::FormatStyle) => {
             Some(crate::wasm::archive_runtime::zoned_date_time::FORMAT_STYLES)
         }

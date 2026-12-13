@@ -138,7 +138,16 @@ impl Operation {
                     super::set(thread, WAIT_TARGET),
                 ];
                 store(thread, 1, DEADLINE, W::I64Const(0), &mut code);
-                store(thread, 1, STATE, W::I32Const(BLOCKED), &mut code);
+                code.extend([
+                    W::LocalGet(1),
+                    super::cast(thread),
+                    W::I32Const(WAITING_INITIALIZATION),
+                    W::I32Const(BLOCKED),
+                    W::LocalGet(0),
+                    W::RefTestNonNull(HeapType::I31),
+                    W::Select,
+                    super::set(thread, STATE),
+                ]);
                 code.extend([W::Suspend(PAUSE), W::End]);
                 (vec![Value::Ref(OBJECT)], None, Body::new([PAYLOAD], code))
             }
@@ -464,6 +473,10 @@ fn drive<R: Read + Seek>(thread: u32, globals: Globals, linker: &mut Linker<R>) 
         W::LocalGet(mode),
         W::I32Const(BLOCKED),
         W::I32Eq,
+        W::LocalGet(mode),
+        W::I32Const(WAITING_INITIALIZATION),
+        W::I32Eq,
+        W::I32Or,
         W::If(BlockType::Empty),
     ]);
     field(thread, WAIT_TARGET, running, &mut code);

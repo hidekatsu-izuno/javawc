@@ -88,6 +88,9 @@ impl Settings {
     }
 
     pub(in crate::runtime_cli) fn for_request(request: &Request<WasiBody>) -> Self {
+        if let Some(settings) = request.extensions().get::<Self>() {
+            return settings.clone();
+        }
         Self {
             head: Head::for_request(request),
             header_limit: request.extensions().get::<Limit>().cloned(),
@@ -131,15 +134,28 @@ impl Head {
 pub(in crate::runtime_cli) struct Io<T> {
     header_size: Option<Counter>,
     inner: T,
+    next: Option<std::sync::mpsc::Receiver<Settings>>,
     rewrite: Option<Rewrite>,
     attempt: Option<Attempt>,
     chunks: Option<Recording>,
 }
 
 impl<T> Io<T> {
+    pub(in crate::runtime_cli) fn reusable(
+        inner: T,
+        settings: Settings,
+        next: std::sync::mpsc::Receiver<Settings>,
+    ) -> Self {
+        Self {
+            next: Some(next),
+            ..Self::new(inner, settings)
+        }
+    }
+
     pub(in crate::runtime_cli) fn new(inner: T, settings: Settings) -> Self {
         Self {
             inner,
+            next: None,
             rewrite: settings.head.map(Rewrite::new),
             header_size: settings.header_limit.map(Counter::new),
             attempt: settings.attempt,
@@ -155,6 +171,16 @@ impl<T: AsyncRead + Unpin> AsyncRead for Io<T> {
         output: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
         let this = self.get_mut();
+        // A pooled sender installs the next exchange's counters before
+        // submitting its request. No HTTP/1.1 pipelining is allowed.
+        if let Some(next) = &this.next
+            && let Ok(settings) = next.try_recv()
+        {
+            this.rewrite = settings.head.map(Rewrite::new);
+            this.header_size = settings.header_limit.map(Counter::new);
+            this.attempt = settings.attempt;
+            this.chunks = settings.chunks;
+        }
         let io = Pin::new(&mut this.inner);
         let attempt = this.attempt.as_ref();
         let start = output.filled().len();

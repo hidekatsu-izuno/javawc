@@ -190,6 +190,7 @@ enum Operation {
     Factory,
     NewThread,
     DirectVirtualRun,
+    VirtualText,
 }
 
 impl Operation {
@@ -214,6 +215,7 @@ impl Operation {
         (Builder | PlatformBuilder | VirtualBuilder, "factory", FACTORY) => Self::Factory,
         (PlatformFactory | VirtualFactory, "newThread", THREAD_TASK) => Self::NewThread,
         (VirtualThread, "run", "()V") => Self::DirectVirtualRun,
+        (VirtualThread,"toString","()Ljava/lang/String;") => Self::VirtualText,
     }
 }
 
@@ -411,6 +413,10 @@ impl Method {
                 return Ok(Vec::new());
             }
             Operation::DirectVirtualRun => return Ok(Vec::new()),
+            Operation::VirtualText => {
+                thread_text(true, linker, code)?;
+                return Ok(Vec::new());
+            }
         }
         code.push(W::LocalGet(0));
         Ok(Vec::new())

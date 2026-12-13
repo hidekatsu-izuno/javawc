@@ -113,6 +113,7 @@ pub(super) struct Runtime {
     uploads: http::upload::Uploads,
     http_headers: http::request_headers::Settings,
     strict_post_redirect: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    http_keep_alive: Option<http::keep_alive::Policy>,
     http_retry_limit: Option<usize>,
     http_retry_all_methods: Option<bool>,
     http_retry_connect: Option<bool>,
@@ -410,6 +411,16 @@ pub(super) fn link<T: 'static>(
     big_integer::link(linker)?;
     crypto::link(linker, runtime)?;
     stack_trace::link(linker, runtime)?;
+    // Guest threads share a cooperative WasmGC store. Keep host memory
+    // ordering explicit without requiring WebAssembly shared linear memory.
+    use std::sync::atomic::{Ordering, fence};
+    for (operation, order) in [
+        (Import::FullFence, Ordering::SeqCst),
+        (Import::AcquireFence, Ordering::Acquire),
+        (Import::ReleaseFence, Ordering::Release),
+    ] {
+        linker.func_wrap(abi::MODULE, operation.name(), move || fence(order))?;
+    }
     linker.func_wrap(abi::MODULE, Import::ThreadPark.name(), |nanos: i64| {
         if nanos > 0 {
             std::thread::sleep(std::time::Duration::from_nanos(nanos as u64));

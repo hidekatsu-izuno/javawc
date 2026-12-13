@@ -63,6 +63,9 @@ pub(super) const PARKED_UNINTERRUPTIBLY: i32 = 7;
 pub(super) const WAITING_REFERENCE: i32 = 8;
 pub(super) const WAITING_FINALIZER: i32 = 9;
 const PARKED: i32 = 10;
+// HotSpot reports class initialization waits as RUNNABLE. The scheduler
+// must still wait for the initializer, even when the thread is interrupted.
+const WAITING_INITIALIZATION: i32 = 11;
 pub(super) const STATES: [&str; 6] = [
     "NEW",
     "RUNNABLE",
@@ -127,6 +130,7 @@ pub(super) enum Method {
     Alive,
     Get(u32),
     Name,
+    Text,
     Daemon,
     Id(bool),
     Interrupt,
@@ -222,6 +226,7 @@ impl Method {
         ("stop", "()V", Self::Stop),
         ("isAlive", "()Z", Self::Alive),
         ("getName", "()Ljava/lang/String;", Self::Get(NAME)),
+        ("toString", "()Ljava/lang/String;", Self::Text),
         ("setName", "(Ljava/lang/String;)V", Self::Name),
         ("isDaemon", "()Z", Self::Get(DAEMON)),
         ("setDaemon", "(Z)V", Self::Daemon),
@@ -415,6 +420,10 @@ impl Method {
                 field(class, ID, 0, &mut code);
                 Vec::new()
             }
+            Self::Text => {
+                thread_text(false, linker, &mut code)?;
+                Vec::new()
+            }
             Self::Name => {
                 nonnull(1, linker, &mut code);
                 store(class, 0, NAME, W::LocalGet(1), &mut code);
@@ -509,7 +518,7 @@ impl Method {
             Self::StackTrace(false) => trace::get(class, linker, &mut code)?,
             Self::StackTrace(true) => trace::all(class, linker, &mut code)?,
             Self::State => {
-                state(class, linker, &mut code);
+                state(class, false, linker, &mut code);
                 Vec::new()
             }
             Self::StateEnum(value_of) => {
@@ -634,14 +643,126 @@ fn run_task<R: Read + Seek>(
     Ok(())
 }
 
-fn state<R: Read + Seek>(thread: u32, linker: &mut Linker<R>, code: &mut Vec<W<'static>>) {
-    let builtin = Builtin::ThreadState;
-    let class = linker.classes.load_builtin(builtin);
-    code.push(W::Call(linker.initialize(class)));
-    let globals = STATES.map(|name| linker.object_constant(builtin, name).index);
+// All guest virtual threads run on one cooperative scheduler worker.
+// Use the same logical carrier name in diagnostics and mounted thread text.
+pub(super) const CARRIER_NAME: &str = "ForkJoinPool-1-worker-1";
+
+fn thread_text<R: Read + Seek>(
+    virtual_thread: bool,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let class = linker.classes.load_builtin(Builtin::Thread);
+    let modern = linker.classes.target_release() >= 21;
+    let prefix = if virtual_thread {
+        "VirtualThread[#"
+    } else if modern {
+        "Thread[#"
+    } else {
+        "Thread["
+    };
+    code.push(W::Call(concat::word(prefix, linker)));
+    if modern {
+        field(class, ID, 0, code);
+        code.push(W::Call(super::instant::static_call(
+            class,
+            Builtin::String,
+            "valueOf",
+            "(J)Ljava/lang/String;",
+            linker,
+        )?));
+    }
+    let comma = concat::word(",", linker);
+    if virtual_thread {
+        field(class, NAME, 0, code);
+        code.extend([
+            W::Call(virtual_call(Builtin::String, "isEmpty", "()Z", linker)?),
+            W::If(BlockType::Result(PAYLOAD)),
+            W::Call(concat::word("", linker)),
+            W::Else,
+            W::Call(comma),
+        ]);
+        field(class, NAME, 0, code);
+        code.extend([
+            W::Call(linker.concatenate_strings(2)),
+            W::End,
+            W::Call(concat::word("]/", linker)),
+            W::LocalGet(0),
+            W::Call(linker.current_thread()),
+            W::RefEq,
+        ]);
+        // A virtual thread waiting for class initialization remains mounted.
+        field(class, STATE, 0, code);
+        code.extend([
+            W::I32Const(WAITING_INITIALIZATION),
+            W::I32Eq,
+            W::I32Or,
+            W::If(BlockType::Result(PAYLOAD)),
+            W::Call(concat::word(&format!("runnable@{CARRIER_NAME}"), linker)),
+            W::Else,
+        ]);
+        state(class, true, linker, code);
+        code.extend([W::End, W::Call(linker.concatenate_strings(5))]);
+    } else {
+        if modern {
+            code.push(W::Call(comma));
+        }
+        field(class, NAME, 0, code);
+        code.push(W::Call(comma));
+        field(class, PRIORITY, 0, code);
+        code.extend([
+            W::Call(super::instant::static_call(
+                class,
+                Builtin::String,
+                "valueOf",
+                "(I)Ljava/lang/String;",
+                linker,
+            )?),
+            W::Call(comma),
+        ]);
+        field(class, STATE, 0, code);
+        code.extend([
+            W::I32Const(TERMINATED),
+            W::I32Eq,
+            W::If(BlockType::Result(PAYLOAD)),
+            W::Call(concat::word("", linker)),
+            W::Else,
+        ]);
+        field(class, GROUP, 0, code);
+        code.extend([
+            W::Call(virtual_call(
+                Builtin::ThreadGroup,
+                "getName",
+                "()Ljava/lang/String;",
+                linker,
+            )?),
+            W::End,
+            W::Call(concat::word("]", linker)),
+            W::Call(linker.concatenate_strings(if modern { 9 } else { 7 })),
+        ]);
+    }
+    Ok(())
+}
+
+fn state<R: Read + Seek>(
+    thread: u32,
+    text: bool,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) {
+    let values = if text {
+        STATES.map(|name| W::Call(concat::word(&name.to_ascii_lowercase(), linker)))
+    } else {
+        let builtin = Builtin::ThreadState;
+        let class = linker.classes.load_builtin(builtin);
+        code.push(W::Call(linker.initialize(class)));
+        STATES.map(|name| W::GlobalGet(linker.object_constant(builtin, name).index))
+    };
+    code.push(W::Block(BlockType::Result(PAYLOAD)));
     for (state, ordinal) in [
         (NEW, 0),
         (RUNNABLE, 1),
+        (WAITING_INITIALIZATION, 1),
         (BLOCKED, 2),
         (SLEEPING, 4),
         (TERMINATED, 5),
@@ -651,8 +772,8 @@ fn state<R: Read + Seek>(thread: u32, linker: &mut Linker<R>, code: &mut Vec<W<'
             W::I32Const(state),
             W::I32Eq,
             W::If(BlockType::Empty),
-            W::GlobalGet(globals[ordinal]),
-            W::Return,
+            values[ordinal].clone(),
+            W::Br(1),
             W::End,
         ]);
     }
@@ -660,9 +781,10 @@ fn state<R: Read + Seek>(thread: u32, linker: &mut Linker<R>, code: &mut Vec<W<'
     code.extend([
         W::I64Eqz,
         W::If(BlockType::Result(PAYLOAD)),
-        W::GlobalGet(globals[3]),
+        values[3].clone(),
         W::Else,
-        W::GlobalGet(globals[4]),
+        values[4].clone(),
+        W::End,
         W::End,
     ]);
 }

@@ -5,9 +5,7 @@ use std::sync::{Arc, Mutex};
 use javawc::wasm::archive_runtime::{
     Import, MODULE, charset_decoder as action, input_stream_reader as abi,
 };
-use wasmtime::{
-    Caller, ExternRef, Linker, Result, Rooted, StorageType, Val, ensure, error::Context,
-};
+use wasmtime::{Caller, ExternRef, Linker, Result, Rooted, StorageType, ensure, error::Context};
 
 use crate::runtime_cli::http_io::GuestBytes;
 
@@ -84,8 +82,10 @@ pub(super) fn link<T: 'static>(
             }
             let count = i32::try_from(state.input.len())? + length;
             let bytes = GuestBytes::new(&caller, &buffer, 0, count)?;
-            state.input.resize(bytes.len(), 0);
-            bytes.copy_to(&mut caller, 0, &mut state.input)
+            bytes.with_range(&mut caller, 0, bytes.len(), |input| {
+                state.input.clear();
+                state.input.extend_from_slice(input);
+            })
         },
     )?;
     linker.func_wrap(
@@ -119,8 +119,8 @@ pub(super) fn link<T: 'static>(
                 replacement: replacement as u16,
                 revision,
             };
-            let answer = state.lock().unwrap().read(count, options, |index, unit| {
-                output.set(&mut caller, offset + index, Val::I32(i32::from(unit)))
+            let answer = state.lock().unwrap().read(count, options, |index, units| {
+                output.copy_i16_range_from_slice(&mut caller, offset + index, units)
             })?;
             Ok(answer)
         },
@@ -211,7 +211,7 @@ impl Reader {
         &mut self,
         count: u32,
         options: Options,
-        mut write: impl FnMut(u32, u16) -> Result<()>,
+        mut write: impl FnMut(u32, &[u16]) -> Result<()>,
     ) -> Result<(i32, i32)> {
         if self.revision != options.revision {
             self.reset(options.revision);
@@ -229,9 +229,9 @@ impl Reader {
                 && copy > 0
                 && (0xd800..=0xdbff).contains(&remaining[copy - 1]);
             let length = copy - usize::from(splits_pair);
-            for &unit in &remaining[..length] {
-                write(written, unit)?;
-                written += 1;
+            if length != 0 {
+                write(written, &remaining[..length])?;
+                written += length as u32;
             }
             self.output_position += length;
             if self.output_position < self.output.len() {
@@ -259,7 +259,7 @@ impl Reader {
                     if written == count {
                         return Ok((written as i32, 0));
                     }
-                    write(written, options.replacement)?;
+                    write(written, &[options.replacement])?;
                     written += 1;
                 }
                 self.input_position += fault.length;
@@ -342,5 +342,45 @@ impl Reader {
             self.output_position = 0;
         }
         self.order = charset::initial_order(self.kind);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn writes_contiguous_runs_without_splitting_pairs_or_overwriting_past_errors() -> Result<()> {
+        let mut reader = Reader::new(Encoding::Utf8, false);
+        reader.input.extend_from_slice("ab🦀c".as_bytes());
+        reader.input.extend_from_slice(b"\xffde");
+        let options = || Options {
+            malformed: action::REPORT,
+            unmappable: action::REPORT,
+            replacement: 0xfffd,
+            revision: 0,
+        };
+        let mut writes = Vec::new();
+        let mut write = |index, units: &[u16]| {
+            writes.push((index, String::from_utf16(units).unwrap()));
+            Ok(())
+        };
+        assert_eq!(reader.read(3, options(), &mut write)?, (2, 0));
+        assert_eq!(reader.read(8, options(), &mut write)?, (3, 1));
+        let replace = Options {
+            malformed: action::REPLACE,
+            ..options()
+        };
+        assert_eq!(reader.read(3, replace, &mut write)?, (3, 0));
+        assert_eq!(
+            writes,
+            [
+                (0, "ab".into()),
+                (0, "🦀c".into()),
+                (0, "�".into()),
+                (1, "de".into())
+            ]
+        );
+        Ok(())
     }
 }

@@ -145,7 +145,86 @@ impl Number {
     }
 }
 
+// Preserve the exact UTF-16 units, including unpaired surrogates. Formatter
+// snapshots share the immutable table even when the builder keeps growing.
+pub type LookupEntry = (Option<i64>, Option<Vec<u16>>);
+
+pub(super) struct TextLookup {
+    field: ChronoField,
+    labels: std::collections::HashMap<Option<i64>, Option<Vec<u16>>>,
+    parse_order: Vec<Option<i64>>,
+}
+
+impl TextLookup {
+    pub(super) fn format(
+        &self,
+        value: DateTime,
+        available: i32,
+        release: i32,
+        output: &mut Vec<u16>,
+    ) -> Result<(), (String, bool)> {
+        let number = chrono_value(value, available, self.field, release)
+            .ok_or_else(|| (format!("Unsupported field: {}", self.field.label()), true))?;
+        if let Some(Some(label)) = self.labels.get(&Some(number)) {
+            output.extend_from_slice(label);
+        } else {
+            output.extend(number.to_string().encode_utf16());
+        }
+        Ok(())
+    }
+
+    pub(super) fn parse(
+        &self,
+        parser: &mut Parser<'_>,
+        fields: &mut Parsed,
+        insensitive: bool,
+        release: i32,
+    ) -> Result<(), ParseError> {
+        let start = parser.position;
+        let input = &parser.text[start..];
+        for key in &self.parse_order {
+            let label = self.labels[key].as_ref().ok_or_else(|| {
+                ParseError::invalid(match release {
+                    8 | 11 => "null",
+                    17 => r#"Cannot invoke "String.length()" because "<local9>" is null"#,
+                    _ => r#"Cannot invoke "String.length()" because "itText" is null"#,
+                })
+            })?;
+            if input.get(..label.len()).is_some_and(|prefix| {
+                prefix == label || insensitive && insensitive_eq(prefix, label)
+            }) {
+                let number = key.ok_or_else(|| ParseError::invalid(if release <= 11 { "null" } else {
+                    r#"Cannot invoke "java.lang.Long.longValue()" because the return value of "java.util.Map$Entry.getValue()" is null"#
+                }))?;
+                fields.capture(self.field, number, start)?;
+                parser.position += label.len();
+                return Ok(());
+            }
+        }
+        Err(ParseError::syntax(start))
+    }
+}
+
 impl Pattern {
+    pub fn append_lookup(&mut self, field: ChronoField, entries: Vec<LookupEntry>) -> bool {
+        // Sorting a null label against another label fails during construction.
+        // A single null label only fails when the parser tries to read it.
+        if entries.iter().any(|(_, v)| v.is_none()) && entries.iter().any(|(_, v)| v.is_some()) {
+            return false;
+        }
+        // Prefer the longest match. For a repeated label the last mapping wins.
+        let mut parse_order: Vec<_> = entries.iter().rev().map(|(key, _)| *key).collect();
+        let labels: std::collections::HashMap<_, _> = entries.into_iter().collect();
+        parse_order.sort_by_key(|key| std::cmp::Reverse(labels[key].as_ref().map_or(0, Vec::len)));
+        self.parts
+            .push(Part::Lookup(std::sync::Arc::new(TextLookup {
+                field,
+                labels,
+                parse_order,
+            })));
+        true
+    }
+
     pub fn append_value(&mut self, field: ChronoField, width: Option<i32>) -> Result<(), String> {
         if let Some(width) = width
             && !(1..=19).contains(&width)
@@ -154,10 +233,29 @@ impl Pattern {
                 "The width must be from 1 to 19 inclusive but was {width}"
             ));
         }
-        self.0.push(Part::Number(Number::Value {
+        self.parts.push(Part::Number(Number::Value {
             field,
             width: width.map(|width| width as usize),
         }));
+        Ok(())
+    }
+
+    pub fn append_text(&mut self, field: ChronoField, style: i32) -> Result<(), String> {
+        let standalone = style % 2 == 1;
+        let width = match style {
+            0 | 1 => 4,
+            2 | 3 => 3,
+            4 | 5 => 5,
+            _ => return Err("Invalid text style".into()),
+        };
+        let part = match field {
+            ChronoField::Era if !standalone => Field::Era(false),
+            ChronoField::MonthOfYear => Field::Month(standalone),
+            ChronoField::DayOfWeek => Field::Weekday(standalone),
+            ChronoField::AmPmOfDay if !standalone => Field::AmPm,
+            _ => return self.append_value(field, None),
+        };
+        self.parts.push(Part::Field(part, width));
         Ok(())
     }
 
@@ -191,7 +289,7 @@ impl Pattern {
                 "Maximum width must exceed or equal the minimum width but {max} < {min}"
             ));
         }
-        self.0.push(Part::Number(Number::Fraction {
+        self.parts.push(Part::Number(Number::Fraction {
             field,
             min: min as usize,
             max: max as usize,
@@ -202,16 +300,16 @@ impl Pattern {
     }
 
     pub fn append_offset_id(&mut self) {
-        self.0.push(Part::Field(Field::Offset(b'X'), 5));
+        self.parts.push(Part::Field(Field::Offset(b'X'), 5));
     }
 
     pub fn append_formatter(&mut self, source: Option<&Self>, style: i32) {
-        self.0.push(Part::Boundary);
+        self.parts.push(Part::Boundary);
         if let Some(source) = source {
-            self.0.extend(source.0.iter().cloned());
+            self.parts.extend(source.parts.iter().cloned());
         } else if style == RFC_1123 {
             self.case_insensitive(true);
-            self.0.push(Part::Rfc1123);
+            self.parts.push(Part::Rfc1123);
         } else {
             if !matches!(style, ISO_TIME | ISO_DATE) {
                 self.case_insensitive(true);
@@ -224,7 +322,7 @@ impl Pattern {
                 if !time_only(style) {
                     self.append_literal(vec![u16::from(b'T')]);
                 }
-                self.0.push(Part::IsoTime);
+                self.parts.push(Part::IsoTime);
             }
             if optional_offset(style)
                 || matches!(
@@ -232,16 +330,16 @@ impl Pattern {
                     ISO_OFFSET_DATE | ISO_OFFSET_TIME | ISO_OFFSET | ISO_ZONED
                 )
             {
-                self.0.push(Part::IsoOffset {
+                self.parts.push(Part::IsoOffset {
                     require_minutes: matches!(style, ISO_OFFSET_TIME | ISO_OFFSET_DATE),
                     optional: optional_offset(style),
                 });
             }
             if matches!(style, ISO_ZONED | ISO_OPTIONAL_DATE_TIME) {
-                self.0.push(Part::IsoRegion);
+                self.parts.push(Part::IsoRegion);
             }
         }
-        self.0.push(Part::Boundary);
+        self.parts.push(Part::Boundary);
     }
 }
 
@@ -353,10 +451,9 @@ impl Parsed {
     ) -> Result<(), ParseError> {
         use ChronoField::*;
         let slot = match field {
-            Year | YearOfEra => {
-                self.era = field == YearOfEra;
-                &mut self.year
-            }
+            Year => &mut self.year,
+            YearOfEra => &mut self.year_of_era,
+            Era => &mut self.era,
             MonthOfYear => &mut self.month,
             DayOfMonth => &mut self.day,
             DayOfWeek => &mut self.weekday,

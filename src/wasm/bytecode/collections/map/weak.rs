@@ -680,12 +680,11 @@ fn expunge_loop<R: Read + Seek>(
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
-    let poll = virtual_call(
-        Builtin::Reference(references::Class::Queue),
-        "poll",
-        POLL,
-        linker,
-    )?;
+    // A transferred map can be queried without running its constructor
+    // in this image. Its private queue is always a plain ReferenceQueue.
+    let queue = Builtin::Reference(references::Class::Queue);
+    linker.builtin_instance(queue);
+    let poll = virtual_call(queue, "poll", POLL, linker)?;
     let unlink = linker.map_helper(helper(Operation::Unlink(true)));
     code.extend([W::Block(BlockType::Empty), W::Loop(BlockType::Empty)]);
     read(class, QUEUE, 0, code);

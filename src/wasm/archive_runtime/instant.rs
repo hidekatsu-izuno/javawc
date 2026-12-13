@@ -6,12 +6,21 @@ pub const MIN_SECOND: i64 = -31_557_014_167_219_200;
 pub const MAX_SECOND: i64 = 31_556_889_864_403_199;
 pub const NANOS_PER_SECOND: i64 = 1_000_000_000;
 
+pub const DURATION_MULTIPLY: i32 = 0;
+pub const DURATION_DIVIDE: i32 = 1;
+pub const DURATION_RATIO: i32 = 2;
+pub const DURATION_NUMBER_ERROR: i32 = 1;
+pub const DURATION_ARITHMETIC_ERROR: i32 = 2;
+
 pub const NORMALIZE: i32 = 0;
 pub const ADD: i32 = 1;
 pub const SUBTRACT: i32 = 2;
 pub const SECONDS: i32 = 0;
 pub const MILLIS: i32 = 1;
 pub const NANOS: i32 = 2;
+// Keep the three original scalar codes for previously compiled archives.
+pub const CHRONO_BASE: i32 = 3;
+pub const CHRONO_LAST: i32 = CHRONO_BASE + super::chrono::Unit::Days as i32;
 
 pub const OK: i32 = 0;
 pub const OVERFLOW: i32 = 1;
@@ -69,6 +78,16 @@ impl Instant {
             SECONDS => (amount, 0),
             MILLIS => (amount / 1_000, (amount % 1_000) * 1_000_000),
             NANOS => (amount / NANOS_PER_SECOND, amount % NANOS_PER_SECOND),
+            CHRONO_BASE..=CHRONO_LAST => {
+                let unit = super::chrono::Unit::at(unit - CHRONO_BASE).unwrap();
+                let (whole, fraction) = unit.duration();
+                if fraction == 0 {
+                    (amount.checked_mul(whole).ok_or(MathError::Overflow)?, 0)
+                } else {
+                    let scale = NANOS_PER_SECOND / i64::from(fraction);
+                    (amount / scale, (amount % scale) * i64::from(fraction))
+                }
+            }
             _ => unreachable!("invalid Instant arithmetic unit"),
         };
         let seconds = self
@@ -76,6 +95,55 @@ impl Instant {
             .checked_add(seconds)
             .ok_or(MathError::Overflow)?;
         Self::normalize(seconds, i64::from(self.nanos) + nanos)
+    }
+
+    pub fn until(
+        self,
+        end: Self,
+        unit: super::chrono::Unit,
+        release: i32,
+    ) -> Result<i64, MathError> {
+        use super::chrono::Unit;
+        let seconds = end
+            .seconds
+            .checked_sub(self.seconds)
+            .ok_or(MathError::Overflow)?;
+        let nanos = i64::from(end.nanos) - i64::from(self.nanos);
+        let nanos_until = || {
+            seconds
+                .checked_mul(NANOS_PER_SECOND)
+                .and_then(|whole| whole.checked_add(nanos))
+                .ok_or(MathError::Overflow)
+        };
+        match unit {
+            Unit::Nanos => nanos_until(),
+            // Older releases convert at different points, affecting both
+            // overflow and rounding at millisecond boundaries.
+            Unit::Micros if release < 21 => Ok(nanos_until()? / 1_000),
+            Unit::Millis if release < 21 => end
+                .epoch_milli()?
+                .checked_sub(self.epoch_milli()?)
+                .ok_or(MathError::Overflow),
+            Unit::Micros | Unit::Millis => {
+                let fraction = i64::from(unit.duration().1);
+                let scale = NANOS_PER_SECOND / fraction;
+                let whole = seconds.checked_mul(scale).ok_or(MathError::Overflow)?;
+                let result = (i128::from(whole) * i128::from(fraction) + i128::from(nanos))
+                    / i128::from(fraction);
+                i64::try_from(result).map_err(|_| MathError::Overflow)
+            }
+            _ => {
+                // Round towards zero before converting to larger whole units.
+                let whole = if seconds > 0 && nanos < 0 {
+                    seconds - 1
+                } else if seconds < 0 && nanos > 0 {
+                    seconds + 1
+                } else {
+                    seconds
+                };
+                Ok(whole / unit.duration().0)
+            }
+        }
     }
 
     pub fn epoch_milli(self) -> Result<i64, MathError> {

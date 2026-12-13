@@ -393,9 +393,10 @@ pub(in crate::wasm::bytecode) fn platform_annotations(
                     ]);
                 }
                 Nonbinding => return Some(vec![runtime, target(&["METHOD"])]),
-                TransientReference => {
+                Disposes | TransientReference => {
                     return Some(vec![target(&["PARAMETER"]), runtime, documented]);
                 }
+                Produces => return Some(vec![target(&["METHOD", "FIELD"]), runtime, documented]),
                 Alternative => {
                     return Some(vec![
                         target(&["TYPE", "METHOD", "FIELD"]),

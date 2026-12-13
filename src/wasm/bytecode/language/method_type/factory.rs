@@ -529,6 +529,7 @@ pub(in crate::wasm::bytecode) fn create<R: Read + Seek>(
         W::RefNull(NULL_REF),
         W::RefNull(NULL_REF),
         W::RefNull(NULL_REF),
+        W::RefNull(NULL_REF),
         W::StructNew(class),
         W::Call(linker.intern_method_type()),
         W::End,

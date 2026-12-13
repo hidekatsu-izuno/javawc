@@ -97,6 +97,36 @@ impl<R: Read + Seek> BinaryArchive<R> {
         )
     }
 
+    pub(crate) fn native_access_manifest(&self) -> Option<&str> {
+        if self.release >= 25
+            && self.named_modules.is_empty()
+            && self.main_class.is_some()
+            && self.kind != Kind::War
+        {
+            self.units[0].manifest.get("Enable-Native-Access")
+        } else {
+            None
+        }
+    }
+
+    pub(super) fn apply_class_path_options(&mut self, mut options: ModuleOptions) {
+        // Only the executable archive contributes launcher attributes. A
+        // named module launch replaces these options during module resolution.
+        let manifest = &self.units[0].manifest;
+        if self.main_class.is_some()
+            && self.kind != Kind::War
+            && (manifest.get("Add-Exports").is_some() || manifest.get("Add-Opens").is_some())
+            && let Some(system) = platform::system_modules(self.release)
+        {
+            let resolved = self
+                .resolved_system_modules
+                .as_ref()
+                .unwrap_or(&system.default_modules);
+            options.add_manifest_access(manifest, resolved, system);
+        }
+        self.module_options = options;
+    }
+
     /// Configure the system modules for a class-path launch.
     pub fn configure_class_path_modules(
         &mut self,
@@ -107,10 +137,14 @@ impl<R: Read + Seek> BinaryArchive<R> {
             self.named_modules.is_empty(),
             "the archive is configured for a named module launch"
         );
+        ensure!(
+            target.release() >= 17 || !options.has_native_access_option(),
+            "--enable-native-access requires Java 17 or later"
+        );
         if options.is_empty() {
             self.resolved_system_modules = None;
             self.module_reads.clear();
-            self.module_options = options;
+            self.apply_class_path_options(options);
             return Ok(Vec::new());
         }
         let system = platform::system_modules(target.release())
@@ -126,7 +160,7 @@ impl<R: Read + Seek> BinaryArchive<R> {
         self.module_reads =
             platform::readability(resolved.system.iter().map(|name| &system.descriptors[name]));
         self.resolved_system_modules = Some(resolved.system);
-        self.module_options = options;
+        self.apply_class_path_options(options);
         Ok(warnings)
     }
 
@@ -150,6 +184,10 @@ impl<R: Read + Seek> BinaryArchive<R> {
         ensure!(
             self.named_modules.is_empty(),
             "module path is already resolved"
+        );
+        ensure!(
+            target.release() >= 17 || !options.has_native_access_option(),
+            "--enable-native-access requires Java 17 or later"
         );
         let root = self.read_module(application_file, target, preview, remap)?;
         let mut selected_names = HashSet::from([root.name.clone()]);

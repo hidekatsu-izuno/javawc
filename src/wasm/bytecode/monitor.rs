@@ -73,7 +73,11 @@ impl Operation {
                     W::RefEq,
                     W::I32Eqz,
                     W::If(BlockType::Empty),
+                    // Private i31 class initialization keys are not Java monitors.
+                    W::LocalGet(RECEIVER),
+                    W::RefTestNonNull(HeapType::I31),
                     W::LocalGet(WAS_BLOCKED),
+                    W::I32Or,
                     W::I32Eqz,
                     W::If(BlockType::Empty),
                 ]);

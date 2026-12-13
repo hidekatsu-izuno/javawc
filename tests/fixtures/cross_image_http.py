@@ -98,6 +98,21 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/both/left" and not self.server.right_sent.wait(5):
             self.send_error(504)
             return
+        locations = {
+            "/redirect-target/duplicate": ["/first", "/last"],
+            "/redirect-target/slashes": ["child//next?x=//"],
+            "/redirect-target/query": ["?query=here"],
+            "/redirect-target/dots": ["child//../next#part"],
+        }
+        if self.command == "POST" and self.path == "/redirect-target/empty?keep":
+            locations[self.path] = [""]
+        if self.path in locations:
+            self.send_response(302)
+            for location in locations[self.path]:
+                self.send_header("Location", location)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
         if self.path.startswith("/redirect-test/"):
             key = self.path.split("/")[-1]
             if key.isdigit():

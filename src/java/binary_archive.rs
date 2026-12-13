@@ -5,11 +5,13 @@ mod class_index;
 mod class_path;
 mod modules;
 mod signatures;
+mod version;
 
 #[doc(hidden)]
 pub use boot::boot_arguments;
 pub use class_index::ClassIndex;
 pub use modules::{ModuleOptions, ModulePathJar};
+pub use version::UnsupportedVersion;
 
 use std::{
     borrow::Cow,
@@ -23,6 +25,30 @@ use bytes::Bytes;
 use zip::ZipArchive;
 
 use super::{JavaVersion, classfile::ModuleDescriptor, manifest::Manifest};
+
+/// Normalize a resource name within an embedded class path directory.
+/// A base is either empty or the decoded path of a directory ending in '/'.
+#[doc(hidden)]
+pub fn directory_entry(base: &str, name: &str) -> Option<String> {
+    if name.starts_with('/') {
+        return None;
+    }
+    let mut parts = Vec::new();
+    for segment in base.split('/').chain(name.split('/')) {
+        match segment {
+            "" | "." => (),
+            ".." => {
+                parts.pop()?;
+            }
+            _ => parts.push(segment),
+        }
+    }
+    let mut entry = parts.join("/");
+    if !entry.is_empty() && matches!(name.rsplit('/').next(), Some("" | "." | "..")) {
+        entry.push('/');
+    }
+    entry.starts_with(base).then_some(entry)
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -419,6 +445,7 @@ impl<R: Read + Seek> BinaryArchive<R> {
             resolved_system_modules: None,
             module_options: ModuleOptions::default(),
         };
+        archive.apply_class_path_options(ModuleOptions::default());
         if application.is_some() {
             archive.resolve_boot_path(target, &mut archives)?;
             archive.append_manifest_entries(parents);
@@ -559,6 +586,29 @@ impl<R: Read + Seek> BinaryArchive<R> {
     ) -> BTreeMap<Vec<u16>, ResourceNames> {
         let mut resources = BTreeMap::<Vec<u16>, ResourceNames>::new();
         let boot = matches!(self.kind, Kind::SpringBootJar | Kind::SpringBootWar);
+        // A ZIP can contain a literal name such as "a//b". The same
+        // request also resolves "a/b" in each directory. Include those
+        // matches while visiting units so delegation order is preserved.
+        let mut spellings = HashMap::<String, HashSet<&str>>::new();
+        if self
+            .dependencies
+            .iter()
+            .any(|unit| matches!(unit, Dependency::Directory(_)))
+        {
+            for entry in self.outer_resources.iter().chain(
+                self.units
+                    .iter()
+                    .flat_map(|u| u.entries.iter().chain(&u.version_resources)),
+            ) {
+                let name = entry.name.as_str();
+                if (name.contains("//") || name.split('/').any(|p| matches!(p, "." | "..")))
+                    && let Some(key) = directory_entry("", name)
+                    && key != name
+                {
+                    spellings.entry(key).or_default().insert(name);
+                }
+            }
+        }
         let mut add_unit = |entries: &[Entry], library: Option<usize>, system: bool| {
             // Probe only explicit directories. The exact file wins in the
             // same release, but a versioned directory can shadow a base file.
@@ -579,7 +629,9 @@ impl<R: Read + Seek> BinaryArchive<R> {
                 }
                 directory_aliases.push((name, entry));
             }
-            let mut add = |name: &str, index, directory_alias, directory_listing| {
+            let directory =
+                library.is_some_and(|i| matches!(self.dependencies[i], Dependency::Directory(_)));
+            let mut insert = |name: &str, index, directory_alias, directory_listing| {
                 // ClassLoader resolves both spellings to the same row. Preserve the
                 // original ZIP member for byte reads, URLs and signature checks.
                 let alias;
@@ -602,9 +654,25 @@ impl<R: Read + Seek> BinaryArchive<R> {
                 });
                 names.system_count += usize::from(system);
             };
+            let mut add = |name: &str, index, directory_alias, directory_listing| {
+                insert(name, index, directory_alias, directory_listing);
+                if directory && let Some(alternates) = spellings.get(name) {
+                    for alternate in alternates {
+                        insert(alternate, index, directory_alias, directory_listing);
+                    }
+                }
+            };
             for entry in entries {
                 if !entry.name.ends_with(".java") && !shadowed.contains(&entry.index) {
-                    add(&entry.name, entry.index, false, false);
+                    let mut index = entry.index;
+                    if !directory
+                        && entry.name.split('/').any(|part| matches!(part, "." | ".."))
+                        && let Some(key) = directory_entry("", &entry.name)
+                        && let Ok(pos) = entries.binary_search_by(|item| item.name.cmp(&key))
+                    {
+                        index = entries[pos].index;
+                    }
+                    add(&entry.name, index, false, false);
                 }
             }
             for (name, entry) in directory_aliases {

@@ -17,6 +17,7 @@ pub(in crate::wasm::bytecode::language::var_handle) fn emit<R: Read + Seek>(
     args: &[Type],
     result: Type,
     write: bool,
+    mode: &str,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<[ValType; 2]> {
@@ -64,6 +65,18 @@ pub(in crate::wasm::bytecode::language::var_handle) fn emit<R: Read + Seek>(
         W::I32Eq,
     ]);
     reject(WRONG_TYPE, linker, code);
+    let lazy_static = matches!(target, Target::Static) && linker.classes.target_release() >= 25;
+    let path = |primitive| {
+        lazy_static.then(|| {
+            lazy::Path::select(
+                mode,
+                primitive,
+                args.iter()
+                    .copied()
+                    .chain((!write || result != VOID).then_some(result)),
+            )
+        })
+    };
     let var_type = if write { args[args.len() - 1] } else { result };
     field(handle, EXACT, 0, code);
     code.push(W::If(BlockType::Empty));
@@ -85,9 +98,7 @@ pub(in crate::wasm::bytecode::language::var_handle) fn emit<R: Read + Seek>(
     code.push(W::End);
 
     if write && !array {
-        field(class, MODIFIERS, 0, code);
-        code.extend([W::I32Const(i32::from(FINAL)), W::I32And]);
-        reject(Builtin::UnsupportedOperationException, linker, code);
+        reject_final_write(class, mode, linker, code);
     }
     let cast = virtual_call(
         Builtin::Class,
@@ -143,6 +154,7 @@ pub(in crate::wasm::bytecode::language::var_handle) fn emit<R: Read + Seek>(
                 class,
                 target,
                 write,
+                path(Some(primitive)),
                 [coordinate, value, cast],
                 linker,
                 code,
@@ -172,7 +184,15 @@ pub(in crate::wasm::bytecode::language::var_handle) fn emit<R: Read + Seek>(
             linker,
             code,
         )?;
-        access_member(class, target, true, [coordinate, value, cast], linker, code)?;
+        access_member(
+            class,
+            target,
+            true,
+            path(None),
+            [coordinate, value, cast],
+            linker,
+            code,
+        )?;
         default_result(result, code);
     } else {
         check_reference_result(class, variable, result, linker, code)?;
@@ -180,6 +200,7 @@ pub(in crate::wasm::bytecode::language::var_handle) fn emit<R: Read + Seek>(
             class,
             target,
             false,
+            path(None),
             [coordinate, value, cast],
             linker,
             code,
@@ -194,6 +215,7 @@ fn access_member<R: Read + Seek>(
     class: u32,
     target: Target,
     write: bool,
+    path: Option<lazy::Path>,
     [coordinate, value, cast]: [u32; 3],
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
@@ -229,12 +251,12 @@ fn access_member<R: Read + Seek>(
     } else {
         ("get", "(Ljava/lang/Object;)Ljava/lang/Object;")
     };
-    code.push(W::Call(virtual_call(
-        Builtin::Field,
-        method,
-        descriptor,
-        linker,
-    )?));
+    let field_access = virtual_call(Builtin::Field, method, descriptor, linker)?;
+    let access = match path {
+        Some(path) => linker.lazy_variable_access(path, write, field_access),
+        None => field_access,
+    };
+    code.push(W::Call(access));
     Ok(())
 }
 

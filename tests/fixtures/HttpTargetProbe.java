@@ -18,6 +18,16 @@ public class HttpTargetProbe {
         String host = "127.0.0.1:" + args[0];
         HttpClient client = HttpClient.newBuilder().proxy(HttpClient.Builder.NO_PROXY)
                 .version(HttpClient.Version.HTTP_1_1).followRedirects(HttpClient.Redirect.ALWAYS).build();
+        URI base = new URI("http", host, "/api/", null, null).parseServerAuthority();
+        URI target = base.resolve("old/../key:part/%2F?x=%2B#client");
+        URI relative = base.relativize(target);
+        System.out.println(relative + "|" + relative.isAbsolute() + "|" + relative.isOpaque());
+        URI rebuilt = base.resolve(relative);
+        HttpRequest roundTrip = HttpRequest.newBuilder(rebuilt).header("X-Target", "echo").build();
+        HttpResponse<String> reply = client.send(roundTrip, HttpResponse.BodyHandlers.ofString());
+        System.out.println(target.compareTo(reply.uri()));
+        show(reply, target);
+        show(client.sendAsync(roundTrip, HttpResponse.BodyHandlers.ofString()).join(), target);
         for (String suffix : new String[] {
                 host + "/cafe\u0301?q=e\u0301", host + "/empty?#fragment",
                 "name:part@" + host + "/x%2Fy?a=%2B#ignored", "@" + host + "?x=y",

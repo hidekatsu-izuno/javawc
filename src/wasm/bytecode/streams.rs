@@ -79,6 +79,7 @@ pub(in crate::wasm::bytecode) enum Class {
     DoubleMultiMapper,
     LongMapMultiConsumer,
     LongOutputBuffer,
+    DateMapper,
     LongMultiFlatMapper,
     ReferenceMultiTerminal,
     IntMultiTerminal,
@@ -192,6 +193,7 @@ impl Class {
         Self::DoubleMultiMapper,
         Self::LongMapMultiConsumer,
         Self::LongOutputBuffer,
+        Self::DateMapper,
         Self::LongMultiFlatMapper,
         Self::ReferenceMultiTerminal,
         Self::IntMultiTerminal,
@@ -305,6 +307,7 @@ impl Class {
             Self::DoubleMultiMapper => "javawc/internal/DoubleMultiMapper",
             Self::LongMapMultiConsumer => "java/util/stream/LongStream$LongMapMultiConsumer",
             Self::LongOutputBuffer => "javawc/internal/LongStreamOutputBuffer",
+            Self::DateMapper => "javawc/internal/DateMapper",
             Self::LongMultiFlatMapper => "javawc/internal/LongMapMultiFlatMapper",
             Self::ReferenceMultiTerminal => "javawc/internal/ReferenceMapMultiTerminal",
             Self::IntMultiTerminal => "javawc/internal/IntMapMultiTerminal",
@@ -525,7 +528,7 @@ impl Class {
             Self::ReferenceMultiTerminal => Builtin::Sam(super::sam::CONSUMER),
             Self::IntMultiTerminal => Builtin::Sam(super::sam::INT_CONSUMER),
             Self::DoubleMultiTerminal => Builtin::Sam(super::sam::DOUBLE_CONSUMER),
-            Self::LongMultiFlatMapper => {
+            Self::LongMultiFlatMapper | Self::DateMapper => {
                 Builtin::Sam(super::sam::Sam::by_name("java/util/function/LongFunction").unwrap())
             }
             Self::LongInputClose | Self::ReferenceConcatClose => Builtin::Sam(super::sam::RUNNABLE),
@@ -597,6 +600,7 @@ impl Class {
 
     pub fn fields(self) -> &'static [ValType] {
         match self {
+            Self::DateMapper => &[PAYLOAD, ValType::I64, ValType::I64],
             Self::Pipeline => pipeline::FIELDS,
             Self::State => &[PAYLOAD, PAYLOAD, ValType::I32, PAYLOAD, ValType::I32],
             Self::CloseHandler | Self::ReferenceConcatClose => &[PAYLOAD, PAYLOAD],
@@ -713,6 +717,7 @@ pub(super) enum Method {
     ArrayContent(arrays::content::Method),
     Empty,
     One(bool),
+    DateAt,
     Generate,
     Iterate(bool),
     Stage(pipeline::Stage),
@@ -781,6 +786,7 @@ impl Method {
         (Stream, "ofNullable", "(Ljava/lang/Object;)Ljava/util/stream/Stream;") => Self::One(true),
         (Stream, "iterate", "(Ljava/lang/Object;Ljava/util/function/UnaryOperator;)Ljava/util/stream/Stream;") => Self::Iterate(false),
         (Stream, "iterate", "(Ljava/lang/Object;Ljava/util/function/Predicate;Ljava/util/function/UnaryOperator;)Ljava/util/stream/Stream;") => Self::Iterate(true),
+        (DateMapper, "apply", "(J)Ljava/lang/Object;") => Self::DateAt,
         (Stream, "generate", "(Ljava/util/function/Supplier;)Ljava/util/stream/Stream;") => Self::Generate,
         (Stream, "concat", "(Ljava/util/stream/Stream;Ljava/util/stream/Stream;)Ljava/util/stream/Stream;") => Self::Spliterator(spliterator::Method::Concat),
         (StreamSupport, "stream", SUPPLIED_STREAM) => Self::Spliterator(spliterator::Method::Supplied),
@@ -1005,6 +1011,43 @@ impl Method {
             Self::ArrayContent(operation) => operation.emit(linker, &mut code)?,
             Self::Empty | Self::One(_) => pipeline::stream_of(self, linker, &mut code)?,
             Self::Iterate(guarded) => pipeline::iterate(guarded, linker, &mut code),
+            Self::DateAt => {
+                let mapper = instance(DateMapper, linker);
+                let date = super::local_date::Class::Date.builtin();
+                // Day-only ranges are already bounded by two valid epoch days.
+                let class = linker.builtin_instance(date);
+                code.extend(field(mapper, 0, 1));
+                code.extend([W::I64Eqz, W::If(BlockType::Empty)]);
+                code.extend(field(mapper, 0, 0));
+                code.extend([
+                    cast(class),
+                    W::StructGet {
+                        struct_type_index: class,
+                        field_index: 0,
+                    },
+                ]);
+                code.extend(field(mapper, 0, 2));
+                code.extend([
+                    W::LocalGet(1),
+                    W::I64Mul,
+                    W::I64Add,
+                    W::StructNew(class),
+                    W::Return,
+                    W::End,
+                ]);
+                code.extend(field(mapper, 0, 0));
+                for (slot, name) in [(1, "plusMonths"), (2, "plusDays")] {
+                    code.extend(field(mapper, 0, slot));
+                    let add = super::documents::virtual_call(
+                        date,
+                        name,
+                        "(J)Ljava/time/LocalDate;",
+                        linker,
+                    )?;
+                    code.extend([W::LocalGet(1), W::I64Mul, W::Call(add)]);
+                }
+                vec![]
+            }
             Self::Generate => {
                 nonnull(0, linker, &mut code);
                 pipeline::source_with_longs(

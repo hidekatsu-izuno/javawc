@@ -121,8 +121,8 @@ pub(in crate::wasm::bytecode) fn create<R: Read + Seek>(
     ]);
     // Before Java 25 the lookup initializes the requested class, including
     // a subclass used to look up an inherited static field.
-    if access == Access::Variable && static_field && linker.classes.target_release() < 25 {
-        code.extend([W::LocalGet(1), W::Call(linker.initialize_mirror())]);
+    if access == Access::Variable && static_field {
+        initialize_static(1, false, linker, code);
     }
     match access {
         Access::Variable => variable(member, coordinate, flags, linker, code),
@@ -157,6 +157,28 @@ pub(in crate::wasm::bytecode) fn create<R: Read + Seek>(
         }
     }
     Ok(locals)
+}
+
+/// Older JDKs initialize the lookup class after access checks. Java 25
+/// instead initializes the declaring class on the first field operation.
+pub(in crate::wasm::bytecode::language) fn initialize_static<R: Read + Seek>(
+    owner: u32,
+    unreflect: bool,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) {
+    use super::super::lookup::initialization::Step;
+    if linker.classes.target_release() < 25 {
+        let step = if unreflect {
+            Step::UnreflectVarHandle
+        } else {
+            Step::StaticVarHandle
+        };
+        code.extend([
+            W::LocalGet(owner),
+            W::Call(linker.lookup_initialization(step)),
+        ]);
+    }
 }
 
 pub(in crate::wasm::bytecode::language) fn variable<R: Read + Seek>(

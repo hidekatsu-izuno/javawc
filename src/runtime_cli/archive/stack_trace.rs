@@ -57,7 +57,8 @@ pub(super) fn link<T: 'static>(
             let trace = WasmBacktrace::force_capture(&caller);
             let maps = &runtime(caller.data_mut()).traces.0;
             let mut frames = Vec::new();
-            for frame in trace.frames() {
+            let mut initializing = None;
+            for (depth, frame) in trace.frames().iter().enumerate() {
                 let Some((_, locations)) = maps
                     .iter()
                     .find(|(module, _)| Module::same(module, frame.module()))
@@ -65,7 +66,39 @@ pub(super) fn link<T: 'static>(
                     continue;
                 };
                 let index = frame.func_index();
-                if let Some(chain) = locations.platform.get(&index) {
+                let init = &locations.initialization;
+                if init.initializers.contains(&index) {
+                    initializing = Some(frame.module());
+                    continue;
+                }
+                // A class initializer can be entered through ordinary bytecode
+                // inside a reflected target. Only expand an accessor when no
+                // intervening Java frame has been encountered.
+                let caller = || {
+                    trace
+                        .frames()
+                        .get(depth + 1)
+                        .filter(|next| Module::same(frame.module(), next.module()))
+                        .map(|next| next.func_index())
+                };
+                let accessor = init.accessors.get(&index).or_else(|| {
+                    let (dispatch, slot) = init.handles.get(&index)?;
+                    (caller() == Some(*dispatch)).then_some(slot)
+                });
+                let chain = if let Some(slot) = accessor
+                    && initializing.is_some_and(|module| Module::same(module, frame.module()))
+                {
+                    let slot = caller()
+                        .and_then(|next| init.class_new.get(&next))
+                        .unwrap_or(slot);
+                    init.chains.get(*slot)
+                } else {
+                    locations.platform.get(&index)
+                };
+                if accessor.is_some() || chain.is_some() {
+                    initializing = None;
+                }
+                if let Some(chain) = chain {
                     for origin in chain.iter().take(1024 - frames.len()) {
                         frames.push((
                             origin.class.clone(),
@@ -79,9 +112,13 @@ pub(super) fn link<T: 'static>(
                     }
                 } else if let Some(origin) = locations.frames.get(&index) {
                     let offset = frame.func_offset();
-                    if offset.is_some_and(|offset| offset < origin.entry)
-                        || frames.is_empty() && origin.hidden_at_capture
-                    {
+                    // A static method's generated prologue can initialize the
+                    // declaring class before any Java instruction has executed.
+                    if offset.is_some_and(|offset| offset < origin.entry) {
+                        continue;
+                    }
+                    initializing = None;
+                    if frames.is_empty() && origin.hidden_at_capture {
                         continue;
                     }
                     let line = offset

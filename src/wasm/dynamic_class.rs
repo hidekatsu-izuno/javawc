@@ -245,7 +245,33 @@ pub fn required_override_package(access: u16, name: &str) -> Option<bool> {
         .then_some(access & (PUBLIC | PROTECTED) == 0)
 }
 
-fn can_override(access: u16, name: &str) -> bool {
+pub fn missing_field_message(release: u16, owner: &str, name: &str, descriptor: &str) -> String {
+    if release < 21 {
+        name.to_owned()
+    } else {
+        let field_type = descriptor_type_name(descriptor);
+        format!("Class {owner} does not have member field '{field_type} {name}'")
+    }
+}
+
+pub fn final_override_message(
+    release: u16,
+    child: &str,
+    owner: &str,
+    name: &str,
+    descriptor: &str,
+) -> String {
+    let child = child.replace('/', ".");
+    let method = if release == 8 {
+        format!("{name}.{descriptor}")
+    } else {
+        let owner = owner.replace('/', ".");
+        format!("{owner}.{name}{descriptor}")
+    };
+    format!("class {child} overrides final method {method}")
+}
+
+pub(crate) fn can_override(access: u16, name: &str) -> bool {
     access & (PRIVATE | STATIC) == 0 && !name.starts_with('<')
 }
 
@@ -282,6 +308,8 @@ pub const MIRROR_MODIFIERS: u32 = 17;
 pub const THROWABLE_CAUSE: u32 = 0;
 pub const THROWABLE_DETAIL: u32 = 2;
 pub const CLASS_LOADER_SCOPE: u32 = 0;
+pub const SYSTEM_LOADER_GLOBAL: &str = "java/lang/ClassLoader/system";
+pub const PLATFORM_LOADER_GLOBAL: &str = "java/lang/ClassLoader/platform";
 pub const INTERFACE_ACCESS: u16 = crate::java::classfile::INTERFACE;
 pub const PUBLIC_ACCESS: u16 = PUBLIC;
 pub const PRIVATE_ACCESS: u16 = PRIVATE;
@@ -466,6 +494,188 @@ pub const OBJECT_CLASS: &str = "javawc.object-class";
 pub const PORTABLE_BUILTINS: &str = "javawc.portable-builtins";
 pub const SHARED_CLASS_MIRRORS: &str = "javawc.shared-class-mirrors-v1";
 pub const SHARED_BUILTIN_STATE: &str = "javawc.shared-builtin-state-v1";
+
+/// Objects whose operations depend on the originating archive's resource table.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ResourceReceiver {
+    Loader,
+    Enumeration,
+    Url,
+    Connection,
+}
+
+pub struct LoaderCallback {
+    pub receiver: ResourceReceiver,
+    pub name: &'static str,
+    pub descriptor: &'static str,
+    pub export: &'static str,
+    pub result: Option<ResourceReceiver>,
+}
+
+/// A returned cursor, URL or connection retains the same deployment as its
+/// producer. Match the full descriptor so overloads use the correct Wasm ABI.
+pub const LOADER_CALLBACKS: &[LoaderCallback] = {
+    use ResourceReceiver::*;
+    const fn callback(
+        receiver: ResourceReceiver,
+        name: &'static str,
+        descriptor: &'static str,
+        export: &'static str,
+        result: Option<ResourceReceiver>,
+    ) -> LoaderCallback {
+        LoaderCallback {
+            receiver,
+            name,
+            descriptor,
+            export,
+            result,
+        }
+    }
+    &[
+        callback(
+            Loader,
+            "getResourceAsStream",
+            "(Ljava/lang/String;)Ljava/io/InputStream;",
+            "javawc.loader.stream",
+            None,
+        ),
+        callback(
+            Loader,
+            "getResource",
+            "(Ljava/lang/String;)Ljava/net/URL;",
+            "javawc.loader.resource",
+            Some(Url),
+        ),
+        callback(
+            Loader,
+            "getResources",
+            "(Ljava/lang/String;)Ljava/util/Enumeration;",
+            "javawc.loader.resources",
+            Some(Enumeration),
+        ),
+        callback(
+            Loader,
+            "findResource",
+            "(Ljava/lang/String;)Ljava/net/URL;",
+            "javawc.loader.find-resource",
+            Some(Url),
+        ),
+        callback(
+            Loader,
+            "findResources",
+            "(Ljava/lang/String;)Ljava/util/Enumeration;",
+            "javawc.loader.find-resources",
+            Some(Enumeration),
+        ),
+        callback(
+            Loader,
+            "loadClass",
+            "(Ljava/lang/String;)Ljava/lang/Class;",
+            "javawc.loader.load",
+            None,
+        ),
+        callback(
+            Loader,
+            "loadClass",
+            "(Ljava/lang/String;Z)Ljava/lang/Class;",
+            "javawc.loader.resolve",
+            None,
+        ),
+        callback(
+            Enumeration,
+            "hasMoreElements",
+            "()Z",
+            "javawc.loader.has-more",
+            None,
+        ),
+        callback(
+            Enumeration,
+            "nextElement",
+            "()Ljava/lang/Object;",
+            "javawc.loader.next",
+            Some(Url),
+        ),
+        callback(
+            Url,
+            "openStream",
+            "()Ljava/io/InputStream;",
+            "javawc.loader.url-stream",
+            None,
+        ),
+        callback(
+            Url,
+            "openConnection",
+            "()Ljava/net/URLConnection;",
+            "javawc.loader.url-connection",
+            Some(Connection),
+        ),
+        callback(
+            Url,
+            "getPath",
+            "()Ljava/lang/String;",
+            "javawc.loader.url-path",
+            None,
+        ),
+        callback(
+            Url,
+            "getFile",
+            "()Ljava/lang/String;",
+            "javawc.loader.url-file",
+            None,
+        ),
+        callback(
+            Url,
+            "getProtocol",
+            "()Ljava/lang/String;",
+            "javawc.loader.url-protocol",
+            None,
+        ),
+        callback(
+            Url,
+            "toExternalForm",
+            "()Ljava/lang/String;",
+            "javawc.loader.url-external",
+            None,
+        ),
+        callback(
+            Url,
+            "toString",
+            "()Ljava/lang/String;",
+            "javawc.loader.url-string",
+            None,
+        ),
+        callback(
+            Connection,
+            "getInputStream",
+            "()Ljava/io/InputStream;",
+            "javawc.loader.connection-stream",
+            None,
+        ),
+        callback(
+            Connection,
+            "getContentLength",
+            "()I",
+            "javawc.loader.connection-length",
+            None,
+        ),
+        callback(
+            Connection,
+            "getContentLengthLong",
+            "()J",
+            "javawc.loader.connection-long-length",
+            None,
+        ),
+        callback(Connection, "connect", "()V", "javawc.loader.connect", None),
+        callback(
+            Connection,
+            "getURL",
+            "()Ljava/net/URL;",
+            "javawc.loader.connection-url",
+            Some(Url),
+        ),
+    ]
+};
+
 pub const STANDARD_STREAM_DELEGATE: &str = "javawc.standard-stream-delegate";
 pub const BUILTIN_RECEIVER_MODULE: &str = "javawc.builtin-receiver";
 pub const VIRTUAL_RECEIVER_MODULE: &str = "javawc.virtual-builtin-receiver";
@@ -694,6 +904,15 @@ pub fn archive_method_export(key: &[u8; 32], name: &str, descriptor: &str) -> St
 
 pub fn archive_global_export(key: &[u8; 32], field: &str) -> String {
     format!("javawc.class-state/{}/{field}", binding_member(key))
+}
+
+/// HotSpot 11 reports the classfile name before the requested internal name.
+pub fn wrong_name_message(target: JavaVersion, requested: &str, declared: &str) -> String {
+    if target == JavaVersion::Java11 {
+        format!("{declared} (wrong name: {requested})")
+    } else {
+        format!("{requested} (wrong name: {declared})")
+    }
 }
 
 pub fn resolution_error_key(name: &str) -> String {

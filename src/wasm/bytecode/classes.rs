@@ -33,7 +33,9 @@ use super::{
     Body, Value,
     arrays::Component,
     boxing::Primitive,
-    exceptions::{Builtin, BuiltinMethod, LinkageFailure, PAYLOAD, THROWABLE_FIELDS},
+    exceptions::{
+        Builtin, BuiltinMethod, DefinitionError, LinkageFailure, PAYLOAD, THROWABLE_FIELDS,
+    },
 };
 
 pub(super) const OBJECT: u32 = 0;
@@ -101,6 +103,28 @@ pub(super) struct ReflectedType {
     exported_to_unnamed: bool,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum TypeAccess {
+    Reference,
+    Service,
+    Superclass,
+    Superinterface,
+}
+
+impl TypeAccess {
+    fn denied(self, message: String) -> anyhow::Error {
+        match self {
+            Self::Superclass | Self::Superinterface => {
+                LinkageFailure::definition(DefinitionError::Access, format_args!("{message}"))
+            }
+            _ => {
+                LinkageFailure::with_message(Builtin::IllegalAccessError, format_args!("{message}"))
+            }
+        }
+        .into()
+    }
+}
+
 pub(super) struct Classes<R> {
     archive: BinaryArchive<R>,
     class_sources: Option<ClassIndex>,
@@ -113,6 +137,7 @@ pub(super) struct Classes<R> {
     reflected_exports: HashMap<(i32, i32, usize), bool>,
     nest_hosts: HashMap<u32, u32>,
     missing_nest_dependencies: HashMap<String, String>,
+    final_methods: HashMap<u32, Vec<(String, String, bool)>>,
     target: JavaVersion,
     preview: bool,
     remap_servlet: bool,
@@ -185,6 +210,7 @@ impl<R: Read + Seek> Classes<R> {
             reflected_exports: HashMap::new(),
             nest_hosts: HashMap::new(),
             missing_nest_dependencies: HashMap::new(),
+            final_methods: HashMap::new(),
             target,
             preview,
             remap_servlet: false,
@@ -620,6 +646,16 @@ impl<R: Read + Seek> Classes<R> {
             .filter(move |name| *name != from)
     }
 
+    pub fn module_native_access(&self, name: Option<&str>) -> bool {
+        let release = self.target.release();
+        self.archive.module_options().native_access(name)
+            || match name {
+                None => self.archive.native_access_manifest() == Some("ALL-UNNAMED"),
+                Some(name) => super::platform::module_named(release, name)
+                    .is_some_and(|module| module.native_access(release)),
+            }
+    }
+
     pub fn module_package_access(
         &self,
         from: &str,
@@ -697,9 +733,9 @@ impl<R: Read + Seek> Classes<R> {
                 };
                 let exports = targets(false);
                 let opens = targets(true);
-                if !exports.is_empty() || !opens.is_empty() {
-                    packages.insert(package.clone(), Package { exports, opens });
-                }
+                // A module has access to its own packages, including those
+                // with no grants. Keep them distinct from absent packages.
+                packages.insert(package.clone(), Package { exports, opens });
             }
             if !packages.is_empty() {
                 result.insert(owner.to_owned(), packages);
@@ -835,12 +871,47 @@ impl<R: Read + Seek> Classes<R> {
         allowed
     }
 
-    pub fn check_type_access(
+    fn access_context(
         &self,
-        from: &str,
-        target: u32,
-        require_readability: bool,
-    ) -> Result<()> {
+        first: &str,
+        left: Option<&str>,
+        second: &str,
+        right: Option<&str>,
+    ) -> String {
+        let location = |module: Option<&str>| {
+            let label =
+                module.map_or_else(|| "unnamed module".into(), |name| format!("module {name}"));
+            let loader = match module
+                .and_then(|name| super::platform::module_named(self.target_release(), name))
+                .map(|m| m.loader)
+            {
+                Some(0) => "'bootstrap'",
+                Some(super::resource::PLATFORM) => "'platform'",
+                _ => "'app'",
+            };
+            format!("{label} of loader {loader}")
+        };
+        if left == right {
+            format!(" ({first} and {second} are in {})", location(left))
+        } else {
+            format!(
+                " ({first} is in {}; {second} is in {})",
+                location(left),
+                location(right)
+            )
+        }
+    }
+
+    pub fn member_access_context(&self, caller: u32, owner: u32) -> String {
+        self.access_context(
+            &self.binary_name(caller),
+            self.module_name(caller),
+            &self.binary_name(owner),
+            self.module_name(owner),
+        )
+    }
+
+    pub fn check_type_access(&self, from: &str, target: u32, access: TypeAccess) -> Result<()> {
         let target_name = self.name(target);
         let from_unit = self.origins.get(from).map(|&(unit, _)| unit);
         // A class defined by the outer archive cannot link against a class
@@ -855,14 +926,48 @@ impl<R: Read + Seek> Classes<R> {
             return Err(LinkageFailure::missing_class(target_name).into());
         }
         if self.access(target) & PUBLIC == 0 {
-            ensure!(
-                package(from) == package(target_name)
-                    && self.same_defining_loader(from, target_name),
-                LinkageFailure::new(
-                    Builtin::IllegalAccessError,
-                    format_args!("{from} cannot access class {target_name}"),
-                )
-            );
+            if package(from) != package(target_name)
+                || !self.same_defining_loader(from, target_name)
+            {
+                let from_module = self
+                    .archive_module_of(from)
+                    .map(|unit| self.archive_modules()[&unit].name.as_str());
+                let target_module = self.module_name(target);
+                let from = from.replace('/', ".");
+                let target_name = target_name.replace('/', ".");
+                let (mut message, first, second, left, right) = match access {
+                    TypeAccess::Superclass | TypeAccess::Superinterface => {
+                        let kind = if access == TypeAccess::Superclass {
+                            "superclass"
+                        } else {
+                            "superinterface"
+                        };
+                        (
+                            format!("class {from} cannot access its {kind} {target_name}"),
+                            &from,
+                            &target_name,
+                            from_module,
+                            target_module,
+                        )
+                    }
+                    _ if self.target_release() == 8 => {
+                        return Err(access.denied(format!(
+                            "tried to access class {target_name} from class {from}"
+                        )));
+                    }
+                    _ => (
+                        format!("failed to access class {target_name} from class {from}"),
+                        &target_name,
+                        &from,
+                        target_module,
+                        from_module,
+                    ),
+                };
+                if self.target_release() >= 9 {
+                    message.push_str(&self.access_context(first, left, second, right));
+                }
+                return Err(access.denied(message));
+            }
             return Ok(());
         }
         // Intrinsics also link Java implementation classes. Their calls use
@@ -880,7 +985,7 @@ impl<R: Read + Seek> Classes<R> {
         if from_module == Some(target_module) {
             return Ok(());
         }
-        let lacks_readability = require_readability
+        let lacks_readability = access != TypeAccess::Service
             && from_module.is_some()
             && !self.archive.module_reads(from_unit, target_module);
         let package = package(target_name).replace('/', ".");
@@ -898,9 +1003,14 @@ impl<R: Read + Seek> Classes<R> {
         };
         let from = from.replace('/', ".");
         let target_name = target_name.replace('/', ".");
-        Err(LinkageFailure::with_message(Builtin::IllegalAccessError, format_args!(
-            "class {from} (in {from_module_label}) cannot access class {target_name} (in module {target_module}) because {reason}"
-        )).into())
+        let prefix = match access {
+            TypeAccess::Superclass => "superclass access check failed: ",
+            TypeAccess::Superinterface => "superinterface check failed: ",
+            _ => "",
+        };
+        Err(access.denied(format!(
+            "{prefix}class {from} (in {from_module_label}) cannot access class {target_name} (in module {target_module}) because {reason}"
+        )))
     }
 
     pub fn can_override_member_access(&self, caller: u32, owner: u32, flags: u16) -> bool {
@@ -932,7 +1042,10 @@ impl<R: Read + Seek> Classes<R> {
         }
         let caller_name = self.name(caller);
         let service_name = self.name(service);
-        if self.check_type_access(caller_name, service, false).is_err() {
+        if self
+            .check_type_access(caller_name, service, TypeAccess::Service)
+            .is_err()
+        {
             return false;
         }
         let same_package = package(caller_name) == package(service_name)
@@ -1118,8 +1231,42 @@ impl<R: Read + Seek> Classes<R> {
             .names()
     }
 
+    // WEB-INF/beans.xml belongs to WEB-INF/classes, even though the archive
+    // reader stores web resources in a separate unit from application classes.
+    pub fn bean_descriptors(
+        &mut self,
+        mut read: impl FnMut(usize, &[u8]) -> Result<()>,
+    ) -> Result<()> {
+        for unit in 0..self.archive.units().len() {
+            let source = &self.archive.units()[unit];
+            let (owner, name) = match source.scope {
+                Scope::WebRoot | Scope::Launcher
+                    if matches!(self.archive.kind(), Kind::War | Kind::SpringBootWar) =>
+                {
+                    (0, "WEB-INF/beans.xml")
+                }
+                Scope::Application | Scope::Dependency | Scope::Provided => {
+                    (unit, "META-INF/beans.xml")
+                }
+                _ => continue,
+            };
+            if let Ok(index) = source
+                .entries
+                .binary_search_by(|e| e.name.as_str().cmp(name))
+            {
+                let location = format!("{}!/{name}", source.path);
+                let bytes = self.archive.read_entry(unit, index)?;
+                read(owner, &bytes).with_context(|| location)?;
+            }
+        }
+        Ok(())
+    }
+
     // Index classfile edges without linking every unrelated dependency in a WAR.
-    pub fn bean_subtypes(&mut self) -> HashMap<String, Vec<String>> {
+    pub fn bean_subtypes(
+        &mut self,
+        mut observe: impl FnMut(&ClassFile),
+    ) -> HashMap<String, Vec<String>> {
         let mut children = HashMap::<String, Vec<String>>::new();
         for name in self.classpath_class_names() {
             let Some(file) = self
@@ -1129,6 +1276,7 @@ impl<R: Read + Seek> Classes<R> {
             else {
                 continue;
             };
+            observe(&file);
             for parent in file.super_class.iter().chain(&file.interfaces) {
                 children
                     .entry(parent.clone())
@@ -1262,6 +1410,25 @@ impl<R: Read + Seek> Classes<R> {
             Visit(String),
             Define(ClassFile),
         }
+        // Active definitions are the ancestors of the failed lookup. Pending
+        // sibling interfaces must not contribute to its loader stack.
+        let trace = |mut error: anyhow::Error, active: &HashSet<String>, classes: &Self| {
+            if let Some(failure) = error.downcast_mut::<LinkageFailure>() {
+                for name in active {
+                    if failure.message.as_deref() == Some(name)
+                        && failure.definitions.direct.is_none()
+                    {
+                        continue;
+                    }
+                    if classes.launcher_class(name) {
+                        failure.definitions.system += 1;
+                    } else {
+                        failure.definitions.application += 1;
+                    }
+                }
+            }
+            error
+        };
         let mut pending = vec![Load::Visit(class.to_owned())];
         let mut visiting = HashSet::new();
         while let Some(step) = pending.pop() {
@@ -1284,25 +1451,21 @@ impl<R: Read + Seek> Classes<R> {
                         self.load_builtin(builtin);
                         continue;
                     }
-                    ensure!(
-                        !name.starts_with('[') && visiting.insert(name.clone()),
-                        "invalid or cyclic class hierarchy at {name}"
-                    );
-                    let file = self.read(&name).map_err(|mut error| {
-                        if let Some(failure) = error.downcast_mut::<LinkageFailure>() {
-                            // Pending visits are siblings, not callers of the failed load.
-                            for step in &pending {
-                                if let Load::Define(file) = step {
-                                    if self.launcher_class(&file.name) {
-                                        failure.definitions.system += 1;
-                                    } else {
-                                        failure.definitions.application += 1;
-                                    }
-                                }
-                            }
-                        }
-                        error
-                    })?;
+                    ensure!(!name.starts_with('['), "invalid class hierarchy at {name}");
+                    if !visiting.insert(name.clone()) {
+                        return Err(trace(
+                            LinkageFailure::definition(
+                                DefinitionError::Circular,
+                                format_args!("{name}"),
+                            )
+                            .into(),
+                            &visiting,
+                            self,
+                        ));
+                    }
+                    let file = self
+                        .read(&name)
+                        .map_err(|error| trace(error, &visiting, self))?;
                     let parent = file.super_class.clone().context("missing superclass")?;
                     ensure!(
                         file.access & INTERFACE == 0 || parent == OBJECT_NAME,
@@ -1314,8 +1477,10 @@ impl<R: Read + Seek> Classes<R> {
                     pending.push(Load::Visit(parent));
                 }
                 Load::Define(file) => {
-                    visiting.remove(&file.name);
-                    self.define(file)?;
+                    let name = file.name.clone();
+                    self.define(file)
+                        .map_err(|error| trace(error, &visiting, self))?;
+                    visiting.remove(&name);
                 }
             }
         }
@@ -1345,7 +1510,7 @@ impl<R: Read + Seek> Classes<R> {
 
     fn absent_verification_type(&mut self, name: &str, error: &anyhow::Error) -> Option<u32> {
         let failure = error.downcast_ref::<LinkageFailure>()?;
-        if failure.class != Builtin::NoClassDefFoundError {
+        if failure.class != Builtin::NoClassDefFoundError && failure.definitions.direct.is_none() {
             return None;
         }
         let missing_dependency = failure.message.as_deref()?;
@@ -1395,14 +1560,117 @@ impl<R: Read + Seek> Classes<R> {
             .map(|kind| kind.missing_dependency.as_str())
     }
 
+    pub fn declared_final_methods(&self, owner: u32) -> Vec<(String, String, bool)> {
+        use crate::wasm::dynamic_class::required_override_package;
+        let release = self.target_release();
+        if let Some(file) = self.file(owner) {
+            file.methods
+                .iter()
+                .filter_map(|method| {
+                    let package = required_override_package(method.access, &method.name)?;
+                    Some((method.name.clone(), method.descriptor.clone(), package))
+                })
+                .collect::<Vec<_>>()
+        } else if let Some(builtin) = self.builtin(owner) {
+            super::reflection::builtin_signatures(builtin)
+                .into_iter()
+                .filter_map(|(name, descriptor)| {
+                    let method = self.builtin_method(owner, &name, &descriptor)?;
+                    let package = required_override_package(method.access(release), &name)?;
+                    Some((name, descriptor, package))
+                })
+                .collect()
+        } else {
+            Vec::new()
+        }
+    }
+
+    // An illegal override fails class definition even if the method is never
+    // invoked. Inspect all ancestors, including package methods hidden by an
+    // intermediate class in another runtime package.
+    fn check_final_overrides(&mut self, file: &ClassFile, parent: u32) -> Result<()> {
+        use crate::wasm::dynamic_class::{can_override, final_override_message};
+        let mut candidates = file
+            .methods
+            .iter()
+            .filter(|m| can_override(m.access, &m.name))
+            .peekable();
+        if candidates.peek().is_none() {
+            return Ok(());
+        }
+        let mut current = Some(parent);
+        while let Some(owner) = current {
+            if !self.final_methods.contains_key(&owner) {
+                let methods = self.declared_final_methods(owner);
+                self.final_methods.insert(owner, methods);
+            }
+            let methods = &self.final_methods[&owner];
+            if !methods.is_empty() {
+                let base = self.name(owner);
+                let same_package = package(base) == package(&file.name)
+                    && self.same_defining_loader(base, &file.name);
+                for method in candidates.clone() {
+                    if methods.iter().any(|(name, descriptor, local)| {
+                        (!local || same_package)
+                            && name == &method.name
+                            && descriptor == &method.descriptor
+                    }) {
+                        let release = self.target_release();
+                        let message = final_override_message(
+                            release,
+                            &file.name,
+                            base,
+                            &method.name,
+                            &method.descriptor,
+                        );
+                        let kind = if release < 17 {
+                            DefinitionError::Verify
+                        } else {
+                            DefinitionError::Incompatible
+                        };
+                        return Err(
+                            LinkageFailure::definition(kind, format_args!("{message}")).into()
+                        );
+                    }
+                }
+            }
+            current = self.parent(owner);
+        }
+        Ok(())
+    }
+
     fn define(&mut self, file: ClassFile) -> Result<()> {
         let parent = self.indices[file.super_class.as_deref().context("missing superclass")?];
-        ensure!(
-            self.access(parent) & (FINAL | INTERFACE) == 0,
-            "{} has invalid superclass {}",
-            file.name,
-            self.name(parent)
-        );
+        let release = self.target.release();
+        if self.is_interface(parent) {
+            return Err(LinkageFailure::definition(
+                DefinitionError::Incompatible,
+                format_args!(
+                    "class {} has interface {} as super class",
+                    file.name.replace('/', "."),
+                    self.binary_name(parent)
+                ),
+            )
+            .into());
+        }
+        if self.access(parent) & FINAL != 0 {
+            if release <= 11 {
+                return Err(LinkageFailure::definition(
+                    DefinitionError::Verify,
+                    format_args!("Cannot inherit from final class"),
+                )
+                .into());
+            }
+            return Err(LinkageFailure::definition(
+                DefinitionError::Incompatible,
+                format_args!(
+                    "class {} cannot inherit from final class {}",
+                    file.name.replace('/', "."),
+                    self.binary_name(parent)
+                ),
+            )
+            .into());
+        }
         let interfaces: Vec<_> = file
             .interfaces
             .iter()
@@ -1410,15 +1678,44 @@ impl<R: Read + Seek> Classes<R> {
             .collect();
         let mut unique = HashSet::new();
         for &interface in &interfaces {
+            if !self.is_interface(interface) {
+                let message = if release == 8 {
+                    "Implementing class".into()
+                } else {
+                    let name = self.binary_name(interface);
+                    let module = self
+                        .module_name(interface)
+                        .map_or_else(|| "unnamed module".into(), |name| format!("module {name}"));
+                    let loader = match self.system_module(interface).map(|m| m.loader) {
+                        Some(0) => "'bootstrap'",
+                        Some(super::resource::PLATFORM) => "'platform'",
+                        _ => "'app'",
+                    };
+                    format!(
+                        "class {} can not implement {name}, because it is not an interface ({name} is in {module} of loader {loader})",
+                        file.name.replace('/', ".")
+                    )
+                };
+                return Err(LinkageFailure::definition(
+                    DefinitionError::Incompatible,
+                    format_args!("{message}"),
+                )
+                .into());
+            }
             ensure!(
-                self.is_interface(interface) && unique.insert(interface),
+                unique.insert(interface),
                 "{} has invalid or duplicate superinterface {}",
                 file.name,
                 self.name(interface)
             );
         }
         for dependency in std::iter::once(parent).chain(interfaces.iter().copied()) {
-            self.check_type_access(&file.name, dependency, true)?;
+            let access = if dependency == parent {
+                TypeAccess::Superclass
+            } else {
+                TypeAccess::Superinterface
+            };
+            self.check_type_access(&file.name, dependency, access)?;
             if let Some(file_of_parent) = self.file(dependency)
                 && let Some(permitted) = &file_of_parent.permitted_subclasses
                 && (!permitted.contains(&file.name)
@@ -1426,16 +1723,25 @@ impl<R: Read + Seek> Classes<R> {
                     || file.access & PUBLIC == 0
                         && package(&file.name) != package(self.name(dependency)))
             {
-                return Err(LinkageFailure::new(
-                    Builtin::IncompatibleClassChangeError,
-                    format_args!(
-                        "{} is not a permitted direct subtype of {}",
-                        file.name, file_of_parent.name,
-                    ),
+                let name = file.name.replace('/', ".");
+                let base = self.binary_name(dependency);
+                let message = if release >= 25 && !permitted.contains(&file.name) {
+                    format!(
+                        "Failed listed permitted subclass check: class {name} is not a permitted subclass of {base}"
+                    )
+                } else if self.is_interface(dependency) {
+                    format!("class {name} cannot implement sealed interface {base}")
+                } else {
+                    format!("class {name} cannot inherit from sealed class {base}")
+                };
+                return Err(LinkageFailure::definition(
+                    DefinitionError::Incompatible,
+                    format_args!("{message}"),
                 )
                 .into());
             }
         }
+        self.check_final_overrides(&file, parent)?;
         let mut fields = self.layouts[parent as usize].fields.clone();
         for field in file
             .fields
@@ -1543,6 +1849,19 @@ impl<R: Read + Seek> Classes<R> {
 
     /// A CDI client proxy is assignable to the concrete bean as well as
     /// its interfaces. Only forwarded methods access contextual state.
+    pub fn define_product_holder(&mut self, owner: u32) -> u32 {
+        if self.shared_builtin_state() {
+            self.define_nominal_type_marker(&format!(
+                "{}#product#{}",
+                self.name(owner),
+                self.count()
+            ));
+        }
+        let class = self.define_hidden(owner, "ProductContext", vec![], &[Value::Ref(OBJECT)]);
+        self.layouts[class as usize].fields[0].mutable = true;
+        class
+    }
+
     pub fn define_client_proxy(&mut self, parent: u32) -> u32 {
         if self.shared_builtin_state() {
             self.define_nominal_type_marker(&format!(
@@ -1550,6 +1869,9 @@ impl<R: Read + Seek> Classes<R> {
                 self.name(parent),
                 self.count()
             ));
+        }
+        if self.is_interface(parent) {
+            return self.define_hidden(parent, "ClientProxy", vec![parent], &[]);
         }
         let class = self.define_hidden(parent, "ClientProxy", vec![], &[]);
         let fields = self.layouts[parent as usize].fields.clone();
@@ -1770,12 +2092,32 @@ impl<R: Read + Seek> Classes<R> {
                 self.linked_names.sources.get(class).cloned(),
                 hidden_name,
             )
+            .map_err(|error| {
+                if let Some(version) =
+                    error.downcast_ref::<crate::java::binary_archive::UnsupportedVersion>()
+                {
+                    let message = version.message(Some(class));
+                    error.context(LinkageFailure::definition(
+                        DefinitionError::Version,
+                        format_args!("{message}"),
+                    ))
+                } else {
+                    error
+                }
+            })
             .with_context(|| format!("{}/{class}.class", self.archive.units()[unit].path))?;
-            ensure!(
-                parsed.name == class,
-                "{class}.class declares class {}",
-                parsed.name
-            );
+            if parsed.name != class {
+                let message = crate::wasm::dynamic_class::wrong_name_message(
+                    self.target,
+                    class,
+                    &parsed.name,
+                );
+                return Err(LinkageFailure::definition(
+                    DefinitionError::WrongName,
+                    format_args!("{message}"),
+                )
+                .into());
+            }
             if parsed.runtime_binding {
                 declarations.push(parsed);
                 continue;
@@ -2329,6 +2671,11 @@ impl<R> Classes<R> {
 
     pub fn shared_builtin_state(&self) -> bool {
         self.builtin_abi == BuiltinAbi::SharedState
+    }
+
+    /// Class metadata read by the host must use the ID stored in the mirror.
+    pub fn mirror_id(&self, class: u32) -> i32 {
+        self.shared_mirror_id(class).unwrap_or(class as i32)
     }
 
     pub fn shared_mirror_id(&self, mut class: u32) -> Option<i32> {

@@ -31,7 +31,7 @@ pub(super) enum Launch {
         binary_name: u32,
         dependency: Option<u32>,
         signature_loader: Option<u8>,
-        definitions: exceptions::DefinitionDepth,
+        definitions: exceptions::DefinitionTrace,
     },
     Missing {
         class: u32,
@@ -57,7 +57,12 @@ pub(super) struct Entry {
 // Keep these diagnostics separate from Java uncaught-exception dispatch.
 pub(super) enum Failure<'a> {
     Load(&'a str),
-    Signature(&'a str),
+    Definition(
+        exceptions::DefinitionError,
+        &'a str,
+        exceptions::DefinitionTrace,
+    ),
+    Signature(&'a super::signature_resolution::SignatureFailure),
     Missing,
     NotStatic,
     ReturnType,
@@ -70,13 +75,73 @@ impl Failure<'_> {
         let name = class.replace('/', ".");
         let signature = "define the main method as:\n   public static void main(String[] args)";
         let text = match self {
-            Self::Signature(missing) if linker.classes.target_release() == 8 => format!(
-                "A JNI error has occurred, please check your installation and try again\nException in thread \"main\" java.lang.NoClassDefFoundError: {missing}\nCaused by: java.lang.ClassNotFoundException: {}",
-                super::signature_resolution::missing_binary_name(missing)
-            ),
-            Self::Signature(missing) => format!(
-                "Unable to initialize main class {name}\nCaused by: java.lang.NoClassDefFoundError: {missing}"
-            ),
+            Self::Signature(failure) => {
+                let detail = &failure.detail;
+                let kind = failure.definitions.direct;
+                let error = kind
+                    .map_or(
+                        Builtin::NoClassDefFoundError,
+                        exceptions::DefinitionError::builtin,
+                    )
+                    .name()
+                    .replace('/', ".");
+                if linker.classes.target_release() == 8 {
+                    let mut message = format!(
+                        "A JNI error has occurred, please check your installation and try again\nException in thread \"main\" {error}: {detail}"
+                    );
+                    if kind.is_none() {
+                        message.push_str("\nCaused by: java.lang.ClassNotFoundException: ");
+                        message.push_str(&super::signature_resolution::missing_binary_name(detail));
+                    }
+                    message
+                } else {
+                    format!("Unable to initialize main class {name}\nCaused by: {error}: {detail}")
+                }
+            }
+            Self::Definition(kind, detail, trace) => {
+                let error = kind.builtin().name().replace('/', ".");
+                if let Some(module) = linker.classes.archive_modules().get(&0) {
+                    let prefix = if linker.classes.target_release() >= 25 {
+                        "Caused by: "
+                    } else {
+                        "\t"
+                    };
+                    format!(
+                        "Unable to load main class {name} in module {}\n{prefix}{error}: {detail}",
+                        module.name
+                    )
+                } else if linker.classes.target_release() == 8 {
+                    use std::fmt::Write;
+                    let mut message = format!(
+                        "A JNI error has occurred, please check your installation and try again\nException in thread \"main\" {error}: {detail}"
+                    );
+                    for _ in 0..trace.application + trace.system {
+                        for frame in super::resource::delegation::system_definition_frames(8) {
+                            write!(message, "\n\tat {}.{}(", frame.class, frame.method).unwrap();
+                            if frame.line == -2 {
+                                message.push_str("Native Method)");
+                            } else {
+                                write!(
+                                    message,
+                                    "{}:{})",
+                                    frame.file.as_deref().unwrap_or("Unknown Source"),
+                                    frame.line
+                                )
+                                .unwrap();
+                            }
+                        }
+                        message.push_str(
+                            "\n\tat java.lang.ClassLoader.loadClass(ClassLoader.java:351)",
+                        );
+                    }
+                    message.push_str("\n\tat sun.launcher.LauncherHelper.checkAndLoadMain(LauncherHelper.java:621)");
+                    message
+                } else {
+                    format!(
+                        "LinkageError occurred while loading main class {name}\n\t{error}: {detail}"
+                    )
+                }
+            }
             Self::Load(missing) => {
                 let mut text = format!("Could not find or load main class {name}");
                 if linker.classes.target_release() > 8 {

@@ -1,7 +1,9 @@
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.net.URL;
+import java.net.URLClassLoader;
 import java.nio.charset.StandardCharsets;
+import java.util.Collections;
 import java.util.Enumeration;
 import java.util.Locale;
 
@@ -44,8 +46,36 @@ public class ManifestDirectoryResourcesProbe {
         }
     }
 
+    private static void scopedLookup() throws Exception {
+        URL base = ClassLoader.getSystemResource("settings/");
+        try (URLClassLoader loader = new URLClassLoader(new URL[]{base}, null)) {
+            for (String name : new String[]{"shared.txt", "./shared.txt", "nested/../shared.txt",
+                    "nested/value.txt", "/settings/shared.txt", "../settings/shared.txt",
+                    "../outside.txt", "empty/", "", "nested/../../outside.txt", "missing"}) {
+                URL found = loader.findResource(name);
+                System.out.println(name + " " + (found != null));
+                if (found != null && name.endsWith(".txt")) print(loader.getResourceAsStream(name));
+            }
+        }
+        URL nested = new URL(base, "nested/");
+        try (URLClassLoader loader = new URLClassLoader(new URL[]{nested}, null)) {
+            print(loader.getResourceAsStream("value.txt"));
+            System.out.println(loader.findResource("../shared.txt") == null);
+        }
+        // The manifest mixes two directories and one JAR. Only the JAR
+        // accepts a path starting at its archive root.
+        URL[] roots = Collections.list(ClassLoader.getSystemResources("settings/")).toArray(new URL[0]);
+        try (URLClassLoader loader = new URLClassLoader(roots, null)) {
+            for (String path : new String[]{"shared.txt", "/settings/shared.txt"}) {
+                Enumeration<URL> matches = loader.findResources(path);
+                while (matches.hasMoreElements()) print(matches.nextElement().openStream());
+            }
+        }
+    }
+
     public static void main(String[] args) throws Exception {
         System.out.println(ManifestDirectoryLibrary.value());
+        scopedLookup();
         changeLocale();
         list("");
         list("settings");
@@ -55,6 +85,18 @@ public class ManifestDirectoryResourcesProbe {
         list("settings/missing/");
         list("settings/nested/");
         list("settings/shared.txt");
+        list("./settings/shared.txt");
+        list("settings/./shared.txt");
+        list("settings/nested/../shared.txt");
+        list("settings//shared.txt");
+        list("settings/../settings/shared.txt");
+        list("settings/empty/.");
+        list("/settings/shared.txt");
+        list("../settings/shared.txt");
+        System.out.println(ManifestDirectoryResourcesProbe.class.getResource("/settings/./shared.txt") != null);
+        try (InputStream stream = ClassLoader.getSystemResourceAsStream("settings/nested/../shared.txt")) {
+            System.out.println(stream == null ? -1 : stream.read());
+        }
         System.out.println(ManifestDirectoryResourcesProbe.class.getResource("/settings/") != null);
         try (InputStream input = ClassLoader.getSystemResourceAsStream("settings/empty/")) {
             System.out.println(input == null ? "missing" : input.read());

@@ -53,10 +53,30 @@ impl Method {
                 &mut code,
             )?,
             Op::RequestText => locals = super::request_value::text(linker, &mut code)?,
+            // Instant and Duration use the same (seconds, nanos) representation
+            // and the same comparison and hash algorithms.
+            Op::DurationValue(method) => return method.emit(class, linker, code),
+            Op::DurationGet => locals = duration::get_unit(class, linker, &mut code)?,
+            Op::DurationUnits => {
+                super::super::period::units(&["SECONDS", "NANOS"], linker, &mut code)?
+            }
+            Op::DurationPositive => duration::positive(class, &mut code),
+            Op::DurationWith(nanos) => locals = duration::with(class, nanos, linker, &mut code)?,
+            Op::DurationShift(scale, minus) => {
+                locals = duration::shift(class, scale, minus, linker, &mut code)?
+            }
+            Op::DurationFrom => locals = duration::from(linker, &mut code)?,
+            Op::DurationAdjust(minus) => duration::adjust(class, minus, linker, &mut code)?,
+            Op::DurationTruncate => {
+                locals = super::super::instant::truncate(class, false, linker, &mut code)?
+            }
             Op::DurationUnit => locals = duration::unit(class, linker, &mut code)?,
             Op::DurationParse => locals = duration::parse(linker, &mut code)?,
             Op::DurationNegate(abs) => locals = duration::negate(class, abs, linker, &mut code),
             Op::DurationAdd(subtract) => duration::add(class, subtract, linker, &mut code)?,
+            Op::DurationArithmetic(op) => {
+                locals = duration::arithmetic(class, op, linker, &mut code)?
+            }
             Op::DurationBetween => {
                 locals = super::super::chrono::duration_between(class, linker, &mut code)?
             }

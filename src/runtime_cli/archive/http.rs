@@ -17,6 +17,7 @@ mod headers;
 mod incoming;
 pub(super) mod inet_address;
 mod interim;
+pub(in crate::runtime_cli) mod keep_alive;
 pub(in crate::runtime_cli) mod local_address;
 mod network_interface;
 pub(in crate::runtime_cli) mod proxy;
@@ -385,6 +386,10 @@ fn send_with_policy<T: 'static>(
         let source = request.upload();
         let wake = Arc::clone(&runtime_state(caller.data_mut()).stages.ready);
         let tasks = asynchronous::get_or_create(&mut caller, &client)?;
+        tasks
+            .cleartext
+            .http1
+            .configure(runtime_state(caller.data_mut()), release);
         let job = asynchronous::spawn(tasks, wake, Some(request), options)?;
         let result = match job.drive_transfer(&mut caller, runtime_state)? {
             asynchronous::Completion::Transfer(result) => result,
@@ -1247,7 +1252,7 @@ async fn transfer(
                     .extensions_mut()
                     .insert(http_tls::chunk_control::Recording::default());
             }
-            let prefer_http2 = request.prefers_http2(version);
+            let mut prefer_http2 = request.prefers_http2(version);
             let mut read_timeout = None;
             let mut peer = None;
             // A TCP retry shares the original connect timeout. A new HTTP
@@ -1275,6 +1280,18 @@ async fn transfer(
                     let (response, driver, session) =
                         connection.send(outgoing, legacy.read_gate.clone()).await?;
                     (response, Some(driver), session)
+                } else if (proxy.is_some() || tunnel)
+                    && let Some(client) = owner
+                    && let Some(socket) = client.cleartext.http1.route(
+                        &mut outgoing,
+                        proxy.as_ref(),
+                        &tls,
+                        &mut prefer_http2,
+                    )?
+                {
+                    let session = socket.session.clone();
+                    let response = socket.exchange(outgoing, options).await?;
+                    (response, None, session)
                 } else if let Some(proxy) = &proxy {
                     http_tls::send_proxy(
                         outgoing,
@@ -1296,10 +1313,14 @@ async fn transfer(
                     )
                     .await?;
                     (response, connection, Some(session))
-                } else if prefer_http2 {
-                    let (response, connection) =
-                        cleartext::send(outgoing, options, owner.map(|client| &client.cleartext))
-                            .await?;
+                } else if prefer_http2 || owner.is_some() {
+                    let (response, connection) = cleartext::send(
+                        outgoing,
+                        options,
+                        owner.map(|client| &client.cleartext),
+                        prefer_http2,
+                    )
+                    .await?;
                     (response, connection, None)
                 } else {
                     let (response, connection) =

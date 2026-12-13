@@ -10,6 +10,14 @@ use crate::runtime_cli::archive::locale;
 use javawc::wasm::archive_runtime::chrono::{ABSENT, Field};
 
 type Handle = Rooted<ExternRef>;
+type TextEntries = Mutex<Vec<pattern::LookupEntry>>;
+
+fn entries<'a, T>(caller: &'a Caller<'_, T>, handle: &Handle) -> Result<&'a TextEntries> {
+    handle
+        .data(caller)?
+        .and_then(|value| value.downcast_ref())
+        .context("invalid date-time text lookup")
+}
 type Object = Rooted<StructRef>;
 
 struct Program {
@@ -59,6 +67,19 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
         MODULE,
         Import::ZonedBuilderNew.name(),
         |mut caller: Caller<'_, T>| ExternRef::new(&mut caller, Mutex::new(Pattern::default())),
+    )?;
+    linker.func_wrap(
+        MODULE,
+        Import::ZonedBuilderOptional.name(),
+        |caller: Caller<'_, T>, handle: Handle, start: i32| -> Result<i32> {
+            let mut pattern = builder(&caller, &handle)?.lock().unwrap();
+            if start != 0 {
+                pattern.optional_start();
+                Ok(1)
+            } else {
+                Ok(i32::from(pattern.optional_end()))
+            }
+        },
     )?;
     linker.func_wrap(
         MODULE,
@@ -112,6 +133,42 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
     )?;
     linker.func_wrap(
         MODULE,
+        Import::ZonedLookupNew.name(),
+        |mut caller: Caller<'_, T>| ExternRef::new(&mut caller, TextEntries::default()),
+    )?;
+    linker.func_wrap(
+        MODULE,
+        Import::ZonedLookupPut.name(),
+        |mut caller: Caller<'_, T>,
+         handle: Handle,
+         missing: i32,
+         key: i64,
+         text: Option<GuestArray>|
+         -> Result<()> {
+            let key = (missing == 0).then_some(key);
+            let label = text.map(|v| units(&mut caller, &v)).transpose()?;
+            entries(&caller, &handle)?
+                .lock()
+                .unwrap()
+                .push((key, label));
+            Ok(())
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
+        Import::ZonedBuilderLookup.name(),
+        |caller: Caller<'_, T>, handle: Handle, field: i32, lookup: Handle| -> Result<i32> {
+            let field = Field::at(field).context("invalid ChronoField index")?;
+            let values = std::mem::take(&mut *entries(&caller, &lookup)?.lock().unwrap());
+            let success = builder(&caller, &handle)?
+                .lock()
+                .unwrap()
+                .append_lookup(field, values);
+            Ok(i32::from(success))
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
         Import::ZonedBuilderNumber.name(),
         |mut caller: Caller<'_, T>,
          handle: Handle,
@@ -127,6 +184,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                 match operation {
                     0 => builder.append_value(field, None),
                     1 => builder.append_value(field, Some(min)),
+                    4 => builder.append_text(field, min),
                     2 | 3 => builder.append_fraction(field, min, max, operation == 3, release),
                     _ => unreachable!("invalid date-time formatter numeric operation"),
                 }
@@ -158,7 +216,11 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
         |mut caller: Caller<'_, T>, handle: Handle, locale: Object, release: i32| {
             let locale = locale::decimal_locale(&mut caller, &locale)?;
             let names = date_format::symbols(release, &locale).time_names();
-            let pattern = builder(&caller, &handle)?.lock().unwrap().clone();
+            let pattern = {
+                let mut active = builder(&caller, &handle)?.lock().unwrap();
+                active.close_optionals();
+                active.clone()
+            };
             ExternRef::new(
                 &mut caller,
                 Program {

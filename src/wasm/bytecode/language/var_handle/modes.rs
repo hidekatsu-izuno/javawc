@@ -22,7 +22,7 @@ pub(super) const METHODS: &[(&str, &str, Method)] = &[
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Group {
+pub(in crate::wasm::bytecode::language) enum Group {
     Load,
     Write,
     Compare,
@@ -36,7 +36,7 @@ use Group::*;
 macro_rules! modes {
     ($($constant:ident $method:ident $group:ident),* $(,)?) => {
         pub(in crate::wasm::bytecode) const NAMES: &[&str] = &[$(stringify!($constant)),*];
-        pub(super) const ACCESS: &[(&str, &str, Group)] = &[$((
+        pub(in crate::wasm::bytecode::language) const ACCESS: &[(&str, &str, Group)] = &[$((
             stringify!($method),
             match $group {
                 Write => ERASED_SET,

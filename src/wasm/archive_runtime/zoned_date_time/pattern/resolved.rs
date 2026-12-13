@@ -114,14 +114,9 @@ impl Parsed {
         if date.is_none() {
             remaining.extend(
                 [
-                    (
-                        if self.era {
-                            Field::YearOfEra
-                        } else {
-                            Field::Year
-                        },
-                        self.year,
-                    ),
+                    (Field::Year, self.year),
+                    (Field::YearOfEra, self.year_of_era),
+                    (Field::Era, self.era),
                     (Field::MonthOfYear, self.month),
                     (Field::DayOfMonth, self.day),
                     (Field::DayOfWeek, self.weekday),
@@ -215,7 +210,54 @@ impl Parsed {
         Ok(())
     }
 
-    fn date(&self, resolver: Resolver) -> Result<Option<i64>, ParseError> {
+    // Keep the three year-related fields independent until resolution. A
+    // strict parse without a sign or era can leave YearOfEra unresolved.
+    fn resolve_year(&mut self, resolver: Resolver) -> Result<(), ParseError> {
+        let Some(value) = self.year_of_era else {
+            if let Some(era) = self.era {
+                range("Era", era, 0, 1)?;
+            }
+            return Ok(());
+        };
+        if resolver != Resolver::Lenient && !(1..=MAX_YEAR + 1).contains(&value) {
+            return Err(ParseError::invalid(format!(
+                "Invalid value for YearOfEra (valid values 1 - 999999999/1000000000): {value}"
+            )));
+        }
+        let bce = match self.era {
+            Some(0) => true,
+            Some(1) => false,
+            Some(other) => {
+                return Err(ParseError::invalid(format!(
+                    "Invalid value for era: {other}"
+                )));
+            }
+            None => match self.year {
+                Some(year) => year <= 0,
+                None if resolver == Resolver::Strict => return Ok(()),
+                None => false,
+            },
+        };
+        let year = if bce {
+            1i64.checked_sub(value)
+                .ok_or_else(|| ParseError::invalid("long overflow"))?
+        } else {
+            value
+        };
+        if let Some(previous) = self.year
+            && previous != year
+        {
+            return Err(ParseError::invalid(format!(
+                "Conflict found: Year {previous} differs from Year {year}"
+            )));
+        }
+        self.year = Some(year);
+        self.year_of_era = None;
+        self.era = None;
+        Ok(())
+    }
+
+    fn date(&mut self, resolver: Resolver) -> Result<Option<i64>, ParseError> {
         if let Some(epoch) = self.unresolved(Field::EpochDay) {
             range(
                 "EpochDay",
@@ -225,10 +267,11 @@ impl Parsed {
             )?;
             let (year, month, day) = civil_date(epoch);
             for (name, parsed, actual) in [
-                ("Year", self.year.filter(|_| !self.era), year),
+                ("Year", self.year, year),
+                ("Era", self.era, i64::from(year >= 1)),
                 (
                     "YearOfEra",
-                    self.year.filter(|_| self.era),
+                    self.year_of_era,
                     if year >= 1 { year } else { 1 - year },
                 ),
                 ("MonthOfYear", self.month, i64::from(month)),
@@ -246,17 +289,21 @@ impl Parsed {
             }
             return Ok(Some(epoch));
         }
+        self.resolve_year(resolver)?;
         let (Some(year), Some(month), Some(day)) = (self.year, self.month, self.day) else {
             return Ok(None);
         };
-        if self.era && resolver != Resolver::Lenient {
-            range("YearOfEra", year, 1, MAX_YEAR)?;
-            if resolver == Resolver::Strict {
-                return Ok(None);
-            }
-        }
         let epoch = resolver.date(year, month, day)?;
         let (year, month, day) = civil_date(epoch);
+        if let Some(era) = self.era {
+            let actual = i64::from(year >= 1);
+            if actual != era {
+                return Err(ParseError::invalid(format!(
+                    "Conflict found: Field Era {actual} differs from Era {era} derived from {}",
+                    date_text(year, month, day),
+                )));
+            }
+        }
         if let Some(weekday) = self.weekday {
             let actual = (epoch + 3).rem_euclid(7) + 1;
             if actual != weekday {

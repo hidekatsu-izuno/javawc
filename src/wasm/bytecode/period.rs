@@ -1,4 +1,7 @@
-//! Immutable year, month, and day amounts in the ISO calendar.
+//! Immutable year, month, and day amounts with ISO and custom chronologies.
+
+mod amount;
+mod calendar;
 
 use std::io::{Read, Seek};
 
@@ -6,7 +9,7 @@ use anyhow::Result;
 use wasm_encoder::{BlockType, HeapType, Instruction as W, ValType};
 
 use crate::{
-    java::classfile::{PUBLIC, STATIC},
+    java::classfile::{BRIDGE, PUBLIC, STATIC, SYNTHETIC},
     wasm::archive_runtime::Import,
 };
 
@@ -20,23 +23,53 @@ use super::{
     instant::static_call,
     language,
     link::Linker,
-    local_date,
+    local_date, temporal, zoned_date_time,
 };
 
 pub(super) const FIELDS: &[ValType] = &[ValType::I32; 3];
 pub(super) const YEARS: u32 = 0;
 pub(super) const MONTHS: u32 = 1;
 pub(super) const DAYS: u32 = 2;
+const CUSTOM: Builtin = zoned_date_time::Class::PeriodImpl.builtin();
+const CALENDAR: u32 = 3;
 const OF: &str = "(III)Ljava/time/Period;";
 const SCALAR: &str = "(I)Ljava/time/Period;";
 const SHIFT: &str = "(J)Ljava/time/Period;";
 const RESULT: &str = "()Ljava/time/Period;";
 const DATE: Builtin = Builtin::LocalDate(local_date::Class::Date);
 const MATH: Builtin = Builtin::Language(language::Class::Math);
+const CHRONO: Builtin = Builtin::Temporal(temporal::Class::ChronoPeriod);
+const AMOUNT: Builtin = Builtin::Temporal(temporal::Class::Amount);
+const TEMPORAL: Builtin = Builtin::Temporal(temporal::Class::Temporal);
+const CHRONO_DATE: Builtin = Builtin::LocalDate(local_date::Class::Chrono);
+const FROM: &str = "(Ljava/time/temporal/TemporalAmount;)Ljava/time/Period;";
+const CHRONO_FROM: &str = "(Ljava/time/temporal/TemporalAmount;)Ljava/time/chrono/ChronoPeriod;";
+const CHRONO_UNTIL: &str = "(Ljava/time/chrono/ChronoLocalDate;)Ljava/time/chrono/ChronoPeriod;";
+const CHRONOLOGY: &str = "()Ljava/time/chrono/Chronology;";
+const APPLY: &str = "(Ljava/time/temporal/Temporal;)Ljava/time/temporal/Temporal;";
+const TEMPORAL_AMOUNT: &str = "(Ljava/time/temporal/TemporalAmount;)Ljava/time/temporal/Temporal;";
+const DATE_AMOUNT: &str = "(Ljava/time/temporal/TemporalAmount;)Ljava/time/LocalDate;";
+const TIME_AMOUNT: &str = "(Ljava/time/temporal/TemporalAmount;)Ljava/time/LocalTime;";
+const DATE_TIME_AMOUNT: &str = "(Ljava/time/temporal/TemporalAmount;)Ljava/time/LocalDateTime;";
+const CHRONO_DATE_AMOUNT: &str =
+    "(Ljava/time/temporal/TemporalAmount;)Ljava/time/chrono/ChronoLocalDate;";
+const CHRONO_TIME_AMOUNT: &str =
+    "(Ljava/time/temporal/TemporalAmount;)Ljava/time/chrono/ChronoLocalDateTime;";
 type Class = Builtin;
 
 #[derive(Clone, Copy)]
 pub(super) enum Method {
+    Custom(calendar::Op),
+    From,
+    Combine(bool),
+    Chronology,
+    Apply(bool),
+    Bridge(&'static str, &'static str, bool),
+    ChronoBetween,
+    ChronoSign(bool),
+    ChronoNegate,
+    Until(bool),
+    Adjust(bool, bool),
     Parse,
     Of,
     Unit(u32),
@@ -52,14 +85,38 @@ pub(super) enum Method {
     Shift(u32, bool),
     Multiply(bool),
     Normalize,
-    Equals,
-    Hash,
-    Text,
+    Equals(bool),
+    Hash(bool),
+    Text(bool),
 }
 
 impl Method {
     runtime_methods! {
         [pub(super) fn] class, name, descriptor => Self;
+        (CUSTOM, "getChronology", CHRONOLOGY) => Self::Get(CALENDAR),
+        (CUSTOM, "plus" | "minus", CHRONO_FROM) => Self::Custom(calendar::Op::Combine(name=="minus")),
+        (CUSTOM, "multipliedBy", "(I)Ljava/time/chrono/ChronoPeriod;") => Self::Custom(calendar::Op::Scale),
+        (CUSTOM, "normalized", "()Ljava/time/chrono/ChronoPeriod;") => Self::Custom(calendar::Op::Normalize),
+        (CUSTOM, "addTo" | "subtractFrom", APPLY) => Self::Custom(calendar::Op::Apply(name=="subtractFrom")),
+        (Builtin::Period, "from", FROM) => Self::From,
+        (Builtin::Period, "plus" | "minus", FROM) => Self::Combine(name=="minus"),
+        (Builtin::Period, "getChronology", "()Ljava/time/chrono/IsoChronology;") => Self::Chronology,
+        (Builtin::Period, "addTo" | "subtractFrom", APPLY) => Self::Apply(name=="subtractFrom"),
+        (Builtin::Period, "plus", CHRONO_FROM) => Self::Bridge("plus",FROM,true),
+        (Builtin::Period, "minus", CHRONO_FROM) => Self::Bridge("minus",FROM,true),
+        (Builtin::Period, "getChronology", CHRONOLOGY) => Self::Bridge("getChronology","()Ljava/time/chrono/IsoChronology;",false),
+        (Builtin::Period, "multipliedBy", "(I)Ljava/time/chrono/ChronoPeriod;") => Self::Bridge("multipliedBy",SCALAR,true),
+        (Builtin::Period, "normalized", "()Ljava/time/chrono/ChronoPeriod;") => Self::Bridge("normalized",RESULT,false),
+        (Builtin::Period, "negated", "()Ljava/time/chrono/ChronoPeriod;") => Self::Bridge("negated",RESULT,false),
+        (CHRONO, "between", "(Ljava/time/chrono/ChronoLocalDate;Ljava/time/chrono/ChronoLocalDate;)Ljava/time/chrono/ChronoPeriod;") => Self::ChronoBetween,
+        (CHRONO, "isZero" | "isNegative", "()Z") => Self::ChronoSign(name=="isNegative"),
+        (CHRONO, "negated", "()Ljava/time/chrono/ChronoPeriod;") => Self::ChronoNegate,
+        (DATE, "until", "(Ljava/time/chrono/ChronoLocalDate;)Ljava/time/Period;" | CHRONO_UNTIL) => Self::Until(descriptor==CHRONO_UNTIL),
+        (CHRONO_DATE, "plus" | "minus", CHRONO_DATE_AMOUNT | TEMPORAL_AMOUNT) => Self::Adjust(name=="minus",descriptor==TEMPORAL_AMOUNT),
+        (Builtin::ChronoLocalDateTime, "plus" | "minus", CHRONO_TIME_AMOUNT | TEMPORAL_AMOUNT) => Self::Adjust(name=="minus",descriptor==TEMPORAL_AMOUNT),
+        (DATE, "plus" | "minus", DATE_AMOUNT | CHRONO_DATE_AMOUNT | TEMPORAL_AMOUNT) => Self::Adjust(name=="minus",descriptor!=DATE_AMOUNT),
+        (Builtin::LocalDateTime, "plus" | "minus", DATE_TIME_AMOUNT | CHRONO_TIME_AMOUNT | TEMPORAL_AMOUNT) => Self::Adjust(name=="minus",descriptor!=DATE_TIME_AMOUNT),
+        (Builtin::LocalTime, "plus" | "minus", TIME_AMOUNT | TEMPORAL_AMOUNT) => Self::Adjust(name=="minus",descriptor!=TIME_AMOUNT),
         (Builtin::Period, "parse", "(Ljava/lang/CharSequence;)Ljava/time/Period;") => Self::Parse,
         (Builtin::Period, "of", OF) => Self::Of,
         (Builtin::Period, "ofYears", SCALAR) => Self::Unit(YEARS),
@@ -70,11 +127,11 @@ impl Method {
         (Builtin::Period, "getYears", "()I") => Self::Get(YEARS),
         (Builtin::Period, "getMonths", "()I") => Self::Get(MONTHS),
         (Builtin::Period, "getDays", "()I") => Self::Get(DAYS),
-        (Builtin::Period, "get", "(Ljava/time/temporal/TemporalUnit;)J") => Self::GetUnit,
-        (Builtin::Period, "getUnits", "()Ljava/util/List;") => Self::Units,
+        (Builtin::Period | CUSTOM, "get", "(Ljava/time/temporal/TemporalUnit;)J") => Self::GetUnit,
+        (Builtin::Period | CUSTOM, "getUnits", "()Ljava/util/List;") => Self::Units,
         (Builtin::Period, "toTotalMonths", "()J") => Self::Months,
-        (Builtin::Period, "isZero", "()Z") => Self::Zero,
-        (Builtin::Period, "isNegative", "()Z") => Self::Negative,
+        (Builtin::Period | CUSTOM, "isZero", "()Z") => Self::Zero,
+        (Builtin::Period | CUSTOM, "isNegative", "()Z") => Self::Negative,
         (Builtin::Period, "withYears", SCALAR) => Self::With(YEARS),
         (Builtin::Period, "withMonths", SCALAR) => Self::With(MONTHS),
         (Builtin::Period, "withDays", SCALAR) => Self::With(DAYS),
@@ -84,18 +141,29 @@ impl Method {
         (Builtin::Period, "multipliedBy", SCALAR) => Self::Multiply(false),
         (Builtin::Period, "negated", RESULT) => Self::Multiply(true),
         (Builtin::Period, "normalized", RESULT) => Self::Normalize,
-        (Builtin::Period, "equals", "(Ljava/lang/Object;)Z") => Self::Equals,
-        (Builtin::Period, "hashCode", "()I") => Self::Hash,
-        (Builtin::Period, "toString", "()Ljava/lang/String;") => Self::Text,
+        (Builtin::Period | CUSTOM, "equals", "(Ljava/lang/Object;)Z") => Self::Equals(class == CUSTOM),
+        (Builtin::Period | CUSTOM, "hashCode", "()I") => Self::Hash(class == CUSTOM),
+        (Builtin::Period | CUSTOM, "toString", "()Ljava/lang/String;") => Self::Text(class == CUSTOM),
     }
 
     pub(super) fn access(self) -> u16 {
         PUBLIC
             | if matches!(
                 self,
-                Self::Parse | Self::Of | Self::Unit(_) | Self::Weeks | Self::Between
+                Self::From
+                    | Self::ChronoBetween
+                    | Self::Parse
+                    | Self::Of
+                    | Self::Unit(_)
+                    | Self::Weeks
+                    | Self::Between
             ) {
                 STATIC
+            } else if matches!(
+                self,
+                Self::Bridge(..) | Self::Until(true) | Self::Adjust(_, true)
+            ) {
+                BRIDGE | SYNTHETIC
             } else {
                 0
             }
@@ -109,6 +177,77 @@ impl Method {
     ) -> Result<Body> {
         let mut locals = Vec::new();
         match self {
+            Self::Custom(op) => locals = calendar::emit(op, class, linker, &mut code)?,
+            Self::From | Self::ChronoSign(_) => {
+                locals = amount::read(self, class, linker, &mut code)?
+            }
+            Self::Combine(subtract) => amount::combine(class, subtract, linker, &mut code)?,
+            Self::Chronology => zoned_date_time::iso(linker, &mut code),
+            Self::Apply(subtract) => locals = amount::apply(class, subtract, linker, &mut code)?,
+            Self::Bridge(name, descriptor, argument) => {
+                code.push(W::LocalGet(0));
+                if argument {
+                    code.push(W::LocalGet(1));
+                }
+                code.push(W::Call(virtual_call(
+                    Builtin::Period,
+                    name,
+                    descriptor,
+                    linker,
+                )?));
+            }
+            Self::ChronoNegate => code.extend([
+                W::LocalGet(0),
+                W::I32Const(-1),
+                W::Call(virtual_call(
+                    CHRONO,
+                    "multipliedBy",
+                    "(I)Ljava/time/chrono/ChronoPeriod;",
+                    linker,
+                )?),
+            ]),
+            Self::ChronoBetween => {
+                amount::nonnull(0, "startDateInclusive", linker, &mut code);
+                amount::nonnull(1, "endDateExclusive", linker, &mut code);
+                code.extend([
+                    W::LocalGet(0),
+                    W::LocalGet(1),
+                    W::Call(virtual_call(CHRONO_DATE, "until", CHRONO_UNTIL, linker)?),
+                ]);
+            }
+            Self::Until(_) => {
+                code.extend([
+                    W::LocalGet(0),
+                    W::LocalGet(1),
+                    W::Call(static_call(
+                        class,
+                        DATE,
+                        "from",
+                        "(Ljava/time/temporal/TemporalAccessor;)Ljava/time/LocalDate;",
+                        linker,
+                    )?),
+                    W::Call(static_call(
+                        class,
+                        Builtin::Period,
+                        "between",
+                        "(Ljava/time/LocalDate;Ljava/time/LocalDate;)Ljava/time/Period;",
+                        linker,
+                    )?),
+                ]);
+            }
+            Self::Adjust(subtract, _) => {
+                code.extend([
+                    W::LocalGet(1),
+                    W::LocalGet(0),
+                    W::Call(virtual_call(
+                        AMOUNT,
+                        if subtract { "subtractFrom" } else { "addTo" },
+                        APPLY,
+                        linker,
+                    )?),
+                ]);
+                linker.checked_cast(class, 1, &mut code);
+            }
             Self::Parse => {
                 locals.extend([ValType::I32; 5]);
                 locals.push(PAYLOAD);
@@ -176,7 +315,7 @@ impl Method {
                 get_unit(class, linker, &mut code)?;
                 locals.push(PAYLOAD);
             }
-            Self::Units => units(linker, &mut code)?,
+            Self::Units => units(&UNIT_NAMES, linker, &mut code)?,
             Self::Months => total_months(class, &mut code),
             Self::Zero | Self::Negative => {
                 components_or(class, &mut code);
@@ -266,7 +405,7 @@ impl Method {
                 create(class, linker, &mut code)?;
                 locals.extend([ValType::I64, ValType::I32, ValType::I32]);
             }
-            Self::Equals => {
+            Self::Equals(custom) => {
                 code.extend([
                     W::LocalGet(1),
                     W::RefTestNonNull(HeapType::Concrete(class)),
@@ -278,16 +417,56 @@ impl Method {
                     field(class, slot, 1, &mut code);
                     code.extend([W::I32Eq, W::I32And]);
                 }
+                if custom {
+                    code.extend([W::If(BlockType::Result(ValType::I32))]);
+                    field(class, CALENDAR, 0, &mut code);
+                    field(class, CALENDAR, 1, &mut code);
+                    code.extend([
+                        W::Call(virtual_call(
+                            Builtin::Object,
+                            "equals",
+                            "(Ljava/lang/Object;)Z",
+                            linker,
+                        )?),
+                        W::Else,
+                        W::I32Const(0),
+                        W::End,
+                    ]);
+                }
                 code.extend([W::Else, W::I32Const(0), W::End]);
             }
-            Self::Hash => {
+            Self::Hash(custom) => {
                 field(class, YEARS, 0, &mut code);
                 for (slot, shift) in [(MONTHS, 8), (DAYS, 16)] {
                     field(class, slot, 0, &mut code);
                     code.extend([W::I32Const(shift), W::I32Rotl, W::I32Add]);
                 }
+                if custom {
+                    field(class, CALENDAR, 0, &mut code);
+                    code.extend([
+                        W::Call(virtual_call(Builtin::Object, "hashCode", "()I", linker)?),
+                        W::I32Xor,
+                    ]);
+                }
             }
-            Self::Text => period_text(class, linker, &mut code)?,
+            Self::Text(custom) => {
+                if custom {
+                    field(class, CALENDAR, 0, &mut code);
+                    code.extend([
+                        W::Call(virtual_call(
+                            Builtin::Object,
+                            "toString",
+                            "()Ljava/lang/String;",
+                            linker,
+                        )?),
+                        W::Call(word(" ", linker)),
+                    ]);
+                }
+                period_text(class, linker, &mut code)?;
+                if custom {
+                    code.push(W::Call(linker.concatenate_strings(3)));
+                }
+            }
         }
         code.push(W::End);
         Ok(Body::new(locals, code))
@@ -393,12 +572,16 @@ fn get_unit<R: Read + Seek>(
     Ok(())
 }
 
-fn units<R: Read + Seek>(linker: &mut Linker<R>, code: &mut Vec<W<'static>>) -> Result<()> {
+pub(super) fn units<R: Read + Seek>(
+    names: &[&'static str],
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
     let list = linker.builtin_instance(Builtin::Collections(collections::Class::ImmutableList));
     let cache = linker.global(Value::Ref(list));
     code.extend([W::GlobalGet(cache), W::RefIsNull, W::If(BlockType::Empty)]);
     collections::snapshot_list(linker, code, |linker, code| {
-        for name in UNIT_NAMES {
+        for &name in names {
             let unit = linker.object_constant(Builtin::ChronoUnit, name);
             code.extend([
                 W::Call(linker.initialize(unit.owner)),
@@ -407,7 +590,7 @@ fn units<R: Read + Seek>(linker: &mut Linker<R>, code: &mut Vec<W<'static>>) -> 
         }
         code.push(W::ArrayNewFixed {
             array_type_index: linker.classes.load("[Ljava/lang/Object;")?,
-            array_size: 3,
+            array_size: names.len() as u32,
         });
         Ok(())
     })?;
@@ -459,10 +642,9 @@ fn period_text<R: Read + Seek>(
     components_or(class, code);
     code.extend([
         W::I32Eqz,
-        W::If(BlockType::Empty),
+        W::If(BlockType::Result(PAYLOAD)),
         W::Call(word("P0D", linker)),
-        W::Return,
-        W::End,
+        W::Else,
     ]);
     let decimal = static_call(
         class,
@@ -489,6 +671,6 @@ fn period_text<R: Read + Seek>(
             W::End,
         ]);
     }
-    code.push(W::Call(linker.concatenate_strings(4)));
+    code.extend([W::Call(linker.concatenate_strings(4)), W::End]);
     Ok(())
 }

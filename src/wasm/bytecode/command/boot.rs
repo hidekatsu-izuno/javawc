@@ -365,8 +365,16 @@ pub(in crate::wasm::bytecode) fn throw_missing<R: Read + Seek>(
     binary_name: u32,
     dependency: Option<u32>,
     scope: u8,
-    definitions: exceptions::DefinitionDepth,
+    definitions: exceptions::DefinitionTrace,
 ) {
+    if let Some(kind) = definitions.direct {
+        exceptions::throw_new_with_message(
+            linker.exception(kind.builtin()),
+            W::Call(dependency.expect("definition error message")),
+            code,
+        );
+        return;
+    }
     if dependency.is_some() {
         exceptions::open_catch(code);
     }
@@ -396,7 +404,7 @@ pub(in crate::wasm::bytecode) fn throw_missing<R: Read + Seek>(
 
 pub(in crate::wasm::bytecode) fn definition_frames<R: Read + Seek>(
     classes: &mut Classes<R>,
-    depth: exceptions::DefinitionDepth,
+    depth: exceptions::DefinitionTrace,
     scope: u8,
 ) -> Vec<PlatformFrame> {
     use resource::delegation::{Step, system_definition_frames};

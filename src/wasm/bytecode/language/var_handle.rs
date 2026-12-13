@@ -1,5 +1,6 @@
 //! Signature-polymorphic access through array, byte-array view and field VarHandles.
 
+pub(in crate::wasm::bytecode) mod lazy;
 mod view;
 use view::{View, ViewAccess};
 pub(in crate::wasm::bytecode) mod fields;
@@ -30,6 +31,7 @@ use crate::{
 };
 
 use super::Class;
+use crate::wasm::archive_runtime::Import;
 
 const HANDLES: Builtin = Builtin::Language(Class::MethodHandles);
 pub(in crate::wasm::bytecode) const HANDLE: Builtin = Builtin::Language(Class::VarHandle);
@@ -62,6 +64,7 @@ const VIEWS: [(Primitive, Kind); 6] = [
 #[derive(Clone, Copy)]
 pub(in crate::wasm::bytecode) enum Method {
     Factory(Builtin),
+    Fence(Import),
     ArrayFactory,
     ArrayBehavior(bool),
     ErasedAccess,
@@ -71,6 +74,7 @@ pub(in crate::wasm::bytecode) enum Method {
     MethodName,
     Supported,
     ModeType,
+    ToMethodHandle,
     VariableType,
     CoordinateTypes,
     Description,
@@ -81,6 +85,11 @@ pub(in crate::wasm::bytecode) enum Method {
 
 impl Method {
     const METHODS: &[(&str, &str, Self)] = &[
+        ("fullFence", "()V", Self::Fence(Import::FullFence)),
+        ("acquireFence", "()V", Self::Fence(Import::AcquireFence)),
+        ("releaseFence", "()V", Self::Fence(Import::ReleaseFence)),
+        ("loadLoadFence", "()V", Self::Fence(Import::AcquireFence)),
+        ("storeStoreFence", "()V", Self::Fence(Import::ReleaseFence)),
         (
             "isAccessModeSupported",
             "(Ljava/lang/invoke/VarHandle$AccessMode;)Z",
@@ -90,6 +99,11 @@ impl Method {
             "accessModeType",
             "(Ljava/lang/invoke/VarHandle$AccessMode;)Ljava/lang/invoke/MethodType;",
             Self::ModeType,
+        ),
+        (
+            "toMethodHandle",
+            "(Ljava/lang/invoke/VarHandle$AccessMode;)Ljava/lang/invoke/MethodHandle;",
+            Self::ToMethodHandle,
         ),
         ("varType", "()Ljava/lang/Class;", Self::VariableType),
         (
@@ -204,6 +218,7 @@ impl Method {
         PUBLIC
             | match self {
                 Self::Factory(_)
+                | Self::Fence(_)
                 | Self::ArrayFactory
                 | Self::ModeValues
                 | Self::ModeValueOf
@@ -222,11 +237,13 @@ impl Method {
         code: &mut Vec<W<'static>>,
     ) -> Result<Vec<ValType>> {
         match self {
+            Self::Fence(import) => code.push(W::Call(linker.import(import))),
             Self::ModeValues => super::super::enums::values(MODE, linker, code)?,
             Self::ModeValueOf => super::super::enums::value_of(MODE, linker, code),
             Self::MethodName | Self::FromMethod => modes::name(self, linker, code),
             Self::Supported => modes::supported(linker, code)?,
             Self::ModeType => modes::method_type(linker, code)?,
+            Self::ToMethodHandle => super::method_handle::variable::create(linker, code)?,
             Self::Factory(kind) => factory(kind, linker, code)?,
             Self::ArrayFactory => {
                 nonnull(0, linker, code);
@@ -416,6 +433,40 @@ fn throw<R: Read + Seek>(error: Builtin, linker: &mut Linker<R>, code: &mut Vec<
     code.extend(exceptions::throw_new(linker.exception(error)));
 }
 
+// Unsupported access modes identify the requested operation in Java 25.
+// Factory argument failures and reflective native entry points are separate.
+fn unsupported_mode<R: Read + Seek>(
+    mode: &str,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) {
+    if linker.classes.target_release() >= 25 {
+        exceptions::throw_new_with_message(
+            linker.exception(Builtin::UnsupportedOperationException),
+            W::Call(concat::word(mode, linker)),
+            code,
+        );
+    } else {
+        throw(Builtin::UnsupportedOperationException, linker, code);
+    }
+}
+
+fn reject_final_write<R: Read + Seek>(
+    class: u32,
+    mode: &str,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) {
+    field(class, fields::MODIFIERS, 0, code);
+    code.extend([
+        W::I32Const(i32::from(FINAL)),
+        W::I32And,
+        W::If(BlockType::Empty),
+    ]);
+    unsupported_mode(mode, linker, code);
+    code.push(W::End);
+}
+
 /// A direct invokevirtual uses its own descriptor. Reflection still resolves only
 /// the public native declarations with their Object[] argument.
 pub(in crate::wasm::bytecode) fn is_access(name: &str) -> bool {
@@ -461,7 +512,15 @@ pub(in crate::wasm::bytecode) fn access<R: Read + Seek>(
             return Ok((signature, body));
         }
     };
-    let field_locals = fields::access::emit(handle, &types, return_type, write, linker, &mut code)?;
+    let field_locals = fields::access::emit(
+        handle,
+        &types,
+        return_type,
+        write,
+        &reference.name,
+        linker,
+        &mut code,
+    )?;
     let arity = if write { 3 } else { 2 };
     if types.len() == arity
         && matches!(types[0], Type::Reference(_))
@@ -474,11 +533,7 @@ pub(in crate::wasm::bytecode) fn access<R: Read + Seek>(
                 W::RefTestNonNull(HeapType::Concrete(view)),
                 W::If(BlockType::Empty),
             ]);
-            exceptions::throw_new_with_message(
-                linker.exception(Builtin::UnsupportedOperationException),
-                W::Call(concat::word(&reference.name, linker)),
-                &mut code,
-            );
+            unsupported_mode(&reference.name, linker, &mut code);
             code.push(W::End);
         }
         let array_local = arity as u32 + 3;

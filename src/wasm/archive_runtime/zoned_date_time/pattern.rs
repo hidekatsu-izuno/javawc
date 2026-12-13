@@ -6,6 +6,7 @@ mod builder;
 mod offset;
 mod resolved;
 
+pub use builder::LookupEntry;
 pub use resolved::Resolved;
 
 pub const DATE: i32 = 1;
@@ -14,6 +15,9 @@ pub const ZONE: i32 = 4;
 pub const OFFSET: i32 = 8;
 
 pub struct Names<'a> {
+    pub eras: [&'a [&'a str]; 6],
+    pub narrow_months: [&'a [&'a str]; 2],
+    pub narrow_weekdays: [&'a [&'a str]; 2],
     pub months: &'a [&'a str],
     pub short_months: &'a [&'a str],
     pub standalone_months: &'a [&'a str],
@@ -27,16 +31,23 @@ pub struct Names<'a> {
 }
 
 #[derive(Clone, Default)]
-pub struct Pattern(Vec<Part>);
+pub struct Pattern {
+    parts: Vec<Part>,
+    open: Vec<usize>,
+}
 
 #[derive(Clone)]
 enum Part {
+    // Relative spans survive append(formatter) without rebasing indices.
+    Start(usize),
+    End,
     Invalid(String),
     Literal(Vec<u16>),
     Insensitive(bool),
     Field(Field, usize),
     Boundary,
     Number(builder::Number),
+    Lookup(std::sync::Arc<builder::TextLookup>),
     IsoTime,
     IsoOffset {
         require_minutes: bool,
@@ -48,6 +59,7 @@ enum Part {
 
 #[derive(Clone, Copy)]
 enum Field {
+    Era(bool),
     Year(bool),
     Month(bool),
     Day,
@@ -67,23 +79,48 @@ enum Field {
 impl Pattern {
     // Localized formatters defer pattern resolution failures until use.
     pub fn localized(template: &str) -> Self {
-        Self::compile(&template.encode_utf16().collect::<Vec<_>>())
-            .unwrap_or_else(|error| Self(vec![Part::Invalid(error)]))
+        Self::compile(&template.encode_utf16().collect::<Vec<_>>()).unwrap_or_else(|error| Self {
+            parts: vec![Part::Invalid(error)],
+            open: Vec::new(),
+        })
     }
 
     pub fn compile(pattern: &[u16]) -> Result<Self, String> {
         let mut compiled = Self::default();
         compiled.append_pattern(pattern)?;
+        compiled.close_optionals();
         Ok(compiled)
     }
 
+    pub fn optional_start(&mut self) {
+        self.open.push(self.parts.len());
+        self.parts.push(Part::Start(usize::MAX));
+    }
+
+    pub fn optional_end(&mut self) -> bool {
+        let Some(start) = self.open.pop() else {
+            return false;
+        };
+        if self.parts.len() == start + 1 {
+            self.parts.pop();
+        } else {
+            self.parts.push(Part::End);
+            self.parts[start] = Part::Start(self.parts.len() - start);
+        }
+        true
+    }
+
+    pub fn close_optionals(&mut self) {
+        while self.optional_end() {}
+    }
+
     pub fn case_insensitive(&mut self, insensitive: bool) {
-        self.0.push(Part::Insensitive(insensitive));
+        self.parts.push(Part::Insensitive(insensitive));
     }
 
     pub fn append_literal(&mut self, literal: Vec<u16>) {
         if !literal.is_empty() {
-            self.0.push(Part::Literal(literal));
+            self.parts.push(Part::Literal(literal));
         }
     }
 
@@ -108,6 +145,7 @@ impl Pattern {
                 let count = repeated + 1;
                 self.append_literal(std::mem::take(&mut literal));
                 let field = match letter {
+                    b'G' if count <= 5 => Field::Era(false),
                     b'y' | b'u' if count <= 19 => Field::Year(letter == b'y'),
                     b'M' | b'L' if count <= 5 => Field::Month(letter == b'L'),
                     b'd' if count <= 2 => Field::Day,
@@ -124,14 +162,21 @@ impl Pattern {
                     b'z' if count <= 4 => Field::Zone(false),
                     b'V' if count == 2 => Field::Zone(true),
                     b'X' | b'x' | b'Z' if count <= 5 => Field::Offset(letter),
-                    b'y' | b'u' | b'M' | b'L' | b'd' | b'E' | b'H' | b'k' | b'h' | b'K' | b'a'
-                    | b'm' | b's' | b'S' | b'z' | b'X' | b'x' | b'Z' => {
+                    b'G' | b'y' | b'u' | b'M' | b'L' | b'd' | b'E' | b'H' | b'k' | b'h' | b'K'
+                    | b'a' | b'm' | b's' | b'S' | b'z' | b'X' | b'x' | b'Z' => {
                         return Err(format!("Too many pattern letters: {}", char::from(letter)));
                     }
                     b'V' => return Err("Pattern letter count must be 2: V".into()),
                     _ => return Err(format!("Unknown pattern letter: {}", char::from(letter))),
                 };
-                self.0.push(Part::Field(field, count));
+                self.parts.push(Part::Field(field, count));
+            } else if !quoted && matches!(unit, 91 | 93) {
+                self.append_literal(std::mem::take(&mut literal));
+                if unit == u16::from(b'[') {
+                    self.optional_start();
+                } else if !self.optional_end() {
+                    return Err("Pattern invalid as it contains ] without previous [".into());
+                }
             } else if !quoted && matches!(unit, 35 | 123 | 125) {
                 self.append_literal(std::mem::take(&mut literal));
                 return Err(format!(
@@ -161,133 +206,37 @@ impl Pattern {
         release: i32,
     ) -> Result<Vec<u16>, (String, bool)> {
         let mut output = Vec::new();
-        for part in &self.0 {
-            let (field, width) = match part {
-                Part::Invalid(message) => return Err((message.clone(), false)),
-                Part::Literal(text) => {
-                    output.extend_from_slice(text);
-                    continue;
+        let mut checkpoints = Vec::new();
+        let mut index = 0;
+        while index < self.parts.len() {
+            match &self.parts[index] {
+                Part::Start(span) => checkpoints.push((index.saturating_add(*span), output.len())),
+                Part::End => {
+                    checkpoints.pop();
                 }
-                Part::Insensitive(_) | Part::Boundary => continue,
-                Part::Number(number) => {
-                    output.extend(number.format(value, available, release)?.encode_utf16());
-                    continue;
-                }
-                Part::IsoTime | Part::Rfc1123 => {
-                    let (style, required) = if matches!(part, Part::IsoTime) {
-                        (ISO_TIME, TIME)
-                    } else {
-                        (RFC_1123, DATE | TIME | OFFSET)
-                    };
-                    for (bit, field) in [
-                        (DATE, "DayOfMonth"),
-                        (TIME, "HourOfDay"),
-                        (OFFSET, "OffsetSeconds"),
-                    ] {
-                        if required & bit != 0 && available & bit == 0 {
-                            return Err((format!("Unsupported field: {field}"), true));
+                part => {
+                    if let Err(error) = part.render(
+                        &mut output,
+                        value,
+                        available,
+                        zone,
+                        names,
+                        release,
+                        !checkpoints.is_empty(),
+                    ) {
+                        // Only a missing field suppresses the enclosing optional.
+                        if error.1
+                            && let Some((end, length)) = checkpoints.pop()
+                        {
+                            output.truncate(length);
+                            index = end;
+                            continue;
                         }
+                        return Err(error);
                     }
-                    output.extend(
-                        value
-                            .format(style, zone)
-                            .map_err(|message| (message, false))?
-                            .encode_utf16(),
-                    );
-                    continue;
                 }
-                Part::IsoOffset { optional, .. } => {
-                    if *optional && available & OFFSET == 0 {
-                        continue;
-                    }
-                    if available & OFFSET == 0 {
-                        return Err(("Unsupported field: OffsetSeconds".into(), true));
-                    }
-                    output.extend(offset_id(value.offset).encode_utf16());
-                    continue;
-                }
-                Part::IsoRegion => {
-                    if let Some(id) = zone.filter(|id| !id.starts_with(['+', '-']) && *id != "Z") {
-                        output.push(u16::from(b'['));
-                        output.extend(id.encode_utf16());
-                        output.push(u16::from(b']'));
-                    }
-                    continue;
-                }
-                Part::Field(field, width) => (*field, *width),
-            };
-            let (required, name, selector) = field.attributes();
-            if available & required == 0 {
-                if required == ZONE {
-                    return Err(("Unable to extract ZoneId from temporal".into(), false));
-                }
-                return Err((format!("Unsupported field: {name}"), true));
             }
-            let number = value.field(selector);
-            match field {
-                Field::Month(standalone) if width >= 3 => {
-                    let table = names.months(standalone, width);
-                    append_name(&mut output, table[number as usize - 1], width);
-                }
-                Field::Weekday(standalone) => {
-                    let table = names.weekdays(standalone, width);
-                    append_name(&mut output, table[number as usize % 7 + 1], width);
-                }
-                Field::Year(era) => {
-                    let year = if era && number <= 0 {
-                        1 - number
-                    } else {
-                        number
-                    };
-                    let magnitude = year.unsigned_abs();
-                    let text = if width == 2 {
-                        format!("{:02}", magnitude % 100)
-                    } else if year < 0 {
-                        format!("-{magnitude:0width$}")
-                    } else if width >= 4 && magnitude.to_string().len() > width {
-                        format!("+{year}")
-                    } else {
-                        format!("{year:0width$}")
-                    };
-                    output.extend(text.encode_utf16());
-                }
-                Field::Fraction => {
-                    let digits = value.nanos / 10_i32.pow((9 - width) as u32);
-                    output.extend(format!("{digits:0width$}").encode_utf16());
-                }
-                Field::AmPm => output.extend(names.am_pm[(number / 12) as usize].encode_utf16()),
-                Field::ClockHourOfDay => {
-                    let hour = if number == 0 { 24 } else { number };
-                    output.extend(format!("{hour:0width$}").encode_utf16());
-                }
-                Field::ClockHourOfHalfDay | Field::HourOfHalfDay => {
-                    let hour = number % 12;
-                    let hour = if hour == 0 && matches!(field, Field::ClockHourOfHalfDay) {
-                        12
-                    } else {
-                        hour
-                    };
-                    output.extend(format!("{hour:0width$}").encode_utf16());
-                }
-                Field::Offset(letter) => {
-                    output.extend(
-                        offset::render(value.offset, letter, width, names.offset_prefix)
-                            .encode_utf16(),
-                    );
-                }
-                Field::Zone(id_only) => {
-                    let id = zone.map_or_else(|| offset_id(value.offset), str::to_owned);
-                    let abbreviation = (!id_only && width <= 3)
-                        .then(|| region_rules(&id))
-                        .flatten()
-                        .and_then(|rules| {
-                            let at = Timestamp::from_second(value.seconds).ok()?;
-                            Some(rules.to_offset_info(at).abbreviation().to_owned())
-                        });
-                    output.extend(abbreviation.as_deref().unwrap_or(&id).encode_utf16());
-                }
-                _ => output.extend(format!("{number:0width$}").encode_utf16()),
-            }
+            index += 1;
         }
         Ok(output)
     }
@@ -326,171 +275,372 @@ impl Pattern {
     ) -> Result<Parsed, ParseError> {
         let mut parser = Parser { text, position: 0 };
         let mut fields = Parsed::default();
-        for (index, part) in self.0.iter().enumerate() {
-            let first = parser.position;
-            let following = &self.0[index + 1..];
-            let (field, width) = match part {
-                Part::Literal(literal) => {
-                    let tail = &parser.text[parser.position..];
-                    if !tail.get(..literal.len()).is_some_and(|value| {
-                        value == literal || insensitive && insensitive_eq(value, literal)
-                    }) {
-                        return Err(ParseError::syntax(parser.position));
-                    }
-                    parser.position += literal.len();
-                    continue;
+        let mut checkpoints = Vec::new();
+        let mut index = 0;
+        while index < self.parts.len() {
+            match &self.parts[index] {
+                Part::Start(span) => {
+                    checkpoints.push((index.saturating_add(*span), parser.position, fields.clone()))
                 }
-                Part::Insensitive(value) => {
-                    insensitive = *value;
-                    continue;
+                Part::End => {
+                    checkpoints.pop();
                 }
-                Part::Invalid(message) => return Err(ParseError::invalid(message.clone())),
-                Part::Boundary => continue,
-                Part::Number(number) => {
-                    number.parse(&mut parser, following, &mut fields, release)?;
-                    continue;
-                }
-                Part::IsoTime => {
-                    fields.parse_time(&mut parser, false)?;
-                    continue;
-                }
-                Part::IsoOffset { optional: true, .. } => {
-                    if let Some(offset) = parser.optional_offset() {
-                        set(&mut fields.offset, offset, first)?;
-                    }
-                    continue;
-                }
-                Part::IsoOffset {
-                    require_minutes, ..
-                } => {
-                    set(
-                        &mut fields.offset,
-                        parser.offset(false, *require_minutes || release == 8)?,
-                        first,
-                    )?;
-                    continue;
-                }
-                Part::IsoRegion => {
-                    if fields.offset.is_some()
-                        && let Some((end, zone)) = builder::iso_region(&parser)
-                    {
-                        fields.zone = Some(zone);
-                        parser.position = end;
-                        insensitive = false;
-                    }
-                    continue;
-                }
-                Part::Rfc1123 => {
-                    fields.parse_rfc(&mut parser, release)?;
-                    continue;
-                }
-                Part::Field(field, width) => (*field, *width),
-            };
-            let number_width = if width == 1 { 2 } else { width };
-            match field {
-                Field::Year(era) => {
-                    let negative = width != 2 && parser.take(b'-');
-                    let positive = !negative && width >= 4 && parser.take(b'+');
-                    let digits = parser.position;
-                    let max = if width == 2 {
-                        2
-                    } else {
-                        reserved_width(&parser, following, width, width.max(10), release)
-                    };
-                    let year = year_digits(&mut parser, width, max)
-                        .ok_or_else(|| ParseError::syntax(first))?;
-                    let count = parser.position - digits;
-                    if (negative && year == 0)
-                        || (width >= 4 && !negative && positive != (count > width))
-                    {
-                        return Err(ParseError::syntax(first));
-                    }
-                    let year = if width == 2 {
-                        year + 2000
-                    } else if negative {
-                        -year
-                    } else {
-                        year
-                    };
-                    if fields.era == era && fields.year.is_some_and(|previous| previous != year) {
-                        return Err(ParseError::syntax(first));
-                    }
-                    fields.year = Some(year);
-                    fields.era = era;
-                }
-                Field::Month(standalone) if width >= 3 => {
-                    let values = names.months(standalone, width);
-                    let month = (parse_name(&mut parser, values, width, insensitive)? + 1) as i64;
-                    set(&mut fields.month, month, first)?;
-                }
-                Field::Weekday(standalone) => {
-                    let values = names.weekdays(standalone, width);
-                    let weekday =
-                        ((parse_name(&mut parser, values, width, insensitive)? + 5) % 7 + 1) as i64;
-                    set(&mut fields.weekday, weekday, first)?;
-                }
-                Field::AmPm => {
-                    let half_day = parse_name(&mut parser, names.am_pm, width, insensitive)? as i64;
-                    set(&mut fields.am_pm, half_day, first)?;
-                }
-                Field::Month(_)
-                | Field::Day
-                | Field::Hour
-                | Field::ClockHourOfDay
-                | Field::ClockHourOfHalfDay
-                | Field::HourOfHalfDay
-                | Field::Minute
-                | Field::Second => {
-                    let target = match field {
-                        Field::Month(_) => &mut fields.month,
-                        Field::Day => &mut fields.day,
-                        Field::Hour => &mut fields.hour,
-                        Field::ClockHourOfDay => &mut fields.clock_hour_day,
-                        Field::ClockHourOfHalfDay => &mut fields.clock_hour_half,
-                        Field::HourOfHalfDay => &mut fields.hour_half,
-                        Field::Minute => &mut fields.minute,
-                        _ => &mut fields.second,
-                    };
-                    let max = reserved_width(&parser, following, width, number_width, release);
-                    set(target, parser.number(width, max)?, first)?;
-                }
-                Field::Fraction => {
-                    let nanos =
-                        parser.number(width, width)? as i32 * 10_i32.pow((9 - width) as u32);
-                    set(&mut fields.nanos, nanos, first)?;
-                }
-                Field::Offset(letter) => {
-                    let value = offset::parse(
+                part => {
+                    if let Err(error) = part.read(
                         &mut parser,
-                        letter,
-                        width,
-                        insensitive,
+                        &mut fields,
+                        &self.parts[index + 1..],
+                        names,
+                        &mut insensitive,
                         release,
-                        names.offset_prefix,
-                    )?;
-                    set(&mut fields.offset, value, first)?;
-                }
-                Field::Zone(_) => {
-                    let length = parser.text[first..]
-                        .iter()
-                        .take_while(|&&unit| {
-                            u8::try_from(unit).is_ok_and(|value| {
-                                value.is_ascii_alphanumeric() || b"_/:+-~.".contains(&value)
-                            })
-                        })
-                        .count();
-                    let id = String::from_utf16_lossy(&parser.text[first..first + length]);
-                    fields.zone = Some(
-                        parse_zone(&id, insensitive).ok_or_else(|| ParseError::syntax(first))?,
-                    );
-                    parser.position += length;
+                    ) {
+                        // Case directives are parser settings, not parsed field values.
+                        if error.cause.is_none()
+                            && let Some((end, position, previous)) = checkpoints.pop()
+                        {
+                            fields = previous;
+                            parser.position = position;
+                            index = end;
+                            continue;
+                        }
+                        return Err(error);
+                    }
                 }
             }
+            index += 1;
         }
         if parser.position != text.len() {
             return Err(ParseError::trailing(parser.position));
         }
         Ok(fields)
+    }
+}
+
+impl Part {
+    fn render(
+        &self,
+        output: &mut Vec<u16>,
+        value: DateTime,
+        available: i32,
+        zone: Option<&str>,
+        names: &Names<'_>,
+        release: i32,
+        optional: bool,
+    ) -> Result<(), (String, bool)> {
+        let (field, width) = match self {
+            Part::Start(_) | Part::End => unreachable!(),
+            Part::Invalid(message) => return Err((message.clone(), false)),
+            Part::Literal(text) => {
+                output.extend_from_slice(text);
+                return Ok(());
+            }
+            Part::Insensitive(_) | Part::Boundary => return Ok(()),
+            Part::Lookup(table) => {
+                table.format(value, available, release, output)?;
+                return Ok(());
+            }
+            Part::Number(number) => {
+                output.extend(number.format(value, available, release)?.encode_utf16());
+                return Ok(());
+            }
+            Part::IsoTime | Part::Rfc1123 => {
+                let (style, required) = if matches!(self, Part::IsoTime) {
+                    (ISO_TIME, TIME)
+                } else {
+                    (RFC_1123, DATE | TIME | OFFSET)
+                };
+                for (bit, field) in [
+                    (DATE, "DayOfMonth"),
+                    (TIME, "HourOfDay"),
+                    (OFFSET, "OffsetSeconds"),
+                ] {
+                    if required & bit != 0 && available & bit == 0 {
+                        return Err((format!("Unsupported field: {field}"), true));
+                    }
+                }
+                output.extend(
+                    value
+                        .format(style, zone)
+                        .map_err(|message| (message, false))?
+                        .encode_utf16(),
+                );
+                return Ok(());
+            }
+            Part::IsoOffset { optional, .. } => {
+                if *optional && available & OFFSET == 0 {
+                    return Ok(());
+                }
+                if available & OFFSET == 0 {
+                    return Err(("Unsupported field: OffsetSeconds".into(), true));
+                }
+                output.extend(offset_id(value.offset).encode_utf16());
+                return Ok(());
+            }
+            Part::IsoRegion => {
+                if let Some(id) = zone.filter(|id| !id.starts_with(['+', '-']) && *id != "Z") {
+                    output.push(u16::from(b'['));
+                    output.extend(id.encode_utf16());
+                    output.push(u16::from(b']'));
+                }
+                return Ok(());
+            }
+            Part::Field(field, width) => (*field, *width),
+        };
+        let (required, name, selector) = field.attributes();
+        if available & required == 0 {
+            if required == ZONE && !optional {
+                return Err(("Unable to extract ZoneId from temporal".into(), false));
+            }
+            return Err((format!("Unsupported field: {name}"), true));
+        }
+        let number = value.field(selector);
+        match field {
+            Field::Era(standalone) => {
+                let labels = names.era_names(standalone, width);
+                output.extend(labels[usize::from(number > 0)].encode_utf16());
+            }
+            Field::Month(standalone) if width >= 3 => {
+                let table = names.months(standalone, width);
+                output.extend(table[number as usize - 1].encode_utf16());
+            }
+            Field::Weekday(standalone) => {
+                let table = names.weekdays(standalone, width);
+                output.extend(table[number as usize % 7 + 1].encode_utf16());
+            }
+            Field::Year(era) => {
+                let year = if era && number <= 0 {
+                    1 - number
+                } else {
+                    number
+                };
+                let magnitude = year.unsigned_abs();
+                let text = if width == 2 {
+                    format!("{:02}", magnitude % 100)
+                } else if year < 0 {
+                    format!("-{magnitude:0width$}")
+                } else if width >= 4 && magnitude.to_string().len() > width {
+                    format!("+{year}")
+                } else {
+                    format!("{year:0width$}")
+                };
+                output.extend(text.encode_utf16());
+            }
+            Field::Fraction => {
+                let digits = value.nanos / 10_i32.pow((9 - width) as u32);
+                output.extend(format!("{digits:0width$}").encode_utf16());
+            }
+            Field::AmPm => output.extend(names.am_pm[(number / 12) as usize].encode_utf16()),
+            Field::ClockHourOfDay => {
+                let hour = if number == 0 { 24 } else { number };
+                output.extend(format!("{hour:0width$}").encode_utf16());
+            }
+            Field::ClockHourOfHalfDay | Field::HourOfHalfDay => {
+                let hour = number % 12;
+                let hour = if hour == 0 && matches!(field, Field::ClockHourOfHalfDay) {
+                    12
+                } else {
+                    hour
+                };
+                output.extend(format!("{hour:0width$}").encode_utf16());
+            }
+            Field::Offset(letter) => {
+                output.extend(
+                    offset::render(value.offset, letter, width, names.offset_prefix).encode_utf16(),
+                );
+            }
+            Field::Zone(id_only) => {
+                let id = zone.map_or_else(|| offset_id(value.offset), str::to_owned);
+                let abbreviation = (!id_only && width <= 3)
+                    .then(|| region_rules(&id))
+                    .flatten()
+                    .and_then(|rules| {
+                        let at = Timestamp::from_second(value.seconds).ok()?;
+                        Some(rules.to_offset_info(at).abbreviation().to_owned())
+                    });
+                output.extend(abbreviation.as_deref().unwrap_or(&id).encode_utf16());
+            }
+            _ => output.extend(format!("{number:0width$}").encode_utf16()),
+        }
+        Ok(())
+    }
+
+    fn read(
+        &self,
+        parser: &mut Parser<'_>,
+        fields: &mut Parsed,
+        following: &[Part],
+        names: &Names<'_>,
+        case_insensitive: &mut bool,
+        release: i32,
+    ) -> Result<(), ParseError> {
+        let first = parser.position;
+        let insensitive = *case_insensitive;
+        let (field, width) = match self {
+            Part::Start(_) | Part::End => unreachable!(),
+            Part::Literal(literal) => {
+                let tail = &parser.text[parser.position..];
+                if !tail.get(..literal.len()).is_some_and(|value| {
+                    value == literal || insensitive && insensitive_eq(value, literal)
+                }) {
+                    return Err(ParseError::syntax(parser.position));
+                }
+                parser.position += literal.len();
+                return Ok(());
+            }
+            Part::Insensitive(value) => {
+                *case_insensitive = *value;
+                return Ok(());
+            }
+            Part::Invalid(message) => return Err(ParseError::invalid(message.clone())),
+            Part::Boundary => return Ok(()),
+            Part::Lookup(table) => {
+                table.parse(parser, fields, insensitive, release)?;
+                return Ok(());
+            }
+            Part::Number(number) => {
+                number.parse(parser, following, fields, release)?;
+                return Ok(());
+            }
+            Part::IsoTime => {
+                fields.parse_time(parser, false)?;
+                return Ok(());
+            }
+            Part::IsoOffset { optional: true, .. } => {
+                if let Some(offset) = parser.optional_offset() {
+                    set(&mut fields.offset, offset, first)?;
+                }
+                return Ok(());
+            }
+            Part::IsoOffset {
+                require_minutes, ..
+            } => {
+                set(
+                    &mut fields.offset,
+                    parser.offset(false, *require_minutes || release == 8)?,
+                    first,
+                )?;
+                return Ok(());
+            }
+            Part::IsoRegion => {
+                if fields.offset.is_some()
+                    && let Some((end, zone)) = builder::iso_region(parser)
+                {
+                    fields.zone = Some(zone);
+                    parser.position = end;
+                    *case_insensitive = false;
+                }
+                return Ok(());
+            }
+            Part::Rfc1123 => {
+                fields.parse_rfc(parser, release)?;
+                return Ok(());
+            }
+            Part::Field(field, width) => (*field, *width),
+        };
+        let number_width = if width == 1 { 2 } else { width };
+        match field {
+            Field::Era(standalone) => {
+                let labels = names.era_names(standalone, width);
+                let era = parse_name(parser, labels, insensitive)?;
+                set(&mut fields.era, era as i64, first)?;
+            }
+            Field::Year(era) => {
+                let negative = width != 2 && parser.take(b'-');
+                let positive = !negative && width >= 4 && parser.take(b'+');
+                let digits = parser.position;
+                let max = if width == 2 {
+                    2
+                } else {
+                    reserved_width(parser, following, width, width.max(10), release)
+                };
+                let year =
+                    year_digits(parser, width, max).ok_or_else(|| ParseError::syntax(first))?;
+                let count = parser.position - digits;
+                if (negative && year == 0)
+                    || (width >= 4 && !negative && positive != (count > width))
+                {
+                    return Err(ParseError::syntax(first));
+                }
+                let year = if width == 2 {
+                    year + 2000
+                } else if negative {
+                    -year
+                } else {
+                    year
+                };
+                let slot = if era {
+                    &mut fields.year_of_era
+                } else {
+                    &mut fields.year
+                };
+                set(slot, year, first)?;
+            }
+            Field::Month(standalone) if width >= 3 => {
+                let values = names.months(standalone, width);
+                let month = (parse_name(parser, values, insensitive)? + 1) as i64;
+                set(&mut fields.month, month, first)?;
+            }
+            Field::Weekday(standalone) => {
+                let values = names.weekdays(standalone, width);
+                let weekday = ((parse_name(parser, values, insensitive)? + 5) % 7 + 1) as i64;
+                set(&mut fields.weekday, weekday, first)?;
+            }
+            Field::AmPm => {
+                let half_day = parse_name(parser, names.am_pm, insensitive)? as i64;
+                set(&mut fields.am_pm, half_day, first)?;
+            }
+            Field::Month(_)
+            | Field::Day
+            | Field::Hour
+            | Field::ClockHourOfDay
+            | Field::ClockHourOfHalfDay
+            | Field::HourOfHalfDay
+            | Field::Minute
+            | Field::Second => {
+                let target = match field {
+                    Field::Month(_) => &mut fields.month,
+                    Field::Day => &mut fields.day,
+                    Field::Hour => &mut fields.hour,
+                    Field::ClockHourOfDay => &mut fields.clock_hour_day,
+                    Field::ClockHourOfHalfDay => &mut fields.clock_hour_half,
+                    Field::HourOfHalfDay => &mut fields.hour_half,
+                    Field::Minute => &mut fields.minute,
+                    _ => &mut fields.second,
+                };
+                let max = reserved_width(parser, following, width, number_width, release);
+                set(target, parser.number(width, max)?, first)?;
+            }
+            Field::Fraction => {
+                let nanos = parser.number(width, width)? as i32 * 10_i32.pow((9 - width) as u32);
+                set(&mut fields.nanos, nanos, first)?;
+            }
+            Field::Offset(letter) => {
+                let value = offset::parse(
+                    parser,
+                    letter,
+                    width,
+                    insensitive,
+                    release,
+                    names.offset_prefix,
+                )?;
+                set(&mut fields.offset, value, first)?;
+            }
+            Field::Zone(_) => {
+                let length = parser.text[first..]
+                    .iter()
+                    .take_while(|&&unit| {
+                        u8::try_from(unit).is_ok_and(|value| {
+                            value.is_ascii_alphanumeric() || b"_/:+-~.".contains(&value)
+                        })
+                    })
+                    .count();
+                let id = String::from_utf16_lossy(&parser.text[first..first + length]);
+                fields.zone =
+                    Some(parse_zone(&id, insensitive).ok_or_else(|| ParseError::syntax(first))?);
+                parser.position += length;
+            }
+        }
+        Ok(())
     }
 }
 
@@ -575,6 +725,7 @@ fn parse_zone(id: &str, insensitive: bool) -> Option<Zone> {
 impl Field {
     fn attributes(self) -> (i32, &'static str, i32) {
         match self {
+            Self::Era(_) => (DATE, "Era", YEAR),
             Self::Year(true) => (DATE, "YearOfEra", YEAR),
             Self::Year(false) => (DATE, "Year", YEAR),
             Self::Month(_) => (DATE, "MonthOfYear", MONTH),
@@ -595,8 +746,18 @@ impl Field {
 }
 
 impl<'a> Names<'a> {
-    fn months(&self, standalone: bool, width: usize) -> &'a [&'a str] {
+    fn era_names(&self, standalone: bool, width: usize) -> &'a [&'a str] {
+        let style = match width {
+            4 => 0,
+            5 => 4,
+            _ => 2,
+        };
+        self.eras[style + usize::from(standalone)]
+    }
+
+    pub fn months(&self, standalone: bool, width: usize) -> &'a [&'a str] {
         match (standalone, width) {
+            (_, 5) => self.narrow_months[usize::from(standalone)],
             (true, 3) => self.short_standalone_months,
             (true, _) => self.standalone_months,
             (false, 3) => self.short_months,
@@ -604,7 +765,10 @@ impl<'a> Names<'a> {
         }
     }
 
-    fn weekdays(&self, standalone: bool, width: usize) -> &'a [&'a str] {
+    pub fn weekdays(&self, standalone: bool, width: usize) -> &'a [&'a str] {
+        if width == 5 {
+            return self.narrow_weekdays[usize::from(standalone)];
+        }
         if standalone {
             return if width <= 3 {
                 self.short_standalone_weekdays
@@ -620,22 +784,9 @@ impl<'a> Names<'a> {
     }
 }
 
-fn name_width(text: &str, width: usize) -> &str {
-    if width == 5 {
-        &text[..text.chars().next().map_or(0, char::len_utf8)]
-    } else {
-        text
-    }
-}
-
-fn append_name(output: &mut Vec<u16>, text: &str, width: usize) {
-    output.extend(name_width(text, width).encode_utf16());
-}
-
 fn parse_name(
     parser: &mut Parser<'_>,
     options: &[&str],
-    width: usize,
     insensitive: bool,
 ) -> Result<usize, ParseError> {
     let input = &parser.text[parser.position..];
@@ -643,7 +794,7 @@ fn parse_name(
         .iter()
         .enumerate()
         .filter_map(|(index, text)| {
-            let text: Vec<_> = name_width(text, width).encode_utf16().collect();
+            let text: Vec<_> = text.encode_utf16().collect();
             if text.is_empty() {
                 return None;
             }
@@ -669,10 +820,11 @@ fn insensitive_eq(left: &[u16], right: &[u16]) -> bool {
     })
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Parsed {
     year: Option<i64>,
-    era: bool,
+    era: Option<i64>,
+    year_of_era: Option<i64>,
     month: Option<i64>,
     day: Option<i64>,
     weekday: Option<i64>,

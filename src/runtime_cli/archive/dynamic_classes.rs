@@ -395,19 +395,16 @@ pub(super) fn link<T: 'static>(
                     class.name().encode_utf16(),
                 )?));
             }
-            // A later reflection image may see this loader only through a Class mirror.
-            // Capture its actual subtype in the image that initiates the definition.
-            let scope = loader
-                .payload_field(&mut caller, dynamic_class::CLASS_LOADER_SCOPE as usize)?
-                .unwrap_i32();
-            if scope == 0
-                && let Some(classify) = array_classes::object_classifier(&mut caller)
-            {
-                array_classes::record_transfer(
+            if let Some(classify) = array_classes::object_classifier(&mut caller) {
+                let scope = loader
+                    .payload_field(&mut caller, dynamic_class::CLASS_LOADER_SCOPE as usize)?
+                    .unwrap_i32();
+                array_classes::register_loader(
                     &mut caller,
                     state,
+                    loader.to_anyref(),
                     classify,
-                    &Val::AnyRef(Some(loader.to_anyref())),
+                    scope == 0,
                 )?;
             }
             let loader = loader.to_owned_rooted(&mut caller)?;
@@ -1964,34 +1961,19 @@ fn prepare(
             return Err((dynamic_class::WRONG_NAME, format!("IllegalName: {name}")));
         }
     }
-    if let [
-        0xca,
-        0xfe,
-        0xba,
-        0xbe,
-        minor_a,
-        minor_b,
-        major_a,
-        major_b,
-        ..,
-    ] = bytes.as_slice()
-    {
-        let major = u16::from_be_bytes([*major_a, *major_b]);
-        let minor = u16::from_be_bytes([*minor_a, *minor_b]);
-        let last = target.release() + 44;
-        if !(45..=last).contains(&major)
-            || major >= 56 && minor != 0 && !(preview && major == last && minor == u16::MAX)
-        {
-            return Err((
-                dynamic_class::VERSION,
-                format!("Unsupported class file version {major}.{minor}"),
-            ));
-        }
-    }
     let class = Class::read_with_binding(bytes, target, preview, remap, |digest| {
         classes.binding(digest)
     })
-    .map_err(|error| (dynamic_class::FORMAT, error.to_string()))?;
+    .map_err(|error| {
+        if let Some(version) =
+            error.downcast_ref::<javawc::java::binary_archive::UnsupportedVersion>()
+        {
+            let internal = requested.map(|name| name.replace('.', "/"));
+            (dynamic_class::VERSION, version.message(internal.as_deref()))
+        } else {
+            (dynamic_class::FORMAT, error.to_string())
+        }
+    })?;
     if class.name().starts_with("java/") {
         let package = class
             .name()
@@ -2007,11 +1989,7 @@ fn prepare(
     {
         return Err((
             dynamic_class::WRONG_NAME,
-            format!(
-                "{} (wrong name: {})",
-                requested.replace('.', "/"),
-                class.name()
-            ),
+            dynamic_class::wrong_name_message(target, &requested.replace('.', "/"), class.name()),
         ));
     }
     Ok(class)

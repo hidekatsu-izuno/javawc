@@ -7,6 +7,7 @@ pub(super) mod enclosing;
 pub(super) mod executable_pages;
 mod field;
 pub(super) mod generic;
+mod initialization;
 mod invoke;
 pub(super) mod linked_methods;
 pub(super) mod member;
@@ -1798,7 +1799,9 @@ pub(super) fn builtin_signatures(builtin: Builtin) -> Vec<(String, String)> {
         Builtin::StringJoiner => return methods(super::joiner::Method::signatures()),
         Builtin::Date => return methods(super::date::Method::signatures()),
         Builtin::Instant => return methods(super::instant::Method::signatures()),
-        Builtin::Period => return methods(super::period::Method::operation_signatures(builtin)),
+        Builtin::Period | Builtin::ZonedDateTime(super::zoned_date_time::Class::PeriodImpl) => {
+            return methods(super::period::Method::operation_signatures(builtin));
+        }
         Builtin::ChronoField | Builtin::ChronoUnit | Builtin::ValueRange => {
             return methods(super::chrono::Method::signatures(builtin));
         }
@@ -1817,6 +1820,7 @@ pub(super) fn builtin_signatures(builtin: Builtin) -> Vec<(String, String)> {
         Builtin::LocalTime => {
             return methods(
                 super::local_time::Method::operation_signatures(builtin)
+                    .chain(super::period::Method::operation_signatures(builtin))
                     .chain(super::chrono::local::Method::signatures(builtin))
                     .chain(super::chrono::adjusters::Method::signatures(builtin)),
             );
@@ -1824,6 +1828,7 @@ pub(super) fn builtin_signatures(builtin: Builtin) -> Vec<(String, String)> {
         Builtin::LocalDateTime | Builtin::ChronoLocalDateTime => {
             return methods(
                 super::local_date_time::Method::operation_signatures(builtin)
+                    .chain(super::period::Method::operation_signatures(builtin))
                     .chain(super::chrono::local::Method::signatures(builtin))
                     .chain(super::chrono::adjusters::Method::signatures(builtin)),
             );
@@ -1831,7 +1836,15 @@ pub(super) fn builtin_signatures(builtin: Builtin) -> Vec<(String, String)> {
         Builtin::DateTimeParseException => {
             return methods(super::temporal::ParseMethod::signatures());
         }
-        Builtin::Temporal(class) => return methods(class.methods().iter().copied()),
+        Builtin::Temporal(class) => {
+            return methods(
+                class
+                    .methods()
+                    .iter()
+                    .copied()
+                    .chain(super::period::Method::operation_signatures(builtin)),
+            );
+        }
         Builtin::Calendar(class) => return methods(super::calendar::Method::signatures(class)),
         Builtin::ClassFileApi(class) => {
             return methods(super::class_file::Method::operation_signatures(class));
@@ -1842,6 +1855,7 @@ pub(super) fn builtin_signatures(builtin: Builtin) -> Vec<(String, String)> {
         Builtin::LocalDate(class) => {
             return methods(
                 super::local_date::Method::signatures(class)
+                    .chain(super::period::Method::operation_signatures(builtin))
                     .chain(super::chrono::local::Method::signatures(builtin))
                     .chain(super::chrono::adjusters::Method::signatures(builtin)),
             );
