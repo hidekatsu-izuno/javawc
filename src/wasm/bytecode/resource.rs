@@ -22,7 +22,7 @@ pub(super) mod sealed;
 pub(super) mod sequence;
 pub(super) mod serialization;
 mod stream;
-pub(super) use stream::generic_skip;
+pub(super) use stream::{generic_skip, line_number_skip};
 mod url;
 pub(super) mod url_loader;
 
@@ -217,10 +217,15 @@ const RECORD_BUILTIN_COUNT: i32 = 8;
 const ENTRY_FLAGS: i32 = 2;
 const DIRECTORY_LISTING: i32 = 8;
 const JAR_FRAGMENT: i32 = 16;
+const DIRECTORY_FILE: i32 = 32;
 const ENTRY_MODULE: i32 = 5;
 const ENTRY_ACCESS: i32 = 6;
 const ENTRY_JRT: i32 = 7;
-const ENTRY_ZIP_RESOURCE: i32 = 8;
+// 0 denotes direct bytes, 1 a ZIP entry. Values >= 2 point into the
+// directory metadata appended after the fixed-width resource rows.
+const ENTRY_SOURCE: i32 = 8;
+const SOURCE_ZIP: i32 = 1;
+const SOURCE_FILE: i32 = 2;
 const UNRESTRICTED: i32 = -1;
 
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
@@ -1270,6 +1275,7 @@ pub(super) fn registered_singleton(
 #[derive(Clone, Copy)]
 struct DirectoryStream {
     normalize: u32,
+    buffered: u32,
     row_start: i32,
     row_count: i32,
     stream: u32,
@@ -1282,6 +1288,7 @@ struct DirectoryStream {
 #[derive(Clone, Copy)]
 pub(super) struct Table {
     directory: Option<DirectoryStream>,
+    stat_base: i32,
     malformed_jar_url: Option<u32>,
     pub payload: i64,
     read: u32,
@@ -1357,6 +1364,7 @@ struct ResourceData {
     // the immutable list of child names, including across class path entries.
     listings: HashMap<Vec<u8>, i32>,
     entries: Vec<i32>,
+    file_stats: Vec<i32>,
     payload: crate::wasm::archive_runtime::resources::Payload,
     url_text: Vec<u8>,
     addresses: Vec<(String, i32)>,
@@ -1406,9 +1414,37 @@ impl ResourceData {
         }
         let index = i32::try_from(self.entries.len())?;
         self.entries
-            .extend_from_within(start..=start + ENTRY_ZIP_RESOURCE as usize);
+            .extend_from_within(start..=start + ENTRY_SOURCE as usize);
         self.entries[index as usize + ENTRY_ACCESS as usize] = access;
         Ok(index)
+    }
+
+    // Directory listings report their filesystem size. For regular files
+    // report the exact embedded length, including declaration-only classes.
+    fn add_file_stat(
+        &mut self,
+        metadata: Option<std::fs::Metadata>,
+        length: Option<usize>,
+    ) -> Result<i32> {
+        let modified = metadata
+            .as_ref()
+            .and_then(|m| m.modified().ok())
+            .map(|time| match time.duration_since(std::time::UNIX_EPOCH) {
+                Ok(d) => d.as_millis() as i64,
+                Err(e) => -(e.duration().as_nanos().div_ceil(1_000_000) as i64),
+            })
+            .unwrap_or(0);
+        let size = length
+            .map(|n| n as u64)
+            .unwrap_or_else(|| metadata.map_or(0, |m| m.len()));
+        let source = i32::try_from(self.file_stats.len() + SOURCE_FILE as usize)?;
+        self.file_stats.extend([
+            size as i32,
+            (size >> 32) as i32,
+            modified as i32,
+            (modified >> 32) as i32,
+        ]);
+        Ok(source)
     }
 
     fn append(
@@ -1420,7 +1456,7 @@ impl ResourceData {
         address: String,
         module: i32,
         access: i32,
-        zip_resource: bool,
+        source: i32,
     ) -> Result<i32> {
         let length = i32::try_from(bytes.len()).context("resource exceeds JVM array limits")?;
         let start = if flags & DIRECTORY_LISTING != 0 {
@@ -1441,6 +1477,19 @@ impl ResourceData {
             }
             start
         };
+        self.record(start, length, flags, address, module, access, source)
+    }
+
+    fn record(
+        &mut self,
+        start: i32,
+        length: i32,
+        flags: i32,
+        address: String,
+        module: i32,
+        access: i32,
+        source: i32,
+    ) -> Result<i32> {
         let address_start = i32::try_from(self.url_text.len())
             .context("resource URL data exceeds Wasm data limits")?;
         let address_length = i32::try_from(address.encode_utf16().count())?;
@@ -1456,10 +1505,38 @@ impl ResourceData {
             module,
             access,
             i32::from(address.starts_with("jrt:")),
-            i32::from(zip_resource),
+            source,
         ]);
         self.addresses.push((address, index));
         Ok(index)
+    }
+}
+
+fn classpath_address(
+    child: Option<&str>,
+    logical: bool,
+    archive: Option<&str>,
+    member: &str,
+) -> Result<String> {
+    use crate::wasm::archive_runtime::web;
+    let Some(classes) = child else {
+        return Ok(web::resource_address(archive, member));
+    };
+    if let Some(path) = archive {
+        let name = if logical && web::boot_nested_archive(path) {
+            member
+                .strip_prefix("META-INF/versions/")
+                .and_then(|rest| rest.split_once('/'))
+                .map_or(member, |(_, name)| name)
+        } else {
+            member
+        };
+        Ok(web::nested_resource_address(path, name))
+    } else {
+        let name = member
+            .strip_prefix(classes)
+            .context("Boot application resource outside classes directory")?;
+        Ok(web::nested_resource_address(classes, name))
     }
 }
 
@@ -1566,7 +1643,22 @@ impl Table {
                     continue;
                 }
                 let path = String::from_utf16(name)?;
-                if path.ends_with(".class") || path == "jakarta/" || path == "javax/" {
+                // Class and Module lookups normalize absolute paths inside the
+                // index search, after ClassLoader's name translation step.
+                // Share the canonical entry, including its module permissions.
+                if let Some(class) = path.strip_suffix(".class") {
+                    if let Some(suffix) = class.strip_prefix("jakarta/") {
+                        let legacy = format!("javax/{suffix}");
+                        if linker.classes.canonical_archive_name(legacy.clone()) == class {
+                            let key: Vec<_> = format!("{legacy}.class").encode_utf16().collect();
+                            if !resources.contains_key(&key) {
+                                aliases.push((key, name.clone()));
+                            }
+                        }
+                    }
+                    continue;
+                }
+                if path == "jakarta/" || path == "javax/" {
                     continue;
                 }
                 // A JAR directory has two lookup keys, with and without the
@@ -1659,7 +1751,13 @@ impl Table {
         let version_prefix: Vec<_> = "META-INF/versions/".encode_utf16().collect();
         let mut permissions = module::Permissions::default();
         let named_archives = !linker.classes.archive_modules().is_empty();
+        // A split deployment tracks ownership by unit, so it must visit each
+        // origin. Otherwise identical JARs can reuse a single payload range.
+        let share = !crate::wasm::split::enabled();
+        let mut shared_members = HashMap::<(usize, usize), (i32, String)>::new();
         for (name, (resources, platform)) in resources {
+            shared_members.clear();
+            let share_row = share && resources.entries.len() > 1;
             let row = i32::try_from(records.len())?;
             if let Some(offset) = alias_offsets.get_mut(&name) {
                 *offset = records.len();
@@ -1705,7 +1803,7 @@ impl Table {
                     address,
                     id,
                     UNRESTRICTED,
-                    false,
+                    0,
                 )?);
                 let record = &mut records[row as usize..];
                 record[RECORD_BOOT_COUNT as usize] += i32::from(loader == 0);
@@ -1747,48 +1845,71 @@ impl Table {
                     }
                     std::collections::hash_map::Entry::Vacant(slot) => {
                         let zip = linker.classes.resource_is_zip(entry);
-                        let (bytes, stored, member, archive) =
-                            linker.classes.read_resource(entry)?;
-                        use crate::wasm::archive_runtime::web;
-                        let address = if let Some(classes) = child {
-                            if let Some(path) = archive {
-                                let name = if logical && web::boot_nested_archive(path) {
-                                    member
-                                        .strip_prefix("META-INF/versions/")
-                                        .and_then(|rest| rest.split_once('/'))
-                                        .map_or(member.as_str(), |(_, name)| name)
-                                } else {
-                                    &member
-                                };
-                                web::nested_resource_address(path, name)
-                            } else {
-                                let name = member.strip_prefix(classes).context(
-                                    "Boot application resource outside classes directory",
-                                )?;
-                                web::nested_resource_address(classes, name)
-                            }
-                        } else {
-                            web::resource_address(archive, &member)
-                        };
-                        let mut flags = i32::from(stored);
-                        if entry.jar_fragment {
+                        let fragment = if entry.jar_fragment {
                             has_fragment = true;
-                            flags |= JAR_FRAGMENT;
-                        }
-                        if entry.directory_listing {
-                            flags |= DIRECTORY_LISTING;
-                        }
-                        // Class resources retain the runtime-binding declaration facade.
-                        *slot.insert(data.append(
-                            &mut linker.resources,
-                            None,
-                            bytes,
-                            flags,
-                            address,
-                            module,
-                            access,
-                            zip && !member.ends_with(".class"),
-                        )?)
+                            JAR_FRAGMENT
+                        } else {
+                            0
+                        };
+                        let shared = if share_row {
+                            linker.classes.shared_jar_member(entry)
+                        } else {
+                            None
+                        };
+                        let index = if let Some((key, origin)) = shared
+                            && let Some((first, member)) = shared_members.get(&key)
+                        {
+                            let address = classpath_address(child, logical, Some(origin), member)?;
+                            let row = &data.entries[*first as usize..];
+                            let flags = (row[ENTRY_FLAGS as usize] & !JAR_FRAGMENT) | fragment;
+                            data.record(
+                                row[0],
+                                row[1],
+                                flags,
+                                address,
+                                module,
+                                access,
+                                row[ENTRY_SOURCE as usize],
+                            )?
+                        } else {
+                            let key = shared.map(|(key, _)| key);
+                            let (bytes, stored, member, archive) =
+                                linker.classes.read_resource(entry)?;
+                            let address = classpath_address(child, logical, archive, &member)?;
+                            // Directory files behave like file streams after close.
+                            // Only stored ZIP members use the ZIP EOF convention.
+                            let mut flags = i32::from(zip && stored) | fragment;
+                            if entry.directory_listing {
+                                flags |= DIRECTORY_LISTING;
+                            } else if !zip {
+                                flags |= DIRECTORY_FILE;
+                            }
+                            let source = if !zip {
+                                data.add_file_stat(
+                                    linker.classes.directory_metadata(entry),
+                                    (!entry.directory_listing).then_some(bytes.len()),
+                                )?
+                            } else if member.ends_with(".class") {
+                                0
+                            } else {
+                                SOURCE_ZIP
+                            };
+                            let index = data.append(
+                                &mut linker.resources,
+                                None,
+                                bytes,
+                                flags,
+                                address,
+                                module,
+                                access,
+                                source,
+                            )?;
+                            if let Some(key) = key {
+                                shared_members.insert(key, (index, member));
+                            }
+                            index
+                        };
+                        *slot.insert(index)
                     }
                 };
                 // The loader sees the resolved directory URL. Class and Module
@@ -1824,7 +1945,7 @@ impl Table {
             if system_count == 1 && visible_count == 1 && hidden.is_empty() {
                 let index = *matches.last().unwrap() as usize;
                 let flags = data.entries[index + 2];
-                if flags & (DIRECTORY_LISTING | JAR_FRAGMENT) == 0 {
+                if flags & (DIRECTORY_LISTING | DIRECTORY_FILE | JAR_FRAGMENT) == 0 {
                     let start = records[row as usize] as usize;
                     linker.stream_ranges.insert(
                         names[start..].to_vec(),
@@ -1870,6 +1991,7 @@ impl Table {
         let ResourceData {
             listings: _,
             mut entries,
+            file_stats,
             payload,
             url_text,
             mut addresses,
@@ -1880,6 +2002,8 @@ impl Table {
         entries.extend(addresses.into_iter().map(|(_, entry)| entry));
         let module_permissions = i32::try_from(entries.len())?;
         entries.extend(permissions.callers);
+        let stat_base = i32::try_from(entries.len())? - SOURCE_FILE;
+        entries.extend(file_stats);
         let chars = linker.classes.load("[C")?;
         let ints = linker.classes.load("[I")?;
         let bytes = linker.classes.load("[B")?;
@@ -1901,13 +2025,14 @@ impl Table {
             linker,
             ints,
             entries.into_iter().flat_map(i32::to_le_bytes).collect(),
-            url_index as usize / (ENTRY_ZIP_RESOURCE as usize + 1),
+            url_index as usize / (ENTRY_SOURCE as usize + 1),
         )?;
         i32::try_from(url_text.len()).context("resource URL data exceeds Wasm data limits")?;
         let directory = if has_listings {
             let locale = Builtin::Collections(super::collections::Class::Locale);
             Some(DirectoryStream {
                 normalize: linker.import(Import::DirectoryLookupName),
+                buffered: linker.builtin_instance(Builtin::BufferedInputStream),
                 row_start,
                 row_count,
                 stream: linker.builtin_instance(Builtin::ByteArrayInputStream),
@@ -1927,6 +2052,7 @@ impl Table {
         };
         Ok(Self {
             directory,
+            stat_base,
             malformed_jar_url: has_fragment
                 .then(|| linker.exception(Builtin::MalformedURLException)),
             payload: payload.finish(&mut linker.resources)?,
@@ -2366,7 +2492,12 @@ impl Table {
                 W::I32Const(0), // ByteArrayInputStream.pos
             ]);
             self.int(self.entries, entry, 1, code);
-            code.extend([W::I32Const(0), W::StructNew(directory.stream), W::Else]);
+            code.extend([
+                W::I32Const(0),
+                W::StructNew(directory.stream),
+                W::Else,
+                W::Block(BlockType::Result(PAYLOAD)),
+            ]);
         }
         self.int(self.entries, entry, 0, code);
         code.extend([W::LocalTee(start), W::LocalGet(start), W::LocalGet(start)]);
@@ -2374,8 +2505,18 @@ impl Table {
         code.push(W::I32Add); // end
         self.int(self.entries, entry, ENTRY_FLAGS, code);
         code.extend([W::I64Const(self.payload), W::StructNew(self.stream)]);
-        if self.directory.is_some() {
-            code.push(W::End);
+        if let Some(directory) = self.directory {
+            // FileURLConnection buffers file reads. Keep ordinary archive
+            // streams on the direct payload path, including stored members.
+            self.int(self.entries, entry, ENTRY_FLAGS, code);
+            code.extend([
+                W::I32Const(DIRECTORY_FILE),
+                W::I32And,
+                W::I32Eqz,
+                W::BrIf(0),
+            ]);
+            buffered::wrap(directory.buffered, self.byte_array, code);
+            code.extend([W::End, W::End]);
         }
     }
 
@@ -2399,7 +2540,25 @@ impl Table {
 
     pub(super) fn zip_resource(self, entry: u32, code: &mut Vec<W<'static>>) {
         self.entries.init(self.ints, code);
-        self.int(self.entries, entry, ENTRY_ZIP_RESOURCE, code);
+        self.int(self.entries, entry, ENTRY_SOURCE, code);
+        code.extend([W::I32Const(SOURCE_ZIP), W::I32Eq]);
+    }
+
+    fn is_file(self, entry: u32, code: &mut Vec<W<'static>>) {
+        self.entries.init(self.ints, code);
+        self.int(self.entries, entry, ENTRY_SOURCE, code);
+        code.extend([W::I32Const(SOURCE_FILE), W::I32GeS]);
+    }
+
+    fn file_stat(self, entry: u32, modified: bool, code: &mut Vec<W<'static>>) {
+        self.entries.init(self.ints, code);
+        self.int(self.entries, entry, ENTRY_SOURCE, code);
+        code.push(W::LocalSet(entry));
+        let offset = self.stat_base + if modified { 2 } else { 0 };
+        self.int(self.entries, entry, offset, code);
+        code.push(W::I64ExtendI32U);
+        self.int(self.entries, entry, offset + 1, code);
+        code.extend([W::I64ExtendI32U, W::I64Const(32), W::I64Shl, W::I64Or]);
     }
 
     pub(super) fn url_address(self, entry: u32, full: bool, code: &mut Vec<W<'static>>) {

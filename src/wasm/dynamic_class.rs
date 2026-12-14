@@ -2,7 +2,7 @@
 
 use std::{
     cell::RefCell,
-    collections::{BTreeSet, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     io::{Cursor, Write},
     rc::Rc,
     sync::{Arc, OnceLock},
@@ -26,6 +26,7 @@ use crate::java::{
 #[derive(Clone, Copy)]
 pub enum CompileEntry<'a> {
     Class,
+    ClassCallbacks(&'a BTreeMap<String, BuiltinVirtualCall>),
     Virtual(&'a BuiltinVirtualCall),
     BuiltinReflection(&'a BuiltinReflectiveMethod),
     Invocation(Invocation<'a>),
@@ -783,6 +784,11 @@ pub struct LinkedClass<'a> {
     pub supertypes: &'a [i32],
 }
 
+pub fn callback_export(key: &str) -> String {
+    format!("javawc.callback/{key}")
+}
+
+#[derive(Clone)]
 pub struct BuiltinVirtualCall {
     pub owner: String,
     pub name: String,

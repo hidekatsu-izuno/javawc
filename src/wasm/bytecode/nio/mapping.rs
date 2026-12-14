@@ -7,7 +7,6 @@ use wasm_encoder::{BlockType, HeapType, Instruction as W, RefType, ValType};
 use crate::wasm::{
     archive_runtime::{Import, filesystem::mapping as abi},
     bytecode::{
-        documents::throw,
         exceptions::{self, Builtin, PAYLOAD},
         link::Linker,
     },
@@ -224,14 +223,20 @@ pub(super) fn copy<R: Read + Seek>(
 ) {
     source.emit(layout, code);
     target.emit(layout, code);
-    code.extend([
-        W::LocalGet(length),
-        W::Call(linker.import(Import::NioMappedCopy)),
-    ]);
+    code.push(W::LocalGet(length));
+    copy_bytes(linker, code);
+}
+
+// Source backing and byte offset, destination backing and byte offset, length.
+pub(super) fn copy_bytes<R: Read + Seek>(linker: &mut Linker<R>, code: &mut Vec<W<'static>>) {
+    code.push(W::Call(linker.import(Import::NioMappedCopy)));
     reject_status(linker, code);
 }
 
-fn reject_status<R: Read + Seek>(linker: &mut Linker<R>, code: &mut Vec<W<'static>>) {
+pub(in crate::wasm::bytecode) fn reject_status<R: Read + Seek>(
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) {
     code.push(W::If(BlockType::Empty));
     inaccessible(linker, code);
     code.push(W::End);
@@ -250,16 +255,4 @@ fn inaccessible<R: Read + Seek>(linker: &mut Linker<R>, code: &mut Vec<W<'static
         W::Call(reason),
         code,
     );
-}
-
-pub(super) fn require_array<R: Read + Seek>(
-    layout: Layout,
-    object: u32,
-    linker: &mut Linker<R>,
-    code: &mut Vec<W<'static>>,
-) {
-    test(layout, object, code);
-    code.push(W::If(BlockType::Empty));
-    throw(Builtin::UnsupportedOperationException, linker, code);
-    code.push(W::End);
 }

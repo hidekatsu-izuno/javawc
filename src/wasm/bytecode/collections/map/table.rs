@@ -200,6 +200,7 @@ impl Shape {
         match self {
             Self::Weak => WeakEntry,
             Self::Hashtable => HashtableEntry,
+            Self::Concurrent => ConcurrentNode,
             _ => HashNode,
         }
     }
@@ -237,6 +238,9 @@ impl Shape {
     pub(super) fn array<R: Read + Seek>(self, linker: &mut Linker<R>) -> Result<u32> {
         match self {
             Self::Weak => weak::nodes(linker),
+            Self::Concurrent => linker
+                .classes
+                .load("[Ljava/util/concurrent/ConcurrentHashMap$Node;"),
             Self::Hashtable => linker.classes.load("[Ljava/util/Hashtable$Entry;"),
             _ => nodes(linker),
         }

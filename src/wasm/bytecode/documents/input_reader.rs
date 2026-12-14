@@ -419,9 +419,10 @@ fn read_range<R: Read + Seek>(
     ]);
     field(class, IN, 0, code);
     bytes(class, code);
+    code.push(W::LocalGet(PENDING));
+    bytes(class, code);
     code.extend([
-        W::LocalGet(PENDING),
-        W::I32Const(abi::BUFFER_SIZE),
+        W::ArrayLen,
         W::LocalGet(PENDING),
         W::I32Sub,
         W::Call(read_bytes),
@@ -704,4 +705,59 @@ fn throw_message<R: Read + Seek>(
 ) {
     let message = super::super::concat::word(message, linker);
     exceptions::throw_new_with_message(linker.exception(error), W::Call(message), code);
+}
+
+// Channels.newReader sets the byte window for both native and guest decoders.
+pub(in crate::wasm::bytecode) fn channel_reader_buffer<R: Read + Seek>(
+    class: u32,
+    reader: u32,
+    capacity: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    use crate::wasm::bytecode::{instant::static_call, nio::Class as Nio};
+    code.extend([
+        W::LocalGet(capacity),
+        W::I32Const(0),
+        W::I32GeS,
+        W::If(BlockType::Empty),
+        W::LocalGet(capacity),
+        W::I32Const(32),
+        W::LocalGet(capacity),
+        W::I32Const(32),
+        W::I32GeU,
+        W::Select,
+        W::LocalSet(capacity),
+        W::LocalGet(reader),
+        cast(class),
+    ]);
+    field(class, STATE, reader, code);
+    code.extend([
+        W::RefIsNull,
+        W::If(BlockType::Result(PAYLOAD)),
+        W::LocalGet(capacity),
+        W::Call(static_call(
+            class,
+            Builtin::Nio(Nio::ByteBuffer),
+            "allocate",
+            "(I)Ljava/nio/ByteBuffer;",
+            linker,
+        )?),
+        W::Call(virtual_call(
+            Builtin::Nio(Nio::Buffer),
+            "flip",
+            "()Ljava/nio/Buffer;",
+            linker,
+        )?),
+        W::Else,
+        W::LocalGet(capacity),
+        W::ArrayNewDefault(linker.classes.load("[B")?),
+        W::End,
+        W::StructSet {
+            struct_type_index: class,
+            field_index: BUFFER,
+        },
+        W::End,
+    ]);
+    Ok(())
 }

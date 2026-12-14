@@ -74,6 +74,8 @@ pub(super) enum Class {
     Clock,
     SystemClock,
     FixedClock,
+    OffsetClock,
+    TickClock,
     InstantSource,
     SystemInstantSource,
     SourceClock,
@@ -97,7 +99,7 @@ pub(super) enum Class {
 }
 
 impl Class {
-    pub const ALL: [Self; 34] = [
+    pub const ALL: [Self; 36] = [
         Self::Zoned,
         Self::OffsetDateTime,
         Self::OffsetTime,
@@ -112,6 +114,8 @@ impl Class {
         Self::Clock,
         Self::SystemClock,
         Self::FixedClock,
+        Self::OffsetClock,
+        Self::TickClock,
         Self::InstantSource,
         Self::SystemInstantSource,
         Self::SourceClock,
@@ -154,6 +158,8 @@ impl Class {
             Self::Clock => "java/time/Clock",
             Self::SystemClock => "java/time/Clock$SystemClock",
             Self::FixedClock => "java/time/Clock$FixedClock",
+            Self::OffsetClock => "java/time/Clock$OffsetClock",
+            Self::TickClock => "java/time/Clock$TickClock",
             Self::InstantSource => "java/time/InstantSource",
             Self::SystemInstantSource => "java/time/Clock$SystemInstantSource",
             Self::SourceClock => "java/time/Clock$SourceClock",
@@ -182,7 +188,11 @@ impl Class {
             Self::TextStyle | Self::FormatStyle | Self::ResolverStyle => Builtin::Enum,
             Self::IsoChronology => Self::AbstractChronology.builtin(),
             Self::ZoneRegion | Self::ZoneOffset => Self::ZoneId.builtin(),
-            Self::SystemClock | Self::FixedClock | Self::SourceClock => Self::Clock.builtin(),
+            Self::SystemClock
+            | Self::FixedClock
+            | Self::OffsetClock
+            | Self::TickClock
+            | Self::SourceClock => Self::Clock.builtin(),
             Self::RulesError | Self::UnsupportedField => Builtin::DateTimeException,
             _ => Builtin::Object,
         }
@@ -198,6 +208,8 @@ impl Class {
             Self::ZoneRegion
             | Self::SystemClock
             | Self::FixedClock
+            | Self::OffsetClock
+            | Self::TickClock
             | Self::SystemInstantSource
             | Self::SourceClock
             | Self::Parsed
@@ -232,7 +244,8 @@ impl Class {
             Self::ZoneOffsetTransition => transitions::FIELDS,
             Self::ZoneOffset => &[ValType::I32],
             Self::SystemClock => &[PAYLOAD],
-            Self::FixedClock | Self::SourceClock => &[PAYLOAD; 2],
+            Self::TickClock => &[ValType::I64, PAYLOAD],
+            Self::FixedClock | Self::OffsetClock | Self::SourceClock => &[PAYLOAD; 2],
             Self::Formatter => formatters::FIELDS,
             Self::FormatterBuilder => builder::FIELDS,
             Self::Parsed => parsed::FIELDS,
@@ -268,7 +281,13 @@ impl Class {
             ],
             Self::ZoneId => vec![Builtin::Serializable],
             Self::Clock if release >= 17 => vec![Self::InstantSource.builtin()],
-            Self::SystemClock | Self::FixedClock | Self::SourceClock => vec![Builtin::Serializable],
+            Self::SystemClock
+            | Self::FixedClock
+            | Self::OffsetClock
+            | Self::TickClock
+            | Self::SourceClock => {
+                vec![Builtin::Serializable]
+            }
             Self::SystemInstantSource => vec![Self::InstantSource.builtin(), Builtin::Serializable],
             Self::ZoneRules => vec![Builtin::Serializable],
             Self::ZoneOffsetTransition => {
@@ -596,7 +615,8 @@ impl Method {
             19
         } else if matches!(
             self,
-            Self::OffsetValue(offset_values::Method::TimeEpoch)
+            Self::Clock(clock::Method::TickSystem(1_000_000))
+                | Self::OffsetValue(offset_values::Method::TimeEpoch)
                 | Self::Calendar(chronology::Method::Epoch | chronology::Method::EraEpoch)
         ) {
             9

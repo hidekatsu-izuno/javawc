@@ -92,3 +92,6 @@ class DeepSignature {
     public Intermediate unused() { return null; }
     public static void main(String[] args) { System.out.println("unexpected launch"); }
 }
+
+abstract class BrokenParent implements BrokenContract {}
+abstract class InheritedBrokenContract extends BrokenParent {}

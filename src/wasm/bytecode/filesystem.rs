@@ -19,10 +19,10 @@ use crate::{
 
 use super::{
     Body,
-    documents::nonnull,
+    documents::{nonnull, virtual_call},
     exceptions::{self, Builtin, PAYLOAD},
     link::{Linker, NULL_REF},
-    standard,
+    sam, standard,
 };
 
 const STRING: &str = "()Ljava/lang/String;";
@@ -56,7 +56,10 @@ pub(super) enum Method {
     Compare,
     CompareBridge,
     Hash,
-    List(bool),
+    List {
+        files: bool,
+        filter: Option<sam::Sam>,
+    },
     Roots,
     ToPath,
     ToUri,
@@ -184,8 +187,46 @@ impl Method {
         ("compareTo", COMPARE, Self::Compare),
         ("compareTo", "(Ljava/lang/Object;)I", Self::CompareBridge),
         ("hashCode", "()I", Self::Hash),
-        ("list", STRING_ARRAY, Self::List(false)),
-        ("listFiles", FILE_ARRAY, Self::List(true)),
+        (
+            "list",
+            STRING_ARRAY,
+            Self::List {
+                files: false,
+                filter: None,
+            },
+        ),
+        (
+            "list",
+            "(Ljava/io/FilenameFilter;)[Ljava/lang/String;",
+            Self::List {
+                files: false,
+                filter: Some(sam::FILENAME_FILTER),
+            },
+        ),
+        (
+            "listFiles",
+            FILE_ARRAY,
+            Self::List {
+                files: true,
+                filter: None,
+            },
+        ),
+        (
+            "listFiles",
+            "(Ljava/io/FilenameFilter;)[Ljava/io/File;",
+            Self::List {
+                files: true,
+                filter: Some(sam::FILENAME_FILTER),
+            },
+        ),
+        (
+            "listFiles",
+            "(Ljava/io/FileFilter;)[Ljava/io/File;",
+            Self::List {
+                files: true,
+                filter: Some(sam::FILE_FILTER),
+            },
+        ),
         ("listRoots", FILE_ARRAY, Self::Roots),
         ("toPath", "()Ljava/nio/file/Path;", Self::ToPath),
         ("toURI", "()Ljava/net/URI;", Self::ToUri),
@@ -497,7 +538,7 @@ impl Method {
                     W::I32Xor,
                 ]);
             }
-            Self::List(files) => {
+            Self::List { files, filter } => {
                 let names = linker.classes.load("[Ljava/lang/String;")?;
                 code.extend(layout.units(0));
                 code.extend([
@@ -509,9 +550,8 @@ impl Method {
                     W::StructNewDefault(string),
                     W::Call(linker.import(Import::FileList)),
                 ]);
-                if files {
-                    layout.list_files(names, linker, &mut code)?;
-                    locals.extend([PAYLOAD, PAYLOAD, ValType::I32]);
+                if files || filter.is_some() {
+                    locals = layout.list_entries(names, files, filter, linker, &mut code)?;
                 } else {
                     code.push(W::RefCastNullable(HeapType::Concrete(names)));
                 }
@@ -605,64 +645,169 @@ impl Layout {
         code.push(W::End);
     }
 
-    fn list_files<R: Read + Seek>(
+    // FileList returns a snapshot. Call guest filters only after enumeration,
+    // preserving directory order and the identity of every accepted File.
+    fn list_entries<R: Read + Seek>(
         &self,
         names: u32,
+        files: bool,
+        filter: Option<sam::Sam>,
         linker: &mut Linker<R>,
         code: &mut Vec<W<'static>>,
-    ) -> Result<()> {
-        const NAMES: u32 = 1;
-        const FILES: u32 = 2;
-        const INDEX: u32 = 3;
-        let files = linker.classes.load("[Ljava/io/File;")?;
+    ) -> Result<Vec<ValType>> {
+        let source = 1 + u32::from(filter.is_some());
+        let (result, entry, index, count) = (source + 1, source + 2, source + 3, source + 4);
+        let array = if files {
+            linker.classes.load("[Ljava/io/File;")?
+        } else {
+            names
+        };
         code.extend([
-            W::LocalTee(NAMES),
+            W::LocalTee(source),
             W::RefIsNull,
             W::If(BlockType::Empty),
             W::RefNull(NULL_REF),
             W::Return,
             W::End,
-            W::LocalGet(NAMES),
+            W::LocalGet(source),
             cast(names),
-            W::ArrayLen,
-            W::ArrayNewDefault(files),
-            W::LocalSet(FILES),
+        ]);
+        // A name-only filter can compact the private snapshot in place.
+        if files {
+            code.extend([W::ArrayLen, W::ArrayNewDefault(array)]);
+        }
+        code.extend([
+            W::LocalSet(result),
             W::Block(BlockType::Empty),
             W::Loop(BlockType::Empty),
-            W::LocalGet(INDEX),
-            W::LocalGet(NAMES),
+            W::LocalGet(index),
+            W::LocalGet(source),
             cast(names),
             W::ArrayLen,
             W::I32GeU,
             W::BrIf(1),
-            W::LocalGet(FILES),
-            cast(files),
-            W::LocalGet(INDEX),
-            W::LocalGet(NAMES),
+            W::LocalGet(source),
             cast(names),
-            W::LocalGet(INDEX),
+            W::LocalGet(index),
             W::ArrayGet(names),
-        ]);
-        code.extend(standard::backing(self.string, self.chars));
-        code.extend(self.units(0));
-        code.extend([
-            W::I32Const(text::RESOLVE_CHILD),
-            W::Call(linker.import(Import::FilePathText)),
-            W::StructNew(self.string),
-            W::RefNull(NULL_REF),
-            W::StructNew(self.class),
-            W::ArraySet(files),
-            W::LocalGet(INDEX),
+            W::LocalSet(entry),
+            W::LocalGet(index),
             W::I32Const(1),
             W::I32Add,
-            W::LocalSet(INDEX),
+            W::LocalSet(index),
+        ]);
+        if filter == Some(sam::FILENAME_FILTER) {
+            accept(sam::FILENAME_FILTER, entry, linker, code)?;
+        }
+        if files {
+            // Since Java 25, the empty path denotes the working directory.
+            // Its children are relative names, unlike new File("", name).
+            let empty_parent = linker.classes.target_release() >= 25;
+            if empty_parent {
+                code.extend(self.units(0));
+                code.extend([
+                    W::ArrayLen,
+                    W::I32Eqz,
+                    W::If(BlockType::Result(PAYLOAD)),
+                    W::LocalGet(entry),
+                    W::Else,
+                ]);
+            }
+            code.push(W::LocalGet(entry));
+            code.extend(standard::backing(self.string, self.chars));
+            code.extend(self.units(0));
+            code.extend([
+                W::I32Const(text::RESOLVE_CHILD),
+                W::Call(linker.import(Import::FilePathText)),
+                W::StructNew(self.string),
+            ]);
+            if empty_parent {
+                code.push(W::End);
+            }
+            code.extend([
+                W::RefNull(NULL_REF),
+                W::StructNew(self.class),
+                W::LocalSet(entry),
+            ]);
+        }
+        if filter == Some(sam::FILE_FILTER) {
+            accept(sam::FILE_FILTER, entry, linker, code)?;
+        }
+        code.extend([
+            W::LocalGet(result),
+            cast(array),
+            W::LocalGet(count),
+            W::LocalGet(entry),
+            W::ArraySet(array),
+            W::LocalGet(count),
+            W::I32Const(1),
+            W::I32Add,
+            W::LocalSet(count),
             W::Br(0),
             W::End,
             W::End,
-            W::LocalGet(FILES),
         ]);
-        Ok(())
+        if filter.is_some() {
+            code.extend([
+                W::LocalGet(count),
+                W::LocalGet(result),
+                cast(array),
+                W::ArrayLen,
+                W::I32Ne,
+                W::If(BlockType::Empty),
+                W::LocalGet(count),
+                W::ArrayNewDefault(array),
+                W::LocalTee(source),
+                cast(array),
+                W::I32Const(0),
+                W::LocalGet(result),
+                cast(array),
+                W::I32Const(0),
+                W::LocalGet(count),
+                W::ArrayCopy {
+                    array_type_index_dst: array,
+                    array_type_index_src: array,
+                },
+                W::LocalGet(source),
+                W::Return,
+                W::End,
+            ]);
+        }
+        code.push(W::LocalGet(result));
+        Ok(vec![PAYLOAD, PAYLOAD, PAYLOAD, ValType::I32, ValType::I32])
     }
+}
+
+fn accept<R: Read + Seek>(
+    filter: sam::Sam,
+    entry: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let call = virtual_call(
+        Builtin::Sam(filter),
+        filter.method,
+        filter.descriptor,
+        linker,
+    )?;
+    code.extend([
+        W::LocalGet(1),
+        W::RefIsNull,
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+        W::LocalGet(1),
+    ]);
+    if filter == sam::FILENAME_FILTER {
+        code.push(W::LocalGet(0));
+    }
+    code.extend([
+        W::LocalGet(entry),
+        W::Call(call),
+        W::I32Eqz,
+        W::BrIf(1),
+        W::End,
+    ]);
+    Ok(())
 }
 
 fn cast(class: u32) -> W<'static> {

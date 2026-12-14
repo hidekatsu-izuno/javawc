@@ -7,7 +7,7 @@ use wasm_encoder::{BlockType, Instruction as W, ValType};
 
 use crate::{
     java::classfile::{BRIDGE, MethodRef, PUBLIC, SYNTHETIC},
-    wasm::bytecode::{concat, exceptions, language},
+    wasm::bytecode::{concat, exceptions, language, writers},
 };
 
 use super::{Builtin, Class, Class::StringWriter, Linker, cast, field, nonnull, virtual_call};
@@ -73,9 +73,9 @@ impl Method {
                 construct(class, explicit, linker, code)?;
                 return Ok(vec![super::PAYLOAD]);
             }
-            Self::Buffer => field(class, 0, 0, code),
+            Self::Buffer => field(class, writers::OUT, 0, code),
             Self::Text => {
-                field(class, 0, 0, code);
+                field(class, writers::OUT, 0, code);
                 code.push(W::Call(virtual_call(
                     BUFFER,
                     "toString",
@@ -84,7 +84,7 @@ impl Method {
                 )?));
             }
             Self::Unit => {
-                field(class, 0, 0, code);
+                field(class, writers::OUT, 0, code);
                 code.extend([
                     W::LocalGet(1),
                     W::I32Const(0xffff),
@@ -157,9 +157,10 @@ fn construct<R: Read + Seek>(
         W::LocalGet(1 + u32::from(explicit)),
         W::StructSet {
             struct_type_index: class,
-            field_index: 0,
+            field_index: writers::OUT,
         },
     ]);
+    writers::init_lock(class, 1 + u32::from(explicit), code);
     Ok(())
 }
 
@@ -222,7 +223,7 @@ fn write_characters<R: Read + Seek>(
             W::Drop,
         ]);
     }
-    field(class, 0, 0, code);
+    field(class, writers::OUT, 0, code);
     code.extend([
         W::LocalGet(1),
         W::LocalGet(2),
@@ -244,7 +245,7 @@ fn write_text<R: Read + Seek>(
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<()> {
-    field(class, 0, 0, code);
+    field(class, writers::OUT, 0, code);
     code.push(W::LocalGet(1));
     let mut descriptor = "(Ljava/lang/String;)Ljava/lang/StringBuffer;";
     if range {

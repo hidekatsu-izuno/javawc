@@ -362,6 +362,30 @@ pub(in crate::wasm::bytecode) fn checked_exceptions(
     name: &str,
     descriptor: &str,
 ) -> Option<&'static [&'static str]> {
+    if owner == "java/util/concurrent/Phaser" && name == "awaitAdvanceInterruptibly" {
+        return match descriptor {
+            "(I)I" => Some(&["java/lang/InterruptedException"]),
+            "(IJLjava/util/concurrent/TimeUnit;)I" => Some(&[
+                "java/lang/InterruptedException",
+                "java/util/concurrent/TimeoutException",
+            ]),
+            _ => None,
+        };
+    }
+    if owner == "java/util/concurrent/CyclicBarrier" && name == "await" {
+        return match descriptor {
+            "()I" => Some(&[
+                "java/lang/InterruptedException",
+                "java/util/concurrent/BrokenBarrierException",
+            ]),
+            "(JLjava/util/concurrent/TimeUnit;)I" => Some(&[
+                "java/lang/InterruptedException",
+                "java/util/concurrent/BrokenBarrierException",
+                "java/util/concurrent/TimeoutException",
+            ]),
+            _ => None,
+        };
+    }
     if owner == "java/util/concurrent/FutureTask" {
         return match (name, descriptor) {
             ("get", "()Ljava/lang/Object;") => Some(&[

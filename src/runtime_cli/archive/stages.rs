@@ -808,6 +808,7 @@ impl<T: 'static> Machine<'_, '_, T> {
                 node,
                 target,
                 value.context("missing HTTP exchange response")?,
+                schedule,
             );
         }
         if kind == HTTP_BODY {
@@ -964,6 +965,7 @@ impl<T: 'static> Machine<'_, '_, T> {
         node: Object,
         target: Object,
         response: Rooted<EqRef>,
+        schedule: bool,
     ) -> Result<()> {
         let raw = response
             .to_anyref()
@@ -978,7 +980,15 @@ impl<T: 'static> Machine<'_, '_, T> {
             return self.finish(target, Some(response), None);
         };
         self.put(target, http_layout::HANDLED_PUBLISHER, Some(publisher))?;
-        let handler = self.reference(node, ACTION)?;
+        let task = if schedule {
+            self.object(node, ACTION)?
+        } else {
+            None
+        };
+        let handler = match task {
+            Some(task) => self.reference(task, ASYNC_CALLBACK)?,
+            None => self.reference(node, ACTION)?,
+        };
         let subscriber = match self.invoke(HTTP_HANDLER, handler, Some(response), None)? {
             Ok(subscriber) => subscriber,
             Err(error) => return self.fail_handled(target, publisher, error),
@@ -1006,8 +1016,18 @@ impl<T: 'static> Machine<'_, '_, T> {
             .to_anyref()
             .as_struct(&self.store)?
             .context("invalid HTTP body stage")?;
-        node.set_payload_field(&mut self.store, KIND as usize, Val::I32(HTTP_BODY))?;
-        self.put(node, ACTION, Some(response))?;
+        // Immediate bodies already run on the headers callback. A later
+        // body completion must re-enter the supplied application executor.
+        let kind = if let Some(task) = task
+            && self.state(body)? == PENDING
+        {
+            self.put(task, ASYNC_CALLBACK, Some(response))?;
+            HTTP_BODY | ASYNC
+        } else {
+            self.put(node, ACTION, Some(response))?;
+            HTTP_BODY
+        };
+        node.set_payload_field(&mut self.store, KIND as usize, Val::I32(kind))?;
         self.attach(node, body, false)
     }
 

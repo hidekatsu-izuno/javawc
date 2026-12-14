@@ -34,6 +34,7 @@ const READ_BUFFER: &str = "([BII)I";
 #[derive(Clone, Copy)]
 pub(in crate::wasm::bytecode) enum Method {
     Bytes,
+    Mismatch,
     Lines(bool),
     Stream(bool),
     Text(bool),
@@ -43,6 +44,7 @@ impl Method {
     runtime_methods! {
         [pub(super) fn] class, name, descriptor => Self;
         (Class::Files, "readAllBytes", BYTES) => Self::Bytes,
+        (Class::Files, "mismatch", "(Ljava/nio/file/Path;Ljava/nio/file/Path;)J") => Self::Mismatch,
         (Class::Files, "lines", STREAM | STREAM_CHARSET) => Self::Stream(descriptor == STREAM_CHARSET),
         (Class::Files, "readAllLines", LINES | LINES_CHARSET) => Self::Lines(descriptor == LINES_CHARSET),
         (Class::Files, "readString", TEXT | TEXT_CHARSET) => Self::Text(descriptor == TEXT_CHARSET),
@@ -51,7 +53,11 @@ impl Method {
     pub(super) const ACCESS: u16 = PUBLIC | STATIC;
 
     pub(super) fn since(self) -> u16 {
-        if let Self::Text(_) = self { 11 } else { 8 }
+        match self {
+            Self::Text(_) => 11,
+            Self::Mismatch => 12,
+            _ => 8,
+        }
     }
 
     pub(super) fn emit<R: Read + Seek>(
@@ -61,6 +67,7 @@ impl Method {
     ) -> Result<Body> {
         let locals = match self {
             Self::Bytes => bytes(linker, &mut code)?,
+            Self::Mismatch => mismatch(linker, &mut code)?,
             Self::Lines(charset) => lines(charset, false, linker, &mut code)?,
             Self::Stream(charset) => lines(charset, true, linker, &mut code)?,
             Self::Text(charset) => text(charset, linker, &mut code)?,
@@ -68,6 +75,128 @@ impl Method {
         code.push(W::End);
         Ok(Body::new(locals, code))
     }
+}
+
+// Compare bounded chunks through the paths' providers. The two cleanup
+// scopes also cover failure while opening the second input.
+fn mismatch<R: Read + Seek>(
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    const SIZE: i32 = 8192;
+    const LEFT: u32 = 2;
+    const RIGHT: u32 = 3;
+    const FIRST: u32 = 4;
+    const SECOND: u32 = 5;
+    const FAILURE: u32 = 6;
+    const SUPPRESSED: u32 = 7;
+    const LEFT_SIZE: u32 = 8;
+    const RIGHT_SIZE: u32 = 9;
+    const DIFFERENCE: u32 = 10;
+    const OFFSET: u32 = 11;
+    let files = Builtin::NioPath(Class::Files);
+    let same = input::call(
+        files,
+        "isSameFile",
+        "(Ljava/nio/file/Path;Ljava/nio/file/Path;)Z",
+        linker,
+    )?;
+    let open = input::call(
+        files,
+        "newInputStream",
+        "(Ljava/nio/file/Path;[Ljava/nio/file/OpenOption;)Ljava/io/InputStream;",
+        linker,
+    )?;
+    let read = virtual_call(Builtin::InputStream, "readNBytes", READ_BUFFER, linker)?;
+    let compare = input::call(
+        Builtin::Streams(streams::Class::Arrays),
+        "mismatch",
+        "([BII[BII)I",
+        linker,
+    )?;
+    let array = linker.classes.load("[B")?;
+    let options = linker.classes.load("[Ljava/nio/file/OpenOption;")?;
+    let outer = Cleanup::new(FIRST, FAILURE, SUPPRESSED, Builtin::InputStream, linker)?;
+    let inner = Cleanup::new(SECOND, FAILURE, SUPPRESSED, Builtin::InputStream, linker)?;
+    code.extend([
+        W::LocalGet(0),
+        W::LocalGet(1),
+        W::Call(same),
+        W::If(BlockType::Empty),
+        W::I64Const(-1),
+        W::Return,
+        W::End,
+    ]);
+    for buffer in [LEFT, RIGHT] {
+        code.extend([
+            W::I32Const(SIZE),
+            W::ArrayNewDefault(array),
+            W::LocalSet(buffer),
+        ]);
+    }
+    for (path, stream) in [(0, FIRST), (1, SECOND)] {
+        code.extend([
+            W::LocalGet(path),
+            W::I32Const(0),
+            W::ArrayNewDefault(options),
+            W::Call(open),
+            W::LocalSet(stream),
+        ]);
+        Cleanup::begin(code);
+    }
+    code.extend([W::Block(BlockType::Empty), W::Loop(BlockType::Empty)]);
+    for (stream, buffer, length) in [(FIRST, LEFT, LEFT_SIZE), (SECOND, RIGHT, RIGHT_SIZE)] {
+        code.extend([
+            W::LocalGet(stream),
+            W::LocalGet(buffer),
+            W::I32Const(0),
+            W::I32Const(SIZE),
+            W::Call(read),
+            W::LocalSet(length),
+        ]);
+    }
+    code.extend([
+        W::LocalGet(LEFT),
+        W::I32Const(0),
+        W::LocalGet(LEFT_SIZE),
+        W::LocalGet(RIGHT),
+        W::I32Const(0),
+        W::LocalGet(RIGHT_SIZE),
+        W::Call(compare),
+        W::LocalTee(DIFFERENCE),
+        W::I32Const(0),
+        W::I32GeS,
+        W::If(BlockType::Empty),
+        W::LocalGet(OFFSET),
+        W::LocalGet(DIFFERENCE),
+        W::I64ExtendI32U,
+        W::I64Add,
+        W::LocalSet(OFFSET),
+        W::Br(2),
+        W::End,
+        W::LocalGet(LEFT_SIZE),
+        W::I32Const(SIZE),
+        W::I32LtU,
+        W::If(BlockType::Empty),
+        W::I64Const(-1),
+        W::LocalSet(OFFSET),
+        W::Br(2),
+        W::End,
+        W::LocalGet(OFFSET),
+        W::I64Const(i64::from(SIZE)),
+        W::I64Add,
+        W::LocalSet(OFFSET),
+        W::Br(0),
+        W::End,
+        W::End,
+    ]);
+    inner.end(code);
+    outer.end(code);
+    code.push(W::LocalGet(OFFSET));
+    let mut locals = vec![PAYLOAD; 6];
+    locals.extend([ValType::I32; 3]);
+    locals.push(ValType::I64);
+    Ok(locals)
 }
 
 fn bytes<R: Read + Seek>(
@@ -120,6 +249,7 @@ fn bytes<R: Read + Seek>(
     Cleanup::begin(code);
     code.extend([W::LocalGet(CHANNEL), W::Call(wrap), W::LocalSet(STREAM)]);
     Cleanup::begin(code);
+    channel::mark_stream_channel(CHANNEL, linker, code);
     code.extend([
         W::LocalGet(CHANNEL),
         W::Call(size),

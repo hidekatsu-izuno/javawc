@@ -27,7 +27,21 @@ pub(super) fn link(linker: &mut Linker<Host>) -> wasmtime::Result<()> {
     linker.func_wrap(abi::MODULE, Import::ServletStatic.name(), service)?;
     linker.func_wrap(abi::MODULE, Import::ServletStaticPrepare.name(), prepare)?;
     linker.func_wrap(abi::MODULE, Import::ServletStaticText.name(), text)?;
-    linker.func_wrap(abi::MODULE, Import::ServletStaticPlan.name(), prepare_plan)?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::ServletStaticPlan.name(),
+        prepare_plan::<false, false>,
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::ServletStaticResponse.name(),
+        prepare_plan::<true, false>,
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::ServletStaticRedispatch.name(),
+        prepare_plan::<true, true>,
+    )?;
     linker.func_wrap(abi::MODULE, Import::ServletStaticHeader.name(), plan_header)?;
     linker.func_wrap(abi::MODULE, Import::ServletStaticPart.name(), plan_part)?;
     Ok(())
@@ -36,12 +50,12 @@ pub(super) fn link(linker: &mut Linker<Host>) -> wasmtime::Result<()> {
 type PlanHandle = Rooted<ExternRef>;
 type Prepared = (i32, i32, i32, i64, Option<PlanHandle>);
 
-struct GuestPlan {
-    plan: Plan,
-    offset: i32,
+enum GuestPlan {
+    File { plan: Plan, offset: i32 },
+    Missing(String),
 }
 
-fn prepare_plan(
+fn prepare_plan<const REPORT_MISSING: bool, const ERROR_REDISPATCH: bool>(
     mut caller: Caller<'_, Host>,
     token: i64,
     direct: i32,
@@ -58,6 +72,14 @@ fn prepare_plan(
     };
     if exchange.token != token {
         return Ok((0, 0, 0, 0, None));
+    }
+    if REPORT_MISSING
+        && let Some((status, message)) = missing_resource(web, exchange, ERROR_REDISPATCH)
+    {
+        let handle = message
+            .map(|message| ExternRef::new(&mut caller, GuestPlan::Missing(message)))
+            .transpose()?;
+        return Ok((0, 0, status, 0, handle));
     }
     let Some((path, file, head)) = select(web, exchange) else {
         return Ok((0, 0, 0, 0, None));
@@ -110,7 +132,7 @@ fn prepare_plan(
         flags
     };
     let status = plan.status.map_or(0, |status| i32::from(status.as_u16()));
-    let handle = ExternRef::new(&mut caller, GuestPlan { plan, offset })?;
+    let handle = ExternRef::new(&mut caller, GuestPlan::File { plan, offset })?;
     Ok((entry, flags, status, i64::try_from(length)?, Some(handle)))
 }
 
@@ -120,9 +142,17 @@ fn plan_header(
     index: i32,
     template: GuestArray,
 ) -> wasmtime::Result<(Option<GuestArray>, Option<GuestArray>)> {
-    let data = guest_plan(&caller, &handle)?;
+    let plan = match guest_plan(&caller, &handle)? {
+        GuestPlan::File { plan, .. } => plan,
+        GuestPlan::Missing(message) if index == abi::SERVLET_STATIC_ERROR_MESSAGE => {
+            let message = message.clone();
+            return char_array(&mut caller, &template, message.encode_utf16())
+                .map(|value| (None, Some(value)));
+        }
+        GuestPlan::Missing(_) => return Ok((None, None)),
+    };
     if index == -1 {
-        let value = data.plan.multipart_type.clone();
+        let value = plan.multipart_type.clone();
         let value = value
             .map(|value| char_array(&mut caller, &template, value.encode_utf16()))
             .transpose()?;
@@ -130,7 +160,7 @@ fn plan_header(
     }
     let Some((name, value)) = usize::try_from(index)
         .ok()
-        .and_then(|index| data.plan.headers.get(index))
+        .and_then(|index| plan.headers.get(index))
         .cloned()
     else {
         return Ok((None, None));
@@ -146,13 +176,15 @@ fn plan_part(
     index: i32,
     template: GuestArray,
 ) -> wasmtime::Result<(i32, i32, Option<GuestArray>)> {
-    let data = guest_plan(&caller, &handle)?;
+    let GuestPlan::File { plan, offset } = guest_plan(&caller, &handle)? else {
+        return Ok((0, 0, None));
+    };
     let part = usize::try_from(index)
         .ok()
-        .and_then(|index| data.plan.parts.get(index));
+        .and_then(|index| plan.parts.get(index));
     match part {
         Some(Part::File(range)) => Ok((
-            data.offset + i32::try_from(range.start)?,
+            offset + i32::try_from(range.start)?,
             i32::try_from(range.len())?,
             None,
         )),
@@ -380,6 +412,38 @@ fn text(
     let bytes = content.strip_prefix(&UTF8_BOM).unwrap_or(&content);
     let text = String::from_utf8_lossy(bytes).into_owned();
     char_array(&mut caller, &template, text.encode_utf16()).map(Some)
+}
+
+fn missing_resource(
+    web: &Resources,
+    exchange: &mut Exchange,
+    error_redispatch: bool,
+) -> Option<(i32, Option<String>)> {
+    if !matches!(
+        *exchange.dispatch_method(),
+        Method::GET | Method::HEAD | Method::POST
+    ) || !error_redispatch && exchange.active_error.is_some()
+    {
+        return None;
+    }
+    let view = exchange.included_path().unwrap_or(&exchange.view);
+    if web.static_file(&view.mapped).is_some()
+        || !view.mapped.ends_with('/') && web.directories.contains(&view.mapped)
+    {
+        return None;
+    }
+    let directory = web.directories.contains(&view.mapped)
+        || web.directories.contains(view.mapped.trim_end_matches('/'));
+    if !directory && exchange.dispatch_type() == abi::DISPATCH_ERROR {
+        let status = exchange.missing_error_page()?;
+        return Some((i32::from(status.as_u16()), None));
+    }
+    let status = if exchange.including() && !directory {
+        abi::SERVLET_STATIC_INCLUDE_MISSING
+    } else {
+        i32::from(StatusCode::NOT_FOUND.as_u16())
+    };
+    Some((status, Some(error::missing_resource(&view.uri))))
 }
 
 fn select<'a>(web: &'a Resources, exchange: &mut Exchange) -> Option<(&'a str, &'a File, bool)> {

@@ -12,6 +12,7 @@ use super::{
 pub(super) mod currency;
 mod display;
 mod language_tag;
+mod names;
 mod week;
 
 type Characters = Vec<u16>;

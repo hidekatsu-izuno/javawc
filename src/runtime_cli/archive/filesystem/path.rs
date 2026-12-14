@@ -1,5 +1,7 @@
 //! Lexical operations on the default filesystem's Unix-style paths.
 
+mod mime;
+
 use javawc::wasm::archive_runtime::{
     self as abi, Import,
     filesystem::{SEPARATOR, attribute, path},
@@ -67,6 +69,14 @@ pub(super) fn link<T: 'static>(
               from: i32,
               to: i32| {
             let original = units(&mut caller, &base)?;
+            if op == path::CONTENT_TYPE {
+                let name = String::from_utf16_lossy(&original);
+                let state = runtime(caller.data_mut());
+                let mime = mime::lookup(state, &name, from).map(str::to_owned);
+                return mime
+                    .map(|value| char_array(&mut caller, &base, value.encode_utf16()))
+                    .transpose();
+            }
             if op == path::TO_URI {
                 let state = runtime(caller.data_mut());
                 let absolute = String::from_utf16(&absolute(&original, cwd(state)))?;
@@ -108,6 +118,10 @@ pub(super) fn link<T: 'static>(
             let other = other.map(|value| units(&mut caller, &value)).transpose()?;
             let value = match op {
                 path::IS_ABSOLUTE => i32::from(base.starts_with(ROOT)),
+                path::ATTRIBUTE_MASK | path::WRITE_ATTRIBUTE => attribute_mask(
+                    &String::from_utf16_lossy(&base),
+                    op == path::WRITE_ATTRIBUTE,
+                ),
                 path::COUNT => names(&base).count() as i32,
                 path::COMPARE => compare(&base, other.as_deref().unwrap()),
                 path::HASH => String::from_utf16(&base)?
@@ -123,6 +137,55 @@ pub(super) fn link<T: 'static>(
         },
     )?;
     Ok(())
+}
+
+fn attribute_mask(query: &str, write: bool) -> i32 {
+    use javawc::wasm::archive_runtime::filesystem::path_attributes::*;
+    let (view, fields) = query.split_once(':').unwrap_or(("basic", query));
+    let allowed = match view {
+        "basic" => BASIC,
+        "posix" => POSIX,
+        "unix" => UNIX,
+        "dos" => BASIC | DOS_FLAGS,
+        "owner" => OWNER,
+        "user" => {
+            if !write
+                && (fields.is_empty()
+                    || fields
+                        .trim_end_matches(',')
+                        .split_terminator(',')
+                        .take_while(|&name| name != "*")
+                        .any(str::is_empty))
+            {
+                return BAD_NAME;
+            }
+            return USER;
+        }
+        "" => return BAD_NAME,
+        _ => return UNKNOWN_VIEW,
+    };
+    if write && fields.contains([',', '*']) {
+        return BAD_NAME;
+    }
+    // Match Java String.split(",") which drops trailing empty elements.
+    if fields.is_empty() {
+        return BAD_NAME;
+    }
+    let mut mask = if view == "dos" && !write { DOS_VIEW } else { 0 };
+    for field in fields.trim_end_matches(',').split_terminator(',') {
+        if field == "*" {
+            mask |= allowed;
+            continue;
+        }
+        let Some(bit) = NAMES.iter().position(|&s| s == field) else {
+            return BAD_NAME;
+        };
+        if allowed & (1 << bit) == 0 {
+            return BAD_NAME;
+        }
+        mask |= 1 << bit;
+    }
+    mask
 }
 
 fn transform(

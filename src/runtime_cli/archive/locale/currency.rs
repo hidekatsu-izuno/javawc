@@ -10,25 +10,20 @@ use javawc::wasm::archive_runtime::{Import, MODULE};
 use wasmtime::{Caller, Linker, Result};
 use zip::ZipArchive;
 
-use super::{Array, Object, char_array, read_locale, region_override, unicode_value, units};
+use super::{
+    Array, Object, char_array,
+    names::{Kind, Names},
+    read_locale, region_override, unicode_value, units,
+};
 
-const ROOT: &str = "|||";
 const ARCHIVE: &[u8] = include_bytes!("../../../runtime_data/currency.zip");
 static TEXT: [OnceLock<String>; 5] = [const { OnceLock::new() }; 5];
 static TABLES: [OnceLock<Table>; 5] = [const { OnceLock::new() }; 5];
 
-#[derive(Default)]
-struct Names {
-    parent: &'static str,
-    symbols: HashMap<&'static str, &'static str>,
-    display: HashMap<&'static str, &'static str>,
-}
-
-#[derive(Default)]
 struct Table {
     codes: HashMap<&'static str, (i32, i32)>,
     regions: HashMap<&'static str, Option<&'static str>>,
-    names: HashMap<&'static str, Names>,
+    names: Names,
     code_list: String,
 }
 
@@ -143,7 +138,7 @@ fn table(release: i32) -> Result<&'static Table> {
         let mut file = zip
             .by_name(&format!("{release}.tsv"))
             .expect("currency release table");
-        let mut text = String::new();
+        let mut text = String::with_capacity(file.size() as usize);
         file.read_to_string(&mut text).expect("read currency table");
         text
     });
@@ -152,8 +147,14 @@ fn table(release: i32) -> Result<&'static Table> {
 
 impl Table {
     fn parse(data: &'static str) -> Self {
-        let mut table = Self::default();
-        let mut locale = ROOT;
+        let start = data.find("\n@\t").expect("currency locale header") + 1;
+        let (data, names) = data.split_at(start);
+        let mut table = Self {
+            codes: HashMap::new(),
+            regions: HashMap::new(),
+            names: Names::new(names),
+            code_list: String::new(),
+        };
         for row in data.lines().filter(|line| !line.starts_with('#')) {
             let mut parts = row.split('\t');
             let kind = parts.next().expect("currency row kind");
@@ -174,32 +175,6 @@ impl Table {
                 "R" => {
                     table.regions.insert(key, (value != "-").then_some(value));
                 }
-                "@" => {
-                    locale = key;
-                    table.names.insert(
-                        locale,
-                        Names {
-                            parent: value,
-                            ..Names::default()
-                        },
-                    );
-                }
-                "N" => {
-                    table
-                        .names
-                        .get_mut(locale)
-                        .expect("currency display locale")
-                        .display
-                        .insert(key, value);
-                }
-                "S" => {
-                    table
-                        .names
-                        .get_mut(locale)
-                        .expect("currency symbol locale")
-                        .symbols
-                        .insert(key, value);
-                }
                 _ => unreachable!("currency row kind {kind}"),
             }
         }
@@ -207,72 +182,17 @@ impl Table {
     }
 }
 
-fn canonical_language(language: &str) -> &str {
-    match language {
-        "iw" => "he",
-        "ji" => "yi",
-        "in" => "id",
-        other => other,
-    }
-}
-
-fn locale_key(
-    names: &HashMap<&str, Names>,
-    language: &str,
-    script: &str,
-    region: &str,
-    variant: &str,
-) -> String {
-    for script in [script, ""] {
-        let mut variant = variant;
-        loop {
-            let key = format!("{language}|{script}|{region}|{variant}");
-            if names.contains_key(key.as_str()) {
-                return key;
-            }
-            if variant.is_empty() {
-                break;
-            }
-            variant = variant.rsplit_once('_').map_or("", |(parent, _)| parent);
-        }
-        let key = format!("{language}|{script}||");
-        if names.contains_key(key.as_str()) {
-            return key;
-        }
-    }
-    ROOT.into()
-}
-
 pub(in crate::runtime_cli::archive) fn localized_text<'a>(
     release: i32,
     raw: &'a str,
-    [language, script, region, variant]: [&str; 4],
+    locale: [&str; 4],
     display: bool,
 ) -> Result<&'a str> {
     let table = table(release)?;
-    let mut key = locale_key(
-        &table.names,
-        canonical_language(language),
-        script,
-        region,
-        variant,
-    );
-    let mut text = raw;
-    while let Some(names) = table.names.get(key.as_str()) {
-        let values = if !display {
-            &names.symbols
-        } else {
-            &names.display
-        };
-        if let Some(value) = values.get(raw) {
-            text = value;
-            break;
-        }
-        if names.parent.is_empty() {
-            break;
-        }
-        key.clear();
-        key.push_str(names.parent);
-    }
-    Ok(text)
+    let kind = if display {
+        Kind::Currency
+    } else {
+        Kind::Symbol
+    };
+    Ok(table.names.get(locale, kind, raw).unwrap_or(raw))
 }

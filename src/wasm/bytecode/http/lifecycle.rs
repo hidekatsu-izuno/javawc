@@ -295,7 +295,7 @@ pub(in crate::wasm::bytecode) fn failure<R: Read + Seek>(
     )
 }
 
-fn interrupted<R: Read + Seek>(class: u32, linker: &mut Linker<R>) -> Result<u32> {
+pub(super) fn interrupted<R: Read + Seek>(class: u32, linker: &mut Linker<R>) -> Result<u32> {
     linker.call(
         class,
         &MethodRef {

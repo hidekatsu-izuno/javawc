@@ -27,6 +27,7 @@ pub(super) fn find<R: Read + Seek>(
     const EXISTING: u32 = 11;
     const ATTRIBUTE: u32 = 12;
     const SEPARATOR: u32 = 13;
+    const CURSOR: u32 = 14;
 
     let bytes = linker.classes.load("[B")?;
     let input = linker.builtin_instance(Builtin::DataInputStream);
@@ -55,7 +56,7 @@ pub(super) fn find<R: Read + Seek>(
         W::Call(linker.concatenate_strings(2)),
         W::LocalSet(RESOURCE_URL),
     ]);
-    resource_cursor::create(class, false, Some(RESOURCE_URL), linker, code)?;
+    resource_cursor::create(class, false, Some((RESOURCE_URL, CURSOR)), linker, code)?;
     code.extend([
         W::LocalTee(RESOURCE_URL),
         W::RefIsNull,
@@ -116,7 +117,23 @@ pub(super) fn find<R: Read + Seek>(
         )?),
         W::LocalSet(STREAM),
     ]);
+    // The search root selects the loader kind. A JAR subdirectory
+    // still opens JarURLConnection, but has no manifest of its own.
+    let cursor = linker.builtin_instance(resource_cursor::CURSOR);
+    field(cursor, resource_cursor::ROOT, CURSOR, code);
+    code.extend([
+        W::LocalTee(CODE_SOURCE),
+        W::RefIsNull,
+        W::If(BlockType::Empty),
+    ]);
     code_source_url(RESOURCE_URL, CONNECTION, linker, code)?;
+    code.extend([W::LocalSet(CODE_SOURCE), W::End]);
+    if linker.web_payload.is_some() {
+        field(cursor, resource_cursor::WEB_SOURCE, CURSOR, code);
+        code.extend([W::RefIsNull, W::I32Eqz, W::If(BlockType::Empty)]);
+        field(cursor, resource_cursor::WEB_SOURCE, CURSOR, code);
+        code.extend([W::LocalSet(CODE_SOURCE), W::End]);
+    }
     let dot = virtual_call(Builtin::String, "lastIndexOf", "(I)I", linker)?;
     let substring = virtual_call(
         Builtin::String,
@@ -125,7 +142,6 @@ pub(super) fn find<R: Read + Seek>(
         linker,
     )?;
     code.extend([
-        W::LocalSet(CODE_SOURCE),
         W::LocalGet(NAME),
         W::I32Const(i32::from(b'.')),
         W::Call(dot),
@@ -138,11 +154,10 @@ pub(super) fn find<R: Read + Seek>(
         W::LocalGet(SEPARATOR),
         W::Call(substring),
         W::LocalSet(PACKAGE),
-        W::LocalGet(CONNECTION),
     ]);
-    let jar = linker.classes.load_builtin(JAR_CONNECTION);
-    linker.type_test(jar, code);
+    field(cursor, resource_cursor::ROOT, CURSOR, code);
     code.extend([
+        W::RefIsNull,
         W::If(BlockType::Empty),
         W::LocalGet(CONNECTION),
         W::Call(virtual_call(
@@ -236,6 +251,7 @@ pub(super) fn find<R: Read + Seek>(
         PAYLOAD,
         PAYLOAD,
         ValType::I32,
+        PAYLOAD,
     ])
 }
 

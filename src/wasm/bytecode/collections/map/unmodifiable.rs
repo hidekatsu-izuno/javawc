@@ -8,6 +8,12 @@ const MAP_FACTORY: &str = "(Ljava/util/Map;)Ljava/util/Map;";
 const SORTED_FACTORY: &str = "(Ljava/util/SortedMap;)Ljava/util/SortedMap;";
 const SORTED_BOUND: &str = "(Ljava/lang/Object;)Ljava/util/SortedMap;";
 const SORTED_RANGE: &str = "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/util/SortedMap;";
+const NAV_FACTORY: &str = "(Ljava/util/NavigableMap;)Ljava/util/NavigableMap;";
+const NAV_KEYS: &str = "()Ljava/util/NavigableSet;";
+const NAV_MAP: &str = "()Ljava/util/NavigableMap;";
+const NAV_BOUND: &str = "(Ljava/lang/Object;Z)Ljava/util/NavigableMap;";
+const NAV_RANGE: &str = "(Ljava/lang/Object;ZLjava/lang/Object;Z)Ljava/util/NavigableMap;";
+const ENTRY_QUERY: &str = "(Ljava/lang/Object;)Ljava/util/Map$Entry;";
 const COMPARATOR: &str = "()Ljava/util/Comparator;";
 const SET_BULK: &str = "(Ljava/util/Collection;)Z";
 const TEXT: &str = "()Ljava/lang/String;";
@@ -15,7 +21,10 @@ const TEXT: &str = "()Ljava/lang/String;";
 #[derive(Clone, Copy)]
 pub(in crate::wasm::bytecode) enum Method {
     Factory(Class),
-    Range(&'static str, &'static str),
+    Reversed,
+    Range(Class, &'static str, &'static str),
+    Entry(&'static str, &'static str),
+    KeyView(&'static str),
     Delegate(Builtin, &'static str, &'static str),
     View(Projection),
     ContainsEntry,
@@ -29,13 +38,35 @@ impl Method {
     runtime_methods! {
         [pub(super) fn] class, name, descriptor => Self;
         (Collections, "unmodifiableMap", MAP_FACTORY) => Self::Factory(UnmodifiableMap),
+        (Collections, "unmodifiableSequencedMap", "(Ljava/util/SequencedMap;)Ljava/util/SequencedMap;") => Self::Factory(UnmodifiableSequencedMap),
+        (UnmodifiableSequencedMap, "reversed", SEQ_MAP) => Self::Reversed,
+        (UnmodifiableSequencedMap, "putFirst" | "putLast", PAIR) => Self::Reject,
+        (UnmodifiableSequencedMap, "pollFirstEntry" | "pollLastEntry", ENTRY) => Self::Reject,
+        (Collections, "unmodifiableNavigableMap", NAV_FACTORY) => Self::Factory(UnmodifiableNavigableMap),
+        (UnmodifiableNavigableMap, "headMap", NAV_BOUND) => Self::Range(NavigableMap, "headMap", NAV_BOUND),
+        (UnmodifiableNavigableMap, "tailMap", NAV_BOUND) => Self::Range(NavigableMap, "tailMap", NAV_BOUND),
+        (UnmodifiableNavigableMap, "subMap", NAV_RANGE) => Self::Range(NavigableMap, "subMap", NAV_RANGE),
+        (UnmodifiableNavigableMap, "descendingMap", NAV_MAP) => Self::Range(NavigableMap, "descendingMap", NAV_MAP),
+        (UnmodifiableNavigableMap, "navigableKeySet", NAV_KEYS) => Self::KeyView("navigableKeySet"),
+        (UnmodifiableNavigableMap, "descendingKeySet", NAV_KEYS) => Self::KeyView("descendingKeySet"),
+        (UnmodifiableNavigableMap, "lowerKey", GET) => Self::Delegate(Builtin::Collections(NavigableMap), "lowerKey", GET),
+        (UnmodifiableNavigableMap, "floorKey", GET) => Self::Delegate(Builtin::Collections(NavigableMap), "floorKey", GET),
+        (UnmodifiableNavigableMap, "ceilingKey", GET) => Self::Delegate(Builtin::Collections(NavigableMap), "ceilingKey", GET),
+        (UnmodifiableNavigableMap, "higherKey", GET) => Self::Delegate(Builtin::Collections(NavigableMap), "higherKey", GET),
+        (UnmodifiableNavigableMap, "firstEntry", ENTRY) => Self::Entry("firstEntry", ENTRY),
+        (UnmodifiableNavigableMap, "lastEntry", ENTRY) => Self::Entry("lastEntry", ENTRY),
+        (UnmodifiableNavigableMap, "lowerEntry", ENTRY_QUERY) => Self::Entry("lowerEntry", ENTRY_QUERY),
+        (UnmodifiableNavigableMap, "floorEntry", ENTRY_QUERY) => Self::Entry("floorEntry", ENTRY_QUERY),
+        (UnmodifiableNavigableMap, "ceilingEntry", ENTRY_QUERY) => Self::Entry("ceilingEntry", ENTRY_QUERY),
+        (UnmodifiableNavigableMap, "higherEntry", ENTRY_QUERY) => Self::Entry("higherEntry", ENTRY_QUERY),
+        (UnmodifiableNavigableMap, "pollFirstEntry" | "pollLastEntry", ENTRY) => Self::Reject,
         (Collections, "unmodifiableSortedMap", SORTED_FACTORY) => Self::Factory(UnmodifiableSortedMap),
         (UnmodifiableSortedMap, "comparator", COMPARATOR) => Self::Delegate(Builtin::Collections(SortedMap), "comparator", COMPARATOR),
         (UnmodifiableSortedMap, "firstKey", NEXT) => Self::Delegate(Builtin::Collections(SortedMap), "firstKey", NEXT),
         (UnmodifiableSortedMap, "lastKey", NEXT) => Self::Delegate(Builtin::Collections(SortedMap), "lastKey", NEXT),
-        (UnmodifiableSortedMap, "headMap", SORTED_BOUND) => Self::Range("headMap", SORTED_BOUND),
-        (UnmodifiableSortedMap, "tailMap", SORTED_BOUND) => Self::Range("tailMap", SORTED_BOUND),
-        (UnmodifiableSortedMap, "subMap", SORTED_RANGE) => Self::Range("subMap", SORTED_RANGE),
+        (UnmodifiableSortedMap, "headMap", SORTED_BOUND) => Self::Range(SortedMap, "headMap", SORTED_BOUND),
+        (UnmodifiableSortedMap, "tailMap", SORTED_BOUND) => Self::Range(SortedMap, "tailMap", SORTED_BOUND),
+        (UnmodifiableSortedMap, "subMap", SORTED_RANGE) => Self::Range(SortedMap, "subMap", SORTED_RANGE),
         (UnmodifiableMap, "size", "()I") => Self::Delegate(Builtin::Collections(Map), "size", "()I"),
         (UnmodifiableMap, "isEmpty", "()Z") => Self::Delegate(Builtin::Collections(Map), "isEmpty", "()Z"),
         (UnmodifiableMap, "containsKey", HAS) => Self::Delegate(Builtin::Collections(Map), "containsKey", HAS),
@@ -92,17 +123,15 @@ impl Method {
                 nonnull(0, linker, &mut code);
                 let view = linker.builtin_instance(Builtin::Collections(wrapper));
                 if linker.classes.target_release() >= 17 {
-                    code.push(W::LocalGet(0));
-                    linker.type_test(view, &mut code);
-                    if wrapper == UnmodifiableMap {
-                        // The JDK only reuses a wrapper of the exact same class.
-                        let sorted = linker
-                            .classes
-                            .load_builtin(Builtin::Collections(UnmodifiableSortedMap));
-                        code.push(W::LocalGet(0));
-                        linker.type_test(sorted, &mut code);
-                        code.extend([W::I32Eqz, W::I32And]);
-                    }
+                    // A wrapper for a different interface must not leak extra operations.
+                    let get_class =
+                        virtual_call(Builtin::Object, "getClass", "()Ljava/lang/Class;", linker)?;
+                    code.extend([
+                        W::LocalGet(0),
+                        W::Call(get_class),
+                        W::Call(linker.class_mirror(view).1),
+                        W::RefEq,
+                    ]);
                     code.extend([W::If(BlockType::Empty), W::LocalGet(0), W::Return, W::End]);
                 }
                 code.extend([
@@ -114,20 +143,78 @@ impl Method {
                 ]);
                 vec![]
             }
-            Self::Range(name, descriptor) => {
+            Self::Reversed => {
                 read(class, DELEGATE, 0, &mut code);
-                code.push(W::LocalGet(1));
-                if descriptor == SORTED_RANGE {
-                    code.push(W::LocalGet(2));
-                }
                 code.extend([
-                    W::Call(virtual_method(class, SortedMap, name, descriptor, linker)?),
+                    W::Call(virtual_method(
+                        class,
+                        SequencedMap,
+                        "reversed",
+                        SEQ_MAP,
+                        linker,
+                    )?),
                     W::RefNull(NULL_REF),
                     W::RefNull(NULL_REF),
                     W::RefNull(NULL_REF),
                     W::StructNew(
-                        linker.builtin_instance(Builtin::Collections(UnmodifiableSortedMap)),
+                        linker.builtin_instance(Builtin::Collections(UnmodifiableSequencedMap)),
                     ),
+                ]);
+                vec![]
+            }
+            Self::Range(owner, name, descriptor) => {
+                read(class, DELEGATE, 0, &mut code);
+                let count = linker.signature(descriptor)?.params.len() as u32;
+                code.extend((1..=count).map(W::LocalGet));
+                let wrapper = if owner == SortedMap {
+                    UnmodifiableSortedMap
+                } else {
+                    UnmodifiableNavigableMap
+                };
+                code.extend([
+                    W::Call(virtual_method(class, owner, name, descriptor, linker)?),
+                    W::RefNull(NULL_REF),
+                    W::RefNull(NULL_REF),
+                    W::RefNull(NULL_REF),
+                    W::StructNew(linker.builtin_instance(Builtin::Collections(wrapper))),
+                ]);
+                vec![]
+            }
+            Self::Entry(name, descriptor) => {
+                read(class, DELEGATE, 0, &mut code);
+                let count = linker.signature(descriptor)?.params.len() as u32;
+                let entry = count + 1;
+                code.extend((1..=count).map(W::LocalGet));
+                code.extend([
+                    W::Call(virtual_method(
+                        class,
+                        NavigableMap,
+                        name,
+                        descriptor,
+                        linker,
+                    )?),
+                    W::LocalTee(entry),
+                    W::RefIsNull,
+                    W::If(BlockType::Result(PAYLOAD)),
+                    W::RefNull(NULL_REF),
+                    W::Else,
+                    W::LocalGet(entry),
+                    W::StructNew(linker.builtin_instance(Builtin::Collections(UnmodifiableEntry))),
+                    W::End,
+                ]);
+                vec![PAYLOAD]
+            }
+            Self::KeyView(name) => {
+                read(class, DELEGATE, 0, &mut code);
+                code.extend([
+                    W::Call(virtual_method(class, NavigableMap, name, NAV_KEYS, linker)?),
+                    W::Call(crate::wasm::bytecode::instant::static_call(
+                        class,
+                        Builtin::Collections(Collections),
+                        "unmodifiableNavigableSet",
+                        "(Ljava/util/NavigableSet;)Ljava/util/NavigableSet;",
+                        linker,
+                    )?),
                 ]);
                 vec![]
             }

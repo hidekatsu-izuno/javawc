@@ -189,20 +189,14 @@ fn refill<R: Read + Seek>(
         W::Select,
         W::LocalSet(COUNT),
     ]);
+    code.push(W::LocalGet(BUFFER));
     code.extend(get(class, 0, CHUNK));
-    code.extend([cast(layout.array), W::I32Const(0)]);
-    layout.positioned_contents(BUFFER, code);
     code.extend([
+        W::I32Const(0),
         W::LocalGet(COUNT),
-        W::ArrayCopy {
-            array_type_index_dst: layout.array,
-            array_type_index_src: layout.array,
-        },
+        W::Call(read_bytes(linker)?),
+        W::Drop,
     ]);
-    layout.set(BUFFER, nio::POSITION, code, |code| {
-        layout.get(BUFFER, nio::POSITION, code);
-        code.extend([W::LocalGet(COUNT), W::I32Add]);
-    });
     layout.remaining(BUFFER, code);
     code.extend([W::I32Eqz, W::If(BlockType::Empty)]);
     code.extend(get(class, 0, INPUT));

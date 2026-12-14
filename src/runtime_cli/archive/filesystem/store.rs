@@ -34,6 +34,28 @@ pub(super) fn link<T: 'static>(
     )?;
     linker.func_wrap(
         MODULE,
+        Import::FileStoreNext.name(),
+        move |mut caller: Caller<'_, T>, template: GuestArray, index: i32, release: i32| {
+            let rt = runtime(caller.data_mut());
+            // Resolve guest names exactly as Files.getFileStore does. Never
+            // enumerate host mounts or expose a shadowed preopen.
+            for (i, (name, _)) in rt.mounts.iter().enumerate().skip(index as usize) {
+                let Some(location) = Location::absolute(rt, name) else {
+                    continue;
+                };
+                let Ok(store) = platform::Store::open(location, release) else {
+                    continue;
+                };
+                let path = name.clone();
+                let chars = char_array(&mut caller, &template, path.encode_utf16())?;
+                let handle = ExternRef::new(&mut caller, store)?;
+                return Ok((Some(handle), Some(chars), (i + 1) as i32));
+            }
+            Ok((None, None, 0))
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
         Import::FileStoreText.name(),
         |mut caller: Caller<'_, T>, handle: Handle, template: GuestArray, key: i32| {
             let value = store(&caller, &handle)?.text(key).to_owned();

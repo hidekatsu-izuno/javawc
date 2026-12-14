@@ -275,6 +275,7 @@ impl Support {
             Self::Kind => {
                 for (class, kind) in [
                     (Class::BytePublisher, abi::HTTP_UPLOAD_BYTES),
+                    (Class::EmptyPublisher, abi::HTTP_UPLOAD_BYTES),
                     (Class::StreamPublisher, abi::HTTP_UPLOAD_STREAM),
                 ] {
                     let class = linker.classes.load_builtin(Builtin::Http(class));
@@ -342,12 +343,24 @@ pub(super) fn sync_failure<R: Read + Seek>(
         "()Ljava/lang/String;",
         false,
     )?;
-    for exception in [
+    // HttpClient.send rethrows selected failures in a fresh exception. Subtypes
+    // must precede their parents (connect timeout and TLS handshake in particular).
+    let mut kinds = vec![
         Builtin::IllegalArgumentException,
-        Builtin::ProtocolException,
-        Builtin::Crypto(super::super::crypto::Class::ConnectException),
-        Builtin::IOException,
-    ] {
+        Builtin::SecurityException,
+        Builtin::Http(Class::ConnectTimeout),
+        Builtin::Http(Class::Timeout),
+        Builtin::Crypto(crypto::Class::ConnectException),
+    ];
+    if linker.classes.target_release() >= 17 {
+        kinds.extend([
+            Builtin::Crypto(crypto::Class::HandshakeException),
+            Builtin::Crypto(crypto::Class::SslException),
+        ]);
+    }
+    kinds.extend([Builtin::ProtocolException, Builtin::IOException]);
+    let branches = kinds.len() - 1;
+    for exception in kinds {
         let specialized = exception != Builtin::IOException;
         if specialized {
             code.extend([
@@ -356,11 +369,18 @@ pub(super) fn sync_failure<R: Read + Seek>(
                 W::If(BlockType::Result(PAYLOAD)),
             ]);
         }
+        // Request timeouts and OpenJDK 21 protocol errors copy just the message.
+        let message_only = exception == Builtin::Http(Class::Timeout)
+            || (exception == Builtin::ProtocolException && linker.classes.target_release() == 21);
         let [cause, suppressed, detail, flags, trace, create] = exceptions::new_throwable(
             linker.exception(exception),
+            if message_only {
+                W::RefNull(NULL_REF)
+            } else {
+                W::LocalGet(cause)
+            },
             W::LocalGet(cause),
-            W::LocalGet(cause),
-            true,
+            !message_only,
         );
         code.extend([
             cause,
@@ -375,6 +395,6 @@ pub(super) fn sync_failure<R: Read + Seek>(
             code.push(W::Else);
         }
     }
-    code.extend([W::End, W::End, W::End]);
+    code.extend((0..branches).map(|_| W::End));
     Ok(())
 }

@@ -48,7 +48,7 @@ pub(super) struct Batches {
 
 impl Batches {
     pub fn plan<R: Read + Seek>(
-        definitions: &[Definition],
+        definitions: &mut [Definition],
         linker: &Linker<R>,
         summaries: &super::simple_methods::Summaries,
         resolved_interfaces: &HashMap<usize, u32>,
@@ -64,6 +64,7 @@ impl Batches {
         let mut targets = Vec::with_capacity(definitions.len());
         let mut emitted = vec![true; definitions.len()];
         let mut dispatches = HashMap::new();
+        let empty_initializers = linker.simplify_initializers(definitions);
         for (index, (definition, task)) in definitions.iter().zip(&linker.queue).enumerate() {
             if let Definition::Virtual(
                 signature,
@@ -118,7 +119,11 @@ impl Batches {
                 let batch = open
                     .get(&key)
                     .copied()
-                    .filter(|&index| batches[index].arms < ARMS_PER_FUNCTION)
+                    .filter(|&index| {
+                        batches[index].arms < ARMS_PER_FUNCTION
+                            && !(matches!(key.0, Kind::StringLiteral)
+                                && crate::wasm::split::enabled())
+                    })
                     .unwrap_or_else(|| {
                         let index = batches.len();
                         batches.push(Batch::default());
@@ -141,7 +146,7 @@ impl Batches {
                 targets.push(FunctionTarget {
                     index: *next,
                     arm: None,
-                    empty_initializer: linker.empty_initializer(definition),
+                    empty_initializer: empty_initializers[index],
                 });
                 *next += 1;
             }

@@ -4,8 +4,10 @@ mod buffered;
 pub(super) mod char_array;
 mod encoder;
 pub(super) mod file_writer;
+mod null_writer;
 mod print;
 mod supplied_encoder;
+pub(super) use supplied_encoder::channel_writer_buffer;
 
 use std::io::{Read, Seek};
 
@@ -30,7 +32,8 @@ use super::{
 const EXTERN: ValType = ValType::Ref(RefType::EXTERNREF);
 const EXTERN_HEAP: HeapType = RefType::EXTERNREF.heap_type;
 const ARRAYS: HeapType = RefType::ARRAYREF.heap_type;
-const OUT: u32 = 0;
+pub(super) const LOCK: u32 = 0;
+pub(super) const OUT: u32 = LOCK + 1;
 const STD_WRITER: &str = "(Ljava/io/Writer;)V";
 const AUTO_WRITER: &str = "(Ljava/io/Writer;Z)V";
 const STD_STREAM: &str = "(Ljava/io/OutputStream;)V";
@@ -59,6 +62,7 @@ use documents::pipe::writer as pipe;
 pub(super) enum Class {
     Appendable,
     Writer,
+    FilterWriter,
     BufferedWriter,
     CharArrayWriter,
     OutputStreamWriter,
@@ -66,12 +70,14 @@ pub(super) enum Class {
     PrintWriter,
     PipedWriter,
     ServletWriter,
+    NullWriter,
 }
 
 impl Class {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 11] = [
         Self::Appendable,
         Self::Writer,
+        Self::FilterWriter,
         Self::BufferedWriter,
         Self::CharArrayWriter,
         Self::OutputStreamWriter,
@@ -79,12 +85,15 @@ impl Class {
         Self::PrintWriter,
         Self::PipedWriter,
         Self::ServletWriter,
+        Self::NullWriter,
     ];
 
     pub fn name(self) -> &'static str {
         match self {
             Self::Appendable => "java/lang/Appendable",
             Self::Writer => "java/io/Writer",
+            Self::FilterWriter => "java/io/FilterWriter",
+            Self::NullWriter => "java/io/Writer$1",
             Self::BufferedWriter => "java/io/BufferedWriter",
             Self::CharArrayWriter => "java/io/CharArrayWriter",
             Self::OutputStreamWriter => "java/io/OutputStreamWriter",
@@ -117,20 +126,23 @@ impl Class {
     pub fn access(self) -> u16 {
         match self {
             Self::Appendable => PUBLIC | ABSTRACT | INTERFACE,
-            Self::Writer => PUBLIC | ABSTRACT,
+            Self::Writer | Self::FilterWriter => PUBLIC | ABSTRACT,
             Self::ServletWriter => FINAL,
+            Self::NullWriter => 0,
             _ => PUBLIC,
         }
     }
 
     pub fn fields(self) -> &'static [ValType] {
         match self {
+            Self::Writer | Self::FilterWriter => &[PAYLOAD],
             Self::BufferedWriter => &[PAYLOAD, PAYLOAD, ValType::I32],
             Self::CharArrayWriter => char_array::FIELDS,
             Self::OutputStreamWriter => supplied_encoder::FIELDS,
             Self::PrintWriter => &[PAYLOAD, PAYLOAD, ValType::I32, ValType::I32, PAYLOAD],
             Self::PipedWriter => pipe::FIELDS,
             Self::ServletWriter => &[ValType::I64],
+            Self::NullWriter => &[ValType::I32],
             _ => &[],
         }
     }
@@ -186,8 +198,10 @@ impl Change {
 enum Op {
     Abstract,
     WriterInit(bool),
+    FilterInit,
     BufferInit(bool),
     CharArray(char_array::Method),
+    Null(null_writer::Method),
     StreamInit(CharsetArg),
     StreamInitEncoder,
     FileWriter(file_writer::Method),
@@ -228,6 +242,7 @@ pub(super) struct Method {
 impl Method {
     runtime_methods! {
         class, name, descriptor => Op;
+        (FilterWriter, "<init>", STD_WRITER) => Op::FilterInit,
         (Writer, "<init>", "()V") => Op::WriterInit(false),
         (Writer, "<init>", "(Ljava/lang/Object;)V") => Op::WriterInit(true),
         (BufferedWriter, "<init>", STD_WRITER) => Op::BufferInit(false),
@@ -247,14 +262,14 @@ impl Method {
         (PrintWriter, "<init>", STD_WRITER | AUTO_WRITER) => Op::PrintInit { charset: None, auto: descriptor == AUTO_WRITER },
         (PrintWriter, "<init>", STD_STREAM | AUTO_STREAM) => Op::PrintInit { charset: Some(CharsetArg::Default), auto: descriptor == AUTO_STREAM },
         (PrintWriter, "<init>", AUTO_CHARSET) => Op::PrintInit { charset: Some(CharsetArg::Object), auto: true },
-        (Writer | PrintWriter | OutputStreamWriter, "write", CHAR) => Op::Write(Input::Unit),
+        (Writer | FilterWriter | PrintWriter | OutputStreamWriter, "write", CHAR) => Op::Write(Input::Unit),
         (Writer | PrintWriter, "write", CHARS) => Op::Write(Input::Chars),
         (Writer | PrintWriter, "write", TEXT) => Op::Write(Input::Text),
-        (Writer | PrintWriter | OutputStreamWriter | BufferedWriter, "write", TEXT_RANGE) => Op::Write(Input::TextRange),
+        (Writer | FilterWriter | PrintWriter | OutputStreamWriter | BufferedWriter, "write", TEXT_RANGE) => Op::Write(Input::TextRange),
         (Writer, "write", CHAR_RANGE) => Op::Abstract,
-        (PrintWriter | BufferedWriter | OutputStreamWriter | ServletWriter, "write", CHAR_RANGE) => Op::Write(Input::CharRange),
+        (FilterWriter | PrintWriter | BufferedWriter | OutputStreamWriter | ServletWriter, "write", CHAR_RANGE) => Op::Write(Input::CharRange),
         (Writer, "flush" | "close", "()V") => Op::Abstract,
-        (PrintWriter | BufferedWriter | OutputStreamWriter | ServletWriter, "flush" | "close", "()V") => Op::Change(if name == "flush" { Change::Flush } else { Change::Close }),
+        (FilterWriter | PrintWriter | BufferedWriter | OutputStreamWriter | ServletWriter, "flush" | "close", "()V") => Op::Change(if name == "flush" { Change::Flush } else { Change::Close }),
         (OutputStreamWriter, "getEncoding", "()Ljava/lang/String;") => Op::Encoding,
         (BufferedWriter, "newLine", "()V") => Op::BufferLine,
         (PrintWriter, "println", "()V") => Op::NewLine,
@@ -278,6 +293,7 @@ impl Method {
         Self::operation(class, name, descriptor)
             .or_else(|| file_writer::Method::operation(class, name, descriptor).map(Op::FileWriter))
             .or_else(|| char_array::Method::operation(class, name, descriptor).map(Op::CharArray))
+            .or_else(|| null_writer::Method::operation(class, name, descriptor).map(Op::Null))
             .map(|op| Self { owner: class, op })
     }
 
@@ -285,9 +301,13 @@ impl Method {
         Self::operation_signatures(class)
             .chain(file_writer::Method::operation_signatures(class))
             .chain(char_array::Method::operation_signatures(class))
+            .chain(null_writer::Method::operation_signatures(class))
     }
 
     pub fn since(self) -> u16 {
+        if matches!(self.op, Op::Null(_)) {
+            return 11;
+        }
         if let Op::FileWriter(method) = self.op {
             return method.since();
         }
@@ -308,9 +328,10 @@ impl Method {
     pub fn access(self) -> u16 {
         match self.op {
             Op::Abstract => PUBLIC | ABSTRACT,
-            Op::WriterInit(_) | Op::SetError(_) => PROTECTED,
+            Op::WriterInit(_) | Op::FilterInit | Op::SetError(_) => PROTECTED,
             Op::Format { .. } => PUBLIC | VARARGS,
             Op::CharArray(method) => method.flags(),
+            Op::Null(method) => method.flags(),
             Op::Pipe(method) => method.access(),
             _ => PUBLIC,
         }
@@ -332,10 +353,28 @@ impl Method {
                 if lock {
                     documents::nonnull(1, linker, &mut code);
                 }
+                init_lock(class, u32::from(lock), &mut code);
+                Vec::new()
+            }
+            Op::FilterInit => {
+                if linker.classes.target_release() == 21 {
+                    check_nonnull(
+                        1,
+                        r#"Cannot invoke "Object.getClass()""#,
+                        "writer",
+                        linker,
+                        &mut code,
+                    );
+                } else {
+                    documents::nonnull(1, linker, &mut code);
+                }
+                init_lock(class, 1, &mut code);
+                code.extend([W::LocalGet(0), cast(class), W::LocalGet(1), set(class, OUT)]);
                 Vec::new()
             }
             Op::BufferInit(capacity) => buffered::init(class, capacity, linker, &mut code)?,
             Op::CharArray(method) => method.emit(class, linker, &mut code)?,
+            Op::Null(method) => method.emit(class, linker, &mut code)?,
             Op::StreamInit(charset) => encoder::init(class, charset, linker, &mut code)?,
             Op::StreamInitEncoder => supplied_encoder::init(class, linker, &mut code)?,
             Op::FileWriter(method) => method.emit(class, linker, &mut code)?,
@@ -345,6 +384,12 @@ impl Method {
                 print::init(class, charset, auto, linker, &mut code)?
             }
             Op::Write(input) => match (self.owner, input) {
+                (FilterWriter, _) => {
+                    code.extend(get(class, OUT, 0));
+                    code.extend((1..input.params()).map(W::LocalGet));
+                    code.push(W::Call(writer(class, "write", input.descriptor(), linker)?));
+                    Vec::new()
+                }
                 (PrintWriter, _) => print::write(class, input, linker, &mut code)?,
                 (OutputStreamWriter, Input::CharRange) => encoder::write(class, linker, &mut code)?,
                 (BufferedWriter, Input::CharRange) => buffered::write(class, linker, &mut code)?,
@@ -352,11 +397,16 @@ impl Method {
                 _ => forward(class, input, linker, &mut code)?,
             },
             Op::Change(change) => match self.owner {
+                FilterWriter => {
+                    code.extend(get(class, OUT, 0));
+                    code.push(W::Call(writer(class, change.method(), "()V", linker)?));
+                    Vec::new()
+                }
                 PrintWriter => print::change(class, change, linker, &mut code)?,
                 OutputStreamWriter => encoder::change(class, change, linker, &mut code)?,
                 BufferedWriter => buffered::change(class, change, linker, &mut code)?,
                 ServletWriter => {
-                    code.extend(get(class, 0, 0));
+                    code.extend(get(class, OUT, 0));
                     code.extend([
                         W::RefNull(ARRAYS),
                         W::I32Const(if matches!(change, Change::Flush) {
@@ -463,7 +513,7 @@ pub(super) fn buffered_output<R: Read + Seek>(
         }
     };
     encoder::wrap(class, stream, cs, scratch, linker, code)?;
-    buffered::wrap(linker, code)
+    buffered::wrap(scratch, linker, code)
 }
 
 pub(super) fn buffered_file<R: Read + Seek>(
@@ -474,15 +524,21 @@ pub(super) fn buffered_file<R: Read + Seek>(
     code: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
     encoder::file(charset, stream, options, options + 1, linker, code)?;
-    buffered::wrap(linker, code)?;
+    buffered::wrap(options + 3, linker, code)?;
     Ok(vec![EXTERN, PAYLOAD, PAYLOAD])
 }
 
-pub(super) fn response<R: Read + Seek>(linker: &mut Linker<R>, code: &mut Vec<W<'static>>) {
+pub(super) fn response<R: Read + Seek>(
+    scratch: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) {
     let frontend = linker.builtin_instance(Builtin::Writer(PrintWriter));
     let writer = linker.builtin_instance(Builtin::Writer(ServletWriter));
     code.extend([
         W::StructNew(writer),
+        W::LocalTee(scratch),
+        W::LocalGet(scratch),
         W::RefNull(NULL_REF),
         W::I32Const(0),
         W::I32Const(0),
@@ -513,6 +569,15 @@ fn writer<R: Read + Seek>(
     linker: &mut Linker<R>,
 ) -> Result<u32> {
     call(from, Builtin::Writer(Writer), name, descriptor, linker)
+}
+
+pub(super) fn init_lock(class: u32, local: u32, code: &mut Vec<W<'static>>) {
+    code.extend([
+        W::LocalGet(0),
+        cast(class),
+        W::LocalGet(local),
+        set(class, LOCK),
+    ]);
 }
 
 fn cast(class: u32) -> W<'static> {
@@ -670,6 +735,33 @@ pub(super) fn check_range<R: Read + Seek>(
     code.push(W::End);
 }
 
+pub(super) fn check_nonnull<R: Read + Seek>(
+    local: u32,
+    action: &str,
+    parameter: &str,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) {
+    let release = linker.classes.target_release();
+    if release < 17 {
+        documents::nonnull(local, linker, code);
+        return;
+    }
+    let parameter = if release < 21 {
+        "<parameter1>"
+    } else {
+        parameter
+    };
+    let message = concat::word(&format!("{action} because \"{parameter}\" is null"), linker);
+    code.extend([W::LocalGet(local), W::RefIsNull, W::If(BlockType::Empty)]);
+    exceptions::throw_new_with_message(
+        linker.exception(Builtin::NullPointerException),
+        W::Call(message),
+        code,
+    );
+    code.push(W::End);
+}
+
 fn forward<R: Read + Seek>(
     class: u32,
     input: Input,
@@ -700,7 +792,7 @@ fn forward<R: Read + Seek>(
             return Ok(locals);
         }
         Input::Chars => {
-            documents::nonnull(1, linker, code);
+            check_nonnull(1, "Cannot read the array length", "cbuf", linker, code);
             code.extend([
                 W::LocalGet(1),
                 W::I32Const(0),
@@ -802,7 +894,7 @@ fn servlet_write<R: Read + Seek>(
     let chars = linker.classes.load("[C")?;
     documents::nonnull(1, linker, code);
     check_range(1, 2, 3, chars, linker, code);
-    code.extend(get(class, 0, 0));
+    code.extend(get(class, OUT, 0));
     code.extend([
         W::LocalGet(1),
         cast(chars),

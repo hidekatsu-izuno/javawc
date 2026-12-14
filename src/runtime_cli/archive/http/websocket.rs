@@ -124,6 +124,7 @@ struct Opening {
     tls: Option<ClientTls>,
     tls_callbacks: Option<Arc<handshake::Source>>,
     proxy: Option<Arc<cookies::Source>>,
+    select_proxy: bool,
     default_proxy: Option<DefaultProxy>,
     proxy_authentication: Option<Arc<asynchronous::ClientTasks>>,
 }
@@ -174,6 +175,7 @@ pub(super) fn link<T: 'static>(
                 &mut caller,
                 OpeningInput {
                     address,
+                    fields: None,
                     headers,
                     protocols,
                     timeout,
@@ -201,6 +203,36 @@ pub(super) fn link<T: 'static>(
                 &mut caller,
                 OpeningInput {
                     address,
+                    fields: None,
+                    headers,
+                    protocols,
+                    timeout,
+                    direct,
+                    release,
+                },
+                Some((client, connect_timeout)),
+                runtime,
+            )
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::StartWebSocketWithCookies.name(),
+        move |mut caller: Caller<'_, T>,
+              address: GuestArray,
+              headers: GuestArray,
+              protocols: GuestArray,
+              timeout: i64,
+              connect_timeout: i64,
+              direct: i32,
+              release: i32,
+              client: Rooted<StructRef>,
+              fields: GuestArray| {
+            start(
+                &mut caller,
+                OpeningInput {
+                    address,
+                    fields: Some(fields),
                     headers,
                     protocols,
                     timeout,
@@ -280,6 +312,7 @@ pub(super) fn link<T: 'static>(
 }
 
 struct OpeningInput {
+    fields: Option<GuestArray>,
     address: GuestArray,
     headers: GuestArray,
     protocols: GuestArray,
@@ -317,13 +350,17 @@ fn start<T: 'static>(
                 tls: None,
                 tls_callbacks: None,
                 proxy: None,
+                select_proxy: input.direct == 0,
                 default_proxy,
                 proxy_authentication: None,
             };
             if let Some((client, connect_timeout)) = client {
                 opening.connect_timeout = connect_timeout;
                 opening.local = local_address::LocalAddress::read(caller, Some(&client))?;
-                if input.direct == 0 || opening.default_proxy.is_some() {
+                if let Some(fields) = &input.fields {
+                    opening.proxy =
+                        cookies::register(caller, client, &input.address, fields, runtime)?;
+                } else if input.direct == 0 || opening.default_proxy.is_some() {
                     opening.proxy =
                         cookies::register_proxy(caller, client, &input.address, runtime)?;
                 }
@@ -640,20 +677,36 @@ async fn open(opening: Opening) -> Outcome {
         tls,
         tls_callbacks,
         proxy,
+        select_proxy,
         default_proxy,
         proxy_authentication,
     } = opening;
     let (endpoint, rules) = match (default_proxy, &proxy) {
         (Some(DefaultProxy { endpoint, rules }), _) => (Some(endpoint), Some(rules)),
-        (None, Some(proxy)) => match proxy.proxy(&options.address).await {
+        (None, Some(proxy)) if select_proxy => match proxy.proxy(&options.address).await {
             Ok(endpoint) => (endpoint, None),
             Err(error) => return Outcome::Failure(status::PROXY_CALLBACK, error.to_string()),
         },
-        (None, None) => (None, None),
+        (None, _) => (None, None),
     };
     let rules = rules
         .as_ref()
         .or_else(|| proxy.as_ref().map(|source| source.proxy_rules()));
+    let expected = match prepare_handshake(&mut options) {
+        Ok(expected) => expected,
+        Err(error) => return Outcome::Failure(status::IO, error.to_string()),
+    };
+    if let Some(source) = &proxy {
+        match source
+            .dispatch(&options.address, &options.headers, None, None)
+            .await
+        {
+            Ok(fields) => source.apply(&mut options.headers, &fields),
+            Err(_) => {
+                return Outcome::Failure(status::PROXY_CALLBACK, "CookieHandler.get failed".into());
+            }
+        }
+    }
     let mut proxy_headers = HeaderMap::new();
     options.headers.retain(|name, value| {
         if !name.as_str().starts_with("proxy-") {
@@ -737,10 +790,18 @@ async fn open(opening: Opening) -> Outcome {
     };
     let upgrade = async {
         match transport {
-            Transport::Plain(stream) => exchange(stream, options, None).await,
-            Transport::Tls(stream, session) => exchange(stream, options, Some(session)).await,
-            Transport::Proxy(stream) => exchange(stream, options, None).await,
-            Transport::ProxyTls(stream, session) => exchange(stream, options, Some(session)).await,
+            Transport::Plain(stream) => {
+                exchange(stream, options, None, &expected, proxy.as_deref()).await
+            }
+            Transport::Tls(stream, session) => {
+                exchange(stream, options, Some(session), &expected, proxy.as_deref()).await
+            }
+            Transport::Proxy(stream) => {
+                exchange(stream, options, None, &expected, proxy.as_deref()).await
+            }
+            Transport::ProxyTls(stream, session) => {
+                exchange(stream, options, Some(session), &expected, proxy.as_deref()).await
+            }
             Transport::Rejected(407, headers) => Ok(Outcome::Rejected {
                 status: 407,
                 address: options.address,
@@ -817,14 +878,35 @@ async fn connect_tunnel(
     }
 }
 
-async fn exchange<S>(stream: S, mut options: Options, session: Option<Session>) -> Result<Outcome>
-where
-    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
-{
+// CookieHandler.get sees the user headers and WebSocket headers, but not
+// the transport-generated Host, Connection or Upgrade fields.
+fn prepare_handshake(options: &mut Options) -> Result<String> {
     let mut bytes = [0; 16];
     rand::rand_bytes(&mut bytes)?;
     let nonce = base64::encode_block(&bytes);
     let expected = base64::encode_block(&sha::sha1(format!("{nonce}{MAGIC}").as_bytes()));
+    options.headers.insert(KEY, nonce.parse()?);
+    options
+        .headers
+        .insert(VERSION_HEADER, HeaderValue::from_static(VERSION));
+    if !options.protocols.is_empty() {
+        options
+            .headers
+            .insert(PROTOCOL, options.protocols.join(", ").parse()?);
+    }
+    Ok(expected)
+}
+
+async fn exchange<S>(
+    stream: S,
+    mut options: Options,
+    session: Option<Session>,
+    expected: &str,
+    source: Option<&cookies::Source>,
+) -> Result<Outcome>
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
     let (mut sender, connection) = http1::handshake(TokioIo::new(stream)).await?;
     let worker = runtime::spawn(connection.with_upgrades());
     options
@@ -837,22 +919,29 @@ where
     options
         .headers
         .insert(header::UPGRADE, HeaderValue::from_static("websocket"));
-    options.headers.insert(KEY, nonce.parse()?);
-    options
-        .headers
-        .insert(VERSION_HEADER, HeaderValue::from_static(VERSION));
-    if !options.protocols.is_empty() {
-        options
-            .headers
-            .insert(PROTOCOL, options.protocols.join(", ").parse()?);
-    }
     let mut request = Request::builder()
         .uri(&options.target)
         .body(Empty::<Bytes>::new())?;
     *request.headers_mut() = options.headers;
     let mut response = sender.send_request(request).await?;
+    let encoding = if options.release == 11 {
+        super::HeaderText::SignedByte
+    } else {
+        super::HeaderText::Latin1
+    };
+    if let Some(source) = source
+        && source
+            .dispatch(&options.address, response.headers(), Some(encoding), None)
+            .await
+            .is_err()
+    {
+        return Ok(Outcome::Failure(
+            status::PROXY_CALLBACK,
+            "CookieHandler.put failed".into(),
+        ));
+    }
     if response.status() == StatusCode::SWITCHING_PROTOCOLS {
-        if let Some(protocol) = accepted(response.headers(), &expected, &options.protocols) {
+        if let Some(protocol) = accepted(response.headers(), expected, &options.protocols) {
             let upgraded = hyper::upgrade::on(&mut response).await?;
             worker.await?;
             // TLS can flush a protocol close before aborting the upgraded

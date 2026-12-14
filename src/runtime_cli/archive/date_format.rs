@@ -22,6 +22,22 @@ use crate::runtime_cli::timezone::configured_zone;
 
 type Handle = Rooted<ExternRef>;
 
+pub(in crate::runtime_cli) use parse::servlet_parse_http_date;
+
+fn servlet_date_context() -> DateContext {
+    DateContext {
+        symbols: symbols(
+            25,
+            &["en".into(), String::new(), "US".into(), String::new()],
+        ),
+        zero: '0',
+        zone: DateZone {
+            zone: TimeZone::UTC,
+            fixed_name: None,
+        },
+    }
+}
+
 pub(in crate::runtime_cli) fn servlet_http_date(value: i64) -> String {
     static HTTP_DATE: OnceLock<Program> = OnceLock::new();
     let program = HTTP_DATE.get_or_init(|| Program {
@@ -32,17 +48,7 @@ pub(in crate::runtime_cli) fn servlet_http_date(value: i64) -> String {
                 .collect::<Vec<_>>(),
         )
         .expect("valid HTTP date pattern"),
-        context: DateContext {
-            symbols: symbols(
-                25,
-                &["en".into(), String::new(), "US".into(), String::new()],
-            ),
-            zero: '0',
-            zone: DateZone {
-                zone: TimeZone::UTC,
-                fixed_name: None,
-            },
-        },
+        context: servlet_date_context(),
     });
     let (text, _, _) = program.render(value, -1);
     String::from_utf16_lossy(&text)

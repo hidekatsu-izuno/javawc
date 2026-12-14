@@ -68,7 +68,7 @@ mod zip_input;
 mod zoned_date_time;
 
 pub(super) use compilation::compile_module;
-pub(super) use date_format::servlet_http_date;
+pub(super) use date_format::{servlet_http_date, servlet_parse_http_date};
 pub(super) use management::memory::report_gc;
 pub(super) use structured::Encoding as TextEncoding;
 pub(super) use structured::char_range;
@@ -98,6 +98,8 @@ pub(super) struct Runtime {
     legacy_time_zone_default: Option<legacy_time_zone::Shared>,
     pub mounts: Vec<(String, Dir)>,
     channel_locks: filesystem::ChannelLocks,
+    watch_event_limit: std::sync::OnceLock<usize>,
+    user_mime_types: std::sync::OnceLock<HashMap<String, String>>,
     delete_on_exit: filesystem::PendingDeletions,
     nio_sockets: super::datagrams::Datagrams,
     pub(super) finalizers: super::finalization::Finalizers,

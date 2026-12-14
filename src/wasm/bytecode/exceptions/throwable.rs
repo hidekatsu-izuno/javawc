@@ -6,9 +6,9 @@ use wasm_encoder::{BlockType, HeapType, Instruction as W, ValType};
 use crate::java::classfile::{FINAL, MethodRef, PRIVATE, PROTECTED, PUBLIC, SYNCHRONIZED};
 
 use super::{
-    Builtin, CAUSE_LOCKED, DETAIL_FIELD, FLAGS_FIELD, PAYLOAD, SUPPRESSION_DISABLED, TAG,
-    TRACE_CAPTURED, TRACE_DISABLED, TRACE_FIELD, close_catch, get_cause, new_throwable, open_catch,
-    set_cause, set_detail, suppressed,
+    Builtin, CAUSE_LOCKED, CAUSE_SET_LATER, DETAIL_FIELD, FLAGS_FIELD, PAYLOAD,
+    SUPPRESSION_DISABLED, TAG, TRACE_CAPTURED, TRACE_DISABLED, TRACE_FIELD, close_catch, get_cause,
+    new_throwable, open_catch, set_cause, set_detail, suppressed,
 };
 use crate::wasm::bytecode::{
     Body, Signature, Value,
@@ -189,6 +189,7 @@ impl Constructor {
                 | DateTimeException
                 | Error
                 | BootstrapMethodError
+                | LambdaConversionException
                 | ReflectiveOperationException
                 | IOException
                 | IllegalArgumentException
@@ -290,7 +291,12 @@ impl Constructor {
             {
                 (Message::Explicit(2), Some(1))
             }
-            OPTIONS if matches!(class, Throwable | Exception | RuntimeException | Error) => {
+            OPTIONS
+                if matches!(
+                    class,
+                    Throwable | Exception | RuntimeException | Error | LambdaConversionException
+                ) =>
+            {
                 (Message::Explicit(1), Some(2))
             }
             "(I)V" | "(J)V" if class == IndexOutOfBoundsException => (
@@ -319,7 +325,7 @@ impl Constructor {
         let options = descriptor == OPTIONS;
         let access = if class == AssertionError && descriptor == MESSAGE {
             PRIVATE
-        } else if options
+        } else if options && class != LambdaConversionException
             || matches!(class, CompletionException | ExecutionException)
                 && matches!(descriptor, EMPTY | MESSAGE)
             || class == InvocationTargetException && descriptor == EMPTY
@@ -677,22 +683,33 @@ impl ThrowableMethod {
                 receiver(throwable, &mut code);
                 code.push(field(throwable, DETAIL_FIELD));
             }
-            Operation::LocalizedMessage | Operation::RootCause => {
-                let (name, descriptor) = if matches!(self.0, Operation::RootCause) {
-                    ("getCause", GET_CAUSE)
-                } else {
-                    ("getMessage", GET_MESSAGE)
-                };
+            Operation::LocalizedMessage => {
                 code.extend([
                     W::LocalGet(0),
                     W::Call(virtual_method(
                         throwable,
                         Builtin::Throwable,
-                        name,
-                        descriptor,
+                        "getMessage",
+                        GET_MESSAGE,
                         linker,
                     )?),
                 ]);
+            }
+            Operation::RootCause => {
+                // ServletException retains the constructor argument independently
+                // of a later initCause call or a subclass overriding getCause.
+                receiver(throwable, &mut code);
+                code.extend([
+                    field(throwable, FLAGS_FIELD),
+                    W::I32Const(CAUSE_SET_LATER),
+                    W::I32And,
+                    W::If(BlockType::Result(PAYLOAD)),
+                    W::RefNull(NULL_REF),
+                    W::Else,
+                    W::LocalGet(0),
+                ]);
+                code.extend(get_cause(throwable));
+                code.push(W::End);
             }
             Operation::Cause => {
                 code.push(W::LocalGet(0));
@@ -1127,7 +1144,7 @@ fn init_cause<R: Read + Seek>(
     receiver(throwable, code);
     code.extend([
         field(throwable, FLAGS_FIELD),
-        W::I32Const(CAUSE_LOCKED),
+        W::I32Const(CAUSE_LOCKED | CAUSE_SET_LATER),
         W::I32Or,
         set_field(throwable, FLAGS_FIELD),
         W::LocalGet(0),

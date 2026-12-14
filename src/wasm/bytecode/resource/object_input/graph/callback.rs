@@ -448,3 +448,48 @@ pub(super) fn commit<R: Read + Seek>(
         ]);
     }
 }
+
+pub(super) fn read_external<R: Read + Seek>(
+    stream: u32,
+    linker: &mut Linker<R>,
+) -> Result<(Signature, Body)> {
+    let (input, previous, failure) = (3, 4, 5);
+    let block = linker.classes.load_builtin(BLOCK);
+    let read = virtual_call(
+        serialization::EXTERNALIZABLE,
+        "readExternal",
+        "(Ljava/io/ObjectInput;)V",
+        linker,
+    )?;
+    let mut code = Vec::new();
+    field(stream, FRAMING, 0, &mut code);
+    code.extend([W::LocalSet(input), W::LocalGet(2), W::If(BlockType::Empty)]);
+    block::resume(block, input, &mut code);
+    code.push(W::End);
+    field(stream, ACTIVE_DESC, 0, &mut code);
+    code.push(W::LocalSet(previous));
+    put(stream, ACTIVE_DESC, 0, [null()], &mut code);
+    exceptions::open_catch(&mut code);
+    code.extend([W::LocalGet(1), W::LocalGet(0), W::Call(read)]);
+    put(stream, ACTIVE_DESC, 0, [W::LocalGet(previous)], &mut code);
+    // Only protocol 2 delimits custom data. Protocol 1 must consume it exactly.
+    code.extend([
+        W::LocalGet(2),
+        W::If(BlockType::Empty),
+        W::LocalGet(0),
+        W::Call(linker.object_graph(Helper::SkipCustom)),
+        W::End,
+        W::Return,
+    ]);
+    exceptions::close_catch(&mut code);
+    code.push(W::LocalSet(failure));
+    put(stream, ACTIVE_DESC, 0, [W::LocalGet(previous)], &mut code);
+    code.extend([W::LocalGet(failure), W::Throw(exceptions::TAG), W::End]);
+    Ok((
+        Signature {
+            params: vec![Value::Ref(stream), Value::Ref(OBJECT_TYPE), Value::Int],
+            result: None,
+        },
+        Body::new([PAYLOAD; 3], code),
+    ))
+}

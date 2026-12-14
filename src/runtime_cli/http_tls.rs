@@ -2,6 +2,7 @@
 
 pub(in crate::runtime_cli) mod chunk_control;
 pub(in crate::runtime_cli) mod expect;
+pub(in crate::runtime_cli) mod h2_settings;
 pub(in crate::runtime_cli) mod header_size;
 pub(in crate::runtime_cli) mod legacy;
 mod native_h2;
@@ -620,7 +621,13 @@ where
     S: AsyncRead + AsyncWrite + Send + Unpin + 'static,
 {
     if http2 {
-        let (sender, driver) = native_h2::handshake(stream, push, expect.header_limit()).await?;
+        let (sender, driver) = native_h2::handshake(
+            stream,
+            push,
+            expect.header_limit(),
+            expect.receive_settings(),
+        )
+        .await?;
         Ok((Sender::Http2(sender), driver))
     } else {
         let (tx, rx) = std::sync::mpsc::channel();
@@ -709,16 +716,19 @@ async fn send_h2_continue<S>(
 where
     S: AsyncRead + AsyncWrite + Send + Unpin + 'static,
 {
-    let (sender, connection) = until(
+    let expect = expect::Settings::for_request(&request);
+    let (sender, driver) = until(
         deadline,
-        h2::client::Builder::new()
-            .enable_push(h2_exchange::wants_push(&request))
-            .handshake(stream),
+        native_h2::handshake(
+            stream,
+            h2_exchange::wants_push(&request),
+            expect.header_limit(),
+            expect.receive_settings(),
+        ),
     )
     .await
-    .map_err(|_| Error::ConnectionTimeout)?
-    .map_err(h2_exchange::h2_error)?;
-    let worker = Arc::new(wasmtime_wasi::runtime::spawn(connection));
+    .map_err(|_| Error::ConnectionTimeout)??;
+    let worker = Arc::new(wasmtime_wasi::runtime::spawn(driver));
     let head = deadline_after(options.first_byte_timeout);
     let sender = until(head, sender.ready())
         .await
@@ -1195,7 +1205,9 @@ mod tests {
             assert_eq!(stream.ssl().selected_alpn_protocol(), Some(&b"h2"[..]));
             let session =
                 tls::Session::capture(stream.ssl(), Some("test.javawc".into()), 443).unwrap();
-            let (sender, driver) = native_h2::handshake(stream, true, None).await.unwrap();
+            let (sender, driver) = native_h2::handshake(stream, true, None, None)
+                .await
+                .unwrap();
             let shared = Arc::new(pool::Connection::new(
                 sender,
                 driver,
@@ -1279,7 +1291,9 @@ mod tests {
             .unwrap();
         assert_eq!(stream.ssl().selected_alpn_protocol(), Some(&b"h2"[..]));
         let session = tls::Session::capture(stream.ssl(), Some("test.javawc".into()), 443).unwrap();
-        let (sender, driver) = native_h2::handshake(stream, false, None).await.unwrap();
+        let (sender, driver) = native_h2::handshake(stream, false, None, None)
+            .await
+            .unwrap();
         let shared = Arc::new(pool::Connection::new(sender, driver, session, config));
         let request = |path| {
             Request::builder()

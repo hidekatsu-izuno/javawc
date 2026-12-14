@@ -6,6 +6,46 @@ use calendar_parse::{Field, Fields};
 
 type Parsed<T> = std::result::Result<T, usize>;
 
+pub(in crate::runtime_cli) fn servlet_parse_http_date(input: &[u16]) -> Option<i64> {
+    static FORMATS: OnceLock<[Program; 3]> = OnceLock::new();
+    let formats = FORMATS.get_or_init(|| {
+        let context = servlet_date_context();
+        let (start, year) = calendar_parse::century_start(&context.zone, context.symbols);
+        // The Servlet reference connector also accepts the two obsolete HTTP dates.
+        [
+            "EEE, dd MMM yyyy HH:mm:ss z",
+            "EEEEEE, dd-MMM-yy HH:mm:ss zzz",
+            "EEE MMMM d HH:mm:ss yyyy",
+        ]
+        .map(|pattern| Program {
+            parts: compile(&pattern.encode_utf16().collect::<Vec<_>>())
+                .expect("valid HTTP date pattern"),
+            context: context.clone(),
+            century: (start, year as i32),
+        })
+    });
+    formats.iter().find_map(|format| {
+        let mut parsed = Parser {
+            source: input,
+            at: 0,
+            fields: Vec::new(),
+            zone: None,
+            ambiguous: None,
+            century_year: i64::from(format.century.1),
+        };
+        parsed.parse(format).ok()?;
+        calendar_parse::establish_date(
+            &format.context.zone,
+            format.context.symbols,
+            &parsed.fields,
+            parsed.zone,
+            parsed.ambiguous,
+            format.century.0,
+        )
+        .ok()
+    })
+}
+
 pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
     linker.func_wrap(
         MODULE,

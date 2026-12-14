@@ -45,6 +45,8 @@ pub(in crate::wasm::bytecode) enum Method {
     OpenFile,
     Connect,
     Stream,
+    Content,
+    ContentType,
     ContentLength(bool),
 }
 
@@ -61,6 +63,8 @@ impl Method {
     ];
     const LIVE_METHODS: &[(&str, &str, Self)] = &[
         ("getJarFile", FILE_METHOD, Self::OpenFile),
+        ("getContent", content::ANY, Self::Content),
+        ("getContentType", STRING, Self::ContentType),
         ("connect", "()V", Self::Connect),
         ("getInputStream", INPUT, Self::Stream),
         ("getContentLength", "()I", Self::ContentLength(false)),
@@ -177,6 +181,14 @@ impl Method {
                 file(linker, &mut code)?;
                 code.push(W::Drop);
                 vec![]
+            }
+            Self::ContentType => content_type(class, linker, &mut code)?,
+            Self::Content => {
+                field(class, ENTRY, 0, &mut code);
+                code.extend([W::RefIsNull, W::If(BlockType::Empty)]);
+                file(linker, &mut code)?;
+                code.extend([W::Return, W::End]);
+                return content::emit(class, false, linker, code);
             }
             Self::Stream => {
                 file(linker, &mut code)?;
@@ -297,12 +309,13 @@ fn construct<R: Read + Seek>(
     let equals = virtual_call(Builtin::String, "equals", "(Ljava/lang/Object;)Z", linker)?;
     code.extend([W::Call(equals), W::Call(concat::word("nested", linker))]);
     ordinary::optional_text(PROTOCOL, chars, string, code);
-    code.extend([
-        W::Call(equals),
-        W::I32Or,
-        W::If(BlockType::Result(PAYLOAD)),
-        W::I32Const(-1),
-    ]);
+    code.extend([W::Call(equals), W::I32Or, W::If(BlockType::Result(PAYLOAD))]);
+    if linker.classes.separate_application_loader() {
+        code.push(W::LocalGet(ARCHIVE));
+        ordinary::nested_index(url, ORIGIN, linker, code)?;
+    } else {
+        code.push(W::I32Const(-1));
+    }
     for local in [ARCHIVE, PROTOCOL, PATH] {
         ordinary::optional_text(local, chars, string, code);
     }
@@ -343,6 +356,137 @@ fn construct<R: Read + Seek>(
         field_index: ENTRY,
     });
     Ok(vec![PAYLOAD; 5])
+}
+
+fn content_type<R: Read + Seek>(
+    class: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    const MIME: u32 = FILE + 1;
+    const NAME: u32 = 1;
+    const BUFFER: u32 = 2;
+    const STREAM: u32 = 3;
+    const INDEX: u32 = 4;
+    let chars = linker.classes.load("[C")?;
+    let string = linker.runtime_string();
+    field(class, MIME, 0, code);
+    code.extend([
+        W::LocalTee(BUFFER),
+        W::RefIsNull,
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+        W::LocalGet(BUFFER),
+        W::Return,
+        W::End,
+    ]);
+    field(class, ENTRY, 0, code);
+    code.extend([
+        W::LocalTee(NAME),
+        W::RefIsNull,
+        W::If(BlockType::Empty),
+        W::Call(concat::word("x-java/jar", linker)),
+        W::Return,
+        W::End,
+        W::Block(BlockType::Empty),
+    ]);
+    exceptions::open_catch(code);
+    // Use the JarFile directly. Closing the probe stream must not close the
+    // owning archive when setUseCaches(false) was requested.
+    file(linker, code)?;
+    code.extend([
+        W::LocalGet(0),
+        W::Call(virtual_call(BASE, "getJarEntry", ENTRY_METHOD, linker)?),
+        W::Call(virtual_call(
+            ZIP,
+            "getInputStream",
+            "(Ljava/util/zip/ZipEntry;)Ljava/io/InputStream;",
+            linker,
+        )?),
+        W::LocalSet(STREAM),
+    ]);
+    content::read_prefix(STREAM, BUFFER, INDEX, linker, code)?;
+    code.extend([
+        W::LocalGet(STREAM),
+        W::Call(virtual_call(Builtin::InputStream, "close", "()V", linker)?),
+        W::LocalGet(BUFFER),
+        cast(chars),
+        W::I32Const(abi::MIME_PREFIX),
+        W::I32Const(i32::from(linker.classes.target_release())),
+        W::Call(linker.import(Import::UrlText)),
+        W::LocalSet(BUFFER),
+    ]);
+    ordinary::optional_text(BUFFER, chars, string, code);
+    code.extend([W::LocalSet(BUFFER), W::Br(2)]);
+    exceptions::close_catch(code);
+    code.push(W::LocalSet(BUFFER));
+    if linker.classes.separate_application_loader() {
+        // Spring Boot's missing-entry connection has no entry name. Its
+        // content type follows the JAR root path, bypassing the name map.
+        code.extend([
+            W::LocalGet(BUFFER),
+            W::RefTestNonNull(HeapType::Concrete(
+                linker.exception(Builtin::FileNotFoundException),
+            )),
+            W::If(BlockType::Empty),
+        ]);
+        field(class, ARCHIVE_URL, 0, code);
+        code.extend([
+            W::Call(virtual_call(Builtin::Url, "getProtocol", STRING, linker)?),
+            W::Call(concat::word("nested", linker)),
+            W::Call(virtual_call(
+                Builtin::String,
+                "equals",
+                "(Ljava/lang/Object;)Z",
+                linker,
+            )?),
+            W::If(BlockType::Empty),
+            W::Call(concat::word("x-java/jar", linker)),
+            W::LocalSet(BUFFER),
+            W::Br(2),
+            W::End,
+            W::End,
+        ]);
+    }
+    code.extend([
+        W::LocalGet(BUFFER),
+        W::RefTestNonNull(HeapType::Concrete(linker.exception(Builtin::IOException))),
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+        W::LocalGet(BUFFER),
+        W::Throw(TAG),
+        W::End,
+        W::RefNull(NULL_REF),
+        W::LocalSet(BUFFER),
+        W::End,
+        W::LocalGet(BUFFER),
+        W::RefIsNull,
+        W::If(BlockType::Empty),
+        W::LocalGet(NAME),
+        W::Call(crate::wasm::bytecode::instant::static_call(
+            class,
+            Builtin::UrlConnection,
+            "guessContentTypeFromName",
+            "(Ljava/lang/String;)Ljava/lang/String;",
+            linker,
+        )?),
+        W::LocalTee(BUFFER),
+        W::RefIsNull,
+        W::If(BlockType::Empty),
+        W::Call(concat::word("content/unknown", linker)),
+        W::LocalSet(BUFFER),
+        W::End,
+        W::End,
+        W::LocalGet(0),
+        cast(class),
+        W::LocalGet(BUFFER),
+        W::StructSet {
+            struct_type_index: class,
+            field_index: MIME,
+        },
+        W::LocalGet(BUFFER),
+    ]);
+    Ok(vec![PAYLOAD, PAYLOAD, PAYLOAD, ValType::I32])
 }
 
 fn content_length<R: Read + Seek>(

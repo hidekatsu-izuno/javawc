@@ -1,5 +1,7 @@
 //! POSIX modes and DOS attributes on a confined open descriptor.
 
+mod user;
+
 use javawc::wasm::archive_runtime::{
     Import, MODULE,
     filesystem::{path_attributes as abi, path_io},
@@ -32,7 +34,18 @@ pub(super) fn link<T: 'static>(
                 .unwrap_or_else(|status| -status))
         },
     )?;
-    Ok(())
+    user::link(linker, runtime)
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn dos_snapshot(
+    location: Location,
+    follow: bool,
+) -> std::result::Result<(std::os::fd::OwnedFd, i32), i32> {
+    use rustix::fs::OFlags;
+    let fd = platform::open(location, OFlags::RDONLY | OFlags::NONBLOCK, follow)?;
+    let flags = platform::dos_value(&fd)?;
+    Ok((fd, flags))
 }
 
 #[cfg(target_os = "linux")]
@@ -59,19 +72,7 @@ mod platform {
             abi::GET_DOS | abi::SET_DOS => OFlags::RDONLY | OFlags::NONBLOCK,
             _ => return Err(path_io::FAILED),
         };
-        let links = if follow {
-            OFlags::empty()
-        } else {
-            OFlags::NOFOLLOW
-        };
-        let fd = openat2(
-            &location.dir.dir,
-            location.path.as_str(),
-            access | links | OFlags::CLOEXEC,
-            Mode::empty(),
-            ResolveFlags::BENEATH | ResolveFlags::NO_MAGICLINKS,
-        )
-        .map_err(status)?;
+        let fd = open(location, access, follow)?;
         match op {
             abi::GET_MODE => Ok(fstat(&fd).map_err(status)?.st_mode as i32),
             abi::SET_MODE => {
@@ -104,7 +105,23 @@ mod platform {
         }
     }
 
-    fn dos_value(fd: &OwnedFd) -> Result<i32, i32> {
+    pub(super) fn open(location: Location, access: OFlags, follow: bool) -> Result<OwnedFd, i32> {
+        let links = if follow {
+            OFlags::empty()
+        } else {
+            OFlags::NOFOLLOW
+        };
+        openat2(
+            &location.dir.dir,
+            location.path.as_str(),
+            access | links | OFlags::CLOEXEC,
+            Mode::empty(),
+            ResolveFlags::BENEATH | ResolveFlags::NO_MAGICLINKS,
+        )
+        .map_err(status)
+    }
+
+    pub(super) fn dos_value(fd: &OwnedFd) -> Result<i32, i32> {
         let mut buffer = [0u8; 24];
         let count = match fgetxattr(fd, DOS, &mut buffer[..]) {
             Ok(count) => count,
@@ -146,7 +163,7 @@ mod platform {
         }
     }
 
-    fn status(error: Errno) -> i32 {
+    pub(super) fn status(error: Errno) -> i32 {
         match error {
             Errno::NOENT => path_io::MISSING,
             Errno::NOTDIR => path_io::NOT_DIRECTORY_COMPONENT,

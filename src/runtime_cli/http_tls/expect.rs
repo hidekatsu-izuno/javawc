@@ -5,7 +5,7 @@ use std::{
     pin::Pin,
     sync::{
         Arc,
-        atomic::{AtomicU8, AtomicU16, Ordering},
+        atomic::{AtomicBool, AtomicU8, AtomicU16, Ordering},
     },
     task::{Context, Poll, ready},
 };
@@ -17,6 +17,17 @@ use wasmtime_wasi_http::WasiBody;
 use super::chunk_control::Recording;
 use super::header_size::{Counter, Limit};
 use crate::runtime_cli::archive::http::continue_upload::{Expectation, Permit};
+
+// Shared with HttpTask across redirects and retries. Once a transport owns
+// the exchange, cancellation may fail the future before headers arrive.
+#[derive(Clone, Default)]
+pub(in crate::runtime_cli) struct Exchange(Arc<AtomicBool>);
+
+impl Exchange {
+    pub(in crate::runtime_cli) fn started(&self) -> bool {
+        self.0.load(Ordering::Acquire)
+    }
+}
 
 #[derive(Clone, Default)]
 pub(in crate::runtime_cli) struct Attempt(Arc<AtomicU8>);
@@ -40,6 +51,9 @@ impl Attempt {
 
     // HTTP/1 and HTTP/2 reach this point after TCP, proxy and TLS setup.
     pub(in crate::runtime_cli) fn connected(request: &Request<WasiBody>) {
+        if let Some(exchange) = request.extensions().get::<Exchange>() {
+            exchange.0.store(true, Ordering::Release);
+        }
         if let Some(attempt) = request.extensions().get::<Self>() {
             attempt.0.store(WAITING, Ordering::Relaxed);
         }
@@ -77,6 +91,7 @@ impl Attempt {
 #[derive(Clone)]
 pub(in crate::runtime_cli) struct Settings {
     header_limit: Option<Limit>,
+    receive_settings: Option<super::h2_settings::ReceiveSettings>,
     head: Option<Head>,
     attempt: Option<Attempt>,
     chunks: Option<Recording>,
@@ -87,6 +102,10 @@ impl Settings {
         self.header_limit.as_ref().map(Limit::maximum)
     }
 
+    pub(super) fn receive_settings(&self) -> Option<super::h2_settings::ReceiveSettings> {
+        self.receive_settings
+    }
+
     pub(in crate::runtime_cli) fn for_request(request: &Request<WasiBody>) -> Self {
         if let Some(settings) = request.extensions().get::<Self>() {
             return settings.clone();
@@ -94,6 +113,7 @@ impl Settings {
         Self {
             head: Head::for_request(request),
             header_limit: request.extensions().get::<Limit>().cloned(),
+            receive_settings: request.extensions().get().copied(),
             attempt: request.extensions().get::<Attempt>().cloned(),
             chunks: request.extensions().get::<Recording>().cloned(),
         }

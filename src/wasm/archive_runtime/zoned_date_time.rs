@@ -261,11 +261,39 @@ impl Zone {
     }
 
     pub fn offset(&self, instant: i64) -> i32 {
-        if self.rules.is_none() {
-            return self.fixed.unwrap_or(0);
-        }
-        let zone = self.rules.as_ref().unwrap();
-        let time = Timestamp::from_second(instant).unwrap_or_else(|_| {
+        self.rules.as_ref().map_or_else(
+            || self.fixed.unwrap_or(0),
+            |zone| zone.to_offset(Self::timestamp(instant)).seconds(),
+        )
+    }
+
+    pub fn season_offsets(&self, instant: i64) -> (i32, i32) {
+        let Some(zone) = &self.rules else {
+            return (self.fixed.unwrap_or(0), 0);
+        };
+        let time = Self::timestamp(instant);
+        let current = zone.to_offset_info(time);
+        let wall = current.offset().seconds();
+        // TZif marks one season as DST, but does not store its adjustment.
+        // OpenJDK treats the lower offset as standard even for negative
+        // adjustments such as Ireland's winter and Morocco's Ramadan.
+        let daylight = current.dst().is_dst();
+        let before = zone.preceding(time).take(4);
+        let after = zone.following(time).take(4);
+        let standard = before
+            .chain(after)
+            .filter(|t| t.dst().is_dst() != daylight)
+            .filter(|t| wall.abs_diff(t.offset().seconds()) <= 3 * 3600)
+            .filter(|t| {
+                daylight || time.as_second().abs_diff(t.timestamp().as_second()) <= 370 * 86400
+            })
+            .min_by_key(|t| time.as_second().abs_diff(t.timestamp().as_second()))
+            .map_or(wall, |t| wall.min(t.offset().seconds()));
+        (standard, wall - standard)
+    }
+
+    fn timestamp(instant: i64) -> Timestamp {
+        Timestamp::from_second(instant).unwrap_or_else(|_| {
             let (year, month, day) = civil_date(instant.div_euclid(DAY_SECONDS));
             // Historical rules use their first offset before any transitions.
             // Future recurring rules repeat with the Gregorian calendar.
@@ -279,8 +307,7 @@ impl Zone {
                     + instant.rem_euclid(DAY_SECONDS),
             )
             .unwrap()
-        });
-        zone.to_offset(time).seconds()
+        })
     }
 
     pub fn local_offsets(&self, local_seconds: i64) -> (i32, i32, i32) {

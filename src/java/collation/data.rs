@@ -1,8 +1,8 @@
 //! Read-only weights and locale defaults extracted from the matching OpenJDK.
 
 use std::{
-    collections::{BTreeMap, HashMap},
-    io::{Cursor, Read},
+    collections::BTreeMap,
+    io::{BufReader, Cursor, Read},
     sync::OnceLock,
 };
 
@@ -26,9 +26,66 @@ pub struct Table {
     pub max_secondary: u16,
     pub max_tertiary: u16,
     latin1: [u32; 256],
-    weights: HashMap<u32, u32>,
+    weights: Weights,
     pub expansions: Vec<Vec<u32>>,
     pub contractions: Vec<Vec<Candidate>>,
+}
+
+// The archive lists mapped code points in ascending order. Each nonempty
+// block stores a bitmap and the start of its packed weights. The number of
+// preceding set bits gives a code point's offset within that block.
+struct Block {
+    bits: u64,
+    start: usize,
+}
+
+#[derive(Default)]
+struct Weights {
+    index: Vec<u16>,
+    blocks: Vec<Block>,
+    values: Vec<u32>,
+}
+
+impl Weights {
+    fn push(&mut self, code: u32, value: u32) -> Result<()> {
+        anyhow::ensure!(code <= 0x10ffff, "invalid collation code point");
+        let page = code as usize / 64;
+        if page >= self.index.len() {
+            self.index.resize(page, 0);
+            self.blocks.push(Block {
+                bits: 0,
+                start: self.values.len(),
+            });
+            // Zero denotes an absent block. Unicode has at most 17,408 blocks.
+            self.index.push(self.blocks.len() as u16);
+        }
+        let bit = 1u64 << (code % 64);
+        let block = self.blocks.last_mut().expect("nonempty weight block");
+        anyhow::ensure!(
+            page + 1 == self.index.len() && bit > block.bits,
+            "unordered collation weights"
+        );
+        block.bits |= bit;
+        self.values.push(value);
+        Ok(())
+    }
+
+    fn get(&self, code: u32) -> Option<u32> {
+        let id = *self.index.get(code as usize / 64)?;
+        let block = &self.blocks[id.checked_sub(1)? as usize];
+        let bit = 1u64 << (code % 64);
+        if block.bits & bit == 0 {
+            return None;
+        }
+        let offset = (block.bits & (bit - 1)).count_ones() as usize;
+        Some(self.values[block.start + offset])
+    }
+
+    fn compact(&mut self) {
+        self.index.shrink_to_fit();
+        self.blocks.shrink_to_fit();
+        self.values.shrink_to_fit();
+    }
 }
 
 impl Table {
@@ -36,7 +93,7 @@ impl Table {
         self.latin1
             .get(code_point as usize)
             .copied()
-            .or_else(|| self.weights.get(&code_point).copied())
+            .or_else(|| self.weights.get(code_point))
             .unwrap_or(UNMAPPED)
     }
 }
@@ -96,17 +153,18 @@ pub fn for_release(release: JavaVersion) -> &'static Data {
     DATA[index].get_or_init(|| {
         let mut zip = ZipArchive::new(Cursor::new(ARCHIVES[index]))
             .expect("embedded OpenJDK collation archive");
-        let mut file = zip
+        let file = zip
             .by_name("collator")
             .expect("embedded OpenJDK collation data");
-        let mut bytes = Vec::new();
-        file.read_to_end(&mut bytes)
-            .expect("reading OpenJDK collation data");
-        read(&mut Reader(Cursor::new(&bytes))).expect("decoding OpenJDK collation data")
+        let mut input = BufReader::new(file);
+        let data = read(&mut Reader(&mut input)).expect("decoding OpenJDK collation data");
+        // Read through EOF so the ZIP reader also checks the entry CRC.
+        std::io::copy(&mut input, &mut std::io::sink()).expect("checking OpenJDK collation data");
+        data
     })
 }
 
-struct Reader<'a>(Cursor<&'a [u8]>);
+struct Reader<'a>(&'a mut dyn Read);
 
 impl Reader<'_> {
     fn bytes<const N: usize>(&mut self) -> Result<[u8; N]> {
@@ -139,7 +197,7 @@ fn read(reader: &mut Reader<'_>) -> Result<Data> {
         let max_secondary = reader.short()?;
         let max_tertiary = reader.short()?;
         let mut latin1 = [UNMAPPED; 256];
-        let mut weights = HashMap::new();
+        let mut weights = Weights::default();
         loop {
             let code_point = reader.int()?;
             if code_point == u32::MAX {
@@ -149,9 +207,10 @@ fn read(reader: &mut Reader<'_>) -> Result<Data> {
             if let Some(slot) = latin1.get_mut(code_point as usize) {
                 *slot = weight;
             } else {
-                weights.insert(code_point, weight);
+                weights.push(code_point, weight)?;
             }
         }
+        weights.compact();
         let expansions = reader.list(|reader| reader.list(Reader::int))?;
         let contractions = reader.list(|reader| {
             let candidates = reader.list(|reader| {
@@ -198,4 +257,53 @@ fn read(reader: &mut Reader<'_>) -> Result<Data> {
         tables,
         profiles: profiles.into_iter().collect(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sparse_weights_preserve_gaps_and_block_boundaries() -> Result<()> {
+        let mut weights = Weights::default();
+        for code in (256..=320).chain([322, 383, 512, 0xd800, 0x10ffff]) {
+            weights.push(code, code ^ 0x1234)?;
+        }
+        weights.compact();
+        for code in 0..=0x110000 {
+            let mapped = matches!(code, 256..=320 | 322 | 383 | 512 | 0xd800 | 0x10ffff);
+            assert_eq!(weights.get(code), mapped.then_some(code ^ 0x1234));
+        }
+        assert_eq!(weights.get(u32::MAX), None);
+        Ok(())
+    }
+
+    #[test]
+    fn rejects_duplicate_out_of_order_and_invalid_code_points() -> Result<()> {
+        let mut weights = Weights::default();
+        weights.push(400, 1)?;
+        for code in [400, 399, 256, 0x110000] {
+            assert!(weights.push(code, 2).is_err());
+        }
+        assert_eq!(weights.get(400), Some(1));
+        Ok(())
+    }
+
+    #[test]
+    fn embedded_tables_have_ordered_weights_for_every_release() {
+        use JavaVersion::*;
+        for release in [Java8, Java11, Java17, Java21, Java25] {
+            let data = for_release(release);
+            assert!(!data.tables.is_empty());
+            for table in &data.tables {
+                let weights = &table.weights;
+                let count: usize = weights
+                    .blocks
+                    .iter()
+                    .map(|b| b.bits.count_ones() as usize)
+                    .sum();
+                assert_eq!(count, weights.values.len());
+            }
+        }
+    }
 }

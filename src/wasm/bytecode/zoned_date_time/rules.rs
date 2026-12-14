@@ -28,6 +28,8 @@ pub(in crate::wasm::bytecode) enum Method {
     Fixed,
     SystemDefault,
     Offset(bool),
+    StandardOffset,
+    Daylight(bool),
     ValidOffsets,
     IsValidOffset,
     AtLocal(bool),
@@ -47,6 +49,9 @@ impl Method {
         (ZoneId, "systemDefault", GET_ZONE) => Self::SystemDefault,
         (ZoneRules, "getOffset", "(Ljava/time/Instant;)Ljava/time/ZoneOffset;" | "(Ljava/time/LocalDateTime;)Ljava/time/ZoneOffset;") =>
             Self::Offset(descriptor.contains(LOCAL_DATE_TIME)),
+        (ZoneRules, "getStandardOffset", "(Ljava/time/Instant;)Ljava/time/ZoneOffset;") => Self::StandardOffset,
+        (ZoneRules, "getDaylightSavings", "(Ljava/time/Instant;)Ljava/time/Duration;") => Self::Daylight(false),
+        (ZoneRules, "isDaylightSavings", "(Ljava/time/Instant;)Z") => Self::Daylight(true),
         (ZoneRules, "getValidOffsets", VALID_OFFSETS) => Self::ValidOffsets,
         (ZoneRules, "isValidOffset", "(Ljava/time/LocalDateTime;Ljava/time/ZoneOffset;)Z") => Self::IsValidOffset,
         (Zoned, "of", DATE_TIME_ZONE | COMPONENTS) => Self::Parts(descriptor==COMPONENTS),
@@ -129,6 +134,51 @@ impl Method {
                 Ok(Vec::new())
             }
             Self::Offset(local) => offset_at(class, local, linker, code),
+            Self::StandardOffset | Self::Daylight(_) => {
+                if matches!(self, Self::StandardOffset) {
+                    return_if_fixed(class, None, linker, code)?;
+                }
+                field(class, RULE_ZONE, 0, code);
+                zone_text(linker, code)?;
+                code.extend([
+                    W::LocalGet(1),
+                    W::RefIsNull,
+                    W::If(BlockType::Result(ValType::I64)),
+                ]);
+                // Fixed rules never need to dereference the supplied instant.
+                field(class, RULE_ZONE, 0, code);
+                zone_text(linker, code)?;
+                code.extend([
+                    W::Call(linker.import(Import::ZonedRulesFixed)),
+                    W::I32Eqz,
+                    W::If(BlockType::Empty),
+                ]);
+                nonnull(1, linker, code);
+                code.extend([W::End, W::I64Const(0), W::Else]);
+                let instant = linker.classes.load_builtin(Builtin::Instant);
+                field(instant, instant::SECONDS, 1, code);
+                code.extend([W::End, W::Call(linker.import(Import::ZonedSeasonOffsets))]);
+                if let Self::Daylight(predicate) = self {
+                    code.extend([W::LocalSet(2), W::Drop, W::LocalGet(2)]);
+                    if predicate {
+                        code.extend([W::I32Const(0), W::I32Ne]);
+                    } else {
+                        let seconds = instant::static_call(
+                            class,
+                            Builtin::Http(super::super::http::Class::Duration),
+                            "ofSeconds",
+                            "(J)Ljava/time/Duration;",
+                            linker,
+                        )?;
+                        code.extend([W::I64ExtendI32S, W::Call(seconds)]);
+                    }
+                    Ok(vec![ValType::I32])
+                } else {
+                    code.extend([W::Drop, W::LocalSet(3)]);
+                    new_offset(3, linker, code)?;
+                    Ok(vec![PAYLOAD, ValType::I32])
+                }
+            }
             Self::ValidOffsets => valid_offsets(class, linker, code),
             Self::IsValidOffset => {
                 let offsets = virtual_call(RULES_CLASS, "getValidOffsets", VALID_OFFSETS, linker)?;

@@ -1,6 +1,9 @@
 //! The HTTP subscriber's demand lives on the Wasmtime store with its Java producer.
 
-use crate::runtime_cli::archive::object::PayloadAllocator;
+use crate::runtime_cli::archive::{
+    filesystem::{BufferBacking, BufferEndpoint},
+    object::PayloadAllocator,
+};
 
 use std::sync::{Arc, Weak, atomic::Ordering};
 
@@ -12,7 +15,7 @@ use wasmtime::{
 };
 use wasmtime_wasi_http::Error;
 
-use super::{Access, Action, Attempt, Callback, Chunk, Driver, Reference, export, payload};
+use super::{Access, Action, Attempt, Callback, Chunk, Driver, Reference, export};
 use crate::runtime_cli::archive::http::GuestArray;
 
 #[derive(Clone)]
@@ -262,6 +265,7 @@ pub(in crate::runtime_cli::archive::http) fn link<T: 'static>(
             Ok::<(), wasmtime::Error>(())
         },
     )?;
+    // Keep the array-only import for archives compiled before mapped uploads.
     linker.func_wrap(
         abi::MODULE,
         Import::HttpFlowBytes.name(),
@@ -270,28 +274,66 @@ pub(in crate::runtime_cli::archive::http) fn link<T: 'static>(
               array: GuestArray,
               offset: i32,
               length: i32| {
-            let Some(attempt) = attempt(&caller, token)? else {
-                return Ok(());
-            };
-            let Some(upload) = active(&mut caller, runtime, &attempt) else {
-                return Ok(());
-            };
-            if upload.phase != Phase::Requested {
-                upload.end(true);
-                return Ok(());
-            }
-            upload.phase = Phase::Idle;
-            if length == 0 {
-                upload.schedule(&attempt);
-            } else {
-                let reply = upload.demand.take().context("missing Flow upload demand")?;
-                let bytes = payload(&mut caller, &array, offset, length)?;
-                let _ = reply.send(Ok(Some(bytes)));
-            }
-            Ok::<(), wasmtime::Error>(())
+            submit(
+                &mut caller,
+                runtime,
+                token,
+                Some(array.to_eqref()),
+                offset,
+                length,
+            )
+            .map(|_| ())
         },
     )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::HttpFlowBuffer.name(),
+        move |mut caller: Caller<'_, T>,
+              token: Option<Rooted<ExternRef>>,
+              backing: BufferBacking,
+              offset: i32,
+              length: i32| { submit(&mut caller, runtime, token, backing, offset, length) },
+    )?;
     Ok(())
+}
+
+fn submit<T>(
+    caller: &mut Caller<'_, T>,
+    runtime: Access<T>,
+    token: Option<Rooted<ExternRef>>,
+    backing: BufferBacking,
+    offset: i32,
+    length: i32,
+) -> Result<i32> {
+    let Some(attempt) = attempt(caller, token)? else {
+        return Ok(0);
+    };
+    let Some(upload) = active(caller, runtime, &attempt) else {
+        return Ok(0);
+    };
+    if upload.phase != Phase::Requested {
+        upload.end(true);
+        return Ok(0);
+    }
+    if length == 0 {
+        upload.phase = Phase::Idle;
+        upload.schedule(&attempt);
+        return Ok(0);
+    }
+
+    // Snapshot before onNext returns. NetworkBody may consume the chunk after
+    // its publisher has modified the backing or closed the file channel.
+    let source = BufferEndpoint::new(caller, backing)?;
+    let Some(bytes) = source.snapshot(caller, offset, length)? else {
+        // Keep demand pending while the guest propagates the mapped read error.
+        return Ok(1);
+    };
+    if let Some(upload) = active(caller, runtime, &attempt) {
+        upload.phase = Phase::Idle;
+        let reply = upload.demand.take().context("missing Flow upload demand")?;
+        let _ = reply.send(Ok(Some(bytes.into())));
+    }
+    Ok(0)
 }
 
 fn attempt<T>(

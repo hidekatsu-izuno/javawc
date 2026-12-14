@@ -14,7 +14,7 @@ use crate::{
         Body, Signature, Value,
         classes::OBJECT,
         concat,
-        exceptions::{Builtin, PAYLOAD},
+        exceptions::{self, Builtin, PAYLOAD},
         link::{Linker, NULL_REF},
         standard,
     },
@@ -149,16 +149,23 @@ pub(super) fn callback<R: Read + Seek>(
             W::Call(map),
         ]);
     }
+    code.extend([W::LocalSet(MAP), W::LocalGet(3), W::If(BlockType::Empty)]);
+    let wrap = !is_legacy && linker.classes.target_release() >= 25;
+    if wrap {
+        exceptions::open_catch(&mut code);
+    }
     code.extend([
-        W::LocalSet(MAP),
-        W::LocalGet(3),
-        W::If(BlockType::Empty),
         W::LocalGet(0),
         W::LocalGet(URI),
         W::LocalGet(MAP),
         W::Call(put),
         W::RefNull(NULL_REF),
         W::Return,
+    ]);
+    if wrap {
+        response_filter_failure(MAP, linker, &mut code)?;
+    }
+    code.extend([
         W::End,
         W::LocalGet(0),
         W::LocalGet(URI),
@@ -237,6 +244,28 @@ pub(super) fn callback<R: Read + Seek>(
             code,
         ),
     ))
+}
+
+// OpenJDK 25 MultiExchange wraps non-I/O failures from response filters
+// in IOException(Throwable) before completing the exchange future.
+pub(super) fn response_filter_failure<R: Read + Seek>(
+    cause: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    exceptions::close_catch(code);
+    let io = linker.exception(Builtin::IOException);
+    code.extend([
+        W::LocalTee(cause),
+        W::RefTestNonNull(wasm_encoder::HeapType::Concrete(io)),
+        W::If(BlockType::Empty),
+        W::LocalGet(cause),
+        W::Throw(exceptions::TAG),
+        W::End,
+    ]);
+    exceptions::wrap_cause(io, cause, linker, code)?;
+    code.push(W::Throw(exceptions::TAG));
+    Ok(())
 }
 
 pub(super) fn io_error<R: Read + Seek>(linker: &mut Linker<R>) -> (Signature, Body) {

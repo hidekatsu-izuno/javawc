@@ -8,10 +8,13 @@ from email.utils import parsedate_to_datetime
 import os
 import pathlib
 import re
+import socket
+import ssl
 import subprocess
 import sys
 import tempfile
 import time
+from urllib.parse import quote
 
 
 @contextlib.contextmanager
@@ -22,9 +25,14 @@ def server(command, env=None):
             deadline = time.monotonic() + 90
             while time.monotonic() < deadline and process.poll() is None:
                 output = os.pread(log.fileno(), log.tell(), 0)
-                match = re.search(rb"Serving HTTP on http://127.0.0.1:(\d+)/", output)
+                match = re.search(rb"Serving HTTP on https?://127.0.0.1:(\d+)/", output)
                 if match:
-                    yield int(match[1])
+                    try:
+                        yield int(match[1])
+                    except Exception:
+                        log.seek(0)
+                        print(log.read().decode(errors="replace")[-4000:], file=sys.stderr)
+                        raise
                     return
                 time.sleep(0.1)
             log.seek(0)
@@ -64,12 +72,25 @@ def server(command, env=None):
 
 
 def request(port, method, path):
-    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+    # Creating three defining loaders can include cold Wasmtime compilation.
+    timeout = 120 if options == ["--library-loader"] else 10
+    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
     try:
+        reply = None
         if path == "/temporary/resume":
             time.sleep(1.1)
             path = "/temporary"
-        if pages_probe:
+        if async_io_handoff_probe and path.startswith("/begin/read"):
+            connection.putrequest(method, path)
+            connection.putheader("Content-Length", "3")
+            connection.endheaders(b"a")
+            if path == "/begin/read-blocking":
+                # The target flushes before it reads the rest of the request.
+                reply = connection.getresponse()
+            else:
+                time.sleep(0.2)
+            connection.send(b"bc")
+        elif pages_probe:
             connection.request(method, path, headers={"X-Test": "example"}, body=b"")
         elif roles_probe or security_probe:
             target, user = path
@@ -84,18 +105,41 @@ def request(port, method, path):
             for field in fields:
                 connection.putheader("Accept-Language", field)
             connection.endheaders()
+        elif date_headers_probe:
+            target, *fields = path
+            connection.putrequest(method, target)
+            for field in fields:
+                connection.putheader("X-Probe-Date", field)
+            connection.endheaders()
         elif upload_probe and method == "POST":
             body = (b'--upload-boundary\r\nContent-Disposition: form-data; name="upload"; filename="data.bin"\r\n'
                     b'Content-Type: application/octet-stream\r\n\r\n\x00\x7f\xff\r\n--upload-boundary--\r\n')
             connection.request(method, path, body=body,
                                headers={"Content-Type": "multipart/form-data; boundary=upload-boundary"})
+        elif mounted:
+            connection.request(method, path)
         elif options == ["--parameters"]:
             connection.request(method, path + "?first=1&item=query&item=%C3%A9",
                                body=b"item=form&third=3&item=%C3%A9",
                                headers={"Content-Type": "application/x-www-form-urlencoded"})
         else:
             connection.request(method, path + "?x=42", body=b"")
-        reply = connection.getresponse()
+        if reply is None:
+            reply = connection.getresponse()
+        if options == ["--default-missing"]:
+            return (reply.status, reply.getheader("X-Static"), reply.read())
+        if options == ["--default-redispatch"]:
+            return (reply.status, reply.getheader("X-Static"), reply.getheader("X-Error"), reply.read())
+        if date_headers_probe:
+            return (reply.status, reply.read())
+        if response_reset_probe:
+            cookies = sorted(value.split("=", 1)[0] for value in reply.headers.get_all("Set-Cookie", []))
+            return (reply.status, cookies, reply.read())
+        if header_octets_probe:
+            names = ("X-Bytes", "X-Mixed", "X-Outside", "X-Replaced", "X-Whitespace", "Set-Cookie")
+            fields = tuple(tuple(value.encode("latin1") for value in reply.headers.get_all(name, []))
+                           for name in names)
+            return (reply.status, fields, reply.read())
         # Containers render different default error pages for private WAR entries.
         if path in private_paths:
             if reply.status != 404:
@@ -108,6 +152,12 @@ def request(port, method, path):
         except http.client.IncompleteRead as error:
             body = error.partial
             complete = False
+        if mounted:
+            location = reply.getheader("Location")
+            if location:
+                location = location.removeprefix(f"http://127.0.0.1:{port}")
+            cookie = re.search(r"Path=([^;]+)", reply.getheader("Set-Cookie", ""))
+            return (reply.status, location, cookie[1] if cookie else None, body if reply.status in (200, 409) else None)
         if pages_probe:
             return (reply.status, reply.getheader("Content-Type"), body, reply.getheader("Allow"))
         if security_probe and reply.status == 302:
@@ -137,7 +187,75 @@ def request(port, method, path):
         connection.close()
 
 
+def tls_attribute_cases(port, secure, certificate, legacy):
+    paths = ("/tls", "/forward", "/async")
+    dispatches = ("REQUEST", "FORWARD", "ASYNC")
+    curl = ["curl", "--noproxy", "*", "--silent", "--show-error", "--max-time", "10",
+            "--header", "X-Forwarded-Proto: https",
+            "--header", "jakarta.servlet.request.secure_protocol: spoofed",
+            "--write-out", "%{http_code} %{http_version} %{num_connects}\n"]
+    modes = (
+        (["--http1.1", "--tlsv1.2", "--tls-max", "1.2", "--ciphers", "ECDHE-RSA-AES128-GCM-SHA256"],
+         "1.1", "TLSv1.2 TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256 128"),
+        (["--http2", "--tlsv1.3", "--tls13-ciphers", "TLS_AES_256_GCM_SHA384"],
+         "2", "TLSv1.3 TLS_AES_256_GCM_SHA384 256"),
+    ) if secure else ((["--http1.1"], "1.1", "null null null"),)
+    for flags, version, tls in modes:
+        origin = f"{'https' if secure else 'http'}://127.0.0.1:{port}"
+        command = curl + flags + (["--cacert", certificate] if secure else [])
+        output = subprocess.check_output(command + [origin + path for path in paths], text=True)
+        lines = output.splitlines()
+        if len(lines) != len(paths) * 6:
+            raise AssertionError(output)
+        ids = []
+        for index, dispatch in enumerate(dispatches):
+            protocol = "HTTP/2.0" if version == "2" else "HTTP/1.1"
+            present = "true" if secure else "false"
+            actual = lines[index * 6:index * 6 + 6]
+            identity = actual[4]
+            expected = [
+                f"{dispatch} {protocol} {present}",
+                ("null " + tls.split(" ", 1)[1]) if legacy else tls,
+                f"{'false' if legacy else present} {present} {present} {present} true",
+                "true true",
+                identity if secure else "null",
+                f"200 {version} {int(index == 0)}",
+            ]
+            if actual != expected or (secure and not re.fullmatch("[0-9a-f]{64}", identity)):
+                raise AssertionError((origin, flags, expected, actual))
+            ids.append(identity)
+        if len(set(ids)) != 1:
+            raise AssertionError("SSL session ID changed on the same connection")
+
+
+def resumed_tls_sessions(port, certificate):
+    for version in (ssl.TLSVersion.TLSv1_2, ssl.TLSVersion.TLSv1_3):
+        context = ssl.create_default_context(cafile=str(certificate))
+        context.minimum_version = context.maximum_version = version
+        session = None
+        for resumed in (False, True):
+            with socket.create_connection(("127.0.0.1", port), timeout=10) as tcp:
+                with context.wrap_socket(tcp, server_hostname="127.0.0.1", session=session) as stream:
+                    stream.sendall(b"GET /tls HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
+                    reply = http.client.HTTPResponse(stream)
+                    reply.begin()
+                    body = reply.read().decode().splitlines()
+                    if reply.status != 200 or stream.session_reused != resumed:
+                        raise AssertionError((version, resumed, stream.session_reused, reply.status, body))
+                    session = stream.session
+                    # In TLS 1.2 the client and server use the same negotiated ID.
+                    if version == ssl.TLSVersion.TLSv1_2 and body[-1] != session.id.hex():
+                        raise AssertionError((body[-1], session.id.hex()))
+                    stream.unwrap()
+
+
 work, classpath, cli, *options = sys.argv[1:]
+async_access_probe = options in (["--async-access"], ["--legacy-async-access"])
+async_io_handoff_probe = options == ["--async-io-handoff"]
+header_octets_probe = options in (["--header-octets"], ["--legacy-header-octets"])
+date_headers_probe = options in (["--date-headers"], ["--legacy-date-headers"])
+response_reset_probe = options in (["--response-reset"], ["--legacy-response-reset"])
+mounted = options in (["--context-path"], ["--context-utf8"])
 pages_probe = options in (["--jsp-pages"], ["--jsp-only"])
 jsp_file_probe = options in (["--dynamic-jsp-file"], ["--legacy-jsp-file"])
 dynamic_availability = options in (["--dynamic-unavailable"], ["--legacy-unavailable"])
@@ -150,6 +268,28 @@ roles_probe = options in (["--declare-roles"], ["--legacy-roles"])
 lifecycle_probe = options in (["--lifecycle"], ["--lifecycle-complete"], ["--lifecycle-xml"])
 private_paths = ()
 root = pathlib.Path(work)
+if options in (["--tls-attributes"], ["--legacy-tls-attributes"]):
+    legacy = options == ["--legacy-tls-attributes"]
+    certificate = root / "cert.pem"
+    key = root / "key.pem"
+    reference = ["java", "-cp", classpath, "ServletReferenceServer", root / "tomcat", root / "app.war"]
+    runtime = [cli, "serve", "--addr", "127.0.0.1:0"]
+    for secure in (False, True):
+        reference_flags = ["--tls", certificate, key] if secure else []
+        runtime_flags = ["--tls-cert", certificate, "--tls-key", key] if secure else []
+        with server(reference + reference_flags) as port:
+            tls_attribute_cases(port, secure, certificate, legacy)
+        for artifact in ("app.wasm", "app.component.wasm"):
+            with server(runtime + runtime_flags + [root / artifact]) as port:
+                tls_attribute_cases(port, secure, certificate, legacy)
+                if secure:
+                    resumed_tls_sessions(port, certificate)
+            if secure:
+                print(f"PASS {artifact} (6 TLS requests, TLS 1.2/1.3 session resumption)")
+            else:
+                print(f"PASS {artifact} (3 plain requests)")
+    sys.exit(0)
+
 paths = ["/servlet/" + variant for variant in [
     "empty", "explicit-zero", "writer", "stream", "fixed", "closed", "already-error", "page-throw",
     "precommit/page-throw-empty", "precommit/status/page-throw", "precommit/page-throw",
@@ -180,11 +320,83 @@ if options == ["--locales"]:
         ("/locale", "en-US-posix,en-GB-oed,ja-JP-u-ca-japanese"),
     )]
 
+if options == ["--default-missing"]:
+    cases = [("GET", path) for path in (
+        "/assets/missing.txt", "/plain/missing.txt", "/assets/virtual",
+        "/forward", "/include", "/include-dir", "/assets/present.txt",
+    )]
+
+if header_octets_probe:
+    cases = [("GET", "/headers")]
+
+if response_reset_probe:
+    cases = [("GET", f"/reset/{mode}") for mode in ("full", "buffer", "rotated", "new", "rotate-after", "committed")]
+
+if date_headers_probe:
+    cases = [("GET", ("/date", *fields)) for fields in (
+        (),
+        ("Sun, 06 Nov 1994 08:49:37 GMT",),
+        ("Sunday, 06-Nov-94 08:49:37 GMT",),
+        ("Sun Nov  6 08:49:37 1994",),
+        ("Sun, 06 Nov 1994 08:49:37 +0530",),
+        ("Sun, 06 Nov 1994 08:49:37 GMT-05:30",),
+        ("Sun, 06 Nov 1994 08:49:37 UTC",),
+        ("Sun, 06 Nov 1994 08:49:37 PST",),
+        ("Wed, 29 Jun 1994 08:00:00 PDT",),
+        ("Sun, 06 Nov 1994 08:49:37 GMT extra",),
+        ("Sun, 32 Nov 1994 26:59:62 GMT",),
+        ("Friday, 6 NOVEMBER 1994 8:49:37 gmt",),
+        ("Sunday, 06-Nov-94 08:49:37 +0530",),
+        ("Sun, 06 Nov 1994 08:49:37 GMT", "invalid"),
+        ("Sun, 06 Nov 1994 08:49:37 XYZ",),
+        ("Sun, 06 Nov 1994 08:49:37 +2560",),
+        ("Sun, 06 Nov 1994 08:49:37",),
+        ("bad",),
+        ("",),
+        ("Sun, 06 Nov 1994 08:49:37 UT",),
+        ("Sun, 06 Nov 1994 08:49:37 EST",),
+        ("Sat, 01 Jan 0001 00:00:00 GMT",),
+    )]
+
+if options == ["--default-redispatch"]:
+    cases = [("GET", "/start/" + path) for path in (
+        "async-wrapped", "async-missing", "async-present", "async-error-filter", "forward-missing",
+        "error-filter", "error-absent", "error-wrapper",
+    )]
+
 if options == ["--parameters"]:
     cases = [("POST", "/params/" + variant) for variant in (
         "utf8", "latin", "default", "forward", "async", "forward-original", "forward-supplied", "shared",
         "raw-latin", "raw-utf8", "raw-default", "raw-sjis",
     )]
+
+if async_access_probe:
+    cases = [("GET", "/begin/" + mode) for mode in ("valid", "invalid", "complete", "restart")]
+if async_io_handoff_probe:
+    cases = [("POST", "/begin/" + mode) for mode in (
+        "read-blocking", "read-restart", "write-restart", "complete", "read-eof",
+    )]
+
+
+def observe(port, method, path):
+    result = request(port, method, path)
+    if not (async_access_probe or async_io_handoff_probe):
+        return result
+    deadline = time.monotonic() + 3
+    while time.monotonic() < deadline:
+        trace = request(port, "GET", "/trace")
+        if b"done:" in trace[6]:
+            return result[0], result[6], trace[0], trace[6]
+        if async_io_handoff_probe and trace[6].rstrip().endswith(b"done;"):
+            body = result[6]
+            if path.endswith("/write-restart"):
+                body = hashlib.sha256(body).digest()
+            return result[0], body, trace[0], trace[6]
+        time.sleep(0.02)
+    raise RuntimeError(f"Async completion was not observed for {path}: {trace}")
+
+if options == ["--library-loader"]:
+    cases = [("GET", "/loader")]
 
 if options == ["--libraries"]:
     private_paths = ("/WEB-INF/classes/ServletLibraryProbe.class", "/WEB-INF/lib/direct.jar")
@@ -293,9 +505,97 @@ if servlet_probe:
                                         "/fixed", "/sample.txt")]
     cases.append(("POST", "/eager/test"))
 
+if mounted:
+    mount = "/shop" if options == ["--context-path"] else "/team/東京 shop"
+    prefix = quote(mount)
+    escaped = prefix.replace("shop", "%73hop")
+    reference_options = runtime_options = ["--context-path", mount]
+    cases = [("GET", prefix + suffix) for suffix in (
+        "/api/start?x=1", "/api/forward", "/api/include", "/api/async",
+        "/api/session", "/api/redirect", "/example.txt", "?x=1", "/api/resume?y=2", "/api/fail",
+    )]
+    cases += [("GET", path) for path in (
+        "/api/start", prefix + "per/api/start", prefix + "/WEB-INF/web.xml", prefix + "/../api/start",
+        prefix + ";jsessionid=abc?z=1", prefix + ";v=123/api/start", prefix + ";v=123/api/forward",
+        prefix + ";v=123/api/resume", escaped + "/api/start", escaped + "/api/forward",
+    )]
+
 with server(["java", "-Djava.awt.headless=true", "-cp", classpath,
              "ServletReferenceServer", root / "tomcat", root / "app.war", *reference_options]) as port:
-    expected = [request(port, *case) for case in cases]
+    expected = [observe(port, *case) for case in cases]
+    if date_headers_probe:
+        if (any(status != 200 for status, _ in expected)
+                or expected[0][1] != b"-1\n"
+                or expected[4][1] != b"784091977000\n"
+                or expected[14][1] != b"IllegalArgumentException: Sun, 06 Nov 1994 08:49:37 XYZ\n"):
+            raise RuntimeError(f"Tomcat date header probe failed: {expected}")
+    if response_reset_probe:
+        committed_cookies = ["JSESSIONID", "application"]
+        fields = [(status, cookies) for status, cookies, _ in expected]
+        if (fields != [(200, []), (201, committed_cookies), (200, []),
+                       (200, ["JSESSIONID"]), (200, ["JSESSIONID"]), (201, committed_cookies)]
+                or any(b"sameSession=true" not in body for _, _, body in expected)):
+            raise RuntimeError(f"Tomcat response reset probe failed: {expected}")
+    if header_octets_probe:
+        status, fields, body = expected[0]
+        wire = ((b"caf\xe9", b"\x80\xff"), (b"before", b"after\xb5"), (),
+                (b"\xf1",), (b"one\ttwo",), (b"value=\xe9",))
+        if (status != 200 or fields != wire or b"X-Outside listed true" not in body
+                or b"X-Outside listed false" not in body):
+            raise RuntimeError(f"Tomcat header octets probe failed: {expected}")
+    if options == ["--default-missing"]:
+        missing = b"The requested resource [/assets/missing.txt] is not available"
+        results = [
+            (410, "REQUEST", b"410 " + missing),
+            (404, "REQUEST", b"/plain/missing.txt default"),
+            (200, None, b"filter provided a resource"),
+            (410, "FORWARD", b"410 " + missing),
+            (200, None, b"start " + missing + b" /assets/missing.txt REQUEST"),
+            (200, None, b"start /assets/ REQUEST"),
+            (200, "REQUEST", b"present"),
+        ]
+        if expected != results:
+            raise AssertionError((results, expected))
+    if options == ["--default-redispatch"]:
+        missing = b"The requested resource [/target/missing] is not available"
+        results = [
+            (410, "ASYNC default true /target/wrapped?stage=next", None,
+             b"404 The requested resource [/target/wrapped] is not available"),
+            (404, "ASYNC default true /target/missing?stage=next", None,
+             b"404 /start/async-missing?x=42 driver " + missing),
+            (200, "ASYNC default true /target/present.txt?x=42", None, b"present"),
+            (409, None, "ERROR /report/render default",
+             b"409 /start/async-error-filter?x=42 driver requested error"),
+            (404, None, None, b"404 /start/forward-missing?x=42 driver " + missing),
+            (409, None, "ERROR /report/render default",
+             b"409 /start/error-filter?x=42 driver requested error"),
+            (403, None, "ERROR /report/absent default", b""),
+            (412, None, "ERROR /report/wrapper default", b"wrapped error 412"),
+        ]
+        if expected != results:
+            raise AssertionError((results, expected))
+    if async_access_probe:
+        markers = (
+            b"dispatch-return:closed:closed:false;done:closed:closed:true:true;",
+            b"invalid:live:live;dispatch-return:closed:closed:false;done:closed:closed:true:true;",
+            b"complete-return:live:live;done:live:live:true:true;",
+            b"dispatch-return:closed:closed:false;start:live:live;restart:true:live:live;done:live:live:true:true;",
+        )
+        for expected_state, (status, _, trace_status, trace) in zip(markers, expected):
+            if (status, trace_status) != (200, 200) or expected_state not in trace:
+                raise RuntimeError(f"Tomcat async ownership probe failed: {expected}")
+    if async_io_handoff_probe:
+        output = hashlib.sha256(b"o" * (64 * 1024 - 1) + b"|new").digest()
+        results = (
+            (b"bc", b"first-read:97;target-blocking:true;done;"),
+            (b"bc", b"first-read:97;restart;second-read:bc;done;"),
+            (output, b"first-write;restart;buffer-advanced:true;second-write;done;"),
+            (b"ooo|", b"first-write;done;"),
+            (b"empty", b"first-end;restart;already-finished:true;timeout;done;"),
+        )
+        for (body, expected_trace), (status, actual_body, trace_status, trace) in zip(results, expected):
+            if (status, actual_body, trace_status, trace.strip()) != (200, body, 200, expected_trace):
+                raise RuntimeError(f"Tomcat async I/O handoff probe failed: {expected}")
     if pages_probe:
         if any(item[0] != (404 if path in private_paths else 200)
                for (_, path), item in zip(cases, expected)) or expected[2][2] != "こんにちは\nname=A / example\n".encode():
@@ -412,6 +712,12 @@ with server(["java", "-Djava.awt.headless=true", "-cp", classpath,
                 or b"attempt 2" not in expected[-3][6] or b"init 2" not in expected[-2][6]
                 or b"starts 1 attempts 2 destroyed 1" not in expected[-1][6]):
             raise RuntimeError(f"Tomcat availability probe failed: {expected}")
+    if options == ["--library-loader"]:
+        body = expected[0][6]
+        if (expected[0][0] != 200 or body.count(b"defined true") != 3
+                or body.count(b"origin true") != 3 or body.count(b"isolated true") != 3
+                or b"package library-one true" not in body):
+            raise RuntimeError(f"Tomcat URLClassLoader probe failed: {expected}")
     if options == ["--libraries"]:
         if (any(result[0] != 200 for result in expected[:-len(private_paths)])
                 or b"loader true true" not in expected[0][6]
@@ -433,6 +739,13 @@ with server(["java", "-Djava.awt.headless=true", "-cp", classpath,
                    b"patterns [/views/*]", b"sizes 1 2"]
         if any(item[0] != 200 or any(m not in item[6] for m in markers) for item in expected):
             raise RuntimeError(f"Tomcat JSP descriptor probe failed: {expected}")
+    if mounted:
+        if ([r[0] for r in expected] != [200]*5 + [302, 200, 302, 200, 409] + [404]*4 + [302] + [200]*5
+                or f"source {prefix}/api/fail".encode() not in expected[9][3]
+                or expected[4][2] != prefix or f"{mount}|{mount}|{prefix}".encode() not in expected[0][3]
+                or expected[14][1] != prefix + "/;jsessionid=abc?z=1"
+                or f"{mount}|{mount}|{escaped}".encode() not in expected[18][3]):
+            raise RuntimeError(f"Tomcat mounted WAR failed: {expected}")
     if options == ["--context-lookup"]:
         for (_, path), result in zip(cases, expected):
             markers = [b"no jsp true", b"server true true", b"/ self", ("shared " + path).encode(),
@@ -447,6 +760,10 @@ with server(["java", "-Djava.awt.headless=true", "-cp", classpath,
                 or b"null request=true" not in expected[3][6]
                 or b"null not HttpServletResponse" not in expected[3][6]):
             raise RuntimeError(f"Tomcat filter probe failed: {expected}")
+if options == ["--library-loader"]:
+    # Both server variants must work without the build-time WAR and class tree.
+    (root / "app.war").rename(root / "saved.war")
+    (root / "app").rename(root / "saved")
 failed = False
 for artifact in ("app.wasm", "app.component.wasm"):
     mismatches = 0
@@ -457,7 +774,7 @@ for artifact in ("app.wasm", "app.component.wasm"):
         env = dict(os.environ, TMPDIR=str(temporary))
     with server([cli, "serve", "--addr", "127.0.0.1:0", *runtime_options, root / artifact], env=env) as port:
         for case, reference in zip(cases, expected):
-            actual = request(port, *case)
+            actual = observe(port, *case)
             if reference != actual:
                 print(artifact, case, "Tomcat", reference, "javawc", actual, sep="\n")
                 mismatches += 1

@@ -6,15 +6,26 @@ cli=${JAVAWC_CLI:-target/debug/javawc-cli}
 repo=${MAVEN_REPO_LOCAL:-$HOME/.m2/repository}
 tomcat="$repo/org/apache/tomcat/embed/tomcat-embed-core/11.0.27/tomcat-embed-core-11.0.27.jar"
 annotations="$repo/jakarta/annotation/jakarta.annotation-api/3.0.0/jakarta.annotation-api-3.0.0.jar"
-if [[ ${1:-} == --legacy-@(uploads|tempdir|ordered|api|security|listeners|filters|servlets|jsp-file|unavailable) ]]; then
-    tomcat=${JAVAWC_TOMCAT9:-$repo/org/apache/tomcat/embed/tomcat-embed-core/9.0.118/tomcat-embed-core-9.0.118.jar}
+tomcat9=${JAVAWC_TOMCAT9:-$repo/org/apache/tomcat/embed/tomcat-embed-core/9.0.118/tomcat-embed-core-9.0.118.jar}
+if [[ ${1:-} == --legacy-@(context-path|uploads|tempdir|ordered|api|security|listeners|filters|servlets|jsp-file|unavailable|async-access|tls-attributes|header-octets|date-headers|response-reset) ]]; then
+    tomcat=$tomcat9
     annotations="$repo/javax/annotation/javax.annotation-api/1.2/javax.annotation-api-1.2.jar"
 fi
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 mkdir -p "$work/app/WEB-INF/classes" "$work/server" "$work/tomcat/webapps"
 javac --release 17 -cp "$tomcat" -d "$work/server" tests/fixtures/ServletReferenceServer.java
-if [[ ${1:-} == --distributable || ${1:-} == --local-session ||
+if [[ ${1:-} == --tls-attributes || ${1:-} == --legacy-tls-attributes ]]; then
+    probe=tests/fixtures/ServletTlsAttributesProbe.java
+    if [[ $1 == --legacy-tls-attributes ]]; then
+        sed 's/^import jakarta[.]/import javax./;s/"jakarta.servlet.request."/"javax.servlet.request."/;s/LEGACY = false/LEGACY = true/' \
+            "$probe" >"$work/ServletTlsAttributesProbe.java"
+        probe="$work/ServletTlsAttributesProbe.java"
+    fi
+    javac --release 17 -cp "$tomcat" -d "$work/app/WEB-INF/classes" "$probe"
+    openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=127.0.0.1 \
+        -addext subjectAltName=IP:127.0.0.1 -keyout "$work/key.pem" -out "$work/cert.pem" 2>"$work/openssl.log"
+elif [[ ${1:-} == --distributable || ${1:-} == --local-session ||
       ${1:-} == --@(local|shared|excluded|complete)-fragment ]]; then
     javac --release 17 -cp "$tomcat" -d "$work/app/WEB-INF/classes" tests/fixtures/ServletDistributableProbe.java
     flag='<distributable/>'
@@ -45,6 +56,14 @@ elif [[ ${1:-} == --legacy-api || ${1:-} == --servlet-api ]]; then
     probe=ServletApiProbe
     if [[ $1 == --legacy-api ]]; then probe=ServletLegacyApiProbe; fi
     javac --release 17 -cp "$tomcat" -d "$work/app/WEB-INF/classes" "tests/fixtures/$probe.java"
+elif [[ ${1:-} == --@(header-octets|legacy-header-octets|date-headers|legacy-date-headers|response-reset|legacy-response-reset) ]]; then
+    ns=jakarta
+    if [[ $1 == --legacy-* ]]; then ns=javax; fi
+    probe=ServletHeaderOctetsProbe
+    if [[ $1 == *date-headers ]]; then probe=ServletDateHeaderProbe; fi
+    if [[ $1 == *response-reset ]]; then probe=ServletResponseResetProbe; fi
+    sed "s/^import jakarta\./import $ns./" "tests/fixtures/$probe.java" >"$work/$probe.java"
+    javac --release 17 -cp "$tomcat" -d "$work/app/WEB-INF/classes" "$work/$probe.java"
 elif [[ ${1:-} == --@(lifecycle|lifecycle-complete|lifecycle-xml|legacy-lifecycle) ]]; then
     javac --release 17 -cp "$tomcat:$annotations" -d "$work/app/WEB-INF/classes" tests/fixtures/ServletLifecycleProbe.java
     complete=false
@@ -143,6 +162,21 @@ XML
   <servlet-mapping><servlet-name>probe</servlet-name><url-pattern>/ordered</url-pattern></servlet-mapping>
 </web-app>
 XML
+elif [[ ${1:-} == --library-loader ]]; then
+    classes="$work/app/WEB-INF/classes"
+    lib="$work/app/WEB-INF/lib"
+    mkdir -p "$lib"
+    javac --release 17 -cp "$tomcat" -d "$classes" tests/fixtures/ServletLibraryLoaderProbe.java
+    for name in App First Second Other; do
+        echo "package payload; public class $name {}" >"$work/$name.java"
+        javac --release 17 -d "$work/$name" "$work/$name.java"
+        echo "$name" >"$work/$name/$name.txt"
+    done
+    cp -R "$work/App/"* "$classes/"
+    printf 'Implementation-Title: library-one\nSealed: true\n' >"$work/first.mf"
+    jar cfm "$lib/first.jar" "$work/first.mf" -C "$work/First" .
+    jar cf "$lib/second lib.jar" -C "$work/Second" .
+    jar cf "$lib/other.jar" -C "$work/Other" .
 elif [[ ${1:-} == --libraries ]]; then
     javac --release 17 -cp "$tomcat" -d "$work/app/WEB-INF/classes" tests/fixtures/ServletLibraryProbe.java
     mkdir -p "$work/app/WEB-INF/lib/sub" "$work/app/WEB-INF/lib-provided"
@@ -180,6 +214,15 @@ elif [[ ${1:-} == --locales ]]; then
     javac --release 17 -cp "$tomcat" -d "$work/app/WEB-INF/classes" tests/fixtures/ServletRequestLocaleProbe.java
 elif [[ ${1:-} == --parameters ]]; then
     javac --release 17 -cp "$tomcat" -d "$work/app/WEB-INF/classes" tests/fixtures/ServletParameterProbe.java
+elif [[ ${1:-} == --async-access || ${1:-} == --legacy-async-access ]]; then
+    source=tests/fixtures/ServletAsyncAccessProbe.java
+    if [[ $1 == --legacy-async-access ]]; then
+        sed 's/^import jakarta\.servlet/import javax.servlet/' "$source" >"$work/ServletAsyncAccessProbe.java"
+        source="$work/ServletAsyncAccessProbe.java"
+    fi
+    javac --release 17 -cp "$tomcat" -d "$work/app/WEB-INF/classes" "$source"
+elif [[ ${1:-} == --async-io-handoff ]]; then
+    javac --release 17 -cp "$tomcat" -d "$work/app/WEB-INF/classes" tests/fixtures/ServletAsyncIoHandoffProbe.java
 elif [[ ${1:-} == --unavailable || ${1:-} == --@(dynamic|legacy)-unavailable ]]; then
     classes="$work/app/WEB-INF/classes"
     source=tests/fixtures/ServletUnavailableProbe.java
@@ -287,9 +330,43 @@ elif [[ ${1:-} == --jsp-descriptor ]]; then
 </web-fragment>
 XML
     jar cf "$work/app/WEB-INF/lib/config.jar" -C "$work/fragment" .
+elif [[ ${1:-} == --@(context-path|context-utf8|legacy-context-path|legacy-context-utf8) ]]; then
+    if [[ $1 != --legacy-context-path ]]; then
+        javac --release 17 -cp "$tomcat" -d "$work/app/WEB-INF/classes" tests/fixtures/ServletMountProbe.java
+    fi
+    printf 'static content' >"$work/app/example.txt"
+    cat >"$work/app/WEB-INF/web.xml" <<'XML'
+<web-app xmlns="https://jakarta.ee/xml/ns/jakartaee" version="6.1">
+  <servlet><servlet-name>mount</servlet-name><servlet-class>ServletMountProbe</servlet-class>
+    <load-on-startup>1</load-on-startup><async-supported>true</async-supported></servlet>
+  <servlet-mapping><servlet-name>mount</servlet-name><url-pattern>/api/*</url-pattern></servlet-mapping>
+  <error-page><error-code>409</error-code><location>/api/failed</location></error-page>
+</web-app>
+XML
 elif [[ ${1:-} == --context-lookup ]]; then
     javac --release 17 -cp "$tomcat" -d "$work/app/WEB-INF/classes" tests/fixtures/ServletContextLookupProbe.java
     cp tests/fixtures/ServletContextLookupProbe.web.xml "$work/app/WEB-INF/web.xml"
+elif [[ ${1:-} == --default-missing ]]; then
+    javac --release 17 -cp "$tomcat" -d "$work/app/WEB-INF/classes" tests/fixtures/ServletDefaultMissingProbe.java
+    mkdir -p "$work/app/assets"
+    printf 'present' >"$work/app/assets/present.txt"
+    cat >"$work/app/WEB-INF/web.xml" <<'XML'
+<web-app xmlns="https://jakarta.ee/xml/ns/jakartaee" version="6.1">
+  <error-page><error-code>404</error-code><location>/plain-error</location></error-page>
+</web-app>
+XML
+elif [[ ${1:-} == --default-redispatch ]]; then
+    javac --release 17 -cp "$tomcat" -d "$work/app/WEB-INF/classes" tests/fixtures/ServletDefaultRedispatchProbe.java
+    mkdir -p "$work/app/target"
+    printf 'present' >"$work/app/target/present.txt"
+    cat >"$work/app/WEB-INF/web.xml" <<'XML'
+<web-app xmlns="https://jakarta.ee/xml/ns/jakartaee" version="6.1">
+  <error-page><error-code>404</error-code><location>/error</location></error-page>
+  <error-page><error-code>409</error-code><location>/report/render</location></error-page>
+  <error-page><error-code>403</error-code><location>/report/absent</location></error-page>
+  <error-page><error-code>412</error-code><location>/report/wrapper</location></error-page>
+</web-app>
+XML
 elif [[ ${1:-} == --filter-bases ]]; then
     javac --release 17 -cp "$tomcat" -d "$work/app/WEB-INF/classes" tests/fixtures/ServletFilterBaseProbe.java
     cp tests/fixtures/ServletFilterBaseProbe.web.xml "$work/app/WEB-INF/web.xml"
@@ -313,6 +390,22 @@ compare_war() {
     "$cli" compile "${flags[@]}" --wasi-http-component "$war" -o "$work/app.component.wasm"
     python3 tests/fixtures/compare_servlet.py "$work" "$work/server:$tomcat:$annotations" "$cli" "$@"
 }
+
+if [[ ${1:-} == --legacy-context-* ]]; then
+    sed 's/jakarta\.servlet/javax.servlet/g' tests/fixtures/ServletMountProbe.java >"$work/ServletMountProbe.java"
+    javac --release 17 -cp "$tomcat9" -d "$work/app/WEB-INF/classes" "$work/ServletMountProbe.java"
+    sed -i 's|https://jakarta.ee/xml/ns/jakartaee|http://xmlns.jcp.org/xml/ns/javaee|;s/version="6.1"/version="4.0"/' "$work/app/WEB-INF/web.xml"
+    if [[ $1 == --legacy-context-path ]]; then
+        jar cf "$work/app.war" -C "$work/app" .
+        compare_war "$work/app.war" --context-path
+    else
+        # Compare the remapped javax WAR with its Jakarta equivalent on Tomcat 11.
+        # Tomcat 9 differs on encoded include paths and session URL rewriting.
+        jar cf "$work/legacy.war" -C "$work/app" .
+        compare_war "$work/legacy.war" --context-utf8
+    fi
+    exit 0
+fi
 
 if [[ ${1:-} == --mixed-ordered ]]; then
     # Tomcat uses its own API spelling. Exercise mixed keys against that same

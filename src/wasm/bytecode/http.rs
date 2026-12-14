@@ -39,7 +39,7 @@ use crate::java::classfile::{
     ABSTRACT, BRIDGE, ENUM, FINAL, INTERFACE, PRIVATE, PROTECTED, PUBLIC, STATIC, SYNCHRONIZED,
     SYNTHETIC, VARARGS,
 };
-use crate::wasm::archive_runtime::{HTTP_BYTES, HTTP_DISCARD, HTTP_STREAM, HTTP_TEXT};
+use crate::wasm::archive_runtime::{HTTP_BYTES, HTTP_DISCARD, HTTP_STREAM, HTTP_TEXT, http_layout};
 
 use super::exceptions::{Builtin, PAYLOAD};
 use super::resource::StreamMethod;
@@ -84,11 +84,14 @@ pub(super) enum Class {
     Redirect,
     Request,
     RequestImpl,
+    ImmutableRequest,
     RequestBuilder,
     RequestBuilderImpl,
     Publisher,
     Publishers,
     BytePublisher,
+    StringPublisher,
+    EmptyPublisher,
     ByteSubscription,
     StreamPublisher,
     StreamSubscription,
@@ -176,9 +179,9 @@ impl Class {
             Self::Timeout => "java/net/http/HttpTimeoutException",
             Self::ConnectTimeout => "java/net/http/HttpConnectTimeoutException",
             Self::Client => "java/net/http/HttpClient",
-            Self::ClientImpl => "javawc/internal/HttpClient",
+            Self::ClientImpl => "jdk/internal/net/http/HttpClientFacade",
             Self::ClientBuilder => "java/net/http/HttpClient$Builder",
-            Self::ClientBuilderImpl => "javawc/internal/HttpClientBuilder",
+            Self::ClientBuilderImpl => "jdk/internal/net/http/HttpClientBuilderImpl",
             Self::ExecutorContext => "javawc/internal/HttpExecutorContext",
             Self::ExecutorAwaiter => "javawc/internal/HttpExecutorAwaiter",
             Self::ExecutorStart => "javawc/internal/HttpExecutorStart",
@@ -205,12 +208,15 @@ impl Class {
             Self::HttpCookie => "java/net/HttpCookie",
             Self::Redirect => "java/net/http/HttpClient$Redirect",
             Self::Request => "java/net/http/HttpRequest",
-            Self::RequestImpl => "javawc/internal/HttpRequest",
+            Self::RequestImpl => "jdk/internal/net/http/HttpRequestImpl",
+            Self::ImmutableRequest => "jdk/internal/net/http/ImmutableHttpRequest",
             Self::RequestBuilder => "java/net/http/HttpRequest$Builder",
-            Self::RequestBuilderImpl => "javawc/internal/HttpRequestBuilder",
+            Self::RequestBuilderImpl => "jdk/internal/net/http/HttpRequestBuilderImpl",
             Self::Publisher => "java/net/http/HttpRequest$BodyPublisher",
             Self::Publishers => "java/net/http/HttpRequest$BodyPublishers",
-            Self::BytePublisher => "javawc/internal/HttpBytePublisher",
+            Self::BytePublisher => "jdk/internal/net/http/RequestPublishers$ByteArrayPublisher",
+            Self::StringPublisher => "jdk/internal/net/http/RequestPublishers$StringPublisher",
+            Self::EmptyPublisher => "jdk/internal/net/http/RequestPublishers$EmptyPublisher",
             Self::ByteSubscription => "javawc/internal/HttpByteSubscription",
             Self::StreamPublisher => "jdk/internal/net/http/RequestPublishers$InputStreamPublisher",
             Self::StreamSubscription => "javawc/internal/HttpStreamSubscription",
@@ -252,7 +258,7 @@ impl Class {
             }
             Self::PushPromiseHandler => "java/net/http/HttpResponse$PushPromiseHandler",
             Self::ResponseInfo => "java/net/http/HttpResponse$ResponseInfo",
-            Self::ResponseInfoImpl => "javawc/internal/HttpResponseInfo",
+            Self::ResponseInfoImpl => "jdk/internal/net/http/ResponseInfoImpl",
             Self::Version => "java/net/http/HttpClient$Version",
             Self::ForwardingHandler => "javawc/internal/HttpForwardingHandler",
             Self::ReplacementHandler => "javawc/internal/HttpReplacementHandler",
@@ -298,7 +304,7 @@ impl Class {
                 "jdk/internal/net/http/LineSubscriberAdapter$LineSubscription"
             }
             Self::Response => "java/net/http/HttpResponse",
-            Self::ResponseImpl => "javawc/internal/HttpResponse",
+            Self::ResponseImpl => "jdk/internal/net/http/HttpResponseImpl",
             Self::Headers => "java/net/http/HttpHeaders",
             Self::HeaderMap => "javawc/internal/HttpHeaderMap",
             Self::HeaderKeySet => "javawc/internal/HttpHeaderKeySet",
@@ -353,11 +359,14 @@ impl Class {
         Self::Redirect,
         Self::Request,
         Self::RequestImpl,
+        Self::ImmutableRequest,
         Self::RequestBuilder,
         Self::RequestBuilderImpl,
         Self::Publisher,
         Self::Publishers,
         Self::BytePublisher,
+        Self::StringPublisher,
+        Self::EmptyPublisher,
         Self::ByteSubscription,
         Self::StreamPublisher,
         Self::StreamSubscription,
@@ -438,13 +447,14 @@ impl Class {
     pub fn parent(self) -> Builtin {
         match self {
             Self::ClientImpl => Builtin::Http(Self::Client),
+            Self::StringPublisher => Builtin::Http(Self::BytePublisher),
             Self::Inet4Address | Self::Inet6Address => Builtin::Http(Self::InetAddress),
             Self::CookieManager => Builtin::Http(Self::CookieHandler),
             Self::Redirect | Self::Version | Self::ProxyType | Self::RequestorType => Builtin::Enum,
             Self::FixedProxySelector | Self::DefaultProxySelector => {
                 Builtin::Http(Self::ProxySelector)
             }
-            Self::RequestImpl => Builtin::Http(Self::Request),
+            Self::RequestImpl | Self::ImmutableRequest => Builtin::Http(Self::Request),
             Self::Timeout => Builtin::IOException,
             Self::WebSocketHandshake => Builtin::IOException,
             Self::WebSocketFuture | Self::WebSocketSendFuture => {
@@ -483,6 +493,7 @@ impl Class {
             Self::RequestBuilderImpl => &[Http(Self::RequestBuilder)],
             Self::Publisher => &[Http(Self::FlowPublisher)],
             Self::BytePublisher
+            | Self::EmptyPublisher
             | Self::StreamPublisher
             | Self::AggregatePublisher
             | Self::FilePublisher
@@ -569,6 +580,10 @@ impl Class {
             | Self::Authenticator => PUBLIC | ABSTRACT,
             Self::CookieManager | Self::Proxy | Self::DefaultProxySelector => PUBLIC,
             Self::Publishers | Self::Handlers | Self::BodySubscribers => PUBLIC,
+            Self::ImmutableRequest => FINAL,
+            Self::ResponseImpl | Self::ResponseInfoImpl => 0,
+            Self::ClientBuilderImpl | Self::RequestImpl | Self::RequestBuilderImpl => PUBLIC,
+            Self::BytePublisher | Self::StringPublisher | Self::EmptyPublisher => PUBLIC,
             Self::Redirect | Self::Version | Self::ProxyType | Self::RequestorType => {
                 PUBLIC | FINAL | ENUM
             }
@@ -634,7 +649,7 @@ impl Class {
             Self::ExecutorStart => &[ValType::Ref(RefType::EXTERNREF)],
             Self::ExecutorCompletion => &[PAYLOAD, PAYLOAD, ValType::I32],
             Self::Duration => &[ValType::I64, ValType::I32],
-            Self::BytePublisher => &[PAYLOAD, ValType::I32, ValType::I32],
+            Self::BytePublisher | Self::EmptyPublisher => &[PAYLOAD, ValType::I32, ValType::I32],
             Self::ByteSubscription => &[PAYLOAD, PAYLOAD, ValType::I32, ValType::I32, ValType::I32],
             Self::StreamPublisher => &[PAYLOAD],
             Self::StreamSubscription => stream_publisher::SUBSCRIPTION_FIELDS,
@@ -670,7 +685,7 @@ impl Class {
                 PAYLOAD,
                 PAYLOAD,
             ],
-            Self::RequestImpl => &[
+            Self::ImmutableRequest | Self::RequestImpl => &[
                 PAYLOAD,
                 PAYLOAD,
                 PAYLOAD,
@@ -809,8 +824,6 @@ pub(super) enum Operation {
     Optional(optional::Method),
     ClientBuilder,
     WebSocket(websocket::Method),
-    ClientCookieHandler,
-    ClientProxy,
     ClientExecutor,
     SetClientExecutor,
     SetClientLocalAddress,
@@ -826,7 +839,6 @@ pub(super) enum Operation {
     SendManaged,
     SetClientProxy,
     ProxyMethod(proxy::Method),
-    ClientAuthenticator,
     SetClientAuthenticator,
     Authentication(authentication::Method),
     SetClientCookieHandler,
@@ -836,7 +848,6 @@ pub(super) enum Operation {
     CookieStore(cookie_store::Method),
     ClientTimeout,
     ClientBuild,
-    ClientConnectTimeout,
     ClientRedirect,
     ClientTlsContext,
     ClientTlsParameters,
@@ -869,6 +880,7 @@ pub(super) enum Operation {
     RequestCopy,
     RequestHeaders,
     RequestOptional(u32),
+    NullableField(u32),
     RequestVersion,
     Handler(i32),
     Incoming(StreamMethod),
@@ -1033,11 +1045,11 @@ impl Method {
             (PushAcceptor, "apply", "(Ljava/lang/Object;)Ljava/lang/Object;") => Op::AcceptPush,
             (PushMap, "applyPushPromise", "(Ljava/net/http/HttpRequest;Ljava/net/http/HttpRequest;Ljava/util/function/Function;)V") => Op::PushApply,
             (ClientImpl, "sendManaged", SEND_ASYNC) => Op::SendManaged,
-            (Client | ClientImpl, "connectTimeout", OPTIONAL) => Op::ClientConnectTimeout,
-            (Client | ClientImpl, "cookieHandler", OPTIONAL) => Op::ClientCookieHandler,
-            (Client | ClientImpl, "proxy", OPTIONAL) => Op::ClientProxy,
+            (Client | ClientImpl, "connectTimeout", OPTIONAL) => Op::NullableField(http_layout::CLIENT_CONNECT_TIMEOUT),
+            (Client | ClientImpl, "cookieHandler", OPTIONAL) => Op::NullableField(http_layout::CLIENT_COOKIE_HANDLER),
+            (Client | ClientImpl, "proxy", OPTIONAL) => Op::NullableField(http_layout::CLIENT_PROXY_SELECTOR),
             (Client | ClientImpl, "executor", OPTIONAL) => Op::ClientExecutor,
-            (Client | ClientImpl, "authenticator", OPTIONAL) => Op::ClientAuthenticator,
+            (Client | ClientImpl, "authenticator", OPTIONAL) => Op::NullableField(http_layout::CLIENT_AUTHENTICATOR),
             (Client | ClientImpl, "followRedirects", "()Ljava/net/http/HttpClient$Redirect;") => Op::Field(2),
             (Client | ClientImpl, "sslContext", "()Ljavax/net/ssl/SSLContext;") => Op::ClientTlsContext,
             (Client | ClientImpl, "sslParameters", "()Ljavax/net/ssl/SSLParameters;") => Op::ClientTlsParameters,
@@ -1078,16 +1090,18 @@ impl Method {
             (Request, "newBuilder", REQUEST_URI) => Op::RequestBuilder { has_uri: true },
             (Request, "newBuilder", "(Ljava/net/http/HttpRequest;Ljava/util/function/BiPredicate;)Ljava/net/http/HttpRequest$Builder;") => Op::RequestFrom,
             (RequestImpl, "snapshotRequest", REQUEST_SNAPSHOT) => Op::RequestSnapshot,
-            (Request | RequestImpl, "expectContinue", "()Z") => Op::RequestExpectContinue,
+            (Request | ImmutableRequest | RequestImpl, "expectContinue", "()Z") => Op::RequestExpectContinue,
             (Request, "equals", "(Ljava/lang/Object;)Z") => Op::RequestEquals,
             (Request, "hashCode", "()I") => Op::RequestHash,
-            (RequestImpl, "toString", STRING) => Op::RequestText,
-            (Request | RequestImpl, "uri", URI) => Op::Field(0),
-            (Request | RequestImpl, "method", STRING) => Op::Field(1),
-            (Request | RequestImpl, "bodyPublisher", OPTIONAL) => Op::RequestOptional(2),
-            (Request | RequestImpl, "headers", HEADERS) => Op::RequestHeaders,
-            (Request | RequestImpl, "timeout", OPTIONAL) => Op::RequestOptional(4),
-            (Request | RequestImpl, "version", OPTIONAL) => Op::RequestVersion,
+            (ImmutableRequest | RequestImpl, "toString", STRING) => Op::RequestText,
+            (Request | ImmutableRequest | RequestImpl, "uri", URI) => Op::Field(0),
+            (Request | ImmutableRequest | RequestImpl, "method", STRING) => Op::Field(1),
+            (Request | ImmutableRequest, "bodyPublisher", OPTIONAL) => Op::RequestOptional(2),
+            (RequestImpl, "bodyPublisher", OPTIONAL) => Op::NullableField(http_layout::REQUEST_PUBLISHER),
+            (Request | ImmutableRequest | RequestImpl, "headers", HEADERS) => Op::RequestHeaders,
+            (Request | ImmutableRequest, "timeout", OPTIONAL) => Op::RequestOptional(4),
+            (RequestImpl, "timeout", OPTIONAL) => Op::NullableField(http_layout::REQUEST_TIMEOUT),
+            (Request | ImmutableRequest | RequestImpl, "version", OPTIONAL) => Op::RequestVersion,
             (RequestBuilder | RequestBuilderImpl, "uri", REQUEST_URI) => Op::RequestUri,
             (RequestBuilder | RequestBuilderImpl, "timeout", REQUEST_TIMEOUT) => Op::RequestTimeout,
             (RequestBuilder | RequestBuilderImpl, "version", "(Ljava/net/http/HttpClient$Version;)Ljava/net/http/HttpRequest$Builder;") => Op::SetVersion(crate::wasm::archive_runtime::http_layout::REQUEST_VERSION),
@@ -1149,7 +1163,7 @@ impl Method {
                 Op::PublisherBytes { range: true }
             },
             (Publishers, "ofInputStream", "(Ljava/util/function/Supplier;)Ljava/net/http/HttpRequest$BodyPublisher;") => Op::PublisherStream,
-            (Publisher | BytePublisher | StreamPublisher | FlowAdapter, "contentLength", "()J") => Op::PublisherLength,
+            (Publisher | BytePublisher | EmptyPublisher | StreamPublisher | FlowAdapter, "contentLength", "()J") => Op::PublisherLength,
             (ResponseImpl, "toString", STRING) => Op::ResponseText,
             (Response | ResponseImpl, "statusCode", "()I") => Op::Field(0),
             (Response | ResponseImpl, "body", OBJECT) => Op::Field(1),

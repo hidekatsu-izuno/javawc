@@ -1,4 +1,7 @@
-//! POSIX permission sets and DOS file flags for the default provider.
+//! Named file attributes, POSIX permission sets and DOS file flags.
+
+mod named;
+mod user;
 
 use std::io::{Read, Seek};
 
@@ -20,13 +23,22 @@ use crate::{
     },
 };
 
-use super::{Class, Layout, basic, basic::owner, cast, channel, directory, input};
+use super::{
+    Class, Layout, basic, basic::Kind::UserView, basic::owner, cast, channel, directory,
+    file_store::Kind::User, input,
+};
 
 const SET: &str = "(Ljava/nio/file/Path;Ljava/lang/String;Ljava/lang/Object;[Ljava/nio/file/LinkOption;)Ljava/nio/file/Path;";
 const PROVIDER_SET: &str =
     "(Ljava/nio/file/Path;Ljava/lang/String;Ljava/lang/Object;[Ljava/nio/file/LinkOption;)V";
+const READ: &str =
+    "(Ljava/nio/file/Path;Ljava/lang/String;[Ljava/nio/file/LinkOption;)Ljava/util/Map;";
 const GET: &str =
     "(Ljava/nio/file/Path;Ljava/lang/String;[Ljava/nio/file/LinkOption;)Ljava/lang/Object;";
+const LIST: &str = "()Ljava/util/List;";
+const USER_SIZE: &str = "(Ljava/lang/String;)I";
+const USER_TRANSFER: &str = "(Ljava/lang/String;Ljava/nio/ByteBuffer;)I";
+const DELETE: &str = "(Ljava/lang/String;)V";
 const GET_MODE: &str = "(Ljava/nio/file/Path;[Ljava/nio/file/LinkOption;)Ljava/util/Set;";
 const SET_MODE: &str = "(Ljava/nio/file/Path;Ljava/util/Set;)Ljava/nio/file/Path;";
 const PERMISSION: Builtin = Builtin::NioPath(Class::PosixPermission);
@@ -44,17 +56,21 @@ pub(in crate::wasm::bytecode) const PERMISSIONS: &[&str] = &[
     "OTHERS_EXECUTE",
 ];
 const DOS: &[(&str, i32)] = &[
-    ("dos:readonly", 0x01),
-    ("dos:hidden", 0x02),
-    ("dos:system", 0x04),
-    ("dos:archive", 0x20),
+    ("readonly", 0x01),
+    ("hidden", 0x02),
+    ("system", 0x04),
+    ("archive", 0x20),
 ];
 
 #[derive(Clone, Copy)]
 pub(in crate::wasm::bytecode) enum Method {
     Set,
     Get,
-    AbstractSet,
+    Read,
+    WasiRead,
+    AbstractOptions,
+    Abstract,
+    UserView(user::Method),
     WasiSet,
     GetPermissions,
     SetPermissions,
@@ -64,9 +80,21 @@ pub(in crate::wasm::bytecode) enum Method {
 impl Method {
     runtime_methods! {
         [pub(super) fn] class, name, descriptor => Self;
+        (Class::FileStore(User), "list", LIST) => Self::Abstract,
+        (Class::FileStore(User), "size", USER_SIZE) => Self::Abstract,
+        (Class::FileStore(User), "read" | "write", USER_TRANSFER) => Self::Abstract,
+        (Class::FileStore(User), "delete", DELETE) => Self::Abstract,
+        (Class::BasicFile(UserView), "list", LIST) => Self::UserView(user::Method::List),
+        (Class::BasicFile(UserView), "size", USER_SIZE) => Self::UserView(user::Method::Size),
+        (Class::BasicFile(UserView), "read", USER_TRANSFER) => Self::UserView(user::Method::Read),
+        (Class::BasicFile(UserView), "write", USER_TRANSFER) => Self::UserView(user::Method::Write),
+        (Class::BasicFile(UserView), "delete", DELETE) => Self::UserView(user::Method::Delete),
+        (Class::Files, "readAttributes", READ) => Self::Read,
+        (Class::Provider, "readAttributes", READ) => Self::AbstractOptions,
+        (Class::WasiProvider, "readAttributes", READ) => Self::WasiRead,
         (Class::Files, "setAttribute", SET) => Self::Set,
         (Class::Files, "getAttribute", GET) => Self::Get,
-        (Class::Provider, "setAttribute", PROVIDER_SET) => Self::AbstractSet,
+        (Class::Provider, "setAttribute", PROVIDER_SET) => Self::AbstractOptions,
         (Class::WasiProvider, "setAttribute", PROVIDER_SET) => Self::WasiSet,
         (Class::Files, "getPosixFilePermissions", GET_MODE) => Self::GetPermissions,
         (Class::Files, "setPosixFilePermissions", SET_MODE) => Self::SetPermissions,
@@ -77,10 +105,12 @@ impl Method {
     pub(super) fn access(self) -> u16 {
         PUBLIC
             | match self {
-                Self::Set | Self::Get | Self::GetPermissions => STATIC | VARARGS,
+                Self::Read | Self::Set | Self::Get | Self::GetPermissions => STATIC | VARARGS,
                 Self::SetPermissions | Self::Enum(_) => STATIC,
-                Self::AbstractSet => ABSTRACT | VARARGS,
-                Self::WasiSet => VARARGS,
+                Self::AbstractOptions => ABSTRACT | VARARGS,
+                Self::Abstract => ABSTRACT,
+                Self::UserView(_) => 0,
+                Self::WasiRead | Self::WasiSet => VARARGS,
             }
     }
 
@@ -108,12 +138,17 @@ impl Method {
                 ]);
                 Vec::new()
             }
-            Self::AbstractSet => {
+            Self::UserView(method) => method.emit(linker, &mut code)?,
+            Self::Abstract | Self::AbstractOptions => {
                 code.push(W::Unreachable);
                 Vec::new()
             }
             Self::WasiSet => set_attribute(linker, &mut code)?,
-            Self::Get => get_attribute(linker, &mut code)?,
+            Self::WasiRead => named::read(linker, &mut code)?,
+            Self::Get | Self::Read => {
+                named::dispatch(matches!(self, Self::Get), linker, &mut code)?;
+                Vec::new()
+            }
             Self::GetPermissions => basic::posix::files(false, linker, &mut code)?,
             Self::SetPermissions => basic::posix::files(true, linker, &mut code)?,
             Self::Enum(by_name) => {
@@ -139,7 +174,7 @@ fn set_attribute<R: Read + Seek>(
     const VALUE: u32 = 3;
     const OPTIONS_ARG: u32 = 4;
     const FOLLOW: u32 = 5;
-    const TEMP: u32 = 6;
+    const FIELD: u32 = 6;
     const STATUS: u32 = 7;
     const ERROR: u32 = 8;
     const ITERATOR: u32 = 9;
@@ -148,10 +183,20 @@ fn set_attribute<R: Read + Seek>(
 
     let layout = Layout::new(linker)?;
     directory::check_wasi_path(&layout, PATH, linker, code);
-    nonnull(NAME, linker, code);
-    follows(OPTIONS_ARG, FOLLOW, TEMP, linker, code)?;
-    let equals = virtual_call(Builtin::String, "equals", "(Ljava/lang/Object;)Z", linker)?;
-    if_owner(NAME, equals, linker, code);
+    named::query_mask(&layout, NAME, FIELD, ERROR, true, linker, code)?;
+    follows(OPTIONS_ARG, FOLLOW, STATUS, linker, code)?;
+    user::if_requested(FIELD, code);
+    user::write(&layout, FOLLOW, STATUS, ERROR, ELEMENT, linker, code)?;
+    code.extend([W::Return, W::End]);
+    for (slot, name) in ["lastModifiedTime", "lastAccessTime", "creationTime"]
+        .iter()
+        .enumerate()
+    {
+        if_attribute(FIELD, name, code);
+        basic::set_named_time(PATH, FOLLOW, VALUE, ELEMENT, slot, linker, code)?;
+        code.extend([W::Return, W::End]);
+    }
+    if_attribute(FIELD, "owner", code);
     let view = linker.builtin_instance(Builtin::NioPath(Class::BasicFile(basic::Kind::OwnerView)));
     code.extend([W::LocalGet(PATH), W::LocalGet(FOLLOW), W::StructNew(view)]);
     checked_value(
@@ -171,7 +216,7 @@ fn set_attribute<R: Read + Seek>(
         W::Return,
         W::End,
     ]);
-    if_group(NAME, equals, linker, code);
+    if_attribute(FIELD, "group", code);
     let view = linker.builtin_instance(Builtin::NioPath(Class::BasicFile(basic::Kind::PosixView)));
     code.extend([W::LocalGet(PATH), W::LocalGet(FOLLOW), W::StructNew(view)]);
     checked_value(
@@ -191,11 +236,8 @@ fn set_attribute<R: Read + Seek>(
         W::Return,
         W::End,
     ]);
-    for (attribute, operation) in [
-        ("unix:uid", Import::FileOwnerSet),
-        ("unix:gid", Import::FileGroupSet),
-    ] {
-        if_attribute(NAME, attribute, equals, linker, code);
+    for (attribute, operation) in [("uid", Import::FileOwnerSet), ("gid", Import::FileGroupSet)] {
+        if_attribute(FIELD, attribute, code);
         nonnull(VALUE, linker, code);
         let integer = Builtin::Wrapper(Primitive::Int);
         layout.path_units(PATH, code);
@@ -211,7 +253,8 @@ fn set_attribute<R: Read + Seek>(
         code.extend([W::Return, W::End]);
     }
     for &(name, mask) in DOS {
-        if_attribute(NAME, name, equals, linker, code);
+        if_attribute(FIELD, name, code);
+        nonnull(VALUE, linker, code);
         let wrapper = Builtin::Wrapper(Primitive::Boolean);
         let unbox = virtual_call(wrapper, "booleanValue", "()Z", linker)?;
         layout.path_units(PATH, code);
@@ -229,7 +272,8 @@ fn set_attribute<R: Read + Seek>(
         outcome(&layout, PATH, STATUS, ERROR, linker, code)?;
         code.extend([W::Return, W::End]);
     }
-    if_attribute(NAME, "posix:permissions", equals, linker, code);
+    if_attribute(FIELD, "permissions", code);
+    nonnull(VALUE, linker, code);
     let set = Builtin::Collections(collections::Class::Set);
     checked_value(VALUE, ELEMENT, set, linker, code)?;
     code.push(W::LocalSet(VALUE));
@@ -243,7 +287,8 @@ fn set_attribute<R: Read + Seek>(
     code.push(W::Call(linker.import(Import::FileAttributeValue)));
     outcome(&layout, PATH, STATUS, ERROR, linker, code)?;
     code.extend([W::Return, W::End]);
-    if_attribute(NAME, "unix:mode", equals, linker, code);
+    if_attribute(FIELD, "mode", code);
+    nonnull(VALUE, linker, code);
     let wrapper = Builtin::Wrapper(Primitive::Int);
     let unbox = virtual_call(wrapper, "intValue", "()I", linker)?;
     layout.path_units(PATH, code);
@@ -265,144 +310,6 @@ fn set_attribute<R: Read + Seek>(
         PAYLOAD,
         ValType::I32,
     ])
-}
-
-fn get_attribute<R: Read + Seek>(
-    linker: &mut Linker<R>,
-    code: &mut Vec<W<'static>>,
-) -> Result<Vec<ValType>> {
-    const PATH: u32 = 0;
-    const NAME: u32 = 1;
-    const FOLLOW: u32 = 3;
-    const TEMP: u32 = 4;
-    const STATUS: u32 = 5;
-    const ERROR: u32 = 6;
-
-    let layout = Layout::new(linker)?;
-    directory::check_wasi_path(&layout, PATH, linker, code);
-    nonnull(NAME, linker, code);
-    follows(2, FOLLOW, TEMP, linker, code)?;
-    let equals = virtual_call(Builtin::String, "equals", "(Ljava/lang/Object;)Z", linker)?;
-    if_owner(NAME, equals, linker, code);
-    let get_owner = input::call(
-        Builtin::NioPath(Class::Files),
-        "getOwner",
-        owner::GET,
-        linker,
-    )?;
-    code.extend([
-        W::LocalGet(PATH),
-        W::LocalGet(2),
-        W::Call(get_owner),
-        W::Return,
-        W::End,
-    ]);
-    let posix = Builtin::NioPath(Class::BasicFile(basic::Kind::UnixPosix));
-    let api = Builtin::NioPath(Class::BasicFile(basic::Kind::PosixAttributes));
-    let read = input::call(
-        Builtin::NioPath(Class::Files),
-        "readAttributes",
-        basic::QUERY,
-        linker,
-    )?;
-    let class = linker.classes.load_builtin(api);
-    let mirror = linker.class_mirror(class).1;
-    if_group(NAME, equals, linker, code);
-    code.extend([
-        W::LocalGet(PATH),
-        W::Call(mirror),
-        W::LocalGet(2),
-        W::Call(read),
-        W::Call(virtual_call(api, "group", basic::posix::GROUP, linker)?),
-        W::Return,
-        W::End,
-    ]);
-    if_attribute(NAME, "unix:gid", equals, linker, code);
-    code.extend([
-        W::LocalGet(PATH),
-        W::Call(mirror),
-        W::LocalGet(2),
-        W::Call(read),
-        cast(linker.classes.load_builtin(posix)),
-        W::StructGet {
-            struct_type_index: linker.classes.load_builtin(posix),
-            field_index: 0,
-        },
-        W::RefAsNonNull,
-        W::I32Const(crate::wasm::archive_runtime::filesystem::basic::GID),
-        W::Call(linker.import(Import::FileBasicNumber)),
-        W::I32WrapI64,
-        W::Call(linker.wrapper_factory(Primitive::Int)),
-        W::Return,
-        W::End,
-    ]);
-    if_attribute(NAME, "unix:uid", equals, linker, code);
-    layout.path_units(PATH, code);
-    code.extend([
-        W::LocalGet(FOLLOW),
-        W::I32Const(0), // Only request the numeric uid.
-        W::Call(linker.import(Import::FileOwnerGet)),
-        W::LocalSet(STATUS),
-        W::LocalSet(TEMP),
-        W::Drop,
-    ]);
-    super::access::normalize_missing(STATUS, linker.classes.target_release(), code);
-    directory::path_errors(&layout, PATH, STATUS, ERROR, linker, code)?;
-    code.extend([
-        W::LocalGet(TEMP),
-        W::Call(linker.wrapper_factory(Primitive::Int)),
-        W::Return,
-        W::End,
-    ]);
-    for &(name, mask) in DOS {
-        if_attribute(NAME, name, equals, linker, code);
-        let boxed = linker.wrapper_factory(Primitive::Boolean);
-        layout.path_units(PATH, code);
-        code.extend([
-            W::I32Const(abi::GET_DOS),
-            W::LocalGet(FOLLOW),
-            W::I32Const(0),
-            W::Call(linker.import(Import::FileAttributeValue)),
-        ]);
-        outcome(&layout, PATH, STATUS, ERROR, linker, code)?;
-        code.extend([
-            W::LocalGet(STATUS),
-            W::I32Const(mask),
-            W::I32And,
-            W::I32Eqz,
-            W::I32Eqz,
-            W::Call(boxed),
-            W::Return,
-            W::End,
-        ]);
-    }
-    if_attribute(NAME, "unix:mode", equals, linker, code);
-    let boxed = linker.wrapper_factory(Primitive::Int);
-    layout.path_units(PATH, code);
-    code.extend([
-        W::I32Const(abi::GET_MODE),
-        W::LocalGet(FOLLOW),
-        W::I32Const(0),
-        W::Call(linker.import(Import::FileAttributeValue)),
-    ]);
-    outcome(&layout, PATH, STATUS, ERROR, linker, code)?;
-    code.extend([W::LocalGet(STATUS), W::Call(boxed), W::Return, W::End]);
-    if_attribute(NAME, "posix:permissions", equals, linker, code);
-    let permissions = input::call(
-        Builtin::NioPath(Class::Files),
-        "getPosixFilePermissions",
-        GET_MODE,
-        linker,
-    )?;
-    code.extend([
-        W::LocalGet(PATH),
-        W::LocalGet(2),
-        W::Call(permissions),
-        W::Return,
-        W::End,
-    ]);
-    unsupported(NAME, ERROR, linker, code)?;
-    Ok(vec![ValType::I32, ValType::I32, ValType::I32, PAYLOAD])
 }
 
 pub(super) fn permissions_mask<R: Read + Seek>(
@@ -532,58 +439,15 @@ pub(super) fn outcome<R: Read + Seek>(
     Ok(())
 }
 
-fn if_group<R: Read + Seek>(
-    local: u32,
-    equals: u32,
-    linker: &mut Linker<R>,
-    code: &mut Vec<W<'static>>,
-) {
+fn if_attribute(local: u32, name: &str, code: &mut Vec<W<'static>>) {
+    let bit = abi::NAMES
+        .iter()
+        .position(|&key| key == name)
+        .expect("known writable attribute");
     code.extend([
         W::LocalGet(local),
-        W::Call(concat::word("posix:group", linker)),
-        W::Call(equals),
-        W::LocalGet(local),
-        W::Call(concat::word("unix:group", linker)),
-        W::Call(equals),
-        W::I32Or,
-        W::If(BlockType::Empty),
-    ]);
-}
-
-fn if_owner<R: Read + Seek>(
-    local: u32,
-    equals: u32,
-    linker: &mut Linker<R>,
-    code: &mut Vec<W<'static>>,
-) {
-    for (index, name) in ["owner:owner", "posix:owner", "unix:owner"]
-        .into_iter()
-        .enumerate()
-    {
-        code.extend([
-            W::LocalGet(local),
-            W::Call(concat::word(name, linker)),
-            W::Call(equals),
-        ]);
-        if index != 0 {
-            code.push(W::I32Or);
-        }
-    }
-    code.push(W::If(BlockType::Empty));
-}
-
-fn if_attribute<R: Read + Seek>(
-    local: u32,
-    name: &str,
-    equals: u32,
-    linker: &mut Linker<R>,
-    code: &mut Vec<W<'static>>,
-) {
-    let name = concat::word(name, linker);
-    code.extend([
-        W::LocalGet(local),
-        W::Call(name),
-        W::Call(equals),
+        W::I32Const(1 << bit),
+        W::I32Eq,
         W::If(BlockType::Empty),
     ]);
 }
@@ -617,7 +481,18 @@ pub(super) fn checked_exceptions(
     descriptor: &str,
 ) -> Option<&'static [&'static str]> {
     match (owner, name, descriptor) {
-        ("java/nio/file/Files", "setAttribute", SET)
+        (
+            "java/nio/file/attribute/UserDefinedFileAttributeView"
+            | "sun/nio/fs/LinuxUserDefinedFileAttributeView",
+            "list" | "read" | "size" | "write" | "delete",
+            LIST | USER_TRANSFER | USER_SIZE | DELETE,
+        ) => Some(&["java/io/IOException"]),
+        (
+            "java/nio/file/Files" | "java/nio/file/spi/FileSystemProvider",
+            "readAttributes",
+            READ,
+        )
+        | ("java/nio/file/Files", "setAttribute", SET)
         | ("java/nio/file/Files", "getAttribute", GET)
         | ("java/nio/file/spi/FileSystemProvider", "setAttribute", PROVIDER_SET)
         | ("java/nio/file/Files", "getPosixFilePermissions", GET_MODE)
@@ -630,6 +505,19 @@ pub(super) fn checked_exceptions(
 
 pub(super) fn signature(owner: &str, name: &str, descriptor: &str) -> Option<&'static str> {
     match (owner, name, descriptor) {
+        (
+            "java/nio/file/attribute/UserDefinedFileAttributeView"
+            | "sun/nio/fs/LinuxUserDefinedFileAttributeView",
+            "list",
+            LIST,
+        ) => Some("()Ljava/util/List<Ljava/lang/String;>;"),
+        (
+            "java/nio/file/Files" | "java/nio/file/spi/FileSystemProvider",
+            "readAttributes",
+            READ,
+        ) => Some(
+            "(Ljava/nio/file/Path;Ljava/lang/String;[Ljava/nio/file/LinkOption;)Ljava/util/Map<Ljava/lang/String;Ljava/lang/Object;>;",
+        ),
         ("java/nio/file/Files", "getPosixFilePermissions", GET_MODE) => Some(
             "(Ljava/nio/file/Path;[Ljava/nio/file/LinkOption;)Ljava/util/Set<Ljava/nio/file/attribute/PosixFilePermission;>;",
         ),

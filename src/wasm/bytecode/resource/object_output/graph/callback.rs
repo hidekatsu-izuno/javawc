@@ -162,3 +162,53 @@ pub(super) fn take_active<R: Read + Seek>(
     code.push(W::End);
     put(stream, ACTIVE_OBJECT, 0, [W::RefNull(NULL_REF)], code);
 }
+
+pub(super) fn write_external<R: Read + Seek>(
+    stream: u32,
+    linker: &mut Linker<R>,
+) -> Result<(Signature, Body)> {
+    let (frame, previous, put_fields, error) = (2, 3, 4, 5);
+    let block = linker.classes.load_builtin(BLOCK);
+    let write = virtual_call(
+        super::serialization::EXTERNALIZABLE,
+        "writeExternal",
+        "(Ljava/io/ObjectOutput;)V",
+        linker,
+    )?;
+    let mut code = Vec::new();
+    field(stream, FRAME, 0, &mut code);
+    code.push(W::LocalSet(frame));
+    // Nested external data must not consume an enclosing writeObject slot.
+    field(stream, ACTIVE_SLOT, 0, &mut code);
+    code.push(W::LocalSet(previous));
+    field(stream, ACTIVE_PUT, 0, &mut code);
+    code.push(W::LocalSet(put_fields));
+    put(stream, ACTIVE_SLOT, 0, [W::I32Const(0)], &mut code);
+    put(stream, ACTIVE_PUT, 0, [W::RefNull(NULL_REF)], &mut code);
+    field(stream, LEGACY_PROTOCOL, 0, &mut code);
+    code.extend([W::I32Eqz, W::If(BlockType::Empty)]);
+    put(block, block::MODE, frame, [W::I32Const(1)], &mut code);
+    code.push(W::End);
+    let restore = |code: &mut Vec<W<'static>>| {
+        put(stream, ACTIVE_SLOT, 0, [W::LocalGet(previous)], code);
+        put(stream, ACTIVE_PUT, 0, [W::LocalGet(put_fields)], code);
+    };
+    exceptions::open_catch(&mut code);
+    code.extend([W::LocalGet(1), W::LocalGet(0), W::Call(write)]);
+    field(stream, LEGACY_PROTOCOL, 0, &mut code);
+    code.extend([W::I32Eqz, W::If(BlockType::Empty)]);
+    drain(stream, frame, linker, &mut code)?;
+    put(block, block::MODE, frame, [W::I32Const(0)], &mut code);
+    super::tag(stream, END_BLOCK_DATA, linker, &mut code)?;
+    code.push(W::End);
+    restore(&mut code);
+    code.push(W::Return);
+    exceptions::close_catch(&mut code);
+    code.push(W::LocalSet(error));
+    restore(&mut code);
+    code.extend([W::LocalGet(error), W::Throw(exceptions::TAG), W::End]);
+    Ok((
+        super::field_signature(stream),
+        Body::new([PAYLOAD, ValType::I32, PAYLOAD, PAYLOAD], code),
+    ))
+}

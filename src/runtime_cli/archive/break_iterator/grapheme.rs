@@ -13,44 +13,48 @@ const EXTEND: u8 = 0x40;
 pub(in crate::runtime_cli::archive) struct Grapheme {
     rules: &'static [u8],
     types: usize,
-    ranges: &'static [[u8; 4]],
+    root: &'static [u16; 0x110000 / 4096],
 }
+
+include!(concat!(env!("OUT_DIR"), "/grapheme_data.rs"));
 
 impl Grapheme {
     pub fn new(release: i32) -> Self {
-        const JDK_21: &[u8] =
-            include_bytes!("../../../runtime_data/break-iterator/grapheme-21.bin");
-        const JDK_25: &[u8] =
-            include_bytes!("../../../runtime_data/break-iterator/grapheme-25.bin");
-        const JDK_11: &[u8] =
-            include_bytes!("../../../runtime_data/break-iterator/grapheme-11.bin");
-        const JDK_17: &[u8] =
-            include_bytes!("../../../runtime_data/break-iterator/grapheme-17.bin");
-        let source = match release {
-            11 => JDK_11,
-            17 => JDK_17,
-            21 => JDK_21,
-            _ => JDK_25,
-        };
-        let types = if release == 11 { 13 } else { TYPES };
-        let (rules, ranges) = source.split_at(types * types);
-        Self {
-            rules,
-            types,
-            ranges: ranges.as_chunks().0,
-        }
+        grapheme_data(release)
     }
 
     fn flags(&self, point: u32) -> u8 {
-        let at = self
-            .ranges
-            .partition_point(|entry| u32::from_be_bytes(*entry) >> 8 <= point);
-        self.ranges[at - 1][3]
+        // point_at always returns a Unicode code point, including lone surrogates.
+        let code = point as usize;
+        let group = self.root[code >> 12] as usize;
+        let page = GROUPS[group][(code >> 8) & 15] as usize;
+        let block = PAGES[page][(code >> 4) & 15] as usize;
+        BLOCKS[block][code & 15]
+    }
+
+    pub(super) fn boundaries<'a>(&'a self, text: &'a [u16]) -> impl Iterator<Item = usize> + 'a {
+        let mut start = 0;
+        let mut lookahead = None;
+        std::iter::from_fn(move || {
+            if start == text.len() {
+                return None;
+            }
+            start = self.scan(text, start, &mut lookahead);
+            Some(start)
+        })
     }
 
     pub fn next(&self, text: &[u16], start: usize) -> usize {
-        let (point, width) = point_at(text, start);
-        let mut flags = self.flags(point);
+        self.scan(text, start, &mut None)
+    }
+
+    fn scan(&self, text: &[u16], start: usize, lookahead: &mut Option<(u8, usize)>) -> usize {
+        // BreakIterator walks adjacent clusters. The regex engine can start at
+        // arbitrary positions, so its single-step calls carry no lookahead.
+        let (mut flags, width) = lookahead.take().unwrap_or_else(|| {
+            let (point, width) = point_at(text, start);
+            (self.flags(point), width)
+        });
         let mut left = flags & 15;
         let mut cursor = start + width;
         let pictographic = left == PICTOGRAPHIC;
@@ -74,6 +78,7 @@ impl Grapheme {
                 && !flag
                 && self.rules[usize::from(left) * self.types + usize::from(right)] != 0
             {
+                *lookahead = Some((next, width));
                 break;
             }
             indicators += usize::from(right == REGIONAL_INDICATOR);
@@ -99,5 +104,69 @@ impl Grapheme {
             }
         }
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shared_flags_match_all_jdk_ranges_and_rules() {
+        for (release, bytes) in [
+            (
+                11,
+                include_bytes!("../../../runtime_data/break-iterator/grapheme-11.bin").as_slice(),
+            ),
+            (
+                17,
+                include_bytes!("../../../runtime_data/break-iterator/grapheme-17.bin").as_slice(),
+            ),
+            (
+                21,
+                include_bytes!("../../../runtime_data/break-iterator/grapheme-21.bin").as_slice(),
+            ),
+            (
+                25,
+                include_bytes!("../../../runtime_data/break-iterator/grapheme-25.bin").as_slice(),
+            ),
+        ] {
+            let grapheme = Grapheme::new(release);
+            let types = if release == 11 { 13 } else { 15 };
+            let (rules, ranges) = bytes.split_at(types * types);
+            assert_eq!(grapheme.rules, rules);
+            let mut ranges = ranges.as_chunks::<4>().0.iter().peekable();
+            let mut expected = 0;
+            for point in 0..=0x10ffff {
+                if let Some(entry) =
+                    ranges.next_if(|entry| u32::from_be_bytes(**entry) >> 8 == point)
+                {
+                    expected = entry[3];
+                }
+                assert_eq!(
+                    grapheme.flags(point),
+                    expected,
+                    "Java {release} U+{point:04X}"
+                );
+            }
+            assert!(ranges.next().is_none());
+        }
+    }
+
+    #[test]
+    fn consecutive_boundaries_match_independent_steps() {
+        let mut text: Vec<_> = "e\u{301}🇯🇵🇺👩‍💻क्ष\r\n日本語".encode_utf16().collect();
+        text.extend([0xd800, 65, 0xdc00]);
+        for release in [11, 17, 21, 25] {
+            let rules = Grapheme::new(release);
+            assert_eq!(rules.boundaries(&[]).next(), None);
+            let mut start = 0;
+            for end in rules.boundaries(&text) {
+                assert_eq!(end, rules.next(&text, start));
+                assert!(end > start);
+                start = end;
+            }
+            assert_eq!(start, text.len());
+        }
     }
 }

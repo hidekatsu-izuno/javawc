@@ -8,13 +8,16 @@ use wasm_encoder::{BlockType, HeapType, Instruction as W, ValType};
 use crate::{
     java::classfile::{ABSTRACT, PUBLIC, STATIC, VARARGS},
     wasm::{
-        archive_runtime::{Import, filesystem::path_io},
+        archive_runtime::{
+            Import,
+            filesystem::{attribute, path_io},
+        },
         bytecode::{
             Body,
             documents::{field, nonnull, virtual_call},
             enums,
             exceptions::{self, Builtin, PAYLOAD, TAG, io},
-            link::Linker,
+            link::{Linker, NULL_REF},
         },
     },
 };
@@ -34,6 +37,8 @@ pub(in crate::wasm::bytecode) enum Method {
     Probe(&'static str),
     Exists { negate: bool },
     ProviderExists,
+    ReadIfExists(bool),
+    FileType(i32),
     Abstract,
     Check,
     Enum(bool),
@@ -42,6 +47,11 @@ pub(in crate::wasm::bytecode) enum Method {
 impl Method {
     runtime_methods! {
         [pub(super) fn] class, _name, _descriptor => Self;
+        (Class::Files,"isDirectory",LINKS)=>Self::FileType(attribute::IS_DIRECTORY),
+        (Class::Files,"isRegularFile",LINKS)=>Self::FileType(attribute::IS_FILE),
+        (Class::Files,"isSymbolicLink",PATH)=>Self::FileType(attribute::IS_SYMBOLIC_LINK),
+        (Class::Provider,"readAttributesIfExists",READ_ATTRS)=>Self::ReadIfExists(false),
+        (Class::WasiProvider,"readAttributesIfExists",READ_ATTRS)=>Self::ReadIfExists(true),
         (Class::Files, "isReadable", PATH) => Self::Probe("READ"),
         (Class::Files, "isWritable", PATH) => Self::Probe("WRITE"),
         (Class::Files, "isExecutable", PATH) => Self::Probe("EXECUTE"),
@@ -58,14 +68,15 @@ impl Method {
         PUBLIC
             | match self {
                 Self::Abstract => ABSTRACT | VARARGS,
-                Self::Check | Self::ProviderExists => VARARGS,
-                Self::Exists { .. } => STATIC | VARARGS,
+                Self::Check | Self::ProviderExists | Self::ReadIfExists(_) => VARARGS,
+                Self::FileType(attribute::IS_SYMBOLIC_LINK) => STATIC,
+                Self::Exists { .. } | Self::FileType(_) => STATIC | VARARGS,
                 Self::Probe(_) | Self::Enum(_) => STATIC,
             }
     }
 
     pub(super) fn since(self) -> u16 {
-        if matches!(self, Self::ProviderExists) {
+        if matches!(self, Self::ProviderExists | Self::ReadIfExists(_)) {
             20
         } else {
             8
@@ -91,6 +102,8 @@ impl Method {
                 vec![]
             }
             Self::Exists { negate } => probe(None, negate, false, linker, &mut code)?,
+            Self::ReadIfExists(wasi) => read_if_exists(wasi, linker, &mut code)?,
+            Self::FileType(kind) => file_type(kind, linker, &mut code)?,
             Self::ProviderExists => probe(None, false, true, linker, &mut code)?,
             Self::Check => check(linker, &mut code)?,
             Self::Enum(value_of) => {
@@ -105,6 +118,185 @@ impl Method {
         code.push(W::End);
         Ok(Body::new(locals, code))
     }
+}
+
+fn read_if_exists<R: Read + Seek>(
+    wasi: bool,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    const ERROR: u32 = 4;
+    let mut locals = vec![PAYLOAD];
+    if wasi {
+        const FOLLOW: u32 = 5;
+        const INDEX: u32 = 6;
+        const HANDLE: u32 = 7;
+        const STATUS: u32 = 8;
+        locals.extend([
+            ValType::I32,
+            ValType::I32,
+            super::system::EXTERN,
+            ValType::I32,
+        ]);
+        let attr = linker
+            .classes
+            .load_builtin(Builtin::NioPath(Class::BasicFile(basic::Kind::Attributes)));
+        code.extend([
+            W::LocalGet(2),
+            W::Call(linker.class_mirror(attr).1),
+            W::RefEq,
+            W::If(BlockType::Empty),
+        ]);
+        attributes::follows(3, FOLLOW, INDEX, linker, code)?;
+        code.extend([W::LocalGet(FOLLOW), W::If(BlockType::Empty)]);
+        let layout = Layout::new(linker)?;
+        directory::check_wasi_path(&layout, 1, linker, code);
+        basic::open_with_missing(
+            basic::Kind::UnixPosix,
+            1,
+            FOLLOW,
+            HANDLE,
+            STATUS,
+            ERROR,
+            true,
+            linker,
+            code,
+        )?;
+        code.extend([W::Return, W::End, W::End]);
+    }
+    let read = virtual_call(
+        Builtin::NioPath(Class::Provider),
+        "readAttributes",
+        READ_ATTRS,
+        linker,
+    )?;
+    exceptions::open_catch(code);
+    code.extend([
+        W::LocalGet(0),
+        W::LocalGet(1),
+        W::LocalGet(2),
+        W::LocalGet(3),
+        W::Call(read),
+        W::Return,
+    ]);
+    exceptions::close_catch(code);
+    let missing = linker
+        .classes
+        .load_builtin(Builtin::IoException(io::Class::NoSuchFile));
+    code.extend([
+        W::LocalTee(ERROR),
+        W::RefTestNonNull(HeapType::Concrete(missing)),
+        W::If(BlockType::Empty),
+        W::RefNull(NULL_REF),
+        W::Return,
+        W::End,
+        W::LocalGet(ERROR),
+        W::Throw(TAG),
+    ]);
+    Ok(locals)
+}
+
+fn file_type<R: Read + Seek>(
+    kind: i32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    let layout = Layout::new(linker)?;
+    let symbolic = kind == attribute::IS_SYMBOLIC_LINK;
+    let optional = !symbolic && linker.classes.target_release() >= 20;
+    let mut locals = Vec::new();
+    nonnull(0, linker, code);
+    // Default paths use one guest stat. Other providers must receive the original options.
+    code.extend([
+        W::LocalGet(0),
+        W::RefTestNonNull(HeapType::Concrete(layout.path)),
+        W::If(BlockType::Empty),
+    ]);
+    if !symbolic {
+        attributes::follows(1, 2, 3, linker, code)?;
+        locals.extend([ValType::I32; 2]);
+    }
+    layout.path_units(0, code);
+    code.extend([
+        W::I32Const(kind),
+        if symbolic {
+            W::I32Const(0)
+        } else {
+            W::LocalGet(2)
+        },
+        W::Call(linker.import(Import::NioFileTest)),
+        W::Return,
+        W::End,
+    ]);
+    let scratch = if symbolic { 1 } else { 4 };
+    locals.push(PAYLOAD);
+    let ty = Builtin::NioPath(Class::BasicFile(basic::Kind::Attributes));
+    let attr = linker.classes.load_builtin(ty);
+    let name = match kind {
+        attribute::IS_DIRECTORY => "isDirectory",
+        attribute::IS_FILE => "isRegularFile",
+        _ => "isSymbolicLink",
+    };
+    let read = virtual_call(
+        Builtin::NioPath(Class::Provider),
+        if optional {
+            "readAttributesIfExists"
+        } else {
+            "readAttributes"
+        },
+        READ_ATTRS,
+        linker,
+    )?;
+    exceptions::open_catch(code);
+    channel::provider_for(0, linker, code)?;
+    code.extend([W::LocalGet(0), W::Call(linker.class_mirror(attr).1)]);
+    if symbolic {
+        nofollow(linker, code)?;
+    } else {
+        code.push(W::LocalGet(1));
+    }
+    code.push(W::Call(read));
+    if optional {
+        code.extend([
+            W::LocalTee(scratch),
+            W::RefIsNull,
+            W::If(BlockType::Empty),
+            W::I32Const(0),
+            W::Return,
+            W::End,
+            W::LocalGet(scratch),
+        ]);
+    }
+    code.extend([W::Call(virtual_call(ty, name, "()Z", linker)?), W::Return]);
+    exceptions::close_catch(code);
+    let io = linker.classes.load_builtin(Builtin::IOException);
+    code.extend([
+        W::LocalTee(scratch),
+        W::RefTestNonNull(HeapType::Concrete(io)),
+        W::If(BlockType::Empty),
+        W::I32Const(0),
+        W::Return,
+        W::End,
+        W::LocalGet(scratch),
+        W::Throw(TAG),
+    ]);
+    Ok(locals)
+}
+
+fn nofollow<R: Read + Seek>(linker: &mut Linker<R>, code: &mut Vec<W<'static>>) -> Result<()> {
+    let links = linker.classes.load("[Ljava/nio/file/LinkOption;")?;
+    let link = Builtin::NioPath(Class::LinkOption);
+    let class = linker.classes.load_builtin(link);
+    let constant = linker.object_constant(link, "NOFOLLOW_LINKS").index;
+    code.extend([
+        W::Call(linker.initialize(class)),
+        W::GlobalGet(constant),
+        W::ArrayNewFixed {
+            array_type_index: links,
+            array_size: 1,
+        },
+    ]);
+    Ok(())
 }
 
 fn probe<R: Read + Seek>(
@@ -129,21 +321,11 @@ fn probe<R: Read + Seek>(
             .classes
             .load_builtin(Builtin::NioPath(Class::BasicFile(basic::Kind::Attributes)));
         let (_, mirror) = linker.class_mirror(attr);
-        let links = linker.classes.load("[Ljava/nio/file/LinkOption;")?;
-        let link = Builtin::NioPath(Class::LinkOption);
-        let link_class = linker.classes.load_builtin(link);
-        let no_follow = linker.object_constant(link, "NOFOLLOW_LINKS").index;
         code.extend([W::LocalGet(follow), W::I32Eqz, W::If(BlockType::Empty)]);
         access_provider(provider_receiver, path, linker, code)?;
+        code.extend([W::LocalGet(path), W::Call(mirror)]);
+        nofollow(linker, code)?;
         code.extend([
-            W::LocalGet(path),
-            W::Call(mirror),
-            W::Call(linker.initialize(link_class)),
-            W::GlobalGet(no_follow),
-            W::ArrayNewFixed {
-                array_type_index: links,
-                array_size: 1,
-            },
             W::Call(read),
             W::Drop,
             W::I32Const(i32::from(!negate)),

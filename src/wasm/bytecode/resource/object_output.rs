@@ -29,6 +29,7 @@ pub(in crate::wasm::bytecode) const FIELDS: &[ValType] = &[
     PAYLOAD,
     PAYLOAD,
     PAYLOAD,
+    ValType::I32,
 ];
 pub(in crate::wasm::bytecode) const OBJECT_OUTPUT: Builtin =
     Builtin::Document(documents::Class::ObjectOutput);
@@ -50,8 +51,10 @@ const ACTIVE_SLOT: u32 = 7;
 const ACTIVE_OBJECT: u32 = 8;
 const ACTIVE_MIRROR: u32 = 9;
 const ACTIVE_PUT: u32 = 10;
+const LEGACY_PROTOCOL: u32 = 11;
 const INITIALIZE: &str = "(Ljava/io/OutputStream;)V";
 const VOID: &str = "()V";
+const CLASS_ARG: &str = "(Ljava/lang/Class;)V";
 const OBJECT: &str = "(Ljava/lang/Object;)V";
 const INT: &str = "(I)V";
 const RANGE: &str = "([BII)V";
@@ -61,6 +64,7 @@ const TEXT: &str = "(Ljava/lang/String;)V";
 pub(in crate::wasm::bytecode) enum Method {
     Init(bool),
     Header,
+    AnnotateClass,
     Write(bool),
     DefaultFields,
     PutFields,
@@ -80,6 +84,7 @@ impl Method {
         ("<init>", INITIALIZE, Self::Init(false)),
         ("<init>", VOID, Self::Init(true)),
         ("writeStreamHeader", VOID, Self::Header),
+        ("annotateClass", CLASS_ARG, Self::AnnotateClass),
         ("writeObject", OBJECT, Self::Write(true)),
         ("writeUnshared", OBJECT, Self::Write(false)),
         ("defaultWriteObject", VOID, Self::DefaultFields),
@@ -138,7 +143,11 @@ impl Method {
 
     pub fn flags(self) -> u16 {
         match self {
-            Self::Init(true) | Self::Header | Self::Override | Self::Drain => PROTECTED,
+            Self::Init(true)
+            | Self::Header
+            | Self::AnnotateClass
+            | Self::Override
+            | Self::Drain => PROTECTED,
             Self::Write(true) => PUBLIC | FINAL,
             _ => PUBLIC,
         }
@@ -175,7 +184,7 @@ impl Method {
             Self::DefaultFields => graph::callback::default_fields(stream, linker, &mut code)?,
             Self::PutFields => graph::named_fields::create(stream, linker, &mut code)?,
             Self::WriteFields => graph::named_fields::write(stream, linker, &mut code)?,
-            Self::Override => vec![],
+            Self::Override | Self::AnnotateClass => vec![],
             Self::RawArray => {
                 let bytes = linker.classes.load("[B")?;
                 nonnull(1, linker, &mut code);
@@ -400,6 +409,13 @@ fn protocol<R: Read + Seek>(
         code,
     );
     code.push(W::End);
+    put(
+        stream,
+        LEGACY_PROTOCOL,
+        0,
+        [W::LocalGet(1), W::I32Const(1), W::I32Eq],
+        code,
+    );
     Ok(vec![PAYLOAD])
 }
 

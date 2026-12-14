@@ -1,0 +1,53 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+cli=${JAVAWC_CLI:-target/debug/javawc-cli}
+java=${JAVAWC_REFERENCE_JAVA:-java}
+version=$("$java" -XshowSettings:properties -version 2>&1 |
+    awk '/java.specification.version =/ { sub(/^1\./, "", $3); print $3 }')
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+mkdir -p "$work/classes/data"
+printf '\000\377\101' >"$work/classes/data/probe.bin"
+probe=UrlContentProbe
+if [[ ${1:-} == --mime ]]; then
+    shift
+    probe=JarMimeProbe
+    printf '\211PNG\r\n\032\n' >"$work/classes/data/image.bin"
+    printf '<html>probe</html>' >"$work/classes/data/page.bin"
+    printf 'abcdef' >"$work/classes/data/unknown.xyzabc"
+elif [[ ${1:-} == --factory ]]; then
+    shift
+    probe=ContentFactoryProbe
+    printf '\052' >"$work/classes/data/sample.bin"
+fi
+javac --release 8 -Xlint:-options -d "$work/classes" "tests/fixtures/$probe.java"
+compare() {
+    local archive=$1 layout=$2
+    "$java" -jar "$archive" >"$work/ref"
+    "$cli" compile --java-version "$version" "$archive" -o "$work/app.wasm"
+    mv "$archive" "$archive.saved"
+    "$cli" run "$work/app.wasm" -- virtual >"$work/out"
+    diff -u "$work/ref" "$work/out"
+    echo "PASS $probe ($layout, Java $version)"
+}
+
+if [[ -z ${1:-} ]]; then
+    jar cfe "$work/app.jar" "$probe" -C "$work/classes" .
+    compare "$work/app.jar" JAR
+    exit 0
+fi
+
+loader=$(realpath "$1")
+(cd "$work" && jar xf "$loader" org META-INF)
+jar cf "$work/content.jar" -C "$work/classes" data
+for layout in BOOT-INF WEB-INF; do
+    launcher=JarLauncher ext=jar
+    if [[ $layout == WEB-INF ]]; then launcher=WarLauncher ext=war; fi
+    mkdir -p "$work/$layout/lib" "$work/$layout/classes"
+    cp "$work/content.jar" "$work/$layout/lib/"
+    cp "$work/classes/"*.class "$work/$layout/classes/"
+    printf 'Main-Class: org.springframework.boot.loader.launch.%s\nStart-Class: %s\n' "$launcher" "$probe" >"$work/manifest"
+    jar c0fm "$work/app.$ext" "$work/manifest" -C "$work" org -C "$work" META-INF -C "$work" "$layout"
+    compare "$work/app.$ext" "$launcher"
+done

@@ -1,8 +1,11 @@
 use std::{
-    collections::{HashMap, HashSet},
+    cell::OnceCell,
+    collections::{BTreeMap, HashMap, HashSet},
     fs,
     io::{Cursor, Read, Seek},
     path::{self, Path, PathBuf},
+    rc::Rc,
+    sync::Arc,
 };
 
 use anyhow::{Context, Result, anyhow, ensure};
@@ -10,6 +13,7 @@ use url::Url;
 
 use super::{
     BinaryArchive, Bytes, Dependency, Entry, JavaVersion, Kind, Library, Manifest, Scope, Unit,
+    UnitIndex,
 };
 
 impl<R: Read + Seek> BinaryArchive<R> {
@@ -41,6 +45,7 @@ impl<R: Read + Seek> BinaryArchive<R> {
         );
         let entries =
             archives.manifest_entries(application, target, &self.units[0].manifest, scope)?;
+        self.manifest_links = archives.manifest_links;
         self.append_manifest_entries(entries);
         Ok(())
     }
@@ -78,7 +83,9 @@ impl Archives {
             .map_err(|()| anyhow!("cannot represent {} as a file URL", application.display()))?;
         let mut pending = Vec::new();
         extend(&mut pending, &root, manifest);
-        let mut seen = HashSet::from([root]);
+        let mut origins = HashMap::from([(root.clone(), String::from("."))]);
+        let mut seen = HashSet::from([root.clone()]);
+        let mut links = vec![(root, pending.clone())];
         while let Some(mut url) = pending.pop() {
             let jar_fragment = take_jar_fragment(&mut url);
             if !seen.insert(url.clone()) || (jar_fragment && target.release() < 17) {
@@ -106,13 +113,68 @@ impl Archives {
                 }
             }
             // A JAR's dependencies precede the next sibling in the manifest.
+            let start = pending.len();
             extend(&mut pending, &url, &unit.manifest);
+            origins.insert(url.clone(), origin.clone());
+            if start != pending.len() {
+                links.push((url, pending[start..].to_vec()));
+            }
             unit.jar_fragment = jar_fragment;
             unit.path = origin;
             unit.scope = scope;
             entries.push((unit, dependency));
         }
+        // Keep cross edges and cycles. A child URLClassLoader may start at
+        // any one of these JARs, in a different order than the system loader.
+        for (source, children) in links {
+            let targets: Vec<_> = children
+                .into_iter()
+                .rev()
+                .filter_map(|mut url| {
+                    if take_jar_fragment(&mut url) && target.release() < 17 {
+                        return None;
+                    }
+                    origins.get(&url).cloned()
+                })
+                .collect();
+            if !targets.is_empty() {
+                self.manifest_links
+                    .insert(origins[&source].clone(), targets);
+            }
+        }
         Ok(entries)
+    }
+}
+
+// Archives lives only during class-path expansion. The ZIP cursor is
+// independent for each consumer. Prefix views use the physical archive
+// directly and never populate the whole-JAR index.
+#[derive(Clone)]
+pub(super) struct CachedLibrary {
+    pub(super) archive: Library,
+    index: Rc<OnceCell<(u16, Arc<UnitIndex>)>>,
+}
+
+impl CachedLibrary {
+    pub(super) fn into_unit(mut self, target: JavaVersion) -> Result<(Unit, Dependency)> {
+        let index = match self.index.get() {
+            Some((release, index)) if *release == target.release() => Arc::clone(index),
+            _ => {
+                let index = UnitIndex::jar(&mut self.archive, target)?;
+                let _ = self.index.set((target.release(), Arc::clone(&index)));
+                index
+            }
+        };
+        Ok((
+            Unit {
+                path: String::new(),
+                scope: Scope::Dependency,
+                index,
+                library: None,
+                jar_fragment: false,
+            },
+            Dependency::Jar(self.archive),
+        ))
     }
 }
 
@@ -120,19 +182,20 @@ impl Archives {
 // but a physical file needs just one snapshot during deployment analysis.
 #[derive(Default)]
 pub(super) struct Archives {
-    paths: HashMap<PathBuf, Library>,
+    pub(super) manifest_links: BTreeMap<String, Vec<String>>,
+    paths: HashMap<PathBuf, CachedLibrary>,
     // Sorted by content within each length. Bytes shares the cursor's
     // allocation, so this index does not keep a second copy of a JAR.
-    contents: HashMap<u64, Vec<(Bytes, Library)>>,
+    contents: HashMap<u64, Vec<(Bytes, CachedLibrary)>>,
 }
 
 enum Snapshot {
-    Shared(Library),
+    Shared(CachedLibrary),
     Fresh(Bytes),
 }
 
 impl Archives {
-    pub(super) fn library(&mut self, path: &Path) -> Result<Option<Library>> {
+    pub(super) fn library(&mut self, path: &Path) -> Result<Option<CachedLibrary>> {
         if !path.is_file() {
             return Ok(None);
         }
@@ -155,12 +218,15 @@ impl Archives {
         Ok(Some(archive))
     }
 
-    pub(super) fn open_bytes(&mut self, data: Bytes) -> zip::result::ZipResult<Library> {
+    pub(super) fn open_bytes(&mut self, data: Bytes) -> zip::result::ZipResult<CachedLibrary> {
         let bucket = self.contents.entry(data.len() as u64).or_default();
         match bucket.binary_search_by(|(bytes, _)| bytes.cmp(&data)) {
             Ok(i) => Ok(bucket[i].1.clone()),
             Err(i) => {
-                let library = Library::new(Cursor::new(data.clone()))?;
+                let library = CachedLibrary {
+                    archive: Library::new(Cursor::new(data.clone()))?,
+                    index: Default::default(),
+                };
                 bucket.insert(i, (data, library.clone()));
                 Ok(library)
             }
@@ -171,12 +237,12 @@ impl Archives {
         &mut self,
         reader: &mut impl Read,
         size: u64,
-    ) -> zip::result::ZipResult<Library> {
+    ) -> zip::result::ZipResult<CachedLibrary> {
         let snapshot = self.read_snapshot(reader, size)?;
         self.open_snapshot(snapshot)
     }
 
-    fn open_snapshot(&mut self, snapshot: Snapshot) -> zip::result::ZipResult<Library> {
+    fn open_snapshot(&mut self, snapshot: Snapshot) -> zip::result::ZipResult<CachedLibrary> {
         match snapshot {
             Snapshot::Shared(library) => Ok(library),
             Snapshot::Fresh(data) => self.open_bytes(data),
@@ -253,19 +319,18 @@ impl Archives {
                 Unit {
                     path: String::new(),
                     scope: Scope::Dependency,
-                    entries,
-                    version_resources: Vec::new(),
+                    index: Arc::new(UnitIndex {
+                        entries,
+                        version_resources: Vec::new(),
+                        manifest: Manifest::default(),
+                    }),
                     library: None,
                     jar_fragment: false,
-                    manifest: Manifest::default(),
                 },
                 Dependency::Directory(directory),
             ));
         }
-        let archive = BinaryArchive::from_class_path(self.library(&path).ok()??, target).ok()?;
-        let mut unit = archive.units.into_iter().next()?;
-        unit.scope = Scope::Dependency;
-        Some((unit, Dependency::Jar(archive.root?)))
+        self.library(&path).ok()??.into_unit(target).ok()
     }
 }
 

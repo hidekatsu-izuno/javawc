@@ -239,7 +239,7 @@ impl EntryFields {
 
     fn for_class(class: Class) -> Self {
         match class {
-            HashNode => Self::Node,
+            HashNode | ConcurrentNode => Self::Node,
             HashtableEntry => Self::Hashtable,
             EntrySnapshot => Self::Snapshot,
             TreeMapEntry => Self::Tree,
@@ -451,13 +451,13 @@ impl Method {
         (HashIterator, "hasNext", HAS_NEXT) => Self::IterHasNext,
         (HashIterator, "next", NEXT) => Self::IterNext,
         (HashIterator, "remove", "()V") => Self::IterRemove,
-        (HashNode | HashtableEntry | EntrySnapshot | SimpleEntry | SimpleImmutableEntry | KeyValueHolder | TreeMapEntry | ReverseSortedMapEntry, "getKey" | "getValue", NEXT) => Self::EntryRead(name == "getKey", EntryFields::for_class(class)),
+        (HashNode | ConcurrentNode | HashtableEntry | EntrySnapshot | SimpleEntry | SimpleImmutableEntry | KeyValueHolder | TreeMapEntry | ReverseSortedMapEntry, "getKey" | "getValue", NEXT) => Self::EntryRead(name == "getKey", EntryFields::for_class(class)),
         (HashNode | SimpleEntry | TreeMapEntry, "setValue", GET) => Self::EntrySet(EntryFields::for_class(class)),
-        (EntrySnapshot | SimpleImmutableEntry | KeyValueHolder, "setValue", GET) => Self::Unsupported(false),
-        (HashNode | HashtableEntry | EntrySnapshot | SimpleEntry | SimpleImmutableEntry | KeyValueHolder | TreeMapEntry | ReverseSortedMapEntry, "equals", HAS) => Self::EntryEquals(EntryFields::for_class(class)),
-        (HashNode | EntrySnapshot | SimpleEntry | SimpleImmutableEntry | KeyValueHolder | TreeMapEntry | ReverseSortedMapEntry, "hashCode", "()I") => Self::EntryHash(EntryFields::for_class(class)),
+        (EntrySnapshot | SimpleImmutableEntry | KeyValueHolder | ConcurrentNode, "setValue", GET) => Self::Unsupported(false),
+        (HashNode | ConcurrentNode | HashtableEntry | EntrySnapshot | SimpleEntry | SimpleImmutableEntry | KeyValueHolder | TreeMapEntry | ReverseSortedMapEntry, "equals", HAS) => Self::EntryEquals(EntryFields::for_class(class)),
+        (HashNode | ConcurrentNode | EntrySnapshot | SimpleEntry | SimpleImmutableEntry | KeyValueHolder | TreeMapEntry | ReverseSortedMapEntry, "hashCode", "()I") => Self::EntryHash(EntryFields::for_class(class)),
         (SimpleEntry | SimpleImmutableEntry, "<init>", "(Ljava/lang/Object;Ljava/lang/Object;)V" | "(Ljava/util/Map$Entry;)V") => Self::EntryInit(descriptor == "(Ljava/util/Map$Entry;)V"),
-        (HashNode | HashtableEntry | EntrySnapshot | SimpleEntry | SimpleImmutableEntry | KeyValueHolder | TreeMapEntry | ReverseSortedMapEntry, "toString", "()Ljava/lang/String;") => Self::EntryText(EntryFields::for_class(class)),
+        (HashNode | ConcurrentNode | HashtableEntry | EntrySnapshot | SimpleEntry | SimpleImmutableEntry | KeyValueHolder | TreeMapEntry | ReverseSortedMapEntry, "toString", "()Ljava/lang/String;") => Self::EntryText(EntryFields::for_class(class)),
     }
 
     pub fn find(class: Class, name: &str, descriptor: &str) -> Option<Self> {
@@ -551,6 +551,10 @@ impl Method {
     pub fn since(self) -> u16 {
         match self {
             Self::ExpectedSize(_) => 19,
+            Self::Unmodifiable(
+                unmodifiable::Method::Factory(UnmodifiableSequencedMap)
+                | unmodifiable::Method::Reversed,
+            ) => 21,
             Self::Immutable(method) => method.since(),
             Self::Properties(method) => method.since(),
             Self::Synchronized(method) => method.since(),
@@ -972,6 +976,7 @@ fn apply<R: Read + Seek>(
         .load_builtin(Builtin::Collections(match storage {
             Storage::Weak => WeakEntry,
             Storage::Hashtable => HashtableEntry,
+            Storage::Concurrent => ConcurrentNode,
             _ => HashNode,
         }));
     let value = if weak { weak::VALUE } else { NODE_VALUE };

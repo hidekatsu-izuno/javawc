@@ -6,7 +6,8 @@ mod builders;
 pub(super) mod dom;
 pub(super) mod file_reader;
 mod input_reader;
-pub(super) use input_reader::synchronize;
+pub(super) use input_reader::{channel_reader_buffer, synchronize};
+mod filter_reader;
 mod json_builder_factory;
 mod json_document;
 mod json_factory;
@@ -19,6 +20,7 @@ mod json_pointer;
 mod json_provider;
 mod json_references;
 mod json_values;
+mod line_number_input;
 mod line_number_reader;
 mod object_io;
 pub(super) mod pipe;
@@ -28,6 +30,7 @@ mod sax;
 mod stax;
 pub(super) mod stream_tokenizer;
 pub(super) mod streams;
+pub(super) mod string_buffer_input;
 mod string_writer;
 mod transform;
 
@@ -156,6 +159,8 @@ pub(super) enum Class {
     ReaderFactory,
     ReaderFactoryImpl,
     CharacterReader,
+    FilterReader,
+    PushbackReader,
     NullReader,
     SequenceReader,
     StringReader,
@@ -163,8 +168,12 @@ pub(super) enum Class {
     InputStreamReader,
     FileReader,
     BufferedReader,
+    LineNumberInputStream,
     LineNumberReader,
     PipedReader,
+    StringBufferInputStream,
+    PipedInputStream,
+    PipedOutputStream,
     StreamTokenizer,
     BufferedReaderLines,
     Writer,
@@ -327,6 +336,8 @@ impl Class {
         ReaderFactory,
         ReaderFactoryImpl,
         CharacterReader,
+        FilterReader,
+        PushbackReader,
         NullReader,
         SequenceReader,
         StringReader,
@@ -334,8 +345,12 @@ impl Class {
         InputStreamReader,
         FileReader,
         BufferedReader,
+        LineNumberInputStream,
         LineNumberReader,
         PipedReader,
+        StringBufferInputStream,
+        PipedInputStream,
+        PipedOutputStream,
         StreamTokenizer,
         BufferedReaderLines,
         Writer,
@@ -498,6 +513,8 @@ impl Class {
             ReaderFactory => "jakarta/json/JsonReaderFactory",
             ReaderFactoryImpl => "javawc/internal/JsonReaderFactory",
             CharacterReader => "java/io/Reader",
+            FilterReader => "java/io/FilterReader",
+            PushbackReader => "java/io/PushbackReader",
             NullReader => "java/io/Reader$1",
             SequenceReader => "java/io/Reader$2",
             StringReader => "java/io/StringReader",
@@ -505,8 +522,12 @@ impl Class {
             InputStreamReader => "java/io/InputStreamReader",
             FileReader => "java/io/FileReader",
             BufferedReader => "java/io/BufferedReader",
+            LineNumberInputStream => "java/io/LineNumberInputStream",
             LineNumberReader => "java/io/LineNumberReader",
             PipedReader => "java/io/PipedReader",
+            StringBufferInputStream => "java/io/StringBufferInputStream",
+            PipedInputStream => "java/io/PipedInputStream",
+            PipedOutputStream => "java/io/PipedOutputStream",
             StreamTokenizer => "java/io/StreamTokenizer",
             BufferedReaderLines => "java/io/BufferedReader$1",
             Writer => "jakarta/json/JsonWriter",
@@ -691,9 +712,8 @@ impl Class {
             | ProcessingInstruction => PUBLIC | ABSTRACT | INTERFACE,
             Json | JsonBackend | JsonConfig => PUBLIC | FINAL,
             ValueType | PatchOperation | JsonParserEvent | JsonKeyStrategy => PUBLIC | FINAL | ENUM,
-            CharacterReader | Transformer | TransformFactory | Charset | SaxFactory | SaxParser => {
-                PUBLIC | ABSTRACT
-            }
+            CharacterReader | FilterReader | Transformer | TransformFactory | Charset
+            | SaxFactory | SaxParser => PUBLIC | ABSTRACT,
             XmlInputFactory | JsonProvider | CharsetProvider => PUBLIC | ABSTRACT,
             ByteArrayOutput
             | StringWriter
@@ -711,8 +731,20 @@ impl Class {
             StandardCharsets | OutputKeys => PUBLIC | FINAL,
             JsonNode | NodeImpl | CharacterDataImpl => ABSTRACT,
             TextImpl | BufferedReaderLines | NullReader | SequenceReader => 0,
-            StringReader | CharArrayReader | InputStreamReader | FileReader | BufferedReader
-            | LineNumberReader | PipedReader | StreamTokenizer | SaxDefaultHandler
+            StringReader
+            | CharArrayReader
+            | InputStreamReader
+            | FileReader
+            | BufferedReader
+            | LineNumberInputStream
+            | LineNumberReader
+            | PipedReader
+            | StringBufferInputStream
+            | PipedInputStream
+            | PipedOutputStream
+            | PushbackReader
+            | StreamTokenizer
+            | SaxDefaultHandler
             | SaxDefaultHandler2 => PUBLIC,
             JsonError | JsonParsingError | JsonGenerationError | Factory | Builder | SaxError
             | SaxParsingError | SaxNotRecognized | SaxNotSupported | DomException => PUBLIC,
@@ -742,11 +774,14 @@ impl Class {
             XmlInputFactoryImpl => Builtin::Document(XmlInputFactory),
             XmlStreamError | XmlInternalStreamError => Builtin::Exception,
             NullReader | SequenceReader | StringReader | CharArrayReader | InputStreamReader
-            | BufferedReader | PipedReader => Builtin::Document(CharacterReader),
+            | BufferedReader | PipedReader | FilterReader => Builtin::Document(CharacterReader),
+            PushbackReader => Builtin::Document(FilterReader),
             FileReader => Builtin::Document(InputStreamReader),
+            LineNumberInputStream => Builtin::FilterInputStream,
             LineNumberReader => Builtin::Document(BufferedReader),
             StringWriter => Builtin::Writer(super::writers::Class::Writer),
-            ByteArrayOutput => Builtin::OutputStream,
+            ByteArrayOutput | PipedOutputStream => Builtin::OutputStream,
+            StringBufferInputStream | PipedInputStream => Builtin::InputStream,
             JsonWriterOutput => Builtin::FilterOutputStream,
             UnsupportedEncoding => Builtin::IOException,
             MalformedByteSequence => Builtin::CharConversionException,
@@ -854,16 +889,20 @@ impl Class {
             Factory | Builder => &[ValType::I32],
             ReaderImpl => &[PAYLOAD, ValType::I32],
             CharacterReader => &[PAYLOAD; READER_FIELDS as usize],
+            FilterReader => &[PAYLOAD],
+            PushbackReader => &[PAYLOAD, ValType::I32],
             NullReader => &[ValType::I32],
             SequenceReader => &[ValType::I32, PAYLOAD, ValType::I32, ValType::I32],
-            StringReader => &[PAYLOAD, ValType::I32, ValType::I32],
+            StringReader | StringBufferInputStream => &[PAYLOAD, ValType::I32, ValType::I32],
             WriterImpl => &[PAYLOAD, ValType::I32, ValType::I32],
             ReaderFactoryImpl | WriterFactoryImpl | BuilderFactoryImpl => &[ValType::I32, PAYLOAD],
             CharArrayReader => array_reader::FIELDS,
             InputStreamReader => input_reader::FIELDS,
             BufferedReader => buffered_reader::FIELDS,
+            LineNumberInputStream => &[ValType::I32; 4],
             LineNumberReader => line_number_reader::FIELDS,
-            PipedReader => pipe::FIELDS,
+            PipedReader | PipedInputStream => pipe::FIELDS,
+            PipedOutputStream => &[PAYLOAD],
             StreamTokenizer => stream_tokenizer::FIELDS,
             BufferedReaderLines => &[PAYLOAD; 2],
             ByteArrayOutput => &[EXTERN],
@@ -941,6 +980,9 @@ enum Op {
     FileReader(file_reader::Method),
     BufferedReader(buffered_reader::Method),
     LineNumberReader(line_number_reader::Method),
+    Filter(filter_reader::Method),
+    StringBufferInput(string_buffer_input::Method),
+    LineNumberInput(line_number_input::Method),
     Pipe(pipe::Method),
     StreamTokenizer(stream_tokenizer::Method),
     ReaderDefault(reader_defaults::Method),
@@ -1129,16 +1171,38 @@ impl Method {
                 flags: method.flags(),
             });
         }
+        if let Some(method) = filter_reader::Method::operation(class, name, descriptor) {
+            return Some(Self {
+                op: Op::Filter(method),
+                flags: if class == FilterReader && name == "<init>" {
+                    crate::java::classfile::PROTECTED
+                } else {
+                    PUBLIC
+                },
+            });
+        }
+        if let Some(method) = line_number_input::Method::operation(class, name, descriptor) {
+            return Some(Self {
+                op: Op::LineNumberInput(method),
+                flags: PUBLIC,
+            });
+        }
         if let Some(method) = line_number_reader::Method::operation(class, name, descriptor) {
             return Some(Self {
                 op: Op::LineNumberReader(method),
                 flags: PUBLIC,
             });
         }
+        if let Some(method) = string_buffer_input::Method::operation(class, name, descriptor) {
+            return Some(Self {
+                op: Op::StringBufferInput(method),
+                flags: method.access(),
+            });
+        }
         if let Some(method) = pipe::Method::operation(class, name, descriptor) {
             return Some(Self {
                 op: Op::Pipe(method),
-                flags: method.access(),
+                flags: method.access(class),
             });
         }
         if let Some(method) = stream_tokenizer::Method::operation(class, name, descriptor) {
@@ -1262,7 +1326,10 @@ impl Method {
             .chain(input_reader::Method::operation_signatures(class))
             .chain(file_reader::Method::operation_signatures(class))
             .chain(buffered_reader::Method::operation_signatures(class))
+            .chain(line_number_input::Method::operation_signatures(class))
             .chain(line_number_reader::Method::operation_signatures(class))
+            .chain(filter_reader::Method::operation_signatures(class))
+            .chain(string_buffer_input::Method::operation_signatures(class))
             .chain(pipe::Method::operation_signatures(class))
             .chain(stream_tokenizer::Method::operation_signatures(class))
             .chain(reader_defaults::Method::operation_signatures(class))
@@ -1429,11 +1496,16 @@ impl Method {
             Op::BufferedReader(method) => {
                 locals.extend(method.emit(class, linker, &mut code)?);
             }
+            Op::Filter(method) => locals.extend(method.emit(class, owner, linker, &mut code)?),
+            Op::LineNumberInput(method) => return method.emit(class, linker, code),
             Op::LineNumberReader(method) => {
                 locals.extend(method.emit(class, linker, &mut code)?);
             }
+            Op::StringBufferInput(method) => {
+                method.emit(class, linker, &mut code)?;
+            }
             Op::Pipe(method) => {
-                locals.extend(method.emit(class, linker, &mut code)?);
+                locals.extend(method.emit(class, owner, linker, &mut code)?);
             }
             Op::StreamTokenizer(method) => {
                 locals.extend(method.emit(class, linker, &mut code)?);
@@ -1924,11 +1996,7 @@ fn string_reader_range<R: Read + Seek>(
     let chars = linker.classes.load("[C")?;
     field(class, READER_FIELDS, 0, code);
     code.push(W::LocalSet(SOURCE));
-    if limit.is_some() {
-        array_reader::ensure_open(SOURCE, linker, code);
-    } else {
-        nonnull_with(SOURCE, Builtin::IOException, linker, code);
-    }
+    array_reader::ensure_open(SOURCE, linker, code);
     nonnull(1, linker, code);
     code.extend([
         W::LocalGet(1),

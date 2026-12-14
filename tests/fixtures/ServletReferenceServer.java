@@ -1,6 +1,9 @@
 import java.nio.file.Path;
 import org.apache.catalina.Context;
 import org.apache.catalina.startup.Tomcat;
+import org.apache.coyote.http2.Http2Protocol;
+import org.apache.tomcat.util.net.SSLHostConfig;
+import org.apache.tomcat.util.net.SSLHostConfigCertificate;
 
 public final class ServletReferenceServer {
     public static void main(String[] args) throws Exception {
@@ -8,11 +11,27 @@ public final class ServletReferenceServer {
         server.setBaseDir(Path.of(args[0]).toAbsolutePath().toString());
         server.setPort(0);
         server.getConnector().setProperty("address", "127.0.0.1");
+        boolean tls = args.length > 2 && args[2].equals("--tls");
+        if (tls) {
+            SSLHostConfig config = new SSLHostConfig();
+            SSLHostConfigCertificate certificate = new SSLHostConfigCertificate(
+                    config, SSLHostConfigCertificate.Type.RSA);
+            certificate.setCertificateFile(args[3]);
+            certificate.setCertificateKeyFile(args[4]);
+            config.addCertificate(certificate);
+            var connector = server.getConnector();
+            connector.setProperty("SSLEnabled", "true");
+            connector.setScheme("https");
+            connector.setSecure(true);
+            connector.addSslHostConfig(config);
+            connector.addUpgradeProtocol(new Http2Protocol());
+        }
         boolean listeners = args.length > 2 && args[2].equals("--listeners");
         if (listeners || (args.length > 2 && args[2].equals("--lifecycle"))) {
             server.enableNaming();
         }
-        Context root = server.addWebapp("", Path.of(args[1]).toAbsolutePath().toString());
+        String mount = args.length > 3 && args[2].equals("--context-path") ? args[3] : "";
+        Context root = server.addWebapp(mount, Path.of(args[1]).toAbsolutePath().toString());
         if (args.length > 2 && args[2].equals("--declare-roles")) {
             for (String role : new String[] {"reader", "writer", "after", "base", "**", "annotated", "listener"}) {
                 String user = role.equals("**") ? "stars" : role;
@@ -25,7 +44,8 @@ public final class ServletReferenceServer {
             server.stop();
             throw new IllegalStateException("WAR did not start");
         }
-        System.out.println("Serving HTTP on http://127.0.0.1:" + server.getConnector().getLocalPort() + "/");
+        System.out.println("Serving HTTP on " + (tls ? "https" : "http")
+                + "://127.0.0.1:" + server.getConnector().getLocalPort() + "/");
         if (listeners) {
             Runtime.getRuntime().addShutdownHook(new Thread(() -> {
                 try {

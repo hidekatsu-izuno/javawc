@@ -65,8 +65,43 @@ impl Operation {
         layout: Layout,
         linker: &mut Linker<R>,
         code: &mut Vec<W<'static>>,
-    ) -> Vec<ValType> {
-        match self {
+    ) -> anyhow::Result<Vec<ValType>> {
+        use super::integral_buffer::{self, Kind};
+        if layout.character {
+            match self {
+                Self::Element {
+                    write: true,
+                    indexed,
+                } => {
+                    return integral_buffer::element(
+                        Kind::Char,
+                        layout,
+                        true,
+                        indexed,
+                        linker,
+                        code,
+                    );
+                }
+                Self::Array {
+                    write: true,
+                    indexed,
+                    range,
+                } => {
+                    return integral_buffer::array(
+                        Kind::Char,
+                        layout,
+                        true,
+                        indexed,
+                        range,
+                        linker,
+                        code,
+                    );
+                }
+                Self::Compact => return integral_buffer::compact(Kind::Char, layout, linker, code),
+                _ => {}
+            }
+        }
+        Ok(match self {
             Self::Element { write, indexed } => element(layout, write, indexed, linker, code),
             Self::Array {
                 write,
@@ -75,7 +110,7 @@ impl Operation {
             } => array(layout, write, indexed, range, linker, code),
             Self::Buffer { indexed } => buffer(layout, indexed, linker, code),
             Self::Compact => compact(layout, linker, code),
-        }
+        })
     }
 }
 
@@ -300,7 +335,22 @@ fn transfer<R: Read + Seek>(
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) {
-    if !layout.character {
+    if layout.character {
+        for (buffer, index) in [(0, target_index), (source, source_index)] {
+            code.push(W::LocalGet(buffer));
+            if let Some(index) = index {
+                code.push(W::LocalGet(index));
+            } else {
+                layout.get(buffer, POSITION, code);
+            }
+        }
+        code.extend([
+            W::LocalGet(count),
+            W::Call(linker.char_buffer_helper(Helper::Transfer)),
+        ]);
+        return;
+    }
+    {
         mapping::test(layout, 0, code);
         mapping::test(layout, source, code);
         code.extend([W::I32Or, W::If(BlockType::Empty)]);
@@ -321,9 +371,7 @@ fn transfer<R: Read + Seek>(
         layout.position_address(0, code);
     }
     copy_from_buffer(layout, source, source_index, count, linker, code);
-    if !layout.character {
-        code.push(W::End);
-    }
+    code.push(W::End);
 }
 
 fn copy_from_buffer<R: Read + Seek>(

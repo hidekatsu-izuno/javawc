@@ -61,6 +61,7 @@ impl Deployment {
     pub(super) async fn instantiate(
         bytes: &[u8],
         core: &[u8],
+        context_path: &str,
         directories: &[(PathBuf, String)],
         environment: &[(String, String)],
         realm: Realm,
@@ -94,7 +95,9 @@ impl Deployment {
         let servlet = tokio::task::block_in_place(|| {
             binary_servlet::Deployment::instantiate(
                 core,
+                Default::default(),
                 routes,
+                context_path,
                 environment,
                 directories,
                 realm,

@@ -10,7 +10,7 @@ use super::{
     servlet_connection::{self, CloseConnection, SocketConnection},
     servlet_realm::Realm,
     servlet_routing,
-    servlet_tls::{Protocol, Tls},
+    servlet_tls::{Connection as TlsConnection, Protocol, Tls},
     servlet_transport::HttpsRedirect,
 };
 use anyhow::{Context, Result};
@@ -51,7 +51,9 @@ use wasmtime_wasi_http::{
 
 pub(super) fn serve(
     bytes: &[u8],
+    libraries: super::split::Libraries,
     addr: &str,
+    context_path: &str,
     directories: &[(PathBuf, String)],
     environment: &[(String, String)],
     realm: Realm,
@@ -68,12 +70,12 @@ pub(super) fn serve(
                 .context("binding HTTP listener")?;
             let deployment = if let Some(routes) = binary_servlet::routes(bytes) {
                 let instance = tokio::task::block_in_place(|| {
-                    binary_servlet::Deployment::instantiate(bytes, routes, environment, directories, realm, https_redirect, cache)
+                    binary_servlet::Deployment::instantiate(bytes, libraries, routes, context_path, environment, directories, realm, https_redirect, cache)
                 })?;
                 Serving::Binary(Arc::new(Mutex::new(instance)))
             } else if let Some(core) = javawc::wasm::binary_servlet_component_core(bytes) {
                 let instance = binary_component::Deployment::instantiate(
-                    bytes, core, directories, environment, realm, https_redirect, cache,
+                    bytes, core, context_path, directories, environment, realm, https_redirect, cache,
                 ).await?;
                 Serving::BinaryComponent(Arc::new(Mutex::new(instance)))
             } else {
@@ -118,9 +120,9 @@ pub(super) fn serve(
                                     accepted = time::timeout(Duration::from_secs(10), tls.accept(stream)) => accepted,
                                 };
                                 match accepted {
-                                    Ok(Ok((stream, protocol))) => {
+                                    Ok(Ok((stream, tls))) => {
                                         let sockets = SocketConnection::new(peer, local, true);
-                                        serve_client(stream, Some(protocol), sockets, deployment, stopping).await;
+                                        serve_client(stream, Some(tls), sockets, deployment, stopping).await;
                                     }
                                     Ok(Err(error)) => eprintln!("TLS handshake failed for {peer}: {error}"),
                                     Err(_) => eprintln!("TLS handshake timed out for {peer}"),
@@ -154,7 +156,7 @@ pub(super) fn serve(
 
 async fn serve_client<S>(
     stream: S,
-    protocol: Option<Protocol>,
+    tls: Option<TlsConnection>,
     sockets: SocketConnection,
     deployment: Serving,
     mut stopping: watch::Receiver<bool>,
@@ -168,11 +170,15 @@ async fn serve_client<S>(
         let connection_object =
             matches!(deployment, Serving::Binary(_) | Serving::BinaryComponent(_))
                 .then(binary_servlet::ConnectionObject::default);
+        let tls_attributes = tls.as_ref().and_then(|tls| tls.attributes.clone());
         let service = service_fn(move |mut request: Request<_>| {
             let deployment = deployment.clone();
             let upgrade = upgrade.clone();
             request.extensions_mut().insert(sockets);
             request.extensions_mut().insert(close.clone());
+            if let Some(attributes) = &tls_attributes {
+                request.extensions_mut().insert(attributes.clone());
+            }
             if let Some(object) = &connection_object {
                 request.extensions_mut().insert(object.clone());
             }
@@ -211,7 +217,7 @@ async fn serve_client<S>(
             }};
         }
         let io = TokioIo::new(stream);
-        match protocol {
+        match tls.map(|tls| tls.protocol) {
             Some(Protocol::Http1) => {
                 let builder = http1::Builder::new();
                 drive!(builder.serve_connection(io, service).with_upgrades()).map_err(Into::into)

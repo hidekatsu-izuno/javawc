@@ -30,8 +30,8 @@ use crate::{
 };
 
 use super::{
-    Class, FILTER, FILTER_INIT, INIT, SERVICE, Scope as ListenerScope, asynchronous, emit, error,
-    initializers, listeners, registration, upgrade,
+    Class, FILTER, FILTER_INIT, INIT, SERVICE, Scope as ListenerScope, asynchronous, attributes,
+    emit, error, initializers, listeners, registration, upgrade,
 };
 use crate::wasm::bytecode::{
     Body, Signature, Value,
@@ -93,6 +93,9 @@ const START_LOCALS: &[ValType] = &[
 ];
 const FIRST_FAILURE: u32 = 1;
 const CAUGHT_FAILURE: u32 = 2;
+const HANDLE_REQUEST: u32 = 2;
+const HANDLE_TLS_TEXT: u32 = 6;
+const HANDLE_TLS_KEY_SIZE: u32 = 7;
 
 pub(in crate::wasm::bytecode) fn registrations<R: Read + Seek>(
     archive: &mut BinaryArchive<R>,
@@ -170,6 +173,7 @@ pub(in crate::wasm::bytecode) struct Plan {
     pub(super) listener_callbacks: Option<std::rc::Rc<LifecycleMethods>>,
     request_callbacks: Option<RequestCallbacks>,
     request: u32,
+    initial_request_attributes: Vec<W<'static>>,
     response: u32,
     service: u32,
     default_servlet: u32,
@@ -480,6 +484,13 @@ impl Plan {
                 .then(|| std::rc::Rc::new(deployment.lifecycle)),
             request_callbacks,
             request,
+            initial_request_attributes: attributes::transport(
+                request,
+                HANDLE_REQUEST,
+                HANDLE_TLS_KEY_SIZE,
+                HANDLE_TLS_TEXT,
+                linker,
+            )?,
             response,
             service: emit::virtual_method(OBJECT, Class::Servlet, "service", SERVICE, linker)?,
             default_servlet,
@@ -578,7 +589,14 @@ impl Plan {
                 self.handle(&mut code);
                 (
                     vec![Value::Int, Value::Long],
-                    &[PAYLOAD, PAYLOAD, PAYLOAD, ValType::I32],
+                    &[
+                        PAYLOAD,
+                        PAYLOAD,
+                        PAYLOAD,
+                        ValType::I32,
+                        PAYLOAD,
+                        ValType::I32,
+                    ],
                 )
             }
             Phase::AsyncRun => {
@@ -864,7 +882,7 @@ impl Plan {
     }
 
     fn handle(&self, code: &mut Vec<W<'static>>) {
-        const REQUEST: u32 = 2;
+        const REQUEST: u32 = HANDLE_REQUEST;
         const RESPONSE: u32 = 3;
         const FAILURE: u32 = 4;
         const AUTHORIZATION: u32 = 5;
@@ -884,6 +902,7 @@ impl Plan {
             W::StructNew(self.request),
             W::LocalSet(REQUEST),
         ]);
+        code.extend_from_slice(&self.initial_request_attributes);
         let dispatch = [
             W::LocalGet(0),
             W::LocalGet(1),

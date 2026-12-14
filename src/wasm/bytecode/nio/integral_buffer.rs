@@ -1,6 +1,6 @@
-//! Integer and long buffers backed by primitive arrays or ordered byte views.
+//! Numeric buffers backed by primitive arrays or ordered byte views.
 
-mod values;
+pub(super) mod values;
 
 use super::{
     CAPACITY, CONTENT, Class, DIRECT, FLAGS, LIMIT, LITTLE_ENDIAN, Layout, MARK, OFFSET, POSITION,
@@ -19,20 +19,45 @@ use Class::*;
 
 #[derive(Clone, Copy)]
 pub(super) enum Kind {
+    Char,
+    Short,
     Int,
     Long,
+    Float,
+    Double,
 }
 
 impl Kind {
-    fn width(self) -> i32 {
+    fn primitive(self) -> super::primitive::Kind {
+        use super::primitive::Kind as Primitive;
         match self {
-            Self::Int => 4,
-            Self::Long => 8,
+            Self::Char => Primitive::Char,
+            Self::Short => Primitive::Short,
+            Self::Int => Primitive::Int,
+            Self::Long => Primitive::Long,
+            Self::Float => Primitive::Float,
+            Self::Double => Primitive::Double,
+        }
+    }
+
+    fn width(self) -> i32 {
+        self.primitive().width()
+    }
+
+    fn load(self, array: u32) -> W<'static> {
+        match self {
+            Self::Char => W::ArrayGetU(array),
+            Self::Short => W::ArrayGetS(array),
+            _ => W::ArrayGet(array),
         }
     }
 
     fn value(self) -> ValType {
         match self {
+            Self::Char => ValType::I32,
+            Self::Short => ValType::I32,
+            Self::Float => ValType::F32,
+            Self::Double => ValType::F64,
             Self::Int => ValType::I32,
             Self::Long => ValType::I64,
         }
@@ -40,6 +65,10 @@ impl Kind {
 
     fn builtin(self) -> Builtin {
         Builtin::Nio(match self {
+            Self::Char => CharBuffer,
+            Self::Short => ShortBuffer,
+            Self::Float => FloatBuffer,
+            Self::Double => DoubleBuffer,
             Self::Int => IntBuffer,
             Self::Long => LongBuffer,
         })
@@ -47,6 +76,10 @@ impl Kind {
 
     fn indexed_get(self) -> &'static str {
         match self {
+            Self::Char => "(I)C",
+            Self::Short => "(I)S",
+            Self::Float => "(I)F",
+            Self::Double => "(I)D",
             Self::Int => "(I)I",
             Self::Long => "(I)J",
         }
@@ -54,6 +87,10 @@ impl Kind {
 
     fn indexed_put(self) -> &'static str {
         match self {
+            Self::Char => "(IC)Ljava/nio/CharBuffer;",
+            Self::Short => "(IS)Ljava/nio/ShortBuffer;",
+            Self::Float => "(IF)Ljava/nio/FloatBuffer;",
+            Self::Double => "(ID)Ljava/nio/DoubleBuffer;",
             Self::Int => "(II)Ljava/nio/IntBuffer;",
             Self::Long => "(IJ)Ljava/nio/LongBuffer;",
         }
@@ -61,6 +98,10 @@ impl Kind {
 
     pub(super) fn heap(self) -> Class {
         match self {
+            Self::Char => HeapCharBuffer,
+            Self::Short => HeapShortBuffer,
+            Self::Float => HeapFloatBuffer,
+            Self::Double => HeapDoubleBuffer,
             Self::Int => HeapIntBuffer,
             Self::Long => HeapLongBuffer,
         }
@@ -136,6 +177,69 @@ impl IntMethods {
     );
 }
 
+struct ShortMethods;
+impl ShortMethods {
+    methods!(
+        ShortBuffer,
+        "asShortBuffer",
+        "()Ljava/nio/ShortBuffer;",
+        "(II)Ljava/nio/ShortBuffer;",
+        "()S",
+        "(I)S",
+        "(S)Ljava/nio/ShortBuffer;",
+        "(IS)Ljava/nio/ShortBuffer;",
+        "([S)Ljava/nio/ShortBuffer;",
+        "([SII)Ljava/nio/ShortBuffer;",
+        "(I[S)Ljava/nio/ShortBuffer;",
+        "(I[SII)Ljava/nio/ShortBuffer;",
+        "(Ljava/nio/ShortBuffer;)I",
+        "(Ljava/nio/ShortBuffer;)Ljava/nio/ShortBuffer;",
+        "(ILjava/nio/ShortBuffer;II)Ljava/nio/ShortBuffer;"
+    );
+}
+
+struct FloatMethods;
+impl FloatMethods {
+    methods!(
+        FloatBuffer,
+        "asFloatBuffer",
+        "()Ljava/nio/FloatBuffer;",
+        "(II)Ljava/nio/FloatBuffer;",
+        "()F",
+        "(I)F",
+        "(F)Ljava/nio/FloatBuffer;",
+        "(IF)Ljava/nio/FloatBuffer;",
+        "([F)Ljava/nio/FloatBuffer;",
+        "([FII)Ljava/nio/FloatBuffer;",
+        "(I[F)Ljava/nio/FloatBuffer;",
+        "(I[FII)Ljava/nio/FloatBuffer;",
+        "(Ljava/nio/FloatBuffer;)I",
+        "(Ljava/nio/FloatBuffer;)Ljava/nio/FloatBuffer;",
+        "(ILjava/nio/FloatBuffer;II)Ljava/nio/FloatBuffer;"
+    );
+}
+
+struct DoubleMethods;
+impl DoubleMethods {
+    methods!(
+        DoubleBuffer,
+        "asDoubleBuffer",
+        "()Ljava/nio/DoubleBuffer;",
+        "(II)Ljava/nio/DoubleBuffer;",
+        "()D",
+        "(I)D",
+        "(D)Ljava/nio/DoubleBuffer;",
+        "(ID)Ljava/nio/DoubleBuffer;",
+        "([D)Ljava/nio/DoubleBuffer;",
+        "([DII)Ljava/nio/DoubleBuffer;",
+        "(I[D)Ljava/nio/DoubleBuffer;",
+        "(I[DII)Ljava/nio/DoubleBuffer;",
+        "(Ljava/nio/DoubleBuffer;)I",
+        "(Ljava/nio/DoubleBuffer;)Ljava/nio/DoubleBuffer;",
+        "(ILjava/nio/DoubleBuffer;II)Ljava/nio/DoubleBuffer;"
+    );
+}
+
 struct LongMethods;
 impl LongMethods {
     methods!(
@@ -171,6 +275,24 @@ impl Method {
                 operation,
             })
             .or_else(|| {
+                ShortMethods::operation(class, name, descriptor).map(|operation| Self {
+                    kind: Kind::Short,
+                    operation,
+                })
+            })
+            .or_else(|| {
+                FloatMethods::operation(class, name, descriptor).map(|operation| Self {
+                    kind: Kind::Float,
+                    operation,
+                })
+            })
+            .or_else(|| {
+                DoubleMethods::operation(class, name, descriptor).map(|operation| Self {
+                    kind: Kind::Double,
+                    operation,
+                })
+            })
+            .or_else(|| {
                 LongMethods::operation(class, name, descriptor).map(|operation| Self {
                     kind: Kind::Long,
                     operation,
@@ -179,7 +301,18 @@ impl Method {
     }
 
     pub(super) fn signatures(class: Class) -> impl Iterator<Item = (&'static str, &'static str)> {
-        IntMethods::operation_signatures(class).chain(LongMethods::operation_signatures(class))
+        IntMethods::operation_signatures(class)
+            .chain(LongMethods::operation_signatures(class))
+            .chain(ShortMethods::operation_signatures(class))
+            .chain(FloatMethods::operation_signatures(class))
+            .chain(DoubleMethods::operation_signatures(class))
+    }
+
+    pub(super) fn bridge(self) -> bool {
+        matches!(
+            self.operation,
+            Operation::Value(values::Operation::Compare { bridge: true })
+        )
     }
 
     pub(super) fn since(self) -> u16 {
@@ -209,18 +342,19 @@ impl Method {
                 range,
             } => array(self.kind, layout, write, indexed, range, linker, code)?,
             Operation::Compact => compact(self.kind, layout, linker, code)?,
-            Operation::Value(operation) => operation.emit(self.kind, layout, linker, code)?,
+            Operation::Value(operation) => operation.emit(layout, linker, code)?,
         })
     }
 }
 
-fn from_byte_buffer<R: Read + Seek>(
+pub(super) fn from_byte_buffer<R: Read + Seek>(
     kind: Kind,
     layout: Layout,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Vec<ValType> {
-    super::mapping::require_array(layout, 0, linker, code);
+    // Keep the storage object in the view. For mapped buffers this retains
+    // the mapping independently of the originating channel and byte buffer.
     layout.remaining(0, code);
     code.extend([W::I32Const(kind.width()), W::I32DivU, W::LocalSet(1)]);
     layout.flag(0, READ_ONLY | DIRECT | LITTLE_ENDIAN, code);
@@ -300,50 +434,101 @@ fn view_buffer<R: Read + Seek>(
     vec![ValType::I32; locals]
 }
 
-fn new_buffer<R: Read + Seek>(
+pub(super) fn new_buffer<R: Read + Seek>(
     kind: Kind,
     flags: u32,
     mut fields: Vec<W<'static>>,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) {
-    let cases = [
-        (LITTLE_ENDIAN, HeapIntBuffer, HeapLongBuffer),
-        (LITTLE_ENDIAN | READ_ONLY, HeapIntBufferR, HeapLongBufferR),
-        (BYTE_BACKED, ByteBufferAsIntBufferB, ByteBufferAsLongBufferB),
-        (
-            BYTE_BACKED | LITTLE_ENDIAN,
-            ByteBufferAsIntBufferL,
-            ByteBufferAsLongBufferL,
-        ),
-        (
-            BYTE_BACKED | READ_ONLY,
-            ByteBufferAsIntBufferRB,
-            ByteBufferAsLongBufferRB,
-        ),
-        (
-            BYTE_BACKED | READ_ONLY | LITTLE_ENDIAN,
-            ByteBufferAsIntBufferRL,
-            ByteBufferAsLongBufferRL,
-        ),
-        (BYTE_BACKED | DIRECT, DirectIntBufferS, DirectLongBufferS),
-        (
-            BYTE_BACKED | DIRECT | LITTLE_ENDIAN,
-            DirectIntBufferU,
-            DirectLongBufferU,
-        ),
-        (
-            BYTE_BACKED | DIRECT | READ_ONLY,
-            DirectIntBufferRS,
-            DirectLongBufferRS,
-        ),
+    // Keep the exact heap, byte order, direct, and read-only view classes.
+    let flags_by_class = [
+        LITTLE_ENDIAN,
+        LITTLE_ENDIAN | READ_ONLY,
+        BYTE_BACKED,
+        BYTE_BACKED | LITTLE_ENDIAN,
+        BYTE_BACKED | READ_ONLY,
+        BYTE_BACKED | READ_ONLY | LITTLE_ENDIAN,
+        BYTE_BACKED | DIRECT,
+        BYTE_BACKED | DIRECT | LITTLE_ENDIAN,
+        BYTE_BACKED | DIRECT | READ_ONLY,
     ];
+    let classes = match kind {
+        Kind::Char => [
+            HeapCharBuffer,
+            HeapCharBufferR,
+            ByteBufferAsCharBufferB,
+            ByteBufferAsCharBufferL,
+            ByteBufferAsCharBufferRB,
+            ByteBufferAsCharBufferRL,
+            DirectCharBufferS,
+            DirectCharBufferU,
+            DirectCharBufferRS,
+            DirectCharBufferRU,
+        ],
+        Kind::Short => [
+            HeapShortBuffer,
+            HeapShortBufferR,
+            ByteBufferAsShortBufferB,
+            ByteBufferAsShortBufferL,
+            ByteBufferAsShortBufferRB,
+            ByteBufferAsShortBufferRL,
+            DirectShortBufferS,
+            DirectShortBufferU,
+            DirectShortBufferRS,
+            DirectShortBufferRU,
+        ],
+        Kind::Int => [
+            HeapIntBuffer,
+            HeapIntBufferR,
+            ByteBufferAsIntBufferB,
+            ByteBufferAsIntBufferL,
+            ByteBufferAsIntBufferRB,
+            ByteBufferAsIntBufferRL,
+            DirectIntBufferS,
+            DirectIntBufferU,
+            DirectIntBufferRS,
+            DirectIntBufferRU,
+        ],
+        Kind::Long => [
+            HeapLongBuffer,
+            HeapLongBufferR,
+            ByteBufferAsLongBufferB,
+            ByteBufferAsLongBufferL,
+            ByteBufferAsLongBufferRB,
+            ByteBufferAsLongBufferRL,
+            DirectLongBufferS,
+            DirectLongBufferU,
+            DirectLongBufferRS,
+            DirectLongBufferRU,
+        ],
+        Kind::Float => [
+            HeapFloatBuffer,
+            HeapFloatBufferR,
+            ByteBufferAsFloatBufferB,
+            ByteBufferAsFloatBufferL,
+            ByteBufferAsFloatBufferRB,
+            ByteBufferAsFloatBufferRL,
+            DirectFloatBufferS,
+            DirectFloatBufferU,
+            DirectFloatBufferRS,
+            DirectFloatBufferRU,
+        ],
+        Kind::Double => [
+            HeapDoubleBuffer,
+            HeapDoubleBufferR,
+            ByteBufferAsDoubleBufferB,
+            ByteBufferAsDoubleBufferL,
+            ByteBufferAsDoubleBufferRB,
+            ByteBufferAsDoubleBufferRL,
+            DirectDoubleBufferS,
+            DirectDoubleBufferU,
+            DirectDoubleBufferRS,
+            DirectDoubleBufferRU,
+        ],
+    };
     fields.push(W::LocalGet(flags));
-    for (expected, int, long) in cases {
-        let class = match kind {
-            Kind::Int => int,
-            Kind::Long => long,
-        };
+    for (expected, class) in flags_by_class.into_iter().zip(classes) {
         code.extend([
             W::LocalGet(flags),
             W::I32Const(expected),
@@ -357,16 +542,13 @@ fn new_buffer<R: Read + Seek>(
         ]);
     }
     code.extend(fields);
-    code.push(W::StructNew(linker.builtin_instance(Builtin::Nio(
-        match kind {
-            Kind::Int => DirectIntBufferRU,
-            Kind::Long => DirectLongBufferRU,
-        },
-    ))));
-    code.extend(cases.iter().map(|_| W::End));
+    code.push(W::StructNew(
+        linker.builtin_instance(Builtin::Nio(classes[flags_by_class.len()])),
+    ));
+    code.extend(flags_by_class.iter().map(|_| W::End));
 }
 
-struct PackedLocals {
+pub(super) struct PackedLocals {
     array: u32,
     address: u32,
     little: u32,
@@ -374,9 +556,10 @@ struct PackedLocals {
 }
 
 impl PackedLocals {
-    const TYPES: [ValType; 4] = [super::PAYLOAD, ValType::I32, ValType::I32, ValType::I64];
+    pub(super) const TYPES: [ValType; 4] =
+        [super::PAYLOAD, ValType::I32, ValType::I32, ValType::I64];
 
-    fn new(start: u32) -> Self {
+    pub(super) fn new(start: u32) -> Self {
         Self {
             array: start,
             address: start + 1,
@@ -385,7 +568,7 @@ impl PackedLocals {
         }
     }
 
-    fn access(
+    pub(super) fn access<R: Read + Seek>(
         &self,
         kind: Kind,
         layout: Layout,
@@ -393,6 +576,7 @@ impl PackedLocals {
         receiver: u32,
         index: W<'static>,
         write: Option<Vec<W<'static>>>,
+        linker: &mut Linker<R>,
         code: &mut Vec<W<'static>>,
     ) {
         layout.get(receiver, CONTENT, code);
@@ -409,12 +593,28 @@ impl PackedLocals {
         code.push(W::LocalSet(self.little));
         let bits = write.map(|value| {
             code.extend(value);
-            if matches!(kind, Kind::Int) {
-                code.push(W::I64ExtendI32U);
-            }
+            kind.primitive().to_bits(code);
             code.push(W::LocalSet(self.bits));
             self.bits
         });
+        super::mapping::test(layout, receiver, code);
+        code.push(W::If(if bits.is_some() {
+            BlockType::Empty
+        } else {
+            BlockType::Result(ValType::I64)
+        }));
+        super::mapping::bits(
+            layout,
+            receiver,
+            |code| code.push(W::LocalGet(self.address)),
+            kind.width(),
+            W::LocalGet(self.little),
+            [bits.map(W::LocalGet).unwrap_or(W::I64Const(0))],
+            bits.is_some(),
+            linker,
+            code,
+        );
+        code.push(W::Else);
         packed_access(
             bytes,
             self.array,
@@ -424,13 +624,14 @@ impl PackedLocals {
             kind.width(),
             code,
         );
-        if bits.is_none() && matches!(kind, Kind::Int) {
-            code.push(W::I32WrapI64);
+        code.push(W::End);
+        if bits.is_none() {
+            kind.primitive().from_bits(code);
         }
     }
 }
 
-fn element<R: Read + Seek>(
+pub(super) fn element<R: Read + Seek>(
     kind: Kind,
     layout: Layout,
     write: bool,
@@ -471,6 +672,7 @@ fn element<R: Read + Seek>(
         0,
         W::LocalGet(index),
         write.then(|| vec![W::LocalGet(value)]),
+        linker,
         code,
     );
     code.push(W::Else);
@@ -479,7 +681,7 @@ fn element<R: Read + Seek>(
     if write {
         code.extend([W::LocalGet(value), W::ArraySet(layout.array)]);
     } else {
-        code.push(W::ArrayGet(layout.array));
+        code.push(kind.load(layout.array));
     }
     code.push(W::End);
     if !indexed {
@@ -493,7 +695,7 @@ fn element<R: Read + Seek>(
     Ok(locals)
 }
 
-fn array<R: Read + Seek>(
+pub(super) fn array<R: Read + Seek>(
     kind: Kind,
     layout: Layout,
     write: bool,
@@ -567,13 +769,22 @@ fn array<R: Read + Seek>(
     let mut entry = raw.to_vec();
     entry.extend([W::LocalGet(progress), W::I32Add]);
     let value = if write {
-        entry.push(W::ArrayGet(layout.array));
+        entry.push(kind.load(layout.array));
         Some(entry)
     } else {
         code.extend(entry);
         None
     };
-    packed.access(kind, layout, bytes, 0, W::LocalGet(index), value, code);
+    packed.access(
+        kind,
+        layout,
+        bytes,
+        0,
+        W::LocalGet(index),
+        value,
+        linker,
+        code,
+    );
     if !write {
         code.push(W::ArraySet(layout.array));
     }
@@ -605,7 +816,56 @@ fn array<R: Read + Seek>(
     Ok(locals)
 }
 
-fn compact<R: Read + Seek>(
+// Same-order byte views can copy the underlying bytes directly. Use the
+// overlap-safe native copy when either endpoint is a file mapping.
+fn copy_backing<R: Read + Seek>(
+    kind: Kind,
+    layout: Layout,
+    bytes: u32,
+    source: (u32, &[W<'static>]),
+    target: (u32, &[W<'static>]),
+    length: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) {
+    super::mapping::test(layout, source.0, code);
+    if target.0 != source.0 {
+        super::mapping::test(layout, target.0, code);
+        code.push(W::I32Or);
+    }
+    code.push(W::If(BlockType::Empty));
+    for mapped in [true, false] {
+        let operands = if mapped {
+            [source, target]
+        } else {
+            [target, source]
+        };
+        for (object, index) in operands {
+            layout.backing(object, code);
+            if !mapped {
+                code.push(cast(bytes));
+            }
+            layout.get(object, OFFSET, code);
+            code.extend(index.iter().cloned());
+            code.extend([W::I32Const(kind.width()), W::I32Mul, W::I32Add]);
+        }
+        code.extend([W::LocalGet(length), W::I32Const(kind.width()), W::I32Mul]);
+        if mapped {
+            super::mapping::copy_bytes(linker, code);
+            code.push(W::Else);
+        } else {
+            code.extend([
+                W::ArrayCopy {
+                    array_type_index_dst: bytes,
+                    array_type_index_src: bytes,
+                },
+                W::End,
+            ]);
+        }
+    }
+}
+
+pub(super) fn compact<R: Read + Seek>(
     kind: Kind,
     layout: Layout,
     linker: &mut Linker<R>,
@@ -617,25 +877,19 @@ fn compact<R: Read + Seek>(
     code.push(W::LocalSet(1));
     layout.flag(0, BYTE_BACKED, code);
     code.push(W::If(BlockType::Empty));
-    for start in [false, true] {
-        layout.get(0, CONTENT, code);
-        code.push(cast(bytes));
-        layout.get(0, OFFSET, code);
-        if start {
-            layout.get(0, POSITION, code);
-            code.extend([W::I32Const(kind.width()), W::I32Mul, W::I32Add]);
-        }
-    }
-    code.extend([
-        W::LocalGet(1),
-        W::I32Const(kind.width()),
-        W::I32Mul,
-        W::ArrayCopy {
-            array_type_index_dst: bytes,
-            array_type_index_src: bytes,
-        },
-        W::Else,
-    ]);
+    let mut position = Vec::new();
+    layout.get(0, POSITION, &mut position);
+    copy_backing(
+        kind,
+        layout,
+        bytes,
+        (0, &position),
+        (0, &[W::I32Const(0)]),
+        1,
+        linker,
+        code,
+    );
+    code.push(W::Else);
     layout.contents(0, code);
     layout.get(0, OFFSET, code);
     layout.contents(0, code);

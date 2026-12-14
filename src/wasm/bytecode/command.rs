@@ -2,7 +2,10 @@ pub(super) mod boot;
 mod lookup;
 pub(super) use lookup::{MainLookup, lookup_main, missing_constructor_type};
 
-use std::io::{Read, Seek};
+use std::{
+    fmt::Write,
+    io::{Read, Seek},
+};
 
 use anyhow::Result;
 use wasm_encoder::{BlockType, HeapType, Instruction as W, ValType};
@@ -14,6 +17,7 @@ use super::{
     documents::{field, virtual_call},
     exceptions::{self, Builtin, PAYLOAD},
     link::Linker,
+    signature_resolution::LookupDepth,
     stack_trace, threads,
 };
 
@@ -62,7 +66,10 @@ pub(super) enum Failure<'a> {
         &'a str,
         exceptions::DefinitionTrace,
     ),
-    Signature(&'a super::signature_resolution::SignatureFailure),
+    Signature(
+        &'a super::signature_resolution::SignatureFailure,
+        LookupDepth,
+    ),
     Missing,
     NotStatic,
     ReturnType,
@@ -70,12 +77,63 @@ pub(super) enum Failure<'a> {
     Abstract,
 }
 
+// Reuse the loader frames used by runtime linkage failures. Launch errors
+// are rendered before a Java main frame or uncaught handler exists.
+fn java8_frame(
+    text: &mut String,
+    frame: &crate::wasm::archive_runtime::stack_trace::PlatformFrame,
+) {
+    write!(text, "\n\tat {}.{}(", frame.class, frame.method).unwrap();
+    if frame.line == -2 {
+        text.push_str("Native Method)");
+    } else if let Some(file) = &frame.file {
+        write!(text, "{file}:{})", frame.line).unwrap();
+    } else {
+        text.push_str("Unknown Source)");
+    }
+}
+
+fn java8_definitions(text: &mut String, trace: exceptions::DefinitionTrace) -> usize {
+    let depth = (trace.application + trace.system) as usize;
+    if depth == 0 {
+        return 0;
+    }
+    let frames = super::resource::delegation::system_definition_frames(8);
+    for _ in 0..depth {
+        for frame in &frames {
+            java8_frame(text, frame);
+        }
+        text.push_str("\n\tat java.lang.ClassLoader.loadClass(ClassLoader.java:351)");
+    }
+    depth * (frames.len() + 1)
+}
+
+fn java8_lookup(text: &mut String, depth: LookupDepth) -> usize {
+    text.push_str("\n\tat java.lang.Class.getDeclaredMethods0(Native Method)");
+    text.push_str("\n\tat java.lang.Class.privateGetDeclaredMethods(Class.java:2701)");
+    let lines = std::iter::once(3048)
+        .chain(std::iter::repeat_n(3066, depth.interfaces))
+        .chain(std::iter::repeat_n(3058, depth.parents));
+    for line in lines {
+        write!(
+            text,
+            "\n\tat java.lang.Class.privateGetMethodRecursive(Class.java:{line})"
+        )
+        .unwrap();
+        text.push_str("\n\tat java.lang.Class.getMethod0(Class.java:3018)");
+    }
+    text.push_str("\n\tat java.lang.Class.getMethod(Class.java:1784)");
+    text.push_str("\n\tat sun.launcher.LauncherHelper.validateMainClass(LauncherHelper.java:670)");
+    text.push_str("\n\tat sun.launcher.LauncherHelper.checkAndLoadMain(LauncherHelper.java:652)");
+    7 + 2 * (depth.interfaces + depth.parents)
+}
+
 impl Failure<'_> {
     pub(super) fn launch<R: Read + Seek>(self, class: &str, linker: &mut Linker<R>) -> Launch {
         let name = class.replace('/', ".");
         let signature = "define the main method as:\n   public static void main(String[] args)";
         let text = match self {
-            Self::Signature(failure) => {
+            Self::Signature(failure, depth) => {
                 let detail = &failure.detail;
                 let kind = failure.definitions.direct;
                 let error = kind
@@ -89,9 +147,16 @@ impl Failure<'_> {
                     let mut message = format!(
                         "A JNI error has occurred, please check your installation and try again\nException in thread \"main\" {error}: {detail}"
                     );
+                    let frames = java8_definitions(&mut message, failure.definitions)
+                        + java8_lookup(&mut message, depth);
                     if kind.is_none() {
                         message.push_str("\nCaused by: java.lang.ClassNotFoundException: ");
                         message.push_str(&super::signature_resolution::missing_binary_name(detail));
+                        use super::resource::{SYSTEM, delegation::Step};
+                        for frame in Step::Absent(SYSTEM).frames(8) {
+                            java8_frame(&mut message, &frame);
+                        }
+                        write!(message, "\n\t... {frames} more").unwrap();
                     }
                     message
                 } else {
@@ -111,29 +176,10 @@ impl Failure<'_> {
                         module.name
                     )
                 } else if linker.classes.target_release() == 8 {
-                    use std::fmt::Write;
                     let mut message = format!(
                         "A JNI error has occurred, please check your installation and try again\nException in thread \"main\" {error}: {detail}"
                     );
-                    for _ in 0..trace.application + trace.system {
-                        for frame in super::resource::delegation::system_definition_frames(8) {
-                            write!(message, "\n\tat {}.{}(", frame.class, frame.method).unwrap();
-                            if frame.line == -2 {
-                                message.push_str("Native Method)");
-                            } else {
-                                write!(
-                                    message,
-                                    "{}:{})",
-                                    frame.file.as_deref().unwrap_or("Unknown Source"),
-                                    frame.line
-                                )
-                                .unwrap();
-                            }
-                        }
-                        message.push_str(
-                            "\n\tat java.lang.ClassLoader.loadClass(ClassLoader.java:351)",
-                        );
-                    }
+                    java8_definitions(&mut message, trace);
                     message.push_str("\n\tat sun.launcher.LauncherHelper.checkAndLoadMain(LauncherHelper.java:621)");
                     message
                 } else {

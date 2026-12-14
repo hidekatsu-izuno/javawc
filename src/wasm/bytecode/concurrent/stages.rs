@@ -26,6 +26,7 @@ pub(in crate::wasm::bytecode) enum Support {
     Invoke,
     Wrap,
     Cancel,
+    CancelReading,
     Tick,
     Timer,
     HttpExecutor,
@@ -139,7 +140,49 @@ impl Support {
                 exceptions::wrap_cause(exception, 0, linker, &mut code)?;
                 (vec![reference], Some(reference))
             }
+            Self::CancelReading => {
+                locals.push(PAYLOAD);
+                super::cancel_reading(linker, &mut code)?;
+                (vec![reference], Some(Value::Int))
+            }
             Self::Cancel => {
+                if linker.classes.target_release() >= 11 {
+                    let raw = linker
+                        .classes
+                        .load_builtin(Builtin::Concurrent(Class::HttpFuture));
+                    let handled = linker
+                        .classes
+                        .load_builtin(Builtin::Concurrent(Class::HandledHttpFuture));
+                    // A custom handler has its own stage between the network
+                    // exchange and the user's dependent.
+                    code.extend([
+                        W::LocalGet(0),
+                        W::RefTestNonNull(HeapType::Concrete(handled)),
+                        W::If(BlockType::Empty),
+                    ]);
+                    if linker.classes.target_release() == 11 {
+                        code.push(W::Return);
+                    } else {
+                        code.extend(get(handled, CANCEL_ORIGIN, 0));
+                        code.extend([
+                            W::RefTestNonNull(HeapType::Concrete(raw)),
+                            W::If(BlockType::Empty),
+                        ]);
+                        code.extend(get(handled, CANCEL_ORIGIN, 0));
+                        code.extend([W::LocalSet(0), W::End]);
+                    }
+                    code.extend([
+                        W::End,
+                        W::LocalGet(0),
+                        W::RefTestNonNull(HeapType::Concrete(raw)),
+                        W::If(BlockType::Empty),
+                    ]);
+                    if linker.classes.target_release() >= 16 {
+                        code.extend(get(raw, TASK, 0));
+                        code.push(W::Call(linker.import(Import::InterruptHttp)));
+                    }
+                    code.extend([W::Return, W::End]);
+                }
                 code.extend([
                     W::LocalGet(0),
                     W::I32Const(1),
@@ -209,19 +252,41 @@ fn listener_kind(kind: i32, future: u32, release: u16, code: &mut Vec<W<'static>
     code.push(W::Select);
 }
 
+// Since Java 9, a stage inherits its future type from the left-hand source.
+// HttpClient uses this hook to protect dependent stages from obtrusion.
+fn dependent<R: Read + Seek>(
+    future: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    if linker.classes.target_release() >= 9 {
+        let new_future = method(
+            Class::Completable.name(),
+            "newIncompleteFuture",
+            super::COMPLETABLE,
+            false,
+            linker,
+        )?;
+        code.extend([W::LocalGet(0), W::Call(new_future)]);
+    } else {
+        code.push(W::StructNewDefault(future));
+    }
+    Ok(())
+}
+
 pub(super) fn attach<R: Read + Seek>(
     kind: i32,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
-) {
+) -> Result<()> {
     linker.future_refresh();
     for &(support, _) in Support::EXPORTS {
         linker.future_support(support);
     }
     let target = linker.builtin_instance(Builtin::Concurrent(Class::Completable));
     let node = linker.builtin_instance(Builtin::Concurrent(Class::Listener));
+    dependent(target, linker, code)?;
     code.extend([
-        W::StructNewDefault(target),
         W::LocalSet(2),
         W::RefNull(NULL_REF),
         W::LocalGet(0),
@@ -234,6 +299,7 @@ pub(super) fn attach<R: Read + Seek>(
         W::Call(linker.import(Import::FutureAttach)),
         W::LocalGet(2),
     ]);
+    Ok(())
 }
 
 pub(in crate::wasm::bytecode) fn attach_http_handler<R: Read + Seek>(
@@ -248,14 +314,48 @@ pub(in crate::wasm::bytecode) fn attach_http_handler<R: Read + Seek>(
     }
     let target = linker.builtin_instance(Builtin::Concurrent(Class::HandledHttpFuture));
     let listener = linker.builtin_instance(Builtin::Concurrent(Class::Listener));
+    let raw = linker
+        .classes
+        .load_builtin(Builtin::Concurrent(Class::HttpFuture));
+    let context = linker
+        .classes
+        .load_builtin(Builtin::Http(super::super::http::Class::ExecutorContext));
+    let async_stage = linker.builtin_instance(Builtin::Concurrent(Class::AsyncStage));
+    code.extend(get(raw, HTTP_EXECUTOR, exchange));
+    code.extend([W::RefIsNull, W::If(BlockType::Empty)]);
+    // The executor handle is released with the raw headers. Retain it on
+    // the listener until the asynchronous body stage has also completed.
+    for deferred in [false, true] {
+        if deferred {
+            code.push(W::Else);
+        }
+        code.extend([
+            W::RefNull(NULL_REF),
+            W::LocalGet(exchange),
+            W::StructNewDefault(target),
+        ]);
+        if deferred {
+            code.extend(get(raw, HTTP_EXECUTOR, exchange));
+            code.extend([
+                cast(context),
+                W::StructGet {
+                    struct_type_index: context,
+                    field_index: 0,
+                },
+                W::LocalGet(handler),
+                W::RefNull(NULL_REF),
+                W::StructNew(async_stage),
+                W::I32Const(HTTP_HANDLER | ASYNC),
+            ]);
+        } else {
+            code.extend([W::LocalGet(handler), W::I32Const(HTTP_HANDLER)]);
+        }
+        code.extend([W::StructNew(listener), W::LocalSet(exchange)]);
+    }
+    code.extend([W::End, W::LocalGet(exchange), cast(listener)]);
+    code.extend(get(listener, TARGET, exchange));
     code.extend([
-        W::RefNull(NULL_REF),
-        W::LocalGet(exchange),
-        W::StructNewDefault(target),
-        W::LocalTee(exchange),
-        W::LocalGet(handler),
-        W::I32Const(HTTP_HANDLER),
-        W::StructNew(listener),
+        W::LocalSet(exchange),
         W::Call(linker.import(Import::FutureAttach)),
     ]);
 }
@@ -384,8 +484,8 @@ pub(super) fn pair<R: Read + Seek>(
     )?;
     code.extend([W::LocalGet(right), W::Call(convert), W::LocalSet(right)]);
     super::nonnull(right, linker, code);
+    dependent(future, linker, code)?;
     code.extend([
-        W::StructNewDefault(future),
         W::LocalSet(target),
         W::LocalGet(left),
         W::LocalGet(right),

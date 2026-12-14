@@ -1502,6 +1502,7 @@ pub(crate) fn platform_method_exceptions(
         {
             IO
         }
+        ("java/io/OutputStream$1", "write", _) => IO,
         (
             "java/io/OutputStream"
             | "java/io/FileOutputStream"
@@ -1519,6 +1520,11 @@ pub(crate) fn platform_method_exceptions(
             | "readAllLines" | "readAllAsString",
             _,
         ) => IO,
+        (
+            "java/io/FilterReader" | "java/io/PushbackReader",
+            "read" | "unread" | "skip" | "ready" | "reset" | "mark" | "close",
+            _,
+        ) => IO,
         ("java/io/Reader$1", "read" | "skip" | "ready" | "transferTo", _) => IO,
         (
             "java/io/Reader$2",
@@ -1533,8 +1539,17 @@ pub(crate) fn platform_method_exceptions(
         ("java/io/InputStreamReader", "<init>", "(Ljava/io/InputStream;Ljava/lang/String;)V") => {
             &["java/io/UnsupportedEncodingException"]
         }
+        ("java/io/LineNumberInputStream", "read" | "available" | "skip" | "reset", _) => IO,
         ("java/io/StreamTokenizer", "nextToken", "()I") => IO,
-        ("java/io/PipedReader", "connect" | "read" | "ready" | "receive" | "close", _)
+        ("java/io/PipedInputStream", "connect" | "read" | "available" | "receive" | "close", _)
+        | ("java/io/PipedOutputStream", "connect" | "write" | "flush" | "close", _)
+        | (
+            "java/io/PipedInputStream",
+            "<init>",
+            "(Ljava/io/PipedOutputStream;)V" | "(Ljava/io/PipedOutputStream;I)V",
+        )
+        | ("java/io/PipedOutputStream", "<init>", "(Ljava/io/PipedInputStream;)V")
+        | ("java/io/PipedReader", "connect" | "read" | "ready" | "receive" | "close", _)
         | ("java/io/PipedWriter", "connect" | "write" | "flush" | "close", _)
         | (
             "java/io/PipedReader",
@@ -1543,7 +1558,11 @@ pub(crate) fn platform_method_exceptions(
         )
         | ("java/io/PipedWriter", "<init>", "(Ljava/io/PipedReader;)V") => IO,
         (
-            "java/io/Writer" | "java/io/BufferedWriter" | "java/io/OutputStreamWriter",
+            "java/io/Writer"
+            | "java/io/Writer$1"
+            | "java/io/FilterWriter"
+            | "java/io/BufferedWriter"
+            | "java/io/OutputStreamWriter",
             "write" | "append" | "newLine" | "flush" | "close",
             _,
         ) => IO,
@@ -1972,10 +1991,16 @@ pub(super) fn access(builtin: Builtin, release: u16) -> u16 {
     if matches!(builtin, Builtin::UrlDecoder | Builtin::UrlEncoder) {
         return PUBLIC | if release >= 25 { FINAL } else { 0 };
     }
-    if builtin == Builtin::UrlStreamHandler {
+    if builtin == Builtin::DefaultFileNameMap {
+        return 0;
+    }
+    if matches!(builtin, Builtin::UrlStreamHandler | Builtin::ContentHandler) {
         return PUBLIC | ABSTRACT;
     }
-    if builtin == Builtin::UrlStreamHandlerFactory {
+    if matches!(
+        builtin,
+        Builtin::UrlStreamHandlerFactory | Builtin::ContentHandlerFactory | Builtin::FileNameMap
+    ) {
         return PUBLIC | ABSTRACT | INTERFACE;
     }
     if let Builtin::Compiler(class) = builtin {
@@ -2086,6 +2111,10 @@ pub(super) fn access(builtin: Builtin, release: u16) -> u16 {
         return class.access();
     }
     if let Builtin::Http(class) = builtin {
+        // The facade returned by HttpClient.newHttpClient was package-private in 11.
+        if class == super::http::Class::ClientImpl && release == 11 {
+            return FINAL;
+        }
         return class.access();
     }
     if let Builtin::Servlet(class) = builtin {
@@ -2120,7 +2149,7 @@ pub(super) fn access(builtin: Builtin, release: u16) -> u16 {
         Builtin::SecurityDomain(class) => return class.access(),
         Builtin::Logging(class) => return class.flags(),
         Builtin::SystemLogging(class) => return class.access(),
-        Builtin::NullInputStream => return 0,
+        Builtin::NullInputStream | Builtin::NullOutputStream => return 0,
         Builtin::DecodedInput => return FINAL,
         Builtin::ThreadState => return PUBLIC | FINAL | ENUM,
         Builtin::Language(
@@ -2243,6 +2272,9 @@ pub(super) fn reflected_class_modifiers(builtin: Builtin, release: u16) -> u16 {
                 | "java/lang/ScopedValue$Carrier"
                 | "java/lang/Runtime$Version"
                 | "java/net/http/HttpRequest$BodyPublishers"
+                | "jdk/internal/net/http/RequestPublishers$ByteArrayPublisher"
+                | "jdk/internal/net/http/RequestPublishers$StringPublisher"
+                | "jdk/internal/net/http/RequestPublishers$EmptyPublisher"
                 | "java/net/http/HttpResponse$BodyHandlers"
                 | "java/net/http/HttpResponse$BodySubscribers"
                 | "java/text/AttributedCharacterIterator$Attribute"
@@ -2261,6 +2293,7 @@ pub(super) fn reflected_class_modifiers(builtin: Builtin, release: u16) -> u16 {
 pub(super) fn interfaces(builtin: Builtin, release: u16) -> Vec<Builtin> {
     use super::language::Class::CharSequence;
     let mut result = match builtin {
+        Builtin::DefaultFileNameMap => vec![Builtin::FileNameMap],
         Builtin::UrlClassLoader => vec![Builtin::Closeable],
         Builtin::UrlLoaderResources => vec![Builtin::Collections(collections::Class::Enumeration)],
         Builtin::Language(super::language::Class::ModuleReader) => {
@@ -2357,7 +2390,14 @@ pub(super) fn interfaces(builtin: Builtin, release: u16) -> Vec<Builtin> {
             Builtin::Writer(super::writers::Class::Appendable),
             Builtin::Nio(super::nio::Class::Readable),
         ],
-        Builtin::Nio(super::nio::Class::IntBuffer | super::nio::Class::LongBuffer) => {
+        Builtin::Nio(
+            super::nio::Class::ByteBuffer
+            | super::nio::Class::ShortBuffer
+            | super::nio::Class::FloatBuffer
+            | super::nio::Class::DoubleBuffer
+            | super::nio::Class::IntBuffer
+            | super::nio::Class::LongBuffer,
+        ) => {
             vec![Builtin::Sam(super::sam::COMPARABLE)]
         }
         Builtin::PrintStream => {
@@ -2434,6 +2474,9 @@ pub(super) fn interfaces(builtin: Builtin, release: u16) -> Vec<Builtin> {
             super::text::Class::RegexMatcher | super::text::Class::ImmutableMatchResult,
         ) => {
             vec![Builtin::Text(super::text::Class::MatchResult)]
+        }
+        Builtin::Text(super::text::Class::RegexIterator) => {
+            vec![Builtin::Collections(collections::Class::Iterator)]
         }
         Builtin::Text(super::text::Class::RegexPredicate) => {
             vec![Builtin::Sam(
@@ -2630,8 +2673,27 @@ pub(super) fn members(builtin: Builtin, kind: MemberKind, release: u16) -> Vec<(
             ],
             Builtin::FilterOutputStream => &[(PROTECTED, "out", "Ljava/io/OutputStream;")],
             Builtin::BufferedOutputStream => &[(PROTECTED, "buf", "[B"), (PROTECTED, "count", "I")],
+            Builtin::Writer(super::writers::Class::Writer) => {
+                &[(PROTECTED, "lock", "Ljava/lang/Object;")]
+            }
+            Builtin::Writer(
+                super::writers::Class::FilterWriter | super::writers::Class::PrintWriter,
+            ) => &[(PROTECTED, "out", "Ljava/io/Writer;")],
             Builtin::Writer(super::writers::Class::CharArrayWriter) => {
                 &[(PROTECTED, "buf", "[C"), (PROTECTED, "count", "I")]
+            }
+            Builtin::Document(super::documents::Class::StringBufferInputStream) => &[
+                (PROTECTED, "buffer", "Ljava/lang/String;"),
+                (PROTECTED, "pos", "I"),
+                (PROTECTED, "count", "I"),
+            ],
+            Builtin::Document(super::documents::Class::PipedInputStream) => &[
+                (PROTECTED, "buffer", "[B"),
+                (PROTECTED, "in", "I"),
+                (PROTECTED, "out", "I"),
+            ],
+            Builtin::Document(super::documents::Class::FilterReader) => {
+                &[(PROTECTED, "in", "Ljava/io/Reader;")]
             }
             Builtin::Document(super::documents::Class::CharacterReader) => &[
                 (PROTECTED, "lock", "Ljava/lang/Object;"),
@@ -2829,7 +2891,9 @@ pub(super) fn members(builtin: Builtin, kind: MemberKind, release: u16) -> Vec<(
             Builtin::Language(super::language::Class::Management(
                 super::language::management::Class::Jmx(class),
             )) => class.constructors().map(str::to_owned).collect(),
-            Builtin::Object | Builtin::Record | Builtin::Number => vec!["()V".into()],
+            Builtin::Object | Builtin::Record | Builtin::Number | Builtin::ContentHandler => {
+                vec!["()V".into()]
+            }
             Builtin::Enum => vec!["(Ljava/lang/String;I)V".into()],
             Builtin::File => super::filesystem::Method::signatures()
                 .filter(|&(name, _)| name == CONSTRUCTOR)
@@ -3120,6 +3184,7 @@ pub(super) fn object_constants(builtin: Builtin, release: u16) -> Option<&'stati
             .or_else(|| enums::constants(builtin, release)),
         Builtin::Nio(super::nio::Class::ByteOrder) => Some(super::nio::BYTE_ORDERS),
         Builtin::Nio(super::nio::Class::CoderResult) => Some(super::nio::coder_result::CONSTANTS),
+        super::filesystem::path::watch::STANDARD => Some(super::filesystem::path::watch::NAMES),
         Builtin::NioPath(super::filesystem::path::Class::Channel(
             super::filesystem::path::channel::Kind::MapMode,
         )) => Some(super::filesystem::path::channel::MAP_MODES),
@@ -3169,6 +3234,9 @@ pub(super) fn object_constants(builtin: Builtin, release: u16) -> Option<&'stati
 }
 
 fn object_constant_type(builtin: Builtin, name: &str) -> Builtin {
+    if builtin == super::filesystem::path::watch::STANDARD {
+        return super::filesystem::path::watch::EVENT_KIND;
+    }
     if let Some(option) = super::filesystem::path::channel::socket::option::constant_type(builtin) {
         return option;
     }

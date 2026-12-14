@@ -52,6 +52,7 @@ pub(super) fn requires_runtime(bytes: &[u8]) -> bool {
                 .parse_all(bytes)
                 .map_while(std::result::Result::ok)
                 .any(|payload| match payload {
+                    Payload::CustomSection(s) if s.name() == javawc::wasm::split::SECTION => true,
                     Payload::ImportSection(section) => {
                         section.into_imports().flatten().any(|item| {
                             matches!(
@@ -97,6 +98,8 @@ pub(super) fn run(
     preloads: &[(String, PathBuf, OsString)],
     cache: Option<&super::aot_cache::Cache>,
 ) -> Result<()> {
+    let libraries = super::split::Libraries::open(bytes, path, preloads)?;
+    let preloads = if libraries.is_empty() { preloads } else { &[] };
     let preloads = preloads
         .iter()
         .map(|(name, path, _)| {
@@ -418,6 +421,9 @@ pub(super) fn run(
         &module,
     )?;
     let instance = linker.instantiate(&mut store, &module)?;
+    libraries.bind(&mut store, &mut linker, instance, cache, |host| {
+        &mut host.archive
+    })?;
     let resolver = instance.get_func(
         &mut store,
         javawc::wasm::dynamic_class::RESOLVE_ARCHIVE_CLASS,

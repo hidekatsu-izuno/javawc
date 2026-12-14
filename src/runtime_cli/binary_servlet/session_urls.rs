@@ -34,9 +34,16 @@ impl UrlTracking {
         decode(value).map(Cow::into_owned)
     }
 
+    pub(super) fn append_requested_id(&self, raw: &str, location: &mut String) {
+        if let Some((_, _, value)) = parameters(raw).find(|(_, name, _)| self.matches(name)) {
+            write!(location, ";{}={value}", self.encoded_name).expect("writing to a string");
+        }
+    }
+
     pub(super) fn encode(
         &self,
         reference: &str,
+        context_path: &str,
         request_path: &str,
         request_query: Option<&str>,
         authority: Option<&Authority>,
@@ -56,11 +63,21 @@ impl UrlTracking {
                 "/"
             };
         }
-        if path.starts_with('/') {
-            canonical(path)?;
+        let relative;
+        let absolute = if path.starts_with('/') {
+            path
         } else {
             let directory = request_path.rsplit_once('/').map_or("", |(dir, _)| dir);
-            canonical(&format!("{directory}/{path}"))?;
+            relative = format!("{directory}/{path}");
+            &relative
+        };
+        let resolved = canonical(absolute)?;
+        if !context_path.is_empty()
+            && !resolved
+                .strip_prefix(context_path)
+                .is_some_and(|tail| tail.is_empty() || tail.starts_with('/'))
+        {
+            return None;
         }
 
         let mut encoded = prefix.to_owned();
@@ -128,7 +145,8 @@ fn local_path<'a>(
     let target: Authority = host.parse().ok()?;
     let default = if scheme == "https" { 443 } else { 80 };
     let origin_port = port(origin, default)?;
-    if !target.host().eq_ignore_ascii_case(origin.host()) || port(&target, default)? != origin_port {
+    if !target.host().eq_ignore_ascii_case(origin.host()) || port(&target, default)? != origin_port
+    {
         return None;
     }
     Some(location.split_at(location.len() - authority.len() + host.len()))
@@ -187,7 +205,7 @@ mod tests {
     #[test]
     fn replaces_the_session_parameter_without_changing_query_or_fragment() {
         let tracking = UrlTracking::new("Session#Id").unwrap();
-        let encode = |url| tracking.encode(url, "/app/start", Some("x=2"), None, "http", "new");
+        let encode = |url| tracking.encode(url, "", "/app/start", Some("x=2"), None, "http", "new");
         let rewritten = encode("item;Session%23Id=old;x=1/file?q=a#top").unwrap();
         assert_eq!(rewritten, "item;x=1/file;Session%23Id=new?q=a#top");
         assert_eq!(
@@ -212,10 +230,26 @@ mod tests {
     }
 
     #[test]
+    fn session_id_stays_inside_the_deployment() {
+        let tracking = UrlTracking::new("jsessionid").unwrap();
+        let encode =
+            |url| tracking.encode(url, "/shop", "/shop/api/start", None, None, "http", "new");
+        assert_eq!(encode("../item").as_deref(), Some("../item;jsessionid=new"));
+        assert_eq!(
+            encode("/shop/item").as_deref(),
+            Some("/shop/item;jsessionid=new")
+        );
+        for path in ["/", "/shopper", "/shop/../item", "../../item"] {
+            assert!(encode(path).is_none(), "{path}");
+        }
+    }
+
+    #[test]
     fn rewrites_only_local_urls_and_preserves_valid_relative_paths() {
         let tracking = UrlTracking::new("jsessionid").unwrap();
         let origin = "example.test:8080".parse().unwrap();
-        let encode = |url| tracking.encode(url, "/app/start", None, Some(&origin), "http", "new");
+        let encode =
+            |url| tracking.encode(url, "", "/app/start", None, Some(&origin), "http", "new");
         for (url, expected) in [
             ("../item", "../item;jsessionid=new"),
             ("..", "../;jsessionid=new"),

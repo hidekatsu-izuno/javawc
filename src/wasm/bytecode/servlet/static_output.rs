@@ -52,7 +52,7 @@ pub(super) fn service<R: Read + Seek>(
     code.extend([
         W::LocalGet(RESPONSE),
         W::RefTestNonNull(HeapType::Concrete(implementation)),
-        W::Call(linker.import(Import::ServletStaticPlan)),
+        W::Call(linker.import(Import::ServletStaticRedispatch)),
         W::LocalSet(PLAN),
         W::LocalSet(TOTAL),
         W::LocalSet(STATUS),
@@ -60,9 +60,9 @@ pub(super) fn service<R: Read + Seek>(
         W::LocalTee(ENTRY),
         W::I32Eqz,
         W::If(BlockType::Empty),
-        W::Return,
-        W::End,
     ]);
+    report_missing(class, linker, &mut code)?;
+    code.extend([W::Return, W::End]);
     apply_headers(class, linker, &mut code)?;
     code.extend([
         W::LocalGet(STATUS),
@@ -173,6 +173,69 @@ pub(super) fn service<R: Read + Seek>(
         ],
         code,
     ))
+}
+
+fn report_missing<R: Read + Seek>(
+    class: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let chars = linker.classes.load("[C")?;
+    let string = linker.runtime_string();
+    code.extend([
+        W::LocalGet(STATUS),
+        W::If(BlockType::Empty),
+        W::LocalGet(PLAN),
+        W::RefIsNull,
+        W::If(BlockType::Empty),
+        W::LocalGet(RESPONSE),
+        W::LocalGet(STATUS),
+        W::Call(emit::virtual_method(
+            class,
+            Class::HttpResponse,
+            "sendError",
+            "(I)V",
+            linker,
+        )?),
+        W::Return,
+        W::End,
+        W::LocalGet(PLAN),
+        W::RefAsNonNull,
+        W::I32Const(abi::SERVLET_STATIC_ERROR_MESSAGE),
+        W::I32Const(0),
+        W::ArrayNewDefault(chars),
+        W::Call(linker.import(Import::ServletStaticHeader)),
+        W::LocalSet(HEADER),
+        W::Drop,
+        W::LocalGet(HEADER),
+        W::RefCastNonNull(ARRAY_HEAP),
+        W::StructNew(string),
+        W::LocalSet(HEADER),
+        W::LocalGet(STATUS),
+        W::I32Const(abi::SERVLET_STATIC_INCLUDE_MISSING),
+        W::I32Eq,
+        W::If(BlockType::Empty),
+    ]);
+    exceptions::throw_new_with_message(
+        linker.exception(Builtin::FileNotFoundException),
+        W::LocalGet(HEADER),
+        code,
+    );
+    code.extend([
+        W::End,
+        W::LocalGet(RESPONSE),
+        W::LocalGet(STATUS),
+        W::LocalGet(HEADER),
+        W::Call(emit::virtual_method(
+            class,
+            Class::HttpResponse,
+            "sendError",
+            "(ILjava/lang/String;)V",
+            linker,
+        )?),
+        W::End,
+    ]);
+    Ok(())
 }
 
 fn apply_headers<R: Read + Seek>(

@@ -52,6 +52,7 @@ const OBJECT: &str = "()Ljava/lang/Object;";
 const SINGLE: &str = "()I";
 const RANGE: &str = "([BII)I";
 const FULLY: &str = "([BII)V";
+const RESOLVE_CLASS: &str = "(Ljava/io/ObjectStreamClass;)Ljava/lang/Class;";
 const HEADER: &str = "readStreamHeader";
 const OVERRIDE_METHOD: &str = "readObjectOverride";
 
@@ -61,6 +62,7 @@ pub(in crate::wasm::bytecode) enum Method {
     SetFilter,
     Init(bool),
     Header,
+    ResolveClass,
     Object {
         shared: bool,
     },
@@ -90,6 +92,7 @@ impl Method {
         ("<init>", INITIALIZE, Self::Init(false)),
         ("<init>", VOID, Self::Init(true)),
         (HEADER, VOID, Self::Header),
+        ("resolveClass", RESOLVE_CLASS, Self::ResolveClass),
         ("readObject", OBJECT, Self::Object { shared: true }),
         ("readUnshared", OBJECT, Self::Object { shared: false }),
         (OVERRIDE_METHOD, OBJECT, Self::Override),
@@ -147,7 +150,7 @@ impl Method {
 
     pub fn flags(self) -> u16 {
         match self {
-            Self::Init(true) | Self::Header | Self::Override => PROTECTED,
+            Self::Init(true) | Self::Header | Self::Override | Self::ResolveClass => PROTECTED,
             Self::GetFilter | Self::SetFilter | Self::Object { shared: true } => PUBLIC | FINAL,
             _ => PUBLIC,
         }
@@ -157,9 +160,11 @@ impl Method {
         match self {
             Self::GetFilter | Self::SetFilter => &[],
             Self::Header => &["java/io/IOException", "java/io/StreamCorruptedException"],
-            Self::Object { .. } | Self::Override | Self::DefaultFields | Self::ReadFields => {
-                &["java/io/IOException", "java/lang/ClassNotFoundException"]
-            }
+            Self::Object { .. }
+            | Self::Override
+            | Self::ResolveClass
+            | Self::DefaultFields
+            | Self::ReadFields => &["java/io/IOException", "java/lang/ClassNotFoundException"],
             _ => &["java/io/IOException"],
         }
     }
@@ -203,6 +208,7 @@ impl Method {
                 put(class, OVERRIDE, 0, [W::I32Const(1)], &mut code);
                 vec![]
             }
+            Self::ResolveClass => graph::resolve_class(linker, &mut code)?,
             Self::Header => read_header(class, linker, &mut code)?,
             Self::Object { shared } => read_object(class, shared, linker, &mut code)?,
             Self::DefaultFields | Self::ReadFields => graph::callback::read_fields(

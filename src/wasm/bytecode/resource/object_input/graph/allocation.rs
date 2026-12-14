@@ -1,7 +1,7 @@
 //! Allocation of ordinary serializable archive classes.
 
 use super::*;
-use crate::java::classfile::{ABSTRACT, INTERFACE, PRIVATE, STATIC};
+use crate::java::classfile::{ABSTRACT, INTERFACE, PRIVATE, PUBLIC, STATIC};
 use crate::wasm::bytecode::resource::serialization::{self, Target};
 
 pub(in crate::wasm::bytecode) struct Dispatch {
@@ -68,10 +68,12 @@ pub(in crate::wasm::bytecode) fn factory<R: Read + Seek>(
         linker,
     )?;
     let (stream_uid, local_uid, instance, message) = (2, 3, 4, 5);
-    let custom = linker
-        .classes
-        .file(target)
-        .is_some_and(|file| serialization::persistent::declaration(&file).is_some());
+    let external = linker.classes.load_builtin(serialization::EXTERNALIZABLE);
+    let custom = !linker.classes.is_assignable(target, external)
+        && linker
+            .classes
+            .file(target)
+            .is_some_and(|file| serialization::persistent::declaration(&file).is_some());
     let mut code = Vec::new();
     if custom {
         code.extend([W::Call(class), W::Call(metadata), W::LocalSet(instance)]);
@@ -181,12 +183,12 @@ fn constructor<R: Read + Seek>(target: u32, linker: &mut Linker<R>) -> Result<Co
     let externalizable = linker
         .classes
         .load_builtin(Builtin::Document(documents::Class::Externalizable));
-    if linker.classes.is_assignable(target, externalizable) {
-        return Ok(Constructor::Custom);
-    }
-
+    let external = linker.classes.is_assignable(target, externalizable);
     let mut child = target;
     let parent = loop {
+        if external {
+            break target;
+        }
         if serialization::platform::linked(child, linker).is_some() {
             return Ok(Constructor::Valid(None));
         }
@@ -219,7 +221,13 @@ fn constructor<R: Read + Seek>(target: u32, linker: &mut Linker<R>) -> Result<Co
         return Ok(Constructor::Custom);
     };
     if !file.methods.iter().any(|method| {
-        method.name == "<init>" && method.descriptor == "()V" && method.access & PRIVATE == 0
+        method.name == "<init>"
+            && method.descriptor == "()V"
+            && if external {
+                method.access & PUBLIC != 0
+            } else {
+                method.access & PRIVATE == 0
+            }
     }) {
         return Ok(Constructor::Invalid("no valid constructor"));
     }

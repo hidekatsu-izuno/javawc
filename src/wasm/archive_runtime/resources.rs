@@ -128,17 +128,21 @@ impl Payload {
     }
 
     pub fn resource(&mut self, pack: &mut Builder, name: &str, bytes: &[u8]) -> Result<()> {
-        if name.ends_with(".class") {
+        let owner = crate::wasm::split::resource_owner(name, bytes);
+        let start = pack.hashes.len();
+        let result = if name.ends_with(".class") && bytes.len() > 8 {
             let plan = image::encode(bytes, false)?;
             self.push(pack.block(DECLARATION, bytes, &plan)?, bytes.len())
         } else if archive::is_archive(name, bytes) {
             self.archive(pack, bytes, false, 0)
-        } else if (1..=SMALL).contains(&bytes.len()) {
+        } else if owner == 0 && (1..=SMALL).contains(&bytes.len()) {
             self.small.push(bytes.to_vec());
             self.push(u32::MAX, bytes.len())
         } else {
             self.bytes(pack, bytes)
-        }
+        };
+        crate::wasm::split::mark(owner, &pack.hashes[start..]);
+        result
     }
 
     // Defer small resources until we know which ones repeat. Their logical
@@ -245,6 +249,10 @@ impl Builder {
         let id = u32::try_from(self.ids.len())?;
         self.ids.insert((kind, hash), id);
         self.hashes.push(hash);
+        if self.blocks.is_empty() {
+            // Patch the count in place when all deduplicated blocks are known.
+            self.blocks.extend(0u32.to_le_bytes());
+        }
         self.blocks
             .push(kind | if stored.len() < length { COMPRESSED } else { 0 });
         put(&mut self.blocks, bytes.len())?;
@@ -272,12 +280,17 @@ impl Builder {
 
     pub fn finish(mut self) -> Result<Option<Vec<u8>>> {
         self.pack_indexes()?;
+        crate::wasm::split::blocks(&self.hashes);
         if self.ids.is_empty() && self.tables.is_empty() {
             return Ok(None);
         }
-        let mut data = Vec::new();
-        put(&mut data, self.ids.len())?;
-        data.extend(self.blocks);
+        let mut data = self.blocks;
+        if data.is_empty() {
+            // A table for an empty resource has no physical blocks.
+            put(&mut data, 0)?;
+        } else {
+            data[..4].copy_from_slice(&u32::try_from(self.ids.len())?.to_le_bytes());
+        }
         put(&mut data, self.tables.len())?;
         data.extend(self.tables);
         data.extend(self.linked);
@@ -389,6 +402,11 @@ impl ResourceFile {
 
 impl Store {
     pub fn register(&mut self, section: &[u8]) -> Result<()> {
+        self.register_owned(Bytes::copy_from_slice(section))
+    }
+
+    /// Take ownership of a reconstructed pack so records can share its storage.
+    pub fn register_owned(&mut self, section: Bytes) -> Result<()> {
         self.records.lock().unwrap().register(section)
     }
 
@@ -452,10 +470,8 @@ struct Records {
 }
 
 impl Records {
-    fn register(&mut self, section: &[u8]) -> Result<()> {
+    fn register(&mut self, storage: Bytes) -> Result<()> {
         let base = self.blocks.len();
-        // Keep one owned section, never the original module or one allocation per record.
-        let storage = Bytes::copy_from_slice(section);
         let mut data = Input(&storage);
         for _ in 0..data.size()? {
             let kind = data.take(1)?[0];
@@ -610,6 +626,28 @@ impl Records {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn owned_pack_keeps_original_storage_after_registration() -> Result<()> {
+        let body = b"uncompressed split resource";
+        let mut builder = Builder::default();
+        let mut payload = Payload::default();
+        payload.bytes(&mut builder, body)?;
+        let key = payload.finish(&mut builder)?;
+        let packed = builder.finish()?.unwrap();
+        let original = packed
+            .windows(body.len())
+            .find(|w| *w == body)
+            .unwrap()
+            .as_ptr();
+        let mut store = Store::default();
+        store.register_owned(packed.into())?;
+        let view = store.read(key, 0, body.len())?;
+        assert_eq!(view.as_ptr(), original);
+        drop(store);
+        assert_eq!(&view[..], body);
+        Ok(())
+    }
 
     #[test]
     fn hc9_is_shared_across_views_and_reads_cross_block_ranges() -> Result<()> {

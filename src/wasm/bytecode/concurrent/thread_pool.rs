@@ -1,9 +1,12 @@
 //! Guest ThreadPoolExecutor and fixed-size executor factories.
 
 mod configuration;
+mod counted;
 mod delegated;
 mod execute;
-mod fork_join;
+pub(super) mod fork_join;
+mod fork_queue;
+mod fork_task;
 mod lifecycle;
 mod scheduled;
 
@@ -79,11 +82,18 @@ const BLOCKING_QUEUE: Builtin = Builtin::Concurrent(Class::BlockingQueue);
 pub(in crate::wasm::bytecode) enum Kind {
     ForkPool,
     ForkFactory,
+    ManagedBlocker,
     DefaultForkFactory,
     ForkThread,
     ForkAdapter,
     ForkTask,
     SubmittedTask,
+    RecursiveTask,
+    RecursiveAction,
+    CountedCompleter,
+    TaskComputation,
+    ForkSubmission,
+    AdaptedCallable,
     Pool,
     Worker,
     Handler,
@@ -140,6 +150,7 @@ impl Kind {
         match self {
             ForkPool => "java/util/concurrent/ForkJoinPool",
             ForkFactory => "java/util/concurrent/ForkJoinPool$ForkJoinWorkerThreadFactory",
+            ManagedBlocker => "java/util/concurrent/ForkJoinPool$ManagedBlocker",
             DefaultForkFactory => {
                 "java/util/concurrent/ForkJoinPool$DefaultForkJoinWorkerThreadFactory"
             }
@@ -147,6 +158,12 @@ impl Kind {
             ForkAdapter => "javawc/internal/ForkJoinThreadFactory",
             ForkTask => "java/util/concurrent/ForkJoinTask",
             SubmittedTask => "javawc/internal/SubmittedForkJoinTask",
+            RecursiveTask => "java/util/concurrent/RecursiveTask",
+            RecursiveAction => "java/util/concurrent/RecursiveAction",
+            CountedCompleter => "java/util/concurrent/CountedCompleter",
+            TaskComputation => "javawc/internal/ForkTaskComputation",
+            ForkSubmission => "javawc/internal/ForkSubmission",
+            AdaptedCallable => "javawc/internal/ForkAdaptedCallable",
             Pool => "java/util/concurrent/ThreadPoolExecutor",
             Worker => "java/util/concurrent/ThreadPoolExecutor$Worker",
             Handler => "java/util/concurrent/RejectedExecutionHandler",
@@ -177,7 +194,7 @@ impl Kind {
     pub(super) fn parent(self) -> Builtin {
         match self {
             ForkThread => Builtin::Thread,
-            SubmittedTask => builtin(ForkTask),
+            SubmittedTask | RecursiveTask | RecursiveAction | CountedCompleter => builtin(ForkTask),
             Pool | ForkPool => Builtin::Concurrent(Class::AbstractExecutorService),
             DelegatedScheduled | FinalizableSingle | AutoShutdownSingle => builtin(Delegated),
             ScheduledPool => builtin(Pool),
@@ -190,12 +207,12 @@ impl Kind {
     pub(super) fn access(self) -> u16 {
         use crate::java::classfile::{ABSTRACT, FINAL, INTERFACE};
         match self {
-            ForkTask => PUBLIC | ABSTRACT,
-            DefaultForkFactory | ForkAdapter | SubmittedTask => FINAL,
-            ForkFactory | Handler | ScheduledService | ScheduledFuture | RunnableScheduled => {
-                PUBLIC | ABSTRACT | INTERFACE
-            }
-            Worker | ScheduledTask | AutoShutdownAction => FINAL,
+            ForkTask | RecursiveTask | RecursiveAction | CountedCompleter => PUBLIC | ABSTRACT,
+            DefaultForkFactory | ForkAdapter | SubmittedTask | TaskComputation
+            | AdaptedCallable => FINAL,
+            ForkFactory | ManagedBlocker | Handler | ScheduledService | ScheduledFuture
+            | RunnableScheduled => PUBLIC | ABSTRACT | INTERFACE,
+            Worker | ScheduledTask | AutoShutdownAction | ForkSubmission => FINAL,
             Delegated | DelegatedScheduled | FinalizableSingle | AutoShutdownSingle
             | DelayedWorkQueue => 0,
             _ => PUBLIC,
@@ -207,7 +224,10 @@ impl Kind {
             DefaultForkFactory => &[Builtin::Concurrent(Class::Pool(ForkFactory))],
             ForkAdapter => &[Builtin::Sam(sam::THREAD_FACTORY)],
             ForkTask => &[Builtin::Concurrent(Class::Future), Builtin::Serializable],
-            Worker | AutoShutdownAction => &[Builtin::Sam(sam::RUNNABLE)],
+            SubmittedTask => &[super::executor::RUNNABLE_FUTURE],
+            TaskComputation => &[Builtin::Sam(sam::CALLABLE), Builtin::Sam(sam::RUNNABLE)],
+            AdaptedCallable => &[Builtin::Sam(sam::CALLABLE)],
+            Worker | AutoShutdownAction | ForkSubmission => &[Builtin::Sam(sam::RUNNABLE)],
             Delegated | ScheduledService => &[super::executor::EXECUTOR_SERVICE],
             ScheduledFuture => &[
                 Builtin::Concurrent(Class::Delayed),
@@ -232,8 +252,13 @@ impl Kind {
     pub(super) fn fields(self) -> &'static [ValType] {
         match self {
             ForkPool => fork_join::FIELDS,
+            ForkSubmission => &[PAYLOAD; 5],
             ForkThread => &[PAYLOAD, ValType::I32],
-            ForkAdapter | ForkTask => &[PAYLOAD],
+            ForkAdapter | TaskComputation | AdaptedCallable => &[PAYLOAD],
+            RecursiveTask => &[PAYLOAD],
+            CountedCompleter => &[PAYLOAD, ValType::I32],
+            SubmittedTask => &[PAYLOAD, PAYLOAD, ValType::I32, ValType::I32],
+            ForkTask => &[PAYLOAD, ValType::I32, ValType::I32],
             Pool => &[
                 ValType::I32,
                 ValType::I32,
@@ -291,12 +316,17 @@ pub(super) enum Method {
     Delegate(delegated::Operation),
     Scheduled(scheduled::Method),
     Fork(fork_join::Method),
+    Task(fork_task::Method),
+    Counted(counted::Method),
+    Queue(fork_queue::Method),
 }
 
 impl Method {
     pub(super) fn since(self) -> u16 {
         match self {
             Self::Fork(method) => method.since(),
+            Self::Queue(fork_queue::Method::WorkerSubmission) => 9,
+            Self::Task(method) => method.since(),
             Self::Delegate(method) => method.since(),
             _ => 8,
         }
@@ -304,6 +334,9 @@ impl Method {
 
     pub(super) fn find(class: Class, name: &str, descriptor: &str) -> Option<Self> {
         Self::operation(class, name, descriptor)
+            .or_else(|| fork_queue::Method::operation(class, name, descriptor).map(Self::Queue))
+            .or_else(|| counted::Method::operation(class, name, descriptor).map(Self::Counted))
+            .or_else(|| fork_task::Method::operation(class, name, descriptor).map(Self::Task))
             .or_else(|| fork_join::Method::operation(class, name, descriptor).map(Self::Fork))
             .or_else(|| delegated::Operation::find(class, name, descriptor).map(Self::Delegate))
             .or_else(|| scheduled::Method::find(class, name, descriptor).map(Self::Scheduled))
@@ -312,6 +345,9 @@ impl Method {
     pub(super) fn signatures(class: Class) -> impl Iterator<Item = (&'static str, &'static str)> {
         Self::operation_signatures(class)
             .chain(fork_join::Method::operation_signatures(class))
+            .chain(fork_task::Method::operation_signatures(class))
+            .chain(counted::Method::operation_signatures(class))
+            .chain(fork_queue::Method::operation_signatures(class))
             .chain(delegated::Operation::signatures(class))
             .chain(scheduled::Method::signatures(class))
     }
@@ -371,6 +407,9 @@ impl Method {
             Self::Reject(Handler) => PUBLIC | crate::java::classfile::ABSTRACT,
             Self::RunHook => PROTECTED,
             Self::Fork(method) => method.flags(),
+            Self::Task(method) => method.flags(),
+            Self::Counted(method) => method.flags(),
+            Self::Queue(method) => method.flags(),
             Self::Delegate(method) => method.flags(),
             Self::Scheduled(method) => method.flags(),
             Self::AddWorker | Self::WorkerExit => crate::java::classfile::PRIVATE,
@@ -410,6 +449,9 @@ impl Method {
     ) -> Result<Vec<ValType>> {
         match self {
             Self::Fork(method) => method.emit(class, linker, code),
+            Self::Task(method) => method.emit(class, linker, code),
+            Self::Counted(method) => method.emit(class, linker, code),
+            Self::Queue(method) => method.emit(class, linker, code),
             Self::Init(factory, handler) => init(class, factory, handler, linker, code),
             Self::Factory { cached, supplied } => factory(cached, supplied, linker, code),
             Self::PolicyInit | Self::RunHook | Self::OnShutdown => Ok(Vec::new()),

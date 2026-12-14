@@ -116,7 +116,12 @@ impl Builder {
         if let Some(&key) = self.jar_keys.get(&digest) {
             return Ok(key);
         }
+        let start = self.hashes.len();
         let key = self.virtual_jar(&virtualize(bytes, true)?)?;
+        crate::wasm::split::mark(
+            crate::wasm::split::resource_owner("", bytes),
+            &self.hashes[start..],
+        );
         self.jar_keys.insert(digest, key);
         Ok(key)
     }
@@ -157,11 +162,19 @@ impl Payload {
             let end = start
                 .checked_add(usize::try_from(f.size())?)
                 .context("oversized ZIP member")?;
-            spans.push((start, end, name.ends_with(".class"), nested(&name)));
+            let owner = if nested(&name) {
+                crate::wasm::split::resource_owner(
+                    &name,
+                    bytes.get(start..end).context("invalid nested JAR")?,
+                )
+            } else {
+                0
+            };
+            spans.push((start, end, name.ends_with(".class"), nested(&name), owner));
         }
         spans.sort_unstable();
         let mut pos = 0;
-        for (start, end, class, nested) in spans {
+        for (start, end, class, nested, owner) in spans {
             ensure!(
                 start >= pos && end <= bytes.len(),
                 "invalid ZIP member bounds"
@@ -175,7 +188,7 @@ impl Payload {
                     && pack
                         .ids
                         .contains_key(&(super::RAW, openssl::sha::sha256(value))));
-            if class || archive || share {
+            if (class && value.len() > 8) || archive || share {
                 self.bytes(pack, &bytes[pos..start])?;
                 if class {
                     if preserve {
@@ -184,7 +197,9 @@ impl Payload {
                         self.resource(pack, "entry.class", value)?;
                     }
                 } else if archive {
+                    let first = pack.hashes.len();
                     self.archive(pack, value, false, depth + 1)?;
+                    crate::wasm::split::mark(owner, &pack.hashes[first..]);
                 } else {
                     self.bytes(pack, value)?;
                 }

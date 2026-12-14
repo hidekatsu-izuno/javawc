@@ -178,8 +178,10 @@ fn provider_input<R: Read + Seek>(
         W::LocalGet(1),
         W::LocalGet(2),
         W::Call(open),
-        W::Call(wrap),
+        W::LocalSet(OPTION),
     ]);
+    channel::mark_stream_channel(OPTION, linker, code);
+    code.extend([W::LocalGet(OPTION), W::Call(wrap)]);
     Ok(vec![ValType::I32, PAYLOAD])
 }
 

@@ -17,8 +17,9 @@ use crate::wasm::bytecode::{
     boxing::Primitive,
     concat::{self, Argument},
     exceptions::{self, Builtin, PAYLOAD},
+    instant::static_call,
     link::Linker,
-    nio,
+    nio, writers,
 };
 
 const BYTE: &str = "(I)V";
@@ -31,6 +32,9 @@ const BYTE_BUFFER: &str = "(Ljava/nio/ByteBuffer;)V";
 pub(in crate::wasm::bytecode) enum Method {
     Abstract,
     Noop,
+    NullFactory,
+    NullWrite(bool),
+    NullClose,
     Ready,
     Listener,
     Array,
@@ -66,8 +70,16 @@ impl Method {
         Self::operation(class, name, descriptor)
     }
 
-    pub fn standard(name: &str, descriptor: &str) -> Option<Self> {
+    pub fn standard(owner: Builtin, name: &str, descriptor: &str) -> Option<Self> {
+        if owner == Builtin::NullOutputStream {
+            return Some(match (name, descriptor) {
+                ("write", BYTE | RANGE) => Self::NullWrite(descriptor == RANGE),
+                ("close", "()V") => Self::NullClose,
+                _ => return None,
+            });
+        }
         Some(match (name, descriptor) {
+            ("nullOutputStream", "()Ljava/io/OutputStream;") => Self::NullFactory,
             ("write", BYTE) => Self::Abstract,
             ("write", ARRAY) => Self::Array,
             ("write", RANGE) => Self::Range,
@@ -76,8 +88,11 @@ impl Method {
         })
     }
 
-    pub fn standard_signatures() -> impl Iterator<Item = (&'static str, &'static str)> {
+    pub fn standard_signatures(
+        owner: Builtin,
+    ) -> impl Iterator<Item = (&'static str, &'static str)> {
         [
+            ("nullOutputStream", "()Ljava/io/OutputStream;"),
             ("write", BYTE),
             ("write", ARRAY),
             ("write", RANGE),
@@ -85,6 +100,7 @@ impl Method {
             ("close", "()V"),
         ]
         .into_iter()
+        .filter(move |&(name, descriptor)| Self::standard(owner, name, descriptor).is_some())
     }
 
     pub fn emit<R: Read + Seek>(
@@ -97,6 +113,42 @@ impl Method {
         match self {
             Self::Abstract => code.push(W::Unreachable),
             Self::Noop => {}
+            Self::NullFactory => {
+                let sink = linker.builtin_instance(Builtin::NullOutputStream);
+                code.push(W::StructNewDefault(sink));
+            }
+            Self::NullWrite(range) => {
+                // Validate before checking the closed flag, including empty writes.
+                if range {
+                    let array = linker.classes.load("[B")?;
+                    let check = static_call(
+                        class,
+                        Builtin::Objects,
+                        "checkFromIndexSize",
+                        "(III)I",
+                        linker,
+                    )?;
+                    code.extend([W::LocalGet(2), W::LocalGet(3)]);
+                    standard_array_length(array, linker, &mut code);
+                    code.extend([W::Call(check), W::Drop]);
+                }
+                code.extend(emit::get(class, 0, 0));
+                code.push(W::If(BlockType::Empty));
+                exceptions::throw_new_with_message(
+                    linker.exception(Builtin::IOException),
+                    W::Call(concat::word("Stream closed", linker)),
+                    &mut code,
+                );
+                code.push(W::End);
+            }
+            Self::NullClose => {
+                code.extend([
+                    W::LocalGet(0),
+                    emit::cast(class),
+                    W::I32Const(1),
+                    emit::set(class, 0),
+                ]);
+            }
             Self::Ready => {
                 code.extend(asynchronous::request_state(
                     class,
@@ -112,7 +164,7 @@ impl Method {
             Self::Array => {
                 let array = linker.classes.load("[B")?;
                 code.extend([W::LocalGet(0), W::LocalGet(1), W::I32Const(0)]);
-                array_length(array, linker, &mut code);
+                standard_array_length(array, linker, &mut code);
                 code.push(W::Call(call("write", RANGE, linker)?));
             }
             Self::Range | Self::Bytes => {
@@ -389,6 +441,15 @@ fn print_value<R: Read + Seek>(
     } else {
         Vec::new()
     })
+}
+
+fn standard_array_length<R: Read + Seek>(
+    array: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) {
+    writers::check_nonnull(1, "Cannot read the array length", "b", linker, code);
+    code.extend([W::LocalGet(1), emit::cast(array), W::ArrayLen]);
 }
 
 fn array_length<R: Read + Seek>(array: u32, linker: &mut Linker<R>, code: &mut Vec<W<'static>>) {

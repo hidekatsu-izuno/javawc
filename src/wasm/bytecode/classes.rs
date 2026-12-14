@@ -362,6 +362,9 @@ impl<R: Read + Seek> Classes<R> {
                 .get(name)
                 .context("archive class source missing")?;
             let bytes = self.archive.read_entry(unit, entry)?;
+            if crate::wasm::split::enabled() {
+                crate::wasm::split::mark_unit(unit, openssl::sha::sha256(&bytes));
+            }
             pack.link(key, &bytes, false)?;
         }
         Ok(())
@@ -499,6 +502,10 @@ impl<R: Read + Seek> Classes<R> {
                     && candidate.manifest.get("Manifest-Version").is_some())
                 .then_some(id)
             })
+    }
+
+    pub(super) fn manifest_links(&self) -> &std::collections::BTreeMap<String, Vec<String>> {
+        &self.archive.manifest_links
     }
 
     pub fn archive_location(&self, unit: usize) -> String {
@@ -1334,6 +1341,14 @@ impl<R: Read + Seek> Classes<R> {
         self.archive.resource_is_multi_release(entry)
     }
 
+    pub fn directory_metadata(&self, entry: ResourceEntry) -> Option<std::fs::Metadata> {
+        self.archive.directory_metadata(entry)
+    }
+
+    pub fn shared_jar_member(&self, entry: ResourceEntry) -> Option<((usize, usize), &str)> {
+        self.archive.shared_jar_member(entry)
+    }
+
     pub fn resource_is_zip(&self, entry: ResourceEntry) -> bool {
         self.archive.resource_is_zip(entry)
     }
@@ -1438,16 +1453,16 @@ impl<R: Read + Seek> Classes<R> {
                         continue;
                     }
                     if let Some(builtin) = Builtin::by_name(&name) {
-                        let since = builtin.since();
-                        ensure!(
-                            since <= self.target.release(),
-                            "class {name} requires Java {since} or later"
-                        );
-                        ensure!(
-                            builtin.available(self.target.release()),
-                            "class {name} is unavailable on Java {}",
-                            self.target.release()
-                        );
+                        // A supported classfile can refer to APIs from a later
+                        // release. Resolve that reference at its Java use site,
+                        // including when it is a superclass or superinterface.
+                        if !builtin.available(self.target.release()) {
+                            return Err(trace(
+                                LinkageFailure::missing_class(&name).into(),
+                                &visiting,
+                                self,
+                            ));
+                        }
                         self.load_builtin(builtin);
                         continue;
                     }
@@ -2101,6 +2116,13 @@ impl<R: Read + Seek> Classes<R> {
                         DefinitionError::Version,
                         format_args!("{message}"),
                     ))
+                } else if let Some(format) = error.downcast_ref::<crate::java::ClassFormatFailure>()
+                {
+                    let message = format.message(Some(class));
+                    error.context(LinkageFailure::definition(
+                        DefinitionError::Format,
+                        format_args!("{message}"),
+                    ))
                 } else {
                     error
                 }
@@ -2568,7 +2590,8 @@ impl<R> Classes<R> {
             Builtin::HttpUrlConnection => super::resource::HTTP_URL_CONNECTION_FIELDS,
             Builtin::HttpRetryException => super::resource::HTTP_RETRY_FIELDS,
             Builtin::JarUrlConnection => &[PAYLOAD, PAYLOAD],
-            Builtin::ArchiveJarUrlConnection => &[PAYLOAD],
+            Builtin::ArchiveJarUrlConnection => &[PAYLOAD, PAYLOAD],
+            Builtin::DefaultFileNameMap if self.target.release() == 8 => &[PAYLOAD, ValType::I32],
             Builtin::LiveHttpUrlConnection => &[
                 ValType::Ref(wasm_encoder::RefType::EXTERNREF),
                 PAYLOAD,
@@ -2579,7 +2602,7 @@ impl<R> Classes<R> {
             Builtin::HttpUrlRequestOutputStream => {
                 &[ValType::Ref(wasm_encoder::RefType::EXTERNREF)]
             }
-            Builtin::FileUrlConnection => &[PAYLOAD],
+            Builtin::FileUrlConnection => &[PAYLOAD, ValType::I32],
             Builtin::ArchiveInputStream => &[
                 ValType::I32,
                 ValType::I32,
@@ -2600,7 +2623,9 @@ impl<R> Classes<R> {
             Builtin::ObjectBlockInputStream => super::resource::object_input::block::FIELDS,
             Builtin::PushbackInputStream => super::resource::data_input::pushback::FIELDS,
             Builtin::BufferedInputStream => super::resource::buffered::FIELDS,
-            Builtin::NullInputStream | Builtin::WasiInputStream => &[ValType::I32],
+            Builtin::NullInputStream | Builtin::NullOutputStream | Builtin::WasiInputStream => {
+                &[ValType::I32]
+            }
             Builtin::DecodedInput => super::resource::decoded_input::FIELDS,
             Builtin::DigestInputStream => &[PAYLOAD, ValType::I32],
             Builtin::Collections(class) => class.fields(),

@@ -24,7 +24,7 @@ use wasmtime::{
 use wasmtime_wasi::runtime;
 use wasmtime_wasi_http::Error;
 
-use crate::runtime_cli::http_tls::Pool;
+use crate::runtime_cli::http_tls::{Pool, expect};
 
 use super::super::{Runtime, stages};
 use super::{
@@ -95,6 +95,8 @@ impl Delivery {
 pub(super) struct HttpTask {
     pushes: Option<Arc<push::Dispatch>>,
     job: Mutex<Option<Job>>,
+    interrupted: AtomicBool,
+    exchange: Option<expect::Exchange>,
     mode: i32,
     client: Arc<ClientTasks>,
     completed: Arc<AtomicBool>,
@@ -152,6 +154,8 @@ impl ClientTasks {
         Ok(HttpTask {
             pushes: None,
             job: Mutex::new(Some(job)),
+            interrupted: AtomicBool::new(false),
+            exchange: None,
             mode,
             client: Arc::clone(self),
             completed,
@@ -397,15 +401,37 @@ impl HttpTask {
         }))
     }
 
-    fn release(&self, interrupt: bool) {
-        let queued = self
+    // A dependent stage may interrupt the exchange while its source
+    // remains pending. Deliver the result through the source's executor.
+    fn interrupt(&self) {
+        self.interrupted.store(true, Ordering::Release);
+        if self
             .activation
             .lock()
             .expect("HTTP executor admission")
-            .take()
-            .is_some();
+            .is_none()
+        {
+            self.abort_transfer();
+        }
+    }
+
+    fn abort_transfer(&self) {
+        if let Some(Job::Transfer(job)) = self.job.lock().expect("HTTP task").as_ref() {
+            job.abort();
+        }
+    }
+
+    fn release(&self, interrupt: bool) {
+        // cancel(false) detaches the result. A queued executor still owns
+        // admission and can run the request after the future is cancelled.
+        if interrupt {
+            self.activation
+                .lock()
+                .expect("HTTP executor admission")
+                .take();
+        }
         if let Some(Job::Transfer(job)) = self.job.lock().expect("HTTP task").take()
-            && (interrupt || queued)
+            && interrupt
         {
             job.abort();
         }
@@ -421,7 +447,11 @@ impl HttpTask {
             .expect("HTTP executor admission")
             .take()
         {
-            let _ = admit.send(());
+            if self.interrupted.load(Ordering::Acquire) {
+                self.abort_transfer();
+            } else {
+                let _ = admit.send(());
+            }
         }
     }
 }
@@ -535,6 +565,30 @@ pub(super) fn link<T: 'static>(
     )?;
     linker.func_wrap(
         abi::MODULE,
+        Import::HttpReceiving.name(),
+        |caller: Caller<'_, T>, task: Option<Rooted<ExternRef>>| -> Result<i32> {
+            let Some(task) = task else { return Ok(0) };
+            let task = host_data::<HttpTask, T>(&caller, &task)?;
+            Ok(i32::from(
+                task.exchange
+                    .as_ref()
+                    .is_some_and(expect::Exchange::started)
+                    && !task.completed.load(Ordering::Acquire),
+            ))
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::InterruptHttp.name(),
+        |caller: Caller<'_, T>, task: Option<Rooted<ExternRef>>| -> Result<()> {
+            if let Some(task) = task {
+                host_data::<HttpTask, T>(&caller, &task)?.interrupt();
+            }
+            Ok(())
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
         Import::ReleaseHttp.name(),
         |caller: Caller<'_, T>, task: Option<Rooted<ExternRef>>, interrupt: i32| -> Result<()> {
             if let Some(task) = task {
@@ -614,6 +668,10 @@ fn start<T>(
         replay: super::Replay::policy(features, Some(runtime(caller.data_mut()))),
         observe_chunk_control: features & abi::HTTP_OBSERVE_CHUNK_CONTROL != 0,
         header_limit: super::header_limit(runtime(caller.data_mut()), release),
+        receive_settings: Some(super::h2_receive_settings(
+            runtime(caller.data_mut()),
+            release,
+        )),
         interim_limit: (features & abi::HTTP_ENFORCE_INTERIM_LIMIT != 0)
             .then(|| interim::limit(runtime(caller.data_mut()), release))
             .unwrap_or_default(),
@@ -661,13 +719,16 @@ fn spawn_inner(
     let (activate, admitted) = (scheduling == abi::HTTP_EXECUTOR_DEFERRED)
         .then(tokio::sync::oneshot::channel)
         .unzip();
+    let exchange = expect::Exchange::default();
+    let progress = exchange.clone();
     let mut job = tasks.schedule(options.mode, wake_stages, scheduling != 0, async move {
         if let Some(admitted) = admitted {
             admitted.await.map_err(|_| Error::HttpProtocolError)?;
         }
         let request = request.ok_or(Error::HttpRequestUriInvalid)?;
-        transfer(request, options, Some(&owner)).await
+        transfer(request, options, Some(&owner), Some(&progress)).await
     })?;
+    job.exchange = Some(exchange);
     job.upload = upload;
     job.tls_callbacks = tls_callbacks;
     job.cookies = cookies;
@@ -710,6 +771,9 @@ fn poll<T>(
         return Ok((abi::HTTP_PENDING, None));
     }
     let result = job.poll(wait)?;
+    if result.is_some() && job.interrupted.load(Ordering::Acquire) {
+        return Ok((abi::HTTP_REQUEST_CANCELLED, None));
+    }
     if pushes.is_some() {
         push::pump(&mut caller.as_context_mut(), runtime)?;
     }

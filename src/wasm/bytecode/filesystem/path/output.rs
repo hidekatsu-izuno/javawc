@@ -1,5 +1,7 @@
 //! File output operations and their Java stream wrappers.
 
+mod text;
+
 use std::io::{Read, Seek};
 
 use anyhow::Result;
@@ -23,18 +25,26 @@ use super::{Class, Layout, cast, channel, contents::Cleanup, input, system::EXTE
 
 const OPTIONS: &str = "(Ljava/nio/file/Path;[Ljava/nio/file/OpenOption;)Ljava/io/OutputStream;";
 const WRITE_BYTES: &str = "(Ljava/nio/file/Path;[B[Ljava/nio/file/OpenOption;)Ljava/nio/file/Path;";
+const WRITE_TEXT: &str =
+    "(Ljava/nio/file/Path;Ljava/lang/CharSequence;[Ljava/nio/file/OpenOption;)Ljava/nio/file/Path;";
+const WRITE_TEXT_CHARSET: &str = "(Ljava/nio/file/Path;Ljava/lang/CharSequence;Ljava/nio/charset/Charset;[Ljava/nio/file/OpenOption;)Ljava/nio/file/Path;";
+const WRITE_LINES: &str =
+    "(Ljava/nio/file/Path;Ljava/lang/Iterable;[Ljava/nio/file/OpenOption;)Ljava/nio/file/Path;";
+const WRITE_LINES_CHARSET: &str = "(Ljava/nio/file/Path;Ljava/lang/Iterable;Ljava/nio/charset/Charset;[Ljava/nio/file/OpenOption;)Ljava/nio/file/Path;";
+const BUFFER: &str = "(Ljava/nio/file/Path;[Ljava/nio/file/OpenOption;)Ljava/io/BufferedWriter;";
+const BUFFER_CHARSET: &str = "(Ljava/nio/file/Path;Ljava/nio/charset/Charset;[Ljava/nio/file/OpenOption;)Ljava/io/BufferedWriter;";
 const WRITE_RANGE: &str = "([BII)V";
 const BUFFER_SIZE: i32 = 8192;
-const FILE_SYSTEM: &str = "()Ljava/nio/file/FileSystem;";
-const PROVIDER: &str = "()Ljava/nio/file/spi/FileSystemProvider;";
 
 #[derive(Clone, Copy)]
 pub(in crate::wasm::bytecode) enum Method {
     Stream,
     Bytes,
+    Text(bool),
+    Lines(bool),
     Buffer(bool),
     Open,
-    Unsupported,
+    ProviderStream,
     Write(WriteInput),
     Close,
 }
@@ -50,9 +60,11 @@ impl Method {
         [pub(super) fn] class, name, descriptor => Self;
         (Class::Files, "newOutputStream", OPTIONS) => Self::Stream,
         (Class::Files, "write", WRITE_BYTES) => Self::Bytes,
-        (Class::Files, "newBufferedWriter", "(Ljava/nio/file/Path;[Ljava/nio/file/OpenOption;)Ljava/io/BufferedWriter;") => Self::Buffer(false),
-        (Class::Files, "newBufferedWriter", "(Ljava/nio/file/Path;Ljava/nio/charset/Charset;[Ljava/nio/file/OpenOption;)Ljava/io/BufferedWriter;") => Self::Buffer(true),
-        (Class::Provider, "newOutputStream", OPTIONS) => Self::Unsupported,
+        (Class::Files, "write", WRITE_LINES | WRITE_LINES_CHARSET) => Self::Lines(descriptor == WRITE_LINES_CHARSET),
+        (Class::Files, "writeString", WRITE_TEXT | WRITE_TEXT_CHARSET) => Self::Text(descriptor == WRITE_TEXT_CHARSET),
+        (Class::Files, "newBufferedWriter", BUFFER) => Self::Buffer(false),
+        (Class::Files, "newBufferedWriter", BUFFER_CHARSET) => Self::Buffer(true),
+        (Class::Provider, "newOutputStream", OPTIONS) => Self::ProviderStream,
         (Class::WasiProvider, "newOutputStream", OPTIONS) => Self::Open,
         (Class::WasiOutput, "write", "(I)V") => Self::Write(WriteInput::Byte),
         (Class::WasiOutput, "write", "([BII)V") => Self::Write(WriteInput::Range),
@@ -62,8 +74,10 @@ impl Method {
     pub fn access(self) -> u16 {
         PUBLIC
             | match self {
-                Self::Stream | Self::Bytes | Self::Buffer(_) => STATIC | VARARGS,
-                Self::Open | Self::Unsupported => VARARGS,
+                Self::Stream | Self::Bytes | Self::Lines(_) | Self::Text(_) | Self::Buffer(_) => {
+                    STATIC | VARARGS
+                }
+                Self::Open | Self::ProviderStream => VARARGS,
                 _ => 0,
             }
     }
@@ -75,36 +89,28 @@ impl Method {
     ) -> Result<Body> {
         let locals = match self {
             Self::Stream => {
-                let fs = virtual_call(
-                    Builtin::NioPath(Class::Path),
-                    "getFileSystem",
-                    FILE_SYSTEM,
-                    linker,
-                )?;
-                let provider = virtual_call(
-                    Builtin::NioPath(Class::FileSystem),
-                    "provider",
-                    PROVIDER,
-                    linker,
-                )?;
+                channel::provider_for(0, linker, &mut code)?;
                 let stream = virtual_call(
                     Builtin::NioPath(Class::Provider),
                     "newOutputStream",
                     OPTIONS,
                     linker,
                 )?;
-                nonnull(0, linker, &mut code);
-                code.extend([
-                    W::LocalGet(0),
-                    W::Call(fs),
-                    W::Call(provider),
-                    W::LocalGet(0),
-                    W::LocalGet(1),
-                    W::Call(stream),
-                ]);
+                code.extend([W::LocalGet(0), W::LocalGet(1), W::Call(stream)]);
                 Vec::new()
             }
-            Self::Bytes => write_bytes(linker, &mut code)?,
+            Self::Bytes => {
+                nonnull(1, linker, &mut code);
+                code.extend([
+                    W::LocalGet(1),
+                    cast(linker.classes.load("[B")?),
+                    W::ArrayLen,
+                    W::LocalSet(4),
+                ]);
+                write_range(1, 2, 3, linker, &mut code)?
+            }
+            Self::Text(charset) => text::write(charset, linker, &mut code)?,
+            Self::Lines(charset) => text::lines(charset, linker, &mut code)?,
             Self::Buffer(charset) => {
                 let class = linker.classes.load_builtin(Builtin::NioPath(Class::Files));
                 let stream = linker.call(
@@ -125,11 +131,11 @@ impl Method {
                     &mut code,
                 )?
             }
-            Self::Open => open(1, 2, 3, OpenKind::Stream, linker, &mut code)?,
-            Self::Unsupported => {
-                throw(Builtin::UnsupportedOperationException, linker, &mut code);
-                Vec::new()
+            Self::Open if linker.classes.target_release() == 8 => {
+                provider_stream(linker, &mut code)?
             }
+            Self::Open => open(1, 2, 3, OpenKind::Stream, linker, &mut code)?,
+            Self::ProviderStream => provider_stream(linker, &mut code)?,
             Self::Write(input) => {
                 write(input, linker, &mut code)?;
                 vec![ValType::I32]
@@ -151,21 +157,174 @@ impl Method {
     }
 }
 
+// The SPI default opens a channel through the receiver. Preserve provider-specific
+// options, including those unknown to the WASI filesystem.
+fn provider_stream<R: Read + Seek>(
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    const SET: u32 = 3;
+    const INDEX: u32 = 4;
+    const COUNT: u32 = 5;
+    const OPTION: u32 = 6;
+    let standard = Builtin::NioPath(Class::StandardOpenOption);
+    let write = linker.object_constant(standard, "WRITE");
+    let create = linker.object_constant(standard, "CREATE");
+    let truncate = linker.object_constant(standard, "TRUNCATE_EXISTING");
+    let read = linker.object_constant(standard, "READ");
+    let mutable = Builtin::Collections(collections::Class::HashSet);
+    let (class, init) = input::construct(mutable, "()V", linker)?;
+    let add = virtual_call(mutable, "add", "(Ljava/lang/Object;)Z", linker)?;
+    nonnull(2, linker, code);
+    let array = linker.classes.load("[Ljava/nio/file/OpenOption;")?;
+    code.extend([
+        W::Call(linker.initialize(write.owner)),
+        W::LocalGet(2),
+        cast(array),
+        W::ArrayLen,
+        W::LocalTee(COUNT),
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+    ]);
+    if linker.classes.target_release() >= 9 {
+        let factory =
+            linker.call(
+                0,
+                &MethodRef {
+                    class: "java/util/Set".into(),
+                    name: "of".into(),
+                    descriptor:
+                        "(Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;)Ljava/util/Set;"
+                            .into(),
+                },
+                true,
+            )?;
+        code.extend([
+            W::GlobalGet(create.index),
+            W::GlobalGet(truncate.index),
+            W::GlobalGet(write.index),
+            W::Call(factory),
+            W::LocalSet(SET),
+        ]);
+    } else {
+        code.extend([W::StructNewDefault(class), W::LocalTee(SET), W::Call(init)]);
+        for option in [create.index, truncate.index, write.index] {
+            code.extend([
+                W::LocalGet(SET),
+                W::GlobalGet(option),
+                W::Call(add),
+                W::Drop,
+            ]);
+        }
+    }
+    code.extend([
+        W::Else,
+        W::StructNewDefault(class),
+        W::LocalTee(SET),
+        W::Call(init),
+        W::Loop(BlockType::Empty),
+        W::LocalGet(2),
+        cast(array),
+        W::LocalGet(INDEX),
+        W::ArrayGet(array),
+        W::LocalTee(OPTION),
+        W::GlobalGet(read.index),
+        W::RefEq,
+        W::If(BlockType::Empty),
+    ]);
+    throw_message(
+        Builtin::IllegalArgumentException,
+        "READ not allowed",
+        linker,
+        code,
+    );
+    code.extend([
+        W::End,
+        W::LocalGet(SET),
+        W::LocalGet(OPTION),
+        W::Call(add),
+        W::Drop,
+        W::LocalGet(INDEX),
+        W::I32Const(1),
+        W::I32Add,
+        W::LocalTee(INDEX),
+        W::LocalGet(COUNT),
+        W::I32LtU,
+        W::BrIf(0),
+        W::End,
+        W::LocalGet(SET),
+        W::GlobalGet(write.index),
+        W::Call(add),
+        W::Drop,
+        W::End,
+    ]);
+    let open = virtual_call(
+        Builtin::NioPath(Class::Provider),
+        "newByteChannel",
+        input::CHANNEL_SET,
+        linker,
+    )?;
+    let wrap = input::call(
+        Builtin::NioPath(Class::Channel(channel::Kind::Adapters)),
+        "newOutputStream",
+        "(Ljava/nio/channels/WritableByteChannel;)Ljava/io/OutputStream;",
+        linker,
+    )?;
+    code.extend([
+        W::LocalGet(0),
+        W::LocalGet(1),
+        W::LocalGet(SET),
+        W::I32Const(0),
+        W::ArrayNewDefault(
+            linker
+                .classes
+                .load("[Ljava/nio/file/attribute/FileAttribute;")?,
+        ),
+        W::Call(open),
+        W::LocalSet(OPTION),
+    ]);
+    channel::mark_stream_channel(OPTION, linker, code);
+    code.extend([W::LocalGet(OPTION), W::Call(wrap)]);
+    Ok(vec![PAYLOAD, ValType::I32, ValType::I32, PAYLOAD])
+}
+
 pub(super) fn checked_exceptions(
     owner: &str,
     name: &str,
     descriptor: &str,
 ) -> Option<&'static [&'static str]> {
-    (owner == Class::Files.name() && name == "write" && descriptor == WRITE_BYTES)
-        .then_some(&["java/io/IOException"])
+    if owner == Class::Provider.name() && name == "newOutputStream" && descriptor == OPTIONS {
+        return Some(&["java/io/IOException"]);
+    }
+    if owner != Class::Files.name() {
+        return None;
+    }
+    Method::operation(Class::Files, name, descriptor).map(|_| &["java/io/IOException"][..])
 }
 
-fn write_bytes<R: Read + Seek>(
+pub(super) fn signature(owner: &str, name: &str, descriptor: &str) -> Option<&'static str> {
+    match (owner, name, descriptor) {
+        ("java/nio/file/Files", "write", WRITE_LINES) => Some(
+            "(Ljava/nio/file/Path;Ljava/lang/Iterable<+Ljava/lang/CharSequence;>;[Ljava/nio/file/OpenOption;)Ljava/nio/file/Path;",
+        ),
+        ("java/nio/file/Files", "write", WRITE_LINES_CHARSET) => Some(
+            "(Ljava/nio/file/Path;Ljava/lang/Iterable<+Ljava/lang/CharSequence;>;Ljava/nio/charset/Charset;[Ljava/nio/file/OpenOption;)Ljava/nio/file/Path;",
+        ),
+        _ => None,
+    }
+}
+
+// The caller initializes two consecutive locals (offset, exclusive end).
+// Stream the selected byte window in bounded chunks. The backing array
+// may be larger than the encoded payload, even when its offset is zero.
+fn write_range<R: Read + Seek>(
+    bytes: u32,
+    options: u32,
+    offset: u32,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
-    let (stream, primary, suppressed, length, offset, count) = (3, 4, 5, 6, 7, 8);
-    let bytes = linker.classes.load("[B")?;
+    let [end, stream, primary, suppressed, count] = std::array::from_fn(|i| offset + 1 + i as u32);
     let open = input::call(
         Builtin::NioPath(Class::Files),
         "newOutputStream",
@@ -174,26 +333,21 @@ fn write_bytes<R: Read + Seek>(
     )?;
     let write = virtual_call(Builtin::OutputStream, "write", WRITE_RANGE, linker)?;
     let cleanup = Cleanup::new(stream, primary, suppressed, Builtin::OutputStream, linker)?;
-    nonnull(1, linker, code);
     code.extend([
         W::LocalGet(0),
-        W::LocalGet(2),
+        W::LocalGet(options),
         W::Call(open),
         W::LocalSet(stream),
     ]);
     Cleanup::begin(code);
     code.extend([
-        W::LocalGet(1),
-        cast(bytes),
-        W::ArrayLen,
-        W::LocalSet(length),
         W::Block(BlockType::Empty),
         W::Loop(BlockType::Empty),
         W::LocalGet(offset),
-        W::LocalGet(length),
+        W::LocalGet(end),
         W::I32GeU,
         W::BrIf(1),
-        W::LocalGet(length),
+        W::LocalGet(end),
         W::LocalGet(offset),
         W::I32Sub,
         W::LocalTee(count),
@@ -204,7 +358,7 @@ fn write_bytes<R: Read + Seek>(
         W::Select,
         W::LocalSet(count),
         W::LocalGet(stream),
-        W::LocalGet(1),
+        W::LocalGet(bytes),
         W::LocalGet(offset),
         W::LocalGet(count),
         W::Call(write),
@@ -219,11 +373,11 @@ fn write_bytes<R: Read + Seek>(
     cleanup.end(code);
     code.push(W::LocalGet(0));
     Ok(vec![
-        PAYLOAD,
-        PAYLOAD,
-        PAYLOAD,
         ValType::I32,
         ValType::I32,
+        PAYLOAD,
+        PAYLOAD,
+        PAYLOAD,
         ValType::I32,
     ])
 }

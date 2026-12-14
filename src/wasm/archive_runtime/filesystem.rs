@@ -67,6 +67,7 @@ pub mod path {
     pub const SIBLING: i32 = 8;
     pub const RELATIVIZE: i32 = 9;
     pub const TO_URI: i32 = 10;
+    pub const CONTENT_TYPE: i32 = 11;
 
     pub const IS_ABSOLUTE: i32 = 0;
     pub const COUNT: i32 = 1;
@@ -74,6 +75,8 @@ pub mod path {
     pub const HASH: i32 = 3;
     pub const STARTS_WITH: i32 = 4;
     pub const ENDS_WITH: i32 = 5;
+    pub const ATTRIBUTE_MASK: i32 = 6;
+    pub const WRITE_ATTRIBUTE: i32 = 7;
 }
 
 pub mod path_io {
@@ -128,6 +131,47 @@ pub mod move_file {
 }
 
 pub mod path_attributes {
+    // Each attribute occupies one bit in the named readAttributes request.
+    pub const NAMES: &[&str] = &[
+        "size",
+        "lastModifiedTime",
+        "lastAccessTime",
+        "creationTime",
+        "fileKey",
+        "isRegularFile",
+        "isDirectory",
+        "isSymbolicLink",
+        "isOther",
+        "owner",
+        "group",
+        "permissions",
+        "mode",
+        "uid",
+        "gid",
+        "dev",
+        "ino",
+        "rdev",
+        "nlink",
+        "ctime",
+        "readonly",
+        "hidden",
+        "system",
+        "archive",
+    ];
+    pub const BASIC: i32 = (1 << 9) - 1;
+    pub const OWNER: i32 = 1 << 9;
+    pub const POSIX: i32 = (1 << 12) - 1;
+    pub const UNIX: i32 = (1 << 20) - 1;
+    pub const DOS_FLAGS: i32 = 15 << 20;
+    pub const DOS_VIEW: i32 = 1 << 24;
+    pub const UNKNOWN_VIEW: i32 = -1;
+    pub const BAD_NAME: i32 = -2;
+    pub const USER: i32 = -3;
+    pub const XATTR_MAX: usize = 65536;
+    pub const USER_SIZE: i32 = 0;
+    pub const USER_READ: i32 = 1;
+    pub const USER_DELETE: i32 = 2;
+
     pub const GET_MODE: i32 = 0;
     pub const SET_MODE: i32 = 1;
     pub const GET_DOS: i32 = 2;
@@ -158,6 +202,14 @@ pub mod basic {
     pub const KIND: i32 = 3;
     pub const MODE: i32 = 4;
     pub const GID: i32 = 5;
+    pub const UID: i32 = 6;
+    pub const RDEV: i32 = 7;
+    pub const NLINK: i32 = 8;
+    pub const DOS: i32 = 9;
+    // FileBasicOpen flags. The original follow boolean occupies bit zero.
+    pub const FOLLOW: i32 = 1;
+    pub const READ_DOS: i32 = 2;
+    pub const CTIME: i32 = 3;
 
     pub const REGULAR: i32 = 0;
     pub const DIRECTORY: i32 = 1;
@@ -267,4 +319,22 @@ pub mod channel {
     pub const LOCK_RELEASE: i32 = 1;
     pub const LOCK_READY: i32 = 0;
     pub const LOCK_WAITING: i32 = 1;
+}
+
+pub mod watch {
+    // Preserve the original three-argument watch-register import. Low bits
+    // are event kinds. Old archives have no registration options set.
+    pub const CONFIGURABLE_LIMIT: i32 = 1 << 16;
+    pub const CHECK_OPEN: i32 = 5;
+    pub const REGISTER_CLOSED: i32 = -100;
+    pub const POLL: i32 = 0;
+    pub const VALID: i32 = 1;
+    pub const CANCEL: i32 = 2;
+    pub const RESET: i32 = 3;
+    pub const CLOSE: i32 = 4;
+    pub const CLOSED: i32 = -1;
+    pub const CREATE: i32 = 1;
+    pub const DELETE: i32 = 2;
+    pub const MODIFY: i32 = 4;
+    pub const OVERFLOW: i32 = 8;
 }

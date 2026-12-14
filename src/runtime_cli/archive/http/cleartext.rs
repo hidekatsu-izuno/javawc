@@ -19,7 +19,7 @@ use wasmtime_wasi::runtime::{self, AbortOnDropJoinHandle};
 use wasmtime_wasi_http::{Error, RequestOptions, WasiBody};
 
 use crate::runtime_cli::http_tls::{
-    ConnectionLabel, Driver, deadline_after, expect, timed_response,
+    ConnectionLabel, Driver, deadline_after, expect, h2_settings::ReceiveSettings, timed_response,
 };
 
 use super::h2_exchange::{self, by_deadline, h2_error, wrap};
@@ -28,9 +28,6 @@ use super::keep_alive;
 use crate::runtime_cli::http_tls::prepare_http1;
 
 const SETTINGS: &str = "http2-settings";
-// Base64url of SETTINGS_ENABLE_PUSH=0, matching the h2 client's initial SETTINGS.
-const NO_PUSH_SETTINGS: &str = "AAIAAAAA";
-const PUSH_SETTINGS: &str = "AAIAAAAB";
 type Origin = (Authority, bool);
 const CONNECTION_RECEIVE_WINDOW: u32 = 8 * 1024 * 1024;
 
@@ -131,6 +128,7 @@ async fn exchange(
         .extensions()
         .get::<crate::runtime_cli::http_tls::header_size::Limit>()
         .cloned();
+    let receive_settings = request.extensions().get::<ReceiveSettings>().copied();
     if prefer_http2 {
         request
             .headers_mut()
@@ -140,22 +138,24 @@ async fn exchange(
             .headers_mut()
             .entry(header::UPGRADE)
             .or_insert(HeaderValue::from_static("h2c"));
-        let settings = if let Some(limit) = &header_limit {
-            // SETTINGS_ENABLE_PUSH and SETTINGS_MAX_HEADER_LIST_SIZE must agree
-            // with the binary preface after the HTTP/1.1 upgrade.
-            let mut bytes = [0, 2, 0, 0, 0, u8::from(origin.1), 0, 6, 0, 0, 0, 0];
-            bytes[8..].copy_from_slice(&limit.maximum().to_be_bytes());
-            let encoded = openssl::base64::encode_block(&bytes)
-                .replace('+', "-")
-                .replace('/', "_");
-            HeaderValue::from_str(&encoded).expect("base64url SETTINGS")
-        } else {
-            HeaderValue::from_static(if origin.1 {
-                PUSH_SETTINGS
-            } else {
-                NO_PUSH_SETTINGS
-            })
-        };
+        // The settings in the upgrade request must agree with the binary preface.
+        let fields = [
+            (2u16, Some(u32::from(origin.1))),
+            (4, receive_settings.map(|settings| settings.stream_window)),
+            (5, receive_settings.map(|settings| settings.frame_size)),
+            (6, header_limit.as_ref().map(|limit| limit.maximum())),
+        ];
+        let mut bytes = Vec::with_capacity(fields.len() * 6);
+        for (field, value) in fields {
+            if let Some(value) = value {
+                bytes.extend_from_slice(&field.to_be_bytes());
+                bytes.extend_from_slice(&value.to_be_bytes());
+            }
+        }
+        let encoded = openssl::base64::encode_block(&bytes)
+            .replace('+', "-")
+            .replace('/', "_");
+        let settings = HeaderValue::from_str(&encoded).expect("base64url SETTINGS");
         request.headers_mut().entry(SETTINGS).or_insert(settings);
     }
     let handler = request
@@ -186,11 +186,12 @@ async fn exchange(
     if let Some(limit) = &header_limit {
         builder.inclusive_max_header_list_size(limit.maximum());
     }
-    // Keep connection credit available while Java holds an unread stream.
-    // Each stream still uses the default receive window.
-    builder
-        .enable_push(origin.1)
-        .initial_connection_window_size(CONNECTION_RECEIVE_WINDOW);
+    builder.enable_push(origin.1);
+    if let Some(receive) = receive_settings {
+        receive.apply(&mut builder);
+    } else {
+        builder.initial_connection_window_size(CONNECTION_RECEIVE_WINDOW);
+    }
     let (mut sender, h2) = by_deadline(head_deadline, builder.handshake(TokioIo::new(socket)))
         .await?
         .map_err(h2_error)?;
@@ -201,6 +202,12 @@ async fn exchange(
         driver: runtime::spawn(h2),
         label,
     });
+    // Stream 1 already belongs to the upgraded connection. Keep its driver
+    // alive for RST_STREAM and later requests even if the original sender
+    // is interrupted before the first response headers arrive.
+    if let Some(pool) = pool {
+        pool.insert(origin, Arc::clone(&connection));
+    }
     let response = by_deadline(
         head_deadline,
         h2_exchange::final_response(
@@ -212,9 +219,6 @@ async fn exchange(
         ),
     )
     .await??;
-    if let Some(pool) = pool {
-        pool.insert(origin, Arc::clone(&connection));
-    }
     Ok((label.attach(wrap(response, options, connection)), None))
 }
 

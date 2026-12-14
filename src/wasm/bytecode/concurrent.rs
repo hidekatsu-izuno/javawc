@@ -6,10 +6,12 @@ mod async_task;
 mod atomic_array;
 mod atomic_boolean;
 mod atomic_integer;
+mod atomic_pair;
 mod atomic_reference;
 mod atomic_reference_array;
 pub(super) mod blocking_queue;
 mod count_down_latch;
+mod cyclic_barrier;
 mod deadlines;
 mod delay_queue;
 pub(super) mod executor;
@@ -19,6 +21,7 @@ pub(super) mod future_state;
 mod future_task;
 mod linked_blocking_deque;
 pub(super) mod locks;
+mod phaser;
 mod priority_blocking_queue;
 pub(super) mod stages;
 pub(super) mod structured;
@@ -65,6 +68,7 @@ pub(super) enum Class {
     Completable,
     HttpFuture,
     HandledHttpFuture,
+    MinimalHttpFuture,
     Listener,
     StagePair,
     TimeUnit,
@@ -74,14 +78,20 @@ pub(super) enum Class {
     IntegerFieldUpdaterImpl,
     AtomicLongFieldUpdater,
     LongFieldUpdaterImpl,
+    AtomicReferenceFieldUpdater,
+    ReferenceFieldUpdaterImpl,
     AtomicLong,
     AtomicLongArray,
     AtomicIntegerArray,
+    AtomicMarkableReference,
+    AtomicStampedReference,
     AtomicReference,
     AtomicReferenceArray,
     Striped64,
     LongAdder,
     DoubleAdder,
+    LongAccumulator,
+    DoubleAccumulator,
     Lock,
     LockSupport,
     ReentrantLock,
@@ -106,6 +116,10 @@ pub(super) enum Class {
     RunnableFuture,
     FutureTask,
     CountDownLatch,
+    CyclicBarrier,
+    Phaser,
+    BarrierGeneration,
+    Exchanger,
     Timer,
     TimerTask,
     TimerWorker,
@@ -163,6 +177,7 @@ impl Class {
         Completable,
         HttpFuture,
         HandledHttpFuture,
+        MinimalHttpFuture,
         Listener,
         StagePair,
         TimeUnit,
@@ -172,14 +187,20 @@ impl Class {
         IntegerFieldUpdaterImpl,
         AtomicLongFieldUpdater,
         LongFieldUpdaterImpl,
+        AtomicReferenceFieldUpdater,
+        ReferenceFieldUpdaterImpl,
         AtomicLong,
         AtomicLongArray,
         AtomicIntegerArray,
+        AtomicMarkableReference,
+        AtomicStampedReference,
         AtomicReference,
         AtomicReferenceArray,
         Striped64,
         LongAdder,
         DoubleAdder,
+        LongAccumulator,
+        DoubleAccumulator,
         Lock,
         LockSupport,
         ReentrantLock,
@@ -204,6 +225,10 @@ impl Class {
         RunnableFuture,
         FutureTask,
         CountDownLatch,
+        CyclicBarrier,
+        Phaser,
+        BarrierGeneration,
+        Exchanger,
         Timer,
         TimerTask,
         TimerWorker,
@@ -240,11 +265,18 @@ impl Class {
         PriorityBlockingSpliterator,
         Pool(thread_pool::Kind::ForkPool),
         Pool(thread_pool::Kind::ForkFactory),
+        Pool(thread_pool::Kind::ManagedBlocker),
         Pool(thread_pool::Kind::DefaultForkFactory),
         Pool(thread_pool::Kind::ForkThread),
         Pool(thread_pool::Kind::ForkAdapter),
         Pool(thread_pool::Kind::ForkTask),
         Pool(thread_pool::Kind::SubmittedTask),
+        Pool(thread_pool::Kind::RecursiveTask),
+        Pool(thread_pool::Kind::RecursiveAction),
+        Pool(thread_pool::Kind::CountedCompleter),
+        Pool(thread_pool::Kind::TaskComputation),
+        Pool(thread_pool::Kind::ForkSubmission),
+        Pool(thread_pool::Kind::AdaptedCallable),
         Pool(thread_pool::Kind::Pool),
         Pool(thread_pool::Kind::Worker),
         Pool(thread_pool::Kind::Handler),
@@ -281,6 +313,7 @@ impl Class {
             FutureState => "java/util/concurrent/Future$State",
             Stage => "java/util/concurrent/CompletionStage",
             Completable => "java/util/concurrent/CompletableFuture",
+            MinimalHttpFuture => "jdk/internal/net/http/common/MinimalFuture",
             HttpFuture => "javawc/internal/ArchiveHttpFuture",
             HandledHttpFuture => "javawc/internal/HandledHttpFuture",
             Listener => "javawc/internal/FutureListener",
@@ -292,16 +325,26 @@ impl Class {
             IntegerFieldUpdaterImpl => {
                 "java/util/concurrent/atomic/AtomicIntegerFieldUpdater$AtomicIntegerFieldUpdaterImpl"
             }
+            AtomicReferenceFieldUpdater => {
+                "java/util/concurrent/atomic/AtomicReferenceFieldUpdater"
+            }
+            ReferenceFieldUpdaterImpl => {
+                "java/util/concurrent/atomic/AtomicReferenceFieldUpdater$AtomicReferenceFieldUpdaterImpl"
+            }
             AtomicLongFieldUpdater => "java/util/concurrent/atomic/AtomicLongFieldUpdater",
             LongFieldUpdaterImpl => "java/util/concurrent/atomic/AtomicLongFieldUpdater$CASUpdater",
             AtomicLong => "java/util/concurrent/atomic/AtomicLong",
             AtomicLongArray => "java/util/concurrent/atomic/AtomicLongArray",
             AtomicIntegerArray => "java/util/concurrent/atomic/AtomicIntegerArray",
+            AtomicMarkableReference => "java/util/concurrent/atomic/AtomicMarkableReference",
+            AtomicStampedReference => "java/util/concurrent/atomic/AtomicStampedReference",
             AtomicReference => "java/util/concurrent/atomic/AtomicReference",
             AtomicReferenceArray => "java/util/concurrent/atomic/AtomicReferenceArray",
             Striped64 => "java/util/concurrent/atomic/Striped64",
             LongAdder => "java/util/concurrent/atomic/LongAdder",
             DoubleAdder => "java/util/concurrent/atomic/DoubleAdder",
+            LongAccumulator => "java/util/concurrent/atomic/LongAccumulator",
+            DoubleAccumulator => "java/util/concurrent/atomic/DoubleAccumulator",
             Lock => "java/util/concurrent/locks/Lock",
             LockSupport => "java/util/concurrent/locks/LockSupport",
             ReentrantLock => "java/util/concurrent/locks/ReentrantLock",
@@ -327,7 +370,11 @@ impl Class {
             AbstractExecutorService => "java/util/concurrent/AbstractExecutorService",
             RunnableFuture => "java/util/concurrent/RunnableFuture",
             FutureTask => "java/util/concurrent/FutureTask",
+            Phaser => "java/util/concurrent/Phaser",
+            CyclicBarrier => "java/util/concurrent/CyclicBarrier",
+            BarrierGeneration => "java/util/concurrent/CyclicBarrier$Generation",
             CountDownLatch => "java/util/concurrent/CountDownLatch",
+            Exchanger => "java/util/concurrent/Exchanger",
             Timer => "java/util/Timer",
             TimerTask => "java/util/TimerTask",
             TimerWorker => "javawc/internal/TimerWorker",
@@ -376,12 +423,15 @@ impl Class {
 
     pub fn parent(self) -> Builtin {
         match self {
-            HttpFuture | HandledHttpFuture => Builtin::Concurrent(Completable),
+            HttpFuture | HandledHttpFuture | MinimalHttpFuture => Builtin::Concurrent(Completable),
             TimeUnit | FutureState | SubtaskState => Builtin::Enum,
             AtomicInteger | AtomicLong | Striped64 => Builtin::Number,
             IntegerFieldUpdaterImpl => Builtin::Concurrent(AtomicIntegerFieldUpdater),
             LongFieldUpdaterImpl => Builtin::Concurrent(AtomicLongFieldUpdater),
-            LongAdder | DoubleAdder => Builtin::Concurrent(Striped64),
+            ReferenceFieldUpdaterImpl => Builtin::Concurrent(AtomicReferenceFieldUpdater),
+            LongAdder | DoubleAdder | LongAccumulator | DoubleAccumulator => {
+                Builtin::Concurrent(Striped64)
+            }
             QueuedSynchronizer => Builtin::Concurrent(OwnableSynchronizer),
             SemaphoreSync => Builtin::Concurrent(QueuedSynchronizer),
             SemaphoreFair | SemaphoreNonfair => Builtin::Concurrent(SemaphoreSync),
@@ -421,9 +471,8 @@ impl Class {
             ],
             Completable => &[Builtin::Concurrent(Future), Builtin::Concurrent(Stage)],
             AtomicBoolean | AtomicInteger | AtomicLong | AtomicLongArray | AtomicIntegerArray
-            | AtomicReference | AtomicReferenceArray | LongAdder | DoubleAdder => {
-                &[Builtin::Serializable]
-            }
+            | AtomicReference | AtomicReferenceArray | LongAdder | DoubleAdder
+            | LongAccumulator | DoubleAccumulator => &[Builtin::Serializable],
             ReentrantLock => &[Builtin::Concurrent(Lock), Builtin::Serializable],
             ReentrantReadWriteLock => &[Builtin::Concurrent(ReadWriteLock), Builtin::Serializable],
             ReadLock | WriteLock => &[Builtin::Concurrent(Lock), Builtin::Serializable],
@@ -478,18 +527,23 @@ impl Class {
             | ReadWriteLock | Condition | ExecutorService | RunnableFuture | BlockingQueue
             | BlockingDeque | Delayed => PUBLIC | ABSTRACT | INTERFACE,
             Striped64 => ABSTRACT,
+            BarrierGeneration => FINAL,
             SemaphoreSync => ABSTRACT,
             SemaphoreFair | SemaphoreNonfair => FINAL,
-            IntegerFieldUpdaterImpl | LongFieldUpdaterImpl => FINAL,
-            AtomicIntegerFieldUpdater | AtomicLongFieldUpdater => PUBLIC | ABSTRACT,
+            IntegerFieldUpdaterImpl | LongFieldUpdaterImpl | ReferenceFieldUpdaterImpl => FINAL,
+            AtomicIntegerFieldUpdater | AtomicLongFieldUpdater | AtomicReferenceFieldUpdater => {
+                PUBLIC | ABSTRACT
+            }
             AbstractExecutorService | OwnableSynchronizer | QueuedSynchronizer => PUBLIC | ABSTRACT,
-            LongAdder | DoubleAdder => PUBLIC,
+            LongAdder | DoubleAdder | LongAccumulator | DoubleAccumulator => PUBLIC,
             Completable
             | AtomicBoolean
             | AtomicInteger
             | AtomicLong
             | AtomicLongArray
             | AtomicIntegerArray
+            | AtomicMarkableReference
+            | AtomicStampedReference
             | AtomicReference
             | AtomicReferenceArray
             | ReentrantLock
@@ -499,6 +553,9 @@ impl Class {
             | LockCondition
             | FutureTask
             | CountDownLatch
+            | CyclicBarrier
+            | Phaser
+            | Exchanger
             | Semaphore
             | Timer
             | LinkedBlockingQueue
@@ -508,7 +565,7 @@ impl Class {
             | SynchronousQueue
             | DelayQueue
             | PriorityBlockingQueue => PUBLIC,
-            LockSupport => PUBLIC | FINAL,
+            LockSupport | MinimalHttpFuture => PUBLIC | FINAL,
             TimerTask => PUBLIC | ABSTRACT,
             ThreadLocalRandom => PUBLIC | FINAL,
             TimerWorker => PUBLIC | FINAL,
@@ -557,7 +614,10 @@ impl Class {
             Listener => &[PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, ValType::I32],
             AtomicBoolean | AtomicInteger => &[ValType::I32],
             IntegerFieldUpdaterImpl | LongFieldUpdaterImpl => field_updater::FIELDS,
+            ReferenceFieldUpdaterImpl => &[PAYLOAD; 4],
             AtomicLong | Striped64 => &[ValType::I64],
+            LongAccumulator | DoubleAccumulator => &[PAYLOAD, ValType::I64],
+            AtomicMarkableReference | AtomicStampedReference => &[PAYLOAD, ValType::I32],
             AtomicReference | AtomicLongArray | AtomicIntegerArray | AtomicReferenceArray => {
                 &[PAYLOAD]
             }
@@ -574,6 +634,10 @@ impl Class {
             DefaultThreadFactory => thread_factory::FIELDS,
             FutureTask => future_task::FIELDS,
             CountDownLatch => count_down_latch::FIELDS,
+            CyclicBarrier => cyclic_barrier::FIELDS,
+            Phaser => phaser::FIELDS,
+            BarrierGeneration => &[ValType::I32],
+            Exchanger => synchronous_queue::EXCHANGER_FIELDS,
             Timer => timer::TIMER_FIELDS,
             TimerTask => timer::TASK_FIELDS,
             TimerWorker => timer::WORKER_FIELDS,
@@ -641,6 +705,10 @@ enum Operation {
     Aggregate(bool),
     Completed(bool),
     Complete(bool),
+    Obtrude(bool),
+    RejectObtrude,
+    NewIncomplete(bool),
+    Copy,
     Schedule(Class, bool, bool),
     RunAsync(bool),
     SubmitStage(i32, bool),
@@ -671,6 +739,7 @@ enum Operation {
     FieldUpdater(field_updater::Method),
     AtomicArray(atomic_array::Method),
     Adder(adder::Method),
+    AtomicPair(atomic_pair::Method),
     AtomicReference(atomic_reference::Method),
     AtomicReferenceArray(atomic_reference_array::Method),
     Lock(locks::Method),
@@ -681,6 +750,8 @@ enum Operation {
     Structured(structured::Method),
     FutureTask(future_task::Method),
     Latch(count_down_latch::Method),
+    Barrier(cyclic_barrier::Method),
+    Phaser(phaser::Method),
     Timer(timer::Method),
     BlockingQueue(blocking_queue::Method),
     BlockingDeque(linked_blocking_deque::Method),
@@ -703,6 +774,13 @@ pub(super) struct Method {
 impl Method {
     runtime_methods! {
         class, _name, _descriptor => Op;
+            (Completable, "obtrudeValue", "(Ljava/lang/Object;)V") => Op::Obtrude(false),
+            (Completable, "obtrudeException", "(Ljava/lang/Throwable;)V") => Op::Obtrude(true),
+            (HttpFuture | HandledHttpFuture | MinimalHttpFuture, "obtrudeValue", "(Ljava/lang/Object;)V") => Op::RejectObtrude,
+            (HttpFuture | HandledHttpFuture | MinimalHttpFuture, "obtrudeException", "(Ljava/lang/Throwable;)V") => Op::RejectObtrude,
+            (Completable, "newIncompleteFuture", COMPLETABLE) => Op::NewIncomplete(false),
+            (HttpFuture | HandledHttpFuture | MinimalHttpFuture, "newIncompleteFuture", COMPLETABLE) => Op::NewIncomplete(true),
+            (Completable, "copy", COMPLETABLE) => Op::Copy,
             (Completable, "orTimeout", "(JLjava/util/concurrent/TimeUnit;)Ljava/util/concurrent/CompletableFuture;") => Op::Timeout(false),
             (Completable, "completeOnTimeout", "(Ljava/lang/Object;JLjava/util/concurrent/TimeUnit;)Ljava/util/concurrent/CompletableFuture;") => Op::Timeout(true),
             (Completable, "delayedExecutor", "(JLjava/util/concurrent/TimeUnit;)Ljava/util/concurrent/Executor;") => Op::Delayed(false),
@@ -809,6 +887,7 @@ impl Method {
                     .map(|e| Op::SubmitStage(e.2, e.3))
             })
             .or_else(|| adder::Method::operation(class, name, descriptor).map(Op::Adder))
+            .or_else(|| atomic_pair::Method::operation(class, name, descriptor).map(Op::AtomicPair))
             .or_else(|| atomic_integer::Method::find(class, name, descriptor).map(Op::AtomicNumber))
             .or_else(|| field_updater::Method::find(class, name, descriptor).map(Op::FieldUpdater))
             .or_else(|| atomic_array::Method::find(class, name, descriptor).map(Op::AtomicArray))
@@ -829,6 +908,8 @@ impl Method {
             .or_else(|| executor::Method::operation(class, name, descriptor).map(Op::Executor))
             .or_else(|| structured::Method::operation(class, name, descriptor).map(Op::Structured))
             .or_else(|| future_task::Method::operation(class, name, descriptor).map(Op::FutureTask))
+            .or_else(|| phaser::Method::operation(class, name, descriptor).map(Op::Phaser))
+            .or_else(|| cyclic_barrier::Method::operation(class, name, descriptor).map(Op::Barrier))
             .or_else(|| count_down_latch::Method::operation(class, name, descriptor).map(Op::Latch))
             .or_else(|| timer::Method::operation(class, name, descriptor).map(Op::Timer))
             .or_else(|| {
@@ -892,6 +973,8 @@ impl Method {
             method.flags()
         } else if let Op::AtomicNumber(method) = operation {
             method.flags()
+        } else if let Op::Phaser(method) = operation {
+            method.flags()
         } else if let Op::FieldUpdater(method) = operation {
             method.flags()
         } else if let Op::AtomicArray(method) = operation {
@@ -925,6 +1008,7 @@ impl Method {
         Self::operation_signatures(class)
             .chain(async_task::methods(class).map(|e| (e.0, e.1)))
             .chain(adder::Method::operation_signatures(class))
+            .chain(atomic_pair::Method::operation_signatures(class))
             .chain(atomic_integer::Method::signatures(class))
             .chain(field_updater::Method::signatures(class))
             .chain(atomic_array::Method::signatures(class))
@@ -938,6 +1022,8 @@ impl Method {
             .chain(structured::Method::operation_signatures(class))
             .chain(future_task::Method::operation_signatures(class))
             .chain(count_down_latch::Method::operation_signatures(class))
+            .chain(cyclic_barrier::Method::operation_signatures(class))
+            .chain(phaser::Method::operation_signatures(class))
             .chain(timer::Method::operation_signatures(class))
             .chain(blocking_queue::Method::operation_signatures(class))
             .chain(linked_blocking_deque::Method::operation_signatures(class))
@@ -951,7 +1037,9 @@ impl Method {
 
     pub fn since(&self) -> u16 {
         match self.operation {
-            Op::Timeout(_)
+            Op::NewIncomplete(_)
+            | Op::Copy
+            | Op::Timeout(_)
             | Op::Delayed(_)
             | Op::ExecuteDelayed
             | Op::DefaultExecutor
@@ -981,6 +1069,8 @@ impl Method {
             Op::DelayQueue(method) => method.lock(),
             Op::PriorityBlocking(method) => method.lock(),
             Op::Latch(method) => method.lock(),
+            Op::Barrier(method) => method.lock(),
+            Op::Phaser(method) => method.lock(),
             Op::ThreadPool(method) => method.lock(),
             _ => None,
         }
@@ -1010,7 +1100,8 @@ impl Method {
             Op::Atomic(method, _) => locals = method.emit(class, linker, &mut code),
             Op::AtomicNumber(method) => locals = method.emit(class, linker, &mut code)?,
             Op::AtomicArray(method) => locals = method.emit(class, linker, &mut code)?,
-            Op::Adder(method) => method.emit(class, linker, &mut code)?,
+            Op::Adder(method) => locals = method.emit(class, linker, &mut code)?,
+            Op::AtomicPair(method) => method.emit(class, linker, &mut code)?,
             Op::AtomicReference(method) => locals = method.emit(class, linker, &mut code)?,
             Op::FieldUpdater(method) => locals = method.emit(class, linker, &mut code)?,
             Op::AtomicReferenceArray(method) => locals = method.emit(class, linker, &mut code)?,
@@ -1029,6 +1120,8 @@ impl Method {
             Op::DelayQueue(method) => locals = method.emit(class, linker, &mut code)?,
             Op::PriorityBlocking(method) => locals = method.emit(class, linker, &mut code)?,
             Op::Latch(method) => locals = method.emit(class, linker, &mut code)?,
+            Op::Barrier(method) => locals = method.emit(class, linker, &mut code)?,
+            Op::Phaser(method) => locals = method.emit(class, linker, &mut code)?,
             Op::Timer(method) => locals = method.emit(class, linker, &mut code)?,
             Op::ThreadPool(method) => locals = method.emit(class, linker, &mut code)?,
             Op::Identity => code.push(W::LocalGet(0)),
@@ -1054,6 +1147,48 @@ impl Method {
                     linker.builtin_instance(Builtin::Concurrent(Completable)),
                 ));
             }
+            Op::RejectObtrude => code.extend(exceptions::throw_new(
+                linker.exception(Builtin::UnsupportedOperationException),
+            )),
+            Op::Obtrude(failure) => {
+                if failure {
+                    nonnull(1, linker, &mut code);
+                }
+                linker.future_refresh();
+                code.extend([W::LocalGet(0), cast(class)]);
+                completion_state(failure, 1, linker, &mut code);
+                code.extend([
+                    set(class, STATE),
+                    W::LocalGet(0),
+                    cast(class),
+                    W::LocalGet(1),
+                    set(class, OUTCOME),
+                    W::LocalGet(0),
+                    cast(class),
+                    W::Call(linker.import(Import::FutureNotify)),
+                ]);
+            }
+            Op::NewIncomplete(http) => {
+                let target = if http { MinimalHttpFuture } else { Completable };
+                let target = linker.builtin_instance(Builtin::Concurrent(target));
+                code.push(W::StructNewDefault(target));
+                if http && linker.classes.target_release() >= 16 {
+                    locals.push(PAYLOAD);
+                    code.extend([W::LocalTee(1), cast(target)]);
+                    if linker.classes.builtin(class) == Some(Builtin::Concurrent(MinimalHttpFuture))
+                    {
+                        code.extend(get(class, CANCEL_ORIGIN, 0));
+                    } else {
+                        code.push(W::LocalGet(0));
+                    }
+                    code.extend([set(target, CANCEL_ORIGIN), W::LocalGet(1)]);
+                }
+            }
+            Op::Copy => {
+                // The relay has no action. Reserve the empty callback slot.
+                locals.extend([PAYLOAD, PAYLOAD]);
+                stages::attach(RELAY, linker, &mut code)?;
+            }
             Op::Timeout(value) => {
                 deadlines::timeout(class, value, linker, &mut code);
                 locals.push(ValType::I64);
@@ -1074,7 +1209,7 @@ impl Method {
                     stages::pair(kind | ASYNC, linker, &mut code)?;
                     locals.extend([PAYLOAD, PAYLOAD]);
                 } else {
-                    stages::attach(kind | ASYNC, linker, &mut code);
+                    stages::attach(kind | ASYNC, linker, &mut code)?;
                     locals.push(PAYLOAD);
                 }
                 if explicit {
@@ -1088,7 +1223,7 @@ impl Method {
             }
             Op::Stage(kind) => {
                 nonnull(1, linker, &mut code);
-                stages::attach(kind, linker, &mut code);
+                stages::attach(kind, linker, &mut code)?;
                 locals.push(PAYLOAD);
             }
             Op::Complete(_) | Op::Cancel => self.complete(class, linker, &mut code),
@@ -1160,13 +1295,26 @@ impl Method {
         }
         code.extend([W::Return, W::End]);
 
+        if cancel && linker.classes.target_release() >= 16 {
+            code.extend([
+                W::LocalGet(1),
+                W::If(BlockType::Empty),
+                W::LocalGet(0),
+                W::Call(linker.future_support(stages::Support::CancelReading)),
+                W::If(BlockType::Empty),
+                W::I32Const(1),
+                W::Return,
+                W::End,
+                W::End,
+            ]);
+        }
         let http = linker.classes.load_builtin(Builtin::Concurrent(HttpFuture));
         code.extend([
             W::LocalGet(0),
             W::RefTestNonNull(HeapType::Concrete(http)),
             W::If(BlockType::Empty),
         ]);
-        let interrupt = if cancel {
+        let interrupt = if cancel && linker.classes.target_release() >= 16 {
             W::LocalGet(1)
         } else {
             W::I32Const(0)
@@ -1219,15 +1367,15 @@ impl Method {
             W::RefTestNonNull(HeapType::Concrete(handled)),
             W::If(BlockType::Empty),
         ]);
-        if cancel {
+        if cancel && linker.classes.target_release() >= 11 {
+            let interrupt = if linker.classes.target_release() >= 16 {
+                W::LocalGet(1)
+            } else {
+                W::I32Const(0)
+            };
+            code.extend([interrupt, W::If(BlockType::Empty)]);
             code.extend(get(handled, slot, 0));
-            code.extend([
-                W::RefIsNull,
-                W::I32Eqz,
-                W::LocalGet(1),
-                W::I32And,
-                W::If(BlockType::Empty),
-            ]);
+            code.extend([W::RefIsNull, W::I32Eqz, W::If(BlockType::Empty)]);
             code.extend(get(handled, slot, 0));
             code.extend([
                 cast(publisher),
@@ -1236,6 +1384,27 @@ impl Method {
                     field_index: 0,
                 },
                 W::Call(linker.import(Import::AbortHttpResponse)),
+                W::End,
+                W::Else,
+            ]);
+            // Before headers arrive, unlinking the only listener can make
+            // the raw exchange collectible. Detach first so dropping its
+            // HttpTask cannot interrupt a non-interrupting cancellation.
+            code.extend(get(handled, CANCEL_ORIGIN, 0));
+            code.extend([
+                W::RefTestNonNull(HeapType::Concrete(http)),
+                W::If(BlockType::Empty),
+            ]);
+            code.extend(get(handled, CANCEL_ORIGIN, 0));
+            code.extend([
+                cast(http),
+                W::StructGet {
+                    struct_type_index: http,
+                    field_index: TASK,
+                },
+                W::I32Const(0),
+                W::Call(linker.import(Import::ReleaseHttp)),
+                W::End,
                 W::End,
             ]);
         }
@@ -1293,14 +1462,23 @@ impl Method {
             W::End,
         ]);
         code.extend(get(class, STATE, 0));
-        code.extend([
-            W::I32Const(CANCELLED),
-            W::I32Eq,
-            W::If(BlockType::Empty),
-            W::LocalGet(scratch),
-            W::Throw(TAG),
-            W::End,
-        ]);
+        code.extend([W::I32Const(CANCELLED), W::I32Eq, W::If(BlockType::Empty)]);
+        if linker.classes.target_release() >= 25 {
+            let operation = match self.operation {
+                Op::Join => "join",
+                Op::GetNow => "getNow",
+                _ => "get",
+            };
+            code.extend(exceptions::new_throwable(
+                linker.exception(Builtin::CancellationException),
+                W::LocalGet(scratch),
+                W::Call(super::concat::word(operation, linker)),
+                true,
+            ));
+        } else {
+            code.push(W::LocalGet(scratch));
+        }
+        code.extend([W::Throw(TAG), W::End]);
 
         let join = matches!(self.operation, Op::Join | Op::GetNow);
         let completion = linker.exception(Builtin::CompletionException);
@@ -1328,6 +1506,119 @@ impl Method {
         code.push(W::Throw(TAG));
         Ok(())
     }
+}
+
+fn cancelled_request<R: Read + Seek>(
+    scratch: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let message = super::concat::word("Request cancelled", linker);
+    code.extend(exceptions::new_throwable(
+        linker.exception(Builtin::IOException),
+        W::RefNull(NULL_REF),
+        W::Call(message),
+        false,
+    ));
+    code.push(W::LocalSet(scratch));
+    code.extend(exceptions::new_throwable(
+        linker.exception(Builtin::CancellationException),
+        W::LocalGet(scratch),
+        W::Call(message),
+        true,
+    ));
+    code.push(W::LocalSet(scratch));
+    let completion = linker.exception(Builtin::CompletionException);
+    exceptions::wrap_cause(completion, scratch, linker, code)?;
+    Ok(())
+}
+
+// A reading exchange fails synchronously on interruption, even when the
+// application executor is holding its normal completion callbacks.
+fn cancel_reading<R: Read + Seek>(
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let future = linker
+        .classes
+        .load_builtin(Builtin::Concurrent(Completable));
+    let raw = linker.classes.load_builtin(Builtin::Concurrent(HttpFuture));
+    let handled = linker
+        .classes
+        .load_builtin(Builtin::Concurrent(HandledHttpFuture));
+    let publisher = linker
+        .classes
+        .load_builtin(Builtin::Http(http::Class::ResponsePublisher));
+    let slot = abi::http_layout::HANDLED_PUBLISHER;
+    // newIncompleteFuture is not attached to the source.
+    code.extend([
+        W::LocalGet(0),
+        W::RefTestNonNull(HeapType::Concrete(handled)),
+        W::I32Eqz,
+    ]);
+    code.extend(get(future, PRODUCER, 0));
+    code.extend([W::RefIsNull, W::I32Eqz, W::I32And, W::If(BlockType::Empty)]);
+    code.extend(get(future, CANCEL_ORIGIN, 0));
+    code.extend([W::LocalSet(0), W::End]);
+    // Before headers arrive the handler has no publisher to abort. Its
+    // upstream HTTP future still owns the in-flight stream.
+    code.extend([
+        W::LocalGet(0),
+        W::RefTestNonNull(HeapType::Concrete(handled)),
+        W::If(BlockType::Empty),
+    ]);
+    code.extend(get(handled, slot, 0));
+    code.extend([W::RefIsNull, W::If(BlockType::Empty)]);
+    code.extend(get(handled, CANCEL_ORIGIN, 0));
+    code.extend([W::LocalSet(0), W::End, W::End]);
+    let skip = [W::If(BlockType::Empty), W::I32Const(0), W::Return, W::End];
+    code.extend([
+        W::LocalGet(0),
+        W::RefTestNonNull(HeapType::Concrete(raw)),
+        W::If(BlockType::Empty),
+    ]);
+    code.extend(get(raw, TASK, 0));
+    code.extend([W::Call(linker.import(Import::HttpReceiving)), W::I32Eqz]);
+    code.extend(skip.clone());
+    release_http(future, raw, W::I32Const(1), linker, code);
+    code.extend([
+        W::Else,
+        W::LocalGet(0),
+        W::RefTestNonNull(HeapType::Concrete(handled)),
+        W::I32Eqz,
+    ]);
+    code.extend(skip);
+    code.extend(get(handled, slot, 0));
+    code.extend([
+        cast(publisher),
+        W::StructGet {
+            struct_type_index: publisher,
+            field_index: 0,
+        },
+        W::Call(linker.import(Import::AbortHttpResponse)),
+        W::LocalGet(0),
+        cast(handled),
+        W::RefNull(NULL_REF),
+        set(handled, slot),
+        W::End,
+    ]);
+    cancelled_request(1, linker, code)?;
+    code.extend([
+        W::LocalSet(1),
+        W::LocalGet(0),
+        cast(future),
+        W::LocalGet(1),
+        set(future, OUTCOME),
+        W::LocalGet(0),
+        cast(future),
+        W::I32Const(FAILURE),
+        set(future, STATE),
+        W::LocalGet(0),
+        cast(future),
+        W::Call(linker.import(Import::FutureNotify)),
+        W::I32Const(1),
+    ]);
+    Ok(())
 }
 
 pub(super) fn refresh<R: Read + Seek>(linker: &mut Linker<R>) -> Result<(Signature, Body)> {
@@ -1540,6 +1831,14 @@ pub(super) fn refresh<R: Read + Seek>(linker: &mut Linker<R>) -> Result<(Signatu
         W::End,
         W::LocalSet(RESULT),
     ]);
+    code.extend([
+        W::LocalGet(STATUS),
+        W::I32Const(abi::HTTP_REQUEST_CANCELLED),
+        W::I32Eq,
+        W::If(BlockType::Empty),
+    ]);
+    cancelled_request(RESULT, linker, &mut code)?;
+    code.extend([W::LocalSet(RESULT), W::End]);
     code.extend([
         W::LocalGet(EXECUTOR),
         W::RefIsNull,

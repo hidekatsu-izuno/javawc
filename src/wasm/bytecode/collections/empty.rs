@@ -7,7 +7,7 @@ use wasm_encoder::{BlockType, HeapType, Instruction as W, ValType};
 
 use crate::java::classfile::{FINAL, MethodRef, PRIVATE, PUBLIC, STATIC};
 use crate::wasm::bytecode::{
-    Body, concat,
+    Body, Value, concat,
     documents::{nonnull, virtual_call},
     exceptions::{self, Builtin, PAYLOAD},
     link::{Linker, NULL_REF},
@@ -15,6 +15,8 @@ use crate::wasm::bytecode::{
 
 use super::{Class, Class::*, ENUMERATION, HAS_NEXT, ITERATOR, NEXT, set::call};
 
+const NAV_MAP: &str = "()Ljava/util/NavigableMap;";
+const NAV_SET: &str = "()Ljava/util/NavigableSet;";
 const MAP: &str = "()Ljava/util/Map;";
 const SET: &str = "()Ljava/util/Set;";
 const LIST: &str = "()Ljava/util/List;";
@@ -117,6 +119,9 @@ pub(in crate::wasm::bytecode) fn emit_empty_list<R: Read + Seek>(
 pub(in crate::wasm::bytecode) enum Method {
     Factory(Class, &'static str),
     Constant(Class, &'static str, u16),
+    Navigable(Class),
+    Sorted(Class),
+    EmptyKeys,
     ResolveList,
     Int(i32),
     Null,
@@ -138,6 +143,11 @@ pub(in crate::wasm::bytecode) enum Method {
 impl Method {
     runtime_methods! {
         class, name, descriptor => Self;
+        (Collections, "emptyNavigableMap", NAV_MAP) => Self::Navigable(EmptyNavigableMap),
+        (Collections, "emptyNavigableSet", NAV_SET) => Self::Navigable(EmptyNavigableSet),
+        (Collections, "emptySortedMap", "()Ljava/util/SortedMap;") => Self::Sorted(EmptyNavigableMap),
+        (Collections, "emptySortedSet", "()Ljava/util/SortedSet;") => Self::Sorted(EmptyNavigableSet),
+        (EmptyNavigableMap, "navigableKeySet", NAV_SET) => Self::EmptyKeys,
         (Collections, "emptyMap", MAP) => Self::Factory(Collections, MAP_FIELD),
         (Collections, "emptySet", SET) => Self::Factory(Collections, SET_FIELD),
         (Collections, "emptyList", LIST) => Self::Factory(Collections, LIST_FIELD),
@@ -209,7 +219,9 @@ impl Method {
 
     pub fn access(self) -> u16 {
         match self {
-            Self::Factory(Collections, _) => PUBLIC | STATIC | FINAL,
+            Self::Factory(Collections, _) | Self::Navigable(_) | Self::Sorted(_) => {
+                PUBLIC | STATIC | FINAL
+            }
             Self::Factory(..) => PUBLIC | STATIC,
             Self::ResolveList => PRIVATE,
             _ => PUBLIC,
@@ -230,6 +242,57 @@ impl Method {
         mut code: Vec<W<'static>>,
     ) -> Result<Body> {
         let locals = match self {
+            Self::Sorted(_) | Self::EmptyKeys => {
+                // Only the navigable factory owns the singleton. The sorted
+                // alias and the empty map's key view share the same instance.
+                let (name, descriptor) = if matches!(self, Self::Sorted(EmptyNavigableMap)) {
+                    ("emptyNavigableMap", NAV_MAP)
+                } else {
+                    ("emptyNavigableSet", NAV_SET)
+                };
+                code.push(W::Call(crate::wasm::bytecode::instant::static_call(
+                    class,
+                    Builtin::Collections(Collections),
+                    name,
+                    descriptor,
+                    linker,
+                )?));
+                vec![]
+            }
+            Self::Navigable(kind) => {
+                let wrapper = linker.builtin_instance(Builtin::Collections(kind));
+                let cache = linker.global(Value::Ref(wrapper));
+                let tree = if kind == EmptyNavigableMap {
+                    TreeMap
+                } else {
+                    TreeSet
+                };
+                let (backing, init) =
+                    super::constructor(class, Builtin::Collections(tree), "()V", linker)?;
+                code.extend([
+                    W::GlobalGet(cache),
+                    W::RefIsNull,
+                    W::If(BlockType::Empty),
+                    W::StructNewDefault(backing),
+                    W::LocalTee(0),
+                    W::Call(init),
+                    W::LocalGet(0),
+                ]);
+                if kind == EmptyNavigableMap {
+                    code.extend([
+                        W::RefNull(NULL_REF),
+                        W::RefNull(NULL_REF),
+                        W::RefNull(NULL_REF),
+                    ]);
+                }
+                code.extend([
+                    W::StructNew(wrapper),
+                    W::GlobalSet(cache),
+                    W::End,
+                    W::GlobalGet(cache),
+                ]);
+                vec![PAYLOAD]
+            }
             Self::ResolveList => {
                 push_constant(Collections, LIST_FIELD, linker, &mut code);
                 Vec::new()

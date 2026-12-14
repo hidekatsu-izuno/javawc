@@ -104,6 +104,13 @@ pub(super) fn link<T: 'static>(
     )?;
     linker.func_wrap(
         MODULE,
+        Import::ZonedSeasonOffsets.name(),
+        |mut caller: Caller<'_, T>, input: GuestArray, seconds: i64| {
+            Ok(zone(&mut caller, &input)?.season_offsets(seconds))
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
         Import::ZonedLocalOffsets.name(),
         |mut caller: Caller<'_, T>, input: GuestArray, seconds: i64| {
             Ok(zone(&mut caller, &input)?.local_offsets(seconds))

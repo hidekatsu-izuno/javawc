@@ -29,9 +29,6 @@ compare() {
         "$cli" run "$work/app.wasm" >"$work/unused"
         [[ $(cat "$work/unused") == started ]]
     fi
-    if [[ $version == 8 ]]; then
-        sed -i '/^[[:space:]]*at /d' "$work/ref.err"
-    fi
     diff -u "$work/ref" "$work/out"
     diff -u "$work/ref.err" "$work/out.err"
     [[ $actual == "$expected" ]]

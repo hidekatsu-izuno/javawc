@@ -24,7 +24,9 @@ impl Operation {
         linker: &mut Linker<R>,
         code: &mut Vec<W<'static>>,
     ) -> Result<Vec<ValType>> {
-        let node = linker.classes.load_builtin(Builtin::Collections(HashNode));
+        let node = linker
+            .classes
+            .load_builtin(Builtin::Collections(ConcurrentNode));
         match self {
             Self::HasNext => {
                 read(class, NEXT_NODE, 0, code);
@@ -110,7 +112,9 @@ pub(super) fn next_node<R: Read + Seek>(
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<()> {
-    let node = linker.classes.load_builtin(Builtin::Collections(HashNode));
+    let node = linker
+        .classes
+        .load_builtin(Builtin::Collections(ConcurrentNode));
     read(class, NEXT_NODE, iterator, code);
     code.extend([
         W::LocalTee(result),
@@ -135,7 +139,7 @@ fn scan<R: Read + Seek>(
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<()> {
-    let array = nodes(linker)?;
+    let array = table::Shape::Concurrent.array(linker)?;
     read(class, BUCKETS, iterator, code);
     code.extend([
         W::LocalTee(buckets),

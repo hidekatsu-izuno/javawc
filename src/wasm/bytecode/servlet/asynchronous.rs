@@ -145,7 +145,19 @@ impl Operation {
                 code.push(W::LocalGet(context));
             }
             Self::Value(field) => {
-                context_state(class, abi::ASYNC_VALID, false, false, linker, &mut code);
+                let mode = if matches!(field, 2 | 3) {
+                    abi::ASYNC_VALIDATE_REQUEST_RESPONSE
+                } else {
+                    0
+                };
+                context_state(
+                    class,
+                    abi::ASYNC_VALID,
+                    W::I64Const(mode),
+                    false,
+                    linker,
+                    &mut code,
+                );
                 require(linker, &mut code);
                 code.extend(get(class, field, 0));
             }
@@ -158,7 +170,14 @@ impl Operation {
                     Self::Complete => abi::ASYNC_COMPLETE,
                     Self::SetTimeout => abi::ASYNC_SET_TIMEOUT,
                     Self::Timeout => {
-                        context_state(class, abi::ASYNC_VALID, false, false, linker, &mut code);
+                        context_state(
+                            class,
+                            abi::ASYNC_VALID,
+                            W::I64Const(0),
+                            false,
+                            linker,
+                            &mut code,
+                        );
                         require(linker, &mut code);
                         abi::ASYNC_GET_TIMEOUT
                     }
@@ -167,7 +186,11 @@ impl Operation {
                 context_state(
                     class,
                     action,
-                    matches!(self, Self::SetTimeout),
+                    if matches!(self, Self::SetTimeout) {
+                        W::LocalGet(1)
+                    } else {
+                        W::I64Const(0)
+                    },
                     matches!(self, Self::Queue),
                     linker,
                     &mut code,
@@ -200,7 +223,14 @@ impl Operation {
                 require(linker, &mut code);
             }
             Self::CreateListener => {
-                context_state(class, abi::ASYNC_VALID, false, false, linker, &mut code);
+                context_state(
+                    class,
+                    abi::ASYNC_VALID,
+                    W::I64Const(0),
+                    false,
+                    linker,
+                    &mut code,
+                );
                 require(linker, &mut code);
                 create_component(Class::AsyncListener, false, linker, &mut code)?;
                 locals.extend([PAYLOAD, PAYLOAD]);
@@ -518,7 +548,14 @@ fn dispatch<R: Read + Seek>(
 ) -> Result<()> {
     let target = path + 1;
     let result = path + 2;
-    context_state(class, abi::ASYNC_DISPATCH_READY, false, false, linker, code);
+    context_state(
+        class,
+        abi::ASYNC_DISPATCH_READY,
+        W::I64Const(0),
+        false,
+        linker,
+        code,
+    );
     require(linker, code);
     if path == 2 {
         super::super::nio::nonnull(1, linker, code);
@@ -769,7 +806,7 @@ pub(super) fn require_ready<R: Read + Seek>(
 fn context_state<R: Read + Seek>(
     class: u32,
     action: i32,
-    timeout: bool,
+    value: W<'static>,
     task: bool,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
@@ -778,11 +815,7 @@ fn context_state<R: Read + Seek>(
     code.extend(get(class, 1, 0));
     code.extend([
         W::I32Const(action),
-        if timeout {
-            W::LocalGet(1)
-        } else {
-            W::I64Const(0)
-        },
+        value,
         if task {
             W::LocalGet(1)
         } else {

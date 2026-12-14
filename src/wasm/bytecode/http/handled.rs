@@ -399,6 +399,18 @@ pub(in crate::wasm::bytecode) fn complete<R: Read + Seek>(
     )
 }
 
+// Use the NIO bulk read path for heap, direct and file-mapped buffers.
+// It handles nonzero slice offsets and advances the position after a successful copy.
+pub(super) fn read_bytes<R: Read + Seek>(linker: &mut Linker<R>) -> Result<u32> {
+    virtual_call(
+        linker,
+        crate::wasm::bytecode::nio::Class::ByteBuffer.name(),
+        "get",
+        "([BII)Ljava/nio/ByteBuffer;",
+        false,
+    )
+}
+
 fn finish<R: Read + Seek>(
     class: u32,
     value: W<'static>,
@@ -435,7 +447,7 @@ fn instance<R: Read + Seek>(class: Class, linker: &mut Linker<R>) -> u32 {
 }
 
 fn future<R: Read + Seek>(linker: &mut Linker<R>) -> u32 {
-    linker.builtin_instance(Builtin::Concurrent(concurrent::Class::Completable))
+    linker.builtin_instance(Builtin::Concurrent(concurrent::Class::MinimalHttpFuture))
 }
 
 fn cast(class: u32) -> W<'static> {
@@ -464,12 +476,37 @@ pub(super) fn await_response<R: Read + Seek>(
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<()> {
-    let future = future(linker);
+    let future = linker.builtin_instance(Builtin::Concurrent(concurrent::Class::Completable));
+    let interrupted = super::lifecycle::interrupted(future, linker)?;
+    let cancel = virtual_call(
+        linker,
+        concurrent::Class::Completable.name(),
+        "cancel",
+        "(Z)Z",
+        false,
+    )?;
+    code.extend([W::Block(BlockType::Empty), W::Loop(BlockType::Empty)]);
+    code.extend(get(future, exchange, STATE));
     code.extend([
+        W::I32Const(PENDING),
+        W::I32Ne,
+        W::BrIf(1),
+        W::Call(interrupted),
+        W::If(BlockType::Empty),
+        W::LocalGet(exchange),
+        W::I32Const(1),
+        W::Call(cancel),
+        W::Drop,
+        W::StructNewDefault(linker.exception(Builtin::InterruptedException)),
+        W::Throw(TAG),
+        W::End,
         W::LocalGet(exchange),
         cast(future),
-        W::I64Const(-1),
+        W::I64Const(5_000_000),
         W::Call(concurrent::drive(linker)),
+        W::Br(0),
+        W::End,
+        W::End,
     ]);
     code.extend(get(future, exchange, STATE));
     code.extend([W::I32Const(SUCCESS), W::I32Eq, W::If(BlockType::Empty)]);
@@ -487,47 +524,6 @@ pub(super) fn await_response<R: Read + Seek>(
     code.extend([W::RefIsNull, W::I32Eqz, W::If(BlockType::Empty)]);
     code.extend(get(completion, exchange, exceptions::CAUSE_FIELD));
     code.extend([W::LocalSet(exchange), W::End, W::End]);
-    let get_message = virtual_call(
-        linker,
-        Builtin::Throwable.name(),
-        "getMessage",
-        "()Ljava/lang/String;",
-        false,
-    )?;
-    for exception in [
-        Builtin::Http(ConnectTimeout),
-        Builtin::Crypto(super::super::crypto::Class::ConnectException),
-    ] {
-        let connect = linker.exception(exception);
-        code.extend([
-            W::LocalGet(exchange),
-            W::RefTestNonNull(HeapType::Concrete(connect)),
-            W::If(BlockType::Empty),
-        ]);
-        let [cause, suppressed, detail, flags, trace, create] =
-            exceptions::new_throwable(connect, W::LocalGet(exchange), W::LocalGet(exchange), true);
-        code.extend([
-            cause,
-            suppressed,
-            detail,
-            W::Call(get_message),
-            flags,
-            trace,
-            create,
-            W::Throw(TAG),
-            W::End,
-        ]);
-    }
-    for exception in [Builtin::Http(Timeout), Builtin::InterruptedException] {
-        code.extend([
-            W::LocalGet(exchange),
-            W::RefTestNonNull(HeapType::Concrete(linker.exception(exception))),
-            W::If(BlockType::Empty),
-            W::LocalGet(exchange),
-            W::Throw(TAG),
-            W::End,
-        ]);
-    }
     super::upload::sync_failure(exchange, linker, code)?;
     code.push(W::Throw(TAG));
     Ok(())

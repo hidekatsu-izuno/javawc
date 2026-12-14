@@ -10,12 +10,13 @@ use wasmtime_wasi_http::{Error, RequestOptions, WasiBody};
 
 use crate::runtime_cli::archive::http::h2_exchange;
 
-use super::{ConnectionLabel, Driver};
+use super::{ConnectionLabel, Driver, h2_settings::ReceiveSettings};
 
 pub(super) async fn handshake<S>(
     stream: S,
     push: bool,
     header_limit: Option<u32>,
+    receive: Option<ReceiveSettings>,
 ) -> Result<(SendRequest<Bytes>, Driver), Error>
 where
     S: AsyncRead + AsyncWrite + Send + Unpin + 'static,
@@ -26,12 +27,16 @@ where
     } else {
         builder.max_header_list_size(16 * 1024);
     }
+    if let Some(receive) = receive {
+        receive.apply(&mut builder);
+    } else {
+        builder
+            .initial_window_size(2 * 1024 * 1024)
+            .initial_connection_window_size(5 * 1024 * 1024)
+            .max_frame_size(16 * 1024);
+    }
     let (sender, connection) = builder
-        // Keep the previous TLS HTTP/2 stream settings.
         .initial_max_send_streams(100)
-        .initial_window_size(2 * 1024 * 1024)
-        .initial_connection_window_size(5 * 1024 * 1024)
-        .max_frame_size(16 * 1024)
         .max_send_buffer_size(1024 * 1024)
         .max_local_error_reset_streams(Some(1024))
         .enable_push(push)

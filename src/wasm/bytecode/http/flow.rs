@@ -52,7 +52,7 @@ impl Method {
         (Class::Flow, "defaultBufferSize", "()I") => Self::DefaultBufferSize,
         (Class::FlowPublisher, "subscribe", SUBSCRIBE) => Self::Abstract,
         (Class::FlowAdapter, "subscribe", SUBSCRIBE) => Self::SubscribeAdapter,
-        (Class::BytePublisher, "subscribe", SUBSCRIBE) => Self::SubscribeBytes,
+        (Class::BytePublisher | Class::EmptyPublisher, "subscribe", SUBSCRIBE) => Self::SubscribeBytes,
         (Class::ByteSubscription, "request", "(J)V") => Self::ByteDemand,
         (Class::ByteSubscription, "cancel", "()V") => Self::ByteCancel,
         (Class::FlowSubscription, "request", "(J)V") => Self::Abstract,
@@ -87,9 +87,26 @@ impl Method {
                         W::I64LeS,
                         W::If(BlockType::Empty),
                     ]);
-                    code.extend(exceptions::throw_new(
+                    let chars = linker.classes.load("[C")?;
+                    let string = linker.runtime_string();
+                    code.extend([
+                        W::Call(super::super::concat::word(
+                            "non-positive contentLength: ",
+                            linker,
+                        )),
+                        W::LocalGet(1),
+                        W::Call(linker.integral_chars()),
+                        cast(chars),
+                        W::StructNew(string),
+                        W::Call(linker.concatenate_strings(2)),
+                        W::LocalSet(2),
+                    ]);
+                    locals.push(PAYLOAD);
+                    exceptions::throw_new_with_message(
                         linker.exception(Builtin::IllegalArgumentException),
-                    ));
+                        W::LocalGet(2),
+                        &mut code,
+                    );
                     code.push(W::End);
                 }
                 nonnull(0, linker, &mut code);
@@ -159,11 +176,14 @@ impl Method {
                     linker.exception(Builtin::ClassCastException),
                 ));
                 code.push(W::End);
-                code.extend(field(class, TOKEN));
                 let layout = nio::Layout::load(linker)?;
-                layout.positioned_contents(1, &mut code);
+                // Pass the backing and selected range to the transport. A
+                // mapped buffer needs no intermediate Java byte array.
+                code.extend(field(class, TOKEN));
+                layout.positioned_backing(1, &mut code);
                 layout.remaining(1, &mut code);
-                code.push(W::Call(linker.import(Import::HttpFlowBytes)));
+                code.push(W::Call(linker.import(Import::HttpFlowBuffer)));
+                nio::mapping::reject_status(linker, &mut code);
             }
             Self::OnError => {
                 nonnull(1, linker, &mut code);

@@ -73,17 +73,43 @@ pub(in crate::runtime_cli::archive) fn establish<T>(
             std::sync::Arc::new(Mutex::new(legacy_time_zone::lookup(id))),
         )
     });
-    let mut result = establish_fields(&mut calendar, fields, None);
-    if let Some(field) = ambiguous_year {
-        if result.is_ok_and(|time| time < century_start) {
-            result = establish_fields(&mut calendar, fields, Some(field));
-        }
-    }
+    let result = resolve_date(&mut calendar, fields, ambiguous_year, century_start);
     if let Some(old_zone) = old_zone {
         // The guest installs its TimeZone object, which owns the replacement native rules.
         calendar.zone = old_zone;
     }
     Ok(result)
+}
+
+pub(in crate::runtime_cli::archive) fn establish_date(
+    default_zone: &date_format::DateZone,
+    symbols: &date_format::Symbols,
+    fields: &Fields,
+    zone: Option<&str>,
+    ambiguous_year: Option<Field>,
+    century_start: i64,
+) -> CalendarResult<i64> {
+    let zone = match zone {
+        Some(id) => std::sync::Arc::new(Mutex::new(legacy_time_zone::lookup(id))),
+        None => legacy_time_zone::shared(default_zone.clone()),
+    };
+    let mut calendar = Calendar::empty(zone, symbols.first_day, symbols.min_days);
+    resolve_date(&mut calendar, fields, ambiguous_year, century_start)
+}
+
+fn resolve_date(
+    calendar: &mut Calendar,
+    fields: &Fields,
+    ambiguous_year: Option<Field>,
+    century_start: i64,
+) -> CalendarResult<i64> {
+    let result = establish_fields(calendar, fields, None);
+    if let Some(field) = ambiguous_year
+        && result.is_ok_and(|time| time < century_start)
+    {
+        return establish_fields(calendar, fields, Some(field));
+    }
+    result
 }
 
 fn establish_fields(

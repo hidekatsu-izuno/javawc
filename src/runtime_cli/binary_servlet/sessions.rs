@@ -62,6 +62,7 @@ impl Session {
 }
 
 struct Cookie {
+    context_path: String,
     name: String,
     attributes: Vec<(String, String)>,
 }
@@ -118,7 +119,7 @@ impl Sessions {
         (!session.invalidating).then_some(session)
     }
 
-    pub(super) fn new(settings: &SessionSettings) -> Result<Self> {
+    pub(super) fn new(settings: &SessionSettings, context_path: &str) -> Result<Self> {
         let url_name = settings.url_parameter.as_deref().unwrap_or_else(|| {
             if settings.cookie_name_explicit {
                 &settings.cookie_name
@@ -134,7 +135,7 @@ impl Sessions {
             timeout: settings.timeout_seconds,
             tracking_modes: (i32::from(settings.cookies) * TRACK_COOKIE)
                 | (i32::from(settings.url_parameter.is_some()) * TRACK_URL),
-            cookie: Cookie::new(settings)?,
+            cookie: Cookie::new(settings, context_path)?,
             urls: UrlTracking::new(url_name)?,
         })
     }
@@ -157,6 +158,14 @@ impl Sessions {
 
     fn url_tracking(&self) -> Option<&UrlTracking> {
         (self.tracking_modes & TRACK_URL != 0).then_some(&self.urls)
+    }
+
+    pub(super) fn append_redirect_id(&self, headers: &HeaderMap, raw: &str, location: &mut String) {
+        if let Some(tracking) = self.url_tracking()
+            && self.cookie().and_then(|c| c.read(headers)).is_none()
+        {
+            tracking.append_requested_id(raw, location);
+        }
     }
 
     fn expiration_candidates(&self, all: bool) -> Vec<i64> {
@@ -277,8 +286,9 @@ impl Sessions {
 }
 
 impl Cookie {
-    fn new(settings: &SessionSettings) -> Result<Self> {
+    fn new(settings: &SessionSettings, context_path: &str) -> Result<Self> {
         let cookie = Self {
+            context_path: abi::web::context_path(context_path),
             name: settings.cookie_name.clone(),
             attributes: settings.cookie_attributes.clone(),
         };
@@ -327,7 +337,11 @@ impl Cookie {
 
     fn header(&self, id: &str, secure: bool) -> wasmtime::Result<HeaderValue> {
         let mut attributes = Vec::with_capacity(self.attributes.len() + 3);
-        let mut path = "/";
+        let mut path = if self.context_path.is_empty() {
+            "/"
+        } else {
+            &self.context_path
+        };
         let mut explicit_secure = false;
         let mut http_only = true;
         for (name, value) in &self.attributes {
@@ -524,6 +538,7 @@ fn encode_url(
     let exchange = host.exchange.as_ref().expect("active request");
     urls.encode(
         &reference,
+        &host.routing.context_path,
         &exchange.view.uri,
         exchange.view.query.as_deref(),
         exchange.authority.as_ref(),
@@ -886,7 +901,7 @@ mod tests {
             .unwrap()
             .to_owned_rooted(&mut store)
             .unwrap();
-        let mut sessions = Sessions::new(&SessionSettings::default()).unwrap();
+        let mut sessions = Sessions::new(&SessionSettings::default(), "").unwrap();
         let now = Instant::now();
         sessions.entries.insert(
             1,

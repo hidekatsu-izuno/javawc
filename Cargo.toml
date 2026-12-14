@@ -58,7 +58,7 @@ tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal
 tokio-openssl = "0.6"
 unicode-general-category = "1"
 url = "2.5"
-wasm-encoder = "0.264"
+wasm-encoder = { version = "0.264", features = ["wasmparser"] }
 wasmparser = { version = "0.264", default-features = false, features = ["std", "validate", "features", "component-model"] }
 wasm-compose = "0.264"
 wasmtime = { version = "51", default-features = false, features = ["anyhow", "async", "component-model", "cranelift", "gc", "gc-copying", "gc-drc", "runtime", "stack-switching", "std"] }

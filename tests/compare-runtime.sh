@@ -96,23 +96,19 @@ if [[ ${1:-} == --launch-selection || ${1:-} == --launch-signatures ]]; then
         mv "$work/app.jar" "$work/saved.jar"
         "$cli" run "$work/app.wasm" -- first "two words" >"$work/actual" 2>"$work/actual.err" || wasm_status=$?
         diff -u "$work/reference" "$work/actual"
-        # Java 8 also prints VM-internal stack frames with build-specific line numbers.
-        if [[ $version == 8 && $expected == reject ]] && grep -q 'A JNI error' "$work/reference.err"; then
-            sed '/^[[:space:]]*at /d; /^[[:space:]]*\.\.\. [0-9]* more$/d' "$work/reference.err" >"$work/header"
-            diff -u "$work/header" "$work/actual.err"
-        else
-            diff -u "$work/reference.err" "$work/actual.err"
-        fi
+        diff -u "$work/reference.err" "$work/actual.err"
         [[ $wasm_status == "$jdk_status" ]]
         echo "PASS $name $expected (Java $version${*:+ $*})"
     }
     if [[ $1 == --launch-signatures ]]; then
-        cp "$work/linkage/launch/"{MissingSignature,MissingArray,MissingThrows,SignatureBase,Declared,Fallback,ConstructorTypes,StaticConstructorTypes,Resolved,PresentSignature,MainBase,BrokenContract,InheritedBeforeContract,OnlyContract,TransitiveSignature}.class "$work/classes/launch/"
+        cp "$work/linkage/launch/"{MissingSignature,MissingArray,MissingThrows,SignatureBase,Declared,Fallback,ConstructorTypes,StaticConstructorTypes,Resolved,PresentSignature,MainBase,BrokenContract,InheritedBeforeContract,OnlyContract,TransitiveSignature,Intermediate,DeepSignature,BrokenParent,InheritedBrokenContract}.class "$work/classes/launch/"
         compare_launch launch.MissingSignature reject
         compare_launch launch.MissingArray reject
         compare_launch launch.MissingThrows reject
         compare_launch launch.OnlyContract reject
         compare_launch launch.TransitiveSignature reject
+        compare_launch launch.DeepSignature reject
+        compare_launch launch.InheritedBrokenContract reject
         if (( version == 8 )); then
             compare_launch launch.InheritedBeforeContract run
         else
@@ -235,15 +231,18 @@ if [[ ${1:-} == --jar-class-resources ]]; then
     javac --release 8 -Xlint:-options -d "$work/classes" tests/fixtures/JarClassResourceProbe.java
     mv "$work/classes/JarClassResourceProbe\$Library.class" "$work/lib/"
     jar cf "$work/lib.jar" -C "$work/lib" .
-    echo 'Class-Path: lib.jar' >"$work/manifest"
-    jar c0efm JarClassResourceProbe "$work/app.jar" "$work/manifest" -C "$work/classes" .
+    dependencies=lib.jar
     flags=()
     if [[ ${2:-} == --signed ]]; then
         keytool -genkeypair -alias test -keyalg RSA -dname CN=Probe -keystore "$work/test.p12" \
             -storepass changeit -validity 1 >/dev/null
         jarsigner -keystore "$work/test.p12" -storepass changeit "$work/lib.jar" test >/dev/null
+        cp "$work/lib.jar" "$work/copy.jar"
+        dependencies+=" copy.jar"
         flags+=(signed)
     fi
+    echo "Class-Path: $dependencies" >"$work/manifest"
+    jar c0efm JarClassResourceProbe "$work/app.jar" "$work/manifest" -C "$work/classes" .
     "$reference_java" -jar "$work/app.jar" original "${flags[@]}" >"$work/reference"
     "$cli" compile --java-version "$version" "$work/app.jar" -o "$work/app.wasm"
     mkdir "$work/removed"
@@ -655,6 +654,8 @@ PYZIP
             "${runner[@]}" "$reference_java" "${vm_options[@]}" -jar "$dir/app.jar" >>"$dir/reference"
             SSL_CERT_FILE="$dir/unrelated.pem" "${runner[@]}" "$cli" run "$dir/app.wasm" -- >>"$dir/actual"
         fi
+    elif [[ $name == CrossImageCallbackProbe || $name == CrossImageDefaultProbe ]]; then
+        "$cli" run "$dir/app.wasm" -- check-compilation >"$dir/actual"
     else
         "${runner[@]}" "$cli" run "$dir/app.wasm" -- >"$dir/actual"
     fi
@@ -921,6 +922,21 @@ fi
 
 if [[ ${1:-} == --http-cross-image ]]; then
     compare_probe CrossImageHttpProbe RemoteClientFactory factory
+    exit 0
+fi
+
+if [[ ${1:-} == --cross-image-default ]]; then
+    release=17 compare_probe CrossImageDefaultProbe RootOperator root MoreSpecific more DynamicOperators impl
+    exit 0
+fi
+
+if [[ ${1:-} == --cross-image-callback ]]; then
+    release=17 compare_probe CrossImageCallbackProbe CallbackBase base ImageCallback callback
+    exit 0
+fi
+
+if [[ ${1:-} == --http-cross-image-override ]]; then
+    release=17 compare_probe CrossImageHttpOverridesProbe ImageRequest request ImageResponse response
     exit 0
 fi
 

@@ -18,6 +18,7 @@ use std::{
     collections::{BTreeMap, HashMap, HashSet},
     fmt, fs,
     io::{Cursor, Read, Seek, SeekFrom, Write},
+    sync::Arc,
 };
 
 use anyhow::{Context, Result, bail, ensure};
@@ -98,12 +99,44 @@ impl Entry {
 pub struct Unit {
     pub path: String,
     pub scope: Scope,
+    index: Arc<UnitIndex>,
+    library: Option<usize>,
+    jar_fragment: bool,
+}
+
+/// Immutable class-path view for one Java release. Distinct loader URLs
+/// may point to the same JAR without sharing loader identity or position.
+#[derive(Debug)]
+pub struct UnitIndex {
     pub entries: Vec<Entry>,
     // Physical version paths are addressable resources, never extra class definitions.
     version_resources: Vec<Entry>,
-    library: Option<usize>,
     pub(crate) manifest: Manifest,
-    jar_fragment: bool,
+}
+
+impl std::ops::Deref for Unit {
+    type Target = UnitIndex;
+
+    fn deref(&self) -> &UnitIndex {
+        &self.index
+    }
+}
+
+impl UnitIndex {
+    fn jar<R: Read + Seek>(root: &mut ZipArchive<R>, target: JavaVersion) -> Result<Arc<Self>> {
+        let manifest = manifest(root)?;
+        let (entries, version_resources) = index(
+            root,
+            u32::from(target.release()),
+            multi_release(&manifest),
+            |name| Some(name),
+        )?;
+        Ok(Arc::new(Self {
+            entries,
+            version_resources,
+            manifest,
+        }))
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -154,6 +187,8 @@ pub struct BinaryArchive<R> {
     launch: boot::Launch,
     start_class: Option<String>,
     manifest_class_path: Vec<String>,
+    // Edges between embedded roots, separate from the flattened system path.
+    pub(crate) manifest_links: BTreeMap<String, Vec<String>>,
     automatic_module_name: Option<String>,
     outer_resources: Vec<Entry>,
     named_modules: BTreeMap<usize, ModuleDescriptor>,
@@ -171,16 +206,14 @@ impl<R: Read + Seek> BinaryArchive<R> {
     }
 
     fn from_class_path(mut root: ZipArchive<R>, target: JavaVersion) -> Result<Self> {
-        let manifest = manifest(&mut root)?;
-        let multi_release = manifest
-            .get("Multi-Release")
-            .is_some_and(|value| value.eq_ignore_ascii_case("true"));
-        let (entries, version_resources) =
-            index(&root, u32::from(target.release()), multi_release, |name| {
-                Some(name)
-            })?;
-        let automatic_module_name = manifest.get("Automatic-Module-Name").map(str::to_owned);
-        let manifest_class_path = class_path::entries(&manifest).map(str::to_owned).collect();
+        let index = UnitIndex::jar(&mut root, target)?;
+        let automatic_module_name = index
+            .manifest
+            .get("Automatic-Module-Name")
+            .map(str::to_owned);
+        let manifest_class_path = class_path::entries(&index.manifest)
+            .map(str::to_owned)
+            .collect();
         Ok(Self {
             release: target.release(),
             signing: HashMap::new(),
@@ -189,11 +222,9 @@ impl<R: Read + Seek> BinaryArchive<R> {
             units: vec![Unit {
                 path: ".".to_owned(),
                 scope: Scope::Application,
-                entries,
-                version_resources,
+                index,
                 library: None,
                 jar_fragment: false,
-                manifest,
             }],
             libraries_before_application: 0,
             kind: Kind::Jar,
@@ -201,6 +232,7 @@ impl<R: Read + Seek> BinaryArchive<R> {
             launch: boot::Launch::default(),
             start_class: None,
             manifest_class_path,
+            manifest_links: BTreeMap::new(),
             automatic_module_name,
             outer_resources: Vec::new(),
             named_modules: BTreeMap::new(),
@@ -335,11 +367,13 @@ impl<R: Read + Seek> BinaryArchive<R> {
         let mut units = vec![Unit {
             path: if prefix.is_empty() { "." } else { prefix }.into(),
             scope: Scope::Application,
-            entries,
-            version_resources,
+            index: Arc::new(UnitIndex {
+                entries,
+                version_resources,
+                manifest,
+            }),
             library: None,
             jar_fragment: false,
-            manifest,
         }];
         let mut dependencies = Vec::with_capacity(libraries.len());
         for (index_in_root, path) in libraries {
@@ -352,12 +386,14 @@ impl<R: Read + Seek> BinaryArchive<R> {
                     index(&root, release, false, |name| name.strip_prefix(&path))?;
                 units.push(Unit {
                     path,
-                    entries,
-                    version_resources,
+                    index: Arc::new(UnitIndex {
+                        entries,
+                        version_resources,
+                        manifest: Manifest::default(),
+                    }),
                     scope: Scope::Dependency,
                     library: Some(dependencies.len()),
                     jar_fragment: false,
-                    manifest: Manifest::default(),
                 });
                 dependencies.push(Dependency::Prefix);
                 continue;
@@ -371,7 +407,7 @@ impl<R: Read + Seek> BinaryArchive<R> {
                 continue;
             }
             let size = file.size();
-            let mut library = match archives.open_reader(&mut file, size) {
+            let library = match archives.open_reader(&mut file, size) {
                 Ok(library) => library,
                 // Boot includes non-directory entries regardless of suffix.
                 // A plain file contributes no classes or resources to the
@@ -381,26 +417,16 @@ impl<R: Read + Seek> BinaryArchive<R> {
                     return Err(error).with_context(|| format!("invalid nested JAR {path}"));
                 }
             };
-            let manifest = self::manifest(&mut library)
-                .with_context(|| format!("reading manifest of {path}"))?;
-            let (entries, version_resources) =
-                index(&library, release, multi_release(&manifest), |name| {
-                    Some(name)
-                })?;
-            units.push(Unit {
-                scope: if path.starts_with(provided) {
-                    Scope::Provided
-                } else {
-                    Scope::Dependency
-                },
-                path,
-                entries,
-                version_resources,
-                library: Some(dependencies.len()),
-                jar_fragment: false,
-                manifest,
-            });
-            dependencies.push(Dependency::Jar(library));
+            let (mut unit, dependency) = library
+                .into_unit(target)
+                .with_context(|| format!("indexing nested JAR {path}"))?;
+            if path.starts_with(provided) {
+                unit.scope = Scope::Provided;
+            }
+            unit.path = path;
+            unit.library = Some(dependencies.len());
+            units.push(unit);
+            dependencies.push(dependency);
         }
         if kind != Kind::Jar {
             let launcher_mr = boot && multi_release(&units[0].manifest);
@@ -411,19 +437,21 @@ impl<R: Read + Seek> BinaryArchive<R> {
                 } else {
                     Scope::WebRoot
                 },
-                entries: index(&root, release, launcher_mr, |name| {
-                    (!name.starts_with(prefix) && !library_candidate(name, lib_prefix, kind))
-                        .then_some(name)
-                })?
-                .0,
-                version_resources: Vec::new(),
                 library: None,
                 jar_fragment: false,
-                manifest: if boot {
-                    units[0].manifest.clone()
-                } else {
-                    Manifest::default()
-                },
+                index: Arc::new(UnitIndex {
+                    entries: index(&root, release, launcher_mr, |name| {
+                        (!name.starts_with(prefix) && !library_candidate(name, lib_prefix, kind))
+                            .then_some(name)
+                    })?
+                    .0,
+                    version_resources: Vec::new(),
+                    manifest: if boot {
+                        units[0].manifest.clone()
+                    } else {
+                        Manifest::default()
+                    },
+                }),
             });
         }
         let mut archive = Self {
@@ -438,6 +466,7 @@ impl<R: Read + Seek> BinaryArchive<R> {
             launch,
             start_class,
             manifest_class_path,
+            manifest_links: BTreeMap::new(),
             automatic_module_name,
             outer_resources,
             named_modules: BTreeMap::new(),
@@ -448,6 +477,7 @@ impl<R: Read + Seek> BinaryArchive<R> {
         archive.apply_class_path_options(ModuleOptions::default());
         if application.is_some() {
             archive.resolve_boot_path(target, &mut archives)?;
+            archive.manifest_links = archives.manifest_links;
             archive.append_manifest_entries(parents);
         }
         Ok(archive)
@@ -541,11 +571,13 @@ impl<R: Read + Seek> BinaryArchive<R> {
             Unit {
                 path: "javawc-generated-pages.jar".into(),
                 scope: Scope::Dependency,
-                entries,
-                version_resources,
+                index: Arc::new(UnitIndex {
+                    entries,
+                    version_resources,
+                    manifest: Manifest::default(),
+                }),
                 library: Some(library),
                 jar_fragment: false,
-                manifest: Manifest::default(),
             },
         );
         self.dependencies.push(Dependency::Jar(jar));
@@ -566,13 +598,20 @@ impl<R: Read + Seek> BinaryArchive<R> {
     }
 
     pub(crate) fn has_classpath_resource(&self, name: &str) -> bool {
-        self.outer_resources.iter().any(|entry| entry.name == name)
+        // Both directory and ZIP indexes are sorted by the logical name.
+        // Provider discovery probes these tables repeatedly during linkage.
+        let contains = |entries: &[Entry]| {
+            entries
+                .binary_search_by(|entry| entry.name.as_str().cmp(name))
+                .is_ok()
+        };
+        contains(&self.outer_resources)
             || self.units.iter().enumerate().any(|(index, unit)| {
                 matches!(
                     unit.scope,
                     Scope::Application | Scope::Dependency | Scope::Provided | Scope::Launcher
                 ) && !self.named_modules.contains_key(&index)
-                    && unit.entries.iter().any(|entry| entry.name == name)
+                    && contains(&unit.entries)
             })
     }
 
@@ -726,6 +765,11 @@ impl<R: Read + Seek> BinaryArchive<R> {
                 .to_owned();
         }
         let bytes = resource_bytes(&member, bytes)?;
+        if crate::wasm::split::enabled()
+            && let Some(library) = entry.library
+        {
+            crate::wasm::split::mark_unit(library + 1, openssl::sha::sha256(&bytes));
+        }
         // Module readers and multi-release loaders expose the selected
         // member's real name even when the lookup omitted the trailing slash.
         if entry.directory_alias
@@ -785,8 +829,17 @@ impl<R: Read + Seek> BinaryArchive<R> {
                 }
                 let (body, _, _) = self.read_raw_resource(entry)?;
                 let digest = openssl::sha::sha256(&body);
-                if included.insert(digest) {
-                    pack.link(&digest, &body, true)?;
+                if let Some(library) = entry.library {
+                    crate::wasm::split::mark_unit(library + 1, digest);
+                }
+                if included.insert(digest)
+                    && let Err(error) = pack.link(&digest, &body, true)
+                {
+                    // No class can bind a header-only resource. Keep image encoder
+                    // failures visible for all complete declarations.
+                    if super::classfile::bound_declaration_stub(&body)?.len() > 8 {
+                        return Err(error);
+                    }
                 }
             }
         }
@@ -814,6 +867,37 @@ impl<R: Read + Seek> BinaryArchive<R> {
     pub(crate) fn resource_is_multi_release(&self, entry: ResourceEntry) -> bool {
         let unit = &self.units[entry.library.map_or(0, |library| library + 1)];
         self.release >= 9 && multi_release(&unit.manifest)
+    }
+
+    // Capture file URL metadata at deployment time. The host may no longer
+    // have access to the directory when the Wasm artifact is executed.
+    pub(crate) fn directory_metadata(&self, entry: ResourceEntry) -> Option<fs::Metadata> {
+        let library = entry.library?;
+        let Dependency::Directory(directory) = &self.dependencies[library] else {
+            return None;
+        };
+        let files = &self.units[library + 1].entries;
+        let name = if let Some(file) = files.get(entry.index) {
+            &file.archive_name
+        } else {
+            &directory.listings[entry.index - files.len()].path
+        };
+        fs::metadata(directory.member(name)).ok()
+    }
+
+    // The immutable index is shared only after byte-for-byte comparison.
+    // Its address is stable while this archive owns every class path unit.
+    // Directory aliases can change the member spelling in named modules.
+    pub(crate) fn shared_jar_member(&self, entry: ResourceEntry) -> Option<((usize, usize), &str)> {
+        let library = entry.library?;
+        let unit = &self.units[library + 1];
+        if entry.directory_alias
+            || Arc::strong_count(&unit.index) < 2
+            || !matches!(self.dependencies[library], Dependency::Jar(_))
+        {
+            return None;
+        }
+        Some(((Arc::as_ptr(&unit.index) as usize, entry.index), &unit.path))
     }
 
     pub(crate) fn resource_is_zip(&self, entry: ResourceEntry) -> bool {
@@ -925,6 +1009,14 @@ impl<R: Read + Seek> BinaryArchive<R> {
             }
         }
         Ok(archives)
+    }
+
+    /// Bytes of the exact dependency selected by class-path resolution.
+    pub(crate) fn dependency_bytes(&self, unit: usize) -> Option<Bytes> {
+        match self.dependencies.get(self.units.get(unit)?.library?)? {
+            Dependency::Jar(jar) => Some(jar.clone().into_inner().into_inner()),
+            _ => None,
+        }
     }
 
     pub fn read_entry(&mut self, unit: usize, entry: usize) -> Result<Vec<u8>> {
@@ -1166,8 +1258,8 @@ fn index<R: Read + Seek>(
     mr: bool,
     select: impl for<'a> Fn(&'a str) -> Option<&'a str>,
 ) -> Result<(Vec<Entry>, Vec<Entry>)> {
-    let mut versions = BTreeMap::new();
-    let mut selected = BTreeMap::<String, Entry>::new();
+    let mut versions = Vec::new();
+    let mut selected = Vec::new();
     let mut file_versions = HashSet::new();
     for (index, archive_name) in archive.file_names().enumerate() {
         let archive_name = archive_name.context("reading an archive member name")?;
@@ -1177,8 +1269,10 @@ fn index<R: Read + Seek>(
         // Explicit version paths bypass release selection, including on Java 8.
         let entries = if let Some(rest) = path.strip_prefix("META-INF/versions/") {
             if mr
+                && matches!(target, 17 | 21)
                 && !path.ends_with('/')
                 && let Some((number, _)) = rest.split_once('/')
+                && !file_versions.contains(number)
             {
                 file_versions.insert(number.to_owned());
             }
@@ -1186,42 +1280,50 @@ fn index<R: Read + Seek>(
         } else {
             &mut selected
         };
-        let name = path.to_owned();
-        entries.entry(name.clone()).or_insert_with(|| Entry {
-            name,
+        entries.push(Entry {
+            name: path.to_owned(),
             archive_name: archive_name.into_owned(),
             release: None,
             index,
         });
     }
+    sort_entries(&mut versions);
     // OpenJDK 17 and 21 only consider releases containing at least one file.
     // Select after reading the central directory so member order is irrelevant.
     if mr && target >= 9 {
-        for entry in versions.values() {
+        let mut overrides = HashMap::new();
+        for entry in &versions {
             let Some((name, release)) = effective_path(&entry.name, target, &file_versions) else {
                 continue;
             };
-            if selected
-                .get(name)
-                .is_some_and(|current| current.release >= Some(release))
-            {
-                continue;
+            let current = overrides.entry(name).or_insert((release, entry));
+            if current.0 < release {
+                *current = (release, entry);
             }
-            selected.insert(
-                name.to_owned(),
-                Entry {
-                    name: name.to_owned(),
-                    archive_name: entry.archive_name.clone(),
-                    release: Some(release),
-                    index: entry.index,
-                },
-            );
         }
+        selected.extend(overrides.into_iter().map(|(name, (release, entry))| Entry {
+            name: name.to_owned(),
+            archive_name: entry.archive_name.clone(),
+            release: Some(release),
+            index: entry.index,
+        }));
     }
-    Ok((
-        selected.into_values().collect(),
-        versions.into_values().collect(),
-    ))
+    sort_entries(&mut selected);
+    Ok((selected, versions))
+}
+
+// Sort directly on the entry strings instead of allocating another copy of
+// every name as a tree key. Prefer the version override, then the first
+// physical occurrence, and leave the result ready for binary search.
+fn sort_entries(entries: &mut Vec<Entry>) {
+    entries.sort_unstable_by(|a, b| {
+        a.name
+            .cmp(&b.name)
+            .then_with(|| b.release.cmp(&a.release))
+            .then_with(|| a.index.cmp(&b.index))
+    });
+    entries.dedup_by(|a, b| a.name == b.name);
+    entries.shrink_to_fit();
 }
 
 fn effective_path<'a>(
@@ -1392,6 +1494,45 @@ mod tests {
     }
 
     #[test]
+    fn shared_library_index_preserves_origins_and_release_selection() {
+        let library = zip(&[
+            (
+                "META-INF/MANIFEST.MF",
+                b"Manifest-Version: 1.0\r\nMulti-Release: true\r\n\r\n",
+            ),
+            ("demo/C.class", b"base"),
+            ("META-INF/versions/17/demo/C.class", b"seventeen"),
+        ]);
+        let mut archives = class_path::Archives::default();
+        let a = archives.open_bytes(Bytes::from(library.clone())).unwrap();
+        let b = archives.open_bytes(Bytes::from(library.clone())).unwrap();
+        let (first, _) = a.clone().into_unit(JavaVersion::Java17).unwrap();
+        let (second, _) = b.into_unit(JavaVersion::Java17).unwrap();
+        assert!(Arc::ptr_eq(&first.index, &second.index));
+        let (legacy, _) = a.into_unit(JavaVersion::Java8).unwrap();
+        assert!(!Arc::ptr_eq(&first.index, &legacy.index));
+        assert_eq!(legacy.entries.last().unwrap().release, None);
+        assert_eq!(first.entries.last().unwrap().release, Some(17));
+        assert_eq!(first.version_resources.len(), 1);
+
+        let war = zip(&[
+            ("WEB-INF/lib/a.jar", &library),
+            ("WEB-INF/lib/b.jar", &library),
+        ]);
+        let mut archive = BinaryArchive::open(Cursor::new(war), JavaVersion::Java17, true).unwrap();
+        let units = archive.units();
+        assert!(Arc::ptr_eq(&units[1].index, &units[2].index));
+        assert_ne!(units[1].path, units[2].path);
+        let index = archive.class_index();
+        let candidates = index.candidates("demo/C");
+        assert_eq!(candidates.len(), 2);
+        assert_ne!(candidates[0].0, candidates[1].0);
+        for &(unit, entry) in candidates {
+            assert_eq!(archive.read_entry(unit, entry).unwrap(), b"seventeen");
+        }
+    }
+
+    #[test]
     fn boot_libraries_share_bytes_across_views_and_loaders() {
         let dir = tempfile::tempdir().unwrap();
         let target = JavaVersion::Java25;
@@ -1435,6 +1576,9 @@ mod tests {
         }
         // A directory view, the inner library, the child URL and the parent URL.
         assert_eq!(views.len(), 4);
+        let units = archive.units();
+        assert!(Arc::ptr_eq(&units[3].index, &units[4].index));
+        assert!(!Arc::ptr_eq(&units[1].index, &units[3].index));
         assert_eq!(views[0].as_ptr(), views[2].as_ptr());
         assert_eq!(views[0].as_ptr(), views[3].as_ptr());
         assert!(views[0].as_ptr_range().contains(&views[1].as_ptr()));
@@ -1727,6 +1871,17 @@ mod tests {
                 .map(|unit| unit.path.as_str())
                 .collect();
             let first_path = std::path::Path::new("lib").join("first jar.jar");
+            let first_name = first_path.to_str().unwrap();
+            assert_eq!(
+                archive.manifest_links["."],
+                [first_name, "last.zip", "middle.jar"]
+            );
+            assert_eq!(archive.manifest_links[first_name], ["middle.jar", "."]);
+            if target.release() >= 17 {
+                assert_eq!(archive.manifest_links["middle.jar"], [first_name]);
+            } else {
+                assert!(!archive.manifest_links.contains_key("middle.jar"));
+            }
             assert_eq!(
                 order,
                 [".", first_path.to_str().unwrap(), "middle.jar", "last.zip"]

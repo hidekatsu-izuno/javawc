@@ -223,7 +223,10 @@ pub(in crate::runtime_cli) enum Endpoint {
 }
 
 impl Endpoint {
-    pub(in crate::runtime_cli) fn new<T>(caller: &mut Caller<'_, T>, value: Backing) -> Result<Self> {
+    pub(in crate::runtime_cli) fn new<T>(
+        caller: &mut Caller<'_, T>,
+        value: Backing,
+    ) -> Result<Self> {
         let value = value.context("null byte buffer backing")?;
         if let Some(array) = value.as_array(&*caller)? {
             return Ok(Self::Array(array));
@@ -237,6 +240,31 @@ impl Endpoint {
             .flatten()
             .context("missing mapped buffer handle")?;
         Ok(Self::Mapped(handle.clone()))
+    }
+
+    /// Snapshot a range into an owned transport buffer before leaving the store.
+    /// Validate the range against its backing before allocating the destination.
+    pub(in crate::runtime_cli) fn snapshot<T>(
+        &self,
+        caller: &mut Caller<'_, T>,
+        offset: i32,
+        length: i32,
+    ) -> Result<Option<Vec<u8>>> {
+        match self {
+            Self::Array(array) => {
+                let source = GuestBytes::new(&*caller, array, offset, length)?;
+                let mut data = vec![0; source.len()];
+                source.copy_to(caller, 0, &mut data)?;
+                Ok(Some(data))
+            }
+            Self::Mapped(handle) => {
+                let backing = region(caller, handle)?.lock().unwrap();
+                let mapping = backing.as_ref().context("empty mapped byte buffer read")?;
+                let range = range(mapping, offset, usize::try_from(length)?)?;
+                let mut data = vec![0; range.len()];
+                Ok(mapping.read(range.start, &mut data).ok().map(|()| data))
+            }
+        }
     }
 
     pub(in crate::runtime_cli) fn read<T>(

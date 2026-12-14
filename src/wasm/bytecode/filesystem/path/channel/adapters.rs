@@ -1,4 +1,15 @@
-//! Blocking stream adapters for ordinary Java byte channels.
+//! Blocking stream adapters for ordinary and asynchronous Java byte channels.
+
+mod async_stream;
+mod stream;
+mod text;
+
+#[derive(Clone, Copy)]
+pub(in crate::wasm::bytecode) enum Encoding {
+    Name,
+    Charset,
+    Coder,
+}
 
 use std::io::{Read, Seek};
 
@@ -25,10 +36,14 @@ const DELEGATE: u32 = 0;
 
 #[derive(Clone, Copy)]
 pub(in crate::wasm::bytecode) enum Method {
-    Create(bool),
+    Create(Kind),
+    Channel(bool),
+    Text(bool, Encoding),
+    Transfer(bool),
+    CloseStream(bool),
     Byte(bool),
-    Range(bool),
-    Close(bool),
+    Range(Kind),
+    Close(Kind),
     Available,
     Skip,
 }
@@ -36,23 +51,44 @@ pub(in crate::wasm::bytecode) enum Method {
 impl Method {
     runtime_methods! {
         [pub(super) fn] class, name, descriptor => Self;
-        (Class::Channel(Kind::Adapters), "newInputStream", INPUT) => Self::Create(true),
-        (Class::Channel(Kind::Adapters), "newOutputStream", OUTPUT) => Self::Create(false),
-        (Class::Channel(Kind::InputAdapter), "read", "()I") => Self::Byte(true),
-        (Class::Channel(Kind::InputAdapter), "read", "([BII)I") => Self::Range(true),
-        (Class::Channel(Kind::InputAdapter), "close", "()V") => Self::Close(true),
+        (Class::Channel(Kind::Adapters), "newReader", "(Ljava/nio/channels/ReadableByteChannel;Ljava/lang/String;)Ljava/io/Reader;") => Self::Text(true, Encoding::Name),
+        (Class::Channel(Kind::Adapters), "newReader", "(Ljava/nio/channels/ReadableByteChannel;Ljava/nio/charset/Charset;)Ljava/io/Reader;") => Self::Text(true, Encoding::Charset),
+        (Class::Channel(Kind::Adapters), "newReader", "(Ljava/nio/channels/ReadableByteChannel;Ljava/nio/charset/CharsetDecoder;I)Ljava/io/Reader;") => Self::Text(true, Encoding::Coder),
+        (Class::Channel(Kind::Adapters), "newWriter", "(Ljava/nio/channels/WritableByteChannel;Ljava/lang/String;)Ljava/io/Writer;") => Self::Text(false, Encoding::Name),
+        (Class::Channel(Kind::Adapters), "newWriter", "(Ljava/nio/channels/WritableByteChannel;Ljava/nio/charset/Charset;)Ljava/io/Writer;") => Self::Text(false, Encoding::Charset),
+        (Class::Channel(Kind::Adapters), "newWriter", "(Ljava/nio/channels/WritableByteChannel;Ljava/nio/charset/CharsetEncoder;I)Ljava/io/Writer;") => Self::Text(false, Encoding::Coder),
+        (Class::Channel(Kind::Adapters), "newChannel", "(Ljava/io/InputStream;)Ljava/nio/channels/ReadableByteChannel;") => Self::Channel(true),
+        (Class::Channel(Kind::Adapters), "newChannel", "(Ljava/io/OutputStream;)Ljava/nio/channels/WritableByteChannel;") => Self::Channel(false),
+        (Class::Channel(Kind::StreamReader), "read", BYTES) => Self::Transfer(true),
+        (Class::Channel(Kind::StreamWriter), "write", BYTES) => Self::Transfer(false),
+        (Class::Channel(Kind::StreamReader), "implCloseChannel", "()V") => Self::CloseStream(true),
+        (Class::Channel(Kind::StreamWriter), "implCloseChannel", "()V") => Self::CloseStream(false),
+        (Class::Channel(Kind::Adapters), "newInputStream", "(Ljava/nio/channels/AsynchronousByteChannel;)Ljava/io/InputStream;") => Self::Create(Kind::AsyncInputAdapter),
+        (Class::Channel(Kind::Adapters), "newOutputStream", "(Ljava/nio/channels/AsynchronousByteChannel;)Ljava/io/OutputStream;") => Self::Create(Kind::AsyncOutputAdapter),
+        (Class::Channel(Kind::AsyncInputAdapter), "read", "([BII)I") => Self::Range(Kind::AsyncInputAdapter),
+        (Class::Channel(Kind::AsyncOutputAdapter), "write", "([BII)V") => Self::Range(Kind::AsyncOutputAdapter),
+        (Class::Channel(Kind::AsyncInputAdapter), "close", "()V") => Self::Close(Kind::AsyncInputAdapter),
+        (Class::Channel(Kind::AsyncOutputAdapter), "close", "()V") => Self::Close(Kind::AsyncOutputAdapter),
+        (Class::Channel(Kind::Adapters), "newInputStream", INPUT) => Self::Create(Kind::InputAdapter),
+        (Class::Channel(Kind::Adapters), "newOutputStream", OUTPUT) => Self::Create(Kind::OutputAdapter),
+        (Class::Channel(Kind::InputAdapter | Kind::AsyncInputAdapter), "read", "()I") => Self::Byte(true),
+        (Class::Channel(Kind::InputAdapter), "read", "([BII)I") => Self::Range(Kind::InputAdapter),
+        (Class::Channel(Kind::InputAdapter), "close", "()V") => Self::Close(Kind::InputAdapter),
         (Class::Channel(Kind::InputAdapter), "available", "()I") => Self::Available,
         (Class::Channel(Kind::InputAdapter), "skip", "(J)J") => Self::Skip,
-        (Class::Channel(Kind::OutputAdapter), "write", "(I)V") => Self::Byte(false),
-        (Class::Channel(Kind::OutputAdapter), "write", "([BII)V") => Self::Range(false),
-        (Class::Channel(Kind::OutputAdapter), "close", "()V") => Self::Close(false),
+        (Class::Channel(Kind::OutputAdapter | Kind::AsyncOutputAdapter), "write", "(I)V") => Self::Byte(false),
+        (Class::Channel(Kind::OutputAdapter), "write", "([BII)V") => Self::Range(Kind::OutputAdapter),
+        (Class::Channel(Kind::OutputAdapter), "close", "()V") => Self::Close(Kind::OutputAdapter),
     }
 
     pub(super) fn access(self) -> u16 {
+        if matches!(self, Self::CloseStream(_)) {
+            return crate::java::classfile::PROTECTED;
+        }
         PUBLIC
             | match self {
-                Self::Create(_) => STATIC,
-                Self::Byte(_) | Self::Range(_) | Self::Skip => SYNCHRONIZED,
+                Self::Create(_) | Self::Channel(_) | Self::Text(..) => STATIC,
+                Self::Byte(_) | Self::Range(_) | Self::Skip | Self::Transfer(_) => SYNCHRONIZED,
                 _ => 0,
             }
     }
@@ -64,9 +100,15 @@ impl Method {
     ) -> Result<Body> {
         let mut locals = Vec::new();
         match self {
-            Self::Create(input) => {
-                nonnull(0, linker, &mut code);
-                let class = linker.builtin_instance(adapter(input));
+            Self::Text(input, encoding) => {
+                locals = text::create(input, encoding, linker, &mut code)?
+            }
+            Self::Channel(input) => stream::create(input, linker, &mut code)?,
+            Self::Transfer(input) => locals = stream::transfer(input, linker, &mut code)?,
+            Self::CloseStream(input) => stream::close(input, linker, &mut code)?,
+            Self::Create(kind) => {
+                require(0, "ch", linker, &mut code);
+                let class = linker.builtin_instance(builtin(kind));
                 code.extend([W::LocalGet(0), W::StructNew(class)]);
             }
             Self::Byte(input) => {
@@ -116,7 +158,8 @@ impl Method {
                 }
                 locals.push(PAYLOAD);
             }
-            Self::Range(input) => {
+            Self::Range(stream_kind) => {
+                let input = matches!(stream_kind, Kind::InputAdapter | Kind::AsyncInputAdapter);
                 let array = linker.classes.load("[B")?;
                 nonnull(1, linker, &mut code);
                 writers::check_range(1, 2, 3, array, linker, &mut code);
@@ -134,6 +177,14 @@ impl Method {
                     },
                     false,
                 )?;
+                if matches!(
+                    stream_kind,
+                    Kind::AsyncInputAdapter | Kind::AsyncOutputAdapter
+                ) {
+                    locals = async_stream::transfer(stream_kind, input, wrap, linker, &mut code)?;
+                    code.push(W::End);
+                    return Ok(Body::new(locals, code));
+                }
                 let kind = if input {
                     Kind::Readable
                 } else {
@@ -182,8 +233,8 @@ impl Method {
                     locals.push(PAYLOAD);
                 }
             }
-            Self::Close(input) => {
-                let stream = linker.classes.load_builtin(adapter(input));
+            Self::Close(kind) => {
+                let stream = linker.classes.load_builtin(builtin(kind));
                 field(stream, DELEGATE, 0, &mut code);
                 code.push(W::Call(virtual_call(
                     builtin(Kind::Channel),
@@ -231,6 +282,22 @@ impl Method {
         code.push(W::End);
         Ok(Body::new(locals, code))
     }
+}
+
+fn require<R: Read + Seek>(
+    local: u32,
+    name: &str,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) {
+    let message = if linker.classes.target_release() == 8 {
+        format!("\"{name}\" is null!")
+    } else {
+        name.to_owned()
+    };
+    code.extend([W::LocalGet(local), W::RefIsNull, W::If(BlockType::Empty)]);
+    output::throw_message(Builtin::NullPointerException, &message, linker, code);
+    code.push(W::End);
 }
 
 fn adapter(input: bool) -> Builtin {

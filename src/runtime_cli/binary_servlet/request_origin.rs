@@ -2,7 +2,9 @@
 
 use std::{borrow::Cow, net::SocketAddr};
 
-use javawc::wasm::archive_runtime::{Import, MODULE, servlet_request_origin as abi};
+use javawc::wasm::archive_runtime::{
+    Import, MODULE, servlet_request_origin as abi, servlet_request_tls,
+};
 use wasmtime::{Caller, Linker, Result};
 
 use super::{Exchange, Host, active};
@@ -27,6 +29,9 @@ pub(super) fn link(linker: &mut Linker<Host>) -> Result<()> {
                     .and_then(SocketConnection::local)
                     .map_or(0, port),
                 abi::SECURE => i32::from(exchange.is_secure()),
+                servlet_request_tls::KEY_SIZE => {
+                    exchange.tls.as_ref().map_or(0, |tls| tls.key_size)
+                }
                 _ => 0,
             })
         },

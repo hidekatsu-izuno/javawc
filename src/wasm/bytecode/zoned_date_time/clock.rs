@@ -1,5 +1,7 @@
 //! Clock implementations for system time, fixed instants, and instant sources.
 
+mod tick;
+
 use super::*;
 use crate::{
     java::classfile::PROTECTED,
@@ -9,6 +11,8 @@ use crate::{
 const CLOCK: Builtin = Clock.builtin();
 const SOURCE: Builtin = InstantSource.builtin();
 const SYSTEM: Builtin = SystemClock.builtin();
+const DURATION: Builtin = Builtin::Http(super::super::http::Class::Duration);
+const CLOCK_DURATION: &str = "(Ljava/time/Clock;Ljava/time/Duration;)Ljava/time/Clock;";
 const FIXED: Builtin = FixedClock.builtin();
 const SYSTEM_SOURCE: Builtin = SystemInstantSource.builtin();
 const SOURCE_CLOCK: Builtin = SourceClock.builtin();
@@ -18,6 +22,9 @@ const WITH_ZONE: &str = "(Ljava/time/ZoneId;)Ljava/time/Clock;";
 const FIXED_CLOCK: &str = "(Ljava/time/Instant;Ljava/time/ZoneId;)Ljava/time/Clock;";
 const EQUALS: &str = "(Ljava/lang/Object;)Z";
 const HASH: &str = "()I";
+// OffsetClock stores its adjustment in the first slot and delegates zone
+// lookups to the base clock, which may be an application subclass.
+const ADJUSTMENT: u32 = 0;
 const ZONE: u32 = 0;
 const BASE: u32 = 1;
 
@@ -29,6 +36,10 @@ pub(in crate::wasm::bytecode) enum Method {
     SystemDefault,
     System,
     Fixed,
+    Offset,
+    SourceDuration(bool),
+    Tick,
+    TickSystem(i64),
     SystemSource,
     FixedSource,
     SourceZone,
@@ -49,16 +60,22 @@ impl Method {
         (Clock, "systemDefaultZone", GET_CLOCK) => Self::SystemDefault,
         (Clock, "system", WITH_ZONE) => Self::System,
         (Clock, "fixed", FIXED_CLOCK) => Self::Fixed,
+        (Clock, "offset", CLOCK_DURATION) => Self::Offset,
+        (Clock, "tick", CLOCK_DURATION) => Self::Tick,
+        (Clock, "tickMillis", WITH_ZONE) => Self::TickSystem(1_000_000),
+        (Clock, "tickSeconds", WITH_ZONE) => Self::TickSystem(1_000_000_000),
+        (Clock, "tickMinutes", WITH_ZONE) => Self::TickSystem(60_000_000_000),
+        (InstantSource, "offset" | "tick", "(Ljava/time/InstantSource;Ljava/time/Duration;)Ljava/time/InstantSource;") => Self::SourceDuration(name == "tick"),
         (Clock, "getZone", GET_ZONE) => Self::Abstract,
         (Clock, "withZone", WITH_ZONE) => Self::Abstract,
         (Clock | InstantSource, "instant", TO_INSTANT) => Self::Abstract,
-        (Clock | InstantSource | SystemClock | FixedClock | SourceClock | SystemInstantSource, "millis", "()J") => Self::Millis,
-        (SystemClock | FixedClock | SourceClock, "getZone", GET_ZONE) => Self::GetZone,
-        (SystemClock | FixedClock | SourceClock | SystemInstantSource, "withZone", WITH_ZONE) => Self::WithZone,
-        (SystemClock | FixedClock | SourceClock | SystemInstantSource, "instant", TO_INSTANT) => Self::Instant,
-        (SystemClock | FixedClock | SourceClock, "equals", EQUALS) => Self::Equals,
-        (SystemClock | FixedClock | SourceClock, "hashCode", HASH) => Self::Hash,
-        (SystemClock | FixedClock | SourceClock | SystemInstantSource, "toString", GET_ID) => Self::Text,
+        (Clock | InstantSource | SystemClock | FixedClock | OffsetClock | TickClock | SourceClock | SystemInstantSource, "millis", "()J") => Self::Millis,
+        (SystemClock | FixedClock | OffsetClock | TickClock | SourceClock, "getZone", GET_ZONE) => Self::GetZone,
+        (SystemClock | FixedClock | OffsetClock | TickClock | SourceClock | SystemInstantSource, "withZone", WITH_ZONE) => Self::WithZone,
+        (SystemClock | FixedClock | OffsetClock | TickClock | SourceClock | SystemInstantSource, "instant", TO_INSTANT) => Self::Instant,
+        (SystemClock | FixedClock | OffsetClock | TickClock | SourceClock, "equals", EQUALS) => Self::Equals,
+        (SystemClock | FixedClock | OffsetClock | TickClock | SourceClock, "hashCode", HASH) => Self::Hash,
+        (SystemClock | FixedClock | OffsetClock | TickClock | SourceClock | SystemInstantSource, "toString", GET_ID) => Self::Text,
         (InstantSource, "system", "()Ljava/time/InstantSource;") => Self::SystemSource,
         (InstantSource, "fixed", "(Ljava/time/Instant;)Ljava/time/InstantSource;") => Self::FixedSource,
         (InstantSource, "withZone", WITH_ZONE) => Self::SourceZone,
@@ -72,6 +89,10 @@ impl Method {
             | Self::SystemDefault
             | Self::System
             | Self::Fixed
+            | Self::Offset
+            | Self::SourceDuration(_)
+            | Self::Tick
+            | Self::TickSystem(_)
             | Self::SystemSource
             | Self::FixedSource => PUBLIC | STATIC,
             _ => PUBLIC,
@@ -125,6 +146,48 @@ impl Method {
                     W::StructNew(linker.builtin_instance(FIXED)),
                 ]);
             }
+            Self::Offset => {
+                require_nonnull(0, "baseClock", linker, code);
+                require_nonnull(1, "offsetDuration", linker, code);
+                code.extend([
+                    W::LocalGet(1),
+                    W::Call(virtual_call(DURATION, "isZero", "()Z", linker)?),
+                    W::If(BlockType::Empty),
+                    W::LocalGet(0),
+                    W::Return,
+                    W::End,
+                    W::LocalGet(1),
+                    W::LocalGet(0),
+                    W::StructNew(linker.builtin_instance(OffsetClock.builtin())),
+                ]);
+            }
+            Self::Tick => return tick::create(linker, code),
+            Self::TickSystem(step) => {
+                code.extend([
+                    W::I64Const(step),
+                    W::LocalGet(0),
+                    W::Call(instant::static_call(
+                        class, CLOCK, "system", WITH_ZONE, linker,
+                    )?),
+                    W::StructNew(linker.builtin_instance(TickClock.builtin())),
+                ]);
+            }
+            Self::SourceDuration(tick) => {
+                require_nonnull(0, "baseSource", linker, code);
+                code.push(W::LocalGet(0));
+                utc(linker, code)?;
+                code.extend([
+                    W::Call(virtual_call(SOURCE, "withZone", WITH_ZONE, linker)?),
+                    W::LocalGet(1),
+                    W::Call(instant::static_call(
+                        class,
+                        CLOCK,
+                        if tick { "tick" } else { "offset" },
+                        CLOCK_DURATION,
+                        linker,
+                    )?),
+                ]);
+            }
             Self::SystemSource => {
                 let class = linker.builtin_instance(SYSTEM_SOURCE);
                 let cache = linker.global(Value::Ref(class));
@@ -146,6 +209,9 @@ impl Method {
                     W::StructNew(linker.builtin_instance(SOURCE_CLOCK)),
                 ]);
             }
+            Self::GetZone if matches!(kind, OffsetClock | TickClock) => {
+                base_zone(class, linker, code)?;
+            }
             Self::GetZone => field(class, ZONE, 0, code),
             Self::WithZone if kind == SystemInstantSource => {
                 let system = instant::static_call(0, CLOCK, "system", WITH_ZONE, linker)?;
@@ -155,7 +221,11 @@ impl Method {
                 // Validate the new zone and keep the same clock when its zone matches.
                 nonnull(1, linker, code);
                 code.push(W::LocalGet(1));
-                field(class, ZONE, 0, code);
+                if matches!(kind, OffsetClock | TickClock) {
+                    base_zone(class, linker, code)?;
+                } else {
+                    field(class, ZONE, 0, code);
+                }
                 let equals = virtual_call(ZoneId.builtin(), "equals", EQUALS, linker)?;
                 code.extend([
                     W::Call(equals),
@@ -163,14 +233,35 @@ impl Method {
                     W::LocalGet(0),
                     W::Return,
                     W::End,
-                    W::LocalGet(1),
                 ]);
-                if kind != SystemClock {
+                if matches!(kind, OffsetClock | TickClock) {
+                    field(class, ADJUSTMENT, 0, code);
                     field(class, BASE, 0, code);
+                    code.extend([
+                        W::LocalGet(1),
+                        W::Call(virtual_call(CLOCK, "withZone", WITH_ZONE, linker)?),
+                    ]);
+                } else {
+                    code.push(W::LocalGet(1));
+                    if kind != SystemClock {
+                        field(class, BASE, 0, code);
+                    }
                 }
                 code.push(W::StructNew(class));
             }
             Self::Instant => match kind {
+                TickClock => return tick::instant_at(class, linker, code),
+                OffsetClock => {
+                    field(class, BASE, 0, code);
+                    code.push(W::Call(virtual_call(CLOCK, "instant", TO_INSTANT, linker)?));
+                    field(class, ADJUSTMENT, 0, code);
+                    code.push(W::Call(virtual_call(
+                        Builtin::Instant,
+                        "plus",
+                        "(Ljava/time/temporal/TemporalAmount;)Ljava/time/Instant;",
+                        linker,
+                    )?));
+                }
                 FixedClock => field(class, BASE, 0, code),
                 SourceClock => {
                     field(class, BASE, 0, code);
@@ -184,6 +275,21 @@ impl Method {
                 }
             },
             Self::Millis => match kind {
+                TickClock => return tick::millis(class, linker, code),
+                OffsetClock => {
+                    // The two values are converted separately, even if fractional
+                    // milliseconds would carry into the result of instant().
+                    let math = Builtin::Language(super::super::language::Class::Math);
+                    field(class, BASE, 0, code);
+                    code.push(W::Call(virtual_call(CLOCK, "millis", "()J", linker)?));
+                    field(class, ADJUSTMENT, 0, code);
+                    code.extend([
+                        W::Call(virtual_call(DURATION, "toMillis", "()J", linker)?),
+                        W::Call(instant::static_call(
+                            class, math, "addExact", "(JJ)J", linker,
+                        )?),
+                    ]);
+                }
                 SystemClock | SystemInstantSource => {
                     let current = instant::static_call(
                         0,
@@ -225,6 +331,21 @@ impl Method {
                     W::Return,
                     W::End,
                 ]);
+                if kind == TickClock {
+                    field(class, ADJUSTMENT, 0, code);
+                    field(class, ADJUSTMENT, 1, code);
+                    code.extend([
+                        W::I64Ne,
+                        W::If(BlockType::Empty),
+                        W::I32Const(0),
+                        W::Return,
+                        W::End,
+                    ]);
+                    field(class, BASE, 0, code);
+                    field(class, BASE, 1, code);
+                    code.push(W::Call(virtual_call(CLOCK, "equals", EQUALS, linker)?));
+                    return Ok(Vec::new());
+                }
                 if kind != SystemClock {
                     field(class, BASE, 0, code);
                     field(class, BASE, 1, code);
@@ -238,23 +359,28 @@ impl Method {
                         W::End,
                     ]);
                 }
-                field(class, ZONE, 0, code);
-                field(class, ZONE, 1, code);
-                code.push(W::Call(virtual_call(
-                    ZoneId.builtin(),
-                    "equals",
-                    EQUALS,
-                    linker,
-                )?));
+                let (slot, owner) = clock_value(kind);
+                field(class, slot, 0, code);
+                field(class, slot, 1, code);
+                code.push(W::Call(virtual_call(owner, "equals", EQUALS, linker)?));
+            }
+            Self::Hash if kind == TickClock => {
+                field(class, BASE, 0, code);
+                code.push(W::Call(virtual_call(CLOCK, "hashCode", HASH, linker)?));
+                field(class, ADJUSTMENT, 0, code);
+                field(class, ADJUSTMENT, 0, code);
+                code.extend([
+                    W::I64Const(32),
+                    W::I64ShrU,
+                    W::I64Xor,
+                    W::I32WrapI64,
+                    W::I32Xor,
+                ]);
             }
             Self::Hash => {
-                field(class, ZONE, 0, code);
-                code.push(W::Call(virtual_call(
-                    ZoneId.builtin(),
-                    "hashCode",
-                    HASH,
-                    linker,
-                )?));
+                let (slot, owner) = clock_value(kind);
+                field(class, slot, 0, code);
+                code.push(W::Call(virtual_call(owner, "hashCode", HASH, linker)?));
                 if kind == SystemClock {
                     code.extend([W::I32Const(1), W::I32Add]);
                 } else {
@@ -268,6 +394,24 @@ impl Method {
             Self::Text => text(kind, class, linker, code)?,
         }
         Ok(Vec::new())
+    }
+}
+
+fn base_zone<R: Read + Seek>(
+    class: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    field(class, BASE, 0, code);
+    code.push(W::Call(virtual_call(CLOCK, "getZone", GET_ZONE, linker)?));
+    Ok(())
+}
+
+fn clock_value(kind: Class) -> (u32, Builtin) {
+    if matches!(kind, OffsetClock | TickClock) {
+        (ADJUSTMENT, DURATION)
+    } else {
+        (ZONE, ZoneId.builtin())
     }
 }
 
@@ -300,6 +444,8 @@ fn text<R: Read + Seek>(
     let prefix = match kind {
         SystemClock => "SystemClock[",
         FixedClock => "FixedClock[",
+        OffsetClock => "OffsetClock[",
+        TickClock => "TickClock[",
         SourceClock => "SourceClock[",
         SystemInstantSource => {
             code.push(W::Call(concat::word("SystemInstantSource", linker)));
@@ -318,9 +464,19 @@ fn text<R: Read + Seek>(
         ]);
         5
     };
-    field(class, ZONE, 0, code);
+    let (slot, owner) = clock_value(kind);
+    field(class, slot, 0, code);
+    if kind == TickClock {
+        code.push(W::Call(instant::static_call(
+            class,
+            DURATION,
+            "ofNanos",
+            "(J)Ljava/time/Duration;",
+            linker,
+        )?));
+    }
     code.extend([
-        W::Call(zone_id_call(linker)?),
+        W::Call(virtual_call(owner, "toString", GET_ID, linker)?),
         W::Call(concat::word("]", linker)),
         W::Call(linker.concatenate_strings(count)),
     ]);

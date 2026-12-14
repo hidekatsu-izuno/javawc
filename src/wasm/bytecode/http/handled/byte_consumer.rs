@@ -183,25 +183,17 @@ fn deliver<R: Read + Seek>(
     linker.checked_cast(byte_buffer, BUFFER, code);
     code.push(W::Drop);
     nonnull(BUFFER, linker, code);
+    code.push(W::LocalGet(BUFFER));
     layout.remaining(BUFFER, code);
     code.extend([
         W::LocalTee(COUNT),
         W::ArrayNewDefault(layout.array),
         W::LocalTee(COPY),
-        cast(layout.array),
         W::I32Const(0),
-    ]);
-    layout.positioned_contents(BUFFER, code);
-    code.extend([
         W::LocalGet(COUNT),
-        W::ArrayCopy {
-            array_type_index_dst: layout.array,
-            array_type_index_src: layout.array,
-        },
+        W::Call(read_bytes(linker)?),
+        W::Drop,
     ]);
-    layout.set(BUFFER, nio::POSITION, code, |code| {
-        layout.get(BUFFER, nio::LIMIT, code)
-    });
     code.extend(get(class, 0, CONSUMER));
     code.extend([
         W::LocalGet(COPY),

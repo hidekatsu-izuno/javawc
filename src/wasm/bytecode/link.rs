@@ -164,6 +164,7 @@ enum Task {
     Nestmates,
     Array(ArrayHelper),
     DeepArrayText,
+    ArrayCopyMessage,
     ArrayCopy,
     CharBuffer(super::nio::char_buffer::Helper),
     FillInputBuffer,
@@ -501,6 +502,7 @@ pub(super) struct Linker<R> {
     fields: HashMap<FieldRef, u32>,
     finalizer_owner: Option<u32>,
     allocated: BTreeSet<u32>,
+    callback_receivers: BTreeSet<u32>,
     implementations: HashMap<VirtualCall, BTreeMap<u32, DispatchTarget>>,
     uses_exceptions: bool,
     identity_counter: Option<u32>,
@@ -627,6 +629,7 @@ impl<R: Read + Seek> Linker<R> {
             fields: HashMap::new(),
             finalizer_owner: None,
             allocated: BTreeSet::new(),
+            callback_receivers: BTreeSet::new(),
             implementations: HashMap::new(),
             uses_exceptions: false,
             identity_counter: None,
@@ -1291,36 +1294,6 @@ impl<R: Read + Seek> Linker<R> {
 
     pub fn lambda_initializer(&mut self, class: u32) -> Option<u32> {
         (!self.default_interfaces(class).is_empty()).then(|| self.initialize(class))
-    }
-
-    pub fn check_lambda_interface(
-        &self,
-        from: u32,
-        class: u32,
-        sam: Option<(&str, &str)>,
-    ) -> Result<()> {
-        self.check_class_access(from, class)?;
-        ensure!(
-            self.classes.is_interface(class),
-            "{} is not an interface",
-            self.classes.name(class)
-        );
-        if let Some((name, descriptor)) = sam {
-            let method = self.find_method(
-                class,
-                &MethodRef {
-                    class: self.classes.name(class).into(),
-                    name: name.into(),
-                    descriptor: descriptor.into(),
-                },
-                false,
-            )?;
-            ensure!(
-                method.access & (PUBLIC | STATIC) == PUBLIC,
-                "invalid lambda interface method"
-            );
-        }
-        Ok(())
     }
 
     pub fn bit_set_helper(&mut self, helper: collections::BitSetHelper) -> u32 {
@@ -2801,7 +2774,7 @@ impl<R: Read + Seek> Linker<R> {
             if kind != MemberKind::Method {
                 return Vec::new();
             }
-            return lambda.declarations(self.classes.name(owner));
+            return lambda.declarations(self.classes.name(owner), self.classes.target_release());
         }
         if let Some(file) = self.classes.file(owner) {
             if kind == MemberKind::Field {
@@ -3950,7 +3923,7 @@ impl<R: Read + Seek> Linker<R> {
             return BTreeMap::new();
         };
         self.optional_synthetic_dispatch = true;
-        let methods = lambda.declarations(self.classes.name(class));
+        let methods = lambda.declarations(self.classes.name(class), self.classes.target_release());
         let mut functions = BTreeMap::new();
         for (index, (access, method)) in methods.into_iter().enumerate() {
             if access & PRIVATE != 0 {
@@ -4676,6 +4649,22 @@ impl<R: Read + Seek> Linker<R> {
         Ok(signature)
     }
 
+    // A callback can receive objects allocated exclusively by the caller.
+    // Retain virtual targets even when there is no local constructor call.
+    fn retain_callback_receivers(&mut self, signature: &Signature) {
+        for &param in &signature.params {
+            if let Value::Ref(ty) = param
+                && self.classes.builtin(ty).is_some()
+                && self.classes.access(ty) & (ABSTRACT | INTERFACE) == 0
+            {
+                if self.classes.shared_mirrors() && ty != OBJECT {
+                    self.callback_receivers.insert(ty);
+                }
+                self.allocated.insert(ty);
+            }
+        }
+    }
+
     pub fn assignable(&self, actual: Value, expected: Value) -> bool {
         match (actual, expected) {
             (Value::Ref(actual), Value::Ref(expected)) => {
@@ -4864,7 +4853,13 @@ impl<R: Read + Seek> Linker<R> {
             return Ok(self.request(Task::InvokeProxyDefault(caller)));
         }
         if let Some(kind) = concurrent::field_updater::Kind::factory(&method.method) {
-            return self.field_updater_factory(kind, caller, first_argument, second_argument);
+            // For reference updaters the field name is the third argument.
+            let name = if kind.primitive().is_some() {
+                second_argument
+            } else {
+                None
+            };
+            return self.field_updater_factory(kind, caller, first_argument, name);
         }
         if let Some(BuiltinMethod::Sql(super::sql::Method::Manager(
             super::sql::manager::Method::Drivers(operation),
@@ -5311,7 +5306,7 @@ impl<R: Read + Seek> Linker<R> {
         self.enable_reflection()?;
         self.reflection
             .invokes
-            .insert((caller, Call::Get(Some(kind.primitive()))));
+            .insert((caller, Call::Get(kind.primitive())));
         let policy = self.request(Task::FieldUpdaterAccess(caller));
         Ok(self.request(Task::FieldUpdaterFactory(kind, caller, lookup, policy)))
     }
@@ -5866,8 +5861,27 @@ impl<R: Read + Seek> Linker<R> {
                 )
                 | ("wait", "(J)V" | "(JI)V")
         );
-        if self.classes.file(class).is_some()
-            && (exact || self.archive_member_hierarchy(class) && !object_method)
+        // A declaration from another Java release is a proven linkage
+        // failure. Keep diagnostics for runtime APIs we cannot implement yet.
+        // Check only after normal resolution, since an inherited method may
+        // still be available on a profile without the override.
+        let unavailable = |owner| {
+            self.classes
+                .builtin(owner)
+                .and_then(|builtin| builtin.method(&reference.name, &reference.descriptor))
+                .is_some_and(|method| !method.available(self.classes.target_release()))
+        };
+        let version_mismatch = if exact {
+            unavailable(class)
+        } else {
+            self.classes
+                .ancestors(class)
+                .chain(self.classes.superinterfaces(class).iter().copied())
+                .any(unavailable)
+        };
+        if version_mismatch
+            || self.classes.file(class).is_some()
+                && (exact || self.archive_member_hierarchy(class) && !object_method)
         {
             return Err(
                 LinkageFailure::new(Builtin::NoSuchMethodError, format_args!("{detail}")).into(),
@@ -6245,6 +6259,38 @@ impl<R: Read + Seek> Linker<R> {
             reference.name.as_str(),
             reference.descriptor.as_str(),
         ) {
+            (
+                Builtin::Document(super::documents::Class::StringBufferInputStream),
+                "buffer",
+                "Ljava/lang/String;",
+            ) => (
+                super::documents::string_buffer_input::BUFFER,
+                Value::Ref(self.classes.load_builtin(Builtin::String)),
+                PROTECTED,
+            ),
+            (Builtin::Document(super::documents::Class::StringBufferInputStream), "pos", "I") => (
+                super::documents::string_buffer_input::POS,
+                Value::Int,
+                PROTECTED,
+            ),
+            (Builtin::Document(super::documents::Class::StringBufferInputStream), "count", "I") => {
+                (
+                    super::documents::string_buffer_input::COUNT,
+                    Value::Int,
+                    PROTECTED,
+                )
+            }
+            (Builtin::Document(super::documents::Class::PipedInputStream), "buffer", "[B") => (
+                super::documents::pipe::BUFFER,
+                Value::Ref(self.classes.load("[B").ok()?),
+                PROTECTED,
+            ),
+            (Builtin::Document(super::documents::Class::PipedInputStream), "in", "I") => {
+                (super::documents::pipe::INPUT, Value::Int, PROTECTED)
+            }
+            (Builtin::Document(super::documents::Class::PipedInputStream), "out", "I") => {
+                (super::documents::pipe::OUTPUT, Value::Int, PROTECTED)
+            }
             (Builtin::FilterOutputStream, "out", "Ljava/io/OutputStream;") => (
                 super::print_stream::OUT,
                 Value::Ref(self.classes.load_builtin(Builtin::OutputStream)),
@@ -6267,6 +6313,25 @@ impl<R: Read + Seek> Linker<R> {
             (Builtin::BufferedOutputStream, "count", "I") => {
                 (resource::output::COUNT, Value::Int, PROTECTED)
             }
+            (Builtin::Writer(super::writers::Class::Writer), "lock", "Ljava/lang/Object;") => (
+                super::writers::LOCK,
+                Value::Ref(self.classes.load_builtin(Builtin::Object)),
+                PROTECTED,
+            ),
+            (
+                Builtin::Writer(
+                    super::writers::Class::FilterWriter | super::writers::Class::PrintWriter,
+                ),
+                "out",
+                "Ljava/io/Writer;",
+            ) => (
+                super::writers::OUT,
+                Value::Ref(
+                    self.classes
+                        .load_builtin(Builtin::Writer(super::writers::Class::Writer)),
+                ),
+                PROTECTED,
+            ),
             (Builtin::Writer(super::writers::Class::CharArrayWriter), "buf", "[C") => (
                 super::writers::char_array::BUFFER,
                 Value::Ref(self.classes.load("[C").ok()?),
@@ -6486,6 +6551,18 @@ impl<R: Read + Seek> Linker<R> {
                 "lock",
                 "Ljava/lang/Object;",
             ) => (super::documents::READER_LOCK, Value::Ref(OBJECT), PROTECTED),
+            (
+                Builtin::Document(super::documents::Class::FilterReader),
+                "in",
+                "Ljava/io/Reader;",
+            ) => (
+                super::documents::READER_FIELDS,
+                Value::Ref(
+                    self.classes
+                        .load_builtin(Builtin::Document(super::documents::Class::CharacterReader)),
+                ),
+                PROTECTED,
+            ),
             (Builtin::Document(super::documents::Class::CharacterReader), "skipBuffer", "[C") => (
                 super::documents::READER_SKIP_BUFFER,
                 Value::Ref(self.classes.load("[C").ok()?),
@@ -7452,6 +7529,7 @@ impl<R: Read + Seek> Linker<R> {
                 package: None,
                 state: None,
                 prerequisites: Vec::new(),
+                has_constants: false,
                 body: None,
                 failure: None,
             });
@@ -7497,7 +7575,9 @@ impl<R: Read + Seek> Linker<R> {
                     continue;
                 }
                 let field = self.object_constant(builtin, name).index;
-                if builtin == Builtin::Collections(collections::Class::BundleControl) {
+                if builtin == super::filesystem::path::watch::STANDARD {
+                    super::filesystem::path::watch::constant(name, ordinal, self, &mut code);
+                } else if builtin == Builtin::Collections(collections::Class::BundleControl) {
                     collections::resource_bundle::control::format_list(name, self, &mut code)?;
                 } else if builtin == Builtin::Language(super::language::Class::FormatProcessor) {
                     let locale = Builtin::Collections(collections::Class::Locale);
@@ -7684,6 +7764,7 @@ impl<R: Read + Seek> Linker<R> {
                 package: None,
                 state: None,
                 prerequisites: Vec::new(),
+                has_constants: false,
                 body: None,
                 failure: None,
             });
@@ -7706,16 +7787,16 @@ impl<R: Read + Seek> Linker<R> {
             prerequisites.extend(classes.into_iter().map(|base| self.initialize(base)));
         }
         let initializer = file.as_ref().and_then(|file| {
-            file.methods
-                .iter()
-                .find(|method| method.name == CLASS_INITIALIZER)
+            // Legacy classfiles may declare other methods called <clinit>.
+            // Only a static no-argument void method runs during initialization.
+            file.methods.iter().find(|method| {
+                method.name == CLASS_INITIALIZER
+                    && method.descriptor == "()V"
+                    && method.access & STATIC != 0
+            })
         });
         let body = if let Some(method) = initializer {
             let name = self.classes.name(class);
-            ensure!(
-                method.descriptor == "()V" && method.access & STATIC != 0,
-                "invalid class initializer in {name}"
-            );
             Some(self.request(Task::Method(MethodRef {
                 class: name.into(),
                 name: method.name.clone(),
@@ -7771,6 +7852,7 @@ impl<R: Read + Seek> Linker<R> {
         Ok(Definition::Initializer {
             class,
             package: self.split_package_registration(class),
+            has_constants,
             state,
             prerequisites,
             body,
@@ -7816,24 +7898,67 @@ impl<R: Read + Seek> Linker<R> {
             .then(|| self.initialize(class))
     }
 
-    // Only elide direct calls after linkage. Even an initializer without a
-    // state machine can have late verification, registration or literal work.
-    fn empty_initializer(&self, definition: &Definition) -> bool {
-        let Definition::Initializer {
-            class,
-            package: None,
-            state: None,
-            ..
-        } = *definition
-        else {
-            return false;
-        };
-        !self.verification_failures.contains_key(&class)
-            && self.classes.defined_identity(class).is_none()
-            && !self.deferred_archive_verification.contains(&class)
-            && !matches!(self.package_registrations.get(&class), Some(Some(_)))
-            && self.package_name_registration(class).is_none()
-            && self.initialize_literals(class).is_empty()
+    // Once linkage has settled, propagate two facts from leaves to dependents.
+    // An initializer that only registers package names needs no Java error
+    // state or monitor. Dropping calls also requires the whole chain to be empty.
+    fn simplify_initializers(&self, definitions: &mut [Definition]) -> Vec<bool> {
+        let mut empty = vec![false; definitions.len()];
+        let mut ready = Vec::new();
+        let mut dependents = HashMap::<u32, Vec<usize>>::new();
+        let mut pending = vec![0; definitions.len()];
+        for (index, definition) in definitions.iter().enumerate() {
+            let Definition::Initializer {
+                class,
+                package: None,
+                body: None,
+                has_constants: false,
+                ref prerequisites,
+                state,
+                ..
+            } = *definition
+            else {
+                continue;
+            };
+            if self.verification_failures.contains_key(&class)
+                || self.classes.defined_identity(class).is_some()
+                || self.deferred_archive_verification.contains(&class)
+                || matches!(self.package_registrations.get(&class), Some(Some(_)))
+                || !self.initialize_literals(class).is_empty()
+                // Other Wasm images can observe a shared initialization state.
+                || state.is_some_and(|slot| self.archive_globals.contains_key(&slot))
+            {
+                continue;
+            }
+            empty[index] = self.package_name_registration(class).is_none();
+            pending[index] = prerequisites.len();
+            if prerequisites.is_empty() {
+                ready.push(index);
+            }
+            for &base in prerequisites {
+                dependents.entry(base).or_default().push(index);
+            }
+        }
+        // A cycle or an opaque prerequisite never reaches zero.
+        while let Some(index) = ready.pop() {
+            let Definition::Initializer { state, failure, .. } = &mut definitions[index] else {
+                unreachable!()
+            };
+            *state = None;
+            *failure = None;
+            if let Some(users) = dependents.get(&(index as u32)) {
+                for &user in users {
+                    empty[user] &= empty[index];
+                    pending[user] -= 1;
+                    if pending[user] == 0 {
+                        ready.push(user);
+                    }
+                }
+            }
+        }
+        for (index, count) in pending.into_iter().enumerate() {
+            empty[index] &= count == 0;
+        }
+        empty
     }
 
     fn initializer(
@@ -7985,6 +8110,10 @@ impl<R: Read + Seek> Linker<R> {
                 code.push(W::Throw(TAG));
             }
             code.push(W::End);
+        } else {
+            // Preserve registration order and logical edges. The emitter
+            // removes only direct calls whose targets are completely empty.
+            code.extend(prerequisites.into_iter().map(W::Call));
         }
         code.push(W::End);
         let locals = failure.into_iter().map(|_| PAYLOAD);
@@ -8144,6 +8273,8 @@ impl<R: Read + Seek> Linker<R> {
             }
             code.push(W::End);
         };
+        // String and boxed primitive layouts are shared by all images.
+        // Their final types make the local implementation unambiguous.
         // HTTP response objects are registered for transfer even if they stay
         // in the submitting image. A final local type cannot be overridden.
         // Keep its callbacks in this image, where the nested subscription and
@@ -8155,7 +8286,12 @@ impl<R: Read + Seek> Linker<R> {
             builtin.is_some()
                 && matches!(
                     self.classes.builtin(class),
-                    Some(Builtin::Http(_) | Builtin::ArchiveInputStream)
+                    Some(
+                        Builtin::String
+                            | Builtin::Wrapper(_)
+                            | Builtin::Http(_)
+                            | Builtin::ArchiveInputStream
+                    )
                 )
                 && self.classes.access(class) & FINAL != 0
         };
@@ -8179,33 +8315,49 @@ impl<R: Read + Seek> Linker<R> {
                 ]);
             }
             code.push(W::If(BlockType::Empty));
-            // Publishing a loader through Class.getClassLoader must not move
-            // subsequent lookups into a dispatch image with an empty archive.
-            // Match the exact mirror, since a foreign subclass may override the
-            // same method even when its Wasm layout is a subtype of this one.
-            if self.classes.archive_linkage_enabled()
+            // A concrete argument may have crossed an image boundary.
+            // Test its exact mirror before using a local target, so subclasses
+            // defined by another loader still reach their overrides.
+            let archive = self.classes.archive_linkage_enabled();
+            if (archive || !self.callback_receivers.is_empty())
                 && let Some(&read) = self
                     .indices
                     .get(&Task::Import(Import::ReadTransferredObjectClass))
                 && let Some(mirror) = self.classes.loaded(Builtin::Class.name())
                 && let Some(targets) = self.implementations.get(call)
             {
+                let throwable = (call.method.name == "getMessage"
+                    && call.method.descriptor == "()Ljava/lang/String;")
+                    .then(|| self.classes.loaded(Builtin::Throwable.name()))
+                    .flatten();
                 for (&class, &target) in targets {
-                    if self.classes.builtin(class).is_none()
-                        || !(self.loader_receiver(class)
+                    let archive_target = archive
+                        && (self.loader_receiver(class)
+                            || throwable.is_some_and(|base| self.classes.is_subclass(class, base))
                             || matches!(
                                 self.classes.builtin(class),
                                 Some(
                                     Builtin::UrlLoaderResources
+                                        | Builtin::Http(
+                                            super::http::Class::CookieManager
+                                                | super::http::Class::RequestImpl
+                                                | super::http::Class::ResponseImpl
+                                                | super::http::Class::ResponseInfoImpl
+                                        )
                                         | Builtin::Url
                                         | Builtin::ArchiveJarUrlConnection
                                         | Builtin::ArchiveUrlConnection
                                         | Builtin::Collections(
                                             collections::Class::CompoundEnumeration
                                                 | collections::Class::ArrayEnumeration
+                                                | collections::Class::LinkedHashMap
+                                                | collections::Class::UnmodifiableMap
+                                                | collections::Class::ImmutableList
                                         )
                                 )
-                            ))
+                            ));
+                    if self.classes.builtin(class).is_none()
+                        || (!archive_target && !self.callback_receivers.contains(&class))
                     {
                         continue;
                     }
@@ -8268,14 +8420,18 @@ impl<R: Read + Seek> Linker<R> {
 
     // Publishing these objects makes their identity visible to other images.
     // Prefer the local override when the class identity matches. This keeps
-    // stream byte arrays and maps returned by CookieHandler.get in the same
-    // WasmGC type universe as the code consuming them.
+    // stream buffers, application content handlers, cookie maps and queued
+    // Runnable objects in the same WasmGC type universe as their consumers.
     fn local_archive_dispatch(&self, receiver: u32, class: u32) -> bool {
         self.loader_receiver(class)
             || matches!(
                 self.classes.builtin(receiver),
                 Some(
-                    Builtin::InputStream
+                    Builtin::FileNameMap
+                        | Builtin::ContentHandlerFactory
+                        | Builtin::ContentHandler
+                        | Builtin::InputStream
+                        | Builtin::Sam(super::sam::EXECUTOR)
                         | Builtin::PrintStream
                         | Builtin::Http(super::http::Class::CookieHandler)
                 )
@@ -8484,6 +8640,7 @@ enum Definition {
     Initializer {
         class: u32,
         package: Option<u32>,
+        has_constants: bool,
         state: Option<u32>,
         prerequisites: Vec<u32>,
         body: Option<u32>,
@@ -9173,6 +9330,12 @@ pub(in crate::wasm) fn compile_defined_class<'a, R: Read + Seek>(
                 } else if static_method || method.access & PRIVATE != 0 {
                     linker.request(Task::Method(reference))
                 } else {
+                    // The runtime can reuse public virtual exports (including
+                    // inherited methods) for calls through platform types.
+                    if method.access & PUBLIC != 0 {
+                        let signature = linker.signature(&reference.descriptor)?;
+                        linker.retain_callback_receivers(&signature);
+                    }
                     linker
                         .virtual_call(owner, &reference, linker.classes.is_interface(owner))?
                         .0
@@ -9193,6 +9356,43 @@ pub(in crate::wasm) fn compile_defined_class<'a, R: Read + Seek>(
                 };
                 exports.push((export, function));
             }
+        }
+    }
+    // Only emit defaults for interface calls imported by a linked image.
+    // Calls discovered later can still use the on-demand dispatch compiler.
+    if let dynamic_class::CompileEntry::ClassCallbacks(callbacks) = entry
+        && linker.classes.access(class) & (ABSTRACT | INTERFACE) == 0
+    {
+        for (key, call) in callbacks {
+            let Some(base) = linker.classes.loaded(&call.owner) else {
+                continue;
+            };
+            if !call.interface
+                || linker.classes.builtin(base).is_none()
+                || !linker.classes.is_interface(base)
+                || !linker.classes.is_assignable(class, base)
+            {
+                continue;
+            }
+            let method = MethodRef {
+                class: call.owner.clone(),
+                name: call.name.clone(),
+                descriptor: call.descriptor.clone(),
+            };
+            let Ok(Ok(selected)) = linker.select_virtual(class, base, &method) else {
+                continue;
+            };
+            if !linker.classes.is_interface(selected.owner)
+                || selected.access & (PUBLIC | PRIVATE | ABSTRACT | STATIC) != PUBLIC
+            {
+                continue;
+            }
+            let function = linker.request(Task::DispatchEntry(
+                class,
+                DispatchEntryKind::Builtin(true),
+                method,
+            ));
+            exports.push((dynamic_class::callback_export(key), function));
         }
     }
     let exports: Vec<_> = exports
@@ -9334,8 +9534,8 @@ fn command_launch<R: Read + Seek>(
         linker.boot_main(initial, no_args)
     } else {
         match command::lookup_main(&mut linker.classes, initial, preview21)? {
-            command::MainLookup::Unresolved(missing) => {
-                return Ok(Failure::Signature(&missing).launch(&class, linker));
+            command::MainLookup::Unresolved(missing, depth) => {
+                return Ok(Failure::Signature(&missing, depth).launch(&class, linker));
             }
             _ if preview21 => linker.preview_main_21(initial),
             command::MainLookup::Absent => None,
@@ -10117,11 +10317,19 @@ fn emit_archive<R: Read + Seek>(
                     };
                     Definition::Array(operation, exception)
                 }
+                Task::ArrayCopyMessage => Definition::Method(
+                    linker.signature(
+                        "(Ljava/lang/Object;ILjava/lang/Object;III)Ljava/lang/String;",
+                    )?,
+                    ArrayCopy::message_body(&mut linker)?,
+                ),
                 Task::ArrayCopy => Definition::ArrayCopy(ArrayCopy {
+                    message: (linker.classes.target_release() >= 11)
+                        .then(|| linker.request(Task::ArrayCopyMessage)),
                     null_pointer: linker.exception(Builtin::NullPointerException),
                     bounds: linker.exception(Builtin::ArrayIndexOutOfBoundsException),
                     incompatible: linker.exception(Builtin::ArrayStoreException),
-                    store_check: linker.array_helper(ArrayHelper::Store),
+                    store_check: linker.array_helper(ArrayHelper::StoreFits),
                 }),
                 Task::Import(import) => {
                     if import == Import::BeginDefinedClass
@@ -10403,18 +10611,8 @@ fn emit_archive<R: Read + Seek>(
                     };
                     let owner = linker.classes.load(&method.class)?;
                     let mut signature = linker.signature(&method.descriptor)?;
-                    // A callback receives objects allocated by the calling image.
-                    // Its own bytecode need not contain a constructor for them.
-                    // Retain virtual targets for concrete platform parameters.
                     if matches!(kind, DispatchEntryKind::Builtin(_)) {
-                        for &param in &signature.params {
-                            if let Value::Ref(ty) = param
-                                && linker.classes.builtin(ty).is_some()
-                                && linker.classes.access(ty) & (ABSTRACT | INTERFACE) == 0
-                            {
-                                linker.allocated.insert(ty);
-                            }
-                        }
+                        linker.retain_callback_receivers(&signature);
                     }
                     signature.params.insert(0, Value::Ref(OBJECT));
                     let mut code = match linker.virtual_target(class, owner, interface, &method)? {
@@ -12391,7 +12589,11 @@ fn emit_archive<R: Read + Seek>(
                     code.push(W::End);
                     Definition::Method(
                         Signature {
-                            params: vec![Value::Ref(class), Value::Ref(string)],
+                            params: if kind.primitive().is_some() {
+                                vec![Value::Ref(class), Value::Ref(string)]
+                            } else {
+                                vec![Value::Ref(class), Value::Ref(class), Value::Ref(string)]
+                            },
                             result: Some(Value::Ref(updater)),
                         },
                         Body::new(locals, code),
@@ -13129,7 +13331,12 @@ fn emit_archive<R: Read + Seek>(
         .copied();
     let mut function_references = BTreeSet::new();
     let mut imports = ImportSection::new();
-    let summaries = simple_methods::Summaries::collect(&linker.queue, &definitions);
+    // Keep accessor implementations in their originating split modules.
+    let summaries = if crate::wasm::split::enabled() {
+        simple_methods::Summaries::collect(&[], &[])
+    } else {
+        simple_methods::Summaries::collect(&linker.queue, &definitions)
+    };
     // Only mixed dispatch tables need mutable state. Ordinary interface
     // calls retain their existing fast path.
     let mut resolved_interfaces = HashMap::new();
@@ -13149,7 +13356,7 @@ fn emit_archive<R: Read + Seek>(
         }
     }
     let (targets, mut batches) =
-        Batches::plan(&definitions, &linker, &summaries, &resolved_interfaces);
+        Batches::plan(&mut definitions, &linker, &summaries, &resolved_interfaces);
     let type_base = linker.classes.count() + extra_types;
     let mut metadata_functions = reflection::metadata::Functions::default();
     let member_metadata = if linker.reflection.members.is_empty() {
@@ -14134,6 +14341,7 @@ fn emit_archive<R: Read + Seek>(
                 prerequisites,
                 body,
                 failure,
+                ..
             } => {
                 // A dependency needed by verification is resolved before the
                 // class starts initialization, without marking it erroneous.
@@ -14214,10 +14422,11 @@ fn emit_archive<R: Read + Seek>(
         }
         debug_assert!(
             !targets[index].empty_initializer
-                || matches!(
-                    body.linkage_instructions().collect::<Vec<_>>().as_slice(),
-                    [W::End]
-                )
+                || body.linkage_instructions().all(|op| match *op {
+                    W::End => true,
+                    W::Call(target) => targets[target as usize].empty_initializer,
+                    _ => false,
+                })
         );
         for instruction in body.linkage_instructions() {
             if let W::I64Const(key) = *instruction {
@@ -14640,6 +14849,20 @@ fn emit_archive<R: Read + Seek>(
         &linker.queue,
         &linker.classes,
     )?;
+    if crate::wasm::split::enabled() {
+        for (task, target) in linker.queue.iter().zip(&targets) {
+            let class = match task {
+                Task::Method(m) | Task::MonitorBody(m) => linker.classes.loaded(&m.class),
+                Task::Initialize(c) | Task::Mirror(c) => Some(*c),
+                _ => None,
+            };
+            crate::wasm::split::function(
+                target.index,
+                class.and_then(|id| linker.classes.archive_unit(id)),
+                matches!(task, Task::Literal(_)),
+            );
+        }
+    }
     Ok(bytes)
 }
 
@@ -15611,7 +15834,7 @@ fn method_display(release: u16, class: &str, name: &str, descriptor: &str) -> Re
     Ok(format!("'{signature}'"))
 }
 
-fn method_signature_text(name: &str, descriptor: &str) -> Result<String> {
+pub(super) fn method_signature_text(name: &str, descriptor: &str) -> Result<String> {
     let (mut params, mut result) = descriptor
         .strip_prefix('(')
         .and_then(|rest| rest.split_once(')'))

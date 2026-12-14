@@ -102,6 +102,7 @@ pub(super) struct Cycle {
     context: Option<OwnedRooted<EqRef>>,
     tasks: VecDeque<OwnedRooted<EqRef>>,
     completion: Option<Completion>,
+    dispatch_accepted: bool,
     timeout_ms: i64,
     deadline: Option<Instant>,
     pub(super) request_path: RequestPath,
@@ -124,6 +125,7 @@ impl Cycle {
             context: None,
             tasks: VecDeque::new(),
             completion: None,
+            dispatch_accepted: false,
             timeout_ms: DEFAULT_TIMEOUT_MS,
             deadline: None,
             request_path,
@@ -133,6 +135,12 @@ impl Cycle {
             failure: None,
             error_notified: false,
         }
+    }
+
+    fn dispatch(&mut self, path: String) {
+        // Keep the ownership state after the queued dispatch has run.
+        self.dispatch_accepted = true;
+        self.completion = Some(Completion::Dispatch(path));
     }
 }
 
@@ -194,22 +202,23 @@ pub(in crate::runtime_cli) enum Wake {
 impl Pending {
     pub(in crate::runtime_cli) async fn wait(&mut self) -> Wake {
         let cycle = self.0.async_cycle.as_ref().expect("parked async request");
+        let active = cycle.completion.is_none();
         if cycle.failure.is_some()
-            || cycle.completion.is_some() && !self.0.output_draining()
-            || cycle.completion.is_none() && !cycle.tasks.is_empty()
+            || !active && !self.0.output_draining()
+            || active && !cycle.tasks.is_empty()
         {
             return Wake::Ready;
         }
-        let notify_write = cycle.completion.is_none() && self.0.notify_write();
+        let notify_write = active && self.0.notify_write();
         let nonblocking = self.0.write_listener.is_some();
-        let deadline = cycle.deadline.filter(|_| cycle.completion.is_none());
+        let deadline = cycle.deadline.filter(|_| active);
         tokio::select! {
             event = self.0.delivery.wait_output(nonblocking, notify_write) => match event {
                 OutputEvent::Writable | OutputEvent::Drained => Wake::Output,
                 OutputEvent::Disconnected => Wake::Disconnected,
             },
             _ = wait_deadline(deadline) => Wake::Timeout,
-            _ = self.0.request_body.wait_for_read() => Wake::Read,
+            _ = self.0.request_body.wait_for_read(), if active => Wake::Read,
         }
     }
 }
@@ -317,10 +326,14 @@ impl Deployment {
             .expect("active async request");
         match cycle.completion.take() {
             Some(Completion::Complete) => {
+                self.active_exchange().end_async_io();
                 self.finish_async(true);
                 Ok(None)
             }
-            Some(Completion::Dispatch(path)) => self.async_dispatch(path),
+            Some(Completion::Dispatch(path)) => {
+                self.active_exchange().end_async_io();
+                self.async_dispatch(path)
+            }
             None => {
                 let task = cycle.tasks.pop_front().expect("scheduled Servlet task");
                 let run = &self
@@ -414,6 +427,7 @@ impl Deployment {
         };
         state.armed = false;
         state.finished = event != abi::ASYNC_READ_DATA;
+        body.end_notified |= event == abi::ASYNC_READ_END;
         let listener = state.listener.clone();
         let Err(error) = self.call_read_listener(&listener, event, None) else {
             return Ok(None);
@@ -842,6 +856,12 @@ impl RequestBody {
 }
 
 impl Exchange {
+    fn end_async_io(&mut self) {
+        // Buffered writes and their ByteBuffer position updates have completed.
+        self.request_body.listener = None;
+        self.write_listener = None;
+    }
+
     fn allows_stream_listeners(&self) -> bool {
         self.upgrade.active()
             || self
@@ -877,9 +897,8 @@ pub(super) fn link(linker: &mut Linker<Host>) -> wasmtime::Result<()> {
             else {
                 return Ok(0);
             };
-            cycle.completion = Some(Completion::Dispatch(
-                path.unwrap_or_else(|| cycle.request_path.uri.clone()),
-            ));
+            let path = path.unwrap_or_else(|| cycle.request_path.relative_uri().to_owned());
+            cycle.dispatch(path);
             Ok(1)
         },
     )?;
@@ -935,7 +954,7 @@ fn action(
     token: i64,
     id: i64,
     operation: i32,
-    timeout: i64,
+    value: i64,
     argument: GuestRef,
 ) -> wasmtime::Result<i64> {
     if operation == abi::ASYNC_DISPATCH_TARGET {
@@ -986,7 +1005,7 @@ fn action(
             };
             exchange.async_generation = id;
             let (request_path, request_servlet, parameters) =
-                if timeout == abi::ASYNC_START_ORIGINAL_REQUEST {
+                if value == abi::ASYNC_START_ORIGINAL_REQUEST {
                     let path = exchange
                         .async_original
                         .as_ref()
@@ -1015,10 +1034,11 @@ fn action(
                 return Ok(0);
             };
             let listener = listener.to_owned_rooted(&mut caller)?;
-            active(&mut caller, token).unwrap().request_body.listener = Some(ReadRegistration {
+            let body = &mut active(&mut caller, token).unwrap().request_body;
+            body.listener = Some(ReadRegistration {
                 listener,
                 armed: true,
-                finished: false,
+                finished: body.end_notified,
                 failed: false,
             });
             return Ok(1);
@@ -1045,12 +1065,14 @@ fn action(
         return Ok(0);
     };
     match operation {
-        abi::ASYNC_VALID => Ok(1),
+        abi::ASYNC_VALID => Ok(i64::from(
+            value != abi::ASYNC_VALIDATE_REQUEST_RESPONSE || !cycle.dispatch_accepted,
+        )),
         abi::ASYNC_DISPATCH_READY => Ok(i64::from(cycle.completion.is_none())),
         abi::ASYNC_GET_TIMEOUT => Ok(cycle.timeout_ms),
         _ if cycle.completion.is_some() => Ok(0),
         abi::ASYNC_SET_TIMEOUT if exchange.can_start_async => {
-            cycle.timeout_ms = timeout;
+            cycle.timeout_ms = value;
             Ok(1)
         }
         abi::ASYNC_COMPLETE => {
@@ -1124,13 +1146,13 @@ fn dispatch_target(
     if path.as_ref().is_some_and(|path| !path.starts_with('/')) {
         return Ok(abi::ASYNC_DISPATCH_INVALID_PATH);
     }
-    let path = path.unwrap_or_else(|| cycle.request_path.uri.clone());
+    let path = path.unwrap_or_else(|| cycle.request_path.relative_uri().to_owned());
     let mapped = match servlet_path::canonical_checked(&path) {
         Ok(mapped) => mapped,
         Err(InvalidTarget::MalformedEscape) => return Ok(abi::ASYNC_DISPATCH_INVALID_PATH),
         Err(InvalidTarget::Unavailable) => return Ok(abi::ASYNC_DISPATCH_NO_TARGET),
     };
-    if caller.data().routing.select(&mapped, true).is_none() {
+    if caller.data().routing.select(&mapped, abi::DISPATCH_ASYNC).is_none() {
         return Ok(abi::ASYNC_DISPATCH_NO_TARGET);
     }
     active(caller, token)
@@ -1138,6 +1160,6 @@ fn dispatch_target(
         .async_cycle
         .as_mut()
         .expect("active async cycle")
-        .completion = Some(Completion::Dispatch(path));
+        .dispatch(path);
     Ok(1)
 }

@@ -310,6 +310,10 @@ pub(super) fn callback<R: Read + Seek>(
         exceptions::throw_new_with_message(exception, W::LocalGet(uri_local), &mut code);
         code.push(W::End);
     }
+    let wrap = linker.classes.target_release() >= 25;
+    if wrap {
+        exceptions::open_catch(&mut code);
+    }
     code.extend([
         W::LocalGet(uri_local),
         W::Call(uri),
@@ -367,8 +371,12 @@ pub(super) fn callback<R: Read + Seek>(
             AUTHENTICATE,
             false,
         )?),
-        W::End,
     ]);
+    if wrap {
+        code.push(W::Return);
+        super::cookies::response_filter_failure(uri_local, linker, &mut code)?;
+    }
+    code.push(W::End);
     let mut params = vec![Value::Ref(OBJECT); if proxy { 4 } else { 3 }];
     params.push(Value::Int);
     Ok((

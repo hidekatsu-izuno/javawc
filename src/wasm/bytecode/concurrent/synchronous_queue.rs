@@ -1,4 +1,4 @@
-//! A zero-capacity BlockingQueue that hands values between waiting threads.
+//! One-way and bidirectional handoffs for SynchronousQueue and Exchanger.
 
 use std::io::{Read, Seek};
 
@@ -27,6 +27,8 @@ const PUTTERS: u32 = 0;
 const TAKERS: u32 = 1;
 const FAIR: u32 = 2;
 const LOCK: u32 = 3;
+const SLOT: u32 = 0;
+const EXCHANGE_LOCK: u32 = 1;
 const ELEMENT: u32 = 0;
 const DELIVERED: u32 = 1;
 const OFFER: &str = "(Ljava/lang/Object;)Z";
@@ -36,12 +38,15 @@ const OFFER_TIMED: &str = "(Ljava/lang/Object;JLjava/util/concurrent/TimeUnit;)Z
 const DRAIN: &str = "(Ljava/util/Collection;)I";
 const DRAIN_LIMIT: &str = "(Ljava/util/Collection;I)I";
 
+pub(super) const EXCHANGER_FIELDS: &[ValType] = &[PAYLOAD, PAYLOAD];
 pub(super) const QUEUE_FIELDS: &[ValType] = &[PAYLOAD, PAYLOAD, ValType::I32, PAYLOAD];
 pub(super) const WAITER_FIELDS: &[ValType] = &[PAYLOAD, ValType::I32];
 
 #[derive(Clone, Copy)]
 pub(super) enum Method {
     Init(bool),
+    InitExchanger,
+    Exchange(Wait),
     Change(bool, Wait),
     Number(i32),
     Null,
@@ -53,6 +58,9 @@ pub(super) enum Method {
 impl Method {
     runtime_methods! {
         [pub(super) fn] class, name, descriptor => Self;
+        (Class::Exchanger, "<init>", "()V") => Self::InitExchanger,
+        (Class::Exchanger, "exchange", "(Ljava/lang/Object;)Ljava/lang/Object;") => Self::Exchange(Wait::UntilReady),
+        (Class::Exchanger, "exchange", "(Ljava/lang/Object;JLjava/util/concurrent/TimeUnit;)Ljava/lang/Object;") => Self::Exchange(Wait::Timed),
         (Class::SynchronousQueue, "<init>", "()V" | "(Z)V") => Self::Init(descriptor == "(Z)V"),
         (Class::SynchronousQueue, "offer", OFFER) => Self::Change(false, Wait::Never),
         (Class::SynchronousQueue, "offer", OFFER_TIMED) => Self::Change(false, Wait::Timed),
@@ -74,7 +82,11 @@ impl Method {
     }
 
     pub(super) fn lock(self) -> Option<u32> {
-        matches!(self, Self::Change(..) | Self::Drain(_)).then_some(LOCK)
+        match self {
+            Self::Change(..) | Self::Drain(_) => Some(LOCK),
+            Self::Exchange(_) => Some(EXCHANGE_LOCK),
+            _ => None,
+        }
     }
 
     pub(super) fn emit<R: Read + Seek>(
@@ -84,6 +96,12 @@ impl Method {
         code: &mut Vec<W<'static>>,
     ) -> Result<Vec<ValType>> {
         match self {
+            Self::InitExchanger => {
+                let lock = linker.builtin_instance(Builtin::Object);
+                set(class, 0, EXCHANGE_LOCK, W::StructNewDefault(lock), code);
+                Ok(Vec::new())
+            }
+            Self::Exchange(wait) => exchange(class, wait, linker, code),
             Self::Init(fair) => init(class, fair, linker, code),
             Self::Change(read, wait) => transfer(class, read, wait, linker, code),
             Self::Number(number) => {
@@ -153,6 +171,12 @@ fn init<R: Read + Seek>(
     Ok(vec![PAYLOAD])
 }
 
+#[derive(Clone, Copy)]
+enum Location {
+    Queue(u32),
+    Exchange,
+}
+
 struct Attempt {
     queue: u32,
     node: u32,
@@ -173,16 +197,7 @@ fn transfer<R: Read + Seek>(
 ) -> Result<Vec<ValType>> {
     let timed = matches!(wait, Wait::Timed);
     let scratch = 1 + u32::from(!read) + if timed { 2 } else { 0 };
-    let attempt = Attempt {
-        queue,
-        node: scratch,
-        failure: scratch + 1,
-        duration: scratch + 2,
-        started: scratch + 3,
-        left: scratch + 4,
-        read,
-        wait,
-    };
+    let attempt = Attempt::new(queue, scratch, read, wait);
     if !read {
         nonnull(1, linker, code);
     }
@@ -262,16 +277,102 @@ fn transfer<R: Read + Seek>(
             linker,
         )?),
     ]);
-    attempt.await_peer(waiter, own, linker, code)?;
+    attempt.await_peer(waiter, Location::Queue(own), linker, code)?;
     attempt.success(waiter, code);
-    Ok(if timed {
-        vec![PAYLOAD, PAYLOAD, ValType::I64, ValType::I64, ValType::I64]
-    } else {
-        vec![PAYLOAD; 2]
-    })
+    Ok(attempt.locals())
+}
+
+// Each pair shares a private waiter. A fresh caller may occupy the slot
+// immediately after a match, before the first participant has resumed.
+fn exchange<R: Read + Seek>(
+    class: u32,
+    wait: Wait,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    let timed = matches!(wait, Wait::Timed);
+    let attempt = Attempt::new(class, if timed { 4 } else { 2 }, true, wait);
+    if timed {
+        nonnull(3, linker, code);
+        let nanos = virtual_call(UNIT, "toNanos", "(J)J", linker)?;
+        code.extend([
+            W::LocalGet(3),
+            W::LocalGet(2),
+            W::Call(nanos),
+            W::LocalSet(attempt.duration),
+        ]);
+    }
+    let interrupt = call(Builtin::Thread, "interrupted", "()Z", linker)?;
+    code.extend([W::Call(interrupt), W::If(BlockType::Empty)]);
+    throw(Builtin::InterruptedException, linker, code);
+    code.push(W::End);
+
+    let waiter = linker.builtin_instance(WAITER);
+    field(class, SLOT, 0, code);
+    code.extend([
+        W::LocalTee(attempt.node),
+        W::RefIsNull,
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+    ]);
+    set(class, 0, SLOT, W::RefNull(NULL_REF), code);
+    // Keep the peer's offered value on the stack, including a possible null.
+    field(waiter, ELEMENT, attempt.node, code);
+    set(waiter, attempt.node, ELEMENT, W::LocalGet(1), code);
+    set(waiter, attempt.node, DELIVERED, W::I32Const(1), code);
+    field(class, EXCHANGE_LOCK, 0, code);
+    code.extend([
+        W::Call(virtual_call(Builtin::Object, "notifyAll", "()V", linker)?),
+        W::Return,
+        W::End,
+    ]);
+
+    if timed {
+        code.extend([
+            W::LocalGet(attempt.duration),
+            W::I64Const(0),
+            W::I64LeS,
+            W::If(BlockType::Empty),
+        ]);
+        throw(Builtin::TimeoutException, linker, code);
+        code.push(W::End);
+        clock(linker, code);
+        code.push(W::LocalSet(attempt.started));
+    }
+    code.extend([
+        W::LocalGet(1),
+        W::I32Const(0),
+        W::StructNew(waiter),
+        W::LocalSet(attempt.node),
+    ]);
+    set(class, 0, SLOT, W::LocalGet(attempt.node), code);
+    attempt.await_peer(waiter, Location::Exchange, linker, code)?;
+    field(waiter, ELEMENT, attempt.node, code);
+    Ok(attempt.locals())
 }
 
 impl Attempt {
+    fn new(queue: u32, scratch: u32, read: bool, wait: Wait) -> Self {
+        Self {
+            queue,
+            node: scratch,
+            failure: scratch + 1,
+            duration: scratch + 2,
+            started: scratch + 3,
+            left: scratch + 4,
+            read,
+            wait,
+        }
+    }
+
+    fn locals(&self) -> Vec<ValType> {
+        if matches!(self.wait, Wait::Timed) {
+            vec![PAYLOAD, PAYLOAD, ValType::I64, ValType::I64, ValType::I64]
+        } else {
+            vec![PAYLOAD; 2]
+        }
+    }
+
     fn success(&self, waiter: u32, code: &mut Vec<W<'static>>) {
         if self.read {
             field(waiter, ELEMENT, self.node, code);
@@ -291,7 +392,7 @@ impl Attempt {
     fn await_peer<R: Read + Seek>(
         &self,
         waiter: u32,
-        own: u32,
+        own: Location,
         linker: &mut Linker<R>,
         code: &mut Vec<W<'static>>,
     ) -> Result<()> {
@@ -300,7 +401,13 @@ impl Attempt {
         code.push(W::Loop(BlockType::Empty));
         field(waiter, DELIVERED, self.node, code);
         code.push(W::BrIf(3));
-        let remove = virtual_call(COLLECTION, "remove", OFFER, linker)?;
+        let (lock, removal) = match own {
+            Location::Queue(index) => (
+                LOCK,
+                Some((index, virtual_call(COLLECTION, "remove", OFFER, linker)?)),
+            ),
+            Location::Exchange => (EXCHANGE_LOCK, None),
+        };
         if matches!(self.wait, Wait::Timed) {
             code.push(W::LocalGet(self.duration));
             clock(linker, code);
@@ -313,11 +420,17 @@ impl Attempt {
                 W::I64LeS,
                 W::If(BlockType::Empty),
             ]);
-            self.unlink(own, remove, code);
-            self.unavailable(code);
-            code.extend([W::Return, W::End]);
+            if matches!(own, Location::Exchange) {
+                // The catch block unlinks our waiter before propagating the timeout.
+                throw(Builtin::TimeoutException, linker, code);
+            } else {
+                self.unlink(removal, code);
+                self.unavailable(code);
+                code.push(W::Return);
+            }
+            code.push(W::End);
             let wait = virtual_call(Builtin::Object, "wait", "(JI)V", linker)?;
-            field(self.queue, LOCK, 0, code);
+            field(self.queue, lock, 0, code);
             code.extend([
                 W::LocalGet(self.left),
                 W::I64Const(1_000_000),
@@ -330,7 +443,7 @@ impl Attempt {
             ]);
         } else {
             let wait = virtual_call(Builtin::Object, "wait", "()V", linker)?;
-            field(self.queue, LOCK, 0, code);
+            field(self.queue, lock, 0, code);
             code.push(W::Call(wait));
         }
         code.extend([W::Br(0), W::End]);
@@ -347,14 +460,21 @@ impl Attempt {
             W::Call(virtual_call(Builtin::Thread, "interrupt", "()V", linker)?),
             W::Else,
         ]);
-        self.unlink(own, remove, code);
+        self.unlink(removal, code);
         code.extend([W::LocalGet(self.failure), W::Throw(TAG), W::End, W::End]);
         Ok(())
     }
 
-    fn unlink(&self, own: u32, remove: u32, code: &mut Vec<W<'static>>) {
-        field(self.queue, own, 0, code);
-        code.extend([W::LocalGet(self.node), W::Call(remove), W::Drop]);
+    fn unlink(&self, removal: Option<(u32, u32)>, code: &mut Vec<W<'static>>) {
+        if let Some((index, remove)) = removal {
+            field(self.queue, index, 0, code);
+            code.extend([W::LocalGet(self.node), W::Call(remove), W::Drop]);
+        } else {
+            field(self.queue, SLOT, 0, code);
+            code.extend([W::LocalGet(self.node), W::RefEq, W::If(BlockType::Empty)]);
+            set(self.queue, 0, SLOT, W::RefNull(NULL_REF), code);
+            code.push(W::End);
+        }
     }
 }
 

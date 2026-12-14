@@ -657,6 +657,7 @@ java/math/BigDecimal	ROUND_HALF_UP	I	0019	00000004	8,11,17,21,25
 java/math/BigDecimal	ROUND_HALF_DOWN	I	0019	00000005	8,11,17,21,25
 java/math/BigDecimal	ROUND_HALF_EVEN	I	0019	00000006	8,11,17,21,25
 java/math/BigDecimal	ROUND_UNNECESSARY	I	0019	00000007	8,11,17,21,25
+java/io/PipedInputStream	PIPE_SIZE	I	001c	00000400	8,11,17,21,25
 java/io/StreamTokenizer	TT_EOF	I	0019	ffffffff	8,11,17,21,25
 java/io/StreamTokenizer	TT_EOL	I	0019	0000000a	8,11,17,21,25
 java/io/StreamTokenizer	TT_NUMBER	I	0019	fffffffe	8,11,17,21,25

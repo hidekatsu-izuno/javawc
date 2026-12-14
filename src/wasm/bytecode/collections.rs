@@ -95,8 +95,10 @@ pub(super) enum Class {
     Enumeration,
     StringTokenizer,
     Scanner,
+    ScannerStream,
     Uuid,
     Random,
+    RandomWrapper,
     RandomGenerator,
     RandomSupplier,
     ArrayEnumeration,
@@ -151,6 +153,9 @@ pub(super) enum Class {
     UnmodifiableSortedSet,
     UnmodifiableNavigableSet,
     UnmodifiableIterator,
+    UnmodifiableSequencedCollection,
+    UnmodifiableSequencedSet,
+    UnmodifiableSequencedMap,
     UnmodifiableCollection,
     UnmodifiableList,
     UnmodifiableRandomAccessList,
@@ -320,6 +325,9 @@ pub(super) enum Class {
     EntryComparator,
     UnmodifiableMap,
     UnmodifiableSortedMap,
+    UnmodifiableNavigableMap,
+    EmptyNavigableMap,
+    EmptyNavigableSet,
     UnmodifiableEntrySet,
     UnmodifiableEntryIterator,
     UnmodifiableEntry,
@@ -363,6 +371,7 @@ pub(super) enum Class {
     EnumMapEntry,
     HashMap,
     HashNode,
+    ConcurrentNode,
     IdentityHashMap,
     IdentityKeys,
     IdentityValues,
@@ -418,8 +427,10 @@ impl Class {
         Self::Enumeration,
         Self::StringTokenizer,
         Self::Scanner,
+        Self::ScannerStream,
         Self::Uuid,
         Self::Random,
+        Self::RandomWrapper,
         Self::RandomGenerator,
         Self::RandomSupplier,
         Self::ArrayEnumeration,
@@ -474,6 +485,9 @@ impl Class {
         Self::UnmodifiableSortedSet,
         Self::UnmodifiableNavigableSet,
         Self::UnmodifiableIterator,
+        Self::UnmodifiableSequencedCollection,
+        Self::UnmodifiableSequencedSet,
+        Self::UnmodifiableSequencedMap,
         Self::UnmodifiableCollection,
         Self::UnmodifiableList,
         Self::UnmodifiableRandomAccessList,
@@ -643,6 +657,9 @@ impl Class {
         Self::EntryComparator,
         Self::UnmodifiableMap,
         Self::UnmodifiableSortedMap,
+        Self::UnmodifiableNavigableMap,
+        Self::EmptyNavigableMap,
+        Self::EmptyNavigableSet,
         Self::UnmodifiableEntrySet,
         Self::UnmodifiableEntryIterator,
         Self::UnmodifiableEntry,
@@ -686,6 +703,7 @@ impl Class {
         Self::EnumMapEntry,
         Self::HashMap,
         Self::HashNode,
+        Self::ConcurrentNode,
         Self::IdentityHashMap,
         Self::IdentityKeys,
         Self::IdentityValues,
@@ -741,8 +759,10 @@ impl Class {
             Self::Enumeration => "java/util/Enumeration",
             Self::StringTokenizer => "java/util/StringTokenizer",
             Self::Scanner => "java/util/Scanner",
+            Self::ScannerStream => "javawc/internal/ScannerSpliterator",
             Self::Uuid => "java/util/UUID",
             Self::Random => "java/util/Random",
+            Self::RandomWrapper => "java/util/Random$RandomWrapper",
             Self::RandomGenerator => "java/util/random/RandomGenerator",
             Self::RandomSupplier => "javawc/internal/RandomSupplier",
             Self::ArrayEnumeration => "javawc/internal/ArrayEnumeration",
@@ -799,6 +819,11 @@ impl Class {
             Self::UnmodifiableSortedSet => "java/util/Collections$UnmodifiableSortedSet",
             Self::UnmodifiableNavigableSet => "java/util/Collections$UnmodifiableNavigableSet",
             Self::UnmodifiableIterator => "javawc/internal/UnmodifiableIterator",
+            Self::UnmodifiableSequencedCollection => {
+                "java/util/Collections$UnmodifiableSequencedCollection"
+            }
+            Self::UnmodifiableSequencedSet => "java/util/Collections$UnmodifiableSequencedSet",
+            Self::UnmodifiableSequencedMap => "java/util/Collections$UnmodifiableSequencedMap",
             Self::UnmodifiableCollection => "java/util/Collections$UnmodifiableCollection",
             Self::UnmodifiableList => "java/util/Collections$UnmodifiableList",
             Self::UnmodifiableRandomAccessList => {
@@ -978,6 +1003,13 @@ impl Class {
             Self::EntryComparator => "javawc/internal/MapEntryComparator",
             Self::UnmodifiableMap => "java/util/Collections$UnmodifiableMap",
             Self::UnmodifiableSortedMap => "java/util/Collections$UnmodifiableSortedMap",
+            Self::UnmodifiableNavigableMap => "java/util/Collections$UnmodifiableNavigableMap",
+            Self::EmptyNavigableMap => {
+                "java/util/Collections$UnmodifiableNavigableMap$EmptyNavigableMap"
+            }
+            Self::EmptyNavigableSet => {
+                "java/util/Collections$UnmodifiableNavigableSet$EmptyNavigableSet"
+            }
             Self::UnmodifiableEntrySet => {
                 "java/util/Collections$UnmodifiableMap$UnmodifiableEntrySet"
             }
@@ -1029,6 +1061,7 @@ impl Class {
             Self::EnumMapEntry => "java/util/EnumMap$EntryIterator$Entry",
             Self::HashMap => "java/util/HashMap",
             Self::HashNode => "java/util/HashMap$Node",
+            Self::ConcurrentNode => "java/util/concurrent/ConcurrentHashMap$Node",
             Self::IdentityHashMap => "java/util/IdentityHashMap",
             Self::IdentityKeys => "java/util/IdentityHashMap$KeySet",
             Self::IdentityValues => "java/util/IdentityHashMap$Values",
@@ -1081,6 +1114,12 @@ impl Class {
     }
 
     pub fn since(self) -> u16 {
+        if self == Self::ScannerStream {
+            return 9;
+        }
+        if self == Self::RandomWrapper {
+            return 21;
+        }
         if self == Self::RandomGenerator {
             return 17;
         }
@@ -1089,6 +1128,9 @@ impl Class {
             Self::SequencedCollection
                 | Self::SequencedSet
                 | Self::SequencedMap
+                | Self::UnmodifiableSequencedCollection
+                | Self::UnmodifiableSequencedSet
+                | Self::UnmodifiableSequencedMap
                 | Self::SequencedSetFromMap
                 | Self::ReversedLinkedSet
                 | Self::ReversedLinkedMap
@@ -1191,7 +1233,9 @@ impl Class {
         match self {
             class if class.is_interface() => PUBLIC | ABSTRACT | INTERFACE,
             Self::LocaleCategory => PUBLIC | FINAL | ENUM,
+            Self::RandomWrapper => FINAL,
             Self::Scanner => PUBLIC | FINAL,
+            Self::ScannerStream => FINAL,
             Self::BundleControl => PUBLIC | crate::java::classfile::STATIC,
             Self::AbstractCollection
             | Self::AbstractList
@@ -1387,7 +1431,10 @@ impl Class {
             | Self::SequencedValues
             | Self::SequencedEntries => FINAL,
             Self::RegularEnumSet | Self::JumboEnumSet | Self::EnumSetIterator => FINAL,
-            Self::HashNode | Self::LinkedHashEntry | Self::ReversedLinkedMap => 0,
+            Self::HashNode
+            | Self::ConcurrentNode
+            | Self::LinkedHashEntry
+            | Self::ReversedLinkedMap => 0,
             Self::LinkedListNode => 0,
             Self::ArrayDequeIterator | Self::ArrayDequeDescendingIterator | Self::ReversedDeque => {
                 0
@@ -1399,7 +1446,14 @@ impl Class {
                 FINAL
             }
             Self::TreeMapRange => ABSTRACT,
-            Self::UnmodifiableMap | Self::UnmodifiableSortedMap => 0,
+            Self::UnmodifiableMap
+            | Self::UnmodifiableSortedMap
+            | Self::UnmodifiableNavigableMap
+            | Self::EmptyNavigableMap
+            | Self::EmptyNavigableSet
+            | Self::UnmodifiableSequencedCollection
+            | Self::UnmodifiableSequencedSet
+            | Self::UnmodifiableSequencedMap => 0,
             Self::CheckedMap | Self::CheckedSortedMap | Self::CheckedNavigableMap => 0,
             Self::TreeMapKeys
             | Self::TreeMapValues
@@ -1434,6 +1488,7 @@ impl Class {
 
     pub fn parent(self) -> Builtin {
         Builtin::Collections(match self {
+            Self::RandomWrapper => Self::Random,
             Self::LocaleCategory => return Builtin::Enum,
             Self::ArrayList
             | Self::ArrayListSubList
@@ -1471,7 +1526,11 @@ impl Class {
             }
             Self::UnmodifiableEntrySet => Self::AbstractSet,
             Self::LinkedHashSet => Self::HashSet,
-            Self::UnmodifiableList | Self::UnmodifiableSet => Self::UnmodifiableCollection,
+            Self::UnmodifiableList
+            | Self::UnmodifiableSet
+            | Self::UnmodifiableSequencedCollection => Self::UnmodifiableCollection,
+            Self::UnmodifiableSequencedSet => Self::UnmodifiableSequencedCollection,
+            Self::UnmodifiableSequencedMap => Self::UnmodifiableMap,
             Self::UnmodifiableSortedSet => Self::UnmodifiableSet,
             Self::UnmodifiableNavigableSet => Self::UnmodifiableSortedSet,
             Self::SortedSetSpliterator => Self::IteratorSpliterator,
@@ -1521,6 +1580,9 @@ impl Class {
             Self::TreeMapValues => Self::AbstractCollection,
             Self::TreeMapAscendingRange | Self::TreeMapDescendingRange => Self::TreeMapRange,
             Self::UnmodifiableSortedMap => Self::UnmodifiableMap,
+            Self::UnmodifiableNavigableMap => Self::UnmodifiableSortedMap,
+            Self::EmptyNavigableMap => Self::UnmodifiableNavigableMap,
+            Self::EmptyNavigableSet => Self::UnmodifiableNavigableSet,
             Self::CheckedSortedMap => Self::CheckedMap,
             Self::CheckedNavigableMap => Self::CheckedSortedMap,
             Self::SkipListKeys | Self::SkipListEntries => Self::AbstractSet,
@@ -1583,9 +1645,14 @@ impl Class {
             Self::Random if release >= 17 => {
                 &[Collections(Self::RandomGenerator), Builtin::Serializable]
             }
+            Self::RandomWrapper => &[Collections(Self::RandomGenerator)],
             Self::Random => &[Builtin::Serializable],
             Self::RandomSupplier => &[Builtin::Sam(super::sam::LONG_SUPPLIER)],
             Self::Scanner => &[Collections(Self::Iterator), Builtin::Closeable],
+            Self::ScannerStream => &[
+                Collections(Self::Spliterator),
+                Builtin::Sam(super::sam::RUNNABLE),
+            ],
             Self::Uuid => &[
                 Builtin::Serializable,
                 Builtin::Crypto(super::crypto::Class::Comparable),
@@ -1760,6 +1827,16 @@ impl Class {
             Self::UnmodifiableNavigableSet => {
                 &[Collections(Self::NavigableSet), Builtin::Serializable]
             }
+            Self::UnmodifiableSequencedCollection => &[
+                Collections(Self::SequencedCollection),
+                Builtin::Serializable,
+            ],
+            Self::UnmodifiableSequencedSet => {
+                &[Collections(Self::SequencedSet), Builtin::Serializable]
+            }
+            Self::UnmodifiableSequencedMap => {
+                &[Collections(Self::SequencedMap), Builtin::Serializable]
+            }
             Self::UnmodifiableCollection => &[Collections(Self::Collection), Builtin::Serializable],
             Self::SynchronizedSortedMap => &[Collections(Self::SortedMap)],
             Self::SynchronizedNavigableMap => &[Collections(Self::NavigableMap)],
@@ -1812,6 +1889,10 @@ impl Class {
                 &[Collections(Self::Map), Builtin::Serializable]
             }
             Self::UnmodifiableSortedMap => &[Collections(Self::SortedMap)],
+            Self::UnmodifiableNavigableMap => {
+                &[Collections(Self::NavigableMap), Builtin::Serializable]
+            }
+            Self::EmptyNavigableMap | Self::EmptyNavigableSet => &[Builtin::Serializable],
             Self::CheckedSortedMap => &[Collections(Self::SortedMap), Builtin::Serializable],
             Self::CheckedNavigableMap => &[Collections(Self::NavigableMap), Builtin::Serializable],
             Self::UnmodifiableEntrySet => &[Builtin::Serializable],
@@ -1868,6 +1949,7 @@ impl Class {
             ],
             Self::WeakHashMap => &[Collections(Self::Map)],
             Self::HashNode
+            | Self::ConcurrentNode
             | Self::HashtableEntry
             | Self::IdentityEntry
             | Self::WeakEntry
@@ -1931,7 +2013,9 @@ impl Class {
             Self::ArrayEnumeration => &[PAYLOAD, ValType::I32, ValType::I32],
             Self::StringTokenizer => string_tokenizer::FIELDS,
             Self::Scanner => scanner::FIELDS,
+            Self::ScannerStream => scanner::STREAM_FIELDS,
             Self::Uuid => &[ValType::I64, ValType::I64],
+            Self::RandomWrapper => &[PAYLOAD],
             Self::Random => random::FIELDS,
             Self::RandomSupplier => &[PAYLOAD, ValType::I32, ValType::I64, ValType::I64],
             Self::CompoundEnumeration | Self::IteratorEnumeration => &[PAYLOAD; 2],
@@ -2092,7 +2176,7 @@ impl Class {
             Self::ConcurrentTraverser => map::CONCURRENT_TRAVERSER_FIELDS,
             Self::ConcurrentIterator => &[PAYLOAD; 2],
             Self::ConcurrentEntry => &[PAYLOAD; 3],
-            Self::HashNode | Self::HashtableEntry => map::NODE_FIELDS,
+            Self::HashNode | Self::ConcurrentNode | Self::HashtableEntry => map::NODE_FIELDS,
             Self::WeakEntry => map::WEAK_ENTRY_FIELDS,
             Self::LinkedHashMap => map::LINKED_FIELDS,
             Self::LinkedHashEntry => &[PAYLOAD, PAYLOAD],
@@ -2202,7 +2286,7 @@ impl Method {
     pub fn find(class: Class, name: &str, descriptor: &str) -> Option<Self> {
         Self::operation(class, name, descriptor)
             .or_else(|| uuid::Method::operation(class, name, descriptor).map(Self::Uuid))
-            .or_else(|| random::Method::operation(class, name, descriptor).map(Self::Random))
+            .or_else(|| random::Method::find(class, name, descriptor).map(Self::Random))
             .or_else(|| {
                 string_tokenizer::Method::operation(class, name, descriptor)
                     .map(Self::StringTokenizer)
@@ -2288,7 +2372,7 @@ impl Method {
             .chain(spliterators::Method::signatures(class))
             .chain(unmodifiable::Method::operation_signatures(class))
             .chain(utility::Method::operation_signatures(class))
-            .chain(random::Method::operation_signatures(class))
+            .chain(random::Method::signatures(class))
     }
 
     pub fn backing_monitor(self) -> Option<u32> {
@@ -2395,6 +2479,12 @@ impl Method {
     }
 
     pub fn since(self) -> u16 {
+        if let Self::Scanner(scanner::Method::Pipeline(_)) = self {
+            return 9;
+        }
+        if let Self::Scanner(scanner::Method::Stream(_, scanner::Stream::Charset)) = self {
+            return 10;
+        }
         if matches!(
             self,
             Self::ResourceBundle(resource_bundle::Method::Load(
@@ -2404,7 +2494,9 @@ impl Method {
         ) {
             return 9;
         }
-        if let Self::Utility(utility::Method::ShuffleGenerator) = self {
+        if let Self::Utility(utility::Method::ShuffleGenerator)
+        | Self::Random(random::Method::From) = self
+        {
             return 21;
         }
         if let Self::Deque(method) = self {

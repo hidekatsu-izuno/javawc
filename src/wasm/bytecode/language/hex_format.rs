@@ -1,5 +1,8 @@
 //! Immutable HexFormat settings, byte encoding, and unsigned CharSequence decoding.
 
+mod append;
+mod parse;
+
 use super::*;
 use crate::wasm::bytecode::{
     concat::word,
@@ -16,11 +19,18 @@ const FROM_LONG: &str = "(Ljava/lang/CharSequence;II)J";
 
 #[derive(Clone, Copy)]
 pub(in crate::wasm::bytecode) enum Method {
+    Parse(parse::Source),
+    Append(append::Source),
     Factory(bool),
     With(u32),
     Case(bool),
     Get(u32),
     Format(bool),
+    FixedDigits(i32),
+    SizedDigits,
+    Equals,
+    Hash,
+    ToString,
     Nibble(bool),
     IsDigit,
     FromDigit,
@@ -30,6 +40,12 @@ pub(in crate::wasm::bytecode) enum Method {
 impl Method {
     runtime_methods! {
         [pub(super) fn] class, name, descriptor => Self;
+        (HEX, "parseHex", "(Ljava/lang/CharSequence;)[B") => Self::Parse(parse::Source::Whole),
+        (HEX, "parseHex", "(Ljava/lang/CharSequence;II)[B") => Self::Parse(parse::Source::Range),
+        (HEX, "parseHex", "([CII)[B") => Self::Parse(parse::Source::Chars),
+        (HEX, "formatHex", "(Ljava/lang/Appendable;[B)Ljava/lang/Appendable;") => Self::Append(append::Source::Whole),
+        (HEX, "formatHex", "(Ljava/lang/Appendable;[BII)Ljava/lang/Appendable;") => Self::Append(append::Source::Range),
+        (HEX, "toHexDigits", "(Ljava/lang/Appendable;B)Ljava/lang/Appendable;") => Self::Append(append::Source::Byte),
         (HEX, "of", "()Ljava/util/HexFormat;") => Self::Factory(false),
         (HEX, "ofDelimiter", "(Ljava/lang/String;)Ljava/util/HexFormat;") => Self::Factory(true),
         (HEX, "withDelimiter", "(Ljava/lang/String;)Ljava/util/HexFormat;") => Self::With(0),
@@ -43,6 +59,14 @@ impl Method {
         (HEX, "isUpperCase", "()Z") => Self::Get(3),
         (HEX, "formatHex", "([B)Ljava/lang/String;") => Self::Format(false),
         (HEX, "formatHex", "([BII)Ljava/lang/String;") => Self::Format(true),
+        (HEX, "toHexDigits", "(B)Ljava/lang/String;") => Self::FixedDigits(2),
+        (HEX, "toHexDigits", "(S)Ljava/lang/String;" | "(C)Ljava/lang/String;") => Self::FixedDigits(4),
+        (HEX, "toHexDigits", "(I)Ljava/lang/String;") => Self::FixedDigits(8),
+        (HEX, "toHexDigits", "(J)Ljava/lang/String;") => Self::FixedDigits(16),
+        (HEX, "toHexDigits", "(JI)Ljava/lang/String;") => Self::SizedDigits,
+        (HEX, "equals", "(Ljava/lang/Object;)Z") => Self::Equals,
+        (HEX, "hashCode", "()I") => Self::Hash,
+        (HEX, "toString", "()Ljava/lang/String;") => Self::ToString,
         (HEX, "toHighHexDigit", "(I)C") => Self::Nibble(true),
         (HEX, "toLowHexDigit", "(I)C") => Self::Nibble(false),
         (HEX, "isHexDigit", "(I)Z") => Self::IsDigit,
@@ -67,6 +91,8 @@ impl Method {
         code: &mut Vec<W<'static>>,
     ) -> Result<Vec<ValType>> {
         match self {
+            Self::Parse(source) => parse::emit(source, class, linker, code),
+            Self::Append(source) => append::emit(source, class, linker, code),
             Self::Factory(delimited) => {
                 let empty = W::Call(word("", linker));
                 if delimited {
@@ -105,6 +131,84 @@ impl Method {
                 alphabet(class, linker, code)?;
                 code.push(W::LocalGet(1));
                 nibble(high, linker.classes.load("[C")?, code);
+                Ok(Vec::new())
+            }
+            Self::FixedDigits(width) => {
+                code.extend([W::LocalGet(0), W::LocalGet(1)]);
+                if width != 16 {
+                    code.push(W::I64ExtendI32U);
+                }
+                code.extend([
+                    W::I32Const(width),
+                    W::Call(virtual_call(
+                        HEX,
+                        "toHexDigits",
+                        "(JI)Ljava/lang/String;",
+                        linker,
+                    )?),
+                ]);
+                Ok(Vec::new())
+            }
+            Self::SizedDigits => encode_digits(class, linker, code),
+            Self::Equals => {
+                code.extend([
+                    W::LocalGet(1),
+                    W::RefTestNonNull(HeapType::Concrete(class)),
+                    W::I32Eqz,
+                    W::If(BlockType::Empty),
+                    W::I32Const(0),
+                    W::Return,
+                    W::End,
+                ]);
+                field(class, 3, 0, code);
+                field(class, 3, 1, code);
+                code.push(W::I32Eq);
+                for index in 0..3 {
+                    field(class, index, 0, code);
+                    field(class, index, 1, code);
+                    code.extend([W::Call(linker.string_equals()), W::I32And]);
+                }
+                Ok(Vec::new())
+            }
+            Self::Hash => {
+                let hash = virtual_call(Builtin::String, "hashCode", "()I", linker)?;
+                code.push(W::I32Const(1));
+                for index in 0..3 {
+                    code.extend([W::I32Const(31), W::I32Mul]);
+                    field(class, index, 0, code);
+                    code.extend([W::Call(hash), W::I32Add]);
+                }
+                code.extend([
+                    W::I32Const(31),
+                    W::I32Mul,
+                    W::I32Const(1231),
+                    W::I32Const(1237),
+                ]);
+                field(class, 3, 0, code);
+                code.extend([W::Select, W::I32Add]);
+                Ok(Vec::new())
+            }
+            Self::ToString => {
+                field(class, 3, 0, code);
+                code.extend([
+                    W::If(BlockType::Result(PAYLOAD)),
+                    W::Call(word("uppercase: true", linker)),
+                    W::Else,
+                    W::Call(word("uppercase: false", linker)),
+                    W::End,
+                ]);
+                for (index, separator) in [
+                    (0, ", delimiter: \""),
+                    (1, "\", prefix: \""),
+                    (2, "\", suffix: \""),
+                ] {
+                    code.push(W::Call(word(separator, linker)));
+                    field(class, index, 0, code);
+                }
+                code.extend([
+                    W::Call(word("\"", linker)),
+                    W::Call(linker.concatenate_strings(8)),
+                ]);
                 Ok(Vec::new())
             }
             Self::Format(slice) => format_bytes(class, slice, linker, code),
@@ -320,6 +424,86 @@ fn nibble(high: bool, chars: u32, code: &mut Vec<W<'static>>) {
     code.extend([W::I32Const(15), W::I32And, W::ArrayGetU(chars)]);
 }
 
+// Digit conversions ignore the byte-array prefix, delimiter and suffix.
+// Consume nibbles from the low end to preserve two's complement truncation.
+fn encode_digits<R: Read + Seek>(
+    class: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    const VALUE: u32 = 1;
+    const COUNT: u32 = 2;
+    const DIGITS: u32 = 3;
+    const OUT: u32 = 4;
+    let chars = linker.classes.load("[C")?;
+    let cast = || W::RefCastNonNull(HeapType::Concrete(chars));
+    let number = static_call(
+        class,
+        Builtin::String,
+        "valueOf",
+        "(I)Ljava/lang/String;",
+        linker,
+    )?;
+    code.extend([
+        W::LocalGet(COUNT),
+        W::I32Const(16),
+        W::I32GtU,
+        W::If(BlockType::Empty),
+        W::Call(word("number of digits: ", linker)),
+        W::LocalGet(COUNT),
+        W::Call(number),
+        W::Call(linker.concatenate_strings(2)),
+        W::LocalSet(OUT),
+    ]);
+    throw_new_with_message(
+        linker.exception(Builtin::IllegalArgumentException),
+        W::LocalGet(OUT),
+        code,
+    );
+    code.extend([
+        W::End,
+        W::LocalGet(COUNT),
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+        W::Call(word("", linker)),
+        W::Return,
+        W::End,
+    ]);
+    alphabet(class, linker, code)?;
+    code.extend([
+        W::LocalSet(DIGITS),
+        W::LocalGet(COUNT),
+        W::ArrayNewDefault(chars),
+        W::LocalSet(OUT),
+        W::Loop(BlockType::Empty),
+        W::LocalGet(OUT),
+        cast(),
+        W::LocalGet(COUNT),
+        W::I32Const(1),
+        W::I32Sub,
+        W::LocalTee(COUNT),
+        W::LocalGet(DIGITS),
+        cast(),
+        W::LocalGet(VALUE),
+        W::I32WrapI64,
+    ]);
+    nibble(false, chars, code);
+    code.extend([
+        W::ArraySet(chars),
+        W::LocalGet(VALUE),
+        W::I64Const(4),
+        W::I64ShrU,
+        W::LocalSet(VALUE),
+        W::LocalGet(COUNT),
+        W::BrIf(0),
+        W::End,
+        W::LocalGet(OUT),
+        cast(),
+        W::StructNew(linker.runtime_string()),
+    ]);
+    Ok(vec![PAYLOAD, PAYLOAD])
+}
+
 fn format_bytes<R: Read + Seek>(
     class: u32,
     slice: bool,
@@ -482,4 +666,19 @@ fn format_bytes<R: Read + Seek>(
         W::StructNew(string),
     ]);
     Ok(locals)
+}
+
+fn required<R: Read + Seek>(
+    index: u32,
+    name: &str,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) {
+    code.extend([W::LocalGet(index), W::RefIsNull, W::If(BlockType::Empty)]);
+    throw_new_with_message(
+        linker.exception(Builtin::NullPointerException),
+        W::Call(word(name, linker)),
+        code,
+    );
+    code.push(W::End);
 }

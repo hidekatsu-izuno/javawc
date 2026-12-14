@@ -24,6 +24,7 @@ mod process_handle;
 mod random;
 mod shared;
 pub mod signals;
+pub mod split;
 mod strings;
 mod time;
 mod timezone;

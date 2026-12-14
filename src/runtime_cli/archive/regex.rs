@@ -426,6 +426,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
             Ok(matcher(&caller, &state)?.offsets(&regex, operation, group, name.as_deref()))
         },
     )?;
+    linker.func_wrap(MODULE, Import::RegexNames.name(), names::<T>)?;
     linker.func_wrap(MODULE, Import::RegexReplace.name(), replace::<T>)?;
     linker.func_wrap(MODULE, Import::RegexQuote.name(), quote::<T>)?;
     linker.func_wrap(MODULE, Import::RegexSplit.name(), split::<T>)?;
@@ -650,6 +651,33 @@ fn quote<T>(mut caller: Caller<'_, T>, input: GuestArray, operation: i32) -> Res
         result.extend([92, 69]);
     }
     char_array(&mut caller, &input, result)
+}
+
+// Keep the actual capture numbers, including unnamed groups between named ones.
+fn names<T>(
+    mut caller: Caller<'_, T>,
+    pattern: Handle,
+    chars: GuestArray,
+    array: GuestArray,
+    string: Rooted<StructRef>,
+) -> Result<GuestArray> {
+    let regex = program(&caller, &pattern)?;
+    let ty = string.ty(&caller)?;
+    let allocator = PayloadAllocator::new(&mut caller, ty);
+    let length = regex.names.values().max().map_or(0, |last| last + 1);
+    let mut results = vec![Val::AnyRef(None); length];
+    for (name, index) in &regex.names {
+        let units = char_array(&mut caller, &chars, name.encode_utf16())?;
+        let string = PayloadAllocator::allocate(
+            &mut caller,
+            &allocator,
+            &[Val::AnyRef(Some(units.to_anyref()))],
+        )?;
+        results[*index] = Val::AnyRef(Some(string.to_anyref()));
+    }
+    let template = array.ty(&caller)?;
+    let array = ArrayRefPre::new(&mut caller, template);
+    ArrayRef::new_fixed(&mut caller, &array, &results)
 }
 
 fn split<T>(

@@ -28,13 +28,23 @@ const ATTRIBUTE_FIELDS: [&str; 6] = [
     "mapping",
 ];
 
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(super) enum DefaultServlet {
+    ExistingFiles,
+    Synchronous,
+    Redispatch,
+}
+
 pub(super) struct Routing {
+    pub(super) context_path: String,
+    pub(super) encoded_context: String,
     paths: Mappings,
     pub(super) security: security::Policies,
     deployment: ServletMappings,
     before_filter_count: usize,
     multipart_overrides: HashMap<i32, RegisteredConfig>,
     pub(super) web: Option<web::Resources>,
+    default_dispatch: DefaultServlet,
 }
 
 impl Routing {
@@ -42,6 +52,8 @@ impl Routing {
         mut deployment: ServletMappings,
         web: Option<web::Resources>,
         https_redirect: Option<crate::runtime_cli::servlet_transport::HttpsRedirect>,
+        context_path: &str,
+        default_dispatch: DefaultServlet,
     ) -> anyhow::Result<Self> {
         let mut paths = Mappings::default();
         let mut security = security::Policies::new(
@@ -59,12 +71,15 @@ impl Routing {
             security.add_mapping(*slot, &pattern);
         }
         Ok(Self {
+            context_path: context_path.into(),
+            encoded_context: web::context_path(context_path),
             paths,
             security,
             deployment,
             before_filter_count: 0,
             multipart_overrides: HashMap::new(),
             web,
+            default_dispatch,
         })
     }
 
@@ -102,11 +117,19 @@ impl Routing {
     pub(super) fn select<'a>(
         &'a self,
         path: &'a str,
-        internal: bool,
+        kind: i32,
     ) -> Option<(i32, &'a str, Cow<'a, str>)> {
+        let internal = kind != abi::DISPATCH_REQUEST;
         if !internal && protected(path) {
             return None;
         }
+        let default_missing = match self.default_dispatch {
+            DefaultServlet::ExistingFiles => false,
+            DefaultServlet::Synchronous => matches!(
+                kind, abi::DISPATCH_REQUEST | abi::DISPATCH_FORWARD | abi::DISPATCH_INCLUDE
+            ),
+            DefaultServlet::Redispatch => true,
+        };
         let application = self.application(path);
         let default = (web::DEFAULT_SERVLET, "/");
         if let Some(web) = self.web.as_ref()
@@ -136,7 +159,8 @@ impl Routing {
             }
             if application.is_none()
                 && (web.static_file(path).is_some()
-                    || web.directories.contains(path) && !path.ends_with('/'))
+                    || web.directories.contains(path) && !path.ends_with('/')
+                    || default_missing && path.starts_with('/'))
             {
                 return Some((default.0, default.1, Cow::Borrowed(path)));
             }
@@ -149,7 +173,8 @@ impl Routing {
     }
 
     pub(super) fn async_supported(&self, servlet: i32, filters: &[i32]) -> bool {
-        self.deployment.async_servlets.contains(&servlet)
+        (self.default_dispatch == DefaultServlet::Redispatch && servlet == web::DEFAULT_SERVLET
+            || self.deployment.async_servlets.contains(&servlet))
             && filters
                 .iter()
                 .all(|filter| self.deployment.async_filters.contains(filter))
@@ -208,11 +233,18 @@ impl Routing {
             return Some((servlet, None, self.filters(servlet, None, kind)));
         }
         let path = servlet_path::canonical(target)?;
-        let (servlet, pattern, mapped) = self.select(&path, true)?;
+        let (servlet, pattern, mapped) = self.select(&path, kind)?;
         let (uri, query) = target
             .split_once('?')
             .map_or((target, None), |(uri, query)| (uri, Some(query)));
-        let view = RequestPath::new(uri, query, &mapped, pattern, self.name(servlet));
+        let view = RequestPath::new(
+            &self.encoded_context,
+            &format!("{}{uri}", self.encoded_context),
+            query,
+            &mapped,
+            pattern,
+            self.name(servlet),
+        );
         Some((
             servlet,
             Some(view),
@@ -231,6 +263,7 @@ fn protected(path: &str) -> bool {
 
 #[derive(Clone)]
 pub(super) struct RequestPath {
+    pub(super) context_path: String,
     pub(super) uri: String,
     pub(super) mapped: String,
     pub(super) query: Option<String>,
@@ -241,7 +274,14 @@ pub(super) struct RequestPath {
 }
 
 impl RequestPath {
+    pub(super) fn relative_uri(&self) -> &str {
+        self.uri
+            .strip_prefix(&self.context_path)
+            .unwrap_or(&self.uri)
+    }
+
     pub(super) fn new(
+        context_path: &str,
         uri: &str,
         query: Option<&str>,
         mapped: &str,
@@ -262,6 +302,7 @@ impl RequestPath {
             (mapped.to_owned(), None)
         };
         Self {
+            context_path: context_path.to_owned(),
             uri: uri.to_owned(),
             mapped: mapped.to_owned(),
             query: query.map(str::to_owned),
@@ -275,7 +316,7 @@ impl RequestPath {
     fn attribute(&self, name: &str) -> Option<&str> {
         match name {
             "request_uri" => Some(&self.uri),
-            "context_path" => Some(""),
+            "context_path" => Some(&self.context_path),
             "servlet_path" => Some(&self.servlet_path),
             "path_info" => self.path_info.as_deref(),
             "query_string" => self.query.as_deref(),
@@ -424,7 +465,7 @@ impl Exchange {
     fn forward_path(&self) -> Option<&RequestPath> {
         self.dispatches
             .iter()
-            .filter(|frame| frame.kind == abi::DISPATCH_FORWARD)
+            .filter(|frame| matches!(frame.kind, abi::DISPATCH_FORWARD | abi::DISPATCH_ERROR))
             .find_map(|frame| frame.forwarded_from.as_ref())
     }
 
@@ -436,7 +477,7 @@ impl Exchange {
             .find_map(|frame| frame.included_path.as_ref())
     }
 
-    fn dispatch_type(&self) -> i32 {
+    pub(super) fn dispatch_type(&self) -> i32 {
         self.dispatches
             .last()
             .map_or(abi::DISPATCH_REQUEST, |frame| frame.kind)
@@ -596,7 +637,10 @@ fn target(
                 let Some(exchange) = active(&mut caller, token) else {
                     return Ok(None);
                 };
-                let current = &exchange.included_path().unwrap_or(&exchange.view).uri;
+                let current = exchange
+                    .included_path()
+                    .unwrap_or(&exchange.view)
+                    .relative_uri();
                 let prefix = current.rsplit_once('/').map_or("", |(prefix, _)| prefix);
                 Cow::Owned(format!("{prefix}/{path}"))
             }

@@ -34,7 +34,9 @@ use crate::wasm::bytecode::{
 
 pub(in crate::wasm::bytecode) const DESCRIPTOR: Builtin = Builtin::Serialization(Class::Descriptor);
 pub(in crate::wasm::bytecode) const MEMBER: Builtin = Builtin::Serialization(Class::Field);
-const EXTERNALIZABLE: Builtin = Builtin::Document(documents::Class::Externalizable);
+pub(super) const SC_EXTERNALIZABLE: i32 = 0x04;
+pub(super) const SC_BLOCK_DATA: i32 = 0x08;
+pub(super) const EXTERNALIZABLE: Builtin = Builtin::Document(documents::Class::Externalizable);
 const MIRROR: u32 = 0;
 const NAME: u32 = 1;
 const UID: u32 = 2;

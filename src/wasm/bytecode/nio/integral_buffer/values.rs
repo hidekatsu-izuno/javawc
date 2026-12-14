@@ -1,4 +1,4 @@
-//! Integral buffer comparisons and transfers in logical element order.
+//! Numeric buffer comparisons and transfers in logical element order.
 
 use super::*;
 use crate::java::classfile::MethodRef;
@@ -20,7 +20,7 @@ pub(in crate::wasm::bytecode) enum Operation {
 }
 
 impl Operation {
-    pub(super) fn since(self) -> u16 {
+    pub(in crate::wasm::bytecode::nio) fn since(self) -> u16 {
         match self {
             Self::Mismatch => 11,
             Self::PutBuffer { indexed: true } => 16,
@@ -28,27 +28,51 @@ impl Operation {
         }
     }
 
-    pub(super) fn emit<R: Read + Seek>(
+    pub(in crate::wasm::bytecode::nio) fn emit<R: Read + Seek>(
         self,
-        kind: Kind,
         layout: Layout,
         linker: &mut Linker<R>,
         code: &mut Vec<W<'static>>,
     ) -> anyhow::Result<Vec<ValType>> {
+        let element = match layout.integral {
+            Some(kind) => Element {
+                owner: kind.builtin(),
+                getter: kind.indexed_get(),
+                value: kind.value(),
+            },
+            None => Element {
+                owner: Builtin::Nio(ByteBuffer),
+                getter: "(I)B",
+                value: ValType::I32,
+            },
+        };
         match self {
             Self::Equals | Self::Compare { .. } | Self::Mismatch => {
-                compare(self, kind, layout, linker, code)
+                compare(self, element, layout, linker, code)
             }
-            Self::Hash => hash(kind, layout, linker, code),
+            Self::Hash => hash(element, layout, linker, code),
             Self::Text => text(layout, linker, code),
-            Self::PutBuffer { indexed } => buffer(kind, layout, indexed, linker, code),
+            Self::PutBuffer { indexed } => buffer(
+                layout.integral.expect("numeric buffer transfer"),
+                layout,
+                indexed,
+                linker,
+                code,
+            ),
         }
     }
 }
 
+#[derive(Clone, Copy)]
+struct Element {
+    owner: Builtin,
+    getter: &'static str,
+    value: ValType,
+}
+
 fn compare<R: Read + Seek>(
     operation: Operation,
-    kind: Kind,
+    element: Element,
     layout: Layout,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
@@ -59,7 +83,7 @@ fn compare<R: Read + Seek>(
     const LEFT_VALUE: u32 = 5;
     const RIGHT_VALUE: u32 = 6;
     if matches!(operation, Operation::Equals) {
-        let class = linker.classes.load_builtin(kind.builtin());
+        let class = linker.classes.load_builtin(element.owner);
         code.extend([
             W::LocalGet(0),
             W::LocalGet(1),
@@ -78,12 +102,30 @@ fn compare<R: Read + Seek>(
         ]);
     } else {
         if matches!(operation, Operation::Compare { bridge: true }) {
-            let class = linker.classes.load_builtin(kind.builtin());
+            let class = linker.classes.load_builtin(element.owner);
             code.push(W::LocalGet(1));
             linker.checked_cast(class, 1, code);
             code.push(W::Drop);
         }
-        nonnull(1, linker, code);
+        if linker.classes.target_release() >= 17 {
+            let param = if linker.classes.target_release() == 17 {
+                "<parameter1>"
+            } else {
+                "that"
+            };
+            let owner = element.owner.name().replace('/', ".");
+            let message =
+                format!(r#"Cannot invoke "{owner}.position()" because "{param}" is null"#);
+            code.extend([W::LocalGet(1), W::RefIsNull, W::If(BlockType::Empty)]);
+            crate::wasm::bytecode::exceptions::throw_new_with_message(
+                linker.exception(Builtin::NullPointerException),
+                W::Call(word(&message, linker)),
+                code,
+            );
+            code.push(W::End);
+        } else {
+            nonnull(1, linker, code);
+        }
     }
     layout.remaining(0, code);
     code.push(W::LocalSet(LEFT));
@@ -100,7 +142,7 @@ fn compare<R: Read + Seek>(
             W::End,
         ]);
     }
-    let get = virtual_call(kind.builtin(), "get", kind.indexed_get(), linker)?;
+    let get = virtual_call(element.owner, "get", element.getter, linker)?;
     code.extend([
         W::Block(BlockType::Empty),
         W::Loop(BlockType::Empty),
@@ -123,28 +165,57 @@ fn compare<R: Read + Seek>(
             W::LocalSet(slot),
         ]);
     }
+    // For floating-point buffers all NaNs compare equal and sort after
+    // numbers. IEEE equality already treats both signs of zero as equal.
+    let floating = matches!(element.value, ValType::F32 | ValType::F64);
+    let ne = match element.value {
+        ValType::I64 => W::I64Ne,
+        ValType::F32 => W::F32Ne,
+        ValType::F64 => W::F64Ne,
+        _ => W::I32Ne,
+    };
     code.extend([
         W::LocalGet(LEFT_VALUE),
         W::LocalGet(RIGHT_VALUE),
-        match kind {
-            Kind::Int => W::I32Ne,
-            Kind::Long => W::I64Ne,
-        },
-        W::If(BlockType::Empty),
+        ne.clone(),
     ]);
+    if floating {
+        for value in [LEFT_VALUE, RIGHT_VALUE] {
+            code.extend([W::LocalGet(value), W::LocalGet(value), ne.clone()]);
+        }
+        code.extend([W::I32And, W::I32Eqz, W::I32And]);
+    }
+    code.push(W::If(BlockType::Empty));
     match operation {
         Operation::Equals => code.push(W::I32Const(0)),
-        Operation::Compare { .. } => code.extend([
-            W::I32Const(-1),
-            W::I32Const(1),
-            W::LocalGet(LEFT_VALUE),
-            W::LocalGet(RIGHT_VALUE),
-            match kind {
-                Kind::Int => W::I32LtS,
-                Kind::Long => W::I64LtS,
-            },
-            W::Select,
-        ]),
+        Operation::Compare { .. }
+            if matches!(element.owner, Builtin::Nio(ByteBuffer | ShortBuffer)) =>
+        {
+            code.extend([W::LocalGet(LEFT_VALUE), W::LocalGet(RIGHT_VALUE), W::I32Sub]);
+        }
+        Operation::Compare { .. } => {
+            code.extend([
+                W::I32Const(-1),
+                W::I32Const(1),
+                W::LocalGet(LEFT_VALUE),
+                W::LocalGet(RIGHT_VALUE),
+                match element.value {
+                    ValType::I64 => W::I64LtS,
+                    ValType::F32 => W::F32Lt,
+                    ValType::F64 => W::F64Lt,
+                    _ => W::I32LtS,
+                },
+            ]);
+            if floating {
+                code.extend([
+                    W::LocalGet(RIGHT_VALUE),
+                    W::LocalGet(RIGHT_VALUE),
+                    ne,
+                    W::I32Or,
+                ]);
+            }
+            code.push(W::Select);
+        }
         Operation::Mismatch => code.push(W::LocalGet(INDEX)),
         _ => unreachable!("buffer comparison"),
     }
@@ -178,18 +249,18 @@ fn compare<R: Read + Seek>(
         ValType::I32,
         ValType::I32,
         ValType::I32,
-        kind.value(),
-        kind.value(),
+        element.value,
+        element.value,
     ])
 }
 
 fn hash<R: Read + Seek>(
-    kind: Kind,
+    element: Element,
     layout: Layout,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> anyhow::Result<Vec<ValType>> {
-    let get = virtual_call(kind.builtin(), "get", kind.indexed_get(), linker)?;
+    let get = virtual_call(element.owner, "get", element.getter, linker)?;
     layout.get(0, LIMIT, code);
     code.extend([
         W::LocalSet(1),
@@ -213,8 +284,11 @@ fn hash<R: Read + Seek>(
         W::LocalTee(1),
         W::Call(get),
     ]);
-    if matches!(kind, Kind::Long) {
-        code.push(W::I32WrapI64);
+    match element.value {
+        ValType::I64 => code.push(W::I32WrapI64),
+        ValType::F32 => code.push(W::I32TruncSatF32S),
+        ValType::F64 => code.push(W::I32TruncSatF64S),
+        _ => {}
     }
     code.extend([
         W::I32Add,
@@ -310,18 +384,17 @@ fn buffer<R: Read + Seek>(
     code.extend([W::I32Eq, W::If(BlockType::Empty)]);
     layout.flag(0, BYTE_BACKED, code);
     code.push(W::If(BlockType::Empty));
-    byte_array_operand(kind, layout, 0, target_index, bytes, code);
-    byte_array_operand(kind, layout, source, source_index, bytes, code);
-    code.extend([
-        W::LocalGet(count),
-        W::I32Const(kind.width()),
-        W::I32Mul,
-        W::ArrayCopy {
-            array_type_index_dst: bytes,
-            array_type_index_src: bytes,
-        },
-        W::Else,
-    ]);
+    copy_backing(
+        kind,
+        layout,
+        bytes,
+        (source, &[W::LocalGet(source_index)]),
+        (0, &[W::LocalGet(target_index)]),
+        count,
+        linker,
+        code,
+    );
+    code.push(W::Else);
     layout.contents(0, code);
     layout.address(0, target_index, code);
     layout.contents(source, code);
@@ -380,19 +453,6 @@ fn buffer<R: Read + Seek>(
     }
     code.push(W::LocalGet(0));
     Ok(vec![ValType::I32; if indexed { 3 } else { 6 }])
-}
-
-fn byte_array_operand(
-    kind: Kind,
-    layout: Layout,
-    object: u32,
-    index: u32,
-    bytes: u32,
-    code: &mut Vec<W<'static>>,
-) {
-    layout.get(object, CONTENT, code);
-    code.push(cast(bytes));
-    byte_address(kind, layout, object, index, code);
 }
 
 fn byte_address(kind: Kind, layout: Layout, object: u32, index: u32, code: &mut Vec<W<'static>>) {

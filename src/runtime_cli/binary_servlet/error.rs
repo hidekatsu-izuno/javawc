@@ -23,6 +23,7 @@ pub(super) struct Dispatch {
     report: Report,
     included: bool,
     exception_page: bool,
+    missing_page: bool,
     uri: String,
     query: Option<String>,
     servlet: String,
@@ -85,6 +86,12 @@ impl Exchange {
         }
     }
 
+    pub(super) fn missing_error_page(&mut self) -> Option<StatusCode> {
+        let active = self.active_error.as_mut()?;
+        active.missing_page = true;
+        Some(active.report.status)
+    }
+
     fn end_error_dispatch(&mut self, succeeded: bool) {
         let Some(active) = self.active_error.take() else {
             return;
@@ -106,9 +113,14 @@ impl Exchange {
                 report.source = ReportSource::FailedPage;
             }
             self.pending_error = Some(report);
-        } else if let Some(pending) = &mut self.pending_error {
+        } else if let Some(pending) = &mut self.pending_error
+            && !(succeeded && active.missing_page)
+        {
             pending.source = ReportSource::Dispatch;
         } else {
+            // A missing default error page has already used the custom error
+            // dispatch. Do not replace its empty response with an HTML report.
+            self.pending_error = None;
             self.committed = true;
             self.closed = true;
         }
@@ -287,6 +299,7 @@ fn begin(
         report,
         included,
         exception_page: location.is_some(),
+        missing_page: false,
         uri: exchange.view.uri.clone(),
         query: exchange.view.query.clone(),
         servlet: exchange.view.servlet.clone(),

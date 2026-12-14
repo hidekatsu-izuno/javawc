@@ -1,4 +1,4 @@
-//! Atomic integer and long updates to existing volatile guest fields.
+//! Atomic integer, long and reference updates to existing volatile guest fields.
 
 use std::io::{Read, Seek};
 
@@ -25,6 +25,10 @@ const INTEGER_FACTORY: &str =
     "(Ljava/lang/Class;Ljava/lang/String;)Ljava/util/concurrent/atomic/AtomicIntegerFieldUpdater;";
 const LONG_FACTORY: &str =
     "(Ljava/lang/Class;Ljava/lang/String;)Ljava/util/concurrent/atomic/AtomicLongFieldUpdater;";
+const REFERENCE_FACTORY: &str = "(Ljava/lang/Class;Ljava/lang/Class;Ljava/lang/String;)Ljava/util/concurrent/atomic/AtomicReferenceFieldUpdater;";
+const GET_REF: &str = "(Ljava/lang/Object;)Ljava/lang/Object;";
+const SET_REF: &str = "(Ljava/lang/Object;Ljava/lang/Object;)V";
+const CAS_REF: &str = "(Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;)Z";
 const GET_INT: &str = "(Ljava/lang/Object;)I";
 const GET_LONG: &str = "(Ljava/lang/Object;)J";
 const SET_INT: &str = "(Ljava/lang/Object;I)V";
@@ -36,21 +40,25 @@ const CAS_LONG: &str = "(Ljava/lang/Object;JJ)Z";
 pub(in crate::wasm::bytecode) enum Kind {
     Integer,
     Long,
+    Reference,
 }
 
 impl Kind {
     pub fn factory(reference: &crate::java::classfile::MethodRef) -> Option<Self> {
-        [Self::Integer, Self::Long].into_iter().find(|kind| {
-            reference.class == kind.base().name()
-                && reference.name == "newUpdater"
-                && reference.descriptor == kind.factory_descriptor()
-        })
+        [Self::Integer, Self::Long, Self::Reference]
+            .into_iter()
+            .find(|kind| {
+                reference.class == kind.base().name()
+                    && reference.name == "newUpdater"
+                    && reference.descriptor == kind.factory_descriptor()
+            })
     }
 
     pub fn for_class(class: Class) -> Option<Self> {
         match class {
             AtomicIntegerFieldUpdater | IntegerFieldUpdaterImpl => Some(Self::Integer),
             AtomicLongFieldUpdater | LongFieldUpdaterImpl => Some(Self::Long),
+            AtomicReferenceFieldUpdater | ReferenceFieldUpdaterImpl => Some(Self::Reference),
             _ => None,
         }
     }
@@ -59,6 +67,7 @@ impl Kind {
         Builtin::Concurrent(match self {
             Self::Integer => AtomicIntegerFieldUpdater,
             Self::Long => AtomicLongFieldUpdater,
+            Self::Reference => AtomicReferenceFieldUpdater,
         })
     }
 
@@ -66,6 +75,7 @@ impl Kind {
         Builtin::Concurrent(match self {
             Self::Integer => IntegerFieldUpdaterImpl,
             Self::Long => LongFieldUpdaterImpl,
+            Self::Reference => ReferenceFieldUpdaterImpl,
         })
     }
 
@@ -73,13 +83,15 @@ impl Kind {
         match self {
             Self::Integer => INTEGER_FACTORY,
             Self::Long => LONG_FACTORY,
+            Self::Reference => REFERENCE_FACTORY,
         }
     }
 
-    pub fn primitive(self) -> Primitive {
+    pub fn primitive(self) -> Option<Primitive> {
         match self {
-            Self::Integer => Primitive::Int,
-            Self::Long => Primitive::Long,
+            Self::Integer => Some(Primitive::Int),
+            Self::Long => Some(Primitive::Long),
+            Self::Reference => None,
         }
     }
 
@@ -87,6 +99,7 @@ impl Kind {
         match self {
             Self::Integer => Value::Int.wasm(),
             Self::Long => Value::Long.wasm(),
+            Self::Reference => PAYLOAD,
         }
     }
 
@@ -94,6 +107,7 @@ impl Kind {
         match self {
             Self::Integer => ("getInt", GET_INT, "setInt", SET_INT),
             Self::Long => ("getLong", GET_LONG, "setLong", SET_LONG),
+            Self::Reference => ("get", GET_REF, "set", SET_REF),
         }
     }
 }
@@ -101,6 +115,7 @@ impl Kind {
 const FIELD: u32 = 0;
 const OWNER: u32 = 1;
 const RECEIVER: u32 = 2;
+const VALUE_TYPE: u32 = 3;
 
 #[derive(Clone, Copy)]
 enum Operation {
@@ -178,6 +193,24 @@ impl LongMethods {
     );
 }
 
+struct ReferenceMethods;
+impl ReferenceMethods {
+    runtime_methods! {
+        class, name, descriptor => Operation;
+        (AtomicReferenceFieldUpdater, "newUpdater", REFERENCE_FACTORY) => Operation::Factory,
+        (AtomicReferenceFieldUpdater, "<init>", "()V") => Operation::Constructor,
+        (AtomicReferenceFieldUpdater, "get", GET_REF) => Operation::Abstract,
+        (AtomicReferenceFieldUpdater, "set" | "lazySet", SET_REF) => Operation::Abstract,
+        (AtomicReferenceFieldUpdater, "compareAndSet" | "weakCompareAndSet", CAS_REF) => Operation::Abstract,
+        (ReferenceFieldUpdaterImpl, "get", GET_REF) => Operation::Get,
+        (ReferenceFieldUpdaterImpl, "set" | "lazySet", SET_REF) => Operation::Set,
+        (ReferenceFieldUpdaterImpl, "compareAndSet" | "weakCompareAndSet", CAS_REF) => Operation::Compare,
+        (AtomicReferenceFieldUpdater, "getAndSet", "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;") => Operation::Modify(Change::Exchange, true),
+        (AtomicReferenceFieldUpdater, "getAndUpdate" | "updateAndGet", "(Ljava/lang/Object;Ljava/util/function/UnaryOperator;)Ljava/lang/Object;") => Operation::Modify(Change::Update(false), name == "getAndUpdate"),
+        (AtomicReferenceFieldUpdater, "getAndAccumulate" | "accumulateAndGet", "(Ljava/lang/Object;Ljava/lang/Object;Ljava/util/function/BinaryOperator;)Ljava/lang/Object;") => Operation::Modify(Change::Update(true), name == "getAndAccumulate"),
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(in crate::wasm::bytecode) struct Method {
     kind: Kind,
@@ -190,12 +223,15 @@ impl Method {
         let operation = match kind {
             Kind::Integer => IntegerMethods::operation(class, name, descriptor),
             Kind::Long => LongMethods::operation(class, name, descriptor),
+            Kind::Reference => ReferenceMethods::operation(class, name, descriptor),
         }?;
         Some(Self { kind, operation })
     }
 
     pub(super) fn signatures(class: Class) -> impl Iterator<Item = (&'static str, &'static str)> {
-        IntegerMethods::operation_signatures(class).chain(LongMethods::operation_signatures(class))
+        IntegerMethods::operation_signatures(class)
+            .chain(LongMethods::operation_signatures(class))
+            .chain(ReferenceMethods::operation_signatures(class))
     }
 
     pub(super) fn flags(self) -> u16 {
@@ -217,7 +253,11 @@ impl Method {
         match self.operation {
             Operation::Factory => {
                 let factory = linker.field_updater_factory(self.kind, class, None, None)?;
-                code.extend([W::LocalGet(0), W::LocalGet(1), W::Call(factory)]);
+                code.extend([W::LocalGet(0), W::LocalGet(1)]);
+                if self.kind == Kind::Reference {
+                    code.push(W::LocalGet(2));
+                }
+                code.push(W::Call(factory));
             }
             Operation::Constructor => {}
             Operation::Abstract => code.push(W::Unreachable),
@@ -240,10 +280,11 @@ pub(in crate::wasm::bytecode) fn factory<R: Read + Seek>(
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
-    const MEMBER: u32 = 2;
-    const FLAGS: u32 = 3;
-    const POLICY: u32 = 4;
-    const ERROR: u32 = 5;
+    let name = if updater == Kind::Reference { 2 } else { 1 };
+    let member = name + 1;
+    let flags = member + 1;
+    let policy_result = flags + 1;
+    let error = policy_result + 1;
     code.push(W::Block(BlockType::Empty));
     exceptions::open_catch(code);
     let release = linker.classes.target_release();
@@ -266,31 +307,31 @@ pub(in crate::wasm::bytecode) fn factory<R: Read + Seek>(
     }
     code.extend([
         W::LocalGet(0),
-        W::LocalGet(1),
+        W::LocalGet(name),
         W::Call(lookup),
-        W::LocalSet(MEMBER),
+        W::LocalSet(member),
         W::Br(2),
     ]);
     exceptions::close_catch(code);
     let exception = linker.classes.load_builtin(Builtin::Exception);
     code.extend([
-        W::LocalTee(ERROR),
+        W::LocalTee(error),
         W::RefTestNonNull(wasm_encoder::HeapType::Concrete(exception)),
         W::I32Eqz,
         W::If(BlockType::Empty),
-        W::LocalGet(ERROR),
+        W::LocalGet(error),
         W::Throw(TAG),
         W::End,
     ]);
-    wrap_exception(ERROR, linker, code)?;
+    wrap_exception(error, linker, code)?;
     code.push(W::End);
 
     let modifiers = virtual_call(Builtin::Field, "getModifiers", "()I", linker)?;
     let owner = linker.class_mirror(caller).1;
     code.extend([
-        W::LocalGet(MEMBER),
+        W::LocalGet(member),
         W::Call(modifiers),
-        W::LocalTee(FLAGS),
+        W::LocalTee(flags),
         W::I32Const(i32::from(PRIVATE)),
         W::I32And,
         W::I32Eqz,
@@ -300,43 +341,50 @@ pub(in crate::wasm::bytecode) fn factory<R: Read + Seek>(
         W::RefEq,
         W::I32Eqz,
         W::I32And,
-        W::LocalGet(MEMBER),
+        W::LocalGet(member),
         W::Call(policy),
-        W::LocalTee(POLICY),
+        W::LocalTee(policy_result),
         W::I32Const(-1),
         W::I32Eq,
         W::I32Or,
         W::If(BlockType::Empty),
     ]);
-    access_error(owner, FLAGS, ERROR, linker, code)?;
+    access_error(owner, flags, error, linker, code)?;
     code.push(W::End);
 
     let kind = virtual_call(Builtin::Field, "getType", "()Ljava/lang/Class;", linker)?;
-    let expected = linker.primitive_mirror(updater.primitive()).1;
+    code.extend([W::LocalGet(member), W::Call(kind)]);
+    if let Some(primitive) = updater.primitive() {
+        let expected = linker.primitive_mirror(primitive).1;
+        code.extend([W::Call(expected), W::RefEq, W::I32Eqz]);
+        reject_flag(
+            Some(if updater == Kind::Integer {
+                "Must be integer type"
+            } else {
+                "Must be long type"
+            }),
+            linker,
+            code,
+        );
+    } else {
+        code.extend([W::LocalGet(1), W::RefEq, W::I32Eqz, W::If(BlockType::Empty)]);
+        code.extend(exceptions::throw_new(
+            linker.exception(Builtin::ClassCastException),
+        ));
+        code.push(W::End);
+        let primitive = virtual_call(Builtin::Class, "isPrimitive", "()Z", linker)?;
+        code.extend([W::LocalGet(1), W::Call(primitive)]);
+        reject_flag(Some("Must be reference type"), linker, code);
+    }
     code.extend([
-        W::LocalGet(MEMBER),
-        W::Call(kind),
-        W::Call(expected),
-        W::RefEq,
-        W::I32Eqz,
-    ]);
-    reject_flag(
-        Some(match updater {
-            Kind::Integer => "Must be integer type",
-            Kind::Long => "Must be long type",
-        }),
-        linker,
-        code,
-    );
-    code.extend([
-        W::LocalGet(FLAGS),
+        W::LocalGet(flags),
         W::I32Const(i32::from(VOLATILE)),
         W::I32And,
         W::I32Eqz,
     ]);
     reject_flag(Some("Must be volatile type"), linker, code);
     code.extend([
-        W::LocalGet(FLAGS),
+        W::LocalGet(flags),
         W::I32Const(i32::from(STATIC)),
         W::I32And,
     ]);
@@ -344,23 +392,28 @@ pub(in crate::wasm::bytecode) fn factory<R: Read + Seek>(
 
     let accessible = linker.classes.load_builtin(Builtin::AccessibleObject);
     code.extend([
-        W::LocalGet(MEMBER),
+        W::LocalGet(member),
         cast(accessible),
         W::I32Const(1),
         W::StructSet {
             struct_type_index: accessible,
             field_index: reflection::ACCESSIBLE,
         },
-        W::LocalGet(MEMBER),
+        W::LocalGet(member),
         W::LocalGet(0),
-        W::LocalGet(POLICY),
+        W::LocalGet(policy_result),
         W::If(BlockType::Result(PAYLOAD)),
         W::Call(owner),
         W::Else,
         W::LocalGet(0),
         W::End,
-        W::StructNew(linker.builtin_instance(updater.implementation())),
     ]);
+    if updater == Kind::Reference {
+        code.push(W::LocalGet(1));
+    }
+    code.push(W::StructNew(
+        linker.builtin_instance(updater.implementation()),
+    ));
     Ok(vec![PAYLOAD, ValType::I32, ValType::I32, PAYLOAD, PAYLOAD])
 }
 
@@ -514,23 +567,39 @@ fn access<R: Read + Seek>(
     wrap_exception(error, linker, code)?;
     code.push(W::End);
 
+    // Check the replacement even if the expected reference will not match.
+    if kind == Kind::Reference && !matches!(method, Operation::Get) {
+        code.extend([
+            W::LocalGet(error - 1),
+            W::RefIsNull,
+            W::I32Eqz,
+            W::If(BlockType::Empty),
+        ]);
+        field(class, VALUE_TYPE, 0, code);
+        code.extend([
+            W::LocalGet(error - 1),
+            W::Call(instance),
+            W::I32Eqz,
+            W::If(BlockType::Empty),
+        ]);
+        code.extend(exceptions::throw_new(
+            linker.exception(Builtin::ClassCastException),
+        ));
+        code.extend([W::End, W::End]);
+    }
     if matches!(method, Operation::Get | Operation::Compare) {
         let (name, descriptor, _, _) = kind.names();
         let get = virtual_call(Builtin::Field, name, descriptor, linker)?;
         field(class, FIELD, 0, code);
         code.extend([W::LocalGet(1), W::Call(get)]);
         if matches!(method, Operation::Compare) {
-            code.extend([
-                W::LocalGet(2),
-                match kind {
-                    Kind::Integer => W::I32Ne,
-                    Kind::Long => W::I64Ne,
-                },
-                W::If(BlockType::Empty),
-                W::I32Const(0),
-                W::Return,
-                W::End,
-            ]);
+            code.push(W::LocalGet(2));
+            match kind {
+                Kind::Integer => code.push(W::I32Ne),
+                Kind::Long => code.push(W::I64Ne),
+                Kind::Reference => code.extend([W::RefEq, W::I32Eqz]),
+            }
+            code.extend([W::If(BlockType::Empty), W::I32Const(0), W::Return, W::End]);
         }
     }
     if matches!(method, Operation::Set | Operation::Compare) {
@@ -563,11 +632,13 @@ fn modify<R: Read + Seek>(
     let cas = match kind {
         Kind::Integer => CAS_INT,
         Kind::Long => CAS_LONG,
+        Kind::Reference => CAS_REF,
     };
     let compare = virtual_call(kind.base(), "compareAndSet", cas, linker)?;
     let add = || match kind {
         Kind::Integer => W::I32Add,
         Kind::Long => W::I64Add,
+        Kind::Reference => unreachable!(),
     };
     code.extend([
         W::Loop(BlockType::Empty),
@@ -583,12 +654,19 @@ fn modify<R: Read + Seek>(
             match kind {
                 Kind::Integer => W::I32Const(amount),
                 Kind::Long => W::I64Const(i64::from(amount)),
+                Kind::Reference => unreachable!(),
             },
             add(),
         ]),
         Change::Delta => code.extend([W::LocalGet(old), W::LocalGet(2), add()]),
         Change::Update(binary) => {
             let (operator, name, signature) = match (kind, binary) {
+                (Kind::Reference, false) => ("java/util/function/UnaryOperator", "apply", GET_REF),
+                (Kind::Reference, true) => (
+                    "java/util/function/BinaryOperator",
+                    "apply",
+                    "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;",
+                ),
                 (Kind::Integer, false) => {
                     ("java/util/function/IntUnaryOperator", "applyAsInt", "(I)I")
                 }
@@ -609,7 +687,8 @@ fn modify<R: Read + Seek>(
                 ),
             };
             let callback = if binary { 3 } else { 2 };
-            let operator = Builtin::Sam(Sam::by_name(operator).expect("numeric updater operator"));
+            super::nonnull(callback, linker, code);
+            let operator = Builtin::Sam(Sam::by_name(operator).expect("updater operator"));
             let apply = virtual_call(operator, name, signature, linker)?;
             code.extend([W::LocalGet(callback), W::LocalGet(old)]);
             if binary {

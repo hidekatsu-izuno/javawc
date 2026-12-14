@@ -5,7 +5,13 @@ use super::*;
 use crate::wasm::archive_runtime::regex as abi;
 
 pub(super) const PATTERN_FIELDS: &[ValType] = &[EXTERN, PAYLOAD, ValType::I32];
-pub(super) const MATCHER_FIELDS: &[ValType] = &[PAYLOAD, PAYLOAD, EXTERN];
+mod names;
+mod pipeline;
+const GROUP_MAP: &str = "()Ljava/util/Map;";
+pub(super) const ITERATOR_FIELDS: &[ValType] = pipeline::FIELDS;
+pub(super) const SNAPSHOT_FIELDS: &[ValType] = &[PAYLOAD, PAYLOAD, EXTERN];
+pub(super) const MATCHER_FIELDS: &[ValType] = &[PAYLOAD, PAYLOAD, EXTERN, ValType::I32];
+const VERSION: u32 = 3;
 
 pub(in crate::wasm::bytecode) const PROGRAM: u32 = 0;
 const SOURCE: u32 = 1;
@@ -52,6 +58,9 @@ pub(in crate::wasm::bytecode) enum Method {
     Source,
     Flags,
     NewMatcher,
+    Stream(bool),
+    HasNext,
+    Next,
     Split(bool, bool),
     Quote(i32),
     Pattern,
@@ -60,10 +69,13 @@ pub(in crate::wasm::bytecode) enum Method {
     Property(i32),
     Offsets(i32, i32, bool),
     Replace(i32),
+    FunctionalReplace(bool),
     Append { tail: bool, builder: bool },
     Snapshot,
     Abstract,
-    DefaultUnsupported,
+    DefaultUnsupported(&'static str),
+    NamedGroups(bool),
+    NamedLookup(&'static str),
 }
 
 impl Method {
@@ -75,6 +87,10 @@ impl Method {
         (RegexPredicate, "test", TEST) => Self::Test,
         (RegexPattern, "pattern" | "toString", STRING) => Self::Source,
         (RegexPattern, "flags", INT) => Self::Flags,
+        (RegexPattern, "splitAsStream", "(Ljava/lang/CharSequence;)Ljava/util/stream/Stream;") => Self::Stream(false),
+        (RegexMatcher, "results", "()Ljava/util/stream/Stream;") => Self::Stream(true),
+        (RegexIterator, "hasNext", BOOL) => Self::HasNext,
+        (RegexIterator, "next", "()Ljava/lang/Object;") => Self::Next,
         (RegexPattern, "matcher", NEW_MATCHER) => Self::NewMatcher,
         (RegexPattern, "split", SPLIT | SPLIT_LIMIT) => Self::Split(descriptor == SPLIT_LIMIT, false),
         (RegexPattern, "splitWithDelimiters", SPLIT_LIMIT) => Self::Split(true, true),
@@ -82,9 +98,13 @@ impl Method {
         (MatchResult, "start" | "end" | "groupCount", INT) => Self::Abstract,
         (MatchResult, "start" | "end", INT_INT) => Self::Abstract,
         (MatchResult, "group", STRING | INT_STRING) => Self::Abstract,
-        (MatchResult, "start" | "end", STRING_INT) => Self::DefaultUnsupported,
-        (MatchResult, "group", STR_STR) => Self::DefaultUnsupported,
-        (MatchResult, "hasMatch", BOOL) => Self::DefaultUnsupported,
+        (MatchResult, "start", STRING_INT) => Self::NamedLookup("start"),
+        (MatchResult, "end", STRING_INT) => Self::NamedLookup("end"),
+        (MatchResult, "group", STR_STR) => Self::NamedLookup("group"),
+        (MatchResult, "hasMatch", BOOL) => Self::DefaultUnsupported("hasMatch()"),
+        (MatchResult, "namedGroups", GROUP_MAP) => Self::DefaultUnsupported("namedGroups()"),
+        (RegexPattern, "namedGroups", GROUP_MAP) => Self::NamedGroups(true),
+        (RegexMatcher | ImmutableMatchResult, "namedGroups", GROUP_MAP) => Self::NamedGroups(false),
         (RegexMatcher, "quoteReplacement", STR_STR) => Self::Quote(abi::QUOTE_REPLACEMENT),
         (RegexMatcher, "pattern", PATTERN_REF) => Self::Pattern,
         (RegexMatcher, "find", BOOL) => Self::Step(abi::FIND),
@@ -108,6 +128,8 @@ impl Method {
             Self::Offsets(if descriptor == INT { abi::WHOLE_MATCH } else if descriptor == STRING_INT { abi::NAME } else { abi::GROUP }, i32::from(name == "end"), descriptor != INT),
         (RegexMatcher | ImmutableMatchResult, "group", STRING | INT_STRING | STR_STR) =>
             Self::Offsets(if descriptor == STR_STR { abi::NAME } else { abi::GROUP }, 2, descriptor != STRING),
+        (RegexMatcher, "replaceAll" | "replaceFirst", "(Ljava/util/function/Function;)Ljava/lang/String;") =>
+            Self::FunctionalReplace(name == "replaceAll"),
         (RegexMatcher, "replaceAll" | "replaceFirst", STR_STR) =>
             Self::Replace(if name == "replaceAll" { abi::REPLACE_ALL } else { abi::REPLACE_FIRST }),
         (RegexMatcher, "appendReplacement", BUILDER_REPLACE | BUFFER_REPLACE) =>
@@ -121,8 +143,13 @@ impl Method {
         match self {
             Self::Split(_, true) => 21,
             Self::Predicate(true) => 11,
-            Self::DefaultUnsupported | Self::Property(abi::HAS_MATCH) => 20,
-            Self::Append { builder: true, .. } => 9,
+            Self::NamedLookup(_)
+            | Self::NamedGroups(_)
+            | Self::DefaultUnsupported(_)
+            | Self::Property(abi::HAS_MATCH) => 20,
+            Self::FunctionalReplace(_)
+            | Self::Stream(true)
+            | Self::Append { builder: true, .. } => 9,
             _ => 8,
         }
     }
@@ -141,6 +168,17 @@ impl Method {
         linker: &mut Linker<R>,
         code: &mut Vec<W<'static>>,
     ) -> Result<Vec<ValType>> {
+        if matches!(
+            self,
+            Self::Step(_)
+                | Self::Control(abi::RESET | abi::REGION | abi::USE_PATTERN, _)
+                | Self::Replace(_)
+                | Self::Append { tail: false, .. }
+        ) {
+            code.extend([W::LocalGet(0), cast(class)]);
+            read(class, 0, VERSION, code);
+            code.extend([W::I32Const(1), W::I32Add, write(class, VERSION)]);
+        }
         match self {
             Self::Compile(flags) => return compile(flags, linker, code),
             Self::StaticMatch => static_match(class, linker, code)?,
@@ -153,6 +191,9 @@ impl Method {
             Self::Source => read(class, 0, SOURCE, code),
             Self::Flags => read(class, 0, FLAGS, code),
             Self::NewMatcher => new_matcher(linker, code)?,
+            Self::Stream(results) => pipeline::stream(class, results, linker, code)?,
+            Self::HasNext => return pipeline::has_next(class, linker, code),
+            Self::Next => pipeline::next(class, linker, code)?,
             Self::Split(limited, delimiters) => {
                 return split(class, limited, delimiters, linker, code);
             }
@@ -166,13 +207,19 @@ impl Method {
             Self::Offsets(kind, result, argument) => {
                 return offsets(class, kind, result, argument, linker, code);
             }
+            Self::FunctionalReplace(all) => return functional_replace(class, all, linker, code),
             Self::Replace(operation) => return replace(class, operation, linker, code),
             Self::Append { tail, builder } => return append(class, tail, builder, linker, code),
             Self::Snapshot => return snapshot(class, linker, code),
             Self::Abstract => code.push(W::Unreachable),
-            Self::DefaultUnsupported => code.extend(exceptions::throw_new(
-                linker.exception(Builtin::UnsupportedOperationException),
-            )),
+            Self::NamedGroups(pattern) => return names::emit(class, pattern, linker, code),
+            Self::NamedLookup(method) => return names::lookup(method, linker, code),
+            Self::DefaultUnsupported(message) => raise(
+                Builtin::UnsupportedOperationException,
+                message,
+                linker,
+                code,
+            ),
         }
         Ok(Vec::new())
     }
@@ -263,6 +310,7 @@ fn new_matcher<R: Read + Seek>(linker: &mut Linker<R>, code: &mut Vec<W<'static>
         W::LocalGet(1),
         W::Call(length),
         W::Call(linker.import(Import::RegexState)),
+        W::I32Const(0),
         W::StructNew(matcher),
     ]);
     Ok(())
@@ -563,6 +611,88 @@ fn offsets<R: Read + Seek>(
         code.push(W::LocalGet(if result == 0 { start } else { end }));
     }
     Ok(locals)
+}
+
+fn functional_replace<R: Read + Seek>(
+    class: u32,
+    all: bool,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    const OUTPUT: u32 = 2;
+    const REPLACEMENT: u32 = 3;
+    const EXPECTED: u32 = 4;
+    let matcher = RegexMatcher.builtin();
+    let find = call_virtual(matcher, "find", BOOL, linker)?;
+    nonnull(1, linker, code);
+    code.extend([
+        W::LocalGet(0),
+        W::Call(call_virtual(matcher, "reset", MATCHER_REF, linker)?),
+        W::Drop,
+        W::LocalGet(0),
+        W::Call(find),
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+    ]);
+    read(class, 0, INPUT, code);
+    code.extend([
+        W::Call(call_virtual(CHAR_SEQUENCE, "toString", STRING, linker)?),
+        W::Return,
+        W::End,
+    ]);
+    super::super::joiner::create(Builtin::StringBuilder, "()V", [], OUTPUT, linker, code)?;
+    code.push(W::Loop(BlockType::Empty));
+    // The callback observes the live matcher. Reject mutations before expanding groups.
+    read(class, 0, VERSION, code);
+    code.extend([
+        W::LocalSet(EXPECTED),
+        W::LocalGet(1),
+        W::LocalGet(0),
+        W::Call(call_virtual(
+            Builtin::Sam(super::super::sam::FUNCTION),
+            "apply",
+            "(Ljava/lang/Object;)Ljava/lang/Object;",
+            linker,
+        )?),
+    ]);
+    let string = linker.classes.load_builtin(Builtin::String);
+    linker.checked_cast(string, REPLACEMENT, code);
+    code.push(W::LocalSet(REPLACEMENT));
+    read(class, 0, VERSION, code);
+    code.extend([W::LocalGet(EXPECTED), W::I32Ne, W::If(BlockType::Empty)]);
+    code.extend(exceptions::throw_new(
+        linker.exception(Builtin::ConcurrentModificationException),
+    ));
+    code.push(W::End);
+    nonnull(REPLACEMENT, linker, code);
+    code.extend([
+        W::LocalGet(0),
+        W::LocalGet(OUTPUT),
+        W::LocalGet(REPLACEMENT),
+        W::Call(call_virtual(
+            matcher,
+            "appendReplacement",
+            BUILDER_REPLACE,
+            linker,
+        )?),
+        W::Drop,
+    ]);
+    if all {
+        code.extend([W::LocalGet(0), W::Call(find), W::BrIf(0)]);
+    }
+    code.extend([
+        W::End,
+        W::LocalGet(0),
+        W::LocalGet(OUTPUT),
+        W::Call(call_virtual(matcher, "appendTail", BUILDER_TAIL, linker)?),
+        W::Call(call_virtual(
+            Builtin::StringBuilder,
+            "toString",
+            STRING,
+            linker,
+        )?),
+    ]);
+    Ok(vec![PAYLOAD, PAYLOAD, ValType::I32])
 }
 
 fn replace<R: Read + Seek>(

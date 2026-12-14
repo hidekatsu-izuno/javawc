@@ -3,7 +3,7 @@
 use std::io::{Read, Seek};
 
 use anyhow::Result;
-use wasm_encoder::{BlockType, HeapType, Instruction as W};
+use wasm_encoder::{BlockType, HeapType, Instruction as W, ValType};
 
 use crate::wasm::{
     archive_runtime::{HTTP_BYTES, HTTP_DISCARD, HTTP_PUBLISH, HTTP_STREAM, HTTP_TEXT, Import},
@@ -17,8 +17,7 @@ const CHARSET: u32 = 2;
 const SUBSCRIPTION: u32 = 3;
 const SUBSCRIBER_CHARSET: &str =
     "(Ljava/nio/charset/Charset;)Ljava/net/http/HttpResponse$BodySubscriber;";
-const CHARSET_STRING: &str = "(Ljava/nio/charset/Charset;)Ljava/lang/String;";
-const OUTPUT: documents::Class = documents::Class::ByteArrayOutput;
+const LIST: collections::Class = collections::Class::ArrayList;
 
 #[derive(Clone, Copy)]
 pub(in crate::wasm::bytecode) enum Method {
@@ -74,16 +73,16 @@ impl Method {
                 } else {
                     W::RefNull(NULL_REF)
                 };
-                collector(u32::from(has_charset), [charset], linker, &mut code)?;
-                vec![PAYLOAD]
+                collector([charset], linker, &mut code);
+                Vec::new()
             }
             Self::ApplyCharset => {
-                collector(2, get(class, 0, 0), linker, &mut code)?;
-                vec![PAYLOAD]
+                collector(get(class, 0, 0), linker, &mut code);
+                Vec::new()
             }
             Self::ApplyBuffered => {
                 apply_buffered(class, linker, &mut code)?;
-                vec![PAYLOAD; 2]
+                vec![PAYLOAD]
             }
             Self::Subscribe => {
                 nonnull(1, linker, &mut code);
@@ -115,8 +114,34 @@ impl Method {
                 Vec::new()
             }
             Self::Next => {
-                write_batch(class, BUFFER, OUTPUT.name(), linker, &mut code)?;
-                vec![PAYLOAD; 3]
+                // Snapshot the list while keeping each buffer live until onComplete.
+                let list = linker
+                    .classes
+                    .load_builtin(Builtin::Collections(collections::Class::List));
+                code.push(W::LocalGet(1));
+                linker.checked_cast(list, 1, &mut code);
+                code.push(W::Drop);
+                nonnull(1, linker, &mut code);
+                let add_all = virtual_call(
+                    linker,
+                    LIST.name(),
+                    "addAll",
+                    "(Ljava/util/Collection;)Z",
+                    false,
+                )?;
+                code.extend(get(class, 0, BUFFER));
+                code.extend([
+                    W::LocalTee(2),
+                    W::RefIsNull,
+                    W::If(BlockType::Empty),
+                    W::Return,
+                    W::End,
+                    W::LocalGet(2),
+                    W::LocalGet(1),
+                    W::Call(add_all),
+                    W::Drop,
+                ]);
+                vec![PAYLOAD]
             }
             Self::Error => {
                 nonnull(1, linker, &mut code);
@@ -126,7 +151,15 @@ impl Method {
             }
             Self::Complete => {
                 complete_body(class, linker, &mut code)?;
-                vec![PAYLOAD]
+                vec![
+                    PAYLOAD,
+                    PAYLOAD,
+                    PAYLOAD,
+                    ValType::I32,
+                    ValType::I32,
+                    ValType::I32,
+                    ValType::I32,
+                ]
             }
         };
         code.push(W::End);
@@ -135,37 +168,19 @@ impl Method {
 }
 
 fn collector<R: Read + Seek>(
-    storage: u32,
     charset: impl IntoIterator<Item = W<'static>>,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
-) -> Result<()> {
-    let buffer = linker.builtin_instance(Builtin::Document(OUTPUT));
-    let constructor = linker
-        .construct(
-            buffer,
-            &crate::java::classfile::MethodRef {
-                class: OUTPUT.name().into(),
-                name: "<init>".into(),
-                descriptor: "()V".into(),
-            },
-            buffer,
-            buffer,
-        )?
-        .expect("ByteArrayOutputStream constructor");
+) {
     code.extend([
         W::StructNewDefault(future(linker)),
-        W::StructNewDefault(buffer),
-        W::LocalTee(storage),
-        W::Call(constructor),
-        W::LocalGet(storage),
+        W::StructNewDefault(linker.builtin_instance(Builtin::Collections(LIST))),
     ]);
     code.extend(charset);
     code.extend([
         W::RefNull(NULL_REF),
         W::StructNew(instance(CollectingSubscriber, linker)),
     ]);
-    Ok(())
 }
 
 fn apply_buffered<R: Read + Seek>(
@@ -189,13 +204,13 @@ fn apply_buffered<R: Read + Seek>(
                 W::I32Const(0),
                 W::StructNew(instance(ReplacementSubscriber, linker)),
             ]),
-            HTTP_BYTES => collector(2, [W::RefNull(NULL_REF)], linker, code)?,
+            HTTP_BYTES => collector([W::RefNull(NULL_REF)], linker, code),
             HTTP_PUBLISH => super::publishing::create(linker, code),
             HTTP_STREAM => super::streaming::create(linker, code),
             HTTP_TEXT => {
                 response_charset(1, 2, linker, code)?;
                 code.push(W::LocalSet(2));
-                collector(3, [W::LocalGet(2)], linker, code)?;
+                collector([W::LocalGet(2)], linker, code);
             }
             _ => unreachable!("buffered response mode"),
         }
@@ -253,109 +268,150 @@ pub(super) fn response_charset<R: Read + Seek>(
     Ok(())
 }
 
-pub(super) fn write_batch<R: Read + Seek>(
-    class: u32,
-    output_field: u32,
-    output_class: &str,
-    linker: &mut Linker<R>,
-    code: &mut Vec<W<'static>>,
-) -> Result<()> {
-    const OUT: u32 = 2;
-    const ITERATOR: u32 = 3;
-    const ITEM: u32 = 4;
-    let iterator = virtual_call(
-        linker,
-        collections::Class::List.name(),
-        "iterator",
-        "()Ljava/util/Iterator;",
-        true,
-    )?;
-    let has_next = virtual_call(
-        linker,
-        collections::Class::Iterator.name(),
-        "hasNext",
-        "()Z",
-        true,
-    )?;
-    let next = virtual_call(
-        linker,
-        collections::Class::Iterator.name(),
-        "next",
-        "()Ljava/lang/Object;",
-        true,
-    )?;
-    let write = virtual_call(linker, output_class, "write", "([BII)V", false)?;
-    let layout = nio::Layout::load(linker)?;
-    nonnull(1, linker, code);
-    code.extend(get(class, 0, output_field));
-    code.extend([
-        W::LocalTee(OUT),
-        W::RefIsNull,
-        W::If(BlockType::Empty),
-        W::Return,
-        W::End,
-        W::LocalGet(1),
-        W::Call(iterator),
-        W::LocalSet(ITERATOR),
-        W::Block(BlockType::Empty),
-        W::Loop(BlockType::Empty),
-        W::LocalGet(ITERATOR),
-        W::Call(has_next),
-        W::I32Eqz,
-        W::BrIf(1),
-        W::LocalGet(ITERATOR),
-        W::Call(next),
-        W::LocalSet(ITEM),
-    ]);
-    nonnull(ITEM, linker, code);
-    let byte_buffer = linker
-        .classes
-        .load_builtin(Builtin::Nio(nio::Class::ByteBuffer));
-    code.extend([
-        W::LocalGet(ITEM),
-        W::RefTestNonNull(HeapType::Concrete(byte_buffer)),
-        W::I32Eqz,
-        W::If(BlockType::Empty),
-    ]);
-    code.extend(exceptions::throw_new(
-        linker.exception(Builtin::ClassCastException),
-    ));
-    code.extend([W::End, W::LocalGet(OUT)]);
-    layout.positioned_contents(ITEM, code);
-    layout.remaining(ITEM, code);
-    code.push(W::Call(write));
-    layout.set(ITEM, nio::POSITION, code, |code| {
-        layout.get(ITEM, nio::LIMIT, code)
-    });
-    code.extend([W::Br(0), W::End, W::End]);
-    Ok(())
-}
-
 fn complete_body<R: Read + Seek>(
     class: u32,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<()> {
-    let result = 1;
-    let bytes = virtual_call(linker, OUTPUT.name(), "toByteArray", "()[B", false)?;
-    let text = virtual_call(linker, OUTPUT.name(), "toString", CHARSET_STRING, false)?;
+    const RESULT: u32 = 1;
+    const RECEIVED: u32 = 2;
+    const ITEM: u32 = 3;
+    const INDEX: u32 = 4;
+    const SIZE: u32 = 5;
+    const OFFSET: u32 = 6;
+    const COUNT: u32 = 7;
+    let layout = nio::Layout::load(linker)?;
+    let size = virtual_call(linker, LIST.name(), "size", "()I", false)?;
+    let at = virtual_call(linker, LIST.name(), "get", "(I)Ljava/lang/Object;", false)?;
+    let read = read_bytes(linker)?;
+    let buffer = linker
+        .classes
+        .load_builtin(Builtin::Nio(nio::Class::ByteBuffer));
+    let illegal = linker.exception(Builtin::IllegalArgumentException);
     code.extend(get(class, 0, BUFFER));
-    code.extend([W::RefIsNull, W::If(BlockType::Empty), W::Return, W::End]);
+    code.extend([
+        W::LocalTee(RECEIVED),
+        W::RefIsNull,
+        W::If(BlockType::Empty),
+        W::Return,
+        W::End,
+    ]);
     exceptions::open_catch(code);
+    code.extend([W::LocalGet(RECEIVED), W::Call(size), W::LocalSet(SIZE)]);
+    // Measure before draining. Repeated references to a buffer count toward
+    // the allocation on each occurrence, even after its first get drains it.
+    for drain in [false, true] {
+        if drain {
+            code.extend([
+                W::LocalGet(OFFSET),
+                W::ArrayNewDefault(layout.array),
+                W::LocalSet(RESULT),
+                W::I32Const(0),
+                W::LocalSet(INDEX),
+                W::I32Const(0),
+                W::LocalSet(OFFSET),
+            ]);
+        }
+        code.extend([
+            W::Block(BlockType::Empty),
+            W::Loop(BlockType::Empty),
+            W::LocalGet(INDEX),
+            W::LocalGet(SIZE),
+            W::I32GeU,
+            W::BrIf(1),
+            W::LocalGet(RECEIVED),
+            W::LocalGet(INDEX),
+            W::Call(at),
+        ]);
+        linker.checked_cast(buffer, ITEM, code);
+        code.push(W::Drop);
+        nonnull(ITEM, linker, code);
+        layout.remaining(ITEM, code);
+        code.push(W::LocalSet(COUNT));
+        if drain {
+            code.extend([
+                W::LocalGet(ITEM),
+                W::LocalGet(RESULT),
+                W::LocalGet(OFFSET),
+                W::LocalGet(COUNT),
+                W::Call(read),
+                W::Drop,
+            ]);
+        }
+        code.extend([
+            W::LocalGet(OFFSET),
+            W::LocalGet(COUNT),
+            W::I32Add,
+            W::LocalSet(OFFSET),
+        ]);
+        if !drain {
+            code.extend([
+                W::LocalGet(OFFSET),
+                W::I32Const(0),
+                W::I32LtS,
+                W::If(BlockType::Empty),
+            ]);
+            exceptions::throw_new_with_message(
+                illegal,
+                W::Call(concat::word("too many bytes", linker)),
+                code,
+            );
+            code.push(W::End);
+        }
+        code.extend([
+            W::LocalGet(INDEX),
+            W::I32Const(1),
+            W::I32Add,
+            W::LocalSet(INDEX),
+            W::Br(0),
+            W::End,
+            W::End,
+        ]);
+    }
+    let string = linker.runtime_string();
+    let constructor = linker
+        .construct(
+            class,
+            &crate::java::classfile::MethodRef {
+                class: "java/lang/String".into(),
+                name: "<init>".into(),
+                descriptor: "([BLjava/nio/charset/Charset;)V".into(),
+            },
+            string,
+            string,
+        )?
+        .expect("String charset constructor");
     code.extend(get(class, 0, CHARSET));
-    code.extend([W::RefIsNull, W::If(BlockType::Result(PAYLOAD))]);
-    code.extend(get(class, 0, BUFFER));
-    code.extend([W::Call(bytes), W::Else]);
-    code.extend(get(class, 0, BUFFER));
+    code.extend([
+        W::RefIsNull,
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+        W::StructNewDefault(string),
+        W::LocalTee(ITEM),
+        W::LocalGet(RESULT),
+    ]);
     code.extend(get(class, 0, CHARSET));
-    code.extend([W::Call(text), W::End, W::LocalSet(result)]);
+    code.extend([
+        W::Call(constructor),
+        W::LocalGet(ITEM),
+        W::LocalSet(RESULT),
+        W::End,
+    ]);
     release(class, code);
-    finish(class, W::LocalGet(result), false, linker, code)?;
+    finish(class, W::LocalGet(RESULT), false, linker, code)?;
     code.push(W::Return);
     exceptions::close_catch(code);
-    code.push(W::LocalSet(result));
+    code.extend([
+        W::LocalTee(RESULT),
+        W::RefTestNonNull(HeapType::Concrete(illegal)),
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+        W::LocalGet(RESULT),
+        W::Throw(TAG),
+        W::End,
+    ]);
     release(class, code);
-    finish(class, W::LocalGet(result), true, linker, code)
+    finish(class, W::LocalGet(RESULT), true, linker, code)
 }
 
 fn release(class: u32, code: &mut Vec<W<'static>>) {

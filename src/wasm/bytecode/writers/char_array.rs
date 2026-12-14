@@ -13,8 +13,8 @@ const APPEND_UNIT: &str = "(C)Ljava/io/CharArrayWriter;";
 const APPEND_SEQUENCE: &str = "(Ljava/lang/CharSequence;)Ljava/io/CharArrayWriter;";
 const APPEND_RANGE: &str = "(Ljava/lang/CharSequence;II)Ljava/io/CharArrayWriter;";
 
-pub(in crate::wasm::bytecode) const BUFFER: u32 = 0;
-pub(in crate::wasm::bytecode) const COUNT: u32 = 1;
+pub(in crate::wasm::bytecode) const BUFFER: u32 = LOCK + 1;
+pub(in crate::wasm::bytecode) const COUNT: u32 = BUFFER + 1;
 pub(super) const FIELDS: &[ValType] = &[PAYLOAD, ValType::I32];
 
 #[derive(Clone, Copy)]
@@ -75,7 +75,10 @@ impl Method {
     ) -> Result<Vec<ValType>> {
         let body = code.len();
         let (params, result, locals) = match self {
-            Self::Init(explicit) => return init(class, explicit, linker, code),
+            Self::Init(explicit) => {
+                init_lock(class, 0, code);
+                return init(class, explicit, linker, code);
+            }
             Self::Write(input) => return write(class, input, linker, code),
             Self::WriteTo => {
                 nonnull(
@@ -386,33 +389,6 @@ fn nonnull<R: Read + Seek>(
         linker,
         code,
     );
-}
-
-fn check_nonnull<R: Read + Seek>(
-    local: u32,
-    action: &str,
-    parameter: &str,
-    linker: &mut Linker<R>,
-    code: &mut Vec<W<'static>>,
-) {
-    let release = linker.classes.target_release();
-    if release < 17 {
-        documents::nonnull(local, linker, code);
-        return;
-    }
-    let parameter = if release < 21 {
-        "<parameter1>"
-    } else {
-        parameter
-    };
-    let message = concat::word(&format!("{action} because \"{parameter}\" is null"), linker);
-    code.extend([W::LocalGet(local), W::RefIsNull, W::If(BlockType::Empty)]);
-    exceptions::throw_new_with_message(
-        linker.exception(Builtin::NullPointerException),
-        W::Call(message),
-        code,
-    );
-    code.push(W::End);
 }
 
 fn append<R: Read + Seek>(

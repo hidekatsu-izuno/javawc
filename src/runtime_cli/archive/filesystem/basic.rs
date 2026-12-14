@@ -17,8 +17,11 @@ struct Snapshot {
     uid: u32,
     gid: u32,
     mode: i32,
+    dos: i32,
     kind: i32,
-    times: [FileTime; 3],
+    rdev: u64,
+    nlink: u64,
+    times: [FileTime; 4],
 }
 
 pub(super) fn link<T: 'static>(
@@ -91,12 +94,12 @@ pub(super) fn link<T: 'static>(
     linker.func_wrap(
         MODULE,
         Import::FileBasicOpen.name(),
-        move |mut caller: Caller<'_, T>, path: GuestArray, follow: i32, release: i32| {
+        move |mut caller: Caller<'_, T>, path: GuestArray, flags: i32, release: i32| {
             let path = units(&mut caller, &path)?;
             let Some(location) = location(runtime(caller.data_mut()), &path) else {
                 return Ok((None, path_io::DENIED));
             };
-            match platform::read(location, follow != 0, release) {
+            match platform::read(location, flags, release) {
                 Ok(snapshot) => Ok((Some(ExternRef::new(&mut caller, snapshot)?), path_io::OK)),
                 Err(status) => Ok((None, status)),
             }
@@ -110,7 +113,11 @@ pub(super) fn link<T: 'static>(
             Ok(match property {
                 abi::SIZE => snapshot.size,
                 abi::MODE => i64::from(snapshot.mode),
+                abi::DOS => i64::from(snapshot.dos),
                 abi::GID => i64::from(snapshot.gid),
+                abi::UID => i64::from(snapshot.uid),
+                abi::RDEV => snapshot.rdev as i64,
+                abi::NLINK => snapshot.nlink as i64,
                 abi::DEVICE => snapshot.device as i64,
                 abi::INODE => snapshot.inode as i64,
                 abi::KIND => i64::from(snapshot.kind),
@@ -207,8 +214,16 @@ mod platform {
         .map_err(status)
     }
 
-    pub(super) fn read(location: Location, follow: bool, release: i32) -> Result<Snapshot, i32> {
-        let fd = pin_path(&location.dir.dir, location.path.as_bytes(), follow).map_err(status)?;
+    pub(super) fn read(location: Location, flags: i32, release: i32) -> Result<Snapshot, i32> {
+        let follow = flags & abi::FOLLOW != 0;
+        let (fd, dos) = if flags & abi::READ_DOS != 0 {
+            super::super::attributes::dos_snapshot(location, follow)?
+        } else {
+            (
+                pin_path(&location.dir.dir, location.path.as_bytes(), follow).map_err(status)?,
+                0,
+            )
+        };
         let stat = fstat(&fd).map_err(status)?;
         let time = |seconds: i64, nanos: i64| {
             let nanos = if release <= 11 {
@@ -231,6 +246,7 @@ mod platform {
             modified
         };
         Ok(Snapshot {
+            dos,
             uid: stat.st_uid,
             gid: stat.st_gid,
             mode: stat.st_mode as i32,
@@ -243,7 +259,14 @@ mod platform {
                 FileType::Symlink => abi::SYMLINK,
                 _ => abi::OTHER,
             },
-            times: [modified, accessed, created],
+            rdev: stat.st_rdev as u64,
+            nlink: stat.st_nlink as u64,
+            times: [
+                modified,
+                accessed,
+                created,
+                time(stat.st_ctime as i64, stat.st_ctime_nsec as i64),
+            ],
         })
     }
 
@@ -325,7 +348,7 @@ mod platform {
         Err(path_io::UNSUPPORTED_OPERATION)
     }
 
-    pub(super) fn read(_: Location, _: bool, _: i32) -> Result<Snapshot, i32> {
+    pub(super) fn read(_: Location, _: i32, _: i32) -> Result<Snapshot, i32> {
         Err(path_io::UNSUPPORTED_OPERATION)
     }
 

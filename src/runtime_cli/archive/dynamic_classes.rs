@@ -99,6 +99,7 @@ struct Definition {
 
 #[derive(Default)]
 pub(super) struct DefinedClasses {
+    interface_callbacks: Arc<std::collections::BTreeMap<String, dynamic_class::BuiltinVirtualCall>>,
     issued_classes: i32,
     active: Vec<ActiveDefinition>,
     final_methods: Vec<overrides::Metadata>,
@@ -1763,7 +1764,17 @@ fn instantiate<T: 'static>(
     id: i32,
 ) -> anyhow::Result<Instance> {
     let wasm = if class.has_instance_members() {
-        linkage::compile(caller, state, class, id, dynamic_class::CompileEntry::Class)?
+        use dynamic_class::CompileEntry;
+        let callbacks = Arc::clone(&state(caller.data_mut()).defined_classes.interface_callbacks);
+        // Optional exports must never prevent an otherwise valid class from loading.
+        linkage::compile(
+            caller,
+            state,
+            class,
+            id,
+            CompileEntry::ClassCallbacks(&callbacks),
+        )
+        .or_else(|_| linkage::compile(caller, state, class, id, CompileEntry::Class))?
     } else {
         class.compile_registered(Some(id))?
     };
@@ -1965,11 +1976,13 @@ fn prepare(
         classes.binding(digest)
     })
     .map_err(|error| {
+        let internal = requested.map(|name| name.replace('.', "/"));
         if let Some(version) =
             error.downcast_ref::<javawc::java::binary_archive::UnsupportedVersion>()
         {
-            let internal = requested.map(|name| name.replace('.', "/"));
             (dynamic_class::VERSION, version.message(internal.as_deref()))
+        } else if let Some(format) = error.downcast_ref::<javawc::java::ClassFormatFailure>() {
+            (dynamic_class::FORMAT, format.message(internal.as_deref()))
         } else {
             (dynamic_class::FORMAT, error.to_string())
         }

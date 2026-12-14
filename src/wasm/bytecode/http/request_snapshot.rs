@@ -59,8 +59,8 @@ pub(super) fn emit<R: Read + Seek>(
     code.extend(get(headers, 0, FIELDS));
     code.push(W::LocalSet(FIELDS));
     validate_headers(linker, code)?;
-    validate_uri(linker, code)?;
-    validate_timeout(linker, code)?;
+    validate_uri(ADDRESS, TEMP, linker, code)?;
+    validate_timeout(TIMEOUT, TEMP, linker, code)?;
 
     accessor("expectContinue", "()Z", linker, code)?;
     code.push(W::LocalSet(EXPECT));
@@ -287,7 +287,14 @@ fn validate_headers<R: Read + Seek>(
     Ok(())
 }
 
-fn validate_uri<R: Read + Seek>(linker: &mut Linker<R>, code: &mut Vec<W<'static>>) -> Result<()> {
+// Request construction checks the Java URI components. Host transport
+// requirements (for example, a routable port) apply only when sending.
+pub(super) fn validate_uri<R: Read + Seek>(
+    uri: u32,
+    scratch: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
     let error = linker.exception(Builtin::IllegalArgumentException);
     let scheme = virtual_call(linker, Class::Uri.name(), "getScheme", STRING, false)?;
     let equals = virtual_call(
@@ -298,9 +305,9 @@ fn validate_uri<R: Read + Seek>(linker: &mut Linker<R>, code: &mut Vec<W<'static
         false,
     )?;
     code.extend([
-        W::LocalGet(ADDRESS),
+        W::LocalGet(uri),
         W::Call(scheme),
-        W::LocalTee(TEMP),
+        W::LocalTee(scratch),
         W::RefIsNull,
         W::If(BlockType::Empty),
     ]);
@@ -313,68 +320,81 @@ fn validate_uri<R: Read + Seek>(linker: &mut Linker<R>, code: &mut Vec<W<'static
     code.push(W::End);
     for protocol in ["http", "https"] {
         code.extend([
-            W::LocalGet(TEMP),
+            W::LocalGet(scratch),
             W::Call(concat::word(protocol, linker)),
             W::Call(equals),
         ]);
     }
     code.extend([W::I32Or, W::I32Eqz, W::If(BlockType::Empty)]);
-    let lowercase = virtual_call(linker, Builtin::String.name(), "toLowerCase", STRING, false)?;
+    let locale = Builtin::Collections(super::super::collections::Class::Locale);
+    let root = linker.object_constant(locale, "ROOT");
+    let lowercase = virtual_call(
+        linker,
+        Builtin::String.name(),
+        "toLowerCase",
+        "(Ljava/util/Locale;)Ljava/lang/String;",
+        false,
+    )?;
     code.extend([
         W::Call(concat::word("invalid URI scheme ", linker)),
-        W::LocalGet(TEMP),
+        W::LocalGet(scratch),
+        W::Call(linker.initialize(root.owner)),
+        W::GlobalGet(root.index),
         W::Call(lowercase),
         W::Call(linker.concatenate_strings(2)),
-        W::LocalSet(TEMP),
+        W::LocalSet(scratch),
     ]);
-    exceptions::throw_new_with_message(error, W::LocalGet(TEMP), code);
+    exceptions::throw_new_with_message(error, W::LocalGet(scratch), code);
     code.push(W::End);
-    super::uri::request_text(ADDRESS, linker, code)?;
+    let host = virtual_call(linker, Class::Uri.name(), "getHost", STRING, false)?;
     code.extend([
-        W::Call(linker.import(Import::ValidateHttpUri)),
-        W::I32Eqz,
+        W::LocalGet(uri),
+        W::Call(host),
+        W::RefIsNull,
         W::If(BlockType::Empty),
     ]);
     let address = virtual_call(linker, Class::Uri.name(), "toString", STRING, false)?;
     code.extend([
         W::Call(concat::word("unsupported URI ", linker)),
-        W::LocalGet(ADDRESS),
+        W::LocalGet(uri),
         W::Call(address),
         W::Call(linker.concatenate_strings(2)),
-        W::LocalSet(TEMP),
+        W::LocalSet(scratch),
     ]);
-    exceptions::throw_new_with_message(error, W::LocalGet(TEMP), code);
+    exceptions::throw_new_with_message(error, W::LocalGet(scratch), code);
     code.push(W::End);
     Ok(())
 }
 
-fn validate_timeout<R: Read + Seek>(
+pub(super) fn validate_timeout<R: Read + Seek>(
+    duration: u32,
+    scratch: u32,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<()> {
     code.extend([
-        W::LocalGet(TIMEOUT),
+        W::LocalGet(duration),
         W::RefIsNull,
         W::I32Eqz,
         W::If(BlockType::Empty),
     ]);
     for name in ["isNegative", "isZero"] {
         let method = virtual_call(linker, Class::Duration.name(), name, "()Z", false)?;
-        code.extend([W::LocalGet(TIMEOUT), W::Call(method)]);
+        code.extend([W::LocalGet(duration), W::Call(method)]);
     }
     let text = virtual_call(linker, Class::Duration.name(), "toString", STRING, false)?;
     code.extend([
         W::I32Or,
         W::If(BlockType::Empty),
         W::Call(concat::word("Invalid duration: ", linker)),
-        W::LocalGet(TIMEOUT),
+        W::LocalGet(duration),
         W::Call(text),
         W::Call(linker.concatenate_strings(2)),
-        W::LocalSet(TEMP),
+        W::LocalSet(scratch),
     ]);
     exceptions::throw_new_with_message(
         linker.exception(Builtin::IllegalArgumentException),
-        W::LocalGet(TEMP),
+        W::LocalGet(scratch),
         code,
     );
     code.extend([W::End, W::End]);

@@ -19,6 +19,7 @@ mod real_path;
 mod store;
 mod temp_entries;
 mod temporary;
+mod watch;
 mod zip_file;
 mod zip_output;
 
@@ -57,6 +58,7 @@ pub(super) fn link<T: 'static>(
     linker: &mut Linker<T>,
     runtime: fn(&mut T) -> &mut Runtime,
 ) -> Result<()> {
+    watch::link(linker, runtime)?;
     path::link(linker, runtime)?;
     access::link(linker, runtime)?;
     matcher::link(linker)?;

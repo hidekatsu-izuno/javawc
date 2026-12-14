@@ -312,6 +312,9 @@ fn build<R: Read + Seek>(
     linker.http_upload(upload::Support::TlsEngine);
     linker.http_upload(upload::Support::TlsTask);
     linker.http_upload(upload::Support::Proxy);
+    if linker.classes.shared_builtin_state() {
+        linker.http_upload(upload::Support::Cookies);
+    }
     linker.http_upload(upload::Support::Authentication);
     linker.http_upload(upload::Support::ProxyAuthentication);
     let future_class = instance(Class::WebSocketFuture, linker);
@@ -384,7 +387,8 @@ fn build<R: Read + Seek>(
     code.extend(get(class, CLIENT, 0));
     code.extend([
         cast(client),
-        W::Call(linker.import(Import::StartWebSocketWithClient)),
+        super::emit::empty_array(linker.classes.load("[[C")?),
+        W::Call(linker.import(Import::StartWebSocketWithCookies)),
         W::LocalSet(WORK),
     ]);
     code.extend([

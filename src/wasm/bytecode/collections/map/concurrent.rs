@@ -1,5 +1,6 @@
 //! Concurrent map APIs and ConcurrentHashMap storage.
 
+mod bulk;
 mod defaults;
 mod traverser;
 mod view;
@@ -47,6 +48,7 @@ pub(in crate::wasm::bytecode) enum Constructor {
 #[derive(Clone, Copy)]
 pub(in crate::wasm::bytecode) enum Method {
     Abstract,
+    Bulk(bulk::Operation),
     DefaultGet,
     DefaultForEach,
     DefaultReplaceAll,
@@ -160,12 +162,13 @@ impl Method {
 
     pub(super) fn find(class: Class, name: &str, descriptor: &str) -> Option<Self> {
         Self::operation(class, name, descriptor)
+            .or_else(|| bulk::Operation::operation(class, name, descriptor).map(Self::Bulk))
     }
 
     pub(super) fn signatures(
         class: Class,
     ) -> impl std::iter::Iterator<Item = (&'static str, &'static str)> {
-        Self::operation_signatures(class)
+        Self::operation_signatures(class).chain(bulk::Operation::operation_signatures(class))
     }
 
     pub(super) fn access(self) -> u16 {
@@ -190,6 +193,7 @@ impl Method {
                 code.push(W::Unreachable);
                 Vec::new()
             }
+            Self::Bulk(op) => op.emit(linker, &mut code)?,
             Self::DefaultGet => defaults::get_or_default(class, linker, &mut code)?,
             Self::DefaultForEach => defaults::for_each(class, linker, &mut code)?,
             Self::DefaultReplaceAll => defaults::replace_all(class, linker, &mut code)?,
@@ -398,7 +402,9 @@ fn compute<R: Read + Seek>(
     let merge = op == Compute::Merge;
     let callback = if merge { 3 } else { 2 };
     let (hash, node, old, result) = (callback + 1, callback + 2, callback + 3, callback + 4);
-    let node_type = linker.classes.load_builtin(Builtin::Collections(HashNode));
+    let node_type = linker
+        .classes
+        .load_builtin(Builtin::Collections(ConcurrentNode));
     nonnull(1, linker, code);
     nonnull(callback, linker, code);
     if merge {
@@ -532,7 +538,9 @@ fn traverse<R: Read + Seek>(
     const RESULT: u32 = 6;
     nonnull(1, linker, code);
     let iterator = traverser::new(0, Projection::Entry, ITERATOR, linker, code)?;
-    let node = linker.classes.load_builtin(Builtin::Collections(HashNode));
+    let node = linker
+        .classes
+        .load_builtin(Builtin::Collections(ConcurrentNode));
     let callback = MethodRef {
         class: if replace {
             "java/util/function/BiFunction"

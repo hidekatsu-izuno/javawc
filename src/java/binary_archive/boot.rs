@@ -672,9 +672,10 @@ impl NestedPaths<'_> {
                 return Ok(());
             }
         }
-        let Some(mut archive) = self.archives.library(path)? else {
+        let Some(snapshot) = self.archives.library(path)? else {
             return Ok(());
         };
+        let mut archive = snapshot.archive;
         let prefix = if matches!(prefix, "." | "./") {
             ""
         } else {
@@ -702,11 +703,13 @@ impl NestedPaths<'_> {
                 (
                     Unit {
                         path: String::new(),
-                        entries,
-                        version_resources,
+                        index: Arc::new(UnitIndex {
+                            entries,
+                            version_resources,
+                            manifest: Manifest::default(),
+                        }),
                         scope: Scope::Dependency,
                         library: None,
-                        manifest: Manifest::default(),
                         jar_fragment: false,
                     },
                     Dependency::ExternalPrefix {
@@ -723,13 +726,10 @@ impl NestedPaths<'_> {
                 let Ok(library) = self.archives.open_bytes(bytes) else {
                     continue;
                 };
-                let Ok(inner) = BinaryArchive::from_class_path(library, target) else {
+                let Ok(inner) = library.into_unit(target) else {
                     continue;
                 };
-                (
-                    inner.units.into_iter().next().expect("class path unit"),
-                    Dependency::Jar(inner.root.expect("class path archive")),
-                )
+                inner
             };
             unit.scope = Scope::Dependency;
             unit.path = origin;

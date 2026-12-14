@@ -1,5 +1,6 @@
 //! File system and provider objects backed by the archive runtime.
 
+mod detector;
 mod matcher;
 mod principal;
 mod providers;
@@ -29,6 +30,7 @@ use crate::{
 use super::{Class, Class::*, cast};
 
 pub(in crate::wasm::bytecode) const EXTERN: ValType = ValType::Ref(RefType::EXTERNREF);
+pub(super) const PROBE: &str = "(Ljava/nio/file/Path;)Ljava/lang/String;";
 const FS: &str = "()Ljava/nio/file/FileSystem;";
 const PROVIDER: &str = "()Ljava/nio/file/spi/FileSystemProvider;";
 const PATH_FACTORY: &str = "(Ljava/lang/String;[Ljava/lang/String;)Ljava/nio/file/Path;";
@@ -50,6 +52,7 @@ pub(in crate::wasm::bytecode) enum Singleton {
     FileSystem,
     Provider,
     Installed,
+    FileTypeDetectors,
     BasicViews,
     Lookup,
     Owner,
@@ -62,6 +65,7 @@ pub(in crate::wasm::bytecode) const SINGLETON_COUNT: usize = Singleton::Everyone
 pub(in crate::wasm::bytecode) enum Method {
     Abstract,
     Constructor,
+    Probe,
     DefaultStatic,
     Principal(principal::Op),
     DefaultPath,
@@ -90,7 +94,9 @@ pub(super) fn pattern_error_signatures(
 impl Method {
     runtime_methods! {
         class, name, descriptor => Self;
-        (FileSystem | Provider | PrincipalLookup, "<init>", "()V") => Self::Constructor,
+        (Files, "probeContentType", PROBE) => Self::Probe,
+        (FileTypeDetector, "probeContentType", PROBE) => Self::Abstract,
+        (FileSystem | Provider | PrincipalLookup | FileTypeDetector, "<init>", "()V") => Self::Constructor,
         (FileSystems, "getDefault", FS) => Self::DefaultStatic,
         (FileSystems, "getFileSystem", URI_FS) => Self::Select(UriDispatch::Open),
         (FileSystems, "newFileSystem", URI_NEW_FS) => Self::Select(UriDispatch::Create(false)),
@@ -153,7 +159,7 @@ impl Method {
         PUBLIC
             | match self {
                 Self::Abstract => ABSTRACT,
-                Self::DefaultStatic | Self::Installed | Self::Select(_) => STATIC,
+                Self::Probe | Self::DefaultStatic | Self::Installed | Self::Select(_) => STATIC,
                 Self::Constructor => return PROTECTED,
                 _ => 0,
             }
@@ -178,6 +184,7 @@ impl Method {
                 Vec::new()
             }
             Self::Constructor => Vec::new(),
+            Self::Probe => detector::probe(linker, &mut code)?,
             Self::Principal(op) => op.emit(linker, &mut code)?,
             Self::DefaultStatic | Self::DefaultPath => {
                 default_file_system(linker, &mut code);
@@ -302,6 +309,18 @@ fn views<R: Read + Seek>(
         W::Call(init),
         W::LocalGet(1),
         W::Call(concat::word("posix", linker)),
+        W::Call(add),
+        W::Drop,
+        W::LocalGet(1),
+        W::Call(concat::word("dos", linker)),
+        W::Call(add),
+        W::Drop,
+        W::LocalGet(1),
+        W::Call(concat::word("unix", linker)),
+        W::Call(add),
+        W::Drop,
+        W::LocalGet(1),
+        W::Call(concat::word("user", linker)),
         W::Call(add),
         W::Drop,
         W::LocalGet(1),

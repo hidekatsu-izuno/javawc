@@ -426,23 +426,14 @@ fn read<R: Read + Seek>(
         W::I32LtU,
         W::Select,
         W::LocalSet(COUNT),
+        W::LocalGet(buffer),
         W::LocalGet(1),
-        cast(layout.array),
         W::LocalGet(2),
-    ]);
-    layout.positioned_contents(buffer, code);
-    code.extend([
         W::LocalGet(COUNT),
-        W::ArrayCopy {
-            array_type_index_dst: layout.array,
-            array_type_index_src: layout.array,
-        },
+        W::Call(read_bytes(linker)?),
+        W::Drop,
+        W::LocalGet(COUNT),
     ]);
-    layout.set(buffer, nio::POSITION, code, |code| {
-        layout.get(buffer, nio::POSITION, code);
-        code.extend([W::LocalGet(COUNT), W::I32Add]);
-    });
-    code.push(W::LocalGet(COUNT));
     Ok(vec![ValType::I32, PAYLOAD])
 }
 

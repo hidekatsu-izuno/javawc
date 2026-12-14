@@ -12,7 +12,7 @@ use crate::{
     java::classfile::MethodRef,
     wasm::{
         archive_runtime::Import,
-        bytecode::{collections::snapshot_list, exceptions::Builtin, link::Linker, streams},
+        bytecode::{collections::empty::empty_list, exceptions::Builtin, link::Linker, streams},
     },
 };
 
@@ -20,6 +20,7 @@ use super::{
     Class,
     Class::*,
     emit::{cast, empty_array, get, instance, nonnull, string_chars},
+    upload::virtual_call,
 };
 
 /// Wrap immutable name/value pairs, sharing the empty headers instance
@@ -104,8 +105,64 @@ impl Method {
             Self::Factory => return factory::emit(instance(Headers, linker), linker, code),
             Self::Map => return map::view(class, linker, code),
             Self::MapMethod(method) => return method.emit(class, linker, code),
-            Self::First | Self::FirstLong => {
+            Self::All | Self::First => {
+                // Preserve identity across name spellings and map lookups. The
+                // cached map has no entries for fields with zero accepted values.
                 nonnull(1, linker, code);
+                let map = virtual_call(linker, Headers.name(), "map", "()Ljava/util/Map;", false)?;
+                let get_values = virtual_call(
+                    linker,
+                    "java/util/Map",
+                    "get",
+                    "(Ljava/lang/Object;)Ljava/lang/Object;",
+                    true,
+                )?;
+                code.extend([
+                    W::LocalGet(0),
+                    W::Call(map),
+                    W::LocalGet(1),
+                    W::Call(get_values),
+                    W::LocalTee(1),
+                    W::RefIsNull,
+                    W::If(BlockType::Empty),
+                ]);
+                if matches!(self, Self::All) {
+                    empty_list(false, linker, code);
+                    code.extend([W::Return, W::End, W::LocalGet(1)]);
+                } else {
+                    let optional = instance(Optional, linker);
+                    let first = virtual_call(
+                        linker,
+                        "java/util/List",
+                        "get",
+                        "(I)Ljava/lang/Object;",
+                        true,
+                    )?;
+                    code.extend([
+                        W::StructNewDefault(optional),
+                        W::Return,
+                        W::End,
+                        W::LocalGet(1),
+                        W::I32Const(0),
+                        W::Call(first),
+                        W::StructNew(optional),
+                    ]);
+                }
+            }
+            Self::FirstLong => {
+                // Parsing a primitive does not require materializing a map view.
+                nonnull(1, linker, code);
+                let optional =
+                    linker.builtin_instance(Builtin::Streams(streams::Class::OptionalLong));
+                let parse = linker.call(
+                    class,
+                    &MethodRef {
+                        class: "java/lang/Long".into(),
+                        name: "parseLong".into(),
+                        descriptor: "(Ljava/lang/String;)J".into(),
+                    },
+                    false,
+                )?;
                 code.extend(get(class, 0, 0));
                 code.push(cast(pairs));
                 string_chars(1, linker, code)?;
@@ -115,56 +172,15 @@ impl Method {
                     W::LocalTee(1),
                     W::RefIsNull,
                     W::If(BlockType::Empty),
+                    W::StructNewDefault(optional),
+                    W::Return,
+                    W::End,
+                    W::I32Const(1),
+                    W::LocalGet(1),
+                    W::StructNew(string),
+                    W::Call(parse),
+                    W::StructNew(optional),
                 ]);
-                if matches!(self, Self::FirstLong) {
-                    let optional =
-                        linker.builtin_instance(Builtin::Streams(streams::Class::OptionalLong));
-                    let parse = linker.call(
-                        class,
-                        &MethodRef {
-                            class: "java/lang/Long".into(),
-                            name: "parseLong".into(),
-                            descriptor: "(Ljava/lang/String;)J".into(),
-                        },
-                        false,
-                    )?;
-                    code.extend([
-                        W::StructNewDefault(optional),
-                        W::Return,
-                        W::End,
-                        W::I32Const(1),
-                        W::LocalGet(1),
-                        W::StructNew(string),
-                        W::Call(parse),
-                        W::StructNew(optional),
-                    ]);
-                } else {
-                    let optional = instance(Optional, linker);
-                    code.extend([
-                        W::StructNewDefault(optional),
-                        W::Return,
-                        W::End,
-                        W::LocalGet(1),
-                        W::StructNew(string),
-                        W::StructNew(optional),
-                    ]);
-                }
-            }
-            Self::All => {
-                nonnull(1, linker, code);
-                snapshot_list(linker, code, |linker, code| {
-                    let objects = linker.classes.load("[Ljava/lang/Object;")?;
-                    code.extend(get(class, 0, 0));
-                    code.extend([
-                        cast(pairs),
-                        empty_array(objects),
-                        W::LocalGet(1),
-                        cast(string),
-                        W::I32Const(release),
-                        W::Call(linker.import(Import::HttpHeaderValues)),
-                    ]);
-                    Ok(())
-                })?;
             }
             Self::Equals => {
                 code.extend([

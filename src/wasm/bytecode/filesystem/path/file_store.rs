@@ -107,6 +107,7 @@ fn builtin(kind: Kind) -> Builtin {
 #[derive(Clone, Copy)]
 pub(in crate::wasm::bytecode) enum Method {
     Query,
+    Enumerate,
     Open,
     Abstract,
     Init,
@@ -124,6 +125,7 @@ pub(in crate::wasm::bytecode) enum Method {
 impl Method {
     runtime_methods! {
         [pub(super) fn] class, name, descriptor => Self;
+        (Class::WasiFileSystem, "getFileStores", "()Ljava/lang/Iterable;") => Self::Enumerate,
         (Class::Files, "getFileStore", OPEN) => Self::Query,
         (Class::Provider, "getFileStore", OPEN) => Self::Abstract,
         (Class::WasiProvider, "getFileStore", OPEN) => Self::Open,
@@ -185,6 +187,7 @@ impl Method {
                 code.extend([W::LocalGet(0), W::Call(call)]);
                 Vec::new()
             }
+            Self::Enumerate => enumerate(linker, &mut code)?,
             Self::Open => open(linker, &mut code)?,
             Self::Abstract => {
                 code.push(W::Unreachable);
@@ -239,6 +242,62 @@ impl Method {
         code.push(W::End);
         Ok(Body::new(locals, code))
     }
+}
+
+fn enumerate<R: Read + Seek>(
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    use crate::wasm::bytecode::collections::Class::{Collections, LinkedHashSet};
+    const STORES: u32 = 1;
+    const INDEX: u32 = 2;
+    const HANDLE: u32 = 3;
+    const NAME: u32 = 4;
+    // Several guest directories may share a mount. Keep the first occurrence
+    // of each FileStore in preopen order, using the usual FileStore equality.
+    let set = Builtin::Collections(LinkedHashSet);
+    let (class, init) = input::construct(set, "()V", linker)?;
+    let add = virtual_call(set, "add", "(Ljava/lang/Object;)Z", linker)?;
+    let wrap = input::call(
+        Builtin::Collections(Collections),
+        "unmodifiableSet",
+        "(Ljava/util/Set;)Ljava/util/Set;",
+        linker,
+    )?;
+    let layout = Layout::new(linker)?;
+    code.extend([
+        W::StructNewDefault(class),
+        W::LocalTee(STORES),
+        W::Call(init),
+        W::Block(BlockType::Empty),
+        W::Loop(BlockType::Empty),
+        W::I32Const(0),
+        W::ArrayNewDefault(layout.chars),
+        W::LocalGet(INDEX),
+        W::I32Const(i32::from(linker.classes.target_release())),
+        W::Call(linker.import(Import::FileStoreNext)),
+        W::LocalSet(INDEX),
+        W::LocalSet(NAME),
+        W::LocalTee(HANDLE),
+        W::RefIsNull,
+        W::BrIf(1),
+        W::LocalGet(STORES),
+        W::LocalGet(HANDLE),
+        W::RefAsNonNull,
+        W::LocalGet(NAME),
+        super::cast(layout.chars),
+        W::StructNew(layout.string),
+        W::StructNew(layout.path),
+        W::StructNew(linker.builtin_instance(builtin(Linux))),
+        W::Call(add),
+        W::Drop,
+        W::Br(0),
+        W::End,
+        W::End,
+        W::LocalGet(STORES),
+        W::Call(wrap),
+    ]);
+    Ok(vec![PAYLOAD, ValType::I32, EXTERN, PAYLOAD])
 }
 
 fn open<R: Read + Seek>(
@@ -430,6 +489,9 @@ pub(super) fn checked_exceptions(
 
 pub(super) fn signature(owner: &str, name: &str, descriptor: &str) -> Option<&'static str> {
     match (owner, name, descriptor) {
+        ("java/nio/file/FileSystem", "getFileStores", "()Ljava/lang/Iterable;") => {
+            Some("()Ljava/lang/Iterable<Ljava/nio/file/FileStore;>;")
+        }
         (
             "java/nio/file/FileStore" | "sun/nio/fs/LinuxFileStore",
             "supportsFileAttributeView",

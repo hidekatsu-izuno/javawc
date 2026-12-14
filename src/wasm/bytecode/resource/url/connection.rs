@@ -68,6 +68,9 @@ const OUTPUT_STREAM: u32 = STREAM + 1;
 const AUTH: u32 = OUTPUT_STREAM + 1;
 const COOKIE_HANDLER: u32 = AUTH + 1;
 const FILE_STREAM: u32 = FIELDS.len() as u32;
+const FILE_ENTRY: u32 = FILE_STREAM + 1;
+const HOST_FILE: i32 = -1;
+const MISSING_FILE: i32 = -2;
 const STRING: &str = "()Ljava/lang/String;";
 const STRING_KEY: &str = "(Ljava/lang/String;)Ljava/lang/String;";
 const SET_STRING: &str = "(Ljava/lang/String;)V";
@@ -89,6 +92,14 @@ pub(in crate::wasm::bytecode) enum Method {
         read: bool,
         set: bool,
     },
+    GuessContent(bool),
+    HandlerConstructor,
+    GetMap,
+    SetMap,
+    MapLookup,
+    GuessName,
+    HandlerTyped,
+    SetContentFactory,
     NoResponseHeader,
     IndexedHeader(bool),
     NoLastModified,
@@ -111,6 +122,8 @@ pub(in crate::wasm::bytecode) enum Method {
         setter: bool,
     },
     FileInput(bool),
+    FileType,
+    FileHeader,
     HttpInput(bool),
     Authenticator(bool),
     Output(output::Method),
@@ -119,6 +132,19 @@ pub(in crate::wasm::bytecode) enum Method {
 impl Method {
     const BASE: &[(&str, &str, Self)] = &[
         ("<init>", "(Ljava/net/URL;)V", Self::Constructor),
+        ("getFileNameMap", content::GET_MAP, Self::GetMap),
+        ("setFileNameMap", "(Ljava/net/FileNameMap;)V", Self::SetMap),
+        ("guessContentTypeFromName", STRING_KEY, Self::GuessName),
+        (
+            "guessContentTypeFromStream",
+            "(Ljava/io/InputStream;)Ljava/lang/String;",
+            Self::GuessContent(true),
+        ),
+        (
+            "setContentHandlerFactory",
+            "(Ljava/net/ContentHandlerFactory;)V",
+            Self::SetContentFactory,
+        ),
         ("getUseCaches", "()Z", Self::Property(USE_CACHES, false)),
         ("setUseCaches", "(Z)V", Self::Property(USE_CACHES, true)),
         ("getDoInput", "()Z", Self::Property(DO_INPUT, false)),
@@ -396,6 +422,8 @@ impl Method {
         ),
     ];
     const FILE: &[(&str, &str, Self)] = &[
+        ("getContentType", STRING, Self::FileType),
+        ("getHeaderField", STRING_KEY, Self::FileHeader),
         ("connect", "()V", Self::FileInput(false)),
         ("getInputStream", INPUT, Self::FileInput(true)),
         (
@@ -449,7 +477,17 @@ impl Method {
     fn operations(
         owner: Builtin,
     ) -> impl Iterator<Item = &'static (&'static str, &'static str, Self)> {
-        let primary = match owner {
+        let primary: &[(&str, &str, Self)] = match owner {
+            Builtin::FileNameMap => &[("getContentTypeFor", STRING_KEY, Self::Abstract)],
+            Builtin::DefaultFileNameMap => &[("getContentTypeFor", STRING_KEY, Self::MapLookup)],
+            Builtin::ContentHandler => &[
+                ("<init>", "()V", Self::HandlerConstructor),
+                ("getContent", content::HANDLE, Self::Abstract),
+                ("getContent", content::HANDLE_TYPED, Self::HandlerTyped),
+            ],
+            Builtin::ContentHandlerFactory => {
+                &[("createContentHandler", content::CREATE, Self::Abstract)]
+            }
             Builtin::UrlConnection => Self::BASE,
             Builtin::HttpUrlConnection => Self::HTTP,
             Builtin::LiveHttpUrlConnection => Self::LIVE_HTTP,
@@ -487,10 +525,14 @@ impl Method {
     pub(in crate::wasm::bytecode) fn access(self) -> u16 {
         match self {
             Self::Constructor => PROTECTED,
+            Self::SetContentFactory => PUBLIC | STATIC | crate::java::classfile::SYNCHRONIZED,
             Self::Abstract => PUBLIC | ABSTRACT,
-            Self::DefaultInteraction(_) | Self::DefaultCaches { protocol: true, .. } => {
-                PUBLIC | STATIC
-            }
+            Self::SetMap
+            | Self::GetMap
+            | Self::GuessName
+            | Self::GuessContent(_)
+            | Self::DefaultInteraction(_)
+            | Self::DefaultCaches { protocol: true, .. } => PUBLIC | STATIC,
             _ => PUBLIC,
         }
     }
@@ -515,6 +557,14 @@ impl Method {
         let base = linker.classes.load_builtin(Builtin::UrlConnection);
         let start = code.len();
         let mut locals = match self {
+            Self::HandlerConstructor => Vec::new(),
+            Self::GetMap => return content::get_map(linker, code),
+            Self::SetMap => return content::set_map(linker, code),
+            Self::GuessName => return content::guess_name(class, linker, code),
+            Self::MapLookup => return content::guess(false, linker, code),
+            Self::HandlerTyped => return content::handler_typed(linker, code),
+            Self::SetContentFactory => return content::install(linker, code),
+            Self::GuessContent(stream) => return content::guess(stream, linker, code),
             Self::Abstract => unreachable!("abstract URL connection method"),
             Self::Constructor => {
                 initialize(base, true, linker, &mut code)?;
@@ -652,6 +702,8 @@ impl Method {
                 params,
                 setter,
             } => text(operation, params, setter, linker, &mut code)?,
+            Self::FileType => file_type(base, linker, &mut code)?,
+            Self::FileHeader => file_header(base, linker, &mut code)?,
             Self::FileInput(returned) => file_stream(class, base, returned, linker, &mut code)?,
             Self::HttpInput(error_stream) => http_stream(error_stream, linker, &mut code)?,
             Self::Authenticator(live) => {
@@ -660,6 +712,41 @@ impl Method {
             }
             Self::Output(method) => method.emit(class, base, linker, &mut code)?,
         };
+        if matches!(
+            self,
+            Self::FileType | Self::FileHeader | Self::Content { file: true, .. }
+        ) {
+            // FileURLConnection initializes headers by connecting. An I/O
+            // failure leaves metadata readable, and connect() can be retried.
+            let body = code.split_off(start);
+            let error = 1 + u32::from(matches!(self, Self::FileHeader)) + locals.len() as u32;
+            locals.push(PAYLOAD);
+            field(base, CONNECTED, 0, &mut code);
+            code.extend([W::I32Eqz, W::If(BlockType::Empty)]);
+            exceptions::open_catch(&mut code);
+            code.extend([
+                W::LocalGet(0),
+                W::Call(virtual_call(
+                    Builtin::FileUrlConnection,
+                    "connect",
+                    "()V",
+                    linker,
+                )?),
+                W::Br(2),
+            ]);
+            exceptions::close_catch(&mut code);
+            code.extend([
+                W::LocalTee(error),
+                W::RefTestNonNull(HeapType::Concrete(linker.exception(Builtin::IOException))),
+                W::I32Eqz,
+                W::If(BlockType::Empty),
+                W::LocalGet(error),
+                W::Throw(TAG),
+                W::End,
+                W::End,
+            ]);
+            code.extend(body);
+        }
         let response_params = match self {
             Self::Response
             | Self::ResponseMessage
@@ -994,14 +1081,44 @@ pub(super) fn open<R: Read + Seek>(
         W::End,
     ]);
     ordinary::protocol(url, "file", linker, code)?;
-    code.extend([W::If(BlockType::Empty), W::LocalGet(0)]);
-    initial_fields(linker, code)?;
-    code.extend([
-        W::RefNull(NULL_REF),
-        W::StructNew(linker.builtin_instance(Builtin::FileUrlConnection)),
-        W::Return,
-        W::End,
-    ]);
+    code.push(W::If(BlockType::Empty));
+    file_connection(W::I32Const(HOST_FILE), linker, code)?;
+    code.push(W::End);
+    let table = linker.resource_table()?;
+    if table.directory.is_some() {
+        // Reconstructed and relative URLs have no entry id. Resolve the
+        // deployment key before trying the generic JarURLConnection path.
+        ordinary::protocol(url, "jar", linker, code)?;
+        code.push(W::If(BlockType::Empty));
+        field(url, 1, 0, code);
+        let chars = linker.classes.load("[C")?;
+        let string = linker.runtime_string();
+        code.extend(standard::backing(string, chars));
+        code.extend([
+            W::I32Const(url::DIRECTORY_ADDRESS),
+            W::I32Const(i32::from(linker.classes.target_release())),
+            W::Call(linker.import(Import::UrlText)),
+            W::LocalTee(1),
+            W::RefIsNull,
+            W::I32Eqz,
+            W::If(BlockType::Empty),
+            W::LocalGet(1),
+            cast(chars),
+            W::StructNew(string),
+            W::Call(linker.resource_url_by_address()),
+            W::LocalTee(1),
+            W::RefIsNull,
+            W::If(BlockType::Empty),
+        ]);
+        file_connection(W::I32Const(MISSING_FILE), linker, code)?;
+        code.push(W::End);
+        field(url, 0, 1, code);
+        code.push(W::LocalSet(2));
+        table.is_file(2, code);
+        code.push(W::If(BlockType::Empty));
+        file_connection(W::LocalGet(2), linker, code)?;
+        code.extend([W::End, W::End, W::End]);
+    }
     jar::open(linker, code)?;
     field(url, 1, 0, code);
     code.extend([
@@ -1029,6 +1146,21 @@ pub(super) fn open<R: Read + Seek>(
         code,
     );
     code.push(W::End);
+    // Indexed directory snapshots retain their synthetic deployment URL,
+    // but have the same stream ownership and metadata as file connections.
+    if table.directory.is_some() {
+        field(url, 0, 0, code);
+        code.extend([
+            W::LocalTee(2),
+            W::I32Const(0),
+            W::I32GeS,
+            W::If(BlockType::Empty),
+        ]);
+        table.is_file(2, code);
+        code.push(W::If(BlockType::Empty));
+        file_connection(W::LocalGet(2), linker, code)?;
+        code.extend([W::End, W::End]);
+    }
     jar::open(linker, code)?;
     code.push(W::LocalGet(0));
     initial_fields(linker, code)?;
@@ -1036,6 +1168,149 @@ pub(super) fn open<R: Read + Seek>(
         linker.builtin_instance(Builtin::ArchiveUrlConnection),
     )]);
     Ok(())
+}
+
+// Preserve URLConnection.getURL() identity, including a caller's original
+// escape spelling. The extra index belongs to the connection, not the URL.
+fn file_connection<R: Read + Seek>(
+    entry: W<'static>,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    code.push(W::LocalGet(0));
+    initial_fields(linker, code)?;
+    code.extend([
+        W::RefNull(NULL_REF),
+        entry,
+        W::StructNew(linker.builtin_instance(Builtin::FileUrlConnection)),
+        W::Return,
+    ]);
+    Ok(())
+}
+
+fn file_directory<R: Read + Seek>(
+    entry: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    field(
+        linker.classes.load_builtin(Builtin::FileUrlConnection),
+        FILE_ENTRY,
+        0,
+        code,
+    );
+    code.extend([
+        W::LocalTee(entry),
+        W::I32Const(0),
+        W::I32GeS,
+        W::If(BlockType::Result(ValType::I32)),
+    ]);
+    let table = linker.resource_table()?;
+    table.entries.init(table.ints, code);
+    table.int(table.entries, entry, super::super::ENTRY_FLAGS, code);
+    code.extend([
+        W::I32Const(super::super::DIRECTORY_LISTING),
+        W::I32And,
+        W::Else,
+        W::I32Const(0),
+        W::End,
+    ]);
+    Ok(())
+}
+
+fn file_type<R: Read + Seek>(
+    base: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    file_directory(1, linker, code)?;
+    code.extend([
+        W::If(BlockType::Empty),
+        W::Call(concat::word("text/plain", linker)),
+        W::Return,
+        W::End,
+    ]);
+    field(base, 0, 0, code);
+    code.extend([
+        W::Call(virtual_call(Builtin::Url, "getPath", STRING, linker)?),
+        W::Call(crate::wasm::bytecode::instant::static_call(
+            base,
+            Builtin::UrlConnection,
+            "guessContentTypeFromName",
+            STRING_KEY,
+            linker,
+        )?),
+        W::LocalTee(2),
+        W::RefIsNull,
+        W::If(BlockType::Result(PAYLOAD)),
+        W::Call(concat::word("content/unknown", linker)),
+        W::Else,
+        W::LocalGet(2),
+        W::End,
+    ]);
+    Ok(vec![ValType::I32, PAYLOAD])
+}
+
+fn file_header<R: Read + Seek>(
+    base: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    let equals = virtual_call(
+        Builtin::String,
+        "equalsIgnoreCase",
+        "(Ljava/lang/String;)Z",
+        linker,
+    )?;
+    code.extend([
+        W::Call(concat::word("content-type", linker)),
+        W::LocalGet(1),
+        W::Call(equals),
+        W::If(BlockType::Empty),
+        W::LocalGet(0),
+        W::Call(virtual_call(
+            Builtin::UrlConnection,
+            "getContentType",
+            STRING,
+            linker,
+        )?),
+        W::Return,
+        W::End,
+        W::Call(concat::word("content-length", linker)),
+        W::LocalGet(1),
+        W::Call(equals),
+        W::If(BlockType::Empty),
+    ]);
+    file_directory(2, linker, code)?;
+    code.extend([
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+        W::LocalGet(0),
+        W::Call(virtual_call(
+            Builtin::UrlConnection,
+            "getContentLengthLong",
+            "()J",
+            linker,
+        )?),
+        W::LocalTee(3),
+        W::I64Const(0),
+        W::I64GeS,
+        W::If(BlockType::Empty),
+        W::LocalGet(3),
+        W::Call(crate::wasm::bytecode::instant::static_call(
+            base,
+            Builtin::String,
+            "valueOf",
+            "(J)Ljava/lang/String;",
+            linker,
+        )?),
+        W::Return,
+        W::End,
+        W::End,
+        W::End,
+        W::RefNull(NULL_REF),
+    ]);
+    Ok(vec![ValType::I32, ValType::I64])
 }
 
 fn file_stream<R: Read + Seek>(
@@ -1047,18 +1322,44 @@ fn file_stream<R: Read + Seek>(
 ) -> Result<Vec<ValType>> {
     field(class, FILE_STREAM, 0, code);
     code.extend([W::LocalTee(1), W::RefIsNull, W::If(BlockType::Empty)]);
+    field(class, FILE_ENTRY, 0, code);
+    code.extend([
+        W::LocalTee(2),
+        W::I32Const(MISSING_FILE),
+        W::I32Eq,
+        W::If(BlockType::Empty),
+    ]);
+    field(base, 0, 0, code);
+    code.extend([
+        W::Call(virtual_call(Builtin::Url, "getPath", STRING, linker)?),
+        W::LocalSet(1),
+    ]);
+    exceptions::throw_new_with_message(
+        linker.exception(Builtin::FileNotFoundException),
+        W::LocalGet(1),
+        code,
+    );
+    code.extend([
+        W::End,
+        W::LocalGet(2),
+        W::I32Const(HOST_FILE),
+        W::I32Eq,
+        W::If(BlockType::Result(PAYLOAD)),
+    ]);
     field(base, 0, 0, code);
     code.extend([
         W::Call(virtual_call(Builtin::Url, "openStream", INPUT, linker)?),
-        W::LocalSet(1),
+        W::Else,
     ]);
+    linker.resource_table()?.open_stream(2, 3, true, code);
+    code.extend([W::End, W::LocalSet(1)]);
     store(class, FILE_STREAM, W::LocalGet(1), code);
     store(base, CONNECTED, W::I32Const(1), code);
     code.push(W::End);
     if returned {
         code.push(W::LocalGet(1));
     }
-    Ok(vec![PAYLOAD])
+    Ok(vec![PAYLOAD, ValType::I32, ValType::I32])
 }
 
 fn content<R: Read + Seek>(
@@ -1073,6 +1374,33 @@ fn content<R: Read + Seek>(
         field(base, 0, 0, code);
         code.push(W::LocalSet(1));
         let url = linker.classes.load_builtin(Builtin::Url);
+        field(
+            linker.classes.load_builtin(Builtin::FileUrlConnection),
+            FILE_ENTRY,
+            0,
+            code,
+        );
+        code.extend([
+            W::LocalTee(3),
+            W::I32Const(MISSING_FILE),
+            W::I32Eq,
+            W::If(BlockType::Empty),
+            if narrow {
+                W::I32Const(0)
+            } else {
+                W::I64Const(0)
+            },
+            W::Return,
+            W::End,
+            W::LocalGet(3),
+            W::I32Const(0),
+            W::I32GeS,
+            W::If(BlockType::Result(ValType::I64)),
+        ]);
+        linker
+            .resource_table()?
+            .file_stat(3, operation == op::LAST_MODIFIED, code);
+        code.push(W::Else);
         ordinary::source_chars(url, 1, linker, code)?;
         code.extend([
             W::I32Const(url::LOCAL_FILE),
@@ -1080,6 +1408,7 @@ fn content<R: Read + Seek>(
             W::Call(linker.import(Import::UrlText)),
             W::I32Const(operation),
             W::Call(linker.import(Import::FileUrlMetadata)),
+            W::End,
         ]);
     } else {
         number(operation, W::I32Const(0), linker, code);
@@ -1097,7 +1426,7 @@ fn content<R: Read + Seek>(
             W::End,
         ]);
     }
-    Ok(vec![PAYLOAD, ValType::I64])
+    Ok(vec![PAYLOAD, ValType::I64, ValType::I32])
 }
 
 fn http_stream<R: Read + Seek>(

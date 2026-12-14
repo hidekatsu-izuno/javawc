@@ -263,6 +263,7 @@ impl Handshake {
         exchange.request_body.frames = super::BodyFrames::new(body);
         exchange.request_body.trailers_possible = false;
         exchange.request_body.closed = false;
+        exchange.request_body.end_notified = false;
         exchange.request_body.listener = None;
         exchange.write_listener = None;
         exchange.delivery = delivery;

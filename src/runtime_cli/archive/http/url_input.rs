@@ -152,6 +152,7 @@ pub(super) async fn fetch_async(
             observe_chunk_control: false,
             interim_limit: 0,
             header_limit: 0,
+            receive_settings: None,
             tls: ClientTls::default(),
             local_address: None,
             user_agent: Some(user_agent),
@@ -160,6 +161,7 @@ pub(super) async fn fetch_async(
             legacy,
         },
         Some(&client),
+        None,
     )
     .await
     .map_err(|error| match error {

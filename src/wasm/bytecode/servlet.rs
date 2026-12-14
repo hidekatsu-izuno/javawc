@@ -665,7 +665,7 @@ impl Class {
             Self::SessionAccessorImpl => &[ValType::I64, PAYLOAD],
             Self::ResponseImpl => &[ValType::I64, PAYLOAD],
             Self::AttributeEntry => &[PAYLOAD; 3],
-            Self::Unavailable => &[ValType::I32],
+            Self::Unavailable => &[ValType::I32, PAYLOAD],
             _ => &[],
         }
     }
@@ -726,7 +726,12 @@ enum Op {
     VirtualServerName,
     SensitiveHeader,
     Init(Class),
-    TemporaryFailure,
+    UnavailableInit {
+        message: u32,
+        seconds: Option<u32>,
+        servlet: Option<u32>,
+    },
+    UnavailableServlet,
     Permanent,
     UnavailableSeconds,
     HttpFilterDispatch,
@@ -827,7 +832,12 @@ use upgrade::{INIT as UPGRADE_INIT, INPUT as WEB_INPUT, OUTPUT as WEB_OUTPUT, UP
 impl Method {
     runtime_methods! {
         class, name, descriptor => Op;
-            (Unavailable, "<init>", "(Ljava/lang/String;I)V") => Op::TemporaryFailure,
+            (Unavailable, "<init>", "(Ljava/lang/String;I)V") => Op::UnavailableInit { message: 1, seconds: Some(2), servlet: None },
+            // Servlet-bearing overloads were removed in Servlet 6. Keep them for
+            // applications compiled against earlier Jakarta and Java EE APIs.
+            (Unavailable, "<init>", "(Ljakarta/servlet/Servlet;Ljava/lang/String;)V") => Op::UnavailableInit { message: 2, seconds: None, servlet: Some(1) },
+            (Unavailable, "<init>", "(ILjakarta/servlet/Servlet;Ljava/lang/String;)V") => Op::UnavailableInit { message: 3, seconds: Some(1), servlet: Some(2) },
+            (Unavailable, "getServlet", "()Ljakarta/servlet/Servlet;") => Op::UnavailableServlet,
             (Unavailable, "isPermanent", "()Z") => Op::Permanent,
             (Unavailable, "getUnavailableSeconds", "()I") => Op::UnavailableSeconds,
             (Generic | Http | GenericFilter | HttpFilter, "<init>", "()V") => Op::Noop,
@@ -885,7 +895,7 @@ impl Method {
             (Taglib | TaglibImpl, "getTaglibLocation", GET_STRING) => Op::Field(1),
             (Context | ContextImpl, "getContext", "(Ljava/lang/String;)Ljakarta/servlet/ServletContext;") => Op::LookupContext,
             (Context | ContextImpl, "getVirtualServerName", GET_STRING) => Op::VirtualServerName,
-            (Context | ContextImpl, "getContextPath", GET_STRING) => Op::EmptyString,
+            (Context | ContextImpl, "getContextPath", GET_STRING) => Op::Text(abi::SERVLET_CONTEXT, false),
             (Context | ContextImpl, "getInitParameter", QUERY_STRING) => Op::ContextSettings(context_settings::Method::GetParameter),
             (Context | ContextImpl, "getInitParameterNames", ENUMERATION) => Op::ConfigParameterNames,
             (Context | ContextImpl, "setInitParameter", "(Ljava/lang/String;Ljava/lang/String;)Z") => Op::ContextSettings(context_settings::Method::SetParameter),
@@ -1330,7 +1340,7 @@ impl Method {
             (HttpRequest, "getPathTranslated", GET_STRING) => Op::Abstract,
             (RequestImpl, "getPathTranslated", GET_STRING) => Op::PathTranslated,
             (HttpRequest | RequestImpl, "getContextPath", GET_STRING) => {
-                Op::Text(abi::SERVLET_CONTEXT, false)
+                Op::Text(abi::SERVLET_REQUEST_CONTEXT_PATH, false)
             },
             (Response | ResponseImpl, "getWriter", "()Ljava/io/PrintWriter;") => Op::GetWriter,
             (Response | ResponseImpl, "getOutputStream", "()Ljakarta/servlet/ServletOutputStream;") => Op::GetOutputStream,

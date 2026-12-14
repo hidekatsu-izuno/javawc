@@ -375,6 +375,7 @@ impl Exchange {
                 if action == abi::SERVLET_OUTPUT_RESET {
                     self.status = StatusCode::OK;
                     self.headers.clear();
+                    self.session.cookie = None;
                     self.encoding.reset();
                     self.locale = Default::default();
                     self.output = Mode::Unselected;
@@ -788,10 +789,10 @@ mod tests {
     #[tokio::test]
     async fn committed_response_publishes_headers_and_preserves_termination() {
         for succeeded in [true, false] {
-            let mut sessions = Sessions::new(&SessionSettings::default()).unwrap();
+            let mut sessions = Sessions::new(&SessionSettings::default(), "").unwrap();
             let request = Request::new(Empty::<Bytes>::new());
             let session = sessions.begin(request.headers(), "/");
-            let path = RequestPath::new("/", None, "/", "/", "example");
+            let path = RequestPath::new("", "/", None, "/", "/", "example");
             let (head, mut response) = oneshot::channel();
             let mut exchange = Exchange::new(
                 1,

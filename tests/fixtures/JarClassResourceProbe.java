@@ -51,7 +51,27 @@ public class JarClassResourceProbe extends ClassLoader {
         }
     }
 
+    static void checkSignedCopies() throws Exception {
+        String path = "JarClassResourceProbe$Library.class";
+        java.util.Enumeration<URL> urls = JarClassResourceProbe.class.getClassLoader().getResources(path);
+        java.util.Set<String> origins = new java.util.HashSet<>();
+        while (urls.hasMoreElements()) {
+            URL url = urls.nextElement();
+            origins.add(url.toExternalForm());
+            JarURLConnection connection = (JarURLConnection) url.openConnection();
+            connection.setUseCaches(false);
+            try (JarFile file = connection.getJarFile()) {
+                JarEntry entry = file.getJarEntry(path);
+                if (entry.getCertificates() != null) throw new AssertionError("premature signer");
+                read(file.getInputStream(entry));
+                if (entry.getCertificates() == null) throw new AssertionError("missing signer");
+            }
+        }
+        if (origins.size() != 2) throw new AssertionError("signed origins");
+    }
+
     public static void main(String[] args) throws Exception {
+        if (args.length > 1) checkSignedCopies();
         boolean virtual = args[0].equals("virtual");
         check("JarClassResourceProbe$Local", virtual, false);
         check("JarClassResourceProbe$Library", virtual, args.length > 1);

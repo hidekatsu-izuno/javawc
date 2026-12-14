@@ -3,115 +3,41 @@
 use super::super::string_case::point_at;
 use javawc::wasm::archive_runtime::break_iterator as abi;
 
-const BMP_BLOCKS: usize = 512;
 const BMP_BLOCK_BITS: usize = 7;
 const IGNORE: u8 = u8::MAX;
 
-pub(in crate::runtime_cli::archive) struct Rules {
-    states: &'static [[u8; 2]],
+struct Machine {
+    states: &'static [u8],
     accepting: &'static [u8],
     lookahead: &'static [u8],
-    bmp_index: &'static [[u8; 2]],
-    bmp: &'static [u8],
-    supplementary: &'static [[u8; 4]],
     dictionary_categories: &'static [u8],
     categories: usize,
+}
+
+pub(in crate::runtime_cli::archive) struct Rules {
+    machine: &'static Machine,
+    root: &'static [u16; 0x110000 / 4096],
     pub checksum: i64,
 }
 
+include!(concat!(env!("OUT_DIR"), "/break_rules.rs"));
+
 impl Rules {
     pub fn load(release_index: usize, kind: i32, thai: bool) -> Self {
-        const ROOT: [&[u8]; 5] = [
-            include_bytes!("../../../runtime_data/word-break-8.bin"),
-            include_bytes!("../../../runtime_data/word-break-11.bin"),
-            include_bytes!("../../../runtime_data/word-break-17.bin"),
-            include_bytes!("../../../runtime_data/word-break-21.bin"),
-            include_bytes!("../../../runtime_data/word-break-25.bin"),
-        ];
-        const THAI: [&[u8]; 5] = [
-            include_bytes!("../../../runtime_data/word-break-th-8.bin"),
-            include_bytes!("../../../runtime_data/word-break-th-11.bin"),
-            include_bytes!("../../../runtime_data/word-break-th-17.bin"),
-            include_bytes!("../../../runtime_data/word-break-th-21.bin"),
-            include_bytes!("../../../runtime_data/word-break-th-25.bin"),
-        ];
-        const CHARACTER: [&[u8]; 3] = [
-            include_bytes!("../../../runtime_data/break-iterator/character-8.bin"),
-            include_bytes!("../../../runtime_data/break-iterator/character-11.bin"),
-            include_bytes!("../../../runtime_data/break-iterator/character-17.bin"),
-        ];
-        macro_rules! tables {
-            ($stem:literal) => {
-                [
-                    include_bytes!(concat!(
-                        "../../../runtime_data/break-iterator/",
-                        $stem,
-                        "-8.bin"
-                    )),
-                    include_bytes!(concat!(
-                        "../../../runtime_data/break-iterator/",
-                        $stem,
-                        "-11.bin"
-                    )),
-                    include_bytes!(concat!(
-                        "../../../runtime_data/break-iterator/",
-                        $stem,
-                        "-17.bin"
-                    )),
-                    include_bytes!(concat!(
-                        "../../../runtime_data/break-iterator/",
-                        $stem,
-                        "-21.bin"
-                    )),
-                    include_bytes!(concat!(
-                        "../../../runtime_data/break-iterator/",
-                        $stem,
-                        "-25.bin"
-                    )),
-                ]
-            };
-        }
-        const LINE: [&[u8]; 5] = tables!("line");
-        const THAI_LINE: [&[u8]; 5] = tables!("line-th");
-        const SENTENCE: [&[u8]; 5] = tables!("sentence");
-        let data = match kind {
-            abi::CHARACTER => CHARACTER[release_index],
-            abi::WORD if thai => THAI[release_index],
-            abi::WORD => ROOT[release_index],
-            abi::LINE if thai => THAI_LINE[release_index],
-            abi::LINE => LINE[release_index],
-            abi::SENTENCE => SENTENCE[release_index],
-            _ => unreachable!("validated break iterator kind"),
-        };
-        assert_eq!(&data[..8], b"BIdata\0\x01", "break resource version");
-        let (lengths, _) = data[12..40].as_chunks::<4>();
-        let count = |index: usize| u32::from_be_bytes(lengths[index]) as usize;
-        let (states, rest) = data[48..].split_at(count(0) * 2);
-        let rest = &rest[count(1) * 2..];
-        let (accepting, rest) = rest.split_at(count(2));
-        let (lookahead, rest) = rest.split_at(count(3));
-        let (bmp_index, rest) = rest.split_at(BMP_BLOCKS * 2);
-        let (bmp, rest) = rest.split_at(count(4));
-        let (supplementary, dictionary_categories) = rest.split_at(count(5) * 4);
-        Self {
-            states: states.as_chunks::<2>().0,
-            accepting,
-            lookahead,
-            bmp_index: bmp_index.as_chunks::<2>().0,
-            bmp,
-            supplementary: supplementary.as_chunks::<4>().0,
-            dictionary_categories,
-            categories: count(0) / count(2),
-            checksum: i64::from_be_bytes(data[40..48].try_into().unwrap()),
-        }
+        load_rules(release_index, kind, thai)
     }
 
     fn category(&self, code: u32) -> u8 {
-        category(self.bmp_index, self.bmp, self.supplementary, code)
+        let code = code as usize;
+        let group = self.root[code >> 12] as usize;
+        let page = GROUPS[group][(code >> 8) & 15] as usize;
+        let block = PAGES[page][(code >> 4) & 15] as usize;
+        BLOCKS[block][code & 15]
     }
 
     fn is_dictionary_category(&self, category: u8) -> bool {
-        self.dictionary_categories
+        self.machine
+            .dictionary_categories
             .get(usize::from(category))
             .is_some_and(|&flag| flag != 0)
     }
@@ -139,16 +65,16 @@ impl Rules {
             let category = self.category(code);
             if category != IGNORE {
                 dictionary_chars += usize::from(self.is_dictionary_category(category));
-                let index = state * self.categories + usize::from(category);
-                state = usize::from(u16::from_be_bytes(self.states[index]));
+                let index = state * self.machine.categories + usize::from(category);
+                state = usize::from(self.machine.states[index]);
             }
-            if self.lookahead[state] != 0 {
-                if self.accepting[state] == 0 {
+            if self.machine.lookahead[state] != 0 {
+                if self.machine.accepting[state] == 0 {
                     pending = Some(cursor);
                 } else if let Some(pending) = pending {
                     boundary = pending;
                 }
-            } else if self.accepting[state] != 0 {
+            } else if self.machine.accepting[state] != 0 {
                 boundary = cursor;
             }
         }
@@ -174,5 +100,76 @@ pub(super) fn category(
     } else {
         let index = supplementary.partition_point(|entry| u32::from_be_bytes(*entry) >> 8 <= code);
         supplementary[index - 1][3]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn generated_rules_match_every_openjdk_table() {
+        for (kind, thai, stem) in [
+            (abi::CHARACTER, false, "break-iterator/character"),
+            (abi::WORD, false, "word-break"),
+            (abi::WORD, true, "word-break-th"),
+            (abi::LINE, false, "break-iterator/line"),
+            (abi::LINE, true, "break-iterator/line-th"),
+            (abi::SENTENCE, false, "break-iterator/sentence"),
+        ] {
+            for (index, release) in [8, 11, 17, 21, 25].into_iter().enumerate() {
+                if kind == abi::CHARACTER && release >= 21 {
+                    continue;
+                }
+                let name = format!("{stem}-{release}.bin");
+                let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("src/runtime_data")
+                    .join(&name);
+                let data = std::fs::read(source).unwrap();
+                let rules = Rules::load(index, kind, thai);
+                let machine = rules.machine;
+                let lengths = data[12..40].as_chunks::<4>().0;
+                let count = |i: usize| u32::from_be_bytes(lengths[i]) as usize;
+                assert_eq!(
+                    rules.checksum,
+                    i64::from_be_bytes(data[40..48].try_into().unwrap())
+                );
+                assert_eq!(machine.categories, count(0) / count(2));
+                assert!(
+                    machine
+                        .states
+                        .iter()
+                        .copied()
+                        .map(u16::from)
+                        .eq(data[48..48 + count(0) * 2]
+                            .chunks_exact(2)
+                            .map(|s| u16::from_be_bytes([s[0], s[1]])))
+                );
+                let (accepting, rest) = data[48 + 2 * (count(0) + count(1))..].split_at(count(2));
+                let (lookahead, rest) = rest.split_at(count(3));
+                assert_eq!(machine.accepting, accepting);
+                assert_eq!(machine.lookahead, lookahead);
+                let (index, rest) = rest.split_at(1024);
+                let (bmp, rest) = rest.split_at(count(4));
+                let (ranges, dict) = rest.split_at(count(5) * 4);
+                assert_eq!(machine.dictionary_categories, dict);
+                let offsets = index.as_chunks::<2>().0;
+                for code in 0..0x10000 {
+                    assert_eq!(
+                        rules.category(code),
+                        category(offsets, bmp, &[], code),
+                        "{name} U+{code:04X}"
+                    );
+                }
+                // Walk the original ranges, including duplicate starts and the end sentinel.
+                for pair in ranges.as_chunks::<4>().0.windows(2) {
+                    let start = u32::from_be_bytes(pair[0]) >> 8;
+                    let end = u32::from_be_bytes(pair[1]) >> 8;
+                    for code in start..end {
+                        assert_eq!(rules.category(code), pair[0][3], "{name} U+{code:04X}");
+                    }
+                }
+            }
+        }
     }
 }

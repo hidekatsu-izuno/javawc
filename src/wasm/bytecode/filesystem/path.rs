@@ -5,6 +5,7 @@ pub(in crate::wasm::bytecode) mod attributes;
 mod basic;
 pub(in crate::wasm::bytecode) mod channel;
 mod contents;
+mod defaults;
 mod descriptor;
 mod directory;
 mod file_input;
@@ -21,6 +22,7 @@ mod random_access;
 mod stream_copy;
 pub(in crate::wasm::bytecode) mod system;
 mod temporary;
+pub(in crate::wasm::bytecode) mod watch;
 
 use std::io::{Read, Seek};
 
@@ -29,10 +31,7 @@ use wasm_encoder::{BlockType, HeapType, Instruction as W, ValType};
 
 use crate::{
     java::classfile::{ABSTRACT, ENUM, FINAL, INTERFACE, MethodRef, PUBLIC, STATIC, VARARGS},
-    wasm::archive_runtime::{
-        Import,
-        filesystem::{attribute, path as abi},
-    },
+    wasm::archive_runtime::{Import, filesystem::path as abi},
 };
 
 use super::{cast, nonnull};
@@ -57,11 +56,13 @@ pub(in crate::wasm::bytecode) enum Class {
     Paths,
     Iterator,
     Watchable,
+    Watch(watch::Kind),
     InvalidPath,
     ProviderMismatch,
     FileSystem,
     FileSystems,
     Provider,
+    FileTypeDetector,
     WasiFileSystem,
     WasiProvider,
     UserPrincipal,
@@ -119,11 +120,23 @@ impl Class {
         Self::Paths,
         Self::Iterator,
         Self::Watchable,
+        Self::Watch(watch::Kind::Service),
+        Self::Watch(watch::Kind::Key),
+        Self::Watch(watch::Kind::Event),
+        Self::Watch(watch::Kind::EventKind),
+        Self::Watch(watch::Kind::Modifier),
+        Self::Watch(watch::Kind::Standard),
+        Self::Watch(watch::Kind::Closed),
+        Self::Watch(watch::Kind::Linux),
+        Self::Watch(watch::Kind::KeyImpl),
+        Self::Watch(watch::Kind::EventImpl),
+        Self::Watch(watch::Kind::KindImpl),
         Self::InvalidPath,
         Self::ProviderMismatch,
         Self::FileSystem,
         Self::FileSystems,
         Self::Provider,
+        Self::FileTypeDetector,
         Self::WasiFileSystem,
         Self::WasiProvider,
         Self::UserPrincipal,
@@ -152,10 +165,14 @@ impl Class {
         Self::BasicFile(basic::Kind::Attributes),
         Self::BasicFile(basic::Kind::PosixAttributes),
         Self::BasicFile(basic::Kind::UnixPosix),
+        Self::BasicFile(basic::Kind::DosAttributes),
+        Self::BasicFile(basic::Kind::UnixDos),
+        Self::BasicFile(basic::Kind::DosView),
         Self::BasicFile(basic::Kind::PosixView),
         Self::BasicFile(basic::Kind::UnixAttributes),
         Self::BasicFile(basic::Kind::UnixView),
         Self::BasicFile(basic::Kind::OwnerView),
+        Self::BasicFile(basic::Kind::UserView),
         Self::BasicFile(basic::Kind::Key),
         Self::WasiOutput,
         Self::FileOutput,
@@ -200,6 +217,10 @@ impl Class {
         Self::Channel(channel::Kind::Adapters),
         Self::Channel(channel::Kind::InputAdapter),
         Self::Channel(channel::Kind::OutputAdapter),
+        Self::Channel(channel::Kind::AsyncInputAdapter),
+        Self::Channel(channel::Kind::AsyncOutputAdapter),
+        Self::Channel(channel::Kind::StreamReader),
+        Self::Channel(channel::Kind::StreamWriter),
         Self::Channel(channel::Kind::FileLock),
         Self::Channel(channel::Kind::NativeLock),
         Self::Channel(channel::Kind::OverlappingLock),
@@ -314,12 +335,14 @@ impl Class {
             Self::UnixPath => "sun/nio/fs/UnixPath",
             Self::Paths => "java/nio/file/Paths",
             Self::Iterator => "javawc/internal/PathIterator",
+            Self::Watch(kind) => kind.name(),
             Self::Watchable => "java/nio/file/Watchable",
             Self::InvalidPath => "java/nio/file/InvalidPathException",
             Self::ProviderMismatch => "java/nio/file/ProviderMismatchException",
             Self::FileSystem => "java/nio/file/FileSystem",
             Self::FileSystems => "java/nio/file/FileSystems",
             Self::Provider => "java/nio/file/spi/FileSystemProvider",
+            Self::FileTypeDetector => "java/nio/file/spi/FileTypeDetector",
             Self::WasiFileSystem => "javawc/internal/WasiFileSystem",
             Self::WasiProvider => "javawc/internal/WasiFileSystemProvider",
             Self::UserPrincipal => "java/nio/file/attribute/UserPrincipal",
@@ -368,6 +391,7 @@ impl Class {
 
     pub fn access(self) -> u16 {
         match self {
+            Self::Watch(kind) => kind.access(),
             Self::Channel(class) => class.access(),
             Self::FileStore(class) => class.access(),
             Self::BasicFile(class) => class.access(),
@@ -411,7 +435,9 @@ impl Class {
             | Self::Files
             | Self::FileTime
             | Self::PosixPermissions => PUBLIC | FINAL,
-            Self::FileSystem | Self::PrincipalLookup | Self::Provider => PUBLIC | ABSTRACT,
+            Self::FileSystem | Self::PrincipalLookup | Self::Provider | Self::FileTypeDetector => {
+                PUBLIC | ABSTRACT
+            }
             Self::SimpleFileVisitor
             | Self::PrincipalMissing
             | Self::InvalidPath
@@ -445,8 +471,10 @@ impl Class {
             Self::FileSystemNotFound | Self::FileSystemAlreadyExists | Self::ProviderNotFound => {
                 Builtin::RuntimeException
             }
-            Self::ClosedFileSystem => Builtin::IllegalStateException,
-            Self::BasicFile(basic::Kind::PosixView) => {
+            Self::ClosedFileSystem | Self::Watch(watch::Kind::Closed) => {
+                Builtin::IllegalStateException
+            }
+            Self::BasicFile(basic::Kind::PosixView | basic::Kind::DosView) => {
                 Builtin::NioPath(Self::BasicFile(basic::Kind::UnixView))
             }
             Self::WasiLookup => Builtin::NioPath(Self::PrincipalLookup),
@@ -459,6 +487,7 @@ impl Class {
 
     pub fn interfaces(self) -> &'static [Builtin] {
         match self {
+            Self::Watch(kind) => kind.interfaces(),
             Self::Channel(class) => class.interfaces(),
             Self::FileStore(class) => class.interfaces(),
             Self::BasicFile(class) => class.interfaces(),
@@ -507,6 +536,7 @@ impl Class {
 
     pub fn fields(self) -> &'static [ValType] {
         match self {
+            Self::Watch(kind) => kind.fields(),
             Self::Channel(class) => class.fields(),
             Self::FileStore(class) => class.fields(),
             Self::FileTime => file_time::FIELDS,
@@ -543,6 +573,8 @@ impl Class {
 pub(in crate::wasm::bytecode) enum Method {
     Abstract,
     Make(u16),
+    Default(defaults::Method),
+    Watch(watch::Method),
     String,
     ToFile,
     RealPath(bool),
@@ -557,7 +589,6 @@ pub(in crate::wasm::bytecode) enum Method {
     InvalidField(u32),
     InvalidMessage,
     System(system::Method),
-    FileTest(i32),
     Access(access::Method),
     Options(Class, bool),
     Channel(channel::Method),
@@ -693,24 +724,6 @@ impl Method {
 
     const FACTORY: &str = "(Ljava/lang/String;[Ljava/lang/String;)Ljava/nio/file/Path;";
 
-    const FILE_TEST: &str = "(Ljava/nio/file/Path;[Ljava/nio/file/LinkOption;)Z";
-    const FILE_TESTS: &[(&str, &str, Self)] = &[
-        (
-            "isRegularFile",
-            Self::FILE_TEST,
-            Self::FileTest(attribute::IS_FILE),
-        ),
-        (
-            "isDirectory",
-            Self::FILE_TEST,
-            Self::FileTest(attribute::IS_DIRECTORY),
-        ),
-        (
-            "isSymbolicLink",
-            "(Ljava/nio/file/Path;)Z",
-            Self::FileTest(attribute::IS_SYMBOLIC_LINK),
-        ),
-    ];
     const LINK_OPTIONS: &[(&str, &str, Self)] = &[
         (
             "values",
@@ -764,6 +777,9 @@ impl Method {
     ];
 
     pub fn find(class: Class, name: &str, descriptor: &str) -> Option<Self> {
+        if let Some(method) = watch::Method::operation(class, name, descriptor) {
+            return Some(Self::Watch(method));
+        }
         if let Some(method) = access::Method::operation(class, name, descriptor) {
             return Some(Self::Access(method));
         }
@@ -826,6 +842,11 @@ impl Method {
         {
             return Some(Self::Make(if class == Class::Path { 11 } else { 8 }));
         }
+        if class == Class::Path
+            && let Some(method) = defaults::Method::operation(class, name, descriptor)
+        {
+            return Some(Self::Default(method));
+        }
         Self::operations(class)
             .iter()
             .find(|&&(method, signature, _)| (method, signature) == (name, descriptor))
@@ -841,7 +862,6 @@ impl Method {
             Class::Path | Class::UnixPath => Self::PATH_METHODS,
             Class::Iterator => Self::ITER_METHODS,
             Class::InvalidPath => Self::INVALID_METHODS,
-            Class::Files => Self::FILE_TESTS,
             Class::LinkOption => Self::LINK_OPTIONS,
             Class::FileVisitResult => Self::VISIT_RESULTS,
             Class::StandardOpenOption => Self::OPEN_OPTIONS,
@@ -860,6 +880,12 @@ impl Method {
             .iter()
             .map(|&(name, descriptor, _)| (name, descriptor))
             .chain(factory)
+            .chain(
+                defaults::Method::operation_signatures(class).filter(|&(_, desc)| {
+                    matches!(desc, defaults::RESOLVE_STRINGS | defaults::RESOLVE_PATHS)
+                }),
+            )
+            .chain(watch::Method::operation_signatures(class))
             .chain(access::Method::operation_signatures(class))
             .chain(attributes::Method::operation_signatures(class))
             .chain(posix_permissions::Method::operation_signatures(class))
@@ -882,7 +908,13 @@ impl Method {
             .chain(system::pattern_error_signatures(class))
     }
 
-    pub fn access(self) -> u16 {
+    pub fn access(self, release: u16) -> u16 {
+        if let Self::Watch(method) = self {
+            return method.flags(release);
+        }
+        if let Self::Default(method) = self {
+            return method.flags(release);
+        }
         if let Self::Access(method) = self {
             return method.access();
         }
@@ -942,7 +974,7 @@ impl Method {
         }
         PUBLIC
             | match self {
-                Self::Make(_) | Self::FileTest(_) | Self::Options(_, _) => STATIC,
+                Self::Make(_) | Self::Options(_, _) => STATIC,
                 Self::Abstract => ABSTRACT,
                 Self::RealPath(true) => VARARGS,
                 Self::RealPath(false) => ABSTRACT | VARARGS,
@@ -953,9 +985,11 @@ impl Method {
     pub fn since(self) -> u16 {
         match self {
             Self::Make(release) => release,
+            Self::Default(defaults::Method::ResolveMany(_)) => 22,
             Self::Channel(method) => method.since(),
             Self::Access(method) => method.since(),
             Self::Contents(method) => method.since(),
+            Self::Output(output::Method::Text(_)) => 11,
             Self::FileInput(method) => method.since(),
             Self::Store(method) => method.since(),
             Self::System(method) => method.since(),
@@ -1055,6 +1089,8 @@ impl Method {
             | Self::Temporary(_) => {
                 unreachable!("method is emitted separately")
             }
+            Self::Watch(method) => locals = method.emit(linker, &mut code)?,
+            Self::Default(method) => locals = method.emit(linker, &mut code)?,
             Self::RealPath(true) => locals = directory::real_path(&layout, linker, &mut code)?,
             Self::Options(class, by_name) => {
                 let option = Builtin::NioPath(class);
@@ -1063,65 +1099,6 @@ impl Method {
                 } else {
                     super::super::enums::values(option, linker, &mut code)?;
                 }
-            }
-            Self::FileTest(operation) => {
-                nonnull(0, linker, &mut code);
-                code.extend([
-                    W::LocalGet(0),
-                    W::RefTestNonNull(HeapType::Concrete(layout.path)),
-                    W::I32Eqz,
-                    W::If(BlockType::Empty),
-                ]);
-                code.extend(exceptions::throw_new(
-                    linker.exception(Builtin::NioPath(Class::ProviderMismatch)),
-                ));
-                code.push(W::End);
-                if operation != attribute::IS_SYMBOLIC_LINK {
-                    nonnull(1, linker, &mut code);
-                    let option_array = linker.classes.load("[Ljava/nio/file/LinkOption;")?;
-                    code.extend([
-                        W::LocalGet(1),
-                        cast(option_array),
-                        W::ArrayLen,
-                        W::LocalSet(3),
-                    ]);
-                    code.extend([
-                        W::Block(BlockType::Empty),
-                        W::Loop(BlockType::Empty),
-                        W::LocalGet(2),
-                        W::LocalGet(3),
-                        W::I32GeU,
-                        W::BrIf(1),
-                        W::LocalGet(1),
-                        cast(linker.classes.reference_array().unwrap()),
-                        W::LocalGet(2),
-                        W::ArrayGet(linker.classes.reference_array().unwrap()),
-                        W::RefIsNull,
-                        W::If(BlockType::Empty),
-                    ]);
-                    code.extend(exceptions::throw_new(
-                        linker.exception(Builtin::NullPointerException),
-                    ));
-                    code.extend([
-                        W::End,
-                        W::LocalGet(2),
-                        W::I32Const(1),
-                        W::I32Add,
-                        W::LocalSet(2),
-                        W::Br(0),
-                        W::End,
-                        W::End,
-                    ]);
-                    locals.extend([ValType::I32; 2]);
-                }
-                layout.path_units(0, &mut code);
-                code.push(W::I32Const(operation));
-                if operation == attribute::IS_SYMBOLIC_LINK {
-                    code.push(W::I32Const(0));
-                } else {
-                    code.extend([W::LocalGet(3), W::I32Eqz]);
-                }
-                code.push(W::Call(linker.import(Import::NioFileTest)));
             }
             Self::Make(_) => {
                 nonnull(0, linker, &mut code);
@@ -1246,37 +1223,7 @@ impl Method {
                 code.extend([W::LocalGet(0), W::I32Const(0), W::StructNew(iterator)]);
             }
             Self::HasNext | Self::Next => {
-                let iterator = linker
-                    .classes
-                    .load_builtin(Builtin::NioPath(Class::Iterator));
-                code.extend(field(iterator, 0, 0));
-                code.extend(field_ops(layout.path, 0));
-                code.extend(standard::backing(layout.string, layout.chars));
-                code.push(W::RefNull(HeapType::Concrete(layout.chars)));
-                if matches!(self, Self::HasNext) {
-                    code.extend([
-                        W::I32Const(abi::COUNT),
-                        W::Call(linker.import(Import::NioPathNumber)),
-                    ]);
-                    code.extend(field(iterator, 0, 1));
-                    code.push(W::I32GtU);
-                } else {
-                    code.push(W::I32Const(abi::ELEMENT));
-                    code.extend(field(iterator, 0, 1));
-                    code.extend([W::I32Const(0), W::Call(linker.import(Import::NioPathText))]);
-                    layout.finish_path(1, Some(Builtin::NoSuchElementException), linker, &mut code);
-                    code.extend([W::LocalGet(0), cast(iterator)]);
-                    code.extend(field(iterator, 0, 1));
-                    code.extend([
-                        W::I32Const(1),
-                        W::I32Add,
-                        W::StructSet {
-                            struct_type_index: iterator,
-                            field_index: 1,
-                        },
-                    ]);
-                    locals.push(PAYLOAD);
-                }
+                defaults::iterate(matches!(self, Self::Next), linker, &mut code)?;
             }
             Self::InvalidConstructor(index) => {
                 nonnull(1, linker, &mut code);
@@ -1353,6 +1300,7 @@ pub(in crate::wasm::bytecode) fn signature(
         .or_else(|| links::signature(owner, name, descriptor))
         .or_else(|| temporary::signature(owner, name, descriptor))
         .or_else(|| contents::signature(owner, name, descriptor))
+        .or_else(|| output::signature(owner, name, descriptor))
         .or_else(|| file_store::signature(owner, name, descriptor))
         .or_else(|| attributes::signature(owner, name, descriptor))
         .or_else(|| posix_permissions::signature(owner, name, descriptor))
@@ -1367,10 +1315,19 @@ pub(in crate::wasm::bytecode) fn checked_exceptions(
     name: &str,
     descriptor: &str,
 ) -> Option<&'static [&'static str]> {
+    if matches!(
+        owner,
+        "java/nio/file/Files" | "java/nio/file/spi/FileTypeDetector"
+    ) && name == "probeContentType"
+        && descriptor == system::PROBE
+    {
+        return Some(&["java/io/IOException"]);
+    }
     if (owner, name, descriptor) == ("java/nio/channels/AsynchronousChannel", "close", "()V") {
         return Some(&["java/io/IOException"]);
     }
-    directory::checked_exceptions(owner, name, descriptor)
+    watch::checked_exceptions(owner, name, descriptor)
+        .or_else(|| directory::checked_exceptions(owner, name, descriptor))
         .or_else(|| links::checked_exceptions(owner, name, descriptor))
         .or_else(|| move_file::checked_exceptions(owner, name, descriptor))
         .or_else(|| temporary::checked_exceptions(owner, name, descriptor))

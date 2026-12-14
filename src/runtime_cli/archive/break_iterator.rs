@@ -110,21 +110,17 @@ impl Boundaries {
         let mut positions = vec![0];
         let checksum = if grapheme {
             let rules = Grapheme::new(release);
-            let mut start = 0;
-            while start < text.len() {
-                start = rules.next(text, start);
-                positions.push(start);
-            }
+            positions.extend(rules.boundaries(text));
             i64::from(positions.iter().fold(1_i32, |hash, &position| {
                 hash.wrapping_mul(31).wrapping_add(offset + position as i32)
             }))
         } else {
             let rules = Rules::load(version, kind, thai);
-            let dictionary = thai.then(Dictionary::load);
+            let mut dictionary = thai.then(Dictionary::load);
             let mut start = 0;
             while start < text.len() {
                 let (end, words) = rules.scan(text, start);
-                if let Some(dictionary) = &dictionary
+                if let Some(dictionary) = &mut dictionary
                     && words > 1
                     && end - start > 1
                 {

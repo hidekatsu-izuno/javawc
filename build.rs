@@ -1,4 +1,8 @@
+#[path = "build/character_data.rs"]
+mod character_data;
+
 fn main() {
+    character_data::generate();
     println!("cargo:rustc-check-cfg=cfg(javawc_openssl3)");
     println!("cargo:rerun-if-env-changed=DEP_OPENSSL_VERSION_NUMBER");
     let version = std::env::var("DEP_OPENSSL_VERSION_NUMBER")

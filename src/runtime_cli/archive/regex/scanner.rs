@@ -1,4 +1,4 @@
-//! Find Java Scanner lines and tokens in a finite UTF-16 input.
+//! Find Java Scanner lines and tokens in a UTF-16 input window.
 
 use javawc::wasm::archive_runtime::{Import, MODULE, regex as abi};
 use wasmtime::{Caller, ExternRef, Linker, Result, ensure, error::Context};
@@ -16,25 +16,47 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
     )?;
     linker.func_wrap(
         MODULE,
+        Import::ScannerNumber.name(),
+        |mut caller: Caller<'_, T>, token: GuestArray, format: i32, decimal: i32, grouping: i32| {
+            let text = units(&mut caller, &token)?;
+            let normalized = normalize(&text, format, decimal as u16, grouping as u16);
+            normalized
+                .map(|value| super::char_array_from_slice(&mut caller, &token, &value))
+                .transpose()
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
         Import::ScannerScan.name(),
         |caller: Caller<'_, T>,
          input: Handle,
          delimiter: Option<Handle>,
          position: i32,
-         legacy: i32| {
+         flags: i32| {
             let text = input
                 .data(&caller)?
                 .and_then(|input| input.downcast_ref::<Vec<u16>>())
                 .context("invalid scanner source")?;
             let position = usize::try_from(position)?;
             ensure!(position <= text.len(), "invalid scanner position");
-            let (start, end, after) = if let Some(delimiter) = delimiter {
+            let open = flags & abi::SCANNER_OPEN != 0;
+            let (start, end, after, incomplete) = if let Some(delimiter) = delimiter {
                 let delimiter = program(&caller, &delimiter)?;
-                token(&delimiter, text, position)
+                let presence = flags & abi::SCANNER_PRESENCE != 0;
+                token(&delimiter, text, position, presence)
             } else {
-                line(text, position)
+                let (start, end, after) = line(text, position);
+                let partial = end.is_none_or(|end| {
+                    end == text.len() || (end + 1 == text.len() && text[end] == 0x0d)
+                });
+                (start, end, after, partial)
             };
-            if legacy != 0 && end.is_some_and(|end| splits_surrogate(text, start, end)) {
+            if open && incomplete {
+                return Ok((position as i32, abi::SCANNER_NEED_INPUT, position as i32));
+            }
+            if flags & abi::SCANNER_LEGACY != 0
+                && end.is_some_and(|end| splits_surrogate(text, start, end))
+            {
                 return Ok((start as i32, -2, start as i32));
             }
             Ok((start as i32, end.map_or(-1, |end| end as i32), after as i32))
@@ -71,7 +93,12 @@ fn line(text: &[u16], start: usize) -> (usize, Option<usize>, usize) {
     (start, Some(end), end + width)
 }
 
-fn token(delimiter: &Program, text: &[u16], mut start: usize) -> (usize, Option<usize>, usize) {
+fn token(
+    delimiter: &Program,
+    text: &[u16],
+    mut start: usize,
+    presence: bool,
+) -> (usize, Option<usize>, usize, bool) {
     let mut matcher = Matcher::new(text.len());
     matcher.anchoring = false;
     matcher.transparent = true;
@@ -80,7 +107,11 @@ fn token(delimiter: &Program, text: &[u16], mut start: usize) -> (usize, Option<
         start = matcher.last;
     }
     if start == text.len() {
-        return (start, None, start);
+        return (start, None, start, true);
+    }
+    if presence {
+        // hasNext() needs a token start, not a complete token.
+        return (start, Some(start), start, false);
     }
     matcher.reset(text.len());
     matcher.from = start;
@@ -94,5 +125,90 @@ fn token(delimiter: &Program, text: &[u16], mut start: usize) -> (usize, Option<
     } else {
         text.len()
     };
-    (start, Some(end), end)
+    (start, Some(end), end, !found || matcher.ends.required)
+}
+
+// Positive formats are integer radices. Zero is BigDecimal, -1 additionally
+// accepts floating-point special values and Java hexadecimal literals.
+fn normalize(text: &[u16], format: i32, decimal: u16, grouping: u16) -> Option<Vec<u16>> {
+    use super::super::big_integer::digit;
+    let mut result = Vec::with_capacity(text.len());
+    let mut rest = text;
+    if let Some((&sign @ (43 | 45), tail)) = rest.split_first() {
+        result.push(sign);
+        rest = tail;
+    }
+    if format < 0 {
+        let literal = String::from_utf16(rest).ok()?;
+        if matches!(literal.as_str(), "NaN" | "Infinity") {
+            return Some(text.to_vec());
+        }
+        if literal.starts_with("0x") || literal.starts_with("0X") {
+            let (mantissa, exponent) = literal[2..].split_once(['p', 'P'])?;
+            let (whole, fraction) = mantissa.split_once('.')?;
+            let exponent = exponent.strip_prefix(['+', '-']).unwrap_or(exponent);
+            return (!fraction.is_empty()
+                && !exponent.is_empty()
+                && whole
+                    .bytes()
+                    .chain(fraction.bytes())
+                    .all(|v| v.is_ascii_hexdigit())
+                && exponent.bytes().all(|v| v.is_ascii_digit()))
+            .then(|| text.to_vec());
+        }
+    }
+    let radix = if format > 0 {
+        u32::try_from(format).ok()?
+    } else {
+        10
+    };
+    if !(2..=36).contains(&radix) {
+        return None;
+    }
+    let mut exponent = false;
+    let mut fraction = false;
+    let mut grouped = false;
+    let mut width = 0;
+    let mut digits = 0;
+    let mut first_zero = false;
+    for &ch in rest {
+        if let Some(n) = digit(ch, radix) {
+            if digits == 0 {
+                first_zero = n == 0;
+            }
+            digits += 1;
+            width += 1;
+            result.push(char::from_digit(n, radix)? as u16);
+        } else if ch == grouping && !fraction && !exponent {
+            if first_zero || !(1..=3).contains(&width) || (grouped && width != 3) {
+                return None;
+            }
+            grouped = true;
+            width = 0;
+        } else if format <= 0 && !exponent && (ch == decimal || matches!(ch, 69 | 101)) {
+            if grouped && width != 3 {
+                return None;
+            }
+            grouped = false;
+            if ch == decimal {
+                if fraction {
+                    return None;
+                }
+                fraction = true;
+                result.push(46);
+            } else {
+                if digits == 0 {
+                    return None;
+                }
+                exponent = true;
+                digits = 0;
+                result.push(101);
+            }
+        } else if exponent && matches!(ch, 43 | 45) && result.last() == Some(&101) {
+            result.push(ch);
+        } else {
+            return None;
+        }
+    }
+    (digits != 0 && (!grouped || width == 3)).then_some(result)
 }

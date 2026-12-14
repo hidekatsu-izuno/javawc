@@ -1,7 +1,7 @@
 use super::*;
 
-const BUFFER: u32 = 1;
-const COUNT: u32 = 2;
+const BUFFER: u32 = OUT + 1;
+const COUNT: u32 = OUT + 2;
 const CAPACITY: i32 = 8192;
 
 pub(super) fn init<R: Read + Seek>(
@@ -12,6 +12,7 @@ pub(super) fn init<R: Read + Seek>(
 ) -> Result<Vec<ValType>> {
     let chars = linker.classes.load("[C")?;
     documents::nonnull(1, linker, code);
+    init_lock(class, 1, code);
     if sized {
         code.extend([
             W::LocalGet(2),
@@ -40,12 +41,15 @@ pub(super) fn init<R: Read + Seek>(
 }
 
 pub(super) fn wrap<R: Read + Seek>(
+    scratch: u32,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<()> {
     let class = linker.builtin_instance(Builtin::Writer(BufferedWriter));
     let chars = linker.classes.load("[C")?;
     code.extend([
+        W::LocalTee(scratch),
+        W::LocalGet(scratch),
         W::I32Const(CAPACITY),
         W::ArrayNewDefault(chars),
         W::I32Const(0),

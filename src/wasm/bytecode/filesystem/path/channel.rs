@@ -7,8 +7,10 @@ mod mapping;
 pub(in crate::wasm::bytecode) mod socket;
 mod transfer;
 
+pub(super) use asynchronous::{
+    class_signature as async_class_signature, signature as async_signature,
+};
 pub(in crate::wasm::bytecode) use mapping::MODES as MAP_MODES;
-pub(super) use asynchronous::{class_signature as async_class_signature, signature as async_signature};
 use transfer::{FROM as TRANSFER_FROM, TO as TRANSFER_TO};
 
 use super::input::CHANNEL_SET;
@@ -16,7 +18,7 @@ use super::input::CHANNEL_SET;
 use std::io::{Read, Seek};
 
 use anyhow::Result;
-use wasm_encoder::{BlockType, Instruction as W, ValType};
+use wasm_encoder::{BlockType, HeapType, Instruction as W, ValType};
 
 use crate::{
     java::classfile::{
@@ -54,6 +56,8 @@ const FILE: &str = "(J)Ljava/nio/channels/FileChannel;";
 const SEEKABLE: &str = "(J)Ljava/nio/channels/SeekableByteChannel;";
 const CLOSED: u32 = 0;
 const FLAGS: u32 = 1;
+// Private to the Wasm channel. Set after opening, never passed as an open option.
+const UNINTERRUPTIBLE: i32 = 1 << 30;
 pub(super) const HANDLE: u32 = 2;
 const OWNER: u32 = 3;
 
@@ -73,6 +77,10 @@ pub(in crate::wasm::bytecode) enum Kind {
     Adapters,
     InputAdapter,
     OutputAdapter,
+    AsyncInputAdapter,
+    AsyncOutputAdapter,
+    StreamReader,
+    StreamWriter,
     FileLock,
     NativeLock,
     OverlappingLock,
@@ -113,6 +121,10 @@ impl Kind {
             Adapters => "java/nio/channels/Channels",
             InputAdapter => "javawc/internal/ChannelInputStream",
             OutputAdapter => "javawc/internal/ChannelOutputStream",
+            AsyncInputAdapter => "java/nio/channels/Channels$1",
+            AsyncOutputAdapter => "java/nio/channels/Channels$2",
+            StreamReader => "java/nio/channels/Channels$ReadableByteChannelImpl",
+            StreamWriter => "java/nio/channels/Channels$WritableByteChannelImpl",
             FileLock => "java/nio/channels/FileLock",
             NativeLock => "sun/nio/ch/FileLockImpl",
             OverlappingLock => "java/nio/channels/OverlappingFileLockException",
@@ -136,6 +148,7 @@ impl Kind {
             Socket(kind) => kind.access(),
             AbstractInterruptible | File | FileLock | AsyncFile => PUBLIC | ABSTRACT,
             Adapters => PUBLIC | FINAL,
+            StreamReader | StreamWriter | AsyncInputAdapter | AsyncOutputAdapter => 0,
             WasiFile | InputAdapter | OutputAdapter | NativeLock | WasiAsyncFile
             | AsyncFileFuture | AsyncFileTask => FINAL,
             OverlappingLock | LockInterrupted | AsyncClose | ClosedByInterrupt | MapMode => PUBLIC,
@@ -146,10 +159,10 @@ impl Kind {
     pub(super) fn parent(self) -> Builtin {
         match self {
             Socket(kind) => kind.parent(),
-            File => builtin(AbstractInterruptible),
+            File | StreamReader | StreamWriter => builtin(AbstractInterruptible),
             WasiFile => builtin(File),
-            InputAdapter => Builtin::InputStream,
-            OutputAdapter => Builtin::OutputStream,
+            InputAdapter | AsyncInputAdapter => Builtin::InputStream,
+            OutputAdapter | AsyncOutputAdapter => Builtin::OutputStream,
             NativeLock => builtin(FileLock),
             OverlappingLock => Builtin::IllegalStateException,
             LockInterrupted => Builtin::IOException,
@@ -172,6 +185,8 @@ impl Kind {
                 Builtin::NioPath(Class::Channel(Writable)),
             ],
             Seekable => &[Builtin::NioPath(Class::Channel(Byte))],
+            StreamReader => &[Builtin::NioPath(Class::Channel(Readable))],
+            StreamWriter => &[Builtin::NioPath(Class::Channel(Writable))],
             Scattering => &[Builtin::NioPath(Class::Channel(Readable))],
             Gathering => &[Builtin::NioPath(Class::Channel(Writable))],
             AbstractInterruptible => &[
@@ -196,7 +211,8 @@ impl Kind {
             Socket(kind) => kind.fields(),
             AbstractInterruptible => &[ValType::I32],
             WasiFile => &[ValType::I32, EXTERN, PAYLOAD],
-            InputAdapter | OutputAdapter => &[PAYLOAD],
+            InputAdapter | OutputAdapter | AsyncInputAdapter | AsyncOutputAdapter => &[PAYLOAD],
+            StreamReader | StreamWriter => &[PAYLOAD, PAYLOAD],
             FileLock => locking::FIELDS,
             NativeLock => locking::NATIVE_FIELDS,
             MapMode => mapping::FIELDS,
@@ -233,6 +249,7 @@ pub(in crate::wasm::bytecode) enum Method {
 impl Method {
     pub(super) fn since(self) -> u16 {
         match self {
+            Self::Adapter(adapters::Method::Text(_, adapters::Encoding::Charset)) => 10,
             Self::Socket(method) => method.since(),
             _ => 8,
         }
@@ -401,7 +418,7 @@ impl Method {
                 }
                 check_open(linker, &mut code);
                 check_mode(read, linker, &mut code);
-                check_interrupted(linker, &mut code)?;
+                check_file_interrupted(linker, &mut code)?;
                 nonnull(1, linker, &mut code);
                 let length = if positioned { 3 } else { 2 };
                 let count = length + 1;
@@ -466,7 +483,7 @@ impl Method {
                     check_mode(false, linker, &mut code);
                 }
                 if operation != abi::CLOSE {
-                    check_interrupted(linker, &mut code)?;
+                    check_file_interrupted(linker, &mut code)?;
                 }
                 handle(linker, &mut code);
                 code.push(W::I32Const(operation));
@@ -701,6 +718,56 @@ fn check_open<R: Read + Seek>(linker: &mut Linker<R>, code: &mut Vec<W<'static>>
     code.push(W::End);
 }
 
+/// JDK file helpers disable interruptible channel I/O on their own file channels.
+/// Explicit Channels adapters and channels supplied by other providers are unchanged.
+pub(super) fn mark_stream_channel<R: Read + Seek>(
+    local: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) {
+    if linker.classes.target_release() < 11 {
+        return;
+    }
+    let file = linker.classes.load_builtin(builtin(WasiFile));
+    code.extend([
+        W::LocalGet(local),
+        W::RefTestNonNull(HeapType::Concrete(file)),
+        W::If(BlockType::Empty),
+        W::LocalGet(local),
+        cast(file),
+    ]);
+    field(file, FLAGS, local, code);
+    code.extend([
+        W::I32Const(UNINTERRUPTIBLE),
+        W::I32Or,
+        W::StructSet {
+            struct_type_index: file,
+            field_index: FLAGS,
+        },
+        W::End,
+    ]);
+}
+
+fn check_file_interrupted<R: Read + Seek>(
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    if linker.classes.target_release() < 11 {
+        return check_interrupted(linker, code);
+    }
+    let file = linker.classes.load_builtin(builtin(WasiFile));
+    field(file, FLAGS, 0, code);
+    code.extend([
+        W::I32Const(UNINTERRUPTIBLE),
+        W::I32And,
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+    ]);
+    check_interrupted(linker, code)?;
+    code.push(W::End);
+    Ok(())
+}
+
 fn check_interrupted<R: Read + Seek>(
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
@@ -896,7 +963,7 @@ fn vector<R: Read + Seek>(
     code.push(W::End);
     check_open(linker, code);
     check_mode(read, linker, code);
-    check_interrupted(linker, code)?;
+    check_file_interrupted(linker, code)?;
     code.extend([W::LocalGet(2), W::LocalGet(3), W::I32Add, W::LocalSet(END)]);
     // Validate all selected buffers before transferring the first byte.
     for validate in [true, false] {

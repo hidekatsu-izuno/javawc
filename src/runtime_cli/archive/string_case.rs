@@ -17,6 +17,7 @@ type Record = [u8; 24];
 
 pub(super) struct CaseData {
     release_index: usize,
+    index: &'static CaseIndex,
     mappings: &'static [Record],
     properties: &'static [[u8; 8]],
     expansions: &'static [[u8; 2]],
@@ -41,13 +42,103 @@ pub(super) fn release_index(release: i32) -> Result<usize> {
     })
 }
 
-fn u32_at(record: &[u8], offset: usize) -> u32 {
-    u32::from_be_bytes(
-        record[offset..offset + 4]
-            .try_into()
-            .expect("OpenJDK case field"),
-    )
+const fn u32_at(record: &[u8], offset: usize) -> u32 {
+    u32::from_be_bytes([
+        record[offset],
+        record[offset + 1],
+        record[offset + 2],
+        record[offset + 3],
+    ])
 }
+
+// All supported tables have their last change below U+20000. The const
+// builder checks the bounds and ordering when the runtime is compiled.
+const PAGES: usize = 0x20000 / 64;
+
+struct Index {
+    // Number of records before the page, including for empty pages.
+    starts: [u16; PAGES],
+    // Mask zero is shared by all empty pages.
+    mask_ids: [u8; PAGES],
+    masks: [u64; 256],
+}
+
+impl Index {
+    const fn build<const N: usize>(records: &[[u8; N]]) -> Self {
+        let mut index = Self {
+            starts: [0; PAGES],
+            mask_ids: [0; PAGES],
+            masks: [0; 256],
+        };
+        assert!(records.len() <= u16::MAX as usize);
+        let mut next_mask = 1;
+        let mut i = 0;
+        while i < records.len() {
+            let code = u32_at(&records[i], 0) as usize;
+            assert!(i == 0 || code > u32_at(&records[i - 1], 0) as usize);
+            let page = code / 64;
+            if index.mask_ids[page] == 0 {
+                assert!(next_mask < index.masks.len());
+                index.mask_ids[page] = next_mask as u8;
+                next_mask += 1;
+            }
+            index.masks[index.mask_ids[page] as usize] |= 1 << (code % 64);
+            i += 1;
+        }
+        let mut page = 1;
+        while page < PAGES {
+            let previous = index.masks[index.mask_ids[page - 1] as usize];
+            index.starts[page] = index.starts[page - 1] + previous.count_ones() as u16;
+            page += 1;
+        }
+        index
+    }
+
+    // Exact mappings need a set bit. Properties apply from a change point
+    // through the last code point before the next change, even across pages.
+    fn exact(&self, code: u32) -> Option<usize> {
+        let page = code as usize / 64;
+        let mask = self.masks[*self.mask_ids.get(page)? as usize];
+        let bit = 1u64 << (code % 64);
+        if mask & bit == 0 {
+            return None;
+        }
+        Some(self.starts[page] as usize + (mask & (bit - 1)).count_ones() as usize)
+    }
+
+    fn through(&self, code: u32) -> usize {
+        let page = code as usize / 64;
+        let mask = self.masks[self.mask_ids[page] as usize];
+        let through = u64::MAX >> (63 - code % 64);
+        self.starts[page] as usize + (mask & through).count_ones() as usize
+    }
+}
+
+struct CaseIndex {
+    mappings: Index,
+    properties: Index,
+}
+
+impl CaseIndex {
+    const fn build(data: &[u8]) -> Self {
+        let (_, data_records) = data.split_at(8);
+        let (mappings, rest) = data_records.split_at(u32_at(data, 0) as usize * 24);
+        let (properties, _) = rest.split_at(u32_at(data, 4) as usize * 8);
+        assert!(u32_at(properties, 0) == 0 && u32_at(properties, properties.len() - 4) == 0);
+        Self {
+            mappings: Index::build(mappings.as_chunks::<24>().0),
+            properties: Index::build(properties.as_chunks::<8>().0),
+        }
+    }
+}
+
+static INDEXES: [CaseIndex; 5] = [
+    CaseIndex::build(CASES[0]),
+    CaseIndex::build(CASES[1]),
+    CaseIndex::build(CASES[2]),
+    CaseIndex::build(CASES[3]),
+    CaseIndex::build(CASES[4]),
+];
 
 impl CaseData {
     pub(super) fn load(release: i32) -> Result<Self> {
@@ -57,6 +148,7 @@ impl CaseData {
         let (properties, expansions) = rest.split_at(u32_at(data, 4) as usize * 8);
         Ok(Self {
             release_index,
+            index: &INDEXES[release_index],
             mappings: mappings.as_chunks::<24>().0,
             properties: properties.as_chunks::<8>().0,
             expansions: expansions.as_chunks::<2>().0,
@@ -64,10 +156,7 @@ impl CaseData {
     }
 
     fn mapping(&self, code: u32) -> Option<&Record> {
-        self.mappings
-            .binary_search_by_key(&code, |record| u32_at(record, 0))
-            .ok()
-            .map(|index| &self.mappings[index])
+        self.index.mappings.exact(code).map(|i| &self.mappings[i])
     }
 
     pub(super) fn simple(&self, code: u32, operation: i32) -> u32 {
@@ -105,12 +194,10 @@ impl CaseData {
     }
 
     fn properties(&self, code: u32) -> u32 {
-        if code > 0x10ffff {
+        if code as usize >= PAGES * 64 {
             return 0;
         }
-        let index = self
-            .properties
-            .partition_point(|record| u32_at(record, 0) <= code);
+        let index = self.index.properties.through(code);
         u32_at(&self.properties[index - 1], 4)
     }
 
@@ -181,6 +268,20 @@ pub(super) fn change(
     upper: bool,
     data: &CaseData,
 ) -> Option<Vec<u16>> {
+    // Turkish and Azeri can map ASCII I/i outside ASCII. For all other
+    // locales an all-ASCII input needs neither context nor expansions.
+    if !matches!(language, "tr" | "az") && text.iter().all(|&unit| unit < 128) {
+        let start = if upper { b'a' } else { b'A' } as u16;
+        let changes = |unit: u16| unit.wrapping_sub(start) < 26;
+        let first = text.iter().position(|&unit| changes(unit))?;
+        let mut output = text.to_vec();
+        for unit in &mut output[first..] {
+            if changes(*unit) {
+                *unit ^= 0x20;
+            }
+        }
+        return Some(output);
+    }
     let final_sigmas = if !upper && text.contains(&(CAPITAL_SIGMA as u16)) {
         final_sigmas(text, data, language == "th")
     } else {
@@ -456,4 +557,63 @@ fn including(text: &[u16], index: &mut usize) -> u32 {
     let (code, width) = point_at(text, *index);
     *index += width - 1;
     code
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ascii_change_preserves_identity_and_locale_exceptions() -> Result<()> {
+        let data = CaseData::load(25)?;
+        let ascii: Vec<u16> = (0..128).collect();
+        for upper in [false, true] {
+            let expected: Vec<_> = (0u8..128)
+                .map(|c| {
+                    u16::from(if upper {
+                        c.to_ascii_uppercase()
+                    } else {
+                        c.to_ascii_lowercase()
+                    })
+                })
+                .collect();
+            assert_eq!(change(&ascii, "", upper, &data).unwrap(), expected);
+            assert_eq!(change(&expected, "", upper, &data), None);
+            assert_eq!(change(&[], "", upper, &data), None);
+        }
+        for language in ["tr", "az"] {
+            assert_eq!(change(&[0x69], language, true, &data), Some(vec![0x130]));
+            assert_eq!(change(&[0x49], language, false, &data), Some(vec![0x131]));
+        }
+        assert_eq!(
+            change(&[0x49, 0x301], "lt", false, &data),
+            Some(vec![0x69, 0x307, 0x301])
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn indexed_case_data_matches_every_record_and_gap() -> Result<()> {
+        for release in [8, 11, 17, 21, 25] {
+            let data = CaseData::load(release)?;
+            // Walk the original sorted records independently of the page index.
+            let mut mappings = data.mappings.iter().peekable();
+            let mut changes = data.properties.iter().peekable();
+            let mut flags = 0;
+            for code in 0..=0x10ffff {
+                let expected = mappings.next_if(|record| u32_at(*record, 0) == code);
+                if let Some(change) = changes.next_if(|record| u32_at(*record, 0) == code) {
+                    flags = u32_at(change, 4);
+                }
+                assert_eq!(data.mapping(code), expected, "Java {release}, U+{code:04X}");
+                assert_eq!(data.properties(code), flags, "Java {release}, U+{code:04X}");
+            }
+            assert!(mappings.next().is_none() && changes.next().is_none());
+            for code in [0x110000, i32::MAX as u32, u32::MAX] {
+                assert_eq!(data.properties(code), 0);
+                assert_eq!(data.simple(code, abi::UPPER), code);
+            }
+        }
+        Ok(())
+    }
 }

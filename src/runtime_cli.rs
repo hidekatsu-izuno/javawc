@@ -26,6 +26,7 @@ mod servlet_transport;
 mod servlet_routing;
 mod servlet_tls;
 mod signals;
+mod split;
 mod terminal_echo;
 mod timezone;
 mod tls;
@@ -55,7 +56,7 @@ fn current_time_millis() -> i64 {
 const RUNTIME_HELP: &str = "\
 Usage: javawc-cli run [--no-aot-cache] [-Dkey=value] [--env NAME=VALUE] [--dir HOST[::GUEST]] [--module NAME=PATH] [--invoke EXPORT] <file.wasm> [-- args...]
        javawc-cli run [--no-aot-cache] [--java-version 8|11|17|21|25] [--enable-preview] [--no-javax-to-jakarta] [--module-path PATHS] <app.jar|app.war> [-- args...]
-       javawc-cli serve [--no-aot-cache] [-Dkey=value] [--env NAME=VALUE] [--dir HOST[::GUEST]] [--addr ADDRESS] [--handler EXPORT] [--realm PATH] [--https-redirect-origin https://HOST[:PORT]] [--tls-cert PEM_CHAIN --tls-key PEM_KEY] <deployment.wasm>
+       javawc-cli serve [--module NAME=PATH] [--no-aot-cache] [-Dkey=value] [--env NAME=VALUE] [--dir HOST[::GUEST]] [--addr ADDRESS] [--handler EXPORT] [--context-path PATH] [--realm PATH] [--https-redirect-origin https://HOST[:PORT]] [--tls-cert PEM_CHAIN --tls-key PEM_KEY] <deployment.wasm>
 
 Assertion switches are -ea[:SELECTOR], -da[:SELECTOR], -esa, and -dsa.
 Module launch options are --add-modules, --add-reads, --add-exports, --add-opens, and --enable-native-access.
@@ -82,6 +83,7 @@ pub fn run(action: &str, mut args: impl Iterator<Item = OsString>) -> Result<Exi
     let mut addr = None;
     let mut handler = None;
     let mut realm = None;
+    let mut context_path = None;
     let mut https_redirect = None;
     let mut tls_cert = None;
     let mut tls_key = None;
@@ -104,7 +106,7 @@ pub fn run(action: &str, mut args: impl Iterator<Item = OsString>) -> Result<Exi
                 break;
             }
             Some("--no-aot-cache") => aot_enabled = false,
-            Some("--module") if action == "run" => {
+            Some("--module") if matches!(action, "run" | "serve") => {
                 let spec = args.next().ok_or("--module requires NAME=PATH")?;
                 let (name, path) = spec
                     .to_str()
@@ -208,6 +210,17 @@ pub fn run(action: &str, mut args: impl Iterator<Item = OsString>) -> Result<Exi
             }
             Some("--addr") if action == "serve" && addr.is_none() => {
                 addr = Some(args.next().ok_or("--addr requires an address")?);
+            }
+            Some("--context-path") if action == "serve" && context_path.is_none() => {
+                let value = args
+                    .next()
+                    .and_then(|p| p.into_string().ok())
+                    .ok_or("--context-path requires a path")?;
+                let path = if value == "/" { String::new() } else { value };
+                if !servlet_path::valid_context(&path) {
+                    return Err("--context-path requires / or a decoded absolute path without empty, dot or trailing segments".into());
+                }
+                context_path = Some(path);
             }
             Some("--realm") if action == "serve" && realm.is_none() => {
                 realm = Some(PathBuf::from(args.next().ok_or("--realm requires a path")?));
@@ -345,7 +358,13 @@ pub fn run(action: &str, mut args: impl Iterator<Item = OsString>) -> Result<Exi
         return Err("--tls-cert and --tls-key must be specified together".into());
     }
     let tls_paths = tls_cert.as_deref().zip(tls_key.as_deref());
+    if handler.is_some() && context_path.is_some() {
+        return Err("--context-path requires a binary Servlet deployment".into());
+    }
     if let Some(handler) = handler {
+        if !preloads.is_empty() {
+            return Err("--module for serve requires a split Servlet deployment".into());
+        }
         if tls_paths.is_some() {
             return Err("--tls-cert and --tls-key require a binary Servlet deployment".into());
         }
@@ -363,8 +382,19 @@ pub fn run(action: &str, mut args: impl Iterator<Item = OsString>) -> Result<Exi
             &mut environment,
         );
         if imports_embedded_runtime(&bytes) {
-            return serve_embedded(&bytes, addr.as_deref(), &directories, &environment, None, None, None, open_cache().as_ref())
-                .map(|()| ExitCode::SUCCESS);
+            return serve_embedded(
+                &bytes,
+                Default::default(),
+                addr.as_deref(),
+                context_path.as_deref().unwrap_or_default(),
+                &directories,
+                &environment,
+                None,
+                None,
+                None,
+                open_cache().as_ref(),
+            )
+            .map(|()| ExitCode::SUCCESS);
         }
         linked = Some(
             Temporary::create(&bytes)
@@ -372,12 +402,20 @@ pub fn run(action: &str, mut args: impl Iterator<Item = OsString>) -> Result<Exi
         );
     } else if action == "serve" {
         let bytes = read(&module)?;
+        let libraries =
+            split::Libraries::open(&bytes, &module, &preloads).map_err(|e| format!("{e:#}"))?;
+        if !preloads.is_empty() && libraries.is_empty() {
+            return Err("--module for serve requires a split deployment".into());
+        }
         let core = javawc::wasm::binary_servlet_component_core(&bytes);
         launch_properties(
             javawc::wasm::uses_vm_launch_properties(core.unwrap_or(&bytes)),
             &mut environment,
         );
         let binary = core.is_some() || binary_servlet::routes(&bytes).is_some();
+        if !binary && context_path.is_some() {
+            return Err("--context-path requires a binary Servlet deployment".into());
+        }
         if !binary && tls_paths.is_some() {
             return Err("--tls-cert and --tls-key require a binary Servlet deployment".into());
         }
@@ -387,7 +425,9 @@ pub fn run(action: &str, mut args: impl Iterator<Item = OsString>) -> Result<Exi
         if binary || javawc::wasm::is_servlet_component(&bytes) {
             return serve_embedded(
                 &bytes,
+                libraries,
                 addr.as_deref(),
+                context_path.as_deref().unwrap_or_default(),
                 &directories,
                 &environment,
                 realm.as_deref(),
@@ -401,8 +441,19 @@ pub fn run(action: &str, mut args: impl Iterator<Item = OsString>) -> Result<Exi
             return Err("--realm requires a Servlet deployment".into());
         }
         if imports_embedded_runtime(&bytes) {
-            return serve_embedded(&bytes, addr.as_deref(), &directories, &environment, None, None, None, open_cache().as_ref())
-                .map(|()| ExitCode::SUCCESS);
+            return serve_embedded(
+                &bytes,
+                Default::default(),
+                addr.as_deref(),
+                context_path.as_deref().unwrap_or_default(),
+                &directories,
+                &environment,
+                None,
+                None,
+                None,
+                open_cache().as_ref(),
+            )
+            .map(|()| ExitCode::SUCCESS);
         }
     } else if is_component(&module)? {
         let mut app = read(&module)?;
@@ -564,7 +615,9 @@ fn archive_engine(scheduler: bool, java_traces: bool) -> anyhow::Result<wasmtime
 
 fn serve_embedded(
     bytes: &[u8],
+    libraries: split::Libraries,
     addr: Option<&OsStr>,
+    context_path: &str,
     directories: &[(PathBuf, String)],
     environment: &[(String, String)],
     realm: Option<&Path>,
@@ -583,8 +636,19 @@ fn serve_embedded(
         .map(|(certificate, key)| servlet_tls::Tls::load(certificate, key))
         .transpose()
         .map_err(|error| format!("{error:#}"))?;
-    servlet_host::serve(bytes, addr, directories, environment, realm, https_redirect, tls, cache)
-        .map_err(|error| format!("Wasmtime serve failed: {error:#}"))
+    servlet_host::serve(
+        bytes,
+        libraries,
+        addr,
+        context_path,
+        directories,
+        environment,
+        realm,
+        https_redirect,
+        tls,
+        cache,
+    )
+    .map_err(|error| format!("Wasmtime serve failed: {error:#}"))
 }
 
 fn imports_interface(app: &[u8], prefix: &str) -> bool {

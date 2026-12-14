@@ -6,7 +6,7 @@ use anyhow::{Context, Result, bail, ensure};
 use wasm_encoder::{BlockType, HeapType, Instruction as W};
 
 use crate::java::classfile::{
-    ClassFile, DynamicCall, Literal, MethodHandle, MethodRef, Number, PUBLIC,
+    BRIDGE, ClassFile, DynamicCall, Literal, MethodHandle, MethodRef, Number, PUBLIC,
 };
 
 use super::{
@@ -102,24 +102,20 @@ struct Target {
 impl Target {
     fn link<R: Read + Seek>(
         owner: u32,
-        handle: MethodHandle,
+        handle: &MethodHandle,
         linker: &mut Linker<R>,
     ) -> Result<Self> {
-        let MethodHandle {
-            kind,
-            target,
-            interface,
-        } = handle;
+        let (kind, target, interface) = (handle.kind, &handle.target, handle.interface);
         let mut method_type = MethodType::read(&target.descriptor, linker)?;
         let mut constructor = None;
         let function = match kind {
-            6 => Some(linker.call(owner, &target, interface)?),
+            6 => Some(linker.call(owner, target, interface)?),
             5 | 9 => {
                 ensure!(
                     interface == (kind == 9),
                     "lambda method handle has the wrong reference kind"
                 );
-                let (function, receiver) = linker.virtual_call(owner, &target, interface)?;
+                let (function, receiver) = linker.virtual_call(owner, target, interface)?;
                 let receiver = if interface {
                     linker.classes.load(&target.class)?
                 } else {
@@ -129,7 +125,7 @@ impl Target {
                 Some(function)
             }
             7 => {
-                let (function, receiver) = linker.special_call(owner, &target, interface)?;
+                let (function, receiver) = linker.special_call(owner, target, interface)?;
                 method_type.params.insert(0, Type::Reference(receiver));
                 Some(function)
             }
@@ -141,7 +137,7 @@ impl Target {
                 let class = linker.allocate(owner, &target.class)?;
                 constructor = Some((class, linker.initialize(class)));
                 method_type.result = Type::Reference(class);
-                linker.construct(owner, &target, class, class)?
+                linker.construct(owner, target, class, class)?
             }
             _ => bail!("unsupported lambda implementation handle kind {kind}"),
         };
@@ -194,13 +190,20 @@ impl Lambda {
         None
     }
 
-    pub fn declarations(&self, class: &str) -> Vec<(u16, MethodRef)> {
+    pub fn declarations(&self, class: &str, release: u16) -> Vec<(u16, MethodRef)> {
+        // The lambda proxy generator in OpenJDK 17 and 21 omits
+        // ACC_BRIDGE on the additional altMetafactory descriptors.
+        let bridge = if matches!(release, 17 | 21) {
+            0
+        } else {
+            BRIDGE
+        };
         self.descriptors
             .iter()
             .enumerate()
             .map(|(index, descriptor)| {
                 (
-                    PUBLIC | if index != 0 { 0x0040 } else { 0 },
+                    PUBLIC | if index != 0 { bridge } else { 0 },
                     MethodRef {
                         class: class.into(),
                         name: self.name.clone(),
@@ -420,52 +423,161 @@ pub(super) fn compile<R: Read + Seek>(
     match compile_resolved(owner, class, site, linker) {
         Ok(compiled) => Ok(compiled),
         Err(error) => {
-            let Some(missing) = error
-                .downcast_ref::<LinkageFailure>()
-                .filter(|failure| failure.class == Builtin::NoClassDefFoundError)
-                .and_then(|failure| failure.message.as_deref())
-            else {
+            let Some(failure) = error.downcast_ref::<LinkageFailure>() else {
                 return Err(error);
             };
-            // Lambda method types and implementation handles are resolved at
-            // the invokedynamic site. Merely linking its caller cannot fail
-            // when an optional dependency is absent.
+            let kind = failure.class;
+            if failure.definitions.direct.is_none()
+                && !matches!(
+                    kind,
+                    Builtin::NoClassDefFoundError | Builtin::IllegalAccessError
+                )
+            {
+                return Err(error);
+            }
+            let Some(detail) = failure.message.as_deref() else {
+                return Err(error);
+            };
+            let cause = (kind == Builtin::NoClassDefFoundError
+                && failure.definitions.direct.is_none())
+            .then(|| (Builtin::ClassNotFoundException, detail.replace('/', ".")));
             let signature = linker.signature(&site.descriptor)?;
-            let body = missing_type(signature.params.len() as u32, missing, linker);
+            let body = linkage_error(signature.params.len() as u32, kind, detail, cause, linker);
             Ok((signature, body))
         }
     }
 }
 
-fn missing_type<R: Read + Seek>(temporary: u32, missing: &str, linker: &mut Linker<R>) -> Body {
-    let seen = linker.global(Value::Int);
-    let name = super::concat::word(&missing.replace('/', "."), linker);
-    let detail = super::concat::word(missing, linker);
-    let mut code = vec![
-        W::GlobalGet(seen),
-        W::If(BlockType::Result(PAYLOAD)),
-        W::RefNull(NULL_REF),
-        W::Else,
-        W::I32Const(1),
-        W::GlobalSet(seen),
-    ];
+// Resolve failures of the implementation handle separately from failures
+// of its owner, the functional interface, and the instantiated method type.
+fn handle_failure<R: Read + Seek>(
+    handle: &MethodHandle,
+    mut error: anyhow::Error,
+    temporary: u32,
+    linker: &mut Linker<R>,
+) -> Result<Body> {
+    let Some(failure) = error.downcast_ref::<LinkageFailure>() else {
+        return Err(error);
+    };
+    let mut kind = failure.class;
+    if failure.definitions.direct.is_some()
+        || !matches!(
+            kind,
+            Builtin::NoSuchMethodError | Builtin::IncompatibleClassChangeError
+        )
+    {
+        return Err(error);
+    }
+    let mut cause = None;
+    use crate::wasm::dynamic_class::InvocationKind;
+    let (invocation, operation) = match handle.kind {
+        5 => (InvocationKind::Virtual, "invokeVirtual"),
+        6 => (InvocationKind::Static, "invokeStatic"),
+        7 => (InvocationKind::Special, "invokeSpecial"),
+        8 => (InvocationKind::Special, "newInvokeSpecial"),
+        9 => (InvocationKind::Interface, "invokeInterface"),
+        _ => return Err(error),
+    };
+    let target = &handle.target;
+    linker.invocation_error_message(target, invocation, handle.interface, &mut error);
+    let Some(message) = error
+        .downcast_ref::<LinkageFailure>()
+        .and_then(|f| f.message.as_ref())
+    else {
+        return Err(error);
+    };
+    let release = linker.classes.target_release();
+    let owner = target.class.replace('/', ".");
+    let detail = if handle.kind == 8 && kind == Builtin::NoSuchMethodError {
+        let constructor = if release == 8 {
+            format!("<init>{}", target.descriptor)
+        } else {
+            format!(
+                "'{}'",
+                super::link::method_signature_text(CONSTRUCTOR, &target.descriptor)?
+            )
+        };
+        format!("{owner}: method {constructor} not found")
+    } else if release == 8 && kind == Builtin::IncompatibleClassChangeError {
+        // Java 8 MethodHandles.Lookup translates the reference-kind
+        // mismatch into IllegalAccessError, preserving its cause once.
+        cause = Some((kind, message.clone()));
+        kind = Builtin::IllegalAccessError;
+        let shape = MethodType::read(&target.descriptor, linker)?;
+        let simple = |ty: &Type| match ty {
+            Type::Reference(class) => linker.classes.simple_name(*class),
+            Type::Primitive(primitive) => primitive.name().to_owned(),
+        };
+        let args = shape
+            .params
+            .iter()
+            .map(simple)
+            .collect::<Vec<_>>()
+            .join(",");
+        format!(
+            "no such method: {owner}.{}({args}){}/{operation}",
+            target.name,
+            simple(&shape.result)
+        )
+    } else {
+        message.clone()
+    };
+    Ok(linkage_error(temporary, kind, &detail, cause, linker))
+}
+
+fn linkage_error<R: Read + Seek>(
+    temporary: u32,
+    kind: Builtin,
+    message: &str,
+    cause: Option<(Builtin, String)>,
+    linker: &mut Linker<R>,
+) -> Body {
+    let mut code = Vec::new();
+    let legacy = linker.classes.target_release() == 8;
+    let bootstrap = kind == Builtin::BootstrapMethodError;
+    let cause = if let Some((cause_kind, message)) = cause {
+        // Java 8 retries a failed bootstrap. Resolved method handle failures
+        // and later profiles replay only the error type and message.
+        // Failure to define a hidden class raises InternalError and retries
+        // the definition on each invocation, including on current releases.
+        let cached = kind != Builtin::InternalError && !(legacy && bootstrap);
+        if cached {
+            let seen = linker.global(Value::Int);
+            code.extend([
+                W::GlobalGet(seen),
+                W::If(BlockType::Result(PAYLOAD)),
+                W::RefNull(NULL_REF),
+                W::Else,
+                W::I32Const(1),
+                W::GlobalSet(seen),
+            ]);
+        }
+        let name = super::concat::word(&message, linker);
+        code.extend(exceptions::new_throwable(
+            linker.exception(cause_kind),
+            W::RefNull(NULL_REF),
+            W::Call(name),
+            true,
+        ));
+        if cached {
+            code.push(W::End);
+        }
+        code.push(W::LocalSet(temporary));
+        W::LocalGet(temporary)
+    } else {
+        W::RefNull(NULL_REF)
+    };
+    let detail = super::concat::word(message, linker);
     code.extend(exceptions::new_throwable(
-        linker.exception(Builtin::ClassNotFoundException),
-        W::RefNull(NULL_REF),
-        W::Call(name),
-        true,
-    ));
-    code.extend([W::End, W::LocalSet(temporary)]);
-    code.extend(exceptions::new_throwable(
-        linker.exception(Builtin::NoClassDefFoundError),
-        W::LocalGet(temporary),
+        linker.exception(kind),
+        cause,
         W::Call(detail),
         true,
     ));
-    if linker.classes.target_release() == 8 {
+    if legacy && !bootstrap {
         code.push(W::LocalSet(temporary));
         let detail = super::concat::word(
-            &format!("java.lang.NoClassDefFoundError: {missing}"),
+            &format!("{}: {message}", kind.name().replace('/', ".")),
             linker,
         );
         code.extend(exceptions::new_throwable(
@@ -477,6 +589,97 @@ fn missing_type<R: Read + Seek>(temporary: u32, missing: &str, linker: &mut Link
     }
     code.extend([W::Throw(TAG), W::End]);
     Body::new([PAYLOAD], code)
+}
+
+fn conversion_failure<R: Read + Seek>(
+    factory: &MethodType,
+    detail: String,
+    linker: &mut Linker<R>,
+) -> (Signature, Body) {
+    let message = if linker.classes.target_release() == 8 {
+        "call site initialization exception"
+    } else {
+        "bootstrap method initialization exception"
+    };
+    let body = linkage_error(
+        factory.params.len() as u32,
+        Builtin::BootstrapMethodError,
+        message,
+        Some((Builtin::LambdaConversionException, detail)),
+        linker,
+    );
+    (factory.signature(), body)
+}
+
+fn type_text<R>(ty: Type, linker: &Linker<R>) -> String {
+    match ty {
+        Type::Primitive(primitive) => primitive.name().to_owned(),
+        Type::Reference(class) => {
+            let kind = if linker.classes.is_interface(class) {
+                "interface"
+            } else {
+                "class"
+            };
+            format!("{kind} {}", linker.classes.binary_name(class))
+        }
+    }
+}
+
+// A dependency can change its supertypes without changing any descriptor.
+// Resolve the implementation handle first, then validate the *current* types
+// before generating a proxy, even if its body is never called.
+fn validate_target<R: Read + Seek>(
+    factory: &MethodType,
+    instantiated: &MethodType,
+    target: &Target,
+    linker: &mut Linker<R>,
+) -> Option<String> {
+    let legacy = linker.classes.target_release() == 8;
+    let arguments = factory.params.iter().chain(&instantiated.params);
+    for (index, (&actual, &expected)) in arguments.zip(&target.method_type.params).enumerate() {
+        if actual == expected {
+            continue;
+        }
+        if index == 0 && target.receiver {
+            if !same_or_subtype(actual, expected, linker) {
+                return Some(format!(
+                    "Invalid receiver type {}; not a subtype of implementation type {}",
+                    type_text(actual, linker),
+                    type_text(expected, linker)
+                ));
+            }
+            continue;
+        }
+        if index < factory.params.len() {
+            return Some(format!(
+                "Type mismatch in captured lambda parameter {index}: expecting {}, found {}",
+                type_text(expected, linker),
+                type_text(actual, linker)
+            ));
+        }
+        let convertible = match (actual, expected) {
+            (Type::Reference(_), Type::Reference(_)) => same_or_subtype(actual, expected, linker),
+            (Type::Primitive(from), Type::Primitive(to)) => from.widens_to(to),
+            (Type::Primitive(from), Type::Reference(to)) => {
+                let boxed = linker.classes.load_builtin(Builtin::Wrapper(from));
+                linker.classes.is_assignable(boxed, to)
+            }
+            (Type::Reference(from), Type::Primitive(to)) => {
+                Primitive::by_wrapper(linker.classes.name(from))
+                    .is_some_and(|primitive| primitive.widens_to(to))
+            }
+        };
+        if !convertible {
+            // Java 8 indexes the member descriptor without the receiver.
+            let position = index - usize::from(legacy && target.receiver);
+            return Some(format!(
+                "Type mismatch for lambda argument {position}: {} is not convertible to {}",
+                type_text(actual, linker),
+                type_text(expected, linker)
+            ));
+        }
+    }
+    None
 }
 
 fn compile_resolved<R: Read + Seek>(
@@ -494,7 +697,7 @@ fn compile_resolved<R: Read + Seek>(
         bail!("missing LambdaMetafactory arguments");
     };
     let sam = class.method_type(*sam)?;
-    linker.check_lambda_interface(owner, interface, Some((&site.name, &sam)))?;
+    linker.check_class_access(owner, interface)?;
     let mut descriptors = vec![sam];
     let mut interfaces = vec![interface];
     let serializable = if site.bootstrap.name == "altMetafactory" {
@@ -520,39 +723,111 @@ fn compile_resolved<R: Read + Seek>(
         implementation: handle.target.clone(),
         instantiated: instantiated_descriptor,
     });
-    let target = Target::link(owner, handle, linker)?;
+    let target = match Target::link(owner, &handle, linker) {
+        Ok(target) => target,
+        Err(error) => {
+            let body = handle_failure(&handle, error, factory.params.len() as u32, linker)?;
+            return Ok((factory.signature(), body));
+        }
+    };
+    // The metafactory implements the name and descriptor supplied by the
+    // bootstrap. Resolution of an evolved interface member belongs to the
+    // eventual invokeinterface instruction, even if that member disappeared.
+    for (i, &class) in interfaces.iter().enumerate() {
+        if !linker.classes.is_interface(class) {
+            let release = linker.classes.target_release();
+            let role = if release >= 17 {
+                ""
+            } else if i == 0 {
+                "Functional interface "
+            } else {
+                "Marker interface "
+            };
+            let name = linker.classes.binary_name(class);
+            return Ok(conversion_failure(
+                &factory,
+                format!("{role}{name} is not an interface"),
+                linker,
+            ));
+        }
+    }
+    ensure!(
+        target.method_type.params.len() == factory.params.len() + instantiated.params.len(),
+        "lambda captures and invocation parameters do not match the implementation method arity"
+    );
+    if let Some(detail) = validate_target(&factory, &instantiated, &target, linker) {
+        return Ok(conversion_failure(&factory, detail, linker));
+    }
+    let release = linker.classes.target_release();
     for descriptor in &descriptors {
         let shape = MethodType::read(descriptor, linker)?;
         ensure!(
             shape.params.len() == instantiated.params.len(),
             "lambda interface and instantiated arity differ"
         );
-        for (&erased, &specialized) in shape.params.iter().zip(&instantiated.params) {
-            ensure!(
-                same_or_subtype(specialized, erased, linker),
-                "invalid instantiated lambda parameter"
-            );
+        // Java 8 defers erased argument casts to invocation of the proxy.
+        if release > 8 {
+            for (index, (&erased, &specialized)) in
+                shape.params.iter().zip(&instantiated.params).enumerate()
+            {
+                if !same_or_subtype(specialized, erased, linker) {
+                    let role = if release == 11 {
+                        "instantiated"
+                    } else {
+                        "dynamic"
+                    };
+                    let detail = format!(
+                        "Type mismatch for {role} parameter {index}: {} is not a subtype of {}",
+                        type_text(specialized, linker),
+                        type_text(erased, linker)
+                    );
+                    return Ok(conversion_failure(&factory, detail, linker));
+                }
+            }
         }
-        ensure!(
-            same_or_subtype(instantiated.result, shape.result, linker),
-            "invalid instantiated lambda return type"
-        );
+        if !same_or_subtype(instantiated.result, shape.result, linker) {
+            let detail = format!(
+                "Type mismatch for lambda expected return: {} is not convertible to {}",
+                type_text(instantiated.result, linker),
+                type_text(shape.result, linker)
+            );
+            return Ok(conversion_failure(&factory, detail, linker));
+        }
     }
-    ensure!(
-        target.method_type.params.len() == factory.params.len() + instantiated.params.len(),
-        "lambda captures and invocation parameters do not match the implementation method arity"
-    );
-    for (index, (&capture, &expected)) in factory
-        .params
-        .iter()
-        .zip(&target.method_type.params)
-        .enumerate()
+    // A hidden lambda proxy cannot be named in a PermittedSubclasses
+    // attribute. The failure occurs when defining the proxy, after validating
+    // the bootstrap arguments, and applies equally to marker interfaces.
+    if release >= 17
+        && let Some(&sealed) = interfaces.iter().find(|&&id| {
+            linker
+                .classes
+                .file(id)
+                .is_some_and(|file| file.permitted_subclasses.is_some())
+        })
     {
-        ensure!(
-            capture == expected
-                || index == 0 && target.receiver && same_or_subtype(capture, expected, linker),
-            "lambda capture does not match implementation parameter"
+        let base = linker.classes.binary_name(sealed);
+        let caller = linker.classes.binary_name(owner);
+        let id = linker.classes.count();
+        let proxy = match release {
+            17 => format!("{caller}$$Lambda${id}+0x{id:x}"),
+            21 => format!("{caller}$$Lambda+0x{id:x}"),
+            _ => format!("{caller}$$Lambda/0x{id:x}"),
+        };
+        let detail = if release >= 25 {
+            format!(
+                "Failed listed permitted subclass check: class {proxy} is not a permitted subclass of {base}"
+            )
+        } else {
+            format!("class {proxy} cannot implement sealed interface {base}")
+        };
+        let body = linkage_error(
+            factory.params.len() as u32,
+            Builtin::InternalError,
+            &format!("java.lang.IncompatibleClassChangeError: {detail}"),
+            Some((Builtin::IncompatibleClassChangeError, detail)),
+            linker,
         );
+        return Ok((factory.signature(), body));
     }
     let signature = factory.signature();
     let implementation = linker
@@ -649,7 +924,7 @@ fn alternate<R: Read + Seek>(
             let name =
                 class.class_ref(indices.next().context("missing altMetafactory interface")?)?;
             let marker = linker.classes.load(&name)?;
-            linker.check_lambda_interface(owner, marker, None)?;
+            linker.check_class_access(owner, marker)?;
             if !interfaces.contains(&marker) {
                 interfaces.push(marker);
             }

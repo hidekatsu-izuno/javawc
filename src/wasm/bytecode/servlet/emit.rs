@@ -29,12 +29,16 @@ impl Method {
         linker: &mut Linker<R>,
         mut code: Vec<W<'static>>,
     ) -> Result<Body> {
-        // Zero is reserved for the permanent, single-argument constructor.
+        // Zero is reserved for permanent unavailability.
         const SECONDS: u32 = exceptions::THROWABLE_FIELDS.len() as u32;
         let mut locals = Vec::new();
         match self.operation {
             Op::Abstract => code.push(W::Unreachable),
-            Op::TemporaryFailure => {
+            Op::UnavailableInit {
+                message,
+                seconds,
+                servlet,
+            } => {
                 let parent = linker
                     .classes
                     .load_builtin(Builtin::Servlet(Class::Exception));
@@ -50,21 +54,30 @@ impl Method {
                         class,
                     )?
                     .expect("ServletException constructor");
-                code.extend([
-                    W::LocalGet(0),
-                    W::LocalGet(1),
-                    W::Call(constructor),
-                    W::LocalGet(0),
-                    cast(class),
-                    W::LocalGet(2),
-                    W::I32Const(-1),
-                    W::LocalGet(2),
-                    W::I32Const(0),
-                    W::I32GtS,
-                    W::Select,
-                    set(class, SECONDS),
-                ]);
+                code.extend([W::LocalGet(0), W::LocalGet(message), W::Call(constructor)]);
+                if let Some(seconds) = seconds {
+                    code.extend([
+                        W::LocalGet(0),
+                        cast(class),
+                        W::LocalGet(seconds),
+                        W::I32Const(-1),
+                        W::LocalGet(seconds),
+                        W::I32Const(0),
+                        W::I32GtS,
+                        W::Select,
+                        set(class, SECONDS),
+                    ]);
+                }
+                if let Some(servlet) = servlet {
+                    code.extend([
+                        W::LocalGet(0),
+                        cast(class),
+                        W::LocalGet(servlet),
+                        set(class, SECONDS + 1),
+                    ]);
+                }
             }
+            Op::UnavailableServlet => code.extend(get(class, SECONDS + 1, 0)),
             Op::Permanent => {
                 code.extend(get(class, SECONDS, 0));
                 code.push(W::I32Eqz);
@@ -143,7 +156,8 @@ impl Method {
                 ]);
             }
             Op::LookupContext => {
-                // A deployment has one root context, shared by every absolute path.
+                let chars = linker.classes.load("[C")?;
+                let string = linker.runtime_string();
                 code.extend([
                     W::LocalGet(1),
                     W::RefIsNull,
@@ -151,18 +165,18 @@ impl Method {
                     W::RefNull(NULL_REF),
                     W::Return,
                     W::End,
-                    W::LocalGet(1),
-                    W::Call(word("/", linker)),
-                    W::Call(virtual_call(
-                        Builtin::String,
-                        "startsWith",
-                        "(Ljava/lang/String;)Z",
-                        linker,
-                    )?),
+                    W::I64Const(0),
+                    W::I32Const(abi::SERVLET_CONTEXT),
+                ]);
+                code.extend(standard::text(1, string, chars));
+                code.extend([
+                    empty(chars),
+                    W::Call(linker.import(Import::ServletText)),
+                    W::RefIsNull,
                     W::If(BlockType::Result(PAYLOAD)),
-                    W::LocalGet(0),
-                    W::Else,
                     W::RefNull(NULL_REF),
+                    W::Else,
+                    W::LocalGet(0),
                     W::End,
                 ]);
             }
@@ -446,7 +460,8 @@ impl Method {
                 let string = linker.runtime_string();
                 if matches!(
                     kind,
-                    abi::SERVLET_CONTEXT_REQUEST_ENCODING
+                    abi::SERVLET_CONTEXT
+                        | abi::SERVLET_CONTEXT_REQUEST_ENCODING
                         | abi::SERVLET_CONTEXT_RESPONSE_ENCODING
                         | abi::SERVLET_CONTEXT_SERVER_INFO
                 ) {
@@ -555,9 +570,13 @@ impl Method {
                 code.extend(get(class, 1, 0));
                 code.extend([W::RefIsNull, W::If(BlockType::Empty)]);
                 code.extend([W::LocalGet(0), cast(class)]);
+                if writer {
+                    // Use the response as the internal sink's lock.
+                    code.push(W::LocalGet(0));
+                }
                 code.extend(get(class, 0, 0));
                 if writer {
-                    writers::response(linker, &mut code);
+                    writers::response(2, linker, &mut code);
                 } else {
                     code.push(W::StructNew(
                         linker.builtin_instance(Builtin::Servlet(Class::OutputImpl)),

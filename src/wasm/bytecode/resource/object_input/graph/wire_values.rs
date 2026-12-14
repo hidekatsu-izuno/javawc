@@ -11,7 +11,7 @@ pub(super) const MIRROR: u32 = 6;
 pub(super) const FLAGS: u32 = 7;
 pub(super) const SERIALIZABLE: i32 = 0x02;
 pub(super) const WRITE_METHOD: i32 = 0x01;
-pub(super) const ENUM: i32 = SERIALIZABLE | 0x10;
+pub(super) const ENUM: i32 = 0x10;
 
 pub(super) fn bind<R: Read + Seek>(
     stream: u32,
@@ -31,12 +31,19 @@ pub(super) fn bind<R: Read + Seek>(
     let (name, mirror, serial_enum, local_enum, message) = (1, 2, 3, 4, 5);
     let class = linker.builtin_instance(Builtin::Class);
     let mut code = Vec::new();
-    resolve_mirror(wire, 0, name, linker, &mut code)?;
-    code.extend([W::LocalSet(mirror)]);
-    put(wire, MIRROR, 0, [W::LocalGet(mirror)], &mut code);
+    field(wire, NAME, 0, &mut code);
+    code.push(W::LocalSet(name));
+    field(wire, MIRROR, 0, &mut code);
+    code.push(W::LocalSet(mirror));
 
     field(wire, FLAGS, 0, &mut code);
-    code.extend([W::I32Const(ENUM), W::I32Eq, W::LocalSet(serial_enum)]);
+    code.extend([
+        W::I32Const(ENUM),
+        W::I32And,
+        W::I32Eqz,
+        W::I32Eqz,
+        W::LocalSet(serial_enum),
+    ]);
     assignable(Builtin::Enum, mirror, linker, &mut code)?;
     code.extend([
         W::LocalTee(local_enum),
@@ -60,6 +67,37 @@ pub(super) fn bind<R: Read + Seek>(
         &mut code,
     );
     code.extend([W::End, W::End]);
+
+    // Records always use their canonical constructor and component fields.
+    if linker.classes.target_release() >= 16 {
+        code.extend([
+            W::LocalGet(mirror),
+            W::Call(virtual_call(Builtin::Class, "isRecord", "()Z", linker)?),
+            W::I32Eqz,
+            W::If(BlockType::Empty),
+        ]);
+    }
+    assignable(serialization::EXTERNALIZABLE, mirror, linker, &mut code)?;
+    field(wire, FLAGS, 0, &mut code);
+    code.extend([
+        W::I32Const(serialization::SC_EXTERNALIZABLE),
+        W::I32And,
+        W::I32Eqz,
+        W::I32Eq,
+        W::If(BlockType::Empty),
+    ]);
+    class_error(
+        wire,
+        0,
+        "Serializable incompatible with Externalizable",
+        message,
+        linker,
+        &mut code,
+    );
+    code.push(W::End);
+    if linker.classes.target_release() >= 16 {
+        code.push(W::End);
+    }
 
     // The stream UID is ignored for enum and array class descriptors.
     field(class, lookup::RANK, mirror, &mut code);
@@ -121,7 +159,12 @@ pub(super) fn read_enum<R: Read + Seek>(
     let mut code = Vec::new();
     nonnull(2, linker, &mut code);
     field(wire, FLAGS, 2, &mut code);
-    code.extend([W::I32Const(ENUM), W::I32Ne, W::If(BlockType::Empty)]);
+    code.extend([
+        W::I32Const(ENUM),
+        W::I32And,
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+    ]);
     enum_class_error(stream, wire, caught, linker, &mut code)?;
     code.push(W::End);
 
@@ -268,7 +311,7 @@ pub(super) fn check_object<R: Read + Seek>(
     code: &mut Vec<W<'static>>,
 ) -> Result<()> {
     field(wire, FLAGS, descriptor, code);
-    code.extend([W::I32Const(ENUM), W::I32Eq, W::If(BlockType::Empty)]);
+    code.extend([W::I32Const(ENUM), W::I32And, W::If(BlockType::Empty)]);
     class_error(wire, descriptor, "enum type", scratch, linker, code);
     code.push(W::End);
     let class = linker.builtin_instance(Builtin::Class);
@@ -426,14 +469,11 @@ fn number<R: Read + Seek>(stream: u32, long: bool, linker: &mut Linker<R>) -> Re
         false,
     )
 }
-pub(super) fn resolve_mirror<R: Read + Seek>(
-    wire: u32,
-    receiver: u32,
+pub(super) fn resolve_name<R: Read + Seek>(
     name: u32,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<()> {
-    field(wire, NAME, receiver, code);
     code.extend([
         W::LocalTee(name),
         W::Call(concat::word("[", linker)),

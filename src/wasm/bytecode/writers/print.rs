@@ -1,10 +1,10 @@
 use super::*;
 use crate::wasm::bytecode::{collections, formatter, instant::static_call};
 
-const STREAM: u32 = 1;
-const AUTO: u32 = 2;
-const ERROR: u32 = 3;
-const FORMATTER: u32 = 4;
+const STREAM: u32 = OUT + 1;
+const AUTO: u32 = OUT + 2;
+const ERROR: u32 = OUT + 3;
+const FORMATTER: u32 = OUT + 4;
 
 pub(super) fn init<R: Read + Seek>(
     class: u32,
@@ -25,13 +25,16 @@ pub(super) fn init<R: Read + Seek>(
             linker,
             code,
         )?;
-        buffered::wrap(linker, code)?;
+        buffered::wrap(scratch, linker, code)?;
         locals.push(PAYLOAD);
     } else {
         documents::nonnull(1, linker, code);
         code.push(W::LocalGet(1));
     }
     code.push(set(class, OUT));
+    code.extend([W::LocalGet(0), cast(class)]);
+    code.extend(get(class, OUT, 0));
+    code.push(set(class, LOCK));
     if charset.is_some() {
         code.extend([
             W::LocalGet(0),
@@ -77,6 +80,9 @@ pub(super) fn file<R: Read + Seek>(
         code,
     )?;
     code.push(set(class, OUT));
+    code.extend([W::LocalGet(0), cast(class)]);
+    code.extend(get(class, OUT, 0));
+    code.push(set(class, LOCK));
     Ok(vec![PAYLOAD, PAYLOAD])
 }
 

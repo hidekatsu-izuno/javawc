@@ -5,6 +5,7 @@ use super::*;
 mod grouping;
 mod joining;
 mod json;
+mod numeric;
 mod to_map;
 
 use to_map::{CUSTOM_MAP, MERGING, UNIQUE};
@@ -48,6 +49,8 @@ pub(in crate::wasm::bytecode) enum Method {
     ValueOf,
     JsonFactory(json::Factory),
     JsonCallback(Class),
+    Numeric(numeric::Kind),
+    NumericCallback(Class),
     Join(u32),
     JoinCallback(joining::Callback),
     Group(u8),
@@ -90,6 +93,15 @@ impl Method {
         (JsonArrayAccumulator | JsonEntryAccumulator | JsonMappedAccumulator | JsonGroupAccumulator | JsonGroupEntry, "accept", ACCEPT_TWO) => Self::JsonCallback(class),
         (JsonArrayCombiner | JsonObjectCombiner | JsonGroupCombiner, "apply", APPLY_TWO) => Self::JsonCallback(class),
         (JsonArrayFinish | JsonObjectFinish | JsonGroupFinish, "apply", APPLY) => Self::JsonCallback(class),
+        (Collectors, "counting", COLLECTOR) => Self::Numeric(numeric::Kind::Count),
+        (Collectors, "summingInt", "(Ljava/util/function/ToIntFunction;)Ljava/util/stream/Collector;") => Self::Numeric(numeric::Kind::SumInt),
+        (Collectors, "summingLong", "(Ljava/util/function/ToLongFunction;)Ljava/util/stream/Collector;") => Self::Numeric(numeric::Kind::SumLong),
+        (Collectors, "averagingInt", "(Ljava/util/function/ToIntFunction;)Ljava/util/stream/Collector;") => Self::Numeric(numeric::Kind::AverageInt),
+        (Collectors, "averagingLong", "(Ljava/util/function/ToLongFunction;)Ljava/util/stream/Collector;") => Self::Numeric(numeric::Kind::AverageLong),
+        (NumericSupplier, "get", OBJECT) => Self::NumericCallback(class),
+        (NumericAccumulator, "accept", ACCEPT_TWO) => Self::NumericCallback(class),
+        (NumericCombiner, "apply", APPLY_TWO) => Self::NumericCallback(class),
+        (NumericFinisher, "apply", APPLY) => Self::NumericCallback(class),
         (Collectors, "joining", COLLECTOR) => Self::Join(0),
         (Collectors, "joining", "(Ljava/lang/CharSequence;)Ljava/util/stream/Collector;") => Self::Join(1),
         (Collectors, "joining", "(Ljava/lang/CharSequence;Ljava/lang/CharSequence;Ljava/lang/CharSequence;)Ljava/util/stream/Collector;") => Self::Join(3),
@@ -129,6 +141,7 @@ impl Method {
             | Self::CollectingAndThen
             | Self::Of(_)
             | Self::JsonFactory(_)
+            | Self::Numeric(_)
             | Self::Join(_)
             | Self::Group(_)
             | Self::ToMap(_)
@@ -208,6 +221,8 @@ impl Method {
             Self::ValueOf => {
                 super::super::enums::value_of(Builtin::Streams(Characteristics), linker, &mut code)
             }
+            Self::Numeric(kind) => kind.factory(linker, &mut code)?,
+            Self::NumericCallback(class) => locals = numeric::callback(class, linker, &mut code)?,
             Self::Join(params) => joining::factory(params, linker, &mut code)?,
             Self::JsonFactory(factory) => locals = factory.emit(linker, &mut code)?,
             Self::JsonCallback(class) => locals = json::callback(class, linker, &mut code)?,

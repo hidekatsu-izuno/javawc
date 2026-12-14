@@ -16,13 +16,26 @@ const ENCODE: &str = "(Ljava/nio/CharBuffer;Ljava/nio/ByteBuffer;Z)Ljava/nio/cha
 const FLUSH: &str = "(Ljava/nio/ByteBuffer;)Ljava/nio/charset/CoderResult;";
 const CAPACITY: i32 = 8192;
 
-pub(super) const ENCODER_OBJECT: u32 = 2;
-const BYTE_BUFFER: u32 = 3;
-const LEFTOVER: u32 = 4;
-pub(super) const FIELDS: &[ValType] = &[PAYLOAD, EXTERN, PAYLOAD, PAYLOAD, ValType::I32];
+pub(super) const ENCODER_OBJECT: u32 = OUT + 2;
+const BYTE_BUFFER: u32 = OUT + 3;
+const LEFTOVER: u32 = OUT + 4;
+const FIXED_BUFFER: u32 = OUT + 5;
+pub(super) const FIELDS: &[ValType] = &[
+    PAYLOAD,
+    EXTERN,
+    PAYLOAD,
+    PAYLOAD,
+    ValType::I32,
+    ValType::I32,
+];
 
-pub(super) fn empty_fields() -> [W<'static>; 3] {
-    [W::RefNull(NULL_REF), W::RefNull(NULL_REF), W::I32Const(0)]
+pub(super) fn empty_fields() -> [W<'static>; 4] {
+    [
+        W::RefNull(NULL_REF),
+        W::RefNull(NULL_REF),
+        W::I32Const(0),
+        W::I32Const(0),
+    ]
 }
 
 // Charset and name constructors select replacement on both errors.
@@ -78,6 +91,7 @@ pub(super) fn init<R: Read + Seek>(
         code,
     );
     code.push(W::End);
+    init_lock(class, 1, code);
     store(class, OUT, [W::LocalGet(1)], code);
     store(class, ENCODER_OBJECT, [W::LocalGet(2)], code);
     let allocate = static_call(class, BYTES, "allocate", ALLOCATE, linker)?;
@@ -204,7 +218,10 @@ pub(super) fn write<R: Read + Seek>(
     code.extend([W::Br(0), W::End, W::End, W::End]);
 
     if linker.classes.target_release() >= 21 {
+        code.extend(get(class, FIXED_BUFFER, 0));
+        code.extend([W::I32Eqz, W::If(BlockType::Empty)]);
         grow(class, input, count, capacity, written, linker, code)?;
+        code.push(W::End);
     }
     code.extend([
         W::LocalGet(input),
@@ -402,4 +419,46 @@ fn store(
     code.extend([W::LocalGet(0), cast(class)]);
     code.extend(value);
     code.push(set(class, field));
+}
+
+// Up through Java 21, Channels.newWriter uses a fixed byte buffer.
+pub(in crate::wasm::bytecode) fn channel_writer_buffer<R: Read + Seek>(
+    class: u32,
+    writer: u32,
+    capacity: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let allocate = static_call(class, BYTES, "allocate", ALLOCATE, linker)?;
+    code.extend([
+        W::LocalGet(writer),
+        cast(class),
+        W::I32Const(1),
+        W::StructSet {
+            struct_type_index: class,
+            field_index: FIXED_BUFFER,
+        },
+        W::LocalGet(writer),
+        cast(class),
+        W::LocalGet(capacity),
+        W::I32Const(0),
+        W::I32LtS,
+        W::If(BlockType::Result(ValType::I32)),
+        W::I32Const(CAPACITY),
+        W::Else,
+        // Allow at least one encoded Unicode scalar to make progress.
+        W::LocalGet(capacity),
+        W::I32Const(4),
+        W::LocalGet(capacity),
+        W::I32Const(4),
+        W::I32GeU,
+        W::Select,
+        W::End,
+        W::Call(allocate),
+        W::StructSet {
+            struct_type_index: class,
+            field_index: BYTE_BUFFER,
+        },
+    ]);
+    Ok(())
 }

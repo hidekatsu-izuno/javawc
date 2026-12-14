@@ -53,6 +53,13 @@ pub mod url {
     pub const QUERY: i32 = 6;
     pub const REF: i32 = 7;
     pub const LOCAL_FILE: i32 = 8;
+    pub const MIME_NAME: i32 = 9;
+    pub const MIME_PREFIX: i32 = 10;
+    pub const DIRECTORY_ADDRESS: i32 = 11;
+    pub const DIRECTORY_ROOT: i32 = 12;
+    pub const LOADER_ROOT: i32 = 13;
+    pub const WEB_LOADER_ROOT: i32 = 14;
+    pub const NESTED_ARCHIVE: i32 = 15;
 }
 
 pub mod url_connection {
@@ -1189,6 +1196,12 @@ pub mod assertions {
 }
 
 pub mod regex {
+    // ScannerScan accepts flags in its original legacy-mode argument.
+    pub const SCANNER_LEGACY: i32 = 1;
+    pub const SCANNER_OPEN: i32 = 2;
+    pub const SCANNER_PRESENCE: i32 = 4;
+    pub const SCANNER_NEED_INPUT: i32 = -3;
+
     pub const UNIX_LINES: i32 = 1;
     pub const CASE_INSENSITIVE: i32 = 2;
     pub const COMMENTS: i32 = 4;
@@ -1329,6 +1342,7 @@ pub enum Import {
     RegexControl,
     RegexProperty,
     RegexOffsets,
+    RegexNames,
     RegexReplace,
     RegexQuote,
     RegexSplit,
@@ -1527,6 +1541,7 @@ pub enum Import {
     ZonedField,
     ZonedZone,
     ZonedOffsetAt,
+    ZonedSeasonOffsets,
     ZonedLocalOffsets,
     ZonedTransition,
     ZonedRulesFixed,
@@ -1537,6 +1552,7 @@ pub enum Import {
     StringTokenizerNew,
     ScannerSource,
     ScannerScan,
+    ScannerNumber,
     StringTokenizerDelimiters,
     StringTokenizerScan,
     UuidGenerate,
@@ -1678,10 +1694,19 @@ pub enum Import {
     FileOwnerSet,
     FilePrincipalLookup,
     FileStoreOpen,
+    FileStoreNext,
     FileStoreText,
     FileStoreValue,
     FileStoreSpace,
     FileAttributeValue,
+    WatchCreate,
+    WatchRegister,
+    WatchAction,
+    WatchNext,
+    FileUserOpen,
+    FileUserNext,
+    FileUserWrite,
+    FileUserValue,
     NioOutputOpen,
     NioChannelTransfer,
     NioChannelTransferBuffer,
@@ -1795,6 +1820,7 @@ pub enum Import {
     HttpBodyFailure,
     HttpFlowSignal,
     HttpFlowBytes,
+    HttpFlowBuffer,
     SubscribeHttpResponse,
     RequestHttpResponse,
     CancelHttpResponse,
@@ -1809,6 +1835,7 @@ pub enum Import {
     StartWebSocket,
     PollWebSocket,
     StartWebSocketWithClient,
+    StartWebSocketWithCookies,
     PollWebSocketWithClient,
     CancelWebSocket,
     StopWebSocketOpening,
@@ -1820,6 +1847,8 @@ pub enum Import {
     PollWebSocketWrite,
     ReplyWebSocketClose,
     ReleaseHttp,
+    HttpReceiving,
+    InterruptHttp,
     HttpTaskAborted,
     HttpClientTasks,
     FutureSchedule,
@@ -2128,6 +2157,7 @@ pub enum Import {
     SocketGenericOption,
     SocketAddressInfo,
     UrlParse,
+    BootUrlParse,
     JarUrlResolve,
     JarLoaderResource,
     DirectoryLoaderResource,
@@ -2209,6 +2239,8 @@ pub enum Import {
     ServletStatic,
     ServletStaticPrepare,
     ServletStaticPlan,
+    ServletStaticResponse,
+    ServletStaticRedispatch,
     ServletStaticHeader,
     ServletStaticPart,
     ServletStaticText,
@@ -2452,6 +2484,7 @@ impl Import {
             Self::RegexControl => "regex-control",
             Self::RegexProperty => "regex-property",
             Self::RegexOffsets => "regex-offsets",
+            Self::RegexNames => "regex-names",
             Self::RegexReplace => "regex-replace",
             Self::RegexQuote => "regex-quote",
             Self::RegexSplit => "regex-split",
@@ -2652,6 +2685,7 @@ impl Import {
             Self::ZonedField => "zoned-field",
             Self::ZonedZone => "zoned-zone",
             Self::ZonedOffsetAt => "zoned-offset-at",
+            Self::ZonedSeasonOffsets => "zoned-season-offsets",
             Self::ZonedLocalOffsets => "zoned-local-offsets",
             Self::ZonedTransition => "zoned-transition",
             Self::ZonedRulesFixed => "zoned-rules-fixed",
@@ -2662,6 +2696,7 @@ impl Import {
             Self::StringTokenizerNew => "string-tokenizer-new",
             Self::ScannerSource => "scanner-source",
             Self::ScannerScan => "scanner-scan",
+            Self::ScannerNumber => "scanner-number",
             Self::StringTokenizerDelimiters => "string-tokenizer-delimiters",
             Self::StringTokenizerScan => "string-tokenizer-scan",
             Self::UuidGenerate => "uuid-generate",
@@ -2814,10 +2849,19 @@ impl Import {
             Self::FileOwnerSet => "file-owner-set",
             Self::FilePrincipalLookup => "file-principal-lookup",
             Self::FileStoreOpen => "file-store-open",
+            Self::FileStoreNext => "file-store-next",
             Self::FileStoreText => "file-store-text",
             Self::FileStoreValue => "file-store-value",
             Self::FileStoreSpace => "file-store-space",
             Self::FileAttributeValue => "file-attribute-value",
+            Self::WatchCreate => "watch-create",
+            Self::WatchRegister => "watch-register",
+            Self::WatchAction => "watch-action",
+            Self::WatchNext => "watch-next",
+            Self::FileUserOpen => "file-user-open",
+            Self::FileUserNext => "file-user-next",
+            Self::FileUserWrite => "file-user-write",
+            Self::FileUserValue => "file-user-value",
             Self::NioOutputOpen => "nio-output-open",
             Self::NioChannelTransfer => "nio-channel-transfer",
             Self::NioChannelTransferBuffer => "nio-channel-transfer-buffer",
@@ -2931,6 +2975,7 @@ impl Import {
             Self::HttpBodyFailure => "http-body-failure",
             Self::HttpFlowSignal => "http-flow-signal",
             Self::HttpFlowBytes => "http-flow-bytes",
+            Self::HttpFlowBuffer => "http-flow-buffer",
             Self::SubscribeHttpResponse => "subscribe-http-response",
             Self::RequestHttpResponse => "request-http-response",
             Self::CancelHttpResponse => "cancel-http-response",
@@ -2945,6 +2990,7 @@ impl Import {
             Self::StartWebSocket => "start-web-socket",
             Self::PollWebSocket => "poll-web-socket",
             Self::StartWebSocketWithClient => "start-web-socket-with-client",
+            Self::StartWebSocketWithCookies => "start-web-socket-with-cookies",
             Self::PollWebSocketWithClient => "poll-web-socket-with-client",
             Self::CancelWebSocket => "cancel-web-socket",
             Self::StopWebSocketOpening => "stop-web-socket-opening",
@@ -2956,6 +3002,8 @@ impl Import {
             Self::PollWebSocketWrite => "poll-web-socket-write",
             Self::ReplyWebSocketClose => "reply-web-socket-close",
             Self::ReleaseHttp => "release-http",
+            Self::HttpReceiving => "http-receiving",
+            Self::InterruptHttp => "interrupt-http",
             Self::HttpTaskAborted => "http-task-aborted",
             Self::HttpClientTasks => "http-client-tasks",
             Self::FutureSchedule => "future-schedule",
@@ -3271,6 +3319,7 @@ impl Import {
             Self::SocketGenericOption => "socket-generic-option",
             Self::SocketAddressInfo => "socket-address-info",
             Self::UrlParse => "url-parse",
+            Self::BootUrlParse => "boot-url-parse",
             Self::JarUrlResolve => "jar-url-resolve",
             Self::JarLoaderResource => "jar-loader-resource",
             Self::DirectoryLoaderResource => "directory-loader-resource",
@@ -3352,6 +3401,8 @@ impl Import {
             Self::ServletStatic => "servlet-static",
             Self::ServletStaticPrepare => "servlet-static-prepare",
             Self::ServletStaticPlan => "servlet-static-plan",
+            Self::ServletStaticResponse => "servlet-static-response",
+            Self::ServletStaticRedispatch => "servlet-static-redispatch",
             Self::ServletStaticHeader => "servlet-static-header",
             Self::ServletStaticPart => "servlet-static-part",
             Self::ServletStaticText => "servlet-static-text",
@@ -3625,6 +3676,7 @@ impl Import {
             Self::RegexStep => (&[EXTERN_REF, EXTERN_REF, ARRAY_REF, I32, I32], &[I32]),
             Self::RegexControl => (&[EXTERN_REF, I32, I32, I32, I32], &[I32]),
             Self::RegexProperty => (&[EXTERN_REF, EXTERN_REF, I32], &[I32]),
+            Self::RegexNames => (&[EXTERN_REF, ARRAY_REF, ARRAY_REF, STRUCT_REF], &[ARRAY_REF]),
             Self::RegexOffsets => (
                 &[EXTERN_REF, EXTERN_REF, NULLABLE_ARRAY, I32, I32],
                 &[I32, I32],
@@ -4076,6 +4128,7 @@ impl Import {
             Self::ZonedField => (&[I32, I64, I32, I32], &[I64]),
             Self::ZonedZone => (&[ARRAY_REF, I32], &[I32, I32, ARRAY_REF]),
             Self::ZonedOffsetAt => (&[ARRAY_REF, I64], &[I32]),
+            Self::ZonedSeasonOffsets => (&[ARRAY_REF, I64], &[I32, I32]),
             Self::ZonedLocalOffsets => (&[ARRAY_REF, I64], &[I32, I32, I32]),
             Self::ZonedTransition => (&[ARRAY_REF, I64, I32, I32], &[I32, I64, I32, I32]),
             Self::ZonedRulesFixed => (&[ARRAY_REF], &[I32]),
@@ -4089,6 +4142,7 @@ impl Import {
             Self::StringTokenizerNew => (&[ARRAY_REF, NULLABLE_ARRAY, I32], &[EXTERN_REF]),
             Self::ScannerSource => (&[ARRAY_REF], &[EXTERN_REF]),
             Self::ScannerScan => (&[EXTERN_REF, EXTERN, I32, I32], &[I32, I32, I32]),
+            Self::ScannerNumber => (&[ARRAY_REF, I32, I32, I32], &[NULLABLE_ARRAY]),
             Self::StringTokenizerDelimiters => (&[EXTERN_REF, NULLABLE_ARRAY], &[]),
             Self::StringTokenizerScan => (&[EXTERN_REF, I32], &[I64]),
             Self::UuidGenerate => (&[NULLABLE_ARRAY], &[I64, I64]),
@@ -4450,10 +4504,25 @@ impl Import {
             Self::FileOwnerSet => (&[ARRAY_REF, I32, I32], &[I32]),
             Self::FilePrincipalLookup => (&[ARRAY_REF, I32, I32], &[I32, I32]),
             Self::FileStoreOpen => (&[ARRAY_REF, I32], &[EXTERN, I32]),
+            Self::FileStoreNext => (&[ARRAY_REF, I32, I32], &[EXTERN, NULLABLE_ARRAY, I32]),
             Self::FileStoreText => (&[EXTERN_REF, ARRAY_REF, I32], &[ARRAY_REF]),
             Self::FileStoreValue => (&[EXTERN_REF, I32], &[I64]),
             Self::FileStoreSpace => (&[EXTERN_REF, I32], &[I64, I32]),
             Self::FileAttributeValue => (&[ARRAY_REF, I32, I32, I32], &[I32]),
+            Self::WatchCreate => (&[], &[EXTERN]),
+            Self::WatchRegister => (&[EXTERN_REF, ARRAY_REF, I32], &[I32]),
+            Self::WatchAction => (&[EXTERN_REF, I32, I32], &[I32]),
+            Self::WatchNext => (&[EXTERN_REF, I32, ARRAY_REF], &[I32, I32, NULLABLE_ARRAY]),
+            Self::FileUserOpen => (&[ARRAY_REF, ARRAY_REF, I32], &[EXTERN, I32]),
+            Self::FileUserNext => (
+                &[EXTERN_REF, ARRAY_REF, NULLABLE_ARRAY],
+                &[NULLABLE_ARRAY, NULLABLE_ARRAY, I32],
+            ),
+            Self::FileUserWrite => (&[ARRAY_REF, ARRAY_REF, I32, ARRAY_REF], &[I32]),
+            Self::FileUserValue => (
+                &[ARRAY_REF, ARRAY_REF, I32, I32, ARRAY_REF],
+                &[NULLABLE_ARRAY, I32, I32],
+            ),
             Self::NioOutputOpen => (&[ARRAY_REF, I32], &[EXTERN, I32, NULLABLE_ARRAY]),
             Self::NioChannelTransfer => (&[EXTERN_REF, ARRAY_REF, I32, I32, I64, I32], &[I32]),
             Self::NioChannelTransferBuffer => (&[EXTERN_REF, EQ, I32, I32, I64, I32], &[I32]),
@@ -4681,6 +4750,7 @@ impl Import {
             Self::HttpBodyFailure => (&[EXTERN], &[EQ]),
             Self::HttpFlowSignal => (&[EXTERN, I32, Ref(RefType::EQREF)], &[]),
             Self::HttpFlowBytes => (&[EXTERN, ARRAY_REF, I32, I32], &[]),
+            Self::HttpFlowBuffer => (&[EXTERN, EQ, I32, I32], &[I32]),
             Self::SubscribeHttpResponse => {
                 (&[EXTERN, Ref(RefType::EQREF), STRUCT_REF, ARRAY_REF], &[])
             }
@@ -4735,6 +4805,12 @@ impl Import {
                     NULLABLE_ARRAY,
                 ],
             ),
+            Self::StartWebSocketWithCookies => (
+                &[
+                    ARRAY_REF, ARRAY_REF, ARRAY_REF, I64, I64, I32, I32, STRUCT_REF, ARRAY_REF,
+                ],
+                &[EXTERN_REF],
+            ),
             Self::StartWebSocketWithClient => (
                 &[
                     ARRAY_REF, ARRAY_REF, ARRAY_REF, I64, I64, I32, I32, STRUCT_REF,
@@ -4762,7 +4838,8 @@ impl Import {
             Self::PollWebSocketWrite => (&[EXTERN_REF, ARRAY_REF], &[I32, NULLABLE_ARRAY]),
             Self::ReplyWebSocketClose => (&[EXTERN_REF, I32], &[]),
             Self::ReleaseHttp => (&[EXTERN, I32], &[]),
-            Self::HttpTaskAborted => (&[EXTERN], &[I32]),
+            Self::InterruptHttp => (&[EXTERN], &[]),
+            Self::HttpReceiving | Self::HttpTaskAborted => (&[EXTERN], &[I32]),
             Self::HttpClientTasks => (&[STRUCT_REF, I32, I64], &[I32]),
             Self::FutureSchedule => (&[STRUCT_REF, Ref(RefType::EQREF), I64, I32], &[]),
             Self::FutureDrive => (&[STRUCT_REF, I64], &[]),
@@ -5366,7 +5443,9 @@ impl Import {
                 &[EXTERN_REF, I32, ARRAY_REF, ARRAY_REF],
                 &[NULLABLE_ARRAY, I32, I32, NULLABLE_ARRAY],
             ),
-            Self::UrlParse => (&[NULLABLE_ARRAY, ARRAY_REF, I32], &[I32, NULLABLE_ARRAY]),
+            Self::UrlParse | Self::BootUrlParse => {
+                (&[NULLABLE_ARRAY, ARRAY_REF, I32], &[I32, NULLABLE_ARRAY])
+            }
             Self::JarUrlResolve => (&[ARRAY_REF, ARRAY_REF, I32], &[ARRAY_REF]),
             Self::JarLoaderResource | Self::DirectoryLoaderResource => {
                 (&[ARRAY_REF, ARRAY_REF], &[NULLABLE_ARRAY, NULLABLE_ARRAY])
@@ -5648,7 +5727,9 @@ impl Import {
             Self::ServletRequestIdentity => (&[I64, I32, EQ], &[EQ]),
             Self::ServletStatic => (&[I64], &[]),
             Self::ServletStaticPrepare => (&[I64, I32], &[I32, I32]),
-            Self::ServletStaticPlan => (&[I64, I32], &[I32, I32, I32, I64, EXTERN]),
+            Self::ServletStaticPlan
+            | Self::ServletStaticResponse
+            | Self::ServletStaticRedispatch => (&[I64, I32], &[I32, I32, I32, I64, EXTERN]),
             Self::ServletStaticHeader => (
                 &[EXTERN_REF, I32, ARRAY_REF],
                 &[NULLABLE_ARRAY, NULLABLE_ARRAY],
@@ -6091,6 +6172,7 @@ pub const HTTP_INVALID_ENDPOINT: i32 = -18;
 pub const HTTP_CONNECT_REFUSED: i32 = -19;
 pub const HTTP_CONNECT_CLOSED: i32 = -20;
 pub const HTTP_CONNECT_RETRY_LIMIT: i32 = -21;
+pub const HTTP_REQUEST_CANCELLED: i32 = -22;
 pub const HTTP_VERSION_UNSPECIFIED: i32 = 0;
 pub const HTTP_VERSION_1_1: i32 = 1;
 pub const HTTP_VERSION_2: i32 = 2;
@@ -6461,6 +6543,7 @@ pub const SERVLET_CONTEXT_RESPONSE_ENCODING: i32 = 20;
 pub const SERVLET_RESPONSE_HEADER_VALUE: i32 = 21;
 pub const SERVLET_REQUEST_READER_ENCODING: i32 = 32;
 pub const SERVLET_CONTEXT_SERVER_INFO: i32 = 33;
+pub const SERVLET_REQUEST_CONTEXT_PATH: i32 = 38;
 pub const SERVLET_HEADER_INTEGER: i32 = 2;
 pub const SERVLET_HEADER_NULL_VALUE: i32 = 4;
 pub const SERVLET_COOKIE_OK: i32 = 0;
@@ -6480,6 +6563,8 @@ pub const SERVLET_STATIC_LENGTH: i32 = 2;
 pub const SERVLET_STATIC_TEXT: i32 = 4;
 pub const SERVLET_STATIC_WRITER_LENGTH: i32 = 8;
 pub const SERVLET_STATIC_MULTIPART: i32 = 16;
+pub const SERVLET_STATIC_INCLUDE_MISSING: i32 = -1;
+pub const SERVLET_STATIC_ERROR_MESSAGE: i32 = -2;
 /// Guest path of the private, writable directory owned by a Servlet deployment.
 pub const SERVLET_TEMP_MOUNT: &str = "/.javawc-tmp";
 pub const SERVLET_TEMP_ATTRIBUTE: &str = "jakarta.servlet.context.tempdir";
@@ -6547,6 +6632,7 @@ pub const ASYNC_DISPATCH_READY: i32 = 15;
 pub const ASYNC_DISPATCH_TARGET: i32 = 16;
 pub const ASYNC_DISPATCH_INVALID_PATH: i64 = -1;
 pub const ASYNC_DISPATCH_NO_TARGET: i64 = -2;
+pub const ASYNC_VALIDATE_REQUEST_RESPONSE: i64 = 1;
 pub const ASYNC_START_ORIGINAL_REQUEST: i64 = 1;
 pub const ASYNC_START_SUPPLIED_REQUEST: i64 = 2;
 pub const UPGRADE_CHECK: i32 = 0;
@@ -6611,6 +6697,20 @@ pub mod servlet_request_origin {
     pub const REQUEST_ID_SLOT: i32 = 0;
     pub const CONNECTION_SLOT: i32 = 1;
     pub const PROTOCOL_REQUEST_ID_SLOT: i32 = 2;
+}
+
+pub mod servlet_request_tls {
+    pub const PROTOCOL: i32 = 39;
+    pub const CIPHER_SUITE: i32 = 40;
+    pub const SESSION_ID: i32 = 41;
+    pub const KEY_SIZE: i32 = 4;
+
+    pub const KEY_SIZE_ATTRIBUTE: &str = "jakarta.servlet.request.key_size";
+    pub const TEXT_ATTRIBUTES: [(i32, &str); 3] = [
+        (PROTOCOL, "jakarta.servlet.request.secure_protocol"),
+        (CIPHER_SUITE, "jakarta.servlet.request.cipher_suite"),
+        (SESSION_ID, "jakarta.servlet.request.ssl_session_id"),
+    ];
 }
 
 pub mod servlet_context_settings {

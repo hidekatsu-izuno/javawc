@@ -2052,10 +2052,14 @@ pub(super) fn builtin_signatures(builtin: Builtin) -> Vec<(String, String)> {
                 builtin == Builtin::UrlEncoder,
             ));
         }
-        Builtin::OutputStream => {
-            return methods(super::servlet::output::Method::standard_signatures());
+        Builtin::OutputStream | Builtin::NullOutputStream => {
+            return methods(super::servlet::output::Method::standard_signatures(builtin));
         }
-        Builtin::UrlConnection
+        Builtin::FileNameMap
+        | Builtin::DefaultFileNameMap
+        | Builtin::ContentHandler
+        | Builtin::ContentHandlerFactory
+        | Builtin::UrlConnection
         | Builtin::ArchiveUrlConnection
         | Builtin::JarUrlConnection
         | Builtin::ArchiveJarUrlConnection

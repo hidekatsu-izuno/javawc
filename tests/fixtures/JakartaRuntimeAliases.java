@@ -26,6 +26,7 @@ public class JakartaRuntimeAliases {
             if (LegacyLiterals.types[i] != (accessible ? type : null)
                     || LegacyLiterals.arrays[i] != (accessible ? array : null)
                     || !type.getName().equals(name) || loader.loadClass(legacy) != type
+                    || Class.forName(legacy) != type
                     || Class.forName(legacy, false, loader) != type
                     || Class.forName("[L" + legacy + ";", false, loader)
                         != array) {
@@ -40,8 +41,11 @@ public class JakartaRuntimeAliases {
                 throw new AssertionError(legacy + " descriptor");
             }
             try (InputStream api = loader.getResourceAsStream(name.replace('.', '/') + ".class");
-                 InputStream alias = loader.getResourceAsStream(legacy.replace('.', '/') + ".class")) {
-                if (api == null || alias == null || !Arrays.equals(bytes(api), bytes(alias))) {
+                 InputStream alias = loader.getResourceAsStream(legacy.replace('.', '/') + ".class");
+                 InputStream absolute = type.getResourceAsStream("/" + legacy.replace('.', '/') + ".class")) {
+                byte[] expected = api == null ? null : bytes(api);
+                if (expected == null || alias == null || absolute == null
+                        || !Arrays.equals(expected, bytes(alias)) || !Arrays.equals(expected, bytes(absolute))) {
                     throw new AssertionError(legacy + " resource");
                 }
             }

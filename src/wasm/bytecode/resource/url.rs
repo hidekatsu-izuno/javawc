@@ -1,8 +1,10 @@
 use std::io::{Read, Seek};
 
 mod connection;
+mod content;
 mod factory;
 mod handler;
+pub(super) use handler::FIELD as HANDLER;
 mod jar;
 mod ordinary;
 mod parts;
@@ -124,6 +126,7 @@ pub(in crate::wasm::bytecode) enum UrlMethod {
     OpenConnection,
     Connect,
     GetUrl,
+    Content(bool),
     ContentType,
     ContentLength(bool),
     FullAddress,
@@ -142,6 +145,8 @@ pub(in crate::wasm::bytecode) enum UrlMethod {
 
 impl UrlMethod {
     const OPERATIONS: &[(&str, &str, Self)] = &[
+        ("getContent", content::ANY, Self::Content(false)),
+        ("getContent", content::TYPED, Self::Content(true)),
         ("<init>", "(Ljava/lang/String;)V", Self::Constructor),
         (
             "<init>",
@@ -223,6 +228,8 @@ impl UrlMethod {
     ];
 
     const CONNECTION: &[(&str, &str, Self)] = &[
+        ("getContent", content::ANY, Self::Content(false)),
+        ("getContent", content::TYPED, Self::Content(true)),
         ("connect", "()V", Self::Connect),
         ("getURL", "()Ljava/net/URL;", Self::GetUrl),
         (
@@ -378,6 +385,9 @@ impl UrlMethod {
         if let Self::Retry(method) = self {
             return method.emit(class, linker, code);
         }
+        if let Self::Content(typed) = self {
+            return content::emit(class, typed, linker, code);
+        }
         let connection = linker.classes.builtin(class) != Some(Builtin::Url);
         let url = linker.classes.load_builtin(Builtin::Url);
         let cast = W::RefCastNonNull(HeapType::Concrete(url));
@@ -434,6 +444,10 @@ impl UrlMethod {
                 Self::OpenStream | Self::OpenConnection => {
                     field(url, 1, 0, &mut code);
                     code.extend([W::RefIsNull, W::I32Eqz]);
+                    if linker.classes.separate_application_loader() {
+                        field(url, 0, 0, &mut code);
+                        code.extend([W::I32Const(0), W::I32LtS, W::I32And]);
+                    }
                     if matches!(self, Self::OpenConnection) {
                         field(url, 0, 0, &mut code);
                         code.extend([W::I32Const(parts::ENTRY), W::I32GtS, W::I32And]);
@@ -458,6 +472,7 @@ impl UrlMethod {
         };
         match self {
             Self::Constructor
+            | Self::Content(_)
             | Self::ContextConstructor(_)
             | Self::Handler(_)
             | Self::ComponentConstructor { .. }
@@ -587,7 +602,7 @@ impl UrlMethod {
             }
             Self::OpenConnection => {
                 connection::open(url, linker, &mut code)?;
-                locals.push(PAYLOAD);
+                locals.extend([PAYLOAD, ValType::I32]);
             }
             Self::Connect => {}
             Self::GetUrl => {
@@ -644,6 +659,16 @@ impl UrlMethod {
             Self::AbsentString(_) => code.push(W::RefNull(NULL_REF)),
             Self::DefaultPort => http_default_port(url, linker, &mut code)?,
             Self::HashCode => {
+                if linker.classes.separate_application_loader() {
+                    // Boot's nested handler uses the URLStreamHandler hash
+                    // with an empty host and no default port.
+                    let scratch = 1 + locals.len() as u32;
+                    locals.push(PAYLOAD);
+                    ordinary::protocol(url, "nested", linker, &mut code)?;
+                    code.push(W::If(BlockType::Empty));
+                    handler::hash_components(0, scratch, linker, &mut code)?;
+                    code.extend([W::I32Const(1), W::I32Sub, W::Return, W::End]);
+                }
                 jar_identity(self, linker, &mut code)?;
                 field(url, 1, 0, &mut code);
                 code.extend([W::RefIsNull, W::I32Eqz, W::If(BlockType::Empty)]);
@@ -719,8 +744,17 @@ fn jar_identity<R: Read + Seek>(
         W::LocalGet(0),
         W::Call(protocol),
         W::Call(equals),
-        W::If(BlockType::Empty),
     ]);
+    if !matches!(method, UrlMethod::HashCode) && linker.classes.separate_application_loader() {
+        code.extend([
+            W::Call(concat::word("nested", linker)),
+            W::LocalGet(0),
+            W::Call(protocol),
+            W::Call(equals),
+            W::I32Or,
+        ]);
+    }
+    code.push(W::If(BlockType::Empty));
     let address = getter(
         if matches!(method, UrlMethod::SameFile) {
             "getFile"
@@ -741,7 +775,8 @@ fn jar_identity<R: Read + Seek>(
         code.extend([W::LocalGet(1), W::Call(address), W::Call(equals)]);
         if matches!(method, UrlMethod::SameFile) {
             code.extend([
-                W::Call(concat::word("jar", linker)),
+                W::LocalGet(0),
+                W::Call(protocol),
                 W::LocalGet(1),
                 W::Call(protocol),
                 W::Call(equals),

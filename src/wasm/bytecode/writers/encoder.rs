@@ -1,6 +1,6 @@
 use super::*;
 
-const HANDLE: u32 = 1;
+const HANDLE: u32 = OUT + 1;
 
 fn encoder<R: Read + Seek>(
     charset: CharsetArg,
@@ -50,6 +50,7 @@ pub(super) fn init<R: Read + Seek>(
         3
     };
     documents::nonnull(1, linker, code);
+    init_lock(class, 1, code);
     if let Some(cs) = documents::streams::custom_charset(charset, 2, scratch + 1, linker, code)? {
         supplied_encoder::factory(class, cs, linker, code)?;
         code.extend([W::Return, W::End]);
@@ -180,6 +181,8 @@ pub(super) fn file<R: Read + Seek>(
         W::LocalGet(0),
         W::LocalGet(options),
         W::Call(stream),
+        W::LocalTee(encoder_local + 2),
+        W::LocalGet(encoder_local + 2),
         W::LocalGet(encoder_local),
     ]);
     code.extend(supplied_encoder::empty_fields());

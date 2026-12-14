@@ -17,6 +17,43 @@ pub(super) const LOCALS: [ValType; 4] = [
     PAYLOAD,
 ];
 
+// Consume a nested archive address (char[]) and leave its resource table
+// index or -1. Never interpret a nested: path as a host file name.
+pub(super) fn nested_index<R: Read + Seek>(
+    url: u32,
+    scratch: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let chars = linker.classes.load("[C")?;
+    let string = linker.runtime_string();
+    // An indexed nested archive keeps its own nested: URL identity,
+    // while streams read the entry from the virtualized outer archive.
+    code.extend([
+        W::RefCastNonNull(HeapType::Concrete(chars)),
+        W::I32Const(abi::NESTED_ARCHIVE),
+        W::I32Const(i32::from(linker.classes.target_release())),
+        W::Call(linker.import(Import::UrlText)),
+        W::LocalTee(scratch),
+        W::RefIsNull,
+        W::If(BlockType::Result(ValType::I32)),
+        W::I32Const(-1),
+        W::Else,
+        W::LocalGet(scratch),
+        W::RefCastNonNull(HeapType::Concrete(chars)),
+        W::StructNew(string),
+        W::Call(linker.resource_url_by_address()),
+        W::LocalTee(scratch),
+        W::RefIsNull,
+        W::If(BlockType::Result(ValType::I32)),
+        W::I32Const(-1),
+        W::Else,
+    ]);
+    field(url, 0, scratch, code);
+    code.extend([W::End, W::End]);
+    Ok(())
+}
+
 pub(super) fn construct<R: Read + Seek>(
     class: u32,
     linker: &mut Linker<R>,
@@ -26,6 +63,7 @@ pub(super) fn construct<R: Read + Seek>(
     const STATUS: u32 = 3;
     let chars = linker.classes.load("[C")?;
     let string = linker.runtime_string();
+    let boot = linker.classes.separate_application_loader();
     code.extend([
         W::LocalGet(1),
         W::RefIsNull,
@@ -42,7 +80,11 @@ pub(super) fn construct<R: Read + Seek>(
             array_size: 0,
         },
         W::I32Const(i32::from(linker.classes.target_release())),
-        W::Call(linker.import(Import::UrlParse)),
+        W::Call(linker.import(if boot {
+            Import::BootUrlParse
+        } else {
+            Import::UrlParse
+        })),
         W::LocalSet(TEXT),
         W::LocalTee(STATUS),
         W::If(BlockType::Empty),
@@ -97,13 +139,45 @@ pub(super) fn construct<R: Read + Seek>(
         W::RefCastNonNull(HeapType::Concrete(class)),
     ]);
     component(class, abi::PROTOCOL, TEXT, linker, &mut code)?;
-    code.extend([
-        W::StructSet {
-            struct_type_index: class,
-            field_index: 2,
-        },
-        W::End,
-    ]);
+    code.extend([W::StructSet {
+        struct_type_index: class,
+        field_index: 2,
+    }]);
+    if boot {
+        // Keep ordinary component access for unmatched URLs, including
+        // references and queries. Only indexed archive URLs carry an id.
+        protocol(class, "nested", linker, &mut code)?;
+        code.push(W::If(BlockType::Empty));
+        field(class, 1, 0, &mut code);
+        code.extend(standard::backing(string, chars));
+        nested_index(class, TEXT, linker, &mut code)?;
+        let cast = W::RefCastNonNull(HeapType::Concrete(class));
+        code.extend([
+            W::LocalTee(STATUS),
+            W::I32Const(0),
+            W::I32GeS,
+            W::If(BlockType::Empty),
+            W::LocalGet(0),
+            cast.clone(),
+        ]);
+        component(class, abi::PATH, TEXT, linker, &mut code)?;
+        code.extend([
+            W::StructSet {
+                struct_type_index: class,
+                field_index: 3,
+            },
+            W::LocalGet(0),
+            cast,
+            W::LocalGet(STATUS),
+            W::StructSet {
+                struct_type_index: class,
+                field_index: 0,
+            },
+            W::End,
+            W::End,
+        ]);
+    }
+    code.push(W::End);
     Ok(Body::new([PAYLOAD, ValType::I32, PAYLOAD], code))
 }
 
@@ -264,9 +338,13 @@ fn open_stream<R: Read + Seek>(
         W::LocalGet(TEXT),
         W::Call(init),
         W::LocalGet(STATUS + 2),
-        W::Return,
-        W::End,
     ]);
+    super::super::buffered::wrap(
+        linker.builtin_instance(Builtin::BufferedInputStream),
+        linker.classes.load("[B")?,
+        code,
+    );
+    code.extend([W::Return, W::End]);
 
     protocol(class, "http", linker, code)?;
     protocol(class, "https", linker, code)?;

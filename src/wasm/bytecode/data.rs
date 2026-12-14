@@ -33,7 +33,8 @@ impl PassiveData {
         let byte_count = units.len() * size_of::<u16>();
         let reusable = self.text.filter(|&index| {
             let segment = &self.segments[index as usize];
-            byte_count <= TEXT_SEGMENT_BYTES.saturating_sub(segment.len())
+            !crate::wasm::split::enabled()
+                && byte_count <= TEXT_SEGMENT_BYTES.saturating_sub(segment.len())
         });
         let segment = reusable.unwrap_or_else(|| {
             let index = self.append(Vec::new());

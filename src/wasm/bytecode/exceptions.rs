@@ -108,6 +108,10 @@ pub(super) enum Builtin {
     Url,
     UrlStreamHandler,
     UrlStreamHandlerFactory,
+    ContentHandler,
+    ContentHandlerFactory,
+    FileNameMap,
+    DefaultFileNameMap,
     UrlDecoder,
     UrlEncoder,
     UrlConnection,
@@ -137,6 +141,7 @@ pub(super) enum Builtin {
     PushbackInputStream,
     BufferedInputStream,
     NullInputStream,
+    NullOutputStream,
     WasiInputStream,
     DigestInputStream,
     ArchiveInputStream,
@@ -166,6 +171,7 @@ pub(super) enum Builtin {
     Exception,
     CloneNotSupportedException,
     StringConcatException,
+    LambdaConversionException,
     InterruptedException,
     ExecutionException,
     CompletionException,
@@ -175,6 +181,7 @@ pub(super) enum Builtin {
     ScopeTimeout,
     StructureViolation,
     WrongThread,
+    BrokenBarrierException,
     TimeoutException,
     ReflectiveOperationException,
     IllegalClassFormatException,
@@ -350,6 +357,10 @@ impl Builtin {
             Self::Url => "java/net/URL",
             Self::UrlStreamHandler => "java/net/URLStreamHandler",
             Self::UrlStreamHandlerFactory => "java/net/URLStreamHandlerFactory",
+            Self::ContentHandler => "java/net/ContentHandler",
+            Self::FileNameMap => "java/net/FileNameMap",
+            Self::DefaultFileNameMap => "java/net/URLConnection$1",
+            Self::ContentHandlerFactory => "java/net/ContentHandlerFactory",
             Self::UrlDecoder => "java/net/URLDecoder",
             Self::UrlEncoder => "java/net/URLEncoder",
             Self::UrlConnection => "java/net/URLConnection",
@@ -379,6 +390,7 @@ impl Builtin {
             Self::PushbackInputStream => "java/io/PushbackInputStream",
             Self::BufferedInputStream => "java/io/BufferedInputStream",
             Self::NullInputStream => "java/io/InputStream$1",
+            Self::NullOutputStream => "java/io/OutputStream$1",
             Self::WasiInputStream => "javawc/internal/WasiInputStream",
             Self::DigestInputStream => "java/security/DigestInputStream",
             Self::ArchiveInputStream => "javawc/internal/ArchiveInputStream",
@@ -407,6 +419,7 @@ impl Builtin {
             Self::MonitorAcquisition => "javawc/internal/MonitorAcquisition",
             Self::Exception => "java/lang/Exception",
             Self::CloneNotSupportedException => "java/lang/CloneNotSupportedException",
+            Self::LambdaConversionException => "java/lang/invoke/LambdaConversionException",
             Self::StringConcatException => "java/lang/invoke/StringConcatException",
             Self::InterruptedException => "java/lang/InterruptedException",
             Self::ExecutionException => "java/util/concurrent/ExecutionException",
@@ -417,6 +430,7 @@ impl Builtin {
             Self::ScopeTimeout => "java/util/concurrent/StructuredTaskScope$TimeoutException",
             Self::StructureViolation => "java/util/concurrent/StructureViolationException",
             Self::WrongThread => "java/lang/WrongThreadException",
+            Self::BrokenBarrierException => "java/util/concurrent/BrokenBarrierException",
             Self::TimeoutException => "java/util/concurrent/TimeoutException",
             Self::ReflectiveOperationException => "java/lang/ReflectiveOperationException",
             Self::UnmodifiableClassException => "java/lang/instrument/UnmodifiableClassException",
@@ -567,6 +581,10 @@ impl Builtin {
         Self::Url,
         Self::UrlStreamHandler,
         Self::UrlStreamHandlerFactory,
+        Self::ContentHandler,
+        Self::ContentHandlerFactory,
+        Self::FileNameMap,
+        Self::DefaultFileNameMap,
         Self::UrlDecoder,
         Self::UrlEncoder,
         Self::UrlConnection,
@@ -592,6 +610,7 @@ impl Builtin {
         Self::PushbackInputStream,
         Self::BufferedInputStream,
         Self::NullInputStream,
+        Self::NullOutputStream,
         Self::WasiInputStream,
         Self::DigestInputStream,
         Self::ArchiveInputStream,
@@ -617,6 +636,7 @@ impl Builtin {
         Self::Exception,
         Self::CloneNotSupportedException,
         Self::StringConcatException,
+        Self::LambdaConversionException,
         Self::InterruptedException,
         Self::ExecutionException,
         Self::CompletionException,
@@ -626,6 +646,7 @@ impl Builtin {
         Self::ScopeTimeout,
         Self::StructureViolation,
         Self::WrongThread,
+        Self::BrokenBarrierException,
         Self::TimeoutException,
         Self::ReflectiveOperationException,
         Self::IllegalClassFormatException,
@@ -867,7 +888,10 @@ impl Builtin {
         )
     }
     pub fn since(self) -> u16 {
-        if self == Self::FailWebSocketException {
+        if matches!(
+            self,
+            Self::FailWebSocketException | Self::Writer(super::writers::Class::NullWriter)
+        ) {
             return 11;
         }
         if self == Self::ZipReader(super::zip_reader::Class::Crc32c) {
@@ -914,7 +938,7 @@ impl Builtin {
         if self == Self::Concurrent(concurrent::Class::DelayedExecutor) {
             return 9;
         }
-        if self == Self::NullInputStream {
+        if matches!(self, Self::NullInputStream | Self::NullOutputStream) {
             return 11;
         }
         use super::resource::serialization::Class as Serial;
@@ -1134,7 +1158,11 @@ impl Builtin {
             | Self::UrlLoaderResources
             | Self::Url
             | Self::UrlStreamHandler
+            | Self::FileNameMap
+            | Self::DefaultFileNameMap
+            | Self::ContentHandler
             | Self::UrlStreamHandlerFactory
+            | Self::ContentHandlerFactory
             | Self::UrlDecoder
             | Self::UrlEncoder
             | Self::UrlConnection
@@ -1159,7 +1187,7 @@ impl Builtin {
             | Self::JarUrlConnection => Some(Self::UrlConnection),
             Self::ArchiveJarUrlConnection => Some(Self::JarUrlConnection),
             Self::LiveHttpUrlConnection => Some(Self::HttpUrlConnection),
-            Self::HttpUrlRequestOutputStream => Some(Self::OutputStream),
+            Self::HttpUrlRequestOutputStream | Self::NullOutputStream => Some(Self::OutputStream),
             Self::StringBuilder | Self::StringBuffer => Some(Self::AbstractStringBuilder),
             Self::Executable => Some(Self::AccessibleObject),
             Self::Method | Self::ReflectConstructor => Some(Self::Executable),
@@ -1203,10 +1231,12 @@ impl Builtin {
             Self::InterruptedException
             | Self::CloneNotSupportedException
             | Self::StringConcatException
+            | Self::LambdaConversionException
             | Self::ReflectiveOperationException
             | Self::UnmodifiableClassException
             | Self::IllegalClassFormatException
             | Self::ExecutionException
+            | Self::BrokenBarrierException
             | Self::TimeoutException => Some(Self::Exception),
             Self::ClassNotFoundException
             | Self::NoSuchMethodException
@@ -1748,7 +1778,11 @@ impl Builtin {
                 return super::form_url::Method::find(self == Self::UrlEncoder, name, descriptor)
                     .map(BuiltinMethod::FormUrl);
             }
-            Self::UrlConnection
+            Self::FileNameMap
+            | Self::DefaultFileNameMap
+            | Self::ContentHandler
+            | Self::ContentHandlerFactory
+            | Self::UrlConnection
             | Self::ArchiveUrlConnection
             | Self::JarUrlConnection
             | Self::ArchiveJarUrlConnection
@@ -1862,11 +1896,11 @@ impl Builtin {
                 return super::resource::buffered::Method::find(name, descriptor)
                     .map(BuiltinMethod::BufferedInput);
             }
-            Self::OutputStream => {
-                if name == "<init>" && descriptor == "()V" {
+            Self::OutputStream | Self::NullOutputStream => {
+                if self == Self::OutputStream && name == "<init>" && descriptor == "()V" {
                     return Some(BuiltinMethod::ProtectedConstructor);
                 }
-                return servlet::output::Method::standard(name, descriptor)
+                return servlet::output::Method::standard(self, name, descriptor)
                     .map(BuiltinMethod::OutputStream);
             }
             Self::Closeable | Self::AutoCloseable => {
@@ -1917,6 +1951,8 @@ impl Builtin {
                     | Self::AutoCloseable
                     | Self::ReflectMember
                     | Self::UrlStreamHandlerFactory
+                    | Self::FileNameMap
+                    | Self::ContentHandlerFactory
                     | Self::Sam(_)
                     | Self::Language(
                         language::Class::CharSequence
@@ -1989,6 +2025,7 @@ impl Builtin {
 
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
 pub(super) enum DefinitionError {
+    Format,
     Version,
     Access,
     WrongName,
@@ -2001,6 +2038,7 @@ impl DefinitionError {
     pub fn builtin(self) -> Builtin {
         match self {
             Self::Version => Builtin::UnsupportedClassVersionError,
+            Self::Format => Builtin::ClassFormatError,
             Self::Access => Builtin::IllegalAccessError,
             Self::WrongName => Builtin::NoClassDefFoundError,
             Self::Circular => Builtin::ClassCircularityError,
@@ -2216,6 +2254,7 @@ impl BuiltinMethod {
             Self::ClassFileApi(super::class_file::Method::Symbol(
                 crate::wasm::archive_runtime::symbol::INTERNAL,
             )) => 20,
+            Self::OutputStream(servlet::output::Method::NullFactory) => 11,
             Self::InvokeProxyDefault => 16,
             Self::ZonedDateTime(_, method) => method.since(),
             Self::Instant(method) => method.since(),
@@ -2387,7 +2426,10 @@ impl BuiltinMethod {
         ) {
             return PUBLIC | ABSTRACT;
         }
-        if matches!(self, Self::FunctionIdentity) {
+        if matches!(
+            self,
+            Self::FunctionIdentity | Self::OutputStream(servlet::output::Method::NullFactory)
+        ) {
             return PUBLIC | STATIC;
         }
         if matches!(
@@ -2546,7 +2588,7 @@ impl BuiltinMethod {
             return method.access();
         }
         if let Self::NioPath(method) = self {
-            return method.access();
+            return method.access(release);
         }
         if let Self::Base64(_, method) = self {
             return method.access();
@@ -2619,6 +2661,7 @@ pub(super) const SUPPRESSION_DISABLED: i32 = 2;
 pub(super) const TRACE_DISABLED: i32 = 4;
 pub(super) const TRACE_CAPTURED: i32 = 8;
 pub(super) const IMPLICIT_NPE: i32 = 16;
+const CAUSE_SET_LATER: i32 = 32;
 pub(super) const THROWABLE_FIELDS: &[ValType] = &[PAYLOAD, PAYLOAD, PAYLOAD, ValType::I32, PAYLOAD];
 
 pub(super) fn suppressed(

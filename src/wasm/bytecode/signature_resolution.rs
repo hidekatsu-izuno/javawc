@@ -28,10 +28,18 @@ pub(super) fn type_failure<R: Read + Seek>(
     } else {
         name
     };
-    // A platform declaration need not have an executable implementation to
-    // occur in an unrelated method's signature. Avoid initializing any class.
+    // A package can predate a class by many releases. Check known
+    // declarations before the package fallback for unimplemented APIs.
+    let release = classes.target_release();
+    if let Some(builtin) = Builtin::by_name(component) {
+        return (!builtin.available(release)).then(|| SignatureFailure {
+            detail: name.to_owned(),
+            definitions: DefinitionTrace::default(),
+            exception_index: None,
+        });
+    }
     if classes.loaded(component).is_some()
-        || platform::module_of(classes.target_release().max(11), package(component)).is_some()
+        || platform::module_of(release.max(11), package(component)).is_some()
     {
         return None;
     }
@@ -77,10 +85,19 @@ pub(super) fn signature_failure<R: Read + Seek>(
     }))
 }
 
+// A method search follows superclasses, then superinterfaces. Java 8
+// reports each edge as a recursive call when signature resolution fails.
+#[derive(Clone, Copy, Default)]
+pub(super) struct LookupDepth {
+    pub parents: usize,
+    pub interfaces: usize,
+}
+
 /// Class.getMethod searches the superclass first. Java 8 returns its result
 /// immediately, while later releases also merge the subclass's interfaces.
 pub(super) struct MethodSearch {
-    pending: Vec<(u32, usize)>,
+    pending: Vec<(u32, usize, LookupDepth)>,
+    pub depth: LookupDepth,
     visited: std::collections::HashSet<u32>,
     floor: usize,
 }
@@ -88,7 +105,8 @@ pub(super) struct MethodSearch {
 impl MethodSearch {
     pub fn new(initial: u32) -> Self {
         Self {
-            pending: vec![(initial, 0)],
+            pending: vec![(initial, 0, LookupDepth::default())],
+            depth: LookupDepth::default(),
             visited: Default::default(),
             floor: 0,
         }
@@ -98,7 +116,8 @@ impl MethodSearch {
         while self.pending.len() > self.floor {
             let entry = self.pending.pop()?;
             if self.visited.insert(entry.0) {
-                return Some(entry);
+                self.depth = entry.2;
+                return Some((entry.0, entry.1));
             }
         }
         None
@@ -128,12 +147,16 @@ impl MethodSearch {
         } else {
             self.pending.len()
         };
+        let depth = LookupDepth {
+            interfaces: self.depth.interfaces + 1,
+            ..self.depth
+        };
         self.pending.extend(
             classes
                 .interfaces(current)
                 .iter()
                 .rev()
-                .map(|&ty| (ty, base)),
+                .map(|&ty| (ty, base, depth)),
         );
         self.push_parent(classes, current);
     }
@@ -142,7 +165,14 @@ impl MethodSearch {
         if !classes.is_interface(current)
             && let Some(parent) = classes.parent(current)
         {
-            self.pending.push((parent, 0));
+            self.pending.push((
+                parent,
+                0,
+                LookupDepth {
+                    parents: self.depth.parents + 1,
+                    ..self.depth
+                },
+            ));
         }
     }
 }

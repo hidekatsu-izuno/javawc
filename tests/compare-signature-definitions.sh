@@ -27,13 +27,7 @@ compare() {
     mv "$app" "$work/saved.jar"
     "$cli" run "$work/app.wasm" >"$work/wc.out" 2>"$work/wc.err" || actual=$?
     diff -u "$work/jdk.out" "$work/wc.out"
-    if [[ $version == 8 && $mode == launch ]]; then
-        # Exclude VM-internal frames with build-dependent line numbers.
-        sed '/^[[:space:]]*at /d' "$work/jdk.err" >"$work/header"
-        diff -u "$work/header" "$work/wc.err"
-    else
-        diff -u "$work/jdk.err" "$work/wc.err"
-    fi
+    diff -u "$work/jdk.err" "$work/wc.err"
     [[ $expected == "$actual" ]]
     echo "PASS $case_name $mode (Java $version)"
 }

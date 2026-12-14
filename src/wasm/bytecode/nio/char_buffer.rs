@@ -1,4 +1,6 @@
-//! Character buffers backed by a shared array or a live read-only CharSequence.
+//! Character buffers backed by char arrays, ordered byte views, or live CharSequences.
+
+use super::integral_buffer::{BYTE_BACKED, Kind, PackedLocals};
 
 use super::*;
 use crate::java::classfile::{BRIDGE, MethodRef, SYNTHETIC};
@@ -15,6 +17,7 @@ const PUT_BUFFER_RANGE: &str = "(ILjava/nio/CharBuffer;II)Ljava/nio/CharBuffer;"
 pub(in crate::wasm::bytecode) enum Helper {
     Read,
     Copy,
+    Transfer,
     Mismatch,
 }
 
@@ -24,7 +27,7 @@ impl Helper {
         let (mut code, locals, params, result) = match self {
             Self::Read => (
                 read_character(layout, linker)?,
-                vec![],
+                PackedLocals::TYPES.to_vec(),
                 vec![Value::Ref(layout.storage), Value::Int],
                 Some(Value::Int),
             ),
@@ -33,6 +36,18 @@ impl Helper {
                 vec![ValType::I32],
                 vec![
                     Value::Ref(layout.array),
+                    Value::Int,
+                    Value::Ref(layout.storage),
+                    Value::Int,
+                    Value::Int,
+                ],
+                None,
+            ),
+            Self::Transfer => (
+                transfer(layout, linker)?,
+                vec![PAYLOAD, ValType::I32],
+                vec![
+                    Value::Ref(layout.storage),
                     Value::Int,
                     Value::Ref(layout.storage),
                     Value::Int,
@@ -61,6 +76,20 @@ fn read_character<R: Read + Seek>(
     linker: &mut Linker<R>,
 ) -> Result<Vec<W<'static>>> {
     let mut code = Vec::new();
+    layout.flag(0, BYTE_BACKED, &mut code);
+    code.push(W::If(BlockType::Empty));
+    let bytes = linker.classes.load("[B")?;
+    PackedLocals::new(2).access(
+        Kind::Char,
+        layout,
+        bytes,
+        0,
+        W::LocalGet(1),
+        None,
+        linker,
+        &mut code,
+    );
+    code.extend([W::Return, W::End]);
     layout.flag(0, SEQUENCE, &mut code);
     code.push(W::If(BlockType::Result(ValType::I32)));
     layout.get(0, CONTENT, &mut code);
@@ -80,7 +109,7 @@ fn copy<R: Read + Seek>(layout: Layout, linker: &mut Linker<R>) -> Vec<W<'static
     const COUNT: u32 = 4;
     const INDEX: u32 = 5;
     let mut code = Vec::new();
-    layout.flag(SOURCE, SEQUENCE, &mut code);
+    layout.flag(SOURCE, SEQUENCE | BYTE_BACKED, &mut code);
     code.extend([
         W::If(BlockType::Empty),
         W::Block(BlockType::Empty),
@@ -116,6 +145,65 @@ fn copy<R: Read + Seek>(layout: Layout, linker: &mut Linker<R>) -> Vec<W<'static
     layout.address(SOURCE, START, &mut code);
     code.extend([W::LocalGet(COUNT), layout.copy(), W::End]);
     code
+}
+
+// Transfer between two logical character ranges without changing either cursor.
+fn transfer<R: Read + Seek>(layout: Layout, linker: &mut Linker<R>) -> Result<Vec<W<'static>>> {
+    const TARGET: u32 = 0;
+    const OFFSET: u32 = 1;
+    const SOURCE: u32 = 2;
+    const START: u32 = 3;
+    const COUNT: u32 = 4;
+    const SNAPSHOT: u32 = 5;
+    const INDEX: u32 = 6;
+    let mut code = Vec::new();
+    layout.flag(TARGET, BYTE_BACKED, &mut code);
+    code.push(W::If(BlockType::Empty));
+    // Byte views can overlap, even with different byte orders.
+    code.extend([
+        W::LocalGet(COUNT),
+        W::ArrayNewDefault(layout.array),
+        W::LocalTee(SNAPSHOT),
+        W::I32Const(0),
+        W::LocalGet(SOURCE),
+        W::LocalGet(START),
+        W::LocalGet(COUNT),
+        W::Call(linker.char_buffer_helper(Helper::Copy)),
+        W::Block(BlockType::Empty),
+        W::Loop(BlockType::Empty),
+        W::LocalGet(INDEX),
+        W::LocalGet(COUNT),
+        W::I32GeU,
+        W::BrIf(1),
+        W::LocalGet(TARGET),
+        W::LocalGet(OFFSET),
+        W::LocalGet(INDEX),
+        W::I32Add,
+        W::LocalGet(SNAPSHOT),
+        cast(layout.array),
+        W::LocalGet(INDEX),
+        W::ArrayGetU(layout.array),
+        W::Call(buffer_method("put", "(IC)Ljava/nio/CharBuffer;", linker)?),
+        W::Drop,
+        W::LocalGet(INDEX),
+        W::I32Const(1),
+        W::I32Add,
+        W::LocalSet(INDEX),
+        W::Br(0),
+        W::End,
+        W::End,
+        W::Else,
+    ]);
+    layout.contents(TARGET, &mut code);
+    layout.address(TARGET, OFFSET, &mut code);
+    code.extend([
+        W::LocalGet(SOURCE),
+        W::LocalGet(START),
+        W::LocalGet(COUNT),
+        W::Call(linker.char_buffer_helper(Helper::Copy)),
+        W::End,
+    ]);
+    Ok(code)
 }
 
 fn mismatch<R: Read + Seek>(layout: Layout, linker: &mut Linker<R>) -> Vec<W<'static>> {
@@ -249,7 +337,7 @@ impl Method {
                 vec![]
             }
             Self::ToString => to_string(layout, linker, code)?,
-            Self::PutString(range) => put_string(layout, range, linker, code),
+            Self::PutString(range) => put_string(layout, range, linker, code)?,
             Self::AppendChar(_) => {
                 code.extend([
                     W::LocalGet(0),
@@ -454,7 +542,7 @@ fn put_string<R: Read + Seek>(
     range: bool,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
-) -> Vec<ValType> {
+) -> Result<Vec<ValType>> {
     let array = if range { 4 } else { 2 };
     let count = array + 1;
     nonnull(1, linker, code);
@@ -475,26 +563,18 @@ fn put_string<R: Read + Seek>(
             W::LocalSet(count),
         ]);
     }
-    layout.require_writable(0, linker, code);
-    code.push(W::LocalGet(count));
-    layout.remaining(0, code);
-    code.push(W::I32GtU);
-    reject(Builtin::BufferOverflowException, linker, code);
-    layout.positioned_contents(0, code);
     code.extend([
+        W::LocalGet(0),
         W::LocalGet(array),
-        cast(layout.array),
         if range {
             W::LocalGet(2)
         } else {
             W::I32Const(0)
         },
         W::LocalGet(count),
-        layout.copy(),
+        W::Call(buffer_method("put", "([CII)Ljava/nio/CharBuffer;", linker)?),
     ]);
-    access::advance(layout, 0, W::LocalGet(count), code);
-    code.push(W::LocalGet(0));
-    vec![PAYLOAD, ValType::I32]
+    Ok(vec![PAYLOAD, ValType::I32])
 }
 
 fn append_sequence<R: Read + Seek>(
@@ -649,12 +729,13 @@ fn read<R: Read + Seek>(
         W::Select,
         W::LocalSet(SOURCE_COUNT),
     ]);
-    layout.positioned_contents(1, code);
+    code.push(W::LocalGet(1));
+    layout.get(1, POSITION, code);
     code.push(W::LocalGet(0));
     layout.get(0, POSITION, code);
     code.extend([
         W::LocalGet(SOURCE_COUNT),
-        W::Call(linker.char_buffer_helper(Helper::Copy)),
+        W::Call(linker.char_buffer_helper(Helper::Transfer)),
     ]);
     for buffer in [0, 1] {
         access::advance(layout, buffer, W::LocalGet(SOURCE_COUNT), code);

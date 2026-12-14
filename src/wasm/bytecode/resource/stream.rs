@@ -230,8 +230,25 @@ fn range_reader<R: Read + Seek>(linker: &mut Linker<R>) -> Result<u32> {
 
 pub(in crate::wasm::bytecode) fn generic_skip<R: Read + Seek>(
     linker: &mut Linker<R>,
+    code: Vec<W<'static>>,
+    max_buffer: i64,
+) -> Result<Body> {
+    skip_with_buffer(linker, code, max_buffer, false)
+}
+
+pub(in crate::wasm::bytecode) fn line_number_skip<R: Read + Seek>(
+    linker: &mut Linker<R>,
+    code: Vec<W<'static>>,
+) -> Result<Body> {
+    // An overriding read(byte[], int, int) can observe the fixed scratch array.
+    skip_with_buffer(linker, code, 2048, true)
+}
+
+fn skip_with_buffer<R: Read + Seek>(
+    linker: &mut Linker<R>,
     mut code: Vec<W<'static>>,
     max_buffer: i64,
+    fixed: bool,
 ) -> Result<Body> {
     const BUFFER: u32 = 2;
     const REMAINING: u32 = 3;
@@ -258,7 +275,11 @@ pub(in crate::wasm::bytecode) fn generic_skip<R: Read + Seek>(
         W::LocalGet(1),
         W::LocalSet(REMAINING),
     ]);
-    code.extend(limit.clone());
+    if fixed {
+        code.push(W::I32Const(max_buffer as i32));
+    } else {
+        code.extend(limit.clone());
+    }
     code.extend([
         W::ArrayNewDefault(array),
         W::LocalSet(BUFFER),

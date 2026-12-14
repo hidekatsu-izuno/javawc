@@ -37,6 +37,7 @@ pub(in crate::wasm::bytecode) enum Helper {
     Class,
     Enum,
     DefaultFields,
+    WriteExternal,
     Fatal,
     EmptySuppressed,
 }
@@ -46,6 +47,7 @@ impl Helper {
         let stream = linker.classes.load_builtin(STREAM);
         match self {
             Self::Value => Ok((value_signature(stream), value(stream, linker)?)),
+            Self::WriteExternal => callback::write_external(stream, linker),
             Self::Text => text::emit(stream, linker),
             Self::FindHandle => Ok((handle_signature(stream, false), find(stream, linker)?)),
             Self::AssignHandle => Ok((handle_signature(stream, true), assign(stream, linker)?)),
@@ -428,10 +430,12 @@ pub(in crate::wasm::bytecode) fn factory<R: Read + Seek>(
     let locals = if let Some(component) = linker.classes.component(target) {
         array::emit(stream, target, component, linker, &mut code)?
     } else if supported(target, linker) {
-        let custom = linker
-            .classes
-            .file(target)
-            .is_some_and(|file| serialization::persistent::declaration(&file).is_some());
+        let external = externalizable(target, linker);
+        let custom = !external
+            && linker
+                .classes
+                .file(target)
+                .is_some_and(|file| serialization::persistent::declaration(&file).is_some());
         let locals = if custom {
             let descriptor = linker.builtin_instance(serialization::DESCRIPTOR);
             code.extend([
@@ -454,7 +458,11 @@ pub(in crate::wasm::bytecode) fn factory<R: Read + Seek>(
             W::Call(linker.object_output_graph(Helper::AssignHandle)),
             W::LocalGet(0),
             W::LocalGet(1),
-            W::Call(linker.object_output_fields(target)),
+            W::Call(if external {
+                linker.object_output_graph(Helper::WriteExternal)
+            } else {
+                linker.object_output_fields(target)
+            }),
         ]);
         locals
     } else {
@@ -470,15 +478,19 @@ pub(in crate::wasm::bytecode) fn factory<R: Read + Seek>(
     Ok((value_signature(stream), Body::new(locals, code)))
 }
 
+fn externalizable<R: Read + Seek>(class: u32, linker: &mut Linker<R>) -> bool {
+    let external = linker.classes.load_builtin(serialization::EXTERNALIZABLE);
+    linker.classes.is_assignable(class, external)
+        && !linker
+            .classes
+            .file(class)
+            .is_some_and(|file| file.record_components().is_some())
+}
+
 fn supported<R: Read + Seek>(target: u32, linker: &mut Linker<R>) -> bool {
     let serializable = linker.classes.load_builtin(Builtin::Serializable);
-    let externalizable = linker
-        .classes
-        .load_builtin(Builtin::Document(documents::Class::Externalizable));
     let enum_class = linker.classes.load_builtin(Builtin::Enum);
-    if linker.classes.is_assignable(target, externalizable)
-        || linker.classes.is_subclass(target, enum_class)
-    {
+    if linker.classes.is_subclass(target, enum_class) {
         return false;
     }
     linker
@@ -522,7 +534,15 @@ pub(in crate::wasm::bytecode) fn descriptor<R: Read + Seek>(
         serialization::Target::Linked(class) => {
             let enum_class = linker.classes.load_builtin(Builtin::Enum);
             let serializable = linker.classes.load_builtin(Builtin::Serializable);
-            let flags = if linker.classes.is_subclass(class, enum_class) {
+            let external = linker.classes.load_builtin(serialization::EXTERNALIZABLE);
+            let flags = if linker.classes.is_assignable(class, external) {
+                serialization::SC_EXTERNALIZABLE
+                    | if linker.classes.is_subclass(class, enum_class) {
+                        0x10
+                    } else {
+                        0
+                    }
+            } else if linker.classes.is_subclass(class, enum_class) {
                 0x12
             } else if linker.classes.is_assignable(class, serializable) {
                 SC_SERIALIZABLE
@@ -554,7 +574,10 @@ pub(in crate::wasm::bytecode) fn descriptor<R: Read + Seek>(
         && file
             .as_ref()
             .is_some_and(|file| serialization::persistent::declaration(file).is_some());
-    let fields: Vec<_> = if flags & SC_SERIALIZABLE == 0 || flags == 0x12 {
+    let record = file
+        .as_ref()
+        .is_some_and(|file| file.record_components().is_some());
+    let fields: Vec<_> = if !record && (flags & SC_SERIALIZABLE == 0 || flags == 0x12) {
         vec![]
     } else if let Some(file) = &file {
         serialization::ordinary_fields(&file.fields)
@@ -599,7 +622,20 @@ pub(in crate::wasm::bytecode) fn descriptor<R: Read + Seek>(
         &mut code,
     )?;
     data(stream, 0, "writeLong", "(J)V", value, linker, &mut code)?;
-    tag(stream, flags, linker, &mut code)?;
+    if flags & serialization::SC_EXTERNALIZABLE != 0 {
+        let mut wire_flags = Vec::new();
+        field(stream, LEGACY_PROTOCOL, 0, &mut wire_flags);
+        wire_flags.extend([
+            W::If(BlockType::Result(ValType::I32)),
+            W::I32Const(flags),
+            W::Else,
+            W::I32Const(flags | serialization::SC_BLOCK_DATA),
+            W::End,
+        ]);
+        data(stream, 0, "writeByte", INT, wire_flags, linker, &mut code)?;
+    } else {
+        tag(stream, flags, linker, &mut code)?;
+    }
     let mut locals = vec![PAYLOAD, ValType::I32];
     if dynamic {
         locals.extend(persistent_fields::descriptor(stream, linker, &mut code)?);
@@ -637,6 +673,21 @@ pub(in crate::wasm::bytecode) fn descriptor<R: Read + Seek>(
             }
         }
     }
+    // Class annotations are block data, with object handles shared by the
+    // entire stream. The descriptor handle is already visible to the hook.
+    let frame = 1 + locals.len() as u32;
+    locals.push(PAYLOAD);
+    let block = linker.classes.load_builtin(BLOCK);
+    field(stream, FRAME, 0, &mut code);
+    code.push(W::LocalSet(frame));
+    put(block, block::MODE, frame, [W::I32Const(1)], &mut code);
+    code.extend([
+        W::LocalGet(0),
+        W::Call(mirror),
+        W::Call(protected(stream, "annotateClass", CLASS_ARG, linker)?),
+    ]);
+    drain(stream, frame, linker, &mut code)?;
+    put(block, block::MODE, frame, [W::I32Const(0)], &mut code);
     tag(stream, TC_ENDBLOCKDATA, linker, &mut code)?;
     if let Some(parent) = parent {
         code.extend([

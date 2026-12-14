@@ -34,13 +34,13 @@ use hyper::{
     http::uri::{Authority, PathAndQuery},
 };
 use javawc::wasm::archive_runtime::{self as abi, Import, ServletMappings};
-use std::{cell::OnceCell, path::PathBuf};
+use std::{cell::OnceCell, path::PathBuf, sync::Arc};
 use tokio::sync::oneshot;
 use wasmtime::{Caller, Linker, Store, TypedFunc};
 use wasmtime_wasi::{FsPerms, WasiCtx};
 use wasmtime_wasi_http::{Error, WasiBody};
 
-use self::dispatch::{Dispatch, RequestPath, Routing};
+use self::dispatch::{DefaultServlet, Dispatch, RequestPath, Routing};
 use self::response_encoding::ResponseEncoding;
 use self::response_output::{COPY_SIZE, Delivery, flush_pending};
 use super::{
@@ -53,6 +53,7 @@ use super::{
     servlet_connection::{CloseConnection, SocketConnection},
     servlet_host::empty_response,
     servlet_path::RoutePath,
+    servlet_tls,
 };
 pub(super) use asynchronous::Pending;
 pub(super) use request_identity::ConnectionObject;
@@ -117,7 +118,9 @@ struct DefaultEncodings {
 impl Deployment {
     pub(super) fn instantiate(
         bytes: &[u8],
+        libraries: super::split::Libraries,
         metadata: &[u8],
+        context_path: &str,
         environment: &[(String, String)],
         directories: &[(PathBuf, String)],
         realm: super::servlet_realm::Realm,
@@ -133,7 +136,7 @@ impl Deployment {
         };
         let locale_encodings =
             response_locale::Charsets::new(std::mem::take(&mut mappings.locale_encodings));
-        let sessions = sessions::Sessions::new(&mappings.sessions)?;
+        let sessions = sessions::Sessions::new(&mappings.sessions, context_path)?;
         let web = section(bytes, abi::web::SECTION)
             .map(|metadata| abi::web::Resources::decode_index(metadata, bytes))
             .or_else(|| {
@@ -146,13 +149,31 @@ impl Deployment {
             .map(context_resources::Catalogue::new)
             .transpose()?
             .unwrap_or_default();
-        let routing = Routing::new(mappings, web, https_redirect)?;
         let engine = super::archive_engine(
             javawc::wasm::uses_thread_scheduler(bytes),
             archive::stack_trace::section(bytes).is_some(),
         )?;
         let (module, compilation) = archive::compile_module(&engine, bytes, cache);
         let module = module?;
+        let imports = |feature: Import| {
+            module
+                .imports()
+                .any(|import| import.module() == abi::MODULE && import.name() == feature.name())
+        };
+        let default_dispatch = if imports(Import::ServletStaticRedispatch) {
+            DefaultServlet::Redispatch
+        } else if imports(Import::ServletStaticResponse) {
+            DefaultServlet::Synchronous
+        } else {
+            DefaultServlet::ExistingFiles
+        };
+        let routing = Routing::new(
+            mappings,
+            web,
+            https_redirect,
+            context_path,
+            default_dispatch,
+        )?;
         let mut linker = Linker::new(&engine);
         archive::link(&mut linker, |host: &mut Host| &mut host.archive, None)?;
         link(&mut linker)?;
@@ -202,6 +223,9 @@ impl Deployment {
             &module,
         )?;
         let instance = linker.instantiate(&mut store, &module)?;
+        libraries.bind(&mut store, &mut linker, instance, cache, |host| {
+            &mut host.archive
+        })?;
         let resolver = instance.get_func(
             &mut store,
             javawc::wasm::dynamic_class::RESOLVE_ARCHIVE_CLASS,
@@ -292,6 +316,36 @@ impl Deployment {
             RoutePath::RequestPath => request.uri().path().to_owned(),
             RoutePath::Normalized(path) => path,
         };
+        let host = self.store.data();
+        let context = &host.routing.context_path;
+        let raw = request.uri().path();
+        let prefix =
+            super::servlet_path::context_prefix(raw, context).ok_or(StatusCode::NOT_FOUND)?;
+        let path = if context.is_empty() {
+            path
+        } else {
+            if prefix == raw {
+                let mut location = format!("{}/", host.routing.encoded_context);
+                host.sessions
+                    .append_redirect_id(request.headers(), raw, &mut location);
+                if let Some(query) = request.uri().query() {
+                    location.push('?');
+                    location.push_str(query);
+                }
+                let mut response = empty_response(StatusCode::FOUND);
+                response.headers_mut().insert(
+                    header::LOCATION,
+                    HeaderValue::from_str(&location).map_err(|_| StatusCode::BAD_REQUEST)?,
+                );
+                let _ = reply.take().expect("response sender").send(Ok(response));
+                return Ok(None);
+            }
+            // The canonical path must also stay within this deployment.
+            path.strip_prefix(context)
+                .filter(|s| s.starts_with('/'))
+                .ok_or(StatusCode::NOT_FOUND)?
+                .to_owned()
+        };
         if let Err(error) = self.expire_sessions() {
             eprintln!("error expiring binary Servlet sessions: {error:#}");
             return Err(StatusCode::INTERNAL_SERVER_ERROR);
@@ -299,7 +353,7 @@ impl Deployment {
         let host = self.store.data_mut();
         let routing = &host.routing;
         let secures_missing = routing.secures_missing_resource(&path);
-        let (servlet, pattern, mapped) = match routing.select(&path, false) {
+        let (servlet, pattern, mapped) = match routing.select(&path, abi::DISPATCH_REQUEST) {
             Some(route) => route,
             None if secures_missing || routing.error_page(404).is_some() => {
                 (-1, "/", std::borrow::Cow::Borrowed(path.as_str()))
@@ -350,13 +404,7 @@ impl Deployment {
         } else {
             Vec::new()
         };
-        let view = RequestPath::new(
-            request.uri().path(),
-            request.uri().query(),
-            &mapped,
-            pattern,
-            name,
-        );
+        let view = RequestPath::new(prefix, raw, request.uri().query(), &mapped, pattern, name);
         let default_encodings = host.default_encodings.clone();
         let multipart = routing.multipart(servlet);
         let async_allowed =
@@ -468,6 +516,7 @@ struct Exchange {
     method: Method,
     version: Version,
     sockets: Option<SocketConnection>,
+    tls: Option<Arc<servlet_tls::Attributes>>,
     close_connection: Option<CloseConnection>,
     local_name: OnceCell<String>,
     view: RequestPath,
@@ -587,6 +636,10 @@ impl Exchange {
             method: request.method,
             version: request.version,
             sockets: request.extensions.get::<SocketConnection>().copied(),
+            tls: request
+                .extensions
+                .get::<Arc<servlet_tls::Attributes>>()
+                .cloned(),
             close_connection: request.extensions.get::<CloseConnection>().cloned(),
             local_name: OnceCell::new(),
             identity,
@@ -601,6 +654,7 @@ impl Exchange {
                 frames: BodyFrames::new(body.map_err(Into::into).boxed_unsync()),
                 trailers_possible,
                 closed: false,
+                end_notified: false,
                 listener: None,
             },
             parameters_state,
@@ -697,7 +751,9 @@ impl Exchange {
             abi::SERVLET_QUERY => self.request_path().query.as_deref()?,
             abi::SERVLET_PATH => &self.request_path().servlet_path,
             abi::SERVLET_PATH_INFO => self.request_path().path_info.as_deref()?,
-            abi::SERVLET_CONTEXT => "",
+            abi::SERVLET_REQUEST_CONTEXT_PATH | abi::SERVLET_CONTEXT => {
+                &self.request_path().context_path
+            }
             abi::SERVLET_DISPATCH_ATTRIBUTE | abi::SERVLET_LEGACY_DISPATCH_ATTRIBUTE => {
                 self.dispatch_attribute(name?, kind == abi::SERVLET_LEGACY_DISPATCH_ATTRIBUTE)?
             }
@@ -706,6 +762,9 @@ impl Exchange {
             }
             abi::SERVLET_ERROR_ATTRIBUTE => self.error_text(name?)?,
             abi::SERVLET_CONTENT_TYPE => self.headers.get(header::CONTENT_TYPE)?.to_str().ok()?,
+            abi::servlet_request_tls::PROTOCOL => self.tls.as_ref()?.protocol,
+            abi::servlet_request_tls::CIPHER_SUITE => self.tls.as_ref()?.cipher_suite,
+            abi::servlet_request_tls::SESSION_ID => self.tls.as_ref()?.session_id.as_deref()?,
             _ => return None,
         };
         Some(text.encode_utf16().collect())
@@ -764,6 +823,7 @@ impl Exchange {
                 .insert(header::CONNECTION, HeaderValue::from_static("close"));
         }
         self.locale.apply_header(&mut self.headers);
+        self.headers.commit();
         let mut response = Response::new(body);
         *response.status_mut() = self.status;
         *response.headers_mut() = (*self.headers).clone();
@@ -842,16 +902,16 @@ impl Exchange {
             }
             return true;
         }
-        let Ok(value) = value.map(HeaderValue::from_str).transpose() else {
-            return false;
-        };
-        if mode == 0 && name == header::SET_COOKIE {
-            self.session.cookie = None;
+        let replaces_session_cookie = mode == 0 && name == header::SET_COOKIE;
+        if let Some(value) = value {
+            if !self.headers.set_text(name, spelling, value, mode == 1) {
+                return false;
+            }
+        } else {
+            self.headers.remove(name);
         }
-        match value {
-            Some(value) if mode == 1 => self.headers.add(name, value, spelling),
-            Some(value) => self.headers.set(name, value, spelling),
-            None => self.headers.remove(name),
+        if replaces_session_cookie {
+            self.session.cookie = None;
         }
         true
     }
@@ -919,6 +979,7 @@ struct RequestBody {
     frames: BodyFrames,
     trailers_possible: bool,
     closed: bool,
+    end_notified: bool,
     listener: Option<asynchronous::ReadRegistration>,
 }
 
@@ -1015,6 +1076,17 @@ fn link(linker: &mut Linker<Host>) -> wasmtime::Result<()> {
             ) && active(&mut caller, token)
                 .is_some_and(|exchange| exchange.authentication.take_challenge());
             let value = match kind {
+                abi::SERVLET_CONTEXT if token == 0 => {
+                    let context = &caller.data().routing.context_path;
+                    name.as_deref()
+                        .is_none_or(|path| {
+                            (!context.is_empty() && path == context)
+                                || path
+                                    .strip_prefix(context.as_str())
+                                    .is_some_and(|part| part.starts_with('/'))
+                        })
+                        .then(|| context.encode_utf16().collect())
+                }
                 abi::SERVLET_CONTEXT_REQUEST_ENCODING => {
                     caller.data().default_encodings.request.clone()
                 }

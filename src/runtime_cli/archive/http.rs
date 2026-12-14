@@ -52,7 +52,10 @@ use wasmtime_wasi_http::{Error, RequestOptions, WasiBody};
 use super::{structured::Encoding, uri::TargetForm};
 use crate::runtime_cli::{
     http_io::{GuestBytes, bytes_array},
-    http_tls::{self, ClientContext, ClientTls, ConnectionLabel, Driver, Session, expect},
+    http_tls::{
+        self, ClientContext, ClientTls, ConnectionLabel, Driver, Session, expect,
+        h2_settings::ReceiveSettings,
+    },
 };
 
 pub(in crate::runtime_cli) type GuestArray = Rooted<ArrayRef>;
@@ -276,6 +279,7 @@ fn send<T>(
             observe_chunk_control: false,
             interim_limit: 0,
             header_limit: 0,
+            receive_settings: None,
             version: abi::HTTP_VERSION_1_1,
             tls: ClientTls::default(),
             local_address: None,
@@ -284,6 +288,7 @@ fn send<T>(
             cookies: None,
             legacy: None,
         },
+        None,
         None,
     ));
     let Transfer { mut hops, body } = match result {
@@ -351,6 +356,8 @@ fn send_with_policy<T: 'static>(
         header_limit: runtime_state.map_or(DEFAULT_HEADER_LIMIT, |runtime| {
             header_limit(runtime(caller.data_mut()), release)
         }),
+        receive_settings: runtime_state
+            .map(|runtime| h2_receive_settings(runtime(caller.data_mut()), release)),
         interim_limit: if features & abi::HTTP_ENFORCE_INTERIM_LIMIT != 0 {
             runtime_state.map_or(interim::DEFAULT_LIMIT, |runtime| {
                 interim::limit(runtime(caller.data_mut()), release)
@@ -422,7 +429,7 @@ fn send_with_policy<T: 'static>(
             Some(runtime_state),
         );
     }
-    let result = runtime::in_tokio(transfer(request, options, None));
+    let result = runtime::in_tokio(transfer(request, options, None, None));
     finish_transfer(
         &mut caller,
         layout,
@@ -1007,6 +1014,38 @@ fn header_limit(runtime: &mut super::Runtime, release: i32) -> usize {
     })
 }
 
+fn h2_receive_settings(runtime: &super::Runtime, release: i32) -> ReceiveSettings {
+    const KIB: u32 = 1024;
+    const MIB: u32 = KIB * KIB;
+    const FRAME_MIN: u32 = 16 * KIB;
+    const WINDOW_MAX: u32 = i32::MAX as u32;
+    let setting = |name: &str, min, max, default| {
+        runtime
+            .properties
+            .get(name)
+            .and_then(|value| proxy::decode_number(value, release))
+            .and_then(|value| u32::try_from(value).ok())
+            .filter(|value| (min..=max).contains(value))
+            .unwrap_or(default)
+    };
+    let stream_window = setting("jdk.httpclient.windowsize", FRAME_MIN, WINDOW_MAX, 16 * MIB);
+    ReceiveSettings {
+        stream_window,
+        connection_window: setting(
+            "jdk.httpclient.connectionWindowSize",
+            stream_window.max(65535),
+            WINDOW_MAX,
+            stream_window.max(32 * MIB),
+        ),
+        frame_size: setting(
+            "jdk.httpclient.maxframesize",
+            FRAME_MIN,
+            16 * MIB - 1,
+            FRAME_MIN,
+        ),
+    }
+}
+
 #[derive(Clone, Copy)]
 enum Replay {
     Disabled,
@@ -1070,6 +1109,7 @@ struct TransferOptions {
     observe_chunk_control: bool,
     interim_limit: u32,
     header_limit: usize,
+    receive_settings: Option<ReceiveSettings>,
     version: i32,
     tls: ClientTls,
     local_address: Option<LocalAddress>,
@@ -1083,6 +1123,7 @@ async fn transfer(
     mut request: RequestData,
     settings: TransferOptions,
     owner: Option<&Arc<ClientTasks>>,
+    progress: Option<&expect::Exchange>,
 ) -> TransferResult {
     let TransferOptions {
         push,
@@ -1097,6 +1138,7 @@ async fn transfer(
         observe_chunk_control,
         interim_limit,
         header_limit,
+        receive_settings,
         version,
         tls,
         local_address,
@@ -1240,9 +1282,15 @@ async fn transfer(
                     filtered_headers = Some(outgoing.headers().clone());
                 }
             }
+            if let Some(progress) = progress {
+                outgoing.extensions_mut().insert(progress.clone());
+            }
             let response_limit = http_tls::header_size::Limit::new(header_limit);
             if let Some(limit) = &response_limit {
                 outgoing.extensions_mut().insert(limit.clone());
+            }
+            if let Some(receive_settings) = receive_settings {
+                outgoing.extensions_mut().insert(receive_settings);
             }
             if let Some(head) = &head {
                 outgoing.extensions_mut().insert(head.clone());

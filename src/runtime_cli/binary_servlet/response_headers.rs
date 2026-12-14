@@ -15,7 +15,14 @@ use super::{Exchange, GuestArray, Host, active, parameters::text_values, string}
 #[derive(Default)]
 pub(super) struct Fields {
     wire: HeaderMap,
-    names: Vec<(HeaderName, String)>,
+    entries: Vec<Field>,
+}
+
+struct Field {
+    name: HeaderName,
+    spelling: String,
+    text: String,
+    sendable: bool,
 }
 
 impl Deref for Fields {
@@ -32,37 +39,105 @@ impl Fields {
         self.set(name, value, &spelling);
     }
 
+    pub(super) fn set(&mut self, name: HeaderName, value: HeaderValue, spelling: &str) {
+        let text = header_text(&value);
+        self.store(name, spelling, text, Some(value), false);
+    }
+
     pub(super) fn append(&mut self, name: HeaderName, value: HeaderValue) {
         let spelling = conventional_name(&name).to_owned();
-        self.add(name, value, &spelling);
+        let text = header_text(&value);
+        self.store(name, &spelling, text, Some(value), true);
     }
 
-    pub(super) fn set(&mut self, name: HeaderName, value: HeaderValue, spelling: &str) {
-        let mut found = false;
-        self.names.retain(|(key, _)| {
-            if *key != name {
-                return true;
-            }
-            !std::mem::replace(&mut found, true)
-        });
-        if !found {
-            self.names.push((name.clone(), spelling.to_owned()));
+    pub(super) fn set_text(
+        &mut self,
+        name: HeaderName,
+        spelling: &str,
+        text: &str,
+        append: bool,
+    ) -> bool {
+        if text
+            .bytes()
+            .any(|byte| byte < b' ' && byte != b'\t' || byte == 0x7f)
+        {
+            return false;
         }
-        self.wire.insert(name, value);
+        let bytes = text
+            .chars()
+            .map(|character| u8::try_from(u32::from(character)))
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .ok();
+        let Ok(wire) = bytes.as_deref().map(HeaderValue::from_bytes).transpose() else {
+            return false;
+        };
+        self.store(name, spelling, text.to_owned(), wire, append);
+        true
     }
 
-    pub(super) fn add(&mut self, name: HeaderName, value: HeaderValue, spelling: &str) {
-        self.names.push((name.clone(), spelling.to_owned()));
-        self.wire.append(name, value);
+    fn store(
+        &mut self,
+        name: HeaderName,
+        spelling: &str,
+        text: String,
+        wire: Option<HeaderValue>,
+        append: bool,
+    ) {
+        let mut value = Some((text, wire.is_some()));
+        if !append {
+            self.entries.retain_mut(|entry| {
+                if entry.name != name {
+                    return true;
+                }
+                let Some((text, sendable)) = value.take() else {
+                    return false;
+                };
+                entry.text = text;
+                entry.sendable = sendable;
+                true
+            });
+        }
+        if let Some((text, sendable)) = value {
+            self.entries.push(Field {
+                name: name.clone(),
+                spelling: spelling.to_owned(),
+                text,
+                sendable,
+            });
+        }
+        match wire {
+            Some(value) if append => {
+                self.wire.append(name, value);
+            }
+            Some(value) => {
+                self.wire.insert(name, value);
+            }
+            None if !append => {
+                self.wire.remove(name);
+            }
+            None => {}
+        }
+    }
+
+    fn values<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a str> {
+        self.entries
+            .iter()
+            .filter(move |entry| entry.name.as_str().eq_ignore_ascii_case(name))
+            .map(|entry| entry.text.as_str())
+    }
+
+    pub(super) fn commit(&mut self) {
+        // An unrepresentable value is visible to the servlet until serialization.
+        self.entries.retain(|entry| entry.sendable);
     }
 
     pub(super) fn remove(&mut self, name: HeaderName) {
-        self.names.retain(|(key, _)| *key != name);
+        self.entries.retain(|entry| entry.name != name);
         self.wire.remove(name);
     }
 
     pub(super) fn clear(&mut self) {
-        self.names.clear();
+        self.entries.clear();
         self.wire.clear();
     }
 }
@@ -83,9 +158,10 @@ impl Exchange {
             return self.content_length().map(|length| length.to_string());
         }
         self.headers
-            .get(name)
-            .or_else(|| self.session_cookie(name))
-            .map(header_text)
+            .values(name)
+            .next()
+            .map(str::to_owned)
+            .or_else(|| self.session_cookie(name).map(header_text))
     }
 
     fn session_cookie(&self, name: &str) -> Option<&HeaderValue> {
@@ -105,10 +181,9 @@ impl Exchange {
         }
         let values: IndexSet<_> = self
             .headers
-            .get_all(name)
-            .iter()
-            .chain(self.session_cookie(name))
-            .map(header_text)
+            .values(name)
+            .map(str::to_owned)
+            .chain(self.session_cookie(name).map(header_text))
             .collect();
         (false, values.into_iter().collect())
     }
@@ -116,10 +191,12 @@ impl Exchange {
     fn response_header_names(&self) -> Vec<String> {
         let mut names = self
             .headers
-            .names
+            .entries
             .iter()
-            .filter(|(key, _)| *key != header::CONTENT_TYPE && *key != header::CONTENT_LENGTH)
-            .map(|(_, name)| name.clone())
+            .filter(|entry| {
+                entry.name != header::CONTENT_TYPE && entry.name != header::CONTENT_LENGTH
+            })
+            .map(|entry| entry.spelling.clone())
             .collect::<Vec<_>>();
         if self.session.cookie.is_some() {
             names.push("Set-Cookie".into());
@@ -150,7 +227,7 @@ pub(super) fn link(linker: &mut Linker<Host>) -> Result<()> {
                     if name.eq_ignore_ascii_case(header::CONTENT_LENGTH.as_str()) {
                         exchange.content_length().is_some()
                     } else {
-                        exchange.headers.contains_key(name.as_str())
+                        exchange.headers.values(&name).next().is_some()
                             || exchange.session_cookie(&name).is_some()
                     }
                 },

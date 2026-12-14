@@ -47,6 +47,20 @@ pub(super) const UNCAUGHT_EXCEPTION_HANDLER: Sam = Sam {
     descriptor: "(Ljava/lang/Thread;Ljava/lang/Throwable;)V",
 };
 
+pub(super) const FILE_FILTER: Sam = Sam {
+    name: "java/io/FileFilter",
+    parent: None,
+    method: "accept",
+    descriptor: "(Ljava/io/File;)Z",
+};
+
+pub(super) const FILENAME_FILTER: Sam = Sam {
+    name: "java/io/FilenameFilter",
+    parent: None,
+    method: "accept",
+    descriptor: "(Ljava/io/File;Ljava/lang/String;)Z",
+};
+
 pub(super) const COMPARABLE: Sam = Sam {
     name: "java/lang/Comparable",
     parent: None,
@@ -137,6 +151,8 @@ const INTERFACES: &[Sam] = &[
     RUNNABLE,
     UNCAUGHT_EXCEPTION_HANDLER,
     COMPARABLE,
+    FILE_FILTER,
+    FILENAME_FILTER,
     Sam {
         name: "java/security/PrivilegedAction",
         parent: None,

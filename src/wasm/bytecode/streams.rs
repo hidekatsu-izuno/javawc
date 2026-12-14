@@ -148,6 +148,10 @@ pub(in crate::wasm::bytecode) enum Class {
     JsonArrayFinish,
     JsonObjectFinish,
     JsonGroupFinish,
+    NumericSupplier,
+    NumericAccumulator,
+    NumericCombiner,
+    NumericFinisher,
     JoinSupplier,
     JoinAccumulator,
     JoinCombiner,
@@ -262,6 +266,10 @@ impl Class {
         Self::JsonArrayFinish,
         Self::JsonObjectFinish,
         Self::JsonGroupFinish,
+        Self::NumericSupplier,
+        Self::NumericAccumulator,
+        Self::NumericCombiner,
+        Self::NumericFinisher,
         Self::JoinSupplier,
         Self::JoinAccumulator,
         Self::JoinCombiner,
@@ -384,9 +392,13 @@ impl Class {
             Self::JsonArrayFinish => "javawc/internal/JsonArrayFinish",
             Self::JsonObjectFinish => "javawc/internal/JsonObjectFinish",
             Self::JsonGroupFinish => "javawc/internal/JsonGroupFinish",
+            Self::NumericSupplier => "javawc/internal/CollectorNumericSupplier",
             Self::JoinSupplier => "javawc/internal/CollectorJoinSupplier",
+            Self::NumericAccumulator => "javawc/internal/CollectorNumericAccumulator",
             Self::JoinAccumulator => "javawc/internal/CollectorJoinAccumulator",
+            Self::NumericCombiner => "javawc/internal/CollectorNumericCombiner",
             Self::JoinCombiner => "javawc/internal/CollectorJoinCombiner",
+            Self::NumericFinisher => "javawc/internal/CollectorNumericFinisher",
             Self::JoinFinisher => "javawc/internal/CollectorJoinFinisher",
             Self::GroupMapSupplier => "javawc/internal/CollectorGroupMapSupplier",
             Self::GroupContainerFactory => "javawc/internal/CollectorGroupContainerFactory",
@@ -555,11 +567,13 @@ impl Class {
             }
             Self::CollectorImpl => Builtin::Streams(Self::Collector),
             Self::CollectionSupplier
+            | Self::NumericSupplier
             | Self::JoinSupplier
             | Self::JsonArraySupplier
             | Self::JsonObjectSupplier
             | Self::GroupMapSupplier => Builtin::Sam(super::sam::Sam::by_name(SUPPLIER).unwrap()),
             Self::CollectionAccumulator
+            | Self::NumericAccumulator
             | Self::JoinAccumulator
             | Self::JsonArrayAccumulator
             | Self::JsonEntryAccumulator
@@ -573,6 +587,7 @@ impl Class {
                 Builtin::Sam(super::sam::Sam::by_name(BI_CONSUMER).unwrap())
             }
             Self::CollectionCombiner
+            | Self::NumericCombiner
             | Self::JoinCombiner
             | Self::JsonArrayCombiner
             | Self::JsonObjectCombiner
@@ -584,6 +599,7 @@ impl Class {
             }
             Self::IdentityFinisher
             | Self::ChainedFunction
+            | Self::NumericFinisher
             | Self::JoinFinisher
             | Self::JsonArrayFinish
             | Self::JsonObjectFinish
@@ -691,6 +707,10 @@ impl Class {
                 &[PAYLOAD; 2]
             }
             Self::JsonGroupFinish => &[PAYLOAD],
+            Self::NumericSupplier | Self::NumericCombiner | Self::NumericFinisher => {
+                &[ValType::I32]
+            }
+            Self::NumericAccumulator => &[ValType::I32, PAYLOAD],
             Self::JoinSupplier => &[ValType::I32, PAYLOAD, PAYLOAD, PAYLOAD],
             Self::JoinAccumulator | Self::JoinCombiner | Self::JoinFinisher => &[ValType::I32],
             Self::GroupAccumulator | Self::MergingMapAccumulator => &[PAYLOAD; 3],

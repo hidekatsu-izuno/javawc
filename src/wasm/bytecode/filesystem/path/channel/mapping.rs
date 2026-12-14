@@ -17,8 +17,8 @@ use crate::wasm::{
 };
 
 use super::{
-    Class, Kind, builtin, check_interrupted, check_mode, check_open, handle, nonnegative, output,
-    status,
+    Class, Kind, builtin, check_file_interrupted, check_mode, check_open, handle, nonnegative,
+    output, status,
 };
 
 const MAP: &str = "(Ljava/nio/channels/FileChannel$MapMode;JJ)Ljava/nio/MappedByteBuffer;";
@@ -121,7 +121,7 @@ fn map<R: Read + Seek>(linker: &mut Linker<R>, code: &mut Vec<W<'static>>) -> Re
     ]);
     check_mode(false, linker, code);
     code.push(W::End);
-    check_interrupted(linker, code)?;
+    check_file_interrupted(linker, code)?;
 
     handle(linker, code);
     code.extend([

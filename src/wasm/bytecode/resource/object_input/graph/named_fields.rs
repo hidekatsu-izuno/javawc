@@ -250,7 +250,7 @@ fn build_descriptor<R: Read + Seek>(
     code.extend([W::StructNew(member), W::ArraySet(storage)]);
     fields::next(index, code);
     field(wire, wire_values::MIRROR, incoming, code);
-    field(wire, NAME, incoming, code);
+    field(wire, STREAM_NAME, incoming, code);
     field(wire, UID, incoming, code);
     code.extend([
         W::LocalGet(members),

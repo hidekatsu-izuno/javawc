@@ -2,10 +2,9 @@
 
 use hyper::header::{self, HeaderMap};
 use javawc::wasm::archive_runtime::{Import, MODULE, SERVLET_INVALID_HEADER_DATE};
-use jiff::{Span, Timestamp, fmt::strtime::BrokenDownTime, tz::Offset};
 use wasmtime::{ArrayRefPre, Caller, Linker, Result, Rooted, StructRef};
 
-use crate::runtime_cli::archive::object::PayloadAllocator;
+use crate::runtime_cli::archive::{http::units, object::PayloadAllocator, servlet_parse_http_date};
 
 use super::{GuestArray, Host, active, parameters::text_values, string};
 
@@ -27,8 +26,8 @@ pub(super) fn link(linker: &mut Linker<Host>) -> Result<()> {
         MODULE,
         Import::ServletParseHeaderDate.name(),
         |mut caller: Caller<'_, Host>, value: GuestArray| {
-            let value = string(&mut caller, &value)?;
-            Ok(parse_date(&value).unwrap_or(SERVLET_INVALID_HEADER_DATE))
+            let value = units(&mut caller, &value)?;
+            Ok(servlet_parse_http_date(&value).unwrap_or(SERVLET_INVALID_HEADER_DATE))
         },
     )?;
     Ok(())
@@ -71,32 +70,4 @@ fn headers(
     let allocator = PayloadAllocator::new(&mut caller, text_type);
     let array = ArrayRefPre::new(&mut caller, array_type);
     text_values(&mut caller, &allocator, &array, &chars, &values)
-}
-
-fn parse_date(value: &str) -> Option<i64> {
-    let mut parsed = if let Ok(parsed) = BrokenDownTime::parse("%a, %d %b %Y %T GMT", value) {
-        parsed
-    } else if let Ok(mut parsed) = BrokenDownTime::parse("%A, %d-%b-%y %T GMT", value) {
-        // Match the default two-digit year window of SimpleDateFormat used by Tomcat.
-        let cutoff = Offset::UTC
-            .to_datetime(Timestamp::now())
-            .checked_sub(Span::new().years(80))
-            .ok()?;
-        let digits = parsed.year()?.rem_euclid(100);
-        let cutoff_year = cutoff.year();
-        let mut year = cutoff_year + (digits - cutoff_year.rem_euclid(100)).rem_euclid(100);
-        parsed.set_weekday(None);
-        parsed.set_year(Some(year)).ok()?;
-        if year == cutoff_year && parsed.to_datetime().ok()? < cutoff {
-            year += 100;
-            parsed.set_year(Some(year)).ok()?;
-        }
-        parsed
-    } else {
-        BrokenDownTime::parse("%a %b %e %T %Y", value).ok()?
-    };
-    // The calendar date controls the result, as it does in Tomcat's parser.
-    parsed.set_weekday(None);
-    let timestamp = Offset::UTC.to_timestamp(parsed.to_datetime().ok()?).ok()?;
-    Some(timestamp.as_millisecond())
 }

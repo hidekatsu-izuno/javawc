@@ -32,6 +32,19 @@ pub(in crate::wasm::bytecode) const FIELDS: &[ValType] = &[
     ValType::I32,
 ];
 
+/// Wrap the input on the stack with the default Java buffer and no mark.
+pub(super) fn wrap(stream: u32, bytes: u32, code: &mut Vec<W<'static>>) {
+    code.extend([
+        W::I32Const(SIZE),
+        W::ArrayNewDefault(bytes),
+        W::I32Const(0),
+        W::I32Const(0),
+        W::I32Const(-1),
+        W::I32Const(0),
+        W::StructNew(stream),
+    ]);
+}
+
 #[derive(Clone, Copy)]
 pub(in crate::wasm::bytecode) struct InputField {
     pub index: u32,
@@ -59,13 +72,9 @@ impl InputField {
             W::I32Eqz,
             W::If(BlockType::Empty),
             W::StructNewDefault(self.wasi),
-            W::I32Const(SIZE),
-            W::ArrayNewDefault(self.bytes),
-            W::I32Const(0),
-            W::I32Const(0),
-            W::I32Const(-1),
-            W::I32Const(0),
-            W::StructNew(self.stream),
+        ]);
+        wrap(self.stream, self.bytes, code);
+        code.extend([
             W::GlobalSet(self.index),
             W::I32Const(1),
             W::GlobalSet(self.initialized),

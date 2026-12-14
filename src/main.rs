@@ -16,11 +16,11 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 const USAGE: &str = "\
-Usage: javawc-cli compile [--java-version 8|11|17|21|25] [--enable-preview] [--no-javax-to-jakarta] [--module-path PATHS | --entry 'Class.method(I)I' | --servlet CLASS] [--wasi-http-component] <app.jar|app.war> [-o <file.wasm>]
+Usage: javawc-cli compile [--java-version 8|11|17|21|25] [--enable-preview] [--no-javax-to-jakarta] [--module-path PATHS | --entry 'Class.method(I)I' | --servlet CLASS] [--wasi-http-component] [--split-jar [NAME=]PATTERN]... [--split-report FILE] <app.jar|app.war> [-o <file.wasm>]
        javawc-cli inspect [--resolve-class-path] [--java-version 8|11|17|21|25] <file.jar|file.war>
        javawc-cli run [--no-aot-cache] [-Dkey=value] [--env NAME=VALUE] [--dir HOST[::GUEST]] [--invoke EXPORT] [--module NAME=PATH] <file.wasm> [-- args...]
        javawc-cli run [--no-aot-cache] [--java-version 8|11|17|21|25] [--enable-preview] [--no-javax-to-jakarta] [--module-path PATHS] <app.jar|app.war> [-- args...]
-       javawc-cli serve [--no-aot-cache] [-Dkey=value] [--env NAME=VALUE] [--dir HOST[::GUEST]] [--addr ADDRESS] [--handler EXPORT] [--realm PATH] <deployment.wasm>
+       javawc-cli serve [--module NAME=PATH] [--no-aot-cache] [-Dkey=value] [--env NAME=VALUE] [--dir HOST[::GUEST]] [--addr ADDRESS] [--handler EXPORT] [--context-path PATH] [--realm PATH] <deployment.wasm>
 
 Runtime assertion switches are -ea[:SELECTOR], -da[:SELECTOR], -esa, and -dsa.
 Module launch options are --add-modules, --add-reads, --add-exports, --add-opens, and --enable-native-access.
@@ -46,6 +46,8 @@ fn run(args: impl Iterator<Item = OsString>) -> Result<ExitCode, String> {
     let mut preview = false;
     let mut remap_javax = true;
     let mut output = None;
+    let mut specs = Vec::new();
+    let mut report = None;
     let mut binary_entry = None;
     let mut module_path = None;
     let mut module_options = ModuleOptions::default();
@@ -68,6 +70,16 @@ fn run(args: impl Iterator<Item = OsString>) -> Result<ExitCode, String> {
                     .and_then(|value| value.to_str())
                     .ok_or("--java-version requires a release number")?
                     .parse()?;
+            }
+            (true, Some("--split-jar")) => specs.push(
+                args.next()
+                    .and_then(|s| s.into_string().ok())
+                    .ok_or("--split-jar requires [NAME=]PATTERN")?,
+            ),
+            (true, Some("--split-report")) if report.is_none() => {
+                report = Some(PathBuf::from(
+                    args.next().ok_or("--split-report requires a path")?,
+                ))
             }
             (true, Some("-o" | "--output")) => {
                 if output.is_some() {
@@ -163,14 +175,67 @@ fn run(args: impl Iterator<Item = OsString>) -> Result<ExitCode, String> {
     if wasi_http_component && !binary_servlet {
         return Err("--wasi-http-component requires a binary Servlet deployment".into());
     }
-    let compiled = if let Some(entry) = binary_entry.as_deref() {
-        compile_binary_entry(archive, version, preview, entry, remap_javax)
-    } else if binary_servlet {
-        compile_binary_web_archive(archive, version, preview, servlet.as_deref(), remap_javax)
+    let plan = if specs.is_empty() {
+        if report.is_some() {
+            return Err("--split-report requires --split-jar".into());
+        }
+        None
     } else {
-        compile_binary_command_with_namespace(archive, version, preview, remap_javax)
+        if wasi_http_component {
+            return Err("--split-jar requires core Wasm output".into());
+        }
+        Some(javawc::wasm::split::Plan::select(&archive, &specs).map_err(context)?)
     };
-    let mut wasm = compiled.map_err(context)?;
+    let compile = || {
+        if let Some(entry) = binary_entry.as_deref() {
+            compile_binary_entry(archive, version, preview, entry, remap_javax)
+        } else if binary_servlet {
+            compile_binary_web_archive(archive, version, preview, servlet.as_deref(), remap_javax)
+        } else {
+            compile_binary_command_with_namespace(archive, version, preview, remap_javax)
+        }
+    };
+    let mut wasm = if let Some(plan) = plan {
+        let result = plan.compile(compile).map_err(context)?;
+        let directory = output.with_extension("libs");
+        let files = result
+            .manifest
+            .modules
+            .iter()
+            .map(|m| directory.join(format!("{}.wasm", m.name)))
+            .collect::<Vec<_>>();
+        if directory == output {
+            return Err("split output cannot use the .libs extension".into());
+        }
+        fs::create_dir_all(&directory).map_err(|e| format!("{}: {e}", directory.display()))?;
+        // Resolve parent aliases before writing any file, including a report
+        // that may refer to the input via a different relative path.
+        let mut destinations = std::collections::HashSet::new();
+        for file in [&path, &output].into_iter().chain(&files).chain(&report) {
+            let absolute = std::path::absolute(file).map_err(|e| context(e.into()))?;
+            let parent = absolute.parent().ok_or("missing output directory")?;
+            let key = fs::canonicalize(parent)
+                .map_err(|e| format!("{}: {e}", parent.display()))?
+                .join(absolute.file_name().ok_or("missing output filename")?);
+            if file.is_dir() || !destinations.insert(key) {
+                return Err(format!(
+                    "invalid or conflicting split destination: {}",
+                    file.display()
+                ));
+            }
+        }
+        for (file, bytes) in files.iter().zip(&result.libraries) {
+            write_wasm(file, bytes).map_err(|e| format!("{}: {e}", file.display()))?;
+        }
+        if let Some(file) = report {
+            let json =
+                serde_json::to_vec_pretty(&result.manifest).map_err(|e| context(e.into()))?;
+            write_wasm(&file, &json).map_err(|e| format!("{}: {e}", file.display()))?;
+        }
+        result.main
+    } else {
+        compile().map_err(context)?
+    };
     if wasi_http_component {
         wasm = binary_servlet_component(&wasm).map_err(|error| context(error.into()))?;
     }

@@ -738,18 +738,6 @@ pub(in crate::wasm::bytecode) fn read_text<R: Read + Seek>(
     Ok(())
 }
 
-pub(super) fn request_text<R: Read + Seek>(
-    local: u32,
-    linker: &mut Linker<R>,
-    code: &mut Vec<W<'static>>,
-) -> Result<()> {
-    read_text(local, linker, code)?;
-    let uri = linker.classes.load_builtin(Builtin::Http(Uri));
-    metadata(uri, local, linker, code)?;
-    code.push(W::Call(linker.import(Import::UriHttpAddress)));
-    Ok(())
-}
-
 fn write_field(class: u32, field_index: u32, value: W<'static>, code: &mut Vec<W<'static>>) {
     code.extend([
         W::LocalGet(0),

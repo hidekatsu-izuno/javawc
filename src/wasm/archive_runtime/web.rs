@@ -33,7 +33,14 @@ pub fn boot_nested_archive(path: &str) -> bool {
 
 pub fn nested_address(archive: &str) -> String {
     let mut address = String::from("nested:/deployment/!");
-    encode_path(&mut address, archive);
+    // Boot preserves spaces in the embedded archive component. The
+    // individual entry after !/ still follows the JAR escaping rules.
+    for (i, part) in archive.split(' ').enumerate() {
+        if i != 0 {
+            address.push(' ');
+        }
+        encode_path(&mut address, part);
+    }
     address
 }
 

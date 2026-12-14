@@ -36,6 +36,12 @@ const ADDEND: i64 = 11;
 
 #[derive(Clone, Copy)]
 pub(in crate::wasm::bytecode) enum Method {
+    From,
+    Delegate(&'static str, &'static str),
+    IsDeprecated,
+    UnsupportedSeed,
+    UnsupportedNext,
+    WrapperString,
     Stream(stream::Source),
     Supply,
     GeneratorInt,
@@ -60,6 +66,11 @@ pub(in crate::wasm::bytecode) enum Method {
 impl Method {
     runtime_methods! {
         [pub(super) fn] class, name, descriptor => Self;
+        (Random, "from", "(Ljava/util/random/RandomGenerator;)Ljava/util/Random;") => Self::From,
+        (Class::RandomGenerator, "isDeprecated", "()Z") => Self::IsDeprecated,
+        (Class::RandomWrapper, "setSeed", "(J)V") => Self::UnsupportedSeed,
+        (Class::RandomWrapper, "next", "(I)I") => Self::UnsupportedNext,
+        (Class::RandomWrapper, "toString", "()Ljava/lang/String;") => Self::WrapperString,
         (Class::RandomSupplier, "getAsLong", "()J") => Self::Supply,
         (Random | Class::RandomGenerator, "ints", "()Ljava/util/stream/IntStream;" | "(J)Ljava/util/stream/IntStream;" | "(II)Ljava/util/stream/IntStream;" | "(JII)Ljava/util/stream/IntStream;") => Self::Stream(stream::Source::new(stream::Kind::Int, class, descriptor)),
         (Random | Class::RandomGenerator, "longs", "()Ljava/util/stream/LongStream;" | "(J)Ljava/util/stream/LongStream;" | "(JJ)Ljava/util/stream/LongStream;" | "(JJJ)Ljava/util/stream/LongStream;") => Self::Stream(stream::Source::new(stream::Kind::Long, class, descriptor)),
@@ -91,9 +102,32 @@ impl Method {
         (Random, "nextGaussian", "()D") => Self::Gaussian,
     }
 
+    fn delegates() -> impl Iterator<Item = (&'static str, &'static str)> {
+        Self::operation_signatures(Class::RandomGenerator).chain([("nextLong", "()J")])
+    }
+
+    pub(super) fn signatures(class: Class) -> impl Iterator<Item = (&'static str, &'static str)> {
+        Self::operation_signatures(class).chain(
+            (class == Class::RandomWrapper)
+                .then(Self::delegates)
+                .into_iter()
+                .flatten(),
+        )
+    }
+
+    pub(super) fn find(class: Class, name: &str, descriptor: &str) -> Option<Self> {
+        if class == Class::RandomWrapper
+            && let Some((n, d)) = Self::delegates().find(|&(n, d)| n == name && d == descriptor)
+        {
+            return Some(Self::Delegate(n, d));
+        }
+        Self::operation(class, name, descriptor)
+    }
+
     pub(super) fn access(self) -> u16 {
         match self {
-            Self::Next => PROTECTED,
+            Self::From => PUBLIC | crate::java::classfile::STATIC,
+            Self::Next | Self::UnsupportedNext => PROTECTED,
             Self::Seed | Self::Gaussian => PUBLIC | SYNCHRONIZED,
             _ => PUBLIC,
         }
@@ -106,6 +140,78 @@ impl Method {
         mut code: Vec<W<'static>>,
     ) -> Result<Body> {
         let locals = match self {
+            Self::From => {
+                nonnull(0, linker, &mut code);
+                let random = linker.classes.load_builtin(OWNER);
+                let wrapper = linker.builtin_instance(Builtin::Collections(Class::RandomWrapper));
+                code.extend([
+                    W::LocalGet(0),
+                    W::RefTestNonNull(wasm_encoder::HeapType::Concrete(random)),
+                    W::If(BlockType::Empty),
+                    W::LocalGet(0),
+                    W::Return,
+                    W::End,
+                    W::I64Const(0),
+                    W::F64Const(0.0.into()),
+                    W::I32Const(0),
+                    W::LocalGet(0),
+                    W::StructNew(wrapper),
+                ]);
+                vec![]
+            }
+            Self::Delegate(name, descriptor) => {
+                field(class, FIELDS.len() as u32, 0, &mut code);
+                let count = linker.signature(descriptor)?.params.len() as u32;
+                code.extend((1..=count).map(W::LocalGet));
+                code.push(W::Call(virtual_call(
+                    Builtin::Collections(Class::RandomGenerator),
+                    name,
+                    descriptor,
+                    linker,
+                )?));
+                vec![]
+            }
+            Self::WrapperString => {
+                code.push(W::Call(word("RandomWrapper[", linker)));
+                field(class, FIELDS.len() as u32, 0, &mut code);
+                code.extend([
+                    W::Call(virtual_call(
+                        Builtin::Object,
+                        "toString",
+                        "()Ljava/lang/String;",
+                        linker,
+                    )?),
+                    W::Call(word("]", linker)),
+                    W::Call(linker.concatenate_strings(3)),
+                ]);
+                vec![]
+            }
+            Self::UnsupportedSeed | Self::UnsupportedNext => {
+                code.extend(crate::wasm::bytecode::exceptions::throw_new(
+                    linker.exception(Builtin::UnsupportedOperationException),
+                ));
+                vec![]
+            }
+            Self::IsDeprecated => {
+                let deprecated = linker.classes.load("java/lang/Deprecated")?;
+                code.extend([
+                    W::LocalGet(0),
+                    W::Call(virtual_call(
+                        Builtin::Object,
+                        "getClass",
+                        "()Ljava/lang/Class;",
+                        linker,
+                    )?),
+                    W::Call(linker.class_mirror(deprecated).1),
+                    W::Call(virtual_call(
+                        Builtin::Class,
+                        "isAnnotationPresent",
+                        "(Ljava/lang/Class;)Z",
+                        linker,
+                    )?),
+                ]);
+                vec![]
+            }
             Self::Stream(source) => source.emit(linker, &mut code)?,
             Self::Supply => stream::supply(class, linker, &mut code)?,
             Self::Integer(kind, ranged) => range::integer(kind, ranged, class, linker, &mut code)?,

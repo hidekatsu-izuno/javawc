@@ -3,11 +3,18 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 repo=${MAVEN_REPO_LOCAL:-$HOME/.m2/repository}/jakarta
+options=()
+extra=()
+if [[ ${1:-} == --packages ]]; then
+    shift
+    options+=(-Djavawc.byPackage=true)
+    extra+=("${CDI_API_JAR:-$repo/enterprise/jakarta.enterprise.cdi-api/4.1.0/jakarta.enterprise.cdi-api-4.1.0.jar}")
+fi
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 JAVAWC_API_OUTPUT="$work/classes" cargo test --locked --lib export_jakarta_declarations -- --ignored >&2
-java tests/JakartaDeclarations.java "$work/classes" "${1:-$work/missing.tsv}" \
+java "${options[@]}" tests/JakartaDeclarations.java "$work/classes" "${1:-$work/missing.tsv}" \
     "$repo/servlet/jakarta.servlet-api/6.1.0/jakarta.servlet-api-6.1.0.jar" \
     "$repo/annotation/jakarta.annotation-api/3.0.0/jakarta.annotation-api-3.0.0.jar" \
     "$repo/inject/jakarta.inject-api/2.0.1/jakarta.inject-api-2.0.1.jar" \
-    "$repo/json/jakarta.json-api/2.1.3/jakarta.json-api-2.1.3.jar"
+    "$repo/json/jakarta.json-api/2.1.3/jakarta.json-api-2.1.3.jar" "${extra[@]}"

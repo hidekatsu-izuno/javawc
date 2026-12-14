@@ -43,6 +43,8 @@ const SET_MODIFIED: &str =
 const TIME: &str = "()Ljava/nio/file/attribute/FileTime;";
 const LINK_OPTIONS: &str = "[Ljava/nio/file/LinkOption;";
 const LONG_TEXT: &str = "(J)Ljava/lang/String;";
+const DOS_READ: &str = "()Ljava/nio/file/attribute/DosFileAttributes;";
+const DOS_VIEW: Builtin = Builtin::NioPath(Class::FileStore(file_store::Kind::Dos));
 const BASIC_VIEW: Builtin = Builtin::NioPath(Class::FileStore(file_store::Kind::Basic));
 const FILE_TIME: Builtin = Builtin::NioPath(Class::FileTime);
 const FILESYSTEM_PROVIDER: Builtin = Builtin::NioPath(Class::Provider);
@@ -53,10 +55,14 @@ pub(in crate::wasm::bytecode) enum Kind {
     Attributes,
     UnixAttributes,
     PosixAttributes,
+    DosAttributes,
+    UnixDos,
+    DosView,
     UnixPosix,
     PosixView,
     UnixView,
     OwnerView,
+    UserView,
     Key,
 }
 
@@ -71,10 +77,14 @@ impl Kind {
         match self {
             Attributes => "java/nio/file/attribute/BasicFileAttributes",
             PosixAttributes => "java/nio/file/attribute/PosixFileAttributes",
+            DosAttributes => "java/nio/file/attribute/DosFileAttributes",
+            UnixDos => "sun/nio/fs/LinuxDosFileAttributeView$1",
+            DosView => "sun/nio/fs/LinuxDosFileAttributeView",
             UnixPosix => "sun/nio/fs/UnixFileAttributes",
             PosixView => "sun/nio/fs/UnixFileAttributeViews$Posix",
             UnixAttributes => "sun/nio/fs/UnixFileAttributes$UnixAsBasicFileAttributes",
             OwnerView => "sun/nio/fs/FileOwnerAttributeViewImpl",
+            UserView => "sun/nio/fs/LinuxUserDefinedFileAttributeView",
             UnixView => "sun/nio/fs/UnixFileAttributeViews$Basic",
             Key => "sun/nio/fs/UnixFileKey",
         }
@@ -82,29 +92,34 @@ impl Kind {
 
     pub(super) fn access(self) -> u16 {
         match self {
-            Attributes | PosixAttributes => PUBLIC | ABSTRACT | INTERFACE,
-            UnixAttributes => PRIVATE,
-            UnixView | OwnerView | PosixView | UnixPosix | Key => 0,
+            Attributes | PosixAttributes | DosAttributes => PUBLIC | ABSTRACT | INTERFACE,
+            UnixAttributes | UnixDos => PRIVATE,
+            UnixView | OwnerView | UserView | DosView | PosixView | UnixPosix | Key => 0,
         }
     }
 
     pub(super) fn interfaces(self) -> &'static [Builtin] {
         match self {
-            UnixAttributes | PosixAttributes => &[Builtin::NioPath(Class::BasicFile(Attributes))],
+            UnixAttributes | PosixAttributes | DosAttributes => {
+                &[Builtin::NioPath(Class::BasicFile(Attributes))]
+            }
             UnixPosix => &[Builtin::NioPath(Class::BasicFile(PosixAttributes))],
             PosixView => &[posix::VIEW_TYPE],
+            DosView => &[DOS_VIEW],
+            UnixDos => &[Builtin::NioPath(Class::BasicFile(DosAttributes))],
             UnixView => &[BASIC_VIEW],
             OwnerView => &[owner::VIEW_TYPE],
+            UserView => &[Builtin::NioPath(Class::FileStore(file_store::Kind::User))],
             _ => &[],
         }
     }
 
     pub(super) fn fields(self) -> &'static [ValType] {
         match self {
-            Attributes | PosixAttributes | PosixView => &[],
+            Attributes | PosixAttributes | DosAttributes | PosixView | DosView => &[],
             UnixPosix => &[EXTERN, PAYLOAD, PAYLOAD, PAYLOAD],
-            UnixAttributes => &[EXTERN, PAYLOAD],
-            UnixView | OwnerView => &[PAYLOAD, ValType::I32],
+            UnixAttributes | UnixDos => &[EXTERN, PAYLOAD],
+            UnixView | OwnerView | UserView => &[PAYLOAD, ValType::I32],
             Key => &[ValType::I64, ValType::I64],
         }
     }
@@ -122,7 +137,9 @@ pub(in crate::wasm::bytecode) enum Method {
     Owner(bool),
     ViewOwner(bool),
     Read,
-    PosixBridge,
+    ViewBridge(bool),
+    DosFlag(i32),
+    SetDosFlag(i32),
     Principal(bool),
     Permissions,
     SetGroup,
@@ -156,16 +173,32 @@ impl Method {
         (Class::Files, "setOwner", OWNER_SET) => Self::Owner(true),
         (Class::FileStore(file_store::Kind::Owner), "getOwner", OWNER_READ) => Self::Abstract,
         (Class::FileStore(file_store::Kind::Owner), "setOwner", OWNER_WRITE) => Self::Abstract,
+        (Class::BasicFile(UserView), "name", "()Ljava/lang/String;") => Self::ViewName("user"),
         (Class::BasicFile(OwnerView), "name", "()Ljava/lang/String;") => Self::ViewName("owner"),
         (Class::BasicFile(OwnerView), "getOwner", OWNER_READ) => Self::ViewOwner(false),
         (Class::BasicFile(OwnerView), "setOwner", OWNER_WRITE) => Self::ViewOwner(true),
         (Class::FileStore(file_store::Kind::Posix), "readAttributes", POSIX_READ) => Self::Abstract,
-        (Class::FileStore(file_store::Kind::Posix), "readAttributes", READ) => Self::PosixBridge,
+        (Class::FileStore(file_store::Kind::Posix), "readAttributes", READ) => Self::ViewBridge(false),
         (Class::FileStore(file_store::Kind::Posix), "setPermissions", SET_PERMISSIONS) => Self::Abstract,
         (Class::FileStore(file_store::Kind::Posix), "setGroup", SET_GROUP) => Self::Abstract,
+        (Class::FileStore(file_store::Kind::Dos), "readAttributes", DOS_READ) => Self::Abstract,
+        (Class::FileStore(file_store::Kind::Dos), "readAttributes", READ) => Self::ViewBridge(true),
+        (Class::FileStore(file_store::Kind::Dos), "setReadOnly" | "setArchive" | "setSystem" | "setHidden", "(Z)V") => Self::Abstract,
+        (Class::BasicFile(DosView), "name", "()Ljava/lang/String;") => Self::ViewName("dos"),
+        (Class::BasicFile(DosView), "readAttributes", DOS_READ) => Self::Read,
+        (Class::BasicFile(DosView), "readAttributes", READ) => Self::ViewBridge(true),
+        (Class::BasicFile(DosAttributes), "isReadOnly" | "isArchive" | "isHidden" | "isSystem", "()Z") => Self::Abstract,
+        (Class::BasicFile(DosView), "setReadOnly", "(Z)V") => Self::SetDosFlag(1),
+        (Class::BasicFile(DosView), "setHidden", "(Z)V") => Self::SetDosFlag(2),
+        (Class::BasicFile(DosView), "setSystem", "(Z)V") => Self::SetDosFlag(4),
+        (Class::BasicFile(DosView), "setArchive", "(Z)V") => Self::SetDosFlag(32),
+        (Class::BasicFile(UnixDos), "isReadOnly", "()Z") => Self::DosFlag(1),
+        (Class::BasicFile(UnixDos), "isHidden", "()Z") => Self::DosFlag(2),
+        (Class::BasicFile(UnixDos), "isSystem", "()Z") => Self::DosFlag(4),
+        (Class::BasicFile(UnixDos), "isArchive", "()Z") => Self::DosFlag(32),
         (Class::BasicFile(PosixView), "name", "()Ljava/lang/String;") => Self::ViewName("posix"),
         (Class::BasicFile(PosixView), "readAttributes", POSIX_READ) => Self::Read,
-        (Class::BasicFile(PosixView), "readAttributes", READ) => Self::PosixBridge,
+        (Class::BasicFile(PosixView), "readAttributes", READ) => Self::ViewBridge(false),
         (Class::BasicFile(PosixView), "setPermissions", SET_PERMISSIONS) => Self::SetPermissions,
         (Class::BasicFile(PosixView), "setGroup", SET_GROUP) => Self::SetGroup,
         (Class::BasicFile(PosixView), "getOwner", OWNER_READ) => Self::ViewOwner(false),
@@ -182,15 +215,15 @@ impl Method {
         (Class::BasicFile(Attributes), "isRegularFile" | "isDirectory" | "isSymbolicLink" | "isOther", "()Z") => Self::Abstract,
         (Class::BasicFile(Attributes), "size", "()J") => Self::Abstract,
         (Class::BasicFile(Attributes), "fileKey", "()Ljava/lang/Object;") => Self::Abstract,
-        (Class::BasicFile(UnixAttributes | UnixPosix), "lastModifiedTime", TIME) => Self::Time(abi::MODIFIED),
-        (Class::BasicFile(UnixAttributes | UnixPosix), "lastAccessTime", TIME) => Self::Time(abi::ACCESS),
-        (Class::BasicFile(UnixAttributes | UnixPosix), "creationTime", TIME) => Self::Time(abi::CREATED),
-        (Class::BasicFile(UnixAttributes | UnixPosix), "isRegularFile", "()Z") => Self::Kind(abi::REGULAR),
-        (Class::BasicFile(UnixAttributes | UnixPosix), "isDirectory", "()Z") => Self::Kind(abi::DIRECTORY),
-        (Class::BasicFile(UnixAttributes | UnixPosix), "isSymbolicLink", "()Z") => Self::Kind(abi::SYMLINK),
-        (Class::BasicFile(UnixAttributes | UnixPosix), "isOther", "()Z") => Self::Kind(abi::OTHER),
-        (Class::BasicFile(UnixAttributes | UnixPosix), "size", "()J") => Self::Size,
-        (Class::BasicFile(UnixAttributes | UnixPosix), "fileKey", "()Ljava/lang/Object;") => Self::FileKey,
+        (Class::BasicFile(UnixAttributes | UnixPosix | UnixDos), "lastModifiedTime", TIME) => Self::Time(abi::MODIFIED),
+        (Class::BasicFile(UnixAttributes | UnixPosix | UnixDos), "lastAccessTime", TIME) => Self::Time(abi::ACCESS),
+        (Class::BasicFile(UnixAttributes | UnixPosix | UnixDos), "creationTime", TIME) => Self::Time(abi::CREATED),
+        (Class::BasicFile(UnixAttributes | UnixPosix | UnixDos), "isRegularFile", "()Z") => Self::Kind(abi::REGULAR),
+        (Class::BasicFile(UnixAttributes | UnixPosix | UnixDos), "isDirectory", "()Z") => Self::Kind(abi::DIRECTORY),
+        (Class::BasicFile(UnixAttributes | UnixPosix | UnixDos), "isSymbolicLink", "()Z") => Self::Kind(abi::SYMLINK),
+        (Class::BasicFile(UnixAttributes | UnixPosix | UnixDos), "isOther", "()Z") => Self::Kind(abi::OTHER),
+        (Class::BasicFile(UnixAttributes | UnixPosix | UnixDos), "size", "()J") => Self::Size,
+        (Class::BasicFile(UnixAttributes | UnixPosix | UnixDos), "fileKey", "()Ljava/lang/Object;") => Self::FileKey,
         (Class::BasicFile(Key), "equals", "(Ljava/lang/Object;)Z") => Self::KeyEquals,
         (Class::BasicFile(Key), "hashCode", "()I") => Self::KeyHash,
         (Class::BasicFile(Key), "toString", "()Ljava/lang/String;") => Self::KeyText,
@@ -200,7 +233,7 @@ impl Method {
         PUBLIC
             | match self {
                 Self::Abstract => ABSTRACT,
-                Self::PosixBridge => {
+                Self::ViewBridge(_) => {
                     crate::java::classfile::BRIDGE | crate::java::classfile::SYNTHETIC
                 }
                 Self::AbstractOptions => ABSTRACT | VARARGS,
@@ -291,8 +324,43 @@ impl Method {
                 code.push(W::Call(concat::word(name, linker)));
                 Vec::new()
             }
-            Self::PosixBridge => {
-                let read = virtual_call(posix::VIEW_TYPE, "readAttributes", POSIX_READ, linker)?;
+            Self::DosFlag(mask) => {
+                attribute_number(class, abi::DOS, linker, &mut code);
+                code.extend([
+                    W::I32WrapI64,
+                    W::I32Const(mask),
+                    W::I32And,
+                    W::I32Eqz,
+                    W::I32Eqz,
+                ]);
+                Vec::new()
+            }
+            Self::SetDosFlag(mask) => {
+                let view = linker.classes.load_builtin(builtin(UnixView));
+                let layout = Layout::new(linker)?;
+                field(view, 0, 0, &mut code);
+                code.push(W::LocalSet(2));
+                layout.path_units(2, &mut code);
+                code.push(W::I32Const(
+                    crate::wasm::archive_runtime::filesystem::path_attributes::SET_DOS,
+                ));
+                field(view, 1, 0, &mut code);
+                code.extend([
+                    W::I32Const(mask << 1),
+                    W::LocalGet(1),
+                    W::I32Or,
+                    W::Call(linker.import(Import::FileAttributeValue)),
+                ]);
+                attributes::outcome(&layout, 2, 3, 4, linker, &mut code)?;
+                vec![PAYLOAD, ValType::I32, PAYLOAD]
+            }
+            Self::ViewBridge(dos) => {
+                let (api, descriptor) = if dos {
+                    (DOS_VIEW, DOS_READ)
+                } else {
+                    (posix::VIEW_TYPE, POSIX_READ)
+                };
+                let read = virtual_call(api, "readAttributes", descriptor, linker)?;
                 code.extend([W::LocalGet(0), W::Call(read)]);
                 Vec::new()
             }
@@ -306,10 +374,10 @@ impl Method {
                 code.push(W::LocalSet(1));
                 field(view, 1, 0, &mut code);
                 code.push(W::LocalSet(2));
-                let snapshot = if class == Class::BasicFile(PosixView) {
-                    UnixPosix
-                } else {
-                    UnixAttributes
+                let snapshot = match class {
+                    Class::BasicFile(PosixView) => UnixPosix,
+                    Class::BasicFile(DosView) => UnixDos,
+                    _ => UnixAttributes,
                 };
                 open_snapshot(snapshot, 1, 2, 3, 4, 5, linker, &mut code)?;
                 vec![PAYLOAD, ValType::I32, EXTERN, ValType::I32, PAYLOAD]
@@ -365,7 +433,12 @@ fn wasi_query<R: Read + Seek>(
     if view {
         for (api, implementation) in [
             (BASIC_VIEW, UnixView),
+            (DOS_VIEW, DosView),
             (owner::VIEW_TYPE, OwnerView),
+            (
+                Builtin::NioPath(Class::FileStore(file_store::Kind::User)),
+                UserView,
+            ),
             (posix::VIEW_TYPE, PosixView),
         ] {
             let expected = linker.classes.load_builtin(api);
@@ -384,7 +457,11 @@ fn wasi_query<R: Read + Seek>(
         }
         code.push(W::RefNull(NULL_REF));
     } else {
-        for (api, snapshot) in [(Attributes, UnixAttributes), (PosixAttributes, UnixPosix)] {
+        for (api, snapshot) in [
+            (Attributes, UnixAttributes),
+            (PosixAttributes, UnixPosix),
+            (DosAttributes, UnixDos),
+        ] {
             let expected = linker.classes.load_builtin(builtin(api));
             code.extend([
                 W::LocalGet(2),
@@ -401,7 +478,7 @@ fn wasi_query<R: Read + Seek>(
     Ok(locals)
 }
 
-fn open_snapshot<R: Read + Seek>(
+pub(super) fn open_snapshot<R: Read + Seek>(
     kind: Kind,
     path: u32,
     follow: u32,
@@ -411,21 +488,79 @@ fn open_snapshot<R: Read + Seek>(
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<()> {
+    open_with_missing(
+        kind, path, follow, handle, status, failure, false, linker, code,
+    )
+}
+
+pub(super) fn open_with_missing<R: Read + Seek>(
+    kind: Kind,
+    path: u32,
+    follow: u32,
+    handle: u32,
+    status: u32,
+    failure: u32,
+    optional: bool,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
     let layout = Layout::new(linker)?;
     layout.path_units(path, code);
+    code.push(W::LocalGet(follow));
+    if kind == UnixDos {
+        code.extend([W::I32Const(abi::READ_DOS), W::I32Or]);
+    }
     code.extend([
-        W::LocalGet(follow),
         W::I32Const(i32::from(linker.classes.target_release())),
         W::Call(linker.import(Import::FileBasicOpen)),
         W::LocalSet(status),
         W::LocalSet(handle),
     ]);
-    super::access::normalize_missing(status, linker.classes.target_release(), code);
+    if optional {
+        // The Unix provider's fast stat distinguishes ENOENT from ENOTDIR.
+        code.extend([
+            W::LocalGet(status),
+            W::I32Const(crate::wasm::archive_runtime::filesystem::path_io::MISSING),
+            W::I32Eq,
+            W::If(BlockType::Empty),
+            W::RefNull(NULL_REF),
+            W::Return,
+            W::End,
+        ]);
+    } else {
+        super::access::normalize_missing(status, linker.classes.target_release(), code);
+    }
     directory::path_errors(&layout, path, status, failure, linker, code)?;
     let attributes = linker.builtin_instance(builtin(kind));
     code.push(W::LocalGet(handle));
     code.extend((1..kind.fields().len()).map(|_| W::RefNull(NULL_REF)));
     code.push(W::StructNew(attributes));
+    Ok(())
+}
+
+/// Route inherited named timestamps through the same implementation as BasicFileAttributeView.
+/// The Unix view accepts creationTime after a FileTime cast, but cannot change it.
+pub(super) fn set_named_time<R: Read + Seek>(
+    path: u32,
+    follow: u32,
+    value: u32,
+    scratch: u32,
+    slot: usize,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let view = linker.builtin_instance(builtin(UnixView));
+    code.extend([W::LocalGet(path), W::LocalGet(follow), W::StructNew(view)]);
+    let time = linker.classes.load_builtin(FILE_TIME);
+    for index in 0..3 {
+        if index == slot {
+            code.push(W::LocalGet(value));
+            linker.checked_cast(time, scratch, code);
+        } else {
+            code.push(W::RefNull(NULL_REF));
+        }
+    }
+    code.push(W::Call(virtual_call(BASIC_VIEW, "setTimes", SET, linker)?));
     Ok(())
 }
 
@@ -613,7 +748,8 @@ pub(super) fn signature(owner: &str, name: &str, descriptor: &str) -> Option<&'s
             "setPermissions",
             SET_PERMISSIONS,
         ) => Some("(Ljava/util/Set<Ljava/nio/file/attribute/PosixFilePermission;>;)V"),
-        (
+        ("java/nio/file/spi/FileSystemProvider", "readAttributesIfExists", QUERY)
+        | (
             "java/nio/file/Files" | "java/nio/file/spi/FileSystemProvider",
             "readAttributes",
             QUERY,
@@ -637,7 +773,8 @@ pub(super) fn checked_exceptions(
     descriptor: &str,
 ) -> Option<&'static [&'static str]> {
     match (owner, name, descriptor) {
-        (
+        ("java/nio/file/spi/FileSystemProvider", "readAttributesIfExists", QUERY)
+        | (
             "java/nio/file/Files" | "java/nio/file/spi/FileSystemProvider",
             "readAttributes",
             QUERY,
@@ -685,6 +822,16 @@ pub(super) fn checked_exceptions(
             | "sun/nio/fs/UnixFileAttributeViews$Posix",
             "setPermissions",
             SET_PERMISSIONS,
+        )
+        | (
+            "java/nio/file/attribute/DosFileAttributeView" | "sun/nio/fs/LinuxDosFileAttributeView",
+            "readAttributes",
+            READ | DOS_READ,
+        )
+        | (
+            "java/nio/file/attribute/DosFileAttributeView" | "sun/nio/fs/LinuxDosFileAttributeView",
+            "setArchive" | "setReadOnly" | "setHidden" | "setSystem",
+            "(Z)V",
         )
         | ("java/nio/file/Files", "size", SIZE)
         | ("java/nio/file/Files", "getLastModifiedTime", LAST_MODIFIED)

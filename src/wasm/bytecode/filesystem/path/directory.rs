@@ -771,16 +771,25 @@ pub(super) fn path_errors<R: Read + Seek>(
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<()> {
+    // The Linux DOS view treats malformed metadata as an unqualified IOException.
+    code.extend([
+        W::LocalGet(outcome),
+        W::I32Const(abi::INVALID_DOS),
+        W::I32Eq,
+        W::If(BlockType::Empty),
+    ]);
+    let message = concat::word("Value of user.DOSATTRIB attribute is invalid", linker);
+    exceptions::throw_new_with_message(
+        linker.exception(Builtin::IOException),
+        W::Call(message),
+        code,
+    );
+    code.push(W::End);
     for (status, kind, reason) in [
         (abi::MISSING, io::Class::NoSuchFile, None),
         (abi::DENIED, io::Class::AccessDenied, None),
         (abi::NOT_DIRECTORY, io::Class::NotDirectory, None),
         (abi::DIRECTORY_NOT_EMPTY, io::Class::DirectoryNotEmpty, None),
-        (
-            abi::INVALID_DOS,
-            io::Class::FileSystem,
-            Some("Value of user.DOSATTRIB attribute is invalid"),
-        ),
         (
             abi::UNSAFE_LINK,
             io::Class::FileSystem,

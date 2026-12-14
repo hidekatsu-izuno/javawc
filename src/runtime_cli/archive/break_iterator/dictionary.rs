@@ -7,7 +7,7 @@ use super::{
     rules::{Rules, category},
 };
 
-pub(super) struct Dictionary {
+struct Trie {
     bmp_index: &'static [[u8; 2]],
     bmp: &'static [u8],
     supplementary: &'static [[u8; 4]],
@@ -19,8 +19,8 @@ pub(super) struct Dictionary {
     states: &'static [[u8; 2]],
 }
 
-impl Dictionary {
-    pub fn load() -> Self {
+impl Trie {
+    fn load() -> Self {
         const DATA: &[u8] =
             include_bytes!("../../../runtime_data/break-iterator/thai-dictionary.bin");
         let (version, data) = DATA.split_first_chunk::<4>().unwrap();
@@ -60,9 +60,58 @@ impl Dictionary {
         let shifted = column.wrapping_add_signed(isize::from(self.shifts[row] as i8));
         i16::from_be_bytes(self.states[physical + shifted])
     }
+}
+
+// The best path shares its prefix with the current output. Save only the
+// positions actually removed while trying a different segmentation.
+#[derive(Default)]
+struct Checkpoint {
+    shared: Option<usize>,
+    removed: Vec<usize>,
+}
+
+impl Checkpoint {
+    fn save(&mut self, len: usize) {
+        self.shared = Some(len);
+        self.removed.clear();
+    }
+
+    fn popped(&mut self, len: usize, position: usize) {
+        if let Some(shared) = &mut self.shared
+            && len < *shared
+        {
+            *shared = len;
+            self.removed.push(position);
+        }
+    }
+
+    fn restore(&mut self, output: &mut Vec<usize>) {
+        let shared = self.shared.expect("saved Thai boundary path");
+        output.truncate(shared);
+        output.extend(self.removed.drain(..).rev());
+        self.shared = Some(output.len());
+    }
+}
+
+pub(super) struct Dictionary {
+    trie: Trie,
+    choices: Vec<usize>,
+    rejected: HashSet<usize>,
+    best: Checkpoint,
+}
+
+impl Dictionary {
+    pub fn load() -> Self {
+        Self {
+            trie: Trie::load(),
+            choices: Vec::new(),
+            rejected: HashSet::new(),
+            best: Checkpoint::default(),
+        }
+    }
 
     pub fn subdivide(
-        &self,
+        &mut self,
         rules: &Rules,
         text: &[u16],
         start: usize,
@@ -77,14 +126,22 @@ impl Dictionary {
             }
             cursor += width;
         }
-        let mut chosen = Vec::new();
-        let mut choices = Vec::new();
-        let mut rejected = HashSet::new();
+        // Append directly to the caller's buffer, preserving earlier runs.
+        let base = output.len();
+        let Self {
+            trie,
+            choices,
+            rejected,
+            best,
+        } = self;
+        choices.clear();
+        rejected.clear();
+        best.shared = None;
+        best.removed.clear();
         let mut farthest = cursor;
-        let mut best = None;
         let mut state = 0;
         loop {
-            if self.next_state(state, 0) == -1 {
+            if trie.next_state(state, 0) == -1 {
                 choices.push(cursor);
             }
             let (point, width) = if cursor < text.len() {
@@ -92,10 +149,10 @@ impl Dictionary {
             } else {
                 (0xffff, 0)
             };
-            let column = category(self.bmp_index, self.bmp, self.supplementary, point);
-            let next = self.next_state(state, usize::from(column));
+            let column = category(trie.bmp_index, trie.bmp, trie.supplementary, point);
+            let next = trie.next_state(state, usize::from(column));
             if next == -1 {
-                chosen.push(cursor);
+                output.push(cursor);
                 break;
             }
             state = next as usize;
@@ -105,7 +162,7 @@ impl Dictionary {
             }
             if cursor > farthest {
                 farthest = cursor;
-                best = Some(chosen.clone());
+                best.save(output.len());
             }
             while choices
                 .last()
@@ -114,30 +171,36 @@ impl Dictionary {
                 choices.pop();
             }
             if let Some(retry) = choices.pop() {
-                while chosen.last().is_some_and(|&position| position > retry) {
-                    rejected.insert(chosen.pop().unwrap());
+                while output[base..]
+                    .last()
+                    .is_some_and(|&position| position > retry)
+                {
+                    let position = output.pop().unwrap();
+                    best.popped(output.len(), position);
+                    rejected.insert(position);
                 }
-                chosen.push(retry);
+                output.push(retry);
                 cursor = retry;
-            } else if let Some(best) = &best {
+            } else if best.shared.is_some() {
                 if farthest >= end {
                     break;
                 }
-                chosen.clone_from(best);
+                best.restore(output);
                 cursor = farthest + 1;
             } else {
-                if cursor != start && chosen.last() != Some(&cursor) {
-                    chosen.push(cursor);
+                if cursor != start && output[base..].last() != Some(&cursor) {
+                    output.push(cursor);
                 }
                 cursor += width;
-                chosen.push(cursor);
+                output.push(cursor);
             }
             if cursor >= end {
                 break;
             }
         }
-        chosen.pop();
-        output.extend(chosen);
+        if output.len() > base {
+            output.pop();
+        }
         output.push(end);
     }
 }
@@ -147,4 +210,46 @@ fn table<const WIDTH: usize>(bytes: &mut &'static [u8]) -> &'static [[u8; WIDTH]
     let (table, rest) = data.split_at(u32::from_be_bytes(*length) as usize * WIDTH);
     *bytes = rest;
     table.as_chunks().0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use javawc::wasm::archive_runtime::break_iterator as abi;
+
+    #[test]
+    fn checkpoint_restores_only_the_discarded_suffix() {
+        let mut path = vec![0, 4, 7, 12];
+        let mut best = Checkpoint::default();
+        best.save(path.len());
+        assert_eq!(best.removed.capacity(), 0);
+        for _ in 0..2 {
+            let pos = path.pop().unwrap();
+            best.popped(path.len(), pos);
+        }
+        path.push(10);
+        let alternate = path.pop().unwrap();
+        best.popped(path.len(), alternate);
+        path.push(9);
+        best.restore(&mut path);
+        assert_eq!(path, [0, 4, 7, 12]);
+        let pos = path.pop().unwrap();
+        best.popped(path.len(), pos);
+        best.restore(&mut path);
+        assert_eq!(path, [0, 4, 7, 12]);
+    }
+
+    #[test]
+    fn successive_thai_runs_preserve_previous_boundaries() {
+        let mut dictionary = Dictionary::load();
+        let text: Vec<u16> = "ภาษาไทยยินดีต้อนรับ ภาษาไทยยินดีต้อนรับ".encode_utf16().collect();
+        for version in 0..5 {
+            let rules = Rules::load(version, abi::WORD, true);
+            let mut positions = vec![0];
+            dictionary.subdivide(&rules, &text, 0, 19, &mut positions);
+            positions.push(20);
+            dictionary.subdivide(&rules, &text, 20, text.len(), &mut positions);
+            assert_eq!(positions, [0, 4, 7, 12, 19, 20, 24, 27, 32, 39]);
+        }
+    }
 }

@@ -1,5 +1,6 @@
 //! String URL construction and the components exposed by Java's URL handlers.
 
+mod content;
 mod handler;
 mod parts;
 
@@ -17,41 +18,44 @@ pub(super) fn link<T: 'static>(
 ) -> Result<()> {
     parts::link(linker)?;
     handler::link(linker)?;
-    linker.func_wrap(
-        MODULE,
-        Import::UrlParse.name(),
-        |mut caller: Caller<'_, T>,
-         input: Option<GuestArray>,
-         template: GuestArray,
-         release: i32| {
-            let input = input
-                .as_ref()
-                .map(|input| string(&mut caller, input))
-                .transpose()?;
-            let result = input.as_deref().map(|input| Url::parse(input, release));
-            let (status, text) = match result {
-                Some(Ok(url)) => (0, Some(url.external())),
-                Some(Err(message)) => (1, Some(message)),
-                None => {
-                    let argument = match release {
-                        17 => Some("<parameter2>"),
-                        21.. => Some("spec"),
-                        _ => None,
-                    };
-                    (
-                        2,
-                        argument.map(|arg| {
+    for (parse, boot) in [(Import::UrlParse, false), (Import::BootUrlParse, true)] {
+        linker.func_wrap(
+            MODULE,
+            parse.name(),
+            move |mut caller: Caller<'_, T>,
+                  input: Option<GuestArray>,
+                  template: GuestArray,
+                  release: i32| {
+                let input = input
+                    .as_ref()
+                    .map(|input| string(&mut caller, input))
+                    .transpose()?;
+                let result = input.as_deref().map(|input| Url::parse(input, release));
+                let (status, text) = match result {
+                    Some(Ok(url)) if !boot && url.protocol == "nested" => {
+                        (1, Some("unknown protocol: nested".into()))
+                    }
+                    Some(Ok(url)) => (0, Some(url.external())),
+                    Some(Err(message)) => (1, Some(message)),
+                    None => {
+                        let argument = match release {
+                            17 => Some("<parameter2>"),
+                            21.. => Some("spec"),
+                            _ => None,
+                        };
+                        let message = argument.map(|arg| {
                             format!("Cannot invoke \"String.length()\" because \"{arg}\" is null")
-                        }),
-                    )
-                }
-            };
-            let text = text
-                .map(|text| char_array(&mut caller, &template, text.encode_utf16()))
-                .transpose()?;
-            Ok((status, text))
-        },
-    )?;
+                        });
+                        (2, message)
+                    }
+                };
+                let text = text
+                    .map(|text| char_array(&mut caller, &template, text.encode_utf16()))
+                    .transpose()?;
+                Ok((status, text))
+            },
+        )?;
+    }
     linker.func_wrap(
         MODULE,
         Import::JarUrlResolve.name(),
@@ -139,7 +143,32 @@ pub(super) fn link<T: 'static>(
         MODULE,
         Import::UrlText.name(),
         |mut caller: Caller<'_, T>, input: GuestArray, component: i32, release: i32| {
+            if matches!(component, abi::MIME_NAME | abi::MIME_PREFIX) {
+                let mime = if component == abi::MIME_NAME {
+                    content::name(&string(&mut caller, &input)?, release)
+                } else {
+                    content::prefix(&super::http::units(&mut caller, &input)?, release)
+                };
+                return mime
+                    .map(|text| char_array(&mut caller, &input, text.encode_utf16()))
+                    .transpose();
+            }
             let spec = string(&mut caller, &input)?;
+            if component == abi::NESTED_ARCHIVE {
+                // The resource table stores the virtualized outer ZIP member.
+                // Nested and outer URLs escape '$' differently.
+                return spec
+                    .strip_prefix("nested:/deployment/!")
+                    .filter(|member| !member.contains(['?', '#']))
+                    .and_then(decode_path)
+                    .filter(|name| !name.ends_with('/'))
+                    .map(|name| {
+                        let address =
+                            javawc::wasm::archive_runtime::web::resource_address(None, &name);
+                        char_array(&mut caller, &input, address.encode_utf16())
+                    })
+                    .transpose();
+            }
             let url = Url::parse(&spec, release)
                 .ok()
                 .context("invalid stored URL")?;
@@ -152,6 +181,16 @@ pub(super) fn link<T: 'static>(
                 abi::FILE => Some(url.file()),
                 abi::QUERY => url.query.map(Into::into),
                 abi::REF => url.fragment.map(Into::into),
+                abi::DIRECTORY_ADDRESS => directory_address(&url),
+                abi::LOADER_ROOT => Some(loader_root(&url, release)),
+                abi::WEB_LOADER_ROOT => Some(web_loader_root(&url, release)),
+                abi::DIRECTORY_ROOT => directory_address(&url).map(|address| {
+                    if url.query.is_none() && url.path.ends_with('/') {
+                        address
+                    } else {
+                        String::new()
+                    }
+                }),
                 abi::LOCAL_FILE => {
                     if url.protocol == "file"
                         && (url.host.is_empty()
@@ -236,6 +275,7 @@ impl<'a> Url<'a> {
         match protocol.as_str() {
             "https" | "http" | "file" | "ftp" | "jar" | "mailto" => {}
             "jrt" if release >= 9 => {}
+            "nested" if rest.starts_with("/deployment/!") => {}
             _ => return Err(format!("unknown protocol: {protocol}")),
         }
         let (file, fragment) = rest
@@ -360,6 +400,66 @@ fn parse_authority(
     Ok((user_info, host, port))
 }
 
+// Tomcat exposes unpacked WEB-INF entries as file URLs. In a compiled
+// WAR the same search roots are entries of the outer deployment. Map them
+// to the compiler's class path keys without opening any host paths.
+fn web_loader_root(url: &Url<'_>, release: i32) -> String {
+    if url.query.is_none()
+        && let Some(member) = url.path.strip_prefix("javawc:/deployment!/")
+        && let Some(path) = decode_path(member)
+        && (path == "WEB-INF/classes/"
+            || path
+                .strip_prefix("WEB-INF/lib/")
+                .is_some_and(|file| !file.contains('/') && file.ends_with(".jar")))
+    {
+        return javawc::wasm::archive_runtime::web::deployment_address(Some(&path));
+    }
+    loader_root(url, release)
+}
+
+// URLClassPath treats a default-handler jar:...!/ root as the archive
+// itself since Java 9. Subdirectories remain generic URL search roots and
+// do not inherit the outer JAR's manifest or package sealing.
+fn loader_root(url: &Url<'_>, release: i32) -> String {
+    if url.query.is_some() || !url.path.ends_with('/') {
+        return String::new();
+    }
+    if let Some(directory) = directory_address(url) {
+        return directory;
+    }
+    if release >= 9
+        && let Some(archive) = url.path.strip_suffix("!/")
+    {
+        return archive.to_owned();
+    }
+    format!("jar:{}", url.path)
+}
+
+// Only the entry path identifies a file. Keep the original query and
+// fragment on the Java URL while looking up the canonical deployment key.
+fn directory_address(url: &Url<'_>) -> Option<String> {
+    let (archive, member) = url.path.split_once("!/")?;
+    if url.protocol != "jar" {
+        return None;
+    }
+    let archive = decode_path(directory_origin(archive)?)?;
+    // An empty key cannot match any indexed URL. An unresolvable directory
+    // member must not fall back to another archive or to the live filesystem.
+    let Some(entry) = decode_path(member).and_then(|name| directory_entry("", &name)) else {
+        return Some(String::new());
+    };
+    Some(javawc::wasm::archive_runtime::web::resource_address(
+        Some(&archive),
+        &entry,
+    ))
+}
+
+fn directory_origin(archive: &str) -> Option<&str> {
+    archive
+        .strip_prefix("javawc:/deployment/")
+        .filter(|name| name.ends_with('/'))
+}
+
 // Manifest directories share the virtual JAR address format, but their
 // loader is scoped to the chosen directory. Resolve only embedded names,
 // never paths on the machine executing the Wasm.
@@ -374,6 +474,9 @@ fn directory_resource(address: &str, name: &str) -> Option<(String, String)> {
 // a removed parent can even contain an invalid percent escape.
 fn loader_resource(address: &str, name: &str) -> Option<(String, String)> {
     let base = address.strip_prefix("jar:")?;
+    if directory_origin(base.split_once("!/")?.0).is_some() {
+        return directory_resource(address, name);
+    }
     let name = name.replace('%', "%25").replace('#', "%23");
     let resolved = resolve_jar(base, &name);
     let (archive, entry) = resolved.split_once("!/")?;
@@ -389,7 +492,21 @@ fn resolve_jar(base: &str, spec: &str) -> String {
     let Some((archive, entry)) = base.rsplit_once("!/") else {
         return "jar:".into();
     };
-    let (path, fragment) = spec.split_at(spec.find('#').unwrap_or(spec.len()));
+    let directory = directory_origin(archive).is_some();
+    if directory && spec.is_empty() {
+        return format!("jar:{base}");
+    }
+    let entry = if directory {
+        entry.split('?').next().unwrap()
+    } else {
+        entry
+    };
+    let end = if directory {
+        spec.find(['?', '#'])
+    } else {
+        spec.find('#')
+    };
+    let (path, fragment) = spec.split_at(end.unwrap_or(spec.len()));
     let mut parts = Vec::new();
     let relative = if let Some(rooted) = path.strip_prefix('/') {
         rooted
@@ -403,8 +520,15 @@ fn resolve_jar(base: &str, spec: &str) -> String {
     while let Some(segment) = segments.next() {
         match segment {
             ".." => {
-                if parts.pop().is_none() && segments.peek().is_none() {
-                    return "jar:".into();
+                if parts.pop().is_none() {
+                    if directory {
+                        // Preserve an unmatched parent so directory_entry can
+                        // reject it rather than aliasing an in-root resource.
+                        return format!("jar:{archive}!/{path}{fragment}");
+                    }
+                    if segments.peek().is_none() {
+                        return "jar:".into();
+                    }
                 }
             }
             "." => {}

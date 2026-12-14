@@ -533,6 +533,18 @@ pub(super) fn construct<R: Read + Seek>(
     code.extend([W::LocalGet(0), cast(class)]);
     external(0, failure, linker, &mut code)?;
     store(class, 1, &mut code);
+    if linker.classes.separate_application_loader() {
+        ordinary::protocol(class, "nested", linker, &mut code)?;
+        // A reference or query belongs to the URL components and is
+        // not an archive entry. Preserve the parsed URL in that case.
+        for component in ["getRef", "getQuery"] {
+            getter(component, STRING, 0, linker, &mut code)?;
+            code.extend([W::RefIsNull, W::I32And]);
+        }
+        code.extend([W::If(BlockType::Empty), W::LocalGet(0)]);
+        field(class, 1, 0, &mut code);
+        code.extend([W::Call(ordinary), W::End]);
+    }
     code.push(W::Else);
     code.extend([
         W::LocalGet(handler),
@@ -940,6 +952,31 @@ fn host_address<R: Read + Seek>(
     Ok(vec![PAYLOAD])
 }
 
+pub(super) fn hash_components<R: Read + Seek>(
+    url: u32,
+    scratch: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let text_hash = virtual_call(Builtin::String, "hashCode", "()I", linker)?;
+    code.push(W::I32Const(0));
+    for name in ["getProtocol", "getFile", "getRef"] {
+        getter(name, STRING, url, linker, code)?;
+        code.extend([
+            W::LocalTee(scratch),
+            W::RefIsNull,
+            W::If(BlockType::Result(ValType::I32)),
+            W::I32Const(0),
+            W::Else,
+            W::LocalGet(scratch),
+            W::Call(text_hash),
+            W::End,
+            W::I32Add,
+        ]);
+    }
+    Ok(())
+}
+
 fn hash<R: Read + Seek>(
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
@@ -947,21 +984,7 @@ fn hash<R: Read + Seek>(
     let text_hash = virtual_call(Builtin::String, "hashCode", "()I", linker)?;
     let addr = handler_call("getHostAddress", HOST_ADDRESS, linker)?;
     let inet_hash = virtual_call(INET, "hashCode", "()I", linker)?;
-    code.push(W::I32Const(0));
-    for name in ["getProtocol", "getFile", "getRef"] {
-        getter(name, STRING, 1, linker, code)?;
-        code.extend([
-            W::LocalTee(2),
-            W::RefIsNull,
-            W::If(BlockType::Result(ValType::I32)),
-            W::I32Const(0),
-            W::Else,
-            W::LocalGet(2),
-            W::Call(text_hash),
-            W::End,
-            W::I32Add,
-        ]);
-    }
+    hash_components(1, 2, linker, code)?;
     getter("getPort", "()I", 1, linker, code)?;
     code.extend([
         W::LocalTee(3),

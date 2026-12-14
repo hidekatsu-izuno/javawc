@@ -57,6 +57,12 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(body)
             return
+        if self.path == "/auth-failure":
+            self.send_response(401)
+            self.send_header("WWW-Authenticate", 'Basic realm="test"')
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
         if self.path == "/charset":
             self.send_response(200)
             self.send_header("Content-Type", "text/plain; " + self.headers["X-Parameters"])

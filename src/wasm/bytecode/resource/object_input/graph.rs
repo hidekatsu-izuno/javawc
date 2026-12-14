@@ -40,6 +40,7 @@ const COMPLETE: u32 = 2;
 const SIGNATURES: u32 = 8;
 const METADATA: u32 = 9;
 const LOCAL_DESCRIPTOR: u32 = 10;
+const STREAM_NAME: u32 = 11;
 pub(in crate::wasm::bytecode) const WIRE_FIELDS: &[ValType] = &[
     PAYLOAD,
     ValType::I64,
@@ -49,6 +50,7 @@ pub(in crate::wasm::bytecode) const WIRE_FIELDS: &[ValType] = &[
     PAYLOAD,
     PAYLOAD,
     ValType::I32,
+    PAYLOAD,
     PAYLOAD,
     PAYLOAD,
     PAYLOAD,
@@ -68,6 +70,7 @@ pub(in crate::wasm::bytecode) enum Helper {
     ReadSlot,
     HasReadCallbacks,
     ReadCallback,
+    ReadExternal,
     InvokeReadCallback,
     SkipCustom,
     VisitValues,
@@ -132,6 +135,7 @@ impl Helper {
             Self::ReadSlot => fields::read_slot(stream, wire, linker),
             Self::HasReadCallbacks => Ok(callback::has_callbacks(stream, wire, linker)),
             Self::InvokeReadCallback => Ok(callback::invoke(stream, wire, linker)),
+            Self::ReadExternal => callback::read_external(stream, linker),
             Self::SkipCustom => callback::skip(stream, linker),
             Self::VisitValues => fields::visit(wire, linker),
             Self::ArrayMirror => array_values::resolve(linker),
@@ -352,6 +356,21 @@ fn read<R: Read + Seek>(stream: u32, wire: u32, linker: &mut Linker<R>) -> Resul
         linker,
         &mut code,
     )?;
+    field(wire, wire_values::FLAGS, temporary, &mut code);
+    code.extend([
+        W::I32Const(serialization::SC_EXTERNALIZABLE),
+        W::I32And,
+        W::If(BlockType::Empty),
+        W::LocalGet(0),
+        W::LocalGet(value),
+    ]);
+    field(wire, wire_values::FLAGS, temporary, &mut code);
+    code.extend([
+        W::I32Const(serialization::SC_BLOCK_DATA),
+        W::I32And,
+        W::Call(linker.object_graph(Helper::ReadExternal)),
+        W::Else,
+    ]);
     code.extend([
         W::LocalGet(0),
         W::LocalGet(temporary),
@@ -374,6 +393,7 @@ fn read<R: Read + Seek>(stream: u32, wire: u32, linker: &mut Linker<R>) -> Resul
             ]);
         }
     }
+    code.push(W::End);
     code.extend([
         W::LocalGet(0),
         W::LocalGet(value),
@@ -402,6 +422,83 @@ fn read<R: Read + Seek>(stream: u32, wire: u32, linker: &mut Linker<R>) -> Resul
         ],
         code,
     ))
+}
+
+pub(super) fn resolve_class<R: Read + Seek>(
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    nonnull(1, linker, code);
+    code.extend([
+        W::LocalGet(1),
+        W::Call(virtual_call(
+            serialization::DESCRIPTOR,
+            "getName",
+            "()Ljava/lang/String;",
+            linker,
+        )?),
+    ]);
+    wire_values::resolve_name(2, linker, code)?;
+    Ok(vec![PAYLOAD])
+}
+
+// ObjectStreamClass permits package moves if the name after the last
+// dot is unchanged. Keep STREAM_NAME for GetField.getObjectStreamClass()
+// and use the resolved name for allocation and per-class field dispatch.
+fn bind_resolved_name<R: Read + Seek>(
+    wire: u32,
+    descriptor: u32,
+    mirror: u32,
+    original: u32,
+    resolved: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let equals = linker.string_equals();
+    let last_dot = virtual_call(Builtin::String, "lastIndexOf", "(I)I", linker)?;
+    let suffix = virtual_call(
+        Builtin::String,
+        "substring",
+        "(I)Ljava/lang/String;",
+        linker,
+    )?;
+    field(wire, STREAM_NAME, descriptor, code);
+    code.extend([
+        W::LocalTee(original),
+        W::LocalGet(mirror),
+        W::Call(virtual_call(
+            Builtin::Class,
+            "getName",
+            "()Ljava/lang/String;",
+            linker,
+        )?),
+        W::LocalTee(resolved),
+        W::Call(equals),
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+    ]);
+    for name in [original, resolved] {
+        code.extend([
+            W::LocalGet(name),
+            W::LocalGet(name),
+            W::I32Const(i32::from(b'.')),
+            W::Call(last_dot),
+            W::I32Const(1),
+            W::I32Add,
+            W::Call(suffix),
+        ]);
+    }
+    code.extend([W::Call(equals), W::I32Eqz, W::If(BlockType::Empty)]);
+    fail(
+        INVALID_CLASS,
+        "local class name incompatible with stream class name",
+        linker,
+        code,
+    );
+    code.push(W::End);
+    put(wire, NAME, descriptor, [W::LocalGet(resolved)], code);
+    code.push(W::End);
+    Ok(())
 }
 
 fn descriptor<R: Read + Seek>(stream: u32, wire: u32, linker: &mut Linker<R>) -> Result<Body> {
@@ -461,6 +558,7 @@ fn descriptor<R: Read + Seek>(stream: u32, wire: u32, linker: &mut Linker<R>) ->
         super::super::lookup::remap_name(store, false, linker, &mut code)?;
         code.push(W::LocalGet(store));
     }
+    code.push(W::LocalTee(store));
     raw(stream, 8, linker, &mut code)?;
     code.extend([
         W::I32Const(0),
@@ -472,30 +570,33 @@ fn descriptor<R: Read + Seek>(stream: u32, wire: u32, linker: &mut Linker<R>) ->
         null(),
         null(),
         null(),
+        W::LocalGet(store),
         W::StructNew(wire),
         W::LocalSet(value),
     ]);
     handles::save(stream, value, None, index, store, grown, linker, &mut code)?;
 
     scalar(stream, 1, linker, &mut code)?;
-    code.extend([
-        W::LocalTee(token),
-        W::I32Const(wire_values::SERIALIZABLE),
-        W::I32Ne,
-        W::LocalGet(token),
-        W::I32Const(wire_values::SERIALIZABLE | wire_values::WRITE_METHOD),
-        W::I32Ne,
-        W::I32And,
-        W::LocalGet(token),
-        W::I32Const(wire_values::ENUM),
-        W::I32Ne,
-        W::I32And,
-        W::LocalGet(token),
-        W::I32Eqz,
-        W::I32Eqz,
-        W::I32And,
-        W::If(BlockType::Empty),
-    ]);
+    code.extend([W::LocalTee(token), W::I32Eqz, W::I32Eqz]);
+    let external = serialization::SC_EXTERNALIZABLE;
+    let blocks = external | serialization::SC_BLOCK_DATA;
+    for allowed in [
+        wire_values::SERIALIZABLE,
+        wire_values::SERIALIZABLE | wire_values::WRITE_METHOD,
+        external,
+        blocks,
+        wire_values::ENUM | wire_values::SERIALIZABLE,
+        wire_values::ENUM | external,
+        wire_values::ENUM | blocks,
+    ] {
+        code.extend([
+            W::LocalGet(token),
+            W::I32Const(allowed),
+            W::I32Ne,
+            W::I32And,
+        ]);
+    }
+    code.push(W::If(BlockType::Empty));
     fail(
         Builtin::UnsupportedOperationException,
         "Custom object stream data is not supported",
@@ -510,7 +611,12 @@ fn descriptor<R: Read + Seek>(stream: u32, wire: u32, linker: &mut Linker<R>) ->
         [W::LocalGet(token)],
         &mut code,
     );
-    matches_token(token, wire_values::ENUM, &mut code);
+    code.extend([
+        W::LocalGet(token),
+        W::I32Const(wire_values::ENUM),
+        W::I32And,
+        W::If(BlockType::Empty),
+    ]);
     field(wire, UID, value, &mut code);
     code.extend([W::I64Eqz, W::I32Eqz, W::If(BlockType::Empty)]);
     wire_values::enum_header_error(stream, wire, value, None, grown, linker, &mut code)?;
@@ -520,6 +626,56 @@ fn descriptor<R: Read + Seek>(stream: u32, wire: u32, linker: &mut Linker<R>) ->
         W::LocalGet(value),
         W::Call(linker.object_graph(Helper::Schema)),
     ]);
+    // The default reader can resolve the wire name directly. A subclass
+    // sees the unbound descriptor and may consume annotation block data
+    // before the filter runs and the superclass descriptor is read.
+    let block = linker.classes.load_builtin(BLOCK);
+    code.extend([
+        W::LocalGet(0),
+        W::Call(virtual_call(
+            Builtin::Object,
+            "getClass",
+            "()Ljava/lang/Class;",
+            linker,
+        )?),
+        W::Call(linker.class_mirror(stream).1),
+        W::RefEq,
+        W::If(BlockType::Empty),
+    ]);
+    field(wire, NAME, value, &mut code);
+    wire_values::resolve_name(store, linker, &mut code)?;
+    code.extend([W::LocalSet(grown), W::Else]);
+    field(stream, FRAMING, 0, &mut code);
+    code.push(W::LocalSet(store));
+    block::resume(block, store, &mut code);
+    code.extend([
+        W::LocalGet(0),
+        W::LocalGet(value),
+        W::Call(linker.object_graph(Helper::DescriptorObject)),
+        W::Call(protected(stream, "resolveClass", RESOLVE_CLASS, linker)?),
+        W::LocalTee(grown),
+        W::RefIsNull,
+        W::If(BlockType::Empty),
+    ]);
+    fail(
+        Builtin::ClassNotFoundException,
+        "null class",
+        linker,
+        &mut code,
+    );
+    code.push(W::End);
+    bind_resolved_name(wire, value, grown, store, parent, linker, &mut code)?;
+    // A retained resolveClass argument must stay unbound. Subsequent
+    // readFields() calls expose the bound descriptor instead.
+    put(wire, METADATA, value, [null()], &mut code);
+    code.push(W::End);
+    put(
+        wire,
+        wire_values::MIRROR,
+        value,
+        [W::LocalGet(grown)],
+        &mut code,
+    );
     let filtered = linker.classes.target_release() >= 9;
     if filtered {
         field(stream, FILTER, 0, &mut code);
@@ -528,28 +684,17 @@ fn descriptor<R: Read + Seek>(stream: u32, wire: u32, linker: &mut Linker<R>) ->
             W::I32Eqz,
             W::If(BlockType::Empty),
             W::LocalGet(0),
-        ]);
-        wire_values::resolve_mirror(wire, value, store, linker, &mut code)?;
-        code.extend([
+            W::LocalGet(grown),
             W::I32Const(-1),
             W::Call(linker.object_graph(Helper::Check)),
             W::End,
         ]);
     }
-    scalar(stream, 1, linker, &mut code)?;
+    // Discard annotation blocks but deserialize embedded objects. A later
+    // field can reference a handle first written by annotateClass.
     code.extend([
-        W::I32Const(TC_ENDBLOCKDATA),
-        W::I32Ne,
-        W::If(BlockType::Empty),
-    ]);
-    fail(
-        Builtin::UnsupportedOperationException,
-        "Object stream class annotations are not supported",
-        linker,
-        &mut code,
-    );
-    code.extend([
-        W::End,
+        W::LocalGet(0),
+        W::Call(linker.object_graph(Helper::SkipCustom)),
         W::LocalGet(0),
         W::Call(linker.object_graph(if filtered {
             Helper::Parent

@@ -30,6 +30,8 @@ const SPLIT: &str = "()Ljava/util/Spliterator;";
 #[derive(Clone, Copy)]
 pub(in crate::wasm::bytecode) enum Method {
     Factory(bool),
+    SequencedFactory(Class),
+    Reversed(Class, bool),
     Delegate(Builtin, &'static str, &'static str),
     Iterator(Option<bool>),
     Reject,
@@ -39,6 +41,14 @@ impl Method {
     runtime_methods! {
         class, name, descriptor => Self;
         (Collections, "unmodifiableCollection", "(Ljava/util/Collection;)Ljava/util/Collection;") => Self::Factory(false),
+        (Collections, "unmodifiableSequencedCollection", "(Ljava/util/SequencedCollection;)Ljava/util/SequencedCollection;") => Self::SequencedFactory(UnmodifiableSequencedCollection),
+        (Collections, "unmodifiableSequencedSet", "(Ljava/util/SequencedSet;)Ljava/util/SequencedSet;") => Self::SequencedFactory(UnmodifiableSequencedSet),
+        (UnmodifiableSequencedCollection, "getFirst", NEXT) => Self::Delegate(Builtin::Collections(SequencedCollection), "getFirst", NEXT),
+        (UnmodifiableSequencedCollection, "getLast", NEXT) => Self::Delegate(Builtin::Collections(SequencedCollection), "getLast", NEXT),
+        (UnmodifiableSequencedCollection, "addFirst" | "addLast", "(Ljava/lang/Object;)V") => Self::Reject,
+        (UnmodifiableSequencedCollection, "removeFirst" | "removeLast", NEXT) => Self::Reject,
+        (UnmodifiableSequencedCollection | UnmodifiableSequencedSet, "reversed", "()Ljava/util/SequencedCollection;") => Self::Reversed(class, class == UnmodifiableSequencedSet),
+        (UnmodifiableSequencedSet, "reversed", "()Ljava/util/SequencedSet;") => Self::Reversed(class, false),
         (Collections, "unmodifiableList", "(Ljava/util/List;)Ljava/util/List;") => Self::Factory(true),
         (UnmodifiableCollection, "size", "()I") => Self::Delegate(Builtin::Collections(Collection), "size", "()I"),
         (UnmodifiableCollection, "isEmpty", "()Z") => Self::Delegate(Builtin::Collections(Collection), "isEmpty", "()Z"),
@@ -56,8 +66,8 @@ impl Method {
         (UnmodifiableCollection, "addAll" | "removeAll" | "retainAll", BULK) => Self::Reject,
         (UnmodifiableCollection, "removeIf", "(Ljava/util/function/Predicate;)Z") => Self::Reject,
         (UnmodifiableCollection, "clear", "()V") => Self::Reject,
-        (UnmodifiableList | UnmodifiableSet, "equals", ELEMENT) => Self::Delegate(Builtin::Object, "equals", ELEMENT),
-        (UnmodifiableList | UnmodifiableSet, "hashCode", "()I") => Self::Delegate(Builtin::Object, "hashCode", "()I"),
+        (UnmodifiableList | UnmodifiableSet | UnmodifiableSequencedSet, "equals", ELEMENT) => Self::Delegate(Builtin::Object, "equals", ELEMENT),
+        (UnmodifiableList | UnmodifiableSet | UnmodifiableSequencedSet, "hashCode", "()I") => Self::Delegate(Builtin::Object, "hashCode", "()I"),
         (UnmodifiableSet, "toString", TO_STRING) => Self::Delegate(Builtin::Object, "toString", TO_STRING),
         (UnmodifiableList, "get", GET) => Self::Delegate(Builtin::Collections(List), "get", GET),
         (UnmodifiableList, "indexOf", "(Ljava/lang/Object;)I") => Self::Delegate(Builtin::Collections(List), "indexOf", "(Ljava/lang/Object;)I"),
@@ -85,16 +95,19 @@ impl Method {
     }
 
     pub(super) fn access(self) -> u16 {
-        PUBLIC
-            | if matches!(self, Self::Factory(_)) {
-                STATIC
-            } else {
-                0
+        match self {
+            Self::Factory(_) | Self::SequencedFactory(_) => PUBLIC | STATIC,
+            Self::Reversed(_, true) => {
+                PUBLIC | crate::java::classfile::BRIDGE | crate::java::classfile::SYNTHETIC
             }
+            _ => PUBLIC,
+        }
     }
 
     pub(super) fn since(self) -> u16 {
-        if matches!(self, Self::Delegate(_, _, GENERATED_ARRAY)) {
+        if matches!(self, Self::SequencedFactory(_) | Self::Reversed(..)) {
+            21
+        } else if matches!(self, Self::Delegate(_, _, GENERATED_ARRAY)) {
             11
         } else {
             8
@@ -109,6 +122,24 @@ impl Method {
     ) -> Result<Body> {
         match self {
             Self::Factory(list) => factory(list, linker, &mut code)?,
+            Self::SequencedFactory(view) => wrap_exact(view, linker, &mut code)?,
+            Self::Reversed(view, _) => {
+                let (owner, descriptor) = if view == UnmodifiableSequencedSet {
+                    (SequencedSet, "()Ljava/util/SequencedSet;")
+                } else {
+                    (SequencedCollection, "()Ljava/util/SequencedCollection;")
+                };
+                code.extend(list::get(class, 0, 0));
+                code.extend([
+                    W::Call(virtual_call(
+                        Builtin::Collections(owner),
+                        "reversed",
+                        descriptor,
+                        linker,
+                    )?),
+                    W::StructNew(linker.builtin_instance(Builtin::Collections(view))),
+                ]);
+            }
             Self::Delegate(owner, name, descriptor) => {
                 if name == "equals" {
                     code.extend([

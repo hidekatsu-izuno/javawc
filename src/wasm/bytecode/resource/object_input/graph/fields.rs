@@ -33,7 +33,9 @@ pub(super) fn schema<R: Read + Seek>(
     field(wire, wire_values::FLAGS, 1, &mut code);
     code.extend([
         W::I32Const(wire_values::ENUM),
-        W::I32Eq,
+        W::I32And,
+        W::I32Eqz,
+        W::I32Eqz,
         W::LocalGet(count),
         W::I32Eqz,
         W::I32Eqz,

@@ -134,3 +134,64 @@ fn decode_segment(raw: &str) -> Result<Cow<'_, str>, InvalidTarget> {
 fn valid_segment(segment: &str) -> bool {
     !segment.contains(|unit: char| unit.is_control() || matches!(unit, '/' | '\\'))
 }
+
+// The CLI takes a decoded deployment name. Keep URI delimiters out of
+// deployment names so the encoded form has unambiguous segment boundaries.
+pub(super) fn valid_context(path: &str) -> bool {
+    path.is_empty()
+        || path.strip_prefix('/').is_some_and(|tail| {
+            tail.split('/').all(|part| {
+                !matches!(part, "" | "." | "..")
+                    && valid_segment(part)
+                    && !part.contains(['%', '?', '#', ';'])
+            })
+        })
+}
+
+// ServletRequest exposes the prefix as received, including escaped octets
+// and path parameters. Only the decoded segments participate in routing.
+pub(super) fn context_prefix<'a>(raw: &'a str, context: &str) -> Option<&'a str> {
+    if context.is_empty() {
+        return Some("");
+    }
+    if raw
+        .strip_prefix(context)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+    {
+        return Some(&raw[..context.len()]);
+    }
+    let mut rest = raw;
+    for expected in context.strip_prefix('/')?.split('/') {
+        let path = rest.strip_prefix('/')?;
+        let end = path.find('/').unwrap_or(path.len());
+        if decode_segment(&path[..end]).ok()? != expected {
+            return None;
+        }
+        rest = &path[end..];
+    }
+    Some(&raw[..raw.len() - rest.len()])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{context_prefix, valid_context};
+
+    #[test]
+    fn decoded_mounts_preserve_the_received_prefix() {
+        let context = "/team/東京 shop";
+        let prefix = "/team;v=1/%E6%9D%B1%E4%BA%AC%20%73hop;jsessionid=a";
+        assert!(valid_context(context));
+        assert_eq!(
+            context_prefix(&format!("{prefix}/orders"), context),
+            Some(prefix)
+        );
+        assert_eq!(context_prefix("/shopper/items", "/shop"), None);
+        assert_eq!(context_prefix("/%73hop/items", "/shop"), Some("/%73hop"));
+        assert_eq!(context_prefix("/shop;v=1", "/shop"), Some("/shop;v=1"));
+        for path in [
+            "shop", "/shop/", "/a//b", "/a/../b", "/%2f", "/a;b", "/a#b", "/a?b", "/a\\b", "/a\nb",
+        ] {
+            assert!(!valid_context(path), "{path}");
+        }
+    }
+}

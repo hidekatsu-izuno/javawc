@@ -87,24 +87,32 @@ impl Call {
             return Ok(entry);
         }
         let class = Arc::clone(&definition.class);
-        if !classes.compiling.insert(id) {
-            return Err(wasmtime::format_err!(
-                "recursive Wasm compilation of {}",
-                class.name()
-            ));
-        }
-        let result = linkage::compile(
-            caller,
-            state,
-            &class,
-            id,
-            dynamic_class::CompileEntry::Virtual(&self.dispatch),
-        )
-        .map_err(|error| wasmtime::format_err!("{error:#}"))
-        .and_then(|wasm| instantiate_entry(caller, state, wasi, &wasm));
+        let entry = if let Some((image, export)) = self.application_export(classes, id, key)
+            && let Some(method) = image.get_func(&mut *caller, &export)
+        {
+            (image, method)
+        } else {
+            let classes = &mut state(caller.data_mut()).defined_classes;
+            if !classes.compiling.insert(id) {
+                return Err(wasmtime::format_err!(
+                    "recursive Wasm compilation of {}",
+                    class.name()
+                ));
+            }
+            let result = linkage::compile(
+                caller,
+                state,
+                &class,
+                id,
+                dynamic_class::CompileEntry::Virtual(&self.dispatch),
+            )
+            .map_err(|error| wasmtime::format_err!("{error:#}"))
+            .and_then(|wasm| instantiate_entry(caller, state, wasi, &wasm));
+            let classes = &mut state(caller.data_mut()).defined_classes;
+            classes.compiling.remove(&id);
+            result?
+        };
         let classes = &mut state(caller.data_mut()).defined_classes;
-        classes.compiling.remove(&id);
-        let entry = result?;
         classes
             .classes
             .get_mut(&id)
@@ -112,6 +120,52 @@ impl Call {
             .virtual_dispatches
             .insert(key.into(), entry);
         Ok(entry)
+    }
+
+    fn application_export(
+        &self,
+        classes: &super::DefinedClasses,
+        mut id: i32,
+        key: &str,
+    ) -> Option<(Instance, String)> {
+        // Always invoke within the actual receiver's image. Its exports use
+        // the declaring class identity, including for inherited methods.
+        let image = classes.classes.get(&id)?.image?;
+        let call = &self.dispatch;
+        let export = loop {
+            let definition = classes.classes.get(&id)?;
+            if let Some(method) = definition
+                .class
+                .methods()
+                .find(|method| method.name == call.name && method.descriptor == call.descriptor)
+            {
+                if !method.is_public() || method.is_static() {
+                    return None;
+                }
+                break match definition.archive_key {
+                    Some(key) => {
+                        dynamic_class::archive_method_export(&key, &call.name, &call.descriptor)
+                    }
+                    None => dynamic_class::method_export(id, &call.name, &call.descriptor),
+                };
+            }
+            // Follow resolved dependencies only. The same name under another
+            // loader must not supply an export. The compiler resolves defaults
+            // against the receiver's full interface hierarchy.
+            let parent = definition.class.superclass()?;
+            let Some(&parent_id) = definition.dependencies.iter().find(|dependency| {
+                classes
+                    .classes
+                    .get(dependency)
+                    .is_some_and(|d| d.class.name() == parent)
+            }) else {
+                return call
+                    .interface
+                    .then(|| (image, dynamic_class::callback_export(key)));
+            };
+            id = parent_id;
+        };
+        Some((image, export))
     }
 }
 
@@ -184,6 +238,12 @@ pub(super) fn bind<T: 'static>(
         }
         let call = Call::parse(&key).context("invalid builtin dispatch name")?;
         let application = import.module() == dynamic_class::APPLICATION_BUILTIN_DISPATCH_MODULE;
+        if application && call.dispatch.interface {
+            let classes = &mut state(store.data_mut()).defined_classes;
+            Arc::make_mut(&mut classes.interface_callbacks)
+                .entry(key.clone())
+                .or_insert_with(|| call.dispatch.clone());
+        }
         let loader_slot = dynamic_class::LOADER_CALLBACKS.iter().position(|op| {
             call.dispatch.name == op.name && call.dispatch.descriptor == op.descriptor
         });
