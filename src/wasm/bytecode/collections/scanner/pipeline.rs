@@ -178,6 +178,7 @@ fn advance<R: Read + Seek>(
         W::I32Eqz,
         W::BrIf(4),
         W::LocalGet(SOURCE_LOCAL),
+        W::I32Const(0),
         W::Call(read_call(scanner, linker)?),
         W::Br(1),
         W::End,

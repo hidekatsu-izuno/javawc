@@ -193,8 +193,8 @@ With JDK 25, run `bash tests/compare-java-se.sh missing.tsv` to print the
 Run `bash tests/compare-jakarta-api.sh` with the API JARs listed in
 [the script](../tests/compare-jakarta-api.sh) in your local Maven repository.
 The [Jakarta results](PLAN.md#jakarta-ee-core-profile-11) cover Servlet,
-Annotations, Inject and JSON-P. Add `--packages` to include CDI 4.1 and
-group results by package. Run `python3 tests/update-api-support.py` to update
+Annotations, Inject and JSON-P. Add `--packages` to include CDI 4.1 and its language model,
+then group results by package. Run `python3 tests/update-api-support.py` to update
 the [README counts](../README.md#api-support) and the Java SE inventory.
 Behavioral tests are listed by topic below.
 
@@ -226,9 +226,52 @@ Behavioral tests are listed by topic below.
 
 ## RMI
 
-JavaWC excludes the entire `java.rmi` module on every Java target.
-This includes `java.rmi`, `java.rmi.dgc`, `java.rmi.registry`, `java.rmi.server`
-and `javax.rmi.ssl`. The `javax.net.ssl` APIs remain in scope.
+The Java SE inventory includes the entire `java.rmi` module. The runtime supports
+the `Remote` marker, `UID`, `ObjID`, `VMID` and `Lease`. The [identity test](../tests/fixtures/RmiIdentityProbe.java)
+covers explicit UID and ObjID reads and writes. Registry lookup, JRMP, distributed
+collection, TLS sockets and remote JMX connections are still pending.
+
+### Local JMX and OpenTelemetry
+
+`MBeanServerFactory` supports creation, lookup and release. Each local server
+registers its delegate. The platform server also exposes selected Memory
+attributes backed by the same `MemoryMXBean` used by `ManagementFactory`.
+[The lifecycle test](../tests/fixtures/JmxFactoryProbe.java) checks both access paths.
+
+The runtime supplies a subset of the OpenTelemetry Java API. It supports
+`GlobalOpenTelemetry`, thread-local `Context` and `Scope`, `Runnable` wrapping,
+and non-recording spans. The default tracer retains the parent span context.
+It creates no new trace IDs and starts no SDK or exporter.
+
+The default text map propagator leaves the carrier unchanged. With
+`OpenTelemetry.propagating(ContextPropagators.create(W3CTraceContextPropagator.getInstance()))`,
+applications can inject and extract `traceparent` and `tracestate` through Java
+setters and getters. Invalid parents leave the supplied context unchanged.
+A malformed state or one longer than 32,768 UTF-16 code units is discarded
+without dropping a valid parent. State propagation supports the built-in
+`TraceState` implementation.
+
+`Baggage` and spans use separate context keys. A baggage builder captures
+a sorted snapshot at each `build()`. The W3C baggage propagator reads
+multiple header lines through `TextMapGetter.getAll`. It applies the
+64-entry and 8,192-byte limits across the header values and preserves
+entry metadata. Use `TextMapPropagator.composite(trace, baggage)` to run
+both propagators in order. The default configuration sends neither header.
+
+With telemetry disabled, the runtime supplies meters, synchronous and
+observable instruments, loggers, log record builders and the severity enum.
+Recording a measurement or emitting a log sends no data. Observable callbacks
+are neither retained nor invoked. Closing their handles is safe to repeat.
+The runtime has no active Rust SDK or OTLP exporter yet.
+
+[The comparison](../tests/compare-otel.sh) uses `JAVAWC_OTEL_CLASSPATH` pointing
+to the API, context and common jars from OpenTelemetry Java 1.68.0. These jars
+are used only for javac and the reference JVM. The test compiles each probe
+as a separate application JAR without the OpenTelemetry classes. It compares
+standard output. A null getter or a malformed percent escape in a baggage
+value can also trigger a warning on the reference JVM's standard error.
+JavaWC currently returns the fallback context or skips the malformed entry
+without issuing that diagnostic.
 
 ## Headless AWT
 
@@ -2702,8 +2745,9 @@ discards consumed text or doubles when the current token fills the window.
 and `ReadableByteChannel` inputs with default and named encodings and, since
 Java 10, explicit `Charset` objects. File access uses WASI preopens. Malformed
 UTF-8 is reported through `ioException()` for files and channels, while paths
-use replacement decoding. Short reads can still cause repeated scans
-of an unfinished token.
+use replacement decoding. For short reads, the default whitespace delimiter
+and line scanner check incoming chunks until a possible boundary. Custom
+regular expressions still require rechecking unfinished matches.
 On profiles 21 and 25, `Pattern`, `Matcher` and `MatchResult` expose
 unmodifiable `namedGroups()` maps. [The comparison](../tests/fixtures/RegexNamesProbe.java)
 also exercises snapshots after a pattern change and the named accessors
@@ -2735,8 +2779,11 @@ patterns across reads, lookaround, failed matches and I/O failures.
 [The numeric comparison](../tests/compare-scanner-number.sh) exercises
 primitive integer and floating-point tokens, `BigInteger`, `BigDecimal`,
 radix selection, US and German separators and retry after an overflow.
-Specialized locale formats and the capture groups of the JDK's internal
-number patterns remain incomplete.
+Numeric `match()` snapshots reconstruct the JDK's capture offsets only
+on demand. The comparison checks all groups for signed and grouped integers,
+decimals, exponents, hexadecimal floating-point values, NaN and infinity,
+including saved results after a locale change or close. [Locale comparisons](../tests/compare-scanner-locales.sh)
+cover eleven numeric inputs per available NumberFormat locale on each JDK.
 
 `CharArrayWriter` supports reusable character buffers, an
 independent array snapshot, and transfer to another `Writer`.
@@ -5449,11 +5496,21 @@ Applications can implement the CDI context interfaces and supply their own
 the SPI interfaces, including observer and configurator defaults.
 `SeContainerInitializer.newInstance()` reads service registrations from
 the application archive. Starting a CDI SE container requires a provider.
+`CDI.current()` selects providers in descending priority order. CDI subclasses
+can inspect or replace the protected `discoveredProviders` and
+`configuredProvider` fields. The discovery set is initially read-only.
 The WAR injector does not run the full CDI extension lifecycle.
 
 Run `bash tests/compare-cdi-spi.sh` to compare these paths with OpenJDK
 using CDI 4.1 and legacy CDI 2.0. The test keeps the API jars outside
 the application archive and removes the input JAR before running Wasm.
+
+Run `bash tests/compare-cdi-build.sh` to compare application calls to
+build-compatible extensions against CDI 4.1. The test application loads
+the extension with `ServiceLoader` and invokes its discovery method.
+The compiler does not yet run extension phases during WAR analysis.
+The reference JVM uses the CDI and language model JARs. The Wasm application
+uses the runtime declarations and the extension classes from the input JAR.
 
 Each `@Dependent` injection or provider lookup creates a separate instance.
 When the owning component shuts down, javawc invokes its `@PreDestroy`
@@ -5461,11 +5518,49 @@ callback before releasing dependent instances and their own dependencies.
 The runtime retains destruction records only for instances with callbacks.
 `Instance.destroy()` releases a dependent result from its provider queue.
 A handle creates its result on first access and releases it at most once.
-Explicit destruction of normal-scoped instances and complete bean metadata
-on handles remain open. Run `bash tests/compare-servlet-cdi-instance.sh`
+For application, request, session and conversation scopes, explicit destruction
+detaches the current instance before callbacks and dependent cleanup. The
+same proxy resolves a fresh instance on its next method call. Destroying
+an unused proxy does not create a bean.
+Run `bash tests/compare-servlet-cdi-instance.sh`
 to compare lookup, streams and dependent cleanup with Weld. The Jakarta
 variant also exercises CDI 4 handles.
+
+In a WAR, `Instance.Handle.getBean()` exposes the declaring class, scope,
+bean name, alternative status, qualifiers, stereotypes and exposed types
+without creating a contextual instance. Qualifier metadata retains
+`@Nonbinding` values. The type set respects `@Typed` and uses reflection
+objects for parameterized supertypes. Run
+`bash tests/compare-servlet-cdi-metadata.sh` to compare managed beans and
+producer methods with Weld.
+
+`Bean.getInjectionPoints()` returns a cached set for each descriptor. For a
+managed bean it includes injected fields, constructor parameters and
+initializer parameters. For a producer method it includes the method's
+parameters. Inherited fields use the resolved generic type. The linker emits
+these reflection records only when the getter is reachable. Run
+`bash tests/compare-servlet-cdi-points.sh` to compare the owner, members,
+qualifiers, field annotations, flags and parameter positions with Weld.
+The annotated model is partial. In particular, the site views do not yet
+implement `getTypeClosure()` or `getDeclaringType()`.
 Declaring conflicting scopes on one bean is a deployment error.
+
+The WAR runtime injects a `Conversation` proxy. A transient conversation
+belongs to one exchange and needs no HTTP session. Calling `begin()` or
+`begin(id)` promotes it without replacing its `@ConversationScoped` beans.
+Later requests resume it with the `cid` parameter in the same HTTP session.
+Use `conversationPropagation=none` to start a separate transient conversation.
+The host retains the active conversation across asynchronous suspension.
+A concurrent attempt to acquire the same ID fails immediately with
+`BusyConversationException`. A missing ID raises `NonexistentConversationException`
+and leaves a fresh transient context for the caller.
+
+Calling `end()` keeps the beans accessible through the rest of the request.
+The runtime releases transient beans at completion and checks idle timeouts
+on the next request for that session. Conversation state resides in memory.
+The compiler checks serializability of beans and their direct dependencies
+for this passivating scope. Run `bash tests/compare-servlet-cdi-conversation.sh`
+to compare the application against Weld's bound conversation context.
 
 An injected `RequestContextController` can activate a request context outside
 an HTTP request. The runtime tracks the Java thread and the controller that

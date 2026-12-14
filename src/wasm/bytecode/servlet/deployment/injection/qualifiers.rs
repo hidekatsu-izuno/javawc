@@ -178,7 +178,7 @@ impl Qualifiers {
         if !Self::included(class, &annotations, linker)? {
             return Ok(false);
         }
-        self.accepts(&annotations, linker)
+        self.accepts(&annotations, class, None, linker)
     }
 
     pub(super) fn included<R: Read + Seek>(
@@ -208,11 +208,21 @@ impl Qualifiers {
     pub(super) fn accepts<R: Read + Seek>(
         &self,
         annotations: &[RuntimeAnnotation],
+        class: u32,
+        producer: Option<&MethodRef>,
         linker: &mut Linker<R>,
     ) -> Result<bool> {
         // Every bean has @Any. A bean with no other qualifiers besides
         // @Named and @Any also has @Default, unless already explicit.
-        let provided = Self::read(annotations, linker)?;
+        let mut provided = Self::read(annotations, linker)?;
+        if let Some(named) = provided.0.get_mut(NAMED)
+            && let Some(Member::Text(value)) = named.get_mut("value")
+            && value.is_empty()
+        {
+            *value = metadata::default_name(linker.classes.name(class), producer)
+                .encode_utf16()
+                .collect();
+        }
         let has_default = provided.0.contains_key(DEFAULT)
             || provided.0.keys().all(|d| matches!(d.as_str(), NAMED | ANY));
         if self.is_empty() {
@@ -241,6 +251,8 @@ pub(super) fn binding_members<R: Read + Seek>(
 pub(super) fn predicate<R: Read + Seek>(
     class: u32,
     producer: Option<&MethodRef>,
+    array: u32,
+    attributes: &mut Vec<W<'static>>,
     l: &mut Linker<R>,
 ) -> Result<u32> {
     use crate::wasm::bytecode::{exceptions::PAYLOAD, lambda};
@@ -261,6 +273,42 @@ pub(super) fn predicate<R: Read + Seek>(
             .runtime_annotations(|_| true)?
     };
     let supplied = Qualifiers::read(&annotations, l)?;
+    let (name, stereotypes) =
+        metadata::attributes(class, producer, &annotations, array, l, attributes)?;
+    let mut qualifiers = annotations
+        .iter()
+        .filter(|a| supplied.0.contains_key(&a.descriptor))
+        .cloned()
+        .collect::<Vec<_>>();
+    for descriptor in [ANY, DEFAULT] {
+        if !supplied.0.contains_key(descriptor)
+            && (descriptor == ANY || supplied.0.keys().all(|s| matches!(s.as_str(), NAMED | ANY)))
+        {
+            qualifiers.push(RuntimeAnnotation {
+                descriptor: descriptor.into(),
+                elements: Default::default(),
+            });
+        }
+    }
+    for qualifier in &mut qualifiers {
+        if qualifier.descriptor == NAMED
+            && let Some(value) = &name
+        {
+            qualifier
+                .elements
+                .insert("value".into(), AnnotationValue::String(value.clone()));
+        }
+        let ty = l.classes.load(annotation_name(qualifier)?)?;
+        let mut instances = std::mem::take(&mut l.annotation_instances);
+        let emitted = instances.emit_instance(ty, qualifier, l, attributes);
+        l.annotation_instances = instances;
+        emitted?;
+    }
+    attributes.push(W::ArrayNewFixed {
+        array_type_index: array,
+        array_size: qualifiers.len() as u32,
+    });
+    metadata::mirrors(stereotypes, array, l, attributes)?;
     let mut c = vec![W::LocalGet(0)];
     let any = l.classes.load("jakarta/enterprise/inject/Any")?;
     l.type_test(any, &mut c);
@@ -272,9 +320,8 @@ pub(super) fn predicate<R: Read + Seek>(
         l.type_test(default, &mut c);
         c.push(W::I32Or);
     }
-    for a in annotations {
-        if !supplied.0.contains_key(&a.descriptor) || matches!(a.descriptor.as_str(), ANY | DEFAULT)
-        {
+    for a in qualifiers {
+        if matches!(a.descriptor.as_str(), ANY | DEFAULT) {
             continue;
         }
         let ty = l.classes.load(annotation_name(&a)?)?;
@@ -283,4 +330,37 @@ pub(super) fn predicate<R: Read + Seek>(
     }
     c.push(W::End);
     lambda::qualifier_predicate(class, Body::new([PAYLOAD], c), l)
+}
+
+// Injection points have an implicit @Default only in the absence of qualifiers.
+// In particular they do not inherit a bean's implicit @Any.
+pub(super) fn point<R: Read + Seek>(
+    annotations: &[RuntimeAnnotation],
+    array: u32,
+    l: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let supplied = Qualifiers::read(annotations, l)?;
+    let default = RuntimeAnnotation {
+        descriptor: DEFAULT.into(),
+        elements: Default::default(),
+    };
+    let mut count = 0;
+    for annotation in annotations
+        .iter()
+        .filter(|a| supplied.0.contains_key(&a.descriptor))
+        .chain(supplied.is_empty().then_some(&default))
+    {
+        let ty = l.classes.load(annotation_name(annotation)?)?;
+        let mut instances = std::mem::take(&mut l.annotation_instances);
+        let emitted = instances.emit_instance(ty, annotation, l, code);
+        l.annotation_instances = instances;
+        emitted?;
+        count += 1;
+    }
+    code.push(W::ArrayNewFixed {
+        array_type_index: array,
+        array_size: count,
+    });
+    Ok(())
 }

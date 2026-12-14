@@ -252,6 +252,7 @@ jakarta/enterprise/inject/spi/BeforeBeanDiscovery	configureInterceptorBinding	(L
 jakarta/enterprise/inject/spi/BeforeBeanDiscovery	configureQualifier	(Ljava/lang/Class;)Ljakarta/enterprise/inject/spi/configurator/AnnotatedTypeConfigurator;	<T::Ljava/lang/annotation/Annotation;>(Ljava/lang/Class<TT;>;)Ljakarta/enterprise/inject/spi/configurator/AnnotatedTypeConfigurator<TT;>;	8	25
 jakarta/enterprise/inject/spi/CDI	-	-	<T:Ljava/lang/Object;>Ljava/lang/Object;Ljakarta/enterprise/inject/Instance<TT;>;	8	25
 jakarta/enterprise/inject/spi/CDI	current	()Ljakarta/enterprise/inject/spi/CDI;	()Ljakarta/enterprise/inject/spi/CDI<Ljava/lang/Object;>;	8	25
+jakarta/enterprise/inject/spi/CDI	discoveredProviders	Ljava/util/Set;	Ljava/util/Set<Ljakarta/enterprise/inject/spi/CDIProvider;>;	8	25
 jakarta/enterprise/inject/spi/CDIProvider	getCDI	()Ljakarta/enterprise/inject/spi/CDI;	()Ljakarta/enterprise/inject/spi/CDI<Ljava/lang/Object;>;	8	25
 jakarta/enterprise/inject/spi/Decorator	-	-	<T:Ljava/lang/Object;>Ljava/lang/Object;Ljakarta/enterprise/inject/spi/Bean<TT;>;	8	25
 jakarta/enterprise/inject/spi/Decorator	getDecoratedTypes	()Ljava/util/Set;	()Ljava/util/Set<Ljava/lang/reflect/Type;>;	8	25

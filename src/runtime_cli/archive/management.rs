@@ -1,5 +1,8 @@
+mod baggage;
 pub(super) mod memory;
 mod object_name;
+mod rmi;
+mod trace;
 pub(super) mod runtime;
 pub(super) mod thread_cpu;
 
@@ -36,6 +39,9 @@ pub(super) fn link<T: 'static>(
     runtime: fn(&mut T) -> &mut Runtime,
 ) -> Result<()> {
     object_name::link(linker)?;
+    rmi::link(linker)?;
+    trace::link(linker)?;
+    baggage::link(linker)?;
     memory::link(linker, runtime)?;
     runtime::link(linker, runtime)?;
     thread_cpu::link(linker, runtime)?;

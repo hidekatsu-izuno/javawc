@@ -118,7 +118,13 @@ pub(super) enum Class {
 }
 
 impl Class {
-    pub const ALL: [Self; 168] = [
+    pub(super) fn all() -> impl Iterator<Item = Self> {
+        Self::ALL.into_iter().chain(
+            management::telemetry::signals::classes()
+                .map(|k| Self::Management(management::Class::Telemetry(k))),
+        )
+    }
+    const ALL: [Self; 232] = [
         Self::AccessController,
         Self::EnvironmentMap,
         Self::CharSequence,
@@ -210,6 +216,182 @@ impl Class {
         Self::OrderComparator(comparator::order::Kind::Wrapper),
         Self::OrderComparator(comparator::order::Kind::CaseInsensitive),
         Self::OrderComparator(comparator::order::Kind::AsciiInsensitive),
+        Self::Management(management::Class::Rmi(management::rmi::Class::Remote)),
+        Self::Management(management::Class::Rmi(management::rmi::Class::Uid)),
+        Self::Management(management::Class::Rmi(management::rmi::Class::ObjId)),
+        Self::Management(management::Class::Rmi(management::rmi::Class::Vmid)),
+        Self::Management(management::Class::Rmi(management::rmi::Class::Lease)),
+        Self::Management(management::Class::Telemetry(
+            management::telemetry::Class::Attributes,
+        )),
+        Self::Management(management::Class::Telemetry(
+            management::telemetry::Class::AttributesBuilder,
+        )),
+        Self::Management(management::Class::Telemetry(
+            management::telemetry::Class::AttributeKey,
+        )),
+        Self::Management(management::Class::Telemetry(
+            management::telemetry::Class::AttributeType,
+        )),
+        Self::Management(management::Class::Telemetry(
+            management::telemetry::Class::AttrsImpl,
+        )),
+        Self::Management(management::Class::Telemetry(
+            management::telemetry::Class::AttrsBuilderImpl,
+        )),
+        Self::Management(management::Class::Telemetry(
+            management::telemetry::Class::AttrKeyImpl,
+        )),
+        Self::Management(management::Class::Telemetry(
+            management::telemetry::Class::KeyOrder,
+        )),
+        Self::Management(management::Class::Telemetry(
+            management::telemetry::Class::Composite,
+        )),
+        Self::Management(management::Class::Telemetry(
+            management::telemetry::Class::Bag,
+        )),
+        Self::Management(management::Class::Telemetry(
+            management::telemetry::Class::BagBuilder,
+        )),
+        Self::Management(management::Class::Telemetry(
+            management::telemetry::Class::BagEntry,
+        )),
+        Self::Management(management::Class::Telemetry(
+            management::telemetry::Class::BagMeta,
+        )),
+        Self::Management(management::Class::Telemetry(
+            management::telemetry::Class::BagImpl,
+        )),
+        Self::Management(management::Class::Telemetry(
+            management::telemetry::Class::BagBuilderImpl,
+        )),
+        Self::Management(management::Class::Telemetry(
+            management::telemetry::Class::BagEntryImpl,
+        )),
+        Self::Management(management::Class::Telemetry(
+            management::telemetry::Class::BagMetaImpl,
+        )),
+        Self::Management(management::Class::Telemetry(
+            management::telemetry::Class::W3cBag,
+        )),
+        Self::Management(management::Class::Telemetry(
+            management::telemetry::Class::BagWriter,
+        )),
+        Self::Management(management::Class::Telemetry(
+            management::telemetry::Class::Propagators,
+        )),
+        Self::Management(management::Class::Telemetry(
+            management::telemetry::Class::PropagatorsImpl,
+        )),
+        Self::Management(management::Class::Telemetry(
+            management::telemetry::Class::NoopPropagator,
+        )),
+        Self::Management(management::Class::Telemetry(
+            management::telemetry::Class::TracerProvider,
+        )),
+        Self::Management(management::Class::Telemetry(
+            management::telemetry::Class::Tracer,
+        )),
+        Self::Management(management::Class::Telemetry(
+            management::telemetry::Class::TracerBuilder,
+        )),
+        Self::Management(management::Class::Telemetry(
+            management::telemetry::Class::SpanBuilder,
+        )),
+        Self::Management(management::Class::Telemetry(
+            management::telemetry::Class::TracerProviderImpl,
+        )),
+        Self::Management(management::Class::Telemetry(
+            management::telemetry::Class::TracerImpl,
+        )),
+        Self::Management(management::Class::Telemetry(
+            management::telemetry::Class::TracerBuilderImpl,
+        )),
+        Self::Management(management::Class::Telemetry(
+            management::telemetry::Class::SpanBuilderImpl,
+        )),
+        Self::Management(management::Class::Telemetry(
+            management::telemetry::Class::StateBuilder,
+        )),
+        Self::Management(management::Class::Telemetry(
+            management::telemetry::Class::StateBuilderImpl,
+        )),
+        Self::Management(management::Class::Telemetry(
+            management::telemetry::Class::Span,
+        )),
+        Self::Management(management::Class::Telemetry(
+            management::telemetry::Class::SpanContext,
+        )),
+        Self::Management(management::Class::Telemetry(
+            management::telemetry::Class::Flags,
+        )),
+        Self::Management(management::Class::Telemetry(
+            management::telemetry::Class::State,
+        )),
+        Self::Management(management::Class::Telemetry(
+            management::telemetry::Class::Implicit,
+        )),
+        Self::Management(management::Class::Telemetry(
+            management::telemetry::Class::Setter,
+        )),
+        Self::Management(management::Class::Telemetry(
+            management::telemetry::Class::Getter,
+        )),
+        Self::Management(management::Class::Telemetry(
+            management::telemetry::Class::Propagator,
+        )),
+        Self::Management(management::Class::Telemetry(
+            management::telemetry::Class::W3c,
+        )),
+        Self::Management(management::Class::Telemetry(
+            management::telemetry::Class::TraceId,
+        )),
+        Self::Management(management::Class::Telemetry(
+            management::telemetry::Class::SpanId,
+        )),
+        Self::Management(management::Class::Telemetry(
+            management::telemetry::Class::SpanImpl,
+        )),
+        Self::Management(management::Class::Telemetry(
+            management::telemetry::Class::SpanContextImpl,
+        )),
+        Self::Management(management::Class::Telemetry(
+            management::telemetry::Class::FlagsImpl,
+        )),
+        Self::Management(management::Class::Telemetry(
+            management::telemetry::Class::StateImpl,
+        )),
+        Self::Management(management::Class::Telemetry(
+            management::telemetry::Class::Context,
+        )),
+        Self::Management(management::Class::Telemetry(
+            management::telemetry::Class::ContextImpl,
+        )),
+        Self::Management(management::Class::Telemetry(
+            management::telemetry::Class::Key,
+        )),
+        Self::Management(management::Class::Telemetry(
+            management::telemetry::Class::KeyImpl,
+        )),
+        Self::Management(management::Class::Telemetry(
+            management::telemetry::Class::Scope,
+        )),
+        Self::Management(management::Class::Telemetry(
+            management::telemetry::Class::ScopeImpl,
+        )),
+        Self::Management(management::Class::Telemetry(
+            management::telemetry::Class::Wrapped,
+        )),
+        Self::Management(management::Class::Telemetry(
+            management::telemetry::Class::Global,
+        )),
+        Self::Management(management::Class::Telemetry(
+            management::telemetry::Class::Api,
+        )),
+        Self::Management(management::Class::Telemetry(
+            management::telemetry::Class::Noop,
+        )),
         Self::Management(management::Class::Factory),
         Self::Management(management::Class::Platform),
         Self::Management(management::Class::Standard),
@@ -218,6 +400,12 @@ impl Class {
         Self::Management(management::Class::ObjectName),
         Self::Management(management::Class::Jmx(
             management::jmx::Class::ServerConnection,
+        )),
+        Self::Management(management::Class::Jmx(
+            management::jmx::Class::ServerFactory,
+        )),
+        Self::Management(management::Class::Jmx(
+            management::jmx::Class::PlatformAdapter,
         )),
         Self::Management(management::Class::Jmx(management::jmx::Class::Server)),
         Self::Management(management::Class::Jmx(management::jmx::Class::ServerImpl)),

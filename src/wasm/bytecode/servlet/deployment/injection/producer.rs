@@ -75,7 +75,7 @@ pub(super) fn candidate<R: Read + Seek>(
     }
     let mut annotations =
         file.runtime_member_annotations(&target.name, &target.descriptor, field)?;
-    if !request.qualifiers.accepts(&annotations, linker)? {
+    if !request.qualifiers.accepts(&annotations, class, Some(target), linker)? {
         return Ok(None);
     }
     if !request.arguments.is_empty() {
@@ -222,7 +222,7 @@ pub(super) fn factory<R: Read + Seek>(
             target,
             generic.as_deref(),
             &generics::Bindings::default(),
-            false,
+            None,
             linker,
         )?;
         if temporary {
@@ -292,7 +292,7 @@ pub(super) fn factory<R: Read + Seek>(
             body.push(W::LocalSet(3));
         } else {
             body.push(W::LocalTee(3));
-            if scope == BeanScope::Session {
+            if scope.passivating_dependency().is_some() {
                 let serializable = linker.classes.load_builtin(Builtin::Serializable);
                 linker.type_test(serializable, &mut body);
                 body.push(W::I32Eqz);
@@ -345,7 +345,12 @@ pub(super) fn factory<R: Read + Seek>(
                 },
             ]);
         } else {
-            storage.publish(callbacks, linker, &mut code);
+            storage.publish(
+                callbacks,
+                proxy.map(|(_, _, global)| global),
+                linker,
+                &mut code,
+            )?;
             code.push(W::LocalGet(3));
         }
     } else if finish.is_empty() {
@@ -367,7 +372,7 @@ pub(super) fn factory<R: Read + Seek>(
     }
     code.push(W::End);
     let actual = linker.register_bean_factory(bean, Body::new(locals, code));
-    if let Some((class, get_proxy)) = proxy {
+    if let Some((class, get_proxy, _)) = proxy {
         linker.client_factories.insert(class, (actual, true));
         Ok(get_proxy)
     } else {

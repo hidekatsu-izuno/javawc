@@ -1,0 +1,524 @@
+//! OpenTelemetry Context uses persistent bindings and the guest Java thread.
+//! Installing an API instance does not start a collector or an exporter.
+use super::{
+    Builtin, Class as Management, LanguageClass, Linker, NULL_REF, PAYLOAD, collections, field,
+    virtual_call,
+};
+use crate::{
+    java::classfile::{ABSTRACT, FINAL, INTERFACE, PUBLIC, STATIC},
+    wasm::bytecode::{documents::nonnull, exceptions, sam, threads},
+};
+use anyhow::Result;
+use std::io::{Read, Seek};
+use wasm_encoder::{BlockType, Instruction as W, ValType};
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(in crate::wasm::bytecode) enum Class {
+    Signal(signals::Kind),
+    Disabled(signals::Kind),
+    Severity,
+    Attributes,
+    AttributesBuilder,
+    AttributeKey,
+    AttributeType,
+    AttrsImpl,
+    AttrsBuilderImpl,
+    AttrKeyImpl,
+    KeyOrder,
+
+    Bag,
+    BagBuilder,
+    BagEntry,
+    BagMeta,
+    BagImpl,
+    BagBuilderImpl,
+    BagEntryImpl,
+    BagMetaImpl,
+    Composite,
+    W3cBag,
+    BagWriter,
+    Span,
+    SpanContext,
+    Flags,
+    State,
+    Implicit,
+    Setter,
+    Getter,
+    Propagators,
+    PropagatorsImpl,
+    NoopPropagator,
+    Propagator,
+    W3c,
+    TraceId,
+    SpanId,
+    SpanImpl,
+    SpanContextImpl,
+    FlagsImpl,
+    TracerProvider,
+    Tracer,
+    TracerBuilder,
+    SpanBuilder,
+    TracerProviderImpl,
+    TracerImpl,
+    TracerBuilderImpl,
+    SpanBuilderImpl,
+    StateBuilder,
+    StateBuilderImpl,
+    StateImpl,
+    Context,
+    ContextImpl,
+    Key,
+    KeyImpl,
+    Scope,
+    ScopeImpl,
+    Wrapped,
+    Global,
+    Api,
+    Noop,
+}
+pub(in crate::wasm::bytecode) mod attributes;
+mod baggage;
+mod composite;
+pub(in crate::wasm::bytecode) mod signals;
+mod trace;
+mod tracer;
+use Class::*;
+const fn builtin(k: Class) -> Builtin {
+    Builtin::Language(LanguageClass::Management(Management::Telemetry(k)))
+}
+const LOCAL: Builtin = Builtin::ThreadLocal(threads::local::Class::ThreadLocal);
+const RUN: Builtin = Builtin::Sam(sam::RUNNABLE);
+const API: &str = "()Lio/opentelemetry/api/OpenTelemetry;";
+const CTX: &str = "()Lio/opentelemetry/context/Context;";
+const SCOPE: &str = "()Lio/opentelemetry/context/Scope;";
+const GET: &str = "(Lio/opentelemetry/context/ContextKey;)Ljava/lang/Object;";
+const WITH: &str =
+    "(Lio/opentelemetry/context/ContextKey;Ljava/lang/Object;)Lio/opentelemetry/context/Context;";
+impl Class {
+    pub(super) fn name(self) -> &'static str {
+        match self {
+            Signal(k) => k.name(),
+            Disabled(k) => k.implementation(),
+            Attributes => "io/opentelemetry/api/common/Attributes",
+            AttributesBuilder => "io/opentelemetry/api/common/AttributesBuilder",
+            AttributeKey => "io/opentelemetry/api/common/AttributeKey",
+            AttributeType => "io/opentelemetry/api/common/AttributeType",
+            AttrsImpl => "javawc/internal/TelemetryAttrsImpl",
+            AttrsBuilderImpl => "javawc/internal/TelemetryAttrsBuilderImpl",
+            AttrKeyImpl => "javawc/internal/TelemetryAttrKeyImpl",
+            KeyOrder => "javawc/internal/TelemetryKeyOrder",
+            Severity => "io/opentelemetry/api/logs/Severity",
+            Bag => "io/opentelemetry/api/baggage/Baggage",
+            BagBuilder => "io/opentelemetry/api/baggage/BaggageBuilder",
+            BagEntry => "io/opentelemetry/api/baggage/BaggageEntry",
+            BagMeta => "io/opentelemetry/api/baggage/BaggageEntryMetadata",
+            BagImpl => "javawc/internal/TelemetryBagImpl",
+            BagBuilderImpl => "javawc/internal/TelemetryBagBuilderImpl",
+            BagEntryImpl => "javawc/internal/TelemetryBagEntryImpl",
+            BagMetaImpl => "javawc/internal/TelemetryBagMetaImpl",
+            BagWriter => "javawc/internal/TelemetryBagWriter",
+            Composite => "javawc/internal/TelemetryCompositePropagator",
+            W3cBag => "io/opentelemetry/api/baggage/propagation/W3CBaggagePropagator",
+            Span => "io/opentelemetry/api/trace/Span",
+            SpanContext => "io/opentelemetry/api/trace/SpanContext",
+            Flags => "io/opentelemetry/api/trace/TraceFlags",
+            State => "io/opentelemetry/api/trace/TraceState",
+            Implicit => "io/opentelemetry/context/ImplicitContextKeyed",
+            Setter => "io/opentelemetry/context/propagation/TextMapSetter",
+            Getter => "io/opentelemetry/context/propagation/TextMapGetter",
+            Propagators => "io/opentelemetry/context/propagation/ContextPropagators",
+            PropagatorsImpl => "javawc/internal/TelemetryPropagators",
+            NoopPropagator => "javawc/internal/NoopTextMapPropagator",
+            Propagator => "io/opentelemetry/context/propagation/TextMapPropagator",
+            W3c => "io/opentelemetry/api/trace/propagation/W3CTraceContextPropagator",
+            TraceId => "io/opentelemetry/api/trace/TraceId",
+            SpanId => "io/opentelemetry/api/trace/SpanId",
+            SpanImpl => "javawc/internal/TelemetrySpanImpl",
+            SpanContextImpl => "javawc/internal/TelemetrySpanContextImpl",
+            FlagsImpl => "javawc/internal/TelemetryFlagsImpl",
+            TracerProvider => "io/opentelemetry/api/trace/TracerProvider",
+            Tracer => "io/opentelemetry/api/trace/Tracer",
+            TracerBuilder => "io/opentelemetry/api/trace/TracerBuilder",
+            SpanBuilder => "io/opentelemetry/api/trace/SpanBuilder",
+            TracerProviderImpl => "javawc/internal/TelemetryTracerProvider",
+            TracerImpl => "javawc/internal/TelemetryTracer",
+            TracerBuilderImpl => "javawc/internal/TelemetryTracerBuilder",
+            SpanBuilderImpl => "javawc/internal/TelemetrySpanBuilder",
+            StateBuilder => "io/opentelemetry/api/trace/TraceStateBuilder",
+            StateBuilderImpl => "javawc/internal/TelemetryStateBuilder",
+            StateImpl => "javawc/internal/TelemetryStateImpl",
+            Context => "io/opentelemetry/context/Context",
+            ContextImpl => "javawc/internal/TelemetryContext",
+            Key => "io/opentelemetry/context/ContextKey",
+            KeyImpl => "javawc/internal/TelemetryKey",
+            Scope => "io/opentelemetry/context/Scope",
+            ScopeImpl => "javawc/internal/TelemetryScope",
+            Wrapped => "javawc/internal/TelemetryRunnable",
+            Api => "io/opentelemetry/api/OpenTelemetry",
+            Global => "io/opentelemetry/api/GlobalOpenTelemetry",
+            Noop => "javawc/internal/NoopOpenTelemetry",
+        }
+    }
+    pub(super) fn flags(self) -> u16 {
+        match self {
+            Attributes | AttributesBuilder | AttributeKey | Signal(_) => {
+                PUBLIC | INTERFACE | ABSTRACT
+            }
+            Severity | AttributeType => PUBLIC | FINAL | crate::java::classfile::ENUM,
+            Bag | BagBuilder | BagEntry | BagMeta | Span | SpanContext | Flags | State
+            | Implicit | Setter | Getter | Propagators | Propagator | TracerProvider | Tracer
+            | TracerBuilder | SpanBuilder | StateBuilder | Context | Key | Scope | Api => {
+                PUBLIC | INTERFACE | ABSTRACT
+            }
+            TraceId | SpanId | W3c | W3cBag | Global => PUBLIC | FINAL,
+            _ => FINAL,
+        }
+    }
+    pub(super) fn parent(self) -> Builtin {
+        if matches!(self, Severity | AttributeType) {
+            Builtin::Enum
+        } else {
+            Builtin::Object
+        }
+    }
+    pub(super) fn interfaces(self) -> &'static [Builtin] {
+        match self {
+            AttrsImpl => const { &[builtin(Attributes)] },
+            AttrsBuilderImpl => {
+                const { &[builtin(AttributesBuilder), Builtin::Sam(sam::BI_CONSUMER)] }
+            }
+            AttrKeyImpl => const { &[builtin(AttributeKey)] },
+            KeyOrder => &[Builtin::Sam(sam::COMPARATOR)],
+            Disabled(k) => k.contract(),
+            Signal(k) => k.parents(),
+            BagImpl => const { &[builtin(Bag)] },
+            BagBuilderImpl => const { &[builtin(BagBuilder)] },
+            BagEntryImpl => const { &[builtin(BagEntry)] },
+            BagMetaImpl => const { &[builtin(BagMeta)] },
+            BagWriter => &[Builtin::Sam(sam::BI_CONSUMER)],
+            SpanImpl => const { &[builtin(Span)] },
+            SpanContextImpl => const { &[builtin(SpanContext)] },
+            FlagsImpl => const { &[builtin(Flags)] },
+            TracerProviderImpl => const { &[builtin(TracerProvider)] },
+            TracerImpl => const { &[builtin(Tracer)] },
+            TracerBuilderImpl => const { &[builtin(TracerBuilder)] },
+            SpanBuilderImpl => const { &[builtin(SpanBuilder)] },
+            StateBuilderImpl => const { &[builtin(StateBuilder)] },
+            StateImpl => const { &[builtin(State)] },
+            Bag | Span => const { &[builtin(Implicit)] },
+            PropagatorsImpl => const { &[builtin(Propagators)] },
+            Composite | NoopPropagator | W3cBag | W3c => const { &[builtin(Propagator)] },
+            ContextImpl => const { &[builtin(Context)] },
+            KeyImpl => const { &[builtin(Key)] },
+            ScopeImpl => const { &[builtin(Scope)] },
+            Scope => &[Builtin::AutoCloseable],
+            Wrapped => &[RUN],
+            Noop => const { &[builtin(Api)] },
+            _ => &[],
+        }
+    }
+    pub(super) fn fields(self) -> &'static [ValType] {
+        match self {
+            ContextImpl => &[PAYLOAD; 3],
+            BagWriter => &[PAYLOAD, ValType::I32],
+            AttrKeyImpl | Composite | BagEntryImpl | ScopeImpl | Wrapped => &[PAYLOAD; 2],
+            AttrsImpl | AttrsBuilderImpl | BagMetaImpl | BagImpl | BagBuilderImpl | KeyImpl
+            | SpanImpl => &[PAYLOAD],
+            SpanContextImpl => &[
+                PAYLOAD,
+                PAYLOAD,
+                PAYLOAD,
+                PAYLOAD,
+                ValType::I32,
+                ValType::I32,
+            ],
+            FlagsImpl => &[ValType::I32],
+            StateImpl => &[PAYLOAD, ValType::I32],
+            Noop | PropagatorsImpl | SpanBuilderImpl | StateBuilderImpl => &[PAYLOAD],
+            _ => &[],
+        }
+    }
+}
+#[derive(Clone, Copy)]
+pub(in crate::wasm::bytecode) enum Method {
+    Signal(signals::Op),
+    Attribute(attributes::Op),
+    Baggage(baggage::Op),
+    Trace(trace::Op),
+    Tracer(tracer::Op),
+    Named,
+    Name,
+    Root,
+    Current,
+    Get,
+    With,
+    MakeCurrent,
+    Close,
+    Wrap,
+    Run,
+    Abstract,
+    NoScope,
+    Noop,
+    GlobalGet(bool),
+    IsSet,
+    Set,
+    Reset,
+}
+
+impl Method {
+    pub(super) fn signatures(class: Class) -> impl Iterator<Item = (&'static str, &'static str)> {
+        Self::operation_signatures(class)
+            .chain(signals::signatures(class))
+            .chain(attributes::Op::operation_signatures(class))
+            .chain(baggage::Op::operation_signatures(class))
+            .chain(trace::Op::operation_signatures(class))
+            .chain(tracer::Op::operation_signatures(class))
+    }
+    pub(super) fn lookup(class: Class, name: &str, desc: &str) -> Option<Self> {
+        Self::operation(class, name, desc)
+            .or_else(|| trace::Op::operation(class, name, desc).map(Self::Trace))
+            .or_else(|| attributes::Op::operation(class, name, desc).map(Self::Attribute))
+            .or_else(|| signals::lookup(class, name, desc).map(Self::Signal))
+            .or_else(|| baggage::Op::operation(class, name, desc).map(Self::Baggage))
+            .or_else(|| tracer::Op::operation(class, name, desc).map(Self::Tracer))
+    }
+    runtime_methods! {
+        [pub(super) fn] class, name, descriptor => Self;
+        (Key, "named", "(Ljava/lang/String;)Lio/opentelemetry/context/ContextKey;") => Self::Named,
+        (KeyImpl, "toString", "()Ljava/lang/String;") => Self::Name,
+        (Context, "root", CTX) => Self::Root,
+        (Context, "current", CTX) => Self::Current,
+        (Context, "get", GET) => Self::Abstract,
+        (Context, "with", WITH) => Self::Abstract,
+        (ContextImpl, "get", GET) => Self::Get,
+        (ContextImpl, "with", WITH) => Self::With,
+        (Context, "makeCurrent", SCOPE) => Self::MakeCurrent,
+        (Context, "wrap", "(Ljava/lang/Runnable;)Ljava/lang/Runnable;") => Self::Wrap,
+        (Wrapped, "run", "()V") => Self::Run,
+        (Scope, "noop", SCOPE) => Self::NoScope,
+        (Scope, "close", "()V") => Self::Abstract,
+        (ScopeImpl, "close", "()V") => Self::Close,
+        (Api, "noop", API) => Self::Noop,
+        (Global, "get" | "getOrNoop", API) => Self::GlobalGet(name == "get"),
+        (Global, "set", "(Lio/opentelemetry/api/OpenTelemetry;)V") => Self::Set,
+        (Global, "resetForTest", "()V") => Self::Reset,
+        (Global, "isSet", "()Z") => Self::IsSet,
+    }
+    pub(super) fn flags(self) -> u16 {
+        PUBLIC
+            | match self {
+                Self::Baggage(op) => op.flags(),
+                Self::Signal(op) => op.flags(),
+                Self::Attribute(op) => op.flags(),
+                Self::Trace(op) => op.flags(),
+                Self::Tracer(op) => op.flags(),
+                Self::Abstract => ABSTRACT,
+                Self::Name
+                | Self::Get
+                | Self::With
+                | Self::MakeCurrent
+                | Self::Close
+                | Self::Wrap
+                | Self::Run => 0,
+                _ => STATIC,
+            }
+    }
+    pub(super) fn emit<R: Read + Seek>(
+        self,
+        class: u32,
+        l: &mut Linker<R>,
+        c: &mut Vec<W<'static>>,
+    ) -> Result<Vec<ValType>> {
+        let mut locals = vec![];
+        match self {
+            Self::Baggage(op) => return op.emit(class, l, c),
+            Self::Signal(op) => return op.emit(class, l, c),
+            Self::Attribute(op) => return op.emit(class, l, c),
+            Self::Trace(op) => return op.emit(class, l, c),
+            Self::Tracer(op) => return op.emit(class, l, c),
+            Self::Abstract => c.push(W::Unreachable),
+            Self::Named => {
+                nonnull(0, l, c);
+                c.extend([
+                    W::LocalGet(0),
+                    W::StructNew(l.builtin_instance(builtin(KeyImpl))),
+                ]);
+            }
+            Self::Name => field(class, 0, 0, c),
+            Self::Root => singleton(ContextImpl, l, c),
+            Self::Current => {
+                let key = storage(class, 0, l, c)?;
+                locals.push(PAYLOAD);
+                c.extend([
+                    W::GlobalGet(key),
+                    W::Call(virtual_call(LOCAL, "get", "()Ljava/lang/Object;", l)?),
+                    W::LocalTee(0),
+                    W::RefIsNull,
+                    W::If(BlockType::Result(PAYLOAD)),
+                ]);
+                singleton(ContextImpl, l, c);
+                c.push(W::Else);
+                field(l.classes.load_builtin(builtin(ScopeImpl)), 0, 0, c);
+                c.push(W::End);
+            }
+            Self::Get => {
+                nonnull(1, l, c);
+                c.push(W::Loop(BlockType::Empty));
+                field(class, 1, 0, c);
+                c.extend([W::LocalGet(1), W::RefEq, W::If(BlockType::Empty)]);
+                field(class, 2, 0, c);
+                c.extend([W::Return, W::End]);
+                field(class, 0, 0, c);
+                c.extend([
+                    W::LocalTee(0),
+                    W::RefIsNull,
+                    W::I32Eqz,
+                    W::BrIf(0),
+                    W::End,
+                    W::RefNull(NULL_REF),
+                ]);
+            }
+            Self::With => {
+                nonnull(1, l, c);
+                c.extend([
+                    W::LocalGet(0),
+                    W::LocalGet(1),
+                    W::LocalGet(2),
+                    W::StructNew(l.builtin_instance(builtin(ContextImpl))),
+                ]);
+            }
+            Self::MakeCurrent => {
+                let key = storage(class, 1, l, c)?;
+                locals.push(PAYLOAD);
+                c.extend([
+                    W::GlobalGet(key),
+                    W::LocalGet(0),
+                    W::GlobalGet(key),
+                    W::Call(virtual_call(LOCAL, "get", "()Ljava/lang/Object;", l)?),
+                    W::StructNew(l.builtin_instance(builtin(ScopeImpl))),
+                    W::LocalTee(1),
+                    W::Call(virtual_call(LOCAL, "set", "(Ljava/lang/Object;)V", l)?),
+                    W::LocalGet(1),
+                ]);
+            }
+            Self::NoScope => singleton(ScopeImpl, l, c),
+            Self::Close => {
+                let key = storage(class, 1, l, c)?;
+                locals.push(PAYLOAD);
+                c.extend([
+                    W::GlobalGet(key),
+                    W::Call(virtual_call(LOCAL, "get", "()Ljava/lang/Object;", l)?),
+                    W::LocalGet(0),
+                    W::RefEq,
+                    W::If(BlockType::Empty),
+                    W::GlobalGet(key),
+                ]);
+                field(class, 1, 0, c);
+                c.extend([
+                    W::Call(virtual_call(LOCAL, "set", "(Ljava/lang/Object;)V", l)?),
+                    W::End,
+                ]);
+            }
+            Self::Wrap => {
+                nonnull(1, l, c);
+                c.extend([
+                    W::LocalGet(0),
+                    W::LocalGet(1),
+                    W::StructNew(l.builtin_instance(builtin(Wrapped))),
+                ]);
+            }
+            Self::Run => {
+                field(class, 0, 0, c);
+                let close = virtual_call(builtin(Scope), "close", "()V", l)?;
+                c.extend([
+                    W::Call(virtual_call(builtin(Context), "makeCurrent", SCOPE, l)?),
+                    W::LocalSet(1),
+                    W::Block(BlockType::Empty),
+                ]);
+                exceptions::open_catch(c);
+                field(class, 1, 0, c);
+                c.extend([W::Call(virtual_call(RUN, "run", "()V", l)?), W::Br(2)]);
+                exceptions::close_catch(c);
+                c.extend([
+                    W::LocalGet(1),
+                    W::Call(close),
+                    W::Throw(exceptions::TAG),
+                    W::End,
+                    W::LocalGet(1),
+                    W::Call(close),
+                ]);
+                locals.push(PAYLOAD);
+            }
+            Self::Noop => singleton(Noop, l, c),
+            _ => {
+                let slot = l
+                    .object_constant(builtin(Global), "globalOpenTelemetry")
+                    .index;
+                match self {
+                    Self::IsSet => c.extend([W::GlobalGet(slot), W::RefIsNull, W::I32Eqz]),
+                    Self::Reset => c.extend([W::RefNull(NULL_REF), W::GlobalSet(slot)]),
+                    Self::Set => {
+                        c.extend([
+                            W::GlobalGet(slot),
+                            W::RefIsNull,
+                            W::I32Eqz,
+                            W::If(BlockType::Empty),
+                        ]);
+                        c.extend(exceptions::throw_new(
+                            l.exception(Builtin::IllegalStateException),
+                        ));
+                        c.push(W::End);
+                        nonnull(0, l, c);
+                        c.extend([W::LocalGet(0), W::GlobalSet(slot)]);
+                    }
+                    Self::GlobalGet(init) => {
+                        c.extend([W::GlobalGet(slot), W::RefIsNull, W::If(BlockType::Empty)]);
+                        singleton(Noop, l, c);
+                        c.extend([
+                            if init { W::GlobalSet(slot) } else { W::Return },
+                            W::End,
+                            W::GlobalGet(slot),
+                        ]);
+                    }
+                    _ => unreachable!(),
+                }
+            }
+        }
+        Ok(locals)
+    }
+}
+
+fn singleton<R: Read + Seek>(k: Class, l: &mut Linker<R>, c: &mut Vec<W<'static>>) {
+    let slot = l.object_constant(builtin(k), "INSTANCE").index;
+    c.extend([
+        W::GlobalGet(slot),
+        W::RefIsNull,
+        W::If(BlockType::Empty),
+        W::StructNewDefault(l.builtin_instance(builtin(k))),
+        W::GlobalSet(slot),
+        W::End,
+        W::GlobalGet(slot),
+    ]);
+}
+
+fn storage<R: Read + Seek>(
+    class: u32,
+    tmp: u32,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<u32> {
+    let slot = l.object_constant(builtin(Context), "storage").index;
+    let (ty, ctor) = collections::constructor(class, LOCAL, "()V", l)?;
+    c.extend([
+        W::GlobalGet(slot),
+        W::RefIsNull,
+        W::If(BlockType::Empty),
+        W::StructNewDefault(ty),
+        W::LocalTee(tmp),
+        W::Call(ctor),
+        W::LocalGet(tmp),
+        W::GlobalSet(slot),
+        W::End,
+    ]);
+    Ok(slot)
+}

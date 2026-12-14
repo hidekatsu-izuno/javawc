@@ -307,5 +307,10 @@ pub(super) fn emit<R: Read + Seek>(
     } else {
         W::I32Const(1)
     });
-    Ok(vec![PAYLOAD, ValType::Ref(RefType::ARRAYREF), ty, ValType::I32])
+    Ok(vec![
+        PAYLOAD,
+        ValType::Ref(RefType::ARRAYREF),
+        ty,
+        ValType::I32,
+    ])
 }

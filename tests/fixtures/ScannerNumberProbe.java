@@ -3,6 +3,7 @@ import java.util.InputMismatchException;
 import java.util.Locale;
 import java.util.NoSuchElementException;
 import java.util.Scanner;
+import java.util.regex.MatchResult;
 
 public class ScannerNumberProbe {
     static void integers() {
@@ -64,9 +65,57 @@ public class ScannerNumberProbe {
         System.out.println(de.reset().locale().equals(Locale.getDefault(Locale.Category.FORMAT)));
     }
 
+    static void groups(MatchResult match) {
+        StringBuilder line = new StringBuilder();
+        line.append(match.groupCount());
+        for (int i = 0; i <= match.groupCount(); i++) {
+            if (match.start(i) < 0) {
+                if (match.group(i) != null || match.end(i) != -1) throw new AssertionError();
+                continue;
+            }
+            line.append(' ').append(i).append(':').append(match.start(i)).append('-')
+                .append(match.end(i)).append('=').append(match.group(i));
+        }
+        System.out.println(line);
+    }
+
+    static void captures() {
+        Scanner s = new Scanner("   -128 12,345 123,456,789 １２３ FF 1,234.50 .5 1. 12e-3 "
+            + "-1,234,567.89e+2 NaN +Infinity 0x1.8p2 -0XA.Bp12 +0xA.Bp2")
+            .useLocale(Locale.US);
+        System.out.println(s.hasNextInt());
+        MatchResult saved = s.match();
+        s.nextByte();
+        groups(s.match());
+        s.nextShort();
+        groups(s.match());
+        s.nextLong();
+        groups(s.match());
+        s.nextBigInteger();
+        groups(s.match());
+        s.nextInt(16);
+        groups(s.match());
+        s.nextBigDecimal();
+        groups(s.match());
+        s.nextFloat();
+        groups(s.match());
+        for (int i = 0; i < 8; i++) {
+            s.nextDouble();
+            groups(s.match());
+        }
+        s.close();
+        s = new Scanner(" 1.234,56").useLocale(Locale.GERMANY);
+        s.nextBigDecimal();
+        s.useLocale(Locale.US);
+        s.close();
+        groups(s.match());
+        groups(saved);
+    }
+
     public static void main(String[] args) {
         integers();
         bases();
         decimals();
+        captures();
     }
 }

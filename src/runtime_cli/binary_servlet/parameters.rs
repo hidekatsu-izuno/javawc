@@ -472,6 +472,29 @@ pub(super) fn guest_units(
         .transpose()
 }
 
+/// CDI and HttpServletRequest must consume the same form data, with identical
+/// query precedence and dispatch layering. Do not read the request body twice.
+pub(super) fn conversation_id(caller: &mut Caller<'_, Host>, token: i64) -> Result<Option<String>> {
+    parse(caller, token)?;
+    let Some(exchange) = active(caller, token) else {
+        return Ok(None);
+    };
+    let Ok(layers) = layers(exchange) else {
+        // Servlet parameter access still reports the stored parse failure.
+        return Ok(None);
+    };
+    let first = |name: &str| {
+        layers
+            .iter()
+            .rev()
+            .find_map(|(_, parsed)| parsed.values.get(name)?.first())
+    };
+    if first("conversationPropagation").is_some_and(|value| value == "none") {
+        return Ok(None);
+    }
+    Ok(first("cid").cloned())
+}
+
 fn parameters(
     mut caller: Caller<'_, Host>,
     token: i64,

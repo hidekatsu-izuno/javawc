@@ -159,7 +159,7 @@ pub(in crate::wasm::bytecode) fn dispose<R: Read + Seek>(
         target,
         generic.as_deref(),
         &generics::Bindings::default(),
-        false,
+        None,
         linker,
     )?;
     call.extend(bind_owner(&args, 4));

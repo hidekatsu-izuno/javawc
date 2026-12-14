@@ -2699,6 +2699,8 @@ if [[ ${1:-} == --jmx ]]; then
     compare_probe JmxServerListenerProbe
     compare_probe JmxNotificationProbe
     compare_probe JmxDynamicServerProbe
+    compare_probe JmxFactoryProbe
+    compare_probe RmiIdentityProbe
     exit 0
 fi
 

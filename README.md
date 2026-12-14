@@ -226,8 +226,10 @@ existing language preview switches unchanged.
 packages, desktop controls, windowing types and desktop operations on
 `Toolkit`, `GraphicsDevice` and `GraphicsConfiguration`.
 
-The entire [RMI module](docs/COMPATIBILITY.md#rmi) is excluded, including
-`java.rmi`, its subpackages and `javax.rmi.ssl`. This applies to all Java targets.
+The inventory includes [RMI](docs/COMPATIBILITY.md#rmi). JavaWC supports local
+RMI identifiers and leases, local JMX server management, and
+[OpenTelemetry context, W3C propagation, no-op metrics and logs](docs/COMPATIBILITY.md#local-jmx-and-opentelemetry).
+Remote JMX, RMI transport and telemetry export remain pending.
 
 Headless rendering, image processing, fonts, print output and JavaBeans
 remain in scope. See [Headless AWT](docs/COMPATIBILITY.md#headless-awt)
@@ -248,22 +250,26 @@ an archive. Java SE packages such as `javax.crypto` retain their original names.
 
 | Package | Types | Methods + constructors | Fields | Runtime notes |
 |---|---:|---:|---:|---|
-| **Java SE 25 total** | 2,336/3,060 | 19,279/27,328 | 3,303/5,415 | 144/152 packages have at least one matching type. |
-| **Jakarta total** | 281/318 | 1,479/1,756 | 179/181 | 23/24 packages have at least one matching type. |
+| **Java SE 25 total** | 2,342/3,115 | 19,323/27,521 | 3,306/5,429 | 147/157 packages have at least one matching type. |
+| **Jakarta total** | 340/340 | 1,940/1,940 | 216/216 | 27/27 packages have at least one matching type. |
 | `jakarta.annotation` | 9/9 | 14/14 | 2/2 | Lifecycle callbacks run in the embedded container. |
 | `jakarta.annotation.security` | 5/5 | 3/3 | — | Role checks use the deployment's configured realm. |
 | `jakarta.annotation.sql` | 2/2 | 19/19 | — |  |
 | `jakarta.decorator` | 2/2 | — | — | Concrete decorators on CDI interface injection sites. Supports priority and beans.xml ordering. |
-| `jakarta.enterprise.context` | 21/22 | 31/38 | 17/17 | Partial CDI scope support in the WAR runtime. |
+| `jakarta.enterprise.context` | 22/22 | 38/38 | 17/17 | WAR conversations are isolated by HTTP session and retained across async dispatch. |
 | `jakarta.enterprise.context.control` | 2/2 | 2/2 | — | Manual activation tracks the Java thread and owning controller. |
 | `jakarta.enterprise.context.spi` | 4/4 | 9/9 | — | The application supplies the context and lifecycle callbacks. |
 | `jakarta.enterprise.event` | 10/10 | 27/27 | 7/7 | WAR-local observers. Async notification can run inline when the host cannot schedule workers. |
-| `jakarta.enterprise.inject` | 29/29 | 52/52 | 7/7 | WAR lookup is lazy. Explicit destruction is limited to dependent instances. |
+| `jakarta.enterprise.inject` | 29/29 | 52/52 | 7/7 | WAR lookup is lazy. Explicit destruction releases dependent objects and the current instance behind a normal-scope proxy. |
+| `jakarta.enterprise.inject.build.compatible.spi` | 36/36 | 270/270 | — | Applications can call extensions directly. The WAR compiler does not yet run the extension phases automatically. |
 | `jakarta.enterprise.inject.literal` | 4/4 | 5/5 | 4/4 |  |
 | `jakarta.enterprise.inject.se` | 2/2 | 22/22 | — | Service discovery uses the application archive. A container provider is required. |
-| `jakarta.enterprise.inject.spi` | 54/54 | 213/213 | 12/14 | Includes provider lookup and observer defaults. Extension lifecycle support is incomplete. |
+| `jakarta.enterprise.inject.spi` | 54/54 | 213/213 | 14/14 | CDI subclasses share provider state. WAR handles expose bean attributes and injection points. Extension lifecycle support is incomplete. |
 | `jakarta.enterprise.inject.spi.configurator` | 11/11 | 106/106 | — | The runtime supplies default methods. Applications implement the configurators. |
 | `jakarta.enterprise.invoke` | 2/2 | 4/4 | — | Applications supply invoker implementations. |
+| `jakarta.enterprise.lang.model` | 4/4 | 49/49 | 14/14 | Default methods use the extension’s annotation and type views. |
+| `jakarta.enterprise.lang.model.declarations` | 8/8 | 78/78 | 6/6 |  |
+| `jakarta.enterprise.lang.model.types` | 10/10 | 57/57 | 15/15 |  |
 | `jakarta.enterprise.util` | 4/4 | 12/12 | 1/1 | WasmGC literals use runtime annotation metadata and class-file generic signatures. |
 | `jakarta.inject` | 6/6 | 2/2 | — | The compiler resolves injection points across WAR classes and libraries. |
 | `jakarta.json` | 23/23 | 192/192 | 22/22 | The Rust runtime uses `sonic-rs` and preserves JSON number text. |
@@ -280,7 +286,7 @@ an archive. Java SE packages such as `javax.crypto` retain their original names.
 | `java.awt.image` | 15/54 | 140/774 | 31/86 | In-memory raster operations only. |
 | `java.awt.image.renderable` | 7/7 | 98/98 | 3/3 | Headless rendering through application factories. |
 | `java.awt.print` | 10/10 | 68/68 | 6/6 | Headless rasterization at 72 dpi. Each page is an IPP Print-Job. |
-| `java.beans` | 24/41 | 147/274 | 4/8 |  |
+| `java.beans` | 24/41 | 158/274 | 4/8 |  |
 | `java.beans.beancontext` | 23/23 | 168/168 | 20/20 | Headless child membership and service lookup. Persistence is incomplete. |
 | `java.io` | 81/86 | 784/833 | 39/89 | Host paths require WASI directory preopens. Object serialization is partial. |
 | `java.lang` | 113/128 | 1,221/1,538 | 144/666 | WasmGC objects and cooperative threads. Class loading is partial. |
@@ -310,6 +316,9 @@ an archive. Java SE packages such as `javax.crypto` retain their original names.
 | `java.nio.file` | 44/47 | 216/226 | 26/26 | Paths and file store enumeration are scoped to WASI preopens. File monitoring uses Linux inotify. No built-in ZipFS provider. |
 | `java.nio.file.attribute` | 19/25 | 61/86 | 9/34 | Native attributes depend on the host filesystem. |
 | `java.nio.file.spi` | 2/2 | 33/33 | — |  |
+| `java.rmi` | 1/20 | 0/42 | 0/1 |  |
+| `java.rmi.dgc` | 2/3 | 8/10 | — |  |
+| `java.rmi.server` | 2/27 | 14/114 | 3/12 |  |
 | `java.security` | 65/94 | 327/615 | 8/27 | Platform OpenSSL via the Rust `openssl` crate. The host also handles JKS and PKCS#12. |
 | `java.security.cert` | 44/54 | 242/390 | 26/30 | OpenSSL handles X.509 certificate operations. |
 | `java.security.interfaces` | 19/19 | 44/44 | 8/8 | OpenSSL-backed keys expose algorithm-specific interfaces and components. Multi-prime RSA generation is pending. |
@@ -330,7 +339,7 @@ an archive. Java SE packages such as `javax.crypto` retain their original names.
 | `java.util.jar` | 8/8 | 73/73 | 20/20 | Archive resources are embedded in Wasm. Class resources expose virtual classfiles. |
 | `java.util.logging` | 10/17 | 122/184 | 10/18 |  |
 | `java.util.prefs` | 8/9 | 54/104 | 3/5 | Per-application memory trees. Listener callbacks are synchronous. No persistent store or XML import/export. |
-| `java.util.random` | 7/7 | 86/90 | — | All 13 OpenJDK generators, including Xoroshiro and Xoshiro. Defaults to `L32X64MixRandom`. |
+| `java.util.random` | 7/7 | 90/90 | — | All 13 OpenJDK generators, including Xoroshiro and Xoshiro. Defaults to `L32X64MixRandom`. |
 | `java.util.regex` | 4/4 | 72/73 | 9/9 | The Rust host uses `regex` with Java-specific handling. Pattern syntax is partial. |
 | `java.util.spi` | 4/10 | 9/33 | — |  |
 | `java.util.stream` | 16/21 | 269/297 | 3/3 | Parallel execution is partial. |
@@ -340,7 +349,7 @@ an archive. Java SE packages such as `javax.crypto` retain their original names.
 | `javax.crypto` | 9/35 | 58/253 | 8/9 | Platform OpenSSL via the Rust `openssl` crate. |
 | `javax.crypto.interfaces` | 4/4 | 8/8 | 3/3 | Runtime DH keys use OpenSSL key handles. PBKDF2 uses the platform OpenSSL implementation. |
 | `javax.crypto.spec` | 9/22 | 41/97 | 0/4 |  |
-| `javax.imageio` | 11/11 | 241/273 | 26/61 | `skia-rs-codec` provides PNG, JPEG, BMP and WBMP read/write and GIF decoding. A Rust adapter handles classic TIFF on Java 11 and later profiles. Explicit cache directories must be preopened. |
+| `javax.imageio` | 11/11 | 242/273 | 26/61 | `skia-rs-codec` provides PNG, JPEG, BMP and WBMP read/write and GIF decoding. A Rust adapter handles classic TIFF on Java 11 and later profiles. Explicit cache directories must be preopened. |
 | `javax.imageio.event` | 5/5 | 24/24 | — | Guest listeners run on the codec caller’s thread. |
 | `javax.imageio.metadata` | 6/6 | 165/165 | 31/31 | WasmGC metadata trees implement DOM interfaces. Codec-specific metadata is incomplete. |
 | `javax.imageio.plugins.bmp` | 1/1 | 4/4 | — | BMP write parameters are stored in WasmGC. The default writer uses the 24-bit skia-rs-codec path. |
@@ -352,7 +361,7 @@ an archive. Java SE packages such as `javax.crypto` retain their original names.
 | `javax.lang.model.element` | 29/29 | 143/143 | 44/44 |  |
 | `javax.lang.model.type` | 18/18 | 48/48 | 22/22 |  |
 | `javax.lang.model.util` | 50/50 | 262/262 | 9/9 | Visitors dispatch to archive-defined methods through the runtime language model. |
-| `javax.management` | 44/73 | 197/477 | 5/31 |  |
+| `javax.management` | 45/73 | 203/477 | 5/31 |  |
 | `javax.naming` | 41/41 | 273/273 | 36/36 | Rust parses composite and compound names. Initial contexts use application providers. |
 | `javax.naming.directory` | 18/18 | 165/165 | 10/10 | In-memory attributes and search controls. Directory operations require an application provider. |
 | `javax.naming.event` | 7/7 | 24/24 | 11/11 | Listener dispatch uses application-supplied contexts. |
@@ -419,11 +428,11 @@ an archive. Java SE packages such as `javax.crypto` retain their original names.
 | `org.xml.sax.helpers` | 1/10 | 18/160 | 0/2 |  |
 
 <details>
-<summary>Packages with no matching declarations (9)</summary>
+<summary>Packages with no matching declarations (10)</summary>
 
 | Package | Types | Methods + constructors | Fields | Runtime notes |
 |---|---:|---:|---:|---|
-| `jakarta.enterprise.inject.build.compatible.spi` | 0/36 | 0/270 | — |  |
+| `java.rmi.registry` | 0/3 | 0/14 | 0/1 |  |
 | `javax.management.loading` | 0/3 | 0/6 | — |  |
 | `javax.management.modelmbean` | 0/12 | 0/125 | — |  |
 | `javax.management.monitor` | 0/10 | 0/129 | 0/21 |  |
@@ -432,6 +441,7 @@ an archive. Java SE packages such as `javax.crypto` retain their original names.
 | `javax.management.remote` | 0/18 | 0/75 | 0/13 |  |
 | `javax.management.remote.rmi` | 0/9 | 0/137 | 0/5 |  |
 | `javax.management.timer` | 0/3 | 0/54 | 0/5 |  |
+| `javax.rmi.ssl` | 0/2 | 0/13 | — |  |
 
 </details>
 
@@ -452,7 +462,7 @@ bash tests/compare-java-se.sh
 To refresh both the package counts above and `docs/JAVA_SE_25.md`, run
 `python3 tests/update-api-support.py` with JDK 25 and the reference API JARs
 in the [local Maven repository](tests/compare-jakarta-api.sh). Set `CDI_API_JAR`
-to use a separate CDI 4.1.0 JAR. The script preserves runtime notes by package.
+and `CDI_MODEL_JAR` to use local copies of the CDI 4.1.0 API and language model JARs. The script preserves runtime notes by package.
 
 ## Documentation
 

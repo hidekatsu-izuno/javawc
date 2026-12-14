@@ -2922,6 +2922,7 @@ pub(super) fn members(builtin: Builtin, kind: MemberKind, release: u16) -> Vec<(
                 )
             });
         let declared: &[(u16, &str, &str)] = match builtin {
+            Builtin::CdiSpi(super::cdi::spi::Class::CDI) => super::cdi::spi::providers::FIELDS,
             Builtin::System => &[
                 (PUBLIC | STATIC | FINAL, "in", "Ljava/io/InputStream;"),
                 (PUBLIC | STATIC | FINAL, "out", "Ljava/io/PrintStream;"),

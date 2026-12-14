@@ -8,7 +8,6 @@ The reference covers unqualified exports of the modules required by `java.se`.
 The counts and missing-declaration TSV omit preview types and members,
 including nested types of preview classes. Final APIs such as `java.lang.foreign`
 and `ScopedValue` are included for Java 25.
-The entire `java.rmi` module is excluded, including `javax.rmi.ssl`.
 Other exclusions include `java.applet`, `javax.swing`,
 `java.awt.datatransfer`, `java.awt.desktop`, `java.awt.dnd`, `java.awt.event`,
 `java.awt.im` and their subpackages. Within `java.awt`, the inventory selects
@@ -28,16 +27,17 @@ exception declarations, annotations or compatibility with headless execution.
 
 | Module | Types | Methods and constructors | Fields |
 |---|---:|---:|---:|
-| java.base | 1300/1622 | 11312/15164 | 1206/2268 |
+| java.base | 1300/1622 | 11316/15164 | 1206/2268 |
 | java.compiler | 119/137 | 567/672 | 127/134 |
-| java.desktop | 401/548 | 3031/4973 | 1339/2168 |
+| java.desktop | 401/548 | 3043/4973 | 1339/2168 |
 | java.instrument | 6/6 | 28/28 | 0/0 |
 | java.logging | 10/17 | 122/184 | 10/18 |
-| java.management | 60/191 | 332/1460 | 14/113 |
+| java.management | 61/191 | 338/1460 | 14/113 |
 | java.management.rmi | 0/9 | 0/137 | 0/5 |
 | java.naming | 85/102 | 548/617 | 66/73 |
 | java.net.http | 22/22 | 162/162 | 7/7 |
 | java.prefs | 8/9 | 54/104 | 3/5 |
+| java.rmi | 5/55 | 22/193 | 3/14 |
 | java.scripting | 12/12 | 119/119 | 15/15 |
 | java.security.jgss | 16/16 | 206/206 | 42/42 |
 | java.security.sasl | 10/10 | 43/43 | 14/14 |
@@ -46,7 +46,7 @@ exception declarations, annotations or compatibility with headless execution.
 | java.transaction.xa | 2/3 | 13/16 | 13/39 |
 | java.xml | 153/194 | 985/1494 | 179/220 |
 | java.xml.crypto | 36/58 | 106/253 | 64/72 |
-| Total | 2336/3060 | 19279/27328 | 3303/5415 |
+| Total | 2342/3115 | 19323/27521 | 3306/5429 |
 
 ## java.base
 
@@ -94,7 +94,7 @@ exception declarations, annotations or compatibility with headless execution.
 | java.util.concurrent.locks | 11/14 | 114/201 | 0/0 |
 | java.util.function | 43/43 | 79/79 | 0/0 |
 | java.util.jar | 8/8 | 73/73 | 20/20 |
-| java.util.random | 7/7 | 86/90 | 0/0 |
+| java.util.random | 7/7 | 90/90 | 0/0 |
 | java.util.regex | 4/4 | 72/73 | 9/9 |
 | java.util.spi | 4/10 | 9/33 | 0/0 |
 | java.util.stream | 16/21 | 269/297 | 3/3 |
@@ -133,10 +133,10 @@ exception declarations, annotations or compatibility with headless execution.
 | java.awt.image | 15/54 | 140/774 | 31/86 |
 | java.awt.image.renderable | 7/7 | 98/98 | 3/3 |
 | java.awt.print | 10/10 | 68/68 | 6/6 |
-| java.beans | 24/41 | 147/274 | 4/8 |
+| java.beans | 24/41 | 158/274 | 4/8 |
 | java.beans.beancontext | 23/23 | 168/168 | 20/20 |
 | javax.accessibility | 28/28 | 186/186 | 163/163 |
-| javax.imageio | 11/11 | 241/273 | 26/61 |
+| javax.imageio | 11/11 | 242/273 | 26/61 |
 | javax.imageio.event | 5/5 | 24/24 | 0/0 |
 | javax.imageio.metadata | 6/6 | 165/165 | 31/31 |
 | javax.imageio.plugins.bmp | 1/1 | 4/4 | 0/0 |
@@ -171,7 +171,7 @@ exception declarations, annotations or compatibility with headless execution.
 | Package | Types | Methods and constructors | Fields |
 |---|---:|---:|---:|
 | java.lang.management | 16/20 | 135/159 | 9/13 |
-| javax.management | 44/73 | 197/477 | 5/31 |
+| javax.management | 45/73 | 203/477 | 5/31 |
 | javax.management.loading | 0/3 | 0/6 | 0/0 |
 | javax.management.modelmbean | 0/12 | 0/125 | 0/0 |
 | javax.management.monitor | 0/10 | 0/129 | 0/21 |
@@ -208,6 +208,16 @@ exception declarations, annotations or compatibility with headless execution.
 | Package | Types | Methods and constructors | Fields |
 |---|---:|---:|---:|
 | java.util.prefs | 8/9 | 54/104 | 3/5 |
+
+## java.rmi
+
+| Package | Types | Methods and constructors | Fields |
+|---|---:|---:|---:|
+| java.rmi | 1/20 | 0/42 | 0/1 |
+| java.rmi.dgc | 2/3 | 8/10 | 0/0 |
+| java.rmi.registry | 0/3 | 0/14 | 0/1 |
+| java.rmi.server | 2/27 | 14/114 | 3/12 |
+| javax.rmi.ssl | 0/2 | 0/13 | 0/0 |
 
 ## java.scripting
 

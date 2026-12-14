@@ -78,7 +78,7 @@ pub(super) fn equivalent(left: u32, right: u32, flags: i32, case: &CaseData) -> 
 }
 
 impl Property {
-    fn contains(&self, point: u32) -> bool {
+    pub(super) fn contains(&self, point: u32) -> bool {
         match self {
             Self::Unicode(expression) => char::from_u32(point)
                 .is_some_and(|ch| expression.is_match(ch.encode_utf8(&mut [0; 4]))),

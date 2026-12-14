@@ -41,6 +41,12 @@ pub(in crate::wasm::bytecode) enum Class {
     Specializes,
     Decorated,
     Intercepted,
+    BceDiscovery,
+    BceEnhancement,
+    BceRegistration,
+    BceSkipIfPortableExtensionPresent,
+    BceSynthesis,
+    BceValidation,
     WithAnnotations,
     ActivateRequestContext,
     InterceptorBinding,
@@ -136,6 +142,12 @@ impl Class {
         Specializes,
         Decorated,
         Intercepted,
+        BceDiscovery,
+        BceEnhancement,
+        BceRegistration,
+        BceSkipIfPortableExtensionPresent,
+        BceSynthesis,
+        BceValidation,
         WithAnnotations,
         ActivateRequestContext,
         InterceptorBinding,
@@ -203,6 +215,12 @@ impl Class {
             Specializes => "jakarta/enterprise/inject/Specializes",
             Decorated => "jakarta/enterprise/inject/Decorated",
             Intercepted => "jakarta/enterprise/inject/Intercepted",
+            BceDiscovery => "jakarta/enterprise/inject/build/compatible/spi/Discovery",
+            BceEnhancement => "jakarta/enterprise/inject/build/compatible/spi/Enhancement",
+            BceRegistration => "jakarta/enterprise/inject/build/compatible/spi/Registration",
+            BceSkipIfPortableExtensionPresent => "jakarta/enterprise/inject/build/compatible/spi/SkipIfPortableExtensionPresent",
+            BceSynthesis => "jakarta/enterprise/inject/build/compatible/spi/Synthesis",
+            BceValidation => "jakarta/enterprise/inject/build/compatible/spi/Validation",
             WithAnnotations => "jakarta/enterprise/inject/spi/WithAnnotations",
             ActivateRequestContext => "jakarta/enterprise/context/control/ActivateRequestContext",
             InterceptorBinding => "jakarta/interceptor/InterceptorBinding",
@@ -283,6 +301,14 @@ impl Class {
             Initialized | BeforeDestroyed | Destroyed => {
                 &[("value", "()Ljava/lang/Class;", Required)]
             }
+            BceDiscovery | BceSynthesis | BceValidation => &[],
+            BceRegistration => &[("types", "()[Ljava/lang/Class;", Required)],
+            BceSkipIfPortableExtensionPresent => &[("value", "()Ljava/lang/Class;", Required)],
+            BceEnhancement => &[
+                ("types", "()[Ljava/lang/Class;", Required),
+                ("withSubtypes", "()Z", False),
+                ("withAnnotations", "()[Ljava/lang/Class;", EmptyArray),
+            ],
             WithAnnotations => &[("value", "()[Ljava/lang/Class;", Required)],
             ConversationScoped
             | Decorated

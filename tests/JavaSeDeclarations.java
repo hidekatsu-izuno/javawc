@@ -212,7 +212,6 @@ public class JavaSeDeclarations {
             The counts and missing-declaration TSV omit preview types and members,
             including nested types of preview classes. Final APIs such as `java.lang.foreign`
             and `ScopedValue` are included for Java 25.
-            The entire `java.rmi` module is excluded, including `javax.rmi.ssl`.
             Other exclusions include `java.applet`, `javax.swing`,
             `java.awt.datatransfer`, `java.awt.desktop`, `java.awt.dnd`, `java.awt.event`,
             `java.awt.im` and their subpackages. Within `java.awt`, the inventory selects
@@ -235,7 +234,6 @@ public class JavaSeDeclarations {
                                                           : java.io.Writer.nullWriter())) {
             var dependencies = finder.find("java.se").orElseThrow().descriptor().requires();
             for (String module : dependencies.stream().map(dep -> dep.name()).sorted().toList()) {
-                if (module.equals("java.rmi")) continue;
                 var rows = new TreeMap<String, Counts>();
                 var exports = finder.find(module).orElseThrow().descriptor().exports();
                 for (String pkg : exports.stream().filter(e -> !e.isQualified())

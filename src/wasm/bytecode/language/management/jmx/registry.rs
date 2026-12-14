@@ -19,6 +19,7 @@ use crate::{
 
 use super::super::{FACTORY, NAME};
 use super::{Class, Class::*, builtin, notifications, values};
+pub(super) mod factory;
 mod listeners;
 use listeners::{ADD, ADD_NAMED, REMOVE, REMOVE_NAMED};
 
@@ -164,17 +165,10 @@ pub(super) fn platform<R: Read + Seek>(
     code: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
     let cache = linker.object_constant(FACTORY, "platformMBeanServer").index;
-    let server = linker.builtin_instance(builtin(ServerImpl));
     code.extend([W::GlobalGet(cache), W::RefIsNull, W::If(BlockType::Empty)]);
-    allocate(class, MAP, "()V", &[], 0, linker, code)?;
-    code.extend([
-        W::Call(word("DefaultDomain", linker)),
-        W::StructNew(server),
-        W::GlobalSet(cache),
-        W::End,
-        W::GlobalGet(cache),
-    ]);
-    Ok(vec![PAYLOAD])
+    factory::create(class, None, true, true, linker, code)?;
+    code.extend([W::GlobalSet(cache), W::End, W::GlobalGet(cache)]);
+    Ok(vec![PAYLOAD; 5])
 }
 
 fn normalize<R: Read + Seek>(
@@ -683,4 +677,9 @@ fn static_method<R: Read + Seek>(
         },
         false,
     )
+}
+pub(super) fn factory_signatures(
+    class: Class,
+) -> impl Iterator<Item = (&'static str, &'static str)> {
+    factory::Method::operation_signatures(class)
 }

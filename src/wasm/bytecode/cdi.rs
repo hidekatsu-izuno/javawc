@@ -2,7 +2,9 @@
 //! records. Iterators own their cursor and instantiate only on next().
 mod context;
 pub(super) mod control;
+pub(super) mod conversation;
 mod handles;
+mod points;
 mod se;
 pub(super) mod spi;
 use super::{
@@ -26,6 +28,8 @@ const E: BlockType = BlockType::Empty;
 pub(super) enum Class {
     SeContainer,
     SeContainerInitializer,
+    Conversation,
+    ConversationProxy,
     RequestContextController,
     Controller,
     Context,
@@ -37,6 +41,11 @@ pub(super) enum Class {
     HandleView,
     HandleCursor,
     BeanDescriptor,
+    Point,
+    FieldSite,
+    ParameterSite,
+    MethodSite,
+    ConstructorSite,
     Instance,
     View,
     Cursor,
@@ -45,6 +54,8 @@ impl Class {
     pub(super) const ALL: &[Self] = &[
         SeContainer,
         SeContainerInitializer,
+        Conversation,
+        ConversationProxy,
         RequestContextController,
         Controller,
         Context,
@@ -59,11 +70,18 @@ impl Class {
         HandleView,
         HandleCursor,
         BeanDescriptor,
+        Point,
+        FieldSite,
+        ParameterSite,
+        MethodSite,
+        ConstructorSite,
     ];
     pub(super) fn name(self) -> &'static str {
         match self {
             SeContainer => "jakarta/enterprise/inject/se/SeContainer",
             SeContainerInitializer => "jakarta/enterprise/inject/se/SeContainerInitializer",
+            Conversation => "jakarta/enterprise/context/Conversation",
+            ConversationProxy => "javawc/internal/CdiConversation",
             RequestContextController => {
                 "jakarta/enterprise/context/control/RequestContextController"
             }
@@ -73,6 +91,11 @@ impl Class {
             LazyHandle => "javawc/internal/CdiHandle",
             HandleView => "javawc/internal/CdiHandles",
             HandleCursor => "javawc/internal/CdiHandleIterator",
+            Point => "javawc/internal/CdiPoint",
+            FieldSite => "javawc/internal/CdiFieldSite",
+            ParameterSite => "javawc/internal/CdiParameterSite",
+            MethodSite => "javawc/internal/CdiMethodSite",
+            ConstructorSite => "javawc/internal/CdiConstructorSite",
             BeanDescriptor => "javawc/internal/CdiBean",
             Instance => "jakarta/enterprise/inject/Instance",
             View => "javawc/internal/CdiInstance",
@@ -91,7 +114,8 @@ impl Class {
         }
         if matches!(
             self,
-            RequestContextController
+            Conversation
+                | RequestContextController
                 | Context
                 | AlterableContext
                 | Contextual
@@ -111,7 +135,11 @@ impl Class {
         match self {
             SeContainerInitializer => vec![],
             SeContainer => vec![B(Instance), Builtin::AutoCloseable],
-            RequestContextController => vec![],
+            Conversation | RequestContextController => vec![],
+            ConversationProxy => vec![
+                B(Conversation),
+                Builtin::by_name("java/io/Serializable").unwrap(),
+            ],
             Controller => vec![B(RequestContextController)],
             Context | AlterableContext | Contextual | CreationalContext => {
                 context::interfaces(self)
@@ -124,6 +152,21 @@ impl Class {
             LazyHandle => vec![B(Handle)],
             HandleView => vec![Builtin::by_name("java/lang/Iterable").unwrap()],
             HandleCursor => vec![Builtin::by_name("java/util/Iterator").unwrap()],
+            Point => {
+                vec![Builtin::by_name("jakarta/enterprise/inject/spi/InjectionPoint").unwrap()]
+            }
+            FieldSite => {
+                vec![Builtin::by_name("jakarta/enterprise/inject/spi/AnnotatedField").unwrap()]
+            }
+            ParameterSite => {
+                vec![Builtin::by_name("jakarta/enterprise/inject/spi/AnnotatedParameter").unwrap()]
+            }
+            MethodSite => {
+                vec![Builtin::by_name("jakarta/enterprise/inject/spi/AnnotatedMethod").unwrap()]
+            }
+            ConstructorSite => vec![
+                Builtin::by_name("jakarta/enterprise/inject/spi/AnnotatedConstructor").unwrap(),
+            ],
             BeanDescriptor => vec![
                 Builtin::by_name("jakarta/enterprise/inject/spi/Bean").unwrap(),
                 Builtin::by_name(PROVIDER).unwrap(),
@@ -135,7 +178,9 @@ impl Class {
     pub(super) fn fields(self) -> &'static [ValType] {
         match self {
             SeContainer | SeContainerInitializer => &[],
-            RequestContextController
+            Conversation
+            | ConversationProxy
+            | RequestContextController
             | Controller
             | Context
             | AlterableContext
@@ -143,7 +188,14 @@ impl Class {
             | CreationalContext
             | Instance
             | Handle => &[],
-            BeanDescriptor => &[PAYLOAD; 4],
+            Point => &[PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, I, I],
+            FieldSite | ParameterSite | MethodSite | ConstructorSite => {
+                &[PAYLOAD, PAYLOAD, I, PAYLOAD]
+            }
+            BeanDescriptor => &[
+                PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, I, PAYLOAD, PAYLOAD, PAYLOAD, I,
+                PAYLOAD,
+            ],
             LazyHandle => &[PAYLOAD, PAYLOAD, I],
             HandleView | View => &[PAYLOAD, I],
             HandleCursor | Cursor => &[PAYLOAD, I, I],
@@ -156,6 +208,7 @@ impl Method {
     pub(super) fn signatures(class: Class) -> impl Iterator<Item = (&'static str, &'static str)> {
         let api: &[(&str, &str)] = match class {
             SeContainer | SeContainerInitializer => se::signatures(class),
+            Conversation | ConversationProxy => conversation::METHODS,
             RequestContextController | Controller => &[("activate", "()Z"), ("deactivate", "()V")],
             Context | AlterableContext | Contextual | CreationalContext => {
                 context::signatures(class)
@@ -188,15 +241,24 @@ impl Method {
                 ("destroy", "()V"),
                 ("close", "()V"),
             ],
+            Point | FieldSite | ParameterSite | MethodSite | ConstructorSite => points::api(class),
             BeanDescriptor => handles::BEAN_API,
             HandleView => &[("iterator", ITER)],
             HandleCursor | Cursor => &[("hasNext", "()Z"), ("next", GET)],
         };
-        api.iter().copied().chain(
-            [("get", GET), ("iterator", ITER)]
-                .into_iter()
-                .filter(move |_| class == View),
-        )
+        api.iter()
+            .copied()
+            .chain(
+                [("get", GET), ("iterator", ITER)]
+                    .into_iter()
+                    .filter(move |_| class == View),
+            )
+            .chain(points::ANNOTATED.iter().copied().filter(move |_| {
+                matches!(
+                    class,
+                    FieldSite | ParameterSite | ConstructorSite | MethodSite
+                )
+            }))
     }
     pub(super) fn find(class: Class, n: &str, d: &str) -> Option<Self> {
         Self::signatures(class)
@@ -213,7 +275,8 @@ impl Method {
         let mut flags = PUBLIC;
         if matches!(
             self.0,
-            RequestContextController
+            Conversation
+                | RequestContextController
                 | Context
                 | AlterableContext
                 | Contextual
@@ -257,9 +320,11 @@ impl Method {
                 ]);
             }
             (View | Instance, "stream" | "handlesStream") => handles::stream(n, class, l, c)?,
+            (ConversationProxy, _) => return conversation::emit(n, descriptor, l, code),
             (Controller, _) => return control::emit(n, l, code),
             (
-                RequestContextController
+                Conversation
+                | RequestContextController
                 | Context
                 | AlterableContext
                 | Contextual
@@ -268,6 +333,9 @@ impl Method {
                 | Handle,
                 _,
             ) => c.push(W::Unreachable),
+            (Point | FieldSite | ParameterSite | MethodSite | ConstructorSite, _) => {
+                points::emit(owner, n, descriptor, class, l, c)?;
+            }
             (BeanDescriptor | LazyHandle, _) | (View, "destroy" | "handles") => {
                 locals = handles::emit(owner, n, class, array, l, c)?;
             }

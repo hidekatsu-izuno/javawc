@@ -839,6 +839,32 @@ impl Registry {
         Ok(())
     }
 
+    pub(super) fn injection_member<R: Read + Seek>(
+        &mut self,
+        owner: u32,
+        target: &MethodRef,
+        linker: &mut Linker<R>,
+        code: &mut Vec<W<'static>>,
+    ) -> Result<()> {
+        let kind = if target.name == "<init>" {
+            Kind::Constructor
+        } else if target.descriptor.starts_with('(') {
+            Kind::Method
+        } else {
+            Kind::Field
+        };
+        let (position, (access, declaration)) = linker
+            .reflected_declarations(owner, kind)
+            .into_iter()
+            .enumerate()
+            .find(|(_, (_, item))| item == target)
+            .context("missing injection point declaration")?;
+        let id = self.insert_member(owner, kind, position, access, declaration, linker)?;
+        let class = linker.builtin_instance(kind.builtin());
+        method_object(kind, class, id, linker.linked_member_factory(kind), code);
+        Ok(())
+    }
+
     pub(super) fn force_method<R: Read + Seek>(
         &mut self,
         owner: u32,

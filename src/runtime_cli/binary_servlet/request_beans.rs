@@ -8,6 +8,18 @@ type Guest = Option<Rooted<EqRef>>;
 pub(super) type Release = TypedFunc<(Guest, i32), ()>;
 pub(super) type State = Vec<(i32, OwnedRooted<EqRef>)>;
 
+// Ordinary slots are nonnegative. A complemented slot transfers its root
+// to the caller, removing it from subsequent lookup and shutdown processing.
+pub(super) fn lookup(beans: &mut State, slot: i32) -> Option<OwnedRooted<EqRef>> {
+    let key = if slot < 0 { !slot } else { slot };
+    let index = beans.iter().position(|(id, _)| *id == key)?;
+    Some(if slot < 0 {
+        beans.remove(index).1
+    } else {
+        beans[index].1.clone()
+    })
+}
+
 pub(super) type ManualRequests = HashMap<i64, ManualRequest>;
 
 pub(super) struct ManualRequest {
@@ -60,11 +72,8 @@ fn bean(
         beans.push((slot, root));
         return Ok(None);
     }
-    let root = beans
-        .iter()
-        .find(|(key, _)| *key == slot)
-        .map(|(_, v)| v.clone());
-    Ok(root.map(|value| value.to_rooted(&mut caller)))
+    let found = lookup(beans, slot);
+    Ok(found.map(|root| root.to_rooted(&mut caller)))
 }
 
 // A null controller queries the scope. An exchange belongs to the container,
@@ -142,6 +151,7 @@ fn control(
 
 impl Deployment {
     pub(super) fn release_request_beans(&mut self) {
+        self.finish_conversation();
         let Some(release) = self.release_request_bean.clone() else {
             return;
         };

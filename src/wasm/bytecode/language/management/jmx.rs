@@ -25,6 +25,8 @@ use super::{Class as Management, LanguageClass};
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(in crate::wasm::bytecode) enum Class {
+    ServerFactory,
+    PlatformAdapter,
     ServerConnection,
     Server,
     ServerImpl,
@@ -91,6 +93,8 @@ pub(super) const fn builtin(class: Class) -> Builtin {
 impl Class {
     pub(super) fn name(self) -> &'static str {
         match self {
+            ServerFactory => "javax/management/MBeanServerFactory",
+            PlatformAdapter => "javawc/internal/PlatformMBean",
             ServerConnection => "javax/management/MBeanServerConnection",
             Server => "javax/management/MBeanServer",
             ServerImpl => "javawc/internal/MBeanServer",
@@ -154,8 +158,8 @@ impl Class {
             | NotificationFilter
             | NotificationBroadcaster
             | NotificationEmitter => PUBLIC | ABSTRACT | INTERFACE,
-            ServerImpl | ServerListener | Record | NotificationEntry | NotificationMatch
-            | NotificationJob => FINAL,
+            PlatformAdapter | ServerImpl | ServerListener | Record | NotificationEntry
+            | NotificationMatch | NotificationJob => FINAL,
             _ => PUBLIC,
         }
     }
@@ -187,6 +191,7 @@ impl Class {
         match self {
             Server => SERVER_PARENT,
             ServerImpl => SERVER_API,
+            PlatformAdapter => const { &[builtin(Dynamic)] },
             ServerListener => LISTENER_API,
             Query | NotificationFilter => &[Builtin::Serializable],
             NotificationListener => &[Builtin::Beans(
@@ -207,7 +212,9 @@ impl Class {
         match self {
             Record => &[PAYLOAD; 3],
             ServerListener => &[PAYLOAD, PAYLOAD, PAYLOAD, ValType::I32],
-            ServerImpl | Attribute | Instance | Feature => &[PAYLOAD; 2],
+            ServerImpl => &[PAYLOAD; 3],
+            PlatformAdapter => &[PAYLOAD],
+            Attribute | Instance | Feature => &[PAYLOAD; 2],
             Info => &[PAYLOAD; 6],
             AttributeInfo => attribute_info::FIELDS,
             OperationInfo => operation_info::FIELDS,
@@ -264,6 +271,7 @@ pub(in crate::wasm::bytecode) enum Method {
     Notification(notifications::Method),
     Error(errors::Method),
     Server(registry::Method),
+    Factory(registry::factory::Method),
     Platform,
 }
 
@@ -277,8 +285,9 @@ impl Method {
         let Management::Jmx(class) = class else {
             return None;
         };
-        values::Method::operation(class, name, descriptor)
-            .map(Self::Value)
+        registry::factory::Method::operation(class, name, descriptor)
+            .map(Self::Factory)
+            .or_else(|| values::Method::operation(class, name, descriptor).map(Self::Value))
             .or_else(|| {
                 notifications::Method::operation(class, name, descriptor).map(Self::Notification)
             })
@@ -306,6 +315,7 @@ impl Method {
         };
         platform
             .into_iter()
+            .chain(class.into_iter().flat_map(registry::factory_signatures))
             .chain(
                 class
                     .into_iter()
@@ -340,6 +350,7 @@ impl Method {
             | match self {
                 Self::Abstract => ABSTRACT,
                 Self::Platform => STATIC,
+                Self::Factory(m) => m.access(),
                 _ => 0,
             }
     }
@@ -352,6 +363,7 @@ impl Method {
     ) -> Result<Vec<ValType>> {
         match self {
             Self::Platform => registry::platform(class, linker, code),
+            Self::Factory(m) => m.emit(class, linker, code),
             Self::Server(operation) => operation.emit(class, linker, code),
             Self::Value(operation) => operation.emit(class, linker, code),
             Self::Notification(operation) => operation.emit(class, linker, code),

@@ -8,6 +8,12 @@ pub(super) const BEAN_API: &[(&str, &str)] = &[
     ("get", GET),
     ("getBeanClass", "()Ljava/lang/Class;"),
     ("getScope", "()Ljava/lang/Class;"),
+    ("getName", "()Ljava/lang/String;"),
+    ("isAlternative", "()Z"),
+    ("getInjectionPoints", "()Ljava/util/Set;"),
+    ("getTypes", "()Ljava/util/Set;"),
+    ("getQualifiers", "()Ljava/util/Set;"),
+    ("getStereotypes", "()Ljava/util/Set;"),
     (
         "create",
         "(Ljakarta/enterprise/context/spi/CreationalContext;)Ljava/lang/Object;",
@@ -70,6 +76,7 @@ pub(super) fn emit<R: Read + Seek>(
         }
         (View, "destroy") => {
             nonnull(1, l, c);
+            c.extend([W::LocalGet(1), W::Call(l.destroy_client())]);
             c.extend([W::Block(E), W::Loop(E), W::LocalGet(2)]);
             field(id, 1, 0, c);
             c.extend([W::I32GeU, W::BrIf(1)]);
@@ -96,6 +103,34 @@ pub(super) fn emit<R: Read + Seek>(
         }
         (BeanDescriptor, "getBeanClass") => field(id, 2, 0, c),
         (BeanDescriptor, "getScope") => field(id, 3, 0, c),
+        (BeanDescriptor, "getName") => field(id, 4, 0, c),
+        (BeanDescriptor, "isAlternative") => field(id, 5, 0, c),
+        (BeanDescriptor, "getInjectionPoints") => {
+            // Cache the immutable set on its owning descriptor. Each point refers
+            // back to that descriptor, so the set cannot be shared across views.
+            field(id, 10, 0, c);
+            c.extend([
+                W::RefIsNull,
+                W::If(E),
+                W::LocalGet(0),
+                cast(id),
+                W::LocalGet(0),
+            ]);
+            field(id, 9, 0, c);
+            c.push(W::Call(l.injection_points()));
+            super::points::set(id, l, c)?;
+            c.extend([set(10), W::End]);
+            field(id, 10, 0, c);
+        }
+        (BeanDescriptor, "getTypes" | "getQualifiers" | "getStereotypes") => {
+            let index = match n {
+                "getTypes" => 6,
+                "getQualifiers" => 7,
+                _ => 8,
+            };
+            field(id, index, 0, c);
+            super::points::set(id, l, c)?;
+        }
         (BeanDescriptor, "get" | "create") => {
             field(id, 0, 0, c);
             field(id, 1, 0, c);
@@ -148,6 +183,8 @@ pub(super) fn emit<R: Read + Seek>(
                 W::I32Const(2),
                 set(2),
             ]);
+            field(id, 1, 0, c);
+            c.push(W::Call(l.destroy_client()));
             field(id, 0, 0, c);
             field(id, 1, 0, c);
             c.extend([

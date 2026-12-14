@@ -4,8 +4,15 @@ use javawc::wasm::archive_runtime::{Import, MODULE, regex as abi};
 use wasmtime::{Caller, ExternRef, Linker, Result, ensure, error::Context};
 
 use super::{GuestArray, Handle, Matcher, Program, program, units};
+mod captures;
 
 pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
+    linker.func_wrap(MODULE, Import::ScannerAdvance.name(), advance::<T>)?;
+    linker.func_wrap(
+        MODULE,
+        Import::ScannerNumberMatch.name(),
+        captures::snapshot::<T>,
+    )?;
     linker.func_wrap(
         MODULE,
         Import::ScannerSource.name(),
@@ -55,7 +62,22 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                 // Preserve the token start so a consuming scan can compact
                 // past a completed delimiter before reading the next chunk.
                 let begin = if start < text.len() { start } else { position };
-                return Ok((begin as i32, abi::SCANNER_NEED_INPUT, position as i32));
+                let hint = if delimiter.is_none() {
+                    // One more unit resolves a pending CR, even when that
+                    // unit is ordinary text on the next line.
+                    if end.is_some_and(|end| end < text.len()) {
+                        0
+                    } else {
+                        abi::REFILL_LINE
+                    }
+                } else if flags & abi::SCANNER_PRESENCE != 0 {
+                    abi::REFILL_PRESENCE
+                } else if start == text.len() {
+                    abi::REFILL_LEADING
+                } else {
+                    abi::REFILL_TOKEN
+                };
+                return Ok((begin as i32, abi::SCANNER_NEED_INPUT, hint));
             }
             if flags & abi::SCANNER_LEGACY != 0
                 && end.is_some_and(|end| splits_surrogate(text, start, end))
@@ -66,6 +88,50 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
         },
     )?;
     Ok(())
+}
+
+// Inspect only the freshly written part of the CharBuffer. No borrowed
+// guest data survives a call back into the application's Readable.
+fn advance<T: 'static>(
+    mut caller: Caller<'_, T>,
+    input: GuestArray,
+    start: i32,
+    end: i32,
+    mut hint: i32,
+) -> Result<i32> {
+    let mut offset = u32::try_from(start)?;
+    let end = u32::try_from(end)?;
+    ensure!(
+        offset <= end && end <= input.len(&caller)?,
+        "invalid scanner refill"
+    );
+    let mut buffer = [0; 512];
+    while offset < end {
+        let count = buffer.len().min((end - offset) as usize);
+        let units = &mut buffer[..count];
+        input.copy_i16_range_to_slice(&mut caller, offset, units)?;
+        for &unit in units.iter() {
+            let unit = unit as u16;
+            if hint == abi::REFILL_LINE {
+                if line_separator(unit) {
+                    return Ok(0);
+                }
+                continue;
+            }
+            let space = super::classes::Property::JavaWhitespace.contains(u32::from(unit));
+            match (hint, space) {
+                (abi::REFILL_TOKEN, true) | (abi::REFILL_PRESENCE, false) => return Ok(0),
+                (abi::REFILL_LEADING, false) => hint = abi::REFILL_TOKEN,
+                _ => {}
+            }
+        }
+        offset += count as u32;
+    }
+    Ok(hint)
+}
+
+fn line_separator(unit: u16) -> bool {
+    matches!(unit, 0x0a | 0x0d | 0x85 | 0x2028 | 0x2029)
 }
 
 fn splits_surrogate(text: &[u16], start: usize, end: usize) -> bool {
@@ -83,7 +149,7 @@ fn line(text: &[u16], start: usize) -> (usize, Option<usize>, usize) {
     }
     let separator = text[start..]
         .iter()
-        .position(|&unit| matches!(unit, 0x0a | 0x0d | 0x85 | 0x2028 | 0x2029))
+        .position(|&unit| line_separator(unit))
         .map(|offset| start + offset);
     let Some(end) = separator else {
         return (start, Some(text.len()), text.len());

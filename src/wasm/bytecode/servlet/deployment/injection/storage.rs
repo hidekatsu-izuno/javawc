@@ -32,36 +32,41 @@ impl Storage {
                 index: linker.global(Value::Ref(class)),
                 local,
             },
-            BeanScope::Session | BeanScope::Request => {
+            BeanScope::Session | BeanScope::Request | BeanScope::Conversation => {
                 let slot = i32::try_from(linker.contextual_callbacks.len())?;
-                // Session scope still requires a real HTTP exchange.
+                // Manually activated requests are identified by their Java thread.
                 let thread = if scope == BeanScope::Request {
                     crate::wasm::bytecode::cdi::control::thread(linker).to_vec()
                 } else {
                     Vec::new()
                 };
                 let mut guard = thread.clone();
-                if scope == BeanScope::Request {
-                    guard.extend([
-                        W::RefNull(NULL_REF),
-                        W::I32Const(0),
-                        W::Call(linker.import(Import::ServletRequestControl)),
-                    ]);
+                let access = if scope == BeanScope::Conversation {
+                    // A transient conversation must not create an HTTP session.
+                    crate::wasm::bytecode::cdi::conversation::guard(linker, &mut guard);
+                    Import::ServletConversationBean
                 } else {
-                    guard.push(W::Call(linker.import(Import::ServletRequestActive)));
-                }
-                guard.extend([W::I32Eqz, W::If(BlockType::Empty)]);
-                guard.extend(exceptions::throw_new(
-                    linker.exception(Builtin::ContextNotActiveException),
-                ));
-                guard.push(W::End);
+                    let access = if scope == BeanScope::Request {
+                        guard.extend([
+                            W::RefNull(NULL_REF),
+                            W::I32Const(0),
+                            W::Call(linker.import(Import::ServletRequestControl)),
+                        ]);
+                        Import::ServletContextualRequestBean
+                    } else {
+                        guard.push(W::Call(linker.import(Import::ServletRequestActive)));
+                        Import::ServletSessionBean
+                    };
+                    guard.extend([W::I32Eqz, W::If(BlockType::Empty)]);
+                    guard.extend(exceptions::throw_new(
+                        linker.exception(Builtin::ContextNotActiveException),
+                    ));
+                    guard.push(W::End);
+                    access
+                };
                 let session =
                     (scope == BeanScope::Session).then(|| (linker.bean_session(), handle));
-                let access = linker.import(if session.is_some() {
-                    Import::ServletSessionBean
-                } else {
-                    Import::ServletContextualRequestBean
-                });
+                let access = linker.import(access);
                 Self::Context {
                     slot,
                     access,
@@ -113,9 +118,14 @@ impl Storage {
     pub(super) fn publish<R: Read + Seek>(
         self,
         callbacks: Vec<u32>,
+        proxy: Option<u32>,
         linker: &mut Linker<R>,
         code: &mut Vec<W<'static>>,
-    ) {
+    ) -> Result<()> {
+        if let Some(proxy) = proxy {
+            let release = linker.dependents()?.release;
+            self.destroy(proxy, &callbacks, release, &mut linker.client_destruction);
+        }
         match self {
             Self::Dependent => {}
             Self::Global { index, local } => {
@@ -144,5 +154,61 @@ impl Storage {
                 linker.contextual_callbacks.push(callbacks);
             }
         }
+        Ok(())
+    }
+
+    // One branch per normal-scoped bean, keyed by the canonical client proxy.
+    // Detach before running callbacks so reentrant lookups see a fresh instance.
+    fn destroy(&self, proxy: u32, callbacks: &[u32], release: u32, code: &mut Vec<W<'static>>) {
+        code.extend([
+            W::LocalGet(0),
+            W::GlobalGet(proxy),
+            W::RefEq,
+            W::If(BlockType::Empty),
+        ]);
+        match self {
+            Self::Dependent => unreachable!(),
+            Self::Global { index, .. } => code.extend([
+                W::GlobalGet(*index),
+                W::RefNull(NULL_REF),
+                W::GlobalSet(*index),
+            ]),
+            Self::Context {
+                guard,
+                thread,
+                session,
+                slot,
+                access,
+                ..
+            } => {
+                code.extend_from_slice(guard);
+                code.extend_from_slice(thread);
+                if let Some((get, _)) = session {
+                    code.push(W::Call(*get));
+                }
+                // Negative slots request an atomic take from the host context.
+                code.extend([W::I32Const(!*slot), W::RefNull(NULL_REF), W::Call(*access)]);
+            }
+        }
+        code.extend([
+            W::LocalTee(1),
+            W::RefIsNull,
+            W::If(BlockType::Empty),
+            W::Return,
+            W::End,
+        ]);
+        for &method in callbacks.iter().chain(std::iter::once(&release)) {
+            remember_failure_at([W::LocalGet(1), W::Call(method)], 2, 3, code);
+        }
+        code.extend([
+            W::LocalGet(2),
+            W::RefIsNull,
+            W::If(BlockType::Empty),
+            W::Return,
+            W::End,
+            W::LocalGet(2),
+            W::Throw(TAG),
+            W::End,
+        ]);
     }
 }

@@ -201,6 +201,19 @@ pub(in crate::wasm::bytecode) struct Plan {
 }
 
 impl Plan {
+    // Reuse the reflection representation and type-variable registry for CDI.
+    pub(in crate::wasm::bytecode) fn bean_type<R: Read + Seek>(
+        &mut self,
+        ty: &Type,
+        owner: u32,
+        linker: &mut Linker<R>,
+    ) -> Result<Code> {
+        self.ty(ty, Scope::class(owner), linker)
+            .map(|node| node.code)
+            .map_err(|failure| anyhow::anyhow!("invalid CDI bean type {ty:?}: {failure:?}"))
+    }
+
+
     pub(in crate::wasm::bytecode) fn enable_enclosure(&mut self) {
         self.reflect_enclosures = true;
     }

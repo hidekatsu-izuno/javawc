@@ -2,6 +2,7 @@
 //! Signatures are erased JVM descriptors, including the covariant member bridges.
 mod build;
 mod model;
+pub(in crate::wasm::bytecode) mod providers;
 use super::super::{
     Body, Value,
     concat::word,
@@ -12,7 +13,7 @@ use super::super::{
     link::{Linker, NULL_REF},
 };
 use crate::java::classfile::{ABSTRACT, ENUM, FINAL, INTERFACE, MethodRef, PUBLIC, STATIC};
-use crate::java::classfile::{ANNOTATION, BRIDGE, SYNTHETIC, VARARGS};
+use crate::java::classfile::{BRIDGE, SYNTHETIC, VARARGS};
 use Builtin::CdiSpi as B;
 use Class::*;
 use anyhow::Result;
@@ -52,6 +53,9 @@ macro_rules! api {
 }
 
 api! {
+    ProviderPriority => "javawc/internal/CdiProviderPriority" [
+        ("compare", "(Ljava/lang/Object;Ljava/lang/Object;)I", PUBLIC),
+    ],
     BceAnnotationBuilder => "jakarta/enterprise/inject/build/compatible/spi/AnnotationBuilder" [
         ("of", "(Ljava/lang/Class;)Ljakarta/enterprise/inject/build/compatible/spi/AnnotationBuilder;", PUBLIC | STATIC),
         ("of", "(Ljakarta/enterprise/lang/model/declarations/ClassInfo;)Ljakarta/enterprise/inject/build/compatible/spi/AnnotationBuilder;", PUBLIC | STATIC),
@@ -185,16 +189,9 @@ api! {
         ("removeAnnotation", "(Ljava/util/function/Predicate;)Ljakarta/enterprise/inject/build/compatible/spi/DeclarationConfig;", PUBLIC | ABSTRACT),
         ("removeAllAnnotations", "()Ljakarta/enterprise/inject/build/compatible/spi/DeclarationConfig;", PUBLIC | ABSTRACT),
     ],
-    BceDiscovery => "jakarta/enterprise/inject/build/compatible/spi/Discovery" [
-    ],
     BceDisposerInfo => "jakarta/enterprise/inject/build/compatible/spi/DisposerInfo" [
         ("disposerMethod", "()Ljakarta/enterprise/lang/model/declarations/MethodInfo;", PUBLIC | ABSTRACT),
         ("disposedParameter", "()Ljakarta/enterprise/lang/model/declarations/ParameterInfo;", PUBLIC | ABSTRACT),
-    ],
-    BceEnhancement => "jakarta/enterprise/inject/build/compatible/spi/Enhancement" [
-        ("types", "()[Ljava/lang/Class;", PUBLIC | ABSTRACT),
-        ("withSubtypes", "()Z", PUBLIC | ABSTRACT),
-        ("withAnnotations", "()[Ljava/lang/Class;", PUBLIC | ABSTRACT),
     ],
     BceFieldConfig => "jakarta/enterprise/inject/build/compatible/spi/FieldConfig" [
         ("info", "()Ljakarta/enterprise/lang/model/declarations/FieldInfo;", PUBLIC | ABSTRACT),
@@ -294,9 +291,6 @@ api! {
         ("get", "(Ljava/lang/String;Ljava/lang/Class;)Ljava/lang/Object;", PUBLIC | ABSTRACT),
         ("get", "(Ljava/lang/String;Ljava/lang/Class;Ljava/lang/Object;)Ljava/lang/Object;", PUBLIC | ABSTRACT),
     ],
-    BceRegistration => "jakarta/enterprise/inject/build/compatible/spi/Registration" [
-        ("types", "()[Ljava/lang/Class;", PUBLIC | ABSTRACT),
-    ],
     BceScannedClasses => "jakarta/enterprise/inject/build/compatible/spi/ScannedClasses" [
         ("add", "(Ljava/lang/String;)V", PUBLIC | ABSTRACT),
     ],
@@ -305,17 +299,12 @@ api! {
         ("name", "()Ljava/lang/String;", PUBLIC),
         ("isNormal", "()Z", PUBLIC | ABSTRACT),
     ],
-    BceSkipIfPortableExtensionPresent => "jakarta/enterprise/inject/build/compatible/spi/SkipIfPortableExtensionPresent" [
-        ("value", "()Ljava/lang/Class;", PUBLIC | ABSTRACT),
-    ],
     BceStereotypeInfo => "jakarta/enterprise/inject/build/compatible/spi/StereotypeInfo" [
         ("defaultScope", "()Ljakarta/enterprise/inject/build/compatible/spi/ScopeInfo;", PUBLIC | ABSTRACT),
         ("interceptorBindings", "()Ljava/util/Collection;", PUBLIC | ABSTRACT),
         ("isAlternative", "()Z", PUBLIC | ABSTRACT),
         ("priority", "()Ljava/lang/Integer;", PUBLIC | ABSTRACT),
         ("isNamed", "()Z", PUBLIC | ABSTRACT),
-    ],
-    BceSynthesis => "jakarta/enterprise/inject/build/compatible/spi/Synthesis" [
     ],
     BceSyntheticBeanBuilder => "jakarta/enterprise/inject/build/compatible/spi/SyntheticBeanBuilder" [
         ("type", "(Ljava/lang/Class;)Ljakarta/enterprise/inject/build/compatible/spi/SyntheticBeanBuilder;", PUBLIC | ABSTRACT),
@@ -415,8 +404,6 @@ api! {
         ("wildcardWithUpperBound", "(Ljakarta/enterprise/lang/model/types/Type;)Ljakarta/enterprise/lang/model/types/WildcardType;", PUBLIC | ABSTRACT),
         ("wildcardWithLowerBound", "(Ljakarta/enterprise/lang/model/types/Type;)Ljakarta/enterprise/lang/model/types/WildcardType;", PUBLIC | ABSTRACT),
         ("wildcardUnbounded", "()Ljakarta/enterprise/lang/model/types/WildcardType;", PUBLIC | ABSTRACT),
-    ],
-    BceValidation => "jakarta/enterprise/inject/build/compatible/spi/Validation" [
     ],
     ModelAnnotationInfo => "jakarta/enterprise/lang/model/AnnotationInfo" [
         ("declaration", "()Ljakarta/enterprise/lang/model/declarations/ClassInfo;", PUBLIC | ABSTRACT),
@@ -1113,18 +1100,13 @@ impl Class {
     }
     pub(in crate::wasm::bytecode) fn access(self) -> u16 {
         match self {
-            BceDiscovery
-            | BceEnhancement
-            | BceRegistration
-            | BceSkipIfPortableExtensionPresent
-            | BceSynthesis
-            | BceValidation => PUBLIC | ABSTRACT | INTERFACE | ANNOTATION,
             BceBuildServicesResolver => PUBLIC | FINAL,
             _ if model::constants(self).is_some() => PUBLIC | FINAL | ENUM,
             InterceptionType | SessionBeanType => PUBLIC | FINAL | ENUM,
             DefinitionException | DeploymentException | Unmanaged | UnmanagedInstance => PUBLIC,
             CDI => PUBLIC | ABSTRACT,
-            MatchAll | MatchMethod | MatchConstructor | MatchField | MatchParameter => FINAL,
+            ProviderPriority | MatchAll | MatchMethod | MatchConstructor | MatchField
+            | MatchParameter => FINAL,
             _ => PUBLIC | INTERFACE | ABSTRACT,
         }
     }
@@ -1146,12 +1128,6 @@ impl Class {
     }
     pub(in crate::wasm::bytecode) fn interfaces(self) -> Vec<Builtin> {
         match self {
-            BceDiscovery
-            | BceEnhancement
-            | BceRegistration
-            | BceSkipIfPortableExtensionPresent
-            | BceSynthesis
-            | BceValidation => vec![java("java/lang/annotation/Annotation")],
             BceClassConfig | BceFieldConfig | BceMethodConfig | BceParameterConfig => {
                 vec![B(BceDeclarationConfig)]
             }
@@ -1166,6 +1142,7 @@ impl Class {
             ],
             BeanManager => vec![B(BeanContainer)],
             CDI => vec![java("jakarta/enterprise/inject/Instance")],
+            ProviderPriority => vec![java("java/util/Comparator")],
             CDIProvider | ObserverMethod => vec![B(Prioritized)],
             Decorator | Interceptor => vec![B(Bean)],
             InjectionTarget => vec![B(Producer)],
@@ -1290,7 +1267,9 @@ impl Method {
             (CDI, "getBeanContainer") => {
                 c.extend([W::LocalGet(0), call(CDI, "getBeanManager", l)?])
             }
-            (CDI, "current" | "setCDIProvider") => locals = provider(n, id, l, c)?,
+            (CDI, "current" | "setCDIProvider") => locals = providers::emit(n, id, l, c)?,
+            (ProviderPriority, "compare") => locals = providers::compare(l, c)?,
+
             (Unmanaged, _) => locals = create(n, d, id, l, c)?,
             (UnmanagedInstance, _) => lifecycle(n, id, l, c)?,
             (AnnotatedParameter, "getJavaParameter") => locals = parameter(l, c)?,
@@ -1401,143 +1380,6 @@ fn put(id: u32, index: u32) -> W<'static> {
         struct_type_index: id,
         field_index: index,
     }
-}
-
-// Resolve a manually selected provider first. Otherwise discover providers with
-// the loader defining CDI, and cache the highest-priority usable implementation.
-fn provider<T: Read + Seek>(
-    n: &str,
-    id: u32,
-    l: &mut Linker<T>,
-    c: &mut Code,
-) -> Result<Vec<ValType>> {
-    let api = l.classes.load_builtin(B(CDIProvider));
-    let slot = if let Some(g) = l.cdi_provider {
-        g
-    } else {
-        let g = l.builtin_global(
-            "jakarta/enterprise/inject/spi/CDI/configuredProvider",
-            Value::Ref(api),
-        );
-        l.cdi_provider = Some(g);
-        g
-    };
-    if n == "setCDIProvider" {
-        c.extend([W::LocalGet(0), W::RefIsNull, W::If(E)]);
-        error(
-            Builtin::IllegalArgumentException,
-            "CDIProvider must not be null",
-            l,
-            c,
-        );
-        c.push(W::End);
-        l.publish_shared_object(0, c);
-        c.extend([W::LocalGet(0), W::GlobalSet(slot)]);
-        return Ok(vec![]);
-    }
-    let get = call(CDIProvider, "getCDI", l)?;
-    c.extend([
-        W::GlobalGet(slot),
-        W::RefIsNull,
-        W::I32Eqz,
-        W::If(E),
-        W::GlobalGet(slot),
-        get.clone(),
-        W::RefIsNull,
-        W::I32Eqz,
-        W::If(E),
-        W::GlobalGet(slot),
-        get.clone(),
-        W::Return,
-        W::End,
-        W::End,
-        NIL,
-        W::GlobalSet(slot),
-    ]);
-    let loader = java("java/util/ServiceLoader");
-    let iter = java("java/util/Iterator");
-    c.extend([
-        W::Call(l.class_mirror(api).1),
-        W::Call(l.class_mirror(id).1),
-        W::Call(virtual_call(
-            Builtin::Class,
-            "getClassLoader",
-            "()Ljava/lang/ClassLoader;",
-            l,
-        )?),
-        W::Call(static_call(
-            id,
-            loader,
-            "load",
-            "(Ljava/lang/Class;Ljava/lang/ClassLoader;)Ljava/util/ServiceLoader;",
-            l,
-        )?),
-        W::Call(virtual_call(
-            loader,
-            "iterator",
-            "()Ljava/util/Iterator;",
-            l,
-        )?),
-        W::LocalSet(0),
-        W::Block(E),
-        W::Loop(E),
-        W::LocalGet(0),
-        W::Call(virtual_call(iter, "hasNext", "()Z", l)?),
-        W::I32Eqz,
-        W::BrIf(1),
-        W::LocalGet(0),
-        W::Call(virtual_call(iter, "next", "()Ljava/lang/Object;", l)?),
-        W::LocalTee(1),
-        call(CDIProvider, "getPriority", l)?,
-        W::LocalSet(2),
-        W::LocalGet(4),
-        W::RefIsNull,
-        W::I32Eqz,
-        W::LocalGet(2),
-        W::LocalGet(3),
-        W::I32LeS,
-        W::I32And,
-        W::BrIf(0),
-    ]);
-    // Providers may be present while their backing container is inactive.
-    exceptions::open_catch(c);
-    c.extend([
-        W::LocalGet(1),
-        get.clone(),
-        W::RefIsNull,
-        W::BrIf(2),
-        W::LocalGet(1),
-        W::LocalSet(4),
-        W::LocalGet(2),
-        W::LocalSet(3),
-        W::Br(2),
-    ]);
-    exceptions::close_catch(c);
-    c.push(W::LocalTee(5));
-    let illegal = l.classes.load_builtin(Builtin::IllegalStateException);
-    l.type_test(illegal, c);
-    c.extend([
-        W::BrIf(0),
-        W::LocalGet(5),
-        W::Throw(exceptions::TAG),
-        W::End,
-        W::End,
-        W::LocalGet(1),
-        W::RefIsNull,
-        W::If(E),
-    ]);
-    error(
-        Builtin::IllegalStateException,
-        "Unable to locate CDIProvider",
-        l,
-        c,
-    );
-    c.extend([W::End, W::LocalGet(4), W::RefIsNull, W::If(E)]);
-    error(Builtin::IllegalStateException, "Unable to access CDI", l, c);
-    c.push(W::End);
-    l.publish_shared_object(4, c);
-    c.extend([W::LocalGet(4), W::GlobalSet(slot), W::LocalGet(4), get]);
-    Ok(vec![R, R, I, I, R, R])
 }
 
 // Both constructors resolve the same InjectionTarget. The class-only

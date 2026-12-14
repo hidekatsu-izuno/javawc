@@ -394,6 +394,10 @@ pub(in crate::wasm::bytecode) fn platform_annotations(
                     ]);
                 }
                 Nonbinding => return Some(vec![runtime, target(&["METHOD"])]),
+                BceDiscovery | BceEnhancement | BceRegistration | BceSynthesis | BceValidation => {
+                    return Some(vec![target(&["METHOD"]), runtime]);
+                }
+                BceSkipIfPortableExtensionPresent => return Some(vec![target(&["TYPE"]), runtime]),
                 WithAnnotations => return Some(vec![runtime, target(&["PARAMETER"])]),
                 Specializes => return Some(vec![target(&["TYPE", "METHOD"]), runtime, documented]),
                 Model

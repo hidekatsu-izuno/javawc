@@ -150,6 +150,8 @@ enum Task {
     HandleInvoke(u32, MethodRef),
     ReleaseDependents,
     ReleaseRequestBean,
+    DestroyClient,
+    InjectionPoints,
     BeanSession,
     ClientProxy(u32, u32),
     ClientInvoke(u32, u32, MethodRef),
@@ -533,6 +535,8 @@ pub(super) struct Linker<R> {
     injection_bodies: Vec<Option<Body>>,
     client_proxies: HashMap<Bean, u32>,
     pub(super) client_factories: HashMap<u32, (u32, bool)>,
+    pub(super) points: deployment::injection::Points,
+    pub(super) client_destruction: Vec<W<'static>>,
     pub(super) contextual_callbacks: Vec<Vec<u32>>,
     pub(super) bean_path: Vec<Bean>,
     pub(super) bean_discovery: deployment::injection::Discovery,
@@ -586,7 +590,7 @@ pub(super) struct Linker<R> {
     url_connection_default_interaction: Option<u32>,
     url_connection_default_caching: Option<u32>,
     url_connection_protocol_caching: Option<u32>,
-    pub(super) cdi_provider: Option<u32>,
+    pub(super) cdi_providers: Option<super::cdi::spi::providers::Globals>,
     pub(super) cdi_build_services: Option<u32>,
     authenticator_default: Option<u32>,
     default_locale: Option<u32>,
@@ -647,7 +651,7 @@ pub(super) struct Linker<R> {
     class_packages: BTreeMap<u32, Option<u32>>,
     package_objects: HashMap<PackageKey, u32>,
     package_registrations: BTreeMap<u32, Option<u32>>,
-    generic_queries: generic::Plan,
+    pub(super) generic_queries: generic::Plan,
     lambdas: HashMap<u32, lambda::Lambda>,
     pub(super) servlet_lifecycle_flags: HashMap<u32, u32>,
     servlet: Option<deployment::Plan>,
@@ -677,6 +681,8 @@ impl<R: Read + Seek> Linker<R> {
             injection_bodies: Vec::new(),
             client_proxies: HashMap::new(),
             client_factories: HashMap::new(),
+            points: Default::default(),
+            client_destruction: Vec::new(),
             contextual_callbacks: Vec::new(),
             bean_path: Vec::new(),
             bean_discovery: Default::default(),
@@ -729,7 +735,7 @@ impl<R: Read + Seek> Linker<R> {
             url_connection_default_interaction: None,
             url_connection_default_caching: None,
             url_connection_protocol_caching: None,
-            cdi_provider: None,
+            cdi_providers: None,
             cdi_build_services: None,
             authenticator_default: None,
             default_locale: None,
@@ -2107,13 +2113,34 @@ impl<R: Read + Seek> Linker<R> {
         self.request(Task::BeanSession)
     }
 
-    pub(super) fn client_proxy(&mut self, bean: &Bean) -> (u32, u32) {
+    pub(super) fn injection_points(&mut self) -> u32 {
+        self.request(Task::InjectionPoints)
+    }
+
+    pub(super) fn injection_member(
+        &mut self,
+        owner: u32,
+        target: &MethodRef,
+        code: &mut Vec<W<'static>>,
+    ) -> Result<()> {
+        self.enable_reflection()?;
+        let mut registry = std::mem::take(&mut self.reflection);
+        let result = registry.injection_member(owner, target, self, code);
+        self.reflection = registry;
+        result
+    }
+
+    pub(super) fn destroy_client(&mut self) -> u32 {
+        self.request(Task::DestroyClient)
+    }
+
+    pub(super) fn client_proxy(&mut self, bean: &Bean) -> (u32, u32, u32) {
         let class = self.classes.define_client_proxy(bean.class);
         self.allocated.insert(class);
         let global = self.global(Value::Ref(class));
         let factory = self.request(Task::ClientProxy(class, global));
         self.client_proxies.insert(bean.clone(), factory);
-        (class, factory)
+        (class, factory, global)
     }
 
     pub(super) fn contextual_instance(&self, bean: &Bean) -> Option<u32> {
@@ -6494,6 +6521,23 @@ impl<R: Read + Seek> Linker<R> {
             if !visited.insert(owner) {
                 continue;
             }
+            if let Some(slot) = super::cdi::spi::providers::field(self, owner, reference) {
+                self.check_member_access(
+                    from,
+                    owner,
+                    super::cdi::spi::providers::ACCESS,
+                    &reference.name,
+                    &reference.descriptor,
+                )?;
+                ensure!(
+                    is_static,
+                    LinkageFailure::new(
+                        Builtin::IncompatibleClassChangeError,
+                        format_args!("{}.{} is a static field", reference.class, reference.name)
+                    )
+                );
+                return Ok(slot);
+            }
             if let Some(slot) = self.object_constant_field(owner, reference, is_static, write)? {
                 let builtin = self.classes.builtin(owner).expect("runtime constant owner");
                 self.check_member_access(
@@ -6661,6 +6705,9 @@ impl<R: Read + Seek> Linker<R> {
 
     pub fn reflected_field_storage(&mut self, member: &Member) -> Result<FieldSlot> {
         let owner = member.owner;
+        if let Some(slot) = super::cdi::spi::providers::field(self, owner, &member.reference) {
+            return Ok(slot);
+        }
         if let Some((slot, _)) = self.builtin_instance_field(owner, &member.reference) {
             return Ok(slot);
         }
@@ -8958,6 +9005,10 @@ impl<R: Read + Seek> Linker<R> {
                                 self.classes.builtin(class),
                                 Some(
                                     Builtin::UrlLoaderResources
+                                        // Reified types participate in sets such as CDI
+                                        // Bean.getTypes(). Use the matching local mirror for
+                                        // hashCode, equals and generic type accessors.
+                                        | Builtin::Generic(_)
                                         | Builtin::Http(
                                             super::http::Class::CookieManager
                                                 | super::http::Class::RequestImpl
@@ -8971,6 +9022,9 @@ impl<R: Read + Seek> Linker<R> {
                                             collections::Class::CompoundEnumeration
                                                 | collections::Class::ArrayEnumeration
                                                 | collections::Class::LinkedHashMap
+                                                // A shared CDI discovery set delegates to a local
+                                                // comparator and must retain the application callbacks.
+                                                | collections::Class::UnmodifiableSet
                                                 | collections::Class::UnmodifiableMap
                                                 | collections::Class::ImmutableList
                                         )
@@ -9042,12 +9096,16 @@ impl<R: Read + Seek> Linker<R> {
     // Prefer the local override when the class identity matches. This keeps
     // stream buffers, application content handlers, cookie maps and queued
     // Runnable objects in the same WasmGC type universe as their consumers.
+    // A published CDI provider can construct additional archive-local classes
+    // in its callbacks, including non-public builders and container views.
     fn local_archive_dispatch(&self, receiver: u32, class: u32) -> bool {
         self.loader_receiver(class)
             || matches!(
                 self.classes.builtin(receiver),
                 Some(
-                    Builtin::FileNameMap
+                    Builtin::CdiSpi(_)
+                        | Builtin::Cdi(_)
+                        | Builtin::FileNameMap
                         | Builtin::ContentHandlerFactory
                         | Builtin::ContentHandler
                         | Builtin::InputStream
@@ -9181,6 +9239,8 @@ enum Definition {
     ServletStop,
     ReleaseDependents,
     ReleaseRequestBean,
+    DestroyClient,
+    InjectionPoints,
     ServletAllow(servlet::methods::Allow),
     StackCapture(stack_trace::Capture, u32),
     MonitorAcquisitionDepth,
@@ -10570,6 +10630,8 @@ fn emit_archive<R: Read + Seek>(
                     },
                     Body::new([], vec![W::Unreachable, W::End]),
                 ),
+                Task::InjectionPoints => Definition::InjectionPoints,
+                Task::DestroyClient => Definition::DestroyClient,
                 Task::ReleaseRequestBean => Definition::ReleaseRequestBean,
                 Task::BeanSession => {
                     let context = linker.servlet.as_ref().unwrap().context_global();
@@ -13674,6 +13736,11 @@ fn emit_archive<R: Read + Seek>(
         linker.expand_sealed_subtype_names();
         linker.expand_member_class_names();
         linker.expand_enum_lookup()?;
+        if linker.indices.contains_key(&Task::InjectionPoints) {
+            let mut points = std::mem::take(&mut linker.points);
+            points.expand(&mut linker)?;
+            linker.points = points;
+        }
         let mut reflection = std::mem::take(&mut linker.reflection);
         let mut generic_queries = std::mem::take(&mut linker.generic_queries);
         if linker.reflection_requester.is_some() {
@@ -14531,6 +14598,25 @@ fn emit_archive<R: Read + Seek>(
                 (signature, body)
             }
             Definition::ServletDispatch => linker.servlet.as_ref().unwrap().emit(Phase::Dispatch),
+            Definition::InjectionPoints => linker.points.body(),
+            Definition::DestroyClient => {
+                let mut code = vec![
+                    W::LocalGet(0),
+                    W::RefIsNull,
+                    W::If(BlockType::Empty),
+                    W::Return,
+                    W::End,
+                ];
+                code.append(&mut linker.client_destruction);
+                code.push(W::End);
+                (
+                    Signature {
+                        params: vec![Value::Ref(OBJECT)],
+                        result: None,
+                    },
+                    Body::new([PAYLOAD; 3], code),
+                )
+            }
             Definition::ReleaseRequestBean => deployment::injection::release_request(
                 &linker.contextual_callbacks,
                 linker.dependents.as_ref(),

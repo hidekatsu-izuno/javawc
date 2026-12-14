@@ -11,6 +11,14 @@ pub(super) fn stereotypes<R: Read + Seek>(
     annotations: &[RuntimeAnnotation],
     linker: &mut Linker<R>,
 ) -> Result<Vec<RuntimeAnnotation>> {
+    Ok(stereotype_info(annotations, linker)?.0)
+}
+
+pub(super) fn stereotype_info<R: Read + Seek>(
+    annotations: &[RuntimeAnnotation],
+    linker: &mut Linker<R>,
+) -> Result<(Vec<RuntimeAnnotation>, Vec<String>)> {
+    let mut names = Vec::new();
     let mut seen = HashSet::new();
     let mut pending: Vec<_> = annotations.iter().map(|a| a.descriptor.clone()).collect();
     let mut result = Vec::new();
@@ -35,11 +43,12 @@ pub(super) fn stereotypes<R: Read + Seek>(
             _ => linker.classes.classpath_annotations(name)?,
         };
         if meta.iter().any(|a| a.descriptor == STEREOTYPE) {
+            names.push(name.to_owned());
             pending.extend(meta.iter().map(|a| a.descriptor.clone()));
             result.extend(meta);
         }
     }
-    Ok(result)
+    Ok((result, names))
 }
 
 pub(super) fn default_scope<R: Read + Seek>(

@@ -8,7 +8,9 @@ mod memory;
 pub(in crate::wasm::bytecode) mod memory_pool;
 mod object_name;
 mod platform_logging;
+pub(in crate::wasm::bytecode) mod rmi;
 mod runtime;
+pub(in crate::wasm::bytecode) mod telemetry;
 pub(in crate::wasm::bytecode) mod thread_info;
 
 use std::io::{Read, Seek};
@@ -61,6 +63,8 @@ pub(in crate::wasm::bytecode) enum Class {
     Bean,
     ObjectName,
     Jmx(jmx::Class),
+    Telemetry(telemetry::Class),
+    Rmi(rmi::Class),
     LockInfo,
     MonitorInfo,
     ThreadContract,
@@ -97,6 +101,8 @@ impl Class {
             Bean => "javawc/internal/OperatingSystemMXBean",
             ObjectName => "javax/management/ObjectName",
             Jmx(class) => class.name(),
+            Telemetry(class) => class.name(),
+            Rmi(class) => class.name(),
             LockInfo => "java/lang/management/LockInfo",
             MonitorInfo => "java/lang/management/MonitorInfo",
             ThreadContract => "java/lang/management/ThreadMXBean",
@@ -127,6 +133,8 @@ impl Class {
             MonitorInfo => Builtin::Language(LanguageClass::Management(LockInfo)),
             MemoryType => Builtin::Enum,
             Jmx(class) => class.parent(),
+            Telemetry(class) => class.parent(),
+            Rmi(class) => class.parent(),
             _ => Builtin::Object,
         }
     }
@@ -150,6 +158,8 @@ impl Class {
             MemoryType => PUBLIC | FINAL,
             Factory | ObjectName | LockInfo | MonitorInfo | ThreadInfo | MemoryUsage => PUBLIC,
             Jmx(class) => class.flags(),
+            Telemetry(class) => class.flags(),
+            Rmi(class) => class.flags(),
         }
     }
 
@@ -180,11 +190,15 @@ impl Class {
                 PlatformLoggingContract,
             ))],
             MemoryBean => &[Builtin::Language(LanguageClass::Management(MemoryContract))],
-            MemoryPoolBean => &[Builtin::Language(LanguageClass::Management(MemoryPoolContract))],
+            MemoryPoolBean => &[Builtin::Language(LanguageClass::Management(
+                MemoryPoolContract,
+            ))],
             Collector => &[MANAGER],
             CollectorBean => &[GC_CONTRACT],
             ObjectName => NAME_INTERFACES,
             Jmx(class) => class.interfaces(),
+            Telemetry(class) => class.interfaces(),
+            Rmi(class) => class.interfaces(),
             _ => &[],
         }
     }
@@ -193,6 +207,8 @@ impl Class {
         match self {
             ObjectName => object_name::FIELDS,
             Jmx(class) => class.fields(),
+            Telemetry(class) => class.fields(),
+            Rmi(class) => class.fields(),
             LockInfo => lock_info::LOCK_FIELDS,
             MonitorInfo => lock_info::MONITOR_FIELDS,
             ThreadInfo => thread_info::FIELDS,
@@ -225,6 +241,8 @@ pub(in crate::wasm::bytecode) enum Method {
     },
     Modern(Option<(Import, i32)>),
     Jmx(jmx::Method),
+    Telemetry(telemetry::Method),
+    Rmi(rmi::Method),
     Name(object_name::Method),
     Lock(lock_info::Method),
     Threads(thread_info::Method),
@@ -278,6 +296,12 @@ impl Method {
     }
 
     pub(super) fn find(class: Class, name: &str, descriptor: &str) -> Option<Self> {
+        if let Class::Rmi(k) = class {
+            return rmi::Method::operation(k, name, descriptor).map(Self::Rmi);
+        }
+        if let Class::Telemetry(k) = class {
+            return telemetry::Method::lookup(k, name, descriptor).map(Self::Telemetry);
+        }
         Self::operation(class, name, descriptor)
             .or_else(|| jmx::Method::find(class, name, descriptor).map(Self::Jmx))
             .or_else(|| object_name::Method::operation(class, name, descriptor).map(Self::Name))
@@ -295,7 +319,9 @@ impl Method {
                     .map(Self::PlatformLogging)
             })
             .or_else(|| memory::Method::operation(class, name, descriptor).map(Self::Memory))
-            .or_else(|| memory_pool::Method::operation(class, name, descriptor).map(Self::MemoryPool))
+            .or_else(|| {
+                memory_pool::Method::operation(class, name, descriptor).map(Self::MemoryPool)
+            })
             .map(|method| {
                 if matches!(
                     name,
@@ -318,6 +344,22 @@ impl Method {
     pub(super) fn signatures(class: Class) -> impl Iterator<Item = (&'static str, &'static str)> {
         Self::operation_signatures(class)
             .chain(jmx::Method::signatures(class))
+            .chain(
+                match class {
+                    Class::Telemetry(k) => Some(k),
+                    _ => None,
+                }
+                .into_iter()
+                .flat_map(telemetry::Method::signatures),
+            )
+            .chain(
+                match class {
+                    Class::Rmi(k) => Some(k),
+                    _ => None,
+                }
+                .into_iter()
+                .flat_map(rmi::Method::operation_signatures),
+            )
             .chain(object_name::Method::operation_signatures(class))
             .chain(lock_info::Method::operation_signatures(class))
             .chain(thread_info::Method::signatures(class))
@@ -348,6 +390,8 @@ impl Method {
             Self::Memory(method) => return method.flags(),
             Self::MemoryPool(method) => return method.flags(),
             Self::Jmx(method) => return method.flags(),
+            Self::Telemetry(method) => return method.flags(),
+            Self::Rmi(method) => return method.flags(),
             Self::Name(method) => return method.flags(),
             _ => {}
         }
@@ -369,6 +413,8 @@ impl Method {
         match self {
             Self::Lock(method) => return method.emit(class, linker, code),
             Self::Jmx(method) => return method.emit(class, linker, code),
+            Self::Telemetry(method) => return method.emit(class, linker, code),
+            Self::Rmi(method) => return method.emit(class, linker, code),
             Self::Name(method) => return method.emit(class, linker, code),
             Self::Threads(method) => return method.emit(class, linker, code),
             Self::Runtime(method) => return method.emit(class, linker, code),

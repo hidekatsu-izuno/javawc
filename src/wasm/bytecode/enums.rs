@@ -158,6 +158,10 @@ pub(super) fn compare<R: Read + Seek>(
 
 pub(super) fn constants(builtin: Builtin, release: u16) -> Option<&'static [&'static str]> {
     match builtin {
+        super::language::management::telemetry::attributes::TYPE =>
+            Some(super::language::management::telemetry::attributes::TYPES),
+        super::language::management::telemetry::signals::SEVERITY =>
+            Some(super::language::management::telemetry::signals::LEVELS),
         Builtin::CdiSpi(class) => super::cdi::spi::object_constants(class),
         Builtin::CdiEvent(super::cdievent::Class::Reception)=>Some(&["IF_EXISTS","ALWAYS"]),
         Builtin::CdiEvent(super::cdievent::Class::TransactionPhase)=>Some(&["IN_PROGRESS","BEFORE_COMPLETION","AFTER_COMPLETION","AFTER_FAILURE","AFTER_SUCCESS"]),

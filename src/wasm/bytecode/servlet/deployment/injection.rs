@@ -27,6 +27,9 @@ pub(in crate::wasm::bytecode) use discovery::Discovery;
 mod dependents;
 pub(in crate::wasm::bytecode) use dependents::Dependents;
 mod generics;
+mod metadata;
+mod points;
+pub(in crate::wasm::bytecode) use points::Points;
 mod producer;
 mod storage;
 use storage::Storage;
@@ -60,9 +63,9 @@ pub(super) fn members<R: Read + Seek>(
         .filter(|b| b.class == class)
         .cloned()
     {
-        bean.scope(linker)? == BeanScope::Session
+        bean.scope(linker)?.passivating_dependency()
     } else {
-        false
+        None
     };
     let mut hierarchy = Vec::new();
     let mut current = Some(class);
@@ -105,7 +108,7 @@ pub(super) fn members<R: Read + Seek>(
                 ty,
                 generic.as_ref(),
                 &annotations,
-                passivating && field.access & TRANSIENT == 0,
+                passivating.filter(|_| field.access & TRANSIENT == 0),
                 linker,
             )
             .with_context(|| format!("injecting {name}.{}", field.name))?;
@@ -174,7 +177,7 @@ fn injection_call<R: Read + Seek>(
     generic: Option<&str>,
     bindings: &generics::Bindings,
     call: u32,
-    passivating: bool,
+    passivating: Option<&'static str>,
     linker: &mut Linker<R>,
 ) -> Result<Vec<W<'static>>> {
     let (mut code, temporary, result) =
@@ -214,7 +217,7 @@ fn injection_arguments<R: Read + Seek>(
     method: &MethodRef,
     generic: Option<&str>,
     bindings: &generics::Bindings,
-    passivating: bool,
+    passivating: Option<&'static str>,
     linker: &mut Linker<R>,
 ) -> Result<(Vec<W<'static>>, bool, bool)> {
     let mut code = Vec::new();
@@ -268,13 +271,19 @@ fn injection_arguments<R: Read + Seek>(
         let generic = generics.as_ref().and_then(|sig| sig.formals.get(index));
         code.push(W::LocalGet(if transient { 4 } else { 0 }));
         code.extend(
-            injection_value(ty, generic, annotations, passivating && !transient, linker)
-                .with_context(|| {
-                    format!(
-                        "injecting {}.{} parameter {}",
-                        method.class, method.name, index
-                    )
-                })?,
+            injection_value(
+                ty,
+                generic,
+                annotations,
+                passivating.filter(|_| !transient),
+                linker,
+            )
+            .with_context(|| {
+                format!(
+                    "injecting {}.{} parameter {}",
+                    method.class, method.name, index
+                )
+            })?,
         );
         index += 1;
     }
@@ -341,7 +350,7 @@ fn injection_value<R: Read + Seek>(
     site: InjectionType,
     generic: Option<&Type>,
     annotations: &[RuntimeAnnotation],
-    passivating: bool,
+    passivating: Option<&'static str>,
     linker: &mut Linker<R>,
 ) -> Result<Vec<W<'static>>> {
     if decorator::is_delegate(annotations) {
@@ -377,12 +386,23 @@ fn injection_value<R: Read + Seek>(
         None => (ty, &[][..]),
         _ => bail!("unresolved injection type {generic:?}"),
     };
-    if linker.classes.name(ty) == "jakarta/enterprise/context/control/RequestContextController"
-        && qualifier.event_types().all(|name| name == "jakarta/enterprise/inject/Default")
+    if qualifier
+        .event_types()
+        .all(|name| name == "jakarta/enterprise/inject/Default")
     {
-        let controller = Builtin::Cdi(crate::wasm::bytecode::cdi::Class::Controller);
-        // Consume the injection owner. Controllers hold no reference to it.
-        return Ok(vec![W::Drop, W::StructNewDefault(linker.builtin_instance(controller))]);
+        use crate::wasm::bytecode::cdi::Class as CdiClass;
+        let builtin = match linker.classes.name(ty) {
+            "jakarta/enterprise/context/control/RequestContextController" => {
+                Some(CdiClass::Controller)
+            }
+            "jakarta/enterprise/context/Conversation" => Some(CdiClass::ConversationProxy),
+            _ => None,
+        };
+        if let Some(proxy) = builtin {
+            // Both proxies obtain the active context from the host on each call.
+            let class = linker.builtin_instance(Builtin::Cdi(proxy));
+            return Ok(vec![W::Drop, W::StructNewDefault(class)]);
+        }
     }
     if linker.classes.name(ty) == "jakarta/enterprise/event/Event" {
         return event::inject(arguments, &qualifier, linker);
@@ -392,13 +412,13 @@ fn injection_value<R: Read + Seek>(
     }
     if linker.classes.name(ty) != "jakarta/inject/Provider" {
         let class = resolve(ty, arguments, qualifier, linker)?;
-        if passivating
+        if let Some(kind) = passivating
             && matches!(
                 class.scope(linker)?,
                 BeanScope::Dependent | BeanScope::Singleton
             )
         {
-            require_serializable(class.class, "session dependency", linker)?;
+            require_serializable(class.class, kind, linker)?;
         }
         let mut code = vec![W::RefNull(NULL_REF), W::Call(build(class, linker)?)];
         if let Some(primitive) = site.unbox {
@@ -464,7 +484,9 @@ fn instance<R: Read + Seek>(
         } else {
             vec![]
         };
-        let predicate=qualifiers::predicate(class,producer.as_ref(),l)?;
+        let index = l.points.register(class, producer.clone(), arguments.clone());
+        let mut attributes = Vec::new();
+        let predicate = qualifiers::predicate(class, producer.as_ref(), array, &mut attributes, l)?;
         let declaring_class = match &producer {
             Some(member) => l.classes.load(&member.class)?,
             None => class,
@@ -485,6 +507,7 @@ fn instance<R: Read + Seek>(
             BeanScope::Dependent => "jakarta/enterprise/context/Dependent",
             BeanScope::Request => "jakarta/enterprise/context/RequestScoped",
             BeanScope::Session => "jakarta/enterprise/context/SessionScoped",
+            BeanScope::Conversation => "jakarta/enterprise/context/ConversationScoped",
             BeanScope::Application => "jakarta/enterprise/context/ApplicationScoped",
             BeanScope::Singleton => "jakarta/inject/Singleton",
         };
@@ -496,6 +519,11 @@ fn instance<R: Read + Seek>(
             W::ArrayNewDefault(array),
             W::Call(l.class_mirror(declaring_class).1),
             W::Call(l.class_mirror(scope).1),
+        ]);
+        code.extend(attributes);
+        code.extend([
+            W::I32Const(index),
+            W::RefNull(NULL_REF),
             W::StructNew(l.builtin_instance(Builtin::Cdi(C::BeanDescriptor))),
             W::Call(l.class_mirror(class).1),
             W::StructNew(predicate),
@@ -588,6 +616,7 @@ enum BeanScope {
     Singleton,
     Application,
     Session,
+    Conversation,
     Request,
 }
 
@@ -607,12 +636,21 @@ impl Bean {
 }
 
 impl BeanScope {
+    fn passivating_dependency(self) -> Option<&'static str> {
+        match self {
+            Self::Session => Some("session dependency"),
+            Self::Conversation => Some("conversation dependency"),
+            _ => None,
+        }
+    }
+
     fn from_descriptor(descriptor: &str) -> Option<Self> {
         Some(match descriptor {
             "Ljakarta/inject/Singleton;" => Self::Singleton,
             "Ljakarta/enterprise/context/Dependent;" => Self::Dependent,
             "Ljakarta/enterprise/context/ApplicationScoped;" => Self::Application,
             "Ljakarta/enterprise/context/SessionScoped;" => Self::Session,
+            "Ljakarta/enterprise/context/ConversationScoped;" => Self::Conversation,
             "Ljakarta/enterprise/context/RequestScoped;" => Self::Request,
             _ => return None,
         })
@@ -666,7 +704,7 @@ fn client_proxy<R: Read + Seek>(
     bean: &Bean,
     scope: BeanScope,
     linker: &mut Linker<R>,
-) -> Result<Option<(u32, u32)>> {
+) -> Result<Option<(u32, u32, u32)>> {
     if matches!(scope, BeanScope::Dependent | BeanScope::Singleton) {
         return Ok(None);
     }
@@ -696,8 +734,10 @@ fn factory<R: Read + Seek>(bean: Bean, linker: &mut Linker<R>) -> Result<u32> {
         .with_context(|| format!("missing injectable class {name}"))?;
     let scope = bean.scope(linker)?;
     let session = scope == BeanScope::Session;
-    if session {
-        require_serializable(class, "session bean", linker)?;
+    match scope {
+        BeanScope::Session => require_serializable(class, "session bean", linker)?,
+        BeanScope::Conversation => require_serializable(class, "conversation bean", linker)?,
+        _ => {}
     }
     let proxy = client_proxy(&bean, scope, linker)?;
     let mut selected = None;
@@ -732,7 +772,7 @@ fn factory<R: Read + Seek>(bean: Bean, linker: &mut Linker<R>) -> Result<u32> {
         constructor.signature.as_deref(),
         &generics::Bindings::for_owner(class, &bean.arguments, class, linker)?,
         init,
-        session,
+        scope.passivating_dependency(),
         linker,
     )?;
     let lifecycle =
@@ -768,14 +808,19 @@ fn factory<R: Read + Seek>(bean: Bean, linker: &mut Linker<R>) -> Result<u32> {
     if scope == BeanScope::Dependent && owns_dependencies {
         linker.dependents()?.register(class, callbacks, &mut code);
     } else {
-        storage.publish(callbacks, linker, &mut code);
+        storage.publish(
+            callbacks,
+            proxy.map(|(_, _, global)| global),
+            linker,
+            &mut code,
+        )?;
     }
     code.extend([W::LocalGet(2), W::End]);
     let locals = [PAYLOAD; 2]
         .into_iter()
         .chain(session.then_some(ValType::I64));
     let actual = linker.register_bean_factory(bean, Body::new(locals, code));
-    if let Some((class, get_proxy)) = proxy {
+    if let Some((class, get_proxy, _)) = proxy {
         linker.client_factories.insert(class, (actual, false));
         Ok(get_proxy)
     } else {

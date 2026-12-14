@@ -25,9 +25,10 @@ pub(super) fn presence(storage: &Storage) -> Option<Code> {
             slot,
             access,
             session,
+            thread,
             ..
         } => {
-            let mut c = Vec::new();
+            let mut c = thread.clone();
             if let Some((get, _)) = session {
                 c.push(W::Call(*get))
             }
@@ -399,7 +400,7 @@ fn invoke<R: Read + Seek>(obs: &Observer, l: &mut Linker<R>, c: &mut Code) -> Re
         target,
         obs.signature.as_deref(),
         &generics::Bindings::default(),
-        false,
+        None,
         l,
     )?;
     body.extend(bind_owner(&args, LIFETIME));

@@ -849,7 +849,7 @@ impl Builtin {
         let core = Self::CORE
             .iter()
             .copied()
-            .chain(language::Class::ALL.into_iter().map(Self::Language))
+            .chain(language::Class::all().map(Self::Language))
             .chain(super::process::Class::ALL.into_iter().map(Self::Process))
             .chain(
                 super::logging::jul::Class::ALL

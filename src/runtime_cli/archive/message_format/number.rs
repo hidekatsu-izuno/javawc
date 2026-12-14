@@ -314,6 +314,13 @@ pub(super) fn symbols(release: i32, locale: &[String; 4]) -> &'static Symbols {
             .collect::<Vec<_>>()
             .join("-")
     };
+    // Locale's legacy Thai and Japanese variants are indexed by their
+    // language tags, including the Unicode extension and x-lvariant.
+    let variant = match (language, region.as_str(), variant.as_str()) {
+        ("ja", "JP", "JP") => "u-ca-japanese-x-lvariant-JP",
+        ("th", "TH", "TH") => "u-nu-thai-x-lvariant-TH",
+        _ => variant.as_str(),
+    };
     let options = [
         tag(&[language, script, region, variant]),
         tag(&[language, script, region]),

@@ -1,5 +1,7 @@
 //! HTTP tracking for the guest's rooted Servlet session objects.
 
+mod conversation;
+
 use crate::runtime_cli::archive::object::Payload as _;
 
 use std::{
@@ -39,6 +41,7 @@ pub(super) struct Sessions {
 }
 
 struct Session {
+    conversations: conversation::Conversations,
     beans: super::request_beans::State,
     id: String,
     object: OwnedRooted<StructRef>,
@@ -68,6 +71,9 @@ struct Cookie {
 }
 
 pub(super) struct RequestSession {
+    conversation: Option<conversation::Current>,
+    conversation_closed: bool,
+    expired_conversations: super::request_beans::State,
     requested: Option<RequestedId>,
     handle: Option<i64>,
     accessed: i64,
@@ -218,7 +224,14 @@ impl Sessions {
         if let Some(handle) = handle {
             self.begin_access(handle, accessed);
         }
+        let expired_conversations = handle
+            .and_then(|h| self.entries.get_mut(&h))
+            .map(|s| s.conversations.expire())
+            .unwrap_or_default();
         RequestSession {
+            conversation: None,
+            conversation_closed: false,
+            expired_conversations,
             requested,
             handle,
             accessed,
@@ -383,6 +396,7 @@ pub(super) fn link(linker: &mut Linker<Host>) -> wasmtime::Result<()> {
                 .map_or(0, |exchange| exchange.token)
         },
     )?;
+    conversation::link(linker)?;
     linker.func_wrap(abi::MODULE, Import::ServletSessionBean.name(), session_bean)?;
     linker.func_wrap(abi::MODULE, Import::ServletSessionText.name(), text)?;
     linker.func_wrap(abi::MODULE, Import::ServletSessionState.name(), state)?;
@@ -604,6 +618,7 @@ fn create(
             new: true,
             invalidating: false,
             authentication: None,
+            conversations: Default::default(),
             beans: Vec::new(),
         },
     );
@@ -695,11 +710,7 @@ fn session_bean(
         session.beans.push((slot, value));
         return Ok(None);
     }
-    let found = session
-        .beans
-        .iter()
-        .find(|(key, _)| *key == slot)
-        .map(|(_, root)| root.clone());
+    let found = super::request_beans::lookup(&mut session.beans, slot);
     Ok(found.map(|root| root.to_rooted(&mut caller)))
 }
 
@@ -734,7 +745,10 @@ fn destroy_beans(caller: &mut Caller<'_, Host>, handle: i64) -> wasmtime::Result
         }
         drop(scope);
         if let Some(session) = caller.data_mut().sessions.entries.get_mut(&handle) {
-            session.beans.retain(|(key, _)| *key != slot);
+            // Different conversations may contain the same bean slot.
+            if let Some(index) = session.beans.iter().rposition(|(key, _)| *key == slot) {
+                session.beans.remove(index);
+            }
         }
     }
     Ok(())
@@ -766,6 +780,9 @@ fn state(
         operation,
         abi::SESSION_FINISH_INVALIDATE | abi::SESSION_INVALIDATE
     ) {
+        if let Some(session) = caller.data_mut().sessions.entries.get_mut(&key) {
+            session.beans.extend(session.conversations.drain());
+        }
         destroy_beans(&mut caller, key)?;
     }
     let sessions = &mut caller.data_mut().sessions;
@@ -940,6 +957,7 @@ mod tests {
                 new: false,
                 invalidating: false,
                 authentication: None,
+                conversations: Default::default(),
                 beans: Vec::new(),
             },
         );

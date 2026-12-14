@@ -162,7 +162,11 @@ fn defining(descriptor: &str) -> bool {
     matches!(
         BeanScope::from_descriptor(descriptor),
         Some(
-            BeanScope::Dependent | BeanScope::Application | BeanScope::Request | BeanScope::Session
+            BeanScope::Dependent
+                | BeanScope::Application
+                | BeanScope::Request
+                | BeanScope::Session
+                | BeanScope::Conversation
         )
     )
 }

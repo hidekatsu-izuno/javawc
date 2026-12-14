@@ -1,0 +1,167 @@
+//! CDI BeanAttributes for lazy lookup. Reading metadata must not call the factory.
+use super::*;
+use std::collections::BTreeSet;
+
+pub(super) fn default_name(class: &str, producer: Option<&MethodRef>) -> String {
+    let name = match producer {
+        None => class.rsplit(['/', '$']).next().unwrap_or(class),
+        Some(member) if !member.descriptor.starts_with('(') => return member.name.clone(),
+        Some(member) => {
+            let name = member.name.as_str();
+            let Some(property) = name
+                .strip_prefix("get")
+                .or_else(|| {
+                    if member.descriptor.ends_with(")Z") {
+                        name.strip_prefix("is")
+                    } else {
+                        None
+                    }
+                })
+                .filter(|v| !v.is_empty())
+            else {
+                return name.into();
+            };
+            property
+        }
+    };
+    let mut chars = name.chars();
+    let Some(first) = chars.next() else {
+        return String::new();
+    };
+    if first.is_uppercase() && chars.clone().next().is_some_and(char::is_uppercase) {
+        return name.into();
+    }
+    first.to_lowercase().chain(chars).collect()
+}
+
+pub(super) fn attributes<R: Read + Seek>(
+    class: u32,
+    producer: Option<&MethodRef>,
+    annotations: &[RuntimeAnnotation],
+    array: u32,
+    l: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<(Option<Vec<u16>>, Vec<String>)> {
+    let (meta, stereotypes) = selection::stereotype_info(annotations, l)?;
+    let mut all = annotations.iter().chain(&meta);
+    let named = all
+        .clone()
+        .find(|a| a.descriptor == "Ljakarta/inject/Named;");
+    let name = named.map(|a| match a.elements.get("value") {
+        Some(AnnotationValue::String(s)) if !s.is_empty() => s.clone(),
+        _ => default_name(l.classes.name(class), producer)
+            .encode_utf16()
+            .collect(),
+    });
+    code.push(match &name {
+        Some(value) => W::Call(l.string_literal(value).1),
+        None => W::RefNull(NULL_REF),
+    });
+    let is_alternative =
+        |a: &RuntimeAnnotation| a.descriptor == "Ljakarta/enterprise/inject/Alternative;";
+    let mut alternative = all.any(is_alternative);
+    if !alternative && let Some(member) = producer {
+        let owner = l.classes.load(&member.class)?;
+        let declaring = l
+            .classes
+            .file(owner)
+            .context("missing producer class")?
+            .runtime_annotations(|_| true)?;
+        alternative = declaring
+            .iter()
+            .chain(&selection::stereotypes(&declaring, l)?)
+            .any(is_alternative);
+    }
+    code.push(W::I32Const(i32::from(alternative)));
+
+    let mut types = BTreeSet::from([OBJECT]);
+    let mut actual = Vec::new();
+    let mut owner = class;
+    let mut primitive = None;
+    if let Some(member) = producer {
+        owner = l.classes.load(&member.class)?;
+        let (_, signature) = producer::metadata(owner, member, l)?;
+        let ty = signature.as_deref().and_then(|sig| {
+            if member.descriptor.starts_with('(') {
+                signatures::method(sig).map(|m| m.result)
+            } else {
+                signatures::field(sig)
+            }
+        });
+        if let Some(Type::Class { arguments, .. }) = ty {
+            actual = arguments;
+        }
+        let desc = member.descriptor.rsplit(')').next().unwrap_or_default();
+        if desc.len() == 1 {
+            primitive = Primitive::of(desc.as_bytes()[0]);
+        }
+    }
+    if let Some(typed) = annotations
+        .iter()
+        .find(|a| a.descriptor == "Ljakarta/enterprise/inject/Typed;")
+    {
+        if let Some(AnnotationValue::Array(values)) = typed.elements.get("value") {
+            for value in values {
+                let AnnotationValue::Class(desc) = value else {
+                    bail!("invalid @Typed member")
+                };
+                let name = desc
+                    .strip_prefix('L')
+                    .and_then(|s| s.strip_suffix(';'))
+                    .context("invalid @Typed member")?;
+                types.insert(l.classes.load(name)?);
+            }
+        }
+    } else if primitive.is_none() && !l.classes.name(class).starts_with('[') {
+        let mut current = Some(class);
+        while let Some(owner) = current {
+            types.insert(owner);
+            types.extend(l.classes.superinterfaces(owner));
+            current = l.classes.parent(owner);
+        }
+    }
+    if primitive.is_none() && l.classes.name(class).starts_with('[') {
+        types.insert(class);
+    }
+    for &ty in &types {
+        let arguments = generics::arguments(class, &actual, ty, l)?;
+        if arguments.is_empty() {
+            code.push(W::Call(l.class_mirror(ty).1));
+        } else {
+            let signature = Type::Class {
+                name: l.classes.name(ty).into(),
+                arguments,
+                owner: None,
+            };
+            let mut plan = std::mem::take(&mut l.generic_queries);
+            let result = plan.bean_type(&signature, owner, l);
+            l.generic_queries = plan;
+            code.extend(result?);
+        }
+    }
+    if let Some(kind) = primitive {
+        code.push(W::Call(l.primitive_mirror(kind).1));
+    }
+    code.push(W::ArrayNewFixed {
+        array_type_index: array,
+        array_size: types.len() as u32 + u32::from(primitive.is_some()),
+    });
+    Ok((name, stereotypes))
+}
+
+pub(super) fn mirrors<R: Read + Seek>(
+    names: Vec<String>,
+    array: u32,
+    l: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    for name in &names {
+        let ty = l.classes.load(name)?;
+        code.push(W::Call(l.class_mirror(ty).1));
+    }
+    code.push(W::ArrayNewFixed {
+        array_type_index: array,
+        array_size: names.len() as u32,
+    });
+    Ok(())
+}

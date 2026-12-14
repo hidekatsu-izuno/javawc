@@ -16,7 +16,7 @@ javawc ランタイムに Wasmtime ベースの `ScriptEngineFactory` と `Scrip
 
 <a id="scope-jmx"></a>
 
-## 実装予定 — JMX の全機能と OpenTelemetry Java API の Rust 移植
+## 実装中 — JMX の全機能と OpenTelemetry Java API の Rust 移植
 
 **承認済みの方針**　RMI と OpenTelemetry はどちらも既定で無効とする。ランタイムの設定でそれぞれを明示的に有効にした場合に限り起動する。一方を有効にしても他方の設定は変えない。ローカル JMX はどの設定でも利用できる。
 
@@ -27,9 +27,19 @@ javawc ランタイムに Wasmtime ベースの `ScriptEngineFactory` と `Scrip
 
 JMX の登録状態と管理操作は `MBeanServer` が管理する。メモリ、GC、CPU、スレッドの計測元を JMX と OpenTelemetry で共有し、OpenTelemetry の有効時には指定した MBean 属性もメトリクスとして出力できるようにする。ローカルの属性取得・更新、操作呼び出し、通知配送は外部への送信状況に依存させない。
 
+**比較済みの範囲**　OpenJDK 8・11・17・21・25 と [RMI の識別子と Lease](../tests/fixtures/RmiIdentityProbe.java)、[MBeanServerFactory とプラットフォームの Memory 属性](../tests/fixtures/JmxFactoryProbe.java) を照合した。OpenTelemetry Java 1.68.0 と [グローバル初期化、同名キーの分離、スコープの復元と別スレッドへの伝播](../tests/compare-otel.sh) を同じ5バージョンで比較した。これらは外部通信を開始しない。
+
+**トレース伝播**　[非記録の Tracer](../tests/fixtures/otel/TelemetryTracerProbe.java) は親の明示指定、親なし、最初の `startSpan()` 時の暗黙の親に対応する。[W3C ヘッダーの比較](../tests/fixtures/otel/TelemetryTraceProbe.java) では、`traceparent` のバージョン・不正な ID・フラグ、`tracestate` の順序・重複・32件上限・作成済みの状態の保持を検証する。[伝播の設定](../tests/fixtures/otel/TelemetryPropagationProbe.java) では既定の no-op と `OpenTelemetry.propagating` を分けて検証する。SDK での記録・送信は引き続き対象に含める。
+
+**Baggage と複数の伝播処理**　[Baggage の値とメタデータ](../tests/fixtures/otel/TelemetryBaggageProbe.java) は Span と別のキーで Context に保持する。[W3C Baggage](../tests/fixtures/otel/TelemetryBaggageWireProbe.java) は UTF-8 のパーセント符号化、重複キー、複数行、64件と8,192バイトの境界を扱う。[複合プロパゲーター](../tests/fixtures/otel/TelemetryCompositeProbe.java) は指定順に実行し、抽出した Context を次の処理に渡す。アプリ独自の処理を重複して登録した場合の実行順も検証した。
+
+**計測無効時の API**　[Metrics](../tests/fixtures/otel/TelemetryMetricsProbe.java) は同期・非同期の計器を生成し、コールバックを保持・実行せずに登録解除を受け付ける。[Logs](../tests/fixtures/otel/TelemetryLogsProbe.java) は重大度とログレコードの組み立てに対応する。計測有効時の収集、コールバックの実行と解除、OTLP 出力は未実装。
+
+[OpenTelemetry の比較テスト](../tests/compare-otel.sh) はアプリの JAR に OpenTelemetry のクラスを含めずに実行し、7本とも上記5バージョンで 1.68.0 の標準出力と一致した（計35件）。不正な引数や壊れたパーセント表記に対する標準エラーへの警告は未対応。
+
 - [ ] Java 8・11・17・21・25 の各仕様に合わせて `java.lang.management` と `javax.management` およびそのサブパッケージを Rust で実装する。既存の [DynamicMBean の登録と操作](../src/wasm/bytecode/language/management/jmx/registry.rs) を拡張し、Standard MBean、MXBean、プラットフォーム MXBean の自動登録、Open MBean、Model MBean、クエリー、通知、クラスの読み込み、Monitor、Timer、Relation に対応する。
 - [ ] OpenTelemetry Java API（`opentelemetry-api`、`opentelemetry-context`、`opentelemetry-common`）を Rust で実装してランタイムに同梱する。Trace、Metrics、Logs、Baggage、伝播を扱う。Java スレッドごとの `Context` と `Scope`、`GlobalOpenTelemetry` の初期化、非同期計測のコールバックと解除を参照実装と比較する。
-- [ ] `java.rmi` モジュール全体（`javax.rmi.ssl` を含む）を移植対象と [Java SE の API 集計](../tests/JavaSeDeclarations.java) に戻す。`ObjectName`、`Attribute`、`Notification` などの直列化データを OpenJDK と相互に読み書きできるようにし、JRMP、リモート参照、分散 GC、RMI Registry、JNDI、TLS に対応する。
+- [ ] `java.rmi` モジュール全体（`javax.rmi.ssl` を含む）を移植対象と [Java SE の API 集計](../tests/JavaSeDeclarations.java) に戻した。残る型を実装し、`ObjectName`、`Attribute`、`Notification` などの直列化データを OpenJDK と相互に読み書きできるようにし、JRMP、リモート参照、分散 GC、RMI Registry、JNDI、TLS に対応する。
 - [ ] `javax.management.remote` と `javax.management.remote.rmi` のクライアントとサーバーを実装する。OpenJDK と javawc の役割を入れ替え、認証・認可、デシリアライズフィルター、属性の読み書き、操作呼び出し、通知、切断を検証する。JConsole からの接続も確認する。
 - [ ] 未設定、RMI のみ、OpenTelemetry のみ、両方有効の4通りで同じアプリを実行する。各構成でローカル JMX が動作し、無効な機能が専用スレッドや通信を開始しないこと、有効な機能が設定どおり動作することを確認する。[残課題一覧](#todo-jmx)。
 
@@ -99,7 +109,6 @@ JMX の登録状態と管理操作は `MBeanServer` が管理する。メモリ�
 | <a id="todo-formats"></a>[メッセージと数値の書式](#scope-formats) | 実装・検証 | MessageFormat の日時・リスト・コンパクト数値、サブフォーマッター操作と属性付きイテレーター。コンパクト数値の任意の書式配列、複数形と丸め境界を各ロケールで検証する。 |
 | <a id="todo-bundles"></a>[ResourceBundle](#scope-bundles) | 実装 | JDK 内部のバンドル、キャッシュのソフト参照、並行初期化。 |
 | <a id="todo-spi"></a>[java.text.spi](#scope-spi) | 実装 | CLDR 優先時の探索順序、親ロケールの検索、提供ロケール一覧の結合。 |
-| <a id="todo-scanner"></a>[Scanner](#scope-scanner) | 実装 | 少量ずつ返す Readable での未確定部分の再走査、全ロケールの数値の特殊表記と `match()` の内部キャプチャグループ。 |
 
 ### ファイル、設定、画像
 
@@ -323,9 +332,21 @@ Java 25 を基準とし、Java 8・11・17・21 も対象にする。クラス�
 
 **✅ MIDI の位置指定と SoundFont 2 を比較済み** Java 8・11・17・21・25 向けの `MidiSequencerProbe` と `MidiBankProbe` を OpenJDK 25 と比較した。音声出力に接続しないシーケンサーでテンポ変更をまたぐ経過時間、ループ範囲、開閉時の状態を確認。ファイル・入力ストリーム・URL からの SF2 読み込み、通常楽器と打楽器の検索、レイヤー、16 ビット PCM サンプル、破損ヘッダーの例外も一致。音源全体をメモリに保持する。DLS、24 ビット拡張、音声合成、実時間での再生は未対応。
 
-**✅ CDI の遅延解決を比較済み** `tests/compare-servlet-cdi-instance.sh` で `jakarta.enterprise` と `javax.enterprise` の WAR を Weld と比較した。`Instance<T>` の未解決・一意・曖昧の判定、例外、反復、クラス・型リテラル・修飾子による再選択、`@Nonbinding` を確認。CDI 4.1 では `Instance.Handle` の遅延生成、二重クローズ、`handlesStream()` も比較した。明示的な破棄は依存スコープに限る。
+**✅ CDI の遅延解決を比較済み** `tests/compare-servlet-cdi-instance.sh` で `jakarta.enterprise` と `javax.enterprise` の WAR を Weld と比較した。`Instance<T>` の未解決・一意・曖昧の判定、例外、反復、クラス・型リテラル・修飾子による再選択、`@Nonbinding` を確認。CDI 4.1 では `Instance.Handle` の遅延生成、二重クローズ、`handlesStream()` も比較した。
+
+**✅ CDI 4.1 の Bean 属性を比較済み** `tests/compare-servlet-cdi-metadata.sh` で `Instance.Handle.getBean()` の宣言クラス、スコープ、名前、代替 Bean、ステレオタイプ、修飾子と公開型を Weld と比較した。`@Typed`、継承した総称型、暗黙の `@Named` の名前解決、`@Nonbinding` 値の保持、属性参照時の生成数 0 を確認した。
+
+**✅ CDI の注入点を比較済み** `tests/compare-servlet-cdi-points.sh` で `Bean.getInjectionPoints()` の所有 Bean、宣言メンバー、修飾子、型、引数位置、フィールドの注釈と transient フラグを Weld と比較した。継承した型変数を解決し、オーバーライドされた初期化メソッドを除外する。管理 Bean は 5 件、プロデューサーは 1 件、依存のない Bean は 0 件で、参照中に Bean を生成しない。`Annotated.getTypeClosure()` と `AnnotatedMember.getDeclaringType()` を含む注釈付き型の完全なモデルは未対応。
+
+**✅ CDI の通常スコープの明示的な破棄を比較済み** `tests/compare-servlet-cdi-conversation.sh` でアプリケーション、リクエスト、セッション、会話の各スコープの `Instance.destroy()` を両名前空間で Weld と比較した。未使用時の遅延生成、同じプロキシ経由の再生成、依存 Bean の解放、プロデューサーの `@Disposes`、CDI 4.1 の `Handle.destroy()` と `close()` の重複防止を確認した。
+
+**✅ CDI の会話スコープを比較済み** `tests/compare-servlet-cdi-conversation.sh` で `jakarta` と `javax` の WAR それぞれ14リクエストを Weld の会話コンテキストと比較した。開始前後の Bean の同一性、自動採番、別セッションの同一 ID、重複時の例外、クエリー・フォームでの再開、非同期再ディスパッチ前後の状態、伝播抑止、終了、存在しない ID、`@PreDestroy` を確認した。直列化できない会話 Bean と直接の依存先をコンパイル時に拒否することも確認した。状態はメモリ上に置き、アイドル期限は次のセッションアクセス時に判定する。
+
+**✅ CDI のプロバイダー選択を比較済み** `tests/compare-cdi-spi.sh CdiProviderProbe` で Java 25 の両名前空間と Java 8 の `javax` について、`CDI` サブクラスからの `configuredProvider` と `discoveredProviders` の読み書き、優先順位、探索結果の変更禁止、キャッシュからの再選択と手動設定を OpenJDK と比較した。
 
 **✅ CDI コンテキストを比較済み** `tests/compare-cdi-spi.sh` でアプリ定義のコンテキスト、生成・解放、非アクティブ時の例外と宣言を確認した。`tests/compare-servlet-cdi-control.sh` で `RequestContextController` の所有権、再有効化、破棄、HTTP リクエスト中の動作を両名前空間で Weld と比較した。
+
+**✅ CDI 4.1 のビルド時拡張 API の直接呼び出しを比較済み** `tests/compare-cdi-build.sh` で Java 11・17・21・25 の各5ケースを OpenJDK と比較した。アプリによる拡張クラスの探索、型情報、構成変更、`@Enhancement` の既定値、ビルドサービスの優先順位・登録・失敗時の例外を検証した。同じ配備物の CDI プロバイダーはクラス ID の一致を確認してローカルで呼び出す。WAR 解析時に拡張フェーズを自動で実行し、結果を Bean の選択に反映する処理は未実装。
 
 **✅ CDI SE の起動と SPI の一部を比較済み** `tests/compare-cdi-spi.sh` で Java 25 の CDI 4.1 と旧 CDI 2.0 のプロバイダー探索（未登録・単一・複数・生成失敗）、Bean の生成と破棄、Observer・Configurator の既定メソッド、複数の `CDIProvider` からの選択と再利用を比較した。SE コンテナ本体はアプリ側で提供する。WAR の拡張機能のライフサイクルは未完了。
 
@@ -1394,7 +1415,7 @@ Java 11 以降では、`javawc-cli compile` と `run` の `--module-path` で通
 
 **✅ Scanner の文字列入力を比較済み** [正規表現の比較](../tests/compare-scanner-pattern.sh) と既存の ScannerProbe で OpenJDK 8・11・17・21・25 と照合した。String・Pattern を指定した hasNext と next、真偽値、match() のキャプチャと位置、失敗後の再読み取りを確認した。
 
-**✅ Scanner の逐次読み取りを比較済み** [比較テスト](../tests/compare-scanner-stream.sh) で Readable と InputStream を OpenJDK 8・11・17・21・25、Charset 指定を 11・17・21・25 と照合した。入力の遅延読み取り、分割された UTF-8・CRLF・区切り、長いトークン、ioException() と close() を確認した。[残課題「Scanner」](#todo-scanner)。
+**✅ Scanner の逐次読み取りを比較済み** [比較テスト](../tests/compare-scanner-stream.sh) で Readable と InputStream を OpenJDK 8・11・17・21・25、Charset 指定を 11・17・21・25 と照合した。入力の遅延読み取り、分割された UTF-8・CRLF・区切り、長いトークン、ioException() と close() を確認した。
 
 **✅ 最小値・最大値・畳み込みのコレクターを実装・比較済み** [比較テスト](../tests/compare-reducing-collectors.sh) で `minBy`、`maxBy`、`reducing` の 3 種のオーバーロードについて、空入力、同順位、null、部分結果の結合、`groupingBy` との組み合わせを OpenJDK 8・11・17・21・25 と照合した。
 
@@ -1442,13 +1463,13 @@ Java 11 以降では、`javawc-cli compile` と `run` の `--module-path` で通
 
 **✅ Scanner のファイル・チャネル入力を比較済み** [比較テスト](../tests/compare-scanner-files.sh) で `File`・`Path`・`ReadableByteChannel` の既定および文字コード名指定を OpenJDK 8・11・17・21・25、`Charset` 指定を 11・17・21・25 と照合した。ファイルが存在しない場合の例外、チャネルのクローズ、不正な UTF-8 の処理を確認した。ファイルは WASI で公開したディレクトリから読み込む。
 
-<a id="scope-scanner"></a>
+**✅ Scanner の短い読み取り** [1文字ずつ返す入力](../tests/fixtures/ScannerFragmentProbe.java) では、既定の空白区切りと行の読み取りで追加入力だけを調べ、境界に達した時点で照合を再開する。任意の正規表現は前後の文字で一致が変わり得るため、再照合を維持する。Java 25 用の変換前後の Wasm を同じ開発用 CLI で各6回交互に実行すると、ユーザー CPU 時間の中央値は 1.97 秒から 0.27 秒になった。出力は一致し、Wasm は 207 バイト増えた。この測定は細切れ入力のテストに限る。
 
 **✅ Scanner の可変長バッファ** [比較テスト](../tests/fixtures/ScannerWindowProbe.java)で、OpenJDK 8・11・17・21・25 と読み取り位置、上限、バッファの再利用、トークンの長さとハッシュを照合した。初期容量は1,024文字。満杯になったら消費済みの部分を詰め、詰められないときだけ容量を倍にする。65,536文字の単語で EOF を含む読み取りとバッファ確保が各65回から各8回に減った。最大211文字ずつ返すケースでは、確保が17回から3回になり、読み取りは JDK と同じ18回になった。
 
 Java 25 向けに変換した上記3ケースを含む Wasm を同じ開発用 CLI で実行した。各1回予熱後、実行順を入れ替えた各5回の中央値は起動込みで1.45秒から0.36秒、ピーク RSS は127,204 KiB から126,516 KiB。Wasm は332,021 B から334,358 B に増えた。拡張した領域は EOF・入出力エラー・close まで保持する。少量ずつ返す入力では、読み取りごとに未確定の文字列を作り直して走査するコストが残る。
 
-**✅ Scanner の数値読み取りを比較済み** [数値テスト](../tests/compare-scanner-number.sh) で OpenJDK 8・11・17・21・25 と照合した。整数 4 型、float、double、BigInteger、BigDecimal の hasNext と next、基数、米国・ドイツの数値表記、全角数字、範囲外の値を別の型で読み直す動作を確認した。[残課題「Scanner」](#todo-scanner)。
+**✅ Scanner の数値読み取りを比較済み** [数値テスト](../tests/compare-scanner-number.sh) で OpenJDK 8・11・17・21・25 と照合した。整数 4 型、float、double、BigInteger、BigDecimal の hasNext と next、基数、米国・ドイツの数値表記、全角数字、範囲外の値を別の型で読み直す動作を確認した。 `match()` の呼び出し時だけ数値のキャプチャを復元する。整数の35組、BigDecimal の124組、float・double の132組について、グループごとの開始・終了位置、文字列、未一致の null を検証した。桁区切り、指数、16進浮動小数点、NaN、Infinity、照合後のロケール変更、close 後の結果も比較した。[ロケール別のテスト](../tests/compare-scanner-locales.sh) では、OpenJDK 8・11・17・21・25 の NumberFormat が提供する全タグ（順に160・747・1,016・1,068・1,157件）で、負数や非数を含む11種類の入力を比較した。
 
 **✅ RandomGenerator の委譲を実装・比較済み** [比較テスト](../tests/compare-random-wrapper.sh) で Java 17・21・25 の `isDeprecated()`、Java 21・25 の `Random.from()` を照合。既存の Random と派生クラスの同一性、独自ジェネレーターへの範囲指定・バイト配列・乱数ストリームの委譲、再シード時の例外を確認した。ガウス分布と指数分布も独自実装に委譲する。ラッパーの直列化時は親クラスがシードの取得に失敗し、OpenJDK 21・25 と同じ NullPointerException とメッセージを返す。失敗前の部分出力は未比較。
 

@@ -17,12 +17,18 @@ with tempfile.TemporaryFile() as log:
             raise RuntimeError(output.decode())
         cookies = {}
         for target in sys.argv[3:] or ["/", "/"]:
-            client, _, path = target.rpartition("=")
+            # Only the optional client prefix is separated from the request URI.
+            client, path = ("", target) if target.startswith("/") else target.split("=", 1)
             if path == "/expired":
                 time.sleep(1.25)
             headers = {"Cookie": cookies[client]} if client in cookies else {}
             conn = http.client.HTTPConnection("127.0.0.1", int(match[1]), timeout=float(os.environ.get("JAVAWC_REQUEST_TIMEOUT", "10")))
-            conn.request("GET", path, headers=headers)
+            if path.startswith("POST "):
+                _, path, form = path.split(" ", 2)
+                headers["Content-Type"] = "application/x-www-form-urlencoded"
+                conn.request("POST", path, body=form, headers=headers)
+            else:
+                conn.request("GET", path, headers=headers)
             response = conn.getresponse()
             if client:
                 for cookie in response.headers.get_all("Set-Cookie", []):

@@ -1265,6 +1265,12 @@ pub mod regex {
     pub const SCANNER_OPEN: i32 = 2;
     pub const SCANNER_PRESENCE: i32 = 4;
     pub const SCANNER_NEED_INPUT: i32 = -3;
+    // The third ScannerScan result is a refill hint only on NEED_INPUT.
+    // Non-negative values from older runtimes mean one read at a time.
+    pub const REFILL_LINE: i32 = -1;
+    pub const REFILL_LEADING: i32 = -2;
+    pub const REFILL_TOKEN: i32 = -3;
+    pub const REFILL_PRESENCE: i32 = -4;
     // Low byte of the lazy numeric match descriptor. The upper bits
     // preserve the decimal separator in effect at the time of scanning.
     pub const SCANNER_INTEGER: i32 = 3;
@@ -2483,6 +2489,11 @@ pub enum Import {
     ServletDispatchEnd,
     ServletDispatchType,
     ServletDispatchAttributeNames,
+    ServletConversationStatus,
+    ServletConversationBegin,
+    ServletConversationId,
+    ServletConversationState,
+    ServletConversationBean,
     ServletSessionBean,
     ServletCurrentToken,
     ServletRequestBean,
@@ -2596,6 +2607,13 @@ pub enum Import {
     AcquireFence,
     ReleaseFence,
     ScannerNumberMatch,
+    ScannerAdvance,
+    RmiIdentity,
+    RmiIdentityText,
+    TraceHeader,
+    TraceState,
+    BaggageEncode,
+    BaggageDecode,
 }
 
 impl Import {
@@ -2883,6 +2901,13 @@ impl Import {
             Self::ScannerScan => "scanner-scan",
             Self::ScannerNumber => "scanner-number",
             Self::ScannerNumberMatch => "scanner-number-match",
+            Self::ScannerAdvance => "scanner-advance",
+            Self::RmiIdentity => "rmi-identity",
+            Self::RmiIdentityText => "rmi-identity-text",
+            Self::TraceHeader => "trace-header",
+            Self::TraceState => "trace-state",
+            Self::BaggageEncode => "baggage-encode",
+            Self::BaggageDecode => "baggage-decode",
             Self::StringTokenizerDelimiters => "string-tokenizer-delimiters",
             Self::StringTokenizerScan => "string-tokenizer-scan",
             Self::UuidGenerate => "uuid-generate",
@@ -3754,6 +3779,11 @@ impl Import {
             Self::ServletDispatchEnd => "servlet-dispatch-end",
             Self::ServletDispatchType => "servlet-dispatch-type",
             Self::ServletDispatchAttributeNames => "servlet-dispatch-attribute-names",
+            Self::ServletConversationStatus => "servlet-conversation-status",
+            Self::ServletConversationBegin => "servlet-conversation-begin",
+            Self::ServletConversationId => "servlet-conversation-id",
+            Self::ServletConversationState => "servlet-conversation-state",
+            Self::ServletConversationBean => "servlet-conversation-bean",
             Self::ServletSessionBean => "servlet-session-bean",
             Self::ServletCurrentToken => "servlet-current-token",
             Self::ServletRequestBean => "servlet-request-bean",
@@ -4453,6 +4483,13 @@ impl Import {
             Self::ScannerScan => (&[EXTERN_REF, EXTERN, I32, I32], &[I32, I32, I32]),
             Self::ScannerNumber => (&[ARRAY_REF, I32, I32, I32], &[NULLABLE_ARRAY]),
             Self::ScannerNumberMatch => (&[EXTERN_REF, I32, I32, I32, I32], &[EXTERN_REF, EXTERN_REF]),
+            Self::ScannerAdvance => (&[ARRAY_REF, I32, I32, I32], &[I32]),
+            Self::RmiIdentity => (&[I32], &[I32, I64, I32, I64]),
+            Self::RmiIdentityText => (&[I32, I64, I32, I64, I32, ARRAY_REF], &[ARRAY_REF]),
+            Self::BaggageEncode => (&[ARRAY_REF, ARRAY_REF, ARRAY_REF, I32], &[NULLABLE_ARRAY]),
+            Self::BaggageDecode => (&[ARRAY_REF, ARRAY_REF, I32], &[ARRAY_REF]),
+            Self::TraceHeader => (&[ARRAY_REF, I32], &[I32]),
+            Self::TraceState => (&[NULLABLE_ARRAY, NULLABLE_ARRAY, NULLABLE_ARRAY, I32], &[NULLABLE_ARRAY, I32]),
             Self::StringTokenizerDelimiters => (&[EXTERN_REF, NULLABLE_ARRAY], &[]),
             Self::StringTokenizerScan => (&[EXTERN_REF, I32], &[I64]),
             Self::UuidGenerate => (&[NULLABLE_ARRAY], &[I64, I64]),
@@ -6344,6 +6381,11 @@ impl Import {
             Self::ServletDispatchAttributeNames => {
                 (&[I64, ARRAY_REF, STRUCT_REF, ARRAY_REF], &[ARRAY_REF])
             }
+            Self::ServletConversationStatus => (&[], &[I32]),
+            Self::ServletConversationBegin => (&[I64, NULLABLE_ARRAY], &[I32]),
+            Self::ServletConversationId => (&[ARRAY_REF], &[NULLABLE_ARRAY]),
+            Self::ServletConversationState => (&[I32, I64], &[I64]),
+            Self::ServletConversationBean => (&[I32, EQ], &[EQ]),
             Self::ServletSessionBean => (&[I64, I32, EQ], &[EQ]),
             Self::ServletCurrentToken => (&[], &[I64]),
             Self::ServletRequestBean => (&[I32, EQ], &[EQ]),
@@ -7297,4 +7339,24 @@ pub mod affine {
     pub const TYPE: i32 = 0;
     pub const HASH: i32 = 1;
     pub const HASH_SIGNED_ZERO: i32 = 2;
+}
+
+
+/// Conversation operations shared by the WAR compiler and the Servlet host.
+pub mod conversation {
+    pub const ACTIVE: i32 = 0;
+    pub const INACTIVE: i32 = 1;
+    pub const MISSING: i32 = 2;
+    pub const BUSY: i32 = 3;
+    pub const END: i32 = 0;
+    pub const TRANSIENT: i32 = 1;
+    pub const TIMEOUT: i32 = 2;
+    pub const SET_TIMEOUT: i32 = 3;
+}
+
+pub mod trace_state {
+    pub const PARSE: i32 = 0;
+    pub const GET: i32 = 1;
+    pub const PUT: i32 = 2;
+    pub const REMOVE: i32 = 3;
 }

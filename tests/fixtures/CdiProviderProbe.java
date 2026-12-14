@@ -12,6 +12,29 @@ public class CdiProviderProbe {
         private final String value;
         Container(String value) { this.value = value; }
 
+        static void verifyProviderFields(CDI<Object> first) {
+            if (configuredProvider == null || configuredProvider.getCDI() != first)
+                throw new AssertionError("selected provider");
+            if (discoveredProviders.size() != 2
+                    || discoveredProviders.iterator().next() != configuredProvider)
+                throw new AssertionError("provider ordering");
+            try {
+                discoveredProviders.clear();
+                throw new AssertionError("mutable discovery set");
+            } catch (UnsupportedOperationException expected) {}
+            configuredProvider = null;
+            if (CDI.current() != first) throw new AssertionError("lost discovery cache");
+            Low replacement = new Low();
+            configuredProvider = null;
+            discoveredProviders = Collections.<CDIProvider>singleton(replacement);
+            if (CDI.current() != replacement.getCDI()) throw new AssertionError("replacement set");
+            High manual = new High();
+            CDI.setCDIProvider(manual);
+            if (configuredProvider != manual || CDI.current() != manual.getCDI())
+                throw new AssertionError("manual selection");
+            System.out.println("provider fields");
+        }
+
         public Object get() { return value; }
         public Iterator<Object> iterator() { return Collections.<Object>singleton(value).iterator(); }
         public BeanManager getBeanManager() { return null; }
@@ -47,6 +70,7 @@ public class CdiProviderProbe {
         System.out.println(current.get());
         System.out.println(current == CDI.current());
         System.out.println(current.isResolvable());
+        Container.verifyProviderFields(current);
         // BEGIN CDI 4
         System.out.println(current.getBeanContainer() == null);
         // END CDI 4

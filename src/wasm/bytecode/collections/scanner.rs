@@ -173,7 +173,7 @@ impl Method {
         (Class::ScannerStream, "estimateSize", "()J") => Self::Pipeline(pipeline::Operation::Estimate),
         (Class::ScannerStream, "characteristics", "()I") => Self::Pipeline(pipeline::Operation::Characteristics),
         (Class::ScannerStream, "run", "()V") => Self::Pipeline(pipeline::Operation::Close),
-        (Class::Scanner, "readInput", "()V") => Self::ReadInput,
+        (Class::Scanner, "readInput", "(I)V") => Self::ReadInput,
         (Class::Scanner, "<init>", "(Ljava/lang/String;)V") => Self::Init,
         (Class::Scanner, "hasNext" | "hasNextLine", "()Z") =>
             Self::Scan { line: name == "hasNextLine", consume: false },
@@ -384,7 +384,11 @@ impl Method {
                 });
                 code.push(W::End);
                 field(class, PLAIN_KIND, 0, &mut code);
-                code.extend([W::I32Const(abi::SCANNER_INTEGER), W::I32LtU, W::If(BlockType::Empty)]);
+                code.extend([
+                    W::I32Const(abi::SCANNER_INTEGER),
+                    W::I32LtU,
+                    W::If(BlockType::Empty),
+                ]);
                 set_field(class, INPUT, &mut code, |code| {
                     code.push(W::RefNull(RefType::EXTERNREF.heap_type))
                 });
@@ -421,7 +425,7 @@ fn read_call<R: Read + Seek>(class: u32, linker: &mut Linker<R>) -> Result<u32> 
             &MethodRef {
                 class: OWNER.name().into(),
                 name: "readInput".into(),
-                descriptor: "()V".into(),
+                descriptor: "(I)V".into(),
             },
             false,
         )?
@@ -483,7 +487,7 @@ fn search<R: Read + Seek>(
             W::I32Const(abi::SCANNER_OPEN),
             W::I32Mul,
             W::Call(linker.import(Import::ScannerScan)),
-            W::Drop,
+            W::LocalSet(LIMITED),
             W::LocalSet(END),
             W::Drop,
             W::LocalGet(END),
@@ -491,6 +495,7 @@ fn search<R: Read + Seek>(
             W::I32Eq,
             W::If(BlockType::Empty),
             W::LocalGet(0),
+            W::LocalGet(LIMITED),
             W::Call(read),
             W::Br(1),
             W::End,
@@ -583,6 +588,7 @@ fn search<R: Read + Seek>(
         W::End,
         W::End,
         W::LocalGet(0),
+        W::I32Const(0),
         W::Call(read),
         W::Br(0),
         W::End,
@@ -692,18 +698,27 @@ fn scan<R: Read + Seek>(
         W::I32Eq,
         W::If(BlockType::Empty),
     ]);
-    if consume && !line && !patterned && number.is_none() {
-        // Only the default whitespace delimiter is safe to skip again on
-        // retry. Arbitrary patterns may be sensitive to boundaries or context.
+    code.push(W::LocalGet(0));
+    if line {
+        code.push(W::LocalGet(after));
+    } else {
+        // Only the built-in delimiter has a context-free boundary test.
+        // An application Pattern must see every newly available prefix.
         let default = linker
             .object_constant(PATTERN, "scannerDefaultDelimiter")
             .index;
         field(class, DELIMITER, 0, code);
-        code.extend([W::GlobalGet(default), W::RefEq, W::If(BlockType::Empty)]);
-        set_field(class, POSITION, code, |code| code.push(W::LocalGet(begin)));
-        code.push(W::End);
+        code.extend([
+            W::GlobalGet(default),
+            W::RefEq,
+            W::If(BlockType::Result(ValType::I32)),
+        ]);
+        if consume && !patterned && number.is_none() {
+            set_field(class, POSITION, code, |code| code.push(W::LocalGet(begin)));
+        }
+        code.extend([W::LocalGet(after), W::Else, W::I32Const(0), W::End]);
     }
-    code.extend([W::LocalGet(0), W::Call(read), W::Br(1), W::End, W::End]);
+    code.extend([W::Call(read), W::Br(1), W::End, W::End]);
     if consume {
         set_field(class, POSITION, code, |code| code.push(W::LocalGet(after)));
         if legacy {
@@ -925,7 +940,11 @@ fn match_result<R: Read + Seek>(
     // Numeric conversion already validated the token. Only materialize
     // capture offsets for callers that actually request a MatchResult.
     field(class, PLAIN_KIND, 0, code);
-    code.extend([W::I32Const(abi::SCANNER_INTEGER), W::I32GeU, W::If(BlockType::Empty)]);
+    code.extend([
+        W::I32Const(abi::SCANNER_INTEGER),
+        W::I32GeU,
+        W::If(BlockType::Empty),
+    ]);
     field(class, INPUT, 0, code);
     code.extend([W::RefAsNonNull, W::LocalGet(2), W::LocalGet(3)]);
     field(class, PLAIN_KIND, 0, code);
@@ -1201,13 +1220,16 @@ fn read_input<R: Read + Seek>(
     code: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
     const CHUNK: i32 = 1024;
-    const BUF: u32 = 1;
-    const TEXT: u32 = 2;
-    const ERROR: u32 = 3;
-    const COUNT: u32 = 4;
-    const LENGTH: u32 = 5;
-    const DROP: u32 = 6;
-    const CAPACITY: u32 = 7;
+    const HINT: u32 = 1;
+    const BUF: u32 = 2;
+    const TEXT: u32 = 3;
+    const ERROR: u32 = 4;
+    const COUNT: u32 = 5;
+    const LENGTH: u32 = 6;
+    const DROP: u32 = 7;
+    const CAPACITY: u32 = 8;
+    const LAST: u32 = 9;
+    const PREVIOUS: u32 = 10;
     let readable = Builtin::Nio(nio::Class::Readable);
     let buffer = Builtin::Nio(nio::Class::Buffer);
     let array = virtual_call(BUFFER, "array", "()[C", linker)?;
@@ -1267,6 +1289,21 @@ fn read_input<R: Read + Seek>(
         )?),
         W::End,
         W::End,
+        W::LocalGet(LENGTH),
+        W::LocalGet(DROP),
+        W::I32Sub,
+        W::LocalTee(LENGTH),
+        W::LocalSet(LAST),
+        W::LocalGet(BUF),
+        W::Call(virtual_call(buffer, "capacity", "()I", linker)?),
+        W::LocalSet(CAPACITY),
+    ]);
+    set_field(class, WINDOW, code, |code| code.push(W::LocalGet(BUF)));
+    // A short read need not cause a full snapshot or regex search. Stop at
+    // the first possible boundary, EOF, exception, zero read or full buffer.
+    code.extend([
+        W::Block(BlockType::Empty),
+        W::Loop(BlockType::Empty),
         W::LocalGet(BUF),
         W::Call(virtual_call(
             buffer,
@@ -1274,9 +1311,7 @@ fn read_input<R: Read + Seek>(
             "()Ljava/nio/Buffer;",
             linker,
         )?),
-        W::LocalGet(LENGTH),
-        W::LocalGet(DROP),
-        W::I32Sub,
+        W::LocalGet(LAST),
         W::Call(virtual_call(
             buffer,
             "position",
@@ -1284,10 +1319,6 @@ fn read_input<R: Read + Seek>(
             linker,
         )?),
         W::Drop,
-    ]);
-    set_field(class, WINDOW, code, |code| code.push(W::LocalGet(BUF)));
-    // An IOException ends the input just like EOF. A zero read can retry.
-    code.extend([
         W::I32Const(-1),
         W::LocalSet(COUNT),
         W::Block(BlockType::Empty),
@@ -1303,24 +1334,45 @@ fn read_input<R: Read + Seek>(
             linker,
         )?),
         W::LocalSet(COUNT),
+        W::Br(2),
     ]);
-    finish_io(class, ERROR, linker, code);
+    exceptions::close_catch(code);
     code.extend([
+        W::LocalSet(ERROR),
+        W::Br(2),
+        W::End,
         W::LocalGet(COUNT),
         W::I32Const(0),
-        W::I32LtS,
-        W::If(BlockType::Empty),
-    ]);
-    set_field(class, OPEN, code, |code| code.push(W::I32Const(0)));
-    set_field(class, WINDOW, code, |code| code.push(W::RefNull(NULL_REF)));
-    code.extend([
-        W::Return,
-        W::End,
+        W::I32LeS,
+        W::BrIf(1),
+        W::LocalGet(LAST),
+        W::LocalTee(PREVIOUS),
         W::LocalGet(COUNT),
-        W::I32Eqz,
-        W::If(BlockType::Empty),
-        W::Return,
+        W::I32Add,
+        W::LocalTee(LAST),
+        W::LocalGet(CAPACITY),
+        W::I32GeU,
+        W::BrIf(1),
+        W::LocalGet(HINT),
+        W::I32Const(0),
+        W::I32GeS,
+        W::BrIf(1),
+        W::LocalGet(BUF),
+        W::Call(array),
+        cast(linker.classes.load("[C")?),
+        W::LocalGet(PREVIOUS),
+        W::LocalGet(LAST),
+        W::LocalGet(HINT),
+        W::Call(linker.import(Import::ScannerAdvance)),
+        W::LocalTee(HINT),
+        W::BrIf(0),
         W::End,
+        W::End,
+        // Publish successful reads before handling a subsequent exception.
+        W::LocalGet(LAST),
+        W::LocalGet(LENGTH),
+        W::I32Ne,
+        W::If(BlockType::Empty),
         W::LocalGet(DROP),
         W::If(BlockType::Empty),
     ]);
@@ -1330,11 +1382,7 @@ fn read_input<R: Read + Seek>(
         W::LocalGet(BUF),
         W::Call(array),
         W::I32Const(0),
-        W::LocalGet(LENGTH),
-        W::LocalGet(DROP),
-        W::I32Sub,
-        W::LocalGet(COUNT),
-        W::I32Add,
+        W::LocalGet(LAST),
         W::Call(static_call(
             class,
             Builtin::String,
@@ -1351,13 +1399,33 @@ fn read_input<R: Read + Seek>(
         code.extend(standard::text(TEXT, string, chars));
         code.push(W::Call(linker.import(Import::ScannerSource)));
     });
-    Ok(vec![
-        PAYLOAD,
-        PAYLOAD,
-        PAYLOAD,
-        ValType::I32,
-        ValType::I32,
-        ValType::I32,
-        ValType::I32,
-    ])
+    let io = linker.exception(Builtin::IOException);
+    code.extend([
+        W::End,
+        W::LocalGet(ERROR),
+        W::RefIsNull,
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+        W::LocalGet(ERROR),
+        W::RefTestNonNull(wasm_encoder::HeapType::Concrete(io)),
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+        W::LocalGet(ERROR),
+        W::Throw(exceptions::TAG),
+        W::End,
+    ]);
+    set_field(class, FAILURE, code, |code| code.push(W::LocalGet(ERROR)));
+    code.extend([
+        W::End,
+        W::LocalGet(COUNT),
+        W::I32Const(0),
+        W::I32LtS,
+        W::If(BlockType::Empty),
+    ]);
+    set_field(class, OPEN, code, |code| code.push(W::I32Const(0)));
+    set_field(class, WINDOW, code, |code| code.push(W::RefNull(NULL_REF)));
+    code.push(W::End);
+    let mut locals = vec![PAYLOAD; 3];
+    locals.extend([ValType::I32; 6]);
+    Ok(locals)
 }
