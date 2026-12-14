@@ -63,6 +63,44 @@ public class ExchangerProbe {
         }
     }
 
+    // Pairing order is unspecified. Every exchange must still be reciprocal,
+    // even if the next pair completes before the previous waiter resumes.
+    static void contention() throws InterruptedException {
+        Exchanger<Object> x = new Exchanger<>();
+        int participants = 12;
+        for (int round = 0; round < 4; round++) {
+            Object[] sent = new Object[participants];
+            Object[] received = new Object[participants];
+            Thread[] group = new Thread[participants];
+            CountDownLatch ready = new CountDownLatch(participants);
+            CountDownLatch start = new CountDownLatch(1);
+            for (int i = 0; i < participants; i++) {
+                final int id = i;
+                sent[id] = new Object();
+                group[id] = new Thread(() -> {
+                    try {
+                        ready.countDown();
+                        start.await();
+                        received[id] = x.exchange(sent[id], 5, TimeUnit.SECONDS);
+                    } catch (InterruptedException | TimeoutException e) {
+                        throw new AssertionError(e);
+                    }
+                });
+                group[id].start();
+            }
+            ready.await();
+            start.countDown();
+            for (Thread t : group) t.join();
+            for (int i = 0; i < participants; i++) {
+                int peer = 0;
+                while (peer < participants && received[i] != sent[peer]) peer++;
+                if (peer == participants || peer == i || received[peer] != sent[i])
+                    throw new AssertionError("unmatched participant " + i);
+            }
+        }
+        System.out.println("reciprocal pairs");
+    }
+
     static void queue() throws InterruptedException {
         SynchronousQueue<String> q = new SynchronousQueue<>();
         System.out.println(q.poll(1, TimeUnit.MILLISECONDS));
@@ -93,6 +131,7 @@ public class ExchangerProbe {
         unavailable(x, 0);
         exchange(x);
         unavailable(x, 0);
+        contention();
         queue();
     }
 }

@@ -3,11 +3,14 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use javawc::wasm::archive_runtime::{self as abi, Import, cookie::*};
-use jiff::{fmt::strtime::BrokenDownTime, tz::Offset};
 use wasmtime::{Caller, Linker, Result, Rooted, StructRef, Val, error::Context};
 
 use super::{GuestArray, array, array_field, char_array, string, struct_like, structure};
-use crate::runtime_cli::archive::object::Payload as _;
+use crate::runtime_cli::archive::{
+    big_integer::digit,
+    calendar::civil::{CUTOVER, MILLIS_PER_DAY, civil, month_length, on_calendar, weekday},
+    object::Payload as _,
+};
 
 pub(super) type Object = Rooted<StructRef>;
 type Outcome = (i32, Option<GuestArray>, Option<Object>);
@@ -151,8 +154,12 @@ impl Cookie {
     }
 
     pub(super) fn expired(&self) -> bool {
-        self.max_age == 0 || self.max_age > 0 && (now() - self.created) / 1000 > self.max_age
+        expired(self.max_age, self.created)
     }
+}
+
+pub(super) fn expired(max_age: i64, created: i64) -> bool {
+    max_age == 0 || max_age > 0 && (now() - created) / 1000 > max_age
 }
 
 pub(super) fn now() -> i64 {
@@ -271,6 +278,9 @@ fn valid_name(name: &str) -> bool {
 }
 
 fn unquote(value: &str) -> &str {
+    if value.len() <= 2 {
+        return value;
+    }
     for quote in ['"', '\''] {
         if let Some(value) = value
             .strip_prefix(quote)
@@ -348,18 +358,18 @@ fn parse_one(header: &str, version: i32) -> std::result::Result<Cookie, i32> {
             "secure" => cookie.flags |= SECURE,
             "httponly" => cookie.flags |= HTTP_ONLY,
             "max-age" => {
-                let age = value.and_then(|age| age.parse().ok()).ok_or(INVALID_AGE)?;
+                let age = value.and_then(decimal).ok_or(INVALID_AGE)?;
                 if cookie.max_age == -1 {
                     cookie.max_age = age;
                 }
             }
             "expires" if cookie.max_age == -1 => {
-                cookie.max_age = value
-                    .and_then(expiry)
-                    .map_or(0, |expires| (expires - cookie.created).max(0) / 1000);
+                cookie.max_age = value.and_then(expiry).map_or(0, |expires| {
+                    expires.saturating_sub(cookie.created).max(0) / 1000
+                });
             }
             "version" => {
-                if matches!(value.and_then(|number| number.parse::<i32>().ok()), Some(number) if !matches!(number, 0 | 1))
+                if matches!(value.and_then(decimal).and_then(|number| i32::try_from(number).ok()), Some(number) if !matches!(number, 0 | 1))
                 {
                     return Err(INVALID_VERSION);
                 }
@@ -370,28 +380,215 @@ fn parse_one(header: &str, version: i32) -> std::result::Result<Cookie, i32> {
     Ok(cookie)
 }
 
-fn expiry(value: &str) -> Option<i64> {
-    [
-        "%a, %d-%b-%Y %T GMT",
-        "%a, %d %b %Y %T GMT",
-        "%a %b %d %Y %T GMT%z",
-        "%A, %d-%b-%Y %T GMT",
-        "%A, %d %b %Y %T GMT",
-        "%A %b %d %Y %T GMT%z",
-    ]
-    .into_iter()
-    .find_map(|format| {
-        let (mut date, _) = BrokenDownTime::parse_prefix(format, value).ok()?;
-        let year = date.year()?;
-        // Java's cookie date parser uses 1970 through 2069 for short years.
-        if (0..100).contains(&year) {
-            let year = if year < 70 { 2000 + year } else { 1900 + year };
-            date.set_year(Some(year)).ok()?;
+pub(super) fn decimal(mut input: &str) -> Option<i64> {
+    let (number, _) = take_decimal(&mut input)?;
+    input.is_empty().then_some(number)
+}
+
+fn take_decimal(input: &mut &str) -> Option<(i64, usize)> {
+    let negative = input.starts_with('-');
+    let unsigned = input.strip_prefix(['-', '+']).unwrap_or(input);
+    let mut number = 0i64;
+    let mut length = 0;
+    let mut end = 0;
+    for character in unsigned.chars() {
+        let Some(value) = u16::try_from(u32::from(character))
+            .ok()
+            .and_then(|unit| digit(unit, 10))
+        else {
+            break;
+        };
+        // Accumulate negatively so Long.MIN_VALUE is representable throughout.
+        number = number.checked_mul(10)?.checked_sub(i64::from(value))?;
+        length += 1;
+        end += character.len_utf8();
+    }
+    if length == 0 {
+        return None;
+    }
+    *input = &unsigned[end..];
+    Some((
+        if negative {
+            number
+        } else {
+            number.checked_neg()?
+        },
+        length,
+    ))
+}
+
+const WEEKDAYS: [&str; 7] = [
+    "Sunday",
+    "Monday",
+    "Tuesday",
+    "Wednesday",
+    "Thursday",
+    "Friday",
+    "Saturday",
+];
+const MONTHS: [&str; 12] = [
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
+];
+
+fn expiry(input: &str) -> Option<i64> {
+    let dates = [Some("-"), Some(" "), None].map(|separator| ExpiryDate::parse(input, separator));
+    // A literal year must get the first chance, including for two-digit input.
+    for date in dates.iter().flatten() {
+        if let Some(millis) = date.millis(date.year) {
+            return Some(millis);
         }
-        let offset = date.offset().unwrap_or(Offset::UTC);
-        let timestamp = offset.to_timestamp(date.to_datetime().ok()?).ok()?;
-        Some(timestamp.as_millisecond())
+    }
+    dates.into_iter().flatten().find_map(|date| {
+        if date.year_digits != 2 || !(0..100).contains(&date.year) {
+            return None;
+        }
+        let millis = date.millis(cookie_year(date.year))?;
+        // The final century adjustment uses the UTC calendar, after applying the offset.
+        let utc_day = millis.div_euclid(MILLIS_PER_DAY);
+        let (year, month, day) = civil(utc_day, CUTOVER);
+        let adjusted = on_calendar(cookie_year(year % 100), month, day, true);
+        Some(millis + (adjusted - utc_day) * MILLIS_PER_DAY)
     })
+}
+
+fn cookie_year(year: i64) -> i64 {
+    if year < 70 { 2000 + year } else { 1900 + year }
+}
+
+#[derive(Clone, Copy)]
+struct ExpiryDate {
+    weekday: i64,
+    day: i64,
+    month: i64,
+    year: i64,
+    year_digits: usize,
+    millis_in_day: i64,
+    offset: i64,
+}
+
+impl ExpiryDate {
+    fn parse(mut input: &str, separator: Option<&str>) -> Option<Self> {
+        let weekday = date_name(&mut input, &WEEKDAYS)?;
+        let (day, month) = if let Some(separator) = separator {
+            input = input.strip_prefix(", ")?;
+            let (day, _) = date_number(&mut input)?;
+            input = input.strip_prefix(separator)?;
+            (day, date_name(&mut input, &MONTHS)?)
+        } else {
+            input = input.strip_prefix(' ')?;
+            let month = date_name(&mut input, &MONTHS)?;
+            input = input.strip_prefix(' ')?;
+            (date_number(&mut input)?.0, month)
+        };
+        input = input.strip_prefix(separator.unwrap_or(" "))?;
+        let (year, year_digits) = date_number(&mut input)?;
+        input = input.strip_prefix(' ')?;
+        let (hour, _) = date_number(&mut input)?;
+        input = input.strip_prefix(':')?;
+        let (minute, _) = date_number(&mut input)?;
+        input = input.strip_prefix(':')?;
+        let (second, _) = date_number(&mut input)?;
+        input = input.strip_prefix(" GMT")?;
+        if !(0..24).contains(&hour) || !(0..60).contains(&minute) || !(0..60).contains(&second) {
+            return None;
+        }
+        let offset = if separator.is_none() {
+            date_offset(input)?
+        } else {
+            0
+        };
+        Some(Self {
+            weekday,
+            day,
+            month,
+            year,
+            year_digits,
+            millis_in_day: ((hour * 60 + minute) * 60 + second) * 1000,
+            offset,
+        })
+    }
+
+    fn millis(self, year: i64) -> Option<i64> {
+        if !(1..=292_278_994).contains(&year) || !(1..=31).contains(&self.day) {
+            return None;
+        }
+        let gregorian = on_calendar(year, self.month, self.day, true) >= CUTOVER;
+        if self.day > month_length(year, self.month, gregorian) {
+            return None;
+        }
+        let day = on_calendar(year, self.month, self.day, gregorian);
+        if (!gregorian && day >= CUTOVER) || self.weekday != weekday(day) {
+            return None;
+        }
+        day.checked_mul(MILLIS_PER_DAY)?
+            .checked_add(self.millis_in_day - self.offset)
+    }
+}
+
+fn date_number(input: &mut &str) -> Option<(i64, usize)> {
+    *input = input.trim_start_matches([' ', '\t']);
+    if input.starts_with('+') {
+        return None;
+    }
+    take_decimal(input)
+}
+
+fn date_name(input: &mut &str, names: &[&str]) -> Option<i64> {
+    let text = input.trim_start_matches([' ', '\t']);
+    let end = text
+        .find(|ch: char| !ch.is_ascii_alphabetic())
+        .unwrap_or(text.len());
+    let (name, rest) = text.split_at(end);
+    let index = names.iter().position(|full| {
+        name.eq_ignore_ascii_case(full) || name.eq_ignore_ascii_case(&full[..3])
+    })?;
+    *input = rest;
+    Some(index as i64 + 1)
+}
+
+fn date_offset(input: &str) -> Option<i64> {
+    let input = input.trim_start_matches([' ', '\t']);
+    let prefix = input.get(..3)?;
+    if prefix.eq_ignore_ascii_case("UTC") {
+        return Some(0);
+    }
+    let gmt = prefix.eq_ignore_ascii_case("GMT");
+    let input = if gmt { &input[3..] } else { input };
+    let negative = input.starts_with('-');
+    let Some(value) = input.strip_prefix(['-', '+']) else {
+        return gmt.then_some(0);
+    };
+    let (hour, minute) = if gmt {
+        value
+            .split_once(':')
+            .filter(|(hour, _)| matches!(hour.len(), 1 | 2))?
+    } else {
+        value.split_at_checked(2)?
+    };
+    let minute = minute.get(..2)?;
+    if !hour
+        .bytes()
+        .chain(minute.bytes())
+        .all(|byte| byte.is_ascii_digit())
+    {
+        return None;
+    }
+    let hour = hour.parse::<i64>().ok()?;
+    let minute = minute.parse::<i64>().ok()?;
+    let offset = hour * 60 + minute;
+    let offset = if negative { -offset } else { offset };
+    (minute < 60 && (-13 * 60..=14 * 60).contains(&offset)).then_some(offset * 60_000)
 }
 
 pub(super) fn domain_matches(domain: Option<&str>, host: Option<&str>, old_cookie: bool) -> bool {
@@ -399,11 +596,11 @@ pub(super) fn domain_matches(domain: Option<&str>, host: Option<&str>, old_cooki
         return false;
     };
     let local = domain.eq_ignore_ascii_case(".local");
+    let embedded = domain.strip_prefix('.').unwrap_or(domain);
     if !local
-        && !domain
-            .trim_start_matches('.')
-            .trim_end_matches('.')
-            .contains('.')
+        && !embedded
+            .split_once('.')
+            .is_some_and(|(_, suffix)| !suffix.is_empty())
     {
         return false;
     }

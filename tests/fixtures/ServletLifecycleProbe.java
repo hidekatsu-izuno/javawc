@@ -10,8 +10,8 @@ public final class ServletLifecycleProbe {
     public static final class Listener implements ServletContextListener {
         @PostConstruct private void setup() { events += "listener "; }
         public void contextInitialized(ServletContextEvent event) { events += "context "; }
-        public void contextDestroyed(ServletContextEvent event) { events += "context-end "; }
-        @PreDestroy private void release() { events += "listener-end "; }
+        public void contextDestroyed(ServletContextEvent event) { System.err.println("lifecycle-stop context-end"); }
+        @PreDestroy private void release() { System.err.println("lifecycle-stop listener-end"); }
     }
 
     public static final class Gate implements Filter {
@@ -21,8 +21,8 @@ public final class ServletLifecycleProbe {
                 throws IOException, ServletException {
             chain.doFilter(request, response);
         }
-        public void destroy() { events += "gate-end "; }
-        @PreDestroy private void release() { events += "filter-end "; }
+        public void destroy() { System.err.println("lifecycle-stop gate-end"); }
+        @PreDestroy private void release() { System.err.println("lifecycle-stop filter-end"); }
     }
 
     public static class Base extends HttpServlet {

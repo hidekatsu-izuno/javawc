@@ -59,6 +59,9 @@ public class ContentFactoryProbe {
         System.out.println(c.getContent(types));
         System.out.println(c.getContent(new Class[]{Number.class}));
         System.out.println(c.getContent(new Class[0]));
+        c.type = "text/plain; charset=UTF-8";
+        System.out.println(c.getContent());
+        System.out.println(c.getContent(types));
         c.type = "application/typed";
         System.out.println(c.getContent(types));
         c.type = "application/fallback";

@@ -10,8 +10,21 @@ pub(super) struct Sum {
     wide: Option<Wide>,
     owner: Option<u32>,
     verified: usize,
-    rate: Option<(i64, i64)>,
+    rate: Option<Rate>,
     rounding_init: Option<u32>,
+}
+
+#[derive(Clone, Copy)]
+struct Rate {
+    factor: i64,
+    divisor: i64,
+    rounding: Rounding,
+}
+
+#[derive(Clone, Copy)]
+enum Rounding {
+    HalfEven,
+    Bias { positive: i64, negative: i64 },
 }
 
 struct Wide {
@@ -154,7 +167,6 @@ impl Sum {
             ] if scale == output
                 && scale.checked_add(*places).is_some()
                 && field.class == "java/math/RoundingMode"
-                && field.name == "HALF_EVEN"
                 && field.descriptor == "Ljava/math/RoundingMode;"
                 && decimal_call(factory, "valueOf", "(JI)Ljava/math/BigDecimal;")
                 && decimal_call(
@@ -174,7 +186,26 @@ impl Sum {
                 if factor.unsigned_abs() > (2 * divisor) as u64 {
                     return None;
                 }
-                Some((*factor, divisor))
+                // Signed division truncates toward zero. Adjust the dividend
+                // by at most divisor - 1, safely below the i64 limit above.
+                let away = divisor - 1;
+                let half = divisor / 2;
+                let bias = |positive, negative| Rounding::Bias { positive, negative };
+                let rounding = match field.name.as_str() {
+                    "HALF_EVEN" => Rounding::HalfEven,
+                    "HALF_UP" => bias(half, -half),
+                    "HALF_DOWN" => bias(half - 1, 1 - half),
+                    "UP" => bias(away, -away),
+                    "DOWN" => bias(0, 0),
+                    "CEILING" => bias(away, 0),
+                    "FLOOR" => bias(0, -away),
+                    _ => return None, // UNNECESSARY can throw on any row.
+                };
+                Some(Rate {
+                    factor: *factor,
+                    divisor,
+                    rounding,
+                })
             }
             _ => return None,
         };
@@ -267,7 +298,7 @@ impl Sum {
             W::Call(link.initialize(owner)),
         ]);
         if let Some(init) = self.rounding_init {
-            // An empty input never reaches getstatic RoundingMode.HALF_EVEN.
+            // An empty input never reaches the RoundingMode field read.
             code.extend([
                 W::LocalGet(0),
                 cast(),
@@ -344,8 +375,8 @@ impl Sum {
             ]);
         } else {
             code.push(W::I64ExtendI32S);
-            if let Some((factor, divisor)) = self.rate {
-                rounded_product(factor, divisor, locals, &mut code);
+            if let Some(rate) = self.rate {
+                rounded_product(rate, locals, &mut code);
             }
             code.push(op);
         }
@@ -366,15 +397,35 @@ impl Sum {
     }
 }
 
-// For an even divisor, 2*abs(remainder) + (quotient & 1) > divisor
-// selects exactly the cases rounded away from zero, including odd ties.
-fn rounded_product(factor: i64, divisor: i64, locals: &mut Locals, code: &mut Instructions) {
+fn rounded_product(rate: Rate, locals: &mut Locals, code: &mut Instructions) {
+    let Rate {
+        factor,
+        divisor,
+        rounding,
+    } = rate;
     let x = locals.index(Location::Temporary(2), Value::Long);
+    code.extend([W::I64Const(factor), W::I64Mul]);
+    if let Rounding::Bias { positive, negative } = rounding {
+        if positive != 0 || negative != 0 {
+            code.extend([
+                W::LocalTee(x),
+                W::I64Const(negative),
+                W::I64Const(positive),
+                W::LocalGet(x),
+                W::I64Const(0),
+                W::I64LtS,
+                W::Select,
+                W::I64Add,
+            ]);
+        }
+        code.extend([W::I64Const(divisor), W::I64DivS]);
+        return;
+    }
+    // For HALF_EVEN, 2*abs(remainder) + (quotient & 1) > divisor
+    // selects exactly the cases rounded away from zero, including odd ties.
     let q = locals.index(Location::Temporary(3), Value::Long);
     let sign = locals.index(Location::Temporary(4), Value::Long);
     code.extend([
-        W::I64Const(factor),
-        W::I64Mul,
         W::LocalTee(x),
         W::I64Const(63),
         W::I64ShrS,

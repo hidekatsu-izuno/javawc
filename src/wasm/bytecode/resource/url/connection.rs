@@ -105,6 +105,7 @@ pub(in crate::wasm::bytecode) enum Method {
     NoLastModified,
     RequestHeader(bool),
     CurrentUrl,
+    Permission,
     Connect,
     Disconnect,
     Response,
@@ -131,6 +132,11 @@ pub(in crate::wasm::bytecode) enum Method {
 
 impl Method {
     const BASE: &[(&str, &str, Self)] = &[
+        (
+            "getPermission",
+            "()Ljava/security/Permission;",
+            Self::Permission,
+        ),
         ("<init>", "(Ljava/net/URL;)V", Self::Constructor),
         ("getFileNameMap", content::GET_MAP, Self::GetMap),
         ("setFileNameMap", "(Ljava/net/FileNameMap;)V", Self::SetMap),
@@ -275,6 +281,11 @@ impl Method {
         ("addRequestProperty", SET_HEADER, Self::RequestHeader(true)),
     ];
     const HTTP: &[(&str, &str, Self)] = &[
+        (
+            "getPermission",
+            "()Ljava/security/Permission;",
+            Self::Permission,
+        ),
         (
             "setFixedLengthStreamingMode",
             "(I)V",
@@ -422,6 +433,11 @@ impl Method {
         ),
     ];
     const FILE: &[(&str, &str, Self)] = &[
+        (
+            "getPermission",
+            "()Ljava/security/Permission;",
+            Self::Permission,
+        ),
         ("getContentType", STRING, Self::FileType),
         ("getHeaderField", STRING_KEY, Self::FileHeader),
         ("connect", "()V", Self::FileInput(false)),
@@ -489,6 +505,11 @@ impl Method {
                 &[("createContentHandler", content::CREATE, Self::Abstract)]
             }
             Builtin::UrlConnection => Self::BASE,
+            Builtin::ArchiveJarUrlConnection => &[(
+                "getPermission",
+                "()Ljava/security/Permission;",
+                Self::Permission,
+            )],
             Builtin::HttpUrlConnection => Self::HTTP,
             Builtin::LiveHttpUrlConnection => Self::LIVE_HTTP,
             Builtin::FileUrlConnection => Self::FILE,
@@ -624,6 +645,9 @@ impl Method {
                 Vec::new()
             }
             Self::RequestHeader(set) => base_header(base, set, linker, &mut code)?,
+            Self::Permission => {
+                super::super::url_loader::permissions::connection(class, base, linker, &mut code)?
+            }
             Self::CurrentUrl => current_url(base, linker, &mut code)?,
             Self::Connect | Self::Response => {
                 number(

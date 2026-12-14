@@ -27,8 +27,9 @@ public final class ServletReferenceServer {
             connector.addUpgradeProtocol(new Http2Protocol());
         }
         boolean listeners = args.length > 2 && args[2].equals("--listeners");
-        boolean controlledStop = args.length > 2 && args[2].equals("--listener-failure");
-        if (listeners || controlledStop || (args.length > 2 && args[2].equals("--lifecycle"))) {
+        boolean controlledStop = args.length > 2 &&
+                (args[2].equals("--listener-failure") || args[2].equals("--lifecycle"));
+        if (listeners || controlledStop) {
             server.enableNaming();
         }
         String mount = args.length > 3 && args[2].equals("--context-path") ? args[3] : "";

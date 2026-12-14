@@ -1,0 +1,109 @@
+E		javax_imageio_1.0	2	0	0	null
+E	javax_imageio_1.0	Chroma	2	0	0	Chroma (color) information
+E	Chroma	ColorSpaceType	0	0	0	The raw color space of the image
+A	ColorSpaceType	name	16	0	true	null	null	null	XYZ|Lab|Luv|YCbCr|Yxy|YCCK|PhotoYCC|RGB|GRAY|HSV|HLS|CMYK|CMY|2CLR|3CLR|4CLR|5CLR|6CLR|7CLR|8CLR|9CLR|ACLR|BCLR|CCLR|DCLR|ECLR|FCLR	null
+E	Chroma	NumChannels	0	0	0	The number of channels in the raw image, including alpha
+A	NumChannels	value	32	2	true	null	0	2147483647		null
+E	Chroma	Gamma	0	0	0	The image gamma
+A	Gamma	value	1	3	true	null	null	null		null
+E	Chroma	BlackIsZero	0	0	0	True if smaller values represent darker shades
+A	BlackIsZero	value	16	1	true	TRUE	null	null	TRUE|FALSE	null
+E	Chroma	Palette	5	0	2147483647	Palette-color information
+E	Palette	PaletteEntry	0	0	0	A palette entry
+A	PaletteEntry	index	1	2	true	null	null	null		The index of the palette entry
+A	PaletteEntry	red	1	2	true	null	null	null		The red value for the palette entry
+A	PaletteEntry	green	1	2	true	null	null	null		The green value for the palette entry
+A	PaletteEntry	blue	1	2	true	null	null	null		The blue value for the palette entry
+A	PaletteEntry	alpha	1	2	false	255	null	null		The alpha value for the palette entry
+E	Chroma	BackgroundIndex	0	0	0	A palette index to be used as a background
+A	BackgroundIndex	value	1	2	true	null	null	null		null
+E	Chroma	BackgroundColor	0	0	0	An RGB triple to be used as a background
+A	BackgroundColor	red	1	2	true	null	null	null		The red background value
+A	BackgroundColor	green	1	2	true	null	null	null		The green background value
+A	BackgroundColor	blue	1	2	true	null	null	null		The blue background value
+E	javax_imageio_1.0	Compression	2	0	0	Compression information
+E	Compression	CompressionTypeName	0	0	0	The name of the compression scheme in use
+A	CompressionTypeName	value	1	0	true	null	null	null		null
+E	Compression	Lossless	0	0	0	True if the compression scheme is lossless
+A	Lossless	value	16	1	true	TRUE	null	null	TRUE|FALSE	null
+E	Compression	NumProgressiveScans	0	0	0	The number of progressive scans used in the image encoding
+A	NumProgressiveScans	value	1	2	true	null	null	null		null
+E	Compression	BitRate	0	0	0	The estimated bit rate of the compression scheme
+A	BitRate	value	1	3	true	null	null	null		null
+E	javax_imageio_1.0	Data	2	0	0	Information on the image layout
+E	Data	PlanarConfiguration	0	0	0	The organization of image samples in the stream
+A	PlanarConfiguration	value	16	0	true	null	null	null	PixelInterleaved|PlaneInterleaved|LineInterleaved|TileInterleaved	null
+E	Data	SampleFormat	0	0	0	The numeric format of image samples
+A	SampleFormat	value	16	0	true	null	null	null	SignedIntegral|UnsignedIntegral|Real|Index	null
+E	Data	BitsPerSample	0	0	0	The number of bits per sample
+A	BitsPerSample	value	32	2	true	null	1	2147483647		A list of integers, one per channel
+E	Data	SignificantBitsPerSample	0	0	0	The number of significant bits per sample
+A	SignificantBitsPerSample	value	32	2	true	null	1	2147483647		A list of integers, one per channel
+E	Data	SampleMSB	0	0	0	The position of the most significant bit of each sample
+A	SampleMSB	value	32	2	true	null	1	2147483647		A list of integers, one per channel
+E	javax_imageio_1.0	Dimension	2	0	0	Dimension information
+E	Dimension	PixelAspectRatio	0	0	0	The width of a pixel divided by its height
+A	PixelAspectRatio	value	1	3	true	null	null	null		null
+E	Dimension	ImageOrientation	0	0	0	The desired orientation of the image in terms of flips and counter-clockwise rotations
+A	ImageOrientation	value	16	0	true	null	null	null	Normal|Rotate90|Rotate180|Rotate270|FlipH|FlipV|FlipHRotate90|FlipVRotate90	null
+E	Dimension	HorizontalPixelSize	0	0	0	The width of a pixel, in millimeters, as it should be rendered on media
+A	HorizontalPixelSize	value	1	3	true	null	null	null		null
+E	Dimension	VerticalPixelSize	0	0	0	The height of a pixel, in millimeters, as it should be rendered on media
+A	VerticalPixelSize	value	1	3	true	null	null	null		null
+E	Dimension	HorizontalPhysicalPixelSpacing	0	0	0	The horizontal distance in the subject of the image, in millimeters, represented by one pixel at the center of the image
+A	HorizontalPhysicalPixelSpacing	value	1	3	true	null	null	null		null
+E	Dimension	VerticalPhysicalPixelSpacing	0	0	0	The vertical distance in the subject of the image, in millimeters, represented by one pixel at the center of the image
+A	VerticalPhysicalPixelSpacing	value	1	3	true	null	null	null		null
+E	Dimension	HorizontalPosition	0	0	0	The horizontal position, in millimeters, where the image should be rendered on media 
+A	HorizontalPosition	value	1	3	true	null	null	null		null
+E	Dimension	VerticalPosition	0	0	0	The vertical position, in millimeters, where the image should be rendered on media 
+A	VerticalPosition	value	1	3	true	null	null	null		null
+E	Dimension	HorizontalPixelOffset	0	0	0	The horizontal position, in pixels, where the image should be rendered onto a raster display
+A	HorizontalPixelOffset	value	1	2	true	null	null	null		null
+E	Dimension	VerticalPixelOffset	0	0	0	The vertical position, in pixels, where the image should be rendered onto a raster display
+A	VerticalPixelOffset	value	1	2	true	null	null	null		null
+E	Dimension	HorizontalScreenSize	0	0	0	The width, in pixels, of the raster display into which the image should be rendered
+A	HorizontalScreenSize	value	1	2	true	null	null	null		null
+E	Dimension	VerticalScreenSize	0	0	0	The height, in pixels, of the raster display into which the image should be rendered
+A	VerticalScreenSize	value	1	2	true	null	null	null		null
+E	javax_imageio_1.0	Document	2	0	0	Document information
+E	Document	FormatVersion	0	0	0	The version of the format used by the stream
+A	FormatVersion	value	1	0	true	null	null	null		null
+E	Document	SubimageInterpretation	0	0	0	The interpretation of this image in relation to the other images stored in the same stream
+A	SubimageInterpretation	value	16	0	true	null	null	null	Standalone|SinglePage|FullResolution|ReducedResolution|PyramidLayer|Preview|VolumeSlice|ObjectView|Panorama|AnimationFrame|TransparencyMask|CompositingLayer|SpectralSlice|Unknown	null
+E	Document	ImageCreationTime	0	0	0	The time of image creation
+A	ImageCreationTime	year	1	2	true	null	null	null		The full year (e.g., 1967, not 67)
+A	ImageCreationTime	month	14	2	true	null	1	12		The month, with January = 1
+A	ImageCreationTime	day	14	2	true	null	1	31		The day of the month
+A	ImageCreationTime	hour	14	2	false	0	0	23		The hour from 0 to 23
+A	ImageCreationTime	minute	14	2	false	0	0	59		The minute from 0 to 59
+A	ImageCreationTime	second	14	2	false	0	0	60		The second from 0 to 60 (60 = leap second)
+E	Document	ImageModificationTime	0	0	0	The time of the last image modification
+A	ImageModificationTime	year	1	2	true	null	null	null		The full year (e.g., 1967, not 67)
+A	ImageModificationTime	month	14	2	true	null	1	12		The month, with January = 1
+A	ImageModificationTime	day	14	2	true	null	1	31		The day of the month
+A	ImageModificationTime	hour	14	2	false	0	0	23		The hour from 0 to 23
+A	ImageModificationTime	minute	14	2	false	0	0	59		The minute from 0 to 59
+A	ImageModificationTime	second	14	2	false	0	0	60		The second from 0 to 60 (60 = leap second)
+E	javax_imageio_1.0	Text	5	0	2147483647	Text information
+E	Text	TextEntry	0	0	0	A text entry
+A	TextEntry	keyword	1	0	false	null	null	null		A keyword associated with the text entry
+A	TextEntry	value	1	0	true	null	null	null		the text entry
+A	TextEntry	language	1	0	false	null	null	null		The language of the text
+A	TextEntry	encoding	1	0	false	null	null	null		The encoding of the text
+A	TextEntry	compression	16	0	false	none	null	null	none|lzw|zip|bzip|other	The method used to compress the text
+E	javax_imageio_1.0	Transparency	2	0	0	Transparency information
+E	Transparency	Alpha	0	0	0	The type of alpha information contained in the image
+A	Alpha	value	16	0	false	none	null	null	none|premultiplied|nonpremultiplied	null
+E	Transparency	TransparentIndex	0	0	0	A palette index to be treated as transparent
+A	TransparentIndex	value	1	2	true	null	null	null		null
+E	Transparency	TransparentColor	0	0	0	An RGB color to be treated as transparent
+A	TransparentColor	value	32	2	true	null	0	2147483647		null
+E	Transparency	TileTransparencies	5	0	2147483647	A list of completely transparent tiles
+E	TileTransparencies	TransparentTile	0	0	0	The index of a completely transparent tile
+A	TransparentTile	x	1	2	true	null	null	null		The tile's X index
+A	TransparentTile	y	1	2	true	null	null	null		The tile's Y index
+E	Transparency	TileOpacities	5	0	2147483647	A list of completely opaque tiles
+E	TileOpacities	OpaqueTile	0	0	0	The index of a completely opaque tile
+A	OpaqueTile	x	1	2	true	null	null	null		The tile's X index
+A	OpaqueTile	y	1	2	true	null	null	null		The tile's Y index

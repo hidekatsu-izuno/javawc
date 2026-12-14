@@ -1,5 +1,8 @@
 //! Release-specific Unicode properties from OpenJDK's Character tables.
 
+mod loop_table;
+pub use loop_table::compile as compile_loop_table;
+
 #[derive(Clone, Copy)]
 #[repr(i32)]
 pub(crate) enum CharacterProperty {

@@ -132,7 +132,8 @@ fn init<R: Read + Seek>(
     let entries = cfg + 1;
     let copy = cfg + 2;
     let index = cfg + 3;
-    let arr = l.classes.load("[Ljava/lang/Object;")?;
+    l.classes.load("[Ljava/lang/Object;")?;
+    let arr = l.classes.reference_array().expect("login module storage");
     c.extend([W::LocalGet(1), W::RefIsNull, W::If(BlockType::Empty)]);
     fail("Invalid null input: name", l, c);
     c.push(W::End);
@@ -299,7 +300,8 @@ fn phase<R: Read + Seek>(
     c: &mut Vec<W<'static>>,
 ) -> Result<()> {
     let forward = matches!(name, "login" | "commit");
-    let arr = l.classes.load("[Ljava/lang/Object;")?;
+    l.classes.load("[Ljava/lang/Object;")?;
+    let arr = l.classes.reference_array().expect("login module storage");
     let entry = ty(Entry, l);
     let flag = ty(Flag, l);
     c.extend([

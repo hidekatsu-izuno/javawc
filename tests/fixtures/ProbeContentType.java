@@ -29,6 +29,11 @@ public final class ProbeContentType {
     }
 
     public static void main(String[] args) throws Exception {
+        if (args.length > 0) {
+            for (String path : args)
+                System.out.println(path + "=" + Files.probeContentType(Paths.get(path)));
+            return;
+        }
         System.out.println(Files.probeContentType(Paths.get("my.custom")));
         System.out.println(instances + ":" + calls);
         System.out.println(Files.probeContentType(Paths.get("my.override.txt")));

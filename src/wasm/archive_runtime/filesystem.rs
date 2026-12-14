@@ -68,6 +68,8 @@ pub mod path {
     pub const RELATIVIZE: i32 = 9;
     pub const TO_URI: i32 = 10;
     pub const CONTENT_TYPE: i32 = 11;
+    // CONTENT_TYPE receives the basename by default, including for older Wasm.
+    pub const FULL_PATH: i32 = 1;
 
     pub const IS_ABSOLUTE: i32 = 0;
     pub const COUNT: i32 = 1;
@@ -96,6 +98,8 @@ pub mod path_io {
     pub const UNSUPPORTED_OPERATION: i32 = 13;
     pub const NAME_TOO_LONG: i32 = 14;
     pub const SYMLINK_LOOP: i32 = 15;
+    pub const INVALID_ARGUMENT: i32 = 16;
+    pub const OPERATION_NOT_PERMITTED: i32 = 17;
 }
 
 pub mod real_path {
@@ -171,6 +175,9 @@ pub mod path_attributes {
     pub const USER_SIZE: i32 = 0;
     pub const USER_READ: i32 = 1;
     pub const USER_DELETE: i32 = 2;
+    // FileUserValue keeps FAILED for older guests and distinguishes ENODATA
+    // from other failures in the otherwise unused length result.
+    pub const USER_NO_DATA_LENGTH: i32 = -1;
 
     pub const GET_MODE: i32 = 0;
     pub const SET_MODE: i32 = 1;

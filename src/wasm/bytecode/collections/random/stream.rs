@@ -235,6 +235,65 @@ pub(super) fn supply<R: Read + Seek>(
             code.extend([W::Return, W::End]);
         }
     }
+    if !split && linker.classes.target_release() >= 22 {
+        // Ordinary modes 0..8 returned above. The remaining mode is the
+        // high word of the normalized equiDoubles step (see RandomGrid).
+        field(class, 2, 0, code);
+        field(class, 0, 0, code);
+        field(class, 3, 0, code);
+        code.extend([
+            W::Call(virtual_call(GENERATOR, "nextLong", "(J)J", linker)?),
+            W::I64Add,
+            W::F64ConvertI64S,
+        ]);
+        field(class, 1, 0, code);
+        code.extend([
+            W::I64ExtendI32U,
+            W::I64Const(32),
+            W::I64Shl,
+            W::F64ReinterpretI64,
+            W::F64Const(f64::EPSILON.into()),
+            W::F64Mul,
+            W::F64Mul,
+            W::I64ReinterpretF64,
+            W::Return,
+        ]);
+    }
     code.push(W::Unreachable);
     Ok(vec![])
+}
+
+pub(super) fn equidistant<R: Read + Seek>(
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    const SOURCE: u32 = 5;
+    const MODE: u32 = 6;
+    const LOW: u32 = 7;
+    const COUNT: u32 = 8;
+    code.extend([
+        W::LocalGet(1),
+        W::LocalGet(2),
+        W::LocalGet(3),
+        W::LocalGet(4),
+        W::Call(linker.import(Import::RandomGrid)),
+        W::LocalSet(COUNT),
+        W::LocalSet(LOW),
+        W::LocalTee(MODE),
+    ]);
+    range::require(
+        "the boundaries must be finite and the interval must not be empty",
+        linker,
+        code,
+    );
+    code.extend([
+        W::LocalGet(0),
+        W::LocalGet(MODE),
+        W::LocalGet(LOW),
+        W::LocalGet(COUNT),
+        W::StructNew(linker.builtin_instance(Builtin::Collections(Class::RandomSupplier))),
+        W::LocalSet(SOURCE),
+    ]);
+    streams::random_source(Kind::Double, SOURCE, None, linker, code);
+    Ok(vec![PAYLOAD, ValType::I32, ValType::I64, ValType::I64])
 }

@@ -349,26 +349,61 @@ impl Lambda {
 }
 
 /// Capture the injection owner and its provider queue so later get() calls share its lifetime.
-pub(super) fn bean_provider<R: Read + Seek>(
-    interface: u32,
+pub(super) fn qualifier_predicate<R: Read + Seek>(
     bean: u32,
-    function: u32,
+    body: Body,
     linker: &mut Linker<R>,
-) -> u32 {
+) -> Result<u32> {
+    let interface = linker.classes.load("java/util/function/Predicate")?;
+    let function = linker.qualifier_predicate(body);
     let method_type = MethodType {
-        params: vec![],
-        result: Type::Reference(bean),
+        params: vec![Type::Reference(OBJECT)],
+        result: Type::Primitive(Primitive::Boolean),
     };
-    let class = linker
-        .classes
-        .define_lambda(bean, vec![interface], &[Value::Ref(OBJECT); 2]);
+    let class = linker.classes.define_lambda(bean, vec![interface], &[]);
     linker.register_lambda(
         class,
         Lambda {
             serialized: None,
-            name: "get".into(),
-            descriptors: vec!["()Ljava/lang/Object;".into()],
-            captures: vec![Type::Reference(OBJECT); 2],
+            name: "test".into(),
+            descriptors: vec!["(Ljava/lang/Object;)Z".into()],
+            captures: vec![],
+            instantiated: method_type.clone(),
+            target: Target {
+                method_type,
+                function: Some(function),
+                receiver: false,
+                constructor: None,
+            },
+        },
+    );
+    Ok(class)
+}
+
+pub(super) fn bean_provider<R: Read + Seek>(
+    interface: u32,
+    bean: u32,
+    function: u32,
+    explicit_queue: bool,
+    linker: &mut Linker<R>,
+) -> u32 {
+    // Instance descriptors own their queues so destroy() can unlink a single
+    // dependent. Ordinary Provider injections capture the queue directly.
+    let captured = if explicit_queue { 1 } else { 2 };
+    let method_type = MethodType {
+        params: vec![Type::Reference(OBJECT); 2 - captured],
+        result: Type::Reference(bean),
+    };
+    let class = linker
+        .classes
+        .define_lambda(bean, vec![interface], &[Value::Ref(OBJECT); 2][..captured]);
+    linker.register_lambda(
+        class,
+        Lambda {
+            serialized: None,
+            name: if explicit_queue { "apply" } else { "get" }.into(),
+            descriptors: vec![if explicit_queue { "(Ljava/lang/Object;)Ljava/lang/Object;" } else { "()Ljava/lang/Object;" }.into()],
+            captures: vec![Type::Reference(OBJECT); captured],
             instantiated: method_type.clone(),
             target: Target {
                 method_type: MethodType {

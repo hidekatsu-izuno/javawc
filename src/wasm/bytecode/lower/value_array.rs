@@ -2,20 +2,16 @@
 //! Verify Java bytecode normally. Commit a complete set of edits only after
 //! linking has proved every factory and consumer to be a direct built-in.
 mod enums;
-mod iterator_step;
 
 use super::super::boxing::Primitive;
+use super::sequences::{Edit, Insn};
 use super::*;
 use crate::java::classfile::Number;
 use std::ops::Range;
 
-type Insn = (usize, Op);
-
-pub(super) struct Plan {
-    steps: Vec<iterator_step::Step>,
+pub(super) struct Arrays {
     arrays: Vec<Candidate>,
     tables: Vec<enums::Table>,
-    spans: Vec<Range<usize>>,
 }
 
 struct Candidate {
@@ -38,18 +34,17 @@ enum Access {
     },
 }
 
-struct Edit(Range<usize>, Instructions);
+impl Arrays {
+    pub(super) fn is_empty(&self) -> bool {
+        self.arrays.is_empty() && self.tables.is_empty()
+    }
 
-impl Plan {
     pub(super) fn analyze<R: Read + Seek>(
         ops: &[Insn],
         starts: &[usize],
         signature: &Signature,
         link: &Linker<R>,
-    ) -> Option<Self> {
-        if ops.len() > 2048 {
-            return None;
-        }
+    ) -> Self {
         let params: usize = signature.params.iter().map(|v| v.slots()).sum();
         let mut arrays = Vec::new();
         let mut tables = Vec::new();
@@ -96,40 +91,21 @@ impl Plan {
                 });
             }
         }
-        let steps = if link.classes.shared_builtin_state() {
-            iterator_step::analyze(ops)
-        } else {
-            Vec::new()
-        };
-        if arrays.is_empty() && tables.is_empty() && steps.is_empty() {
-            return None;
-        }
-        Some(Self {
-            steps,
-            arrays,
-            tables,
-            spans: vec![0..0; ops.len()],
-        })
+        Self { arrays, tables }
     }
 
-    pub(super) fn record(&mut self, i: usize, span: Range<usize>) {
-        self.spans[i] = span;
-    }
-
-    pub(super) fn apply<R: Read + Seek>(
+    pub(super) fn emit<R: Read + Seek>(
         self,
+        spans: &[Range<usize>],
+        code: &Instructions,
         link: &mut Linker<R>,
         locals: &mut Locals,
-        code: &mut Instructions,
-        lines: &mut [(usize, i32)],
-        loops: &mut [usize],
-        mut report: impl FnMut(usize, &'static str),
-    ) -> Result<()> {
-        let mut edits = Vec::new();
+        edits: &mut Vec<Edit>,
+    ) -> Result<Vec<(usize, &'static str)>> {
         let mut applied = Vec::new();
         for candidate in self.arrays {
-            if candidate.valid(&self.spans, code, link) {
-                let inline = candidate.emit(&self.spans, code, link, locals, &mut edits)?;
+            if candidate.valid(spans, code, link) {
+                let inline = candidate.emit(spans, code, link, locals, edits)?;
                 let reason = if inline {
                     "primitive array with local presence mask"
                 } else {
@@ -139,46 +115,11 @@ impl Plan {
             }
         }
         for table in self.tables {
-            if let Some(index) = table.emit(&self.spans, code, link, locals, &mut edits)? {
+            if let Some(index) = table.emit(spans, code, link, locals, edits)? {
                 applied.push((index, "byte array of enum argument indices"));
             }
         }
-        for step in self.steps {
-            step.emit(&self.spans, code, link, locals, &mut edits);
-        }
-        if edits.is_empty() {
-            return Ok(());
-        }
-        edits.sort_unstable_by_key(|e| e.0.start);
-        // Source locations and scheduler ticks refer to the original op starts.
-        let mut positions = vec![0; code.len() + 1];
-        let mut new = Vec::with_capacity(code.len());
-        let mut cursor = 0;
-        for Edit(span, replacement) in edits {
-            if span.start < cursor {
-                return Ok(());
-            }
-            positions[cursor..span.start]
-                .iter_mut()
-                .enumerate()
-                .for_each(|(i, p)| *p = new.len() + i);
-            new.extend_from_slice(&code[cursor..span.start]);
-            positions[span.clone()].fill(new.len());
-            new.extend(replacement);
-            cursor = span.end;
-        }
-        for (i, p) in positions[cursor..].iter_mut().enumerate() {
-            *p = new.len() + i;
-        }
-        new.extend_from_slice(&code[cursor..]);
-        for pos in lines.iter_mut().map(|(pos, _)| pos).chain(loops) {
-            *pos = positions[*pos];
-        }
-        *code = new;
-        for (index, reason) in applied {
-            report(index, reason);
-        }
-        Ok(())
+        Ok(applied)
     }
 }
 

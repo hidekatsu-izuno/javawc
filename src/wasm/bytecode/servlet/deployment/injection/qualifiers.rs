@@ -141,6 +141,27 @@ impl Qualifiers {
         Ok(Self(required))
     }
 
+    // Unqualified observers accept every event, including qualified events.
+    // @Default is implicit only for an unqualified injection point.
+    pub(super) fn event_matches<'a>(
+        &'a self,
+        supplied: &'a Self,
+    ) -> impl Iterator<Item = bool> + 'a {
+        self.0
+            .iter()
+            .filter(|(key, _)| key.as_str() != ANY)
+            .map(|(key, value)| {
+                (key == DEFAULT && supplied.0.is_empty()) || supplied.0.get(key) == Some(value)
+            })
+    }
+
+    pub(super) fn event_types(&self) -> impl Iterator<Item = &str> {
+        self.0
+            .iter()
+            .filter(|(key, _)| key.as_str() != ANY)
+            .map(|(key, _)| &key[1..key.len() - 1])
+    }
+
     pub(super) fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
@@ -206,4 +227,60 @@ impl Qualifiers {
                 _ => provided.0.get(descriptor) == Some(expected),
             }))
     }
+}
+
+pub(super) fn binding_members<R: Read + Seek>(
+    a: &RuntimeAnnotation,
+    l: &mut Linker<R>,
+) -> Result<Vec<String>> {
+    Ok(members(a, l, 0)?.into_keys().collect())
+}
+
+// Match runtime select() arguments against the producer or managed bean
+// declaration, with the same binding rules used for event selection.
+pub(super) fn predicate<R: Read + Seek>(
+    class: u32,
+    producer: Option<&MethodRef>,
+    l: &mut Linker<R>,
+) -> Result<u32> {
+    use crate::wasm::bytecode::{exceptions::PAYLOAD, lambda};
+    let annotations = if let Some(member) = producer {
+        let owner = l.classes.load(&member.class)?;
+        l.classes
+            .file(owner)
+            .context("missing producer")?
+            .runtime_member_annotations(
+                &member.name,
+                &member.descriptor,
+                !member.descriptor.starts_with('('),
+            )?
+    } else {
+        l.classes
+            .file(class)
+            .context("missing bean")?
+            .runtime_annotations(|_| true)?
+    };
+    let supplied = Qualifiers::read(&annotations, l)?;
+    let mut c = vec![W::LocalGet(0)];
+    let any = l.classes.load("jakarta/enterprise/inject/Any")?;
+    l.type_test(any, &mut c);
+    if supplied.0.contains_key(DEFAULT)
+        || supplied.0.keys().all(|s| matches!(s.as_str(), NAMED | ANY))
+    {
+        let default = l.classes.load("jakarta/enterprise/inject/Default")?;
+        c.push(W::LocalGet(0));
+        l.type_test(default, &mut c);
+        c.push(W::I32Or);
+    }
+    for a in annotations {
+        if !supplied.0.contains_key(&a.descriptor) || matches!(a.descriptor.as_str(), ANY | DEFAULT)
+        {
+            continue;
+        }
+        let ty = l.classes.load(annotation_name(&a)?)?;
+        event::binding_match(ty, &a, 0, 1, l, &mut c)?;
+        c.push(W::I32Or);
+    }
+    c.push(W::End);
+    lambda::qualifier_predicate(class, Body::new([PAYLOAD], c), l)
 }

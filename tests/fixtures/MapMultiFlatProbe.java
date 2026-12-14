@@ -83,5 +83,16 @@ public class MapMultiFlatProbe {
             if (s.equals("x")) throw new IllegalStateException("closed");
         })).forEach(failure::append);
         System.out.println(failure);
+
+        IllegalStateException shared = new IllegalStateException("shared");
+        try {
+            IntStream.of(1).mapMulti((i, out) -> out.accept(i))
+                .flatMap(i -> IntStream.of(i).onClose(() -> { throw shared; }))
+                .map(i -> { throw shared; }).sum();
+            throw new AssertionError("same failure");
+        } catch (RuntimeException e) {
+            System.out.println(e.getClass().getSimpleName() + "/" + (e.getCause() == shared)
+                + "/" + shared.getSuppressed().length);
+        }
     }
 }

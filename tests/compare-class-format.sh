@@ -28,10 +28,11 @@ mapfile -t cases <"$work/cases"
 names+=("${cases[@]}")
 # Instance constants are ignored, arrays can appear in Exceptions and
 # non-final static fields can have valid ConstantValue attributes.
-valid=(StaticByte StaticText Instance ExceptionsArray)
+valid=(StaticByte StaticText Instance ExceptionsArray LegacyStackMap LegacyAnnotations DuplicateTypeAnnotations)
 if [[ $version == 8 ]]; then
     # Java 8 accepts repeated class, method and field Signature attributes.
     valid+=(DuplicateFieldSignature DuplicateMethodSignature DuplicateSignature)
+    valid+=({Field,Method,Class}Runtime{Visible,Invisible}Annotations VisibleParameters InvisibleParameters DefaultValue)
 fi
 for name in "${names[@]}"; do cp "$dir/$name.class" "$dir/$name.bin"; done
 compare() {
@@ -54,6 +55,20 @@ compare() {
 }
 
 if [[ -z ${1:-} ]]; then
+    # A broken entry class must fail at launch, after successful compilation.
+    jar cfe "$work/broken.jar" format.DuplicateBootstrap -C "$work/classes" format/DuplicateBootstrap.class
+    expected=0 actual=0
+    "$java" -jar "$work/broken.jar" >"$work/main.ref" 2>"$work/main.ref.err" || expected=$?
+    [[ $expected == 1 ]]
+    grep -q 'java.lang.ClassFormatError: Multiple BootstrapMethods attributes' "$work/main.ref.err"
+    "$cli" compile --java-version "$version" "$work/broken.jar" -o "$work/broken.wasm"
+    mv "$work/broken.jar" "$work/removed.jar"
+    "$cli" run "$work/broken.wasm" >"$work/main.out" 2>"$work/main.err" || actual=$?
+    [[ $actual == "$expected" ]]
+    diff -u "$work/main.ref" "$work/main.out"
+    diff -u "$work/main.ref.err" "$work/main.err"
+    echo "PASS malformed main class (Java $version)"
+
     jar cfe "$work/app.jar" format.ClassFormatProbe -C "$work/classes" .
     compare "$work/app.jar" JAR
     exit 0

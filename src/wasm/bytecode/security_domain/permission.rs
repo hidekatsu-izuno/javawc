@@ -3,6 +3,7 @@
 mod collection;
 mod file;
 mod property;
+mod socket;
 
 use super::*;
 use crate::{
@@ -51,6 +52,7 @@ pub(in crate::wasm::bytecode) enum Method {
     Collection(collection::Method),
     Property(property::Method),
     File(file::Method),
+    Socket(socket::Method),
 }
 
 impl Method {
@@ -80,6 +82,7 @@ impl Method {
                 collection::Method::operation(class, name, descriptor).map(Self::Collection)
             })
             .or_else(|| property::Method::find(class, name, descriptor).map(Self::Property))
+            .or_else(|| socket::Method::operation(class, name, descriptor).map(Self::Socket))
             .or_else(|| file::Method::find(class, name, descriptor).map(Self::File))
     }
 
@@ -88,6 +91,7 @@ impl Method {
             .chain(collection::Method::operation_signatures(class))
             .chain(property::Method::signatures(class))
             .chain(file::Method::signatures(class))
+            .chain(socket::Method::operation_signatures(class))
     }
 
     pub(super) fn access(self) -> u16 {
@@ -151,6 +155,7 @@ impl Method {
             Self::Collection(method) => return method.emit(class, linker, code),
             Self::Property(method) => return method.emit(class, linker, code),
             Self::File(method) => return method.emit(class, linker, code),
+            Self::Socket(method) => return method.emit(class, linker, code),
         }
         Ok(Vec::new())
     }

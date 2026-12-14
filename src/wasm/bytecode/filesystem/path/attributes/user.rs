@@ -174,14 +174,14 @@ impl Method {
         code: &mut Vec<W<'static>>,
     ) -> Result<Vec<ValType>> {
         use super::super::system::EXTERN;
-        use crate::wasm::archive_runtime::filesystem::path_io;
-        use crate::wasm::bytecode::documents::{field, throw};
+        use crate::wasm::bytecode::documents::field;
         const FOLLOW: u32 = 4;
         const STATUS: u32 = 5;
         const ERROR: u32 = 6;
         const HANDLE: u32 = 7;
         const DATA: u32 = 8;
         const COUNT: u32 = 9;
+        const NAME: u32 = 10;
         let layout = Layout::new(linker)?;
         let view = linker
             .classes
@@ -202,6 +202,10 @@ impl Method {
             PAYLOAD,
             ValType::I32,
         ]);
+        if self != Self::List && self != Self::Write {
+            locals.push(PAYLOAD);
+            code.extend([W::LocalGet(1), W::LocalSet(NAME)]);
+        }
         if parameters == 3 {
             nonnull(2, linker, code);
             code.extend([W::LocalGet(2), W::LocalSet(VALUE)]);
@@ -255,7 +259,11 @@ impl Method {
                     Self::Read => {
                         buffer.read_only(VALUE, code);
                         code.push(W::If(BlockType::Empty));
-                        throw(Builtin::IllegalArgumentException, linker, code);
+                        exceptions::throw_new_with_message(
+                            linker.exception(Builtin::IllegalArgumentException),
+                            W::Call(concat::word("Read-only buffer", linker)),
+                            code,
+                        );
                         code.push(W::End);
                         abi::USER_READ
                     }
@@ -272,16 +280,45 @@ impl Method {
                     W::LocalSet(COUNT),
                     W::LocalSet(DATA),
                 ]);
-                if self == Self::Read {
-                    buffer.remaining(VALUE, code);
+                let prefix = match self {
+                    Self::Read => "Error reading extended attribute '",
+                    Self::Size => "Unable to get size of extended attribute '",
+                    _ => "Unable to delete extended attribute '",
+                };
+                let (class, init) = input::construct(
+                    Builtin::IoException(exceptions::io::Class::FileSystem),
+                    exceptions::io::FILES_REASON,
+                    linker,
+                )?;
+                let failure = |reason: &str, linker: &mut Linker<R>, code: &mut Vec<W<'static>>| {
                     code.extend([
-                        W::LocalGet(COUNT),
-                        W::I32LtU,
                         W::If(BlockType::Empty),
-                        W::I32Const(path_io::FAILED),
-                        W::LocalSet(STATUS),
+                        W::StructNewDefault(class),
+                        W::LocalTee(ERROR),
+                    ]);
+                    field(layout.path, 0, PATH, code);
+                    code.extend([
+                        W::RefNull(crate::wasm::bytecode::link::NULL_REF),
+                        W::Call(concat::word(prefix, linker)),
+                        W::LocalGet(NAME),
+                        W::Call(concat::word(reason, linker)),
+                        W::Call(linker.concatenate_strings(3)),
+                        W::Call(init),
+                        W::LocalGet(ERROR),
+                        W::Throw(exceptions::TAG),
                         W::End,
                     ]);
+                };
+                code.extend([
+                    W::LocalGet(COUNT),
+                    W::I32Const(abi::USER_NO_DATA_LENGTH),
+                    W::I32Eq,
+                ]);
+                failure("': No data available", linker, code);
+                if self == Self::Read {
+                    buffer.remaining(VALUE, code);
+                    code.extend([W::LocalGet(COUNT), W::I32LtU]);
+                    failure("': Insufficient space in buffer", linker, code);
                 }
                 directory::path_errors(&layout, PATH, STATUS, ERROR, linker, code)?;
                 if self == Self::Read {

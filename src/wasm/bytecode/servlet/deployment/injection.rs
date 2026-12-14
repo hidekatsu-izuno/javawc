@@ -20,6 +20,7 @@ fn injected(annotations: &[RuntimeAnnotation]) -> bool {
 
 mod decorator;
 mod disposer;
+pub(in crate::wasm::bytecode) mod event;
 pub(in crate::wasm::bytecode) use disposer::dispose;
 mod discovery;
 pub(in crate::wasm::bytecode) use discovery::Discovery;
@@ -250,9 +251,9 @@ fn injection_arguments<R: Read + Seek>(
             .unwrap_or_default();
         if annotations
             .iter()
-            .any(|a| a.descriptor == disposer::DISPOSES)
+            .any(|a| a.descriptor == disposer::DISPOSES || event::observes(a))
         {
-            // The disposer wrapper keeps the original product in local 3.
+            // Disposer and observer wrappers keep their payload in local 3.
             code.push(W::LocalGet(3));
             if let Some(primitive) = ty.unbox {
                 code.push(W::Call(linker.unbox_injection(primitive)));
@@ -376,6 +377,19 @@ fn injection_value<R: Read + Seek>(
         None => (ty, &[][..]),
         _ => bail!("unresolved injection type {generic:?}"),
     };
+    if linker.classes.name(ty) == "jakarta/enterprise/context/control/RequestContextController"
+        && qualifier.event_types().all(|name| name == "jakarta/enterprise/inject/Default")
+    {
+        let controller = Builtin::Cdi(crate::wasm::bytecode::cdi::Class::Controller);
+        // Consume the injection owner. Controllers hold no reference to it.
+        return Ok(vec![W::Drop, W::StructNewDefault(linker.builtin_instance(controller))]);
+    }
+    if linker.classes.name(ty) == "jakarta/enterprise/event/Event" {
+        return event::inject(arguments, &qualifier, linker);
+    }
+    if linker.classes.name(ty) == "jakarta/enterprise/inject/Instance" {
+        return instance(arguments, qualifier, linker);
+    }
     if linker.classes.name(ty) != "jakarta/inject/Provider" {
         let class = resolve(ty, arguments, qualifier, linker)?;
         if passivating
@@ -407,13 +421,99 @@ fn injection_value<R: Read + Seek>(
     let target = linker.classes.load(name)?;
     let bean = resolve(target, arguments, qualifier, linker)?;
     let function = linker.provider_target(bean.clone());
-    let class = crate::wasm::bytecode::lambda::bean_provider(ty, bean.class, function, linker);
+    let class = crate::wasm::bytecode::lambda::bean_provider(ty, bean.class, function, false, linker);
     let queue = linker.classes.load("[Ljava/lang/Object;")?;
     Ok(vec![
         W::I32Const(2),
         W::ArrayNewDefault(queue),
         W::StructNew(class),
     ])
+}
+
+// Each candidate has its own lazy provider and dependent destruction queue.
+// Keep the class mirror alongside it so select(Class, ...) never instantiates a bean.
+fn instance<R: Read + Seek>(
+    args: &[Argument],
+    qualifiers: Qualifiers,
+    l: &mut Linker<R>,
+) -> Result<Vec<W<'static>>> {
+    use crate::wasm::bytecode::{cdi::Class as C, lambda};
+    let [
+        Argument::Exact(Type::Class {
+            name, arguments, ..
+        }),
+    ] = args
+    else {
+        bail!("Instance injection requires a concrete type argument")
+    };
+    let ty = l.classes.load(name)?;
+    let key = Request {
+        ty,
+        qualifiers,
+        arguments: arguments.clone(),
+    };
+    let candidates = selection::candidates(&key, l)?;
+    let provider = l.classes.load("java/util/function/Function")?;
+    let array = l.classes.load("[Ljava/lang/Object;")?;
+    let view = l.builtin_instance(Builtin::Cdi(C::View));
+    let mut code = vec![W::Drop];
+    let count = candidates.len();
+    for (class, producer) in candidates {
+        let arguments = if class == ty && producer.is_none() {
+            arguments.clone()
+        } else {
+            vec![]
+        };
+        let predicate=qualifiers::predicate(class,producer.as_ref(),l)?;
+        let declaring_class = match &producer {
+            Some(member) => l.classes.load(&member.class)?,
+            None => class,
+        };
+        let bean = decorator::wrap(
+            Bean {
+                class,
+                producer,
+                arguments: arguments.into(),
+                delegate: None,
+            },
+            &key,
+            l,
+        )?;
+        let function = l.provider_target(bean.clone());
+        let closure = lambda::bean_provider(provider, bean.class, function, true, l);
+        let scope_name = match bean.scope(l)? {
+            BeanScope::Dependent => "jakarta/enterprise/context/Dependent",
+            BeanScope::Request => "jakarta/enterprise/context/RequestScoped",
+            BeanScope::Session => "jakarta/enterprise/context/SessionScoped",
+            BeanScope::Application => "jakarta/enterprise/context/ApplicationScoped",
+            BeanScope::Singleton => "jakarta/inject/Singleton",
+        };
+        let scope = l.classes.load(scope_name)?;
+        code.extend([
+            W::LocalGet(0),
+            W::StructNew(closure),
+            W::I32Const(2),
+            W::ArrayNewDefault(array),
+            W::Call(l.class_mirror(declaring_class).1),
+            W::Call(l.class_mirror(scope).1),
+            W::StructNew(l.builtin_instance(Builtin::Cdi(C::BeanDescriptor))),
+            W::Call(l.class_mirror(class).1),
+            W::StructNew(predicate),
+            W::ArrayNewFixed {
+                array_type_index: array,
+                array_size: 3,
+            },
+        ]);
+    }
+    code.extend([
+        W::ArrayNewFixed {
+            array_type_index: array,
+            array_size: count as u32,
+        },
+        W::I32Const(count as i32),
+        W::StructNew(view),
+    ]);
+    Ok(code)
 }
 
 fn resolve<R: Read + Seek>(
@@ -639,6 +739,9 @@ fn factory<R: Read + Seek>(bean: Bean, linker: &mut Linker<R>) -> Result<u32> {
         lifecycle::Callbacks::link(class, &bean.arguments, &LifecycleMethods::default(), linker)?;
     let callbacks = lifecycle.destruction_methods();
     let storage = Storage::new(scope, class, 2, 4, linker)?;
+    if let Some(test) = event::presence(&storage) {
+        linker.bean_discovery.observer_presence.insert(class, test);
+    }
     storage.lookup(&mut code, &[]);
     // Never attach a partially initialized bean's dependencies to the
     // caller. A failed Provider.get() must leave earlier results intact.

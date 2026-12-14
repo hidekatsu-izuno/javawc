@@ -771,6 +771,29 @@ pub(super) fn path_errors<R: Read + Seek>(
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<()> {
+    emit_path_errors(layout, path, outcome, failure, false, linker, code)
+}
+
+pub(super) fn principal_errors<R: Read + Seek>(
+    layout: &Layout,
+    path: u32,
+    outcome: u32,
+    failure: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    emit_path_errors(layout, path, outcome, failure, true, linker, code)
+}
+
+fn emit_path_errors<R: Read + Seek>(
+    layout: &Layout,
+    path: u32,
+    outcome: u32,
+    failure: u32,
+    principal: bool,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
     // The Linux DOS view treats malformed metadata as an unqualified IOException.
     code.extend([
         W::LocalGet(outcome),
@@ -786,6 +809,16 @@ pub(super) fn path_errors<R: Read + Seek>(
     );
     code.push(W::End);
     for (status, kind, reason) in [
+        (
+            abi::INVALID_ARGUMENT,
+            io::Class::FileSystem,
+            Some("Invalid argument"),
+        ),
+        (
+            abi::OPERATION_NOT_PERMITTED,
+            io::Class::FileSystem,
+            Some("Operation not permitted"),
+        ),
         (abi::MISSING, io::Class::NoSuchFile, None),
         (abi::DENIED, io::Class::AccessDenied, None),
         (abi::NOT_DIRECTORY, io::Class::NotDirectory, None),
@@ -826,6 +859,9 @@ pub(super) fn path_errors<R: Read + Seek>(
             Some("Not a directory"),
         ),
     ] {
+        if !principal && matches!(status, abi::INVALID_ARGUMENT | abi::OPERATION_NOT_PERMITTED) {
+            continue;
+        }
         let builtin = Builtin::IoException(kind);
         let exception = linker.exception(builtin);
         let init = linker

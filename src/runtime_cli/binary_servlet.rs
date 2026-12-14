@@ -100,6 +100,7 @@ pub(super) struct Deployment {
 struct Host {
     archive: archive::Runtime,
     exchange: Option<Exchange>,
+    manual_requests: request_beans::ManualRequests,
     sessions: sessions::Sessions,
     routing: Routing,
     resources: context_resources::Catalogue,
@@ -201,6 +202,7 @@ impl Deployment {
             Host {
                 archive: archive::Runtime::new(&[], environment, mounts, cache),
                 exchange: None,
+                manual_requests: Default::default(),
                 sessions,
                 routing,
                 resources,

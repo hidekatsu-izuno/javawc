@@ -127,7 +127,7 @@ pub(super) fn emit<R: Read + Seek>(
     code.extend([W::LocalSet(PRIMARY), W::End]);
     // Close before returning or rethrowing into the mapper, even on a short
     // circuit. Suppress a close failure when traversal already failed.
-    pipeline::catch_close(
+    pipeline::close_resource(
         [W::LocalGet(INNER), W::Call(close)],
         PRIMARY,
         FAILURE,

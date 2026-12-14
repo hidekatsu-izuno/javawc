@@ -18,7 +18,7 @@ pub(in crate::wasm::bytecode) enum Method {
     Construct(bool),
     SetName(u32),
     SetObject,
-    AppendName,
+    AppendName(bool),
     SetRootCause,
     Cause,
     InitCause,
@@ -66,7 +66,7 @@ impl Method {
                 code.extend(set(class, RESOLVED_OBJECT, W::LocalGet(1)));
                 Ok(Vec::new())
             }
-            Self::AppendName => append_name(class, linker, code),
+            Self::AppendName(component) => append_name(class, component, linker, code),
             Self::SetRootCause => {
                 code.extend([
                     W::LocalGet(0),
@@ -116,8 +116,11 @@ impl Method {
                 ]);
                 Ok(Vec::new())
             }
+            Self::Text(false) if owner != NamingException => {
+                extended_text(owner, class, linker, code)
+            }
             Self::Text(false) => text(class, linker, code),
-            Self::Text(true) => detailed(class, linker, code),
+            Self::Text(true) => detailed(owner, class, linker, code),
         }
     }
 }
@@ -154,6 +157,7 @@ fn store_name<R: Read + Seek>(
 
 fn append_name<R: Read + Seek>(
     class: u32,
+    component: bool,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
@@ -166,14 +170,35 @@ fn append_name<R: Read + Seek>(
     ]);
     code.extend(get(class, REMAINING_NAME, 0));
     code.extend([W::RefIsNull, W::If(BlockType::Empty)]);
-    store_name(class, REMAINING_NAME, linker, code)?;
-    code.extend([W::Return, W::End]);
-    let add = call(
-        NAMING_NAME,
-        "addAll",
-        "(Ljavax/naming/Name;)Ljavax/naming/Name;",
-        linker,
-    )?;
+    if component {
+        let ty = Builtin::JndiName(crate::wasm::bytecode::jndiname::Class::CompositeName);
+        let id = linker.builtin_instance(ty);
+        let ctor = linker
+            .construct(class, &method(ty, "<init>", "()V"), id, id)?
+            .expect("CompositeName constructor");
+        code.extend(set(class, REMAINING_NAME, W::StructNewDefault(id)));
+        code.extend(get(class, REMAINING_NAME, 0));
+        code.push(W::Call(ctor));
+    } else {
+        store_name(class, REMAINING_NAME, linker, code)?;
+        code.push(W::Return);
+    }
+    code.push(W::End);
+    let add = if component {
+        call(
+            NAMING_NAME,
+            "add",
+            "(Ljava/lang/String;)Ljavax/naming/Name;",
+            linker,
+        )?
+    } else {
+        call(
+            NAMING_NAME,
+            "addAll",
+            "(Ljavax/naming/Name;)Ljavax/naming/Name;",
+            linker,
+        )?
+    };
     exceptions::open_catch(code);
     code.extend(get(class, REMAINING_NAME, 0));
     code.extend([W::LocalGet(1), W::Call(add), W::Drop, W::Return]);
@@ -241,11 +266,80 @@ fn text<R: Read + Seek>(
     Ok(vec![PAYLOAD])
 }
 
+fn extended_text<R: Read + Seek>(
+    owner: Class,
+    class: u32,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    let (parent, _) = l.special_call(class, &method(EXCEPTION, "toString", GET_STRING), false)?;
+    c.extend([W::LocalGet(0), W::Call(parent)]);
+    if owner == LinkException {
+        c.push(W::Call(word("; Link Remaining Name: '", l)));
+        c.extend(get(class, ROOT_CAUSE + 3, 0));
+        c.extend([
+            W::Call(static_call(
+                Builtin::String,
+                "valueOf",
+                "(Ljava/lang/Object;)Ljava/lang/String;",
+                l,
+            )?),
+            W::Call(word("'", l)),
+            W::Call(l.concatenate_strings(4)),
+        ]);
+        return Ok(Vec::new());
+    }
+    let items = l
+        .classes
+        .load("[Ljavax/naming/directory/ModificationItem;")?;
+    c.push(W::LocalSet(1));
+    c.extend(get(class, ROOT_CAUSE + 1, 0));
+    c.extend([
+        W::LocalTee(2),
+        W::RefIsNull,
+        W::If(BlockType::Empty),
+        W::LocalGet(1),
+        W::Return,
+        W::End,
+        W::LocalGet(2),
+        cast(items),
+        W::ArrayLen,
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+    ]);
+    c.extend(exceptions::throw_new(
+        l.exception(Builtin::ArrayIndexOutOfBoundsException),
+    ));
+    c.extend([
+        W::End,
+        W::LocalGet(2),
+        cast(items),
+        W::I32Const(0),
+        W::ArrayGet(items),
+        W::LocalSet(2),
+    ]);
+    crate::wasm::bytecode::documents::nonnull(2, l, c);
+    c.extend([
+        W::LocalGet(1),
+        W::Call(word("First unexecuted modification: ", l)),
+        W::LocalGet(2),
+        W::Call(call(Builtin::Object, "toString", GET_STRING, l)?),
+        W::Call(l.concatenate_strings(3)),
+    ]);
+    Ok(vec![PAYLOAD, PAYLOAD])
+}
+
 fn detailed<R: Read + Seek>(
+    owner: Class,
     class: u32,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
+    let (resolved, prefix) = if owner == LinkException {
+        (ROOT_CAUSE + 2, "; Link Resolved Object: ")
+    } else {
+        (RESOLVED_OBJECT, "; resolved object ")
+    };
     let text = call(EXCEPTION, "toString", GET_STRING, linker)?;
     let stringify = static_call(
         Builtin::String,
@@ -254,7 +348,7 @@ fn detailed<R: Read + Seek>(
         linker,
     )?;
     code.extend([W::LocalGet(1), W::I32Eqz]);
-    code.extend(get(class, RESOLVED_OBJECT, 0));
+    code.extend(get(class, resolved, 0));
     code.extend([
         W::RefIsNull,
         W::I32Or,
@@ -264,12 +358,8 @@ fn detailed<R: Read + Seek>(
         W::Return,
         W::End,
     ]);
-    code.extend([
-        W::LocalGet(0),
-        W::Call(text),
-        W::Call(word("; resolved object ", linker)),
-    ]);
-    code.extend(get(class, RESOLVED_OBJECT, 0));
+    code.extend([W::LocalGet(0), W::Call(text), W::Call(word(prefix, linker))]);
+    code.extend(get(class, resolved, 0));
     code.extend([W::Call(stringify), W::Call(linker.concatenate_strings(3))]);
     Ok(Vec::new())
 }

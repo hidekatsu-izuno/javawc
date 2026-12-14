@@ -124,7 +124,7 @@ impl WasiHttpView for HostState {
 }
 
 #[derive(Default)]
-struct Routing {
+pub(super) struct Routing {
     next: Option<ProxyRoute>,
     tls: http_tls::ClientTls,
     secure_pool: Arc<http_tls::Pool>,

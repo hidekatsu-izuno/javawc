@@ -365,10 +365,11 @@ pub(in crate::wasm::bytecode) fn platform_annotations(
                         documented,
                     ]);
                 }
-                Qualifier | Scope | NormalScope => {
+                Qualifier | Scope | NormalScope | InterceptorBinding => {
                     return Some(vec![target(&["ANNOTATION_TYPE"]), runtime, documented]);
                 }
-                Dependent | ApplicationScoped | RequestScoped | SessionScoped => {
+                Dependent | ApplicationScoped | RequestScoped | SessionScoped
+                | ConversationScoped => {
                     let (targets, scope) = if class == Dependent {
                         (target(&["METHOD", "TYPE", "FIELD"]), Scope)
                     } else {
@@ -380,7 +381,7 @@ pub(in crate::wasm::bytecode) fn platform_annotations(
                         documented,
                         RuntimeAnnotation {
                             descriptor: format!("L{};", scope.name()),
-                            elements: if class == SessionScoped {
+                            elements: if matches!(class, SessionScoped | ConversationScoped) {
                                 [("passivating".into(), AnnotationValue::Boolean(true))].into()
                             } else {
                                 Default::default()
@@ -393,7 +394,49 @@ pub(in crate::wasm::bytecode) fn platform_annotations(
                     ]);
                 }
                 Nonbinding => return Some(vec![runtime, target(&["METHOD"])]),
-                Disposes | TransientReference => {
+                WithAnnotations => return Some(vec![runtime, target(&["PARAMETER"])]),
+                Specializes => return Some(vec![target(&["TYPE", "METHOD"]), runtime, documented]),
+                Model
+                | Decorated
+                | Intercepted
+                | Initialized
+                | BeforeDestroyed
+                | Destroyed
+                | ActivateRequestContext => {
+                    let marker = |kind: super::jakarta::Class| RuntimeAnnotation {
+                        descriptor: format!("L{};", kind.name()),
+                        elements: Default::default(),
+                    };
+                    return Some(match class {
+                        Model => vec![
+                            marker(Named),
+                            marker(RequestScoped),
+                            documented,
+                            marker(Stereotype),
+                            target(&["TYPE", "METHOD", "FIELD"]),
+                            runtime,
+                        ],
+                        Decorated | Intercepted => vec![
+                            target(&["PARAMETER", "FIELD"]),
+                            runtime,
+                            documented,
+                            marker(Qualifier),
+                        ],
+                        ActivateRequestContext => vec![
+                            marker(InterceptorBinding),
+                            target(&["METHOD", "TYPE"]),
+                            runtime,
+                            documented,
+                        ],
+                        _ => vec![
+                            marker(Qualifier),
+                            target(&["TYPE", "METHOD", "PARAMETER", "FIELD"]),
+                            runtime,
+                            documented,
+                        ],
+                    });
+                }
+                Observes | ObservesAsync | Disposes | TransientReference => {
                     return Some(vec![target(&["PARAMETER"]), runtime, documented]);
                 }
                 Produces => return Some(vec![target(&["METHOD", "FIELD"]), runtime, documented]),

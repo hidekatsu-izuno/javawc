@@ -1,0 +1,254 @@
+//! Image I/O metadata trees and format declarations shared with DOM clients.
+mod api;
+mod format;
+mod metadata;
+mod node;
+use super::{
+    Body,
+    collections::{self, Class as Coll},
+    concat, desktop,
+    documents::{self, cast, field, nonnull, virtual_call},
+    exceptions::{self, Builtin, PAYLOAD},
+    instant::static_call,
+    link::{Linker, NULL_REF},
+};
+use crate::java::classfile::{ABSTRACT, FINAL, INTERFACE, MethodRef, PROTECTED, PUBLIC};
+use Builtin::ImageMeta as B;
+use Class::*;
+use anyhow::Result;
+pub(super) use api::method_exceptions;
+use std::io::{Read, Seek};
+use wasm_encoder::{BlockType, HeapType, Instruction as W, ValType};
+const I: ValType = ValType::I32;
+const R: ValType = PAYLOAD;
+const NIL: W<'static> = W::RefNull(NULL_REF);
+const E: BlockType = BlockType::Empty;
+const BR: BlockType = BlockType::Result(R);
+const LIST: Builtin = Builtin::Collections(Coll::ArrayList);
+const COLLECTION: Builtin = Builtin::Collections(Coll::Collection);
+const SIZE: &str = "()I";
+const TEXT: &str = "()Ljava/lang/String;";
+const GET: &str = "(I)Ljava/lang/Object;";
+const ADD: &str = "(Ljava/lang/Object;)Z";
+const BAD: Builtin = Builtin::IllegalArgumentException;
+const STD: &str = "javax_imageio_1.0";
+type Code = Vec<W<'static>>;
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(super) enum Class {
+    Metadata,
+    Controller,
+    InvalidTree,
+    Format,
+    FormatImpl,
+    Node,
+    Attr,
+    NodeList,
+    Attributes,
+    Standard,
+    ElementSpec,
+    ValueSpec,
+}
+impl Class {
+    pub(super) const ALL: &[Self] = &[
+        Metadata,
+        Controller,
+        InvalidTree,
+        Format,
+        FormatImpl,
+        Node,
+        Attr,
+        NodeList,
+        Attributes,
+        Standard,
+        ElementSpec,
+        ValueSpec,
+    ];
+    pub(super) fn name(self) -> &'static str {
+        match self {
+            Metadata => "javax/imageio/metadata/IIOMetadata",
+            Controller => "javax/imageio/metadata/IIOMetadataController",
+            InvalidTree => "javax/imageio/metadata/IIOInvalidTreeException",
+            Format => "javax/imageio/metadata/IIOMetadataFormat",
+            FormatImpl => "javax/imageio/metadata/IIOMetadataFormatImpl",
+            Node => "javax/imageio/metadata/IIOMetadataNode",
+            Attr => "javax/imageio/metadata/IIOAttr",
+            NodeList => "javax/imageio/metadata/IIONodeList",
+            Attributes => "javax/imageio/metadata/IIONamedNodeMap",
+            Standard => "com/sun/imageio/plugins/common/StandardMetadataFormat",
+            ElementSpec => "javawc/internal/ImageElementSpec",
+            ValueSpec => "javawc/internal/ImageValueSpec",
+        }
+    }
+    pub(super) fn since(self) -> u16 {
+        8
+    }
+    pub(super) fn access(self) -> u16 {
+        match self {
+            Metadata | FormatImpl => PUBLIC | ABSTRACT,
+            Controller | Format => PUBLIC | ABSTRACT | INTERFACE,
+            InvalidTree | Node => PUBLIC,
+            _ => FINAL,
+        }
+    }
+    pub(super) fn parent(self) -> Builtin {
+        match self {
+            InvalidTree => Builtin::Desktop(desktop::Class::ImageIoException),
+            Attr => B(Node),
+            Standard => B(FormatImpl),
+            _ => Builtin::Object,
+        }
+    }
+    pub(super) fn interfaces(self) -> Vec<Builtin> {
+        use documents::Class as D;
+        match self {
+            Node => vec![
+                Builtin::Document(D::Element),
+                Builtin::Document(D::NodeList),
+            ],
+            Attr => vec![Builtin::Document(D::Attr)],
+            Attributes => vec![Builtin::Document(D::NamedNodeMap)],
+            NodeList => vec![Builtin::Document(D::NodeList)],
+            FormatImpl => vec![B(Format)],
+            _ => vec![],
+        }
+    }
+    pub(super) fn instance_fields(self) -> &'static [(u16, &'static str, &'static str)] {
+        match self {
+            InvalidTree => &[(PROTECTED, "offendingNode", "Lorg/w3c/dom/Node;")],
+            Metadata => &[
+                (PROTECTED, "standardFormatSupported", "Z"),
+                (PROTECTED, "nativeMetadataFormatName", "Ljava/lang/String;"),
+                (
+                    PROTECTED,
+                    "nativeMetadataFormatClassName",
+                    "Ljava/lang/String;",
+                ),
+                (PROTECTED, "extraMetadataFormatNames", "[Ljava/lang/String;"),
+                (
+                    PROTECTED,
+                    "extraMetadataFormatClassNames",
+                    "[Ljava/lang/String;",
+                ),
+                (
+                    PROTECTED,
+                    "defaultController",
+                    "Ljavax/imageio/metadata/IIOMetadataController;",
+                ),
+                (
+                    PROTECTED,
+                    "controller",
+                    "Ljavax/imageio/metadata/IIOMetadataController;",
+                ),
+            ],
+            _ => &[],
+        }
+    }
+    pub(super) fn fields(self) -> &'static [ValType] {
+        match self {
+            Metadata => &[I, R, R, R, R, R, R],
+            InvalidTree | NodeList | Attributes => &[R],
+            Node => &[R; 7],
+            FormatImpl => &[R; 3],
+            ElementSpec => &[I, I, I, R, R, R, R],
+            ValueSpec => &[I, I, I, R, R, R, R, I, I, R, R],
+            _ => &[],
+        }
+    }
+}
+#[derive(Clone, Copy)]
+pub(super) struct Method(Class, &'static str, &'static str, u16);
+impl Method {
+    pub(super) fn signatures(class: Class) -> impl Iterator<Item = (&'static str, &'static str)> {
+        api::entries(class).iter().map(|&(n, d, _)| (n, d))
+    }
+    pub(super) fn find(class: Class, name: &str, d: &str) -> Option<Self> {
+        let &(n, d, access) = api::entries(class)
+            .iter()
+            .find(|&&(n, desc, _)| n == name && desc == d)?;
+        Some(Self(class, n, d, access))
+    }
+    pub(super) fn since(self) -> u16 {
+        8
+    }
+    pub(super) fn access(self) -> u16 {
+        self.3
+    }
+    pub(super) fn emit<Rd: Read + Seek>(
+        self,
+        class: u32,
+        l: &mut Linker<Rd>,
+        mut code: Code,
+    ) -> Result<Body> {
+        let locals = match self.0 {
+            _ if self.3 & ABSTRACT != 0 => {
+                code.push(W::Unreachable);
+                vec![]
+            }
+            Metadata | InvalidTree => metadata::emit(self, class, l, &mut code)?,
+            Node | Attr | Attributes | NodeList => node::emit(self, class, l, &mut code)?,
+            FormatImpl | Standard => format::emit(self, class, l, &mut code)?,
+            _ => unreachable!(),
+        };
+        code.push(W::End);
+        Ok(Body::new(locals, code))
+    }
+}
+fn lit<T: Read + Seek>(s: &str, l: &mut Linker<T>) -> W<'static> {
+    W::Call(concat::word(s, l))
+}
+fn call<T: Read + Seek>(b: Builtin, n: &str, d: &str, l: &mut Linker<T>) -> Result<W<'static>> {
+    Ok(W::Call(virtual_call(b, n, d, l)?))
+}
+fn get(class: u32, index: u32, c: &mut Code) {
+    field(class, index, 0, c)
+}
+fn write(class: u32, index: u32) -> W<'static> {
+    W::StructSet {
+        struct_type_index: class,
+        field_index: index,
+    }
+}
+fn set(class: u32, index: u32, value: W<'static>, c: &mut Code) {
+    c.extend([W::LocalGet(0), cast(class), value, write(class, index)])
+}
+fn create<T: Read + Seek>(
+    class: u32,
+    b: Builtin,
+    local: u32,
+    l: &mut Linker<T>,
+    c: &mut Code,
+) -> Result<()> {
+    let (ty, init) = collections::constructor(class, b, "()V", l)?;
+    c.extend([W::StructNewDefault(ty), W::LocalTee(local), W::Call(init)]);
+    Ok(())
+}
+fn check<T: Read + Seek>(message: &str, l: &mut Linker<T>, c: &mut Code) {
+    c.push(W::If(E));
+    exceptions::throw_new_with_message(l.exception(BAD), lit(message, l), c);
+    c.push(W::End)
+}
+fn next(i: u32, c: &mut Code) {
+    c.extend([
+        W::LocalGet(i),
+        W::I32Const(1),
+        W::I32Add,
+        W::LocalSet(i),
+        W::Br(0),
+        W::End,
+        W::End,
+    ])
+}
+fn to_strings<T: Read + Seek>(l: &mut Linker<T>, c: &mut Code) -> Result<()> {
+    let arr = l.classes.load("[Ljava/lang/String;")?;
+    c.extend([
+        W::I32Const(0),
+        W::ArrayNewDefault(arr),
+        call(
+            COLLECTION,
+            "toArray",
+            "([Ljava/lang/Object;)[Ljava/lang/Object;",
+            l,
+        )?,
+    ]);
+    Ok(())
+}

@@ -166,6 +166,7 @@ pub(in crate::wasm::bytecode) struct Plan {
     basic_authentication: Option<u32>,
     basic_session: Option<(u32, u32)>,
     startup: Option<StartupOrder>,
+    cdi_lifecycle: injection::event::Lifecycle,
     filters: Option<Filters>,
     context: Context,
     initializers: initializers::Plan,
@@ -621,6 +622,7 @@ impl Plan {
             basic_authentication,
             basic_session,
             startup,
+            cdi_lifecycle: injection::event::Lifecycle::link(linker)?,
             filters,
             context: Context::new(deployment.context, registrations, linker)?,
             initializers,
@@ -715,6 +717,7 @@ impl Plan {
                     ]);
                 }
                 self.context.start(&mut code);
+                code.extend_from_slice(&self.cdi_lifecycle.start);
                 self.initializers.start(self.context.global, &mut code);
                 self.listeners.start(self.context.global, &mut code);
                 throw_failure(&mut code);
@@ -1003,6 +1006,9 @@ impl Plan {
             code.push(W::Call(close));
         }
         self.listeners.stop(self.context.global, &mut code);
+        if !self.cdi_lifecycle.stop.is_empty() {
+            remember_failure(self.cdi_lifecycle.stop.iter().cloned(), &mut code);
+        }
         // Factories are linked dependency-first. Release their consumers first.
         for (global, callbacks) in singletons.iter().rev() {
             code.extend([

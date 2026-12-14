@@ -379,7 +379,11 @@ pub(super) fn render<R: Read + Seek>(
     // Optional offsets depend on the fields exposed by the source temporal.
     field(class, STYLE, 0, code);
     code.extend([W::I32Const(abi::ISO_OPTIONAL_DATE), W::I32GeS, W::I32Or]);
+    // Local time values also need field-aware rendering for fixed ISO
+    // formatters. The zoned fast path below cannot supply their fields.
     for value in [
+        Builtin::LocalTime,
+        Builtin::LocalDateTime,
         OffsetDateTime.builtin(),
         OffsetTime.builtin(),
         local_date::Class::Year.builtin(),

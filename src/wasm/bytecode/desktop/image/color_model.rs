@@ -2,6 +2,7 @@
 
 use super::*;
 
+mod element;
 mod pixel;
 
 const MODEL: u32 = 7;
@@ -102,6 +103,7 @@ pub(in crate::wasm::bytecode) enum Method {
     Palette,
     Rgb(bool),
     Space,
+    Element,
     Elements,
 }
 
@@ -134,6 +136,7 @@ impl Method {
         (ColorModel | DirectColorModel | ComponentColorModel | IndexColorModel, "getRGB", "(I)I") => Self::Rgb(false),
         (ColorModel | DirectColorModel | ComponentColorModel, "getRGB", "(Ljava/lang/Object;)I") => Self::Rgb(true),
         (ColorModel, "getColorSpace", "()Ljava/awt/color/ColorSpace;") => Self::Space,
+        (ColorModel | DirectColorModel | ComponentColorModel | IndexColorModel, "getDataElement", "([II)I") => Self::Element,
         (ColorModel | DirectColorModel | ComponentColorModel | IndexColorModel, "getDataElements", "(ILjava/lang/Object;)Ljava/lang/Object;") => Self::Elements,
     }
 
@@ -243,6 +246,7 @@ impl Method {
                     W::Call(get_instance),
                 ]);
             }
+            Self::Element => return element::emit(class, owner, linker, code),
             Self::Elements if owner == ColorModel => exceptions::throw_new_with_message(
                 linker.exception(Builtin::UnsupportedOperationException),
                 literal("This method is not supported by this color model.", linker),

@@ -97,13 +97,22 @@ impl<R: Read + Seek> BinaryArchive<R> {
         )
     }
 
+    pub(crate) fn launcher_agent(&self) -> Option<&str> {
+        self.launch_attribute(9, "Launcher-Agent-Class")
+            .map(|name| name.trim_matches(|c: char| c <= ' '))
+    }
+
     pub(crate) fn native_access_manifest(&self) -> Option<&str> {
-        if self.release >= 25
+        self.launch_attribute(25, "Enable-Native-Access")
+    }
+
+    fn launch_attribute(&self, since: u16, key: &str) -> Option<&str> {
+        if self.release >= since
             && self.named_modules.is_empty()
             && self.main_class.is_some()
             && self.kind != Kind::War
         {
-            self.units[0].manifest.get("Enable-Native-Access")
+            self.units[0].manifest.get(key)
         } else {
             None
         }

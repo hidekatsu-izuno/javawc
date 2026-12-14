@@ -12,6 +12,7 @@ mod pipeline;
 mod primitive_iterator;
 mod sort;
 mod spliterator;
+mod string_lines;
 mod terminals;
 
 use std::io::{Read, Seek};
@@ -33,6 +34,7 @@ use super::{
 pub(super) use collector::{CHARACTERISTICS, function_chain};
 pub(super) use int::string_stream;
 pub(super) use pipeline::{Helper, collection_stream, iterator_stream};
+pub(super) use string_lines::string_lines;
 
 pub(super) const SUPPLIED_STREAM: &str =
     "(Ljava/util/function/Supplier;IZ)Ljava/util/stream/Stream;";
@@ -122,6 +124,7 @@ pub(in crate::wasm::bytecode) enum Class {
     Cursor,
     SpliteratorCursor,
     ReferenceSplit,
+    StringLinesSplit,
     ReferenceConcatSplit,
     ReferenceConcatClose,
     CloseHandler,
@@ -274,6 +277,7 @@ impl Class {
         Self::Cursor,
         Self::SpliteratorCursor,
         Self::ReferenceSplit,
+        Self::StringLinesSplit,
         Self::ReferenceConcatSplit,
         Self::ReferenceConcatClose,
         Self::CloseHandler,
@@ -433,6 +437,7 @@ impl Class {
             Self::State => "javawc/internal/StreamState",
             Self::Cursor => "javawc/internal/StreamIterator",
             Self::SpliteratorCursor => "javawc/internal/SpliteratorIterator",
+            Self::StringLinesSplit => "javawc/internal/StringLinesSpliterator",
             Self::ReferenceSplit => "java/util/stream/StreamSpliterators$WrappingSpliterator",
             Self::ReferenceConcatSplit => "java/util/stream/Streams$ConcatSpliterator$OfRef",
             Self::ReferenceConcatClose => "javawc/internal/ReferenceStreamConcatClose",
@@ -611,9 +616,10 @@ impl Class {
             Self::LongIterator => Builtin::Streams(Self::PrimitiveIterator),
             Self::LongCursor => Builtin::Streams(Self::LongIterator),
             Self::PrimitiveSpliterator => Builtin::Collections(collections::Class::Spliterator),
-            Self::ReferenceSplit | Self::ReferenceConcatSplit | Self::DeferredReferenceSplit => {
-                Builtin::Collections(collections::Class::Spliterator)
-            }
+            Self::StringLinesSplit
+            | Self::ReferenceSplit
+            | Self::ReferenceConcatSplit
+            | Self::DeferredReferenceSplit => Builtin::Collections(collections::Class::Spliterator),
             Self::LongSpliterator => Builtin::Streams(Self::PrimitiveSpliterator),
             Self::LongSplit | Self::LongConcatSplit | Self::DeferredLongSplit => {
                 Builtin::Streams(Self::LongSpliterator)
@@ -753,6 +759,7 @@ impl Class {
         match self {
             Self::DateMapper => &[PAYLOAD, ValType::I64, ValType::I64],
             Self::Pipeline => pipeline::FIELDS,
+            Self::StringLinesSplit => &[PAYLOAD, ValType::I32, ValType::I32],
             Self::State => &[PAYLOAD, PAYLOAD, ValType::I32, PAYLOAD, ValType::I32],
             Self::CloseHandler | Self::ReferenceConcatClose => &[PAYLOAD, PAYLOAD],
             Self::Cursor
@@ -907,6 +914,7 @@ pub(super) enum Method {
     HasNext,
     Next,
     Spliterator(spliterator::Method),
+    Lines(string_lines::Method),
     Terminal(terminals::Terminal),
     Collector(collector::Method),
     Long(long::Method),
@@ -993,6 +1001,11 @@ impl Method {
         (SpliteratorCursor, "hasNext", "()Z") => Self::Spliterator(spliterator::Method::HasNext),
         (SpliteratorCursor, "next", OBJECT) => Self::Spliterator(spliterator::Method::Next),
         (SpliteratorCursor, "accept", "(Ljava/lang/Object;)V") => Self::Spliterator(spliterator::Method::Accept),
+        (StringLinesSplit, "tryAdvance", "(Ljava/util/function/Consumer;)Z") => Self::Lines(string_lines::Method::Advance),
+        (StringLinesSplit, "forEachRemaining", "(Ljava/util/function/Consumer;)V") => Self::Lines(string_lines::Method::Each),
+        (StringLinesSplit, "estimateSize", "()J") => Self::Lines(string_lines::Method::Estimate),
+        (StringLinesSplit, "characteristics", "()I") => Self::Lines(string_lines::Method::Flags),
+        (StringLinesSplit, "trySplit", "()Ljava/util/Spliterator;") => Self::Lines(string_lines::Method::Split),
         (ReferenceSplit, "tryAdvance", "(Ljava/util/function/Consumer;)Z") => Self::Spliterator(spliterator::Method::Advance(false)),
         (ReferenceSplit, "forEachRemaining", "(Ljava/util/function/Consumer;)V") => Self::Spliterator(spliterator::Method::Advance(true)),
         (ReferenceSplit, "estimateSize", "()J") => Self::Spliterator(spliterator::Method::Estimate),
@@ -1139,6 +1152,7 @@ impl Method {
             | Self::Iterate(true)
             | Self::Stage(Stage::TakeWhile | Stage::DropWhile) => 9,
             Self::Terminal(Terminal::ToList) => 16,
+            Self::Lines(_) => 11,
             Self::Collector(method) => method.since(),
             Self::Long(method) => method.since(),
             Self::Optional(method) => method.since(),
@@ -1265,6 +1279,7 @@ impl Method {
                 Vec::new()
             }
             Self::Spliterator(method) => method.emit(linker, &mut code)?,
+            Self::Lines(method) => method.emit(linker, &mut code)?,
             Self::Close => {
                 code.extend([W::LocalGet(0), W::Call(linker.stream_helper(Helper::Close))]);
                 Vec::new()

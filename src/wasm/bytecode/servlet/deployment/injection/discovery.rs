@@ -5,6 +5,9 @@ use std::collections::HashSet;
 
 #[derive(Default)]
 pub(in crate::wasm::bytecode) struct Discovery {
+    pub(super) observers: Vec<MethodRef>,
+    pub(super) observer_plan: Option<std::rc::Rc<[event::Observer]>>,
+    pub(super) observer_presence: std::collections::HashMap<u32, Vec<W<'static>>>,
     pub(super) cleanup_methods: Vec<MethodRef>,
     pub(super) disposers: std::collections::HashMap<MethodRef, MethodRef>,
     pub(super) producers: Vec<MethodRef>,
@@ -73,6 +76,12 @@ impl Discovery {
             self.decorators.push(file.name.clone());
             return;
         }
+        for marker in [event::SYNC, event::ASYNC] {
+            if let Ok(methods) = file.methods_with_parameter_annotation(marker) {
+                self.active |= !methods.is_empty();
+                self.observers.extend(methods);
+            }
+        }
         if let Ok(methods) = file.methods_with_parameter_annotation(disposer::DISPOSES) {
             self.cleanup_methods.extend(methods);
         }
@@ -86,7 +95,8 @@ impl Discovery {
                     d.starts_with("Ljakarta/enterprise/context/")
                         || matches!(
                             d,
-                            "Ljakarta/enterprise/inject/Stereotype;"
+                            "Ljakarta/enterprise/inject/Model;"
+                                | "Ljakarta/enterprise/inject/Stereotype;"
                                 | "Ljakarta/enterprise/inject/Alternative;"
                         )
                 })

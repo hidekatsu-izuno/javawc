@@ -89,8 +89,20 @@ pub(super) fn probe<R: Read + Seek>(
     );
     let string = linker.runtime_string();
     let chars = linker.classes.load("[C")?;
+    code.push(W::End);
+    let release = linker.classes.target_release();
+    let unix = (release == 8).then(|| linker.classes.load_builtin(Builtin::NioPath(UnixPath)));
+    if let Some(unix) = unix {
+        // Only the default provider can supply a path for a host-side probe.
+        code.extend([
+            W::LocalGet(0),
+            W::RefTestNonNull(HeapType::Concrete(unix)),
+            W::If(BlockType::Result(PAYLOAD)),
+        ]);
+        code.extend(super::super::field(unix, 0, 0));
+        code.push(W::Else);
+    }
     code.extend([
-        W::End,
         W::LocalGet(0),
         W::Call(virtual_call(
             Builtin::NioPath(Path),
@@ -106,20 +118,29 @@ pub(super) fn probe<R: Read + Seek>(
         W::End,
         W::LocalGet(RESULT),
         W::Call(virtual_call(Builtin::Object, "toString", STRING, linker)?),
-        W::LocalTee(RESULT),
     ]);
+    if unix.is_some() {
+        code.push(W::End);
+    }
+    code.push(W::LocalTee(RESULT));
     code.extend(standard::backing(string, chars));
     code.extend([
         W::RefNull(HeapType::Concrete(chars)),
         W::I32Const(path::CONTENT_TYPE),
-        W::I32Const(i32::from(linker.classes.target_release())),
-        W::I32Const(0),
+        W::I32Const(i32::from(release)),
+    ]);
+    if let Some(unix) = unix {
+        code.extend([W::LocalGet(0), W::RefTestNonNull(HeapType::Concrete(unix))]);
+    } else {
+        code.push(W::I32Const(0));
+    }
+    code.extend([
         W::Call(linker.import(Import::NioPathText)),
         W::LocalTee(LIST),
         W::RefIsNull,
         W::If(BlockType::Result(PAYLOAD)),
     ]);
-    if linker.classes.target_release() >= 11 {
+    if release >= 11 {
         code.extend([
             W::LocalGet(RESULT),
             W::Call(static_call(

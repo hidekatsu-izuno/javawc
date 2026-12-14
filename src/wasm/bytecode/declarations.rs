@@ -45,6 +45,7 @@ pub(crate) struct PlatformField {
 pub(super) use literal::Field as LiteralField;
 
 pub(crate) fn platform_class_signature(owner: &str, release: u16) -> Option<&'static str> {
+    if owner.starts_with("jakarta/enterprise/") && let Some(sig)=super::cdiliteral::class_signature(owner){return Some(sig);}
     if let Some(signature) = generic_signatures::lookup(owner, "-", "-", release) {
         return Some(signature);
     }
@@ -1022,6 +1023,7 @@ pub(crate) fn platform_method_signature(
     }
     super::security_domain::privileged::method_signature(owner, name, descriptor)
         .or_else(|| super::naming::signature(owner, name, descriptor))
+        .or_else(|| super::jndidir::signature(owner, name, descriptor))
         .or_else(|| {
             (owner == "java/util/prefs/Preferences"
                 && matches!(name, "userNodeForPackage" | "systemNodeForPackage"))
@@ -1044,6 +1046,7 @@ pub(crate) fn platform_method_exceptions(
     const IO: &[&str] = &["java/io/IOException"];
     const INTERRUPTED: &[&str] = &["java/lang/InterruptedException"];
     match (owner,name){
+        ("java/lang/Thread", "clone") => return &["java/lang/CloneNotSupportedException"],
         ("javax/security/auth/Refreshable","refresh")=>return &["javax/security/auth/RefreshFailedException"],
         ("javax/security/auth/Subject","doAs"|"doAsPrivileged") if descriptor.contains("PrivilegedExceptionAction")=>return &["java/security/PrivilegedActionException"],
         ("javax/security/auth/Subject","callAs")=>return &["java/util/concurrent/CompletionException"],
@@ -1061,6 +1064,16 @@ pub(crate) fn platform_method_exceptions(
             ("KerberosTicket", "refresh") => &["javax/security/auth/RefreshFailedException"],
             _ => &[],
         };
+    }
+    if owner.starts_with("javax/imageio/stream/") { return super::imagestream::method_exceptions(owner,name,descriptor); }
+    if owner.starts_with("javax/imageio/metadata/") { return super::imagemeta::method_exceptions(owner,name,descriptor); }
+    if owner.starts_with("javax/imageio/") { return super::imagespi::method_exceptions(owner,name,descriptor); }
+    if owner.starts_with("javax/accessibility/") { return super::accessibility::method_exceptions(owner,name,descriptor); }
+    if owner.starts_with("javax/script/") {
+        return super::script::method_exceptions(owner, name, descriptor);
+    }
+    if owner.starts_with("java/beans/beancontext/") || owner.starts_with("java/beans/VetoableChange") {
+        return super::beancontext::method_exceptions(owner, name, descriptor);
     }
     if owner.starts_with("javax/sql/rowset/serial/"){return super::rowserial::method_exceptions(owner,name,descriptor);}
     if owner=="javax/sql/rowset/BaseRowSet" || (owner.starts_with("javax/sql/rowset/spi/Sync") && !owner.ends_with("SyncResolver")){
@@ -1316,6 +1329,20 @@ pub(crate) fn platform_method_exceptions(
         | ("java/lang/System", "inheritedChannel", "()Ljava/nio/channels/Channel;") => return IO,
         _ => (),
     }
+    if matches!(owner,"javax/naming/LinkRef"|"javax/naming/CompoundName"|"javax/naming/CompositeName") { return super::jndiname::method_exceptions(owner,name,descriptor); }
+    if owner.starts_with("javax/naming/directory/") || owner.starts_with("javax/naming/ldap/spi/") { return super::jndidir::method_exceptions(owner,name,descriptor); }
+    if let Some(exceptions)=super::jndi::checked(owner,name,descriptor){return exceptions;}
+    if owner.starts_with("javax/naming/event/"){return super::jndievent::method_exceptions(owner,name,descriptor);}
+    if matches!(owner,"javax/naming/ldap/LdapName"|"javax/naming/ldap/Rdn"){return super::jndildap::method_exceptions(owner,name,descriptor);}
+    if owner.starts_with("java/awt/print/"){return super::awtprint::method_exceptions(owner,name,descriptor);}
+    if owner.starts_with("javax/print/DocFlavor") || matches!(owner,"javax/print/SimpleDoc"|"javax/print/Doc"){return super::printdoc::method_exceptions(owner,name,descriptor);}
+    if owner.starts_with("javax/print/"){return super::printservice::method_exceptions(owner,name,descriptor);}
+    if owner=="javax/sound/SoundClip" && name=="createSoundClip" { return &["java/io/IOException"]; }
+    if owner.starts_with("javax/sound/sampled/") {return super::sampled::method_exceptions(owner,name,descriptor);}
+    if owner.starts_with("jakarta/enterprise/inject/") || owner == "jakarta/enterprise/invoke/Invoker" {
+        return super::cdi::spi::method_exceptions(owner, name, descriptor);
+    }
+    if owner.starts_with("javax/sound/midi/") {return super::midi::method_exceptions(owner,name,descriptor);}
     if let Some(exceptions) = super::naming::checked_exceptions(owner, name, descriptor) {
         return exceptions;
     }
@@ -1413,6 +1440,7 @@ pub(crate) fn platform_method_exceptions(
         ("java/net/spi/InetAddressResolver", "lookupByName" | "lookupByAddress", _) => &["java/net/UnknownHostException"],
         ("java/net/HttpURLConnection", "getResponseCode", "()I") => IO,
         ("java/net/HttpURLConnection", "getResponseMessage", "()Ljava/lang/String;") => IO,
+        ("java/net/URLConnection" | "java/net/HttpURLConnection", "getPermission", "()Ljava/security/Permission;") => IO,
         ("java/net/URLConnection", "connect", "()V") => IO,
         ("java/net/URLConnection", "getInputStream", "()Ljava/io/InputStream;") => IO,
         ("java/net/URLConnection", "getOutputStream", "()Ljava/io/OutputStream;") => IO,
@@ -1481,10 +1509,18 @@ pub(crate) fn platform_method_exceptions(
         | ("java/security/MessageDigestSpi", "engineDigest", "([BII)I") => {
             &["java/security/DigestException"]
         }
-        ("java/lang/instrument/Instrumentation", "retransformClasses", _) => {
+        (
+            "java/lang/instrument/Instrumentation" | "javawc/internal/ArchiveInstrumentation",
+            "retransformClasses",
+            _,
+        ) => {
             &["java/lang/instrument/UnmodifiableClassException"]
         }
-        ("java/lang/instrument/Instrumentation", "redefineClasses", _) => &[
+        (
+            "java/lang/instrument/Instrumentation" | "javawc/internal/ArchiveInstrumentation",
+            "redefineClasses",
+            _,
+        ) => &[
             "java/lang/ClassNotFoundException",
             "java/lang/instrument/UnmodifiableClassException",
         ],
@@ -2255,6 +2291,32 @@ pub(super) fn access(builtin: Builtin, release: u16) -> u16 {
     if let Builtin::RowBase(class) = builtin { return class.access(); }
     if let Builtin::RowSerial(class) = builtin { return class.access(); }
     if let Builtin::RowSet(class) = builtin { return class.access(); }
+    if let Builtin::Script(class) = builtin { return class.access(); }
+    if let Builtin::Renderable(class) = builtin { return class.access(); }
+    if let Builtin::BeanContext(class) = builtin { return class.access(); }
+    if let Builtin::Opcodes(class) = builtin { return class.access(); }
+    if let Builtin::Instruction(class) = builtin { return class.access(); }
+    if let Builtin::MemberEntry(class) = builtin { return class.access(); }
+    if let Builtin::ImageSpi(class) = builtin { return class.access(); }
+    if let Builtin::ImageMeta(class) = builtin { return class.access(); }
+    if let Builtin::ImageStream(class) = builtin { return class.access(); }
+    if let Builtin::Accessibility(class) = builtin { return class.access(); }
+    if let Builtin::CdiEvent(class) = builtin { return class.access(); }
+    if let Builtin::CdiLiteral(class) = builtin { return class.access(); }
+    if let Builtin::CdiSpi(class) = builtin { return class.access(); }
+    if let Builtin::Cdi(class) = builtin { return class.access(); }
+    if let Builtin::JndiName(class) = builtin { return class.access(); }
+    if let Builtin::JndiDir(class) = builtin { return class.access(); }
+    if let Builtin::Jndi(class) = builtin { return class.access(); }
+    if let Builtin::JndiEvent(class) = builtin { return class.access(); }
+    if let Builtin::JndiLdap(class) = builtin { return class.access(); }
+    if let Builtin::PrintService(class) = builtin { return class.access(); }
+    if let Builtin::PrintDoc(class) = builtin { return class.access(); }
+    if let Builtin::PrintAttr(class) = builtin { return class.access(); }
+    if let Builtin::AwtPrint(class) = builtin { return class.access(); }
+    if let Builtin::SoundClip(class) = builtin { return class.access(); }
+    if let Builtin::Sampled(class) = builtin { return class.access(); }
+    if let Builtin::Midi(class) = builtin { return class.access(); }
     if let Builtin::Foreign(class) = builtin {
         return class.access();
     }
@@ -2324,6 +2386,7 @@ pub(super) fn access(builtin: Builtin, release: u16) -> u16 {
         Builtin::Language(super::language::Class::OrderComparator(_)) => return 0,
         Builtin::Language(super::language::Class::Management(class)) => return class.flags(),
         Builtin::Language(super::language::Class::EnvironmentMap) => return FINAL,
+        super::language::instrumentation::IMPLEMENTATION => return FINAL,
         Builtin::Language(
             super::language::Class::ArchiveModuleReader
             | super::language::Class::SystemModuleFinder,
@@ -2463,6 +2526,9 @@ pub(super) fn interfaces(builtin: Builtin, release: u16) -> Vec<Builtin> {
         Builtin::Language(super::language::Class::ArchiveModuleReader) => {
             vec![Builtin::Language(super::language::Class::ModuleReader)]
         }
+        super::language::instrumentation::IMPLEMENTATION => {
+            vec![super::language::instrumentation::INTERFACE]
+        }
         Builtin::Language(
             super::language::Class::ModuleDescriptor
             | super::language::Class::ModuleDirective(_)
@@ -2525,6 +2591,32 @@ pub(super) fn interfaces(builtin: Builtin, release: u16) -> Vec<Builtin> {
         Builtin::RowBase(class) => class.interfaces(),
         Builtin::RowSerial(class) => class.interfaces(),
         Builtin::RowSet(class) => class.interfaces(),
+        Builtin::Script(class) => class.interfaces(),
+        Builtin::Renderable(class) => class.interfaces(),
+        Builtin::BeanContext(class) => class.interfaces(),
+        Builtin::Opcodes(class) => class.interfaces(),
+        Builtin::Instruction(class) => class.interfaces(),
+        Builtin::MemberEntry(class) => class.interfaces(),
+        Builtin::ImageSpi(class) => class.interfaces(),
+        Builtin::ImageMeta(class) => class.interfaces(),
+        Builtin::ImageStream(class) => class.interfaces(),
+        Builtin::Accessibility(class) => class.interfaces(),
+        Builtin::CdiEvent(class) => class.interfaces(),
+        Builtin::CdiLiteral(class) => class.interfaces(),
+        Builtin::CdiSpi(class) => class.interfaces(),
+        Builtin::Cdi(class) => class.interfaces(),
+        Builtin::JndiName(class) => class.interfaces(),
+        Builtin::JndiDir(class) => class.interfaces(),
+        Builtin::Jndi(class) => class.interfaces(),
+        Builtin::JndiEvent(class) => class.interfaces(),
+        Builtin::JndiLdap(class) => class.interfaces(),
+        Builtin::PrintService(class) => class.interfaces(),
+        Builtin::PrintDoc(class) => class.interfaces(),
+        Builtin::PrintAttr(class) => class.interfaces(),
+        Builtin::AwtPrint(class) => class.interfaces(),
+        Builtin::SoundClip(class) => class.interfaces(),
+        Builtin::Sampled(class) => class.interfaces(),
+        Builtin::Midi(class) => class.interfaces(),
         Builtin::Foreign(class) => class.interfaces().to_vec(),
         Builtin::Desktop(class) => class.interfaces().to_vec(),
         Builtin::ZipReader(
@@ -2792,6 +2884,7 @@ pub(super) fn members(builtin: Builtin, kind: MemberKind, release: u16) -> Vec<(
             Builtin::Compiler(class) => class.instance_fields(),
             Builtin::Naming(class) => class.instance_fields(),
             Builtin::Beans(class) => class.instance_fields(),
+            Builtin::Renderable(class) => class.instance_fields(),
             Builtin::Sql(class) => class.instance_fields(),
             Builtin::Language(super::language::Class::Management(
                 super::language::management::Class::Jmx(class),
@@ -2824,7 +2917,7 @@ pub(super) fn members(builtin: Builtin, kind: MemberKind, release: u16) -> Vec<(
                     FieldRef {
                         class: builtin.name().into(),
                         name: name.into(),
-                        descriptor: enums::descriptor(object_constant_declared_type(builtin, name)),
+                        descriptor: object_descriptor(builtin, name),
                     },
                 )
             });
@@ -2901,6 +2994,20 @@ pub(super) fn members(builtin: Builtin, kind: MemberKind, release: u16) -> Vec<(
             Builtin::ZipReader(super::zip_reader::Class::Attributes) => {
                 &[(PROTECTED, "map", "Ljava/util/Map;")]
             }
+            Builtin::ImageSpi(class) => class.instance_fields(),
+            Builtin::ImageMeta(class) => class.instance_fields(),
+            Builtin::ImageStream(class) => class.instance_fields(),
+            Builtin::JndiEvent(class) => class.instance_fields(),
+            Builtin::JndiName(super::jndiname::Class::ResolveResult)=>super::jndi::RESOLVE_FIELDS,
+            Builtin::Jndi(super::jndi::Class::Basic)=>super::jndi::CONTROL_FIELDS,
+            Builtin::Midi(class) => class.instance_fields(),
+            Builtin::Sampled(class) => class.instance_fields(),
+            Builtin::JndiDir(class) => class.instance_fields(),
+            Builtin::JndiName(super::jndiname::Class::CompoundName) => &[(PROTECTED|0x80,"mySyntax","Ljava/util/Properties;")],
+            Builtin::Jndi(super::jndi::Class::Initial) => super::jndi::FIELDS,
+            Builtin::Accessibility(class) => class.instance_fields(),
+            Builtin::Script(class) => class.instance_fields(),
+            Builtin::BeanContext(class) => class.instance_fields(),
             Builtin::RowBase(super::rowbase::Class::Base)=>&[
                 (PROTECTED,"binaryStream","Ljava/io/InputStream;"),
                 (PROTECTED,"unicodeStream","Ljava/io/InputStream;"),
@@ -3032,6 +3139,10 @@ pub(super) fn members(builtin: Builtin, kind: MemberKind, release: u16) -> Vec<(
             .map(str::to_owned)
             .collect();
         let descriptors: Vec<String> = match builtin {
+            Builtin::Naming(class) => super::naming::Method::operation_signatures(class)
+                .filter(|&(name, _)| name == CONSTRUCTOR)
+                .map(|(_, descriptor)| descriptor.into())
+                .collect(),
             Builtin::Prefs(class) => super::prefs::Method::operation_signatures(class)
                 .filter(|&(name, _)| name == CONSTRUCTOR)
                 .map(|(_, descriptor)| descriptor.into())
@@ -3108,6 +3219,110 @@ pub(super) fn members(builtin: Builtin, kind: MemberKind, release: u16) -> Vec<(
                 .map(|(_, descriptor)| descriptor.to_owned())
                 .collect(),
             Builtin::RowSet(class) => super::rowset::Method::signatures(class)
+                .filter(|&(name, _)| name == CONSTRUCTOR)
+                .map(|(_, descriptor)| descriptor.to_owned())
+                .collect(),
+            Builtin::Script(class) => super::script::Method::signatures(class)
+                .filter(|&(name, _)| name == CONSTRUCTOR)
+                .map(|(_, descriptor)| descriptor.to_owned())
+                .collect(),
+            Builtin::Renderable(class) => super::renderable::Method::signatures(class)
+                .filter(|&(name, _)| name == CONSTRUCTOR)
+                .map(|(_, descriptor)| descriptor.to_owned())
+                .collect(),
+            Builtin::BeanContext(class) => super::beancontext::Method::signatures(class)
+                .filter(|&(name, _)| name == CONSTRUCTOR)
+                .map(|(_, descriptor)| descriptor.to_owned())
+                .collect(),
+            Builtin::Opcodes(class) => super::opcodes::Method::signatures(class)
+                .filter(|&(name, _)| name == CONSTRUCTOR)
+                .map(|(_, descriptor)| descriptor.to_owned())
+                .collect(),
+            Builtin::Instruction(class) => super::instruction::Method::signatures(class)
+                .filter(|&(name, _)| name == CONSTRUCTOR)
+                .map(|(_, descriptor)| descriptor.to_owned())
+                .collect(),
+            Builtin::MemberEntry(class) => super::memberentry::Method::signatures(class)
+                .filter(|&(name, _)| name == CONSTRUCTOR)
+                .map(|(_, descriptor)| descriptor.to_owned())
+                .collect(),
+            Builtin::ImageSpi(class) => super::imagespi::Method::signatures(class)
+                .filter(|&(name, _)| name == CONSTRUCTOR)
+                .map(|(_, descriptor)| descriptor.to_owned())
+                .collect(),
+            Builtin::ImageMeta(class) => super::imagemeta::Method::signatures(class)
+                .filter(|&(name, _)| name == CONSTRUCTOR)
+                .map(|(_, descriptor)| descriptor.to_owned())
+                .collect(),
+            Builtin::ImageStream(class) => super::imagestream::Method::signatures(class)
+                .filter(|&(name, _)| name == CONSTRUCTOR)
+                .map(|(_, descriptor)| descriptor.to_owned())
+                .collect(),
+            Builtin::Accessibility(class) => super::accessibility::Method::signatures(class)
+                .filter(|&(name, _)| name == CONSTRUCTOR)
+                .map(|(_, descriptor)| descriptor.to_owned())
+                .collect(),
+            Builtin::CdiEvent(class) => super::cdievent::Method::signatures(class)
+                .filter(|&(name, _)| name == CONSTRUCTOR)
+                .map(|(_, descriptor)| descriptor.to_owned())
+                .collect(),
+            Builtin::CdiLiteral(class) => super::cdiliteral::Method::signatures(class)
+                .filter(|&(name, _)| name == CONSTRUCTOR)
+                .map(|(_, descriptor)| descriptor.to_owned())
+                .collect(),
+            Builtin::CdiSpi(class) => super::cdi::spi::Method::signatures(class)
+                .filter(|&(name, _)| name == CONSTRUCTOR)
+                .map(|(_, descriptor)| descriptor.to_owned())
+                .collect(),
+            Builtin::Cdi(class) => super::cdi::Method::signatures(class)
+                .filter(|&(name, _)| name == CONSTRUCTOR)
+                .map(|(_, descriptor)| descriptor.to_owned())
+                .collect(),
+            Builtin::JndiName(class) => super::jndiname::Method::signatures(class)
+                .filter(|&(name, _)| name == CONSTRUCTOR)
+                .map(|(_, descriptor)| descriptor.to_owned())
+                .collect(),
+            Builtin::JndiDir(class) => super::jndidir::Method::signatures(class)
+                .filter(|&(name, _)| name == CONSTRUCTOR)
+                .map(|(_, descriptor)| descriptor.to_owned())
+                .collect(),
+            Builtin::Jndi(class) => super::jndi::Method::signatures(class)
+                .filter(|&(name, _)| name == CONSTRUCTOR)
+                .map(|(_, descriptor)| descriptor.to_owned())
+                .collect(),
+            Builtin::JndiEvent(class) => super::jndievent::Method::signatures(class)
+                .filter(|&(name, _)| name == CONSTRUCTOR)
+                .map(|(_, descriptor)| descriptor.to_owned())
+                .collect(),
+            Builtin::JndiLdap(class) => super::jndildap::Method::signatures(class)
+                .filter(|&(name, _)| name == CONSTRUCTOR)
+                .map(|(_, descriptor)| descriptor.to_owned())
+                .collect(),
+            Builtin::PrintService(class) => super::printservice::Method::signatures(class)
+                .filter(|&(name, _)| name == CONSTRUCTOR)
+                .map(|(_, descriptor)| descriptor.to_owned())
+                .collect(),
+            Builtin::PrintDoc(class) => super::printdoc::Method::signatures(class)
+                .filter(|&(name, _)| name == CONSTRUCTOR)
+                .map(|(_, descriptor)| descriptor.to_owned())
+                .collect(),
+            Builtin::PrintAttr(class) => super::printattr::Method::signatures(class)
+                .filter(|&(name, _)| name == CONSTRUCTOR)
+                .map(|(_, descriptor)| descriptor.to_owned())
+                .collect(),
+            Builtin::AwtPrint(class) => super::awtprint::Method::signatures(class)
+                .filter(|&(name, _)| name == CONSTRUCTOR)
+                .map(|(_, descriptor)| descriptor.to_owned())
+                .collect(),
+            Builtin::SoundClip(class) => super::soundclip::Method::signatures(class)
+                .filter(|&(name, _)| name == CONSTRUCTOR)
+                .map(|(_, descriptor)| descriptor.to_owned())
+                .collect(),
+            Builtin::Sampled(class) => super::sampled::Method::signatures(class)
+                .filter(|&(name, _)| name == CONSTRUCTOR)
+                .map(|(_, descriptor)| descriptor.to_owned())
+                .collect(),
+            Builtin::Midi(class) => super::midi::Method::signatures(class)
                 .filter(|&(name, _)| name == CONSTRUCTOR)
                 .map(|(_, descriptor)| descriptor.to_owned())
                 .collect(),
@@ -3413,6 +3628,14 @@ pub(super) fn object_constants(builtin: Builtin, release: u16) -> Option<&'stati
         Builtin::Language(super::language::Class::Template) if release == 21 => {
             Some(&["STR", "RAW"])
         }
+        Builtin::CdiLiteral(k) => super::cdiliteral::object_constants(k),
+        Builtin::PrintDoc(k) => super::printdoc::object_constants(k),
+        Builtin::PrintAttr(k) => super::printattr::object_constants(k),
+        Builtin::Midi(k) => super::midi::object_constants(k),
+        Builtin::Sampled(k) => super::sampled::object_constants(k),
+        Builtin::Accessibility(k) => super::accessibility::object_constants(k),
+        Builtin::ImageSpi(k) => k.standard(),
+        Builtin::BeanContext(super::beancontext::Class::Context) => Some(&["globalHierarchyLock"]),
         Builtin::String => Some(&["CASE_INSENSITIVE_ORDER"]),
         Builtin::Collections(collections::Class::BundleControl) => {
             Some(&["FORMAT_DEFAULT", "FORMAT_CLASS", "FORMAT_PROPERTIES"])
@@ -3523,6 +3746,7 @@ fn object_constant_type(builtin: Builtin, name: &str) -> Builtin {
         Builtin::Jgss(super::jgss::Class::Name) => Builtin::Jgss(super::jgss::Class::Oid),
         Builtin::Datatype(super::datatype::Class::Constants) if super::xml_constants::field_index(name).is_some() => Builtin::Datatype(super::datatype::Class::Field),
         Builtin::Datatype(super::datatype::Class::Constants) | Builtin::Xpath(super::xpath::Class::Constants) => Builtin::Document(super::documents::Class::XmlQualifiedName),
+        Builtin::BeanContext(super::beancontext::Class::Context) => Builtin::Object,
         Builtin::Foreign(super::foreign::Class::Value) => super::foreign::layouts::constant_type(name),
         super::desktop::font::HINTS if name.starts_with("KEY_") => {
             Builtin::Desktop(super::desktop::Class::HintKey)
@@ -3561,7 +3785,18 @@ fn object_constant_type(builtin: Builtin, name: &str) -> Builtin {
     }
 }
 
+pub(super) fn object_descriptor(builtin: Builtin, name: &str) -> String {
+    if matches!(builtin,Builtin::CdiLiteral(super::cdiliteral::Class::NamedLiteral)) && name=="INSTANCE" {return "Ljakarta/inject/Named;".into();}
+    if matches!(builtin, Builtin::ImageSpi(k) if k.standard().is_some()) {
+        return "[Ljava/lang/Class;".into();
+    }
+    enums::descriptor(object_constant_declared_type(builtin, name))
+}
+
 pub(super) fn object_constant_declared_type(builtin: Builtin, name: &str) -> Builtin {
+    if let Builtin::PrintAttr(kind) = builtin && kind.name().starts_with("javax/print/attribute/standard/MediaSize$") {
+        return Builtin::PrintAttr(super::printattr::Class::MediaSize);
+    }
     if let Builtin::Collections(class) = builtin
         && let Some((declaration, _)) = collections::empty::constant_types(class, name)
     {

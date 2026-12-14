@@ -480,6 +480,23 @@ pub(in crate::wasm::bytecode) fn factory<R: Read + Seek>(
 ) -> Result<(Signature, Body)> {
     let stream = linker.classes.load_builtin(STREAM);
     let mut code = Vec::new();
+    // On OpenJDK 21 and 25 the superclass writes its seed before the
+    // wrapper's own writeObject can reject serialization. The wrapper
+    // has no seed, since all draws are delegated.
+    if linker.classes.builtin(target)
+        == Some(Builtin::Collections(crate::wasm::bytecode::collections::Class::RandomWrapper))
+    {
+        exceptions::throw_new_with_message(
+            linker.exception(Builtin::NullPointerException),
+            W::Call(concat::word(
+                r#"Cannot invoke "java.util.concurrent.atomic.AtomicLong.get()" because "this.seed" is null"#,
+                linker,
+            )),
+            &mut code,
+        );
+        code.push(W::End);
+        return Ok((value_signature(stream), Body::new([], code)));
+    }
     let locals = if let Some(component) = linker.classes.component(target) {
         array::emit(stream, target, component, linker, &mut code)?
     } else if supported(target, linker) {

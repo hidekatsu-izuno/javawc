@@ -1,5 +1,8 @@
 //! URL content access and the default stream content handler.
 
+mod flashpix;
+mod plain;
+
 use super::*;
 use crate::wasm::bytecode::collections::{self, Class as Collection};
 use crate::wasm::bytecode::documents::{cast, nonnull};
@@ -229,9 +232,8 @@ pub(super) fn emit<R: Read + Seek>(
         W::Call(put),
         W::Drop,
         W::End,
-        W::LocalGet(0),
-        W::Call(stream),
     ]);
+    plain::fallback(mime, handler, stream, linker, &mut code)?;
     if typed {
         return filter(1, linker, code);
     }
@@ -331,6 +333,8 @@ pub(super) fn get_map<R: Read + Seek>(
 ) -> Result<Body> {
     let map = map_global(linker);
     let wrapper = linker.builtin_instance(Builtin::DefaultFileNameMap);
+    let init = linker.import(Import::UrlMimeInit);
+    let release = i32::from(linker.classes.target_release());
     if linker.classes.target_release() == 8 {
         // Java 8 returns a fresh wrapper capturing the table at lookup time.
         // Once the system table has been loaded, setting null leaves it absent.
@@ -353,6 +357,8 @@ pub(super) fn get_map<R: Read + Seek>(
             W::RefIsNull,
             W::I32And,
             W::If(BlockType::Empty),
+            W::I32Const(release),
+            W::Call(init),
             W::LocalGet(0),
             cast(wrapper),
             W::I32Const(1),
@@ -374,6 +380,8 @@ pub(super) fn get_map<R: Read + Seek>(
         W::GlobalGet(map),
         W::RefIsNull,
         W::If(BlockType::Empty),
+        W::I32Const(release),
+        W::Call(init),
         W::StructNewDefault(wrapper),
         W::GlobalSet(map),
         W::End,
@@ -460,6 +468,9 @@ pub(super) fn guess<R: Read + Seek>(
         code.extend([
             W::LocalGet(0),
             W::Call(virtual_call(input, "reset", "()V", linker)?),
+        ]);
+        flashpix::probe(chars, linker, &mut code)?;
+        code.extend([
             W::LocalGet(buffer),
             cast(chars),
             W::I32Const(abi::MIME_PREFIX),
@@ -476,7 +487,11 @@ pub(super) fn guess<R: Read + Seek>(
     ]);
     ordinary::optional_text(buffer, chars, string, &mut code);
     code.push(W::End);
-    Ok(Body::new([PAYLOAD, ValType::I32], code))
+    let mut locals = vec![PAYLOAD, ValType::I32];
+    if stream {
+        locals.extend(flashpix::LOCALS);
+    }
+    Ok(Body::new(locals, code))
 }
 
 // A JAR connection uses a private entry stream, so it can inspect the same

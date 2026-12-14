@@ -32,6 +32,7 @@ encoding_rs = "0.8"
 fastxml = { version = "0.12", default-features = false }
 # OpenSSL's FFI wrappers implement the foreign-types 0.3 traits.
 foreign-types = "0.3"
+gif = { version = "0.14", default-features = false, features = ["std"] }
 h2 = "=0.4.21"
 harfrust = "0.16.2"
 hashlink = "0.12"
@@ -73,6 +74,7 @@ wiggle = { version = "51", default-features = false }
 wit-component = "0.264"
 wit-parser = "0.264"
 zeroize = "1"
+weezl = "0.1.12"
 zip = { version = "9.9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 zlib-rs = { version = "=0.6.9", default-features = false, features = ["std", "__internal-api"] }
 

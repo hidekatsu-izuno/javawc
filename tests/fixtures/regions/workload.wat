@@ -1,0 +1,45 @@
+(module
+  (import "pool" "memory" (memory 1 32))
+  (import "pool" "take" (func $take (param i32) (result i32)))
+  (import "pool" "give" (func $give (param i32)))
+  (import "pool" "reset" (func $reset))
+  (func $write (param $slot i32) (param $size i32) (param $value i32)
+    (local $p i32)
+    (local.set $p (call $take (local.get $size)))
+    (i32.store (local.get $slot) (local.get $p))
+    ;; Check clearing of both the free-list link and the previous payload.
+    (if (i32.or (i32.load (local.get $p))
+                (i32.load (i32.add (local.get $p) (i32.sub (local.get $size) (i32.const 4)))))
+      (then unreachable))
+    (i32.store (i32.add (local.get $p) (i32.sub (local.get $size) (i32.const 4))) (local.get $value)))
+  (func $read (param $slot i32) (param $size i32) (param $individual i32) (result i32)
+    (local $p i32)
+    (local.set $p (i32.load (local.get $slot)))
+    (i32.load (i32.add (local.get $p) (i32.sub (local.get $size) (i32.const 4))))
+    (if (local.get $individual) (then (call $give (local.get $p)))))
+  (func (export "run") (param $size i32) (param $individual i32) (param $early i32)
+        (param $iterations i32) (result i32)
+    (local $slot i32) (local $sum i32)
+    (loop $repeat
+      (local.set $slot (i32.const 0))
+      (loop $init
+        (call $write (local.get $slot) (local.get $size) (i32.add (local.get $slot) (local.get $iterations)))
+        (local.set $slot (i32.add (local.get $slot) (i32.const 4)))
+        (br_if $init (i32.lt_u (local.get $slot) (i32.const 256))))
+      ;; Replace every other buffer before the second pass.
+      (if (local.get $early) (then
+        (local.set $slot (i32.const 0))
+        (loop $replace
+          (local.set $sum (i32.add (local.get $sum) (call $read (local.get $slot) (local.get $size) (local.get $individual))))
+          (call $write (local.get $slot) (local.get $size) (i32.sub (local.get $iterations) (local.get $slot)))
+          (local.set $slot (i32.add (local.get $slot) (i32.const 8)))
+          (br_if $replace (i32.lt_u (local.get $slot) (i32.const 256))))))
+      (local.set $slot (i32.const 0))
+      (loop $finish
+        (local.set $sum (i32.add (local.get $sum) (call $read (local.get $slot) (local.get $size) (local.get $individual))))
+        (local.set $slot (i32.add (local.get $slot) (i32.const 4)))
+        (br_if $finish (i32.lt_u (local.get $slot) (i32.const 256))))
+      (if (i32.eqz (local.get $individual)) (then (call $reset)))
+      (local.set $iterations (i32.sub (local.get $iterations) (i32.const 1)))
+      (br_if $repeat (local.get $iterations)))
+    (local.get $sum)))

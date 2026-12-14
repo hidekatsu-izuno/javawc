@@ -1,5 +1,7 @@
 //! Platform thread group hierarchy and membership.
 
+mod tree;
+
 use std::io::{Read, Seek};
 
 use anyhow::{Context, Result};
@@ -11,7 +13,7 @@ use super::{
     super::{
         arrays::Helper as ArrayHelper,
         collections, concat,
-        documents::{cast, field, nonnull, virtual_call},
+        documents::{cast, field, nonnull, throw, virtual_call},
         exceptions::Builtin,
         link::{CONSTRUCTOR, Linker, NULL_REF},
         references, stack_trace,
@@ -27,6 +29,7 @@ pub(super) const PARENT: u32 = 1;
 pub(super) const PRIORITY: u32 = 2;
 const DAEMON: u32 = 3;
 const CHILDREN: u32 = 4;
+const DESTROYED: u32 = 6;
 pub(in crate::wasm::bytecode) const BEAN_INFO_CACHE: u32 = 5;
 
 pub(in crate::wasm::bytecode) const FIELDS: &[ValType] = &[
@@ -36,6 +39,7 @@ pub(in crate::wasm::bytecode) const FIELDS: &[ValType] = &[
     ValType::I32,
     super::PAYLOAD,
     super::PAYLOAD,
+    ValType::I32,
 ];
 
 const LIST: Builtin = Builtin::Collections(collections::Class::ArrayList);
@@ -55,6 +59,13 @@ pub(in crate::wasm::bytecode) enum Method {
     ParentOf,
     Count,
     Enumerate(bool),
+    GroupCount,
+    Groups(bool),
+    Interrupt,
+    CheckAccess,
+    Destroyed,
+    Destroy,
+    List,
     Text,
     Uncaught,
 }
@@ -77,6 +88,22 @@ impl Method {
         ("activeCount", "()I", Self::Count),
         ("enumerate", THREAD_ARRAY, Self::Enumerate(false)),
         ("enumerate", THREAD_ARRAY_RECURSIVE, Self::Enumerate(true)),
+        ("activeGroupCount", "()I", Self::GroupCount),
+        (
+            "enumerate",
+            "([Ljava/lang/ThreadGroup;)I",
+            Self::Groups(false),
+        ),
+        (
+            "enumerate",
+            "([Ljava/lang/ThreadGroup;Z)I",
+            Self::Groups(true),
+        ),
+        ("interrupt", "()V", Self::Interrupt),
+        ("checkAccess", "()V", Self::CheckAccess),
+        ("isDestroyed", "()Z", Self::Destroyed),
+        ("destroy", "()V", Self::Destroy),
+        ("list", "()V", Self::List),
         ("uncaughtException", UNCAUGHT, Self::Uncaught),
         ("toString", "()Ljava/lang/String;", Self::Text),
     ];
@@ -97,7 +124,13 @@ impl Method {
         PUBLIC
             | if matches!(
                 self,
-                Self::Get(_) | Self::Daemon | Self::SetPriority | Self::ParentOf
+                Self::Get(_)
+                    | Self::Daemon
+                    | Self::SetPriority
+                    | Self::ParentOf
+                    | Self::Interrupt
+                    | Self::CheckAccess
+                    | Self::Destroy
             ) {
                 FINAL
             } else {
@@ -126,8 +159,35 @@ impl Method {
                 parent_of(class, 0, 1, W::I32Const(1), code);
                 Vec::new()
             }
-            Self::Count => members(class, false, false, linker, code)?,
-            Self::Enumerate(recursive) => members(class, true, recursive, linker, code)?,
+            Self::Count | Self::Enumerate(_) | Self::Interrupt => {
+                members(self, class, linker, code)?
+            }
+            Self::Groups(false) => {
+                let recursive = virtual_call(
+                    Builtin::ThreadGroup,
+                    "enumerate",
+                    "([Ljava/lang/ThreadGroup;Z)I",
+                    linker,
+                )?;
+                code.extend([
+                    W::LocalGet(0),
+                    W::LocalGet(1),
+                    W::I32Const(1),
+                    W::Call(recursive),
+                ]);
+                vec![]
+            }
+            Self::Destroyed => {
+                field(class, DESTROYED, 0, code);
+                vec![]
+            }
+            // Explicit destruction was retired in JDK 19. No SecurityManager
+            // is installed for the headless runtime.
+            Self::CheckAccess => vec![],
+            Self::Destroy if linker.classes.target_release() >= 21 => vec![],
+            Self::GroupCount | Self::Groups(true) | Self::List | Self::Destroy => {
+                tree::emit(self, class, linker, code)?
+            }
             Self::Text => {
                 let object_class =
                     virtual_call(Builtin::Object, "getClass", "()Ljava/lang/Class;", linker)?;
@@ -211,7 +271,7 @@ impl Method {
     }
 }
 
-pub(in crate::wasm::bytecode) fn root_fields(name: u32, parent: W<'static>) -> [W<'static>; 6] {
+pub(in crate::wasm::bytecode) fn root_fields(name: u32, parent: W<'static>) -> [W<'static>; 7] {
     [
         W::Call(name),
         parent,
@@ -219,7 +279,22 @@ pub(in crate::wasm::bytecode) fn root_fields(name: u32, parent: W<'static>) -> [
         W::I32Const(0),
         W::RefNull(NULL_REF),
         W::RefNull(NULL_REF),
+        W::I32Const(0),
     ]
+}
+
+pub(super) fn check_live<R: Read + Seek>(
+    class: u32,
+    group: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) {
+    if linker.classes.target_release() < 21 {
+        field(class, DESTROYED, group, code);
+        code.push(W::If(BlockType::Empty));
+        throw(Builtin::IllegalThreadStateException, linker, code);
+        code.push(W::End);
+    }
 }
 
 fn constructor<R: Read + Seek>(
@@ -259,6 +334,7 @@ fn initialize<R: Read + Seek>(
         field(thread, GROUP, parent, code);
         code.push(W::LocalSet(parent));
     }
+    check_live(class, parent, linker, code);
     super::store(class, 0, NAME, W::LocalGet(name), code);
     super::store(class, 0, PARENT, W::LocalGet(parent), code);
     for slot in [PRIORITY, DAEMON] {
@@ -438,12 +514,13 @@ fn parent_of(
 }
 
 fn members<R: Read + Seek>(
+    method: Method,
     class: u32,
-    array: bool,
-    explicit_recursive: bool,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
+    let array = matches!(method, Method::Enumerate(_));
+    let explicit_recursive = matches!(method, Method::Enumerate(true));
     let node = 1 + u32::from(array) + u32::from(explicit_recursive);
     let (candidate, group, count, capacity) = (node + 1, node + 2, node + 3, node + 4);
     let thread = linker.classes.load_builtin(Builtin::Thread);
@@ -504,19 +581,23 @@ fn members<R: Read + Seek>(
             W::ArraySet(ty),
         ]);
     }
-    code.extend([
-        W::LocalGet(count),
-        W::I32Const(1),
-        W::I32Add,
-        W::LocalSet(count),
-        W::End,
-        W::End,
-        W::LocalGet(node),
-        W::RefIsNull,
-        W::BrIf(1),
-    ]);
+    if matches!(method, Method::Interrupt) {
+        let interrupt = virtual_call(Builtin::Thread, "interrupt", "()V", linker)?;
+        code.extend([W::LocalGet(candidate), W::Call(interrupt)]);
+    } else {
+        code.extend([
+            W::LocalGet(count),
+            W::I32Const(1),
+            W::I32Add,
+            W::LocalSet(count),
+        ]);
+    }
+    code.extend([W::End, W::End, W::LocalGet(node), W::RefIsNull, W::BrIf(1)]);
     scheduler::next_group_member(node, candidate, code);
-    code.extend([W::Br(0), W::End, W::End, W::LocalGet(count)]);
+    code.extend([W::Br(0), W::End, W::End]);
+    if !matches!(method, Method::Interrupt) {
+        code.push(W::LocalGet(count));
+    }
     Ok(vec![
         super::PAYLOAD,
         super::PAYLOAD,

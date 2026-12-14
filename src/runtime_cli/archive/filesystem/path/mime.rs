@@ -154,3 +154,112 @@ pub(super) fn lookup<'a>(runtime: &'a Runtime, name: &str, release: i32) -> Opti
     });
     find(table, extension)
 }
+
+// Java 8 on Linux tries the desktop MIME database before MIME tables. Only pass the
+// basename and bytes to GIO. It must never open a guest path on the host.
+#[cfg(target_os = "linux")]
+pub(super) fn sniff(runtime: &Runtime, path: &[u16], name: &str) -> Option<String> {
+    use crate::runtime_cli::unix_filesystem::open::pin_path;
+    use rustix::{
+        fs::{FileType, fstat},
+        io::Errno,
+    };
+    use std::{fs::File, io::Read, os::fd::AsRawFd};
+
+    let gio = gio::api()?;
+    let location = super::Location::resolve(runtime, path, 8)?;
+    let dir = &location.dir.dir;
+    let relative = location.path.as_bytes();
+    let fd = match pin_path(dir, relative, true) {
+        Ok(fd) => fd,
+        Err(Errno::NOENT) => {
+            let link = pin_path(dir, relative, false).ok()?;
+            return (FileType::from_raw_mode(fstat(link).ok()?.st_mode) == FileType::Symlink)
+                .then(|| "inode/symlink".to_owned());
+        }
+        Err(_) => return None,
+    };
+    let stat = fstat(&fd).ok()?;
+    match FileType::from_raw_mode(stat.st_mode) {
+        FileType::Directory => return Some("inode/directory".to_owned()),
+        FileType::RegularFile if stat.st_size == 0 => {
+            return Some("application/x-zerosize".to_owned());
+        }
+        FileType::RegularFile => {}
+        // Never block on a pipe or consume data from a device.
+        _ => return None,
+    }
+    let name = std::ffi::CString::new(name).ok()?;
+    if let Some(known) = gio.guess(&name, None) {
+        return Some(known);
+    }
+    // Reopen the pinned regular file, even if the guest replaces its path.
+    let file = File::open(format!("/proc/self/fd/{}", fd.as_raw_fd())).ok()?;
+    let mut data = Vec::new();
+    file.take(16 * 1024).read_to_end(&mut data).ok()?;
+    gio.guess(&name, Some(&data))
+}
+
+#[cfg(target_os = "linux")]
+mod gio {
+    use std::{
+        ffi::{CStr, c_char, c_int, c_void},
+        ptr,
+        sync::OnceLock,
+    };
+
+    type Guess = unsafe extern "C" fn(*const c_char, *const u8, usize, *mut c_int) -> *mut c_char;
+    type Free = unsafe extern "C" fn(*mut c_void);
+    pub(super) struct Api {
+        guess: Guess,
+        free: Free,
+    }
+
+    pub(super) fn api() -> Option<&'static Api> {
+        static API: OnceLock<Option<Api>> = OnceLock::new();
+        // SAFETY: Resolve the documented GIO and GLib C signatures together.
+        // Keep the handle open for the lifetime of the cached function pointers.
+        API.get_or_init(|| unsafe {
+            let handle = libc::dlopen(
+                c"libgio-2.0.so.0".as_ptr(),
+                libc::RTLD_LOCAL | libc::RTLD_NOW,
+            );
+            if handle.is_null() {
+                return None;
+            }
+            let guess = libc::dlsym(handle, c"g_content_type_guess".as_ptr());
+            let free = libc::dlsym(handle, c"g_free".as_ptr());
+            if guess.is_null() || free.is_null() {
+                libc::dlclose(handle);
+                return None;
+            }
+            Some(Api {
+                guess: std::mem::transmute::<*mut c_void, Guess>(guess),
+                free: std::mem::transmute::<*mut c_void, Free>(free),
+            })
+        })
+        .as_ref()
+    }
+
+    impl Api {
+        pub(super) fn guess(&self, name: &CStr, data: Option<&[u8]>) -> Option<String> {
+            let (bytes, len) = data.map_or((ptr::null(), 0), |d| (d.as_ptr(), d.len()));
+            let mut uncertain = 0;
+            // SAFETY: GIO borrows both inputs for this call and returns an owned
+            // NUL-terminated string, released with GLib after copying.
+            unsafe {
+                let result = (self.guess)(name.as_ptr(), bytes, len, &mut uncertain);
+                if result.is_null() {
+                    return None;
+                }
+                let mime = if data.is_none() && uncertain != 0 {
+                    None
+                } else {
+                    CStr::from_ptr(result).to_str().ok().map(str::to_owned)
+                };
+                (self.free)(result.cast());
+                mime
+            }
+        }
+    }
+}

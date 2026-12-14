@@ -1,5 +1,44 @@
 //! URLConnection's default MIME guesses, independent of web.xml mappings.
-pub(super) fn name(path: &str, release: i32) -> Option<&'static str> {
+use super::super::{Runtime, filesystem};
+use std::collections::HashMap;
+
+// URLConnection loads its own Properties file when the default FileNameMap
+// is requested. An empty table replaces the defaults too.
+pub(super) fn initialize(runtime: &Runtime, release: i32) {
+    runtime.url_mime_types.get_or_init(|| {
+        let path = runtime.properties.get("content.types.user.table")?;
+        let units: Vec<_> = path.encode_utf16().collect();
+        let bytes = filesystem::read_bytes(runtime, &units, release).ok()?;
+        let text: Vec<_> = bytes.into_iter().map(u16::from).collect();
+        let (entries, _) = javawc::java::properties::Lines::new(release >= 11).feed(&text, true);
+        let mut types = HashMap::new();
+        for (key, value) in entries
+            .into_iter()
+            .collect::<std::collections::BTreeMap<_, _>>()
+        {
+            let mime = String::from_utf16_lossy(&key);
+            if mime == "temp.file.template" {
+                continue;
+            }
+            let attrs = String::from_utf16_lossy(&value);
+            for pair in attrs.split(';') {
+                let Some((name, extensions)) = pair.split_once('=') else {
+                    continue;
+                };
+                if name.trim().eq_ignore_ascii_case("file_extensions") {
+                    for ext in extensions.trim().split(',') {
+                        if let Some(suffix) = ext.strip_prefix('.') {
+                            types.insert(suffix.to_owned(), mime.clone());
+                        }
+                    }
+                }
+            }
+        }
+        Some(Box::new(types))
+    });
+}
+
+pub(super) fn name<'a>(runtime: &'a Runtime, path: &str, release: i32) -> Option<&'a str> {
     let path = if release >= 21 {
         path.split_once('#').map_or(path, |(file, _)| file)
     } else {
@@ -11,6 +50,9 @@ pub(super) fn name(path: &str, release: i32) -> Option<&'static str> {
         .rsplit_once('.')?
         .1
         .to_ascii_lowercase();
+    if let Some(Some(table)) = runtime.url_mime_types.get() {
+        return table.get(&ext).map(String::as_str);
+    }
     Some(match ext.as_str() {
         "txt" | "text" | "java" => "text/plain",
         "htm" | "html" => "text/html",

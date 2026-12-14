@@ -11,6 +11,7 @@ pub(super) mod configuration;
 pub(super) mod environment;
 pub(super) mod functional;
 mod hex_format;
+pub(super) mod instrumentation;
 pub(super) mod layer;
 pub(super) mod lookup;
 pub(super) mod management;
@@ -51,6 +52,7 @@ pub(super) enum Class {
     AccessController,
     CharSequence,
     Instrumentation,
+    ArchiveInstrumentation,
     ClassDefinition,
     ClassValue,
     FormatProcessor,
@@ -116,11 +118,12 @@ pub(super) enum Class {
 }
 
 impl Class {
-    pub const ALL: [Self; 167] = [
+    pub const ALL: [Self; 168] = [
         Self::AccessController,
         Self::EnvironmentMap,
         Self::CharSequence,
         Self::Instrumentation,
+        Self::ArchiveInstrumentation,
         Self::ClassDefinition,
         Self::ClassValue,
         Self::FormatProcessor,
@@ -361,6 +364,7 @@ impl Class {
             Self::AccessController => "java/security/AccessController",
             Self::CharSequence => "java/lang/CharSequence",
             Self::Instrumentation => "java/lang/instrument/Instrumentation",
+            Self::ArchiveInstrumentation => "javawc/internal/ArchiveInstrumentation",
             Self::FormatProcessor => "java/util/FormatProcessor",
             Self::Template => "java/lang/StringTemplate",
             Self::TemplateProcessor => "java/lang/StringTemplate$Processor",
@@ -506,8 +510,8 @@ pub(super) enum Method {
         double: bool,
     },
     Instrumentation {
-        module: bool,
-        varargs: bool,
+        method: instrumentation::Method,
+        abstract_method: bool,
     },
     Template(template::Method),
     Scoped(scoped::Method),
@@ -653,159 +657,6 @@ impl Method {
         ]
     };
     const METHODS: &[(Builtin, &str, &str, Self)] = &[
-        (
-            Builtin::Language(Class::Instrumentation),
-            "addTransformer",
-            "(Ljava/lang/instrument/ClassFileTransformer;Z)V",
-            Self::Instrumentation {
-                module: false,
-                varargs: false,
-            },
-        ),
-        (
-            Builtin::Language(Class::Instrumentation),
-            "addTransformer",
-            "(Ljava/lang/instrument/ClassFileTransformer;)V",
-            Self::Instrumentation {
-                module: false,
-                varargs: false,
-            },
-        ),
-        (
-            Builtin::Language(Class::Instrumentation),
-            "removeTransformer",
-            "(Ljava/lang/instrument/ClassFileTransformer;)Z",
-            Self::Instrumentation {
-                module: false,
-                varargs: false,
-            },
-        ),
-        (
-            Builtin::Language(Class::Instrumentation),
-            "isRetransformClassesSupported",
-            "()Z",
-            Self::Instrumentation {
-                module: false,
-                varargs: false,
-            },
-        ),
-        (
-            Builtin::Language(Class::Instrumentation),
-            "retransformClasses",
-            "([Ljava/lang/Class;)V",
-            Self::Instrumentation {
-                module: false,
-                varargs: true,
-            },
-        ),
-        (
-            Builtin::Language(Class::Instrumentation),
-            "isRedefineClassesSupported",
-            "()Z",
-            Self::Instrumentation {
-                module: false,
-                varargs: false,
-            },
-        ),
-        (
-            Builtin::Language(Class::Instrumentation),
-            "redefineClasses",
-            "([Ljava/lang/instrument/ClassDefinition;)V",
-            Self::Instrumentation {
-                module: false,
-                varargs: true,
-            },
-        ),
-        (
-            Builtin::Language(Class::Instrumentation),
-            "isModifiableClass",
-            "(Ljava/lang/Class;)Z",
-            Self::Instrumentation {
-                module: false,
-                varargs: false,
-            },
-        ),
-        (
-            Builtin::Language(Class::Instrumentation),
-            "getAllLoadedClasses",
-            "()[Ljava/lang/Class;",
-            Self::Instrumentation {
-                module: false,
-                varargs: false,
-            },
-        ),
-        (
-            Builtin::Language(Class::Instrumentation),
-            "getInitiatedClasses",
-            "(Ljava/lang/ClassLoader;)[Ljava/lang/Class;",
-            Self::Instrumentation {
-                module: false,
-                varargs: false,
-            },
-        ),
-        (
-            Builtin::Language(Class::Instrumentation),
-            "getObjectSize",
-            "(Ljava/lang/Object;)J",
-            Self::Instrumentation {
-                module: false,
-                varargs: false,
-            },
-        ),
-        (
-            Builtin::Language(Class::Instrumentation),
-            "appendToBootstrapClassLoaderSearch",
-            "(Ljava/util/jar/JarFile;)V",
-            Self::Instrumentation {
-                module: false,
-                varargs: false,
-            },
-        ),
-        (
-            Builtin::Language(Class::Instrumentation),
-            "appendToSystemClassLoaderSearch",
-            "(Ljava/util/jar/JarFile;)V",
-            Self::Instrumentation {
-                module: false,
-                varargs: false,
-            },
-        ),
-        (
-            Builtin::Language(Class::Instrumentation),
-            "isNativeMethodPrefixSupported",
-            "()Z",
-            Self::Instrumentation {
-                module: false,
-                varargs: false,
-            },
-        ),
-        (
-            Builtin::Language(Class::Instrumentation),
-            "setNativeMethodPrefix",
-            "(Ljava/lang/instrument/ClassFileTransformer;Ljava/lang/String;)V",
-            Self::Instrumentation {
-                module: false,
-                varargs: false,
-            },
-        ),
-        (
-            Builtin::Language(Class::Instrumentation),
-            "redefineModule",
-            "(Ljava/lang/Module;Ljava/util/Set;Ljava/util/Map;Ljava/util/Map;Ljava/util/Set;Ljava/util/Map;)V",
-            Self::Instrumentation {
-                module: true,
-                varargs: false,
-            },
-        ),
-        (
-            Builtin::Language(Class::Instrumentation),
-            "isModifiableModule",
-            "(Ljava/lang/Module;)Z",
-            Self::Instrumentation {
-                module: true,
-                varargs: false,
-            },
-        ),
         (
             Builtin::Language(Class::ClassValue),
             "<init>",
@@ -1903,6 +1754,19 @@ impl Method {
     ];
 
     pub fn find(builtin: Builtin, name: &str, descriptor: &str) -> Option<Self> {
+        if matches!(
+            builtin,
+            instrumentation::INTERFACE | instrumentation::IMPLEMENTATION
+        ) {
+            return instrumentation::Method::METHODS.iter().find_map(
+                |&(method, signature, operation)| {
+                    ((method, signature) == (name, descriptor)).then_some(Self::Instrumentation {
+                        method: operation,
+                        abstract_method: builtin == instrumentation::INTERFACE,
+                    })
+                },
+            );
+        }
         if builtin == environment::MAP {
             return environment::Method::operation(Class::EnvironmentMap, name, descriptor)
                 .map(Self::EnvironmentLookup);
@@ -2066,6 +1930,16 @@ impl Method {
                 (class == builtin).then_some((name, descriptor))
             })
             .chain(
+                matches!(
+                    builtin,
+                    instrumentation::INTERFACE | instrumentation::IMPLEMENTATION
+                )
+                .then_some(instrumentation::Method::METHODS)
+                .into_iter()
+                .flatten()
+                .map(|&(name, descriptor, _)| (name, descriptor)),
+            )
+            .chain(
                 (builtin == environment::MAP)
                     .then(|| environment::Method::operation_signatures(Class::EnvironmentMap))
                     .into_iter()
@@ -2203,7 +2077,8 @@ impl Method {
 
     pub fn since(self) -> u16 {
         match self {
-            Self::Instrumentation { module: true, .. } | Self::TransformClass { module: true } => 9,
+            Self::Instrumentation { method, .. } => method.since(),
+            Self::TransformClass { module: true } => 9,
             Self::ExactConversion(_) => 23,
             Self::HexFormat(_) => 17,
             Self::IntegerExact(method) => method.since(),
@@ -2248,6 +2123,13 @@ impl Method {
     }
 
     pub fn access(self, release: u16) -> u16 {
+        if let Self::Instrumentation {
+            method,
+            abstract_method,
+        } = self
+        {
+            return method.access(abstract_method);
+        }
         if let Self::ClassValue(method) = self {
             return method.access();
         }
@@ -2268,14 +2150,6 @@ impl Method {
         }
         PUBLIC
             | match self {
-                Self::Instrumentation { varargs, .. } => {
-                    ABSTRACT
-                        | if varargs {
-                            crate::java::classfile::VARARGS
-                        } else {
-                            0
-                        }
-                }
                 Self::Definition(_) => 0,
                 Self::TransformClass { module: false } if release < 9 => ABSTRACT,
                 Self::TransformClass { .. } => 0,
@@ -2411,9 +2285,18 @@ impl Method {
                 &mut code,
             ),
             Self::Signum { double } => math::signum(double, &mut code),
-            Self::Instrumentation { .. } => code.extend(exceptions::throw_new(
-                linker.exception(Builtin::AbstractMethodError),
-            )),
+            Self::Instrumentation {
+                method,
+                abstract_method,
+            } => {
+                if abstract_method {
+                    code.extend(exceptions::throw_new(
+                        linker.exception(Builtin::AbstractMethodError),
+                    ));
+                } else {
+                    locals = method.emit(class, linker, &mut code)?;
+                }
+            }
             Self::ClassValue(method) => locals = method.emit(class, linker, &mut code)?,
             Self::Definition(Some(index)) => super::documents::field(class, index, 0, &mut code),
             Self::Definition(None) => {

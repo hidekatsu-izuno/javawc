@@ -15,10 +15,12 @@ static SIGNATURES: LazyLock<HashMap<Key, Vec<Entry>>> = LazyLock::new(|| {
     let mut table = HashMap::<Key, Vec<Entry>>::new();
     for row in include_str!("../../../runtime_data/collection-signatures.tsv")
         .lines()
+        .chain(include_str!("../../../runtime_data/cdi-signatures.tsv").lines())
         .chain(include_str!("../../../runtime_data/field-signatures.tsv").lines())
         .chain(include_str!("../../../runtime_data/http-signatures.tsv").lines())
         .chain(include_str!("../../../runtime_data/structured-signatures.tsv").lines())
         .chain(include_str!("../../../runtime_data/model-signatures.tsv").lines())
+        .chain(include_str!("../../../runtime_data/platform-signatures.tsv").lines())
         .filter(|row| !row.starts_with('#'))
     {
         let [owner, name, descriptor, signature, first, last] =
@@ -56,7 +58,7 @@ pub(super) fn lookup(
 fn registered_signatures_parse_for_each_profile() {
     use crate::java::classfile::signatures;
 
-    for (release, expected) in [(8, 883), (11, 997), (17, 1063), (21, 1141), (25, 1177)] {
+    for (release, expected) in [(8, 910), (11, 1025), (17, 1094), (21, 1172), (25, 1212)] {
         let mut collections = 0;
         for &(owner, name, descriptor) in SIGNATURES.keys() {
             let Some(signature) = lookup(owner, name, descriptor, release) else {
@@ -74,7 +76,7 @@ fn registered_signatures_parse_for_each_profile() {
                 let erased = signatures::method(descriptor).expect(descriptor);
                 assert_eq!(parsed.formals.len(), erased.formals.len(), "{owner}.{name}");
             }
-            if !owner.starts_with("java/net/http/") {
+            if !owner.starts_with("java/net/http/") && !owner.starts_with("jakarta/") {
                 collections += 1;
             }
         }
@@ -95,10 +97,12 @@ fn generic_hierarchies_match_erased_platform_types() {
             let Some(signature) = lookup(owner, name, descriptor, release) else {
                 continue;
             };
-            let module = if release == 8 {
+            let module = if release == 8 || owner.starts_with("jakarta/") {
                 ""
             } else if owner.starts_with("javax/lang/model/") {
                 "java.compiler"
+            } else if owner.starts_with("java/sql/") {
+                "java.sql"
             } else if owner.starts_with("java/net/http/") {
                 "java.net.http"
             } else {

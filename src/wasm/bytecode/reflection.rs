@@ -952,7 +952,8 @@ impl Registry {
             .or_default();
     }
 
-    fn expand_bounded_queries<R>(&mut self, classes: &Classes<R>, owners: &BTreeSet<u32>) {
+    fn expand_bounded_queries<R: Read + Seek>(&mut self, linker: &Linker<R>, owners: &BTreeSet<u32>) {
+        let classes = &linker.classes;
         let mut queries = std::mem::take(&mut self.bounded_queries);
         for (query, registered) in &mut queries {
             if self.queries.get(&query.kind).is_some_and(|queries| {
@@ -962,9 +963,13 @@ impl Registry {
             }) {
                 continue;
             }
+            if linker.annotation_bound_is_open(query.base) {
+                self.query(query.kind, None, query.names.clone());
+                continue;
+            }
             let mut pending = BTreeSet::new();
             for &owner in owners {
-                if registered.contains(&owner) || !classes.is_subclass(owner, query.base) {
+                if registered.contains(&owner) || !classes.is_assignable(owner, query.base) {
                     continue;
                 }
                 if query.inherited {
@@ -1171,7 +1176,7 @@ impl Registry {
             return Ok(());
         }
         let owners = linker.reflected_classes();
-        self.expand_bounded_queries(&linker.classes, &owners);
+        self.expand_bounded_queries(linker, &owners);
         for &owner in &owners {
             for (&kind, queries) in &self.queries {
                 let scanned = self.scanned.entry((owner, kind)).or_default();
@@ -1761,6 +1766,32 @@ fn declared_signatures(builtin: Builtin) -> Vec<(String, String)> {
         Builtin::RowBase(class) => return methods(super::rowbase::Method::signatures(class)),
         Builtin::RowSerial(class) => return methods(super::rowserial::Method::signatures(class)),
         Builtin::RowSet(class) => return methods(super::rowset::Method::signatures(class)),
+        Builtin::Script(class) => return methods(super::script::Method::signatures(class)),
+        Builtin::Renderable(class) => return methods(super::renderable::Method::signatures(class)),
+        Builtin::BeanContext(class) => return methods(super::beancontext::Method::signatures(class)),
+        Builtin::Opcodes(class) => return methods(super::opcodes::Method::signatures(class)),
+        Builtin::Instruction(class) => return methods(super::instruction::Method::signatures(class)),
+        Builtin::MemberEntry(class) => return methods(super::memberentry::Method::signatures(class)),
+        Builtin::ImageSpi(class) => return methods(super::imagespi::Method::signatures(class)),
+        Builtin::ImageMeta(class) => return methods(super::imagemeta::Method::signatures(class)),
+        Builtin::ImageStream(class) => return methods(super::imagestream::Method::signatures(class)),
+        Builtin::Accessibility(class) => return methods(super::accessibility::Method::signatures(class)),
+        Builtin::CdiEvent(class) => return methods(super::cdievent::Method::signatures(class)),
+        Builtin::CdiLiteral(class) => return methods(super::cdiliteral::Method::signatures(class)),
+        Builtin::CdiSpi(class) => return methods(super::cdi::spi::Method::signatures(class)),
+        Builtin::Cdi(class) => return methods(super::cdi::Method::signatures(class)),
+        Builtin::JndiName(class) => return methods(super::jndiname::Method::signatures(class)),
+        Builtin::JndiDir(class) => return methods(super::jndidir::Method::signatures(class)),
+        Builtin::Jndi(class) => return methods(super::jndi::Method::signatures(class)),
+        Builtin::JndiEvent(class) => return methods(super::jndievent::Method::signatures(class)),
+        Builtin::JndiLdap(class) => return methods(super::jndildap::Method::signatures(class)),
+        Builtin::PrintService(class) => return methods(super::printservice::Method::signatures(class)),
+        Builtin::PrintDoc(class) => return methods(super::printdoc::Method::signatures(class)),
+        Builtin::PrintAttr(class) => return methods(super::printattr::Method::signatures(class)),
+        Builtin::AwtPrint(class) => return methods(super::awtprint::Method::signatures(class)),
+        Builtin::SoundClip(class) => return methods(super::soundclip::Method::signatures(class)),
+        Builtin::Sampled(class) => return methods(super::sampled::Method::signatures(class)),
+        Builtin::Midi(class) => return methods(super::midi::Method::signatures(class)),
         Builtin::Foreign(class) => {
             return methods(super::foreign::Method::signatures(class));
         }

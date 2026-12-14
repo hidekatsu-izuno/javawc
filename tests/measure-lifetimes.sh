@@ -16,18 +16,33 @@ compilers=("$@")
 for i in "${!compilers[@]}"; do
     "${compilers[i]}" compile --java-version "$version" "$work/app.jar" -o "$work/$i.wasm"
 done
-printf 'compiler\tcount\tmask\tchecksum\tcollections\theap delta (B)\n'
+# Keep the default output usable on systems without GNU time.
+measure_rss=${JAVAWC_MEASURE_RSS:-0}
+if [[ $measure_rss == 1 ]]; then
+    for i in "${!compilers[@]}"; do
+        "$runtime" run "$work/$i.wasm" -- 0 0 >/dev/null
+    done
+fi
+printf 'compiler\tcount\tmask\tchecksum\tcollections\theap delta (B)'
+if [[ $measure_rss == 1 ]]; then printf '\tpeak RSS (KiB)'; fi
+printf '\n'
 while read -r count mask; do
     "$java" -jar "$work/app.jar" "$count" "$mask" >"$work/ref"
     read -r checksum <"$work/ref"
     for i in "${!compilers[@]}"; do
-        "$runtime" run "$work/$i.wasm" -- "$count" "$mask" >"$work/result"
+        command=("$runtime" run "$work/$i.wasm" -- "$count" "$mask")
+        if [[ $measure_rss == 1 ]]; then
+            command=(/usr/bin/time -f %M -o "$work/rss" "${command[@]}")
+        fi
+        "${command[@]}" >"$work/result"
         mapfile -t result <"$work/result"
         if [[ ${#result[@]} != 3 || ${result[0]} != "$checksum" ]]; then
             cat "$work/result" >&2
             exit 1
         fi
-        printf '%s\t%s\t%s\t%s\t%s\t%s\n' "${compilers[i]}" "$count" "$mask" "${result[@]}"
+        printf '%s\t%s\t%s\t%s\t%s\t%s' "${compilers[i]}" "$count" "$mask" "${result[@]}"
+        if [[ $measure_rss == 1 ]]; then printf '\t%s' "$(<"$work/rss")"; fi
+        printf '\n'
     done
 done <<'CASES'
 0 0

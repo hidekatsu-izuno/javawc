@@ -27,6 +27,7 @@ use super::Class;
 mod numeric;
 mod pipeline;
 const MOD_COUNT: u32 = 15;
+const WINDOW: u32 = 16;
 pub(super) const STREAM_FIELDS: &[ValType] = &[PAYLOAD, PAYLOAD, ValType::I32, ValType::I32];
 use numeric::{Kind, Number};
 
@@ -78,6 +79,7 @@ pub(super) const FIELDS: &[ValType] = &[
     PAYLOAD,
     PAYLOAD,
     ValType::I32,
+    PAYLOAD,
 ];
 
 #[derive(Clone, Copy)]
@@ -371,6 +373,9 @@ impl Method {
                 code.extend([W::If(BlockType::Empty), W::Return, W::End]);
                 set_field(class, CLOSED, &mut code, |code| code.push(W::I32Const(1)));
                 close_input(class, linker, &mut code)?;
+                set_field(class, WINDOW, &mut code, |code| {
+                    code.push(W::RefNull(NULL_REF))
+                });
                 // A successful match remains accessible after close().
                 field(class, PLAIN_KIND, 0, &mut code);
                 code.extend([W::I32Eqz, W::If(BlockType::Empty)]);
@@ -378,9 +383,12 @@ impl Method {
                     code.push(W::RefNull(NULL_REF))
                 });
                 code.push(W::End);
+                field(class, PLAIN_KIND, 0, &mut code);
+                code.extend([W::I32Const(abi::SCANNER_INTEGER), W::I32LtU, W::If(BlockType::Empty)]);
                 set_field(class, INPUT, &mut code, |code| {
                     code.push(W::RefNull(RefType::EXTERNREF.heap_type))
                 });
+                code.push(W::End);
                 vec![PAYLOAD]
             }
             Self::IOException => {
@@ -683,12 +691,19 @@ fn scan<R: Read + Seek>(
         W::I32Const(abi::SCANNER_NEED_INPUT),
         W::I32Eq,
         W::If(BlockType::Empty),
-        W::LocalGet(0),
-        W::Call(read),
-        W::Br(1),
-        W::End,
-        W::End,
     ]);
+    if consume && !line && !patterned && number.is_none() {
+        // Only the default whitespace delimiter is safe to skip again on
+        // retry. Arbitrary patterns may be sensitive to boundaries or context.
+        let default = linker
+            .object_constant(PATTERN, "scannerDefaultDelimiter")
+            .index;
+        field(class, DELIMITER, 0, code);
+        code.extend([W::GlobalGet(default), W::RefEq, W::If(BlockType::Empty)]);
+        set_field(class, POSITION, code, |code| code.push(W::LocalGet(begin)));
+        code.push(W::End);
+    }
+    code.extend([W::LocalGet(0), W::Call(read), W::Br(1), W::End, W::End]);
     if consume {
         set_field(class, POSITION, code, |code| code.push(W::LocalGet(after)));
         if legacy {
@@ -907,6 +922,28 @@ fn match_result<R: Read + Seek>(
     code.push(W::LocalSet(2));
     field(class, PLAIN_END, 0, code);
     code.push(W::LocalSet(3));
+    // Numeric conversion already validated the token. Only materialize
+    // capture offsets for callers that actually request a MatchResult.
+    field(class, PLAIN_KIND, 0, code);
+    code.extend([W::I32Const(abi::SCANNER_INTEGER), W::I32GeU, W::If(BlockType::Empty)]);
+    field(class, INPUT, 0, code);
+    code.extend([W::RefAsNonNull, W::LocalGet(2), W::LocalGet(3)]);
+    field(class, PLAIN_KIND, 0, code);
+    code.extend([
+        W::I32Const(i32::from(linker.classes.target_release())),
+        W::Call(linker.import(Import::ScannerNumberMatch)),
+        W::LocalSet(4),
+        W::Call(word("", linker)),
+        W::I32Const(0),
+        W::StructNew(linker.builtin_instance(PATTERN)),
+    ]);
+    field(class, SOURCE, 0, code);
+    code.extend([
+        W::LocalGet(4),
+        W::StructNew(linker.builtin_instance(Builtin::Text(text::Class::ImmutableMatchResult))),
+        W::Return,
+        W::End,
+    ]);
     field(class, PLAIN_KIND, 0, code);
     code.extend([
         W::I32Const(2),
@@ -935,7 +972,7 @@ fn match_result<R: Read + Seek>(
             linker,
         )?),
     ]);
-    Ok(vec![PAYLOAD, ValType::I32, ValType::I32])
+    Ok(vec![PAYLOAD, ValType::I32, ValType::I32, EXTERN])
 }
 
 fn init<R: Read + Seek>(
@@ -1168,17 +1205,91 @@ fn read_input<R: Read + Seek>(
     const TEXT: u32 = 2;
     const ERROR: u32 = 3;
     const COUNT: u32 = 4;
+    const LENGTH: u32 = 5;
+    const DROP: u32 = 6;
+    const CAPACITY: u32 = 7;
     let readable = Builtin::Nio(nio::Class::Readable);
+    let buffer = Builtin::Nio(nio::Class::Buffer);
+    let array = virtual_call(BUFFER, "array", "()[C", linker)?;
+    let allocate = static_call(
+        class,
+        BUFFER,
+        "allocate",
+        "(I)Ljava/nio/CharBuffer;",
+        linker,
+    )?;
+    // Keep the writable window separate from the immutable match snapshot.
+    // A full window either slides over consumed text or doubles for long tokens.
+    field(class, SOURCE, 0, code);
     code.extend([
+        W::LocalTee(TEXT),
+        W::Call(virtual_call(Builtin::String, "length", "()I", linker)?),
+        W::LocalSet(LENGTH),
+    ]);
+    field(class, WINDOW, 0, code);
+    code.extend([
+        W::LocalTee(BUF),
+        W::RefIsNull,
+        W::If(BlockType::Empty),
         W::I32Const(CHUNK),
-        W::Call(static_call(
-            class,
-            BUFFER,
-            "allocate",
-            "(I)Ljava/nio/CharBuffer;",
+        W::Call(allocate),
+        W::LocalSet(BUF),
+        W::Else,
+        W::LocalGet(BUF),
+        W::Call(virtual_call(buffer, "capacity", "()I", linker)?),
+        W::LocalTee(CAPACITY),
+        W::LocalGet(LENGTH),
+        W::I32Eq,
+        W::If(BlockType::Empty),
+    ]);
+    field(class, POSITION, 0, code);
+    code.extend([
+        W::LocalTee(DROP),
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+        W::LocalGet(CAPACITY),
+        W::I32Const(2),
+        W::I32Mul,
+        W::Call(allocate),
+        W::LocalSet(BUF),
+        W::End,
+        W::LocalGet(TEXT),
+        W::LocalGet(DROP),
+        W::LocalGet(LENGTH),
+        W::LocalGet(BUF),
+        W::Call(array),
+        W::I32Const(0),
+        W::Call(virtual_call(
+            Builtin::String,
+            "getChars",
+            "(II[CI)V",
             linker,
         )?),
-        W::LocalSet(BUF),
+        W::End,
+        W::End,
+        W::LocalGet(BUF),
+        W::Call(virtual_call(
+            buffer,
+            "clear",
+            "()Ljava/nio/Buffer;",
+            linker,
+        )?),
+        W::LocalGet(LENGTH),
+        W::LocalGet(DROP),
+        W::I32Sub,
+        W::Call(virtual_call(
+            buffer,
+            "position",
+            "(I)Ljava/nio/Buffer;",
+            linker,
+        )?),
+        W::Drop,
+    ]);
+    set_field(class, WINDOW, code, |code| code.push(W::LocalGet(BUF)));
+    // An IOException ends the input just like EOF. A zero read can retry.
+    code.extend([
+        W::I32Const(-1),
+        W::LocalSet(COUNT),
         W::Block(BlockType::Empty),
     ]);
     exceptions::open_catch(code);
@@ -1201,6 +1312,7 @@ fn read_input<R: Read + Seek>(
         W::If(BlockType::Empty),
     ]);
     set_field(class, OPEN, code, |code| code.push(W::I32Const(0)));
+    set_field(class, WINDOW, code, |code| code.push(W::RefNull(NULL_REF)));
     code.extend([
         W::Return,
         W::End,
@@ -1209,45 +1321,25 @@ fn read_input<R: Read + Seek>(
         W::If(BlockType::Empty),
         W::Return,
         W::End,
-    ]);
-    field(class, SOURCE, 0, code);
-    code.extend([
-        W::LocalTee(TEXT),
-        W::Call(virtual_call(Builtin::String, "length", "()I", linker)?),
-        W::I32Const(CHUNK),
-        W::I32GeS,
+        W::LocalGet(DROP),
         W::If(BlockType::Empty),
-        W::LocalGet(TEXT),
-    ]);
-    field(class, POSITION, 0, code);
-    code.extend([
-        W::Call(virtual_call(
-            Builtin::String,
-            "substring",
-            "(I)Ljava/lang/String;",
-            linker,
-        )?),
-        W::LocalSet(TEXT),
     ]);
     set_field(class, POSITION, code, |code| code.push(W::I32Const(0)));
     code.extend([
         W::End,
-        W::LocalGet(TEXT),
         W::LocalGet(BUF),
-        W::Call(virtual_call(BUFFER, "array", "()[C", linker)?),
+        W::Call(array),
         W::I32Const(0),
+        W::LocalGet(LENGTH),
+        W::LocalGet(DROP),
+        W::I32Sub,
         W::LocalGet(COUNT),
+        W::I32Add,
         W::Call(static_call(
             class,
             Builtin::String,
             "valueOf",
             "([CII)Ljava/lang/String;",
-            linker,
-        )?),
-        W::Call(virtual_call(
-            Builtin::String,
-            "concat",
-            "(Ljava/lang/String;)Ljava/lang/String;",
             linker,
         )?),
         W::LocalSet(TEXT),
@@ -1259,5 +1351,13 @@ fn read_input<R: Read + Seek>(
         code.extend(standard::text(TEXT, string, chars));
         code.push(W::Call(linker.import(Import::ScannerSource)));
     });
-    Ok(vec![PAYLOAD, PAYLOAD, PAYLOAD, ValType::I32])
+    Ok(vec![
+        PAYLOAD,
+        PAYLOAD,
+        PAYLOAD,
+        ValType::I32,
+        ValType::I32,
+        ValType::I32,
+        ValType::I32,
+    ])
 }

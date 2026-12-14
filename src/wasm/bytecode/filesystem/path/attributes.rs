@@ -236,7 +236,7 @@ fn set_attribute<R: Read + Seek>(
         W::Return,
         W::End,
     ]);
-    for (attribute, operation) in [("uid", Import::FileOwnerSet), ("gid", Import::FileGroupSet)] {
+    for (attribute, group) in [("uid", false), ("gid", true)] {
         if_attribute(FIELD, attribute, code);
         nonnull(VALUE, linker, code);
         let integer = Builtin::Wrapper(Primitive::Int);
@@ -245,11 +245,12 @@ fn set_attribute<R: Read + Seek>(
         checked_value(VALUE, ELEMENT, integer, linker, code)?;
         code.extend([
             W::Call(virtual_call(integer, "intValue", "()I", linker)?),
-            W::Call(linker.import(operation)),
+            W::I32Const(i32::from(group)),
+            W::Call(linker.import(Import::FilePrincipalSet)),
             W::LocalSet(STATUS),
         ]);
         super::access::normalize_missing(STATUS, linker.classes.target_release(), code);
-        directory::path_errors(&layout, PATH, STATUS, ERROR, linker, code)?;
+        directory::principal_errors(&layout, PATH, STATUS, ERROR, linker, code)?;
         code.extend([W::Return, W::End]);
     }
     for &(name, mask) in DOS {

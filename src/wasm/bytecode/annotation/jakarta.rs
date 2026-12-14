@@ -31,6 +31,19 @@ pub(in crate::wasm::bytecode) enum Class {
     Decorator,
     Delegate,
     CdiDefault,
+    Observes,
+    ObservesAsync,
+    Initialized,
+    BeforeDestroyed,
+    Destroyed,
+    ConversationScoped,
+    Model,
+    Specializes,
+    Decorated,
+    Intercepted,
+    WithAnnotations,
+    ActivateRequestContext,
+    InterceptorBinding,
     CdiAny,
     Nonbinding,
     Produces,
@@ -113,6 +126,19 @@ impl Class {
         Decorator,
         Delegate,
         CdiDefault,
+        Observes,
+        ObservesAsync,
+        Initialized,
+        BeforeDestroyed,
+        Destroyed,
+        ConversationScoped,
+        Model,
+        Specializes,
+        Decorated,
+        Intercepted,
+        WithAnnotations,
+        ActivateRequestContext,
+        InterceptorBinding,
         CdiAny,
         Nonbinding,
         Produces,
@@ -167,6 +193,19 @@ impl Class {
             Decorator => "jakarta/decorator/Decorator",
             Delegate => "jakarta/decorator/Delegate",
             CdiDefault => "jakarta/enterprise/inject/Default",
+            Observes => "jakarta/enterprise/event/Observes",
+            ObservesAsync => "jakarta/enterprise/event/ObservesAsync",
+            Initialized => "jakarta/enterprise/context/Initialized",
+            BeforeDestroyed => "jakarta/enterprise/context/BeforeDestroyed",
+            Destroyed => "jakarta/enterprise/context/Destroyed",
+            ConversationScoped => "jakarta/enterprise/context/ConversationScoped",
+            Model => "jakarta/enterprise/inject/Model",
+            Specializes => "jakarta/enterprise/inject/Specializes",
+            Decorated => "jakarta/enterprise/inject/Decorated",
+            Intercepted => "jakarta/enterprise/inject/Intercepted",
+            WithAnnotations => "jakarta/enterprise/inject/spi/WithAnnotations",
+            ActivateRequestContext => "jakarta/enterprise/context/control/ActivateRequestContext",
+            InterceptorBinding => "jakarta/interceptor/InterceptorBinding",
             CdiAny => "jakarta/enterprise/inject/Any",
             Nonbinding => "jakarta/enterprise/util/Nonbinding",
             Disposes => "jakarta/enterprise/inject/Disposes",
@@ -224,6 +263,34 @@ impl Class {
             | Decorator | Delegate | Nonbinding | Produces | Alternative | Stereotype | Vetoed
             | Disposes | TransientReference | Dependent | ApplicationScoped | RequestScoped
             | SessionScoped => &[],
+            Observes => &[
+                (
+                    "notifyObserver",
+                    "()Ljakarta/enterprise/event/Reception;",
+                    Enum("Ljakarta/enterprise/event/Reception;", "ALWAYS"),
+                ),
+                (
+                    "during",
+                    "()Ljakarta/enterprise/event/TransactionPhase;",
+                    Enum("Ljakarta/enterprise/event/TransactionPhase;", "IN_PROGRESS"),
+                ),
+            ],
+            ObservesAsync => &[(
+                "notifyObserver",
+                "()Ljakarta/enterprise/event/Reception;",
+                Enum("Ljakarta/enterprise/event/Reception;", "ALWAYS"),
+            )],
+            Initialized | BeforeDestroyed | Destroyed => {
+                &[("value", "()Ljava/lang/Class;", Required)]
+            }
+            WithAnnotations => &[("value", "()[Ljava/lang/Class;", Required)],
+            ConversationScoped
+            | Decorated
+            | Intercepted
+            | Model
+            | Specializes
+            | ActivateRequestContext
+            | InterceptorBinding => &[],
             Typed => &[("value", "()[Ljava/lang/Class;", EmptyArray)],
             NormalScope => &[("passivating", "()Z", False)],
             Named => &[("value", STRING, EmptyString)],

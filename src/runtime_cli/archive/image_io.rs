@@ -1,5 +1,6 @@
 //! Keep encoded bytes and straight-alpha RGBA on the host only for the duration
 //! of one codec call. Java retains the resulting packed pixels in WasmGC.
+mod gif_codec;
 mod tiff;
 use super::http::{GuestArray, string};
 use crate::runtime_cli::http_io::bytes_array;
@@ -29,14 +30,13 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
             let bytes = super::structured::take_bytes(&caller, &input)?;
             let format = ImageFormat::from_magic(&bytes);
             let tiff = release >= 9 && tiff::magic(&bytes);
+            if format == ImageFormat::Gif {
+                return gif_codec::decode(&mut caller, &bytes, template);
+            }
             if !tiff
                 && !matches!(
                     format,
-                    ImageFormat::Png
-                        | ImageFormat::Jpeg
-                        | ImageFormat::Gif
-                        | ImageFormat::Bmp
-                        | ImageFormat::Wbmp
+                    ImageFormat::Png | ImageFormat::Jpeg | ImageFormat::Bmp | ImageFormat::Wbmp
                 )
             {
                 return Ok((template, 0, 0, 0));
@@ -114,6 +114,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                     // Java 8 tries the writer and reports a codec failure. Later
                     // releases reject images with alpha during writer selection.
                     "jpeg" | "jpg" | "JPEG" | "JPG" if release == 8 => return Ok((template, -1)),
+                    "gif" | "GIF" => ImageFormat::Gif,
                     "png" | "PNG" => ImageFormat::Png,
                     "bmp" | "BMP" if opaque && kind != 11 => ImageFormat::Bmp,
                     "wbmp" | "WBMP" if kind == 12 => ImageFormat::Wbmp,
@@ -134,6 +135,12 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                     rgba.extend_from_slice(&[r, g, b, a]);
                 }
                 offset += n as i32;
+            }
+            if format == Some(ImageFormat::Gif) {
+                let Some(bytes) = gif_codec::encode(width, height, rgba) else {
+                    return Ok((template, -1));
+                };
+                return Ok((bytes_array(&mut caller, &template, &bytes)?, 1));
             }
             let info = ImageInfo::new(
                 width,

@@ -8,7 +8,7 @@ version=$("$java" -XshowSettings:properties -version 2>&1 |
     awk '/java.specification.version =/ { sub(/^1\./, "", $3); print $3 }')
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-javac -source 8 -target 8 -Xlint:-options -d "$work/classes" tests/fixtures/ReleaseTypesProbe.java
+javac -source 8 -target 8 -Xlint:-options -d "$work/classes" tests/fixtures/{ReleaseTypesProbe,HttpReleaseProbe}.java
 compare() {
     local entry=$1 since=$2 expected=0 actual=0
     jar cfe "$work/app.jar" "$entry" -C "$work/classes" .
@@ -31,6 +31,8 @@ compare() {
     [[ $expected == "$actual" ]]
     echo "PASS $entry (Java $version)"
 }
+compare HttpReleaseProbe 8
+if [[ ${1:-} == --http ]]; then exit 0; fi
 compare ReleaseTypesProbe 8
 compare 'ReleaseTypesProbe$Checksum' 9
 compare 'ReleaseTypesProbe$Hex' 17

@@ -1997,6 +1997,30 @@ pub(super) fn catch_close(
     suppress: u32,
     code: &mut Vec<W<'static>>,
 ) {
+    emit_close(invoke, primary, failure, suppress, false, code);
+}
+
+// A mapped stream is a try-with-resources resource. A second throw of
+// the same exception must reach Throwable.addSuppressed, unlike a pair
+// of onClose handlers which keep the first exception in that case.
+pub(super) fn close_resource(
+    invoke: impl IntoIterator<Item = W<'static>>,
+    primary: u32,
+    failure: u32,
+    suppress: u32,
+    code: &mut Vec<W<'static>>,
+) {
+    emit_close(invoke, primary, failure, suppress, true, code);
+}
+
+fn emit_close(
+    invoke: impl IntoIterator<Item = W<'static>>,
+    primary: u32,
+    failure: u32,
+    suppress: u32,
+    resource: bool,
+    code: &mut Vec<W<'static>>,
+) {
     code.push(W::Block(BlockType::Empty));
     exceptions::open_catch(code);
     code.extend(invoke);
@@ -2010,16 +2034,23 @@ pub(super) fn catch_close(
         W::LocalGet(failure),
         W::LocalSet(primary),
         W::Else,
-        W::LocalGet(primary),
-        W::LocalGet(failure),
-        W::RefEq,
-        W::I32Eqz,
-        W::If(BlockType::Empty),
+    ]);
+    if !resource {
+        code.extend([
+            W::LocalGet(primary),
+            W::LocalGet(failure),
+            W::RefEq,
+            W::I32Eqz,
+            W::If(BlockType::Empty),
+        ]);
+    }
+    code.extend([
         W::LocalGet(primary),
         W::LocalGet(failure),
         W::Call(suppress),
-        W::End,
-        W::End,
-        W::End,
     ]);
+    if !resource {
+        code.push(W::End);
+    }
+    code.extend([W::End, W::End]);
 }

@@ -1,5 +1,6 @@
 //! Java's seeded Random generator and inherited primitive operations.
 
+mod distribution;
 mod factory;
 mod jumps;
 mod xoshiro;
@@ -80,6 +81,8 @@ pub(in crate::wasm::bytecode) enum Method {
     Double,
     Boolean,
     Bytes,
+    Distribution { normal: bool, scaled: bool },
+    EquiDoubles,
     Gaussian,
 }
 
@@ -186,12 +189,17 @@ impl Method {
         (Random, "nextDouble", "()D") => Self::Double,
         (Random, "nextBoolean", "()Z") => Self::Boolean,
         (Random, "nextBytes", "([B)V") => Self::Bytes,
+        (Class::RandomGenerator, "equiDoubles", "(DDZZ)Ljava/util/stream/DoubleStream;") => Self::EquiDoubles,
+        (Class::RandomGenerator, "nextGaussian", "()D" | "(DD)D") =>
+            Self::Distribution { normal: true, scaled: descriptor == "(DD)D" },
+        (Class::RandomGenerator, "nextExponential", "()D") =>
+            Self::Distribution { normal: false, scaled: false },
         (Random, "nextGaussian", "()D") => Self::Gaussian,
     }
 
     fn delegates() -> impl Iterator<Item = (&'static str, &'static str)> {
         Self::operation_signatures(Class::RandomGenerator)
-            .filter(|&(name, _)| !matches!(name, "of" | "getDefault"))
+            .filter(|&(name, _)| !matches!(name, "of" | "getDefault" | "equiDoubles"))
             .chain([("nextLong", "()J")])
     }
 
@@ -307,6 +315,7 @@ impl Method {
                 vec![]
             }
             Self::Stream(source) => source.emit(linker, &mut code)?,
+            Self::EquiDoubles => stream::equidistant(linker, &mut code)?,
             Self::Supply(split) => stream::supply(class, split, linker, &mut code)?,
             Self::Split(op) => op.emit(class, linker, &mut code)?,
             Self::Integer(kind, ranged) => range::integer(kind, ranged, class, linker, &mut code)?,
@@ -492,6 +501,9 @@ impl Method {
                     if wide { ValType::I64 } else { ValType::I32 },
                     ValType::I32,
                 ]
+            }
+            Self::Distribution { normal, scaled } => {
+                distribution::sample(normal, scaled, linker, &mut code)?
             }
             Self::Gaussian => {
                 gaussian(class, linker, &mut code)?;

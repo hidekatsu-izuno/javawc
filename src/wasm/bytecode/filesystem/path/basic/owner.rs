@@ -99,7 +99,8 @@ pub(super) fn view<R: Read + Seek>(
     if write {
         field(user, 1, 1, code);
         code.extend([
-            W::Call(linker.import(Import::FileOwnerSet)),
+            W::I32Const(0),
+            W::Call(linker.import(Import::FilePrincipalSet)),
             W::LocalSet(STATUS),
         ]);
     } else {
@@ -112,7 +113,7 @@ pub(super) fn view<R: Read + Seek>(
         ]);
     }
     super::super::access::normalize_missing(STATUS, linker.classes.target_release(), code);
-    directory::path_errors(&layout, PATH, STATUS, FAILURE, linker, code)?;
+    directory::principal_errors(&layout, PATH, STATUS, FAILURE, linker, code)?;
     let mut locals = Vec::new();
     if !write {
         locals.push(PAYLOAD);

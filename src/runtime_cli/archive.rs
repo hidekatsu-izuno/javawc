@@ -52,6 +52,13 @@ mod properties;
 mod serial_filter;
 mod credential_permission;
 mod property_permission;
+mod printdoc;
+mod jndildap;
+mod ipp;
+mod midi_file;
+mod sampled;
+mod jndiname;
+mod socket_permission;
 mod references;
 mod regex;
 pub(super) mod servlet_cookie;
@@ -111,6 +118,7 @@ pub(super) struct Runtime {
     pub mounts: Vec<(String, Dir)>,
     channel_locks: filesystem::ChannelLocks,
     watch_event_limit: std::sync::OnceLock<usize>,
+    url_mime_types: std::sync::OnceLock<Option<Box<HashMap<String, String>>>>,
     user_mime_types: std::sync::OnceLock<HashMap<String, String>>,
     delete_on_exit: filesystem::PendingDeletions,
     nio_sockets: super::datagrams::Datagrams,
@@ -379,6 +387,13 @@ pub(super) fn link<T: 'static>(
     language::link(linker, runtime)?;
     credential_permission::link(linker)?;
     property_permission::link(linker)?;
+    printdoc::link(linker)?;
+    jndildap::link(linker)?;
+    ipp::link(linker)?;
+    midi_file::link(linker)?;
+    sampled::link(linker)?;
+    jndiname::link(linker)?;
+    socket_permission::link(linker)?;
     management::link(linker, runtime)?;
     super::finalization::link_archive(linker, runtime)?;
     zip_input::link(linker, runtime)?;

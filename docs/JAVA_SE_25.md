@@ -8,6 +8,7 @@ The reference covers unqualified exports of the modules required by `java.se`.
 The counts and missing-declaration TSV omit preview types and members,
 including nested types of preview classes. Final APIs such as `java.lang.foreign`
 and `ScopedValue` are included for Java 25.
+The entire `java.rmi` module is excluded, including `javax.rmi.ssl`.
 Other exclusions include `java.applet`, `javax.swing`,
 `java.awt.datatransfer`, `java.awt.desktop`, `java.awt.dnd`, `java.awt.event`,
 `java.awt.im` and their subpackages. Within `java.awt`, the inventory selects
@@ -27,39 +28,38 @@ exception declarations, annotations or compatibility with headless execution.
 
 | Module | Types | Methods and constructors | Fields |
 |---|---:|---:|---:|
-| java.base | 1186/1622 | 10867/15164 | 919/2268 |
+| java.base | 1300/1622 | 11312/15164 | 1206/2268 |
 | java.compiler | 119/137 | 567/672 | 127/134 |
-| java.desktop | 88/548 | 772/4973 | 547/2168 |
+| java.desktop | 401/548 | 3031/4973 | 1339/2168 |
 | java.instrument | 6/6 | 28/28 | 0/0 |
 | java.logging | 10/17 | 122/184 | 10/18 |
 | java.management | 60/191 | 332/1460 | 14/113 |
 | java.management.rmi | 0/9 | 0/137 | 0/5 |
-| java.naming | 14/102 | 106/617 | 24/73 |
+| java.naming | 85/102 | 548/617 | 66/73 |
 | java.net.http | 22/22 | 162/162 | 7/7 |
 | java.prefs | 8/9 | 54/104 | 3/5 |
-| java.rmi | 4/55 | 15/193 | 0/14 |
-| java.scripting | 0/12 | 0/119 | 0/15 |
-| java.security.jgss | 8/16 | 115/206 | 35/42 |
-| java.security.sasl | 0/10 | 0/43 | 0/14 |
-| java.sql | 57/74 | 1059/1253 | 93/189 |
-| java.sql.rowset | 0/30 | 0/443 | 0/33 |
+| java.scripting | 12/12 | 119/119 | 15/15 |
+| java.security.jgss | 16/16 | 206/206 | 42/42 |
+| java.security.sasl | 10/10 | 43/43 | 14/14 |
+| java.sql | 66/74 | 1208/1253 | 171/189 |
+| java.sql.rowset | 30/30 | 443/443 | 33/33 |
 | java.transaction.xa | 2/3 | 13/16 | 13/39 |
 | java.xml | 153/194 | 985/1494 | 179/220 |
 | java.xml.crypto | 36/58 | 106/253 | 64/72 |
-| Total | 1773/3115 | 15303/27521 | 2035/5429 |
+| Total | 2336/3060 | 19279/27328 | 3303/5415 |
 
 ## java.base
 
 | Package | Types | Methods and constructors | Fields |
 |---|---:|---:|---:|
 | java.io | 81/86 | 784/833 | 39/89 |
-| java.lang | 113/128 | 1208/1538 | 144/666 |
+| java.lang | 113/128 | 1221/1538 | 144/666 |
 | java.lang.annotation | 11/12 | 14/20 | 15/15 |
-| java.lang.classfile | 34/102 | 111/674 | 0/429 |
-| java.lang.classfile.attribute | 38/55 | 17/246 | 0/16 |
-| java.lang.classfile.constantpool | 5/26 | 5/111 | 0/17 |
-| java.lang.classfile.instruction | 0/37 | 0/125 | 0/9 |
-| java.lang.constant | 5/12 | 36/91 | 50/77 |
+| java.lang.classfile | 54/102 | 165/674 | 252/429 |
+| java.lang.classfile.attribute | 38/55 | 19/246 | 0/16 |
+| java.lang.classfile.constantpool | 14/26 | 35/111 | 0/17 |
+| java.lang.classfile.instruction | 37/37 | 125/125 | 9/9 |
+| java.lang.constant | 9/12 | 60/91 | 52/77 |
 | java.lang.foreign | 22/25 | 228/244 | 17/17 |
 | java.lang.invoke | 21/25 | 255/279 | 49/52 |
 | java.lang.module | 16/19 | 86/136 | 12/12 |
@@ -67,7 +67,7 @@ exception declarations, annotations or compatibility with headless execution.
 | java.lang.reflect | 33/34 | 234/273 | 73/73 |
 | java.lang.runtime | 1/3 | 21/24 | 0/0 |
 | java.math | 4/4 | 121/147 | 28/28 |
-| java.net | 47/66 | 421/667 | 25/98 |
+| java.net | 48/66 | 430/667 | 25/98 |
 | java.net.spi | 5/5 | 10/10 | 4/4 |
 | java.nio | 14/14 | 359/362 | 2/2 |
 | java.nio.channels | 49/56 | 207/269 | 3/7 |
@@ -77,7 +77,7 @@ exception declarations, annotations or compatibility with headless execution.
 | java.nio.file | 44/47 | 216/226 | 26/26 |
 | java.nio.file.attribute | 19/25 | 61/86 | 9/34 |
 | java.nio.file.spi | 2/2 | 33/33 | 0/0 |
-| java.security | 65/94 | 326/615 | 8/27 |
+| java.security | 65/94 | 327/615 | 8/27 |
 | java.security.cert | 44/54 | 242/390 | 26/30 |
 | java.security.interfaces | 19/19 | 44/44 | 8/8 |
 | java.security.spec | 19/35 | 57/146 | 18/26 |
@@ -88,28 +88,28 @@ exception declarations, annotations or compatibility with headless execution.
 | java.time.format | 6/8 | 49/107 | 24/34 |
 | java.time.temporal | 15/16 | 111/115 | 51/58 |
 | java.time.zone | 3/6 | 28/62 | 0/3 |
-| java.util | 118/134 | 1806/2108 | 103/126 |
+| java.util | 119/134 | 1808/2108 | 103/126 |
 | java.util.concurrent | 68/73 | 905/1157 | 12/12 |
 | java.util.concurrent.atomic | 16/16 | 319/319 | 0/0 |
 | java.util.concurrent.locks | 11/14 | 114/201 | 0/0 |
 | java.util.function | 43/43 | 79/79 | 0/0 |
-| java.util.jar | 7/8 | 71/73 | 19/20 |
+| java.util.jar | 8/8 | 73/73 | 20/20 |
 | java.util.random | 7/7 | 86/90 | 0/0 |
 | java.util.regex | 4/4 | 72/73 | 9/9 |
 | java.util.spi | 4/10 | 9/33 | 0/0 |
 | java.util.stream | 16/21 | 269/297 | 3/3 |
-| java.util.zip | 20/21 | 203/210 | 25/30 |
+| java.util.zip | 21/21 | 210/210 | 30/30 |
 | javax.crypto | 9/35 | 58/253 | 8/9 |
 | javax.crypto.interfaces | 4/4 | 8/8 | 3/3 |
 | javax.crypto.spec | 9/22 | 41/97 | 0/4 |
 | javax.net | 2/2 | 6/13 | 0/0 |
 | javax.net.ssl | 30/43 | 218/313 | 0/12 |
-| javax.security.auth | 2/8 | 4/41 | 0/0 |
-| javax.security.auth.callback | 0/10 | 0/47 | 0/14 |
-| javax.security.auth.login | 0/15 | 0/45 | 0/4 |
-| javax.security.auth.spi | 0/1 | 0/5 | 0/0 |
-| javax.security.auth.x500 | 1/2 | 8/18 | 3/3 |
-| javax.security.cert | 0/7 | 0/32 | 0/0 |
+| javax.security.auth | 8/8 | 41/41 | 0/0 |
+| javax.security.auth.callback | 10/10 | 47/47 | 14/14 |
+| javax.security.auth.login | 15/15 | 45/45 | 4/4 |
+| javax.security.auth.spi | 1/1 | 5/5 | 0/0 |
+| javax.security.auth.x500 | 2/2 | 18/18 | 3/3 |
+| javax.security.cert | 7/7 | 32/32 | 0/0 |
 
 ## java.compiler
 
@@ -130,29 +130,29 @@ exception declarations, annotations or compatibility with headless execution.
 | java.awt.color | 2/7 | 9/45 | 0/152 |
 | java.awt.font | 4/20 | 42/216 | 5/199 |
 | java.awt.geom | 7/36 | 101/602 | 14/106 |
-| java.awt.image | 13/54 | 122/774 | 22/86 |
-| java.awt.image.renderable | 0/7 | 0/98 | 0/3 |
-| java.awt.print | 0/10 | 0/68 | 0/6 |
-| java.beans | 20/41 | 128/274 | 3/8 |
-| java.beans.beancontext | 0/23 | 0/168 | 0/20 |
-| javax.accessibility | 0/28 | 0/186 | 0/163 |
-| javax.imageio | 7/11 | 81/273 | 4/61 |
-| javax.imageio.event | 0/5 | 0/24 | 0/0 |
-| javax.imageio.metadata | 0/6 | 0/165 | 0/31 |
+| java.awt.image | 15/54 | 140/774 | 31/86 |
+| java.awt.image.renderable | 7/7 | 98/98 | 3/3 |
+| java.awt.print | 10/10 | 68/68 | 6/6 |
+| java.beans | 24/41 | 147/274 | 4/8 |
+| java.beans.beancontext | 23/23 | 168/168 | 20/20 |
+| javax.accessibility | 28/28 | 186/186 | 163/163 |
+| javax.imageio | 11/11 | 241/273 | 26/61 |
+| javax.imageio.event | 5/5 | 24/24 | 0/0 |
+| javax.imageio.metadata | 6/6 | 165/165 | 31/31 |
 | javax.imageio.plugins.bmp | 1/1 | 4/4 | 0/0 |
 | javax.imageio.plugins.jpeg | 4/4 | 28/28 | 8/8 |
 | javax.imageio.plugins.tiff | 12/12 | 80/84 | 392/392 |
-| javax.imageio.spi | 0/11 | 0/81 | 0/24 |
-| javax.imageio.stream | 0/11 | 0/205 | 0/4 |
-| javax.print | 0/25 | 0/90 | 0/78 |
-| javax.print.attribute | 0/26 | 0/139 | 0/4 |
-| javax.print.attribute.standard | 0/77 | 0/338 | 0/339 |
-| javax.print.event | 0/8 | 0/26 | 0/6 |
-| javax.sound | 0/1 | 0/6 | 0/0 |
-| javax.sound.midi | 0/28 | 0/223 | 0/48 |
-| javax.sound.midi.spi | 0/4 | 0/22 | 0/0 |
-| javax.sound.sampled | 0/34 | 0/219 | 0/45 |
-| javax.sound.sampled.spi | 0/4 | 0/29 | 0/0 |
+| javax.imageio.spi | 11/11 | 81/81 | 24/24 |
+| javax.imageio.stream | 11/11 | 205/205 | 4/4 |
+| javax.print | 23/25 | 85/90 | 67/78 |
+| javax.print.attribute | 26/26 | 139/139 | 4/4 |
+| javax.print.attribute.standard | 74/77 | 318/338 | 339/339 |
+| javax.print.event | 8/8 | 26/26 | 6/6 |
+| javax.sound | 1/1 | 6/6 | 0/0 |
+| javax.sound.midi | 28/28 | 223/223 | 48/48 |
+| javax.sound.midi.spi | 4/4 | 22/22 | 0/0 |
+| javax.sound.sampled | 34/34 | 219/219 | 45/45 |
+| javax.sound.sampled.spi | 4/4 | 29/29 | 0/0 |
 
 ## java.instrument
 
@@ -190,12 +190,12 @@ exception declarations, annotations or compatibility with headless execution.
 
 | Package | Types | Methods and constructors | Fields |
 |---|---:|---:|---:|
-| javax.naming | 13/41 | 105/273 | 24/36 |
-| javax.naming.directory | 0/18 | 0/165 | 0/10 |
-| javax.naming.event | 0/7 | 0/24 | 0/11 |
-| javax.naming.ldap | 0/22 | 0/118 | 0/13 |
-| javax.naming.ldap.spi | 0/2 | 0/5 | 0/0 |
-| javax.naming.spi | 1/12 | 1/32 | 0/3 |
+| javax.naming | 41/41 | 273/273 | 36/36 |
+| javax.naming.directory | 18/18 | 165/165 | 10/10 |
+| javax.naming.event | 7/7 | 24/24 | 11/11 |
+| javax.naming.ldap | 6/22 | 57/118 | 6/13 |
+| javax.naming.ldap.spi | 2/2 | 5/5 | 0/0 |
+| javax.naming.spi | 11/12 | 24/32 | 3/3 |
 
 ## java.net.http
 
@@ -209,49 +209,39 @@ exception declarations, annotations or compatibility with headless execution.
 |---|---:|---:|---:|
 | java.util.prefs | 8/9 | 54/104 | 3/5 |
 
-## java.rmi
-
-| Package | Types | Methods and constructors | Fields |
-|---|---:|---:|---:|
-| java.rmi | 0/20 | 0/42 | 0/1 |
-| java.rmi.dgc | 0/3 | 0/10 | 0/0 |
-| java.rmi.registry | 0/3 | 0/14 | 0/1 |
-| java.rmi.server | 2/27 | 2/114 | 0/12 |
-| javax.rmi.ssl | 2/2 | 13/13 | 0/0 |
-
 ## java.scripting
 
 | Package | Types | Methods and constructors | Fields |
 |---|---:|---:|---:|
-| javax.script | 0/12 | 0/119 | 0/15 |
+| javax.script | 12/12 | 119/119 | 15/15 |
 
 ## java.security.jgss
 
 | Package | Types | Methods and constructors | Fields |
 |---|---:|---:|---:|
-| javax.security.auth.kerberos | 0/8 | 0/91 | 0/7 |
+| javax.security.auth.kerberos | 8/8 | 91/91 | 7/7 |
 | org.ietf.jgss | 8/8 | 115/115 | 35/35 |
 
 ## java.security.sasl
 
 | Package | Types | Methods and constructors | Fields |
 |---|---:|---:|---:|
-| javax.security.sasl | 0/10 | 0/43 | 0/14 |
+| javax.security.sasl | 10/10 | 43/43 | 14/14 |
 
 ## java.sql
 
 | Package | Types | Methods and constructors | Fields |
 |---|---:|---:|---:|
-| java.sql | 45/55 | 1004/1055 | 93/189 |
-| javax.sql | 12/19 | 55/198 | 0/0 |
+| java.sql | 47/55 | 1010/1055 | 171/189 |
+| javax.sql | 19/19 | 198/198 | 0/0 |
 
 ## java.sql.rowset
 
 | Package | Types | Methods and constructors | Fields |
 |---|---:|---:|---:|
-| javax.sql.rowset | 0/12 | 0/270 | 0/15 |
-| javax.sql.rowset.serial | 0/10 | 0/135 | 0/0 |
-| javax.sql.rowset.spi | 0/8 | 0/38 | 0/18 |
+| javax.sql.rowset | 12/12 | 270/270 | 15/15 |
+| javax.sql.rowset.serial | 10/10 | 135/135 | 0/0 |
+| javax.sql.rowset.spi | 8/8 | 38/38 | 18/18 |
 
 ## java.transaction.xa
 

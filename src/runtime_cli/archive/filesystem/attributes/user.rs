@@ -119,6 +119,9 @@ pub(super) fn link<T: 'static>(
                     length,
                     path_io::OK,
                 )),
+                Err(abi::USER_NO_DATA_LENGTH) => {
+                    Ok((None, abi::USER_NO_DATA_LENGTH, path_io::FAILED))
+                }
                 Err(status) => Ok((None, 0, status)),
             }
         },
@@ -144,14 +147,25 @@ mod native {
             if !values {
                 return Some(Ok((name, Vec::new())));
             }
-            Some(read(&self.fd, &name).map(|value| (name, value)))
+            Some(
+                read(&self.fd, &name)
+                    .map_err(platform::status)
+                    .map(|value| (name, value)),
+            )
         }
     }
 
-    fn read(fd: &OwnedFd, name: &str) -> Result<Vec<u8>, i32> {
+    fn value_error(error: rustix::io::Errno) -> i32 {
+        if error == rustix::io::Errno::NODATA {
+            abi::USER_NO_DATA_LENGTH
+        } else {
+            platform::status(error)
+        }
+    }
+
+    fn read(fd: &OwnedFd, name: &str) -> rustix::io::Result<Vec<u8>> {
         let mut value = vec![0; abi::XATTR_MAX];
-        let len =
-            fgetxattr(fd, format!("user.{name}"), &mut value[..]).map_err(platform::status)?;
+        let len = fgetxattr(fd, format!("user.{name}"), &mut value[..])?;
         value.truncate(len);
         Ok(value)
     }
@@ -168,16 +182,16 @@ mod native {
         let fd = platform::open(location, ACCESS, follow)?;
         match op {
             abi::USER_READ => {
-                let data = read(&fd, name)?;
+                let data = read(&fd, name).map_err(value_error)?;
                 let size = data.len() as i32;
                 Ok((Some(data), size))
             }
             abi::USER_SIZE => fgetxattr_query(fd, format!("user.{name}"))
                 .map(|size| (None, size as i32))
-                .map_err(platform::status),
+                .map_err(value_error),
             abi::USER_DELETE => fremovexattr(fd, format!("user.{name}"))
                 .map(|_| (None, 0))
-                .map_err(platform::status),
+                .map_err(value_error),
             _ => Err(path_io::FAILED),
         }
     }

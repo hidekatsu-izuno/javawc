@@ -75,11 +75,27 @@ impl std::error::Error for CompileError {}
 
 type Result<T> = std::result::Result<T, CompileError>;
 
-/// Reports whether a compiled module or component needs Wasm stack switching.
+/// Reports whether the engine needs stack switching. A lazily linked
+/// dispatch module can use continuations even if the entry module does not.
 pub fn uses_thread_scheduler(bytes: &[u8]) -> bool {
-    wasmparser::Parser::new(0).parse_all(bytes).map_while(std::result::Result::ok).any(|payload| {
-        matches!(payload, wasmparser::Payload::CustomSection(section) if section.name() == THREAD_SCHEDULER_MARKER)
-    })
+    use wasmparser::{Parser, Payload};
+
+    Parser::new(0)
+        .parse_all(bytes)
+        .map_while(std::result::Result::ok)
+        .any(|payload| match payload {
+            Payload::CustomSection(section) => section.name() == THREAD_SCHEDULER_MARKER,
+            Payload::ImportSection(section) => section.into_imports().flatten().any(|import| {
+                matches!(
+                    import.module,
+                    dynamic_class::BUILTIN_DISPATCH_MODULE
+                        | dynamic_class::APPLICATION_BUILTIN_DISPATCH_MODULE
+                        | dynamic_class::DISPATCH_MODULE
+                        | dynamic_class::INVOCATION_MODULE
+                )
+            }),
+            _ => false,
+        })
 }
 
 /// Reports whether a compiled artifact reads Java launch properties.

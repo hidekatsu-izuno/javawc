@@ -59,6 +59,12 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                     .map(|units| char_array(&mut caller, &template, units))
                     .transpose();
             }
+            if let Some(units) = model(&caller, &handle)?
+                .code_text(category, property, index)
+                .map(<[u16]>::to_vec)
+            {
+                return Ok(Some(char_array(&mut caller, &template, units)?));
+            }
             let text = model(&caller, &handle)?
                 .text(category, property, index)
                 .map(str::to_owned);

@@ -24,7 +24,16 @@ pub(super) fn stereotypes<R: Read + Seek>(
         else {
             continue;
         };
-        let meta = linker.classes.classpath_annotations(name)?;
+        let meta = match Builtin::by_name(name) {
+            Some(Builtin::Annotation(kind)) => {
+                crate::wasm::bytecode::annotation::presence::platform_annotations(
+                    kind,
+                    linker.classes.target_release(),
+                )
+                .unwrap_or_default()
+            }
+            _ => linker.classes.classpath_annotations(name)?,
+        };
         if meta.iter().any(|a| a.descriptor == STEREOTYPE) {
             pending.extend(meta.iter().map(|a| a.descriptor.clone()));
             result.extend(meta);
@@ -146,6 +155,15 @@ pub(super) fn select<R: Read + Seek>(
 ) -> Result<(u32, Option<MethodRef>)> {
     let ty = request.ty;
     let name = linker.classes.name(ty).to_owned();
+    let mut winners = candidates(request, linker)?.into_iter();
+    let first = winners
+        .next()
+        .with_context(|| format!("unsatisfied injection for {name}"))?;
+    ensure!(winners.next().is_none(), "ambiguous injection for {name}");
+    Ok(first)
+}
+
+pub(super) fn discover<R: Read + Seek>(linker: &mut Linker<R>) -> Result<()> {
     if linker.bean_subtypes.is_none() {
         linker.bean_subtypes = Some(
             linker
@@ -154,6 +172,16 @@ pub(super) fn select<R: Read + Seek>(
         );
         disposer::resolve(linker)?;
     }
+    Ok(())
+}
+
+pub(super) fn candidates<R: Read + Seek>(
+    request: &Request,
+    linker: &mut Linker<R>,
+) -> Result<Vec<(u32, Option<MethodRef>)>> {
+    discover(linker)?;
+    let ty = request.ty;
+    let name = linker.classes.name(ty).to_owned();
     let subtypes = linker.bean_subtypes.as_ref().unwrap();
     let mut pending = vec![name.clone()];
     let mut seen = HashSet::new();
@@ -204,13 +232,10 @@ pub(super) fn select<R: Read + Seek>(
             eligible.push((rank, class, Some(target)));
         }
     }
-    let best = eligible
-        .iter()
-        .map(|x| x.0)
-        .max()
-        .with_context(|| format!("unsatisfied injection for {name}"))?;
-    let mut winners = eligible.into_iter().filter(|x| x.0 == best);
-    let (_, class, producer) = winners.next().unwrap();
-    ensure!(winners.next().is_none(), "ambiguous injection for {name}");
-    Ok((class, producer))
+    let best = eligible.iter().map(|x| x.0).max();
+    Ok(eligible
+        .into_iter()
+        .filter(|x| Some(x.0) == best)
+        .map(|(_, class, producer)| (class, producer))
+        .collect())
 }

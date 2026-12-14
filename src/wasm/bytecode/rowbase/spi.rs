@@ -1,0 +1,317 @@
+//! SyncFactory provider registry and the optimistic and XML synchronization providers.
+use super::*;
+const OPT: &str = "com.sun.rowset.providers.RIOptimisticProvider";
+const XML: &str = "com.sun.rowset.providers.RIXMLProvider";
+const FACTORY_ERROR: Builtin = Builtin::RowBase(FactoryError);
+const RESOLVER: u32 = exceptions::THROWABLE_FIELDS.len() as u32 + 3;
+
+#[derive(Clone, Copy)]
+pub(in crate::wasm::bytecode) struct Globals {
+    factory: u32,
+    registry: u32,
+    logger: u32,
+    jndi: u32,
+}
+fn globals<R: Read + Seek>(l: &mut Linker<R>) -> Globals {
+    if let Some(v) = l.rowbase_globals {
+        return v;
+    }
+    let mut slot = |name: &str| l.builtin_global(name, Value::Ref(0));
+    let v = Globals {
+        factory: slot("javax/sql/rowset/spi/SyncFactory/instance"),
+        registry: slot("javax/sql/rowset/spi/SyncFactory/registry"),
+        logger: slot("javax/sql/rowset/spi/SyncFactory/logger"),
+        jndi: slot("javax/sql/rowset/spi/SyncFactory/context"),
+    };
+    l.rowbase_globals = Some(v);
+    v
+}
+pub(super) fn emit<R: Read + Seek>(
+    m: Method,
+    class: u32,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    let Method(kind, name, desc) = m;
+    match kind {
+        Factory => return factory(name, desc, class, l, c),
+        FactoryError | ProviderError => {
+            if name == "<init>" {
+                let message = desc.contains("String");
+                let parent = l.classes.load_builtin(ERROR);
+                let method = MethodRef {
+                    class: ERROR.name().into(),
+                    name: "<init>".into(),
+                    descriptor: if message { desc } else { "()V" }.into(),
+                };
+                let init = l
+                    .construct(class, &method, parent, class)?
+                    .expect("SQLException initializer");
+                c.push(W::LocalGet(0));
+                if message {
+                    c.push(W::LocalGet(1))
+                }
+                c.push(W::Call(init));
+            }
+            if name == "getSyncResolver" {
+                field(class, RESOLVER, 0, c);
+                c.extend([W::RefIsNull, W::If(BlockType::Empty)]);
+                set(
+                    class,
+                    RESOLVER,
+                    W::StructNewDefault(l.builtin_instance(Builtin::RowBase(ResolverImpl))),
+                    c,
+                );
+                c.push(W::End);
+                field(class, RESOLVER, 0, c);
+            } else if desc.contains("SyncResolver") {
+                c.extend([W::LocalGet(1), W::RefIsNull, W::If(BlockType::Empty)]);
+                throw(Builtin::IllegalArgumentException, l, c);
+                c.push(W::End);
+                set(class, RESOLVER, W::LocalGet(1), c);
+            }
+        }
+        ResolverImpl => match name {
+            "getStatus" => c.push(W::I32Const(3)),
+            "nextConflict" | "previousConflict" => c.push(W::I32Const(0)),
+            _ => fail(ERROR, "No current conflict", l, c),
+        },
+        ProviderImpl => match name {
+            "getProviderID" => field(class, 0, 0, c),
+            "getProviderGrade" => {
+                c.push(W::I32Const(2));
+                field(class, 1, 0, c);
+                c.push(W::I32Sub)
+            }
+            "getVendor" => c.push(literal("Oracle Corporation", l)),
+            "getVersion" => c.push(literal("1.0", l)),
+            "getDataSourceLock" => c.push(W::I32Const(1)),
+            "supportsUpdatableView" => c.push(W::I32Const(6)),
+            "setDataSourceLock" => {
+                c.extend([
+                    W::LocalGet(1),
+                    W::I32Const(1),
+                    W::I32Ne,
+                    W::If(BlockType::Empty),
+                ]);
+                fail(
+                    Builtin::RowBase(ProviderError),
+                    "Unsupported lock level",
+                    l,
+                    c,
+                );
+                c.push(W::End)
+            }
+            "getRowSetReader" => field(class, 2, 0, c),
+            "getRowSetWriter" => field(class, 3, 0, c),
+            _ => unreachable!(),
+        },
+        Reader | Writer => fail(UNSUPPORTED, "No connected RowSet data source", l, c),
+        _ => unreachable!(),
+    }
+    Ok(vec![])
+}
+fn provider<R: Read + Seek>(xml: bool, l: &mut Linker<R>, c: &mut Vec<W<'static>>) {
+    c.extend([
+        literal(if xml { XML } else { OPT }, l),
+        W::I32Const(i32::from(xml)),
+    ]);
+    for kind in [Reader, Writer] {
+        c.push(if xml {
+            NIL
+        } else {
+            W::StructNewDefault(l.builtin_instance(Builtin::RowBase(kind)))
+        })
+    }
+    c.push(W::StructNew(
+        l.builtin_instance(Builtin::RowBase(ProviderImpl)),
+    ));
+}
+fn factory<R: Read + Seek>(
+    name: &str,
+    desc: &str,
+    class: u32,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    let g = globals(l);
+    match name {
+        "getSyncFactory" => {
+            c.extend([
+                W::GlobalGet(g.factory),
+                W::RefIsNull,
+                W::If(BlockType::Empty),
+                W::StructNewDefault(l.builtin_instance(Builtin::RowBase(Factory))),
+                W::GlobalSet(g.factory),
+                W::End,
+                W::GlobalGet(g.factory),
+            ]);
+            return Ok(vec![]);
+        }
+        "getLogger" => {
+            c.extend([
+                W::GlobalGet(g.logger),
+                W::RefIsNull,
+                W::If(BlockType::Empty),
+            ]);
+            fail(
+                FACTORY_ERROR,
+                "(SyncFactory) : No logger has been set",
+                l,
+                c,
+            );
+            c.extend([W::End, W::GlobalGet(g.logger)]);
+            return Ok(vec![]);
+        }
+        "setLogger" | "setJNDIContext" => {
+            c.extend([W::LocalGet(0), W::RefIsNull, W::If(BlockType::Empty)]);
+            if name == "setLogger" {
+                throw(Builtin::NullPointerException, l, c)
+            } else {
+                fail(FACTORY_ERROR, "Invalid JNDI context", l, c)
+            }
+            c.push(W::End);
+            if desc.contains("Level;") {
+                c.extend([
+                    W::LocalGet(0),
+                    W::LocalGet(1),
+                    W::Call(virtual_call(
+                        contract("java/util/logging/Logger"),
+                        "setLevel",
+                        "(Ljava/util/logging/Level;)V",
+                        l,
+                    )?),
+                ])
+            }
+            l.publish_shared_object(0, c);
+            c.extend([
+                W::LocalGet(0),
+                W::GlobalSet(if name == "setLogger" {
+                    g.logger
+                } else {
+                    g.jndi
+                }),
+            ]);
+            return Ok(vec![]);
+        }
+        _ => {}
+    }
+    let map = Builtin::Collections(Coll::LinkedHashMap);
+    let (ty, init) = collections::constructor(class, map, "()V", l)?;
+    let put = virtual_call(
+        MAP,
+        "put",
+        "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;",
+        l,
+    )?;
+    let local = u32::from(name != "getRegisteredProviders");
+    c.extend([
+        W::GlobalGet(g.registry),
+        W::RefIsNull,
+        W::If(BlockType::Empty),
+        W::StructNewDefault(ty),
+        W::LocalTee(local),
+        W::Call(init),
+        W::LocalGet(local),
+        W::GlobalSet(g.registry),
+    ]);
+    for xml in [false, true] {
+        c.extend([
+            W::GlobalGet(g.registry),
+            literal(if xml { XML } else { OPT }, l),
+        ]);
+        provider(xml, l, c);
+        c.extend([W::Call(put), W::Drop])
+    }
+    c.push(W::End);
+    match name {
+        "getRegisteredProviders" => {
+            c.extend([
+                W::GlobalGet(g.registry),
+                W::Call(virtual_call(MAP, "values", "()Ljava/util/Collection;", l)?),
+                W::Call(static_call(
+                    class,
+                    Builtin::Collections(Coll::Collections),
+                    "enumeration",
+                    "(Ljava/util/Collection;)Ljava/util/Enumeration;",
+                    l,
+                )?),
+            ]);
+        }
+        "registerProvider" => {
+            nonnull(0, l, c);
+            c.push(W::Block(BlockType::Empty));
+            exceptions::open_catch(c);
+            c.extend([
+                W::LocalGet(0),
+                W::Call(static_call(
+                    class,
+                    Builtin::Class,
+                    "forName",
+                    "(Ljava/lang/String;)Ljava/lang/Class;",
+                    l,
+                )?),
+                W::Call(virtual_call(
+                    Builtin::Class,
+                    "newInstance",
+                    "()Ljava/lang/Object;",
+                    l,
+                )?),
+                W::LocalTee(local),
+            ]);
+            let base = l.classes.load_builtin(Builtin::RowBase(Provider));
+            l.type_test(base, c);
+            c.extend([W::I32Eqz, W::If(BlockType::Empty)]);
+            fail(FACTORY_ERROR, "Invalid provider", l, c);
+            c.extend([
+                W::End,
+                W::GlobalGet(g.registry),
+                W::LocalGet(0),
+                W::LocalGet(local),
+                W::Call(put),
+                W::Drop,
+                W::Br(2),
+            ]);
+            exceptions::close_catch(c);
+            c.push(W::Drop);
+            fail(FACTORY_ERROR, "Could not register provider", l, c);
+            c.push(W::End)
+        }
+        "unregisterProvider" => {
+            nonnull(0, l, c);
+            c.extend([
+                W::GlobalGet(g.registry),
+                W::LocalGet(0),
+                W::Call(virtual_call(
+                    MAP,
+                    "remove",
+                    "(Ljava/lang/Object;)Ljava/lang/Object;",
+                    l,
+                )?),
+                W::Drop,
+            ]);
+        }
+        "getInstance" => {
+            c.extend([W::LocalGet(0), W::RefIsNull, W::If(BlockType::Empty)]);
+            fail(FACTORY_ERROR, "The providerID cannot be null", l, c);
+            c.extend([
+                W::End,
+                W::GlobalGet(g.registry),
+                W::LocalGet(0),
+                W::Call(virtual_call(
+                    MAP,
+                    "get",
+                    "(Ljava/lang/Object;)Ljava/lang/Object;",
+                    l,
+                )?),
+                W::LocalTee(local),
+                W::RefIsNull,
+                W::If(BlockType::Result(PAYLOAD)),
+            ]);
+            provider(false, l, c);
+            c.extend([W::Else, W::LocalGet(local), W::End]);
+        }
+        _ => unreachable!(),
+    }
+    Ok(vec![PAYLOAD])
+}

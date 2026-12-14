@@ -44,10 +44,25 @@ echo '${empty requestScope.items}' >"$work/app/WEB-INF/part.jspf"
 reject '/WEB-INF/part.jspf:1: unsupported EL empty operand'
 echo '${not empty applicationScope.items}' >"$work/app/WEB-INF/part.jspf"
 reject '/WEB-INF/part.jspf:1: unsupported EL empty operand'
+cat >"$work/app/WEB-INF/part.jspf" <<'JSP'
+${"bad\q"}
+JSP
+reject '/WEB-INF/part.jspf:1: invalid EL escape'
+cat >"$work/app/WEB-INF/part.jspf" <<'JSP'
+${param['a' + 'b']}
+JSP
+reject '/WEB-INF/part.jspf:1: unsupported EL string'
+cat >"$work/app/WEB-INF/part.jspf" <<'JSP'
+${"unterminated}
+JSP
+reject '/WEB-INF/part.jspf:1: unclosed EL expression'
 echo '${empty param.name}:${empty initParam.name}:${true}:${null}:${-123}' >"$work/app/WEB-INF/part.jspf"
 package
 "$cli" compile "$work/app.war" -o "$work/app.wasm"
 echo 'value=${param.x} ${empty param.x} ${not empty param.name} ${!empty header.test} ${empty null} ${true} ${null} ${-123} ${applicationScope.title} ${initParam.name} ${pageContext.request.method}'  >"$work/app/WEB-INF/part.jspf"
+cat >>"$work/app/WEB-INF/part.jspf" <<'JSP'
+${'a}b'}:${'can\'t'}:${"a\"b"}:${'a\\b'}:${empty 'a}b'}:${param['q}x']}
+JSP
 package
 for version in 8 11 17 21 25; do
     "$cli" compile --java-version "$version" "$work/app.war" -o "$work/app.wasm"

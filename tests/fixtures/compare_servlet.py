@@ -31,7 +31,7 @@ context_failure_stop = [b"destroy tail", b"destroy dynamic", b"destroy last", b"
 @contextlib.contextmanager
 def server(command, env=None):
     with tempfile.TemporaryFile() as log:
-        controlled_stop = context_listener_failure_probe and command[0] == "java"
+        controlled_stop = (context_listener_failure_probe or lifecycle_probe) and command[0] == "java"
         process = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT, env=env,
                                    stdin=subprocess.PIPE if controlled_stop else None)
         try:
@@ -60,6 +60,13 @@ def server(command, env=None):
             except subprocess.TimeoutExpired:
                 process.kill()
                 process.wait()
+            if lifecycle_probe and sys.exc_info()[0] is None:
+                log.seek(0)
+                events = re.findall(rb"lifecycle-stop ([a-z-]+)", log.read())
+                expected_stop = [b"gate-end", b"context-end"] if options == ["--lifecycle-complete"] else [
+                    b"gate-end", b"filter-end", b"context-end", b"listener-end"]
+                if events != expected_stop:
+                    raise RuntimeError(f"{command[0]} lifecycle shutdown order: {events}, expected {expected_stop}")
             if dynamic_availability and sys.exc_info()[0] is None:
                 log.seek(0)
                 events = re.findall(rb"unavailable-((?:supplied-)?(?:destroy|release))", log.read())
@@ -323,7 +330,7 @@ servlet_probe = options in (["--dynamic-servlets"], ["--legacy-servlets"], ["--s
 filter_probe = options in (["--dynamic-filters"], ["--legacy-filters"])
 listener_probe = options in (["--dynamic-listeners"], ["--legacy-listeners"])
 listener_context_probe = options in (["--dynamic-listener-context"], ["--legacy-listener-context"],
-                                    ["--servlet5-listener-context"])
+                                    ["--servlet5-listener-context"], ["--servlet5-on6-listener-context"])
 context_listener_failure_probe = bool(options) and options[0] in (
     "--context-listener-failure", "--legacy-context-listener-failure")
 request_listener_failure_probe = options in (["--request-listener-failure"], ["--legacy-request-listener-failure"])
@@ -507,6 +514,7 @@ if pages_probe:
     cases = [("GET", "/hello.jsp" + query) for query in
              ("", "?name=", "?name=A&name=B", "?name=%E6%97%A5%F0%9F%92%BB")]
     cases += [("GET", "/context.jsp"), ("POST", "/context.jsp?q=1&q=2"),
+              ("GET", "/context.jsp?q%7Dx=right"),
               ("POST", "/hello.jsp?name=posted"), ("HEAD", "/hello.jsp"),
               ("GET", "/named?name=alias"), ("GET", "/report.jspx?name=xml"),
               ("GET", "/WEB-INF/view.jsp"), ("GET", "/include.jsp?name=include"),
@@ -806,7 +814,7 @@ with server(["java", "-Djava.awt.headless=true", "-cp", classpath,
                 or b"create session-attr rotate destroy closed" not in expected[0][1]):
             raise RuntimeError(f"Tomcat listener probe failed: {expected}")
     if listener_context_probe:
-        getter = b"allowed" if options == ["--dynamic-listener-context"] else b"restricted"
+        getter = b"allowed" if options in (["--dynamic-listener-context"], ["--servlet5-on6-listener-context"]) else b"restricted"
         result = (
             b"initializer:false:true:true:true\n"
             b"declared:true:true:false:true\n"
@@ -822,6 +830,11 @@ with server(["java", "-Djava.awt.headless=true", "-cp", classpath,
         )
         if expected != [(200, result)]:
             raise RuntimeError(f"Tomcat listener context probe failed: {expected}")
+        if options == ["--servlet5-on6-listener-context"]:
+            # Characterize the known difference with the same 5.0 descriptor.
+            # All remaining getters, mutation checks and shutdown events must match.
+            print("DIFFERENCE: Servlet 6.1 permits three getters restricted by javawc for web.xml 5.0")
+            expected = [(200, result.replace(b":allowed:allowed:allowed\n", b":restricted:restricted:restricted\n"))]
     if request_listener_failure_probe:
         initial = b"init-first;init-failure;error-attribute:init:true;"
         destruction = b"init-first;init-failure;init-last;service;destroy-last;destroy-failure;error-attribute:destroy:true;"
@@ -1027,6 +1040,19 @@ for artifact in ("app.wasm", "app.component.wasm"):
             if reference != actual:
                 print(artifact, case, "Tomcat", reference, "javawc", actual, sep="\n")
                 mismatches += 1
+        if pages_probe:
+            # Pages are already compiled. This query must never suppress rendering,
+            # even though Jasper interprets it as a precompilation request.
+            reference = observe(port, "GET", "/hello.jsp?name=ordinary")
+            if reference[0] != 200 or b"name=ordinary" not in reference[2]:
+                raise RuntimeError(f"{artifact} missing JSP body: {reference}")
+            for query in ("jsp_precompile", "jsp_precompile=true", "jsp_precompile=false",
+                          "jsp_precompile=", "jsp_precompile=other", "q=jsp_precompile",
+                          "xjsp_precompile=true"):
+                actual = observe(port, "GET", "/hello.jsp?" + query + "&name=ordinary")
+                if actual != reference:
+                    raise RuntimeError(f"{artifact} suppressed JSP for {query}: {actual}")
+            print(f"PASS {artifact} ordinary JSP rendering with jsp_precompile (7 requests)")
         if tempdir_probe:
             live = list(temporary.glob("javawc-upload-*"))
             if len(live) != 1 or not (live[0] / "cleanup.bin").is_file():

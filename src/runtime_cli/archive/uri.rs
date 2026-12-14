@@ -232,6 +232,12 @@ fn read_optional<T>(
     value.map(|value| read(caller, &value)).transpose()
 }
 
+pub(super) fn cookie_uri_value(first: &str, second: Option<&str>) -> Result<i32> {
+    let first = first.encode_utf16().collect::<Vec<_>>();
+    let second = second.map(|s| s.encode_utf16().collect::<Vec<_>>());
+    value::operation(&first, second.as_deref())
+}
+
 pub(super) fn cookie_target(
     text: &str,
 ) -> Option<(Option<&str>, Option<&str>, Option<String>, i32)> {

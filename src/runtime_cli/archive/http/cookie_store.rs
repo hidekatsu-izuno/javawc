@@ -1,5 +1,6 @@
 //! The CookieManager default store and its URI-based cookie selection.
 
+mod index;
 use std::sync::{Arc, Mutex};
 
 use javawc::wasm::archive_runtime::{self as abi, Import, cookie::*};
@@ -14,14 +15,8 @@ use super::{
 };
 use crate::runtime_cli::archive::{object::Payload as _, uri::cookie_target};
 
-type Store = Arc<Mutex<Vec<Entry>>>;
+type Store = Arc<Mutex<index::Jar>>;
 type Outcome = (i32, Option<GuestArray>);
-
-struct Entry {
-    origin: Option<String>,
-    indexed_domain: Option<String>,
-    cookie: OwnedRooted<StructRef>,
-}
 
 pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
     linker.func_wrap(
@@ -97,99 +92,29 @@ fn operate<T>(
     let result = match op {
         ADD | REMOVE => {
             let object = object.context("missing stored cookie")?;
-            let cookie = read_cookie(&mut caller, &object)?;
-            let mut removed = false;
-            for index in (0..store.len()).rev() {
-                let existing = store[index].cookie.to_rooted(&mut caller);
-                if cookie.same_key(&read_cookie(&mut caller, &existing)?) {
-                    store.remove(index);
-                    removed = true;
-                }
-            }
-            let added = op == ADD && cookie.max_age != 0;
-            if added {
-                store.push(Entry {
-                    origin: target.map(|target| target.origin),
-                    indexed_domain: cookie.domain,
-                    cookie: object.to_owned_rooted(&mut caller)?,
-                });
-            }
-            (i32::from(added || removed), None)
+            let changed = store.change(&mut caller, object, target.map(|t| t.origin), op == ADD)?;
+            (i32::from(changed), None)
         }
         CLEAR => {
-            let removed = !store.is_empty();
-            store.clear();
+            let removed = !store.members.is_empty();
+            if removed {
+                *store = index::Jar::default();
+            }
             (i32::from(removed), None)
         }
-        MEMBERS => {
+        MEMBERS | GET | GET_ALL | GET_URIS => {
             let template = template.context("missing cookie list witness")?;
-            let members: Vec<_> = store
-                .iter()
-                .map(|entry| structure(entry.cookie.to_rooted(&mut caller)))
-                .collect();
-            (0, Some(array(&mut caller, &template, &members)?))
-        }
-        GET | GET_ALL | GET_URIS => {
-            let template = template.context("missing cookie list witness")?;
-            let mut values = Vec::new();
-            let mut origins = Vec::new();
-            let mut expired = Vec::new();
-            for (index, entry) in store.iter().enumerate() {
-                if op == GET_URIS {
-                    if let Some(origin) = entry.origin.as_deref() {
-                        if !origins.contains(&origin) {
-                            origins.push(origin);
-                        }
-                    }
-                    continue;
-                }
-                let object = entry.cookie.to_rooted(&mut caller);
-                let cookie = read_cookie(&mut caller, &object)?;
-                if let Some(target) = target.as_ref() {
-                    let matches = entry
-                        .origin
-                        .as_ref()
-                        .is_some_and(|origin| origin.eq_ignore_ascii_case(&target.origin))
-                        || cookie_value::domain_matches(
-                            entry.indexed_domain.as_deref(),
-                            target.host,
-                            cookie.version == 0,
-                        );
-                    if !matches {
-                        continue;
-                    }
-                }
-                if cookie.expired() {
-                    expired.push(index);
-                    continue;
-                }
-                if target.as_ref().is_some_and(|target| !target.secure())
-                    && cookie.flags & SECURE != 0
-                {
-                    continue;
-                }
-                values.push(structure(object));
-            }
-            if op == GET_URIS {
-                let uri = witness.context("missing cookie URI template")?;
-                let text = string_field(&mut caller, &uri, 0)?
-                    .context("missing cookie URI string template")?;
-                let chars = array_field(&mut caller, &text, 0)?;
-                for origin in origins {
-                    let text = new_string(&mut caller, &text, &chars, origin)?;
-                    values.push(structure(struct_like(
-                        &mut caller,
-                        &uri,
-                        &[structure(text), Val::AnyRef(None)],
-                    )?));
-                }
-            }
-            let removed = !expired.is_empty();
-            for index in expired.into_iter().rev() {
-                store.remove(index);
-            }
+            let before = store.members.len();
+            let values = match op {
+                GET_URIS => store.uris(
+                    &mut caller,
+                    &witness.context("missing cookie URI template")?,
+                )?,
+                GET => store.get(&mut caller, &target.context("missing cookie URI")?)?,
+                _ => store.all(&mut caller, op == GET_ALL)?,
+            };
             (
-                i32::from(removed),
+                i32::from(before != store.members.len()),
                 Some(array(&mut caller, &template, &values)?),
             )
         }
@@ -279,7 +204,8 @@ fn prepare<T>(caller: &mut Caller<'_, T>, target: &Target<'_>, object: &Object) 
 fn contains_port(ports: &str, port: i32) -> bool {
     ports
         .split(',')
-        .any(|value| value.parse::<i32>() == Ok(port))
+        .take_while(|value| !value.is_empty())
+        .any(|value| cookie_value::decimal(value) == Some(i64::from(port)))
 }
 
 fn select<T>(

@@ -19,6 +19,19 @@ pub(in crate::runtime_cli) enum Encoding {
 }
 
 impl Encoding {
+    fn known(kind: i32) -> Result<Self> {
+        use abi::charset_decoder as id;
+        Ok(match kind {
+            id::UTF8 => Self::Utf8,
+            id::UTF16 => Self::Utf16,
+            id::UTF16_BE => Self::Utf16Be,
+            id::UTF16_LE => Self::Utf16Le,
+            id::ASCII => Self::Ascii,
+            id::LATIN1 => Self::Latin1,
+            _ => Self::Utf32(Utf32::from_kind(kind).context("invalid text encoding ID")?),
+        })
+    }
+
     pub(in crate::runtime_cli) fn open(label: &str) -> Option<Self> {
         let (first, suffix) = label.as_bytes().split_first()?;
         if !first.is_ascii_alphanumeric()
@@ -557,16 +570,7 @@ pub(super) fn link<T: 'static>(
         abi::MODULE,
         Import::TextEncodeKnown.name(),
         |mut caller: Caller<'_, T>, chars: GuestArray, kind: i32, template: GuestArray| {
-            use abi::charset_decoder as id;
-            let encoding = match kind {
-                id::UTF8 => Encoding::Utf8,
-                id::UTF16 => Encoding::Utf16,
-                id::UTF16_BE => Encoding::Utf16Be,
-                id::UTF16_LE => Encoding::Utf16Le,
-                id::ASCII => Encoding::Ascii,
-                id::LATIN1 => Encoding::Latin1,
-                _ => Encoding::Utf32(Utf32::from_kind(kind).context("invalid text encoding ID")?),
-            };
+            let encoding = Encoding::known(kind)?;
             let bytes = encoding.encode_string(&units(&mut caller, &chars)?);
             bytes_array(&mut caller, &template, &bytes)
         },
@@ -585,6 +589,29 @@ pub(super) fn link<T: 'static>(
             Ok(Some(bytes_array(&mut caller, &template, &bytes)?))
         },
     )?;
+    for (name, legacy) in Import::TextDecodeKnown.utf16_bindings() {
+        linker.func_wrap(
+            abi::MODULE,
+            name,
+            move |mut caller: Caller<'_, T>,
+                  array: GuestArray,
+                  offset: i32,
+                  length: i32,
+                  kind: i32,
+                  template: GuestArray| {
+                let encoding = Encoding::known(kind)?;
+                decode_array(
+                    &mut caller,
+                    array,
+                    offset,
+                    length,
+                    encoding,
+                    template,
+                    legacy,
+                )
+            },
+        )?;
+    }
     for (name, legacy) in Import::TextDecode.utf16_bindings() {
         linker.func_wrap(
             abi::MODULE,
@@ -598,17 +625,16 @@ pub(super) fn link<T: 'static>(
                 let Some(encoding) = encoding(&mut caller, charset)? else {
                     return Ok(None);
                 };
-                let chars = array.with_i8_range(
+                decode_array(
                     &mut caller,
-                    u32::try_from(offset)?,
-                    usize::try_from(length)?,
-                    |bytes| decode_chars(encoding, bytes, legacy),
-                )??;
-                Ok(Some(super::super::http::char_array_from_slice(
-                    &mut caller,
-                    &template,
-                    &chars,
-                )?))
+                    array,
+                    offset,
+                    length,
+                    encoding,
+                    template,
+                    legacy,
+                )
+                .map(Some)
             },
         )?;
     }
@@ -739,6 +765,24 @@ pub(super) fn append_chars(
         return Err(error);
     }
     Ok(())
+}
+
+fn decode_array<T>(
+    caller: &mut Caller<'_, T>,
+    array: GuestArray,
+    offset: i32,
+    length: i32,
+    encoding: Encoding,
+    template: GuestArray,
+    legacy: bool,
+) -> Result<GuestArray> {
+    let chars = array.with_i8_range(
+        &mut *caller,
+        u32::try_from(offset)?,
+        usize::try_from(length)?,
+        |bytes| decode_chars(encoding, bytes, legacy),
+    )??;
+    super::super::http::char_array_from_slice(caller, &template, &chars)
 }
 
 fn decode_chars(encoding: Encoding, bytes: &[u8], legacy: bool) -> Result<Vec<u16>> {

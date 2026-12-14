@@ -1,0 +1,281 @@
+//! First-frame GIF input and single-frame output. Match the JDK palette builder's reverse scan,
+//! binary transparency and incremental octree reduction before GIF LZW.
+use super::*;
+use gif::{Encoder, Frame};
+
+// Keep one byte per pixel on the host. Feeding one full buffer to the LZW
+// decoder avoids short reads at row boundaries in highly compressed images.
+struct Indexed {
+    width: usize,
+    height: usize,
+    interlaced: bool,
+    alpha: bool,
+    colors: [i32; 256],
+    indices: Vec<u8>,
+}
+
+fn first_frame(data: &[u8]) -> Option<Indexed> {
+    let mut reader = gif::DecodeOptions::new().read_info(data).ok()?;
+    let frame = reader.next_frame_info().ok()??;
+    let (width, height) = (usize::from(frame.width), usize::from(frame.height));
+    if !valid_size(width as i32, height as i32) {
+        return None;
+    }
+    let interlaced = frame.interlaced;
+    let transparent = frame.transparent;
+    let mut indices = vec![0; width * height];
+    if !reader.fill_buffer(&mut indices).ok()? {
+        return None;
+    }
+    let mut colors = [0; 256];
+    for (index, &[r, g, b]) in reader.palette().ok()?.as_chunks::<3>().0.iter().enumerate() {
+        let a = if transparent.is_some() && transparent != Some(index as u8) {
+            255
+        } else {
+            0
+        };
+        colors[index] = i32::from_be_bytes([a, r, g, b]);
+    }
+    Some(Indexed {
+        width,
+        height,
+        interlaced,
+        alpha: transparent.is_some(),
+        colors,
+        indices,
+    })
+}
+
+pub(super) fn decode<T: 'static>(
+    caller: &mut Caller<'_, T>,
+    data: &[u8],
+    template: GuestArray,
+) -> Result<(GuestArray, i32, i32, i32)> {
+    let Some(frame) = first_frame(data) else {
+        return Ok((template, 0, 0, -1));
+    };
+    let ty = template.ty(&*caller)?;
+    let pre = ArrayRefPre::new(&mut *caller, ty);
+    let result = ArrayRef::new(&mut *caller, &pre, &Val::I32(0), frame.indices.len() as u32)?;
+    let passes: &[(usize, usize)] = if frame.interlaced {
+        &[(0, 8), (4, 8), (2, 4), (1, 2)]
+    } else {
+        &[(0, 1)]
+    };
+    let mut rows = frame.indices.chunks_exact(frame.width);
+    let mut packed = [0i32; 4096];
+    for &(start, step) in passes {
+        for y in (start..frame.height).step_by(step) {
+            let mut offset = y * frame.width;
+            for chunk in rows.next().unwrap().chunks(packed.len()) {
+                let dst = &mut packed[..chunk.len()];
+                for (out, &index) in dst.iter_mut().zip(chunk) {
+                    *out = frame.colors[usize::from(index)];
+                }
+                result.copy_i32_range_from_slice(&mut *caller, offset as u32, dst)?;
+                offset += chunk.len();
+            }
+        }
+    }
+    Ok((
+        result,
+        frame.width as i32,
+        frame.height as i32,
+        if frame.alpha { 6 } else { 5 },
+    ))
+}
+
+#[derive(Default)]
+struct Node {
+    children: [usize; 8],
+    count: u32,
+    sum: [u64; 3],
+    leaf: bool,
+    index: u8,
+}
+
+#[derive(Default)]
+struct Palette {
+    nodes: Vec<Node>,
+    free: Vec<usize>,
+    // A node enters the list when its second child is created.
+    branches: [Vec<usize>; 8],
+    colors: usize,
+    transparent: bool,
+}
+
+fn branch([r, g, b, _]: [u8; 4], depth: usize) -> usize {
+    let bit = 7 - depth;
+    usize::from(((r >> bit & 1) << 2) | ((g >> bit & 1) << 1) | (b >> bit & 1))
+}
+
+impl Palette {
+    fn insert(&mut self, pixel: [u8; 4]) {
+        if pixel[3] != 255 {
+            self.transparent = true;
+        } else {
+            let mut id = 0;
+            for depth in 0..=8 {
+                let node = &mut self.nodes[id];
+                node.count += 1;
+                for (sum, value) in node.sum.iter_mut().zip(pixel) {
+                    *sum += u64::from(value);
+                }
+                if node.leaf {
+                    break;
+                }
+                let slot = branch(pixel, depth);
+                if node.children[slot] == 0 {
+                    if node.children.iter().filter(|&&c| c != 0).count() == 1 {
+                        self.branches[depth].push(id);
+                    }
+                    let leaf = depth == 7;
+                    self.colors += usize::from(leaf);
+                    let next = Node {
+                        leaf,
+                        ..Node::default()
+                    };
+                    let child = if let Some(child) = self.free.pop() {
+                        self.nodes[child] = next;
+                        child
+                    } else {
+                        self.nodes.push(next);
+                        self.nodes.len() - 1
+                    };
+                    self.nodes[id].children[slot] = child;
+                }
+                id = self.nodes[id].children[slot];
+            }
+        }
+        if self.colors + usize::from(self.transparent) > 256 {
+            self.reduce();
+        }
+    }
+
+    fn reduce(&mut self) {
+        // Reproduce PaletteBuilder's predecessor selection, including the head
+        // case. Visiting newest first matters for ties and repeated colors.
+        let level = self
+            .branches
+            .iter_mut()
+            .rev()
+            .find(|v| !v.is_empty())
+            .unwrap();
+        let head = level.len() - 1;
+        let mut choice = head;
+        let mut count = self.nodes[level[head]].count;
+        for i in (0..head).rev() {
+            if self.nodes[level[i]].count < count {
+                choice = if i + 1 == head { head } else { i };
+                count = self.nodes[level[i + 1]].count;
+            }
+        }
+        let id = level.remove(choice);
+        // Below the deepest branch all paths are unary. Reuse their storage
+        // so the tree stays bounded by palette size even for large rasters.
+        for mut child in std::mem::take(&mut self.nodes[id].children) {
+            if child == 0 {
+                continue;
+            }
+            self.colors -= 1;
+            while child != 0 {
+                self.free.push(child);
+                child = self.nodes[child]
+                    .children
+                    .into_iter()
+                    .find(|&i| i != 0)
+                    .unwrap_or(0);
+            }
+        }
+        self.nodes[id].leaf = true;
+        self.colors += 1;
+    }
+
+    fn emit(&mut self, id: usize, table: &mut Vec<u8>) {
+        let node = &mut self.nodes[id];
+        if node.leaf {
+            node.index = (table.len() / 3) as u8;
+            table.extend(node.sum.map(|v| (v / u64::from(node.count)) as u8));
+        } else {
+            for child in node.children {
+                if child != 0 {
+                    self.emit(child, table);
+                }
+            }
+        }
+    }
+
+    fn index(&self, pixel: [u8; 4]) -> u8 {
+        if pixel[3] != 255 {
+            return 0;
+        }
+        let mut node = &self.nodes[0];
+        for depth in 0..8 {
+            if node.leaf {
+                break;
+            }
+            node = &self.nodes[node.children[branch(pixel, depth)]];
+        }
+        node.index
+    }
+}
+
+pub(super) fn encode(width: i32, height: i32, mut rgba: Vec<u8>) -> Option<Vec<u8>> {
+    let width = u16::try_from(width).ok()?;
+    let height = u16::try_from(height).ok()?;
+    let mut palette = Palette::default();
+    palette.nodes.push(Node::default());
+    for &pixel in rgba.as_chunks::<4>().0.iter().rev() {
+        palette.insert(pixel);
+    }
+    let mut table = Vec::with_capacity(768);
+    if palette.transparent {
+        table.extend([0; 3]);
+    }
+    palette.emit(0, &mut table);
+    // Reuse the input buffer for the one-byte indices.
+    let n = rgba.len() / 4;
+    for i in 0..n {
+        let pixel = rgba[4 * i..4 * i + 4].try_into().unwrap();
+        rgba[i] = palette.index(pixel);
+    }
+    rgba.truncate(n);
+    let frame = Frame::from_indexed_pixels(width, height, rgba, palette.transparent.then_some(0));
+    let mut writer = Encoder::new(Vec::new(), width, height, &table).ok()?;
+    writer.write_frame(&frame).ok()?;
+    writer.into_inner().ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reduce_and_reuse_nodes_across_the_color_cube() {
+        let mut palette = Palette::default();
+        palette.nodes.push(Node::default());
+        for r in (0..=255).step_by(7) {
+            for g in (0..=255).step_by(7) {
+                for b in (0..=255).step_by(7) {
+                    palette.insert([r, g, b, 255]);
+                    assert!(palette.colors <= 256);
+                }
+            }
+        }
+        palette.insert([0; 4]);
+        assert!(palette.colors <= 255);
+        // At most 257 active paths, each with eight color bits.
+        assert!(palette.nodes.len() <= 1 + 257 * 8);
+        let mut table = vec![0; 3];
+        palette.emit(0, &mut table);
+        assert_eq!(table.len(), (palette.colors + 1) * 3);
+        assert_eq!(palette.index([255, 255, 255, 254]), 0);
+        assert_ne!(palette.index([255, 255, 255, 255]), 0);
+    }
+
+    #[test]
+    fn reject_dimensions_which_do_not_fit_gif() {
+        assert!(encode(65536, 1, vec![]).is_none());
+        assert!(encode(1, 65536, vec![]).is_none());
+    }
+}

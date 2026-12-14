@@ -52,6 +52,7 @@ const STOP_REQUEST: u32 = 22;
 pub(super) const SCOPED_BINDINGS: u32 = 30;
 pub(super) const SCOPES: u32 = 31;
 pub(super) const SUBJECT: u32 = 32;
+pub(super) const IO_CHANNEL: u32 = 33;
 
 pub(super) const NEW: i32 = 0;
 pub(super) const RUNNABLE: i32 = 1;
@@ -110,6 +111,7 @@ pub(super) const FIELDS: &[ValType] = &[
     PAYLOAD,
     PAYLOAD,
     PAYLOAD,
+    PAYLOAD,
 ];
 const THREAD_FIELD_COUNT: usize = FIELDS.len();
 
@@ -141,6 +143,10 @@ pub(super) enum Method {
     Sleep(bool),
     Yield,
     StackTrace(bool),
+    GroupThreads(bool),
+    DumpStack,
+    Clone,
+    CheckAccess,
     State,
     StateEnum(bool),
 }
@@ -192,6 +198,15 @@ impl Method {
             "(Ljava/lang/ThreadGroup;Ljava/lang/Runnable;Ljava/lang/String;JZ)V",
             Self::Init(Init::new(true, true, true, true, true)),
         ),
+        ("activeCount", "()I", Self::GroupThreads(false)),
+        (
+            "enumerate",
+            "([Ljava/lang/Thread;)I",
+            Self::GroupThreads(true),
+        ),
+        ("checkAccess", "()V", Self::CheckAccess),
+        ("clone", "()Ljava/lang/Object;", Self::Clone),
+        ("dumpStack", "()V", Self::DumpStack),
         ("getThreadGroup", "()Ljava/lang/ThreadGroup;", Self::Group),
         ("ofPlatform", builder::OF_PLATFORM, Self::Builder(false)),
         ("ofVirtual", builder::OF_VIRTUAL, Self::Builder(true)),
@@ -307,6 +322,9 @@ impl Method {
     }
 
     pub fn access(self) -> u16 {
+        if matches!(self, Self::Clone) {
+            return crate::java::classfile::PROTECTED;
+        }
         PUBLIC
             | match self {
                 Self::Sleep(_)
@@ -317,9 +335,12 @@ impl Method {
                 | Self::SpinWait
                 | Self::Yield
                 | Self::Interrupted(true)
+                | Self::GroupThreads(_)
+                | Self::DumpStack
                 | Self::StackTrace(true)
                 | Self::StateEnum(_) => STATIC,
                 Self::Alive
+                | Self::CheckAccess
                 | Self::Group
                 | Self::Priority
                 | Self::Get(_)
@@ -369,7 +390,39 @@ impl Method {
                 Vec::new()
             }
             Self::Duration(join) => scheduler::duration(class, join, linker, &mut code)?,
-            Self::SpinWait => Vec::new(),
+            Self::SpinWait | Self::CheckAccess => Vec::new(),
+            Self::Clone => {
+                throw(Builtin::CloneNotSupportedException, linker, &mut code);
+                Vec::new()
+            }
+            Self::GroupThreads(enumerate) => {
+                // Use virtual dispatch so a user-defined ThreadGroup observes both calls.
+                code.push(W::Call(linker.current_thread()));
+                code.extend([
+                    cast(class),
+                    W::StructGet {
+                        struct_type_index: class,
+                        field_index: GROUP,
+                    },
+                ]);
+                let (name, descriptor) = if enumerate {
+                    code.push(W::LocalGet(0));
+                    ("enumerate", "([Ljava/lang/Thread;)I")
+                } else {
+                    ("activeCount", "()I")
+                };
+                code.push(W::Call(virtual_call(
+                    Builtin::ThreadGroup,
+                    name,
+                    descriptor,
+                    linker,
+                )?));
+                Vec::new()
+            }
+            Self::DumpStack => {
+                trace::dump(linker, &mut code)?;
+                Vec::new()
+            }
             Self::Group => {
                 field(class, STATE, 0, &mut code);
                 code.extend([
@@ -497,8 +550,52 @@ impl Method {
                 store(class, 0, WAIT_INTERRUPTED, W::I32Const(1), &mut code);
                 store(class, 0, STATE, W::I32Const(RUNNABLE), &mut code);
                 code.push(W::End);
+                // Interrupting a blocked adapter closes it before interrupt returns.
+                // Clear the registration first so a reentrant close is harmless.
+                use super::{
+                    exceptions,
+                    filesystem::path::{Class, channel::Kind},
+                };
+                field(class, IO_CHANNEL, 0, &mut code);
+                code.extend([W::LocalTee(1), W::RefIsNull, W::I32Eqz]);
+                if linker.classes.target_release() > 8 {
+                    code.extend([
+                        W::Call(linker.current_thread()),
+                        W::LocalGet(0),
+                        W::RefEq,
+                        W::I32Eqz,
+                        W::I32And,
+                    ]);
+                }
+                code.push(W::If(BlockType::Empty));
+                store(class, 0, IO_CHANNEL, W::RefNull(NULL_REF), &mut code);
+                code.push(W::Block(BlockType::Empty));
+                exceptions::open_catch(&mut code);
+                code.extend([
+                    W::LocalGet(1),
+                    W::Call(virtual_call(
+                        Builtin::NioPath(Class::Channel(Kind::AbstractInterruptible)),
+                        "close",
+                        "()V",
+                        linker,
+                    )?),
+                    W::Br(2),
+                ]);
+                exceptions::close_catch(&mut code);
+                code.push(W::LocalTee(1));
+                let io = linker.classes.load_builtin(Builtin::IOException);
+                linker.type_test(io, &mut code);
+                code.extend([
+                    W::I32Eqz,
+                    W::If(BlockType::Empty),
+                    W::LocalGet(1),
+                    W::Throw(exceptions::TAG),
+                    W::End,
+                    W::End,
+                    W::End,
+                ]);
                 code.push(W::End);
-                Vec::new()
+                vec![PAYLOAD]
             }
             Self::Interrupted(false) => {
                 field(class, INTERRUPTED, 0, &mut code);
@@ -857,6 +954,7 @@ impl Init {
         code.push(W::LocalSet(priority));
         code.extend([W::LocalGet(0), cast(class)]);
         let group = linker.classes.load_builtin(Builtin::ThreadGroup);
+        group::check_live(group, chosen_group, linker, code);
         group::clamp(group, chosen_group, priority, limit, code);
         code.push(set(class, PRIORITY));
         if self.target {
@@ -987,6 +1085,7 @@ fn initial_fields(
         W::I64Const(0),
         W::I64Const(0),
         W::I64Const(0),
+        W::RefNull(NULL_REF),
         W::RefNull(NULL_REF),
         W::RefNull(NULL_REF),
         W::RefNull(NULL_REF),

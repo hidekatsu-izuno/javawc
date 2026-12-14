@@ -9,8 +9,8 @@ const ARRAY_LIST: Builtin = Builtin::Collections(Collection::ArrayList);
 pub(super) fn interfaces(kind: Kind) -> Vec<Builtin> {
     let mut types = vec![Attribute.builtin()];
     let elements: &[Class] = match kind {
-        Kind::Code
-        | Kind::Exceptions
+        Kind::Code => &[CodeModel],
+        Kind::Exceptions
         | Kind::MethodParameters
         | Kind::AnnotationDefault
         | Kind::RuntimeVisibleParameterAnnotations
@@ -37,7 +37,12 @@ pub(super) fn attributes<R: Read + Seek>(
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
-    let (slot, index) = if model == ParsedClass {
+    let nested = model == Bound(Kind::Code);
+    let state = if nested { 1 } else { STATE };
+    let member_index = if nested { 3 } else { MEMBER_INDEX };
+    let (slot, index) = if nested {
+        (7, Index::Member)
+    } else if model == ParsedClass {
         (6, Index::Zero)
     } else {
         (5, Index::Member)
@@ -47,7 +52,18 @@ pub(super) fn attributes<R: Read + Seek>(
     let category = model.category();
     cached(class, slot, code, |code| {
         collections::snapshot_list(linker, code, |linker, code| {
-            number(class, category, abi::ATTRIBUTE_COUNT, index, linker, code);
+            if nested {
+                field(class, state, 0, code);
+                code.extend([
+                    W::RefAsNonNull,
+                    W::I32Const(category),
+                    W::I32Const(abi::ATTRIBUTE_COUNT),
+                ]);
+                field(class, member_index, 0, code);
+                code.push(W::Call(linker.import(Import::ClassFileNumber)));
+            } else {
+                number(class, category, abi::ATTRIBUTE_COUNT, index, linker, code);
+            }
             code.extend([
                 W::LocalTee(count),
                 W::ArrayNewDefault(objects),
@@ -63,11 +79,11 @@ pub(super) fn attributes<R: Read + Seek>(
                 if model == ParsedClass {
                     code.push(W::I32Const(0))
                 } else {
-                    field(class, MEMBER_INDEX, 0, code)
+                    field(class, member_index, 0, code)
                 }
             };
             let query = |code: &mut Vec<W<'static>>| {
-                field(class, STATE, 0, code);
+                field(class, state, 0, code);
                 code.extend([
                     W::RefAsNonNull,
                     W::I32Const(category),
@@ -96,9 +112,17 @@ pub(super) fn attributes<R: Read + Seek>(
             // New host tags also remain readable by name in an older guest.
             let construct = |attr: Kind, linker: &mut Linker<R>, code: &mut Vec<W<'static>>| {
                 code.push(W::LocalGet(name));
-                field(class, STATE, 0, code);
+                field(class, state, 0, code);
                 code.push(W::I32Const(category));
                 member(code);
+                if attr == Kind::Code {
+                    code.extend([
+                        W::LocalGet(0),
+                        W::RefNull(NULL_REF),
+                        W::RefNull(NULL_REF),
+                        W::RefNull(NULL_REF),
+                    ]);
+                }
                 if matches!(attr, Kind::InnerClasses | Kind::Unknown) {
                     code.push(W::RefNull(NULL_REF));
                 }

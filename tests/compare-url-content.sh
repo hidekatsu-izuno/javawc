@@ -16,6 +16,13 @@ if [[ ${1:-} == --mime ]]; then
     printf '\211PNG\r\n\032\n' >"$work/classes/data/image.bin"
     printf '<html>probe</html>' >"$work/classes/data/page.bin"
     printf 'abcdef' >"$work/classes/data/unknown.xyzabc"
+elif [[ ${1:-} == --plain ]]; then
+    shift
+    probe=PlainContentProbe
+    printf "hi" >"$work/classes/data/message.txt"
+elif [[ ${1:-} == --flashpix ]]; then
+    shift
+    probe=FlashPixProbe
 elif [[ ${1:-} == --factory ]]; then
     shift
     probe=ContentFactoryProbe

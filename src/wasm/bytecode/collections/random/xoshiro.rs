@@ -38,21 +38,7 @@ impl Operation {
             Self::Init(seed) => {
                 let default = matches!(seed, Seed::Default);
                 if default {
-                    let state = linker.global(Value::Long);
-                    let now = static_call(class, Builtin::System, "nanoTime", "()J", linker)?;
-                    code.extend([
-                        W::GlobalGet(state),
-                        W::I64Eqz,
-                        W::If(BlockType::Empty),
-                        W::Call(now),
-                        W::GlobalSet(state),
-                        W::End,
-                        W::GlobalGet(state),
-                        W::GlobalGet(state),
-                        W::I64Const(GOLDEN),
-                        W::I64Add,
-                        W::GlobalSet(state),
-                    ]);
+                    split::default_seed(class, 1, linker, code)?;
                 } else {
                     code.push(W::LocalGet(1));
                 }

@@ -16,7 +16,7 @@ const ARRAYS: Builtin = Builtin::Streams(crate::wasm::bytecode::streams::Class::
 const AS_LIST: &str = "([Ljava/lang/Object;)Ljava/util/List;";
 const GET: &str = "(Ljava/lang/Object;)Ljava/lang/Object;";
 const PUT: &str = "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;";
-const PERMISSIONS_DESCRIPTOR: &str =
+pub(super) const PERMISSIONS_DESCRIPTOR: &str =
     "(Ljava/security/CodeSource;)Ljava/security/PermissionCollection;";
 const DOMAIN_DESCRIPTOR: &str = "(Ljava/security/CodeSource;)Ljava/security/ProtectionDomain;";
 const DOMAIN_CONSTRUCTOR: &str = "(Ljava/security/CodeSource;Ljava/security/PermissionCollection;Ljava/lang/ClassLoader;[Ljava/security/Principal;)V";
@@ -47,6 +47,7 @@ pub(super) fn initialize<R: Read + Seek>(
 pub(in crate::wasm::bytecode) enum Method {
     Define(bool),
     Permissions,
+    UrlPermissions,
     Domain,
 }
 
@@ -62,7 +63,7 @@ impl Method {
         use crate::java::classfile::{FINAL, PRIVATE};
         match self {
             Self::Define(_) => PROTECTED | FINAL,
-            Self::Permissions => PROTECTED,
+            Self::Permissions | Self::UrlPermissions => PROTECTED,
             Self::Domain => PRIVATE,
         }
     }
@@ -104,6 +105,7 @@ impl Method {
                 ]);
                 Ok(Vec::new())
             }
+            Self::UrlPermissions => super::permissions::loader(class, linker, code),
             Self::Permissions => {
                 let (permissions, ctor) =
                     collections::constructor(class, PERMISSIONS, "()V", linker)?;

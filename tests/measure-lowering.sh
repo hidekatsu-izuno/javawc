@@ -18,7 +18,14 @@ java, runtime, *compilers = sys.argv[1:]
 props = check_output([java, '-XshowSettings:properties', '-version'], stderr=STDOUT, text=True)
 version = re.search(r'java.specification.version = (?:1\.)?(\d+)', props)[1]
 cases = {
+    'charset-id-encode': (2000, 'return a.getBytes(cs)[0];'),
+    'charset-id-decode': (2000, 'return new String(bytes, 0, bytes.length, cs).hashCode();'),
+    'charset-after-aliases': (2000, 'return a.getBytes(cs)[0];'),
+    'character-loop': (16, '''int sum = 0;
+        for (int j = 0; j < 65536; j++) sum += Character.getType(0x4e00 + ((j + i) & 127));
+        return sum;'''),
     'encoding-id': (2000, 'return a.getBytes("UTF-16LE")[0];'),
+    'encoding-decode-name': (2000, 'return new String(bytes, 0, bytes.length, "UnicodeLittleUnmarked").hashCode();'),
     'encoding-alias': (2000, 'return a.getBytes("UnicodeLittleUnmarked")[0];'),
     'iterator-step': (32, '''int count = 0;
         for (Object o : list) if (o == null) count++;
@@ -77,11 +84,16 @@ cases = {
     'int-frequency': (5, 'return mostFrequentCount(values);'),
     'fixed-regex': (2000, """return ((i & 1) == 0 ? "AB-1234" : "AB-123z")
         .matches("[A-Z]{2}-[0-9]{4}") ? 1 : 0;"""),
+    'lines-first': (10, 'return input.lines().findFirst().get().length();'),
+    'lines-count': (10, 'return (int)input.lines().count();'),
     'date-format': (2000, """return DateTimeFormatter.ofPattern("uuuu-MM-dd'T'HH:mm:ss.SSS")
         .format(stamp).hashCode();"""),
     'date-parse': (2000, 'return LocalDateTime.parse("2024-02-29T12:34:56.789", formatter).getNano();'),
+    'decimal-float': (2000, '''return Float.floatToRawIntBits(BigDecimal.valueOf(i).floatValue())
+            ^ (int) Double.doubleToRawLongBits(BigDecimal.valueOf(i).doubleValue());'''),
     'decimal-read': (2000, '''return BigDecimal.valueOf(i, n).signum()
         + BigDecimal.valueOf(i, n).scale() + (int)BigDecimal.valueOf(i).longValueExact();'''),
+    'decimal-half-up': (5, 'return (int)sum(cents);'),
     'decimal-round': (5, 'return (int)sum(cents);'),
     'decimal-wide': (5, 'return (int)sum(cents);'),
     'decimal-sum': (5, 'return (int)sum(cents);'),
@@ -147,6 +159,9 @@ for label in selected:
         raise SystemExit(f'unknown measurement case: {label}')
 for label in selected:
     name, _, size = label.partition('@')
+    if name in ('lines-first', 'lines-count') and int(version) < 11:
+        print(f'SKIP {name} (requires Java 11)')
+        continue
     setup, arg = '', 'k'
     if name.startswith('switch'):
         count = 100000
@@ -157,7 +172,17 @@ for label in selected:
     else:
         count, body = cases[name]
     declaration = ''
-    if name == 'iterator-step':
+    if name in ('charset-id-encode', 'charset-id-decode', 'charset-after-aliases'):
+        declaration = '''static java.nio.charset.Charset cs;
+            static byte[] bytes;'''
+        setup = '''cs = java.nio.charset.Charset.forName("UTF_16LE");
+            bytes = new byte[] {97,0,98,0,99,0};'''
+        if name == 'charset-after-aliases':
+            setup += 'cs.aliases();'
+    elif name == 'encoding-decode-name':
+        declaration = 'static final byte[] bytes = {97,0,98,0,99,0};'
+        setup = ''
+    elif name == 'iterator-step':
         declaration = 'static final java.util.ArrayList<Object> list = new java.util.ArrayList<>();'
         setup = 'for (int j = 0; j < 4096; j++) list.add(j % 3 == 0 ? null : "abc");'
     elif name == 'loop-field':
@@ -290,6 +315,11 @@ for label in selected:
     if size and name != 'partial-pair':
         declaration = declaration.replace('new int[1024]', f'new int[{size}]')
         count = max(count, 4096 // max(1, int(size)))
+    if name in ('lines-first', 'lines-count'):
+        declaration = 'static String input;'
+        setup = r'''StringBuilder lines = new StringBuilder();
+            for (int j = 0; j < 4096; j++) lines.append("abcdefg\r\n");
+            input = lines.toString();'''
     if name == 'date-format':
         declaration = 'static LocalDateTime stamp = LocalDateTime.of(2024, 2, 29, 12, 34, 56, 789000000);'
     if name == 'date-parse':
@@ -301,7 +331,7 @@ for label in selected:
                 for (int i = 0; i < n; i++) a[i] OP b[i];
             }'''.replace('OP', op)
         setup = 'for (int i = 0; i < src.length; i++) src[i] = (byte)i;'
-    if name in ('decimal-sum', 'decimal-round', 'decimal-wide'):
+    if name in ('decimal-sum', 'decimal-round', 'decimal-half-up', 'decimal-wide'):
         declaration = '''static int[] cents = new int[1024];
             static long sum(int[] values) {
                 BigDecimal total = BigDecimal.valueOf(0, 2);
@@ -311,9 +341,11 @@ for label in selected:
             }'''
         if name == 'decimal-wide':
             declaration = declaration.replace('int[]', 'long[]').replace('new int[', 'new long[')
-        if name == 'decimal-round':
+        if name in ('decimal-round', 'decimal-half-up'):
             declaration = declaration.replace('values[i], 2)', '''values[i], 2)
                 .multiply(BigDecimal.valueOf(107, 2)).setScale(2, java.math.RoundingMode.HALF_EVEN)''')
+            if name == 'decimal-half-up':
+                declaration = declaration.replace('HALF_EVEN', 'HALF_UP')
         setup = 'for (int i = 0; i < cents.length; i++) cents[i] = (i * 1664525 + 1013904223) >> 10;'
     if name.startswith('enum-'):
         declaration = 'enum Key {' + ','.join(f'ENTRY_{i:02}' for i in range(64)) + '}'
@@ -342,7 +374,7 @@ for label in selected:
                    .replace('SETUP', setup).replace('INPUT', arg)
                    .replace('DECLARATION', declaration))
         resources = []
-        if name in ('encoding-id', 'encoding-alias', 'properties-alias', 'properties-shared'):
+        if name in ('encoding-id', 'encoding-alias', 'encoding-decode-name', 'properties-alias', 'properties-shared'):
             program = program.replace('String b) {', 'String b) throws Exception {')
             program = program.replace('String[] args) {', 'String[] args) throws Exception {')
         if name in ('properties-alias', 'properties-shared'):
@@ -350,7 +382,8 @@ for label in selected:
             (base / resources[0]).write_text('limit=3\nlabel=west\n' + ''.join(
                 f'key{j}={j}\n' for j in range(30)) + 'limit=173\n')
         (base / 'Measure.java').write_text(program)
-        run(['javac', '-Xlint:-options', '--release', '8', 'Measure.java'], cwd=tmp, check=True)
+        release = '11' if name in ('lines-first', 'lines-count') else '8'
+        run(['javac', '-Xlint:-options', '--release', release, 'Measure.java'], cwd=tmp, check=True)
         jar = base / 'app.jar'
         run(['jar', 'cfe', jar, 'Measure', *sorted(f.name for f in base.glob('*.class')), *resources], cwd=tmp, check=True)
         env, flags = None, []

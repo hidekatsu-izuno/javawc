@@ -1,5 +1,6 @@
 use crate::runtime_cli::archive::object::PayloadAllocator;
 
+mod distribution;
 mod fdlibm;
 mod native_library;
 
@@ -91,6 +92,22 @@ pub(super) fn link<T: 'static>(
     )?;
     linker.func_wrap(abi::MODULE, Import::MathFmaDouble.name(), f64::mul_add)?;
     linker.func_wrap(abi::MODULE, Import::MathFmaFloat.name(), f32::mul_add)?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::RandomInitialSeed.name(),
+        move |mut caller: Caller<'_, T>, clock: i64| -> Result<i64> {
+            let setting = runtime(caller.data_mut())
+                .properties
+                .get("java.util.secureRandomSeed");
+            initial_seed(
+                setting.map(String::as_str),
+                clock,
+                openssl::rand::rand_bytes,
+            )
+        },
+    )?;
+    linker.func_wrap(abi::MODULE, Import::RandomGrid.name(), distribution::grid)?;
+    linker.func_wrap(abi::MODULE, Import::RandomSample.name(), distribution::step)?;
     linker.func_wrap(
         abi::MODULE,
         Import::RandomGaussianScale.name(),
@@ -541,4 +558,34 @@ fn split_at(
         );
     }
     pieces
+}
+
+fn initial_seed(
+    setting: Option<&str>,
+    clock: i64,
+    entropy: impl FnOnce(&mut [u8]) -> std::result::Result<(), openssl::error::ErrorStack>,
+) -> Result<i64> {
+    if !setting.is_some_and(|v| v.eq_ignore_ascii_case("true")) {
+        return Ok(clock);
+    }
+    let mut bytes = [0; 8];
+    entropy(&mut bytes)?;
+    Ok(i64::from_be_bytes(bytes))
+}
+
+#[test]
+fn splittable_random_seed_setting() {
+    for setting in [None, Some("false"), Some(" true"), Some("1")] {
+        assert_eq!(
+            initial_seed(setting, 42, |_| panic!("unexpected entropy request")).unwrap(),
+            42
+        );
+    }
+    let seed = initial_seed(Some("TrUe"), 42, |out| {
+        out.copy_from_slice(&[1, 2, 3, 4, 5, 6, 7, 8]);
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(seed, 0x0102030405060708);
+    assert!(initial_seed(Some("true"), 42, |_| Err(openssl::error::ErrorStack::get())).is_err());
 }

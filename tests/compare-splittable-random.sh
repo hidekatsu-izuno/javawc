@@ -17,6 +17,12 @@ compare_probe() {
     mv "$dir/probe.jar" "$dir/original.jar"
     "$cli" run "$dir/probe.wasm" >"$dir/actual"
     diff -u "$dir/expected" "$dir/actual"
+    if [[ $probe == SplittableRandomProbe ]]; then
+        "$java" -Djava.util.secureRandomSeed=true -jar "$dir/original.jar" >"$dir/secure"
+        "$cli" run -Djava.util.secureRandomSeed=true "$dir/probe.wasm" >"$dir/actual"
+        diff -u "$dir/secure" "$dir/actual"
+        echo "PASS $probe (secure seed, Java $release)"
+    fi
     echo "PASS $probe (Java $release)"
 }
 compare_probe 8 SplittableRandomProbe

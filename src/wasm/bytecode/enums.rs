@@ -158,6 +158,10 @@ pub(super) fn compare<R: Read + Seek>(
 
 pub(super) fn constants(builtin: Builtin, release: u16) -> Option<&'static [&'static str]> {
     match builtin {
+        Builtin::CdiSpi(class) => super::cdi::spi::object_constants(class),
+        Builtin::CdiEvent(super::cdievent::Class::Reception)=>Some(&["IF_EXISTS","ALWAYS"]),
+        Builtin::CdiEvent(super::cdievent::Class::TransactionPhase)=>Some(&["IN_PROGRESS","BEFORE_COMPLETION","AFTER_COMPLETION","AFTER_FAILURE","AFTER_SUCCESS"]),
+        Builtin::Opcodes(kind) => Some(super::opcodes::constants(kind)),
         Builtin::Xpath(super::xpath::Class::ResultType)=>Some(super::xpath::NAMES),
         Builtin::RowMeta(super::rowmeta::Class::JdbcType)=>Some(super::rowmeta::JDBC_TYPES),
         Builtin::Catalog(c) if !c.constants().is_empty() => Some(c.constants()),

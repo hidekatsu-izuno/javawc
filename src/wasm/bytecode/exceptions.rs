@@ -70,6 +70,32 @@ pub(super) enum Builtin {
     RowBase(super::rowbase::Class),
     RowSerial(super::rowserial::Class),
     RowSet(super::rowset::Class),
+    Script(super::script::Class),
+    Renderable(super::renderable::Class),
+    BeanContext(super::beancontext::Class),
+    Opcodes(super::opcodes::Class),
+    Instruction(super::instruction::Class),
+    MemberEntry(super::memberentry::Class),
+    ImageSpi(super::imagespi::Class),
+    ImageMeta(super::imagemeta::Class),
+    ImageStream(super::imagestream::Class),
+    Accessibility(super::accessibility::Class),
+    CdiEvent(super::cdievent::Class),
+    CdiLiteral(super::cdiliteral::Class),
+    CdiSpi(super::cdi::spi::Class),
+    Cdi(super::cdi::Class),
+    JndiName(super::jndiname::Class),
+    JndiDir(super::jndidir::Class),
+    Jndi(super::jndi::Class),
+    JndiEvent(super::jndievent::Class),
+    JndiLdap(super::jndildap::Class),
+    PrintService(super::printservice::Class),
+    PrintDoc(super::printdoc::Class),
+    PrintAttr(super::printattr::Class),
+    AwtPrint(super::awtprint::Class),
+    SoundClip(super::soundclip::Class),
+    Sampled(super::sampled::Class),
+    Midi(super::midi::Class),
     Foreign(foreign::Class),
     Desktop(desktop::Class),
     ZipReader(super::zip_reader::Class),
@@ -146,6 +172,7 @@ pub(super) enum Builtin {
     ThreadLocal(super::threads::local::Class),
     InputStream,
     FilterInputStream,
+    PlainTextInputStream,
     SequenceInputStream,
     DataInputStream,
     DataOutputStream,
@@ -259,6 +286,12 @@ pub(super) enum Builtin {
     SecurityException,
     NumberFormatException,
     IllegalStateException,
+    CreationException,
+    ResolutionException,
+    UnsatisfiedResolutionException,
+    AmbiguousResolutionException,
+    UnproxyableResolutionException,
+    UnmodifiableSetException,
     InjectionException,
     IllegalProductException,
     ContextException,
@@ -333,6 +366,32 @@ impl Builtin {
             Self::RowBase(class) => class.name(),
             Self::RowSerial(class) => class.name(),
             Self::RowSet(class) => class.name(),
+            Self::Script(class) => class.name(),
+            Self::Renderable(class) => class.name(),
+            Self::BeanContext(class) => class.name(),
+            Self::Opcodes(class) => class.name(),
+            Self::Instruction(class) => class.name(),
+            Self::MemberEntry(class) => class.name(),
+            Self::ImageSpi(class) => class.name(),
+            Self::ImageMeta(class) => class.name(),
+            Self::ImageStream(class) => class.name(),
+            Self::Accessibility(class) => class.name(),
+            Self::CdiEvent(class) => class.name(),
+            Self::CdiLiteral(class) => class.name(),
+            Self::CdiSpi(class) => class.name(),
+            Self::Cdi(class) => class.name(),
+            Self::JndiName(class) => class.name(),
+            Self::JndiDir(class) => class.name(),
+            Self::Jndi(class) => class.name(),
+            Self::JndiEvent(class) => class.name(),
+            Self::JndiLdap(class) => class.name(),
+            Self::PrintService(class) => class.name(),
+            Self::PrintDoc(class) => class.name(),
+            Self::PrintAttr(class) => class.name(),
+            Self::AwtPrint(class) => class.name(),
+            Self::SoundClip(class) => class.name(),
+            Self::Sampled(class) => class.name(),
+            Self::Midi(class) => class.name(),
             Self::Foreign(class) => class.name(),
             Self::Desktop(class) => class.name(),
             Self::ZipReader(class) => class.name(),
@@ -410,6 +469,7 @@ impl Builtin {
             Self::ThreadLocal(class) => class.name(),
             Self::InputStream => "java/io/InputStream",
             Self::FilterInputStream => "java/io/FilterInputStream",
+            Self::PlainTextInputStream => "sun/net/www/content/text/PlainTextInputStream",
             Self::SequenceInputStream => "java/io/SequenceInputStream",
             Self::DataInputStream => "java/io/DataInputStream",
             Self::DataOutputStream => "java/io/DataOutputStream",
@@ -525,6 +585,12 @@ impl Builtin {
             Self::SecurityException => "java/lang/SecurityException",
             Self::NumberFormatException => "java/lang/NumberFormatException",
             Self::IllegalStateException => "java/lang/IllegalStateException",
+            Self::CreationException => "jakarta/enterprise/inject/CreationException",
+            Self::ResolutionException => "jakarta/enterprise/inject/ResolutionException",
+            Self::UnsatisfiedResolutionException => "jakarta/enterprise/inject/UnsatisfiedResolutionException",
+            Self::AmbiguousResolutionException => "jakarta/enterprise/inject/AmbiguousResolutionException",
+            Self::UnproxyableResolutionException => "jakarta/enterprise/inject/UnproxyableResolutionException",
+            Self::UnmodifiableSetException => "javax/print/attribute/UnmodifiableSetException",
             Self::InjectionException => "jakarta/enterprise/inject/InjectionException",
             Self::IllegalProductException => "jakarta/enterprise/inject/IllegalProductException",
             Self::ContextException => "jakarta/enterprise/context/ContextException",
@@ -632,6 +698,7 @@ impl Builtin {
         Self::ThreadGroup,
         Self::InputStream,
         Self::FilterInputStream,
+        Self::PlainTextInputStream,
         Self::SequenceInputStream,
         Self::DataInputStream,
         Self::DataOutputStream,
@@ -738,6 +805,12 @@ impl Builtin {
         Self::SecurityException,
         Self::NumberFormatException,
         Self::IllegalStateException,
+        Self::CreationException,
+        Self::ResolutionException,
+        Self::UnsatisfiedResolutionException,
+        Self::AmbiguousResolutionException,
+        Self::UnproxyableResolutionException,
+        Self::UnmodifiableSetException,
         Self::InjectionException,
         Self::IllegalProductException,
         Self::ContextException,
@@ -771,7 +844,9 @@ impl Builtin {
     ];
 
     pub fn all() -> impl Iterator<Item = Self> {
-        Self::CORE
+        // Balance the two chains so adding SDK packages does not exhaust
+        // rustc's type layout recursion limit in callers of platform::classes.
+        let core = Self::CORE
             .iter()
             .copied()
             .chain(language::Class::ALL.into_iter().map(Self::Language))
@@ -827,8 +902,8 @@ impl Builtin {
                     .map(Self::CommandLine),
             )
             .chain(io::Class::ALL.iter().copied().map(Self::IoException))
-            .chain(super::resource::serialization::Class::ALL.map(Self::Serialization))
-            .chain(http::Class::ALL.iter().copied().map(Self::Http))
+            .chain(super::resource::serialization::Class::ALL.map(Self::Serialization));
+        let services = http::Class::ALL.iter().copied().map(Self::Http)
             .chain(concurrent::Class::ALL.iter().copied().map(Self::Concurrent))
             .chain(super::threads::builder::Class::ALL.map(Self::ThreadBuilder))
             .chain(
@@ -858,7 +933,12 @@ impl Builtin {
                     .into_iter()
                     .map(Self::ZonedDateTime),
             )
-            .chain(super::temporal::Class::ALL.into_iter().map(Self::Temporal))
+            .chain(Self::additional_classes());
+        core.chain(services)
+    }
+
+    fn additional_classes() -> impl Iterator<Item = Self> {
+        super::temporal::Class::ALL.into_iter().map(Self::Temporal)
             .chain(
                 crate::wasm::archive_runtime::formatter::Error::ALL
                     .into_iter()
@@ -886,6 +966,32 @@ impl Builtin {
             .chain(super::rowbase::Class::ALL.iter().copied().map(Self::RowBase))
             .chain(super::rowserial::Class::ALL.iter().copied().map(Self::RowSerial))
             .chain(super::rowset::Class::ALL.iter().copied().map(Self::RowSet))
+            .chain(super::script::Class::ALL.iter().copied().map(Self::Script))
+            .chain(super::renderable::Class::ALL.iter().copied().map(Self::Renderable))
+            .chain(super::beancontext::Class::ALL.iter().copied().map(Self::BeanContext))
+            .chain(super::opcodes::Class::ALL.iter().copied().map(Self::Opcodes))
+            .chain(super::instruction::Class::ALL.iter().copied().map(Self::Instruction))
+            .chain(super::memberentry::Class::ALL.iter().copied().map(Self::MemberEntry))
+            .chain(super::imagespi::Class::ALL.iter().copied().map(Self::ImageSpi))
+            .chain(super::imagemeta::Class::ALL.iter().copied().map(Self::ImageMeta))
+            .chain(super::imagestream::Class::ALL.iter().copied().map(Self::ImageStream))
+            .chain(super::accessibility::Class::ALL.iter().copied().map(Self::Accessibility))
+            .chain(super::cdievent::Class::ALL.iter().copied().map(Self::CdiEvent))
+            .chain(super::cdiliteral::Class::ALL.iter().copied().map(Self::CdiLiteral))
+            .chain(super::cdi::spi::Class::ALL.iter().copied().map(Self::CdiSpi))
+            .chain(super::cdi::Class::ALL.iter().copied().map(Self::Cdi))
+            .chain(super::jndiname::Class::ALL.iter().copied().map(Self::JndiName))
+            .chain(super::jndidir::Class::ALL.iter().copied().map(Self::JndiDir))
+            .chain(super::jndi::Class::ALL.iter().copied().map(Self::Jndi))
+            .chain(super::jndievent::Class::ALL.iter().copied().map(Self::JndiEvent))
+            .chain(super::jndildap::Class::ALL.iter().copied().map(Self::JndiLdap))
+            .chain(super::printservice::Class::ALL.iter().copied().map(Self::PrintService))
+            .chain(super::printdoc::Class::ALL.iter().copied().map(Self::PrintDoc))
+            .chain(super::printattr::Class::ALL.iter().copied().map(Self::PrintAttr))
+            .chain(super::awtprint::Class::ALL.iter().copied().map(Self::AwtPrint))
+            .chain(super::soundclip::Class::ALL.iter().copied().map(Self::SoundClip))
+            .chain(super::sampled::Class::ALL.iter().copied().map(Self::Sampled))
+            .chain(super::midi::Class::ALL.iter().copied().map(Self::Midi))
             .chain(foreign::Class::ALL.iter().copied().map(Self::Foreign))
             .chain(desktop::Class::ALL.iter().copied().map(Self::Desktop))
             .chain(sql::jdbc::Contract::builtins())
@@ -954,6 +1060,32 @@ impl Builtin {
             Self::RowBase(class) => return class.since(),
             Self::RowSerial(class) => return class.since(),
             Self::RowSet(class) => return class.since(),
+            Self::Script(class) => return class.since(),
+            Self::Renderable(class) => return class.since(),
+            Self::BeanContext(class) => return class.since(),
+            Self::Opcodes(class) => return class.since(),
+            Self::Instruction(class) => return class.since(),
+            Self::MemberEntry(class) => return class.since(),
+            Self::ImageSpi(class) => return class.since(),
+            Self::ImageMeta(class) => return class.since(),
+            Self::ImageStream(class) => return class.since(),
+            Self::Accessibility(class) => return class.since(),
+            Self::CdiEvent(class) => return class.since(),
+            Self::CdiLiteral(class) => return class.since(),
+            Self::CdiSpi(class) => return class.since(),
+            Self::Cdi(class) => return class.since(),
+            Self::JndiName(class) => return class.since(),
+            Self::JndiDir(class) => return class.since(),
+            Self::Jndi(class) => return class.since(),
+            Self::JndiEvent(class) => return class.since(),
+            Self::JndiLdap(class) => return class.since(),
+            Self::PrintService(class) => return class.since(),
+            Self::PrintDoc(class) => return class.since(),
+            Self::PrintAttr(class) => return class.since(),
+            Self::AwtPrint(class) => return class.since(),
+            Self::SoundClip(class) => return class.since(),
+            Self::Sampled(class) => return class.since(),
+            Self::Midi(class) => return class.since(),
             Self::Foreign(_) | Self::Language(language::Class::SegmentVarHandle) => return 22,
             Self::Compiler(class) => return class.since(),
             Self::Desktop(class) if class.name().starts_with("javax/imageio/plugins/tiff/") => return 9,
@@ -1049,7 +1181,8 @@ impl Builtin {
             use super::class_file::Class::*;
             return match class {
                 ClassDesc | MethodTypeDesc | ClassSymbol | MethodSymbol | ConstantDesc
-                | ConstantDescs | Constable | TypeDescriptor | OfField | OfMethod => 12,
+                | ConstantDescs | DynamicConstantDesc | NullDescriptor | NullBootstrap
+                | Constable | TypeDescriptor | OfField | OfMethod => 12,
                 _ => 24,
             };
         }
@@ -1142,7 +1275,12 @@ impl Builtin {
             16
         } else if self.name().starts_with("java/util/concurrent/Flow") {
             9
-        } else if self.name().starts_with("java/net/http/") {
+        } else if self.name().starts_with("java/net/http/")
+            || matches!(self, Self::Http(class) if class.name().starts_with("jdk/internal/net/http/")
+                || class.name().starts_with("javawc/internal/Http"))
+        {
+            // Reflective method discovery also visits implementation classes.
+            // Their HTTP callbacks require the Java 11 client API.
             11
         } else {
             8
@@ -1184,6 +1322,9 @@ impl Builtin {
             Self::Annotation(class) => Some(class.parent()),
             Self::Generic(class) => Some(class.parent()),
             Self::Compiler(class) => Some(class.parent()),
+            Self::ClassFileApi(super::class_file::Class::NullDescriptor) => {
+                Some(Self::ClassFileApi(super::class_file::Class::DynamicConstantDesc))
+            }
             Self::ClassFileApi(_) => Some(Self::Object),
             Self::Collections(class) => Some(class.parent()),
             Self::Streams(class) => Some(class.parent()),
@@ -1226,6 +1367,32 @@ impl Builtin {
             Self::RowBase(class) => Some(class.parent()),
             Self::RowSerial(class) => Some(class.parent()),
             Self::RowSet(class) => Some(class.parent()),
+            Self::Script(class) => Some(class.parent()),
+            Self::Renderable(class) => Some(class.parent()),
+            Self::BeanContext(class) => Some(class.parent()),
+            Self::Opcodes(class) => Some(class.parent()),
+            Self::Instruction(class) => Some(class.parent()),
+            Self::MemberEntry(class) => Some(class.parent()),
+            Self::ImageSpi(class) => Some(class.parent()),
+            Self::ImageMeta(class) => Some(class.parent()),
+            Self::ImageStream(class) => Some(class.parent()),
+            Self::Accessibility(class) => Some(class.parent()),
+            Self::CdiEvent(class) => Some(class.parent()),
+            Self::CdiLiteral(class) => Some(class.parent()),
+            Self::CdiSpi(class) => Some(class.parent()),
+            Self::Cdi(class) => Some(class.parent()),
+            Self::JndiName(class) => Some(class.parent()),
+            Self::JndiDir(class) => Some(class.parent()),
+            Self::Jndi(class) => Some(class.parent()),
+            Self::JndiEvent(class) => Some(class.parent()),
+            Self::JndiLdap(class) => Some(class.parent()),
+            Self::PrintService(class) => Some(class.parent()),
+            Self::PrintDoc(class) => Some(class.parent()),
+            Self::PrintAttr(class) => Some(class.parent()),
+            Self::AwtPrint(class) => Some(class.parent()),
+            Self::SoundClip(class) => Some(class.parent()),
+            Self::Sampled(class) => Some(class.parent()),
+            Self::Midi(class) => Some(class.parent()),
             Self::Foreign(_) => Some(Self::Object),
             Self::Desktop(class) => Some(class.parent()),
             Self::ZipReader(class) => Some(class.parent()),
@@ -1307,6 +1474,7 @@ impl Builtin {
             Self::DigestInputStream
             | Self::BufferedInputStream
             | Self::DataInputStream
+            | Self::PlainTextInputStream
             | Self::PushbackInputStream => Some(Self::FilterInputStream),
             Self::PrintStream | Self::DataOutputStream | Self::BufferedOutputStream => {
                 Some(Self::FilterOutputStream)
@@ -1370,6 +1538,12 @@ impl Builtin {
             Self::ContextNotActiveException
             | Self::BusyConversationException
             | Self::NonexistentConversationException => Some(Self::ContextException),
+            Self::CreationException => Some(Self::InjectionException),
+            Self::ResolutionException => Some(Self::InjectionException),
+            Self::UnsatisfiedResolutionException => Some(Self::ResolutionException),
+            Self::AmbiguousResolutionException => Some(Self::ResolutionException),
+            Self::UnproxyableResolutionException => Some(Self::ResolutionException),
+            Self::UnmodifiableSetException => Some(Self::RuntimeException),
             Self::IllegalProductException => Some(Self::InjectionException),
             Self::InvalidMarkException => Some(Self::IllegalStateException),
             Self::InputMismatchException => Some(Self::NoSuchElementException),
@@ -1757,6 +1931,84 @@ impl Builtin {
         if let Self::RowSet(class) = self {
             return super::rowset::Method::find(class, name, descriptor).map(BuiltinMethod::RowSet);
         }
+        if let Self::Script(class) = self {
+            return super::script::Method::find(class, name, descriptor).map(BuiltinMethod::Script);
+        }
+        if let Self::Renderable(class) = self {
+            return super::renderable::Method::find(class, name, descriptor).map(BuiltinMethod::Renderable);
+        }
+        if let Self::BeanContext(class) = self {
+            return super::beancontext::Method::find(class, name, descriptor).map(BuiltinMethod::BeanContext);
+        }
+        if let Self::Opcodes(class) = self {
+            return super::opcodes::Method::find(class, name, descriptor).map(BuiltinMethod::Opcodes);
+        }
+        if let Self::Instruction(class) = self {
+            return super::instruction::Method::find(class, name, descriptor).map(BuiltinMethod::Instruction);
+        }
+        if let Self::MemberEntry(class) = self {
+            return super::memberentry::Method::find(class, name, descriptor).map(BuiltinMethod::MemberEntry);
+        }
+        if let Self::ImageSpi(class) = self {
+            return super::imagespi::Method::find(class, name, descriptor).map(BuiltinMethod::ImageSpi);
+        }
+        if let Self::ImageMeta(class) = self {
+            return super::imagemeta::Method::find(class, name, descriptor).map(BuiltinMethod::ImageMeta);
+        }
+        if let Self::ImageStream(class) = self {
+            return super::imagestream::Method::find(class, name, descriptor).map(BuiltinMethod::ImageStream);
+        }
+        if let Self::Accessibility(class) = self {
+            return super::accessibility::Method::find(class, name, descriptor).map(BuiltinMethod::Accessibility);
+        }
+        if let Self::CdiEvent(class) = self {
+            return super::cdievent::Method::find(class, name, descriptor).map(BuiltinMethod::CdiEvent);
+        }
+        if let Self::CdiLiteral(class) = self {
+            return super::cdiliteral::Method::find(class, name, descriptor).map(BuiltinMethod::CdiLiteral);
+        }
+        if let Self::CdiSpi(class) = self {
+            return super::cdi::spi::Method::find(class, name, descriptor).map(BuiltinMethod::CdiSpi);
+        }
+        if let Self::Cdi(class) = self {
+            return super::cdi::Method::find(class, name, descriptor).map(BuiltinMethod::Cdi);
+        }
+        if let Self::JndiName(class) = self {
+            return super::jndiname::Method::find(class, name, descriptor).map(BuiltinMethod::JndiName);
+        }
+        if let Self::JndiDir(class) = self {
+            return super::jndidir::Method::find(class, name, descriptor).map(BuiltinMethod::JndiDir);
+        }
+        if let Self::Jndi(class) = self {
+            return super::jndi::Method::find(class, name, descriptor).map(BuiltinMethod::Jndi);
+        }
+        if let Self::JndiEvent(class) = self {
+            return super::jndievent::Method::find(class, name, descriptor).map(BuiltinMethod::JndiEvent);
+        }
+        if let Self::JndiLdap(class) = self {
+            return super::jndildap::Method::find(class, name, descriptor).map(BuiltinMethod::JndiLdap);
+        }
+        if let Self::PrintService(class) = self {
+            return super::printservice::Method::find(class, name, descriptor).map(BuiltinMethod::PrintService);
+        }
+        if let Self::PrintDoc(class) = self {
+            return super::printdoc::Method::find(class, name, descriptor).map(BuiltinMethod::PrintDoc);
+        }
+        if let Self::PrintAttr(class) = self {
+            return super::printattr::Method::find(class, name, descriptor).map(BuiltinMethod::PrintAttr);
+        }
+        if let Self::AwtPrint(class) = self {
+            return super::awtprint::Method::find(class, name, descriptor).map(BuiltinMethod::AwtPrint);
+        }
+        if let Self::SoundClip(class) = self {
+            return super::soundclip::Method::find(class, name, descriptor).map(BuiltinMethod::SoundClip);
+        }
+        if let Self::Sampled(class) = self {
+            return super::sampled::Method::find(class, name, descriptor).map(BuiltinMethod::Sampled);
+        }
+        if let Self::Midi(class) = self {
+            return super::midi::Method::find(class, name, descriptor).map(BuiltinMethod::Midi);
+        }
         if let Self::Foreign(class) = self {
             return foreign::Method::find(class, name, descriptor).map(BuiltinMethod::Foreign);
         }
@@ -2142,6 +2394,32 @@ impl Builtin {
             || matches!(self, Self::RowBase(class) if class.access() & crate::java::classfile::INTERFACE != 0)
             || matches!(self, Self::RowSerial(class) if class.access() & crate::java::classfile::INTERFACE != 0)
             || matches!(self, Self::RowSet(class) if class.access() & crate::java::classfile::INTERFACE != 0)
+            || matches!(self, Self::Script(class) if class.access() & crate::java::classfile::INTERFACE != 0)
+            || matches!(self, Self::Renderable(class) if class.access() & crate::java::classfile::INTERFACE != 0)
+            || matches!(self, Self::BeanContext(class) if class.access() & crate::java::classfile::INTERFACE != 0)
+            || matches!(self, Self::Opcodes(class) if class.access() & crate::java::classfile::INTERFACE != 0)
+            || matches!(self, Self::Instruction(class) if class.access() & crate::java::classfile::INTERFACE != 0)
+            || matches!(self, Self::MemberEntry(class) if class.access() & crate::java::classfile::INTERFACE != 0)
+            || matches!(self, Self::ImageSpi(class) if class.access() & crate::java::classfile::INTERFACE != 0)
+            || matches!(self, Self::ImageMeta(class) if class.access() & crate::java::classfile::INTERFACE != 0)
+            || matches!(self, Self::ImageStream(class) if class.access() & crate::java::classfile::INTERFACE != 0)
+            || matches!(self, Self::Accessibility(class) if class.access() & crate::java::classfile::INTERFACE != 0)
+            || matches!(self, Self::CdiEvent(class) if class.access() & crate::java::classfile::INTERFACE != 0)
+            || matches!(self, Self::CdiLiteral(class) if class.access() & crate::java::classfile::INTERFACE != 0)
+            || matches!(self, Self::CdiSpi(class) if class.access() & crate::java::classfile::INTERFACE != 0)
+            || matches!(self, Self::Cdi(class) if class.access() & crate::java::classfile::INTERFACE != 0)
+            || matches!(self, Self::JndiName(class) if class.access() & crate::java::classfile::INTERFACE != 0)
+            || matches!(self, Self::JndiDir(class) if class.access() & crate::java::classfile::INTERFACE != 0)
+            || matches!(self, Self::Jndi(class) if class.access() & crate::java::classfile::INTERFACE != 0)
+            || matches!(self, Self::JndiEvent(class) if class.access() & crate::java::classfile::INTERFACE != 0)
+            || matches!(self, Self::JndiLdap(class) if class.access() & crate::java::classfile::INTERFACE != 0)
+            || matches!(self, Self::PrintService(class) if class.access() & crate::java::classfile::INTERFACE != 0)
+            || matches!(self, Self::PrintDoc(class) if class.access() & crate::java::classfile::INTERFACE != 0)
+            || matches!(self, Self::PrintAttr(class) if class.access() & crate::java::classfile::INTERFACE != 0)
+            || matches!(self, Self::AwtPrint(class) if class.access() & crate::java::classfile::INTERFACE != 0)
+            || matches!(self, Self::SoundClip(class) if class.access() & crate::java::classfile::INTERFACE != 0)
+            || matches!(self, Self::Sampled(class) if class.access() & crate::java::classfile::INTERFACE != 0)
+            || matches!(self, Self::Midi(class) if class.access() & crate::java::classfile::INTERFACE != 0)
             || matches!(self, Self::Foreign(class) if class.access() & crate::java::classfile::INTERFACE != 0)
             || matches!(self, Self::Desktop(class) if class.is_interface())
             || matches!(self, Self::ThreadBuilder(class) if class.is_interface())
@@ -2400,6 +2678,32 @@ pub(super) enum BuiltinMethod {
     RowBase(super::rowbase::Method),
     RowSerial(super::rowserial::Method),
     RowSet(super::rowset::Method),
+    Script(super::script::Method),
+    Renderable(super::renderable::Method),
+    BeanContext(super::beancontext::Method),
+    Opcodes(super::opcodes::Method),
+    Instruction(super::instruction::Method),
+    MemberEntry(super::memberentry::Method),
+    ImageSpi(super::imagespi::Method),
+    ImageMeta(super::imagemeta::Method),
+    ImageStream(super::imagestream::Method),
+    Accessibility(super::accessibility::Method),
+    CdiEvent(super::cdievent::Method),
+    CdiLiteral(super::cdiliteral::Method),
+    CdiSpi(super::cdi::spi::Method),
+    Cdi(super::cdi::Method),
+    JndiName(super::jndiname::Method),
+    JndiDir(super::jndidir::Method),
+    Jndi(super::jndi::Method),
+    JndiEvent(super::jndievent::Method),
+    JndiLdap(super::jndildap::Method),
+    PrintService(super::printservice::Method),
+    PrintDoc(super::printdoc::Method),
+    PrintAttr(super::printattr::Method),
+    AwtPrint(super::awtprint::Method),
+    SoundClip(super::soundclip::Method),
+    Sampled(super::sampled::Method),
+    Midi(super::midi::Method),
     Foreign(foreign::Method),
     Desktop(desktop::Method),
     ZipReader(super::zip_reader::Method),
@@ -2463,6 +2767,32 @@ impl BuiltinMethod {
             Self::RowBase(method) => method.since(),
             Self::RowSerial(method) => method.since(),
             Self::RowSet(method) => method.since(),
+            Self::Script(method) => method.since(),
+            Self::Renderable(method) => method.since(),
+            Self::BeanContext(method) => method.since(),
+            Self::Opcodes(method) => method.since(),
+            Self::Instruction(method) => method.since(),
+            Self::MemberEntry(method) => method.since(),
+            Self::ImageSpi(method) => method.since(),
+            Self::ImageMeta(method) => method.since(),
+            Self::ImageStream(method) => method.since(),
+            Self::Accessibility(method) => method.since(),
+            Self::CdiEvent(method) => method.since(),
+            Self::CdiLiteral(method) => method.since(),
+            Self::CdiSpi(method) => method.since(),
+            Self::Cdi(method) => method.since(),
+            Self::JndiName(method) => method.since(),
+            Self::JndiDir(method) => method.since(),
+            Self::Jndi(method) => method.since(),
+            Self::JndiEvent(method) => method.since(),
+            Self::JndiLdap(method) => method.since(),
+            Self::PrintService(method) => method.since(),
+            Self::PrintDoc(method) => method.since(),
+            Self::PrintAttr(method) => method.since(),
+            Self::AwtPrint(method) => method.since(),
+            Self::SoundClip(method) => method.since(),
+            Self::Sampled(method) => method.since(),
+            Self::Midi(method) => method.since(),
             Self::Foreign(_) => 22,
             Self::ObjectInput(
                 super::resource::object_input::Method::GetFilter
@@ -2868,6 +3198,84 @@ impl BuiltinMethod {
             return method.access();
         }
         if let Self::RowSet(method) = self {
+            return method.access();
+        }
+        if let Self::Script(method) = self {
+            return method.access();
+        }
+        if let Self::Renderable(method) = self {
+            return method.access();
+        }
+        if let Self::BeanContext(method) = self {
+            return method.access();
+        }
+        if let Self::Opcodes(method) = self {
+            return method.access();
+        }
+        if let Self::Instruction(method) = self {
+            return method.access();
+        }
+        if let Self::MemberEntry(method) = self {
+            return method.access();
+        }
+        if let Self::ImageSpi(method) = self {
+            return method.access();
+        }
+        if let Self::ImageMeta(method) = self {
+            return method.access();
+        }
+        if let Self::ImageStream(method) = self {
+            return method.access();
+        }
+        if let Self::Accessibility(method) = self {
+            return method.access();
+        }
+        if let Self::CdiEvent(method) = self {
+            return method.access();
+        }
+        if let Self::CdiLiteral(method) = self {
+            return method.access();
+        }
+        if let Self::CdiSpi(method) = self {
+            return method.access();
+        }
+        if let Self::Cdi(method) = self {
+            return method.access();
+        }
+        if let Self::JndiName(method) = self {
+            return method.access();
+        }
+        if let Self::JndiDir(method) = self {
+            return method.access();
+        }
+        if let Self::Jndi(method) = self {
+            return method.access();
+        }
+        if let Self::JndiEvent(method) = self {
+            return method.access();
+        }
+        if let Self::JndiLdap(method) = self {
+            return method.access();
+        }
+        if let Self::PrintService(method) = self {
+            return method.access();
+        }
+        if let Self::PrintDoc(method) = self {
+            return method.access();
+        }
+        if let Self::PrintAttr(method) = self {
+            return method.access();
+        }
+        if let Self::AwtPrint(method) = self {
+            return method.access();
+        }
+        if let Self::SoundClip(method) = self {
+            return method.access();
+        }
+        if let Self::Sampled(method) = self {
+            return method.access();
+        }
+        if let Self::Midi(method) = self {
             return method.access();
         }
         if let Self::Foreign(method) = self {

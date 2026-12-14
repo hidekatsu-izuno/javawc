@@ -63,6 +63,7 @@ const FORMATS: [Format; 13] = [
 pub(in crate::wasm::bytecode) enum Method {
     Abstract,
     View(bool),
+    Snapshot,
     Parent,
     Translate,
     Bounds,
@@ -81,6 +82,8 @@ impl Method {
     runtime_methods! {
         [pub(in crate::wasm::bytecode::desktop) fn] class, name, descriptor => Self;
         (BufferedImage, "getRaster", RASTER_TYPE) => Self::View(false),
+        (RenderedImage, "getData", RASTER_PARENT) => Self::Abstract,
+        (BufferedImage, "getData", RASTER_PARENT) => Self::Snapshot,
         (RenderedImage, "getTile", TILE) => Self::Abstract,
         (BufferedImage, "getTile", TILE) => Self::View(true),
         (RenderedImage, "getNumXTiles" | "getNumYTiles" | "getMinTileX" | "getMinTileY" | "getTileWidth" | "getTileHeight" | "getTileGridXOffset" | "getTileGridYOffset", "()I") => Self::Abstract,
@@ -137,6 +140,7 @@ impl Method {
         match self {
             Self::Abstract => code.push(W::Unreachable),
             Self::View(tile) => return Ok(view(class, tile, linker, code)),
+            Self::Snapshot => return snapshot(class, linker, code),
             Self::Parent => read(class, PARENT, code),
             Self::Translate => return Ok(translate::emit(class, linker, code)),
             Self::Bounds => {
@@ -438,4 +442,72 @@ fn raster_offset<R: Read + Seek>(class: u32, linker: &mut Linker<R>, code: &mut 
     code.extend([W::I32Sub, W::I32Add]);
     read(class, PIXEL_BASE, code);
     code.push(W::I32Add);
+}
+
+// getData owns its storage. A subimage can have a larger scanline stride
+// and a nonzero base, so copy the visible rows into a dense buffer.
+fn snapshot<R: Read + Seek>(
+    class: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    let array = linker.classes.load("[I")?;
+    let cast = W::RefCastNonNull(HeapType::Concrete(array));
+    read(class, KIND, code);
+    code.push(W::LocalSet(1));
+    read(class, WIDTH, code);
+    read(class, HEIGHT, code);
+    code.extend([
+        W::I32Mul,
+        W::ArrayNewDefault(array),
+        W::LocalSet(2),
+        W::Block(BlockType::Empty),
+        W::Loop(BlockType::Empty),
+        W::LocalGet(3),
+    ]);
+    read(class, HEIGHT, code);
+    code.extend([
+        W::I32GeU,
+        W::BrIf(1),
+        W::LocalGet(2),
+        cast.clone(),
+        W::LocalGet(3),
+    ]);
+    read(class, WIDTH, code);
+    code.push(W::I32Mul);
+    read(class, PIXELS, code);
+    code.extend([cast, W::LocalGet(3)]);
+    read(class, SCANLINE, code);
+    code.push(W::I32Mul);
+    read(class, PIXEL_BASE, code);
+    code.push(W::I32Add);
+    read(class, WIDTH, code);
+    code.extend([
+        W::ArrayCopy {
+            array_type_index_src: array,
+            array_type_index_dst: array,
+        },
+        W::LocalGet(3),
+        W::I32Const(1),
+        W::I32Add,
+        W::LocalSet(3),
+        W::Br(0),
+        W::End,
+        W::End,
+    ]);
+    allocate(1, linker, code, |c| {
+        read(class, WIDTH, c);
+        read(class, HEIGHT, c);
+        c.extend([W::LocalGet(1), W::LocalGet(2)]);
+        read(class, WIDTH, c);
+        c.extend([
+            W::I32Const(0),
+            W::I32Const(0),
+            W::I32Const(0),
+            W::RefNull(crate::wasm::bytecode::link::NULL_REF),
+            W::I32Const(0),
+            W::I32Const(0),
+        ]);
+    });
+    Ok(vec![ValType::I32, PAYLOAD, ValType::I32])
 }

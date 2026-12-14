@@ -479,8 +479,9 @@ impl Class {
                 | Self::TextHitInfo
                 | Self::TextLayout
                 | Self::HeadlessEnvironment
-                | Self::ImageColors
-                | Self::SunGraphics2D => FINAL,
+                | Self::ImageColors => FINAL,
+                // PrinterGraphics preserves this surface and attaches its PrinterJob.
+                Self::SunGraphics2D => 0,
                 _ => 0,
             }
     }

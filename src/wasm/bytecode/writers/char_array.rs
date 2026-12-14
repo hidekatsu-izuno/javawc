@@ -143,7 +143,7 @@ impl Method {
             params,
             result,
             locals,
-            [W::LocalGet(0)],
+            get(class, LOCK, 0),
             linker,
             code,
         ))
@@ -328,7 +328,7 @@ fn write<R: Read + Seek>(
         input.params(),
         None,
         vec![ValType::I32, ValType::I32, PAYLOAD, ValType::I32],
-        [W::LocalGet(0)],
+        get(class, LOCK, 0),
         linker,
         code,
     ))

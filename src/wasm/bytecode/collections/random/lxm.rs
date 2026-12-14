@@ -263,21 +263,7 @@ impl Operation {
                 vec![word]
             }
             Self::Init(Seed::Default) => {
-                let state = linker.global(Value::Long);
-                let now = static_call(class, Builtin::System, "nanoTime", "()J", linker)?;
-                code.extend([
-                    W::GlobalGet(state),
-                    W::I64Eqz,
-                    W::If(BlockType::Empty),
-                    W::Call(now),
-                    W::GlobalSet(state),
-                    W::End,
-                    W::GlobalGet(state),
-                    W::GlobalGet(state),
-                    W::I64Const(-7046029254386353131),
-                    W::I64Add,
-                    W::GlobalSet(state),
-                ]);
+                split::default_seed(class, 1, linker, code)?;
                 if wide {
                     lxm64::seed_long(class, state_words, words, ring, code)
                 } else {

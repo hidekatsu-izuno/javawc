@@ -757,26 +757,9 @@ impl StringMethod {
                 });
             }
             Self::Lines => {
-                let strings = linker.classes.load("[Ljava/lang/String;")?;
-                let stream = linker.call(
-                    OBJECT,
-                    &MethodRef {
-                        class: "java/util/Arrays".into(),
-                        name: "stream".into(),
-                        descriptor: "([Ljava/lang/Object;)Ljava/util/stream/Stream;".into(),
-                    },
-                    false,
-                )?;
-                code.extend(text(0, string, chars));
-                code.extend([
-                    W::I32Const(0),
-                    W::ArrayNewDefault(strings),
-                    W::LocalGet(0),
-                    W::RefCastNonNull(HeapType::Concrete(string)),
-                    W::Call(linker.import(Import::StringLines)),
-                    W::RefCastNonNull(HeapType::Concrete(strings)),
-                    W::Call(stream),
-                ]);
+                locals.extend(super::streams::string_lines(
+                    string, chars, linker, &mut code,
+                ));
             }
             Self::FromHighByte(range) => {
                 let bytes = linker.classes.load("[B")?;

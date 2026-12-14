@@ -3,7 +3,8 @@ with tempfile.TemporaryFile() as log:
     server = subprocess.Popen([sys.argv[1], "serve", "--addr", "127.0.0.1:0", sys.argv[2]],
                               stdout=log, stderr=subprocess.STDOUT)
     try:
-        for _ in range(300):
+        deadline = time.monotonic() + float(os.environ.get("JAVAWC_STARTUP_TIMEOUT", "30"))
+        while time.monotonic() < deadline:
             # Reading must not move the child process's shared write position.
             output = os.pread(log.fileno(), 1024 * 1024, 0)
             match = re.search(rb"Serving HTTP on http://127.0.0.1:(\d+)/", output)
@@ -20,7 +21,7 @@ with tempfile.TemporaryFile() as log:
             if path == "/expired":
                 time.sleep(1.25)
             headers = {"Cookie": cookies[client]} if client in cookies else {}
-            conn = http.client.HTTPConnection("127.0.0.1", int(match[1]), timeout=10)
+            conn = http.client.HTTPConnection("127.0.0.1", int(match[1]), timeout=float(os.environ.get("JAVAWC_REQUEST_TIMEOUT", "10")))
             conn.request("GET", path, headers=headers)
             response = conn.getresponse()
             if client:
@@ -46,7 +47,10 @@ with tempfile.TemporaryFile() as log:
             server.wait()
             raise RuntimeError(os.pread(log.fileno(), 8192, 0).decode(errors="replace"))
         log.seek(0)
+        expected_line = os.environ.get("JAVAWC_CAPTURE_LINE")
         for line in log.read().splitlines():
+            if expected_line and line.strip() == expected_line.encode():
+                print(expected_line)
             if b"sequence released" in line:
                 print("sequence released")
             if event := re.search(rb"cdi-(?:part|tool|servlet|context|provider)-(?:true|false)(?:-[0-9]+)?", line):

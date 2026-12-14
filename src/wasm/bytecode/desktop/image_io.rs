@@ -19,10 +19,14 @@ const WRITE_FILE: &str = "(Ljava/awt/image/RenderedImage;Ljava/lang/String;Ljava
 
 #[derive(Clone, Copy)]
 pub(in crate::wasm::bytecode) enum Method {
-    Names(&'static [&'static str], &'static [&'static str]),
+    Names(&'static [&'static str], bool),
+    Scan,
+    CreateStream(bool),
     UseCache(bool),
     CacheDirectory(bool),
     Read(bool),
+    ReadImageStream,
+    WriteImageStream,
     Url,
     Write(bool),
     Error(bool),
@@ -31,30 +35,33 @@ pub(in crate::wasm::bytecode) enum Method {
 // List only installed codecs. Aliases match the JDK's registered spellings.
 // A fresh array is returned even if the caller modified the previous one.
 const NAMES: &[&str] = &[
-    "BMP", "bmp", "jpeg", "JPEG", "jpg", "JPG", "png", "PNG", "WBMP", "wbmp",
+    "BMP", "bmp", "jpeg", "JPEG", "jpg", "JPG", "png", "PNG", "WBMP", "wbmp", "GIF", "gif",
 ];
-const SUFFIXES: &[&str] = &["bmp", "jpeg", "jpg", "png", "wbmp"];
+const SUFFIXES: &[&str] = &["bmp", "jpeg", "jpg", "png", "wbmp", "gif"];
 const MIME: &[&str] = &[
     "image/bmp",
     "image/jpeg",
     "image/png",
     "image/x-png",
     "image/vnd.wap.wbmp",
+    "image/gif",
 ];
 
 impl Method {
     runtime_methods! {
         [pub(super) fn] class, name, descriptor => Self;
-        (ImageIo, "getReaderFormatNames", "()[Ljava/lang/String;") => Self::Names(NAMES, &["GIF", "gif"]),
-        (ImageIo, "getWriterFormatNames", "()[Ljava/lang/String;") => Self::Names(NAMES, &[]),
-        (ImageIo, "getReaderMIMETypes", "()[Ljava/lang/String;") => Self::Names(MIME, &["image/gif"]),
-        (ImageIo, "getWriterMIMETypes", "()[Ljava/lang/String;") => Self::Names(MIME, &[]),
-        (ImageIo, "getReaderFileSuffixes", "()[Ljava/lang/String;") => Self::Names(SUFFIXES, &["gif"]),
-        (ImageIo, "getWriterFileSuffixes", "()[Ljava/lang/String;") => Self::Names(SUFFIXES, &[]),
+        (ImageIo, "getReaderFormatNames" | "getWriterFormatNames", "()[Ljava/lang/String;") => Self::Names(NAMES,name.starts_with("getReader")),
+        (ImageIo, "getReaderMIMETypes" | "getWriterMIMETypes", "()[Ljava/lang/String;") => Self::Names(MIME,name.starts_with("getReader")),
+        (ImageIo, "getReaderFileSuffixes" | "getWriterFileSuffixes", "()[Ljava/lang/String;") => Self::Names(SUFFIXES,name.starts_with("getReader")),
+        (ImageIo, "scanForPlugins", "()V") => Self::Scan,
+        (ImageIo, "createImageInputStream", "(Ljava/lang/Object;)Ljavax/imageio/stream/ImageInputStream;") => Self::CreateStream(true),
+        (ImageIo, "createImageOutputStream", "(Ljava/lang/Object;)Ljavax/imageio/stream/ImageOutputStream;") => Self::CreateStream(false),
         (ImageIo, "getUseCache", "()Z") => Self::UseCache(false),
         (ImageIo, "setUseCache", "(Z)V") => Self::UseCache(true),
         (ImageIo, "getCacheDirectory", "()Ljava/io/File;") => Self::CacheDirectory(false),
         (ImageIo, "setCacheDirectory", "(Ljava/io/File;)V") => Self::CacheDirectory(true),
+        (ImageIo, "read", "(Ljavax/imageio/stream/ImageInputStream;)Ljava/awt/image/BufferedImage;") => Self::ReadImageStream,
+        (ImageIo, "write", "(Ljava/awt/image/RenderedImage;Ljava/lang/String;Ljavax/imageio/stream/ImageOutputStream;)Z") => Self::WriteImageStream,
         (ImageIo, "read", READ_FILE | "(Ljava/io/InputStream;)Ljava/awt/image/BufferedImage;") => Self::Read(descriptor == READ_FILE),
         (ImageIo, "read", "(Ljava/net/URL;)Ljava/awt/image/BufferedImage;") => Self::Url,
         (ImageIo, "write", WRITE_FILE | "(Ljava/awt/image/RenderedImage;Ljava/lang/String;Ljava/io/OutputStream;)Z") => Self::Write(descriptor == WRITE_FILE),
@@ -74,7 +81,8 @@ impl Method {
         code: &mut Vec<W<'static>>,
     ) -> Result<Vec<ValType>> {
         match self {
-            Self::Names(names, extra) => {
+            Self::Scan => super::super::imagespi::scan(class, linker, code),
+            Self::Names(names, reader) => {
                 let tiff: &[&str] = if linker.classes.target_release() < 9 {
                     &[]
                 } else if names == NAMES {
@@ -84,14 +92,24 @@ impl Method {
                 } else {
                     &["tif", "tiff"]
                 };
-                for name in names.iter().chain(extra).chain(tiff) {
+                for name in names.iter().chain(tiff) {
                     code.push(literal(name, linker));
                 }
                 code.push(W::ArrayNewFixed {
                     array_type_index: linker.classes.load("[Ljava/lang/String;")?,
-                    array_size: (names.len() + extra.len() + tiff.len()) as u32,
+                    array_size: (names.len() + tiff.len()) as u32,
                 });
-                Ok(vec![])
+                let getter = if names == NAMES {
+                    "getFormatNames"
+                } else if names == MIME {
+                    "getMIMETypes"
+                } else {
+                    "getFileSuffixes"
+                };
+                super::super::imagespi::names(class, reader, getter, linker, code)
+            }
+            Self::CreateStream(input) => {
+                super::super::imagespi::create_stream(class, input, linker, code)
             }
             Self::UseCache(set) => {
                 let (disabled, _) = linker.image_io_cache();
@@ -127,9 +145,11 @@ impl Method {
                 }
                 Ok(vec![])
             }
-            Self::Read(file) => read(class, file, linker, code),
+            Self::Read(file) => read(class, file, false, linker, code),
+            Self::ReadImageStream => read(class, false, true, linker, code),
+            Self::WriteImageStream => write(class, false, true, linker, code),
             Self::Url => read_url(class, linker, code),
-            Self::Write(file) => write(class, file, linker, code),
+            Self::Write(file) => write(class, file, false, linker, code),
             Self::Error(cause) => {
                 code.extend([
                     W::LocalGet(0),
@@ -366,6 +386,7 @@ fn spool<R: Read + Seek>(
 fn read<R: Read + Seek>(
     class: u32,
     file: bool,
+    stream: bool,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
@@ -377,49 +398,55 @@ fn read<R: Read + Seek>(
     const CACHE: u32 = 6;
     const SINK: u32 = 7;
     require(0, "input == null!", linker, code);
-    if file {
-        code.extend([
-            W::LocalGet(0),
-            W::Call(virtual_call(Builtin::File, "canRead", "()Z", linker)?),
-            W::I32Eqz,
-            W::If(BlockType::Empty),
-        ]);
-        exceptions::throw_new_with_message(
-            linker.exception(IO_ERROR),
-            literal("Can't read input file!", linker),
-            code,
-        );
-        code.push(W::End);
+    let input = Builtin::ImageStream(super::super::imagestream::Class::ImageInputStream);
+    if stream {
+        super::super::documents::read_stream_from(0, DATA, input, linker, code)?;
+        code.push(W::Drop);
     } else {
-        begin_cache(class, CACHE, linker, code)?;
-        spool(class, CACHE, SINK, DATA, WIDTH, linker, code)?;
-    }
-    let bytes = linker.classes.load("[B")?;
-    to_path(if file { 0 } else { CACHE }, linker, code)?;
-    code.extend([
-        W::Call(static_call(
-            class,
-            FILES,
-            "readAllBytes",
-            "(Ljava/nio/file/Path;)[B",
-            linker,
-        )?),
-        W::LocalSet(DATA),
-        W::I32Const(0),
-        W::Call(linker.import(Import::DocumentBuffer)),
-        W::LocalTee(BUFFER),
-        W::RefAsNonNull,
-        W::LocalGet(DATA),
-        cast(bytes),
-        W::LocalGet(DATA),
-        cast(bytes),
-        W::ArrayLen,
-        W::Call(linker.import(Import::DocumentAppend)),
-    ]);
-    if !file {
-        end_cache(CACHE, linker, code)?;
-        read_stream(0, DATA, false, linker, code)?;
-        code.extend([W::Drop, W::End]);
+        if file {
+            code.extend([
+                W::LocalGet(0),
+                W::Call(virtual_call(Builtin::File, "canRead", "()Z", linker)?),
+                W::I32Eqz,
+                W::If(BlockType::Empty),
+            ]);
+            exceptions::throw_new_with_message(
+                linker.exception(IO_ERROR),
+                literal("Can't read input file!", linker),
+                code,
+            );
+            code.push(W::End);
+        } else {
+            begin_cache(class, CACHE, linker, code)?;
+            spool(class, CACHE, SINK, DATA, WIDTH, linker, code)?;
+        }
+        let bytes = linker.classes.load("[B")?;
+        to_path(if file { 0 } else { CACHE }, linker, code)?;
+        code.extend([
+            W::Call(static_call(
+                class,
+                FILES,
+                "readAllBytes",
+                "(Ljava/nio/file/Path;)[B",
+                linker,
+            )?),
+            W::LocalSet(DATA),
+            W::I32Const(0),
+            W::Call(linker.import(Import::DocumentBuffer)),
+            W::LocalTee(BUFFER),
+            W::RefAsNonNull,
+            W::LocalGet(DATA),
+            cast(bytes),
+            W::LocalGet(DATA),
+            cast(bytes),
+            W::ArrayLen,
+            W::Call(linker.import(Import::DocumentAppend)),
+        ]);
+        if !file {
+            end_cache(CACHE, linker, code)?;
+            read_stream(0, DATA, false, linker, code)?;
+            code.extend([W::Drop, W::End]);
+        }
     }
     code.extend([
         W::LocalGet(BUFFER),
@@ -446,6 +473,14 @@ fn read<R: Read + Seek>(
         W::RefNull(NULL_REF),
         W::Return,
         W::End,
+    ]);
+    if stream {
+        code.extend([
+            W::LocalGet(0),
+            W::Call(virtual_call(input, "close", "()V", linker)?),
+        ]);
+    }
+    code.extend([
         W::LocalGet(WIDTH),
         W::LocalGet(HEIGHT),
         W::LocalGet(KIND),
@@ -470,6 +505,7 @@ fn read<R: Read + Seek>(
 fn write<R: Read + Seek>(
     class: u32,
     file: bool,
+    stream: bool,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
@@ -540,50 +576,65 @@ fn write<R: Read + Seek>(
         W::Return,
         W::End,
     ]);
-    if !file {
-        begin_cache(class, CACHE, linker, code)?;
-    }
-    to_path(if file { 2 } else { CACHE }, linker, code)?;
-    code.extend([
-        W::LocalGet(OUT),
-        W::I32Const(0),
-        W::ArrayNewDefault(linker.classes.load("[Ljava/nio/file/OpenOption;")?),
-        W::Call(static_call(
-            class,
-            FILES,
-            "write",
-            "(Ljava/nio/file/Path;[B[Ljava/nio/file/OpenOption;)Ljava/nio/file/Path;",
-            linker,
-        )?),
-        W::Drop,
-    ]);
-    if !file {
-        to_path(CACHE, linker, code)?;
+    if stream {
+        let output = Builtin::ImageStream(super::super::imagestream::Class::ImageOutputStream);
         code.extend([
             W::LocalGet(2),
+            W::LocalGet(OUT),
+            W::Call(virtual_call(output, "write", "([B)V", linker)?),
+            W::LocalGet(2),
+            W::Call(virtual_call(output, "flush", "()V", linker)?),
+        ]);
+    } else {
+        if !file {
+            begin_cache(class, CACHE, linker, code)?;
+        }
+        to_path(if file { 2 } else { CACHE }, linker, code)?;
+        code.extend([
+            W::LocalGet(OUT),
+            W::I32Const(0),
+            W::ArrayNewDefault(linker.classes.load("[Ljava/nio/file/OpenOption;")?),
             W::Call(static_call(
                 class,
                 FILES,
-                "copy",
-                "(Ljava/nio/file/Path;Ljava/io/OutputStream;)J",
+                "write",
+                "(Ljava/nio/file/Path;[B[Ljava/nio/file/OpenOption;)Ljava/nio/file/Path;",
                 linker,
             )?),
             W::Drop,
         ]);
-        end_cache(CACHE, linker, code)?;
-        code.extend([
-            W::LocalGet(2),
-            W::LocalGet(OUT),
-            W::Call(virtual_call(
-                Builtin::OutputStream,
-                "write",
-                "([B)V",
-                linker,
-            )?),
-            W::End,
-            W::LocalGet(2),
-            W::Call(virtual_call(Builtin::OutputStream, "flush", "()V", linker)?),
-        ]);
+        if !file {
+            // The complete encoded image is still live. Keep the cache file
+            // visible during the callback without reopening and reading it.
+            code.extend([
+                W::LocalGet(2),
+                W::LocalGet(OUT),
+                W::I32Const(0),
+                W::LocalGet(OUT),
+                cast(linker.classes.load("[B")?),
+                W::ArrayLen,
+                W::Call(virtual_call(
+                    Builtin::OutputStream,
+                    "write",
+                    "([BII)V",
+                    linker,
+                )?),
+            ]);
+            end_cache(CACHE, linker, code)?;
+            code.extend([
+                W::LocalGet(2),
+                W::LocalGet(OUT),
+                W::Call(virtual_call(
+                    Builtin::OutputStream,
+                    "write",
+                    "([B)V",
+                    linker,
+                )?),
+                W::End,
+                W::LocalGet(2),
+                W::Call(virtual_call(Builtin::OutputStream, "flush", "()V", linker)?),
+            ]);
+        }
     }
     code.push(W::I32Const(1));
     Ok(vec![

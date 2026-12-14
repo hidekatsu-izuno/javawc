@@ -53,6 +53,13 @@ public class LocalAccessProbe {
         error(() -> LocalDateTime.now(Clock.fixed(Instant.MAX, ZoneOffset.MAX)));
         error(() -> LocalTime.now((Clock) null));
         error(() -> LocalDateTime.now((Clock) null));
+        System.out.println(LocalTime.MIDNIGHT.format(DateTimeFormatter.ISO_LOCAL_TIME));
+        LocalDateTime beforeEpoch = LocalDateTime.of(1969, 12, 31, 23, 59, 59, 1);
+        System.out.println(beforeEpoch.format(DateTimeFormatter.ISO_LOCAL_DATE_TIME));
+        System.out.println(beforeEpoch.format(DateTimeFormatter.ISO_LOCAL_TIME));
+        System.out.println(beforeEpoch.format(DateTimeFormatter.ISO_LOCAL_DATE));
+        error(() -> time.format(DateTimeFormatter.ISO_OFFSET_TIME));
+        error(() -> stamp.format(DateTimeFormatter.ISO_OFFSET_DATE_TIME));
         error(() -> date.format(null));
         error(() -> time.format(null));
         error(() -> stamp.format(null));

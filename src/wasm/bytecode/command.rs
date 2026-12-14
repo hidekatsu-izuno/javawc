@@ -1,3 +1,5 @@
+mod agent;
+pub(super) use agent::Agent;
 pub(super) mod boot;
 mod lookup;
 pub(super) use lookup::{MainLookup, lookup_main, missing_constructor_type};

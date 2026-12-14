@@ -411,8 +411,7 @@ impl Page<'_> {
                 continue;
             }
             self.literal(before);
-            let (value, rest) = tail
-                .split_once('}')
+            let (value, rest) = split_expression(tail)
                 .context("unclosed EL expression")
                 .and_then(|(expr, rest)| Ok((expression(expr)?, rest)))
                 .inspect_err(|_| {
@@ -429,12 +428,45 @@ impl Page<'_> {
     }
 }
 
-fn quoted(text: &str) -> Option<&str> {
-    let quote = text.chars().next()?;
-    if !matches!(quote, '\'' | '"') {
-        return None;
+// A closing brace inside a quoted EL literal or map key belongs to the
+// string. Keep the common unquoted path allocation free.
+fn split_expression(tail: &str) -> Option<(&str, &str)> {
+    let mut quote = None;
+    let mut chars = tail.char_indices();
+    while let Some((offset, ch)) = chars.next() {
+        match quote {
+            Some(_) if ch == '\\' => {
+                chars.next()?;
+            }
+            Some(delimiter) if ch == delimiter => quote = None,
+            None if matches!(ch, '\'' | '"') => quote = Some(ch),
+            None if ch == '}' => return Some((&tail[..offset], &tail[offset + 1..])),
+            _ => {}
+        }
     }
-    text[1..].strip_suffix(quote)
+    None
+}
+
+fn quoted(text: &str) -> Result<String> {
+    let delimiter = text.chars().next().context("expected a quoted EL string")?;
+    ensure!(
+        matches!(delimiter, '\'' | '"'),
+        "expected a quoted EL string"
+    );
+    let inner = text[1..]
+        .strip_suffix(delimiter)
+        .context("unclosed EL string")?;
+    let mut result = String::with_capacity(inner.len());
+    let mut chars = inner.chars();
+    while let Some(mut ch) = chars.next() {
+        ensure!(ch != delimiter, "unsupported EL string {text}");
+        if ch == '\\' {
+            ch = chars.next().context("incomplete EL escape")?;
+            ensure!(ch == delimiter || ch == '\\', "invalid EL escape in {text}");
+        }
+        result.push(ch);
+    }
+    Ok(result)
 }
 
 fn attributes(mut text: &str) -> Result<BTreeMap<&str, &str>> {
@@ -464,13 +496,8 @@ fn expression(text: &str) -> Result<Value> {
         "true" | "false" => return Ok(Value::Literal(expr.into())),
         _ => {}
     }
-    if let Some(value) = quoted(expr) {
-        let delimiter = expr.chars().next().unwrap();
-        ensure!(
-            !value.contains([delimiter, '\\']),
-            "unsupported EL string {expr}"
-        );
-        return Ok(Value::Literal(value.into()));
+    if expr.starts_with(['\'', '"']) {
+        return quoted(expr).map(Value::Literal);
     }
     if let Ok(number) = expr.parse::<i64>()
         && !expr.starts_with('+')
@@ -489,7 +516,7 @@ fn expression(text: &str) -> Result<Value> {
     {
         let operand = operand.trim();
         if matches!(operand, "null" | "true" | "false")
-            || quoted(operand).is_some()
+            || operand.starts_with(['\'', '"'])
             || operand.parse::<i64>().is_ok()
         {
             let Value::Literal(text) = expression(operand)? else {
@@ -525,10 +552,7 @@ fn property(expr: &str) -> Result<Value> {
     }
     let (scope, key) = if let Some((scope, key)) = expr.split_once('[') {
         let key = key.strip_suffix(']').context("invalid EL index")?.trim();
-        (
-            scope.trim(),
-            quoted(key).context("expected a quoted EL key")?,
-        )
+        (scope.trim(), quoted(key)?)
     } else {
         let (scope, key) = expr
             .split_once('.')
@@ -537,14 +561,14 @@ fn property(expr: &str) -> Result<Value> {
             super::super::java_identifier(key),
             "unsupported EL property {key}"
         );
-        (scope, key)
+        (scope, key.to_owned())
     };
     Ok(match scope {
-        "param" => Value::Parameter(key.into()),
-        "header" => Value::Header(key.into()),
-        "requestScope" => Value::Attribute(key.into()),
-        "applicationScope" => Value::ApplicationAttribute(key.into()),
-        "initParam" => Value::InitParameter(key.into()),
+        "param" => Value::Parameter(key),
+        "header" => Value::Header(key),
+        "requestScope" => Value::Attribute(key),
+        "applicationScope" => Value::ApplicationAttribute(key),
+        "initParam" => Value::InitParameter(key),
         _ => bail!("unsupported EL expression {expr}"),
     })
 }

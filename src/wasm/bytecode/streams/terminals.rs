@@ -76,6 +76,7 @@ impl Terminal {
         let mut locals = match self {
             Self::Count => {
                 const COUNT: u32 = 1;
+                let locals = string_lines::count(stream, linker, &mut code)?;
                 if linker.classes.target_release() >= 9 {
                     code.extend([
                         W::LocalGet(0),
@@ -100,7 +101,7 @@ impl Terminal {
                     ]);
                 });
                 code.push(W::LocalGet(COUNT));
-                vec![ValType::I64]
+                locals
             }
             Self::Find => {
                 let mut direct = DirectTerminal::Find.emit(Stream, linker, &mut code)?;

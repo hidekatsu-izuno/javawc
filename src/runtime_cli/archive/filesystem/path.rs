@@ -75,7 +75,17 @@ pub(super) fn link<T: 'static>(
             if op == path::CONTENT_TYPE {
                 let name = String::from_utf16_lossy(&original);
                 let state = runtime(caller.data_mut());
-                let mime = mime::lookup(state, &name, from).map(str::to_owned);
+                let full = from == 8 && to == path::FULL_PATH;
+                let file = if full {
+                    name.rsplit('/').next().unwrap_or_default()
+                } else {
+                    &name
+                };
+                #[cfg(target_os = "linux")]
+                if full && let Some(value) = mime::sniff(state, &original, file) {
+                    return Ok(Some(char_array(&mut caller, &base, value.encode_utf16())?));
+                }
+                let mime = mime::lookup(state, file, from).map(str::to_owned);
                 return mime
                     .map(|value| char_array(&mut caller, &base, value.encode_utf16()))
                     .transpose();

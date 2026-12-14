@@ -20,6 +20,7 @@ pub(super) const ENCODER_OBJECT: u32 = OUT + 2;
 const BYTE_BUFFER: u32 = OUT + 3;
 const LEFTOVER: u32 = OUT + 4;
 const FIXED_BUFFER: u32 = OUT + 5;
+pub(super) const MONITOR: u32 = OUT + 6;
 pub(super) const FIELDS: &[ValType] = &[
     PAYLOAD,
     EXTERN,
@@ -27,6 +28,7 @@ pub(super) const FIELDS: &[ValType] = &[
     PAYLOAD,
     ValType::I32,
     ValType::I32,
+    PAYLOAD, // Java 21 only
 ];
 
 pub(super) fn empty_fields() -> [W<'static>; 4] {
@@ -91,7 +93,7 @@ pub(super) fn init<R: Read + Seek>(
         code,
     );
     code.push(W::End);
-    init_lock(class, 1, code);
+    encoder::init_monitor(class, linker, code);
     store(class, OUT, [W::LocalGet(1)], code);
     store(class, ENCODER_OBJECT, [W::LocalGet(2)], code);
     let allocate = static_call(class, BYTES, "allocate", ALLOCATE, linker)?;

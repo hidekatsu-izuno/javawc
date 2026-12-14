@@ -12,10 +12,21 @@ case "$release" in
     21|25) main=RandomWrapperProbe ;;
     *) echo "RandomGenerator requires Java 17 or later" >&2; exit 1 ;;
 esac
-javac --release "$release" -d "$work/classes" "tests/fixtures/$main.java"
-jar cfe "$work/probe.jar" "$main" -C "$work/classes" .
-"$java" -jar "$work/probe.jar" >"$work/expected"
-"$cli" compile --java-version "$release" "$work/probe.jar" -o "$work/probe.wasm"
-"$cli" run "$work/probe.wasm" >"$work/actual"
-diff -u "$work/expected" "$work/actual"
-echo "PASS $main (Java $release)"
+probes=("$main" RandomDistributionProbe)
+if (( release >= 22 )); then probes+=(EquiDoublesProbe); fi
+if [[ ${1:-} == --methods ]]; then probes=(RandomMethodsProbe); fi
+for main in "${probes[@]}"; do
+    mkdir "$work/$main"
+    javac --release "$release" -d "$work/$main" "tests/fixtures/$main.java"
+    jar cfe "$work/probe.jar" "$main" -C "$work/$main" .
+    "$java" -jar "$work/probe.jar" >"$work/expected"
+    "$cli" compile --java-version "$release" "$work/probe.jar" -o "$work/probe.wasm"
+    "$cli" run "$work/probe.wasm" >"$work/actual"
+    if [[ $main == RandomMethodsProbe ]]; then
+        # Reflection does not specify the order of declared methods.
+        LC_ALL=C sort -o "$work/expected" "$work/expected"
+        LC_ALL=C sort -o "$work/actual" "$work/actual"
+    fi
+    diff -u "$work/expected" "$work/actual"
+    echo "PASS $main (Java $release)"
+done

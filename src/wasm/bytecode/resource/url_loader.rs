@@ -2,6 +2,7 @@
 
 mod archive_streams;
 mod class_file;
+pub(super) mod permissions;
 mod resource_cursor;
 mod security;
 
@@ -90,6 +91,12 @@ impl Method {
             "newInstance",
             "([Ljava/net/URL;Ljava/lang/ClassLoader;)Ljava/net/URLClassLoader;",
             Self::Factory(true),
+        ),
+        (
+            LOADER,
+            "getPermissions",
+            security::PERMISSIONS_DESCRIPTOR,
+            Self::Security(security::Method::UrlPermissions),
         ),
         (LOADER, "getURLs", GET_URLS, Self::Urls),
         (LOADER, "addURL", "(Ljava/net/URL;)V", Self::Add),

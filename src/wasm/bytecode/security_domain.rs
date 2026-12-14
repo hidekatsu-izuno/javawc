@@ -64,6 +64,7 @@ pub(super) enum Class {
     PrivilegedException,
     PropertyPermission,
     PropertyPermissionCollection,
+    SocketPermission,
     FilePermission,
     FilePermissionCollection,
     Policy,
@@ -81,7 +82,7 @@ pub(super) enum Class {
 }
 
 impl Class {
-    pub const ALL: [Self; 37] = [
+    pub const ALL: [Self; 38] = [
         Self::ProtectionDomain,
         Self::CodeSource,
         Self::CodeSigner,
@@ -105,6 +106,7 @@ impl Class {
         Self::PrivilegedException,
         Self::PropertyPermission,
         Self::PropertyPermissionCollection,
+        Self::SocketPermission,
         Self::FilePermission,
         Self::FilePermissionCollection,
         Self::Policy,
@@ -146,6 +148,7 @@ impl Class {
             Self::PrivilegedException => "java/security/PrivilegedActionException",
             Self::PropertyPermission => "java/util/PropertyPermission",
             Self::PropertyPermissionCollection => "java/util/PropertyPermissionCollection",
+            Self::SocketPermission => "java/net/SocketPermission",
             Self::FilePermission => "java/io/FilePermission",
             Self::FilePermissionCollection => "java/io/FilePermissionCollection",
             Self::Policy => "java/security/Policy",
@@ -178,6 +181,11 @@ impl Class {
             Self::BasicPermissionCollection => permission::BASIC_COLLECTION_FIELDS,
             Self::PropertyPermission => permission::PROPERTY_FIELDS,
             Self::PropertyPermissionCollection => permission::PROPERTY_COLLECTION_FIELDS,
+            Self::SocketPermission => &[
+                ValType::Ref(wasm_encoder::RefType::EXTERNREF),
+                PAYLOAD,
+                ValType::I32,
+            ],
             Self::FilePermission => permission::FILE_FIELDS,
             Self::FilePermissionCollection => permission::FILE_COLLECTION_FIELDS,
             Self::Provider => provider::FIELDS,
@@ -209,9 +217,10 @@ impl Class {
 
     pub fn parent(self) -> Builtin {
         match self {
-            Self::BasicPermission | Self::FilePermission | Self::AllPermission => {
-                Self::Permission.builtin()
-            }
+            Self::BasicPermission
+            | Self::FilePermission
+            | Self::SocketPermission
+            | Self::AllPermission => Self::Permission.builtin(),
             Self::RuntimePermission | Self::PropertyPermission => Self::BasicPermission.builtin(),
             Self::BasicPermissionCollection
             | Self::PropertyPermissionCollection
@@ -255,6 +264,7 @@ impl Class {
             | Self::LegacySunJsse
             | Self::SunSha1Prng
             | Self::SunNativePrng
+            | Self::SocketPermission
             | Self::FilePermission
             | Self::PropertyPermission
             | Self::Permissions

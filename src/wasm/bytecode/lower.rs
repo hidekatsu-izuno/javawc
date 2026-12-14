@@ -1,5 +1,8 @@
 mod array_loop;
 mod array_temporary;
+mod character_loop;
+mod iterator_step;
+mod sequences;
 mod value_array;
 mod assertions;
 mod decimal_sum;
@@ -396,8 +399,8 @@ pub(super) fn compile<R: Read + Seek>(
                 .take(17)
                 .count(),
         );
-    let mut values = if !legacy && method.handlers.is_empty() && !crate::wasm::split::enabled() {
-        value_array::Plan::analyze(instructions, &starts, signature, link)
+    let mut sequences = if !legacy && method.handlers.is_empty() && !crate::wasm::split::enabled() {
+        sequences::Plan::analyze(instructions, &starts, signature, link)
     } else {
         None
     };
@@ -852,7 +855,7 @@ pub(super) fn compile<R: Read + Seek>(
                 frame.checked_index = Some(frame.stack.len() - 1);
             }
             if guard.is_empty()
-                && let Some(plan) = &mut values
+                && let Some(plan) = &mut sequences
             {
                 plan.record(start + position, before..code.len());
             }
@@ -1038,7 +1041,7 @@ pub(super) fn compile<R: Read + Seek>(
         code.extend([W::End, W::Unreachable, W::End]);
     }
     code.extend([W::Unreachable, W::End]);
-    if let Some(plan) = values {
+    if let Some(plan) = sequences {
         plan.apply(
             link,
             &mut locals,
@@ -1741,6 +1744,11 @@ fn emit<'a, R: Read + Seek>(
                 None
             };
             let last_argument = frame.hint_from_top(1);
+            let literal = last_argument.filter(|hint| {
+                matches!(hint, Hint::StringLiteral(_))
+                    && method.name == CONSTRUCTOR
+                    && frame.facts.known(frame.stack.len())
+            });
             let mut result_hint = None;
             if let CallKind::Interface(count) = kind {
                 ensure!(
@@ -1845,7 +1853,13 @@ fn emit<'a, R: Read + Seek>(
                         None if deferred => {
                             Ok(Some(link.resolved_constructor(owner, *index, method)))
                         }
-                        None => link.construct(owner, method, selected, class),
+                        None => link.construct_with_literal(
+                            owner,
+                            method,
+                            selected,
+                            class,
+                            literal.map(|hint| (hint, &mut *code)),
+                        ),
                     };
                     frame.initialize(receiver, class);
                     target

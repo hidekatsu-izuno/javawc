@@ -132,9 +132,17 @@ pub(super) fn emit<R: Read + Seek>(
         }
         _ => radix(code),
     }
+    let kind = match number.kind {
+        Kind::Float | Kind::Double => abi::SCANNER_FLOAT,
+        Kind::BigDecimal => abi::SCANNER_DECIMAL,
+        _ => abi::SCANNER_INTEGER,
+    };
     for name in ["getDecimalSeparator", "getGroupingSeparator"] {
         field(class, SYMBOLS, 0, code);
         code.push(W::Call(virtual_call(symbols, name, "()C", linker)?));
+        if name == "getDecimalSeparator" {
+            code.push(W::LocalTee(result + 1));
+        }
     }
     code.extend([
         W::Call(linker.import(Import::ScannerNumber)),
@@ -151,8 +159,17 @@ pub(super) fn emit<R: Read + Seek>(
     } else {
         code.extend([W::I32Const(0), W::Return]);
     }
+    code.push(W::End);
+    set_field(class, PLAIN_KIND, code, |code| {
+        code.extend([
+            W::LocalGet(result + 1),
+            W::I32Const(8),
+            W::I32Shl,
+            W::I32Const(kind),
+            W::I32Or,
+        ]);
+    });
     code.extend([
-        W::End,
         W::LocalGet(normalized),
         cast(chars),
         W::StructNew(string),
@@ -290,5 +307,5 @@ pub(super) fn emit<R: Read + Seek>(
     } else {
         W::I32Const(1)
     });
-    Ok(vec![PAYLOAD, ValType::Ref(RefType::ARRAYREF), ty])
+    Ok(vec![PAYLOAD, ValType::Ref(RefType::ARRAYREF), ty, ValType::I32])
 }

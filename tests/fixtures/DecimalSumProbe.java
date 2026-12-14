@@ -25,6 +25,8 @@ public class DecimalSumProbe {
         System.out.println(BigDecimal.valueOf(x).longValueExact());
         System.out.println(BigDecimal.valueOf(x).longValue());
         System.out.println(BigDecimal.valueOf(x).intValue());
+        System.out.println(Float.floatToRawIntBits(BigDecimal.valueOf(x).floatValue()));
+        System.out.println(Double.doubleToRawLongBits(BigDecimal.valueOf(x).doubleValue()));
         System.out.println(effects);
     }
 
@@ -140,16 +142,78 @@ public class DecimalSumProbe {
         return total.scaleByPowerOfTen(2).longValueExact();
     }
 
+    static long halfDown(int[] cents) {
+        BigDecimal total = BigDecimal.valueOf(0, 2);
+        for (int i = 0; i < cents.length; i++)
+            total = total.add(BigDecimal.valueOf(cents[i], 2)
+                    .multiply(BigDecimal.valueOf(107L, 2))
+                    .setScale(2, RoundingMode.HALF_DOWN));
+        return total.scaleByPowerOfTen(2).longValueExact();
+    }
+
+    static long up(int[] cents) {
+        BigDecimal total = BigDecimal.valueOf(0, 2);
+        for (int i = 0; i < cents.length; i++)
+            total = total.add(BigDecimal.valueOf(cents[i], 2)
+                    .multiply(BigDecimal.valueOf(107L, 2))
+                    .setScale(2, RoundingMode.UP));
+        return total.scaleByPowerOfTen(2).longValueExact();
+    }
+
+    static long down(int[] cents) {
+        BigDecimal total = BigDecimal.valueOf(0, 2);
+        for (int i = 0; i < cents.length; i++)
+            total = total.add(BigDecimal.valueOf(cents[i], 2)
+                    .multiply(BigDecimal.valueOf(107L, 2))
+                    .setScale(2, RoundingMode.DOWN));
+        return total.scaleByPowerOfTen(2).longValueExact();
+    }
+
+    static long ceiling(int[] cents) {
+        BigDecimal total = BigDecimal.valueOf(0, 2);
+        for (int i = 0; i < cents.length; i++)
+            total = total.add(BigDecimal.valueOf(cents[i], 2)
+                    .multiply(BigDecimal.valueOf(107L, 2))
+                    .setScale(2, RoundingMode.CEILING));
+        return total.scaleByPowerOfTen(2).longValueExact();
+    }
+
+    static long floor(int[] cents) {
+        BigDecimal total = BigDecimal.valueOf(0, 2);
+        for (int i = 0; i < cents.length; i++)
+            total = total.add(BigDecimal.valueOf(cents[i], 2)
+                    .multiply(BigDecimal.valueOf(107L, 2))
+                    .setScale(2, RoundingMode.FLOOR));
+        return total.scaleByPowerOfTen(2).longValueExact();
+    }
+
+    static long exactRate(int[] cents) {
+        BigDecimal total = BigDecimal.valueOf(0, 2);
+        for (int i = 0; i < cents.length; i++)
+            total = total.add(BigDecimal.valueOf(cents[i], 2)
+                    .multiply(BigDecimal.valueOf(107L, 2))
+                    .setScale(2, RoundingMode.UNNECESSARY));
+        return total.scaleByPowerOfTen(2).longValueExact();
+    }
+
     public static void main(String[] args) {
         int[] items = {Integer.MIN_VALUE, Integer.MIN_VALUE, 1, -42};
         System.out.println(tax(new int[0]));
         System.out.println(tax(new int[]{50, 50}));
+        System.out.println(exactRate(new int[]{100, -200}));
+        try {
+            System.out.println(exactRate(new int[]{100, -1, 1}));
+            throw new AssertionError("rounding required");
+        } catch (ArithmeticException expected) {
+            System.out.println(expected.getMessage());
+        }
         System.out.println(bound(items));
         System.out.println(large(items));
-        for (int x : new int[]{0, 1, 2, 3, 49, 50, 51, 149, 150, 151,
+        for (int x : new int[]{0, 1, 2, 3, 49, 50, 51, 100, -100, 149, 150, 151,
                 -1, -2, -3, -49, -50, -51, -149, -150, -151, Integer.MIN_VALUE, Integer.MAX_VALUE}) {
             int[] row = {x};
-            System.out.println(tax(row) + " " + negativeRate(row) + " " + halfUp(row));
+            System.out.println(tax(row) + " " + negativeRate(row) + " " + halfUp(row)
+                     + " " + halfDown(row) + " " + up(row) + " " + down(row) + " " + ceiling(row) + " " + floor(row));
         }
         System.out.println(sum(items));
         System.out.println(subtract(items));
@@ -173,6 +237,8 @@ public class DecimalSumProbe {
         }
         immediate(Long.MIN_VALUE, Integer.MIN_VALUE);
         immediate(Long.MAX_VALUE, Integer.MAX_VALUE);
+        immediate((1L << 62) + (1L << 38) + 1, 0);
+        immediate(-((1L << 53) + 3), 0);
         immediate(0, -2);
         immediate(-1, 2);
         immediate(1, 0);

@@ -32,13 +32,14 @@ public class UserViewProbe {
             view.read("data", small);
             throw new AssertionError();
         } catch (FileSystemException expected) {
+            System.out.println(expected.getMessage() + "/" + expected.getReason());
             System.out.println(expected.getFile() + "/" + small.position());
         }
         try {
             view.read("data", ByteBuffer.allocate(4).asReadOnlyBuffer());
             throw new AssertionError();
         } catch (IllegalArgumentException expected) {
-            System.out.println("readonly");
+            System.out.println(expected.getMessage());
         }
         view.delete("a,b");
         System.out.println(names.size() + "/" + view.list().size());
@@ -46,7 +47,19 @@ public class UserViewProbe {
             view.delete("a,b");
             throw new AssertionError();
         } catch (FileSystemException expected) {
-            System.out.println("missing");
+            System.out.println(expected.getMessage() + "/" + expected.getReason());
+        }
+        try {
+            view.size("名前なし");
+            throw new AssertionError();
+        } catch (FileSystemException expected) {
+            System.out.println(expected.getMessage() + "/" + expected.getReason());
+        }
+        try {
+            view.read("a,b", small);
+            throw new AssertionError();
+        } catch (FileSystemException expected) {
+            System.out.println(expected.getMessage() + "/" + expected.getReason() + "/" + small.position());
         }
         Path link = Files.createSymbolicLink(Paths.get("link"), path);
         UserDefinedFileAttributeView nofollow = path.getFileSystem().provider()

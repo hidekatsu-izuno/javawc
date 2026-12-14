@@ -43,14 +43,29 @@ pub(crate) const ANNOTATION: u16 = 0x2000;
 pub(crate) const ENUM: u16 = 0x4000;
 pub(super) const RUNTIME_BINDING: &str = "JavawcRuntimeBinding";
 
-/// Ordered top-level attribute names for java.lang.classfile readers only.
+/// Ordered attribute names for java.lang.classfile readers only.
 #[derive(Default)]
 pub(crate) struct ModelAttributes {
     pub class: Vec<String>,
     pub fields: Vec<Vec<String>>,
     pub methods: Vec<Vec<String>>,
+    pub code: Vec<ModelCode>,
     pub inner_classes: Vec<InnerClassInfo>,
     pub annotations: Vec<(ModelOwner, ModelAnnotation)>,
+}
+
+#[derive(Default)]
+pub(crate) struct ModelCode {
+    pub attributes: Vec<String>,
+    pub variables: Vec<ModelVariable>,
+}
+pub(crate) struct ModelVariable {
+    pub generic: bool,
+    pub slot: u16,
+    pub start: usize,
+    pub end: usize,
+    pub name: String,
+    pub descriptor: String,
 }
 
 pub(crate) enum ModelAnnotation {
@@ -494,8 +509,7 @@ impl ClassFile {
             );
             let mut constant = None;
             let mut signature = None;
-            let mut visible_annotations = None;
-            let mut visible_type_annotations = None;
+            let mut annotations = AnnotationAttributes::default();
             if let Some(model) = model.as_mut() {
                 model.fields.push(Vec::new());
             }
@@ -521,11 +535,9 @@ impl ClassFile {
                     checks.constant(&pool, index, &descriptor)?;
                     constant = Some(index);
                 } else if attribute == "Signature" {
-                    read_signature(&pool, &mut signature, bytes, &checks, SignatureOwner::Field)?;
-                } else if attribute == "RuntimeVisibleAnnotations" {
-                    read_visible_annotations(&mut visible_annotations, bytes)?;
-                } else if attribute == "RuntimeVisibleTypeAnnotations" {
-                    read_type_annotations(&mut visible_type_annotations, bytes)?;
+                    read_signature(&pool, &mut signature, bytes, &checks, AttributeOwner::Field)?;
+                } else {
+                    annotations.read(attribute, bytes, &checks, AttributeOwner::Field)?;
                 }
                 Ok(())
             })?;
@@ -535,8 +547,8 @@ impl ClassFile {
                 descriptor,
                 constant,
                 signature,
-                visible_annotations,
-                visible_type_annotations,
+                visible_annotations: annotations.visible,
+                visible_type_annotations: annotations.types,
             });
         }
         let mut methods = Vec::new();
@@ -563,12 +575,10 @@ impl ClassFile {
             let mut exceptions = None;
             let mut exception_indices = Vec::new();
             let mut parameters = None;
-            let mut parameter_annotations = None;
-            let mut annotation_default = None;
-            let mut visible_annotations = None;
-            let mut visible_type_annotations = None;
+            let mut annotations = AnnotationAttributes::default();
             if let Some(model) = model.as_mut() {
                 model.methods.push(Vec::new());
+                model.code.push(ModelCode::default());
             }
             attributes_with_input(&pool, &mut input, |attribute, bytes, remaining| {
                 if let Some(model) = model.as_mut() {
@@ -581,8 +591,14 @@ impl ClassFile {
                     );
                     ensure!(code.is_none(), invalid("Multiple Code attributes".into()));
                     code = Some(
-                        read_code(&pool, bytes, &checks)
-                            .with_context(|| format!("{name}{descriptor}"))?,
+                        read_code(
+                            &pool,
+                            remaining,
+                            bytes.len(),
+                            &checks,
+                            model.as_mut().and_then(|m| m.code.last_mut()),
+                        )
+                        .with_context(|| format!("{name}{descriptor}"))?,
                     );
                 } else if attribute == "Signature" {
                     read_signature(
@@ -590,7 +606,7 @@ impl ClassFile {
                         &mut signature,
                         bytes,
                         &checks,
-                        SignatureOwner::Method,
+                        AttributeOwner::Method,
                     )?;
                 } else if attribute == "Exceptions" {
                     ensure!(
@@ -625,8 +641,7 @@ impl ClassFile {
                         parameters.is_none(),
                         invalid("Multiple MethodParameters attributes".into())
                     );
-                    let mut attribute = Reader::new(bytes);
-                    let count = attribute.u8()?;
+                    let count = bytes.first().copied().unwrap_or_default();
                     ensure!(
                         bytes.len() == 1 + usize::from(count) * 4,
                         ClassFormatFailure::Member(format!(
@@ -634,27 +649,14 @@ impl ClassFile {
                             bytes.len()
                         ))
                     );
+                    let mut attribute = Reader::new(&bytes[1..]);
                     parameters = Some(
                         (0..count)
                             .map(|_| Ok((attribute.u16()?, attribute.u16()?)))
                             .collect::<Result<Vec<_>>>()?,
                     );
-                } else if attribute == "RuntimeVisibleParameterAnnotations" {
-                    ensure!(
-                        parameter_annotations.is_none(),
-                        "duplicate RuntimeVisibleParameterAnnotations attribute"
-                    );
-                    parameter_annotations = Some(bytes.to_vec());
-                } else if attribute == "AnnotationDefault" {
-                    ensure!(
-                        annotation_default.is_none(),
-                        "duplicate AnnotationDefault attribute"
-                    );
-                    annotation_default = Some(bytes.to_vec());
-                } else if attribute == "RuntimeVisibleAnnotations" {
-                    read_visible_annotations(&mut visible_annotations, bytes)?;
-                } else if attribute == "RuntimeVisibleTypeAnnotations" {
-                    read_type_annotations(&mut visible_type_annotations, bytes)?;
+                } else {
+                    annotations.read(attribute, bytes, &checks, AttributeOwner::Method)?;
                 }
                 Ok(())
             })?;
@@ -680,10 +682,10 @@ impl ClassFile {
                     target.map(|(release, _)| release) != Some(JavaVersion::Java8)
                         || !entries.is_empty()
                 }),
-                parameter_annotations,
-                annotation_default,
-                visible_annotations,
-                visible_type_annotations,
+                parameter_annotations: annotations.parameters,
+                annotation_default: annotations.default_value,
+                visible_annotations: annotations.visible,
+                visible_type_annotations: annotations.types,
             });
         }
         let mut nest_host = None;
@@ -709,8 +711,7 @@ impl ClassFile {
         let mut declared_member_classes = Vec::new();
         let mut bootstraps = None;
         let mut source_file = None;
-        let mut visible_annotations = None;
-        let mut visible_type_annotations = None;
+        let mut annotations = AnnotationAttributes::default();
         let mut module = None;
         let mut signature = None;
         let mut module_packages = None;
@@ -742,7 +743,7 @@ impl ClassFile {
                         &mut signature,
                         bytes,
                         &checks,
-                        SignatureOwner::Class,
+                        AttributeOwner::Class,
                     );
                 }
                 "Module" if version.major >= 53 => {
@@ -893,14 +894,6 @@ impl ClassFile {
                         ))
                     })?);
                 }
-                "RuntimeVisibleAnnotations" => {
-                    read_visible_annotations(&mut visible_annotations, bytes)?;
-                    return Ok(());
-                }
-                "RuntimeVisibleTypeAnnotations" => {
-                    read_type_annotations(&mut visible_type_annotations, bytes)?;
-                    return Ok(());
-                }
                 "ModulePackages" if version.major >= 53 && access & MODULE != 0 => {
                     ensure!(
                         module_packages.is_none(),
@@ -946,13 +939,21 @@ impl ClassFile {
                     nest_members = Some(classes(&mut value, "Nest member class_info_index")?);
                 }
                 "BootstrapMethods" if version.major >= 51 => {
-                    ensure!(bootstraps.is_none(), "duplicate BootstrapMethods attribute");
+                    ensure!(bootstraps.is_none(), duplicate());
+                    ensure!(
+                        bytes.len() >= 2,
+                        invalid(format!(
+                            "Invalid BootstrapMethods attribute length {}",
+                            bytes.len()
+                        ))
+                    );
                     let count = value.u16()?;
                     ensure!(
                         max_bootstrap.is_none_or(|index| index < count),
                         invalid("Short length on BootstrapMethods".into())
                     );
-                    let mut methods = Vec::with_capacity(usize::from(count));
+                    let mut methods =
+                        Vec::with_capacity(usize::from(count).min(value.rest.len() / 4));
                     for _ in 0..count {
                         let handle = value.u16()?;
                         if target.is_some() {
@@ -966,8 +967,13 @@ impl ClassFile {
                                 ))
                             );
                         }
-                        let mut arguments = Vec::new();
-                        for _ in 0..value.u16()? {
+                        let argument_count = value.u16()?;
+                        ensure!(
+                            usize::from(argument_count) <= value.rest.len() / 2,
+                            invalid("Invalid BootstrapMethods num_bootstrap_methods or num_bootstrap_arguments value".into())
+                        );
+                        let mut arguments = Vec::with_capacity(usize::from(argument_count));
+                        for _ in 0..argument_count {
                             let index = value.u16()?;
                             if target.is_some() {
                                 ensure!(
@@ -983,9 +989,13 @@ impl ClassFile {
                         }
                         methods.push(BootstrapMethod { handle, arguments });
                     }
+                    ensure!(
+                        value.is_empty(),
+                        invalid("Bad length on BootstrapMethods".into())
+                    );
                     bootstraps = Some(methods);
                 }
-                _ => return Ok(()),
+                _ => return annotations.read(attribute, bytes, &checks, AttributeOwner::Class),
             }
             value.finish()
         })?;
@@ -1037,8 +1047,8 @@ impl ClassFile {
                 record,
                 permitted_subclasses,
                 bootstraps: bootstraps.unwrap_or_default(),
-                visible_annotations,
-                visible_type_annotations,
+                visible_annotations: annotations.visible,
+                visible_type_annotations: annotations.types,
                 pool,
             },
             input.offset(),
@@ -1303,6 +1313,13 @@ impl ClassFile {
         Ok((self.member_ref(class, member)?, interface, class))
     }
 
+    pub(crate) fn bootstrap_index(&self, index: u16) -> Option<u16> {
+        match *self.pool.entry(index).ok()? {
+            Constant::InvokeDynamic(i, _) | Constant::Dynamic(i, _) => Some(i),
+            _ => None,
+        }
+    }
+
     pub fn dynamic_call(&self, index: u16) -> Result<DynamicCall<'_>> {
         let Constant::InvokeDynamic(bootstrap, member) = *self.pool.entry(index)? else {
             bail!("constant #{index} is not an InvokeDynamic");
@@ -1415,7 +1432,7 @@ impl ClassFile {
     }
 }
 
-enum SignatureOwner {
+enum AttributeOwner {
     Class,
     Field,
     Method,
@@ -1427,9 +1444,9 @@ fn read_signature(
     signature: &mut Option<String>,
     bytes: &[u8],
     checks: &format::MemberChecks<'_>,
-    owner: SignatureOwner,
+    owner: AttributeOwner,
 ) -> Result<()> {
-    use SignatureOwner::*;
+    use AttributeOwner::*;
     let invalid = |reason| ClassFormatFailure::InClass(reason, checks.class.into());
     if signature.is_some() && !checks.java8 {
         let suffix = match owner {
@@ -1465,22 +1482,65 @@ fn read_signature(
     Ok(())
 }
 
-fn read_visible_annotations(attribute: &mut Option<Vec<u8>>, bytes: &[u8]) -> Result<()> {
-    ensure!(
-        attribute.is_none(),
-        "duplicate RuntimeVisibleAnnotations attribute"
-    );
-    *attribute = Some(bytes.to_vec());
-    Ok(())
+// Invisible annotations are not exposed by reflection. We still need to
+// remember their presence to validate subsequent attributes of the same kind.
+#[derive(Default)]
+struct AnnotationAttributes {
+    visible: Option<Vec<u8>>,
+    types: Option<Vec<u8>>,
+    parameters: Option<Vec<u8>>,
+    default_value: Option<Vec<u8>>,
+    invisible: bool,
+    invisible_types: bool,
+    invisible_parameters: bool,
 }
 
-fn read_type_annotations(attribute: &mut Option<Vec<u8>>, bytes: &[u8]) -> Result<()> {
-    ensure!(
-        attribute.is_none(),
-        "duplicate RuntimeVisibleTypeAnnotations attribute"
-    );
-    *attribute = Some(bytes.to_vec());
-    Ok(())
+impl AnnotationAttributes {
+    fn read(
+        &mut self,
+        name: &str,
+        bytes: &[u8],
+        checks: &format::MemberChecks<'_>,
+        owner: AttributeOwner,
+    ) -> Result<()> {
+        use AttributeOwner::*;
+        if checks.major < 49 {
+            return Ok(());
+        }
+        let method = matches!(owner, Method);
+        let (duplicate, type_use) = match name {
+            "RuntimeVisibleAnnotations" => (self.visible.replace(bytes.to_vec()).is_some(), false),
+            "RuntimeInvisibleAnnotations" => (std::mem::replace(&mut self.invisible, true), false),
+            "RuntimeVisibleTypeAnnotations" => (self.types.replace(bytes.to_vec()).is_some(), true),
+            "RuntimeInvisibleTypeAnnotations" => {
+                (std::mem::replace(&mut self.invisible_types, true), true)
+            }
+            "RuntimeVisibleParameterAnnotations" if method => {
+                (self.parameters.replace(bytes.to_vec()).is_some(), false)
+            }
+            "RuntimeInvisibleParameterAnnotations" if method => (
+                std::mem::replace(&mut self.invisible_parameters, true),
+                false,
+            ),
+            "AnnotationDefault" if method => {
+                (self.default_value.replace(bytes.to_vec()).is_some(), false)
+            }
+            _ => return Ok(()),
+        };
+        if duplicate && (type_use || !checks.java8) {
+            let suffix = match owner {
+                Class => "",
+                Field => " for field",
+                Method => " for method",
+                RecordComponent => " for Record component",
+            };
+            bail!(ClassFormatFailure::InClass(
+                format!("Multiple {name} attributes{suffix}"),
+                checks.class.into()
+            ));
+        }
+        Ok(())
+    }
 }
 
 fn read_record(
@@ -1504,8 +1564,7 @@ fn read_record(
                 .with_context(|| invalid(index, "descriptor"))?;
             checks.variable(&name, &descriptor)?;
             let mut signature = None;
-            let mut visible_annotations = None;
-            let mut visible_type_annotations = None;
+            let mut annotations = AnnotationAttributes::default();
             attributes(pool, input, |attribute, bytes| {
                 if attribute == "Signature" {
                     read_signature(
@@ -1513,12 +1572,10 @@ fn read_record(
                         &mut signature,
                         bytes,
                         checks,
-                        SignatureOwner::RecordComponent,
+                        AttributeOwner::RecordComponent,
                     )?;
-                } else if attribute == "RuntimeVisibleAnnotations" {
-                    read_visible_annotations(&mut visible_annotations, bytes)?;
-                } else if attribute == "RuntimeVisibleTypeAnnotations" {
-                    read_type_annotations(&mut visible_type_annotations, bytes)?;
+                } else {
+                    annotations.read(attribute, bytes, checks, AttributeOwner::RecordComponent)?;
                 }
                 Ok(())
             })?;
@@ -1526,8 +1583,8 @@ fn read_record(
                 name,
                 descriptor,
                 signature,
-                visible_annotations,
-                visible_type_annotations,
+                visible_annotations: annotations.visible,
+                visible_type_annotations: annotations.types,
             })
         })
         .collect()
@@ -1672,9 +1729,17 @@ fn attributes_with_input(
     Ok(())
 }
 
-fn read_code(pool: &Pool, bytes: &[u8], checks: &format::MemberChecks<'_>) -> Result<Code> {
+fn read_code(
+    pool: &Pool,
+    remaining: &[u8],
+    declared_length: usize,
+    checks: &format::MemberChecks<'_>,
+    mut model: Option<&mut ModelCode>,
+) -> Result<Code> {
     let invalid = |reason| ClassFormatFailure::InClass(reason, checks.class.into());
-    let mut input = Reader::new(bytes);
+    // Like Exceptions, Code is decoded from an independent classfile cursor.
+    // Check its declared size after parsing the nested attributes.
+    let mut input = Reader::new(remaining);
     let max_stack = input.u16()?;
     let max_locals = input.u16()?;
     let length = input.u32()? as usize;
@@ -1718,10 +1783,13 @@ fn read_code(pool: &Pool, bytes: &[u8], checks: &format::MemberChecks<'_>) -> Re
     let mut local_names = Vec::new();
     let mut seen_locals = std::collections::HashSet::new();
     attributes(pool, &mut input, |name, bytes| {
-        if name == "StackMapTable" {
+        if let Some(m) = model.as_mut() {
+            m.attributes.push(name.to_owned())
+        }
+        if name == "StackMapTable" && checks.major >= 50 {
             ensure!(
                 stack_map.replace(bytes.to_vec()).is_none(),
-                "duplicate StackMapTable attribute"
+                invalid("Multiple StackMapTable attributes".into())
             );
         }
         if name == "LocalVariableTable" || (name == "LocalVariableTypeTable" && checks.major >= 49)
@@ -1757,6 +1825,16 @@ fn read_code(pool: &Pool, bytes: &[u8], checks: &format::MemberChecks<'_>) -> Re
                         "Signature index {signature_index} in {name} has bad constant type"
                     ))
                 })?;
+                if let Some(m) = model.as_mut() {
+                    m.variables.push(ModelVariable {
+                        generic: name == "LocalVariableTypeTable",
+                        slot,
+                        start,
+                        end,
+                        name: variable.to_string(),
+                        descriptor: signature.to_string(),
+                    });
+                }
                 // Generic signatures carry type variables. Their erased descriptors
                 // and slot widths are recorded in the LocalVariableTable.
                 let width = if name == "LocalVariableTable" {
@@ -1797,7 +1875,10 @@ fn read_code(pool: &Pool, bytes: &[u8], checks: &format::MemberChecks<'_>) -> Re
         }
         Ok(())
     })?;
-    input.finish()?;
+    ensure!(
+        input.offset() == declared_length,
+        invalid("Code segment has wrong length".into())
+    );
     lines.sort_by_key(|&(offset, _)| offset);
     Ok(Code {
         max_stack,

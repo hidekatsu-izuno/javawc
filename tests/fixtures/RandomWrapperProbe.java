@@ -13,6 +13,9 @@ public class RandomWrapperProbe {
         public int nextInt(int origin, int bound) { return origin + 1; }
         public float nextFloat(float bound) { return bound / 2; }
         public double nextDouble(double origin, double bound) { return origin + 0.125; }
+        public double nextGaussian() { return 3.25; }
+        public double nextGaussian(double mean, double stddev) { return mean - 2 * stddev; }
+        public double nextExponential() { return 0.375; }
         public IntStream ints(long size) { return IntStream.of(7, 8, 9).limit(size); }
         public String toString() { return "source"; }
     }
@@ -20,7 +23,7 @@ public class RandomWrapperProbe {
     static class Child extends Source {}
     static class Derived extends Random {}
 
-    public static void main(String[] args) {
+    public static void main(String[] args) throws Exception {
         System.out.println(new Source().isDeprecated());
         System.out.println(new Child().isDeprecated());
         System.out.println(new Random().isDeprecated());
@@ -64,6 +67,15 @@ public class RandomWrapperProbe {
         System.out.println(Double.doubleToRawLongBits(wrapped.nextDouble(-20, 12)));
         System.out.println(Arrays.toString(wrapped.ints(2).toArray()));
         System.out.println(Arrays.toString(wrapped.longs(3, 10, 100).toArray()));
+        System.out.println(wrapped.nextGaussian());
+        System.out.println(wrapped.nextGaussian(20, 4));
+        System.out.println(wrapped.nextExponential());
         System.out.println(source.state);
+        try (java.io.ObjectOutputStream out = new java.io.ObjectOutputStream(new java.io.ByteArrayOutputStream())) {
+            out.writeObject(wrapped);
+            throw new AssertionError("Random wrapper must reject serialization");
+        } catch (java.io.NotSerializableException | NullPointerException expected) {
+            System.out.println(expected.getClass().getName() + " " + expected.getMessage());
+        }
     }
 }

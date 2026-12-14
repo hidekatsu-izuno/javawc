@@ -138,13 +138,16 @@ impl Class {
         }
     }
 
-    pub fn fields(self) -> &'static [ValType] {
+    pub fn fields(self, release: u16) -> &'static [ValType] {
         match self {
             Self::Writer => &[PAYLOAD, PAYLOAD],
             Self::FilterWriter => &[PAYLOAD],
             Self::BufferedWriter => &[PAYLOAD, PAYLOAD, ValType::I32],
             Self::CharArrayWriter => char_array::FIELDS,
-            Self::OutputStreamWriter => supplied_encoder::FIELDS,
+            Self::OutputStreamWriter if release == 21 => supplied_encoder::FIELDS,
+            Self::OutputStreamWriter => {
+                &supplied_encoder::FIELDS[..supplied_encoder::FIELDS.len() - 1]
+            }
             Self::PrintWriter => &[PAYLOAD, PAYLOAD, ValType::I32, ValType::I32, PAYLOAD],
             Self::PipedWriter => pipe::FIELDS,
             Self::ServletWriter => &[ValType::I64],
@@ -472,27 +475,27 @@ impl Method {
             }
         };
         let params = match (self.owner, self.op) {
-            (BufferedWriter, Op::Write(input))
+            (BufferedWriter | OutputStreamWriter, Op::Write(input))
             | (
                 PrintWriter,
                 Op::Write(input @ (Input::Unit | Input::TextRange | Input::CharRange)),
             )
-            | (Writer | OutputStreamWriter, Op::Write(input @ (Input::Unit | Input::TextRange))) => {
-                Some(input.params())
-            }
-            (BufferedWriter | PrintWriter, Op::Change(_)) | (PrintWriter, Op::NewLine) => Some(1),
+            | (Writer, Op::Write(input @ (Input::Unit | Input::TextRange))) => Some(input.params()),
+            (BufferedWriter | PrintWriter | OutputStreamWriter, Op::Change(_))
+            | (PrintWriter, Op::NewLine) => Some(1),
             _ => None,
         };
         let locals = if let Some(params) = params {
-            documents::synchronize(
-                body,
-                params,
-                None,
-                locals,
-                get(class, LOCK, 0),
-                linker,
-                &mut code,
-            )
+            let lock = if self.owner == OutputStreamWriter {
+                if linker.classes.target_release() == 21 {
+                    get(class, supplied_encoder::MONITOR, 0).to_vec()
+                } else {
+                    vec![W::LocalGet(0)]
+                }
+            } else {
+                get(class, LOCK, 0).to_vec()
+            };
+            documents::synchronize(body, params, None, locals, lock, linker, &mut code)
         } else {
             locals
         };

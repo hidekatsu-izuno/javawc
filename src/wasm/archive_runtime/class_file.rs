@@ -8,6 +8,7 @@ pub const FIELD: i32 = 1;
 pub const METHOD: i32 = 2;
 pub const INTERFACE: i32 = 3;
 pub const INNER_CLASS: i32 = 4;
+pub const CODE: i32 = 6;
 
 pub const FLAGS: i32 = 0;
 pub const MAJOR: i32 = 1;
@@ -97,11 +98,18 @@ attributes!(
 const _: () = assert!(AttributeKind::Unknown as i32 == 26);
 
 mod annotations;
+use crate::wasm::bytecode::decoded;
 pub use annotations::{
     CHILD, DEFAULT_VALUE, HIGH, INVISIBLE, INVISIBLE_PARAMETERS, LOW, NODE, TAG, VALUE, VISIBLE,
     VISIBLE_PARAMETERS,
 };
-pub struct ReadModel(ClassFile, ModelAttributes, annotations::Table);
+use std::sync::OnceLock;
+pub struct ReadModel(
+    ClassFile,
+    ModelAttributes,
+    annotations::Table,
+    Vec<OnceLock<Option<decoded::Table>>>,
+);
 
 impl ReadModel {
     pub fn parse(bytes: &[u8]) -> Result<Self, String> {
@@ -118,7 +126,8 @@ impl ReadModel {
         ClassFile::read_model(bytes)
             .map(|(class, mut attributes)| {
                 let table = annotations::Table::new(&mut attributes);
-                Self(class, attributes, table)
+                let code = class.methods.iter().map(|_| OnceLock::new()).collect();
+                Self(class, attributes, table, code)
             })
             .map_err(|error| {
                 let reason = error.root_cause().to_string();
@@ -135,14 +144,41 @@ impl ReadModel {
             CLASS => &self.1.class,
             FIELD => self.1.fields.get(index)?,
             METHOD => self.1.methods.get(index)?,
+            CODE => &self.1.code.get(index)?.attributes,
             _ => return None,
         })
+    }
+
+    fn instructions(&self, category: i32) -> Option<&decoded::Table> {
+        let method = usize::try_from(category - decoded::BASE).ok()?;
+        self.3
+            .get(method)?
+            .get_or_init(|| decoded::Table::read(&self.0, method, self.1.code.get(method)?).ok())
+            .as_ref()
     }
 
     pub fn number(&self, category: i32, property: i32, index: i32) -> Option<i32> {
         let class = &self.0;
         let index = usize::try_from(index).ok()?;
         Some(match (category, property) {
+            (c, _) if c >= decoded::BASE => {
+                if property == decoded::BYTE {
+                    return self
+                        .0
+                        .methods
+                        .get((c - decoded::BASE) as usize)?
+                        .code
+                        .as_ref()?
+                        .bytes
+                        .get(index)
+                        .copied()
+                        .map(i32::from);
+                }
+                if property == decoded::COUNT && self.instructions(c).is_none() {
+                    return Some(-1);
+                }
+                return self.instructions(c)?.number(property, index);
+            }
             (NODE, _) => return self.2.number(index, property),
             (
                 _,
@@ -184,6 +220,15 @@ impl ReadModel {
         self.attributes(category, index)?
             .get((property - base) as usize)
             .map(String::as_str)
+    }
+
+    /// Encoded JVM constants may contain unpaired surrogate code units.
+    pub fn code_text(&self, category: i32, property: i32, index: i32) -> Option<&[u16]> {
+        if category < decoded::BASE {
+            return None;
+        }
+        self.instructions(category)?
+            .text(property, usize::try_from(index).ok()?)
     }
 
     pub fn annotation_text(&self, index: i32, property: i32) -> Option<&[u16]> {

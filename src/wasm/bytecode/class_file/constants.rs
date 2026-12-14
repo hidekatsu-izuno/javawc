@@ -19,6 +19,8 @@ macro_rules! descriptors {
 // the CD_void instance created during the same initialization.
 descriptors! {
     "MTD_void" => "()V",
+    "NULL" => "",
+    "BSM_NULL_CONSTANT" => "",
     "CD_Object" => "Ljava/lang/Object;",
     "CD_String" => "Ljava/lang/String;",
     "CD_Class" => "Ljava/lang/Class;",
@@ -72,7 +74,11 @@ pub(in crate::wasm::bytecode) fn names(release: u16) -> &'static [&'static str] 
 }
 
 pub(in crate::wasm::bytecode) fn field_type(name: &str) -> Builtin {
-    if name == "MTD_void" {
+    if name == "NULL" {
+        ConstantDesc.builtin()
+    } else if name == "BSM_NULL_CONSTANT" {
+        DIRECT
+    } else if name == "MTD_void" {
         MethodTypeDesc.builtin()
     } else {
         ClassDesc.builtin()
@@ -84,6 +90,17 @@ pub(in crate::wasm::bytecode) fn emit<R: Read + Seek>(
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) {
+    if matches!(name, "NULL" | "BSM_NULL_CONSTANT") {
+        let class = if name == "NULL" {
+            NullDescriptor
+        } else {
+            NullBootstrap
+        };
+        code.push(W::StructNewDefault(
+            linker.builtin_instance(class.builtin()),
+        ));
+        return;
+    }
     code.push(W::Call(word(descriptor(name), linker)));
     let symbol = if name == "MTD_void" {
         let void = linker.object_constant(OWNER, "CD_void");
@@ -152,4 +169,38 @@ pub(super) fn wrap<R: Read + Seek>(
         code.push(W::End);
     }
     Ok(())
+}
+
+pub(super) const DIRECT: Builtin =
+    Builtin::MemberEntry(super::super::memberentry::Class::DirectMethodHandleDesc);
+
+// ACONST_NULL is a symbolic constant. Do not erase its descriptor to a Java
+// null until resolveConstantDesc is called.
+pub(super) fn null_value<R: Read + Seek>(
+    name: &str,
+    receiver: u32,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    const DESCRIPTOR: &str = "(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/Class;)Ljava/lang/Object;";
+    match name{
+        "constantName"=>c.push(W::Call(word("_",l))),
+        "constantType"|"bootstrapMethod"|"owner"=>{
+            let key=match name{"constantType"=>"CD_Object","bootstrapMethod"=>"BSM_NULL_CONSTANT",_=>"CD_ConstantBootstraps"};
+            let f=l.object_constant(OWNER,key);
+            c.extend([W::Call(l.initialize(f.owner)),W::GlobalGet(f.index)])
+        }
+        "bootstrapArgs"=>c.extend([W::I32Const(0),W::ArrayNewDefault(l.classes.load("[Ljava/lang/constant/ConstantDesc;")?)]),
+        "bootstrapArgsList"=>c.push(W::Call(static_call(receiver,Builtin::Collections(Collection::List),"of","()Ljava/util/List;",l)?)),
+        "resolve"=>{nonnull(1,l,c);c.push(W::RefNull(NULL_REF))}
+        "description"=>c.push(W::Call(word("DynamicConstantDesc[ConstantBootstraps::nullConstant()Object]",l))),
+        "methodName"=>c.push(W::Call(word("nullConstant",l))),
+        "refKind"=>c.push(W::I32Const(6)),
+        "isOwnerInterface"=>c.push(W::I32Const(0)),
+        "lookupDescriptor"=>c.push(W::Call(word(DESCRIPTOR,l))),
+        "invocationType"=>c.extend([W::Call(word(DESCRIPTOR,l)),W::Call(static_call(receiver,MethodTypeDesc.builtin(),"ofDescriptor","(Ljava/lang/String;)Ljava/lang/constant/MethodTypeDesc;",l)?)]),
+        "bootstrapText"=>c.push(W::Call(word("MethodHandleDesc[STATIC/ConstantBootstraps::nullConstant(MethodHandles$Lookup,String,Class)Object]",l))),
+        _=>unreachable!(),
+    }
+    Ok(vec![])
 }

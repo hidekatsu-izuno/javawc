@@ -724,22 +724,32 @@ pub(in crate::runtime_cli) fn bind_module<T: 'static>(
 ) -> anyhow::Result<()> {
     use javawc::wasm::archive_runtime::{Import, MODULE};
     for import in module.imports().filter(|i| i.module() == MODULE) {
-        let Some(release) = import.name().strip_prefix(Import::ArrayListStep.name())
-            .and_then(|suffix| suffix.strip_prefix('/')) else { continue };
+        let Some((name, release)) = import.name().split_once('/') else {
+            continue;
+        };
+        if name != Import::ArrayListStep.name() && name != Import::CharacterLoop.name() {
+            continue;
+        }
         if linker.get(store.as_context_mut(), MODULE, import.name()).is_ok() {
             continue;
         }
         let target = release.parse().map_err(anyhow::Error::msg)?;
-        let bytes = javawc::wasm::compile_array_list_step(target)?;
+        let (bytes, export) = if name == Import::ArrayListStep.name() {
+            (javawc::wasm::compile_array_list_step(target)?, "step")
+        } else {
+            (javawc::java::identifier::compile_loop_table(target)?, "property")
+        };
         let mut context = store.as_context_mut();
         let cache = state(context.data_mut()).aot_cache.as_ref();
         let (compiled, _) = super::super::compilation::compile_module(linker.engine(), &bytes, cache);
         let compiled = compiled.map_err(|e| anyhow::anyhow!("{e:#}"))?;
         let instance = wasmtime::Instance::new(store.as_context_mut(), &compiled, &[])
             .map_err(|e| anyhow::anyhow!("{e:#}"))?;
-        let step = instance.get_func(store.as_context_mut(), "step")
-            .ok_or_else(|| anyhow::anyhow!("missing ArrayList step export"))?;
-        linker.define(store.as_context_mut(), MODULE, import.name(), step)
+        let function = instance
+            .get_func(store.as_context_mut(), export)
+            .ok_or_else(|| anyhow::anyhow!("missing runtime export {export}"))?;
+        linker
+            .define(store.as_context_mut(), MODULE, import.name(), function)
             .map_err(|e| anyhow::anyhow!("{e:#}"))?;
     }
     bind(store.as_context_mut(), state, linker, module)

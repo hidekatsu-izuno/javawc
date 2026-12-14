@@ -29,6 +29,31 @@ pub(super) fn before_suspend<R: Read + Seek>(
     Ok(Body::new([PAYLOAD], code))
 }
 
+pub(super) fn dump<R: Read + Seek>(
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    use super::super::exceptions;
+    linker.enable_stack_traces()?;
+    let message = concat::word("Stack trace", linker);
+    code.extend(exceptions::new_throwable(
+        linker.exception(Builtin::Exception),
+        W::RefNull(NULL_REF),
+        W::Call(message),
+        false,
+    ));
+    code.extend([
+        W::Call(linker.stack_capture(stack_trace::Capture::Fill)),
+        W::Call(virtual_call(
+            Builtin::Throwable,
+            "printStackTrace",
+            "()V",
+            linker,
+        )?),
+    ]);
+    Ok(())
+}
+
 pub(super) fn get<R: Read + Seek>(
     thread: u32,
     linker: &mut Linker<R>,

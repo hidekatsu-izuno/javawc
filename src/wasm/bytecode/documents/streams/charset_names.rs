@@ -16,7 +16,10 @@ const NAME: u32 = 1;
 const LENGTH: u32 = 2;
 const INDEX: u32 = 3;
 const UNIT: u32 = 4;
-const ALIASES: u32 = 1;
+// Until aliases() materializes the Set, registry instances can use this
+// otherwise null field for a codec ID. Java constructors only store a
+// String[] or null. Never infer a codec from a custom Charset's name.
+pub(super) const ALIASES: u32 = 1;
 const HASH_SET: Builtin = Builtin::Collections(Collection::HashSet);
 
 pub(super) fn construct<R: Read + Seek>(
@@ -81,6 +84,12 @@ pub(super) fn aliases<R: Read + Seek>(
     field(class, ALIASES, 0, code);
     code.extend([
         W::LocalTee(INPUT),
+        W::RefTestNonNull(HeapType::I31),
+        W::If(BlockType::Empty),
+        W::RefNull(NULL_REF),
+        W::LocalSet(INPUT),
+        W::End,
+        W::LocalGet(INPUT),
         W::RefIsNull,
         W::I32Eqz,
         W::LocalGet(INPUT),
@@ -445,7 +454,13 @@ fn registered<R: Read + Seek>(
             W::RefIsNull,
             W::If(BlockType::Empty),
             W::LocalGet(name),
-            W::RefNull(NULL_REF),
+        ]);
+        if let Some(kind) = registry(linker.classes.target_release()).encoding_kind(canonical) {
+            code.extend([W::I32Const(kind), W::RefI31]);
+        } else {
+            code.push(W::RefNull(NULL_REF));
+        }
+        code.extend([
             W::StructNew(charset),
             W::GlobalSet(slot),
             W::End,

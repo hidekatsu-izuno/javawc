@@ -2,6 +2,35 @@ use super::*;
 
 const HANDLE: u32 = OUT + 1;
 
+// StreamEncoder synchronizes independently of Writer.lock. Only the exact
+// JDK 21 OutputStreamWriter uses a private lock. Subclasses lock the writer.
+pub(super) fn init_monitor<R: Read + Seek>(
+    class: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) {
+    init_lock(class, 1, code);
+    if linker.classes.target_release() == 21 {
+        let writer = linker
+            .classes
+            .load_builtin(Builtin::Writer(OutputStreamWriter));
+        code.extend([
+            W::LocalGet(0),
+            cast(class),
+            W::LocalGet(0),
+            W::Call(linker.object_class_function()),
+            W::Call(linker.class_mirror(writer).1),
+            W::RefEq,
+            W::If(BlockType::Result(PAYLOAD)),
+            W::StructNewDefault(linker.builtin_instance(Builtin::Object)),
+            W::Else,
+            W::LocalGet(0),
+            W::End,
+            set(class, supplied_encoder::MONITOR),
+        ]);
+    }
+}
+
 fn encoder<R: Read + Seek>(
     charset: CharsetArg,
     strict: bool,
@@ -50,11 +79,11 @@ pub(super) fn init<R: Read + Seek>(
         3
     };
     documents::nonnull(1, linker, code);
-    init_lock(class, 1, code);
     if let Some(cs) = documents::streams::custom_charset(charset, 2, scratch + 1, linker, code)? {
         supplied_encoder::factory(class, cs, linker, code)?;
         code.extend([W::Return, W::End]);
     }
+    init_monitor(class, linker, code);
     documents::streams::codec_label(charset, 2, scratch + 1, linker, code)?;
     open_encoder(false, scratch, linker, code);
     code.extend([W::LocalGet(0), cast(class), W::LocalGet(1), set(class, OUT)]);
@@ -187,6 +216,11 @@ pub(super) fn file<R: Read + Seek>(
         W::LocalGet(encoder_local),
     ]);
     code.extend(supplied_encoder::empty_fields());
+    if linker.classes.target_release() == 21 {
+        code.push(W::StructNewDefault(
+            linker.builtin_instance(Builtin::Object),
+        ));
+    }
     code.push(W::StructNew(writer));
     if charset.is_some() {
         code.push(W::End);

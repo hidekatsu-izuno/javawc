@@ -692,6 +692,24 @@ PYZIP
             grep -aq 'max-int-frequency' "$dir/app.wasm"
             grep -aq 'int-set-scan' "$dir/app.wasm"
             ;;
+        StringLineTraversalProbe)
+            if grep -aq 'string-lines' "$dir/app.wasm"; then
+                echo "String.lines still imports eager array construction" >&2
+                return 1
+            fi ;;
+        CharsetIdProbe)
+            grep -aq 'text-encode-known' "$dir/app.wasm"
+            grep -aq 'text-decode-known' "$dir/app.wasm"
+            ;;
+        ConstantDecodingProbe) grep -aq 'text-decode-known' "$dir/app.wasm" ;;
+        ConstantEncodingProbe) grep -aq 'text-encode-known' "$dir/app.wasm" ;;
+        CharacterLoopProbe) grep -aq "character-loop/$version" "$dir/app.wasm" ;;
+        CharacterShortLoopProbe|CharacterPropertiesProbe)
+            if grep -aq 'character-loop/' "$dir/app.wasm"; then
+                echo "unexpected runtime Character table in $name" >&2
+                return 1
+            fi ;;
+        IteratorStepProbe) grep -aq "array-list-step/$version" "$dir/app.wasm" ;;
         FixedRegexProbe) grep -aq 'regex-compact-match' "$dir/app.wasm" ;;
         DatePresetProbe) grep -aq 'zoned-pattern-preset' "$dir/app.wasm" ;;
     esac
@@ -959,6 +977,13 @@ fi
 
 if [[ ${1:-} == --builder-join ]]; then
     release=8 compare_probe BuilderJoinProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --character-loop ]]; then
+    release=8 compare_probe CharacterLoopProbe
+    release=8 compare_probe CharacterShortLoopProbe
+    release=8 compare_probe CharacterPropertiesProbe
     exit 0
 fi
 
@@ -1604,6 +1629,7 @@ if [[ ${1:-} == --string-text ]]; then
     release=8 compare_probe StringOffsetProbe
     if (( version >= 11 )); then
         release=11 compare_probe StringLinesProbe
+        release=11 compare_probe StringLineTraversalProbe
     fi
     if (( version >= 17 )); then
         release=17 compare_probe StringTextProbe
@@ -1697,6 +1723,12 @@ fi
 
 if [[ ${1:-} == --charset-conversion ]]; then
     release=8 compare_probe CharsetConversionProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --charset-id ]]; then
+    release=8 compare_probe CharsetIdProbe
+    release=8 compare_probe ConstantDecodingProbe
     exit 0
 fi
 
@@ -2314,6 +2346,7 @@ if [[ ${1:-} == --bean-descriptor ]]; then
     compare_probe SimpleBeanInfoProbe
     compare_probe ConstructorPropertiesProbe
     compare_probe BeanInfoProbe
+    compare_probe BeanEventsProbe
     exit 0
 fi
 

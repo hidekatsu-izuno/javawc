@@ -201,6 +201,7 @@ Behavioral tests are listed by topic below.
 ## Topics
 
 - [Headless AWT](#headless-awt)
+- [Headless printing and sound](#headless-printing-and-sound)
 - [Inspect a JAR or WAR](#inspect-a-jar-or-war)
 - [Run an application from a binary archive](#run-an-application-from-a-binary-archive)
   - [Strings and streams](#strings-and-streams)
@@ -222,6 +223,12 @@ Behavioral tests are listed by topic below.
 - [Files in WASI mounts](#files-in-wasi-mounts)
 - [Java compiler APIs](#java-compiler-apis)
 - [Formatting and localization](#formatting-and-localization)
+
+## RMI
+
+JavaWC excludes the entire `java.rmi` module on every Java target.
+This includes `java.rmi`, `java.rmi.dgc`, `java.rmi.registry`, `java.rmi.server`
+and `javax.rmi.ssl`. The `javax.net.ssl` APIs remain in scope.
 
 ## Headless AWT
 
@@ -250,14 +257,21 @@ Headless AWT applications can query the graphics environment and its
 headless status. Display-dependent screen and window bounds queries raise
 `HeadlessException` with the selected Java release's message.
 
-`ImageIO` reads PNG, JPEG, BMP, WBMP and the first GIF image with
-`skia-rs-codec`. It writes PNG, opaque JPEG, 24-bit BMP and binary WBMP
-from `BufferedImage`, including subimages. The Java 11, 17, 21 and 25 profiles
+`ImageIO` reads PNG, JPEG, BMP and WBMP with `skia-rs-codec`. It writes
+PNG, opaque JPEG, 24-bit BMP and binary WBMP from `BufferedImage`,
+including subimages. The `gif` codec reads the first frame and writes
+single-frame GIFs. It treats alpha values below 255 as transparent and
+reduces truecolor input to at most 256 palette entries. It reads every row
+of interlaced images, including short images where OpenJDK can omit rows.
+See the [GIF exchange test](../tests/compare-image-gif.sh).
+The Java 11, 17, 21 and 25 profiles
 also support classic TIFF through a Rust adapter over Skia raster images.
-It reads the first image in a strip-based file with 8-bit grayscale, RGB or
-RGBA samples, including PackBits and Deflate strips. Output uses a single
-uncompressed RGB or RGBA strip. Tiled images, LZW, BigTIFF and metadata
-round trips are outside this path. Run `tests/compare-image-tiff.sh` to
+It reads the first image from strips or tiles with 8-bit grayscale, RGB or
+RGBA samples, or 1-, 2-, 4- or 8-bit palette indices. Input supports raw,
+PackBits, Deflate and TIFF LZW blocks. Edge tiles are cropped to the image
+bounds and indexed colors are expanded to RGB. Output uses a single
+uncompressed RGB or RGBA strip. BigTIFF and metadata round trips are
+outside this path. Run `tests/compare-image-tiff.sh` to
 exchange images with OpenJDK. The parameter and table APIs are separate
 from the default encoders used by `ImageIO.write`.
 The format name, MIME type
@@ -271,8 +285,13 @@ The URL overload reads through Java
 `URL.openStream()`, so it also accepts resources bundled inside an archive.
 The adapter buffers the complete input, limits decoded images to 67,108,864
 pixels and stores WBMP as a binary raster and other formats as 8-bit RGB or RGBA. Indexed palettes,
-higher bit depths and metadata do not survive normalization. GIF encoding,
-third-party codecs and other `RenderedImage` implementations remain in progress.
+higher bit depths and metadata do not survive normalization.
+`ImageIO` includes reader and writer names, MIME types and suffixes from
+providers registered manually or through `META-INF/services`. The
+[plugin comparison](../tests/compare-image-plugins.sh) covers removal,
+rescanning and both convenience overloads of an explicit `ImageWriter`.
+Automatic codec selection for third-party providers and support for other
+`RenderedImage` implementations remain in progress.
 [Stream and file comparison](../tests/compare-image-io.sh)
 · [Archive resource comparison](../tests/fixtures/ImageIoResourceProbe.java)
 · [BMP and WBMP comparison](../tests/fixtures/ImageIoBitmapProbe.java)
@@ -397,6 +416,80 @@ translated subimage drawing, clipping, alpha, image scaling and reflection,
 overlapping copies, polygons, arcs, rounded rectangles and agreement between
 text and glyph-vector drawing.
 
+## Headless printing and sound
+
+The runtime reads `JAVAWC_IPP_URI` from the host environment when linking
+an application. An unset variable exposes no printers. A configured
+`ipp://` or `ipps://` URI selects a single destination. Discovery sends
+Get-Printer-Attributes through the WASI HTTP 0.2 host. The same handler
+submits IPP Print-Job requests, using HTTP or HTTPS and port 631 by
+default. The wire format follows [RFC 8010](https://www.rfc-editor.org/rfc/rfc8010)
+and the operations follow [RFC 8011](https://www.rfc-editor.org/rfc/rfc8011).
+
+The supported document formats are a fixed set of byte-array and input-stream
+flavors. Printer capabilities can differ. AWT renders each page to PNG
+and submits pages separately. The destination must accept PNG. A later
+failure can leave earlier pages queued. Job listeners receive submission
+events, with completion reported only when the response says the job
+has finished. The runtime does not poll queued jobs. Dialogs, remote
+printer enumeration and desktop printer drivers are outside this path.
+
+Use `tests/compare-print-values.sh` for document and attribute comparisons.
+`tests/compare-ipp-job.sh` and `tests/compare-awt-print.sh` use a local
+printer fixture. No physical printer is needed.
+
+The Java Sound reference environment uses OpenJDK 25 with
+`-Djava.awt.headless=true` and no audio hardware. The AWT property alone
+does not disable Java Sound on a host with mixers. The runtime exposes no
+physical playback or recording lines. Software MIDI devices can be
+enumerated even when opening an audio line fails. The default receiver
+and connected sequencer fail with `MidiUnavailableException`. Use
+`MidiSystem.getSequencer(false)` to work with a sequence without an
+audio connection. Run
+`tests/compare-headless-sound.sh` on a machine with an empty mixer
+registry to compare the same JARs on both runtimes. Set
+`JAVAWC_JAVA_VERSION` to 8, 11, 17, 21 or 25 to select the class-file
+release and javawc target. The reference VM remains OpenJDK 25.
+`SoundClip` is tested only for release 25.
+
+The sampled-audio implementation buffers WAV, AU and AIFF files in memory.
+Stream adapters convert packed signed and unsigned integer PCM (8, 16,
+24, 32 and 64 bits), floating-point PCM (32 and 64 bits) and either byte
+order. The general converter uses a single-precision intermediate. It
+duplicates mono channels, averages channels for mono output, and truncates
+or pads other channel layouts. G.711 A-law and μ-law convert to and from
+signed 16-bit PCM. The target queries follow OpenJDK's built-in provider
+order, including duplicates and wildcard rates. Application-supplied
+conversion providers are still unsupported.
+
+Sample-rate conversion uses OpenJDK's default linear interpolation.
+The WasmGC stream keeps 512 source frames and four frames of history
+per block. A mark can retain one earlier block. The Rust host mixes
+channels before interpolation and writes the result into the caller's
+byte array. A resampled stream reports an unspecified frame count and
+zero available bytes. Explicit interpolation choices such as cubic and
+sinc are unsupported.
+
+MIDI support includes Standard MIDI File parsing and writing. The
+disconnected sequencer accepts a sequence or an input stream and supports
+loop bounds, tempo changes and explicit tick positioning. Its master clock
+is internal and external synchronization is disabled. Its position does
+not advance in real time.
+
+The sequencer exposes receivers and transmitters without an audio line.
+Applications can connect a transmitter to a receiver, inspect the owning
+device and close individual endpoints. The sequencer returns read-only
+snapshots of its endpoint lists. A closed synthesizer can allocate a
+receiver, but sending to it raises `IllegalStateException`. Recording
+incoming events and scheduling delivery to transmitters remain unsupported.
+
+`MidiSystem.getSoundbank` reads SoundFont 2 banks from files, input
+streams and URLs. It buffers the whole bank in memory and exposes
+metadata, instrument patches, layers and 16-bit PCM samples. The fixture
+in `tests/compare-midi-bank.sh` generates its own bank. Other soundbank
+formats, 24-bit extensions, synthesis and real-time playback remain
+unsupported.
+
 ## Inspect a JAR or WAR
 
 ```sh
@@ -439,6 +532,24 @@ from Java 11 onward. Malformed headers and sections in the application
 manifest cause compilation to fail.
 Run [the manifest comparison](../tests/compare-manifest-selection.sh)
 to check the entry point, package attributes and `JarFile.getManifest()`.
+
+For Java 11 and newer targets, executable JARs and Spring Boot launchers
+can name an agent in the outer manifest's `Launcher-Agent-Class` attribute.
+The system loader resolves the agent on the outer class path. JavaWC calls
+the declared public static `agentmain(String, Instrumentation)` or, if that
+signature is absent, `agentmain(String)`. It passes an empty option string
+before initializing the application entry class. Java 8, module launches
+and ordinary servlet WAR deployments ignore the attribute.
+
+The instrumentation object tracks transformer registrations and removals
+by identity. Registered transformers do not receive class bytes. JavaWC
+reports no redefinition, retransformation or native-prefix capabilities.
+Class and module eligibility queries do not grant those capabilities.
+Loaded-class enumeration, object sizing, class path changes and named
+module changes remain unsupported. A failed agent prevents application
+startup. JavaWC omits the JVM's native instrumentation diagnostics and
+some reflection frames. Run [the launcher agent comparison](../tests/compare-launcher-agent.sh)
+with a Spring Boot loader JAR to include executable JAR and WAR layouts.
 
 By default, inspection reads only the supplied archive and its nested
 libraries. Use `--resolve-class-path` to follow local manifest dependencies
@@ -823,6 +934,13 @@ trailing bytes, a zero constant pool count, an unknown tag, a missing
 reserved slot and malformed modified UTF-8. The loader also checks
 constant tags against the classfile version, follows references in unused
 pool entries, and validates method handle kinds and target types.
+The loader checks the number of bootstrap methods, the length of their
+argument lists and the exact size of the `BootstrapMethods` attribute.
+Duplicate `BootstrapMethods` attributes cause a `ClassFormatError` when
+the class is defined. The same applies to duplicate `StackMapTable`
+attributes from classfile version 50 onward. Earlier classfiles ignore
+that attribute. The probe also launches a malformed main class from a
+compiled Wasm file after removing the original JAR.
 Before namespace remapping, it checks class names, array ranks and
 `NameAndType` signatures, including mismatches between field and method
 descriptors at dynamic constants and call sites. A constructor handle
@@ -840,6 +958,16 @@ them for compiler classpath queries. The probe checks valid byte and
 string initializers, declared exception indices, parameter table sizes,
 and malformed `Signature` attributes. Java 8 accepts repeated signatures
 on classes, fields and methods. Generic signature parsing remains lazy.
+
+The loader checks the declared length of each `Code` attribute against
+the bytes consumed by its instructions, exception handlers and nested
+attributes. It also checks for repeated visible and invisible annotation
+attributes on classes, fields, methods and record components. Java 8
+accepts repeated declaration annotations, parameter annotations and
+`AnnotationDefault`. Later supported releases reject those duplicates.
+Duplicate type annotation attributes on declarations raise
+`ClassFormatError` on all supported releases. A single attribute can
+contain multiple annotations.
 The same probe exercises class flags, hierarchy indices and the bootstrap
 method table used by dynamic constants and call sites. It checks member
 names, modifiers, descriptors, duplicate declarations, parameter slot
@@ -907,6 +1035,9 @@ resolves the call, execution raises `NoSuchMethodError`. An API with no
 runtime declaration can still fail compilation.
 Run [the release comparison](../tests/compare-release-types.sh) with JDK 25
 on `PATH` and `JAVAWC_REFERENCE_JAVA` pointing at the target VM.
+Use `--http` to check only HTTP class visibility. Java 8 retains
+`java.net.Authenticator` and `java.net.HttpCookie`. The HTTP client API
+and its implementation classes become available with Java 11.
 
 If a signature refers to a class that fails during definition, the launcher
 and reflective member lookup preserve the original linkage error. For
@@ -1316,7 +1447,10 @@ canonical name. The runtime registry contains 40 encodings on Java 8 and
 `Charset.forName`, `isSupported` and `aliases` share the selected release's
 [alias data](../src/runtime_data/charset-aliases.tsv). Lookup by alias returns
 the same charset instance as lookup by canonical name. Application charset
-subclasses can also supply their own aliases.
+subclasses can also supply their own aliases. For Java 21, javawc copies
+the alias array at construction as observed on OpenJDK 21.0.13.1. On
+21.0.2 changes to the supplied array before the first call to `aliases()`
+were visible in the returned set.
 
 Archives can supply `java.nio.charset.spi.CharsetProvider` through
 `META-INF/services/java.nio.charset.spi.CharsetProvider` or a named module's
@@ -1371,7 +1505,12 @@ charset or the selected Java release's default charset.
 
 `FilterWriter` forwards writes, flush and close to its protected `out`
 field. Run `bash tests/compare-filter-writer.sh` to check overridden
-methods, changes to the delegate and the identity of `Writer.lock`.
+methods, changes to the delegate and the identity of `Writer.lock`. The
+[monitor probe](../tests/fixtures/WriterMonitorProbe.java) checks lock ownership
+during callbacks, reentrant close and release after an exception.
+`CharArrayWriter` respects a replacement lock. `OutputStreamWriter` uses
+the writer's monitor for encoding except for the exact Java 21 class, which
+uses a private lock. Java 21 subclasses still use the writer's monitor.
 
 The legacy `LineNumberInputStream` treats CR, LF and CRLF as line
 terminators. Run `bash tests/compare-line-number-input.sh` to check line
@@ -2017,7 +2156,10 @@ names and some exception messages can differ from OpenJDK.
 Run `bash tests/compare-flat-mapping.sh` for `Collectors.flatMapping` on
 JDK 11 or later. Each non-null mapped stream is consumed sequentially
 and closed, including when the downstream collector throws. The probe
-checks suppression of a distinct close exception.
+checks suppression of a distinct close exception. If traversal and close
+throw the same exception instance, `addSuppressed` throws
+`IllegalArgumentException` with the original failure as its cause.
+Two `onClose` handlers that throw the same instance preserve that failure.
 
 Run `bash tests/compare-teeing.sh` on JDK 17, 21 or 25 to compare
 `Collectors.teeing` with nested and grouped collectors. The test checks
@@ -2367,7 +2509,9 @@ one must run a second task to release its blocked worker.
 `Exchanger` pairs two threads through a single exchange slot. Run
 `bash tests/compare-exchanger.sh` to check reference identity, null
 payloads, timeouts, interruption and reuse. The implementation shares
-waiting logic with `SynchronousQueue`. It has no multi-slot arena.
+waiting logic with `SynchronousQueue`. Four rounds with twelve participants
+check reciprocal reference identity without assuming a match order.
+This covers cooperative scheduling. It has no multi-slot arena.
 
 `ThreadLocal` and `InheritableThreadLocal` store values per Java thread
 with weak identity keys. A thread keeps independent ordinary and inheritable
@@ -2550,11 +2694,16 @@ tokens, capture groups and `match()` after lookahead and failed matches.
 [The streaming comparison](../tests/compare-scanner-stream.sh) exercises
 incremental reads from `Readable` and `InputStream`, charset selection,
 split delimiters and line endings, I/O failures and close propagation.
+The [window comparison](../tests/fixtures/ScannerWindowProbe.java)
+checks the position, limit and reuse of the buffer passed to a custom
+`Readable`. The initial capacity is 1,024 UTF-16 units. A full buffer
+discards consumed text or doubles when the current token fills the window.
 [The file comparison](../tests/compare-scanner-files.sh) covers `File`, `Path`
 and `ReadableByteChannel` inputs with default and named encodings and, since
 Java 10, explicit `Charset` objects. File access uses WASI preopens. Malformed
 UTF-8 is reported through `ioException()` for files and channels, while paths
-use replacement decoding. Very long tokens can require repeated scanning.
+use replacement decoding. Short reads can still cause repeated scans
+of an unfinished token.
 On profiles 21 and 25, `Pattern`, `Matcher` and `MatchResult` expose
 unmodifiable `namedGroups()` maps. [The comparison](../tests/fixtures/RegexNamesProbe.java)
 also exercises snapshots after a pattern change and the named accessors
@@ -2928,9 +3077,22 @@ entry in a nested library under both BOOT-INF and WEB-INF.
 extensions for the selected release. `guessContentTypeFromStream` reads
 a 16-byte prefix on markable streams and resets the stream. Unrecognized
 prefixes and unmarkable streams return null. The probe covers text, Java
-classes, serialized objects, images and audio. FlashPix detection, external
-MIME table files and built-in MIME-specific decoders remain outside this
-path.
+classes, serialized objects, images and audio. A compound file signature
+triggers additional reads of the FlashPix root directory identifier. The
+stream position is restored on a match, mismatch or short read.
+
+The first default `FileNameMap` lookup loads `content.types.user.table` via
+the guest filesystem. A readable Properties file replaces the built-in
+extension table, even when empty. Missing or unmounted files leave the
+built-in mappings in place. This table is separate from NIO file type
+detection.
+
+The `text/plain` handler wraps the bytes in a `PlainTextInputStream`
+extending `FilterInputStream`. An initial connection failure propagates.
+An I/O failure inside the handler returns an error string subject to the
+requested type filter. Run `bash tests/compare-url-content.sh --plain`
+for custom connections and embedded resources. Image and audio content
+handlers remain unimplemented.
 
 Applications can replace the name lookup with `URLConnection.setFileNameMap`.
 Java 8 returns a new wrapper for each call to `getFileNameMap`. Later
@@ -4042,7 +4204,8 @@ sized and unsized primitive streams. Java 11 adds `nextBytes`. From Java 17
 the runtime supports `SplittableGenerator`, including `split(source)` and
 lazy generator streams. The runtime delegates `rngs` to `splits`, so
 spliterator characteristics may differ. The no-argument constructor uses
-a clock and a counter. The secure seeding property remains open. Run `bash tests/compare-splittable-random.sh` to compare sequences.
+a counter initially seeded from the clock or, with
+`-Djava.util.secureRandomSeed=true`, eight host random bytes. Run `bash tests/compare-splittable-random.sh` to compare sequences.
 
 From Java 17, `RandomGeneratorFactory.of` and `RandomGenerator.of` accept
 `Random`, `SplittableRandom`, `SecureRandom`, `L32X64MixRandom`,
@@ -4062,7 +4225,6 @@ the 128-bit, 256-bit and 1024-bit XBG variants. For `L128X256MixRandom`,
 OpenJDK 17 falls back to unseeded construction when given a byte array.
 JavaWC follows this behavior on target 17. Targets 21 and 25 use the supplied
 bytes.
-Without a seed, the default generator uses a clock and a counter.
 
 `RandomGeneratorFactory.all()` streams all thirteen registered factories.
 The [discovery comparison](../tests/compare-random-generator-all.sh) checks
@@ -4070,7 +4232,9 @@ the generic return type, metadata and seeded output independently of encounter
 order. The [jump comparison](../tests/compare-jump-generators.sh) checks
 both leapable generators and an application-defined arbitrarily jumpable
 generator, including lazy streams, copy independence and byte-array seeds.
-The `java.util.secureRandomSeed` property remains open.
+LXM and xoroshiro/xoshiro generators use the same secure seeding option as
+`SplittableRandom` when constructed without a seed. The setting is read
+on first use of each no-argument constructor.
 
 From Java 17, `Random` implements `RandomGenerator`. An application can
 supply `nextLong()` and inherit `nextBytes`, `nextBoolean`, and the
@@ -4082,8 +4246,17 @@ group. The `Random` override uses four bytes per integer.
 On Java 21 and 25, `Random.from(generator)` preserves the identity of a
 `Random` instance and wraps other generators. The wrapper forwards draws
 and stream creation to the source and rejects attempts to reseed it.
-Delegation of Gaussian and exponential draws remains incomplete.
-Serialization rejection has not been verified.
+This includes both Gaussian overloads and exponential draws.
+OpenJDK 21 and 25 fail while serializing the wrapper's superclass with a
+`NullPointerException`. The comparison checks the exception and message,
+excluding bytes written before failure. The
+[distribution probe](../tests/fixtures/RandomDistributionProbe.java)
+also compares seeded sequences and generator state after drawing samples.
+From Java 22, `equiDoubles` checks the interval before creating the stream
+and samples a grid lazily with bounded `nextLong` calls. The Java 25
+comparison includes open and closed intervals, signed zero, subnormal
+values and the largest finite magnitudes. The optional `--methods` mode
+checks public method descriptors across the seven random generator types.
 Run `bash tests/compare-random-wrapper.sh` to check these calls and
 `RandomGenerator.isDeprecated()`.
 
@@ -4113,6 +4286,13 @@ of the corresponding primitive methods. Run
 `bash tests/compare-runtime.sh --random-streams` to compare
 [seeded streams](../tests/fixtures/RandomStreamProbe.java) and
 [custom generators](../tests/fixtures/GeneratorStreamProbe.java) with OpenJDK.
+
+On Java 11 and later, `String.lines()` reads the backing UTF-16 array on
+demand. Its spliterator splits at line boundaries and reports
+`ORDERED | IMMUTABLE | NONNULL`. LF, CR and CRLF terminate lines. A final
+terminator adds no extra line. The backing array remains live while the
+source is reachable. Run `bash tests/compare-runtime.sh --string-text` for
+[traversal and splitting](../tests/fixtures/StringLineTraversalProbe.java).
 
 `String.chars()` and `String.codePoints()` read the guest's UTF-16 storage
 through an `IntStream`. Code point traversal combines surrogate pairs and
@@ -4222,9 +4402,17 @@ properties, with release-specific handling of interface defaults.
 The cached `BeanInfo` retains its `BeanDescriptor` until the cache entry
 is flushed. Direct descriptors also accept a customizer class.
 A subclass of `SimpleBeanInfo` can override individual getters and supply
-method and parameter descriptors. Event set discovery and icon loading
-remain in progress.
-[BeanInfo comparison](../tests/fixtures/BeanInfoProbe.java)
+method and parameter descriptors. Event sets are discovered on demand from
+public listener registration pairs and cached per bean info. The event
+comparison covers inherited methods, stop classes, optional getters and
+unicast declarations. Explicit EventSetDescriptor constructors and generic
+type substitution are outside this comparison. SimpleBeanInfo.loadImage
+resolves resources against the concrete subclass and decodes synchronously
+through ImageIO. Asynchronous toolkit notifications for broken images are
+unsupported.
+[Event set comparison](../tests/fixtures/BeanEventsProbe.java)
+· [Image comparison](../tests/compare-bean-image.sh)
+· [BeanInfo comparison](../tests/fixtures/BeanInfoProbe.java)
 · [Bean descriptor comparison](../tests/fixtures/BeanDescriptorProbe.java)
 · [SimpleBeanInfo comparison](../tests/fixtures/SimpleBeanInfoProbe.java)
 · [ConstructorProperties comparison](../tests/fixtures/ConstructorPropertiesProbe.java)
@@ -4460,6 +4648,8 @@ The classfile writer emits servlet methods into an in-memory archive that
 the bytecode compiler links into the application Wasm. No JDK, Jasper or
 Java source compiler is required on the server. Rebuild the WAR to update a
 page. The original resources remain available through `ServletContext`.
+Because pages are compiled at build time, `jsp_precompile` is an ordinary
+query parameter. It never suppresses rendering or requests recompilation.
 
 Supported inputs include template text, page and static include directives,
 JSP comments, simple `param`, `header`, `requestScope`, `applicationScope`
@@ -4467,7 +4657,10 @@ and `initParam` properties, selected `pageContext.request` properties,
 self-closing `jsp:include` and `jsp:forward` actions, and XML pages using
 `jsp:root` and `jsp:text`. Deployment supports `<jsp-file>`, property group
 patterns, preludes and codas. EL supports null, boolean, signed 64-bit integer
-and simple quoted string literals. The `empty` operator accepts literals and
+and quoted string literals. In quoted literals and map keys, a closing brace
+is ordinary text. A backslash can escape the matching quote or another
+backslash. The compiler rejects invalid escapes.
+The `empty` operator accepts literals and
 string-valued properties such as `${empty param.name}`. Both `${not empty param.name}`
 and `${!empty param.name}` negate the result. Object-valued request and application
 attributes are excluded because an empty collection requires a different test.
@@ -5251,11 +5444,35 @@ with Weld SE. For deployments without descriptors, the compiler detects
 CDI from context, stereotype or alternative annotations on classes.
 Other deployments retain standalone Jakarta Inject resolution.
 
+Applications can implement the CDI context interfaces and supply their own
+`Contextual` and `CreationalContext` implementations. The runtime dispatches
+the SPI interfaces, including observer and configurator defaults.
+`SeContainerInitializer.newInstance()` reads service registrations from
+the application archive. Starting a CDI SE container requires a provider.
+The WAR injector does not run the full CDI extension lifecycle.
+
+Run `bash tests/compare-cdi-spi.sh` to compare these paths with OpenJDK
+using CDI 4.1 and legacy CDI 2.0. The test keeps the API jars outside
+the application archive and removes the input JAR before running Wasm.
+
 Each `@Dependent` injection or provider lookup creates a separate instance.
 When the owning component shuts down, javawc invokes its `@PreDestroy`
 callback before releasing dependent instances and their own dependencies.
 The runtime retains destruction records only for instances with callbacks.
+`Instance.destroy()` releases a dependent result from its provider queue.
+A handle creates its result on first access and releases it at most once.
+Explicit destruction of normal-scoped instances and complete bean metadata
+on handles remain open. Run `bash tests/compare-servlet-cdi-instance.sh`
+to compare lookup, streams and dependent cleanup with Weld. The Jakarta
+variant also exercises CDI 4 handles.
 Declaring conflicting scopes on one bean is a deployment error.
+
+An injected `RequestContextController` can activate a request context outside
+an HTTP request. The runtime tracks the Java thread and the controller that
+owns the context. Deactivation by another controller leaves it active.
+An HTTP request keeps its container-managed context until completion.
+Run `bash tests/compare-servlet-cdi-control.sh` to compare both namespaces
+with Weld.
 
 Servlet injection supports lazy client proxies for `@ApplicationScoped`,
 `@RequestScoped` and `@SessionScoped` beans. A method call through a directly
@@ -5863,8 +6080,15 @@ hops, pass through the handler. The in-memory `CookieStore` retains
 `HttpCookie` identity across lookups. It supports the standard acceptance
 policies and application-supplied policies. Both synchronous and asynchronous
 sends propagate handler failures. `getCookies()` returns an unmodifiable
-live view of the membership. The expiry parser handles common legacy
-two-digit years and numeric GMT offsets.
+live view of the membership. Domain and origin indexes preserve the
+effective URI objects across lookups and prune stale entries on matching
+reads. The parser checks numeric overflow, weekday and date consistency,
+two-digit years and numeric GMT offsets. Some named time zones in legacy
+expiry dates remain unsupported.
+
+Run `tests/compare-http-cookies.sh` for the store and parser comparisons.
+Add `--loopback` on Java 11 or later to check the actual Cookie headers
+sent during a redirect and a subsequent asynchronous request.
 [HTTP cookie handler comparison](../tests/fixtures/HttpCookieHandlerProbe.java)
 · [Cookie manager comparison](../tests/fixtures/HttpCookieManagerProbe.java)
 
@@ -6568,15 +6792,6 @@ for key generation, the reported private exponent length and other
 secret key factory algorithms remain in progress.
 [Key factory comparison](../tests/compare-crypto-key-factory.sh)
 
-The RMI client and server socket factories use the runtime's OpenSSL
-sockets. The listener is an `SSLServerSocket`. Client sockets default to
-HTTPS endpoint identification on all targets, including targets whose older
-JDK updates used a different default. The system property
-`jdk.rmi.ssl.client.enableEndpointIdentification` controls this setting.
-The [socket factory comparison](../tests/compare-ssl-rmi.sh) covers
-connection setup and configuration. TLS handshakes through these factories,
-the RMI registry and remote invocation remain outside this check.
-
 The Rust runtime links to the platform OpenSSL libraries through the
 `openssl` crate. Building the CLI requires development headers and
 libraries for OpenSSL 1.1.1 or later. `MessageDigest` and `javax.crypto.Mac`
@@ -7109,6 +7324,12 @@ after changes to the file. The default provider also supports `posix:group`,
 Run `bash tests/compare-runtime.sh --posix-view` to compare
 [POSIX snapshots and updates](../tests/fixtures/PosixViewProbe.java) and
 [custom provider permissions](../tests/fixtures/CustomPosixProbe.java) with OpenJDK.
+On Linux, [the ID change test](../tests/compare-principal-change.sh) compares
+numeric and typed updates on new empty files in private temporary directories.
+It checks the resulting IDs when allowed and the exception and unchanged ID
+when the host rejects a request. New Wasm uses `file-principal-set` to
+distinguish unmapped IDs from permission errors. The runtime still handles
+the original owner and group imports for previously compiled applications.
 
 Both `Files.walkFileTree` overloads dispatch to the application's
 `FileVisitor` or `SimpleFileVisitor`. The walker honors depth limits,
@@ -7178,8 +7399,9 @@ buffer positions. Attribute operations use descriptors opened within WASI
 preopens. [The typed view comparison](../tests/compare-user-view.sh) covers
 all six `UserDefinedFileAttributeView` methods, including direct buffers,
 read-only destinations and insufficient space. Listing names returns an
-unmodifiable snapshot without fetching the values. Exact I/O exception
-messages have not been verified.
+unmodifiable snapshot without fetching the values. On Linux the probe compares
+messages for read-only destinations, short buffers and missing attributes,
+including the reason reported by `FileSystemException`.
 
 Run `bash tests/compare-file-types.sh` to compare `Files.probeContentType`.
 The runtime loads `FileTypeDetector` services once and tries them in order.
@@ -7188,7 +7410,13 @@ Run `bash tests/compare-user-mime-types.sh` to check the guest's
 property on first use. Later releases use the startup value. Each runtime
 caches its table. Fallbacks include the host's public `/etc/mime.types`,
 built-in extension mappings and, from Java 11, the URL connection file
-name map. Java 8 content sniffing remains unsupported.
+name map. On Linux, Java 8 targets try the optional system GIO library
+(`libgio-2.0.so.0`) before the extension tables for existing files in the
+default provider. The runtime checks a pinned file descriptor under a WASI
+preopen and passes only the basename and up to 16 KiB of regular file data
+to GIO. Directories, empty files and unambiguous names require no content
+read. Results depend on the installed MIME database. Without GIO the
+runtime uses the extension tables.
 
 Run `bash tests/compare-write-files.sh` to compare `Files.write` with an
 iterable of lines and, from Java 11, both overloads of `Files.writeString`.
@@ -7490,6 +7718,14 @@ Run `bash tests/compare-runtime.sh --zoned-order` to compare ordering,
 `OffsetTime` conversions, fixed clocks and the public method signatures
 of these two types, `OffsetTime` and `ZonedDateTime` with OpenJDK.
 The Java 8 target omits `OffsetTime.toEpochSecond(LocalDate)`.
+
+Run `bash tests/compare-temporal-behavior.sh` with Python 3 and a JDK
+supporting the reference release. It generates a call per public method
+declared by the seven local, offset and zoned types above, including
+bridge signatures through their interfaces. It compares representative
+ISO values and exception classes. The no-clock variants of `now` check
+only for a non-null result. Local time and date-time formatting uses the
+fields available on the input even for predefined ISO formatters.
 
 Use `Chronology.from(accessor)` to obtain the chronology exposed by a
 temporal accessor. It falls back to ISO when the accessor supplies none.
@@ -8204,7 +8440,11 @@ can make progress.
 Run `bash tests/compare-stream-channels.sh` to compare both
 `Channels.newChannel` stream adapters, partial reads, chunked writes,
 direct and read-only buffers, file channel identity and close propagation.
-Interruption during a blocking transfer remains unverified.
+Run `bash tests/compare-blocking-adapters.sh` to check cross-thread
+interruption during reads and writes, both directly and through a custom
+Files provider. The interrupt closes the active adapter and the blocked
+operation throws `ClosedByInterruptException` even if its delegate clears
+the interrupt status. This covers cooperative guest waits only.
 
 `ByteBuffer.asCharBuffer()` shares heap, direct and file-backed storage
 with the source byte buffer. The view retains its original byte order.

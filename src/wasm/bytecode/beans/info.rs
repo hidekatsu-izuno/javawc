@@ -1,5 +1,6 @@
 //! Discovery of ordinary bean properties from the guest class's public methods.
 
+mod event_sets;
 use super::*;
 use crate::wasm::bytecode::{
     boxing::Primitive, collections, concat::word, documents::nonnull, link::NULL_REF,
@@ -76,6 +77,10 @@ pub(in crate::wasm::bytecode) enum Method {
     Abstract,
     Empty,
     DefaultIndex,
+    LoadImage,
+    Events,
+    Listeners(bool),
+    SetFlag(u32),
     NoDescriptor,
     MethodInit(bool),
 }
@@ -103,11 +108,23 @@ impl Method {
         (SimpleBeanInfo,"getPropertyDescriptors","()[Ljava/beans/PropertyDescriptor;")=>Self::NoDescriptor,
         (BeanInfo,"getMethodDescriptors","()[Ljava/beans/MethodDescriptor;")=>Self::Abstract,
         (SimpleBeanInfo,"getMethodDescriptors","()[Ljava/beans/MethodDescriptor;")=>Self::NoDescriptor,
+        (GenericBeanInfo,"getEventSetDescriptors","()[Ljava/beans/EventSetDescriptor;")=>Self::Events,
+        (EventSetDescriptor,"getListenerType",GET_CLASS)=>Self::BeanField(event_sets::LISTENER),
+        (EventSetDescriptor,"getAddListenerMethod",GET_METHOD)=>Self::BeanField(event_sets::ADD),
+        (EventSetDescriptor,"getRemoveListenerMethod",GET_METHOD)=>Self::BeanField(event_sets::REMOVE),
+        (EventSetDescriptor,"getGetListenerMethod",GET_METHOD)=>Self::BeanField(event_sets::GET),
+        (EventSetDescriptor,"getListenerMethods",METHODS)=>Self::Listeners(false),
+        (EventSetDescriptor,"getListenerMethodDescriptors","()[Ljava/beans/MethodDescriptor;")=>Self::Listeners(true),
+        (EventSetDescriptor,"isUnicast","()Z")=>Self::BeanField(event_sets::UNICAST),
+        (EventSetDescriptor,"setUnicast","(Z)V")=>Self::SetFlag(event_sets::UNICAST),
+        (EventSetDescriptor,"isInDefaultEventSet","()Z")=>Self::BeanField(event_sets::DEFAULT),
+        (EventSetDescriptor,"setInDefaultEventSet","(Z)V")=>Self::SetFlag(event_sets::DEFAULT),
         (BeanInfo,"getEventSetDescriptors","()[Ljava/beans/EventSetDescriptor;")=>Self::Abstract,
         (SimpleBeanInfo,"getEventSetDescriptors","()[Ljava/beans/EventSetDescriptor;")=>Self::NoDescriptor,
         (BeanInfo,"getAdditionalBeanInfo","()[Ljava/beans/BeanInfo;")=>Self::Abstract,
         (SimpleBeanInfo,"getAdditionalBeanInfo","()[Ljava/beans/BeanInfo;")=>Self::NoDescriptor,
         (BeanInfo,"getIcon","(I)Ljava/awt/Image;")=>Self::Abstract,
+        (SimpleBeanInfo,"loadImage","(Ljava/lang/String;)Ljava/awt/Image;")=>Self::LoadImage,
         (SimpleBeanInfo,"getIcon","(I)Ljava/awt/Image;")=>Self::NoDescriptor,
         (BeanInfo,"getDefaultPropertyIndex","()I")=>Self::Abstract,
         (SimpleBeanInfo,"getDefaultPropertyIndex","()I")=>Self::DefaultIndex,
@@ -153,6 +170,62 @@ impl Method {
                     W::Call(full),
                 ]);
                 Ok(Vec::new())
+            }
+            Self::Events => event_sets::discover_events(class, linker, code),
+            Self::Listeners(descriptors) => event_sets::listeners(class, descriptors, linker, code),
+            Self::SetFlag(field) => {
+                code.extend(set(class, field, W::LocalGet(1)));
+                Ok(Vec::new())
+            }
+            Self::LoadImage => {
+                use crate::wasm::bytecode::{desktop, exceptions};
+                // Resolve relative paths against the concrete BeanInfo subclass.
+                exceptions::open_catch(code);
+                code.extend([
+                    W::LocalGet(0),
+                    W::Call(virtual_call(
+                        Builtin::Object,
+                        "getClass",
+                        GET_CLASS,
+                        linker,
+                    )?),
+                    W::LocalGet(1),
+                    W::Call(virtual_call(
+                        Builtin::Class,
+                        "getResource",
+                        "(Ljava/lang/String;)Ljava/net/URL;",
+                        linker,
+                    )?),
+                    W::LocalTee(2),
+                    W::RefIsNull,
+                    W::If(BlockType::Empty),
+                    W::RefNull(NULL_REF),
+                    W::Return,
+                    W::End,
+                    W::LocalGet(2),
+                    W::Call(call(
+                        class,
+                        Builtin::Desktop(desktop::Class::ImageIo),
+                        "read",
+                        "(Ljava/net/URL;)Ljava/awt/image/BufferedImage;",
+                        linker,
+                    )?),
+                    W::Return,
+                ]);
+                exceptions::close_catch(code);
+                code.extend([
+                    W::LocalTee(2),
+                    W::RefTestNonNull(HeapType::Concrete(
+                        linker.classes.load_builtin(Builtin::Exception),
+                    )),
+                    W::I32Eqz,
+                    W::If(BlockType::Empty),
+                    W::LocalGet(2),
+                    W::Throw(exceptions::TAG),
+                    W::End,
+                    W::RefNull(NULL_REF),
+                ]);
+                Ok(vec![PAYLOAD])
             }
             Self::Flush(one) => flush(one, linker, code),
             Self::BeanInit(custom) => {
@@ -362,6 +435,8 @@ fn discover<R: Read + Seek>(
         W::Call(init),
         W::LocalGet(RESULT),
         W::LocalGet(DESCRIPTOR),
+        W::LocalGet(STOP),
+        W::RefNull(NULL_REF),
         W::StructNew(linker.builtin_instance(Builtin::Beans(GenericBeanInfo))),
         W::LocalSet(INFO),
         W::LocalGet(THREAD_GROUP),
@@ -385,13 +460,17 @@ fn discover<R: Read + Seek>(
         W::End,
         W::LocalGet(INFO),
     ]);
-    Ok((GROUPS..=INTERFACE_INDEX)
+    Ok(discovery_locals(GROUPS))
+}
+
+fn discovery_locals(first: u32) -> Vec<ValType> {
+    (first..=INTERFACE_INDEX)
         .map(|local| match local {
             POSITION | COUNT | INDEX | ARITY | BOOLEAN_READER | BOUND | PREFIX
             | INTERFACE_INDEX => ValType::I32,
             _ => PAYLOAD,
         })
-        .collect())
+        .collect()
 }
 
 fn flush<R: Read + Seek>(
@@ -1056,7 +1135,7 @@ fn publish<R: Read + Seek>(linker: &mut Linker<R>, code: &mut Vec<W<'static>>) -
         });
     }
     code.extend([W::LocalGet(DESCRIPTOR), cast(class)]);
-    constrained(linker, code)?;
+    declares(Builtin::Beans(PropertyVetoException), linker, code)?;
     code.push(W::StructSet {
         struct_type_index: class,
         field_index: property::CONSTRAINED,
@@ -1067,13 +1146,15 @@ fn publish<R: Read + Seek>(linker: &mut Linker<R>, code: &mut Vec<W<'static>>) -
     Ok(())
 }
 
-fn constrained<R: Read + Seek>(linker: &mut Linker<R>, code: &mut Vec<W<'static>>) -> Result<()> {
+fn declares<R: Read + Seek>(
+    exception: Builtin,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
     let array = linker.classes.load("[Ljava/lang/Class;")?;
     let exception_types = virtual_call(Builtin::Method, "getExceptionTypes", PARAMETERS, linker)?;
-    let veto_class = linker
-        .classes
-        .load_builtin(Builtin::Beans(PropertyVetoException));
-    let veto = linker.class_mirror(veto_class).1;
+    let exception = linker.classes.load_builtin(exception);
+    let mirror = linker.class_mirror(exception).1;
     code.extend([
         W::LocalGet(WRITER),
         W::RefIsNull,
@@ -1099,7 +1180,7 @@ fn constrained<R: Read + Seek>(linker: &mut Linker<R>, code: &mut Vec<W<'static>
         cast(array),
         W::LocalGet(INDEX),
         W::ArrayGet(array),
-        W::Call(veto),
+        W::Call(mirror),
         W::RefEq,
         W::If(BlockType::Empty),
         W::I32Const(1),

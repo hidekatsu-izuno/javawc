@@ -127,9 +127,13 @@ pub(super) fn set_group<R: Read + Seek>(
     layout.path_units(2, code);
     field(view, 1, 0, code);
     field(group, 1, 1, code);
-    code.extend([W::Call(linker.import(Import::FileGroupSet)), W::LocalSet(3)]);
+    code.extend([
+        W::I32Const(1),
+        W::Call(linker.import(Import::FilePrincipalSet)),
+        W::LocalSet(3),
+    ]);
     super::super::access::normalize_missing(3, linker.classes.target_release(), code);
-    directory::path_errors(&layout, 2, 3, 4, linker, code)?;
+    directory::principal_errors(&layout, 2, 3, 4, linker, code)?;
     Ok(vec![PAYLOAD, ValType::I32, PAYLOAD])
 }
 

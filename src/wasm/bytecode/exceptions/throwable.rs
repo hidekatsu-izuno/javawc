@@ -204,6 +204,12 @@ impl Constructor {
                 | IOException
                 | IllegalArgumentException
                 | IllegalStateException
+                | CreationException
+                | ResolutionException
+                | UnsatisfiedResolutionException
+                | AmbiguousResolutionException
+                | UnproxyableResolutionException
+                | UnmodifiableSetException
                 | InjectionException
                 | IllegalProductException
                 | ContextException

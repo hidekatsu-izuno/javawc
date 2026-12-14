@@ -374,6 +374,11 @@ pub(super) fn check_range<R: Read + Seek>(
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) {
+    invalid_range(total, offset, count, code);
+    reject(BOUNDS, linker, code);
+}
+
+fn invalid_range(total: u32, offset: u32, count: u32, code: &mut Vec<W<'static>>) {
     code.extend([
         W::LocalGet(total),
         W::LocalGet(offset),
@@ -385,7 +390,6 @@ pub(super) fn check_range<R: Read + Seek>(
         W::I32LtU,
         W::I32Or,
     ]);
-    reject(BOUNDS, linker, code);
 }
 
 pub(in crate::wasm::bytecode) fn charset_arg<R: Read + Seek>(
@@ -466,12 +470,18 @@ fn result_array<R: Read + Seek>(
 pub(in crate::wasm::bytecode) fn charset_constant<R: Read + Seek>(
     name: &str,
     linker: &mut Linker<R>,
-) -> (u32, [W<'static>; 2]) {
+) -> (u32, [W<'static>; 3]) {
     let label = name.replace('_', "-");
     let literal = linker
         .string_literal(&label.encode_utf16().collect::<Vec<_>>())
         .1;
-    (instance(Charset, linker), [W::Call(literal), NONE])
+    let kind = crate::wasm::archive_runtime::charsets::registry(linker.classes.target_release())
+        .encoding_kind(&label)
+        .expect("standard charset has a registered codec");
+    (
+        instance(Charset, linker),
+        [W::Call(literal), W::I32Const(kind), W::RefI31],
+    )
 }
 
 fn unsupported_encoding<R: Read + Seek>(
@@ -587,6 +597,101 @@ fn decode_buffer<R: Read + Seek>(linker: &mut Linker<R>, code: &mut Vec<W<'stati
     Ok(())
 }
 
+// Capture the tag in a stack local before aliases() can replace it. On
+// misses keep the original class check, provider dispatch and label lookup.
+fn begin_known_codec<R: Read + Seek>(
+    local: u32,
+    scratch: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) {
+    nonnull(local, linker, code);
+    field(
+        instance(Charset, linker),
+        charset_names::ALIASES,
+        local,
+        code,
+    );
+    code.extend([
+        W::LocalTee(scratch),
+        W::RefTestNonNull(HeapType::I31),
+        W::If(BlockType::Empty),
+    ]);
+}
+
+fn codec_id(scratch: u32) -> [W<'static>; 3] {
+    [
+        W::LocalGet(scratch),
+        W::RefCastNonNull(HeapType::I31),
+        W::I31GetU,
+    ]
+}
+
+fn check_decode_input<R: Read + Seek>(
+    bytes: u32,
+    length: u32,
+    range: bool,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) {
+    nonnull(1, linker, code);
+    code.extend([
+        W::LocalGet(1),
+        cast(bytes),
+        W::ArrayLen,
+        W::LocalSet(length),
+    ]);
+    if range {
+        invalid_range(length, 2, 3, code);
+        reject(Builtin::StringIndexOutOfBoundsException, linker, code);
+    }
+}
+
+fn decode_source(class: u32, bytes: u32, length: u32, range: bool, code: &mut Vec<W<'static>>) {
+    code.extend([W::LocalGet(0), cast(class), W::LocalGet(1), cast(bytes)]);
+    if range {
+        code.extend([W::LocalGet(2), W::LocalGet(3)]);
+    } else {
+        code.extend([W::I32Const(0), W::LocalGet(length)]);
+    }
+}
+
+pub(in crate::wasm::bytecode) fn known_string_decoding<R: Read + Seek>(
+    range: bool,
+    linker: &mut Linker<R>,
+) -> Result<(
+    crate::wasm::bytecode::Signature,
+    crate::wasm::bytecode::Body,
+)> {
+    use crate::wasm::bytecode::{Body, Signature, Value};
+    let string = linker.runtime_string();
+    let bytes = linker.classes.load("[B")?;
+    let mut params = vec![Value::Ref(string), Value::Ref(bytes)];
+    if range {
+        params.extend([Value::Int; 2]);
+    }
+    let kind = params.len() as u32;
+    params.push(Value::Int);
+    let length = kind + 1;
+    let mut code = Vec::new();
+    check_decode_input(bytes, length, range, linker, &mut code);
+    decode_source(string, bytes, length, range, &mut code);
+    code.push(W::LocalGet(kind));
+    template("[C", linker, &mut code)?;
+    code.extend([
+        W::Call(linker.import(Import::TextDecodeKnown)),
+        store(string, 0),
+        W::End,
+    ]);
+    Ok((
+        Signature {
+            params,
+            result: None,
+        },
+        Body::new([ValType::I32], code),
+    ))
+}
+
 pub(in crate::wasm::bytecode) fn string_decode<R: Read + Seek>(
     class: u32,
     range: bool,
@@ -598,15 +703,18 @@ pub(in crate::wasm::bytecode) fn string_decode<R: Read + Seek>(
     let charset = if range { 4 } else { 2 };
     let length = charset + u32::from(!matches!(arg, CharsetArg::Default));
     let result = length + 1;
-    nonnull(1, linker, code);
-    code.extend([
-        W::LocalGet(1),
-        cast(bytes),
-        W::ArrayLen,
-        W::LocalSet(length),
-    ]);
-    if range {
-        check_range(length, 2, 3, linker, code);
+    check_decode_input(bytes, length, range, linker, code);
+    if matches!(arg, CharsetArg::Object) {
+        begin_known_codec(charset, result, linker, code);
+        decode_source(class, bytes, length, range, code);
+        code.extend(codec_id(result));
+        template("[C", linker, code)?;
+        code.extend([
+            W::Call(linker.import(Import::TextDecodeKnown)),
+            store(class, 0),
+            W::Return,
+            W::End,
+        ]);
     }
     if let Some(cs) = custom_charset(arg, charset, result, linker, code)? {
         code.extend([W::LocalGet(0), cast(class), W::LocalGet(cs), W::LocalGet(1)]);
@@ -626,12 +734,7 @@ pub(in crate::wasm::bytecode) fn string_decode<R: Read + Seek>(
         code.extend(standard::backing(class, linker.classes.load("[C")?));
         code.extend([store(class, 0), W::Return, W::End]);
     }
-    code.extend([W::LocalGet(0), cast(class), W::LocalGet(1), cast(bytes)]);
-    if range {
-        code.extend([W::LocalGet(2), W::LocalGet(3)]);
-    } else {
-        code.extend([W::I32Const(0), W::LocalGet(length)]);
-    }
+    decode_source(class, bytes, length, range, code);
     codec_label(arg, charset, result, linker, code)?;
     template("[C", linker, code)?;
     code.push(W::Call(linker.import(Import::TextDecode)));
@@ -650,7 +753,10 @@ pub(in crate::wasm::bytecode) fn string_decode<R: Read + Seek>(
 pub(in crate::wasm::bytecode) fn known_string_encoding<R: Read + Seek>(
     kind: i32,
     linker: &mut Linker<R>,
-) -> Result<(crate::wasm::bytecode::Signature, crate::wasm::bytecode::Body)> {
+) -> Result<(
+    crate::wasm::bytecode::Signature,
+    crate::wasm::bytecode::Body,
+)> {
     use crate::wasm::bytecode::{Body, Signature, Value};
     let string = linker.runtime_string();
     let chars = linker.classes.load("[C")?;
@@ -681,6 +787,21 @@ pub(in crate::wasm::bytecode) fn string_encode<R: Read + Seek>(
     } else {
         2
     };
+    if matches!(arg, CharsetArg::Object) {
+        begin_known_codec(1, result, linker, code);
+        code.extend(standard::text(
+            0,
+            linker.runtime_string(),
+            linker.classes.load("[C")?,
+        ));
+        code.extend(codec_id(result));
+        template("[B", linker, code)?;
+        code.extend([
+            W::Call(linker.import(Import::TextEncodeKnown)),
+            W::Return,
+            W::End,
+        ]);
+    }
     if let Some(cs) = custom_charset(arg, 1, result, linker, code)? {
         let bytes = linker.classes.load("[B")?;
         code.extend([

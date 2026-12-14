@@ -21,6 +21,7 @@ compare() {
     echo "PASS $probe (Java $release)"
 }
 compare ScannerStreamProbe 8
+compare ScannerWindowProbe 8
 if (( release >= 10 )); then
     compare ScannerCharsetProbe 10
 fi

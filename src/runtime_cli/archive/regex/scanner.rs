@@ -52,7 +52,10 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                 (start, end, after, partial)
             };
             if open && incomplete {
-                return Ok((position as i32, abi::SCANNER_NEED_INPUT, position as i32));
+                // Preserve the token start so a consuming scan can compact
+                // past a completed delimiter before reading the next chunk.
+                let begin = if start < text.len() { start } else { position };
+                return Ok((begin as i32, abi::SCANNER_NEED_INPUT, position as i32));
             }
             if flags & abi::SCANNER_LEGACY != 0
                 && end.is_some_and(|end| splits_surrogate(text, start, end))

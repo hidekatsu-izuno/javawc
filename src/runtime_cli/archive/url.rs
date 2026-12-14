@@ -141,14 +141,25 @@ pub(super) fn link<T: 'static>(
     )?;
     linker.func_wrap(
         MODULE,
+        Import::UrlMimeInit.name(),
+        move |mut caller: Caller<'_, T>, release: i32| {
+            content::initialize(runtime(caller.data_mut()), release);
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
         Import::UrlText.name(),
-        |mut caller: Caller<'_, T>, input: GuestArray, component: i32, release: i32| {
-            if matches!(component, abi::MIME_NAME | abi::MIME_PREFIX) {
-                let mime = if component == abi::MIME_NAME {
-                    content::name(&string(&mut caller, &input)?, release)
-                } else {
-                    content::prefix(&super::http::units(&mut caller, &input)?, release)
+        move |mut caller: Caller<'_, T>, input: GuestArray, component: i32, release: i32| {
+            if component == abi::MIME_NAME {
+                let path = string(&mut caller, &input)?;
+                let Some(mime) = content::name(runtime(caller.data_mut()), &path, release) else {
+                    return Ok(None);
                 };
+                let text: Vec<_> = mime.encode_utf16().collect();
+                return char_array(&mut caller, &input, text).map(Some);
+            }
+            if component == abi::MIME_PREFIX {
+                let mime = content::prefix(&super::http::units(&mut caller, &input)?, release);
                 return mime
                     .map(|text| char_array(&mut caller, &input, text.encode_utf16()))
                     .transpose();

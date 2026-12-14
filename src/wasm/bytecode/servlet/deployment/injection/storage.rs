@@ -13,6 +13,7 @@ pub(super) enum Storage {
         access: u32,
         local: u32,
         session: Option<(u32, u32)>,
+        thread: Vec<W<'static>>,
         guard: Vec<W<'static>>,
     },
 }
@@ -33,11 +34,23 @@ impl Storage {
             },
             BeanScope::Session | BeanScope::Request => {
                 let slot = i32::try_from(linker.contextual_callbacks.len())?;
-                let mut guard = vec![
-                    W::Call(linker.import(Import::ServletRequestActive)),
-                    W::I32Eqz,
-                    W::If(BlockType::Empty),
-                ];
+                // Session scope still requires a real HTTP exchange.
+                let thread = if scope == BeanScope::Request {
+                    crate::wasm::bytecode::cdi::control::thread(linker).to_vec()
+                } else {
+                    Vec::new()
+                };
+                let mut guard = thread.clone();
+                if scope == BeanScope::Request {
+                    guard.extend([
+                        W::RefNull(NULL_REF),
+                        W::I32Const(0),
+                        W::Call(linker.import(Import::ServletRequestControl)),
+                    ]);
+                } else {
+                    guard.push(W::Call(linker.import(Import::ServletRequestActive)));
+                }
+                guard.extend([W::I32Eqz, W::If(BlockType::Empty)]);
                 guard.extend(exceptions::throw_new(
                     linker.exception(Builtin::ContextNotActiveException),
                 ));
@@ -47,13 +60,14 @@ impl Storage {
                 let access = linker.import(if session.is_some() {
                     Import::ServletSessionBean
                 } else {
-                    Import::ServletRequestBean
+                    Import::ServletContextualRequestBean
                 });
                 Self::Context {
                     slot,
                     access,
                     local,
                     session,
+                    thread,
                     guard,
                 }
             }
@@ -73,9 +87,11 @@ impl Storage {
                 access,
                 local,
                 session,
+                thread,
                 guard,
             } => {
                 prefix.extend_from_slice(guard);
+                prefix.extend_from_slice(thread);
                 if let Some((get, handle)) = session {
                     prefix.extend([W::Call(*get), W::LocalTee(*handle)]);
                 }
@@ -111,8 +127,10 @@ impl Storage {
                 access,
                 local,
                 session,
+                thread,
                 ..
             } => {
+                code.extend(thread);
                 if let Some((_, handle)) = session {
                     code.push(W::LocalGet(handle));
                 }

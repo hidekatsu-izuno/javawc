@@ -12,7 +12,7 @@ case ${1:-core} in
     context) name=ContextProbe; modules=(core beans context expression aop) ;;
     injection) name=InjectionProbe; modules=(core beans context expression aop) ;;
     scan) name=ScanProbe; modules=(core beans context expression aop) ;;
-    *) echo "usage: bash tests/compare-spring.sh [core|context|injection|scan]" >&2; exit 2 ;;
+    *) echo "usage: bash tests/compare-spring.sh [core|context|injection|scan] [--measure]" >&2; exit 2 ;;
 esac
 root="$work/root"
 lib="$root/BOOT-INF/lib"
@@ -38,6 +38,20 @@ printf 'Main-Class: org.springframework.boot.loader.launch.JarLauncher\nStart-Cl
 jar c0fm "$work/app.jar" "$work/manifest" -C "$root" .
 java -jar "$work/app.jar" >"$work/reference"
 "$cli" compile --java-version "$version" "$work/app.jar" -o "$work/app.wasm"
-"$cli" run "$work/app.wasm" -- >"$work/actual"
-diff -u "$work/reference" "$work/actual"
+if [[ ${2:-} == --measure ]]; then
+    export JAVAWC_AOT_CACHE_DIR="$work/cache"
+    mkdir -m 700 "$JAVAWC_AOT_CACHE_DIR"
+    stat -c 'Wasm %s bytes' "$work/app.wasm"
+    for pass in cold warm1 warm2 warm3; do
+        /usr/bin/time -f "$pass %e s %M KiB" "$cli" run "$work/app.wasm" -- >"$work/actual"
+        diff -u "$work/reference" "$work/actual"
+        find "$JAVAWC_AOT_CACHE_DIR" -type f -size +0c -printf '%i %T@ %s %p\n' |
+            sort >"$work/$pass"
+        test -s "$work/$pass"
+        if [[ $pass != cold ]]; then diff -u "$work/cold" "$work/$pass"; fi
+    done
+else
+    "$cli" run "$work/app.wasm" -- >"$work/actual"
+    diff -u "$work/reference" "$work/actual"
+fi
 echo "PASS $name (Java $version)"

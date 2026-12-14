@@ -1,0 +1,358 @@
+//! LDAP names are local values. Their RDNs are held root-first, while text is
+//! displayed leaf-first and the original spelling survives until mutation.
+use super::http::{GuestArray, char_array, units};
+use javawc::wasm::archive_runtime::{Import, MODULE};
+use wasmtime::{
+    ArrayRef, ArrayRefPre, Caller, ExternRef, Linker, Result, Rooted, StorageType, error::Context,
+};
+type Handle = Rooted<ExternRef>;
+#[derive(Clone, Default)]
+struct Dn {
+    original: Option<String>,
+    parts: Vec<Rdn>,
+}
+type Rdn = Vec<(String, Value)>;
+#[derive(Clone)]
+enum Value {
+    Text(String),
+    Binary(Vec<u8>),
+}
+fn split<'a>(s: &'a str, seps: &str) -> Result<Vec<&'a str>, i32> {
+    let mut quoted = false;
+    let mut escaped = false;
+    let mut start = 0;
+    let mut v = vec![];
+    for (i, ch) in s.char_indices() {
+        if escaped {
+            escaped = false
+        } else if ch == '\\' {
+            escaped = true
+        } else if ch == '"' {
+            quoted = !quoted
+        } else if !quoted && seps.contains(ch) {
+            v.push(&s[start..i]);
+            start = i + 1
+        }
+    }
+    if escaped || quoted {
+        return Err(1);
+    }
+    v.push(&s[start..]);
+    Ok(v)
+}
+fn trim(mut s: &str) -> &str {
+    s = s.trim_start_matches([' ', '\r']);
+    while s.ends_with([' ', '\r']) && !s[..s.len() - 1].ends_with('\\') {
+        s = &s[..s.len() - 1]
+    }
+    s
+}
+fn decode(s: &str) -> Result<Value, i32> {
+    let s = trim(s);
+    if let Some(hex) = s.strip_prefix('#') {
+        if !hex.is_ascii() || hex.len() % 2 != 0 {
+            return Err(2);
+        }
+        return Ok(Value::Binary(
+            (0..hex.len())
+                .step_by(2)
+                .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).map_err(|_| 2))
+                .collect::<Result<_, _>>()?,
+        ));
+    }
+    let s = s
+        .strip_prefix('"')
+        .and_then(|t| t.strip_suffix('"'))
+        .unwrap_or(s);
+    let mut out = vec![];
+    let mut bytes = s.bytes();
+    while let Some(b) = bytes.next() {
+        if b != b'\\' {
+            out.push(b);
+            continue;
+        }
+        let Some(c) = bytes.next() else {
+            out.push(b);
+            break;
+        };
+        if c.is_ascii_hexdigit() {
+            let d = bytes.next().ok_or(2)?;
+            out.push(
+                ((c as char).to_digit(16).ok_or(2)? * 16 + (d as char).to_digit(16).ok_or(2)?)
+                    as u8,
+            );
+        } else if c.is_ascii_alphanumeric() {
+            return Err(2);
+        } else {
+            out.push(c)
+        }
+    }
+    Ok(Value::Text(String::from_utf8_lossy(&out).into_owned()))
+}
+fn escape(v: &Value) -> String {
+    match v {
+        Value::Binary(bytes) => {
+            let mut s = String::from("#");
+            for b in bytes {
+                use std::fmt::Write;
+                write!(s, "{b:02x}").unwrap()
+            }
+            s
+        }
+        Value::Text(s) => {
+            let mut out = String::new();
+            let start = s.len() - s.trim_start_matches([' ', '\r']).len();
+            let end = s.trim_end_matches([' ', '\r']).len();
+            for (i, ch) in s.char_indices() {
+                if i < start || i >= end || ",=+<>#;\\\"".contains(ch) {
+                    out.push('\\')
+                }
+                out.push(ch)
+            }
+            out
+        }
+    }
+}
+fn key((ty, v): &(String, Value)) -> (String, String) {
+    (
+        ty.to_uppercase(),
+        match v {
+            Value::Text(s) => s.to_uppercase(),
+            Value::Binary(_) => escape(v),
+        },
+    )
+}
+fn parse(s: &str) -> Result<Rdn, i32> {
+    if s.is_empty() {
+        return Ok(vec![]);
+    }
+    if split(s, ",;")?.len() != 1 {
+        return Err(1);
+    }
+    let mut vals = vec![];
+    let mut entries = split(s, "+")?;
+    if entries.last() == Some(&"") {
+        entries.pop();
+    }
+    for part in entries {
+        let (ty, value) = part.split_once('=').ok_or(1)?;
+        let ty = ty.trim();
+        if ty.is_empty() || !ty.chars().all(|c| c.is_alphanumeric() || "-. ".contains(c)) {
+            return Err(1);
+        }
+        vals.push((ty.to_string(), decode(value)?));
+    }
+    vals.sort_by_key(key);
+    Ok(vals)
+}
+fn format_rdn(r: &Rdn) -> String {
+    r.iter()
+        .map(|(k, v)| format!("{k}={}", escape(v)))
+        .collect::<Vec<_>>()
+        .join("+")
+}
+fn compare(a: &[Vec<(String, String)>], b: &[Vec<(String, String)>]) -> i32 {
+    // Comparable returns the actual first Java UTF-16 unit or length
+    // difference, which can have a magnitude greater than one.
+    for (x, y) in a.iter().zip(b) {
+        for ((k1, v1), (k2, v2)) in x.iter().zip(y) {
+            for (left, right) in [(k1, k2), (v1, v2)] {
+                for (c, d) in left.encode_utf16().zip(right.encode_utf16()) {
+                    if c != d {
+                        return i32::from(c) - i32::from(d);
+                    }
+                }
+                if left != right {
+                    return left.encode_utf16().count() as i32 - right.encode_utf16().count() as i32;
+                }
+            }
+        }
+        if x.len() != y.len() {
+            return x.len() as i32 - y.len() as i32;
+        }
+    }
+    a.len() as i32 - b.len() as i32
+}
+fn hash(s: &str) -> i32 {
+    s.encode_utf16()
+        .fold(0i32, |v, c| v.wrapping_mul(31).wrapping_add(i32::from(c)))
+}
+impl Dn {
+    fn apply(
+        &mut self,
+        rhs: &Self,
+        op: i32,
+        index: i32,
+        s: String,
+        input: Value,
+    ) -> Result<(i32, Value), i32> {
+        let rdn = op >= 100;
+        let op = op % 100;
+        let i = if index == i32::MIN {
+            self.parts.len()
+        } else {
+            index as usize
+        };
+        let mut n = 0i32;
+        let mut out = String::new();
+        let normalized = |dn: &Self| {
+            dn.parts
+                .iter()
+                .map(|p| p.iter().map(key).collect::<Vec<_>>())
+                .collect::<Vec<_>>()
+        };
+        match op {
+            0 if rdn => self.parts.push(parse(&s)?),
+            0 => {
+                if !s.is_empty() {
+                    for (index, part) in split(&s, ",;")?.into_iter().rev().enumerate() {
+                        if index > 0 && part.is_empty() {
+                            return Err(1);
+                        }
+                        self.parts.push(parse(part)?);
+                    }
+                }
+                self.original = Some(s)
+            }
+            1 => {
+                out = self.original.clone().unwrap_or_else(|| {
+                    self.parts
+                        .iter()
+                        .rev()
+                        .map(format_rdn)
+                        .collect::<Vec<_>>()
+                        .join(",")
+                })
+            }
+            2 => {
+                n = if rdn {
+                    self.parts[0].len()
+                } else {
+                    self.parts.len()
+                } as i32
+            }
+            3 => out = format_rdn(self.parts.get(i).ok_or(3)?),
+            4 | 5 if i > self.parts.len() => return Err(3),
+            4 => {
+                self.parts.truncate(i);
+                self.original = None
+            }
+            5 => {
+                self.parts = self.parts.split_off(i);
+                self.original = None
+            }
+            6 => {}
+            7..=10 => {
+                let a = normalized(self);
+                let b = normalized(rhs);
+                n = match op {
+                    7 => i32::from(a == b),
+                    8 => i32::from(a.starts_with(&b)),
+                    9 => i32::from(a.ends_with(&b)),
+                    _ => compare(&a, &b),
+                };
+            }
+            11 | 12 => {
+                if i > self.parts.len() {
+                    return Err(3);
+                }
+                let values = if op == 11 {
+                    vec![parse(&s)?]
+                } else {
+                    rhs.parts.clone()
+                };
+                self.parts.splice(i..i, values);
+                self.original = None
+            }
+            13 => {
+                if i >= self.parts.len() {
+                    return Err(3);
+                }
+                out = format_rdn(&self.parts.remove(i));
+                self.original = None
+            }
+            14 => {
+                for (k, v) in normalized(self).into_iter().flatten() {
+                    n = n.wrapping_add(hash(&k)).wrapping_add(hash(&v))
+                }
+            }
+            15 => {
+                self.parts = vec![self.parts.get(i).ok_or(3)?.clone()];
+                self.original = None
+            }
+            16 => out = self.parts[0].get(i).ok_or(3)?.0.clone(),
+            17 => return Ok((0, self.parts[0].get(i).ok_or(3)?.1.clone())),
+            18 => out = escape(&input),
+            19 => return Ok((0, decode(&s)?)),
+            20 => {
+                if s.is_empty()
+                    || matches!(&input,Value::Text(t)if t.is_empty())
+                    || matches!(&input,Value::Binary(t)if t.is_empty())
+                {
+                    return Err(1);
+                }
+                self.parts.push(vec![(s, input)])
+            }
+            21 => {
+                self.parts[0].push((s, input));
+                self.parts[0].sort_by_key(key)
+            }
+            _ => return Err(1),
+        }
+        Ok((n, Value::Text(out)))
+    }
+}
+fn dn<'a, T>(caller: &'a Caller<'_, T>, h: &Handle) -> Result<&'a Dn> {
+    h.data(caller)?
+        .and_then(|v| v.downcast_ref())
+        .context("invalid LDAP name")
+}
+pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
+    linker.func_wrap(
+        MODULE,
+        Import::JndiLdap.name(),
+        |mut caller: Caller<'_, T>,
+         this: Option<Handle>,
+         other: Option<Handle>,
+         op: i32,
+         index: i32,
+         data: GuestArray,
+         value: GuestArray,
+         template: GuestArray| {
+            let mut obj = if let Some(h) = this {
+                dn(&caller, &h)?.clone()
+            } else {
+                Dn::default()
+            };
+            let text = String::from_utf16_lossy(&units(&mut caller, &data)?);
+            let input = if matches!(value.ty(&caller)?.element_type(), StorageType::I8) {
+                let mut vec = vec![0; value.len(&caller)? as usize];
+                value.copy_i8_range_to_slice(&mut caller, 0, &mut vec)?;
+                Value::Binary(vec)
+            } else {
+                Value::Text(String::from_utf16_lossy(&units(&mut caller, &value)?))
+            };
+            let empty = Dn::default();
+            let rhs = if let Some(h) = other {
+                dn(&caller, &h)?
+            } else {
+                &empty
+            };
+            let (mut n, output) = match obj.apply(rhs, op, index, text, input) {
+                Ok(x) => x,
+                Err(e) => return Ok((None, e, data)),
+            };
+            let output = match output {
+                Value::Text(s) => char_array(&mut caller, &data, s.encode_utf16())?,
+                Value::Binary(bytes) => {
+                    n = 1;
+                    let ty = template.ty(&caller)?;
+                    let pre = ArrayRefPre::new(&mut caller, ty);
+                    ArrayRef::new_from_i8_slice(&mut caller, &pre, &bytes)?
+                }
+            };
+            Ok((Some(ExternRef::new(&mut caller, obj)?), n, output))
+        },
+    )?;
+    Ok(())
+}

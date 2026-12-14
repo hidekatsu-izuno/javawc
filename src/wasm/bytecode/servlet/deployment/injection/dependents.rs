@@ -55,6 +55,14 @@ impl Dependents {
             W::ArrayGet(array),
             W::RefIsNull,
             W::If(BlockType::Empty),
+            // When Instance.destroy removed the final dependent the queue
+            // remains registered with its owner and has a non-null marker.
+            W::LocalGet(1),
+            cast(),
+            W::I32Const(1),
+            W::ArrayGet(array),
+            W::RefIsNull,
+            W::If(BlockType::Empty),
             W::LocalGet(0),
             W::LocalGet(1),
             W::I32Const(0),
@@ -62,6 +70,7 @@ impl Dependents {
             W::GlobalGet(self.head),
             record(),
             W::GlobalSet(self.head),
+            W::End,
             W::LocalGet(1),
             cast(),
             W::I32Const(0),

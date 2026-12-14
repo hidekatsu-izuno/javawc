@@ -29,15 +29,20 @@ public class ClassFormatCases {
 
     private void code(String name, int length, int[] handler, String attribute,
                       int... values) throws IOException {
+        codeWithAttributes(name, 52, length, handler, attribute, attribute.isEmpty() ? 0 : 1, values);
+    }
+
+    private void codeWithAttributes(String name, int major, int length, int[] handler,
+                                    String attribute, int copies, int... values) throws IOException {
         try (DataOutputStream out = new DataOutputStream(
                 Files.newOutputStream(directory.resolve(name + ".class")))) {
-            header(out, name, 52, 12);
+            header(out, name, major, 12);
             for (String value : new String[]{"run", "()V", "Code", attribute, "data", "I", "J"}) {
                 out.writeByte(1);
                 out.writeUTF(value);
             }
             for (int value : new int[]{32, 2, 4, 0, 0, 1, 9, 5, 6, 1, 7}) out.writeShort(value);
-            int nested = attribute.isEmpty() ? 0 : 6 + 2 * values.length;
+            int nested = copies * (6 + 2 * values.length);
             out.writeInt(12 + length + 2 * handler.length + nested);
             out.writeShort(1);
             out.writeShort(1);
@@ -48,8 +53,8 @@ public class ClassFormatCases {
             }
             out.writeShort(handler.length / 4);
             for (int value : handler) out.writeShort(value);
-            out.writeShort(attribute.isEmpty() ? 0 : 1);
-            if (!attribute.isEmpty()) {
+            out.writeShort(copies);
+            for (int i = 0; i < copies; i++) {
                 out.writeShort(8);
                 out.writeInt(2 * values.length);
                 for (int value : values) out.writeShort(value);
@@ -59,8 +64,34 @@ public class ClassFormatCases {
         System.out.println(name);
     }
 
+    private void annotationCases(int version) throws IOException {
+        for (String attr : new String[]{"RuntimeVisibleAnnotations", "RuntimeVisibleTypeAnnotations",
+                                       "RuntimeInvisibleAnnotations", "RuntimeInvisibleTypeAnnotations"}) {
+            if (version >= 17) {
+                hierarchy("Record" + attr, 60, 32, 4, new int[0], new String[]{"Record", attr},
+                          new int[]{1, 11, 9, 2, 12, 0, 2, 0, 12, 0, 2, 0}, new int[]{0});
+            }
+            attribute("Field" + attr, "I", 1, attr, 2, 0, 0);
+            attribute("Method" + attr, "()V", 265, attr, 2, 0, 0);
+            hierarchy("Class" + attr, 52, 32, 4, new int[0], new String[]{attr, attr},
+                      new int[]{0}, new int[]{0});
+        }
+        hierarchy("LegacyAnnotations", 48, 32, 4, new int[0],
+                  new String[]{"RuntimeVisibleAnnotations", "RuntimeVisibleAnnotations"},
+                  new int[]{0}, new int[]{0});
+        attribute("VisibleParameters", "()V", 265, "RuntimeVisibleParameterAnnotations", 2, 0);
+        attribute("InvisibleParameters", "()V", 265, "RuntimeInvisibleParameterAnnotations", 2, 0);
+        attribute("DefaultValue", "()I", 265, "AnnotationDefault", 2, 'I', 0, 10);
+        attribute("EmptyParameters", "()V", 265, "MethodParameters", 1);
+        codeWithAttributes("DuplicateTypeAnnotations", 52, 1, new int[0], "RuntimeVisibleTypeAnnotations", 2, 0);
+    }
+
     private void codeCases() throws IOException {
         int[] none = {};
+        member("ShortCodeAttribute", 32, true, 9, "run", "()V", 1, 1, 0, 12);
+        member("LongCodeAttribute", 32, true, 9, "run", "()V", 1, 1, 0, 14);
+        codeWithAttributes("LegacyStackMap", 49, 1, none, "StackMapTable", 2, 0);
+        codeWithAttributes("DuplicateStackMap", 50, 1, none, "StackMapTable", 2, 0);
         code("EmptyCode", 0, none, "");
         code("LargeCode", 65536, none, "");
         code("EmptyRange", 2, new int[]{0, 0, 1, 0}, "");
@@ -87,6 +118,12 @@ public class ClassFormatCases {
 
     private void member(String name, int owner, boolean method, int flags, String member,
                         String descriptor, int copies, int codeCount, int locals) throws IOException {
+        member(name, owner, method, flags, member, descriptor, copies, codeCount, locals, 13);
+    }
+
+    private void member(String name, int owner, boolean method, int flags, String member,
+                        String descriptor, int copies, int codeCount, int locals,
+                        int declaredLength) throws IOException {
         try (DataOutputStream out = new DataOutputStream(
                 Files.newOutputStream(directory.resolve(name + ".class")))) {
             header(out, name, 52, 8);
@@ -101,12 +138,13 @@ public class ClassFormatCases {
                 for (int value : new int[]{flags, 5, 6, codeCount}) out.writeShort(value);
                 for (int i = 0; i < codeCount; i++) {
                     out.writeShort(7);
-                    out.writeInt(13);
+                    out.writeInt(declaredLength);
                     out.writeShort(0);
                     out.writeShort(locals);
                     out.writeInt(1);
                     out.writeByte(177);
                     out.writeInt(0);
+                    for (int j = 13; j < declaredLength; j++) out.writeByte(0);
                 }
             }
             if (!method) out.writeShort(0);
@@ -305,7 +343,7 @@ public class ClassFormatCases {
         System.out.println(name);
     }
 
-    private void bootstrap(String name, int count, int handle, int argument) throws IOException {
+    private void bootstrap(String name, int copies, int... words) throws IOException {
         try (DataOutputStream out = new DataOutputStream(
                 Files.newOutputStream(directory.resolve(name + ".class")))) {
             header(out, name, 52, 12);
@@ -328,16 +366,11 @@ public class ClassFormatCases {
             out.writeByte(6);
             out.writeShort(10);
             for (int value : new int[] {32, 2, 4, 0, 0, 0}) out.writeShort(value);
-            out.writeShort(count < 0 ? 0 : 1);
-            if (count >= 0) {
+            out.writeShort(copies);
+            for (int i = 0; i < copies; i++) {
                 out.writeShort(9);
-                out.writeInt(count == 0 ? 2 : 8);
-                out.writeShort(count);
-                if (count > 0) {
-                    out.writeShort(handle);
-                    out.writeShort(1);
-                    out.writeShort(argument);
-                }
+                out.writeInt(2 * words.length);
+                for (int word : words) out.writeShort(word);
             }
         }
         System.out.println(name);
@@ -361,6 +394,7 @@ public class ClassFormatCases {
         cases.memberAttributes();
         cases.hierarchyCases(Integer.parseInt(args[1]));
         cases.codeCases();
+        cases.annotationCases(Integer.parseInt(args[1]));
         cases.symbol("DottedClass", 7, "java.lang.String", "", 0);
         if (Integer.parseInt(args[1]) >= 11) cases.symbol("EmptySegment", 7, "java//lang", "", 0);
         cases.symbol("VoidArray", 7, "[V", "", 0);
@@ -421,11 +455,16 @@ public class ClassFormatCases {
         cases.hierarchy("BadParent", 2, 1);
         cases.hierarchy("MissingParent", 2, 0);
         cases.hierarchy("BadInterface", 2, 4, 1);
-        cases.bootstrap("MissingBootstrap", -1, 0, 0);
-        cases.bootstrap("EmptyBootstrap", 0, 0, 0);
-        cases.bootstrap("WrongBootstrap", 1, 3, 2);
-        cases.bootstrap("WrongArgument", 1, 11, 1);
-        cases.bootstrap("MissingArgument", 1, 11, 99);
+        cases.bootstrap("MissingBootstrap", 0);
+        cases.bootstrap("EmptyBootstrap", 1, 0);
+        cases.bootstrap("WrongBootstrap", 1, 1, 3, 1, 2);
+        cases.bootstrap("WrongArgument", 1, 1, 11, 1, 1);
+        cases.bootstrap("MissingArgument", 1, 1, 11, 1, 99);
+        cases.bootstrap("DuplicateBootstrap", 2, 1, 11, 1, 2);
+        cases.bootstrap("LongBootstrap", 1, 1, 11, 1, 2, 0);
+        cases.bootstrap("ShortBootstrap", 1, 1, 11, 1);
+        cases.bootstrap("ShortMethods", 1, 2, 11, 0);
+        cases.bootstrap("NoMethods", 1);
         cases.emit("EarlyHandle", 50, 32, 15, 1, 0, 2);
         cases.emit("EarlyMethodType", 50, 32, 16, 0, 1);
         cases.emit("EarlyInvokeDynamic", 50, 32, 18, 0, 0, 0, 2);

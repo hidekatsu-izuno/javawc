@@ -91,6 +91,8 @@ pub(super) fn transfer<R: Read + Seek>(
     const REMAINING: u32 = 3;
     const COUNT: u32 = 4;
     const FAILURE: u32 = 5;
+    const CURRENT: u32 = 6;
+    const PREVIOUS: u32 = 7;
     let class = linker.classes.load_builtin(channel(input));
     let array = linker.classes.load("[B")?;
     let layout = nio::Layout::load(linker)?;
@@ -223,11 +225,51 @@ pub(super) fn transfer<R: Read + Seek>(
     code.extend([W::Drop, W::End]);
     throw(builtin(Kind::ClosedByInterrupt), linker, code);
     code.push(W::End);
+    // Keep the registration across a suspended guest call. An external
+    // interrupt removes it even if the delegate consumes the interrupt flag.
+    code.extend([W::Call(linker.current_thread()), W::LocalSet(CURRENT)]);
+    field(thread, threads::IO_CHANNEL, CURRENT, code);
+    code.push(W::LocalSet(PREVIOUS));
+    threads::store(thread, CURRENT, threads::IO_CHANNEL, W::LocalGet(0), code);
+    code.extend([
+        W::RefNull(crate::wasm::bytecode::link::NULL_REF),
+        W::LocalSet(FAILURE),
+        W::Block(BlockType::Empty),
+    ]);
+    exceptions::open_catch(code);
     field(class, STREAM, 0, code);
     call(io, code);
-    // Java 8 also notifies the blocker on a self-interrupt in the delegate.
+    if input {
+        code.push(W::LocalSet(COUNT));
+    }
+    code.push(W::Br(2));
+    exceptions::close_catch(code);
+    code.extend([W::LocalSet(FAILURE), W::End]);
+    field(thread, threads::IO_CHANNEL, CURRENT, code);
+    threads::store(
+        thread,
+        CURRENT,
+        threads::IO_CHANNEL,
+        W::LocalGet(PREVIOUS),
+        code,
+    );
+    code.extend([W::RefIsNull, W::If(BlockType::Empty)]);
+    throw(builtin(Kind::ClosedByInterrupt), linker, code);
+    code.extend([
+        W::End,
+        W::LocalGet(FAILURE),
+        W::RefIsNull,
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+        W::LocalGet(FAILURE),
+        W::Throw(exceptions::TAG),
+        W::End,
+    ]);
     if linker.classes.target_release() == 8 {
         check_interrupted(linker, code)?;
+    }
+    if input {
+        code.push(W::LocalGet(COUNT));
     }
     if input {
         code.extend([
@@ -260,5 +302,12 @@ pub(super) fn transfer<R: Read + Seek>(
         W::End,
         W::LocalGet(TOTAL),
     ]);
-    Ok(vec![ValType::I32, ValType::I32, ValType::I32, PAYLOAD])
+    Ok(vec![
+        ValType::I32,
+        ValType::I32,
+        ValType::I32,
+        PAYLOAD,
+        PAYLOAD,
+        PAYLOAD,
+    ])
 }

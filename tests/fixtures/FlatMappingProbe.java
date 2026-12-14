@@ -54,6 +54,23 @@ public class FlatMappingProbe {
         } catch (IllegalStateException e) {
             System.out.println(e.getMessage());
         }
+        IllegalStateException shared = new IllegalStateException("shared");
+        try {
+            Stream.of("a").collect(flatMapping(s -> Stream.of(s)
+                .onClose(() -> { throw shared; }),
+                mapping(v -> { throw shared; }, toList())));
+            throw new AssertionError("same failure");
+        } catch (RuntimeException e) {
+            System.out.println(e.getClass().getSimpleName() + "/" + e.getMessage()
+                + "/" + (e == shared) + "/" + (e.getCause() == shared)
+                + "/" + e.getSuppressed().length + "/" + shared.getSuppressed().length);
+        }
+        try {
+            Stream.empty().onClose(() -> { throw shared; }).onClose(() -> { throw shared; }).close();
+            throw new AssertionError("same close handlers");
+        } catch (RuntimeException e) {
+            System.out.println("handlers/" + (e == shared) + "/" + e.getSuppressed().length);
+        }
         Collector<String, ?, List<String>> missing = flatMapping(null, toList());
         System.out.println(Stream.<String>empty().collect(missing));
         try {

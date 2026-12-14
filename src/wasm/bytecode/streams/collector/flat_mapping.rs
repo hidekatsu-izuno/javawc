@@ -59,7 +59,7 @@ pub(super) fn accumulate<R: Read + Seek>(
         "(Ljava/lang/Throwable;)V",
         linker,
     )?;
-    pipeline::catch_close(
+    pipeline::close_resource(
         [W::LocalGet(INNER), W::Call(close)],
         PRIMARY,
         FAILURE,

@@ -95,35 +95,19 @@ impl Operation {
                 return Ok(vec![]);
             }
             Self::Default => {
-                let counter = linker.global(Value::Long);
-                let now = static_call(class, Builtin::System, "nanoTime", "()J", linker)?;
-                code.extend([
-                    W::GlobalGet(counter),
-                    W::I64Eqz,
-                    W::If(BlockType::Empty),
-                    W::Call(now),
-                    W::GlobalSet(counter),
-                    W::End,
-                    W::GlobalGet(counter),
-                    W::LocalTee(TMP),
-                    W::I64Const(GOLDEN.wrapping_mul(2)),
-                    W::I64Add,
-                    W::GlobalSet(counter),
-                    W::LocalGet(0),
-                    cast(class),
-                ]);
+                default_seed(class, 2, linker, code)?;
+                code.extend([W::LocalTee(TMP), W::LocalGet(0), cast(class)]);
                 mix64(TMP, code);
                 code.extend([
                     W::StructSet {
                         struct_type_index: class,
                         field_index: SEED,
                     },
+                    W::I64Const(GOLDEN),
+                    W::I64Add,
+                    W::LocalSet(TMP),
                     W::LocalGet(0),
                     cast(class),
-                    W::GlobalGet(counter),
-                    W::I64Const(GOLDEN),
-                    W::I64Sub,
-                    W::LocalSet(TMP),
                 ]);
                 gamma(TMP, code);
                 code.push(W::StructSet {
@@ -166,4 +150,34 @@ impl Operation {
         }
         Ok(vec![ValType::I64])
     }
+}
+
+// Each no-argument constructor has its own seed sequence. Zero is a
+// legitimate seed. Track initialization independently from the counter.
+pub(super) fn default_seed<R: Read + Seek>(
+    class: u32,
+    stride: i64,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let counter = linker.global(Value::Long);
+    let initialized = linker.global(Value::Int);
+    let now = static_call(class, Builtin::System, "nanoTime", "()J", linker)?;
+    code.extend([
+        W::GlobalGet(initialized),
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+        W::Call(now),
+        W::Call(linker.import(Import::RandomInitialSeed)),
+        W::GlobalSet(counter),
+        W::I32Const(1),
+        W::GlobalSet(initialized),
+        W::End,
+        W::GlobalGet(counter),
+        W::GlobalGet(counter),
+        W::I64Const(GOLDEN.wrapping_mul(stride)),
+        W::I64Add,
+        W::GlobalSet(counter),
+    ]);
+    Ok(())
 }

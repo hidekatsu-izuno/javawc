@@ -242,7 +242,7 @@ elif [[ ${1:-} == --unavailable || ${1:-} == --@(dynamic|legacy)-unavailable ]];
     javac --release 17 -cp "$tomcat:$annotations" -d "$classes" "$source"
     cp tests/fixtures/ServletUnavailableProbe.web.xml "$work/app/WEB-INF/web.xml"
 elif [[ ${1:-} == --@(dynamic|legacy)-@(listeners|listener-context|filters|servlets|jsp-file) ||
-        ${1:-} == --@(startup-servlets|servlet5-listener-context) ]]; then
+        ${1:-} == --@(startup-servlets|servlet5-listener-context|servlet5-on6-listener-context) ]]; then
     ns=jakarta
     if [[ $1 == --legacy-* ]]; then ns=javax; fi
     probe=ServletDynamicListenerProbe
@@ -263,7 +263,7 @@ elif [[ ${1:-} == --@(dynamic|legacy)-@(listeners|listener-context|filters|servl
     fi
     if [[ $1 == --legacy-listener-context ]]; then
         sed -i 's|https://jakarta.ee/xml/ns/jakartaee|http://xmlns.jcp.org/xml/ns/javaee|;s/version="6.1"/version="4.0"/' "$work/app/WEB-INF/web.xml"
-    elif [[ $1 == --servlet5-listener-context ]]; then
+    elif [[ $1 == --servlet5?(-on6)-listener-context ]]; then
         sed -i 's/version="6.1"/version="5.0"/' "$work/app/WEB-INF/web.xml"
     fi
 elif [[ ${1:-} == --?(legacy-)context-listener-failure ]]; then
@@ -329,6 +329,7 @@ JSP
     cat >"$work/app/context.jsp" <<'JSP'
 <%@ page contentType="text/plain;charset=UTF-8" session="false" %>${initParam['site.name']}:${initParam.absent}:${applicationScope.missing}
 ${pageContext.request.method}:${pageContext.request.contextPath}:${pageContext.request.requestURI}:${pageContext.request.servletPath}:${pageContext.request.pathInfo}:${pageContext.request.queryString}
+${'a}b'}:${"c}d"}:${'can\'t'}:${"a\"b"}:${'a\\b'}:${empty 'a}b'}:${param['q}x']}
 JSP
     cat >"$work/app/hello.jsp" <<'JSP'
 <%@ page pageEncoding="UTF-8" contentType="text/plain;charset=UTF-8" session="false" %><%@ include file="/WEB-INF/parts/banner.jspf" %>name=${param.name} / ${header['X-Test']}

@@ -178,6 +178,9 @@ impl<R: Read + Seek> Linker<R> {
                 }
                 ("longValue" | "longValueExact", "()J") if !scaled => vec![],
                 ("intValue", "()I") if !scaled => vec![W::I32WrapI64],
+                // Round the integer directly to each target precision.
+                ("floatValue", "()F") if !scaled => vec![W::F32ConvertI64S],
+                ("doubleValue", "()D") if !scaled => vec![W::F64ConvertI64S],
                 _ => return,
             };
             code[start..].fill(W::Nop);

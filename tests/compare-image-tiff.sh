@@ -22,9 +22,11 @@ for java in "$@"; do
     "$java" -Djava.awt.headless=true -jar "$work/$probe.jar" "$runtime/image1.tif" "$runtime/image2.tif" >"$work/expected"
     "$cli" run --dir "$ref::." "$work/app.wasm" -- image1.tif image2.tif >"$work/actual"
     diff -u "$work/expected" "$work/actual"
-    (cd "$ref"; "$java" -Djava.awt.headless=true -cp "$work/reference" TiffStripWriter PackBits Deflate)
-    "$java" -Djava.awt.headless=true -jar "$work/$probe.jar" "$ref/PackBits.tif" "$ref/Deflate.tif" >"$work/expected"
-    "$cli" run --dir "$ref::." "$work/app.wasm" -- PackBits.tif Deflate.tif >"$work/actual"
+    encodings=(PackBits Deflate LZW TileRaw TilePackBits TileDeflate TileLZW Palette1 Palette2 TilePalette4 TilePalette8)
+    (cd "$ref"; "$java" -Djava.awt.headless=true -cp "$work/reference" TiffStripWriter "${encodings[@]}")
+    files=("${encodings[@]/%/.tif}")
+    (cd "$ref"; "$java" -Djava.awt.headless=true -jar "$work/$probe.jar" "${files[@]}") >"$work/expected"
+    "$cli" run --dir "$ref::." "$work/app.wasm" -- "${files[@]}" >"$work/actual"
     diff -u "$work/expected" "$work/actual"
     echo "PASS $probe (Java $version)"
 done

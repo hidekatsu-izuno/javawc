@@ -2490,11 +2490,23 @@ pub(super) fn read_stream<R: Read + Seek>(
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<()> {
+    let stream = if characters { Builtin::Document(CharacterReader) } else { Builtin::InputStream };
+    read_stream_from(input, array, stream, linker, code)
+}
+
+pub(super) fn read_stream_from<R: Read + Seek>(
+    input: u32,
+    array: u32,
+    stream: Builtin,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
     const SIZE: i32 = 16 * 1024;
-    let (array_type, stream, descriptor) = if characters {
-        ("[C", Builtin::Document(CharacterReader), "([CII)I")
+    let characters = stream == Builtin::Document(CharacterReader);
+    let (array_type, descriptor) = if characters {
+        ("[C", "([CII)I")
     } else {
-        ("[B", Builtin::InputStream, "([BII)I")
+        ("[B", "([BII)I")
     };
     let array_type = linker.classes.load(array_type)?;
     let (buffer, count) = (array + 1, array + 2);

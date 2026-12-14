@@ -2715,6 +2715,9 @@ impl Method {
     }
 
     pub fn since(self) -> u16 {
+        if let Self::Random(random::Method::EquiDoubles) = self {
+            return 22;
+        }
         if let Self::Random(random::Method::Modern(_)) = self {
             return 17;
         }

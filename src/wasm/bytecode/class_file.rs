@@ -4,6 +4,8 @@ mod annotations;
 pub(super) mod bridges;
 pub(super) mod constants;
 use annotations::{A, Op};
+mod code;
+pub(in crate::wasm) mod decoded;
 mod elements;
 pub(super) mod symbols;
 use crate::wasm::archive_runtime::symbol as sym;
@@ -72,6 +74,7 @@ pub(super) enum Class {
     FieldModel,
     ParsedField,
     MethodModel,
+    CodeModel,
     ParsedMethod,
     AccessFlags,
     ParsedFlags,
@@ -104,6 +107,9 @@ pub(super) enum Class {
     OfConstant,
     ConstantDesc,
     ConstantDescs,
+    DynamicConstantDesc,
+    NullDescriptor,
+    NullBootstrap,
     TypeDescriptor,
     OfField,
     OfMethod,
@@ -119,13 +125,14 @@ pub(super) enum Class {
     MethodElement,
     PoolEntry,
     LoadableConstantEntry,
+    ParsedConstant,
     AnnotationConstantValueEntry,
 }
 
 use Class::*;
 
 impl Class {
-    pub(super) const ALL: [Self; 51] = [
+    pub(super) const ALL: &[Self] = &[
         File,
         Context,
         ClassModel,
@@ -133,6 +140,7 @@ impl Class {
         FieldModel,
         ParsedField,
         MethodModel,
+        CodeModel,
         ParsedMethod,
         AccessFlags,
         ParsedFlags,
@@ -172,8 +180,12 @@ impl Class {
         MethodElement,
         PoolEntry,
         LoadableConstantEntry,
+        ParsedConstant,
         AnnotationConstantValueEntry,
         ConstantDescs,
+        DynamicConstantDesc,
+        NullDescriptor,
+        NullBootstrap,
         TypeDescriptor,
         OfField,
         OfMethod,
@@ -181,7 +193,8 @@ impl Class {
 
     pub(super) fn all() -> impl Iterator<Item = Self> {
         Self::ALL
-            .into_iter()
+            .iter()
+            .copied()
             .chain(A::ALL.iter().flat_map(|&a| [ValueType(a), ParsedValue(a)]))
             .chain(
                 Kind::ALL
@@ -203,6 +216,7 @@ impl Class {
             FieldModel => "java/lang/classfile/FieldModel",
             ParsedField => "jdk/internal/classfile/impl/FieldImpl",
             MethodModel => "java/lang/classfile/MethodModel",
+            CodeModel => "java/lang/classfile/CodeModel",
             ParsedMethod => "jdk/internal/classfile/impl/MethodImpl",
             AccessFlags => "java/lang/classfile/AccessFlags",
             ParsedFlags => "jdk/internal/classfile/impl/AccessFlagsImpl",
@@ -235,6 +249,9 @@ impl Class {
             ParsedValue(a) => a.implementation(),
             ConstantDesc => "java/lang/constant/ConstantDesc",
             ConstantDescs => "java/lang/constant/ConstantDescs",
+            DynamicConstantDesc => "java/lang/constant/DynamicConstantDesc",
+            NullDescriptor => "java/lang/constant/DynamicConstantDesc$AnonymousDynamicConstantDesc",
+            NullBootstrap => "java/lang/constant/DirectMethodHandleDescImpl",
             TypeDescriptor => "java/lang/invoke/TypeDescriptor",
             OfField => "java/lang/invoke/TypeDescriptor$OfField",
             OfMethod => "java/lang/invoke/TypeDescriptor$OfMethod",
@@ -249,6 +266,7 @@ impl Class {
             FieldElement => "java/lang/classfile/FieldElement",
             MethodElement => "java/lang/classfile/MethodElement",
             PoolEntry => "java/lang/classfile/constantpool/PoolEntry",
+            ParsedConstant => "javawc/internal/ParsedConstant",
             LoadableConstantEntry => "java/lang/classfile/constantpool/LoadableConstantEntry",
             AnnotationConstantValueEntry => {
                 "java/lang/classfile/constantpool/AnnotationConstantValueEntry"
@@ -259,11 +277,13 @@ impl Class {
     pub fn access(self) -> u16 {
         PUBLIC
             | match self {
+                DynamicConstantDesc => ABSTRACT,
+                NullDescriptor | NullBootstrap => FINAL,
                 ConstantDescs | Attributes | StandardMapper | ClassSymbol | MethodSymbol
-                | Context | ParsedClass | ParsedField | ParsedMethod | ParsedFlags
-                | ParsedClassEntry | ParsedUtf8 | ParsedVersion | ParsedSuperclass
-                | ParsedInterfaces | ParsedInner | Bound(_) | ParsedAnnotation | ParsedElement
-                | ParsedValue(_) => FINAL,
+                | ParsedConstant | Context | ParsedClass | ParsedField | ParsedMethod
+                | ParsedFlags | ParsedClassEntry | ParsedUtf8 | ParsedVersion
+                | ParsedSuperclass | ParsedInterfaces | ParsedInner | Bound(_)
+                | ParsedAnnotation | ParsedElement | ParsedValue(_) => FINAL,
                 _ => INTERFACE | ABSTRACT,
             }
     }
@@ -289,6 +309,8 @@ impl Class {
             ClassSymbol => vec![ClassDesc.builtin()],
             MethodSymbol => vec![MethodTypeDesc.builtin()],
             OfField | OfMethod => vec![TypeDescriptor.builtin()],
+            DynamicConstantDesc => vec![ConstantDesc.builtin()],
+            NullBootstrap => vec![constants::DIRECT],
             ClassDesc => vec![ConstantDesc.builtin(), OfField.builtin()],
             MethodTypeDesc => vec![ConstantDesc.builtin(), OfMethod.builtin()],
             Context => vec![File.builtin()],
@@ -299,6 +321,11 @@ impl Class {
             ParsedClassEntry => vec![ClassEntry.builtin()],
             ParsedUtf8 => vec![Utf8Entry.builtin()],
             ClassModel => vec![CompoundElement.builtin(), AttributedElement.builtin()],
+            CodeModel => vec![
+                CompoundElement.builtin(),
+                AttributedElement.builtin(),
+                MethodElement.builtin(),
+            ],
             FieldModel | MethodModel => vec![
                 CompoundElement.builtin(),
                 AttributedElement.builtin(),
@@ -316,7 +343,7 @@ impl Class {
             AttributedElement | ClassElement | FieldElement | MethodElement => {
                 vec![ClassFileElement.builtin()]
             }
-            ClassEntry => vec![LoadableConstantEntry.builtin()],
+            ParsedConstant | ClassEntry => vec![LoadableConstantEntry.builtin()],
             Utf8Entry => vec![
                 Builtin::Language(language::Class::CharSequence),
                 AnnotationConstantValueEntry.builtin(),
@@ -336,6 +363,16 @@ impl Class {
             }
             ParsedVersion => &[ValType::I32; 2],
             ParsedSuperclass | ParsedInterfaces => &[PAYLOAD],
+            Bound(Kind::Code) => &[
+                PAYLOAD,
+                STATE_TYPE,
+                ValType::I32,
+                ValType::I32,
+                PAYLOAD,
+                PAYLOAD,
+                PAYLOAD,
+                PAYLOAD,
+            ],
             Bound(_) => &[PAYLOAD, STATE_TYPE, ValType::I32, ValType::I32],
             ParsedClass => &[
                 STATE_TYPE, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD,
@@ -343,6 +380,7 @@ impl Class {
             ParsedField | ParsedMethod => {
                 &[STATE_TYPE, ValType::I32, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD]
             }
+            ParsedConstant => &[ValType::I32, PAYLOAD, ValType::I32],
             ParsedFlags => &[ValType::I32, PAYLOAD, PAYLOAD],
             MethodSymbol => &[PAYLOAD; 4],
             ClassSymbol | ParsedClassEntry | ParsedUtf8 => &[PAYLOAD],
@@ -355,6 +393,7 @@ impl Class {
             ParsedClass => abi::CLASS,
             ParsedField => abi::FIELD,
             ParsedMethod => abi::METHOD,
+            Bound(Kind::Code) => abi::CODE,
             _ => unreachable!("model category"),
         }
     }
@@ -363,6 +402,7 @@ impl Class {
 #[derive(Clone, Copy)]
 pub(super) enum Method {
     Of,
+    NullValue(&'static str),
     Latest(bool),
     Abstract,
     Parse,
@@ -393,6 +433,7 @@ pub(super) enum Method {
     Traverse(&'static str, &'static str),
     AttributeText(i32),
     CodeNumber(i32),
+    Code(&'static str),
     ClassName(bool),
     List(i32, u32),
     Parent,
@@ -408,6 +449,15 @@ pub(super) enum Method {
 impl Method {
     runtime_methods! {
         [pub(super) fn] class, name, desc => Self;
+        (ParsedConstant,"constantValue","()Ljava/lang/constant/ConstantDesc;")=>Self::Field(1),
+        (ParsedConstant,"index","()I")=>Self::Field(0),
+        (ParsedConstant,"width","()I")=>Self::Code("width"),
+        (ParsedConstant,"tag","()I")=>Self::Code("tag"),
+        (ParsedConstant,"typeKind","()Ljava/lang/classfile/TypeKind;")=>Self::Code("typeKind"),
+        (PoolEntry, "index" | "tag" | "width", "()I") => Self::Abstract,
+        (PoolEntry, "constantPool", "()Ljava/lang/classfile/constantpool/ConstantPool;") => Self::Abstract,
+        (LoadableConstantEntry, "constantValue", "()Ljava/lang/constant/ConstantDesc;") => Self::Abstract,
+        (LoadableConstantEntry, "typeKind", "()Ljava/lang/classfile/TypeKind;") => Self::Abstract,
         (TypeDescriptor, "descriptorString", TEXT) => Self::Abstract,
         (OfField, "isArray" | "isPrimitive", "()Z") => Self::Abstract,
         (OfField, "componentType" | "arrayType", "()Ljava/lang/invoke/TypeDescriptor$OfField;") => Self::Abstract,
@@ -486,6 +536,20 @@ impl Method {
         (ClassEntry, "asSymbol", "()Ljava/lang/constant/ClassDesc;") => Self::Abstract,
         (ParsedClassEntry, "asSymbol", "()Ljava/lang/constant/ClassDesc;") => Self::EntrySymbol,
         (Constable, "describeConstable", "()Ljava/util/Optional;") => Self::Abstract,
+        (DynamicConstantDesc, "constantName", TEXT) => Self::NullValue("constantName"),
+        (DynamicConstantDesc, "constantType", "()Ljava/lang/constant/ClassDesc;") => Self::NullValue("constantType"),
+        (DynamicConstantDesc, "bootstrapMethod", "()Ljava/lang/constant/DirectMethodHandleDesc;") => Self::NullValue("bootstrapMethod"),
+        (DynamicConstantDesc, "bootstrapArgs", "()[Ljava/lang/constant/ConstantDesc;") => Self::NullValue("bootstrapArgs"),
+        (DynamicConstantDesc, "bootstrapArgsList", LIST) => Self::NullValue("bootstrapArgsList"),
+        (DynamicConstantDesc, "resolveConstantDesc", "(Ljava/lang/invoke/MethodHandles$Lookup;)Ljava/lang/Object;") => Self::NullValue("resolve"),
+        (DynamicConstantDesc, "toString", TEXT) => Self::NullValue("description"),
+        (NullBootstrap, "methodName", TEXT) => Self::NullValue("methodName"),
+        (NullBootstrap, "owner", "()Ljava/lang/constant/ClassDesc;") => Self::NullValue("owner"),
+        (NullBootstrap, "refKind", "()I") => Self::NullValue("refKind"),
+        (NullBootstrap, "isOwnerInterface", "()Z") => Self::NullValue("isOwnerInterface"),
+        (NullBootstrap, "lookupDescriptor", TEXT) => Self::NullValue("lookupDescriptor"),
+        (NullBootstrap, "invocationType", "()Ljava/lang/constant/MethodTypeDesc;") => Self::NullValue("invocationType"),
+        (NullBootstrap, "toString", TEXT) => Self::NullValue("bootstrapText"),
         (ConstantDesc, "resolveConstantDesc", "(Ljava/lang/invoke/MethodHandles$Lookup;)Ljava/lang/Object;") => Self::Abstract,
         (ClassDesc | MethodTypeDesc, "equals", "(Ljava/lang/Object;)Z") => Self::Abstract,
         (ClassDesc, "resolveConstantDesc", "(Ljava/lang/invoke/MethodHandles$Lookup;)Ljava/lang/Class;") => Self::TypedResolution,
@@ -562,6 +626,19 @@ impl Method {
         (ParsedSuperclass,"superclassEntry",ENTRY)=>Self::Field(0),
         (Interfaces,"interfaces",LIST)=>Self::Abstract,
         (ParsedInterfaces,"interfaces",LIST)=>Self::Field(0),
+        (MethodModel,"code",OPTIONAL)=>Self::Abstract,
+        (ParsedMethod,"code",OPTIONAL)=>Self::Code("code"),
+        (CodeModel,"parent",OPTIONAL)=>Self::Abstract,
+        (CodeModel,"exceptionHandlers",LIST)=>Self::Abstract,
+        (AttributeType(Kind::Code),"codeArray","()[B")=>Self::Abstract,
+        (AttributeType(Kind::Code),"labelToBci","(Ljava/lang/classfile/Label;)I")=>Self::Abstract,
+        (Bound(Kind::Code),"codeArray","()[B")=>Self::Code("codeArray"),
+        (Bound(Kind::Code),"labelToBci","(Ljava/lang/classfile/Label;)I")=>Self::Code("labelToBci"),
+        (Bound(Kind::Code),"parent",OPTIONAL)=>Self::Code("parent"),
+        (Bound(Kind::Code),"attributes",LIST)=>Self::Attributes,
+        (Bound(Kind::Code),"elementList",LIST)=>Self::Code("elementList"),
+        (Bound(Kind::Code),"exceptionHandlers",LIST)=>Self::Code("exceptionHandlers"),
+        (Bound(Kind::Code),"forEach","(Ljava/util/function/Consumer;)V")=>Self::Traverse("forEach","(Ljava/util/function/Consumer;)V"),
         (CompoundElement,"elementList",LIST)=>Self::Elements,
         (CompoundElement,"iterator","()Ljava/util/Iterator;")=>Self::Traverse("iterator","()Ljava/util/Iterator;"),
         (CompoundElement,"elementStream","()Ljava/util/stream/Stream;")=>Self::Traverse("stream","()Ljava/util/stream/Stream;"),
@@ -707,6 +784,7 @@ impl Method {
         };
         let locals = match self {
             Self::Bridge(_) => unreachable!(),
+            Self::NullValue(name) => constants::null_value(name, receiver, linker, &mut code)?,
             Self::Read(op) => annotations::emit(op, class, receiver, linker, &mut code)?,
             Self::Compose(_)
             | Self::Resolve(_)
@@ -801,6 +879,7 @@ impl Method {
             Self::Mapper => elements::mapper(class, receiver, linker, &mut code)?,
             Self::Find(all) => elements::find(all, receiver, linker, &mut code)?,
             Self::Attributes => elements::attributes(class, receiver, linker, &mut code)?,
+            Self::Code(op) => code::emit(op, receiver, linker, &mut code)?,
             Self::CodeNumber(property) | Self::AttributeText(property) => {
                 field(receiver, 1, 0, &mut code);
                 code.push(W::RefAsNonNull);
